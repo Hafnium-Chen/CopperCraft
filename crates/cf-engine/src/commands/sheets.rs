@@ -9,28 +9,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_SHEET_SET, &SCH_PORT, &SCH_SHEET_SYMBOL, &SCH_SHEET_ENTRY, &SCH_BUS, &SCH_BUS_ENTRY, &SCH_TEXT, &SCH_DIRECTIVE, &SCH_SET_PROPERTY, &SCH_NET_SCOPE]
+    vec![&SCH_SHEET_SET, &SCH_PORT, &SCH_SHEET_SYMBOL, &SCH_SHEET_FROM_SYMBOL, &SCH_SYMBOL_FROM_SHEET, &SCH_SHEET_ENTRY, &SCH_BUS, &SCH_BUS_ENTRY, &SCH_TEXT, &SCH_DIRECTIVE, &SCH_SET_PROPERTY, &SCH_NET_SCOPE]
 }
 
 // ---- sheet size and title block
-
-/// Standard sheet sizes in mil (width, height).
-fn sheet_size(name: &str) -> Option<Point> {
-    let (w, h) = match name.to_ascii_uppercase().as_str() {
-        "A4" => (11693.0, 8268.0),
-        "A3" => (16535.0, 11693.0),
-        "A2" => (23386.0, 16535.0),
-        "A1" => (33110.0, 23386.0),
-        "A0" => (46811.0, 33110.0),
-        "A" => (11000.0, 8500.0),
-        "B" => (17000.0, 11000.0),
-        "C" => (22000.0, 17000.0),
-        "D" => (34000.0, 22000.0),
-        "E" => (44000.0, 34000.0),
-        _ => return None,
-    };
-    Some(pt(mil(w), mil(h)))
-}
 
 /// Set (or add) a parameter, matching the name without regard to case.
 pub(crate) fn set_param(params: &mut Vec<Param>, name: &str, value: String) {
@@ -43,8 +25,12 @@ pub(crate) fn set_param(params: &mut Vec<Param>, name: &str, value: String) {
 /// Fields shared by `sch.sheet.add` and `sch.sheet.set`.
 #[derive(Deserialize, Default)]
 pub(crate) struct SheetFields {
-    /// A4, A3, A2, A1, A0, A, B, C, D or E.
+    /// A4, A3, A2, A1, A0, A, B, C, D or E (Letter, Tabloid).
     pub size: Option<String>,
+    /// landscape or portrait.
+    pub orientation: Option<String>,
+    /// A sheet template name (sch.sheet.template.list).
+    pub template: Option<String>,
     pub width: Option<Len>,
     pub height: Option<Len>,
     pub title: Option<String>,
@@ -57,9 +43,26 @@ pub(crate) struct SheetFields {
     pub params: Vec<Param>,
 }
 
-pub(crate) fn apply_sheet_fields(sheet: &mut sch::Sheet, f: SheetFields) -> Result<()> {
+pub(crate) fn apply_sheet_fields(templates: &[cf_model::frame::Template], sheet: &mut sch::Sheet, f: SheetFields) -> Result<()> {
+    use cf_model::frame::{self, Orientation};
+    let orientation = match &f.orientation {
+        Some(o) => Some(Orientation::parse(o).ok_or_else(|| Error::Refused(format!("`{o}` is not an orientation: use landscape or portrait")))?),
+        None => None,
+    };
     if let Some(name) = &f.size {
-        sheet.size = sheet_size(name).ok_or_else(|| Error::Refused(format!("`{name}` is not a sheet size (A4 A3 A2 A1 A0 A B C D E, or give width and height)")))?;
+        let paper = frame::paper_named(name).ok_or_else(|| Error::Refused(format!("`{name}` is not a sheet size (A4 A3 A2 A1 A0, ANSI A B C D E, Letter, Tabloid, or give width and height)")))?;
+        sheet.size = frame::paper_size(paper, orientation.unwrap_or_else(|| if sheet.size == Point::ZERO { Orientation::Landscape } else { Orientation::of(sheet.size) }));
+    } else if let Some(o) = orientation
+        && Orientation::of(sheet.size) != o
+    {
+        sheet.size = Point { x: sheet.size.y, y: sheet.size.x };
+    }
+    if let Some(t) = &f.template {
+        let found = frame::find(templates, t).cloned().ok_or_else(|| {
+            let names: Vec<&str> = templates.iter().map(|t| t.name.as_str()).collect();
+            Error::Refused(format!("there is no sheet template `{t}`; the project has {} (or add a .ccsheet to the project's templates folder)", names.join(", ")))
+        })?;
+        sheet.template = if found.name == frame::DEFAULT { String::new() } else { found.name };
     }
     if let Some(w) = f.width {
         sheet.size.x = w.0;
@@ -78,18 +81,19 @@ pub(crate) fn apply_sheet_fields(sheet: &mut sch::Sheet, f: SheetFields) -> Resu
     Ok(())
 }
 
-cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, size (`size`: A4 A3 A2 A1 A0 A B C D E, or `width` and `height`) and title block parameters (`title`, `rev`, `drawn_by`, `date`, `company`, or any `params`).", edits: true,
-    example: json!({"sheet": 0, "size": "A3", "title": "Power", "rev": "A", "drawn_by": "TH", "date": "2026-12-20"}),
+cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper (`size`: A4 A3 A2 A1 A0 or ANSI A B C D E, also Letter and Tabloid; or `width` and `height`), `orientation` (landscape or portrait), `template` (the border and title block, see sch.sheet.template.list) and title block parameters (`title`, `rev`, `drawn_by`, `date`, `company`, or any `params` such as DocumentNumber or CheckedBy). A sheet parameter wins over the project parameter of the same name; leave Revision and Date unset to get them from version control and the last save.", edits: true,
+    example: json!({"sheet": 0, "size": "A3", "orientation": "landscape", "template": "Standard", "title": "Power", "drawn_by": "TH"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { #[serde(default)] sheet: usize, name: Option<String>, #[serde(flatten)] f: SheetFields }
         let a: A = params("sch.sheet.set", v)?;
+        let templates = cf_model::frame::templates(&s.project);
         let sh = sheet_mut(s, a.sheet)?;
         if let Some(n) = a.name {
             sh.name = n;
         }
-        apply_sheet_fields(sh, a.f)?;
-        Ok(json!({"size": [sh.size.x, sh.size.y], "params": sh.params.iter().map(|p| json!({p.name.clone(): p.value.clone()})).collect::<Vec<_>>()}))
+        apply_sheet_fields(&templates, sh, a.f)?;
+        Ok(super::frames::sheet_json(sh))
     });
 
 // ---- ports and sheet symbols
@@ -162,6 +166,42 @@ cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet 
         let r = push_sch(s, a.sheet, sch::Kind::SheetSymbol(sch::SheetSymbol { at: a.at.pt(), size, name, file, entries }))?;
         Ok(json!({"id": r["id"], "entries": n}))
     });
+
+cmd!(SCH_SHEET_FROM_SYMBOL, "sch.design.create_sheet_from_symbol", "Create Sheet From Sheet Symbol", "Make the sheet a sheet symbol stands for: a new sheet named after the symbol (`id` on `sheet`) with a port for every sheet entry, inputs on the left and outputs on the right. Refuses when a sheet with that name exists.", edits: true,
+    example: json!({"sheet": 0, "id": 12}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { sheet: usize, id: u64 }
+        let a: A = params("sch.design.create_sheet_from_symbol", v)?;
+        let ss = match s.project.sheets.get(a.sheet).and_then(|sh| sh.items.iter().find(|i| i.id == Id(a.id))).map(|i| &i.kind) {
+            Some(sch::Kind::SheetSymbol(x)) => x.clone(),
+            _ => return Err(Error::Refused(format!("item {} on sheet {} is not a sheet symbol (sch.place.sheet_symbol makes one)", a.id, a.sheet))),
+        };
+        if ss.name.trim().is_empty() {
+            return Err(Error::Refused("the sheet symbol has no name; set one first (sch.set_property {\"name\": \"name\"})".into()));
+        }
+        if cf_connect::child_sheet(&s.project, &ss).is_some() {
+            return Err(Error::Refused(format!("a sheet for {} already exists; open it, or rename the symbol to make another", ss.name)));
+        }
+        let id = s.project.new_id();
+        let file = if ss.file.is_empty() { format!("{}.SchDoc", ss.name) } else { ss.file.clone() };
+        let size = s.project.sheets[a.sheet].size;
+        s.project.sheets.push(sch::Sheet { id, name: ss.name.clone(), file, size, ..Default::default() });
+        let child = s.project.sheets.len() - 1;
+        let (mut l, mut r) = (0, 0);
+        for e in &ss.entries {
+            let out = e.io == sch::PortIo::Output;
+            let slot = if out { &mut r } else { &mut l };
+            *slot += 1;
+            let at = pt(mil(if out { 3000.0 } else { 1000.0 }), mil(4000.0 - 200.0 * *slot as f64));
+            push_sch(s, child, sch::Kind::Port(sch::Port { at, name: e.name.clone(), io: e.io, width: mil(600.0), height: mil(100.0), vertical: false }))?;
+        }
+        Ok(json!({"sheet": child, "ports": ss.entries.len()}))
+    });
+
+cmd!(SCH_SYMBOL_FROM_SHEET, "sch.design.create_symbol_from_sheet", "Create Sheet Symbol From Sheet", "Place a sheet symbol on `sheet` at `at` for the sheet `child_sheet`, with an entry for each of its ports (the same as sch.place.sheet_symbol with a child sheet).", edits: true,
+    example: json!({"sheet": 0, "at": ["1600mil", "1400mil"], "child_sheet": "Power"}),
+    run: |s, v| (SCH_SHEET_SYMBOL.run)(s, v));
 
 #[derive(Deserialize)]
 struct EntryArgs {
@@ -469,5 +509,35 @@ mod tests {
         assert!(s.run("sch.place.sheet_entry", json!({"sheet": 0, "id": sym, "name": "OUT", "offset": "200mil"})).is_err());
         let v: Value = s.run("project.summary", json!({})).unwrap();
         assert_eq!(v["sheets"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn sheets_made_from_symbols_and_erc_for_entries() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        let sym = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["1000mil", "3000mil"], "name": "Power", "file": "Power.SchDoc", "entries": [
+            {"name": "VIN", "side": "left", "offset": "200mil", "io": "input"},
+            {"name": "VOUT", "side": "right", "offset": "200mil", "io": "output"},
+            {"name": "D[0..7]", "side": "left", "offset": "400mil", "io": "bidirectional"}]})).unwrap();
+        let kinds = |s: &mut Session| s.run("sch.erc", json!({})).unwrap()["violations"].as_array().unwrap().iter().map(|v| v["kind"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert!(!kinds(&mut s).contains(&"sheet_entry_no_port".to_string()), "no child yet: only the file warning");
+        let r = s.run("sch.design.create_sheet_from_symbol", json!({"sheet": 0, "id": sym["id"]})).unwrap();
+        assert_eq!(r["ports"], 3);
+        let e = s.run("sch.design.create_sheet_from_symbol", json!({"sheet": 0, "id": sym["id"]})).unwrap_err().to_string();
+        assert!(e.contains("already exists"), "{e}");
+        assert!(!kinds(&mut s).iter().any(|k| k == "sheet_entry_no_port" || k == "bus_width_mismatch"));
+        // Narrow the port: the bus is now a different width, and another entry has no port at all.
+        let find = |s: &Session, n: &str| s.project.sheets[1].items.iter().find(|i| matches!(&i.kind, sch::Kind::Port(p) if p.name == n)).unwrap().id.0;
+        let port = find(&s, "D[0..7]");
+        s.run("sch.set_property", json!({"sheet": 1, "id": port, "name": "name", "value": "D[0..3]"})).unwrap();
+        let vout = find(&s, "VOUT");
+        s.run("sch.set_property", json!({"sheet": 1, "id": vout, "name": "name", "value": "VO"})).unwrap();
+        let k = kinds(&mut s);
+        assert!(k.contains(&"bus_width_mismatch".to_string()) && k.contains(&"sheet_entry_no_port".to_string()), "{k:?}");
+        // And the other way: a symbol for an existing sheet.
+        s.run("sch.sheet.add", json!({"name": "Other"})).unwrap();
+        s.run("sch.place.port", json!({"sheet": 2, "at": [0, 0], "name": "SDA", "io": "input"})).unwrap();
+        let r = s.run("sch.design.create_symbol_from_sheet", json!({"sheet": 0, "at": ["3000mil", "3000mil"], "child_sheet": "Other"})).unwrap();
+        assert_eq!(r["entries"], 1);
     }
 }

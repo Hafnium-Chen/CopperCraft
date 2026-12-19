@@ -107,6 +107,24 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
         }
     }
 
+    // Objects past the sheet border or under the title block: they print off the page or hide it.
+    for (si, sheet) in p.sheets.iter().enumerate() {
+        let Some((area, block)) = cf_model::frame::drawing_area(p, sheet) else { continue };
+        for item in &sheet.items {
+            let b = cf_model::frame::item_box(item);
+            if b.is_empty() {
+                continue;
+            }
+            let r = SchRef { sheet: si, id: item.id.0, pin: None };
+            let what = cf_model::frame::item_name(item);
+            if !(area.contains(b.min) && area.contains(b.max)) {
+                out.push(ErcViolation { kind: "outside_sheet", severity: "warning", message: format!("{what} on {} is outside the sheet border", sheet.name), fix: "move it inside the border (edit.move), or give the sheet a bigger paper with sch.sheet.set {\"size\": \"A3\"}".into(), at: Some(b.centre()), items: vec![r] });
+            } else if !block.is_empty() && b.intersects(&block) {
+                out.push(ErcViolation { kind: "under_title_block", severity: "warning", message: format!("{what} on {} is under the title block", sheet.name), fix: "move it out of the bottom right corner (edit.move), or pick a smaller title block with sch.sheet.set {\"template\": \"Compact\"}".into(), at: Some(b.centre()), items: vec![r] });
+            }
+        }
+    }
+
     // Pins on no net, and nets with one pin.
     for ((d, n), pi) in &pins {
         if d.ends_with('?') || waived(pi) || netlist.net_of(d, n).is_some() {
@@ -164,7 +182,33 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
         };
         out.push(ErcViolation { kind, severity: "warning", message: i.message, fix: fix.into(), at: Some(i.at), items: vec![SchRef { sheet: i.sheet, id: i.id.0, pin: None }] });
     }
+    // Hierarchy: every sheet entry needs the port of the same name below it, and the same bus width.
+    for (si, sheet) in p.sheets.iter().enumerate() {
+        for item in &sheet.items {
+            let sch::Kind::SheetSymbol(ss) = &item.kind else { continue };
+            let Some(ci) = cf_connect::child_sheet(p, ss).filter(|&c| c != si) else { continue };
+            let child = &p.sheets[ci];
+            let ports: Vec<&str> = child.items.iter().filter_map(|i| if let sch::Kind::Port(x) = &i.kind { Some(x.name.as_str()) } else { None }).collect();
+            let base = |n: &str| n.split('[').next().unwrap_or(n).to_string();
+            for e in &ss.entries {
+                if ports.contains(&e.name.as_str()) {
+                    continue;
+                }
+                let at = Some(cf_connect::entry_point(ss, e));
+                let items = vec![SchRef { sheet: si, id: item.id.0, pin: None }];
+                let width = cf_connect::expand(&e.name).len();
+                if width > 1 && let Some(other) = ports.iter().find(|n| base(n) == base(&e.name) && cf_connect::expand(n).len() != width) {
+                    out.push(ErcViolation { kind: "bus_width_mismatch", severity: "error", message: format!("sheet entry {} on {} is {width} wide but port {other} on {} is {} wide", e.name, sheet.name, child.name, cf_connect::expand(other).len()), fix: format!("make both the same range: rename the entry or the port (sch.set_property {{\"name\": \"name\"}}) so they read alike, for example {}", e.name), at, items });
+                } else {
+                    out.push(ErcViolation { kind: "sheet_entry_no_port", severity: "warning", message: format!("sheet entry {} on {} has no port {} on sheet {}", e.name, sheet.name, e.name, child.name), fix: format!("place a port named {} on sheet {} (sch.place.port), or remove the entry", e.name, child.name), at, items });
+                }
+            }
+        }
+    }
     for w in &netlist.warnings {
+        if w.starts_with("sheet entry ") && w.contains(" has no port ") {
+            continue;
+        }
         let short = w.starts_with("net ") && w.contains(" also named ");
         out.push(ErcViolation { kind: if short { "net_short" } else { "netlist" }, severity: if short { "error" } else { "warning" }, message: w.clone(), fix: "give each net one name".into(), at: None, items: vec![] });
     }

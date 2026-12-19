@@ -58,6 +58,10 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    "footprint": "RES-0805", "layer": "bottom", "rotation": 90, "x": "13mm", "y": "10mm", "locked": true}`;
    only the fields you give change. A new designator is also given to the schematic part, and a new
    footprint keeps the nets of pads with the same name.
+   Swap two equal pins of a part on the board (gate inputs, GPIOs) to untangle routing with
+   `pcb.swap_pins {"board": 0, "pins": ["U1.3", "U1.4"]}`, then carry board changes back to the schematic
+   with `sch.update_from_pcb {"board": 0}`: renamed designators, swapped footprints and swapped pins
+   (the symbol's pin numbers and names follow). It lists each change in `changes`.
    Change tracks, arcs, vias and free pads with `pcb.items.set {"items": [{"in": "board", "board": 0, "id": 40}],
    "width": "0.5mm", "layer": "bottom", "diameter": "0.8mm", "hole": "0.4mm", "size": ["1mm", "1mm"], "net": "GND"}`
    (`items` defaults to the selection; `"net": null` clears the net). Each field goes to the items it fits.
@@ -143,6 +147,14 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     and its values from different names. Put a part's LCSC number in an `LCSC` parameter (`sch.set_param`);
     without one the BOM warns and the assembler matches by value and footprint. The `.ccoutjob` is plain JSON: edit
     its columns and file names to suit another assembler.
+    PDFs for people: `export.pdf.schematic {}` (every sheet, vector), `export.pdf.assembly {"board": 0}` (top and,
+    if any parts are there, bottom views with courtyards, designators and pin-1 dots, then a BOM table) and
+    `export.pdf.fab_drawing {"board": 0}` (outline with dimensions, drill table, stackup, notes from the rules template).
+    Each takes an optional `path` (file or folder, relative to the project; default `Project Outputs`) and `variant`, and
+    returns `path` and `pages`. The title block shows the project's `Revision` parameter, else the git commit
+    (`+` when there are unsaved or uncommitted changes), so commit first. The default output job puts the fab drawing
+    in the Fab zip, the assembly drawing beside the BOM and the schematic in `Documentation/`; the JLCPCB and PCBWay
+    jobs do the same. In the app: File > Smart PDF.
     For KiCad users: `export.kicad {"dir": "kicad"}` writes a KiCad 10 project (schematics, board with filled pours, `.kicad_dru` rules,
     stock 3D models). Its `unmapped_rules` lists Altium-style rules KiCad has no equivalent for.
     Copy, paste and align: `edit.copy`, `edit.paste`, `edit.duplicate`, `edit.align`, `edit.mirror`, `pcb.select_connected`.
@@ -246,6 +258,7 @@ Then save and make fab files:
 - Drawing a part by hand (the symbol and footprint editor; the GUI's Edit Part runs the same commands): `part.new {id, prefix, description, mpn}` or `part.open {part}` (a built-in part opens as an editable copy `<id>-EDIT`) or `part.open {path}` (a .ccpart file). Then, all undoable and all naming `part`:
   - Symbol: `part.pin.add {at, angle, name, number, type, length}` where `at` is the pin's electrical end (where wires connect) and `angle` the way it points out of the body (180 = left); numbers count up when left out. `part.pin.set {pin, ...}`, `part.pin.remove {pin}`. Graphics: `part.shape.add {shape: line|rect, a, b}` or `{shape: arc, centre, radius, start, end}`, `part.shape.remove {index}`.
   - Footprint: `part.pad.add {at, size, name, shape, hole, angle}` (no hole = SMD; `hole` makes it through-hole), `part.pad.array {at, count, pitch, rows, row_pitch, size, hole}` for headers and IC rows, `part.pad.set {pad, ...}` (`hole: 0` makes it SMD), `part.pad.remove {pad}`. Silk and courtyard: `part.graphic.add {shape, a, b, layer: silk|courtyard|assembly}`, `part.item.remove {ids}`, `part.courtyard.fit {margin}` (0.25 mm round pads and silk, clips silk off the pads).
+  - Footprint from the datasheet (prefer this to drawing pads): `part.footprint.generate {kind, dims}` works the pads out by IPC-7351B (nominal density) from the package drawing's numbers. `kind`: chip, soic, tssop, msop, sot23, sot223, qfn, dfn, qfp, header, bga. `dims` in mm, each `[min, max]` straight off the drawing (or one number): `pins`, `pitch`, `span` (lead tip to tip, E), `lead_len` (L), `lead_w` (b), `body`/`body_l`/`body_w`, `ep` ([w, h] exposed pad, which gets windowed paste at `paste` 0.6 coverage), header `rows`/`cols`, bga `rows`/`cols`/`ball`. Chip takes `size: "0603"`. Missing numbers fall back to the JEDEC outline; the result's `source.dims` lists every number used, and the part keeps it (`footprint_source`) so the check against the datasheet is a comparison of numbers. Check `pins_without_pads` in the result. Example: `{"part": "U-NEW", "kind": "qfn", "dims": {"pins": 16, "pitch": 0.5, "body": [2.9, 3.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [1.7, 1.7]}}`.
   - `part.set {value, mpn, manufacturer, description, datasheet, prefix, footprint}`, `part.get {part}` to read it back, `part.save {part, path}` writes the .ccpart (refused with no pins; warns about pins without a pad) and makes it the one `sch.place.part` uses. `part.close` drops unsaved edits.
   - Every edit marks the part unverified. Check it against the datasheet, then `library.verify`.
 - Route `sch.connect` to a stub point or use power ports; a pin-to-pin L route can pass through a neighbouring pin end and short it. Check `netlist`.
@@ -264,3 +277,9 @@ A part with several units (library id `OPAMP-DUAL-SOIC8`, a dual op-amp) is plac
 - `sch.labels.tidy {sheet?, designators?}` resets designator and value text to the clearest spot (clear of other text, part bodies and wires). New and moved parts tidy their own text automatically. Power-port and net-label text is not moved by it; the ERC warning `overlapping_text` reports every text that sits on another text, a part body or a wire, with the fix.
 - A multi-unit part is one BOM line per package (U1A and U1B count once).
 - PCB: `edit.align` (left, right, top, bottom, hcenter, vcenter, distribute_h, distribute_v), `pcb.lock` / `pcb.unlock` (locked parts refuse move, drag, align and rotate with the fix), and `pcb.arrange.within_rectangle {designators?, x, y, width, height, gap?}` (Tools > Component Placement > Arrange Within Rectangle; locked parts are skipped).
+
+## Hierarchy
+
+- `sch.place.sheet_symbol` (with `child_sheet`, or `name`, `file` and `entries`), `sch.place.sheet_entry`, `sch.place.port`, `sch.place.bus` and `sch.place.bus_entry` (name a bus `D[0..7]`); connectivity follows entries to same-named ports and bus members across sheets.
+- `sch.design.create_sheet_from_symbol {sheet, id}` makes the sheet a symbol stands for, with a port per entry. `sch.design.create_symbol_from_sheet {sheet, at, child_sheet}` goes the other way.
+- ERC: `sheet_entry_no_port` (an entry with no port of that name below it) and `bus_width_mismatch` (entry `D[0..7]` against port `D[0..3]`, an error).

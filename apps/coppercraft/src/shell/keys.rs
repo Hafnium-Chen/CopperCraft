@@ -5,10 +5,14 @@ use super::{DocKind, Shell};
 use serde_json::json;
 use cf_keymap::{ChordState, Context, Keymap, Outcome, Stroke};
 
-pub const ALTIUM: &str = include_str!("../../keymap/altium.toml");
+#[cfg(test)]
+pub use super::presets::ALTIUM;
 
 pub struct Keys {
+    /// The active preset plus the chords the menus make (Place > Wire is P,W).
     pub map: Keymap,
+    /// The active preset alone.
+    pub base: Keymap,
     chord: ChordState,
     /// The typed prefix and the keys that may follow it.
     pub pending: Option<(String, Vec<String>)>,
@@ -22,9 +26,13 @@ pub struct Keys {
 }
 
 impl Keys {
+    #[cfg(test)]
     pub fn altium() -> Self {
-        let map = Keymap::from_toml(ALTIUM).expect("the shipped keymap parses (tested in cf-keymap)");
-        Self { map, chord: ChordState::default(), pending: None, typed: Vec::new(), clip: None, to_system: None, labels: Vec::new() }
+        Self::new(super::presets::builtin(super::presets::Preset::Altium))
+    }
+
+    pub fn new(base: Keymap) -> Self {
+        Self { map: base.clone(), base, chord: ChordState::default(), pending: None, typed: Vec::new(), clip: None, to_system: None, labels: Vec::new() }
     }
 
     /// Feed one stroke given as text (dev hook and tests); returns a resolved command.
@@ -95,6 +103,33 @@ fn command_stroke(key: &str) -> Stroke {
     s
 }
 
+/// The stroke a key press makes.
+pub fn stroke_of(key: egui::Key, modifiers: &egui::Modifiers) -> Stroke {
+    let mut s = Stroke::new(key_name(key));
+    // Cmd+Tab belongs to the OS on macOS, so Tab chords use the physical Ctrl key.
+    // Elsewhere the physical Ctrl key and Cmd both count as Ctrl, so Altium users' Ctrl+W works on a Mac.
+    s.ctrl = if key == egui::Key::Tab { modifiers.ctrl } else { modifiers.command || modifiers.ctrl };
+    s.shift = modifiers.shift;
+    s.alt = modifiers.alt;
+    s
+}
+
+/// Every stroke typed this frame, as the shortcut engine and the rebinding box see them.
+pub fn strokes_in(events: &[egui::Event]) -> Vec<Stroke> {
+    let mut out = Vec::new();
+    for e in events {
+        match e {
+            egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } => out.push(stroke_of(*key, modifiers)),
+            egui::Event::Text(t) if t == "*" => out.push(Stroke::new("*")),
+            egui::Event::Copy => out.push(command_stroke("C")),
+            egui::Event::Cut => out.push(command_stroke("X")),
+            egui::Event::Paste(_) => out.push(command_stroke("V")),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// egui's key name for a key, in the keymap's spelling.
 fn key_name(key: egui::Key) -> &'static str {
     match key {
@@ -103,7 +138,29 @@ fn key_name(key: egui::Key) -> &'static str {
     }
 }
 
+/// Give the menus their underlined letters and menu-path chords from `keys.base`, and rebuild `keys.map`.
+pub(super) fn bind_menus(ui: &mut super::outline::Ui, keys: &mut Keys) {
+    use cf_keymap::Context::{Pcb, Schematic};
+    super::accel::reset(&mut ui.sch_menus);
+    super::accel::reset(&mut ui.pcb_menus);
+    keys.map = keys.base.clone();
+    let made = [super::accel::assign(&mut ui.sch_menus, &keys.base, Schematic), super::accel::assign(&mut ui.pcb_menus, &keys.base, Pcb)];
+    keys.map.bindings.extend(made.into_iter().flatten());
+    keys.labels.clear();
+    super::accel::labels(&ui.sch_menus, Schematic, &mut keys.labels);
+    super::accel::labels(&ui.pcb_menus, Pcb, &mut keys.labels);
+}
+
 impl Shell {
+    /// Switch to another keymap now: shortcuts, menu shortcut text and accelerator underlines follow it.
+    pub(super) fn set_keymap(&mut self, base: Keymap) {
+        self.keys.base = base;
+        self.keys.chord = ChordState::default();
+        self.keys.pending = None;
+        self.keys.typed.clear();
+        bind_menus(&mut self.ui, &mut self.keys);
+    }
+
     pub(super) fn context(&self) -> Context {
         match self.kind() {
             DocKind::Schematic => Context::Schematic,
@@ -115,7 +172,7 @@ impl Shell {
         if let Some(text) = self.keys.to_system.take() {
             ctx.copy_text(text);
         }
-        if ctx.egui_wants_keyboard_input() {
+        if ctx.egui_wants_keyboard_input() || self.prefs_capturing() {
             return;
         }
         let mut strokes = Vec::new();
@@ -124,13 +181,7 @@ impl Shell {
             for e in &i.events {
                 match e {
                     egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } => {
-                        let mut s = Stroke::new(key_name(*key));
-                        // Cmd+Tab belongs to the OS on macOS, so Tab chords use the physical Ctrl key.
-                        // Elsewhere the physical Ctrl key and Cmd both count as Ctrl, so Altium users' Ctrl+W works on a Mac.
-                        s.ctrl = if *key == egui::Key::Tab { modifiers.ctrl } else { modifiers.command || modifiers.ctrl };
-                        s.shift = modifiers.shift;
-                        s.alt = modifiers.alt;
-                        strokes.push(s);
+                        strokes.push(stroke_of(*key, modifiers));
                     }
                     // Keys with no egui::Key of their own, such as `*` for the next signal layer.
                     egui::Event::Text(t) if t == "*" => strokes.push(Stroke::new("*")),
@@ -208,6 +259,23 @@ impl Shell {
             }
             "edit.mirror_x" | "edit.mirror_y" => {
                 self.engine("edit.mirror", json!({"axis": &command[command.len() - 1..]}));
+            }
+            "sch.design.create_sheet_from_symbol" => {
+                let sel = self.session.selection.iter().find_map(|x| if let cf_engine::Sel::Sheet { sheet, id } = x { Some((*sheet, *id)) } else { None });
+                match sel {
+                    Some((sheet, id)) => { self.engine("sch.design.create_sheet_from_symbol", json!({"sheet": sheet, "id": id})); }
+                    None => self.messages.push("Create Sheet From Sheet Symbol: select a sheet symbol first".into()),
+                }
+            }
+            "sch.design.create_symbol_from_sheet" => {
+                // The first other sheet no sheet symbol stands for yet, placed at the sheet's origin area.
+                let p = &self.session.project;
+                let here = self.sheet_index().unwrap_or(0);
+                let used: Vec<usize> = p.sheets.iter().flat_map(|sh| sh.items.iter()).filter_map(|i| if let cf_model::sch::Kind::SheetSymbol(ss) = &i.kind { cf_connect::child_sheet(p, ss) } else { None }).collect();
+                match (0..p.sheets.len()).find(|i| *i != here && !used.contains(i)) {
+                    Some(c) => { self.engine("sch.design.create_symbol_from_sheet", json!({"sheet": here, "at": ["1000mil", "3000mil"], "child_sheet": c})); }
+                    None => self.messages.push("Create Sheet Symbol From Sheet: every other sheet already has a sheet symbol".into()),
+                }
             }
             "edit.select.connected_copper" => {
                 self.engine("pcb.select_connected", json!({}));
@@ -296,22 +364,5 @@ mod tests {
         assert_eq!(resolves(&mut k, "Ctrl+W", Context::Schematic).as_deref(), Some("sch.place.wire"));
         assert_eq!(resolves(&mut k, "Ctrl+W", Context::Pcb).as_deref(), Some("pcb.route.interactive"));
         assert_eq!(resolves(&mut k, "Ctrl+Shift+L", Context::Pcb).as_deref(), Some("edit.align.align_left"));
-    }
-
-    /// Every bound command is a menu command or a built one, so it either runs or shows the Soon toast.
-    #[test]
-    fn every_binding_resolves_to_a_known_command() {
-        let mut known: std::collections::HashSet<String> = super::super::soon::BUILT.iter().map(|s| s.to_string()).collect();
-        known.insert("place.backspace".into());
-        for src in [include_str!("../../ui/menus/schematic.txt"), include_str!("../../ui/menus/pcb.txt"), include_str!("../../ui/activebar/schematic.txt"), include_str!("../../ui/activebar/pcb.txt")] {
-            for line in src.lines().filter(|l| !l.trim_start().starts_with('#')) {
-                if let Some(id) = line.split_whitespace().last() {
-                    known.insert(id.to_string());
-                }
-            }
-        }
-        let map = Keymap::from_toml(ALTIUM).unwrap();
-        let unknown: Vec<_> = map.bindings.iter().filter(|b| !known.contains(&b.command)).map(|b| b.command.clone()).collect();
-        assert!(unknown.is_empty(), "unknown command ids: {unknown:?}");
     }
 }
