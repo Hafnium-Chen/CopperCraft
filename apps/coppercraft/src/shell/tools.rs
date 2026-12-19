@@ -62,11 +62,19 @@ pub struct Opts {
     pub hole: String,
     /// The designator being dragged on its own (instead of the selection).
     pub drag_text: Option<String>,
+    /// Tab was pressed while placing: put the cursor in the tool's name field.
+    pub focus: bool,
+    /// Routing conflict mode, an index into live_route::MODES.
+    pub route_mode: u8,
+    /// Move Selection (M,S) is armed: the next drag moves objects without dragging their wires along.
+    pub plain_move: bool,
+    /// Shift is held over the canvas.
+    pub shift: bool,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), last_part: None, width_set: false, corner: 0, bottom: false, mirror: (false, false), corner_radius: "1mm".into(), pour_net: Some("GND".into()), text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None }
+        Self { power_net: "GND".into(), label: "NET1".into(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), last_part: None, width_set: false, corner: 0, bottom: false, mirror: (false, false), corner_radius: "1mm".into(), pour_net: Some("GND".into()), text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, focus: false, route_mode: 0 , plain_move: false, shift: false}
     }
 }
 
@@ -92,14 +100,6 @@ pub fn snap(p: Point, grid: Coord) -> Point {
 /// The points after `a` of a wire to `b`: horizontal first, then vertical.
 pub fn l_path(a: Point, b: Point) -> Vec<Point> {
     if a.x == b.x || a.y == b.y { vec![b] } else { vec![pt(b.x, a.y), b] }
-}
-
-/// The points after `a` of a track to `b`: straight along the longer axis, then 45 degrees.
-pub fn path45(a: Point, b: Point) -> Vec<Point> {
-    let (dx, dy) = (b.x - a.x, b.y - a.y);
-    let m = dx.abs().min(dy.abs());
-    let corner = if dx.abs() > dy.abs() { pt(b.x - dx.signum() * m, a.y) } else { pt(a.x, b.y - dy.signum() * m) };
-    if corner == a || corner == b { vec![b] } else { vec![corner, b] }
 }
 
 /// Drop repeated points and the middle of straight runs.
@@ -234,13 +234,7 @@ impl Shell {
                 }
                 self.tool = Tool::Wire { points: vec![] };
             }
-            Tool::Route { points, net, layer } => {
-                let points = tidy(&points);
-                if let (Some(board), true) = (self.board_index(), points.len() >= 2) {
-                    self.engine("pcb.place.line", json!({"board": board, "layer": layer, "points": xy(&points), "width": self.opts.width, "net": net}));
-                }
-                self.tool = Tool::Route { points: vec![], net: None, layer: 0 };
-            }
+            Tool::Route { .. } => self.live_finish(),
             other => self.tool = other,
         }
     }
@@ -304,38 +298,9 @@ impl Shell {
                     self.finish();
                 }
             }
-            Tool::Route { mut points, mut net, mut layer } => {
-                let (snapped, pad) = self.board_snap(raw, tol);
-                let done = match points.last() {
-                    None => {
-                        self.route_width();
-                        net = pad.flatten();
-                        layer = match self.layers[self.active_layer].id {
-                            pcb::Layer::Copper(n) => n,
-                            _ => 0,
-                        };
-                        points.push(snapped);
-                        false
-                    }
-                    Some(&last) => {
-                        // Ending on copper of another net would short them: refuse, and say how.
-                        if let (Some(Some(there)), Some(here)) = (&pad, &net)
-                            && there != here
-                        {
-                            self.messages.push(format!("that copper is on {there} and this track is on {here}: end on {here} copper or in empty space (right click)"));
-                            return;
-                        }
-                        if net.is_none() {
-                            net = pad.clone().flatten();
-                        }
-                        points.extend(super::boardtools::corner_path(self.opts.corner, last, if pad.is_some() { snapped } else { at }));
-                        pad.is_some()
-                    }
-                };
-                self.tool = Tool::Route { points, net, layer };
-                if done {
-                    self.finish();
-                }
+            Tool::Route { .. } => {
+                let (snapped, copper) = self.board_snap(raw, tol);
+                self.live_click(if copper.is_some() { snapped } else { at }, copper);
             }
             // On a board the part's footprint goes on alone (designator R? and so on).
             Tool::PlacePart { part, rotation } if self.board_index().is_some() => {
@@ -385,6 +350,7 @@ impl Shell {
         let raw = self.dev.cursor.or_else(|| resp.hover_pos().map(|s| xf.world(s)));
         if let Some(raw) = raw {
             let ctrl = resp.ctx.input(|i| i.modifiers.command || i.modifiers.ctrl);
+            self.opts.shift = resp.ctx.input(|i| i.modifiers.shift);
             if resp.double_clicked() {
                 self.tool_click(raw, Click::Double, tol);
             } else if resp.clicked() {
@@ -416,6 +382,9 @@ impl Shell {
             self.drag_preview(now);
         }
         self.draw_selection(p, &xf);
+        if let (Some(raw), Tool::Route { .. }) = (raw, &self.tool) {
+            self.live_move(self.tool_point(raw, tol));
+        }
         if let Some(raw) = raw {
             self.draw_tool(p, &xf, self.tool_point(raw, tol));
         }
@@ -439,6 +408,9 @@ impl Shell {
     pub(super) fn drag_begin(&mut self, start: Point, tol: Coord) {
         // A component's designator drags on its own, as in Altium.
         self.opts.drag_text = self.board_index().and_then(|b| self.session.project.boards.get(b)).and_then(|b| view::designator_at(b, start, tol));
+        if self.opts.drag_text.is_none() && let Some(sh) = self.sheet_index().and_then(|i| self.session.project.sheets.get(i)) {
+            self.opts.drag_text = view::sch_label_at(sh, start, tol);
+        }
         if self.opts.drag_text.is_some() {
             (self.drag, self.drag_view) = (Some(start), None);
             return;
@@ -454,7 +426,10 @@ impl Shell {
     /// The command and params that move what is being dragged by `d`.
     fn drag_command(&self, d: Point) -> (&'static str, Value) {
         match &self.opts.drag_text {
+            Some(l) if self.kind() == DocKind::Schematic => ("sch.label.move", json!({"designator": &l[2..], "which": if l.starts_with('C') { "comment" } else { "designator" }, "dx": d.x, "dy": d.y})),
             Some(des) => ("pcb.text.move", json!({"board": self.board_index().unwrap_or(0), "designator": des, "dx": d.x, "dy": d.y})),
+            // Move Selection, or Shift held, moves the parts and leaves their wires behind.
+            None if self.kind() == DocKind::Schematic && (self.opts.plain_move || self.opts.shift) => ("edit.move", json!({"dx": d.x, "dy": d.y})),
             None if self.kind() == DocKind::Schematic => ("sch.drag", json!({"dx": d.x, "dy": d.y})),
             None => ("pcb.drag", json!({"dx": d.x, "dy": d.y})),
         }
@@ -470,6 +445,7 @@ impl Shell {
             self.engine(cmd, params);
         }
         self.opts.drag_text = None;
+        self.opts.plain_move = false;
     }
 
     /// While dragging, the document as it would be after the drag, drawn instead of the real one.
@@ -528,19 +504,9 @@ impl Shell {
             Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole => {
                 self.board_tool_draw(p, xf, at);
             }
-            Tool::Route { points, layer, .. } => {
-                let col = if points.is_empty() { self.layers[self.active_layer].color } else { view::layer_color(pcb::Layer::Copper(*layer), 2) };
+            Tool::Route { .. } => {
+                self.live_draw(p, xf);
                 cross(Color32::WHITE);
-                if let Some(&last) = points.last() {
-                    let mut all = points.clone();
-                    all.extend(super::boardtools::corner_path(self.opts.corner, last, at));
-                    let w = xf.len(len(&self.opts.width).unwrap_or(250_000)).max(1.5);
-                    let pts: Vec<egui::Pos2> = all.iter().map(|q| xf.p(*q)).collect();
-                    for q in &pts {
-                        p.circle_filled(*q, w / 2.0, col.gamma_multiply(0.7));
-                    }
-                    p.add(Shape::line(pts, Stroke::new(w, col.gamma_multiply(0.7))));
-                }
             }
             Tool::PlacePart { part, rotation } => {
                 let pl = Placement { at, rotation: *rotation, mirror: false };
@@ -625,17 +591,18 @@ impl Shell {
         }
         if self.tool != Tool::Select {
             ui.strong(self.tool.name());
+            let mut restyle = false;
             egui::Grid::new("tool_props").num_columns(2).show(ui, |ui| {
                 match &mut self.tool {
                     Tool::Power { net } => {
                         ui.label("Net");
-                        if ui.text_edit_singleline(net).changed() {
+                        if net_name(ui, net, std::mem::take(&mut self.opts.focus)) {
                             self.opts.power_net = net.clone();
                         }
                     }
                     Tool::Label { text } => {
                         ui.label("Net Name");
-                        if ui.text_edit_singleline(text).changed() {
+                        if net_name(ui, text, std::mem::take(&mut self.opts.focus)) {
                             self.opts.label = text.clone();
                         }
                     }
@@ -648,19 +615,19 @@ impl Shell {
                     }
                     Tool::Route { net, .. } => {
                         ui.label("Width");
-                        if ui.text_edit_singleline(&mut self.opts.width).changed() {
+                        if ui.text_edit_singleline(&mut self.opts.width).lost_focus() {
                             self.opts.width_set = true;
+                            restyle = true;
                         }
                         ui.end_row();
                         ui.label("Corners");
                         ui.label(format!("{} (Shift+Space)", super::boardtools::CORNERS[self.opts.corner as usize]));
                         ui.end_row();
+                        ui.label("Mode");
+                        ui.label(format!("{} (Shift+R)", super::live_route::MODES[self.opts.route_mode as usize].2));
+                        ui.end_row();
                         ui.label("Via");
-                        ui.horizontal(|ui| {
-                            ui.add(egui::TextEdit::singleline(&mut self.opts.via_diameter).desired_width(60.0));
-                            ui.label("hole");
-                            ui.add(egui::TextEdit::singleline(&mut self.opts.via_hole).desired_width(60.0));
-                        });
+                        ui.weak("Routing Via rule (* or Ctrl+Shift+wheel)");
                         ui.end_row();
                         ui.label("Net");
                         ui.label(net.as_deref().unwrap_or("(from start pad)"));
@@ -679,6 +646,9 @@ impl Shell {
                 ui.end_row();
             });
             ui.add_space(8.0);
+            if restyle {
+                self.live_restyle();
+            }
             return;
         }
         if let [Sel::Board { board, id }] = self.session.selection.as_slice() {
@@ -730,7 +700,7 @@ impl Shell {
     /// sizes; for a footprint, each pad and its net.
     fn board_properties(&mut self, ui: &mut egui::Ui, board: usize, id: u64) {
         let Some(b) = self.session.project.boards.get(board) else { return };
-        let mm = |v: Coord| format!("{:.3}mm", v as f64 / 1e6);
+        let mm = |v: Coord| super::panels::len_text(v, self.units_mm);
         let layer = |l: pcb::Layer| self.layers.iter().find(|x| x.id == l).map_or(format!("{l:?}"), |x| x.name.to_string());
         let net_of = |n: Option<pcb::NetId>| n.and_then(|n| b.net_name(n)).unwrap_or("No Net").to_string();
         if let Some(c) = b.components.iter().find(|c| c.id.0 == id) {
@@ -817,27 +787,46 @@ mod tests {
     }
 
     #[test]
-    fn tracks_bend_at_45() {
-        // Longer in x: straight first, then the diagonal.
-        assert_eq!(path45(pt(0, 0), pt(10, 4)), vec![pt(6, 0), pt(10, 4)]);
-        assert_eq!(path45(pt(0, 0), pt(-3, -10)), vec![pt(0, -7), pt(-3, -10)]);
-        assert_eq!(path45(pt(0, 0), pt(5, 5)), vec![pt(5, 5)]);
-        assert_eq!(path45(pt(0, 0), pt(7, 0)), vec![pt(7, 0)]);
-        for w in [path45(pt(1, 2), pt(40, -17)), path45(pt(1, 2), pt(-9, 60))] {
-            let mut prev = if w.len() == 2 { pt(1, 2) } else { continue };
-            for q in w {
-                let d = q - prev;
-                assert!(d.x == 0 || d.y == 0 || d.x.abs() == d.y.abs(), "{d:?}");
-                prev = q;
-            }
-        }
-    }
-
-    #[test]
     fn tidy_drops_repeats_and_straight_middles() {
         let t = tidy(&[pt(0, 0), pt(0, 0), pt(5, 0), pt(10, 0), pt(10, 5), pt(10, 5)]);
         assert_eq!(t, vec![pt(0, 0), pt(10, 0), pt(10, 5)]);
         // A path that doubles back keeps its turn.
         assert_eq!(tidy(&[pt(0, 0), pt(10, 0), pt(5, 0)]).len(), 3);
     }
+}
+
+impl Shell {
+    /// Name the net of the power port or net label being placed (the dropdown's pick).
+    pub(super) fn pick_net(&mut self, name: &str) {
+        match &mut self.tool {
+            Tool::Power { net } => (*net, self.opts.power_net) = (name.into(), name.into()),
+            Tool::Label { text } => (*text, self.opts.label) = (name.into(), name.into()),
+            _ => {}
+        }
+    }
+}
+
+/// The usual supply and ground names, offered beside a net name field.
+const COMMON_NETS: &[&str] = &["GND", "VBUS", "+3V3", "+5V", "+12V", "VCC", "AGND", "PGND"];
+
+/// A net name field with the common names in a dropdown; `focus` puts the cursor in it (Tab while
+/// placing). Returns true when the name changed.
+fn net_name(ui: &mut egui::Ui, name: &mut String, focus: bool) -> bool {
+    ui.horizontal(|ui| {
+        let r = ui.add(egui::TextEdit::singleline(name).desired_width(110.0));
+        if focus {
+            r.request_focus();
+        }
+        let mut changed = r.changed();
+        egui::ComboBox::from_id_salt("common_nets").selected_text("").width(24.0).show_ui(ui, |ui| {
+            for n in COMMON_NETS {
+                if ui.selectable_label(name == n, *n).clicked() {
+                    *name = n.to_string();
+                    changed = true;
+                }
+            }
+        });
+        changed
+    })
+    .inner
 }

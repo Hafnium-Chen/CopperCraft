@@ -74,7 +74,7 @@ pub fn preset(id: &str) -> Option<&'static Preset> {
 }
 
 /// The board-wide rule of `kind` (scopes `All`), added if the board has none.
-fn wide_rule<'a>(rules: &'a mut Vec<Rule>, kind: RuleKind) -> &'a mut Rule {
+fn wide_rule(rules: &mut Vec<Rule>, kind: RuleKind) -> &mut Rule {
     let i = match rules.iter().position(|r| r.kind() == kind && r.scope1().eq_ignore_ascii_case("all") && (!kind.is_binary() || r.scope2().eq_ignore_ascii_case("all"))) {
         Some(i) => i,
         None => {
@@ -95,24 +95,31 @@ fn apply(rules: &mut Vec<Rule>, p: &Preset) {
     let r = wide_rule(rules, RuleKind::Width);
     if let RuleValues::Width(mut w) = r.values() {
         let min = Some(cf_model::rules::Length(p.track));
-        let raise = |v: Option<cf_model::rules::Length>| Some(v.map_or(p.track, |l| l.0.max(p.track))).map(cf_model::rules::Length);
-        (w.limits.min, w.limits.preferred, w.limits.max) = (min, raise(w.limits.preferred), raise(w.limits.max));
+        // At least the minimum; a missing maximum becomes 10 mm (the fab has none).
+        let raise = |v: Option<cf_model::rules::Length>, none: Coord| Some(cf_model::rules::Length(v.map_or(none, |l| l.0.max(p.track))));
+        (w.limits.min, w.limits.preferred, w.limits.max) = (min, raise(w.limits.preferred, p.track.max(250_000)), raise(w.limits.max, 10_000_000));
         for (_, l) in &mut w.layers {
-            *l = LayerWidths { min, preferred: raise(l.preferred), max: raise(l.max) };
+            *l = LayerWidths { min, preferred: raise(l.preferred, p.track.max(250_000)), max: raise(l.max, 10_000_000) };
         }
         r.set_values(&RuleValues::Width(w));
     }
     let r = wide_rule(rules, RuleKind::HoleSize);
     r.set("ABSOLUTEVALUES", "TRUE");
     r.set("MINLIMIT", len(p.drill));
+    if r.length("MAXLIMIT").is_none() {
+        r.set("MAXLIMIT", len(6_300_000));
+    }
     let r = wide_rule(rules, RuleKind::MinimumAnnularRing);
     r.set("MINIMUMRING", len(p.ring));
     let r = wide_rule(rules, RuleKind::RoutingVias);
     r.set("MINWIDTH", len(p.via()));
     r.set("MINHOLEWIDTH", len(p.via_hole));
-    for (key, min) in [("WIDTH", p.via()), ("HOLEWIDTH", p.via_hole), ("MAXWIDTH", p.via()), ("MAXHOLEWIDTH", p.via_hole)] {
-        if r.length(key).is_none_or(|l| l.0 < min) {
-            r.set(key, len(min));
+    // Preferred sizes at least the minimum (0.6 / 0.3 mm when unset); maximums 6 mm / 6.3 mm when unset.
+    for (key, min, unset) in [("WIDTH", p.via(), p.via().max(600_000)), ("HOLEWIDTH", p.via_hole, p.via_hole), ("MAXWIDTH", p.via(), 6_000_000), ("MAXHOLEWIDTH", p.via_hole, 6_300_000)] {
+        match r.length(key) {
+            None => r.set(key, len(unset)),
+            Some(l) if l.0 < min => r.set(key, len(min)),
+            _ => {}
         }
     }
     let r = wide_rule(rules, RuleKind::BoardOutlineClearance);

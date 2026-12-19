@@ -124,7 +124,7 @@ impl CoppercraftTools {
     fn run_script(&mut self, a: &Value) -> Value {
         match self.session.run_script(&a["steps"]) {
             Ok(out) => text_result(json!({"steps": out.len(), "results": out}).to_string(), false),
-            Err(e) => text_result(format!("{e} (earlier steps stay applied; edit_undo takes them back one by one)"), true),
+            Err(e) => text_result(format!("{e} (earlier steps stay applied; edit_undo {{\"steps\": n}} takes back the last n)"), true),
         }
     }
 

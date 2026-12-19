@@ -299,3 +299,107 @@ mod pin_label_tests {
         assert_eq!(parse_overbar("~").0, "~");
     }
 }
+
+/// Param names holding how far a part's designator or comment text was dragged from its
+/// default place, as `"dx,dy"` in nanometres (sheet frame).
+pub const DESIGNATOR_OFFSET: &str = "_DesignatorOffset";
+pub const COMMENT_OFFSET: &str = "_CommentOffset";
+
+/// Where a text label of a component is drawn.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LabelPlace {
+    pub text: String,
+    pub at: Point,
+    /// (0, 0) bottom left ... (1, 1) top right, upright text.
+    pub anchor: (f64, f64),
+}
+
+pub fn label_offset(c: &Component, name: &str) -> Point {
+    let v = crate::param(&c.params, name).and_then(|s| s.split_once(',')).and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)));
+    v.map_or(Point { x: 0, y: 0 }, |(x, y)| Point { x, y })
+}
+
+/// The extents of a placed component that text must stay clear of: body shapes, pins out to
+/// their wire ends, and room for the pin numbers drawn above horizontal pins.
+pub fn component_extent(c: &Component) -> cf_geom::Rect {
+    let mut r = cf_geom::Rect::EMPTY;
+    let f = |q: Point| c.placement.apply(q);
+    for p in c.symbol.pins.iter().filter(|p| !p.hidden && (p.part == 0 || p.part == c.part)) {
+        let (a, h) = (f(p.at), f(p.hot()));
+        r.add(a);
+        r.add(h);
+        if a.y == h.y {
+            r.add(Point { x: h.x, y: h.y + 1_900_000 });
+        }
+    }
+    for s in &c.symbol.shapes {
+        let pts: Vec<Point> = match s {
+            Shape::Line { a, b, .. } | Shape::Rect { a, b, .. } | Shape::RoundRect { a, b, .. } => vec![*a, *b],
+            Shape::Polyline { points, .. } | Shape::Polygon { points, .. } | Shape::Bezier { points, .. } => points.clone(),
+            Shape::Ellipse { centre, radius, .. } => vec![*centre - *radius, *centre + *radius],
+            Shape::Arc { arc, .. } => { let b = arc.bbox(); vec![b.min, b.max] }
+            Shape::Text(_) => continue,
+        };
+        for q in pts {
+            r.add(f(q));
+        }
+    }
+    if r.is_empty() { cf_geom::Rect::new(c.placement.at, c.placement.at) } else { r }
+}
+
+/// The designator and the comment (Value) of a placed component, upright and clear of its body
+/// and pins: above and below an IC, beside a small part standing on end. Dragged offsets apply.
+pub fn component_labels(c: &Component) -> (LabelPlace, Option<LabelPlace>) {
+    let r = component_extent(c);
+    let gap = 600_000;
+    let beside = (c.placement.rotation.rem_euclid(180.0) - 90.0).abs() < 1.0 && c.symbol.pins.len() <= 3;
+    let (dpos, danchor, cpos, canchor) = if beside {
+        let at = Point { x: r.max.x + 1_270_000, y: r.centre().y };
+        (at, (0.0, 0.0), at, (0.0, 1.0))
+    } else {
+        (Point { x: r.centre().x, y: r.max.y + gap }, (0.5, 0.0), Point { x: r.centre().x, y: r.min.y - gap }, (0.5, 1.0))
+    };
+    let d = label_offset(c, DESIGNATOR_OFFSET);
+    let k = label_offset(c, COMMENT_OFFSET);
+    let designator = LabelPlace { text: c.designator.clone(), at: dpos + d, anchor: danchor };
+    let comment = crate::param(&c.params, "Value").filter(|v| !v.is_empty()).map(|v| LabelPlace { text: v.to_string(), at: cpos + k, anchor: canchor });
+    (designator, comment)
+}
+
+/// Where junction dots go on a sheet without anyone placing them: a point where three or more
+/// connections meet (a wire end on the side of another wire, three wires at a corner, a pin
+/// where wires meet). Drawn from the geometry, so they appear and vanish as wires are added and
+/// removed. Dots someone placed by hand are separate items.
+pub fn junction_points(sheet: &Sheet) -> Vec<Point> {
+    let mut segs: Vec<(Point, Point)> = vec![];
+    let mut cands: Vec<Point> = vec![];
+    let mut pins: Vec<Point> = vec![];
+    for item in &sheet.items {
+        match &item.kind {
+            Kind::Wire { points } => {
+                segs.extend(points.windows(2).map(|w| (w[0], w[1])));
+                cands.extend(points.iter().copied());
+            }
+            Kind::Component(c) => pins.extend(c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part).map(|p| c.placement.apply(p.hot()))),
+            _ => {}
+        }
+    }
+    cands.extend(pins.iter().copied());
+    cands.sort_by_key(|p| (p.x, p.y));
+    cands.dedup();
+    let mut out = vec![];
+    for q in cands {
+        let mut arms = pins.iter().filter(|p| **p == q).count();
+        for (a, b) in &segs {
+            if *a == q || *b == q {
+                arms += 1;
+            } else if cf_geom::distance_to_segment(q, *a, *b) < 1.0 {
+                arms += 2;
+            }
+        }
+        if arms >= 3 {
+            out.push(q);
+        }
+    }
+    out
+}

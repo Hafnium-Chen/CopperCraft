@@ -2,6 +2,7 @@
 
 Coppercraft builds a board in this order. Every step is a command (`find_commands` finds them, `call_command` or the
 per-command tool runs them, `run_script` runs many). A failed command changes nothing and says how to fix it.
+A person following along in the desktop app gets the same steps, with menus and keys, from Help > Getting Started.
 
 ## Connect
 
@@ -31,7 +32,10 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
 6. **Board.** `pcb.board.add {"name": ...}`, then `pcb.outline.rect {"a": [0, 0], "b": ["25mm", "15mm"], "corner_radius": "1mm"}`.
    A new board starts with starter rules for common low-cost fabs (0.15 mm clearance, tracks 0.15 to 3 mm,
    vias 0.6 mm with a 0.3 mm hole, holes 0.2 to 6.3 mm). `rules.list {}` shows them; `rules.reset {"preset": "altium"}`
-   swaps in Altium's own defaults. Change a rule by name, or add a scoped one that wins over the default:
+   swaps in Altium's own defaults. Once you know the fab, `pcb.fab.preset {"board": 0, "preset": "jlcpcb-2layer"}`
+   (or `pcbway-2layer`) sets the rules to that fab's minimums (track, space, drill, annular ring, via, board edge) and
+   records the choice; design.check then reports `fab`: "manufacturable at JLCPCB" or lists what fails, including silk
+   lines and text too thin or small to print. Change a rule by name, or add a scoped one that wins over the default:
    `rules.set {"name": "Width", "values": {"MAXLIMIT": "1mm"}}`,
    `rules.set {"name": "Power", "kind": "Clearance", "scope1": "InNetClass('Power')", "scope2": "All", "values": {"GAP": "0.3mm"}}`.
    `rules.import` / `rules.export` read and write Altium `.RUL` and native `.ccrules` files. DRC messages name
@@ -58,14 +62,14 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    Mounting holes are board items, not parts: `pcb.place.hole {"board": 0, "at": ["3.5mm", "3.5mm"], "diameter": "3.2mm"}`
    (non-plated, in the NPTH drill file; `"plated": true, "net": "GND"` for a grounded one).
    Silkscreen text: `pcb.place.text {"board": 0, "at": [...], "text": "REV A", "height": "1mm"}` (`"layer": "bottom_silk"`
-   is mirrored so it reads from below, and `at` is still its lower left corner as seen from the top; `"top"`/`"bottom"` put it in copper); `pcb.set_text {"board": 0, "id": .., "text": ..}`.
+   is mirrored so it reads from below, and `at` is still its lower left corner as seen from the top; the stroke defaults to 15% of the height and at least 0.15 mm, which fabs print; `"top"`/`"bottom"` put it in copper); `pcb.set_text {"board": 0, "id": .., "text": ..}`.
    Move a designator off a pad or another label: `pcb.text.move {"board": 0, "designator": "J1", "at": ["11.5mm", "5mm"]}`.
    Put a placed part on the bottom side (mirrored, pads on bottom copper, silk on the bottom overlay) with
    `pcb.flip {"items": [{"in": "board", "board": 0, "id": 40}]}`; run it again to bring it back to the top.
    `pcb.place.fill` draws a copper rectangle; `pcb.place.keepout {"board": 0, "a": .., "b": ..}` marks an area copper must
    stay out of (pours flow around it; pcb.drc reports `keep_out` for anything else inside).
    Every built-in footprint has a courtyard (pads and body plus 0.25 mm, on Mechanical 15, KiCad's CrtYd) and silk
-   that stops 0.2 mm short of its pads. Place connectors a cable plugs into (USB, barrel jack, RJ45, card edge) with the
+   that stays 10 mil clear of each pad's mask opening (LEDs keep a cathode bar beside pad 1). Place connectors a cable plugs into (USB, barrel jack, RJ45, card edge) with the
    front of the body on the outline: the HRO USB-C body front is 3.65 mm from its origin, away from its pads, so a
    part at y = 3.65 mm, rotation 0 sits flush with a y = 0 edge; design.check warns (`edge_connectors`) when one is
    more than 1 mm inside.
@@ -101,7 +105,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     Say what the fab builds first: `pcb.stackup {"board": 0, "thickness": "1.6mm", "copper": "1oz", "finish": "ENIG", "mask": "green", "silk": "white"}`
     (`pcb.stackup {"board": 0}` alone shows it; the default is 1.6 mm, 1 oz, lead-free HASL, green, white). It goes into the
     Gerber job file and a `readme.txt` in the Fab zip with a drill table. The zip uploads as is to JLCPCB or PCBWay
-    (KiCad-style names, no spaces); the Assembly CSVs use the column names their assembly services expect.
+    (KiCad-style names, no spaces); the Assembly CSVs use the column names their assembly services expect: a generic BOM,
+    a JLCPCB BOM (Comment, Designator, Footprint, LCSC Part #) and a pick-and-place file. Put a part's LCSC number in
+    an `LCSC` parameter (`sch.set_param`); without one JLCPCB matches by Comment and Footprint and the BOM warns.
     For KiCad users: `export.kicad {"dir": "kicad"}` writes a KiCad 10 project (schematics, board with filled pours, `.kicad_dru` rules,
     stock 3D models). Its `unmapped_rules` lists Altium-style rules KiCad has no equivalent for.
     Copy, paste and align: `edit.copy`, `edit.paste`, `edit.duplicate`, `edit.align`, `edit.mirror`, `pcb.select_connected`.
@@ -121,7 +127,8 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
 ## Worked example: a powered LED
 
 Two-pin header J1 (VIN, GND), decoupling cap C1, resistor R1 and LED D1. Send this as `run_script {"steps": [...]}`;
-afterwards `pcb.drc` returns `count: 0`.
+afterwards `pcb.drc`, `sch.erc` and `design.check` all pass. From a shell, save the array as `steps.json` and run
+`coppercraft-cli run steps.json --save led/LED.ccprj` (then `coppercraft-cli do pcb.drc --open led/LED.ccprj`).
 
 ```json
 [
@@ -193,3 +200,8 @@ Then save and make fab files:
 - Trust: parts are `verified` (checked against the manufacturer datasheet), `reference-checked` (footprint compared with KiCad's library only) or unverified. Placed parts carry a `Verified` parameter (`yes`, `reference-checked`, `no`) that shows in the BOM; `design.check` warns (`unverified_parts`) but does not block. After reading the datasheet, `library.verify {part, by, notes, datasheet, datasheet_rev}` records it on a project part (refused without a datasheet URL; built-in parts are fixed, so create a copy first); `library.unverify {part}` removes it. Never verify from memory. Parts also carry `model3d`, a KiCad 3D model path under `${KICAD10_3DMODEL_DIR}`.
 - Footprints are generated at IPC nominal and unverified: check against the datasheet.
 - Route `sch.connect` to a stub point or use power ports; a pin-to-pin L route can pass through a neighbouring pin end and short it. Check `netlist`.
+
+## Labels and junction dots (schematic)
+
+- `sch.label.move {designator, which?: "designator"|"comment", dx?, dy?, reset?}` nudges a part's designator or value text without moving the part. Offsets are stored as the `_DesignatorOffset` and `_CommentOffset` params.
+- Junction dots are drawn automatically wherever three or more connections meet (a wire ending on another wire's side, a three-way corner). They appear and vanish as wires change. Crossing wires still join only through `sch.place.manual_junction`.

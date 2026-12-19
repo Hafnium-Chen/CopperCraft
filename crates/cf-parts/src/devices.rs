@@ -1,6 +1,6 @@
 //! Real parts with MPNs and datasheet pinouts, plus generic parts for every package generator.
 //! Pin tables are typed from the manufacturer pinouts; a part whose pinout is not certain is
-//! not here (see the report of what was left out). LCSC numbers appear only where known.
+//! not here (see the report of what was left out). LCSC numbers are left blank until they come from a real lookup (AGENTS.md rule 6).
 
 use super::generate::{Side, capacitor_symbol, crystal_symbol, ic, ic_symbol, label, led_symbol, line, nmos_symbol, npn_symbol, package_symbol, part, resistor_symbol, transistor_symbol, typed_symbol};
 use super::packages as pk;
@@ -188,7 +188,7 @@ pub fn all() -> Vec<Part> {
     v.push(device(
         "AMS1117-3.3",
         "Advanced Monolithic Systems",
-        "C6186",
+        "",
         "U",
         "3.3 V 1 A LDO regulator, SOT-223 (tab is VOUT)",
         table("1 GND p B\n3 VIN p L\n2 VOUT o R"),
@@ -196,18 +196,18 @@ pub fn all() -> Vec<Part> {
     ));
     v.push(device("AP2112K-3.3TRG1", "Diodes Incorporated", "", "U", "3.3 V 600 mA LDO regulator with enable, SOT-23-5", table("1 VIN p L\n3 EN i L\n2 GND p B\n4 NC c B\n5 VOUT o R"), super::generate::sot23(5)));
     v.push(device("MCP1700T-3302E/TT", "Microchip", "", "U", "3.3 V 250 mA low-quiescent LDO regulator, SOT-23-3", table("3 VIN p L\n1 GND p B\n2 VOUT o R"), super::generate::sot23(3)));
-    v.push(device("AO3400A", "Alpha & Omega Semiconductor", "C20917", "Q", "N-channel MOSFET 30 V 5.7 A, SOT-23: 1 gate, 2 source, 3 drain", nmos_symbol("1", "3", "2"), super::generate::sot23(3)));
-    v.push(device("AO3401A", "Alpha & Omega Semiconductor", "C15127", "Q", "P-channel MOSFET -30 V -4 A, SOT-23: 1 gate, 2 source, 3 drain", pmos_symbol("1", "3", "2"), super::generate::sot23(3)));
+    v.push(device("AO3400A", "Alpha & Omega Semiconductor", "", "Q", "N-channel MOSFET 30 V 5.7 A, SOT-23: 1 gate, 2 source, 3 drain", nmos_symbol("1", "3", "2"), super::generate::sot23(3)));
+    v.push(device("AO3401A", "Alpha & Omega Semiconductor", "", "Q", "P-channel MOSFET -30 V -4 A, SOT-23: 1 gate, 2 source, 3 drain", pmos_symbol("1", "3", "2"), super::generate::sot23(3)));
     v.push(device("BSS138", "", "", "Q", "N-channel MOSFET 50 V 220 mA logic level, SOT-23: 1 gate, 2 source, 3 drain", nmos_symbol("1", "3", "2"), super::generate::sot23(3)));
     v.push(device("MMBT3904", "", "", "Q", "NPN transistor 40 V 200 mA, SOT-23: 1 base, 2 emitter, 3 collector", npn_symbol("1", "3", "2"), super::generate::sot23(3)));
     v.push(device("MMBT3906", "", "", "Q", "PNP transistor -40 V -200 mA, SOT-23: 1 base, 2 emitter, 3 collector", pnp_symbol("1", "3", "2"), super::generate::sot23(3)));
     v.push(device("1N4148W", "", "", "D", "Switching diode 100 V 150 mA, SOD-123: 1 cathode, 2 anode", diode_symbol(false), pk::sod123()));
-    v.push(device("SS34", "", "C8678", "D", "Schottky diode 40 V 3 A, SMA: 1 cathode, 2 anode", diode_symbol(true), pk::sma()));
+    v.push(device("SS34", "", "", "D", "Schottky diode 40 V 3 A, SMA: 1 cathode, 2 anode", diode_symbol(true), pk::sma()));
     v.push(device("B5819W", "", "", "D", "Schottky diode 40 V 1 A, SOD-123: 1 cathode, 2 anode", diode_symbol(true), pk::sod123()));
     v.push(device(
         "USBLC6-2SC6",
         "STMicroelectronics",
-        "C7519",
+        "",
         "U",
         "Low-capacitance ESD protection for two USB data lines, SOT-23-6",
         table("1 I/O1 c L\n3 I/O2 c L\n2 GND p B\n5 VBUS p T\n4 I/O2 c R\n6 I/O1 c R"),
@@ -216,7 +216,7 @@ pub fn all() -> Vec<Part> {
     v.push(device(
         "CH340C",
         "WCH (Jiangsu Qinheng)",
-        "C84681",
+        "",
         "U",
         "USB to serial UART bridge, SOIC-16",
         table("5 UD+ b L\n6 UD- b L\n7 XI c L\n8 XO c L\n15 R232 i L\n2 TXD o R\n3 RXD i R\n9 ~CTS i R\n10 ~DSR i R\n11 ~RI i R\n12 ~DCD i R\n13 ~DTR o R\n14 ~RTS o R\n16 VCC p T\n4 V3 p T\n1 GND p B"),
@@ -270,14 +270,14 @@ fn rp2040() -> Part {
         spec += &format!("{n} IOVDD p T\n");
     }
     spec += "23 DVDD p T\n50 DVDD p T\n43 ADC_AVDD p T\n44 VREG_IN p T\n45 VREG_VOUT p T\n48 USB_VDD p T\nEP GND p B\n";
-    device("RP2040", "Raspberry Pi", "C2040", "U", "Dual-core Arm Cortex-M0+ microcontroller, QFN-56 7 x 7 mm (exposed pad is GND)", table(&spec), super::generate::qfn(56, 0.4, 7.0, Some((3.2, 3.2))))
+    device("RP2040", "Raspberry Pi", "", "U", "Dual-core Arm Cortex-M0+ microcontroller, QFN-56 7 x 7 mm (exposed pad is GND)", table(&spec), super::generate::qfn(56, 0.4, 7.0, Some((3.2, 3.2))))
 }
 
 fn atmega328p() -> Part {
     let mut spec = String::from("29 PC6-RESET i L\n23 PC0 b L\n24 PC1 b L\n25 PC2 b L\n26 PC3 b L\n27 PC4-SDA b L\n28 PC5-SCL b L\n19 ADC6 i L\n22 ADC7 i L\n7 PB6-XTAL1 b L\n8 PB7-XTAL2 b L\n");
     spec += "30 PD0-RXD b R\n31 PD1-TXD b R\n32 PD2-INT0 b R\n1 PD3-INT1 b R\n2 PD4 b R\n9 PD5 b R\n10 PD6 b R\n11 PD7 b R\n12 PB0 b R\n13 PB1 b R\n14 PB2-SS b R\n15 PB3-MOSI b R\n16 PB4-MISO b R\n17 PB5-SCK b R\n";
     spec += "4 VCC p T\n6 VCC p T\n18 AVCC p T\n20 AREF i T\n3 GND p B\n5 GND p B\n21 GND p B\n";
-    device("ATMEGA328P-AU", "Microchip", "C14877", "U", "8-bit AVR microcontroller, 32 KB flash, TQFP-32 7 x 7 mm", table(&spec), super::generate::qfp(32, 0.8, 7.0, None, None))
+    device("ATMEGA328P-AU", "Microchip", "", "U", "8-bit AVR microcontroller, 32 KB flash, TQFP-32 7 x 7 mm", table(&spec), super::generate::qfp(32, 0.8, 7.0, None, None))
 }
 
 fn stm32f103c8t6() -> Part {
@@ -291,5 +291,5 @@ fn stm32f103c8t6() -> Part {
         spec += &format!("{n} PA{i} b R\n");
     }
     spec += "1 VBAT p T\n9 VDDA p T\n24 VDD p T\n36 VDD p T\n48 VDD p T\n8 VSSA p B\n23 VSS p B\n35 VSS p B\n47 VSS p B\n";
-    device("STM32F103C8T6", "STMicroelectronics", "C8734", "U", "Arm Cortex-M3 microcontroller, 64 KB flash, LQFP-48 7 x 7 mm", table(&spec), super::generate::qfp(48, 0.5, 7.0, None, None))
+    device("STM32F103C8T6", "STMicroelectronics", "", "U", "Arm Cortex-M3 microcontroller, 64 KB flash, LQFP-48 7 x 7 mm", table(&spec), super::generate::qfp(48, 0.5, 7.0, None, None))
 }

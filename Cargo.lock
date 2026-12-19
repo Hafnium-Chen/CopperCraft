@@ -674,6 +674,7 @@ dependencies = [
  "cf-drc",
  "cf-gerber",
  "cf-model",
+ "cf-outjob",
  "cf-pour",
  "thiserror 2.0.21",
 ]
@@ -716,6 +717,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "zip",
 ]
 
 [[package]]
@@ -949,6 +951,7 @@ dependencies = [
  "cf-model",
  "cf-outjob",
  "cf-parts",
+ "cf-route",
  "cf-vcs",
  "earcutr",
  "eframe",
@@ -956,6 +959,7 @@ dependencies = [
  "fmv-macos-events",
  "image",
  "rfd",
+ "rstar",
  "serde_json",
  "solidcraft-theme",
  "solidcraft-ui-kit",

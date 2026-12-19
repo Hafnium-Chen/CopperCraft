@@ -41,12 +41,33 @@ fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
+thread_local! {
+    /// Laid-out labels by text, size and colour. egui keeps a galley only while the last frame
+    /// used it, so zooming back and forth would lay every label out again at each size step.
+    static GALLEYS: std::cell::RefCell<std::collections::HashMap<(String, u32, Color32), std::sync::Arc<egui::Galley>>> = Default::default();
+}
+
+fn laid_out(p: &egui::Painter, s: &str, px: f32, color: Color32) -> std::sync::Arc<egui::Galley> {
+    GALLEYS.with(|g| {
+        let mut g = g.borrow_mut();
+        // A fresh start now and then bounds the memory; the next frames refill what is on screen.
+        if g.len() > 50_000 {
+            g.clear();
+        }
+        let key = (s.to_string(), px.to_bits(), color);
+        g.entry(key).or_insert_with(|| p.layout_no_wrap(s.to_string(), FontId::proportional(px), color)).clone()
+    })
+}
+
 fn text(p: &egui::Painter, xf: &Xf, at: Point, s: &str, size: Coord, anchor: Align2, angle: f64, color: Color32) {
     let px = xf.len(size);
     if px < 3.0 || s.is_empty() {
         return;
     }
-    let galley = p.layout_no_wrap(s.to_string(), FontId::proportional(px), color);
+    // Font sizes snap to eighth octaves (within 4.5%): egui rasterizes glyphs and lays out text
+    // per size, so a free size would redo every label on every frame of a zoom.
+    let px = 2f32.powf((px.log2() * 8.0).round() / 8.0);
+    let galley = laid_out(p, s, px, color);
     let pos = anchor.anchor_size(xf.p(at), galley.size()).min;
     if angle.rem_euclid(360.0) == 0.0 {
         p.galley(pos, galley, color);
@@ -109,6 +130,9 @@ pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
             sch::Kind::Shape(s) => shape(p, xf, s, &|q| q, ""),
             sch::Kind::Component(c) => component(p, xf, c),
         }
+    }
+    for q in sch::junction_points(sheet) {
+        p.circle_filled(xf.p(q), xf.len(1_016_000).max(2.5), rgb(WIRE));
     }
 }
 
@@ -186,21 +210,14 @@ fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, f: &dyn Fn(Point) -> Point,
 
 fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component) {
     let f = |q: Point| c.placement.apply(q);
-    let vertical = (c.placement.rotation.rem_euclid(180.0) - 90.0).abs() < 1.0;
     for s in &c.symbol.shapes {
-        match s {
-            // A vertical part's designator goes beside it, upright, instead.
-            sch::Shape::Text(t) if vertical && t.text.contains(".Designator") => {
-                let at = c.placement.at + cf_model::geom::pt(2_540_000 + 1_270_000, 0);
-                text(p, xf, at, &t.text.replace(".Designator", &c.designator), t.size.max(1_270_000), Align2::LEFT_BOTTOM, 0.0, rgb(DESIGNATOR));
-            }
-            _ => shape(p, xf, s, &f, &c.designator),
+        // The designator and comment are placed by `sch::component_labels`, clear of the pins.
+        if !matches!(s, sch::Shape::Text(t) if t.text.contains(".Designator")) {
+            shape(p, xf, s, &f, &c.designator);
         }
     }
-    let mut bbox = cf_model::geom::Rect::EMPTY;
     for pin in c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)) {
         let (a, b) = (f(pin.at), f(pin.hot()));
-        bbox.add(a);
         p.line_segment([xf.p(a), xf.p(b)], xf.stroke(254_000, 1.0, rgb(PIN)));
         // Pin number beside the pin line, halfway along: above a horizontal pin, left of a vertical one.
         let mid = Point { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
@@ -211,34 +228,11 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component) {
         }
         pin_name(p, xf, &c.symbol, pin, &c.placement);
     }
-    for sh in &c.symbol.shapes {
-        if let sch::Shape::Rect { a, b, .. } | sch::Shape::Line { a, b, .. } = sh {
-            bbox.add(f(*a));
-            bbox.add(f(*b));
-        }
-    }
-    let base = if bbox.is_empty() { cf_model::geom::Rect::new(c.placement.at, c.placement.at) } else { bbox };
-    let gap = 1_270_000;
-    let has_designator_text = c.symbol.shapes.iter().any(|s| matches!(s, sch::Shape::Text(t) if t.text.contains(".Designator")));
-    let value = cf_model::param(&c.params, "Value");
-    if vertical {
-        // Labels to the right of a vertical part, designator over value.
-        let at = cf_model::geom::pt(base.max.x + gap, base.centre().y);
-        if !has_designator_text {
-            text(p, xf, at, &c.designator, 2_032_000, Align2::LEFT_BOTTOM, 0.0, rgb(DESIGNATOR));
-        }
-        if let Some(v) = value {
-            text(p, xf, at, v, 2_032_000, Align2::LEFT_TOP, 0.0, rgb(LABEL));
-        }
-    } else {
-        if !has_designator_text {
-            let at = cf_model::geom::pt(base.centre().x, base.max.y + gap);
-            text(p, xf, at, &c.designator, 2_032_000, Align2::CENTER_BOTTOM, 0.0, rgb(DESIGNATOR));
-        }
-        if let Some(v) = value {
-            let at = cf_model::geom::pt(base.centre().x, base.min.y - gap);
-            text(p, xf, at, v, 2_032_000, Align2::CENTER_TOP, 0.0, rgb(LABEL));
-        }
+    let (d, v) = sch::component_labels(c);
+    let al = |a: (f64, f64)| Align2([if a.0 < 0.25 { egui::Align::Min } else if a.0 > 0.75 { egui::Align::Max } else { egui::Align::Center }, if a.1 < 0.25 { egui::Align::Max } else if a.1 > 0.75 { egui::Align::Min } else { egui::Align::Center }]);
+    text(p, xf, d.at, &d.text, 2_032_000, al(d.anchor), 0.0, rgb(DESIGNATOR));
+    if let Some(v) = v {
+        text(p, xf, v.at, &v.text, 2_032_000, al(v.anchor), 0.0, rgb(LABEL));
     }
 }
 
@@ -414,17 +408,163 @@ pub fn board_extent(b: &pcb::Board) -> cf_model::geom::Rect {
     r
 }
 
+type Prim = (pcb::Layer, pcb::Kind, Option<pcb::NetId>);
+type Entry = rstar::primitives::GeomWithData<rstar::primitives::Rectangle<[i64; 2]>, usize>;
+
+/// Board-space geometry tessellated once: a polygon's points with its triangles (pours, regions,
+/// the board shape), or with no triangles a polyline (an arc).
+#[derive(Default)]
+pub struct Tess {
+    pts: Vec<Point>,
+    tris: Vec<u32>,
+}
+
+impl Tess {
+    fn polygons<'a>(polys: impl IntoIterator<Item = &'a cf_model::geom::Polygon>) -> Tess {
+        let mut t = Tess::default();
+        for poly in polys {
+            if poly.outline.len() < 3 {
+                continue;
+            }
+            let base = t.pts.len() as u32;
+            let mut flat: Vec<f64> = vec![];
+            let mut starts = vec![];
+            for (i, ring) in std::iter::once(&poly.outline).chain(&poly.holes).enumerate() {
+                if i > 0 {
+                    starts.push(flat.len() / 2);
+                }
+                t.pts.extend_from_slice(ring);
+                flat.extend(ring.iter().flat_map(|q| [q.x as f64, q.y as f64]));
+            }
+            t.tris.extend(earcutr::earcut(&flat, &starts, 2).unwrap_or_default().into_iter().map(|i| base + i as u32));
+        }
+        t
+    }
+
+    fn mesh(&self, xf: &Xf, c: Color32) -> Shape {
+        let vertices = self.pts.iter().map(|q| egui::epaint::Vertex { pos: xf.p(*q), uv: egui::epaint::WHITE_UV, color: c }).collect();
+        Shape::mesh(egui::Mesh { indices: self.tris.clone(), vertices, ..Default::default() })
+    }
+}
+
+/// A board ready to draw: its primitives in board space, footprints included, tessellated, in
+/// an R-tree for culling to the view, and grouped by layer in paint order. Rebuild it when the
+/// board changes ([`BoardCache::update`] with a new key); a frame then only touches what is on
+/// screen.
+#[derive(Default)]
+pub struct BoardCache {
+    key: Option<u64>,
+    prims: Vec<Prim>,
+    tess: Vec<Option<Tess>>,
+    tree: rstar::RTree<Entry>,
+    layers: Vec<(pcb::Layer, Vec<usize>)>,
+    outline: Tess,
+    shown: Vec<bool>,
+}
+
+/// Board-space bounds of a primitive, with its tessellation when it has one.
+fn bounds(k: &pcb::Kind, t: Option<&Tess>) -> cf_model::geom::Rect {
+    use cf_model::geom::Rect;
+    let at = |q: Point, d: Coord| Rect::new(q, q).inflate(d);
+    let of = |pts: &[Point]| pts.iter().copied().collect::<Rect>();
+    match k {
+        pcb::Kind::Track { a, b, width, .. } => Rect::new(*a, *b).inflate(width / 2 + 1),
+        pcb::Kind::Arc { width, .. } => of(t.map_or(&[][..], |t| &t.pts)).inflate(width / 2 + 1),
+        pcb::Kind::Via(v) => at(v.at, v.diameter / 2 + 1),
+        pcb::Kind::Pad(p) => at(p.at, (p.size.x as f64).hypot(p.size.y as f64) as Coord / 2 + 1),
+        pcb::Kind::Fill { a, b, .. } => Rect::new(*a, *b),
+        pcb::Kind::Region { polygon, .. } => of(&polygon.outline),
+        // Text is laid out at draw time; allow its height per character either way.
+        pcb::Kind::Text(t) => at(t.at, t.height * (t.text.chars().count() as Coord + 1)),
+        pcb::Kind::Pour(p) => of(&p.outline).union(t.map_or(Rect::EMPTY, |t| of(&t.pts))),
+    }
+}
+
+impl BoardCache {
+    /// Rebuild from `b` unless it was built with the same `key` (anything that changes when the
+    /// board does, such as the session's edit count).
+    pub fn update(&mut self, key: u64, b: &pcb::Board) {
+        if self.key == Some(key) {
+            return;
+        }
+        self.key = Some(key);
+        self.prims = primitives(b);
+        self.tess = self
+            .prims
+            .iter()
+            .map(|(_, k, _)| match k {
+                pcb::Kind::Arc { arc, .. } => Some(Tess { pts: arc.flatten(2_540), tris: vec![] }),
+                pcb::Kind::Region { polygon, .. } => Some(Tess::polygons([polygon])),
+                pcb::Kind::Pour(p) => Some(Tess::polygons(&p.fill)),
+                _ => None,
+            })
+            .collect();
+        let entries: Vec<Entry> = self
+            .prims
+            .iter()
+            .zip(&self.tess)
+            .enumerate()
+            .filter_map(|(i, ((_, k, _), t))| {
+                let r = bounds(k, t.as_ref());
+                (!r.is_empty()).then(|| Entry::new(rstar::primitives::Rectangle::from_corners([r.min.x, r.min.y], [r.max.x, r.max.y]), i))
+            })
+            .collect();
+        self.tree = rstar::RTree::bulk_load(entries);
+        // Per layer, pours under everything else, otherwise in board order.
+        self.layers.clear();
+        for pours in [true, false] {
+            for (i, (l, k, _)) in self.prims.iter().enumerate() {
+                if matches!(k, pcb::Kind::Pour(_)) != pours {
+                    continue;
+                }
+                match self.layers.iter_mut().find(|x| x.0 == *l) {
+                    Some(x) => x.1.push(i),
+                    None => self.layers.push((*l, vec![i])),
+                }
+            }
+        }
+        let pts = outline_points(b);
+        self.outline = Tess::polygons([&cf_model::geom::Polygon::new(pts)]);
+        if self.outline.tris.is_empty() {
+            self.outline.pts.clear();
+        }
+    }
+}
+
+impl BoardCache {
+    /// The primitives whose bounds meet `view` (board space), in board order; also marks them
+    /// in `shown` for the per-layer passes.
+    fn cull(&mut self, view: cf_model::geom::Rect) -> Vec<usize> {
+        let env = rstar::AABB::from_corners([view.min.x, view.min.y], [view.max.x, view.max.y]);
+        self.shown.clear();
+        self.shown.resize(self.prims.len(), false);
+        let mut out: Vec<usize> = self.tree.locate_in_envelope_intersecting(&env).map(|e| e.data).collect();
+        out.sort_unstable();
+        for &i in &out {
+            self.shown[i] = true;
+        }
+        out
+    }
+}
+
 /// Draw the board, bottom layers first and the active layer on top. With `hl`, that net is
 /// drawn as is and everything else dimmed, as Altium does for a highlighted net.
 pub fn board(p: &egui::Painter, xf: &Xf, b: &pcb::Board, layers: &[LayerLook], active: pcb::Layer, hl: Option<pcb::NetId>) {
-    let outline: Vec<Pos2> = outline_points(b).into_iter().map(|q| xf.p(q)).collect();
-    if outline.len() > 2 {
+    let mut cache = BoardCache::default();
+    cache.update(0, b);
+    board_cached(p, xf, &mut cache, b, layers, active, hl);
+}
+
+/// [`board`] from a cache built from `b`: only primitives inside the painter's clip rectangle
+/// are drawn.
+pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb::Board, layers: &[LayerLook], active: pcb::Layer, hl: Option<pcb::NetId>) {
+    if !cache.outline.pts.is_empty() {
         // The board shape, dark against the darker workspace, as Altium draws it.
-        let mesh = fill_polygon(&outline, rgb(0x000000));
-        p.add(mesh);
-        p.add(Shape::closed_line(outline.clone(), Stroke::new(1.0, rgb(0x5A5A5A))));
+        p.add(cache.outline.mesh(xf, rgb(0x000000)));
+        p.add(Shape::closed_line(cache.outline.pts.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.0, rgb(0x5A5A5A))));
     }
-    let prims = primitives(b);
+    let clip = p.clip_rect();
+    let on_screen = cache.cull([xf.world(clip.left_top()), xf.world(clip.right_bottom())].into_iter().collect());
     let visible = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).is_none_or(|x| x.visible);
     let color = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).map(|x| x.color).unwrap_or(rgb(0xC0C0C0));
     // Paint order: bottom side and inner layers, then top, overlays, then the active layer.
@@ -444,17 +584,16 @@ pub fn board(p: &egui::Painter, xf: &Xf, b: &pcb::Board, layers: &[LayerLook], a
             continue;
         }
         let c = color(l);
-        // Pours under everything else on their layer.
-        for pours in [true, false] {
-            for (_, k, net) in prims.iter().filter(|x| x.0 == l && matches!(x.1, pcb::Kind::Pour(_)) == pours) {
-                prim(p, xf, k, c, fade(hl, *net));
-            }
+        let Some((_, idx)) = cache.layers.iter().find(|x| x.0 == l) else { continue };
+        for &i in idx.iter().filter(|&&i| cache.shown[i]) {
+            let (_, k, net) = &cache.prims[i];
+            prim(p, xf, k, cache.tess[i].as_ref(), c, fade(hl, *net));
         }
     }
     // Holes last, so they read through everything.
     if visible(pcb::Layer::MultiLayer) {
-        for (_, k, _) in &prims {
-            match k {
+        for &i in &on_screen {
+            match &cache.prims[i].1 {
                 pcb::Kind::Via(v) => {
                     p.circle_filled(xf.p(v.at), xf.len(v.hole / 2), rgb(0x404040));
                 }
@@ -465,7 +604,7 @@ pub fn board(p: &egui::Painter, xf: &Xf, b: &pcb::Board, layers: &[LayerLook], a
             }
         }
     }
-    net_labels(p, xf, b, &prims, &visible, hl);
+    net_labels(p, xf, b, on_screen.iter().map(|&i| &cache.prims[i]), &visible, hl);
 }
 
 /// How bright an object on `net` is drawn while `hl` is highlighted.
@@ -475,7 +614,7 @@ fn fade(hl: Option<pcb::NetId>, net: Option<pcb::NetId>) -> f32 {
 
 /// Net names on copper, Altium style: pad number and net inside pads, the net along tracks and
 /// inside vias, each only when it is big enough on screen to read.
-fn net_labels(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: &[(pcb::Layer, pcb::Kind, Option<pcb::NetId>)], visible: &dyn Fn(pcb::Layer) -> bool, hl: Option<pcb::NetId>) {
+fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterator<Item = &'a Prim>, visible: &dyn Fn(pcb::Layer) -> bool, hl: Option<pcb::NetId>) {
     let name = |n: Option<pcb::NetId>| n.and_then(|n| b.net_name(n));
     // Characters of the proportional font are about 0.6 of their height wide.
     let fit = |s: &str, room: f64| room / (s.chars().count().max(1) as f64 * 0.6);
@@ -534,33 +673,7 @@ pub fn upright(angle: f64) -> f64 {
     if a > 90.0 && a <= 270.0 { a - 180.0 } else { a }
 }
 
-fn fill_polygon(pts: &[Pos2], c: Color32) -> Shape {
-    fill_with_holes(pts, &[], c)
-}
-
-/// A filled polygon of any shape, concave or with holes (pour cutouts), by ear clipping.
-fn fill_with_holes(outline: &[Pos2], holes: &[Vec<Pos2>], c: Color32) -> Shape {
-    let mut flat: Vec<f64> = vec![];
-    let mut starts = vec![];
-    let mut all: Vec<Pos2> = vec![];
-    for (i, ring) in std::iter::once(outline).chain(holes.iter().map(|h| h.as_slice())).enumerate() {
-        if i > 0 {
-            starts.push(all.len());
-        }
-        all.extend_from_slice(ring);
-        flat.extend(ring.iter().flat_map(|p| [p.x as f64, p.y as f64]));
-    }
-    let mut mesh = egui::Mesh::default();
-    for p in &all {
-        mesh.colored_vertex(*p, c);
-    }
-    for t in earcutr::earcut(&flat, &starts, 2).unwrap_or_default().chunks_exact(3) {
-        mesh.add_triangle(t[0] as u32, t[1] as u32, t[2] as u32);
-    }
-    Shape::mesh(mesh)
-}
-
-fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, c: Color32, fade: f32) {
+fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color32, fade: f32) {
     let (c, metal) = (c.gamma_multiply(fade), rgb(0xC0C0C0).gamma_multiply(fade));
     match k {
         pcb::Kind::Track { a, b, width, .. } => {
@@ -570,7 +683,11 @@ fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, c: Color32, fade: f32) {
             p.circle_filled(xf.p(*b), w / 2.0, c);
         }
         pcb::Kind::Arc { arc, width, .. } => {
-            p.add(Shape::line(arc.flatten(2_540).into_iter().map(|q| xf.p(q)).collect(), Stroke::new(xf.len(*width).max(1.0), c)));
+            let pts = match tess {
+                Some(t) => t.pts.iter().map(|q| xf.p(*q)).collect(),
+                None => arc.flatten(2_540).into_iter().map(|q| xf.p(q)).collect(),
+            };
+            p.add(Shape::line(pts, Stroke::new(xf.len(*width).max(1.0), c)));
         }
         pcb::Kind::Via(v) => {
             p.circle_filled(xf.p(v.at), xf.len(v.diameter / 2), metal);
@@ -613,23 +730,14 @@ fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, c: Color32, fade: f32) {
             p.rect_filled(egui::Rect::from_two_pos(xf.p(*a), xf.p(*b)), 0.0, c);
         }
         pcb::Kind::Region { polygon, .. } => {
-            let pts: Vec<Pos2> = polygon.outline.iter().map(|q| xf.p(*q)).collect();
-            if pts.len() > 2 {
-                let holes: Vec<Vec<Pos2>> = polygon.holes.iter().map(|h| h.iter().map(|q| xf.p(*q)).collect()).collect();
-                p.add(fill_with_holes(&pts, &holes, c));
-            }
+            p.add(tess.map_or_else(|| Tess::polygons([polygon]).mesh(xf, c), |t| t.mesh(xf, c)));
         }
         pcb::Kind::Text(t) => text(p, xf, t.at, &t.text, t.height, Align2::CENTER_CENTER, upright(t.angle), c),
         pcb::Kind::Pour(pour) => {
             // The poured copper, with its clearance cutouts, a little darker than tracks so the
             // tracks and pads on top still read; then the outline that was drawn, dashed.
-            for poly in &pour.fill {
-                let pts: Vec<Pos2> = poly.outline.iter().map(|q| xf.p(*q)).collect();
-                if pts.len() > 2 {
-                    let holes: Vec<Vec<Pos2>> = poly.holes.iter().map(|h| h.iter().map(|q| xf.p(*q)).collect()).collect();
-                    p.add(fill_with_holes(&pts, &holes, c.gamma_multiply(0.75)));
-                }
-            }
+            let fill = c.gamma_multiply(0.75);
+            p.add(tess.map_or_else(|| Tess::polygons(&pour.fill).mesh(xf, fill), |t| t.mesh(xf, fill)));
             let mut pts: Vec<Pos2> = pour.outline.iter().map(|q| xf.p(*q)).collect();
             if let Some(&first) = pts.first() {
                 pts.push(first);
@@ -735,6 +843,25 @@ pub fn anchors(b: &pcb::Board) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
         }
     }
     out
+}
+
+/// A part's designator or comment text under `q` on a sheet, as `D:U1` or `C:U1`, for dragging it on its own.
+pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> {
+    let hit = |l: &sch::LabelPlace| {
+        let (w, h) = (l.text.chars().count() as f64 * 0.6 * 2_032_000.0, 2_032_000.0);
+        let (x0, y0) = (l.at.x as f64 - l.anchor.0 * w, l.at.y as f64 - l.anchor.1 * h);
+        let t = tol as f64;
+        (q.x as f64) >= x0 - t && (q.x as f64) <= x0 + w + t && (q.y as f64) >= y0 - t && (q.y as f64) <= y0 + h + t
+    };
+    sheet.items.iter().rev().find_map(|i| {
+        let sch::Kind::Component(c) = &i.kind else { return None };
+        let (d, v) = sch::component_labels(c);
+        if hit(&d) {
+            Some(format!("D:{}", c.designator))
+        } else {
+            v.filter(hit).map(|_| format!("C:{}", c.designator))
+        }
+    })
 }
 
 /// The copper under `q` (pads, vias, tracks, arcs): `Some(net)` when there is any, with `net`
@@ -881,7 +1008,7 @@ pub fn footprint_ghost(p: &egui::Painter, xf: &Xf, fp: &pcb::Footprint, pl: &cf_
         if let pcb::Kind::Text(t) = &mut k {
             t.text = t.text.replace(".Designator", designator);
         }
-        prim(p, xf, &k, layer_color(l, 2), 0.6);
+        prim(p, xf, &k, None, layer_color(l, 2), 0.6);
     }
 }
 
@@ -889,6 +1016,23 @@ pub fn footprint_ghost(p: &egui::Painter, xf: &Xf, fp: &pcb::Footprint, pl: &cf_
 mod tests {
     use super::*;
     use cf_model::geom::pt;
+
+    #[test]
+    fn the_board_cache_culls_to_the_view_and_rebuilds_on_a_new_key() {
+        let track = |x: i64| pcb::Item { id: cf_model::Id(x as u64), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(x, 0), b: pt(x + 1_000_000, 0), width: 200_000 } };
+        let mut b = pcb::Board { items: vec![track(0), track(50_000_000)], ..Default::default() };
+        let mut c = BoardCache::default();
+        c.update(1, &b);
+        let near = cf_model::geom::Rect::new(pt(-1_000_000, -1_000_000), pt(2_000_000, 1_000_000));
+        assert_eq!(c.cull(near), vec![0]);
+        assert_eq!(c.cull(near.union(cf_model::geom::Rect::new(pt(50_500_000, 0), pt(50_500_000, 0)))), vec![0, 1]);
+        // The same key keeps the old drawing; a new key (an edit) picks up the change.
+        b.items.push(track(1_500_000));
+        c.update(1, &b);
+        assert_eq!(c.cull(near).len(), 1);
+        c.update(2, &b);
+        assert_eq!(c.cull(near), vec![0, 2]);
+    }
 
     #[test]
     fn copper_under_the_cursor_reports_its_net() {

@@ -11,6 +11,8 @@ use std::path::PathBuf;
 pub struct State {
     /// The Undo History window is open.
     history: bool,
+    /// Help > Getting Started is open.
+    pub guide: bool,
     /// The recent list the Recent Projects menus were last built from.
     menu_built_from: Option<Vec<PathBuf>>,
 }
@@ -87,6 +89,7 @@ impl Shell {
                 self.messages.push("cleared the recent projects".into());
             }
             "edit.undo_history" => self.fm.history = !self.fm.history,
+            "help.getting_started" => self.fm.guide = !self.fm.guide,
             c if is_recent_entry(c) => {
                 let path = c[RECENT.len()..].parse::<usize>().ok().and_then(|i| self.home.recent().get(i).cloned());
                 if let Some(path) = path {
@@ -112,6 +115,9 @@ impl Shell {
             set_recent(&mut self.ui.sch_menus, &recent);
             set_recent(&mut self.ui.pcb_menus, &recent);
             self.fm.menu_built_from = Some(recent);
+        }
+        if self.fm.guide {
+            self.getting_started(ctx);
         }
         if self.fm.history {
             self.undo_history(ctx);

@@ -196,6 +196,10 @@ impl Shell {
                     Err(e) => self.messages.push(format!("edit.copy: {e}")),
                 }
             }
+            "edit.move.move_selection" => {
+                self.opts.plain_move = true;
+                self.messages.push("Move Selection: drag the selection; wires stay where they are (Esc cancels)".into());
+            }
             "edit.paste" => self.paste_tool(),
             "edit.duplicate" => {
                 self.engine("edit.duplicate", json!({}));

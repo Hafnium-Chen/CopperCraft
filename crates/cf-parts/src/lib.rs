@@ -247,13 +247,16 @@ fn chip(name: &str, pitch: f64, pad: (f64, f64), body: (f64, f64), polarised: bo
     items.push(item(3, silk(mms(-inner, by), mms(inner, by))));
     items.push(item(4, silk(mms(-inner, -by), mms(inner, -by))));
     if polarised {
-        // A bar beside pad 1 (the cathode).
-        let x = -(pitch / 2.0 + pad.0 / 2.0 + 0.3);
+        // A bar beside pad 1 (the cathode), far enough out that clipping keeps it.
+        let clear = (tidy::MASK_EXPANSION + tidy::SILK_TO_MASK + SILK / 2 + 50_000) as f64 / 1e6;
+        let x = -(pitch / 2.0 + pad.0 / 2.0 + clear);
         items.push(item(5, silk(mms(x, pad.1 / 2.0), mms(x, -pad.1 / 2.0))));
     }
     items.push(item(6, designator(mms(0.0, by + 0.9))));
     let _ = bx;
-    Footprint { name: name.into(), description: String::new(), items, bodies: vec![] }
+    let mut f = Footprint { name: name.into(), description: String::new(), items, bodies: vec![] };
+    tidy::finish_footprint(&mut f);
+    f
 }
 
 fn two_pin_symbol(shapes: Vec<Shape>, names: [&str; 2], numbers: [&str; 2], half: f64) -> Symbol {
@@ -370,7 +373,6 @@ mod tests {
         let lib = Library::default();
         let part = lib.get("USB-C-16P").unwrap();
         assert_eq!(part.mpn, "TYPE-C-31-M-12");
-        assert_eq!(part.param("LCSC"), Some("C165948"));
         let got = pads("USB-C-16P");
         let contacts: Vec<_> = got.iter().take(12).collect();
         let want = [("GND", -3.25, 0.6), ("VBUS", -2.45, 0.6), ("SBU2", -1.75, 0.3), ("CC1", -1.25, 0.3), ("D-", -0.75, 0.3), ("D+", -0.25, 0.3), ("D-", 0.25, 0.3), ("D+", 0.75, 0.3), ("SBU1", 1.25, 0.3), ("CC2", 1.75, 0.3), ("VBUS", 2.45, 0.6), ("GND", 3.25, 0.6)];
@@ -514,7 +516,7 @@ mod tests {
         assert_eq!((pin("CH340C", "2"), pin("CH340C", "3"), pin("CH340C", "16")), ("TXD".into(), "RXD".into(), "VCC".into()));
         assert_eq!((pin("W25Q16JVSNIQ", "1"), pin("W25Q16JVSNIQ", "8")), ("~CS".into(), "VCC".into()));
         assert_eq!((pin("USBLC6-2SC6", "2"), pin("USBLC6-2SC6", "5")), ("GND".into(), "VBUS".into()));
-        assert_eq!(lib.get("RP2040").unwrap().param("LCSC"), Some("C2040"));
+        assert!(lib.parts.iter().all(|p| p.param("LCSC").is_none()), "LCSC numbers come only from a real lookup");
         // Typed pins: supplies are power, the clock input an input.
         let rp = lib.get("RP2040").unwrap();
         assert_eq!(rp.symbol.pins.iter().find(|p| p.number == "1").unwrap().electrical, cf_model::sch::PinType::Power);
@@ -548,6 +550,50 @@ mod tests {
             v.as_object_mut().unwrap().remove(k);
         }
         assert_eq!(Part::parse(&v.to_string()).unwrap().trust(), Trust::Unverified);
+    }
+
+    /// Pin numbers and pin names are drawn as text next to the pins; no two of either may overlap on a symbol.
+    #[test]
+    fn symbol_labels_do_not_overlap() {
+        type Box_ = (f64, f64, f64, f64);
+        let hit = |a: &Box_, b: &Box_| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
+        for p in &Library::default().parts {
+            let (mut numbers, mut names): (Vec<(String, Box_)>, Vec<(String, Box_)>) = (vec![], vec![]);
+            for pin in &p.symbol.pins {
+                let (body, hot) = (pin.at, pin.hot());
+                let mm = |c: Coord| c as f64 / 1e6;
+                // Pin numbers: flat text 1.524 mm high centred above the middle of the pin (as cf-mcp draws it).
+                let (mx, my) = (mm((body.x + hot.x) / 2), mm((body.y + hot.y) / 2));
+                let w = pin.number.chars().count() as f64 * 0.6 * 1.524;
+                numbers.push((pin.number.clone(), (mx - w / 2.0, my + 0.254, mx + w / 2.0, my + 0.254 + 1.524)));
+                if let Some(l) = cf_model::sch::pin_label(&p.symbol, pin, &Default::default()) {
+                    let len = l.text.chars().count() as f64 * 0.6 * 1.27;
+                    let (x, y) = (mm(l.at.x), mm(l.at.y));
+                    let up = l.anchor.0 == 0.0;
+                    names.push((l.text.clone(), if l.angle == 0.0 {
+                        let (x0, x1) = if up { (x, x + len) } else { (x - len, x) };
+                        (x0, y - 0.635, x1, y + 0.635)
+                    } else {
+                        let (y0, y1) = if up { (y, y + len) } else { (y - len, y) };
+                        (x - 0.635, y0, x + 0.635, y1)
+                    }));
+                }
+            }
+            for (what, list) in [("number", &numbers), ("name", &names)] {
+                for (i, a) in list.iter().enumerate() {
+                    for b in &list[i + 1..] {
+                        assert!(!hit(&a.1, &b.1), "{}: pin {what}s {} and {} overlap", p.id, a.0, b.0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_footprint_has_a_courtyard() {
+        for p in &Library::default().parts {
+            assert!(p.footprint.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Track { layer, .. } if *layer == pcb::Layer::COURTYARD)), "{} has no courtyard", p.id);
+        }
     }
 
     #[test]

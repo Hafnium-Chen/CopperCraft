@@ -4,7 +4,7 @@ Coppercraft is a schematic and PCB editor written in Rust, built so that people 
 
 - **For people:** a modern desktop editor that works the way Altium users expect: the same menus, panels and shortcut chords (`P,W` places a wire, `P,T` routes, `D,U` updates the PCB), with our own look.
 - **For agents:** every action in the app is a named command with JSON parameters. The CLI and the MCP server run the same commands headless, so an agent can build a board from a written spec, check it, and produce fab files without ever opening a window.
-- **For teams:** every design file is plain text with one object per line, so projects live in git, diff cleanly and merge. Revisions, diffs and merges are being built into the app.
+- **For teams:** every design file is plain text with one object per line, so projects live in git, diff cleanly and merge. Every save can be a revision; the app compares any two and git merges them object by object.
 
 Coppercraft opens Altium Designer files (SchDoc, PcbDoc, SchLib), exports KiCad projects, and writes Gerber X2, Excellon drill, BOM and pick-and-place files.
 
@@ -41,10 +41,17 @@ The MCP server exposes every command as a tool, plus `screenshot` (a PNG of any 
 ## The desktop app
 
 ```sh
-cargo run --release -p coppercraft -- examples/led-board/design.json
+cargo run --release -p coppercraft
 ```
 
-Projects panel on the left, Components and Properties on the right, Messages at the bottom, layer tabs under the board, and an Active Bar over the canvas. Right-drag pans, the wheel zooms. Place parts from the Components panel, draw wires with `P,W`, route with `P,T`, run DRC, and run the Output Job.
+The Home page opens an example board or starts a new project. **Help > Getting Started** walks through a whole board, naming the menu and keys for each step:
+
+1. **File > New > Project** (`F,N,P`), then place parts with **Place > Part** (`P,P`) and wire them with **Place > Wire** (`P,W`).
+2. **Design > Update PCB Document** (`D,U`) puts the footprints beside the board.
+3. On the board tab: **Design > Board Shape > Define from Rectangle**, drag the parts inside, route with **Route > Interactive Routing** (`P,T`) and pour copper with **Place > Polygon Pour** (`P,G`).
+4. **Tools > Design Rule Check** (`T,D,R`), then **File > Fabrication Outputs > Gerber Files** writes the fab zip, BOM and pick and place into `Project Outputs`.
+
+Right-drag pans and the wheel zooms. Ctrl+Z undoes and **Edit > Undo History** lists every step. **Project > Show Differences** shows what changed since the last revision.
 
 ## Files
 
@@ -55,7 +62,6 @@ One text file per thing, named like their Altium counterparts:
 | `.ccprj` | project: documents, variants, parameters | `.PrjPcb` |
 | `.ccsch` | schematic sheet | `.SchDoc` |
 | `.ccpcb` | board | `.PcbDoc` |
-| `.ccschlib` / `.ccpcblib` | shared symbols / footprints | `.SchLib` / `.PcbLib` |
 | `.ccpart` | one component: MPN, parameters, symbol, footprint | (no equivalent) |
 | `.ccoutjob` | output job: Gerber, drill, BOM, pick-and-place | `.OutJob` |
 | `.ccrules` | design rules | `.RUL` |
@@ -89,11 +95,9 @@ The GUI uses the open-source UI crates from [SolidCraft](https://github.com/tang
 
 ## Status
 
-Working: from-scratch schematic and PCB through commands or the app, netlists, update PCB from schematic, interactive placement and routing, DRC, Gerber/drill/BOM/pick-and-place output jobs, Altium file reading (byte-identical round trip of the records), KiCad export.
+Working: from-scratch schematic and PCB through commands or the app, netlists, update PCB from schematic, interactive placement and routing, copper pour, DRC, Gerber/drill/BOM/pick-and-place output jobs, text project files, git revisions with visual compare and merge, autosave and crash recovery, Altium file reading, KiCad export, the MCP server.
 
-In progress: text project files, design rules, copper pour, dragging with connected tracks, MCP server.
-
-Next: git revisions in the app, agent skills and a fab-readiness check, Altium import into the model, push-and-shove routing, symbol and footprint editors, Altium write-back, 3D.
+Next: push-and-shove routing, symbol and footprint editors, Altium write-back, 3D.
 
 ## License
 

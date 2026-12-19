@@ -3,10 +3,10 @@
 //! Every change is an engine command.
 
 use super::Shell;
-use super::tools::{Click, Tool, len, snap, tidy, xy};
+use super::tools::{Click, Tool, len, snap, xy};
 use crate::view;
 use cf_engine::Sel;
-use cf_model::geom::Point;
+use cf_model::geom::{Coord, Point};
 use cf_model::pcb;
 use egui::{Align2, Color32, FontId, Shape, Stroke};
 use serde_json::json;
@@ -14,16 +14,7 @@ use serde_json::json;
 const SHAPE: Color32 = Color32::from_rgb(0xFF, 0xD0, 0x40);
 
 /// Routing corner styles, cycled with Shift+Space.
-pub const CORNERS: [&str; 3] = ["45 degree", "90 degree", "Any angle"];
-
-/// The points after `a` of a track to `b` in corner style `corner` (an index into CORNERS).
-pub fn corner_path(corner: u8, a: Point, b: Point) -> Vec<Point> {
-    match corner {
-        1 => super::tools::l_path(a, b),
-        2 => vec![b],
-        _ => super::tools::path45(a, b),
-    }
-}
+pub const CORNERS: [&str; 4] = ["45 degree", "90 degree", "45 degree with arc", "Any angle"];
 
 impl Shell {
     /// Start a board tool from a menu or key. False for any other command.
@@ -114,7 +105,7 @@ impl Shell {
         }
     }
 
-    fn copper_count(&self) -> usize {
+    pub(super) fn copper_count(&self) -> usize {
         self.board_index().and_then(|b| self.session.project.boards.get(b)).map_or(2, |b| b.stack.copper_count().max(2))
     }
 
@@ -129,8 +120,8 @@ impl Shell {
             Tool::Shape { points, rect: true } => {
                 if let Some(&a) = points.first() {
                     p.rect_stroke(egui::Rect::from_two_pos(xf.p(a), c), 0.0, Stroke::new(1.5, SHAPE), egui::StrokeKind::Middle);
-                    let (w, h) = ((at.x - a.x).abs() as f64 / 1e6, (at.y - a.y).abs() as f64 / 1e6);
-                    p.text(c + egui::vec2(10.0, 10.0), Align2::LEFT_TOP, format!("{w:.2} x {h:.2} mm"), FontId::proportional(12.0), SHAPE);
+                    let size = |v: Coord| super::panels::len_text(v.abs(), self.units_mm);
+                    p.text(c + egui::vec2(10.0, 10.0), Align2::LEFT_TOP, format!("{} x {}", size(at.x - a.x), size(at.y - a.y)), FontId::proportional(12.0), SHAPE);
                 }
                 cross(SHAPE);
             }
@@ -248,9 +239,15 @@ impl Shell {
             ("edit.cycle_corner_mode", Tool::Route { .. }) => {
                 self.opts.corner = (self.opts.corner + 1) % CORNERS.len() as u8;
                 self.messages.push(format!("Corner mode: {}", CORNERS[self.opts.corner as usize]));
+                self.live_restyle();
             }
+            ("pcb.route.cycle_conflict_mode", _) if board.is_some() => self.cycle_route_mode(),
+            ("place.backspace", Tool::Route { points, .. }) if !points.is_empty() => self.live_back(),
             ("pcb.layer.next_signal", Tool::Route { points, .. }) if !points.is_empty() => self.route_layer_switch(),
-            ("edit.properties", tool) if *tool != Tool::Select => self.show_panel("view.panel.properties"),
+            ("edit.properties", tool) if *tool != Tool::Select => {
+                self.opts.focus = true;
+                self.show_panel("view.panel.properties");
+            }
             ("place.backspace", Tool::Shape { points, .. } | Tool::Pour { points }) => {
                 points.pop();
             }
@@ -277,36 +274,6 @@ impl Shell {
             _ => return false,
         }
         true
-    }
-
-    /// `*` while routing: finish this layer's track, drop a via and carry on on the other side.
-    pub(super) fn route_layer_switch(&mut self) {
-        let (Tool::Route { points, net, layer }, Some(board)) = (self.tool.clone(), self.board_index()) else { return };
-        let Some(&last) = points.last() else { return };
-        let n = self.copper_count() as u8;
-        let next = if layer + 1 >= n { 0 } else if n == 2 { 1 } else { layer + 1 };
-        let pts = tidy(&points);
-        if pts.len() >= 2 {
-            self.engine("pcb.place.line", json!({"board": board, "layer": layer, "points": xy(&pts), "width": self.opts.width, "net": net}));
-        }
-        self.engine("pcb.place.via", json!({"board": board, "at": [last.x, last.y], "diameter": self.opts.via_diameter, "hole": self.opts.via_hole, "net": net}));
-        self.tool = Tool::Route { points: vec![last], net, layer: next };
-        if let Some(i) = self.layers.iter().position(|l| l.id == pcb::Layer::Copper(next)) {
-            self.active_layer = i;
-        }
-    }
-
-    /// The width a new route starts with: the last one typed in, else the Width rule's preferred width.
-    pub(super) fn route_width(&mut self) {
-        if self.opts.width_set {
-            return;
-        }
-        let Some(b) = self.board_index().and_then(|b| self.session.project.boards.get(b)) else { return };
-        let mut rules: Vec<&pcb::Rule> = b.rules.iter().filter(|r| r.enabled() && r.kind() == pcb::RuleKind::Width).collect();
-        rules.sort_by_key(|r| r.priority());
-        if let Some(w) = rules.first().and_then(|r| r.length("PREFEREDWIDTH")) {
-            self.opts.width = format!("{}mm", (w.0 as f64 / 1e3).round() / 1e3);
-        }
     }
 }
 

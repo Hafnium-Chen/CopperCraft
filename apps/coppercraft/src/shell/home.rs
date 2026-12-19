@@ -90,6 +90,7 @@ enum Act {
     Import,
     Example(usize),
     Recent(PathBuf),
+    Guide,
 }
 
 impl Shell {
@@ -156,6 +157,7 @@ impl Shell {
                 Ok(s) => self.np_use(s, format!("opened the {} example (File > Save Project As to keep a copy)", EXAMPLES[i].0)),
                 Err(e) => self.home.error = Some(format!("The {} example did not build: {e}", EXAMPLES[i].0)),
             },
+            Some(Act::Guide) => self.dispatch("help.getting_started"),
             Some(Act::Recent(path)) => {
                 self.open(&path);
                 if self.home.active {
@@ -239,6 +241,9 @@ impl Shell {
                     shortcut_row(ui, keys, what);
                 }
                 shortcut_row(ui, &["File", "Fabrication Outputs"], "Gerber and drill files for the fab");
+                if ui.link("Step-by-step guide: Help > Getting Started").clicked() {
+                    act = Some(Act::Guide);
+                }
             });
         });
         ui.add_space(40.0);
@@ -295,7 +300,7 @@ fn recent_row(ui: &mut egui::Ui, path: &Path) -> bool {
 }
 
 /// Key caps for a chord, or a menu path, then what it does.
-fn shortcut_row(ui: &mut egui::Ui, keys: &[&str], what: &str) {
+pub(super) fn shortcut_row(ui: &mut egui::Ui, keys: &[&str], what: &str) {
     let t = solidcraft_theme::Tokens::get();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;

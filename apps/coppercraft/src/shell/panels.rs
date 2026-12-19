@@ -3,6 +3,7 @@
 //! project; anything that changes the design runs an engine command.
 
 mod board;
+pub(super) use board::layer_looks;
 mod files;
 mod objects;
 mod project;
@@ -26,11 +27,18 @@ pub struct Show {
     pub pours: bool,
     pub fills: bool,
     pub rats: bool,
+    /// Draw layers other than the current one at [`DIM`] strength.
+    pub dim: bool,
+    /// Single layer mode (Shift+S): only the current layer and the multi-layer pads.
+    pub single: bool,
 }
+
+/// How strongly inactive layers are drawn while "Dim inactive layers" is on.
+pub const DIM: f32 = 0.4;
 
 impl Default for Show {
     fn default() -> Self {
-        Self { tracks: true, vias: true, pads: true, text: true, pours: true, fills: true, rats: true }
+        Self { tracks: true, vias: true, pads: true, text: true, pours: true, fills: true, rats: true, dim: true, single: false }
     }
 }
 
@@ -77,6 +85,8 @@ pub struct State {
     bom_flat: bool,
     /// Dev hook commands to run after the clicks.
     later: Vec<String>,
+    /// The panel at the front of the bottom dock last frame, to size the dock when it changes.
+    bottom_last: Option<String>,
 }
 
 type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), cf_model::file::DocNames);
@@ -216,6 +226,30 @@ impl Shell {
                 p if p.starts_with("after:") => self.pn.later.push(p[6..].to_string()),
                 p => self.show_panel(p),
             }
+        }
+    }
+
+    /// The height to open the bottom dock at, for the one frame a panel comes to its front: enough
+    /// for the panel's content (BOM lines, messages), within limits. None keeps the size the user set.
+    pub(in crate::shell) fn pn_bottom_size(&mut self) -> Option<f32> {
+        let shown = match &self.dock_tab[2] {
+            Some(t) if self.open_panels.contains(t) => Some(t.clone()),
+            _ => self.open_panels.iter().find(|p| self.panel_dock(p) == 2).cloned(),
+        };
+        if shown == self.pn.bottom_last {
+            return None;
+        }
+        self.pn.bottom_last = shown.clone();
+        // Dock tab strip, panel header and a margin, then about 20 points per line.
+        let lines = |n: usize, extra: usize, max: f32| Some((((n + extra) as f32) * 20.0 + 48.0).clamp(160.0, max));
+        match shown.as_deref()? {
+            "view.panel.bill_of_materials" => {
+                let parts = self.pn_board().and_then(|b| self.session.project.boards.get(b)).map_or(0, |b| b.components.len());
+                lines(parts, 5, 420.0)
+            }
+            "view.panel.messages" => lines(self.messages.len(), 1, 320.0),
+            "view.panel.storage_manager" | "view.panel.output_jobs" | "view.panel.differences" => Some(320.0),
+            _ => None,
         }
     }
 

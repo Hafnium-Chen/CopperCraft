@@ -365,6 +365,8 @@ Window
   Next Document                                 window.next_document
   Previous Document                             window.previous_document
 Help
+  Getting Started...                            help.getting_started
+  ---
   Altium Help                                   help.altium_help
   Shortcut Keys                                 help.shortcut_keys
   Keyboard Shortcuts...                         help.keyboard_shortcuts

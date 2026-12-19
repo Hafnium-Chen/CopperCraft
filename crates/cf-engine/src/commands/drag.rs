@@ -344,8 +344,57 @@ mod tests {
         assert_eq!(points.as_slice(), [p2, pt(far.x, p2.y), far]);
     }
 
+    /// Every wire leg is horizontal or vertical.
+    fn square(s: &Session) -> bool {
+        s.project.sheets[0].items.iter().all(|i| match &i.kind {
+            sch::Kind::Wire { points } => points.windows(2).all(|w| w[0].x == w[1].x || w[0].y == w[1].y),
+            _ => true,
+        })
+    }
+
+    #[test]
+    fn diagonal_drag_keeps_wires_square_and_a_plain_move_breaks_them() {
+        for (cmd, follows) in [("sch.drag", true), ("edit.move", false)] {
+            let mut s = Session::default();
+            s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+            let a = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+            s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "1000mil"], "designator": "R2"})).unwrap();
+            s.run("sch.connect", json!({"from": "R1.2", "to": "R2.1"})).unwrap();
+            s.run("sch.connect", json!({"from": "R1.1", "to": [pt(0, 0).x + 5_080_000, 40_000_000]})).unwrap();
+            let before = s.project.sheets[0].items.iter().filter_map(|i| if let sch::Kind::Wire { points } = &i.kind { Some(points.clone()) } else { None }).collect::<Vec<_>>();
+            s.run(cmd, json!({"items": [{"in": "sheet", "sheet": 0, "id": a["id"]}], "dx": "150mil", "dy": "250mil"})).unwrap();
+            let after = s.project.sheets[0].items.iter().filter_map(|i| if let sch::Kind::Wire { points } = &i.kind { Some(points.clone()) } else { None }).collect::<Vec<_>>();
+            if follows {
+                assert!(square(&s), "{cmd}: wires stay square: {after:?}");
+                assert_ne!(before, after, "{cmd}: wires follow the part");
+                let nl = s.run("design.netlist", json!({})).unwrap();
+                assert!(nl["nets"].as_array().unwrap().iter().any(|n| n["pins"].as_array().unwrap().len() == 2), "R1.2 and R2.1 stay joined");
+            } else {
+                assert_eq!(before, after, "{cmd}: wires stay where they were (the connection breaks)");
+                let nl = s.run("design.netlist", json!({})).unwrap();
+                assert!(nl["nets"].as_array().unwrap().iter().all(|n| n["pins"].as_array().unwrap().len() < 2), "the move breaks the connection");
+            }
+        }
+    }
+
     #[test]
     fn tidy_drops_repeats_and_straight_middles() {
         assert_eq!(tidy(&[pt(0, 0), pt(0, 0), pt(5, 0), pt(10, 0), pt(10, 5)]), vec![pt(0, 0), pt(10, 0), pt(10, 5)]);
+    }
+
+    #[test]
+    fn junction_dots_follow_the_wires() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["2000mil", "1000mil"]]})).unwrap();
+        assert!(sch::junction_points(&s.project.sheets[0]).is_empty(), "a lone wire has no dot");
+        let b = s.run("sch.place.wire", json!({"sheet": 0, "points": [["1500mil", "1000mil"], ["1500mil", "1500mil"]]})).unwrap();
+        assert_eq!(sch::junction_points(&s.project.sheets[0]).len(), 1, "a branch off a wire's side gets a dot");
+        let c = s.run("sch.place.wire", json!({"sheet": 0, "points": [["1500mil", "1000mil"], ["1500mil", "500mil"]]})).unwrap();
+        assert_eq!(sch::junction_points(&s.project.sheets[0]).len(), 1, "still one dot with branches both sides");
+        s.run("edit.delete", json!({"items": [{"in": "sheet", "sheet": 0, "id": b["id"]}]})).unwrap();
+        assert_eq!(sch::junction_points(&s.project.sheets[0]).len(), 1, "the remaining branch is still a tee");
+        s.run("edit.delete", json!({"items": [{"in": "sheet", "sheet": 0, "id": c["id"]}]})).unwrap();
+        assert!(sch::junction_points(&s.project.sheets[0]).is_empty(), "no branches, no dot");
     }
 }

@@ -129,3 +129,31 @@ fn schematic_netlist_matches_the_board() {
         assert_eq!(ok, pins.len(), "every PCB pin must be on its schematic net");
     }
 }
+
+/// Every variant's BOM and pick-and-place leave out exactly the designators the variant marks
+/// not fitted (Altium's default: not-fitted parts are excluded), and nothing else.
+#[test]
+fn variant_bom_drops_exactly_the_not_fitted_parts() {
+    for prj in projects() {
+        let p = cf_altium_import::import(&prj).expect("import").project;
+        let Some(b) = p.boards.first() else { continue };
+        let s = cf_outjob::BomSettings { columns: vec!["Designator".into()], group: false, ..Default::default() };
+        let designators = |variant: Option<&str>| -> std::collections::BTreeSet<String> {
+            let mut w = vec![];
+            let bom: std::collections::BTreeSet<String> = cf_outjob::bom_table(&p, b, variant, &s, &mut w).1.into_iter().map(|r| r[0].clone()).collect();
+            let pnp: std::collections::BTreeSet<String> = cf_outjob::pnp_table(&p, b, variant, &cf_outjob::PnpSettings::default(), &mut w).1.into_iter().map(|r| r[0].clone()).collect();
+            assert_eq!(bom, pnp, "BOM and pick-and-place list the same parts");
+            bom
+        };
+        let base = designators(None);
+        for (i, v) in p.variants.iter().enumerate() {
+            let fitted = designators(Some(&v.name));
+            let dropped: std::collections::BTreeSet<String> = base.difference(&fitted).cloned().collect();
+            let dnp: std::collections::BTreeSet<String> = v.not_fitted.iter().cloned().collect();
+            let ok = dropped == dnp && fitted.is_subset(&base);
+            println!("variant {i}: base {} fitted {} not fitted {} dropped {} {}", base.len(), fitted.len(), dnp.len(), dropped.len(), if ok { "pass" } else { "FAIL" });
+            assert!(ok);
+        }
+        println!("variants {} all pass", p.variants.len());
+    }
+}

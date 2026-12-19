@@ -338,6 +338,11 @@ impl RuleSet {
                 }),
                 RuleValues::SolderMaskExpansion(_) => RuleValues::SolderMaskExpansion(Expansion { expansion: Some(mm(0.05)) }),
                 RuleValues::PasteMaskExpansion(_) => RuleValues::PasteMaskExpansion(Expansion { expansion: Some(Length::ZERO) }),
+                // Fabs print silk 0.15 mm from a mask opening; cf-parts' tidy clips footprints to match.
+                RuleValues::SilkToSolderMaskClearance(mut v) => {
+                    v.gap = Some(mm(0.15));
+                    RuleValues::SilkToSolderMaskClearance(v)
+                }
                 _ => continue,
             };
             r.set_values(&v);

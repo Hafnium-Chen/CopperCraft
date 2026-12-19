@@ -15,6 +15,7 @@ thiserror.workspace = true
 cf-connect = { path = "../cf-connect" }
 cf-drc = { path = "../cf-drc" }
 cf-gerber = { path = "../cf-gerber" }
+cf-outjob = { path = "../cf-outjob" }
 
 [lints]
 workspace = true

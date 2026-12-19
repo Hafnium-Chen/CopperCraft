@@ -453,6 +453,7 @@ Route
     Fan Out Power Plane                         pcb.route.fanout.fan_out_power_plane
     Fan Out Differential Pair                   pcb.route.fanout.fan_out_differential_pair
   Interactive Routing Settings...               pcb.route.interactive_routing_settings
+  Cycle Conflict Mode                           pcb.route.cycle_conflict_mode
   Unroute
     All                                         pcb.route.unroute.all
     Net                                         pcb.route.unroute.net
@@ -502,6 +503,8 @@ Window
   Next Document                                 window.next_document
   Previous Document                             window.previous_document
 Help
+  Getting Started...                            help.getting_started
+  ---
   Altium Help                                   help.altium_help
   Shortcut Keys                                 help.shortcut_keys
   Keyboard Shortcuts...                         help.keyboard_shortcuts

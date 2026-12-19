@@ -5,7 +5,7 @@
 //! `@x,y` moves the cursor only (for previews), `k:Esc` presses a key, `drag:x,y>x,y` drags with
 //! the select tool and `hold:x,y>x,y` stops before the release (to show the live drag), `c:x,y`
 //! Ctrl+clicks (net highlight), `view:x,y,zoom` centres the view (zoom in px per mil) and
-//! `cmd:<id>` runs a menu command by id, `part:<id>` picks a part as the Components panel does, `doc:N` switches tab, `save:<path>` saves the project there, `eco:validate`, `eco:execute` and `eco:close` press the change order's buttons. `COPPERCRAFT_WIZARD=params.json` opens Design > Make Part
+//! `cmd:<id>` runs a menu command by id, `part:<id>` picks a part as the Components panel does, `doc:N` switches tab, `net:<name>` names the power port or net label being placed (its dropdown), `save:<path>` saves the project there, `eco:validate`, `eco:execute` and `eco:close` press the change order's buttons. `COPPERCRAFT_WIZARD=params.json` opens Design > Make Part
 //! filled from library.create_part params (an array makes them in turn) and the click
 //! `wizard:create` presses Create. `COPPERCRAFT_FPS=N` opens the first board, pans and zooms it
 //! for N frames, prints frame and canvas times (ms: mean, p50, p95, max) to stderr and exits.
@@ -94,6 +94,8 @@ impl Shell {
                 self.pick_part(id.trim().to_string());
             } else if let Some(n) = c.strip_prefix("doc:").and_then(|n| n.trim().parse::<usize>().ok()).filter(|n| *n < self.docs.len()) {
                 self.active = n;
+            } else if let Some(n) = c.strip_prefix("net:") {
+                self.pick_net(n.trim());
             } else if let Some(id) = c.strip_prefix("cmd:") {
                 self.dispatch(id.trim());
             } else if let Some(v) = c.strip_prefix("view:") {
@@ -116,7 +118,7 @@ impl Shell {
     /// One frame of a COPPERCRAFT_FPS run: from frame 5, pan in a circle while zooming in and out
     /// about the fitted view.
     fn fps_frame(&mut self, ctx: &egui::Context) {
-        let Some(f) = self.dev.fps.as_mut() else { return };
+        let Some(f) = self.dev.fps.as_mut().filter(|f| f.left > 0) else { return };
         ctx.request_repaint();
         self.dev.frame += 1;
         if self.dev.frame == 2 {

@@ -166,20 +166,6 @@ impl Shell {
                 }
             });
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                heading(ui, "Changed files", Some(g.changes.len()));
-                if g.unsaved {
-                    ui.weak("The design has edits not yet saved (Commit saves them)");
-                }
-                if g.changes.is_empty() {
-                    ui.weak("Nothing changed since the last revision");
-                }
-                for (status, path) in &g.changes {
-                    ui.horizontal(|ui| {
-                        ui.weak(status);
-                        ui.monospace(path);
-                    });
-                }
-                ui.add_space(6.0);
                 heading(ui, "History", Some(g.log.len()));
                 let last = g.log.len().saturating_sub(1);
                 for (i, r) in g.log.iter().enumerate() {
@@ -220,6 +206,20 @@ impl Shell {
                             }
                         }
                     }
+                }
+                ui.add_space(6.0);
+                heading(ui, "Changed files", Some(g.changes.len()));
+                if g.unsaved {
+                    ui.weak("The design has edits not yet saved (Commit saves them)");
+                }
+                if g.changes.is_empty() {
+                    ui.weak("Nothing changed since the last revision");
+                }
+                for (status, path) in &g.changes {
+                    ui.horizontal(|ui| {
+                        ui.weak(status);
+                        ui.monospace(path);
+                    });
                 }
             });
         }

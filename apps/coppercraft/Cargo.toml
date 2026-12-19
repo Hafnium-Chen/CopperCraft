@@ -19,11 +19,13 @@ cf-model = { path = "../../crates/cf-model" }
 cf-engine = { path = "../../crates/cf-engine" }
 cf-parts = { path = "../../crates/cf-parts" }
 cf-drc = { path = "../../crates/cf-drc" }
+cf-route = { path = "../../crates/cf-route" }
 cf-outjob = { path = "../../crates/cf-outjob" }
 cf-vcs = { path = "../../crates/cf-vcs" }
 serde_json.workspace = true
 rfd = "0.15"
 earcutr = "0.4"
+rstar = "0.12"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 # Files that Finder, Open With and the Dock ask the app to open. Keeps the unsafe Objective-C

@@ -46,7 +46,7 @@ impl Default for State {
 /// A port just long enough for its name (about 70 mil a character at the 100 mil text size, plus
 /// the ends), at least 400 mil, rounded up to 100 mil so its far end lands on the grid.
 fn port_width(name: &str) -> Coord {
-    ((name.chars().count() as Coord * 70 + 200).div_ceil(100) * 100).max(400) * MIL
+    ((name.chars().count() as Coord * 70 + 299) / 100 * 100).max(400) * MIL
 }
 
 /// "SIG1" -> "SIG2", "D" -> "D1": the next name after one is placed, as Altium increments them.

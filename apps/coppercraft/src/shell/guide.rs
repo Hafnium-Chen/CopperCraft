@@ -1,0 +1,96 @@
+//! Help > Getting Started: the steps from an empty project to fab files. Each step names a command;
+//! its menu path and keys are looked up in the menus and keymap, so the guide cannot drift from them.
+
+use super::{Shell, outline};
+use cf_keymap::Context;
+use eframe::egui;
+
+/// (title, command, editor, what to do)
+const STEPS: [(&str, &str, Context, &str); 11] = [
+    ("Start a project", "app.new.project", Context::Schematic, "Give it a name and click Create. You get a folder with a schematic and a board, and every save is kept as a revision."),
+    ("Place parts", "sch.place.part", Context::Schematic, "Pick a part in the Components panel, then click on the sheet to drop it. Space rotates it, Esc stops placing."),
+    ("Wire them up", "sch.place.wire", Context::Schematic, "Click a pin, click once at each corner, and finish on the other pin. Right-click or Esc ends the wire."),
+    ("Send the design to the board", "sch.design.update_pcb", Context::Schematic, "The footprints land beside the board, joined by thin lines (the ratsnest) that show what must connect."),
+    ("Draw the board shape", "pcb.design.board_shape.define_from_rectangle", Context::Pcb, "Open the board tab, then click two opposite corners. This outline is the board the fab cuts out."),
+    ("Place the parts on the board", "edit.rotate", Context::Pcb, "Drag each part inside the outline. To turn one, select it and use Rotate Selection. Short ratsnest lines make routing easier."),
+    ("Route the tracks", "pcb.route.interactive", Context::Pcb, "Click a pad, click at each corner, and finish on the pad the ratsnest points to. The status bar counts what is still unrouted."),
+    ("Pour copper", "pcb.place.polygon_pour", Context::Pcb, "Choose the net (usually GND) in Properties, click the corners around the board and click the first one to close it."),
+    ("Refill the pours", "pcb.tools.repour_all", Context::Pcb, "After moving parts or tracks, refill so the copper clears them again."),
+    ("Check the design", "pcb.drc.run", Context::Pcb, "Problems are listed in Messages; click one to jump to it. Fix them until it says no violations."),
+    ("Make the fab files", "app.fabrication_outputs.gerber_files", Context::Pcb, "Gerbers, drill, BOM and pick and place go into Project Outputs, zipped ready to upload to the board house."),
+];
+
+/// "Place > Part" for a command in a menu tree.
+fn menu_path(nodes: &[outline::Node], command: &str) -> Option<Vec<String>> {
+    nodes.iter().find_map(|n| {
+        let label = n.label.trim_end_matches("...").to_string();
+        if n.command.as_deref() == Some(command) {
+            return Some(vec![label]);
+        }
+        menu_path(&n.children, command).map(|mut p| {
+            p.insert(0, label);
+            p
+        })
+    })
+}
+
+impl Shell {
+    pub(super) fn getting_started(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let style = ctx.global_style();
+        egui::Window::new("Getting Started")
+            .open(&mut open)
+            .default_pos(egui::pos2(ctx.content_rect().center().x - 330.0, 120.0))
+            .default_height(ctx.content_rect().height() - 200.0)
+            .default_width(660.0)
+            .frame(egui::Frame::window(&style).fill(style.visuals.panel_fill))
+            .fade_in(false)
+            .show(ctx, |ui| {
+                ui.label("From an empty project to files a board house can make. Keys are pressed one after another, not together.");
+                ui.separator();
+                egui::ScrollArea::vertical().max_height(ctx.content_rect().height() - 240.0).show(ui, |ui| {
+                    for (i, (title, command, editor, what)) in STEPS.iter().enumerate() {
+                        ui.add_space(4.0);
+                        ui.label(egui::RichText::new(format!("{}. {title}", i + 1)).strong());
+                        let menus = if *editor == Context::Schematic { &self.ui.sch_menus } else { &self.ui.pcb_menus };
+                        let path = menu_path(menus, command).unwrap_or_default();
+                        let mut chords: Vec<String> = vec![];
+                        for b in self.keys.map.bindings.iter().filter(|b| b.command == *command && (b.context == *editor || b.context == Context::Any)) {
+                            let k = b.keys.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(",");
+                            if !chords.contains(&k) {
+                                chords.push(k);
+                            }
+                        }
+                        // Short direct keys first, then letter chords, at most two ways.
+                        chords.sort_by_key(|k| (k.contains(','), k.len()));
+                        ui.horizontal(|ui| {
+                            super::home::shortcut_row(ui, &path.iter().map(String::as_str).collect::<Vec<_>>(), "");
+                            for k in chords.iter().take(2) {
+                                ui.weak("or");
+                                super::home::shortcut_row(ui, &k.split(',').collect::<Vec<_>>(), "");
+                            }
+                        });
+                        ui.label(*what);
+                    }
+                    ui.add_space(6.0);
+                    ui.weak("Ctrl+Z undoes any step and Edit > Undo History lists them. Ctrl+S saves.");
+                });
+            });
+        self.fm.guide = open;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every step's command is in its editor's menus.
+    #[test]
+    fn every_step_is_on_a_menu() {
+        let ui = outline::Ui::load();
+        for (title, command, editor, _) in STEPS {
+            let menus = if editor == Context::Schematic { &ui.sch_menus } else { &ui.pcb_menus };
+            assert!(menu_path(menus, command).is_some(), "{title}: {command} is not on a menu");
+        }
+    }
+}

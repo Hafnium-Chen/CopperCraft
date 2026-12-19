@@ -529,34 +529,25 @@ pub fn sheet_png(sheet: &sch::Sheet, size: u32) -> Result<Vec<u8>, String> {
             sch::Kind::Component(_) | sch::Kind::Shape(_) => {}
         }
     }
+    for q in sch::junction_points(sheet) {
+        v.disc(q, 1_016_000, 2.5, WIRE, 255);
+    }
     v.png()
 }
 
 fn component(v: &mut View, c: &sch::Component) {
     let f = |q: Point| c.placement.apply(q);
     let thin = v.len(THIN).max(1.0);
-    let vertical = (c.placement.rotation.rem_euclid(180.0) - 90.0).abs() < 1.0;
-    let mut has_designator = false;
     for s in &c.symbol.shapes {
         match s {
-            sch::Shape::Text(t) if t.text.contains(".Designator") => {
-                has_designator = true;
-                let text = t.text.replace(".Designator", &c.designator);
-                if vertical {
-                    // A vertical part's designator goes beside it, upright.
-                    v.text(&text, c.placement.at + pt(3_810_000, 0), t.size.max(1_270_000), 0.0, false, (0.0, 0.0), thin, DESIGNATOR);
-                } else {
-                    v.text(&text, f(t.at), t.size.max(1_270_000), c.placement.angle(t.angle), false, anchor(t.justify), thin, DESIGNATOR);
-                }
-            }
+            // The designator and comment are placed by `sch::component_labels`, clear of the pins.
+            sch::Shape::Text(t) if t.text.contains(".Designator") => {}
             sch::Shape::Text(t) => v.text(&t.text, f(t.at), t.size.max(1_270_000), c.placement.angle(t.angle), false, anchor(t.justify), thin, DESIGNATOR),
             _ => shape(v, s, &f),
         }
     }
-    let mut bbox = Rect::EMPTY;
     for pin in c.symbol.pins.iter().filter(|p| !p.hidden && (p.part == 0 || p.part == c.part)) {
         let (a, b) = (f(pin.at), f(pin.hot()));
-        bbox.add(a);
         v.polyline(&[a, b], thin, PIN, 255, false);
         // The pin number halfway along: above a horizontal pin, left of a vertical one.
         let mid = pt((a.x + b.x) / 2, (a.y + b.y) / 2);
@@ -580,31 +571,10 @@ fn component(v: &mut View, c: &sch::Component) {
             }
         }
     }
-    for sh in &c.symbol.shapes {
-        if let sch::Shape::Rect { a, b, .. } | sch::Shape::Line { a, b, .. } = sh {
-            bbox.add(f(*a));
-            bbox.add(f(*b));
-        }
-    }
-    let base = if bbox.is_empty() { Rect::new(c.placement.at, c.placement.at) } else { bbox };
-    let gap = 1_270_000;
-    let value = cf_model::param(&c.params, "Value");
-    if vertical {
-        // Designator over value, to the right of a vertical part.
-        let at = pt(base.max.x + gap, base.centre().y);
-        if !has_designator {
-            v.text(&c.designator, at + pt(0, 254_000), NAME_H, 0.0, false, (0.0, 0.0), thin, DESIGNATOR);
-        }
-        if let Some(val) = value {
-            v.text(val, at - pt(0, 254_000), NAME_H, 0.0, false, (0.0, 1.0), thin, LABEL);
-        }
-    } else {
-        if !has_designator {
-            v.text(&c.designator, pt(base.centre().x, base.max.y + gap), NAME_H, 0.0, false, (0.5, 0.0), thin, DESIGNATOR);
-        }
-        if let Some(val) = value {
-            v.text(val, pt(base.centre().x, base.min.y - gap), NAME_H, 0.0, false, (0.5, 1.0), thin, LABEL);
-        }
+    let (d, val) = sch::component_labels(c);
+    v.text(&d.text, d.at, NAME_H, 0.0, false, d.anchor, thin, DESIGNATOR);
+    if let Some(val) = val {
+        v.text(&val.text, val.at, NAME_H, 0.0, false, val.anchor, thin, LABEL);
     }
 }
 

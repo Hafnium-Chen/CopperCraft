@@ -407,7 +407,85 @@ mod tests {
         let bom = std::fs::read_to_string(files.iter().find(|f| f.to_string_lossy().ends_with("BOM.csv")).unwrap()).unwrap();
         assert!(bom.contains("\"R1, R2\",5.1k,R_0603_1608Metric,2,RC0603FR-075K1L,Yageo"), "{bom}");
         assert!(bom.contains("AP2112K-3.3TRG1"), "{bom}");
+        let jlc = std::fs::read_to_string(files.iter().find(|f| f.to_string_lossy().ends_with("BOM-JLCPCB.csv")).unwrap()).unwrap();
+        assert!(jlc.starts_with("Comment,Designator,Footprint,LCSC Part #"), "{jlc}");
+        let zip = files.iter().find(|f| f.extension().is_some_and(|e| e == "zip")).unwrap();
+        fab_zip_is_sound(&std::fs::read(zip).unwrap());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The checks a fab's CAM would make on the zip: every file is complete, the outline is one
+    /// closed loop, and every plated hole lands on a pad on both outer layers.
+    fn fab_zip_is_sound(bytes: &[u8]) {
+        use std::io::Read;
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut files = std::collections::BTreeMap::new();
+        for i in 0..z.len() {
+            let mut f = z.by_index(i).unwrap();
+            let mut s = String::new();
+            f.read_to_string(&mut s).unwrap();
+            files.insert(f.name().unwrap().to_string(), s);
+        }
+        let get = |suffix: &str| files.iter().find(|(n, _)| n.ends_with(suffix)).map(|(_, s)| s.as_str()).unwrap_or_else(|| panic!("no {suffix} in {:?}", files.keys()));
+        for (name, text) in files.iter().filter(|(n, _)| n.ends_with(".gbr")) {
+            assert!(text.contains("%FSLAX46Y46*%") && text.contains("%MOMM*%") && text.trim_end().ends_with("M02*"), "{name} is incomplete");
+        }
+        for name in ["-PTH.drl", "-NPTH.drl"] {
+            assert!(get(name).trim_end().ends_with("M30"), "{name} is incomplete");
+        }
+        // Gerber X/Y are modal and, at 4.6 in mm, already nanometres.
+        type Op = (char, (i64, i64), (i64, i64));
+        let ops = |text: &str| -> Vec<Op> {
+            let (mut cur, mut out) = ((0i64, 0i64), vec![]);
+            for line in text.lines().filter(|l| !l.starts_with('%')) {
+                let Some(d) = ["D01*", "D02*", "D03*"].iter().find(|d| line.ends_with(*d)) else { continue };
+                let num = |k: char| line.find(k).map(|i| line[i + 1..].chars().take_while(|c| *c == '-' || c.is_ascii_digit()).collect::<String>().parse::<i64>().unwrap());
+                let next = (num('X').unwrap_or(cur.0), num('Y').unwrap_or(cur.1));
+                out.push((d.as_bytes()[2] as char, cur, next));
+                cur = next;
+            }
+            out
+        };
+        let mut degree = std::collections::HashMap::new();
+        let edges: Vec<_> = ops(get("Edge_Cuts.gbr")).into_iter().filter(|o| o.0 == '1').collect();
+        assert!(edges.len() >= 4, "the outline has {} segments", edges.len());
+        for (_, a, b) in &edges {
+            *degree.entry(*a).or_insert(0) += 1;
+            *degree.entry(*b).or_insert(0) += 1;
+        }
+        assert!(degree.values().all(|d| *d == 2), "the outline is not one closed loop: {degree:?}");
+        let flashes = |suffix: &str| -> Vec<(i64, i64)> { ops(get(suffix)).into_iter().filter(|o| o.0 == '3').map(|o| o.2).collect() };
+        let (top, bottom) = (flashes("F_Cu.gbr"), flashes("B_Cu.gbr"));
+        let mm = |s: &str| (s.parse::<f64>().unwrap() * 1e6).round() as i64;
+        let mut hits = 0;
+        for line in get("-PTH.drl").lines().filter(|l| l.starts_with('X')) {
+            // A slot `XaYaG85XbYb` is flashed at its middle.
+            let pts: Vec<(i64, i64)> = line.split("G85").map(|p| { let (x, y) = p[1..].split_once('Y').unwrap(); (mm(x), mm(y)) }).collect();
+            let at = (pts.iter().map(|p| p.0).sum::<i64>() / pts.len() as i64, pts.iter().map(|p| p.1).sum::<i64>() / pts.len() as i64);
+            for (side, pads) in [("top", &top), ("bottom", &bottom)] {
+                assert!(pads.iter().any(|p| (p.0 - at.0).abs() <= 5_000 && (p.1 - at.1).abs() <= 5_000), "plated hole {line} has no pad on the {side}");
+            }
+            hits += 1;
+        }
+        assert!(hits >= 16, "only {hits} plated holes");
+    }
+
+    #[test]
+    fn every_builtin_footprint_alone_passes_drc() {
+        use cf_model::geom::{mm, pt};
+        use cf_model::geom::Placement;
+        use cf_model::pcb::{Board, Component, Edge};
+        let c = [pt(0, 0), pt(mm(60.0), 0), pt(mm(60.0), mm(60.0)), pt(0, mm(60.0))];
+        let outline: Vec<Edge> = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
+        let mut bad = vec![];
+        for part in cf_parts::builtin() {
+            let comp = Component { id: cf_model::Id(1), origin: None, designator: "U1".into(), placement: Placement { at: pt(mm(30.0), mm(30.0)), rotation: 0.0, mirror: false }, footprint: part.footprint.clone(), params: vec![], unique_id: String::new(), locked: false };
+            let b = Board { outline: outline.clone(), components: vec![comp], rules: cf_model::rules::RuleSet::starter().rules, ..Default::default() };
+            for v in cf_drc::check_rules(&b, &b.rules) {
+                bad.push(format!("{}: {:?} {}", part.id, v.kind, v.message));
+            }
+        }
+        assert!(bad.is_empty(), "{} violations:\n{}", bad.len(), bad.join("\n"));
     }
 
     fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {

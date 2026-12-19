@@ -12,12 +12,14 @@ mod part_wizard;
 mod recovery;
 mod compare;
 mod file_menu;
+mod guide;
 mod rules_editor;
 mod sch_tools;
 mod soon;
 mod boardtools;
 mod checks;
 mod eco;
+mod live_route;
 mod home;
 mod new_project;
 mod prefs;
@@ -112,6 +114,8 @@ pub struct Shell {
     drag: Option<cf_model::geom::Point>,
     /// The drag's snapped offset and the project as it would be after it, for the live view.
     drag_view: Option<(cf_model::geom::Point, cf_model::Project)>,
+    /// The active board, ready to draw; rebuilt when the design or the view filters change.
+    board_cache: view::BoardCache,
     /// Designator and Value being edited in Properties, for one selected part.
     prop_buf: Option<((usize, u64), String, String)>,
     /// The last board the ratsnest was worked out for, and its connections.
@@ -133,6 +137,8 @@ pub struct Shell {
     /// Design > Make Part.
     wiz: part_wizard::Wizard,
     eco: eco::Eco,
+    /// The interactive route in progress.
+    live: Option<live_route::Live>,
     /// Autosave, crash recovery and the unsaved-changes prompt (shell/recovery.rs).
     rec: recovery::State,
     /// Compare mode: the design against a saved revision.
@@ -174,6 +180,7 @@ impl Shell {
             opts: tools::Opts::default(),
             drag: None,
             drag_view: None,
+            board_cache: view::BoardCache::default(),
             prop_buf: None,
             rats: None,
             drc: None,
@@ -185,6 +192,7 @@ impl Shell {
             rules_ed: Default::default(),
             wiz: Default::default(),
             eco: Default::default(),
+            live: None,
             rec: Default::default(),
             cmp: Default::default(),
             fm: Default::default(),
@@ -511,6 +519,10 @@ impl Shell {
             ui.monospace(format!("Grid:{}", prefs::grid_label(if self.kind() == DocKind::Schematic { prefs::sheet_grid() } else { prefs::board_grid() })));
             ui.separator();
             ui.monospace(self.sch_tool_name().unwrap_or(self.tool.name()));
+            if let Some(mode) = self.route_mode_name() {
+                ui.separator();
+                ui.monospace(format!("Mode: {mode} (Shift+R)"));
+            }
             if self.kind() == DocKind::Pcb
                 && let Some((_, rats)) = &self.rats
             {
@@ -599,8 +611,18 @@ impl Shell {
                 p.rect_filled(rect, 0.0, Color32::from_gray(0x1C));
                 grid(&p, rect, doc, 100.0, Color32::from_gray(0x30), &to_screen);
                 if let Some(board) = project.boards.get(doc.index) {
-                    let looks: Vec<view::LayerLook> = self.layers.iter().map(|l| view::LayerLook { layer: l.id, color: l.color, visible: l.visible }).collect();
-                    view::board(&p, &view::Xf { screen: rect.center(), centre: doc.centre, zoom: doc.zoom }, &self.pn.board_view(board), &looks, self.layers[self.active_layer].id, self.net_hl.filter(|h| h.0 == doc.index).map(|h| h.1));
+                    let looks = panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
+                    let shown = self.pn.board_view(board);
+                    let key = {
+                        use std::hash::{Hash, Hasher};
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        let s = &self.pn.show;
+                        (self.session.edits, doc.index, board.id.0, board.items.len(), board.components.len()).hash(&mut h);
+                        (self.drag_view.as_ref().map(|v| (v.0.x, v.0.y)), [s.tracks, s.vias, s.pads, s.text, s.pours, s.fills]).hash(&mut h);
+                        h.finish()
+                    };
+                    self.board_cache.update(key, &shown);
+                    view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, self.net_hl.filter(|h| h.0 == doc.index).map(|h| h.1));
                     if self.pn.show.rats {
                         checks::draw_rats(&p, &xf, checks::rats(&mut self.rats, board));
                     }
@@ -810,7 +832,11 @@ impl eframe::App for Shell {
             egui::Panel::right("dock_right").default_size(280.0).resizable(true).show(ui, |ui| self.dock(ui, 1));
         }
         if self.dock_has(2) {
-            egui::Panel::bottom("dock_bottom").default_size(220.0).resizable(true).show(ui, |ui| self.dock(ui, 2));
+            let mut bottom = egui::Panel::bottom("dock_bottom").default_size(260.0).resizable(true);
+            if let Some(h) = self.pn_bottom_size() {
+                bottom = bottom.exact_size(h);
+            }
+            bottom.show(ui, |ui| self.dock(ui, 2));
         }
         egui::Panel::top("doc_tabs").show(ui, |ui| self.doc_tabs(ui));
         if self.kind() == DocKind::Pcb {

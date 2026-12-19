@@ -37,7 +37,9 @@ impl Items {
     }
     pub(crate) fn finish(mut self, name: &str, description: &str, des_y: f64) -> Footprint {
         self.add(designator(mms(0.0, des_y)));
-        Footprint { name: name.into(), description: description.into(), items: self.0, bodies: vec![] }
+        let mut f = Footprint { name: name.into(), description: description.into(), items: self.0, bodies: vec![] };
+        crate::tidy::finish_footprint(&mut f);
+        f
     }
 }
 
@@ -75,10 +77,26 @@ pub fn ic_symbol(pins: &[(&str, &str, Side)]) -> Symbol {
     let on = |s: Side| pins.iter().filter(|p| p.2 == s).collect::<Vec<_>>();
     let (l, r, t, b) = (on(Side::Left), on(Side::Right), on(Side::Top), on(Side::Bottom));
     let rows = l.len().max(r.len()).max(1) as i64;
+    // Pin numbers on top and bottom pins are drawn flat, so long ones (GND, SHIELD) need a wider pitch.
+    let pitch_of = |list: &[&(&str, &str, Side)]| {
+        let longest = list.iter().map(|p| p.1.chars().count()).max().unwrap_or(0) as i64;
+        if longest <= 2 { 100 } else { (longest * 45 + 30 + 99) / 100 * 100 }
+    };
+    let (tp, bp) = (pitch_of(&t), pitch_of(&b));
+    let offset = |n: usize, pitch: i64| 100 * (((n as i64 - 1).max(0) * pitch / 2) / 100);
+    let reach = |n: usize, pitch: i64| {
+        let o = offset(n, pitch);
+        ((o.max((n as i64 - 1).max(0) * pitch - o) + 100) + 99) / 100 * 100
+    };
     let cols = t.len().max(b.len()) as i64;
-    let w = (((cols + 3) / 2) * 100).max(300);
+    // Left and right names run inward from the walls, so the body must be wide enough that they never meet.
+    let longest = |list: &[&(&str, &str, Side)]| list.iter().filter(|p| p.0 != p.1).map(|p| p.0.chars().count()).max().unwrap_or(0) as i64;
+    let inward = ((longest(&l) + longest(&r)) * 30 + 150 + 199) / 200 * 100;
+    let w = ((((cols + 3) / 2) * 100).max(300)).max(reach(t.len(), tp)).max(reach(b.len(), bp)).max(inward);
     let y0 = 100 * (rows / 2);
-    let (top, bottom) = (y0 + 100, y0 - 100 * (rows - 1) - 100);
+    // Top and bottom names run vertically into the body; keep them clear of the first and last pin rows.
+    let margin = |list: &[&(&str, &str, Side)]| (((longest(list) * 30 + 60) + 99) / 100 * 100).max(100);
+    let (top, bottom) = (y0 + margin(&t), y0 - 100 * (rows - 1) - margin(&b));
     let len = mil(200.0);
     let mut out = vec![];
     let mut put = |list: &[&(&str, &str, Side)], f: &dyn Fn(i64, i64) -> (Point, f64)| {
@@ -89,8 +107,8 @@ pub fn ic_symbol(pins: &[(&str, &str, Side)]) -> Symbol {
     };
     put(&l, &|i, _| (mils(-w as f64, (y0 - 100 * i) as f64), 180.0));
     put(&r, &|i, _| (mils(w as f64, (y0 - 100 * i) as f64), 0.0));
-    put(&t, &|i, n| (mils((-100 * ((n - 1) / 2) + 100 * i) as f64, top as f64), 90.0));
-    put(&b, &|i, n| (mils((-100 * ((n - 1) / 2) + 100 * i) as f64, bottom as f64), 270.0));
+    put(&t, &|i, n| (mils((tp * i - offset(n as usize, tp)) as f64, top as f64), 90.0));
+    put(&b, &|i, n| (mils((bp * i - offset(n as usize, bp)) as f64, bottom as f64), 270.0));
     let mut s = Symbol { pins: out, shapes: vec![Shape::Rect { a: mils(-w as f64, top as f64), b: mils(w as f64, bottom as f64), width: LINE, filled: false }] };
     label(&mut s, top as f64 + if t.is_empty() { 20.0 } else { 250.0 });
     s
@@ -442,7 +460,6 @@ pub fn usb_c_16p() -> Part {
     );
     p.mpn = "TYPE-C-31-M-12".into();
     p.manufacturer = "HRO (Korean Hroparts)".into();
-    p.params.push(Param { name: "LCSC".into(), value: "C165948".into() });
     p
 }
 

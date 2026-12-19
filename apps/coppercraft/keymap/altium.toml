@@ -131,6 +131,11 @@ keys = "Shift+Space"
 command = "edit.cycle_corner_mode"
 
 [[bind]]
+keys = "Shift+R"
+command = "pcb.route.cycle_conflict_mode"
+context = "pcb"
+
+[[bind]]
 keys = "Ctrl+S"
 command = "app.save"
 
@@ -411,3 +416,8 @@ context = "pcb"
 [[bind]]
 keys = "Backspace"
 command = "place.backspace"
+
+[[bind]]
+keys = "M,S"
+command = "edit.move.move_selection"
+context = "schematic"

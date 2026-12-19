@@ -298,8 +298,13 @@ impl Shell {
                 ui.checkbox(on, label);
             }
             ui.checkbox(&mut s.rats, "Ratsnest");
+            ui.separator();
+            ui.strong("Current layer");
+            ui.checkbox(&mut s.dim, format!("Dim inactive layers ({:.0}%)", super::DIM * 100.0)).on_hover_text("Draw every other copper, mask and paste layer faintly so the current one stands out");
+            ui.checkbox(&mut s.single, "Single layer mode (Shift+S)").on_hover_text("Show only the current layer and through-hole pads");
         });
     }
+
 
     pub(super) fn pn_stack(&mut self, ui: &mut Ui) {
         let Some(b) = self.pn_board().and_then(|i| self.session.project.boards.get(i)) else {
@@ -474,4 +479,45 @@ fn rule_length(v: &str) -> Option<Coord> {
 /// The rule's own values (everything but the keys every rule has).
 fn own_values(r: &pcb::Rule) -> impl Iterator<Item = (&str, &str)> {
     r.props().iter().filter(|(k, _)| !cf_model::rules::rule::COMMON_KEYS.contains(&k.as_str())).map(|(k, v)| (k.as_str(), v.as_str()))
+}
+
+/// The colour and visibility of each layer as the board is drawn: the current layer as set,
+/// others hidden in single layer mode or faded while dimming is on. Overlays, mechanical layers
+/// and multi-layer pads keep their colour so outlines and labels stay readable.
+pub(in crate::shell) fn layer_looks(layers: &[crate::shell::Layer], active: usize, s: &super::Show) -> Vec<view::LayerLook> {
+    let active = layers.get(active).map(|l| l.id);
+    layers
+        .iter()
+        .map(|l| {
+            let current = Some(l.id) == active || l.id == pcb::Layer::MultiLayer;
+            let faded = matches!(l.id, pcb::Layer::Copper(_) | pcb::Layer::TopSolder | pcb::Layer::BottomSolder | pcb::Layer::TopPaste | pcb::Layer::BottomPaste);
+            let color = if s.dim && !current && faded { l.color.gamma_multiply(super::DIM) } else { l.color };
+            view::LayerLook { layer: l.id, color, visible: l.visible && (current || !s.single) }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Show;
+    use cf_model::pcb::Layer::*;
+
+    #[test]
+    fn inactive_layers_dim_and_single_layer_mode_hides_them() {
+        let layers = crate::shell::default_layers();
+        let top = layers.iter().position(|l| l.id == Copper(0)).unwrap();
+        let get = |looks: &[crate::view::LayerLook], id| looks.iter().find(|l| l.layer == id).map(|l| (l.color, l.visible)).unwrap();
+        let colour = |id| layers.iter().find(|l| l.id == id).unwrap().color;
+        let bottom = layers.iter().find(|l| matches!(l.id, Copper(n) if n > 0)).unwrap().id;
+        let mut show = Show::default();
+        let looks = super::layer_looks(&layers, top, &show);
+        assert_eq!(get(&looks, Copper(0)), (colour(Copper(0)), true));
+        assert_eq!(get(&looks, bottom), (colour(bottom).gamma_multiply(super::super::DIM), true));
+        assert_eq!(get(&looks, TopOverlay), (colour(TopOverlay), true));
+        show.dim = false;
+        show.single = true;
+        let looks = super::layer_looks(&layers, top, &show);
+        assert_eq!(get(&looks, bottom), (colour(bottom), false));
+        assert!(get(&looks, MultiLayer).1 && get(&looks, Copper(0)).1 && !get(&looks, TopOverlay).1);
+    }
 }

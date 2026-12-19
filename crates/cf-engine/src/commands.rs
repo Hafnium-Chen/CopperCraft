@@ -66,6 +66,7 @@ mod docs;
 mod drag;
 mod edit2;
 mod kicad;
+mod labels;
 pub mod library;
 mod net;
 mod objects;
@@ -97,6 +98,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(edit2::all());
     v.extend(kicad::all());
     v.extend(library::all());
+    v.extend(labels::all());
     v.extend(place::all());
     v.extend(net::all());
     v.extend(objects::all());

@@ -57,7 +57,8 @@ impl Shell {
         let copper: Vec<(pcb::Layer, &str)> = self.layers.iter().filter(|l| matches!(l.id, pcb::Layer::Copper(_))).map(|l| (l.id, l.name)).collect();
         let layer_name = |l: pcb::Layer| self.layers.iter().find(|x| x.id == l).map_or(format!("{l:?}"), |x| x.name.to_string());
         // (title, editable length fields, the layer when it can change, read-only rows)
-        let (title, fields, layer, info): (&str, Vec<(&str, &str, String)>, Option<pcb::Layer>, Vec<(&str, String)>) = match &item.kind {
+        type Rows<'a> = (&'a str, Vec<(&'a str, &'a str, String)>, Option<pcb::Layer>, Vec<(&'a str, String)>);
+        let (title, fields, layer, info): Rows = match &item.kind {
             pcb::Kind::Track { layer, a, b: e, width } => ("Track", vec![("Width", "width", len(*width))], Some(*layer), vec![("Length", len(a.distance(*e) as Coord))]),
             pcb::Kind::Arc { layer, width, .. } => ("Arc", vec![("Width", "width", len(*width))], Some(*layer), vec![]),
             pcb::Kind::Via(v) => ("Via", vec![("Diameter", "diameter", len(v.diameter)), ("Hole Size", "hole", len(v.hole))], None, vec![("Layers", format!("{} to {}", layer_name(v.from), layer_name(v.to)))]),
@@ -149,6 +150,10 @@ impl Shell {
     pub(in crate::shell) fn pn_command(&mut self, command: &str) -> bool {
         match command {
             "reports.bill_of_materials" | "reports.simple_bom" => self.show_panel("view.panel.bill_of_materials"),
+            "pcb.view.single_layer_mode" => {
+                self.pn.show.single = !self.pn.show.single;
+                self.messages.push(format!("Single layer mode {}", if self.pn.show.single { "on (Shift+S again to leave)" } else { "off" }));
+            }
             "edit.find_similar" => self.pn_find_similar(),
             _ => return false,
         }
@@ -230,10 +235,11 @@ impl Shell {
             self.pn.similar = None;
             return;
         }
-        if changed && let Ok(v) = self.session.run("edit.find_similar", json!({"item": item, "same": same, "select": false})) {
-            if let Some(s) = &mut self.pn.similar {
-                s.count = v["count"].as_u64().unwrap_or(0) as usize;
-            }
+        if changed
+            && let Ok(v) = self.session.run("edit.find_similar", json!({"item": item, "same": same, "select": false}))
+            && let Some(s) = &mut self.pn.similar
+        {
+            s.count = v["count"].as_u64().unwrap_or(0) as usize;
         }
         if select {
             self.engine("edit.find_similar", json!({"item": item, "same": same, "select": true}));
