@@ -16,6 +16,7 @@ serde_json = "1"
 toml = "0.8"
 log = "0.4"
 thiserror = "2"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 # SolidCraft's app-agnostic UI crates (MIT OR Apache-2.0), pinned. Not its look/brand crates.
 solidcraft-theme = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }

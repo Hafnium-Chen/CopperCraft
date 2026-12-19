@@ -661,6 +661,7 @@ dependencies = [
  "cf-drc",
  "cf-gerber",
  "cf-model",
+ "cf-outjob",
  "cf-parts",
  "serde",
  "serde_json",

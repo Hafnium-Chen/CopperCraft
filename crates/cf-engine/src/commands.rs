@@ -58,6 +58,7 @@ macro_rules! cmd {
 }
 
 mod design;
+mod drag;
 
 pub fn all() -> Vec<&'static Command> {
     let mut v = vec![
@@ -65,6 +66,7 @@ pub fn all() -> Vec<&'static Command> {
         &SCH_SHEET_ADD, &SCH_WIRE, &SCH_NET_LABEL, &SCH_POWER, &SCH_JUNCTION, &SCH_SET_PARAM, &SCH_ANNOTATE, &PCB_BOARD_ADD, &PCB_TRACK, &PCB_VIA, &PCB_MOVE_COMPONENT, &INSPECT_LIST,
     ];
     v.extend(design::all());
+    v.extend(drag::all());
     v
 }
 

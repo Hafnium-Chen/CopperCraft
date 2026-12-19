@@ -1,0 +1,158 @@
+use super::*;
+use std::io::Read;
+
+fn led_project() -> cf_model::Project {
+    let mut s = cf_engine::Session::default();
+    s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
+    s.project
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("cf-outjob-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+#[test]
+fn round_trip_keeps_unknown_fields() {
+    let mut job = OutJob::default_fab("LED Board");
+    job.variant = Some("Lite".into());
+    job.extra.insert("future".into(), serde_json::json!({"a": 1}));
+    job.containers[0].outputs[0].extra.insert("note".into(), "x".into());
+    job.containers[1].outputs.push(Output::new("Nets", Kind::Netlist(NetlistSettings::default())));
+    job.containers[1].outputs.push(Output { enabled: false, ..Output::new("PDF", Kind::SchematicPdf) });
+    job.containers[1].outputs.push(Output::new("?", Kind::Unsupported { type_name: "Foo".into() }));
+    let text = job.to_text();
+    assert!(text.contains("\"format\": \"ccoutjob 1\""));
+    let back = OutJob::parse(&text).unwrap();
+    assert_eq!(back, job);
+    assert_eq!(back.to_text(), text);
+    assert!(OutJob::parse("{\"format\":\"nope\",\"name\":\"x\",\"containers\":[]}").is_err());
+}
+
+#[test]
+fn default_fab_runs_on_led_board() {
+    let p = led_project();
+    let root = scratch("fab");
+    let job = OutJob::default_fab(&p.name);
+    let rep = run(&job, &p, 0, &root, None).unwrap();
+    assert_eq!(rep.outputs.len(), 5);
+
+    let zip_path = rep.outputs[0].path.clone();
+    assert!(zip_path.extension().is_some_and(|e| e == "zip"));
+    let mut z = zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap();
+    let names: Vec<String> = z.file_names().filter_map(|n| n.ok()).map(|n| n.into_owned()).collect();
+    assert!(names.iter().any(|n| n.contains("F_Cu")), "{names:?}");
+    assert!(names.iter().any(|n| n.ends_with("PTH.drl")), "{names:?}");
+    assert!(names.iter().any(|n| n.ends_with(".gbrjob")), "{names:?}");
+    let mut s = String::new();
+    z.by_name(names.iter().find(|n| n.contains("F_Cu")).unwrap()).unwrap().read_to_string(&mut s).unwrap();
+    assert!(s.contains("%FSLAX"), "{s}");
+
+    let bom_rep = &rep.outputs[3];
+    let bom = std::fs::read_to_string(bom_rep.path.join(&bom_rep.files[0])).unwrap();
+    let rows: Vec<&str> = bom.lines().skip(1).collect();
+    assert_eq!(rows.len(), 4, "{bom}");
+    for d in ["J1", "C1", "R1", "D1"] {
+        assert!(rows.iter().any(|r| r.starts_with(d)), "{d} in {bom}");
+    }
+    assert!(bom.starts_with("Designator,Value,Footprint,Quantity,MPN,Manufacturer\n"));
+
+    let pnp_rep = &rep.outputs[4];
+    let pnp = std::fs::read_to_string(pnp_rep.path.join(&pnp_rep.files[0])).unwrap();
+    let row = |d: &str| -> Vec<String> { pnp.lines().find(|l| l.starts_with(&format!("{d},"))).unwrap().split(',').map(String::from).collect() };
+    assert_eq!(pnp.lines().count(), 5);
+    let check = |d: &str, x: f64, y: f64, rot: f64| {
+        let r = row(d);
+        let n = |i: usize| r[i].parse::<f64>().unwrap();
+        assert!((n(3) - x).abs() < 1e-3 && (n(4) - y).abs() < 1e-3 && (n(5) - rot).abs() < 1e-3, "{d}: {r:?}");
+        assert_eq!(r[6], "Top");
+    };
+    check("J1", 4.0, 8.77, 0.0);
+    check("C1", 9.0, 4.0, 90.0);
+    check("R1", 13.0, 10.0, 0.0);
+    check("D1", 19.0, 10.0, 180.0);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn only_filters_and_placeholders_fail() {
+    let p = led_project();
+    let root = scratch("only");
+    let mut job = OutJob::default_fab(&p.name);
+    let rep = run(&job, &p, 0, &root, Some("Assembly")).unwrap();
+    assert_eq!(rep.outputs.len(), 2);
+    assert!(!root.join("Fab").exists());
+    job.containers[1].outputs.push(Output::new("PDF", Kind::SchematicPdf));
+    assert!(matches!(run(&job, &p, 0, &root, Some("Assembly")), Err(Error::Soon(k)) if k == "schematic_pdf"));
+    assert!(matches!(run(&job, &p, 3, &root, None), Err(Error::NoBoard(3))));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn gerber_layer_filter_and_mil_units() {
+    let p = led_project();
+    let root = scratch("filter");
+    let mut job = OutJob::new("t");
+    let g = GerberSettings { layers: vec!["F_Cu".into()], ..Default::default() };
+    job.containers.push(Container {
+        name: "A".into(),
+        folder: "a".into(),
+        zip: false,
+        outputs: vec![Output::new("G", Kind::Gerber(g)), Output::new("P", Kind::PickAndPlace(PnpSettings { units: Units::Mil, file: "pnp.csv".into() }))],
+        extra: Default::default(),
+    });
+    let rep = run(&job, &p, 0, &root, None).unwrap();
+    assert_eq!(rep.outputs[0].files.len(), 1);
+    let pnp = std::fs::read_to_string(root.join("a/pnp.csv")).unwrap();
+    assert!(pnp.contains("1000.0000") || pnp.contains("157.4803"), "{pnp}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn bom_warns_about_missing_mpn() {
+    let p = led_project();
+    let root = scratch("mpn");
+    let job = OutJob::default_fab(&p.name);
+    let rep = run(&job, &p, 0, &root, Some("Assembly")).unwrap();
+    // Not asserting on the library's MPNs, only that warnings are well formed.
+    for w in rep.warnings() {
+        assert!(!w.is_empty());
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+const SAMPLE: &str = "[OutputJobFile]\nVersion=1.0\nName=Board Release\n\n\
+[OutputGroup1]\nName=Fabrication Outputs\nDescription=\nTargetOutputMedium=Folder Structure\n\
+OutputType1=Gerber\nOutputName1=Gerber Files\nOutputDocumentPath1=Board.PcbDoc\nOutputEnabled1=1\n\
+Configuration1_Name1=OutputConfigurationParameter1\nConfiguration1_Item1=Record=GerberView|Units=Imperial|Format=2:5\n\
+OutputType2=NC Drill\nOutputName2=NC Drill Files\nOutputEnabled2=1\n\
+OutputType3=ODB\nOutputName3=ODB++ Files\nOutputEnabled3=0\n\
+OutputType4=Test Point Report\nOutputName4=Test Points\nOutputEnabled4=1\n\n\
+[OutputGroup2]\nName=Assembly Outputs\n\
+OutputType1=BOM_PartType\nOutputName1=Bill of Materials\nOutputEnabled1=1\n\
+OutputType2=Pick Place\nOutputName2=Pick Place Files\nOutputEnabled2=1\n\
+OutputType3=Assembly Drawings\nOutputName3=Assembly Drawings\nOutputEnabled3=1\n\
+OutputType4=ExportSTEP\nOutputName4=STEP\nOutputEnabled4=1\n\
+OutputType5=PDF\nOutputName5=Schematic Prints\nOutputEnabled5=1\n\
+OutputType6=IPC2581\nOutputName6=IPC\nOutputEnabled6=1\n";
+
+#[test]
+fn altium_import_maps_types() {
+    let (job, warnings) = import_altium(SAMPLE);
+    assert_eq!(job.name, "Board Release");
+    assert_eq!(job.containers.len(), 2);
+    let a = &job.containers[0];
+    assert_eq!(a.name, "Fabrication Outputs");
+    assert!(matches!(a.outputs[0].kind, Kind::Gerber(_)) && a.outputs[0].enabled);
+    assert!(a.outputs[0].extra.contains_key("altium_config"));
+    assert!(matches!(a.outputs[1].kind, Kind::NcDrill(_)));
+    assert!(matches!(a.outputs[2].kind, Kind::OdbPlusPlus) && !a.outputs[2].enabled);
+    assert!(matches!(&a.outputs[3].kind, Kind::Unsupported { type_name } if type_name == "Test Point Report") && !a.outputs[3].enabled);
+    let b = &job.containers[1];
+    let kinds: Vec<&str> = b.outputs.iter().map(|o| o.kind.id()).collect();
+    assert_eq!(kinds, ["bom", "pick_and_place", "assembly_pdf", "step", "schematic_pdf", "ipc2581"]);
+    assert!(warnings.iter().any(|w| w.contains("Test Point Report")));
+    // The imported job survives a save and load.
+    assert_eq!(OutJob::parse(&job.to_text()).unwrap(), job);
+}

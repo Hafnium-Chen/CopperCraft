@@ -1,0 +1,254 @@
+//! Output jobs: `.ccoutjob` files, Coppercraft's equivalent of Altium OutJob files. A job lists
+//! output containers (a folder, optionally zipped) and the outputs each one produces: Gerber,
+//! drill, BOM, pick and place, netlist. [`run`] writes them from a project; [`import_altium`]
+//! reads an Altium `.OutJob`.
+
+mod altium;
+mod outputs;
+mod run;
+#[cfg(test)]
+mod tests;
+
+pub use altium::import_altium;
+pub use run::{OutputReport, Report, run};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+pub const FORMAT: &str = "ccoutjob 1";
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("json: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("zip: {0}")]
+    Zip(#[from] zip::result::ZipError),
+    #[error("gerber: {0}")]
+    Gerber(#[from] cf_gerber::Error),
+    #[error("not a ccoutjob file (format `{0}`)")]
+    Format(String),
+    #[error("the project has no board {0}")]
+    NoBoard(usize),
+    /// The output kind is modelled but not implemented yet.
+    #[error("output `{0}` is not implemented yet")]
+    Soon(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+type Extra = BTreeMap<String, Value>;
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutJob {
+    pub format: String,
+    pub name: String,
+    /// The project variant to build for; none means the base design.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    pub containers: Vec<Container>,
+    /// Fields this version does not know, kept so a save does not lose them.
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// Altium's "Output Container": a folder (or zip) that outputs are written into.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Container {
+    pub name: String,
+    /// Folder under the output root; `{project}`, `{date}`, `{variant}` and `{board}` expand.
+    pub folder: String,
+    #[serde(default)]
+    pub zip: bool,
+    pub outputs: Vec<Output>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Output {
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    pub name: String,
+    #[serde(flatten)]
+    pub kind: Kind,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Units {
+    Mm,
+    Mil,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BomFormat {
+    Csv,
+    Xlsx,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GerberSettings {
+    /// File name stem; empty means the board name.
+    pub stem: String,
+    /// Layers to write, by file suffix (`F_Cu`, `Edge_Cuts`); empty means all.
+    pub layers: Vec<String>,
+    pub mask_expansion_mm: f64,
+    pub paste_expansion_mm: f64,
+    pub profile_width_mm: f64,
+}
+
+impl Default for GerberSettings {
+    fn default() -> Self {
+        GerberSettings { stem: String::new(), layers: vec![], mask_expansion_mm: 0.05, paste_expansion_mm: 0.0, profile_width_mm: 0.1 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BomSettings {
+    /// Column names: Designator, Value, Footprint, Quantity, MPN, Manufacturer, Description,
+    /// or any component parameter name.
+    pub columns: Vec<String>,
+    /// One line per distinct value and footprint, with the designators joined.
+    pub group: bool,
+    pub format: BomFormat,
+    /// File name template; empty means `{project}-BOM.csv`.
+    pub file: String,
+}
+
+impl Default for BomSettings {
+    fn default() -> Self {
+        BomSettings {
+            columns: ["Designator", "Value", "Footprint", "Quantity", "MPN", "Manufacturer"].iter().map(|s| s.to_string()).collect(),
+            group: true,
+            format: BomFormat::Csv,
+            file: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PnpSettings {
+    pub units: Units,
+    /// File name template; empty means `{project}-PnP.csv`.
+    pub file: String,
+}
+
+impl Default for PnpSettings {
+    fn default() -> Self {
+        PnpSettings { units: Units::Mm, file: String::new() }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetlistSettings {
+    /// File name template; empty means `{project}-netlist.txt`.
+    pub file: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "settings", rename_all = "snake_case")]
+pub enum Kind {
+    Gerber(GerberSettings),
+    NcDrill(GerberSettings),
+    GerberJob(GerberSettings),
+    Bom(BomSettings),
+    PickAndPlace(PnpSettings),
+    Netlist(NetlistSettings),
+    SchematicPdf,
+    AssemblyPdf,
+    Step,
+    Ipc2581,
+    OdbPlusPlus,
+    /// An Altium output with no equivalent here, kept by its type name.
+    Unsupported { type_name: String },
+}
+
+impl Kind {
+    /// The kind's name as written in the file.
+    pub fn id(&self) -> &'static str {
+        match self {
+            Kind::Gerber(_) => "gerber",
+            Kind::NcDrill(_) => "nc_drill",
+            Kind::GerberJob(_) => "gerber_job",
+            Kind::Bom(_) => "bom",
+            Kind::PickAndPlace(_) => "pick_and_place",
+            Kind::Netlist(_) => "netlist",
+            Kind::SchematicPdf => "schematic_pdf",
+            Kind::AssemblyPdf => "assembly_pdf",
+            Kind::Step => "step",
+            Kind::Ipc2581 => "ipc2581",
+            Kind::OdbPlusPlus => "odb_plus_plus",
+            Kind::Unsupported { .. } => "unsupported",
+        }
+    }
+}
+
+impl Output {
+    pub fn new(name: &str, kind: Kind) -> Output {
+        Output { enabled: true, name: name.into(), kind, extra: Extra::new() }
+    }
+}
+
+impl OutJob {
+    pub fn new(name: &str) -> OutJob {
+        OutJob { format: FORMAT.into(), name: name.into(), variant: None, containers: vec![], extra: Extra::new() }
+    }
+
+    /// Fabrication (zipped Gerber, drill and job file) and assembly (BOM, pick and place).
+    pub fn default_fab(project_name: &str) -> OutJob {
+        let mut job = OutJob::new(project_name);
+        job.containers.push(Container {
+            name: "Fabrication".into(),
+            folder: "Fab/{project}-{date}".into(),
+            zip: true,
+            outputs: vec![
+                Output::new("Gerber", Kind::Gerber(GerberSettings::default())),
+                Output::new("Drill", Kind::NcDrill(GerberSettings::default())),
+                Output::new("Gerber Job", Kind::GerberJob(GerberSettings::default())),
+            ],
+            extra: Extra::new(),
+        });
+        job.containers.push(Container {
+            name: "Assembly".into(),
+            folder: "Assembly/{project}-{date}".into(),
+            zip: false,
+            outputs: vec![
+                Output::new("Bill of Materials", Kind::Bom(BomSettings::default())),
+                Output::new("Pick and Place", Kind::PickAndPlace(PnpSettings::default())),
+            ],
+            extra: Extra::new(),
+        });
+        job
+    }
+
+    /// Pretty JSON with a stable key order.
+    pub fn to_text(&self) -> String {
+        // Going through Value sorts keys (serde_json's map is a BTreeMap).
+        let v = serde_json::to_value(self).unwrap_or(Value::Null);
+        let mut s = serde_json::to_string_pretty(&v).unwrap_or_default();
+        s.push('\n');
+        s
+    }
+
+    pub fn parse(text: &str) -> Result<OutJob> {
+        let job: OutJob = serde_json::from_str(text)?;
+        if job.format != FORMAT {
+            return Err(Error::Format(job.format));
+        }
+        Ok(job)
+    }
+}

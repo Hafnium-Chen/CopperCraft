@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_PLACE_PART, &SCH_CONNECT, &INSPECT_PINS, &DESIGN_NETLIST, &PCB_UPDATE, &PCB_OUTLINE_RECT, &PCB_ROUTE, &LIB_SEARCH, &EXPORT_GERBERS, &PCB_DRC]
+    vec![&SCH_PLACE_PART, &SCH_CONNECT, &INSPECT_PINS, &DESIGN_NETLIST, &PCB_UPDATE, &PCB_OUTLINE_RECT, &PCB_ROUTE, &LIB_SEARCH, &EXPORT_GERBERS, &PCB_DRC, &OUTJOB_RUN]
 }
 
 /// "R1.2" -> ("R1", "2").
@@ -311,6 +311,34 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let found = cf_drc::check(b, &cf_drc::Rules::from_board(b));
         Ok(json!({"count": found.len(), "violations": found}))
+    });
+
+cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .ccoutjob or Altium .OutJob file; default: Gerbers, drill and job file zipped, plus BOM and pick-and-place) for a board into `dir`. `only` runs one container or output by name. A relative path is taken from the project's folder.", edits: false,
+    example: json!({"board": 0, "dir": "Project Outputs"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, dir: std::path::PathBuf, job: Option<std::path::PathBuf>, only: Option<String> }
+        let a: A = params("outjob.run", v)?;
+        let base = s.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf());
+        let rel = |p: &std::path::Path| match (&base, p.is_relative()) { (Some(b), true) => b.join(p), _ => p.to_path_buf() };
+        let mut warnings = vec![];
+        let job = match &a.job {
+            None => cf_outjob::OutJob::default_fab(&s.project.name),
+            Some(p) => {
+                let text = std::fs::read_to_string(rel(p)).map_err(|e| Error::Refused(format!("{}: {e}", p.display())))?;
+                if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("outjob")) {
+                    let (j, w) = cf_outjob::import_altium(&text);
+                    warnings = w;
+                    j
+                } else {
+                    cf_outjob::OutJob::parse(&text).map_err(|e| Error::Refused(e.to_string()))?
+                }
+            }
+        };
+        let report = cf_outjob::run(&job, &s.project, a.board, &rel(&a.dir), a.only.as_deref()).map_err(|e| Error::Refused(e.to_string()))?;
+        warnings.extend(report.warnings().map(String::from));
+        let outputs: Vec<Value> = report.outputs.iter().map(|o| json!({"container": o.container, "output": o.output, "path": o.path, "files": o.files})).collect();
+        Ok(json!({"outputs": outputs, "warnings": warnings}))
     });
 
 #[cfg(test)]
