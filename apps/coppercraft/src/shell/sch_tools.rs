@@ -19,10 +19,14 @@ pub enum Tool {
     BusEntry,
     Text,
     NoErc,
+    SignalHarness { points: Vec<Point> },
+    HarnessConnector,
+    HarnessEntry,
 }
 
 const DIRS: [&str; 4] = ["down_right", "up_right", "up_left", "down_left"];
 const IOS: [&str; 4] = ["unspecified", "input", "output", "bidirectional"];
+const SIDES: [&str; 4] = ["right", "left", "top", "bottom"];
 const MIL: Coord = 25_400;
 
 pub struct State {
@@ -35,11 +39,16 @@ pub struct State {
     child: Option<usize>,
     text: String,
     dir: usize,
+    harness_type: String,
+    harness_signals: String,
+    harness_side: usize,
+    harness_entry: String,
+    harness_name: String,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, text: "Text".into(), dir: 0 }
+        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new() }
     }
 }
 
@@ -66,6 +75,9 @@ impl Tool {
             Tool::BusEntry => "Bus Entry",
             Tool::Text => "Text String",
             Tool::NoErc => "No ERC",
+            Tool::SignalHarness { .. } => "Signal Harness",
+            Tool::HarnessConnector => "Harness Connector",
+            Tool::HarnessEntry => "Harness Entry",
         }
     }
 }
@@ -86,6 +98,9 @@ impl Shell {
             "sch.place.bus" => Tool::Bus { points: vec![] },
             "sch.place.bus_entry" => Tool::BusEntry,
             "sch.place.text" => Tool::Text,
+            "sch.place.signal_harness" => Tool::SignalHarness { points: vec![] },
+            "sch.place.harness_connector" => Tool::HarnessConnector,
+            "sch.place.harness_entry" => Tool::HarnessEntry,
             "sch.place.directives.no_erc" | "sch.place.directives.generic_no_erc" | "sch.place.no_erc" => Tool::NoErc,
             "edit.rotate" if self.st.tool == Some(Tool::BusEntry) => {
                 self.st.dir = (self.st.dir + 1) % DIRS.len();
@@ -94,6 +109,7 @@ impl Shell {
             "app.cancel" if self.st.tool.is_some() => {
                 match &self.st.tool {
                     Some(Tool::Bus { points }) if !points.is_empty() => self.sch_finish_bus(),
+                    Some(Tool::SignalHarness { points }) if !points.is_empty() => self.sch_finish_harness(),
                     _ => self.st.tool = None,
                 }
                 return true;
@@ -130,6 +146,48 @@ impl Shell {
         }
     }
 
+    fn sch_finish_harness(&mut self) {
+        if let Some(Tool::SignalHarness { points }) = self.st.tool.replace(Tool::SignalHarness { points: vec![] }) {
+            let points = tidy(&points);
+            if let (Some(sheet), true) = (self.sheet_index(), points.len() >= 2) {
+                let mut p = json!({"sheet": sheet, "points": xy(&points)});
+                if !self.st.harness_name.trim().is_empty() {
+                    p["name"] = json!(self.st.harness_name.trim());
+                }
+                self.engine("sch.place.signal_harness", p);
+            }
+        }
+    }
+
+    /// A harness connector's exit point within 100 mil of `at`, else `at`: a harness snaps to it.
+    fn harness_snap(&self, sheet: usize, at: Point) -> Point {
+        let Some(s) = self.session.project.sheets.get(sheet) else { return at };
+        s.items
+            .iter()
+            .filter_map(|i| match &i.kind {
+                sch::Kind::HarnessConnector(c) => Some(cf_connect::harness::exit_point(c)),
+                _ => None,
+            })
+            .filter(|e| e.distance(at) <= (100 * MIL) as f64)
+            .min_by(|a, b| a.distance(at).total_cmp(&b.distance(at)))
+            .unwrap_or(at)
+    }
+
+    /// The harness connector under `raw` and the entry offset along its entry edge (on the grid).
+    fn harness_connector_at(&self, sheet: usize, raw: Point) -> Option<(u64, Coord)> {
+        let s = self.session.project.sheets.get(sheet)?;
+        s.items.iter().find_map(|i| {
+            let sch::Kind::HarnessConnector(c) = &i.kind else { return None };
+            let (l, r, top, bottom) = (c.at.x, c.at.x + c.size.x, c.at.y, c.at.y - c.size.y);
+            if raw.x < l || raw.x > r || raw.y > top || raw.y < bottom {
+                return None;
+            }
+            let (along, limit) = if matches!(c.side, sch::Side::Left | sch::Side::Right) { (top - raw.y, c.size.y) } else { (raw.x - l, c.size.x) };
+            let offset = (along as f64 / SHEET_GRID as f64).round() as Coord * SHEET_GRID;
+            Some((i.id.0, offset.clamp(SHEET_GRID, (limit - SHEET_GRID).max(SHEET_GRID))))
+        })
+    }
+
     /// A click for these tools. Returns false when none is active, so the normal tools get it.
     pub(super) fn sch_tool_click(&mut self, raw: Point, click: Click) -> bool {
         let Some(tool) = self.st.tool.clone() else { return false };
@@ -149,6 +207,18 @@ impl Shell {
                         points.extend(l_path(last, at));
                     }
                     self.sch_finish_bus();
+                }
+                Tool::SignalHarness { points } if !points.is_empty() => {
+                    let at = self.harness_snap(sheet, at);
+                    if click == Click::Double
+                        && let Some(Tool::SignalHarness { points }) = &mut self.st.tool
+                    {
+                        if points.last() != Some(&at) {
+                            let last = *points.last().unwrap_or(&at);
+                            points.extend(l_path(last, at));
+                        }
+                    }
+                    self.sch_finish_harness();
                 }
                 _ if click == Click::Right => self.st.tool = None,
                 _ => {}
@@ -193,6 +263,32 @@ impl Shell {
             Tool::Text => {
                 self.engine("sch.place.text", json!({"sheet": sheet, "at": [at.x, at.y], "text": self.st.text, "size": "100mil"}));
             }
+            Tool::SignalHarness { mut points } => {
+                let at = self.harness_snap(sheet, at);
+                match points.last() {
+                    None => points.push(at),
+                    Some(&last) => points.extend(l_path(last, at)),
+                }
+                self.st.tool = Some(Tool::SignalHarness { points });
+            }
+            Tool::HarnessConnector => {
+                let known = self.session.project.harness_types.iter().any(|t| t.name == self.st.harness_type);
+                let mut p = json!({"sheet": sheet, "at": [at.x, at.y], "type": self.st.harness_type, "side": SIDES[self.st.harness_side]});
+                if !known {
+                    let names: Vec<String> = self.st.harness_signals.split(',').map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
+                    p["entries"] = json!(names);
+                }
+                self.engine("sch.place.harness_connector", p);
+            }
+            Tool::HarnessEntry => match self.harness_connector_at(sheet, raw) {
+                Some((id, offset)) => {
+                    let p = json!({"sheet": sheet, "id": id, "name": self.st.harness_entry, "offset": offset});
+                    if self.engine("sch.place.harness_entry", p).is_some() {
+                        self.st.harness_entry = next_name(&self.st.harness_entry);
+                    }
+                }
+                None => self.messages.push("click inside a harness connector to add an entry at that height".into()),
+            },
             Tool::NoErc => {
                 self.engine("sch.place.no_erc", json!({"sheet": sheet, "at": [at.x, at.y]}));
             }
@@ -304,6 +400,31 @@ impl Shell {
                 };
                 p.line_segment([c, c + vec2(dx, dy)], Stroke::new(xf.len(10 * MIL).max(1.5), navy));
             }
+            Tool::SignalHarness { points } => {
+                let at = self.sheet_index().map_or(at, |sh| self.harness_snap(sh, at));
+                let mut all = points.clone();
+                if let Some(&last) = points.last() {
+                    all.extend(l_path(last, at));
+                }
+                let teal = Color32::from_rgb(0x00, 0x77, 0x6B);
+                let c = xf.p(at);
+                p.line_segment([c - vec2(6.0, 0.0), c + vec2(6.0, 0.0)], Stroke::new(1.0, teal));
+                p.line_segment([c - vec2(0.0, 6.0), c + vec2(0.0, 6.0)], Stroke::new(1.0, teal));
+                if all.len() >= 2 {
+                    p.add(Shape::line(all.iter().map(|q| xf.p(*q)).collect(), Stroke::new(xf.len(60 * MIL).max(4.0), teal)));
+                }
+            }
+            Tool::HarnessConnector => {
+                let n = self.st.harness_signals.split(',').filter(|n| !n.trim().is_empty()).count().max(1) as Coord;
+                let r = egui::Rect::from_min_size(c, vec2(xf.len(1000 * MIL), xf.len(200 * MIL * (n + 1))));
+                let teal = Color32::from_rgb(0x00, 0x77, 0x6B);
+                p.rect(r, 0.0, Color32::from_rgba_unmultiplied(0x00, 0x77, 0x6B, 0x30), Stroke::new(1.5, teal), StrokeKind::Inside);
+                p.text(r.min - vec2(0.0, 2.0), Align2::LEFT_BOTTOM, &self.st.harness_type, font, teal);
+            }
+            Tool::HarnessEntry => {
+                cross();
+                p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, &self.st.harness_entry, font, navy);
+            }
             Tool::Text => {
                 cross();
                 p.text(c, Align2::LEFT_BOTTOM, &self.st.text, font, Color32::BLACK);
@@ -366,6 +487,32 @@ impl Shell {
                 }
                 Tool::Bus { .. } => {
                     ui.weak("Click corners, right click to finish. Name it with a net label like D[0..7]");
+                }
+                Tool::SignalHarness { .. } => {
+                    ui.label("Name");
+                    ui.text_edit_singleline(&mut st.harness_name);
+                    ui.end_row();
+                    ui.weak("Click corners from one harness connector's exit square to another's, right click to finish");
+                }
+                Tool::HarnessConnector => {
+                    ui.label("Harness type");
+                    ui.text_edit_singleline(&mut st.harness_type);
+                    ui.end_row();
+                    ui.label("Signals");
+                    ui.text_edit_singleline(&mut st.harness_signals);
+                    ui.end_row();
+                    ui.label("Exit side");
+                    egui::ComboBox::from_id_salt("harness_side").selected_text(SIDES[st.harness_side]).show_ui(ui, |ui| {
+                        for (i, name) in SIDES.iter().enumerate() {
+                            ui.selectable_value(&mut st.harness_side, i, *name);
+                        }
+                    });
+                }
+                Tool::HarnessEntry => {
+                    ui.label("Name");
+                    ui.text_edit_singleline(&mut st.harness_entry);
+                    ui.end_row();
+                    ui.weak("Click inside a harness connector, at the height of the new entry");
                 }
                 Tool::NoErc => {
                     ui.weak("Click a pin end so ERC does not report it");

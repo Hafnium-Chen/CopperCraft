@@ -86,6 +86,9 @@ fn text(p: &egui::Painter, xf: &Xf, at: Point, s: &str, size: Coord, anchor: Ali
 const WIRE: u32 = 0x000080;
 const BODY_FILL: u32 = 0xFFFFB0;
 const BODY_LINE: u32 = 0x800000;
+/// Signal harnesses and their connectors: our own teal, so a harness never reads as a bus.
+const HARNESS: u32 = 0x00776B;
+const HARNESS_FILL: u32 = 0xD9F2EE;
 const PIN: u32 = 0x000000;
 const LABEL: u32 = 0x000000;
 const POWER: u32 = 0x000080;
@@ -125,9 +128,23 @@ pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
                 let r = egui::Rect::from_two_pos(xf.p(s.at), xf.p(s.at + cf_model::geom::pt(s.size.x, -s.size.y)));
                 p.rect(r, 0.0, rgb(0xD8F0FF), Stroke::new(1.0, rgb(BODY_LINE)), egui::StrokeKind::Middle);
                 text(p, xf, s.at, &s.name, 2_540_000, Align2::LEFT_BOTTOM, 0.0, rgb(LABEL));
+                text(p, xf, s.at - cf_model::geom::pt(0, s.size.y), &s.file, 2_032_000, Align2::LEFT_TOP, 0.0, rgb(LABEL));
+                for e in &s.entries {
+                    let look = sch::entry_look(s, e, 2_032_000);
+                    p.add(Shape::convex_polygon(look.outline.iter().map(|q| xf.p(*q)).collect(), rgb(0xFFFF80), Stroke::new(1.0, rgb(BODY_LINE))));
+                    let al = |f: f64| if f < 0.25 { egui::Align::Min } else if f > 0.75 { egui::Align::Max } else { egui::Align::Center };
+                    text(p, xf, look.text_at, &e.name, 2_032_000, Align2([al(look.anchor.0), al(look.anchor.1)]), look.angle, rgb(BODY_LINE));
+                }
             }
+            sch::Kind::SignalHarness { points, name } => {
+                p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), xf.stroke(1_524_000, 3.5, rgb(HARNESS))));
+                if let Some(q) = points.first() {
+                    text(p, xf, *q, name, 2_032_000, Align2::LEFT_BOTTOM, 0.0, rgb(HARNESS));
+                }
+            }
+            sch::Kind::HarnessConnector(c) => harness_connector(p, xf, c),
             sch::Kind::Text(t) => text(p, xf, t.at, &t.text, t.size.max(1_270_000), anchor(t.justify), t.angle, rgb(DESIGNATOR)),
-            sch::Kind::Shape(s) => shape(p, xf, s, &|q| q, ""),
+            sch::Kind::Shape(s) => shape(p, xf, s, &|q| q, 0.0, ""),
             sch::Kind::Component(c) => component(p, xf, c),
         }
     }
@@ -141,7 +158,11 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> cf_model::geom::Rect {
     let mut r = cf_model::geom::Rect::EMPTY;
     for item in &sheet.items {
         match &item.kind {
-            sch::Kind::Wire { points } | sch::Kind::Bus { points } => points.iter().for_each(|q| r.add(*q)),
+            sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points.iter().for_each(|q| r.add(*q)),
+            sch::Kind::HarnessConnector(c) => {
+                r.add(c.at);
+                r.add(c.at + cf_model::geom::pt(c.size.x, -c.size.y));
+            }
             sch::Kind::Component(c) => {
                 r.add(c.placement.at);
                 c.symbol.pins.iter().for_each(|p| r.add(c.placement.apply(p.hot())));
@@ -156,6 +177,39 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> cf_model::geom::Rect {
         }
     }
     r
+}
+
+/// A harness connector: a pale box with the type above it, each entry as a small flag on the
+/// entry edge with its name inside, and a square where the signal harness leaves.
+fn harness_connector(p: &egui::Painter, xf: &Xf, c: &sch::HarnessConnector) {
+    use cf_connect::harness::{entry_point, entry_side, exit_point};
+    let line = Stroke::new(1.0, rgb(HARNESS));
+    let r = egui::Rect::from_two_pos(xf.p(c.at), xf.p(c.at + cf_model::geom::pt(c.size.x, -c.size.y)));
+    p.rect(r, 0.0, rgb(HARNESS_FILL), line, egui::StrokeKind::Middle);
+    text(p, xf, c.at, &c.type_name, 2_540_000, Align2::LEFT_BOTTOM, 0.0, rgb(HARNESS));
+    let inward = match entry_side(c) {
+        sch::Side::Left => (1.0, 0.0),
+        sch::Side::Right => (-1.0, 0.0),
+        sch::Side::Top => (0.0, -1.0),
+        sch::Side::Bottom => (0.0, 1.0),
+    };
+    for e in &c.entries {
+        let at = entry_point(c, e);
+        let (w, h) = (xf.len(1_016_000), xf.len(1_016_000));
+        let a = xf.p(at);
+        let flag = egui::Rect::from_center_size(a + vec2(inward.0 * w, -inward.1 * h) * 0.5, vec2(w, h));
+        p.rect(flag, 0.0, rgb(HARNESS), line, egui::StrokeKind::Middle);
+        let anchor = match entry_side(c) {
+            sch::Side::Left => Align2::LEFT_CENTER,
+            sch::Side::Right => Align2::RIGHT_CENTER,
+            sch::Side::Top => Align2::CENTER_TOP,
+            sch::Side::Bottom => Align2::CENTER_BOTTOM,
+        };
+        text(p, xf, at + cf_model::geom::pt((inward.0 * 1_524_000.0) as Coord, (inward.1 * 1_524_000.0) as Coord), &e.name, 2_032_000, anchor, 0.0, rgb(HARNESS));
+    }
+    let ex = xf.p(exit_point(c));
+    let s = xf.len(1_270_000).max(3.0);
+    p.rect_filled(egui::Rect::from_center_size(ex, vec2(s, s)), 0.0, rgb(HARNESS));
 }
 
 fn anchor(j: sch::Justify) -> Align2 {
@@ -173,7 +227,8 @@ fn anchor(j: sch::Justify) -> Align2 {
     }
 }
 
-fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, f: &dyn Fn(Point) -> Point, designator: &str) {
+/// `rot` turns symbol text with its part (texts are stored in the symbol's frame).
+fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, f: &dyn Fn(Point) -> Point, rot: f64, designator: &str) {
     let line = |w: Coord| xf.stroke(w, 1.0, rgb(BODY_LINE));
     let fill = |filled: bool, w: Coord| if filled && w > 254_000 { rgb(BODY_LINE) } else if filled { rgb(BODY_LINE) } else { Color32::TRANSPARENT };
     match s {
@@ -203,7 +258,10 @@ fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, f: &dyn Fn(Point) -> Point,
         }
         sch::Shape::Text(t) => {
             let s = t.text.replace(".Designator", designator);
-            text(p, xf, f(t.at), &s, t.size.max(1_270_000), anchor(t.justify), t.angle, rgb(DESIGNATOR));
+            // Text that would read upside down turns half a turn and keeps its anchor corner, as in Altium.
+            let a = (t.angle + rot).rem_euclid(360.0);
+            let (a, al) = if a > 90.5 && a <= 270.5 { (a - 180.0, anchor(t.justify).flipped_x().flipped_y()) } else { (a, anchor(t.justify)) };
+            text(p, xf, f(t.at), &s, t.size.max(1_270_000), al, a, rgb(DESIGNATOR));
         }
     }
 }
@@ -213,7 +271,7 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component) {
     for s in &c.symbol.shapes {
         // The designator and comment are placed by `sch::component_labels`, clear of the pins.
         if !matches!(s, sch::Shape::Text(t) if t.text.contains(".Designator")) {
-            shape(p, xf, s, &f, &c.designator);
+            shape(p, xf, s, &f, c.placement.rotation, &c.designator);
         }
     }
     for pin in c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)) {
@@ -263,7 +321,7 @@ pub fn power_port(p: &egui::Painter, xf: &Xf, pp: &sch::PowerPort) {
     }
     if pp.show_net {
         let below = (pp.angle.rem_euclid(360.0) - 270.0).abs() < 45.0;
-        text(p, xf, label_at, &pp.net, 2_032_000, if below { Align2::CENTER_TOP } else { Align2::CENTER_BOTTOM }, 0.0, rgb(POWER));
+        text(p, xf, label_at + pp.label, &pp.net, 2_032_000, if below { Align2::CENTER_TOP } else { Align2::CENTER_BOTTOM }, 0.0, rgb(POWER));
     }
 }
 
@@ -842,7 +900,8 @@ pub fn sheet_item_box(item: &sch::Item) -> cf_model::geom::Rect {
     let at = |q: Point, d: Coord| cf_model::geom::Rect::new(q, q).inflate(d);
     match &item.kind {
         sch::Kind::Component(c) => component_box(c),
-        sch::Kind::Wire { points } | sch::Kind::Bus { points } => points.iter().copied().collect(),
+        sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points.iter().copied().collect(),
+        sch::Kind::HarnessConnector(c) => cf_model::geom::Rect::new(c.at, c.at + cf_model::geom::pt(c.size.x, -c.size.y)),
         sch::Kind::NetLabel(l) => cf_model::geom::Rect::new(l.at, l.at + cf_model::geom::pt(1_524_000 * l.text.len().max(1) as Coord, 2_540_000)),
         sch::Kind::PowerPort(p) => {
             let tip = Point::polar(p.at, 5_080_000, p.angle);
@@ -861,11 +920,11 @@ pub fn sheet_item_box(item: &sch::Item) -> cf_model::geom::Rect {
 pub fn pick_sheet(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<u64> {
     let rank = |k: &sch::Kind| match k {
         sch::Kind::Junction { .. } | sch::Kind::NoErc { .. } | sch::Kind::NetLabel(_) | sch::Kind::PowerPort(_) => 0,
-        sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::BusEntry { .. } => 1,
+        sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::BusEntry { .. } | sch::Kind::SignalHarness { .. } => 1,
         _ => 2,
     };
     let hit = |i: &sch::Item| match &i.kind {
-        sch::Kind::Wire { points } | sch::Kind::Bus { points } => points.windows(2).any(|w| seg_dist(q, w[0], w[1]) <= tol as f64),
+        sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points.windows(2).any(|w| seg_dist(q, w[0], w[1]) <= tol as f64),
         sch::Kind::Shape(_) => false,
         _ => sheet_item_box(i).inflate(tol).contains(q),
     };
@@ -1053,7 +1112,7 @@ pub fn symbol_ghost(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pl: &cf_mo
     let f = |q: Point| pl.apply(q);
     for s in &symbol.shapes {
         if !matches!(s, sch::Shape::Text(_)) {
-            shape(p, xf, s, &f, "");
+            shape(p, xf, s, &f, pl.rotation, "");
         }
     }
     for pin in symbol.pins.iter().filter(|pin| !pin.hidden && pin.part <= 1) {

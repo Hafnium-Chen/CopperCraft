@@ -234,9 +234,9 @@ Place
   Sheet Entry                                   sch.place.sheet_entry
   Add Sheet From File...                        sch.place.add_sheet_from_file
   Signal Harness
-    Signal Harness                              sch.place.signal_harness.signal_harness
-    Harness Connector                           sch.place.signal_harness.harness_connector
-    Harness Entry                               sch.place.signal_harness.harness_entry
+    Signal Harness                              sch.place.signal_harness
+    Harness Connector                           sch.place.harness_connector
+    Harness Entry                               sch.place.harness_entry
     Predefined Harness Connector                sch.place.signal_harness.predefined_harness_connector
   Directives
     No ERC                                      sch.place.directives.no_erc

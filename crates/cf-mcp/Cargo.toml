@@ -6,6 +6,7 @@ license.workspace = true
 description = "Coppercraft's MCP server: every engine command as a tool, headless screenshots, bundled guides"
 
 [dependencies]
+cf-connect = { path = "../cf-connect" }
 cf-engine = { path = "../cf-engine" }
 cf-model = { path = "../cf-model" }
 cf-gerber = { path = "../cf-gerber" }

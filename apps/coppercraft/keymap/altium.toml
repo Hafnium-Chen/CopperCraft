@@ -31,6 +31,21 @@ command = "sch.place.manual_junction"
 context = "schematic"
 
 [[bind]]
+keys = "P,H,H"
+command = "sch.place.signal_harness"
+context = "schematic"
+
+[[bind]]
+keys = "P,H,C"
+command = "sch.place.harness_connector"
+context = "schematic"
+
+[[bind]]
+keys = "P,H,E"
+command = "sch.place.harness_entry"
+context = "schematic"
+
+[[bind]]
 keys = "T,A,A"
 command = "sch.tools.annotate"
 context = "schematic"

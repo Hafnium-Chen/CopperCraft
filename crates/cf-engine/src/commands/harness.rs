@@ -67,8 +67,11 @@ cmd!(SCH_HARNESS_ENTRY, "sch.place.harness_entry", "Harness Entry", "Add an entr
         #[derive(Deserialize)]
         struct A { sheet: usize, id: u64, name: String, offset: Option<Len> }
         let a: A = params("sch.place.harness_entry", v)?;
-        let item = sheet_mut(s, a.sheet)?.items.iter_mut().find(|i| i.id == Id(a.id)).ok_or_else(|| Error::Refused(format!("no item {}", a.id)))?;
+        let sh = sheet_mut(s, a.sheet)?;
+        let at = sh.items.iter().position(|i| i.id == Id(a.id)).ok_or_else(|| Error::Refused(format!("no item {}", a.id)))?;
+        let item = &mut sh.items[at];
         let sch::Kind::HarnessConnector(c) = &mut item.kind else { return Err(Error::Refused(format!("item {} is not a harness connector", a.id))) };
+        let old_exit = cf_connect::harness::exit_point(c);
         if a.name.trim().is_empty() {
             return Err(Error::Refused("an entry needs a name".into()));
         }
@@ -86,7 +89,14 @@ cmd!(SCH_HARNESS_ENTRY, "sch.place.harness_entry", "Harness Entry", "Add an entr
             if along_y { c.size.y = offset + mil(PITCH) } else { c.size.x = offset + mil(PITCH) }
         }
         c.entries.push(sch::HarnessEntry { name: a.name, offset });
+        let new_exit = cf_connect::harness::exit_point(c);
         item.origin = None;
+        // Growing moves the exit; a harness that ended on it follows.
+        for i in &mut sh.items {
+            if let sch::Kind::SignalHarness { points, .. } = &mut i.kind {
+                points.iter_mut().filter(|p| p.distance(old_exit) < 1.0).for_each(|p| *p = new_exit);
+            }
+        }
         Ok(json!({"offset": offset}))
     });
 

@@ -448,12 +448,19 @@ fn anchor(j: sch::Justify) -> (f64, f64) {
 }
 /// 10 mil, the thinnest schematic line drawn.
 const THIN: Coord = 254_000;
+/// Signal harnesses and their connectors, as the app draws them.
+const HARNESS: u32 = 0x00776B;
+const HARNESS_FILL: u32 = 0xD9F2EE;
 
 fn sheet_extent(sheet: &sch::Sheet) -> Rect {
     let mut r = Rect::EMPTY;
     for item in &sheet.items {
         match &item.kind {
-            sch::Kind::Wire { points } | sch::Kind::Bus { points } => points.iter().for_each(|q| r.add(*q)),
+            sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points.iter().for_each(|q| r.add(*q)),
+            sch::Kind::HarnessConnector(c) => {
+                r.add(c.at);
+                r.add(c.at + pt(c.size.x, -c.size.y));
+            }
             sch::Kind::Component(c) => {
                 r.add(c.placement.at);
                 c.symbol.pins.iter().for_each(|p| r.add(c.placement.apply(p.hot())));
@@ -524,8 +531,40 @@ pub fn sheet_png(sheet: &sch::Sheet, size: u32) -> Result<Vec<u8>, String> {
                 v.fill(&[&r], 0xD8F0FF, 255);
                 v.polyline(&r, thin, BODY_LINE, 255, true);
                 v.text(&s.name, s.at + pt(0, 254_000), LABEL_H, 0.0, false, (0.0, 0.0), thin, LABEL);
+                v.text(&s.file, s.at - pt(0, s.size.y + 254_000), NAME_H, 0.0, false, (0.0, 1.0), thin, LABEL);
+                for e in &s.entries {
+                    let look = sch::entry_look(s, e, NAME_H);
+                    v.fill(&[&look.outline], 0xFFFF80, 255);
+                    v.polyline(&look.outline, thin, BODY_LINE, 255, true);
+                    v.text(&e.name, look.text_at, NAME_H, look.angle, false, look.anchor, thin, BODY_LINE);
+                }
             }
             sch::Kind::Text(t) => v.text(&t.text, t.at, t.size.max(1_270_000), t.angle, false, anchor(t.justify), thin, DESIGNATOR),
+            sch::Kind::SignalHarness { points, name } => {
+                v.polyline(points, (thin * 6.0).max(4.0), HARNESS, 255, false);
+                if let Some(q) = points.first() {
+                    v.text(name, *q + pt(0, 254_000), NAME_H, 0.0, false, (0.0, 0.0), thin, HARNESS);
+                }
+            }
+            sch::Kind::HarnessConnector(c) => {
+                use cf_connect::harness::{entry_point, entry_side, exit_point};
+                let r = [c.at, c.at + pt(c.size.x, 0), c.at + pt(c.size.x, -c.size.y), c.at - pt(0, c.size.y)];
+                v.fill(&[&r], HARNESS_FILL, 255);
+                v.polyline(&r, thin, HARNESS, 255, true);
+                v.text(&c.type_name, c.at + pt(0, 254_000), LABEL_H, 0.0, false, (0.0, 0.0), thin, HARNESS);
+                let (inward, anchor) = match entry_side(c) {
+                    sch::Side::Left => (pt(1_524_000, 0), (0.0, 0.5)),
+                    sch::Side::Right => (pt(-1_524_000, 0), (1.0, 0.5)),
+                    sch::Side::Top => (pt(0, -1_524_000), (0.5, 1.0)),
+                    sch::Side::Bottom => (pt(0, 1_524_000), (0.5, 0.0)),
+                };
+                for e in &c.entries {
+                    let at = entry_point(c, e);
+                    v.disc(at, 508_000, 3.0, HARNESS, 255);
+                    v.text(&e.name, at + inward, NAME_H, 0.0, false, anchor, thin, HARNESS);
+                }
+                v.disc(exit_point(c), 762_000, 4.0, HARNESS, 255);
+            }
             sch::Kind::Component(_) | sch::Kind::Shape(_) => {}
         }
     }
@@ -650,6 +689,6 @@ fn power_port(v: &mut View, pp: &sch::PowerPort, thin: f32) {
     };
     if pp.show_net {
         let below = (pp.angle.rem_euclid(360.0) - 270.0).abs() < 45.0;
-        v.text(&pp.net, label_at, NAME_H, 0.0, false, (0.5, if below { 1.0 } else { 0.0 }), thin, POWER);
+        v.text(&pp.net, label_at + pp.label, NAME_H, 0.0, false, (0.5, if below { 1.0 } else { 0.0 }), thin, POWER);
     }
 }

@@ -95,6 +95,8 @@ impl Shell {
                     sch::Kind::Port(p) => ("Port", p.name.clone(), Some(p.at), None),
                     sch::Kind::SheetSymbol(s) => ("Sheet Symbol", s.name.clone(), Some(s.at), None),
                     sch::Kind::NoErc { at } => ("No ERC", String::new(), Some(*at), None),
+                    sch::Kind::HarnessConnector(c) => ("Harness Connector", c.type_name.clone(), Some(c.at), None),
+                    sch::Kind::SignalHarness { points, name } => ("Signal Harness", name.clone(), points.first().copied(), None),
                     sch::Kind::Text(t) => ("Text", t.text.clone(), Some(t.at), None),
                     sch::Kind::Shape(_) => ("Graphic", String::new(), None, None),
                 };

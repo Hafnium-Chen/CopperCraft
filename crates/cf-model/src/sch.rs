@@ -168,6 +168,13 @@ pub struct PowerPort {
     pub style: PowerStyle,
     pub angle: f64,
     pub show_net: bool,
+    /// Where the net name sits, as a move from its usual spot (`sch.labels.tidy` sets it).
+    #[serde(default, skip_serializing_if = "label_unmoved")]
+    pub label: Point,
+}
+
+fn label_unmoved(p: &Point) -> bool {
+    *p == Point::ZERO
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -383,6 +390,38 @@ pub fn component_extent(c: &Component) -> cf_geom::Rect {
     if r.is_empty() { cf_geom::Rect::new(c.placement.at, c.placement.at) } else { r }
 }
 
+/// How a sheet entry is drawn: its box inside the symbol's edge, and its name (at, angle,
+/// anchor as fractions of the text box) inside the box. The box fits a name of `text_h` high text.
+pub struct EntryLook {
+    pub outline: [Point; 4],
+    pub text_at: Point,
+    pub angle: f64,
+    pub anchor: (f64, f64),
+}
+
+pub fn entry_look(ss: &SheetSymbol, e: &SheetEntry, text_h: i64) -> EntryLook {
+    let (x, y) = (ss.at.x, ss.at.y);
+    // Edge point, inward direction, and whether the name runs along y.
+    let (edge, inward) = match e.side {
+        Side::Left => (Point { x, y: y - e.offset }, (1, 0)),
+        Side::Right => (Point { x: x + ss.size.x, y: y - e.offset }, (-1, 0)),
+        Side::Top => (Point { x: x + e.offset, y }, (0, -1)),
+        Side::Bottom => (Point { x: x + e.offset, y: y - ss.size.y }, (0, 1)),
+    };
+    let len = (e.name.chars().count() as f64 * 0.62 * text_h as f64) as i64 + 1_524_000;
+    let half = 381_000;
+    let along = |l: i64, s: i64| Point { x: edge.x + inward.0 * l - inward.1 * s, y: edge.y + inward.1 * l + inward.0 * s };
+    let pad = 762_000;
+    let text_at = along(pad, 0);
+    let (angle, anchor) = match e.side {
+        Side::Left => (0.0, (0.0, 0.5)),
+        Side::Right => (0.0, (1.0, 0.5)),
+        Side::Top => (90.0, (1.0, 0.5)),
+        Side::Bottom => (90.0, (0.0, 0.5)),
+    };
+    EntryLook { outline: [along(0, -half), along(len, -half), along(len, half), along(0, half)], text_at, angle, anchor }
+}
+
 /// The designator and the comment (Value) of a placed component, upright and clear of its body
 /// and pins: above and below an IC, beside a small part standing on end. Dragged offsets apply.
 pub fn component_labels(c: &Component) -> (LabelPlace, Option<LabelPlace>) {
@@ -497,7 +536,7 @@ fn power_label(pp: &PowerPort) -> (Point, bool) {
         PowerStyle::Circle => dir(180.0),
         _ => dir(140.0),
     };
-    (at, (pp.angle.rem_euclid(360.0) - 270.0).abs() < 45.0)
+    (at + pp.label, (pp.angle.rem_euclid(360.0) - 270.0).abs() < 45.0)
 }
 
 /// Text on a sheet and the box each piece covers. `label` is 1 for a designator and 2 for a value
@@ -524,7 +563,7 @@ pub fn sheet_texts(sheet: &Sheet) -> Vec<SheetText> {
             Kind::NetLabel(l) => out.push(SheetText { what: format!("net label {}", l.text), rect: text_rect(&l.text, l.at, (0.0, 0.0), 2_540_000, l.angle), item: i.id, label: 0 }),
             Kind::PowerPort(p) if p.show_net => {
                 let (at, below) = power_label(p);
-                out.push(SheetText { what: format!("power port {}", p.net), rect: text_rect(&p.net, at, (0.5, if below { 1.0 } else { 0.0 }), LABEL_H, 0.0), item: i.id, label: 0 });
+                out.push(SheetText { what: format!("power port {}", p.net), rect: text_rect(&p.net, at, (0.5, if below { 1.0 } else { 0.0 }), LABEL_H, 0.0), item: i.id, label: 3 });
             }
             Kind::Text(t) => out.push(SheetText { what: format!("text {}", t.text), rect: text_rect(&t.text, t.at, justify_anchor(t.justify), t.size.max(1_270_000), t.angle), item: i.id, label: 0 }),
             _ => {}

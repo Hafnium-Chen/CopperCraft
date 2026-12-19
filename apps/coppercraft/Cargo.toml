@@ -16,6 +16,7 @@ solidcraft-ui-kit = { workspace = true }
 solidcraft-ui-text = { workspace = true }
 cf-keymap = { path = "../../crates/cf-keymap" }
 cf-model = { path = "../../crates/cf-model" }
+cf-connect = { path = "../../crates/cf-connect" }
 cf-engine = { path = "../../crates/cf-engine" }
 cf-parts = { path = "../../crates/cf-parts" }
 cf-drc = { path = "../../crates/cf-drc" }

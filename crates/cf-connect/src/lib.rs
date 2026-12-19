@@ -34,6 +34,10 @@ pub struct Net {
 pub struct Netlist {
     pub nets: Vec<Net>,
     pub warnings: Vec<String>,
+    /// The net each wire, net label, power port and port is on, by (sheet, item id), for
+    /// highlighting a net on the sheets.
+    #[serde(skip)]
+    pub items: BTreeMap<(usize, cf_model::Id), String>,
 }
 
 impl Netlist {
@@ -194,6 +198,7 @@ pub fn netlist(project: &Project) -> Netlist {
     let mut ports: Vec<(usize, String, usize, bool)> = vec![];
     let mut entries: Vec<(usize, usize, String, usize, bool)> = vec![]; // (sheet, child, name, node, on bus)
     let mut symbol_notes: Vec<(usize, String, Option<usize>)> = vec![];
+    let mut item_nodes: Vec<(usize, cf_model::Id, usize)> = vec![];
 
     for (si, sheet) in project.sheets.iter().enumerate() {
         // Every connectable thing on this sheet: (node, kind of contact).
@@ -217,6 +222,7 @@ pub fn netlist(project: &Project) -> Netlist {
                 }
                 Kind::Wire { points: pts } => {
                     let n = uf.add();
+                    item_nodes.push((si, item.id, n));
                     for w in pts.windows(2) {
                         segs.push((n, w[0], w[1]));
                     }
@@ -256,6 +262,7 @@ pub fn netlist(project: &Project) -> Netlist {
                 }
                 Kind::NetLabel(l) => {
                     let n = uf.add();
+                    item_nodes.push((si, item.id, n));
                     names.push((n, Strength::Label, l.text.clone(), si));
                     let g = group(&mut uf, &mut global, (Strength::Label, label_key(si, &l.text)));
                     uf.join(n, g);
@@ -263,6 +270,7 @@ pub fn netlist(project: &Project) -> Netlist {
                 }
                 Kind::PowerPort(p) => {
                     let n = uf.add();
+                    item_nodes.push((si, item.id, n));
                     names.push((n, Strength::Power, p.net.clone(), si));
                     let g = group(&mut uf, &mut global, (Strength::Power, p.net.clone()));
                     uf.join(n, g);
@@ -270,6 +278,7 @@ pub fn netlist(project: &Project) -> Netlist {
                 }
                 Kind::Port(p) => {
                     let n = uf.add();
+                    item_nodes.push((si, item.id, n));
                     names.push((n, Strength::Port, p.name.clone(), si));
                     if !hier {
                         let g = group(&mut uf, &mut global, (Strength::Port, p.name.clone()));
@@ -412,8 +421,8 @@ pub fn netlist(project: &Project) -> Netlist {
         groups.entry(r).or_default().1.push((s, name, si));
     }
     // (name, sheet the name came from, pins)
-    let mut nets: Vec<(String, usize, Vec<PinRef>)> = vec![];
-    for (_, (pins, mut nm)) in groups {
+    let mut nets: Vec<(String, usize, Vec<PinRef>, usize)> = vec![];
+    for (root, (pins, mut nm)) in groups {
         if pins.is_empty() {
             continue;
         }
@@ -434,14 +443,15 @@ pub fn netlist(project: &Project) -> Netlist {
                 (format!("Net{}_{}", first.designator, first.pin), 0)
             }
         };
-        nets.push((name, sheet, pins.into_iter().collect()));
+        nets.push((name, sheet, pins.into_iter().collect(), root));
     }
     // Sheet-local names can repeat on different sheets (hierarchical scope); the later ones
     // get the sheet name in front so every net name is unique.
     nets.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut out = vec![];
-    for (name, sheet, pins) in nets {
+    let mut root_name: HashMap<usize, String> = HashMap::new();
+    for (name, sheet, pins, root) in nets {
         let mut unique = name.clone();
         if seen.contains(&unique) {
             let sheet_name = project.sheets.get(sheet).map(|s| s.name.replace(' ', "_")).unwrap_or_default();
@@ -453,10 +463,12 @@ pub fn netlist(project: &Project) -> Netlist {
             }
         }
         seen.insert(unique.clone());
+        root_name.insert(root, unique.clone());
         out.push(Net { name: unique, pins });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
-    Netlist { nets: out, warnings }
+    let items = item_nodes.into_iter().filter_map(|(si, id, n)| Some(((si, id), root_name.get(&uf.find(n))?.clone()))).collect();
+    Netlist { nets: out, warnings, items }
 }
 
 #[cfg(test)]
@@ -493,7 +505,7 @@ mod tests {
         sheet.items.push(sch::Item {
             id: Id(sheet.items.len() as u64 + 1),
             origin: None,
-            kind: Kind::PowerPort(PowerPort { at: pt(mil(at.0), mil(at.1)), net: net.into(), style: PowerStyle::Bar, angle: 90.0, show_net: true }),
+            kind: Kind::PowerPort(PowerPort { at: pt(mil(at.0), mil(at.1)), net: net.into(), style: PowerStyle::Bar, angle: 90.0, show_net: true, label: Default::default() }),
         });
     }
 
@@ -540,6 +552,21 @@ mod tests {
         assert!(n.net_of("R1", "2").is_some());
     }
 
+    /// A net label named like a power port on the same sheet joins the power net.
+    #[test]
+    fn a_label_named_like_a_power_port_joins_it() {
+        let mut p = Project::new("t");
+        let mut s = sch::Sheet::default();
+        place(&mut s, "RES-0603", "R1", (1500.0, 1200.0), 0.0); // ends (1300,1200) (1700,1200)
+        power(&mut s, "GND", (1300.0, 1200.0));
+        s.items.push(sch::Item { id: Id(50), origin: None, kind: Kind::NetLabel(sch::Label { at: pt(mil(1700.0), mil(1200.0)), text: "GND".into(), angle: 0.0 }) });
+        wire(&mut s, &[(1700.0, 1200.0), (1800.0, 1200.0)]);
+        p.sheets.push(s);
+        let n = netlist(&p);
+        assert_eq!(n.net_of("R1", "1"), Some("GND"));
+        assert_eq!(n.net_of("R1", "2"), Some("GND"), "{:#?}", n.nets);
+    }
+
     /// A wire drawn across a pin end joins it only where the wire ends, turns or has a junction.
     #[test]
     fn a_wire_across_a_pin_does_not_join_it() {
@@ -559,6 +586,9 @@ mod tests {
         let n = netlist(&p);
         assert_eq!(n.net_of("R1", "1"), n.net_of("R2", "1"));
         assert!(n.net_of("R1", "1").is_some());
+        // Every wire is mapped to its net, for highlighting on the sheet.
+        let wires: Vec<_> = p.sheets[0].items.iter().filter(|i| matches!(i.kind, Kind::Wire { .. })).map(|i| n.items.get(&(0, i.id)).map(String::as_str)).collect();
+        assert_eq!(wires, vec![n.net_of("R1", "1"); 3]);
     }
 
     fn push(sheet: &mut sch::Sheet, kind: Kind) {

@@ -83,7 +83,11 @@ fn justify(n: i64) -> Justify {
 /// A graphic record as a shape in frame `f`, if it is one.
 fn shape(r: &Record, f: &Frame, fonts: &Fonts) -> Option<Shape> {
     let w = width(r);
-    let filled = flag(r, "ISSOLID");
+    // Coppercraft fills a solid shape in the line colour and an open one with the light body
+    // colour, so a solid shape with a light AREACOLOR (BGR) is the body colour, as Altium draws it.
+    let area = int(r, "AREACOLOR");
+    let dark = (area & 255) * 299 + (area >> 8 & 255) * 587 + (area >> 16 & 255) * 114 < 128_000;
+    let filled = flag(r, "ISSOLID") && dark;
     Some(match r.kind()? {
         T::Line => Shape::Line { a: f.p(at(r)), b: f.p(corner(r)), width: w },
         T::Polyline => Shape::Polyline { points: vertices(r).into_iter().map(|q| f.p(q)).collect(), width: w },
@@ -182,6 +186,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                 style: power_style(int(r, "STYLE")),
                 angle: int(r, "ORIENTATION") as f64 * 90.0,
                 show_net: r.get_bool("SHOWNETNAME").unwrap_or(true),
+                label: Default::default(),
             }),
             Some(T::Port) => Kind::Port(Port {
                 at: at(r),
@@ -218,7 +223,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                 sh.params.push(Param { name: text(r, "NAME"), value: text(r, "TEXT") });
                 continue;
             }
-            Some(T::Sheet | T::Template | T::Designator) => continue,
+            Some(T::Sheet | T::Template | T::Designator | T::HarnessConnector | T::SignalHarness) => continue,
             _ => match shape(r, &Frame::SHEET, &fonts) {
                 Some(s) => Kind::Shape(s),
                 None => {
@@ -229,10 +234,98 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
         };
         sh.items.push(Item { id: id(project), origin: origin(file, "FileHeader", i), kind });
     }
+    // Harness objects live in /FileHeader in old files and in /Additional in new ones.
+    let extra = d.additional.as_ref().map(|a| a.records.get(1..).unwrap_or(&[])).unwrap_or(&[]);
+    let mut found = 0;
+    for (n, recs) in [objs, extra].into_iter().enumerate() {
+        for (i, kind, ty) in harnesses(recs) {
+            if let Some((name, signals)) = ty
+                && !project.harness_types.iter().any(|t| t.name == name)
+            {
+                project.harness_types.push(HarnessType { name, signals });
+            }
+            sh.items.push(Item { id: id(project), origin: origin(file, if n == 0 { "FileHeader" } else { "Additional" }, i), kind });
+            found += 1;
+        }
+    }
+    if found > 0 {
+        warnings.push(format!("{file}: {found} signal harness objects imported; their record fields follow the Altium file format but have not been checked against a real Altium file, so check them on screen"));
+    }
     if skipped > 0 {
-        warnings.push(format!("{file}: {skipped} objects of kinds Coppercraft does not draw yet (images, harnesses) were left out"));
+        warnings.push(format!("{file}: {skipped} objects of kinds Coppercraft does not draw yet (images) were left out"));
     }
     sh
+}
+
+/// The harness connectors (215, with entries 216 and a type name 217 below them) and signal
+/// harnesses (218, with an optional name in a 217 below) among `objs`, as (record index, item,
+/// and for connectors the harness type with its signals).
+fn harnesses(objs: &[Record]) -> Vec<(usize, Kind, Option<(String, Vec<String>)>)> {
+    let kids = |i: usize, t: T| objs.iter().filter(move |r| r.owner_index() == Some(i) && r.kind() == Some(t));
+    let mut out = vec![];
+    for (i, r) in objs.iter().enumerate() {
+        match r.kind() {
+            Some(T::HarnessConnector) => {
+                let raw: Vec<(&Record, Side)> = kids(i, T::HarnessEntry).map(|e| (e, [Side::Left, Side::Right, Side::Top, Side::Bottom][int(e, "SIDE").clamp(0, 3) as usize])).collect();
+                // Entries sit on one edge; the harness leaves from the opposite one.
+                let entry_side = raw.first().map(|e| e.1).unwrap_or(Side::Left);
+                let exit = match entry_side {
+                    Side::Left => Side::Right,
+                    Side::Right => Side::Left,
+                    Side::Top => Side::Bottom,
+                    Side::Bottom => Side::Top,
+                };
+                let entries: Vec<HarnessEntry> = raw
+                    .iter()
+                    .map(|(e, _)| HarnessEntry { name: text(e, "NAME"), offset: mil(int(e, "DISTANCEFROMTOP") as f64 * 100.0) + int(e, "DISTANCEFROMTOP_FRAC1") * 254 / 100 })
+                    .collect();
+                let type_name = kids(i, T::HarnessType).map(|k| text(k, "TEXT")).next().unwrap_or_default();
+                let signals = entries.iter().map(|e| e.name.clone()).collect();
+                let size = pt(c(r, "XSIZE"), c(r, "YSIZE"));
+                out.push((i, Kind::HarnessConnector(HarnessConnector { at: at(r), size, type_name: type_name.clone(), side: exit, entries }), Some((type_name, signals))));
+            }
+            Some(T::SignalHarness) => {
+                let name = kids(i, T::HarnessType).map(|k| text(k, "TEXT")).next().unwrap_or_default();
+                out.push((i, Kind::SignalHarness { points: vertices(r), name }, None));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(s: &str) -> Record {
+        Record::from_payload(0, format!("{s}\0").into_bytes())
+    }
+
+    /// A made-up SPI connector with two entries and a harness leaving it, in Altium's records.
+    #[test]
+    fn harness_records_become_connectors_and_signal_harnesses() {
+        let objs = vec![
+            rec("|RECORD=215|LOCATION.X=100|LOCATION.Y=200|XSIZE=60|YSIZE=40|"),
+            rec("|RECORD=216|OWNERINDEX=0|NAME=SCK|SIDE=0|DISTANCEFROMTOP=1|"),
+            rec("|RECORD=216|OWNERINDEX=0|NAME=MOSI|SIDE=0|DISTANCEFROMTOP=2|"),
+            rec("|RECORD=217|OWNERINDEX=0|TEXT=SPI|"),
+            rec("|RECORD=218|LOCATIONCOUNT=2|X1=160|Y1=180|X2=220|Y2=180|"),
+            rec("|RECORD=217|OWNERINDEX=4|TEXT=SPI0|"),
+        ];
+        let h = harnesses(&objs);
+        assert_eq!(h.len(), 2);
+        let Kind::HarnessConnector(c) = &h[0].1 else { panic!("connector") };
+        assert_eq!((c.type_name.as_str(), c.side, c.entries.len()), ("SPI", Side::Right, 2));
+        // Altium counts coordinates in 10 mil units.
+        assert_eq!(c.at, pt(mil(1000.0), mil(2000.0)));
+        assert_eq!(c.size, pt(mil(600.0), mil(400.0)));
+        assert_eq!((c.entries[1].name.as_str(), c.entries[1].offset), ("MOSI", mil(200.0)));
+        assert_eq!(h[0].2, Some(("SPI".to_string(), vec!["SCK".to_string(), "MOSI".to_string()])));
+        let Kind::SignalHarness { points, name } = &h[1].1 else { panic!("harness") };
+        assert_eq!((points.len(), name.as_str()), (2, "SPI0"));
+        assert_eq!(points[1], pt(mil(2200.0), mil(1800.0)));
+    }
 }
 
 fn component(objs: &[Record], children: &[Vec<usize>], i: usize, fonts: &Fonts) -> Component {
@@ -245,7 +338,7 @@ fn component(objs: &[Record], children: &[Vec<usize>], i: usize, fonts: &Fonts) 
     let mut params = vec![];
     let mut footprints: Vec<(bool, String)> = vec![];
     let mut designator = String::new();
-    let mut visible: Vec<(Point, String, i64, f64)> = vec![];
+    let mut visible: Vec<(Point, String, i64, f64, Justify)> = vec![];
     for &k in &children[i] {
         let o = &objs[k];
         let owner_part = int(o, "OWNERPARTID");
@@ -267,13 +360,13 @@ fn component(objs: &[Record], children: &[Vec<usize>], i: usize, fonts: &Fonts) 
             Some(T::Designator) => {
                 designator = text(o, "TEXT");
                 if !flag(o, "ISHIDDEN") {
-                    visible.push((at(o), ".Designator".into(), fonts.size(o), int(o, "ORIENTATION") as f64 * 90.0));
+                    visible.push((at(o), ".Designator".into(), fonts.size(o), int(o, "ORIENTATION") as f64 * 90.0, justify(int(o, "JUSTIFICATION"))));
                 }
             }
             Some(T::Parameter) => {
                 let (name, value) = (text(o, "NAME"), text(o, "TEXT"));
                 if !flag(o, "ISHIDDEN") && !value.is_empty() {
-                    visible.push((at(o), value.clone(), fonts.size(o), int(o, "ORIENTATION") as f64 * 90.0));
+                    visible.push((at(o), value.clone(), fonts.size(o), int(o, "ORIENTATION") as f64 * 90.0, justify(int(o, "JUSTIFICATION"))));
                 }
                 params.push(Param { name, value });
             }
@@ -290,11 +383,11 @@ fn component(objs: &[Record], children: &[Vec<usize>], i: usize, fonts: &Fonts) 
         }
     }
     // A parameter shown as `=Name` displays another parameter's value.
-    for (q, mut t, size, angle) in visible {
+    for (q, mut t, size, angle, justify) in visible {
         if let Some(name) = t.strip_prefix('=') {
             t = cf_model::param(&params, name).unwrap_or(name).to_string();
         }
-        symbol.shapes.push(Shape::Text(Text { at: f.p(q), text: t, size, angle: f.text_angle(angle), justify: Justify::BottomLeft }));
+        symbol.shapes.push(Shape::Text(Text { at: f.p(q), text: t, size, angle: f.text_angle(angle), justify }));
     }
     footprints.sort_by_key(|(current, _)| !current);
     Component {

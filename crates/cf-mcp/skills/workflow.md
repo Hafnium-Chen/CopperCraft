@@ -9,6 +9,11 @@ A person following along in the desktop app gets the same steps, with menus and 
 Claude Code: `claude mcp add coppercraft -s project -- <path>/coppercraft-cli mcp --project design.ccprj`
 (add `--core` to list only the five core tools: find_commands, call_command, run_script, screenshot, skill_reference).
 
+To work in the user's open Coppercraft window instead, use `coppercraft-cli mcp --attach` (no `--project`):
+every command runs in the app, so the user watches it land and can undo it there, and `screenshot` shows the
+window's design. The app listens on 127.0.0.1 (port 27879, or the next free one) with a token file in its data
+folder; `--port <port>` picks another. Without `--attach` the server works headless on its own copy.
+
 Starting from an Altium design: `project.import_altium {"path": "design.PrjPcb"}` (or one .SchDoc/.PcbDoc) loads it
 as the open project, then `project.save`. From a shell: `coppercraft-cli convert design.PrjPcb out/`.
 

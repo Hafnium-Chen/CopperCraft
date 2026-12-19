@@ -48,6 +48,7 @@ fn component(id: u64, designator: &str, x: i64) -> pcb::Component {
 fn sample() -> Project {
     let mut p = Project::new("Demo");
     p.params.push(Param { name: "Revision".into(), value: "A".into() });
+    p.harness_types.push(sch::HarnessType { name: "SPI".into(), signals: vec!["SCK".into(), "MOSI".into()] });
     for name in ["Power", "Power/IO: main"] {
         let id = p.new_id();
         p.sheets.push(sch::Sheet {
@@ -58,6 +59,8 @@ fn sample() -> Project {
             items: vec![
                 sch::Item { id: Id(100 + id.0), origin: None, kind: sch::Kind::Wire { points: vec![pt(0, 0), pt(mil(100.0), 0)] } },
                 sch::Item { id: Id(200 + id.0), origin: None, kind: sch::Kind::Junction { at: pt(-5, 7) } },
+                sch::Item { id: Id(300 + id.0), origin: None, kind: sch::Kind::SignalHarness { points: vec![pt(0, 0), pt(mil(500.0), 0)], name: "SPI0".into() } },
+                sch::Item { id: Id(400 + id.0), origin: None, kind: sch::Kind::HarnessConnector(sch::HarnessConnector { at: pt(0, 0), size: pt(mil(1000.0), mil(600.0)), type_name: "SPI".into(), side: sch::Side::Right, entries: vec![sch::HarnessEntry { name: "SCK".into(), offset: mil(200.0) }] }) },
             ],
             params: vec![],
         });
