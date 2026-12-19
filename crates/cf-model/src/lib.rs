@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod file;
+pub mod frame;
 pub mod pcb;
 pub mod sch;
 
@@ -81,6 +82,15 @@ pub struct Project {
     pub harness_types: Vec<sch::HarnessType>,
     #[serde(default)]
     pub models: Vec<Model>,
+    /// The company logo title blocks show (PNG bytes, empty for none), saved as `logo.png`.
+    #[serde(skip)]
+    pub logo: Vec<u8>,
+    /// Sheet templates from the project folder's `templates/`, read on open, never saved.
+    #[serde(skip)]
+    pub templates: Vec<frame::Template>,
+    /// Revision and date for title blocks, from version control and the last save.
+    #[serde(skip)]
+    pub stamp: frame::Stamp,
     /// The next unused [`Id`].
     #[serde(default)]
     pub next_id: u64,

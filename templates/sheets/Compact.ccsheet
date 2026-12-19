@@ -1,0 +1,13 @@
+{"format":"ccsheet 1","name":"Compact","description":"Border with zones and a one-line title block: title, revision, date and sheet.","margin":10000000,"strip":5000000,"zone":50000000,"frame_width":300000,"line_width":150000}
+{"rect":{"id":1,"min":{"x":-180000000,"y":0},"max":{"x":0,"y":10000000}}}
+{"line":{"id":2,"a":{"x":-95000000,"y":0},"b":{"x":-95000000,"y":10000000}}}
+{"line":{"id":3,"a":{"x":-70000000,"y":0},"b":{"x":-70000000,"y":10000000}}}
+{"line":{"id":4,"a":{"x":-40000000,"y":0},"b":{"x":-40000000,"y":10000000}}}
+{"text":{"id":5,"at":{"x":-178500000,"y":8600000},"text":"Title","size":1400000,"justify":"top_left","style":"label"}}
+{"text":{"id":6,"at":{"x":-178500000,"y":1600000},"text":"{Title}","size":3000000,"justify":"bottom_left","style":"strong","fit":82000000}}
+{"text":{"id":7,"at":{"x":-93500000,"y":8600000},"text":"Revision","size":1400000,"justify":"top_left","style":"label"}}
+{"text":{"id":8,"at":{"x":-93500000,"y":1600000},"text":"{Revision}","size":2500000,"justify":"bottom_left","style":"value","fit":22000000}}
+{"text":{"id":9,"at":{"x":-68500000,"y":8600000},"text":"Date","size":1400000,"justify":"top_left","style":"label"}}
+{"text":{"id":10,"at":{"x":-68500000,"y":1600000},"text":"{Date}","size":2500000,"justify":"bottom_left","style":"value","fit":27000000}}
+{"text":{"id":11,"at":{"x":-38500000,"y":8600000},"text":"Sheet","size":1400000,"justify":"top_left","style":"label"}}
+{"text":{"id":12,"at":{"x":-38500000,"y":1600000},"text":"{SheetNumber} of {SheetTotal}","size":2500000,"justify":"bottom_left","style":"value","fit":37000000}}

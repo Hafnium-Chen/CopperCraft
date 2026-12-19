@@ -1,0 +1,641 @@
+//! Sheet frames: the border, zone markers and title block around a schematic sheet, drawn from a
+//! sheet template (`.ccsheet`, like Altium's `.SchDot`). One template fits every paper size: the
+//! border and zones follow the sheet, and the title block sits in its bottom right corner.
+//!
+//! A template is line-oriented canonical JSON like the other formats: a header line with the
+//! frame's measures, then one line per title block object (`line`, `rect`, `text`, `logo`),
+//! sorted by id. Object coordinates are nanometres from the bottom right corner of the drawing
+//! border, so they are zero or negative in x and zero or positive in y.
+//!
+//! Text may hold fields in braces, filled in when the frame is drawn ([`Fields`]):
+//! `{Title}`, `{DocumentNumber}`, `{Revision}`, `{DrawnBy}`, `{CheckedBy}`, `{Company}`, `{Date}`,
+//! `{SheetNumber}`, `{SheetTotal}`, `{DocumentName}` (the sheet's file) and `{ProjectName}`, or
+//! any other parameter name. A sheet parameter wins over a project parameter of the same name,
+//! which wins over the automatic value (the revision from version control, the date of the last
+//! save or commit, the sheet's own name for the title).
+//!
+//! [`draw`] turns a sheet into plain [`Prim`]s, which the app, the PNG renderer and the PDF writer
+//! all paint the same way.
+
+use crate::file::{Doc, Error, format_err, parse_doc};
+use crate::geom::{Coord, Point, Rect, mm, pt};
+use crate::sch::{Justify, Sheet, justify_anchor};
+use crate::{Id, Project};
+use serde::{Deserialize, Serialize};
+
+pub const FORMAT: &str = "ccsheet 1";
+pub const EXT: &str = "ccsheet";
+/// The template a sheet without one uses.
+pub const DEFAULT: &str = "Standard";
+/// Templates every project has; a project's own `templates/*.ccsheet` of the same name win.
+pub const BUILT_IN: [&str; 3] = [include_str!("../../../templates/sheets/Standard.ccsheet"), include_str!("../../../templates/sheets/Compact.ccsheet"), include_str!("../../../templates/sheets/Border.ccsheet")];
+
+// ---- paper sizes
+
+/// A standard paper size: its name, what people also call it, and its landscape width and height.
+pub struct Paper {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub width: Coord,
+    pub height: Coord,
+}
+
+const fn paper(name: &'static str, label: &'static str, w_um: i64, h_um: i64) -> Paper {
+    Paper { name, label, width: w_um * 1000, height: h_um * 1000 }
+}
+
+/// ISO A4 to A0, then ANSI A to E.
+pub const PAPERS: [Paper; 10] = [
+    paper("A4", "A4 (297 x 210 mm)", 297_000, 210_000),
+    paper("A3", "A3 (420 x 297 mm)", 420_000, 297_000),
+    paper("A2", "A2 (594 x 420 mm)", 594_000, 420_000),
+    paper("A1", "A1 (841 x 594 mm)", 841_000, 594_000),
+    paper("A0", "A0 (1189 x 841 mm)", 1_189_000, 841_000),
+    paper("A", "ANSI A, Letter (11 x 8.5 in)", 279_400, 215_900),
+    paper("B", "ANSI B, Tabloid (17 x 11 in)", 431_800, 279_400),
+    paper("C", "ANSI C (22 x 17 in)", 558_800, 431_800),
+    paper("D", "ANSI D (34 x 22 in)", 863_600, 558_800),
+    paper("E", "ANSI E (44 x 34 in)", 1_117_600, 863_600),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Orientation {
+    #[default]
+    Landscape,
+    Portrait,
+}
+
+impl Orientation {
+    pub fn of(size: Point) -> Orientation {
+        if size.y > size.x { Orientation::Portrait } else { Orientation::Landscape }
+    }
+    pub fn parse(s: &str) -> Option<Orientation> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "landscape" | "l" => Some(Orientation::Landscape),
+            "portrait" | "p" => Some(Orientation::Portrait),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Orientation::Landscape => "Landscape",
+            Orientation::Portrait => "Portrait",
+        }
+    }
+}
+
+/// The paper called `name` (A4, a3, "ANSI B", Letter, Tabloid), landscape.
+pub fn paper_named(name: &str) -> Option<&'static Paper> {
+    let n = name.trim().to_ascii_uppercase().replace(' ', "");
+    let n = match n.as_str() {
+        "LETTER" | "ANSIA" => "A",
+        "TABLOID" | "LEDGER" | "ANSIB" => "B",
+        "ANSIC" => "C",
+        "ANSID" => "D",
+        "ANSIE" => "E",
+        other => other,
+    };
+    PAPERS.iter().find(|p| p.name == n)
+}
+
+/// The size of paper `p` turned to `o`.
+pub fn paper_size(p: &Paper, o: Orientation) -> Point {
+    match o {
+        Orientation::Landscape => pt(p.width, p.height),
+        Orientation::Portrait => pt(p.height, p.width),
+    }
+}
+
+/// The standard paper a sheet of `size` is (within half a millimetre), either way round.
+pub fn paper_of(size: Point) -> Option<&'static Paper> {
+    let close = |a: Coord, b: Coord| (a - b).abs() <= 500_000;
+    let (w, h) = (size.x.max(size.y), size.x.min(size.y));
+    PAPERS.iter().find(|p| close(p.width, w) && close(p.height, h))
+}
+
+// ---- templates
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Template {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// From the paper's edge to the outer frame line.
+    pub margin: Coord,
+    /// The zone strip between the outer frame line and the drawing border; 0 for no zones.
+    pub strip: Coord,
+    /// About how long a zone is; the counts across and down round to it.
+    pub zone: Coord,
+    /// The frame lines and the title block's outline.
+    pub frame_width: Coord,
+    /// Every other line.
+    pub line_width: Coord,
+    pub objects: Vec<Object>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Header {
+    format: String,
+    name: String,
+    #[serde(default)]
+    description: String,
+    margin: Coord,
+    strip: Coord,
+    zone: Coord,
+    frame_width: Coord,
+    line_width: Coord,
+}
+
+/// How a template text is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Style {
+    /// A small grey caption naming a cell.
+    Label,
+    /// A filled-in value.
+    #[default]
+    Value,
+    /// A value that stands out (the title).
+    Strong,
+}
+
+/// One object of a title block. Coordinates are from the drawing border's bottom right corner.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Object {
+    Line { id: Id, a: Point, b: Point },
+    /// A box; `shade` fills it with a light tint.
+    Rect {
+        id: Id,
+        min: Point,
+        max: Point,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        shade: bool,
+    },
+    /// Text, with fields in braces. `fit` is the widest it may be: longer text shrinks to fit.
+    Text {
+        id: Id,
+        at: Point,
+        text: String,
+        size: Coord,
+        #[serde(default)]
+        justify: Justify,
+        #[serde(default)]
+        style: Style,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        fit: Coord,
+    },
+    /// Where the project's logo goes, scaled to fit and centred; the company name when there is
+    /// no logo.
+    Logo { id: Id, min: Point, max: Point },
+}
+
+fn is_zero(c: &Coord) -> bool {
+    *c == 0
+}
+
+impl Object {
+    pub fn id(&self) -> Id {
+        match self {
+            Object::Line { id, .. } | Object::Rect { id, .. } | Object::Text { id, .. } | Object::Logo { id, .. } => *id,
+        }
+    }
+}
+
+impl Template {
+    pub fn parse(text: &str, path: &str) -> Result<Template, Error> {
+        let (h, mut objects): (Header, Vec<Object>) = parse_doc(text, FORMAT, path)?;
+        if h.name.trim().is_empty() {
+            return Err(format_err(format!("{path}: the template has no name")));
+        }
+        objects.sort_by_key(Object::id);
+        Ok(Template { name: h.name, description: h.description, margin: h.margin, strip: h.strip, zone: h.zone, frame_width: h.frame_width, line_width: h.line_width, objects })
+    }
+
+    /// The template as its canonical text.
+    pub fn to_text(&self) -> Result<String, Error> {
+        let mut doc = Doc::default();
+        let t = self.clone();
+        doc.header(&Header { format: FORMAT.into(), name: t.name, description: t.description, margin: t.margin, strip: t.strip, zone: t.zone, frame_width: t.frame_width, line_width: t.line_width })?;
+        let mut objects = self.objects.clone();
+        objects.sort_by_key(Object::id);
+        for o in &objects {
+            doc.raw(o)?;
+        }
+        Ok(doc.0)
+    }
+
+    /// The title block's extent, relative to the border's bottom right corner.
+    pub fn block(&self) -> Rect {
+        let mut r = Rect::EMPTY;
+        for o in &self.objects {
+            match o {
+                Object::Line { a, b, .. } => {
+                    r.add(*a);
+                    r.add(*b);
+                }
+                Object::Rect { min, max, .. } | Object::Logo { min, max, .. } => {
+                    r.add(*min);
+                    r.add(*max);
+                }
+                Object::Text { .. } => {}
+            }
+        }
+        r
+    }
+}
+
+/// The built-in templates.
+pub fn built_in() -> Vec<Template> {
+    BUILT_IN.iter().map(|t| Template::parse(t, "built-in template").expect("built-in templates parse")).collect()
+}
+
+/// Every template a project can use: its own first, then the built-in ones it does not replace.
+pub fn templates(project: &Project) -> Vec<Template> {
+    let mut out = project.templates.clone();
+    for t in built_in() {
+        if !out.iter().any(|o| o.name.eq_ignore_ascii_case(&t.name)) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// The template called `name` (any case; empty means [`DEFAULT`]), or `None` when there is none.
+pub fn template(project: &Project, name: &str) -> Option<Template> {
+    find(&templates(project), name).cloned()
+}
+
+/// The template called `name` in `list` (any case; empty means [`DEFAULT`]).
+pub fn find<'a>(list: &'a [Template], name: &str) -> Option<&'a Template> {
+    let name = if name.trim().is_empty() { DEFAULT } else { name.trim() };
+    list.iter().find(|t| t.name.eq_ignore_ascii_case(name))
+}
+
+/// The templates in a project folder's `templates/` (a broken one is skipped with its error).
+pub fn load_dir(dir: &std::path::Path) -> (Vec<Template>, Vec<String>) {
+    let (mut out, mut errors) = (vec![], vec![]);
+    let Ok(rd) = std::fs::read_dir(dir.join("templates")) else { return (out, errors) };
+    let mut paths: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXT))).collect();
+    paths.sort();
+    for p in paths {
+        match std::fs::read_to_string(&p).map_err(Error::from).and_then(|t| Template::parse(&t, &p.display().to_string())) {
+            Ok(t) => out.push(t),
+            Err(e) => errors.push(e.to_string()),
+        }
+    }
+    (out, errors)
+}
+
+// ---- fields
+
+/// What version control and saving tell a title block: set by whoever opens, saves or commits
+/// the project, never stored in it. Not part of the design, so any two stamps compare equal: a
+/// project read back from its files equals the one that was saved.
+#[derive(Debug, Clone, Default)]
+pub struct Stamp {
+    /// The last commit's short id or tag, "+" when changed since.
+    pub revision: String,
+    /// The day of the last save or commit, YYYY-MM-DD.
+    pub date: String,
+}
+
+impl PartialEq for Stamp {
+    fn eq(&self, _: &Stamp) -> bool {
+        true
+    }
+}
+
+/// The calendar day (YYYY-MM-DD, UTC) of a Unix time in seconds.
+pub fn date_of(secs: i64) -> String {
+    let z = secs.div_euclid(86400) + 719_468;
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    format!("{:04}-{m:02}-{d:02}", yoe + era * 400 + i64::from(m <= 2))
+}
+
+/// The values a sheet's frame fills its fields from.
+#[derive(Debug, Clone, Default)]
+pub struct Fields(Vec<(String, String)>);
+
+/// A field or parameter name as it is matched: case, spaces, `_` and `-` do not count, and
+/// common short names mean the long ones.
+fn key(name: &str) -> String {
+    let k: String = name.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    match k.as_str() {
+        "rev" => "revision".into(),
+        "number" | "docnumber" | "documentno" | "drawingnumber" | "partnumber" => "documentnumber".into(),
+        "drawn" | "author" => "drawnby".into(),
+        "checked" => "checkedby".into(),
+        "organization" | "organisation" => "company".into(),
+        "filename" | "file" => "documentname".into(),
+        "sheet" => "sheetnumber".into(),
+        "sheets" | "sheetcount" => "sheettotal".into(),
+        "project" => "projectname".into(),
+        _ => k,
+    }
+}
+
+impl Fields {
+    /// The fields of sheet `index` of `project`.
+    pub fn of(project: &Project, index: usize) -> Fields {
+        let mut f = Fields::default();
+        let Some(sheet) = project.sheets.get(index) else { return f };
+        f.set("Title", &sheet.name);
+        f.set("SheetNumber", &(index + 1).to_string());
+        f.set("SheetTotal", &project.sheets.len().to_string());
+        f.set("DocumentName", &sheet.file);
+        f.set("ProjectName", &project.name);
+        f.set("Revision", &project.stamp.revision);
+        f.set("Date", &project.stamp.date);
+        for p in project.params.iter().chain(&sheet.params).filter(|p| !p.value.trim().is_empty()) {
+            f.set(&p.name, &p.value);
+        }
+        f
+    }
+
+    pub fn set(&mut self, name: &str, value: &str) {
+        let k = key(name);
+        match self.0.iter_mut().find(|(n, _)| *n == k) {
+            Some(e) => e.1 = value.to_string(),
+            None => self.0.push((k, value.to_string())),
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<&str> {
+        let k = key(name);
+        self.0.iter().find(|(n, _)| *n == k).map(|(_, v)| v.as_str())
+    }
+
+    /// `text` with each `{Field}` replaced (by nothing when the field is unset).
+    pub fn fill(&self, text: &str) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(open) = rest.find('{') {
+            let Some(close) = rest[open..].find('}') else { break };
+            out.push_str(&rest[..open]);
+            out.push_str(self.get(&rest[open + 1..open + close]).unwrap_or(""));
+            rest = &rest[open + close + 1..];
+        }
+        out.push_str(rest);
+        out
+    }
+}
+
+// ---- drawing
+
+/// Colours of a frame on light paper.
+pub const INK: u32 = 0x2B3038;
+pub const LABEL: u32 = 0x7A818C;
+pub const RULE: u32 = 0x8A9099;
+pub const SHADE: u32 = 0xEEF0F3;
+
+/// Something to paint, in sheet nanometres with Y up.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Prim {
+    Line { a: Point, b: Point, width: Coord, rgb: u32 },
+    /// A box, filled when `fill` is set, outlined when `width` is above zero.
+    Rect { min: Point, max: Point, width: Coord, rgb: u32, fill: Option<u32> },
+    /// `height` is the cap height; `anchor` is the fraction of the text's width and height that
+    /// sits on `at` ((0, 0) bottom left). Text wider than `fit` (when above zero) is drawn
+    /// smaller so it fits.
+    Text { text: String, at: Point, height: Coord, anchor: (f64, f64), bold: bool, rgb: u32, fit: Coord },
+    /// The project logo, scaled to fit the box and centred. `fallback` is drawn instead when the
+    /// project has none.
+    Logo { min: Point, max: Point, fallback: String },
+}
+
+/// The sheet's paper, its outer frame and its drawing border, or `None` when the sheet has no
+/// size.
+pub fn areas(sheet: &Sheet, t: &Template) -> Option<(Rect, Rect, Rect)> {
+    if sheet.size.x <= 0 || sheet.size.y <= 0 {
+        return None;
+    }
+    let paper = Rect::new(Point::ZERO, sheet.size);
+    let outer = paper.inflate(-t.margin);
+    let inner = outer.inflate(-t.strip);
+    (!inner.is_empty()).then_some((paper, outer, inner))
+}
+
+/// Where a sheet's objects belong: inside the drawing border, outside the title block. `None`
+/// when the sheet has no size. The second rect is the title block, empty when there is none.
+pub fn drawing_area(project: &Project, sheet: &Sheet) -> Option<(Rect, Rect)> {
+    let t = template(project, &sheet.template).unwrap_or_else(|| template(project, DEFAULT).expect("the default template is built in"));
+    let (_, _, inner) = areas(sheet, &t)?;
+    let b = t.block();
+    let block = if b.is_empty() { b } else { Rect { min: b.min + pt(inner.max.x, inner.min.y), max: b.max + pt(inner.max.x, inner.min.y) } };
+    Some((inner, block))
+}
+
+/// The box an item covers on its sheet (empty for a free shape).
+pub fn item_box(item: &crate::sch::Item) -> Rect {
+    use crate::sch::{Kind, Shape};
+    let at = |q: Point, d: Coord| Rect::new(q, q).inflate(d);
+    match &item.kind {
+        Kind::Component(c) => {
+            let mut r = Rect::new(c.placement.at, c.placement.at);
+            for pin in c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)) {
+                r.add(c.placement.apply(pin.at));
+                r.add(c.placement.apply(pin.hot()));
+            }
+            for sh in &c.symbol.shapes {
+                if let Shape::Rect { a, b, .. } | Shape::Line { a, b, .. } | Shape::RoundRect { a, b, .. } = sh {
+                    r.add(c.placement.apply(*a));
+                    r.add(c.placement.apply(*b));
+                }
+            }
+            r
+        }
+        Kind::Wire { points } | Kind::Bus { points } | Kind::SignalHarness { points, .. } => points.iter().copied().collect(),
+        Kind::HarnessConnector(c) => Rect::new(c.at, c.at + pt(c.size.x, -c.size.y)),
+        Kind::NetLabel(l) => Rect::new(l.at, l.at + pt(1_524_000 * l.text.len().max(1) as Coord, 2_540_000)),
+        Kind::PowerPort(p) => Rect::new(p.at, Point::polar(p.at, 5_080_000, p.angle)).inflate(1_270_000),
+        Kind::Junction { at: q } | Kind::NoErc { at: q } => at(*q, 1_270_000),
+        Kind::BusEntry { a, b } => Rect::new(*a, *b),
+        Kind::Port(p) => Rect::new(p.at - pt(0, p.height / 2), p.at + pt(p.width, p.height / 2)),
+        Kind::SheetSymbol(s) => Rect::new(s.at, s.at + pt(s.size.x, -s.size.y)),
+        Kind::Text(t) => at(t.at, 1_270_000),
+        Kind::Shape(_) => Rect::EMPTY,
+    }
+}
+
+/// What to call an item in a message: "R1", "net label SDA", "a wire".
+pub fn item_name(item: &crate::sch::Item) -> String {
+    use crate::sch::Kind;
+    match &item.kind {
+        Kind::Component(c) => c.designator.clone(),
+        Kind::NetLabel(l) => format!("net label {}", l.text),
+        Kind::PowerPort(p) => format!("power port {}", p.net),
+        Kind::Port(p) => format!("port {}", p.name),
+        Kind::SheetSymbol(s) => format!("sheet symbol {}", s.name),
+        Kind::Text(t) => format!("text \"{}\"", t.text),
+        Kind::Wire { .. } => "a wire".into(),
+        Kind::Bus { .. } => "a bus".into(),
+        Kind::BusEntry { .. } => "a bus entry".into(),
+        Kind::Junction { .. } => "a junction".into(),
+        Kind::NoErc { .. } => "a No ERC mark".into(),
+        Kind::HarnessConnector(c) => format!("harness connector {}", c.type_name),
+        Kind::SignalHarness { .. } => "a signal harness".into(),
+        Kind::Shape(_) => "a shape".into(),
+    }
+}
+
+/// Zone letters down the side: A at the top, skipping I and O.
+fn zone_letter(i: usize) -> String {
+    const L: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
+    if i < L.len() { (L[i] as char).to_string() } else { format!("{}{}", L[i / L.len() - 1] as char, L[i % L.len()] as char) }
+}
+
+/// The frame of sheet `index` of `project`: what to paint, in sheet coordinates.
+pub fn draw(project: &Project, index: usize) -> Vec<Prim> {
+    let Some(sheet) = project.sheets.get(index) else { return vec![] };
+    let Some(t) = template(project, &sheet.template).or_else(|| template(project, DEFAULT)) else { return vec![] };
+    draw_with(sheet, &t, &Fields::of(project, index))
+}
+
+/// A sheet's frame from template `t` with fields `f`.
+pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
+    let Some((_, outer, inner)) = areas(sheet, t) else { return vec![] };
+    let mut out = vec![];
+    let rect = |min: Point, max: Point, width: Coord| Prim::Rect { min, max, width, rgb: INK, fill: None };
+    if t.frame_width > 0 {
+        out.push(rect(outer.min, outer.max, t.frame_width));
+        if t.strip > 0 {
+            out.push(rect(inner.min, inner.max, t.frame_width));
+        }
+    }
+    if t.strip > 0 && t.zone > 0 {
+        let count = |len: Coord| ((len as f64 / t.zone as f64).round() as usize).max(2);
+        let (nx, ny) = (count(inner.width()), count(inner.height()));
+        let h = (t.strip * 2 / 5).max(mm(1.0));
+        let label = |text: String, at: Point| Prim::Text { text, at, height: h, anchor: (0.5, 0.5), bold: false, rgb: LABEL, fit: 0 };
+        let mid = |a: Coord, b: Coord| (a + b) / 2;
+        for i in 0..nx {
+            let (x0, x1) = (inner.min.x + inner.width() * i as Coord / nx as Coord, inner.min.x + inner.width() * (i + 1) as Coord / nx as Coord);
+            if i > 0 {
+                for (a, b) in [(outer.max.y, inner.max.y), (inner.min.y, outer.min.y)] {
+                    out.push(Prim::Line { a: pt(x0, a), b: pt(x0, b), width: t.line_width, rgb: RULE });
+                }
+            }
+            out.push(label((i + 1).to_string(), pt(mid(x0, x1), mid(outer.max.y, inner.max.y))));
+            out.push(label((i + 1).to_string(), pt(mid(x0, x1), mid(inner.min.y, outer.min.y))));
+        }
+        for j in 0..ny {
+            // Letters run from the top down.
+            let (y1, y0) = (inner.max.y - inner.height() * j as Coord / ny as Coord, inner.max.y - inner.height() * (j + 1) as Coord / ny as Coord);
+            if j > 0 {
+                for (a, b) in [(outer.min.x, inner.min.x), (inner.max.x, outer.max.x)] {
+                    out.push(Prim::Line { a: pt(a, y1), b: pt(b, y1), width: t.line_width, rgb: RULE });
+                }
+            }
+            out.push(label(zone_letter(j), pt(mid(outer.min.x, inner.min.x), mid(y0, y1))));
+            out.push(label(zone_letter(j), pt(mid(inner.max.x, outer.max.x), mid(y0, y1))));
+        }
+    }
+    let o = pt(inner.max.x, inner.min.y);
+    let block = t.block();
+    if !block.is_empty() {
+        // The block's paper shows through: nothing on the sheet is drawn under it by the frame.
+        out.insert(0, Prim::Rect { min: block.min + o, max: block.max + o, width: 0, rgb: INK, fill: Some(0xFFFFFF) });
+    }
+    for obj in &t.objects {
+        match obj {
+            Object::Line { a, b, .. } => out.push(Prim::Line { a: *a + o, b: *b + o, width: t.line_width, rgb: RULE }),
+            Object::Rect { min, max, shade, .. } => {
+                let outline = *min == block.min && *max == block.max;
+                out.push(Prim::Rect { min: *min + o, max: *max + o, width: if outline { t.frame_width } else { t.line_width }, rgb: if outline { INK } else { RULE }, fill: shade.then_some(SHADE) });
+            }
+            Object::Text { at, text, size, justify, style, fit, .. } => {
+                let text = f.fill(text);
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let (bold, rgb) = match style {
+                    Style::Label => (false, LABEL),
+                    Style::Value => (false, INK),
+                    Style::Strong => (true, INK),
+                };
+                let text = if *style == Style::Label { text.to_uppercase() } else { text };
+                out.push(Prim::Text { text, at: *at + o, height: *size, anchor: justify_anchor(*justify), bold, rgb, fit: *fit });
+            }
+            Object::Logo { min, max, .. } => out.push(Prim::Logo { min: *min + o, max: *max + o, fallback: f.get("Company").unwrap_or("").to_string() }),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn built_ins_are_canonical() {
+        for (text, t) in BUILT_IN.iter().zip(built_in()) {
+            assert_eq!(&t.to_text().unwrap(), text, "{} is not in canonical form", t.name);
+        }
+        let names: Vec<String> = built_in().into_iter().map(|t| t.name).collect();
+        assert!(names.contains(&DEFAULT.to_string()));
+    }
+
+    #[test]
+    fn papers_by_name_and_size() {
+        assert_eq!(paper_named("letter").unwrap().name, "A");
+        assert_eq!(paper_named("ANSI B").unwrap().name, "B");
+        assert_eq!(paper_named("a3").unwrap().width, mm(420.0));
+        assert!(paper_named("A5").is_none());
+        // The old mil sizes still read as their paper.
+        assert_eq!(paper_of(pt(crate::geom::mil(11693.0), crate::geom::mil(8268.0))).unwrap().name, "A4");
+        assert_eq!(paper_of(pt(mm(210.0), mm(297.0))).unwrap().name, "A4");
+        assert_eq!(Orientation::of(pt(mm(210.0), mm(297.0))), Orientation::Portrait);
+    }
+
+    #[test]
+    fn fields_fill_and_override() {
+        let mut p = Project::new("Lamp");
+        p.stamp = Stamp { revision: "abc1234".into(), date: "2026-12-20".into() };
+        p.params.push(crate::Param { name: "Company".into(), value: "Acme".into() });
+        p.params.push(crate::Param { name: "Drawn By".into(), value: "TH".into() });
+        for n in ["Main", "Power"] {
+            p.sheets.push(Sheet { name: n.into(), file: format!("{n}.ccsch"), size: pt(mm(297.0), mm(210.0)), ..Default::default() });
+        }
+        p.sheets[1].params.push(crate::Param { name: "Rev".into(), value: "B".into() });
+        let f = Fields::of(&p, 1);
+        assert_eq!(f.fill("Sheet {SheetNumber} of {SheetTotal}"), "Sheet 2 of 2");
+        assert_eq!(f.fill("{Title} {Revision} {DrawnBy} {company} {Date} {File} {Nope}"), "Power B TH Acme 2026-12-20 Power.ccsch ");
+        assert_eq!(Fields::of(&p, 0).get("Revision"), Some("abc1234"));
+        let prims = draw(&p, 0);
+        let texts: Vec<&str> = prims.iter().filter_map(|q| if let Prim::Text { text, .. } = q { Some(text.as_str()) } else { None }).collect();
+        for want in ["Main", "abc1234", "Acme", "Main.ccsch", "1 of 2", "TITLE", "1", "D"] {
+            assert!(texts.contains(&want), "{want} missing from {texts:?}");
+        }
+        // A4 landscape: 5 zones across, 4 down, each labelled twice.
+        assert_eq!(texts.iter().filter(|t| **t == "5").count(), 2);
+        assert!(!texts.contains(&"6") && !texts.contains(&"E"));
+        // Everything lies on the paper.
+        for q in &prims {
+            if let Prim::Line { a, b, .. } = q {
+                for c in [a, b] {
+                    assert!(Rect::new(Point::ZERO, p.sheets[0].size).contains(*c));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dates() {
+        assert_eq!(date_of(0), "1970-01-01");
+        assert_eq!(date_of(1_798_156_800), "2026-12-25");
+        assert_eq!(date_of(951_782_400), "2000-02-29");
+    }
+
+    #[test]
+    fn zone_letters_skip_i_and_o() {
+        let l: Vec<String> = (0..16).map(zone_letter).collect();
+        assert_eq!(l.join(""), "ABCDEFGHJKLMNPQR");
+    }
+}

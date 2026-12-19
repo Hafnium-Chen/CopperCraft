@@ -86,6 +86,8 @@ mod rules;
 mod harness;
 mod sheets;
 mod stackup;
+mod frames;
+pub(crate) use frames::stamp as frame_stamp;
 mod vcs;
 
 pub fn all() -> Vec<&'static Command> {
@@ -122,6 +124,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(sheets::all());
     v.extend(harness::all());
     v.extend(stackup::all());
+    v.extend(frames::all());
     v
 }
 
@@ -166,6 +169,7 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         let repo = if first { vcs::ensure_repo(&path)? } else { None };
         Ok(json!({"path": path, "new_repository": repo}))
     });
+        s.refresh_stamp();
 
 /// An "Untitled" (or unnamed) project takes its name from where it is first saved: the file's
 /// name for a .ccprj (`rt.ccprj` names it "rt"), else the folder's.
@@ -416,8 +420,8 @@ cmd!(SCH_SHEET_ADD, "sch.sheet.add", "Add Sheet", "Add an empty sheet. Optional 
         struct A { name: String, #[serde(flatten)] f: sheets::SheetFields }
         let a: A = params("sch.sheet.add", v)?;
         let id = s.project.new_id();
-        let mut sheet = sch::Sheet { id, name: a.name.clone(), file: format!("{}.SchDoc", a.name), size: pt(cf_model::geom::mil(11000.0), cf_model::geom::mil(8500.0)), items: vec![], params: vec![] };
-        sheets::apply_sheet_fields(&mut sheet, a.f)?;
+        let mut sheet = sch::Sheet { id, name: a.name.clone(), file: format!("{}.SchDoc", a.name), size: cf_model::frame::paper_size(&cf_model::frame::PAPERS[0], cf_model::frame::Orientation::Landscape), ..Default::default() };
+        sheets::apply_sheet_fields(&cf_model::frame::templates(&s.project), &mut sheet, a.f)?;
         s.project.sheets.push(sheet);
         Ok(json!({"sheet": s.project.sheets.len() - 1}))
     });

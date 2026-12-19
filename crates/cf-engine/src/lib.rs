@@ -75,7 +75,15 @@ impl Default for Session {
 
 impl Session {
     pub fn new(project: Project) -> Session {
-        Session { project, path: None, selection: vec![], undo: vec![], redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: cf_parts::Library::default(), project_parts: vec![], editing: vec![], part_files: Default::default() }
+        let mut s = Session { project, path: None, selection: vec![], undo: vec![], redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: cf_parts::Library::default(), project_parts: vec![], editing: vec![], part_files: Default::default() };
+        s.refresh_stamp();
+        s
+    }
+
+    /// Fill in what title blocks show by themselves: the revision from version control and the
+    /// date of the last save or commit. Opening, saving and committing call it.
+    pub fn refresh_stamp(&mut self) {
+        self.project.stamp = commands::frame_stamp(self.path.as_deref(), self.dirty);
     }
 
     /// Swap in another project, keeping the library; history and selection start over.
@@ -86,6 +94,7 @@ impl Session {
         self.selection.clear();
         self.dirty = false;
         self.reset_history();
+        self.refresh_stamp();
     }
 
     /// The folder this project keeps its own parts in, once it has a path.
@@ -163,7 +172,8 @@ impl Session {
     }
 
     pub fn undo(&mut self) -> Option<String> {
-        let (title, before, parts) = self.undo.pop()?;
+        let (title, mut before, parts) = self.undo.pop()?;
+        (before.stamp, before.templates) = (self.project.stamp.clone(), self.project.templates.clone());
         let now = (std::mem::replace(&mut self.project, before), std::mem::replace(&mut self.editing, parts));
         self.redo.push((title.clone(), now.0, now.1));
         self.dirty = true;
@@ -172,7 +182,8 @@ impl Session {
     }
 
     pub fn redo(&mut self) -> Option<String> {
-        let (title, after, parts) = self.redo.pop()?;
+        let (title, mut after, parts) = self.redo.pop()?;
+        (after.stamp, after.templates) = (self.project.stamp.clone(), self.project.templates.clone());
         let now = (std::mem::replace(&mut self.project, after), std::mem::replace(&mut self.editing, parts));
         self.undo.push((title.clone(), now.0, now.1));
         self.dirty = true;

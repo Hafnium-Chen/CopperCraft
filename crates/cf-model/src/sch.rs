@@ -15,6 +15,10 @@ pub struct Sheet {
     pub items: Vec<Item>,
     #[serde(default)]
     pub params: Vec<Param>,
+    /// The sheet template drawing its border and title block ([`crate::frame`]); empty for the
+    /// default.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub template: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -513,7 +517,7 @@ fn text_rect(text: &str, at: Point, anchor: (f64, f64), h: i64, angle: f64) -> c
     cf_geom::Rect::new(Point { x: x0, y: y0 }, Point { x: x0 + w, y: y0 + h })
 }
 
-fn justify_anchor(j: Justify) -> (f64, f64) {
+pub fn justify_anchor(j: Justify) -> (f64, f64) {
     match j {
         Justify::BottomLeft => (0.0, 0.0),
         Justify::BottomCentre => (0.5, 0.0),

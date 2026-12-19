@@ -54,7 +54,7 @@ pub enum Error {
     Json(#[from] serde_json::Error),
 }
 
-fn format_err(msg: impl Into<String>) -> Error {
+pub(crate) fn format_err(msg: impl Into<String>) -> Error {
     Error::Format(msg.into())
 }
 
@@ -90,7 +90,16 @@ enum ProjectLine {
     Sheet(DocRef),
     Board(DocRef),
     Model(ModelRef),
+    Logo(LogoRef),
 }
+
+#[derive(Serialize, Deserialize)]
+struct LogoRef {
+    path: String,
+}
+
+/// Where a project's logo is saved, next to its `.ccprj`.
+pub const LOGO_FILE: &str = "logo.png";
 
 #[derive(Serialize, Deserialize)]
 struct SheetHeader {
@@ -101,6 +110,8 @@ struct SheetHeader {
     size: crate::geom::Point,
     #[serde(default)]
     params: Vec<Param>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    template: String,
 }
 
 #[derive(Deserialize)]
@@ -135,10 +146,17 @@ enum BoardLine {
 
 /// A text document being built line by line.
 #[derive(Default)]
-struct Doc(String);
+pub(crate) struct Doc(pub(crate) String);
 
 impl Doc {
-    fn header<T: Serialize>(&mut self, v: &T) -> Result<(), Error> {
+    pub(crate) fn header<T: Serialize>(&mut self, v: &T) -> Result<(), Error> {
+        self.0.push_str(&serde_json::to_string(v)?);
+        self.0.push('\n');
+        Ok(())
+    }
+
+    /// Append a value that serialises to its own one-key object.
+    pub(crate) fn raw<T: Serialize>(&mut self, v: &T) -> Result<(), Error> {
         self.0.push_str(&serde_json::to_string(v)?);
         self.0.push('\n');
         Ok(())
@@ -157,7 +175,7 @@ impl Doc {
 
 fn sheet_text(sheet: &sch::Sheet) -> Result<String, Error> {
     let mut doc = Doc::default();
-    doc.header(&SheetHeader { format: SHEET_FORMAT.into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone() })?;
+    doc.header(&SheetHeader { format: SHEET_FORMAT.into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone() })?;
     let mut items: Vec<&sch::Item> = sheet.items.iter().collect();
     items.sort_by_key(|i| i.id);
     for item in items {
@@ -241,6 +259,7 @@ fn previous(header: &str) -> Previous {
                 out.boards.insert(r.id, r.path);
             }
             ProjectLine::Model(m) if relative(&m.path).is_ok() => out.files.push(m.path),
+            ProjectLine::Logo(l) if relative(&l.path).is_ok() => out.files.push(l.path),
             _ => {}
         }
     }
@@ -344,13 +363,17 @@ fn render(project: &Project, prev: &Previous) -> Result<Rendered, Error> {
         head.line("model", &ModelRef { id: m.id, name: m.name.clone(), path: path.clone() })?;
         files.insert(path, m.step.clone());
     }
+    if !project.logo.is_empty() {
+        head.line("logo", &LogoRef { path: LOGO_FILE.into() })?;
+        files.insert(LOGO_FILE.into(), project.logo.clone());
+    }
     Ok(Rendered { header: head.0, files })
 }
 
 // ---- reading
 
 /// Split a document into its header and lines, checking the format tag.
-fn parse_doc<H: DeserializeOwned, L: DeserializeOwned>(text: &str, format: &str, path: &str) -> Result<(H, Vec<L>), Error> {
+pub(crate) fn parse_doc<H: DeserializeOwned, L: DeserializeOwned>(text: &str, format: &str, path: &str) -> Result<(H, Vec<L>), Error> {
     let mut lines = text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty());
     let (_, first) = lines.next().ok_or_else(|| format_err(format!("{path}: empty file")))?;
     check_format(&format_of(first, path)?, format, path)?;
@@ -410,7 +433,7 @@ fn read_text(read: Read, dir: &Path, rel: &str) -> Result<String, Error> {
 fn parse_sheet(text: &str, path: &str) -> Result<sch::Sheet, Error> {
     let (h, items): (SheetHeader, Vec<SheetLine>) = parse_doc(text, SHEET_FORMAT, path)?;
     let items = items.into_iter().map(|SheetLine::Item(i)| i).collect();
-    Ok(sch::Sheet { id: h.id, name: h.name, file: h.file, size: h.size, items, params: h.params })
+    Ok(sch::Sheet { id: h.id, name: h.name, file: h.file, size: h.size, items, params: h.params, template: h.template })
 }
 
 fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
@@ -459,6 +482,7 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
                 let step = read_bytes(read, dir, &m.path)?;
                 p.models.push(Model { id: m.id, name: m.name, step });
             }
+            ProjectLine::Logo(l) => p.logo = read_bytes(read, dir, &l.path)?,
         }
     }
     // A merge of two branches can bring in ids past the header's count: never reuse them.
@@ -566,7 +590,7 @@ pub fn save(project: &Project, path: &Path) -> Result<PathBuf, Error> {
     }
     write_atomic(&header, rendered.header.as_bytes())?;
     // Only our own kinds of file: a hand-edited `.ccprj` cannot make a save delete anything else.
-    let ours = |p: &str| has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step"));
+    let ours = |p: &str| has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step")) || p == LOGO_FILE;
     for old in prev.files {
         if ours(&old) && !rendered.files.contains_key(&old) {
             remove_if_present(&dir.join(relative(&old)?))?;
@@ -594,7 +618,10 @@ fn save_lone(project: &Project, path: &Path) -> Result<PathBuf, Error> {
 
 /// Open a `.ccprj`, a lone `.ccsch` or `.ccpcb`, or a folder holding one `.ccprj`. The file's format tag decides, not its extension.
 pub fn open(path: &Path) -> Result<Project, Error> {
-    open_with(&locate(path)?, &|p| std::fs::read(p))
+    let file = locate(path)?;
+    let mut p = open_with(&file, &|p| std::fs::read(p))?;
+    p.templates = crate::frame::load_dir(&dir_of(&file)).0;
+    Ok(p)
 }
 
 /// The file `open` reads for `path`: `path` itself, or a folder's single .ccprj.

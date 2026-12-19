@@ -49,6 +49,7 @@ fn sample() -> Project {
     let mut p = Project::new("Demo");
     p.params.push(Param { name: "Revision".into(), value: "A".into() });
     p.harness_types.push(sch::HarnessType { name: "SPI".into(), signals: vec!["SCK".into(), "MOSI".into()] });
+    p.logo = b"\x89PNG not really".to_vec();
     for name in ["Power", "Power/IO: main"] {
         let id = p.new_id();
         p.sheets.push(sch::Sheet {
@@ -63,6 +64,7 @@ fn sample() -> Project {
                 sch::Item { id: Id(400 + id.0), origin: None, kind: sch::Kind::HarnessConnector(sch::HarnessConnector { at: pt(0, 0), size: pt(mil(1000.0), mil(600.0)), type_name: "SPI".into(), side: sch::Side::Right, entries: vec![sch::HarnessEntry { name: "SCK".into(), offset: mil(200.0) }] }) },
             ],
             params: vec![],
+            template: if name == "Power" { "Compact".into() } else { String::new() },
         });
     }
     let bid = p.new_id();
@@ -110,12 +112,12 @@ fn round_trips_through_files_beside_the_project() {
     assert_eq!(header, dir.join("Demo.ccprj"));
     let files = tree(&dir);
     let names: Vec<&str> = files.keys().map(String::as_str).collect();
-    for want in ["Demo.ccprj", "Power.ccsch", "Power_IO_ main.ccsch", "Main.ccpcb"] {
+    for want in ["Demo.ccprj", "Power.ccsch", "Power_IO_ main.ccsch", "Main.ccpcb", LOGO_FILE] {
         assert!(names.contains(&want), "{want} in {names:?}");
     }
     assert!(names.iter().any(|n| n.starts_with("models/") && n.ends_with(".step")), "{names:?}");
     for (name, bytes) in &files {
-        if !name.starts_with("models/") {
+        if !name.starts_with("models/") && name != LOGO_FILE {
             let text = std::str::from_utf8(bytes).unwrap();
             assert!(text.ends_with('\n') && !text.contains('\r'), "{name}");
         }

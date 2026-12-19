@@ -1,0 +1,29 @@
+{"format":"ccsheet 1","name":"Standard","description":"Border with zones and a full title block: logo, title, number, revision, sheet, company, drawn and checked by, date and file.","margin":10000000,"strip":5000000,"zone":50000000,"frame_width":300000,"line_width":150000}
+{"rect":{"id":1,"min":{"x":-180000000,"y":0},"max":{"x":0,"y":30000000}}}
+{"line":{"id":2,"a":{"x":-140000000,"y":0},"b":{"x":-140000000,"y":30000000}}}
+{"line":{"id":3,"a":{"x":-180000000,"y":9000000},"b":{"x":0,"y":9000000}}}
+{"line":{"id":4,"a":{"x":-140000000,"y":18000000},"b":{"x":0,"y":18000000}}}
+{"line":{"id":5,"a":{"x":-80000000,"y":9000000},"b":{"x":-80000000,"y":18000000}}}
+{"line":{"id":6,"a":{"x":-50000000,"y":9000000},"b":{"x":-50000000,"y":18000000}}}
+{"line":{"id":7,"a":{"x":-110000000,"y":0},"b":{"x":-110000000,"y":9000000}}}
+{"line":{"id":8,"a":{"x":-80000000,"y":0},"b":{"x":-80000000,"y":9000000}}}
+{"line":{"id":9,"a":{"x":-50000000,"y":0},"b":{"x":-50000000,"y":9000000}}}
+{"logo":{"id":10,"min":{"x":-178000000,"y":11000000},"max":{"x":-142000000,"y":28000000}}}
+{"text":{"id":11,"at":{"x":-138500000,"y":28600000},"text":"Title","size":1400000,"justify":"top_left","style":"label"}}
+{"text":{"id":12,"at":{"x":-138500000,"y":19600000},"text":"{Title}","size":4000000,"justify":"bottom_left","style":"strong","fit":137000000}}
+{"text":{"id":13,"at":{"x":-138500000,"y":16600000},"text":"Number","size":1400000,"justify":"top_left","style":"label"}}
+{"text":{"id":14,"at":{"x":-138500000,"y":10600000},"text":"{DocumentNumber}","size":2500000,"justify":"bottom_left","style":"value","fit":57000000}}
+{"text":{"id":15,"at":{"x":-78500000,"y":16600000},"text":"Revision","size":1400000,"justify":"top_left","style":"label"}}
+{"text":{"id":16,"at":{"x":-78500000,"y":10600000},"text":"{Revision}","size":2500000,"justify":"bottom_left","style":"value","fit":27000000}}
+{"text":{"id":17,"at":{"x":-48500000,"y":16600000},"text":"Sheet","size":1400000,"justify":"top_left","style":"label"}}
+{"text":{"id":18,"at":{"x":-48500000,"y":10600000},"text":"{SheetNumber} of {SheetTotal}","size":2500000,"justify":"bottom_left","style":"value","fit":47000000}}
+{"text":{"id":19,"at":{"x":-178500000,"y":7600000},"text":"Company","size":1400000,"justify":"top_left","style":"label"}}
+{"text":{"id":20,"at":{"x":-178500000,"y":1600000},"text":"{Company}","size":2500000,"justify":"bottom_left","style":"value","fit":37000000}}
+{"text":{"id":21,"at":{"x":-138500000,"y":7600000},"text":"Drawn by","size":1400000,"justify":"top_left","style":"label"}}
+{"text":{"id":22,"at":{"x":-138500000,"y":1600000},"text":"{DrawnBy}","size":2500000,"justify":"bottom_left","style":"value","fit":27000000}}
+{"text":{"id":23,"at":{"x":-108500000,"y":7600000},"text":"Checked by","size":1400000,"justify":"top_left","style":"label"}}
+{"text":{"id":24,"at":{"x":-108500000,"y":1600000},"text":"{CheckedBy}","size":2500000,"justify":"bottom_left","style":"value","fit":27000000}}
+{"text":{"id":25,"at":{"x":-78500000,"y":7600000},"text":"Date","size":1400000,"justify":"top_left","style":"label"}}
+{"text":{"id":26,"at":{"x":-78500000,"y":1600000},"text":"{Date}","size":2500000,"justify":"bottom_left","style":"value","fit":27000000}}
+{"text":{"id":27,"at":{"x":-48500000,"y":7600000},"text":"File","size":1400000,"justify":"top_left","style":"label"}}
+{"text":{"id":28,"at":{"x":-48500000,"y":1600000},"text":"{DocumentName}","size":2500000,"justify":"bottom_left","style":"value","fit":47000000}}
