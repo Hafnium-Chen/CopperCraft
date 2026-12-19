@@ -3,6 +3,7 @@
 //! Every menu item and shortcut dispatches a command id; the engine arrives on day 8.
 
 mod shell;
+mod view;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -12,5 +13,5 @@ fn main() -> eframe::Result {
             .with_min_inner_size([800.0, 500.0]),
         ..Default::default()
     };
-    eframe::run_native("Coppercraft", options, Box::new(|cc| Ok(Box::new(shell::Shell::new(&cc.egui_ctx)))))
+    eframe::run_native("Coppercraft", options, Box::new(|cc| Ok(Box::new(shell::Shell::new(&cc.egui_ctx, std::env::args_os().nth(1).map(Into::into))))))
 }

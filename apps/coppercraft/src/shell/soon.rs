@@ -19,6 +19,21 @@ pub const BUILT: &[&str] = &[
     "app.cancel",
     "window.next_document",
     "window.previous_document",
+    "edit.undo",
+    "edit.redo",
+    "sch.tools.annotate",
+    "sch.tools.annotate_schematic_quietly",
+    "sch.design.update_pcb",
+    "pcb.design.import_changes",
+    "app.new.project",
+    "app.open",
+    "app.open_project",
+    "app.save",
+    "app.save_as",
+    "app.save_all",
+    "app.save_project",
+    "app.save_project_as",
+    "app.export.gerber_files",
 ];
 
 pub fn is_built(command: &str) -> bool {

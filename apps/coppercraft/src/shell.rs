@@ -9,7 +9,11 @@ mod keys;
 mod outline;
 mod soon;
 
+use crate::view;
+use cf_engine::Session;
+use cf_model::pcb;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
+use serde_json::json;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DocKind {
@@ -17,49 +21,63 @@ pub enum DocKind {
     Pcb,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    /// The whole sheet or board.
+    Document,
+    /// Everything placed, as Altium's Fit All Objects.
+    Objects,
+}
+
 pub struct Doc {
     pub name: String,
     pub kind: DocKind,
+    /// The sheet or board index in the project.
+    pub index: usize,
     /// Screen pixels per mil.
     zoom: f32,
     /// Fit the document to the canvas on the next frame.
-    fit: bool,
+    fit: Option<Fit>,
     /// World point (mils) at the canvas centre.
     centre: Pos2,
 }
 
 impl Doc {
-    fn new(name: &str, kind: DocKind) -> Self {
-        Self { name: name.into(), kind, zoom: 0.12, fit: true, centre: pos2(5500.0, 4250.0) }
+    fn new(name: &str, kind: DocKind, index: usize) -> Self {
+        Self { name: name.into(), kind, index, zoom: 0.12, fit: Some(Fit::Objects), centre: pos2(5500.0, 4250.0) }
     }
 }
 
 pub struct Layer {
     pub name: &'static str,
+    pub id: pcb::Layer,
     pub color: Color32,
+    pub visible: bool,
 }
 
 /// The default PCB layer tab order and colours an Altium user reads at a glance.
 fn default_layers() -> Vec<Layer> {
-    let l = |name, hex: u32| Layer { name, color: Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8) };
+    use pcb::Layer as L;
+    let l = |name, id| Layer { name, id, color: view::layer_color(id, 2), visible: true };
     vec![
-        l("Top Layer", 0xFF0000),
-        l("Bottom Layer", 0x0000FF),
-        l("Mechanical 1", 0xFF00FF),
-        l("Top Overlay", 0xFFFF00),
-        l("Bottom Overlay", 0x808000),
-        l("Top Paste", 0x808080),
-        l("Bottom Paste", 0x800000),
-        l("Top Solder", 0x800080),
-        l("Bottom Solder", 0xFF00FF),
-        l("Drill Guide", 0x800000),
-        l("Keep-Out Layer", 0xFF00FF),
-        l("Drill Drawing", 0xFF002A),
-        l("Multi-Layer", 0xC0C0C0),
+        l("Top Layer", L::Copper(0)),
+        l("Bottom Layer", L::Copper(1)),
+        l("Mechanical 1", L::Mechanical(1)),
+        l("Top Overlay", L::TopOverlay),
+        l("Bottom Overlay", L::BottomOverlay),
+        l("Top Paste", L::TopPaste),
+        l("Bottom Paste", L::BottomPaste),
+        l("Top Solder", L::TopSolder),
+        l("Bottom Solder", L::BottomSolder),
+        l("Drill Guide", L::DrillGuide),
+        l("Keep-Out Layer", L::KeepOut),
+        l("Drill Drawing", L::DrillDrawing),
+        l("Multi-Layer", L::MultiLayer),
     ]
 }
 
 pub struct Shell {
+    session: Session,
     docs: Vec<Doc>,
     active: usize,
     messages: Vec<String>,
@@ -77,7 +95,7 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(ctx: &egui::Context) -> Self {
+    pub fn new(ctx: &egui::Context, open: Option<std::path::PathBuf>) -> Self {
         solidcraft_theme::apply(ctx);
         let mut ui = outline::Ui::load();
         let mut keys = keys::Keys::altium();
@@ -85,8 +103,9 @@ impl Shell {
         keys.map.bindings.extend(made.into_iter().flatten());
         accel::labels(&ui.sch_menus, cf_keymap::Context::Schematic, &mut keys.labels);
         accel::labels(&ui.pcb_menus, cf_keymap::Context::Pcb, &mut keys.labels);
-        Self {
-            docs: vec![Doc::new("Sheet1.SchDoc", DocKind::Schematic), Doc::new("PCB1.PcbDoc", DocKind::Pcb)],
+        let mut shell = Self {
+            session: Session::default(),
+            docs: vec![],
             active: 0,
             messages: vec!["Coppercraft started".into()],
             layers: default_layers(),
@@ -99,11 +118,90 @@ impl Shell {
             ui,
             open_panels: ["projects", "navigator", "properties", "components", "messages"].iter().map(|p| format!("view.panel.{p}")).collect(),
             dock_tab: [None, None, None],
+        };
+        match open {
+            Some(path) => shell.open(&path),
+            None => shell.new_project(),
+        }
+        shell
+    }
+
+    /// A new project with one empty sheet and board, as Altium's File > New > Project gives.
+    fn new_project(&mut self) {
+        let mut s = Session::default();
+        let steps = json!([
+            {"command": "project.new", "params": {"name": "Untitled"}},
+            {"command": "sch.sheet.add", "params": {"name": "Sheet1"}},
+            {"command": "pcb.board.add", "params": {"name": "PCB1"}},
+        ]);
+        s.run_script(&steps).expect("new project");
+        s.reset_history();
+        s.dirty = false;
+        self.session = s;
+        self.rebuild_docs();
+    }
+
+    /// Open a .cfproj, or run a .json command script into a new project.
+    fn open(&mut self, path: &std::path::Path) {
+        let result = if path.extension().is_some_and(|e| e == "json") {
+            std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).map_err(|e| e.to_string())).and_then(|script| {
+                let mut s = Session::default();
+                s.run_script(&script).map_err(|e| e.to_string())?;
+                s.reset_history();
+                Ok(s)
+            })
+        } else {
+            let mut s = Session::default();
+            s.run("project.open", json!({"path": path})).map(|_| s).map_err(|e| e.to_string())
+        };
+        match result {
+            Ok(s) => {
+                self.session = s;
+                self.messages.push(format!("opened {}", path.display()));
+                self.rebuild_docs();
+            }
+            Err(e) => {
+                self.messages.push(format!("could not open {}: {e}", path.display()));
+                if self.docs.is_empty() {
+                    self.new_project();
+                }
+            }
+        }
+    }
+
+    /// One document tab per sheet and per board.
+    fn rebuild_docs(&mut self) {
+        let p = &self.session.project;
+        let mut docs: Vec<Doc> = p.sheets.iter().enumerate().map(|(i, s)| Doc::new(&s.file, DocKind::Schematic, i)).collect();
+        docs.extend(p.boards.iter().enumerate().map(|(i, b)| Doc::new(&b.file, DocKind::Pcb, i)));
+        // Keep the view of documents that are still there.
+        for d in &mut docs {
+            if let Some(old) = self.docs.iter().find(|o| o.kind == d.kind && o.index == d.index) {
+                (d.zoom, d.centre, d.fit) = (old.zoom, old.centre, old.fit);
+            }
+        }
+        self.docs = docs;
+        self.active = self.active.min(self.docs.len().saturating_sub(1));
+    }
+
+    /// Run an engine command and report the outcome in Messages.
+    fn engine(&mut self, id: &str, params: serde_json::Value) -> Option<serde_json::Value> {
+        match self.session.run(id, params) {
+            Ok(v) => {
+                let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
+                self.messages.push(format!("{title}: {}", short(&v)));
+                self.rebuild_docs();
+                Some(v)
+            }
+            Err(e) => {
+                self.messages.push(format!("{id}: {e}"));
+                None
+            }
         }
     }
 
     fn kind(&self) -> DocKind {
-        self.docs[self.active].kind
+        self.docs.get(self.active).map(|d| d.kind).unwrap_or(DocKind::Schematic)
     }
 
     /// Every menu item, tool and shortcut ends here. Shell-level commands run now; the rest are
@@ -119,6 +217,40 @@ impl Shell {
             }
             return;
         }
+        let board = self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index).unwrap_or(0);
+        match command {
+            "edit.undo" | "edit.redo" | "sch.tools.annotate" | "sch.tools.annotate_schematic_quietly" => {
+                let id = if command.starts_with("sch.tools.annotate") { "sch.tools.annotate" } else { command };
+                self.engine(id, json!({}));
+                return;
+            }
+            "sch.design.update_pcb" | "pcb.design.import_changes" => {
+                self.engine("pcb.update_from_schematic", json!({"board": board}));
+                return;
+            }
+            "app.new.project" => return self.new_project(),
+            "app.open" | "app.open_project" => {
+                if let Some(path) = rfd::FileDialog::new().add_filter("Coppercraft project", &["cfproj"]).add_filter("Command script", &["json"]).pick_file() {
+                    self.open(&path);
+                }
+                return;
+            }
+            "app.save" | "app.save_project" | "app.save_all" | "app.save_as" | "app.save_project_as" => {
+                let ask = command.ends_with("_as") || self.session.path.is_none();
+                let path = if ask { rfd::FileDialog::new().add_filter("Coppercraft project", &["cfproj"]).set_file_name(format!("{}.cfproj", self.session.project.name)).save_file() } else { self.session.path.clone() };
+                if let Some(path) = path {
+                    self.engine("project.save", json!({"path": path}));
+                }
+                return;
+            }
+            "app.export.gerber_files" | "pcb.fabrication.gerber_files" => {
+                if let Some(dir) = rfd::FileDialog::new().set_title("Folder for Gerber and drill files").pick_folder() {
+                    self.engine("export.gerbers", json!({"board": board, "dir": dir}));
+                }
+                return;
+            }
+            _ => {}
+        }
         if !soon::is_built(command) {
             let label = self.label_of(command).unwrap_or_else(|| keys::humanize(command));
             self.messages.push(format!("{label} is coming soon"));
@@ -126,7 +258,8 @@ impl Shell {
         }
         match command {
             "view.toggle_units" => self.units_mm = !self.units_mm,
-            "view.fit_document" | "view.zoom_fit" => self.docs[self.active].fit = true,
+            "view.fit_document" => self.docs[self.active].fit = Some(Fit::Document),
+            "view.zoom_fit" => self.docs[self.active].fit = Some(Fit::Objects),
             "view.zoom_in" => self.docs[self.active].zoom *= 1.25,
             "view.zoom_out" => self.docs[self.active].zoom /= 1.25,
             "pcb.layer.next_signal" if self.kind() == DocKind::Pcb => self.active_layer = (self.active_layer + 1) % self.layers.len(),
@@ -191,7 +324,7 @@ impl Shell {
     }
 
     fn projects(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Untitled.PrjPcb").default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new(format!("{}.PrjPcb", self.session.project.name)).default_open(true).show(ui, |ui| {
             egui::CollapsingHeader::new("Source Documents").default_open(true).show(ui, |ui| {
                 for i in 0..self.docs.len() {
                     if ui.selectable_label(i == self.active, &self.docs[i].name).clicked() {
@@ -267,12 +400,34 @@ impl Shell {
     fn canvas(&mut self, ui: &mut egui::Ui) {
         let kind = self.kind();
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        let doc = &mut self.docs[self.active];
-        if doc.fit {
-            let extent = if kind == DocKind::Schematic { vec2(11000.0, 8500.0) } else { vec2(11000.0, 8500.0) };
+        let Some(doc) = self.docs.get_mut(self.active) else { return };
+        let project = &self.session.project;
+        if let Some(how) = doc.fit {
+            let mil = |c: i64| c as f32 / view::NM_PER_MIL;
+            let (min, max) = match kind {
+                DocKind::Schematic => {
+                    let size = project.sheets.get(doc.index).map(|s| s.size).unwrap_or(cf_model::geom::pt(279_400_000, 215_900_000));
+                    let objects = project.sheets.get(doc.index).map(view::sheet_extent).filter(|r| !r.is_empty() && how == Fit::Objects);
+                    match objects {
+                        Some(r) => {
+                            let r = r.inflate(12_700_000);
+                            (pos2(mil(r.min.x), mil(r.min.y)), pos2(mil(r.max.x), mil(r.max.y)))
+                        }
+                        None => (pos2(0.0, 0.0), pos2(mil(size.x), mil(size.y))),
+                    }
+                }
+                DocKind::Pcb => {
+                    let r = project.boards.get(doc.index).map(view::board_extent).filter(|r| !r.is_empty()).map(|r| r.inflate(2_540_000));
+                    match r {
+                        Some(r) => (pos2(mil(r.min.x), mil(r.min.y)), pos2(mil(r.max.x), mil(r.max.y))),
+                        None => (pos2(0.0, 0.0), pos2(4000.0, 3000.0)),
+                    }
+                }
+            };
+            let extent = max - min;
             doc.zoom = (rect.width() / extent.x).min(rect.height() / extent.y) * 0.94;
-            doc.centre = pos2(extent.x / 2.0, extent.y / 2.0);
-            doc.fit = false;
+            doc.centre = min + extent / 2.0;
+            doc.fit = None;
         }
         // Right-drag pans, the wheel zooms about the cursor (Altium's defaults).
         if resp.dragged_by(egui::PointerButton::Secondary) {
@@ -297,16 +452,22 @@ impl Shell {
             DocKind::Schematic => {
                 p.rect_filled(rect, 0.0, Color32::from_gray(0xD8));
                 // An A4-ish sheet (11000 x 8500 mil) with its border, like a new SchDoc.
-                let sheet = Rect::from_two_pos(to_screen(doc, pos2(0.0, 0.0)), to_screen(doc, pos2(11000.0, 8500.0)));
+                let size = project.sheets.get(doc.index).map(|s| s.size).unwrap_or_default();
+                let sheet = Rect::from_two_pos(to_screen(doc, pos2(0.0, 0.0)), to_screen(doc, pos2(size.x as f32 / view::NM_PER_MIL, size.y as f32 / view::NM_PER_MIL)));
                 p.rect_filled(sheet, 0.0, Color32::from_rgb(0xFF, 0xFC, 0xF8));
                 p.rect_stroke(sheet, 0.0, Stroke::new(1.0, Color32::from_rgb(0x80, 0x00, 0x00)), egui::StrokeKind::Inside);
                 grid(&p, rect, doc, 100.0, Color32::from_gray(0xE4), &to_screen);
+                if let Some(sheet) = project.sheets.get(doc.index) {
+                    view::sheet(&p, &view::Xf { screen: rect.center(), centre: doc.centre, zoom: doc.zoom }, sheet);
+                }
             }
             DocKind::Pcb => {
-                p.rect_filled(rect, 0.0, Color32::BLACK);
+                p.rect_filled(rect, 0.0, Color32::from_gray(0x1C));
                 grid(&p, rect, doc, 100.0, Color32::from_gray(0x30), &to_screen);
-                let board = Rect::from_two_pos(to_screen(doc, pos2(3000.0, 2000.0)), to_screen(doc, pos2(8000.0, 6500.0)));
-                p.rect_stroke(board, 0.0, Stroke::new(1.5, Color32::from_rgb(0xFF, 0x00, 0xFF)), egui::StrokeKind::Middle);
+                if let Some(board) = project.boards.get(doc.index) {
+                    let looks: Vec<view::LayerLook> = self.layers.iter().map(|l| view::LayerLook { layer: l.id, color: l.color, visible: l.visible }).collect();
+                    view::board(&p, &view::Xf { screen: rect.center(), centre: doc.centre, zoom: doc.zoom }, board, &looks, self.layers[self.active_layer].id);
+                }
             }
         }
         self.active_bar_overlay(ui, rect);
@@ -508,4 +669,10 @@ impl eframe::App for Shell {
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.canvas(ui));
     }
+}
+
+/// One line for Messages from a command's JSON result.
+fn short(v: &serde_json::Value) -> String {
+    let s = v.to_string();
+    if s.len() > 160 { format!("{}...", &s[..160]) } else { s }
 }

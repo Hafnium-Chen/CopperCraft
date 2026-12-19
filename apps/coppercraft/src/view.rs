@@ -1,0 +1,536 @@
+//! Drawing the model: schematic sheets and boards, with egui's painter. Colours follow the
+//! conventions Altium users read at a glance (navy wires, red top copper, blue bottom).
+
+use cf_model::geom::{Coord, Point};
+use cf_model::{pcb, sch};
+use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, vec2};
+
+pub const NM_PER_MIL: f32 = 25_400.0;
+
+/// Document (nm, Y up) to screen.
+#[derive(Clone, Copy)]
+pub struct Xf {
+    /// Screen point of the view centre.
+    pub screen: Pos2,
+    /// Document point (mils) at the view centre.
+    pub centre: Pos2,
+    /// Pixels per mil.
+    pub zoom: f32,
+}
+
+impl Xf {
+    pub fn p(&self, q: Point) -> Pos2 {
+        let (x, y) = (q.x as f32 / NM_PER_MIL, q.y as f32 / NM_PER_MIL);
+        self.screen + vec2(x - self.centre.x, self.centre.y - y) * self.zoom
+    }
+    /// A length in nm to pixels.
+    pub fn len(&self, l: Coord) -> f32 {
+        l as f32 / NM_PER_MIL * self.zoom
+    }
+    fn stroke(&self, width: Coord, min: f32, c: Color32) -> Stroke {
+        Stroke::new(self.len(width).max(min), c)
+    }
+}
+
+fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+fn text(p: &egui::Painter, xf: &Xf, at: Point, s: &str, size: Coord, anchor: Align2, angle: f64, color: Color32) {
+    let px = xf.len(size);
+    if px < 3.0 || s.is_empty() {
+        return;
+    }
+    let galley = p.layout_no_wrap(s.to_string(), FontId::proportional(px), color);
+    let pos = anchor.anchor_size(xf.p(at), galley.size()).min;
+    if angle.rem_euclid(360.0) == 0.0 {
+        p.galley(pos, galley, color);
+    } else {
+        let rot = -(angle as f32).to_radians();
+        let shape = egui::epaint::TextShape::new(xf.p(at), galley, color).with_angle(rot);
+        p.add(shape);
+    }
+}
+
+// ---- schematic
+
+const WIRE: u32 = 0x000080;
+const BODY_FILL: u32 = 0xFFFFB0;
+const BODY_LINE: u32 = 0x800000;
+const PIN: u32 = 0x000000;
+const LABEL: u32 = 0x000000;
+const POWER: u32 = 0x000080;
+const DESIGNATOR: u32 = 0x000080;
+
+pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
+    let w = xf.stroke(254_000, 1.0, rgb(WIRE));
+    for item in &sheet.items {
+        match &item.kind {
+            sch::Kind::Wire { points } => {
+                p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), w));
+            }
+            sch::Kind::Bus { points } => {
+                p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), xf.stroke(762_000, 2.0, rgb(WIRE))));
+            }
+            sch::Kind::BusEntry { a, b } => {
+                p.line_segment([xf.p(*a), xf.p(*b)], w);
+            }
+            sch::Kind::Junction { at } => {
+                p.circle_filled(xf.p(*at), xf.len(1_016_000).max(2.5), rgb(WIRE));
+            }
+            sch::Kind::NoErc { at } => {
+                let (c, r) = (xf.p(*at), xf.len(762_000));
+                let s = Stroke::new(1.5, Color32::RED);
+                p.line_segment([c - vec2(r, r), c + vec2(r, r)], s);
+                p.line_segment([c - vec2(r, -r), c + vec2(r, -r)], s);
+            }
+            sch::Kind::NetLabel(l) => text(p, xf, l.at, &l.text, 2_540_000, Align2::LEFT_BOTTOM, l.angle, rgb(LABEL)),
+            sch::Kind::PowerPort(pp) => power_port(p, xf, pp),
+            sch::Kind::Port(port) => {
+                let a = xf.p(port.at);
+                let r = egui::Rect::from_min_size(a - vec2(0.0, xf.len(port.height) / 2.0), vec2(xf.len(port.width), xf.len(port.height)));
+                p.rect(r, 0.0, rgb(0xFFFFB0), Stroke::new(1.0, rgb(BODY_LINE)), egui::StrokeKind::Middle);
+                text(p, xf, port.at + cf_model::geom::pt(254_000, 0), &port.name, 2_032_000, Align2::LEFT_CENTER, 0.0, rgb(LABEL));
+            }
+            sch::Kind::SheetSymbol(s) => {
+                let r = egui::Rect::from_two_pos(xf.p(s.at), xf.p(s.at + cf_model::geom::pt(s.size.x, -s.size.y)));
+                p.rect(r, 0.0, rgb(0xD8F0FF), Stroke::new(1.0, rgb(BODY_LINE)), egui::StrokeKind::Middle);
+                text(p, xf, s.at, &s.name, 2_540_000, Align2::LEFT_BOTTOM, 0.0, rgb(LABEL));
+            }
+            sch::Kind::Text(t) => text(p, xf, t.at, &t.text, t.size.max(1_270_000), anchor(t.justify), t.angle, rgb(DESIGNATOR)),
+            sch::Kind::Shape(s) => shape(p, xf, s, &|q| q, ""),
+            sch::Kind::Component(c) => component(p, xf, c),
+        }
+    }
+}
+
+/// Everything placed on a sheet, for Fit All Objects.
+pub fn sheet_extent(sheet: &sch::Sheet) -> cf_model::geom::Rect {
+    let mut r = cf_model::geom::Rect::EMPTY;
+    for item in &sheet.items {
+        match &item.kind {
+            sch::Kind::Wire { points } | sch::Kind::Bus { points } => points.iter().for_each(|q| r.add(*q)),
+            sch::Kind::Component(c) => {
+                r.add(c.placement.at);
+                c.symbol.pins.iter().for_each(|p| r.add(c.placement.apply(p.hot())));
+            }
+            sch::Kind::NetLabel(l) => r.add(l.at),
+            sch::Kind::PowerPort(p) => r.add(p.at),
+            sch::Kind::Junction { at } | sch::Kind::NoErc { at } => r.add(*at),
+            sch::Kind::Port(p) => r.add(p.at),
+            sch::Kind::SheetSymbol(s) => r.add(s.at),
+            sch::Kind::Text(t) => r.add(t.at),
+            _ => {}
+        }
+    }
+    r
+}
+
+fn anchor(j: sch::Justify) -> Align2 {
+    use sch::Justify::*;
+    match j {
+        BottomLeft => Align2::LEFT_BOTTOM,
+        BottomCentre => Align2::CENTER_BOTTOM,
+        BottomRight => Align2::RIGHT_BOTTOM,
+        MiddleLeft => Align2::LEFT_CENTER,
+        MiddleCentre => Align2::CENTER_CENTER,
+        MiddleRight => Align2::RIGHT_CENTER,
+        TopLeft => Align2::LEFT_TOP,
+        TopCentre => Align2::CENTER_TOP,
+        TopRight => Align2::RIGHT_TOP,
+    }
+}
+
+fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, f: &dyn Fn(Point) -> Point, designator: &str) {
+    let line = |w: Coord| xf.stroke(w, 1.0, rgb(BODY_LINE));
+    let fill = |filled: bool, w: Coord| if filled && w > 254_000 { rgb(BODY_LINE) } else if filled { rgb(BODY_LINE) } else { Color32::TRANSPARENT };
+    match s {
+        sch::Shape::Line { a, b, width } => {
+            p.line_segment([xf.p(f(*a)), xf.p(f(*b))], line(*width));
+        }
+        sch::Shape::Polyline { points, width } | sch::Shape::Bezier { points, width } => {
+            p.add(Shape::line(points.iter().map(|q| xf.p(f(*q))).collect(), line(*width)));
+        }
+        sch::Shape::Polygon { points, width, filled } => {
+            p.add(Shape::convex_polygon(points.iter().map(|q| xf.p(f(*q))).collect(), fill(*filled, *width), line(*width)));
+        }
+        sch::Shape::Rect { a, b, width, filled } | sch::Shape::RoundRect { a, b, width, filled, .. } => {
+            let pts = [*a, cf_model::geom::pt(b.x, a.y), *b, cf_model::geom::pt(a.x, b.y)].map(|q| xf.p(f(q)));
+            let body = if *filled { rgb(BODY_LINE) } else { rgb(BODY_FILL) };
+            p.add(Shape::convex_polygon(pts.to_vec(), body, line(*width)));
+        }
+        sch::Shape::Arc { arc, width } => {
+            p.add(Shape::line(arc.flatten(25_400).into_iter().map(|q| xf.p(f(q))).collect(), line(*width)));
+        }
+        sch::Shape::Ellipse { centre, radius, width, filled } => {
+            let pts: Vec<Pos2> = (0..32).map(|i| {
+                let t = i as f64 / 32.0 * std::f64::consts::TAU;
+                xf.p(f(*centre + cf_model::geom::pt((radius.x as f64 * t.cos()) as Coord, (radius.y as f64 * t.sin()) as Coord)))
+            }).collect();
+            p.add(Shape::convex_polygon(pts, if *filled { rgb(BODY_FILL) } else { Color32::TRANSPARENT }, line(*width)));
+        }
+        sch::Shape::Text(t) => {
+            let s = t.text.replace(".Designator", designator);
+            text(p, xf, f(t.at), &s, t.size.max(1_270_000), anchor(t.justify), t.angle, rgb(DESIGNATOR));
+        }
+    }
+}
+
+fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component) {
+    let f = |q: Point| c.placement.apply(q);
+    let vertical = (c.placement.rotation.rem_euclid(180.0) - 90.0).abs() < 1.0;
+    for s in &c.symbol.shapes {
+        match s {
+            // A vertical part's designator goes beside it, upright, instead.
+            sch::Shape::Text(t) if vertical && t.text.contains(".Designator") => {
+                let at = c.placement.at + cf_model::geom::pt(2_540_000 + 1_270_000, 0);
+                text(p, xf, at, &t.text.replace(".Designator", &c.designator), t.size.max(1_270_000), Align2::LEFT_BOTTOM, 0.0, rgb(DESIGNATOR));
+            }
+            _ => shape(p, xf, s, &f, &c.designator),
+        }
+    }
+    let mut bbox = cf_model::geom::Rect::EMPTY;
+    for pin in c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)) {
+        let (a, b) = (f(pin.at), f(pin.hot()));
+        bbox.add(a);
+        p.line_segment([xf.p(a), xf.p(b)], xf.stroke(254_000, 1.0, rgb(PIN)));
+        // Pin number beside the pin line, halfway along: above a horizontal pin, left of a vertical one.
+        let mid = Point { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        if a.x == b.x {
+            text(p, xf, mid - cf_model::geom::pt(508_000, 0), &pin.number, 1_524_000, Align2::RIGHT_CENTER, 0.0, rgb(PIN));
+        } else {
+            text(p, xf, mid, &pin.number, 1_524_000, Align2::CENTER_BOTTOM, 0.0, rgb(PIN));
+        }
+    }
+    for sh in &c.symbol.shapes {
+        if let sch::Shape::Rect { a, b, .. } | sch::Shape::Line { a, b, .. } = sh {
+            bbox.add(f(*a));
+            bbox.add(f(*b));
+        }
+    }
+    let base = if bbox.is_empty() { cf_model::geom::Rect::new(c.placement.at, c.placement.at) } else { bbox };
+    let gap = 1_270_000;
+    let has_designator_text = c.symbol.shapes.iter().any(|s| matches!(s, sch::Shape::Text(t) if t.text.contains(".Designator")));
+    let value = cf_model::param(&c.params, "Value");
+    if vertical {
+        // Labels to the right of a vertical part, designator over value.
+        let at = cf_model::geom::pt(base.max.x + gap, base.centre().y);
+        if !has_designator_text {
+            text(p, xf, at, &c.designator, 2_032_000, Align2::LEFT_BOTTOM, 0.0, rgb(DESIGNATOR));
+        }
+        if let Some(v) = value {
+            text(p, xf, at, v, 2_032_000, Align2::LEFT_TOP, 0.0, rgb(LABEL));
+        }
+    } else {
+        if !has_designator_text {
+            let at = cf_model::geom::pt(base.centre().x, base.max.y + gap);
+            text(p, xf, at, &c.designator, 2_032_000, Align2::CENTER_BOTTOM, 0.0, rgb(DESIGNATOR));
+        }
+        if let Some(v) = value {
+            let at = cf_model::geom::pt(base.centre().x, base.min.y - gap);
+            text(p, xf, at, v, 2_032_000, Align2::CENTER_TOP, 0.0, rgb(LABEL));
+        }
+    }
+}
+
+fn power_port(p: &egui::Painter, xf: &Xf, pp: &sch::PowerPort) {
+    let s = xf.stroke(254_000, 1.0, rgb(POWER));
+    let dir = |l: f64, side: f64| {
+        let (sn, cs) = pp.angle.to_radians().sin_cos();
+        pp.at + cf_model::geom::pt(((l * cs - side * sn) * 25_400.0) as Coord, ((l * sn + side * cs) * 25_400.0) as Coord)
+    };
+    p.line_segment([xf.p(pp.at), xf.p(dir(100.0, 0.0))], s);
+    let label_at;
+    match pp.style {
+        sch::PowerStyle::PowerGround | sch::PowerStyle::SignalGround | sch::PowerStyle::Earth => {
+            for (i, half) in [100.0, 65.0, 30.0].iter().enumerate() {
+                let l = 100.0 + i as f64 * 30.0;
+                p.line_segment([xf.p(dir(l, -half)), xf.p(dir(l, *half))], s);
+            }
+            label_at = dir(230.0, 0.0);
+        }
+        sch::PowerStyle::Circle => {
+            p.circle_stroke(xf.p(dir(125.0, 0.0)), xf.len(635_000), s);
+            label_at = dir(180.0, 0.0);
+        }
+        _ => {
+            p.line_segment([xf.p(dir(100.0, -100.0)), xf.p(dir(100.0, 100.0))], s);
+            label_at = dir(140.0, 0.0);
+        }
+    }
+    if pp.show_net {
+        let below = (pp.angle.rem_euclid(360.0) - 270.0).abs() < 45.0;
+        text(p, xf, label_at, &pp.net, 2_032_000, if below { Align2::CENTER_TOP } else { Align2::CENTER_BOTTOM }, 0.0, rgb(POWER));
+    }
+}
+
+// ---- board
+
+pub struct LayerLook {
+    pub layer: pcb::Layer,
+    pub color: Color32,
+    pub visible: bool,
+}
+
+/// Altium's default layer colours.
+pub fn layer_color(l: pcb::Layer, copper: usize) -> Color32 {
+    use pcb::Layer::*;
+    match l {
+        Copper(0) => rgb(0xFF0000),
+        Copper(n) if n as usize + 1 == copper => rgb(0x0000FF),
+        Copper(n) => [rgb(0xBC8E00), rgb(0x70DBFA), rgb(0x00CC66), rgb(0x9966FF)][n as usize % 4],
+        Plane(_) => rgb(0x008000),
+        TopOverlay => rgb(0xFFFF00),
+        BottomOverlay => rgb(0x808000),
+        TopPaste => rgb(0x808080),
+        BottomPaste => rgb(0x800000),
+        TopSolder => rgb(0x800080),
+        BottomSolder => rgb(0xFF00FF),
+        Mechanical(_) => rgb(0xFF00FF),
+        KeepOut => rgb(0xFF00FF),
+        DrillGuide => rgb(0x800000),
+        DrillDrawing => rgb(0xFF002A),
+        MultiLayer => rgb(0xC0C0C0),
+    }
+}
+
+fn swap_side(l: pcb::Layer, copper: usize) -> pcb::Layer {
+    use pcb::Layer::*;
+    let last = copper.max(2) as u8 - 1;
+    match l {
+        Copper(n) => Copper(last - n.min(last)),
+        TopOverlay => BottomOverlay,
+        BottomOverlay => TopOverlay,
+        TopPaste => BottomPaste,
+        BottomPaste => TopPaste,
+        TopSolder => BottomSolder,
+        BottomSolder => TopSolder,
+        l => l,
+    }
+}
+
+/// Every primitive on the board with its layer, footprints included, in board space.
+fn primitives(b: &pcb::Board) -> Vec<(pcb::Layer, pcb::Kind, Option<pcb::NetId>)> {
+    let copper = b.stack.copper_count();
+    let mut out: Vec<(pcb::Layer, pcb::Kind, Option<pcb::NetId>)> = vec![];
+    for i in &b.items {
+        out.push((layer_of(&i.kind), i.kind.clone(), i.net));
+    }
+    for c in &b.components {
+        let pl = c.placement;
+        for i in &c.footprint.items {
+            let mut k = i.kind.clone();
+            let side = |l: pcb::Layer| if pl.mirror { swap_side(l, copper) } else { l };
+            match &mut k {
+                pcb::Kind::Track { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
+                pcb::Kind::Arc { layer, arc, .. } => {
+                    *layer = side(*layer);
+                    let s = pl.apply(arc.start_point());
+                    arc.centre = pl.apply(arc.centre);
+                    arc.start = ((s.y - arc.centre.y) as f64).atan2((s.x - arc.centre.x) as f64).to_degrees();
+                    if pl.mirror {
+                        arc.sweep = -arc.sweep;
+                    }
+                }
+                pcb::Kind::Pad(pad) => {
+                    pad.layer = side(pad.layer);
+                    pad.at = pl.apply(pad.at);
+                    pad.angle = pl.angle(pad.angle);
+                }
+                pcb::Kind::Via(v) => v.at = pl.apply(v.at),
+                pcb::Kind::Text(t) => {
+                    t.layer = side(t.layer);
+                    t.at = pl.apply(t.at);
+                    t.angle = (t.angle + pl.rotation).rem_euclid(360.0);
+                }
+                pcb::Kind::Region { layer, polygon, .. } => {
+                    *layer = side(*layer);
+                    polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|q| *q = pl.apply(*q));
+                }
+                pcb::Kind::Fill { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
+                pcb::Kind::Pour(_) => {}
+            }
+            let net = match &k {
+                pcb::Kind::Pad(pad) => pad.net.or(i.net),
+                _ => i.net,
+            };
+            out.push((layer_of(&k), k, net));
+        }
+    }
+    out
+}
+
+fn layer_of(k: &pcb::Kind) -> pcb::Layer {
+    match k {
+        pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => *layer,
+        pcb::Kind::Via(_) => pcb::Layer::MultiLayer,
+        pcb::Kind::Pad(p) => p.layer,
+        pcb::Kind::Text(t) => t.layer,
+        pcb::Kind::Pour(p) => p.layer,
+    }
+}
+
+pub fn outline_points(b: &pcb::Board) -> Vec<Point> {
+    let mut pts = vec![];
+    for e in &b.outline {
+        match e {
+            pcb::Edge::Line { a, b } => {
+                pts.push(*a);
+                pts.push(*b);
+            }
+            pcb::Edge::Arc { arc } => pts.extend(arc.flatten(25_400)),
+        }
+    }
+    pts.dedup();
+    pts
+}
+
+pub fn board_extent(b: &pcb::Board) -> cf_model::geom::Rect {
+    let mut r: cf_model::geom::Rect = outline_points(b).into_iter().collect();
+    for c in &b.components {
+        r.add(c.placement.at);
+    }
+    for i in &b.items {
+        if let pcb::Kind::Track { a, b, .. } = &i.kind {
+            r.add(*a);
+            r.add(*b);
+        }
+    }
+    r
+}
+
+/// Draw the board, bottom layers first and the active layer on top.
+pub fn board(p: &egui::Painter, xf: &Xf, b: &pcb::Board, layers: &[LayerLook], active: pcb::Layer) {
+    let outline: Vec<Pos2> = outline_points(b).into_iter().map(|q| xf.p(q)).collect();
+    if outline.len() > 2 {
+        // The board shape, dark against the darker workspace, as Altium draws it.
+        let mesh = fill_polygon(&outline, rgb(0x000000));
+        p.add(mesh);
+        p.add(Shape::closed_line(outline.clone(), Stroke::new(1.0, rgb(0x5A5A5A))));
+    }
+    let prims = primitives(b);
+    let visible = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).is_none_or(|x| x.visible);
+    let color = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).map(|x| x.color).unwrap_or(rgb(0xC0C0C0));
+    // Paint order: bottom side and inner layers, then top, overlays, then the active layer.
+    let mut order: Vec<pcb::Layer> = layers.iter().map(|l| l.layer).collect();
+    order.sort_by_key(|l| match l {
+        pcb::Layer::BottomOverlay | pcb::Layer::BottomPaste | pcb::Layer::BottomSolder => 0,
+        pcb::Layer::Copper(n) => 10 - (*n as i32).min(9),
+        pcb::Layer::MultiLayer => 20,
+        pcb::Layer::TopSolder | pcb::Layer::TopPaste => 21,
+        pcb::Layer::TopOverlay => 22,
+        _ => 23,
+    });
+    order.retain(|l| *l != active);
+    order.push(active);
+    for l in order {
+        if !visible(l) {
+            continue;
+        }
+        let c = color(l);
+        for (_, k, _) in prims.iter().filter(|x| x.0 == l) {
+            prim(p, xf, k, c);
+        }
+    }
+    // Holes last, so they read through everything.
+    if visible(pcb::Layer::MultiLayer) {
+        for (_, k, _) in &prims {
+            match k {
+                pcb::Kind::Via(v) => {
+                    p.circle_filled(xf.p(v.at), xf.len(v.hole / 2), rgb(0x404040));
+                }
+                pcb::Kind::Pad(pad) if pad.hole.is_some() => {
+                    p.circle_filled(xf.p(pad.at), xf.len(pad.hole.as_ref().unwrap().diameter / 2), rgb(0x404040));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn fill_polygon(pts: &[Pos2], c: Color32) -> Shape {
+    // Ear clipping is overkill here; boards from the outline command are convex, and a fan
+    // from the centroid covers rounded rectangles and most real outlines well enough to show.
+    let n = pts.len() as f32;
+    let centroid = pts.iter().fold(Pos2::ZERO, |a, p| a + p.to_vec2() / n);
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(centroid, c);
+    for p in pts {
+        mesh.colored_vertex(*p, c);
+    }
+    for i in 0..pts.len() as u32 {
+        mesh.add_triangle(0, i + 1, (i + 1) % pts.len() as u32 + 1);
+    }
+    Shape::mesh(mesh)
+}
+
+fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, c: Color32) {
+    match k {
+        pcb::Kind::Track { a, b, width, .. } => {
+            let w = xf.len(*width).max(1.0);
+            p.line_segment([xf.p(*a), xf.p(*b)], Stroke::new(w, c));
+            p.circle_filled(xf.p(*a), w / 2.0, c);
+            p.circle_filled(xf.p(*b), w / 2.0, c);
+        }
+        pcb::Kind::Arc { arc, width, .. } => {
+            p.add(Shape::line(arc.flatten(2_540).into_iter().map(|q| xf.p(q)).collect(), Stroke::new(xf.len(*width).max(1.0), c)));
+        }
+        pcb::Kind::Via(v) => {
+            p.circle_filled(xf.p(v.at), xf.len(v.diameter / 2), rgb(0xC0C0C0));
+        }
+        pcb::Kind::Pad(pad) => {
+            let col = if pad.layer == pcb::Layer::MultiLayer { rgb(0xC0C0C0) } else { c };
+            let (hw, hh) = (xf.len(pad.size.x) / 2.0, xf.len(pad.size.y) / 2.0);
+            let centre = xf.p(pad.at);
+            match pad.shape {
+                pcb::PadShape::Round if pad.size.x == pad.size.y => {
+                    p.circle_filled(centre, hw, col);
+                }
+                pcb::PadShape::Round => {
+                    // An oblong: a stroke with round caps.
+                    let (along, r) = if hw > hh { (hw - hh, hh) } else { (hh - hw, hw) };
+                    let d = if hw > hh { vec2(along, 0.0) } else { vec2(0.0, along) };
+                    let d = egui::emath::Rot2::from_angle(-(pad.angle as f32).to_radians()) * d;
+                    p.line_segment([centre - d, centre + d], Stroke::new(r * 2.0, col));
+                    p.circle_filled(centre - d, r, col);
+                    p.circle_filled(centre + d, r, col);
+                }
+                shape => {
+                    let rot = egui::emath::Rot2::from_angle(-(pad.angle as f32).to_radians());
+                    let radius = match shape {
+                        pcb::PadShape::RoundRect(pct) => hw.min(hh) * pct as f32 / 100.0,
+                        _ => 0.0,
+                    };
+                    if (pad.angle.rem_euclid(90.0)).abs() < 1e-6 {
+                        let swap = (pad.angle.rem_euclid(180.0) - 90.0).abs() < 1e-6;
+                        let (w, h) = if swap { (hh, hw) } else { (hw, hh) };
+                        p.rect_filled(egui::Rect::from_center_size(centre, vec2(w * 2.0, h * 2.0)), radius, col);
+                    } else {
+                        let pts = [vec2(-hw, -hh), vec2(hw, -hh), vec2(hw, hh), vec2(-hw, hh)].map(|v| centre + rot * v);
+                        p.add(Shape::convex_polygon(pts.to_vec(), col, Stroke::NONE));
+                    }
+                }
+            }
+        }
+        pcb::Kind::Fill { a, b, .. } => {
+            p.rect_filled(egui::Rect::from_two_pos(xf.p(*a), xf.p(*b)), 0.0, c);
+        }
+        pcb::Kind::Region { polygon, .. } => {
+            let pts: Vec<Pos2> = polygon.outline.iter().map(|q| xf.p(*q)).collect();
+            if pts.len() > 2 {
+                p.add(fill_polygon(&pts, c));
+            }
+        }
+        pcb::Kind::Text(t) => text(p, xf, t.at, &t.text, t.height, Align2::CENTER_CENTER, t.angle, c),
+        pcb::Kind::Pour(pour) => {
+            for poly in &pour.fill {
+                let pts: Vec<Pos2> = poly.outline.iter().map(|q| xf.p(*q)).collect();
+                if pts.len() > 2 {
+                    p.add(fill_polygon(&pts, c.gamma_multiply(0.6)));
+                }
+            }
+            let pts: Vec<Pos2> = pour.outline.iter().map(|q| xf.p(*q)).collect();
+            p.add(Shape::closed_line(pts, Stroke::new(1.0, c)));
+        }
+    }
+}
