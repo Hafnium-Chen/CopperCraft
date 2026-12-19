@@ -1,0 +1,302 @@
+//! Startup splash and Help > About. The app starts as a small borderless window showing a
+//! raytraced board render with the logo, version and a status line; the shell loads behind it.
+//! After at least three seconds the window gets its frame back, grows to the editor size and the
+//! splash card fades out over the shell. `COPPERCRAFT_NO_SPLASH=1` and the dev hooks (any other
+//! `COPPERCRAFT_*` variable, e.g. `COPPERCRAFT_SHOT`) skip it; `COPPERCRAFT_SHOT_SPLASH=out.png`
+//! saves a screenshot of the splash and exits. `COPPERCRAFT_ABOUT=1` opens About at start.
+//! Art: assets/brand (logo SVGs, PNG sizes, the render and the scripts that make them).
+
+use crate::shell::Shell;
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Align2, Color32, FontId, Mesh, Pos2, Rect, Shape, TextureHandle, TextureOptions, Vec2, pos2, vec2};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+const RENDER: &[u8] = include_bytes!("../assets/brand/splash_render.png");
+const LOGO: &[u8] = include_bytes!("../assets/brand/png/logo-128.png");
+const ICON: &[u8] = include_bytes!("../assets/brand/png/logo-256.png");
+
+/// The splash window, the same 16:9 as the render.
+const SPLASH: Vec2 = vec2(960.0, 540.0);
+/// The editor window the splash grows into (clamped to the monitor).
+const MAIN: Vec2 = vec2(1440.0, 900.0);
+const MIN_SHOW: Duration = Duration::from_secs(3);
+const FADE: f32 = 0.45;
+const COPPER: Color32 = Color32::from_rgb(0xE8, 0x8D, 0x55);
+
+static ABOUT: AtomicBool = AtomicBool::new(false);
+
+/// Ask for the About box (Help > About); the next frame shows it.
+pub fn request_about() {
+    ABOUT.store(true, Ordering::Relaxed);
+}
+
+/// Whether to show the splash at startup.
+pub fn enabled() -> bool {
+    if std::env::var_os("COPPERCRAFT_SHOT_SPLASH").is_some() {
+        return true;
+    }
+    // Dev and test hooks (COPPERCRAFT_SHOT, _KEYS, _DOC, ...) and COPPERCRAFT_NO_SPLASH skip it.
+    !std::env::vars_os().any(|(k, v)| {
+        let k = k.to_string_lossy();
+        k.starts_with("COPPERCRAFT_") && !(k == "COPPERCRAFT_NO_SPLASH" && (v.is_empty() || v == "0"))
+    })
+}
+
+/// The window icon, from the logo.
+pub fn icon() -> egui::IconData {
+    let img = image::load_from_memory(ICON).expect("bundled logo").to_rgba8();
+    let (width, height) = img.dimensions();
+    egui::IconData { rgba: img.into_raw(), width, height }
+}
+
+/// Window options: a centred borderless splash, or the editor window straight away.
+pub fn native_options(splash: bool) -> eframe::NativeOptions {
+    let viewport = egui::ViewportBuilder::default().with_title("Coppercraft").with_icon(icon());
+    let viewport = if splash {
+        viewport.with_inner_size(SPLASH).with_decorations(std::env::var_os("CC_DEC").is_some()).with_resizable(std::env::var_os("CC_RES").is_some())
+    } else {
+        viewport.with_inner_size(MAIN).with_min_inner_size([800.0, 500.0])
+    };
+    // The splash sets its own size, so the remembered editor geometry would fight it.
+    eframe::NativeOptions { viewport, centered: splash, persist_window: !splash, ..Default::default() }
+}
+
+/// Textures for the splash card.
+struct Art {
+    render: TextureHandle,
+    logo: TextureHandle,
+}
+
+impl Art {
+    fn load(ctx: &egui::Context) -> Self {
+        let tex = |name: &str, bytes: &[u8]| {
+            let img = image::load_from_memory(bytes).expect("bundled art").to_rgba8();
+            let size = [img.width() as usize, img.height() as usize];
+            let opts = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
+            ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), opts)
+        };
+        Self { render: tex("splash-render", RENDER), logo: tex("splash-logo", LOGO) }
+    }
+}
+
+/// What the card shows besides the art.
+struct Card<'a> {
+    status: &'a str,
+    progress: Option<f32>,
+}
+
+/// A rectangle filled with a gradient from `a` to `b`, left to right or top to bottom.
+fn gradient(rect: Rect, a: Color32, b: Color32, horizontal: bool) -> Shape {
+    let mut m = Mesh::default();
+    let (tl, tr, br, bl) = if horizontal { (a, b, b, a) } else { (a, a, b, b) };
+    m.colored_vertex(rect.left_top(), tl);
+    m.colored_vertex(rect.right_top(), tr);
+    m.colored_vertex(rect.right_bottom(), br);
+    m.colored_vertex(rect.left_bottom(), bl);
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(0, 2, 3);
+    Shape::mesh(m)
+}
+
+/// Paint the splash card into `rect` (16:9) with `opacity`.
+fn paint_card(painter: &egui::Painter, rect: Rect, art: &Art, card: &Card<'_>, opacity: f32) {
+    let mut p = painter.clone();
+    p.multiply_opacity(opacity);
+    let s = rect.width() / SPLASH.x;
+    let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    p.rect_filled(rect, 0.0, Color32::from_rgb(8, 10, 13));
+    p.image(art.render.id(), rect, uv, Color32::WHITE);
+    // Darken the left for the type and the bottom for the status line.
+    let shade = |a: u8| Color32::from_rgba_unmultiplied(6, 7, 10, a);
+    let left = Rect::from_min_max(rect.min, pos2(rect.left() + rect.width() * 0.62, rect.bottom()));
+    p.add(gradient(left, shade(235), shade(0), true));
+    let top = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + rect.height() * 0.4));
+    p.add(gradient(top, shade(150), shade(0), false));
+    let bottom = Rect::from_min_max(pos2(rect.left(), rect.bottom() - rect.height() * 0.28), rect.max);
+    p.add(gradient(bottom, shade(0), shade(210), false));
+
+    // Logo and wordmark.
+    let pad = 44.0 * s;
+    let logo = Rect::from_min_size(rect.min + vec2(pad, pad), Vec2::splat(64.0 * s));
+    p.image(art.logo.id(), logo, uv, Color32::WHITE);
+    let font = FontId::proportional(40.0 * s);
+    let mut job = LayoutJob::default();
+    job.append("Copper", 0.0, TextFormat::simple(font.clone(), Color32::from_rgb(0xEE, 0xF0, 0xF4)));
+    job.append("craft", 0.0, TextFormat::simple(font, COPPER));
+    let word = p.layout_job(job);
+    let word_at = pos2(logo.right() + 18.0 * s, logo.center().y - word.size().y / 2.0);
+    p.galley(word_at, word, Color32::WHITE);
+    let dim = Color32::from_rgb(0xA9, 0xB0, 0xBB);
+    let x = logo.left();
+    let mut y = logo.bottom() + 26.0 * s;
+    p.text(pos2(x, y), Align2::LEFT_TOP, "Schematic capture and PCB design", FontId::proportional(17.0 * s), dim);
+    y += 28.0 * s;
+    p.text(pos2(x, y), Align2::LEFT_TOP, format!("Version {}", env!("CARGO_PKG_VERSION")), FontId::proportional(13.0 * s), dim.gamma_multiply(0.8));
+
+    // Status and copyright along the bottom.
+    let base = rect.bottom() - 30.0 * s;
+    p.text(pos2(x, base), Align2::LEFT_BOTTOM, card.status, FontId::proportional(13.0 * s), Color32::from_rgb(0xD6, 0xDA, 0xE1));
+    p.text(pos2(rect.right() - pad, base), Align2::RIGHT_BOTTOM, "\u{a9} Coppercraft contributors", FontId::proportional(11.5 * s), dim.gamma_multiply(0.75));
+    if let Some(f) = card.progress {
+        let track = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 3.0 * s), rect.max);
+        p.rect_filled(track, 0.0, Color32::from_white_alpha(14));
+        let done = Rect::from_min_max(track.min, pos2(track.left() + track.width() * f.clamp(0.0, 1.0), track.bottom()));
+        p.add(gradient(done, Color32::from_rgb(0xB8, 0x5A, 0x2A), Color32::from_rgb(0xFF, 0xBE, 0x88), true));
+    }
+    p.rect_stroke(rect, 0.0, (1.0, Color32::from_white_alpha(20)), egui::StrokeKind::Inside);
+}
+
+enum Phase {
+    Splash,
+    Fading(Instant),
+    Done,
+}
+
+/// The app: the splash first, then the shell.
+pub struct Boot {
+    shell: Option<Shell>,
+    open: Option<PathBuf>,
+    art: Option<Art>,
+    phase: Phase,
+    start: Instant,
+    status: String,
+    frame: u32,
+    shot: Option<String>,
+    about: bool,
+}
+
+impl Boot {
+    pub fn new(ctx: &egui::Context, open: Option<PathBuf>, splash: bool) -> Self {
+        let about = std::env::var_os("COPPERCRAFT_ABOUT").is_some();
+        let mut boot = Self {
+            shell: None,
+            open,
+            art: None,
+            phase: Phase::Done,
+            start: Instant::now(),
+            status: "Loading menus, keymaps and libraries...".into(),
+            frame: 0,
+            shot: std::env::var("COPPERCRAFT_SHOT_SPLASH").ok(),
+            about,
+        };
+        if splash {
+            solidcraft_theme::apply(ctx);
+            boot.art = Some(Art::load(ctx));
+            boot.phase = Phase::Splash;
+        } else {
+            boot.shell = Some(Shell::new(ctx, boot.open.take()));
+        }
+        boot
+    }
+
+    fn splash_frame(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.frame += 1;
+        if std::env::var_os("CC_DBG").is_some() { eprintln!("f{} {:?} {:?} ppp={}", self.frame, ctx.content_rect(), ctx.input(|i| i.viewport().inner_rect), ctx.pixels_per_point()); }
+        ctx.request_repaint();
+        let elapsed = self.start.elapsed();
+        if let Some(art) = &self.art {
+            let progress = (elapsed.as_secs_f32() / MIN_SHOW.as_secs_f32()).min(if self.shell.is_some() { 1.0 } else { 0.6 });
+            paint_card(ui.painter(), ctx.content_rect(), art, &Card { status: &self.status, progress: Some(progress) }, 1.0);
+        }
+        // Build the shell once the first status line is on screen; it blocks this frame.
+        if self.shell.is_none() && self.frame >= 3 {
+            let what = match &self.open {
+                Some(p) => format!("Opening {}...", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                None => "Preparing a new project...".into(),
+            };
+            self.shell = Some(Shell::new(&ctx, self.open.take()));
+            self.status = what;
+        } else if self.shell.is_some() && elapsed + Duration::from_millis(600) >= MIN_SHOW {
+            self.status = "Ready".into();
+        }
+        if self.frame == 12
+            && let Some(path) = self.shot.take()
+        {
+            let ctx2 = ctx.clone();
+            let save = move |img: std::sync::Arc<egui::ColorImage>| {
+                let [w, h] = img.size;
+                let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+                image::save_buffer(&path, &bytes, w as u32, h as u32, image::ColorType::Rgba8).expect("write screenshot");
+                ctx2.send_viewport_cmd(egui::ViewportCommand::Close);
+            };
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(save)));
+        }
+        if self.shell.is_some() && elapsed >= MIN_SHOW && self.shot.is_none() && self.frame > 12 {
+            Self::grow(&ctx);
+            self.phase = Phase::Fading(Instant::now());
+        }
+    }
+
+    /// Give the window its frame back and grow it to the editor size around its current centre.
+    fn grow(ctx: &egui::Context) {
+        let (outer, monitor) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().monitor_size));
+        let monitor = monitor.unwrap_or(MAIN);
+        let size = vec2(MAIN.x.min(monitor.x * 0.94), MAIN.y.min(monitor.y * 0.88));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(vec2(800.0, 500.0)));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        if let Some(outer) = outer {
+            let at = outer.center() - size / 2.0;
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos2(at.x.max(0.0), at.y.max(30.0))));
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    fn about_box(&mut self, ctx: &egui::Context) {
+        if ABOUT.swap(false, Ordering::Relaxed) {
+            self.about = true;
+        }
+        if !self.about {
+            return;
+        }
+        let art = self.art.get_or_insert_with(|| Art::load(ctx));
+        let screen = ctx.content_rect();
+        let w = (screen.width() * 0.8).min(SPLASH.x).max(320.0);
+        let size = vec2(w, w * SPLASH.y / SPLASH.x);
+        let modal = egui::Modal::new(egui::Id::unique("about")).frame(egui::Frame::NONE).backdrop_color(Color32::from_black_alpha(150)).show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+            let status = "Free and open source, GPL-3.0-or-later. Click to close.";
+            paint_card(ui.painter(), rect, art, &Card { status, progress: None }, 1.0);
+            resp.clicked()
+        });
+        if modal.inner || modal.should_close() {
+            self.about = false;
+        }
+    }
+}
+
+impl eframe::App for Boot {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        match self.phase {
+            Phase::Splash => return self.splash_frame(ui),
+            Phase::Fading(t) => {
+                let f = t.elapsed().as_secs_f32() / FADE;
+                if f >= 1.0 {
+                    self.phase = Phase::Done;
+                }
+                if let Some(shell) = &mut self.shell {
+                    shell.ui(ui, frame);
+                }
+                let ctx = ui.ctx().clone();
+                if let Some(art) = &self.art {
+                    let rect = Rect::from_center_size(ctx.content_rect().center(), SPLASH);
+                    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("splash-fade")));
+                    let ease = 1.0 - (1.0 - f.min(1.0)).powi(2);
+                    paint_card(&painter, rect, art, &Card { status: "Ready", progress: Some(1.0) }, 1.0 - ease);
+                }
+                ctx.request_repaint();
+            }
+            Phase::Done => {
+                if let Some(shell) = &mut self.shell {
+                    shell.ui(ui, frame);
+                }
+            }
+        }
+        let ctx = ui.ctx().clone();
+        self.about_box(&ctx);
+    }
+}

@@ -3,7 +3,11 @@
 //! Rules follow Altium's flat-design defaults: wires join where an end lands on another wire
 //! (or where a junction sits), pin ends join wires they touch, net labels and power ports
 //! name the wire they sit on, power ports and hidden power pins are global by name, and net
-//! labels and ports are global by name when the project has no sheet symbols.
+//! labels and ports are global by name when the project has no sheet symbols. Sheet symbols
+//! make the design hierarchical: labels stay on their sheet and a sheet entry joins the port of
+//! the same name below it. The `NetIdentifierScope` project parameter (Automatic, Global or
+//! Hierarchical) overrides that. A net takes its name from a net label, else a power port, else
+//! a port, else a sheet entry, else `Net<Designator>_<pin>` of its first pin.
 
 use cf_model::Project;
 use cf_model::geom::{Point, distance_to_segment, pt};
@@ -173,7 +177,7 @@ pub fn netlist(project: &Project) -> Netlist {
     let label_key = |si: usize, text: &str| if hier { format!("{si}/{text}") } else { text.to_string() };
     let mut uf = Uf(vec![]);
     let mut pins: Vec<(usize, PinRef)> = vec![];
-    let mut names: Vec<(usize, Strength, String)> = vec![];
+    let mut names: Vec<(usize, Strength, String, usize)> = vec![];
     let mut global: HashMap<(Strength, String), usize> = HashMap::new();
     let mut warnings = vec![];
     // (sheet, name, node, touches a bus) for ports; entries carry the symbol's child sheet.
@@ -225,7 +229,7 @@ pub fn netlist(project: &Project) -> Netlist {
                             // Hidden power pins join the net named after them, as in Altium.
                             let g = group(&mut uf, &mut global, (Strength::Power, pin.name.clone()));
                             uf.join(n, g);
-                            names.push((n, Strength::Power, pin.name.clone()));
+                            names.push((n, Strength::Power, pin.name.clone(), si));
                         }
                         pins.push((n, PinRef { designator: c.designator.clone(), pin: pin.number.clone() }));
                         points.push((n, at));
@@ -233,21 +237,21 @@ pub fn netlist(project: &Project) -> Netlist {
                 }
                 Kind::NetLabel(l) => {
                     let n = uf.add();
-                    names.push((n, Strength::Label, l.text.clone()));
+                    names.push((n, Strength::Label, l.text.clone(), si));
                     let g = group(&mut uf, &mut global, (Strength::Label, label_key(si, &l.text)));
                     uf.join(n, g);
                     points.push((n, l.at));
                 }
                 Kind::PowerPort(p) => {
                     let n = uf.add();
-                    names.push((n, Strength::Power, p.net.clone()));
+                    names.push((n, Strength::Power, p.net.clone(), si));
                     let g = group(&mut uf, &mut global, (Strength::Power, p.net.clone()));
                     uf.join(n, g);
                     points.push((n, p.at));
                 }
                 Kind::Port(p) => {
                     let n = uf.add();
-                    names.push((n, Strength::Port, p.name.clone()));
+                    names.push((n, Strength::Port, p.name.clone(), si));
                     if !hier {
                         let g = group(&mut uf, &mut global, (Strength::Port, p.name.clone()));
                         uf.join(n, g);
@@ -261,7 +265,7 @@ pub fn netlist(project: &Project) -> Netlist {
                     symbol_notes.push((si, ss.name.clone(), child));
                     for e in &ss.entries {
                         let n = uf.add();
-                        names.push((n, Strength::Entry, e.name.clone()));
+                        names.push((n, Strength::Entry, e.name.clone(), si));
                         let at = entry_point(ss, e);
                         points.push((n, at));
                         if let Some(c) = child {
@@ -352,54 +356,62 @@ pub fn netlist(project: &Project) -> Netlist {
     }
 
     // Group pins and names by root.
-    type Group = (BTreeSet<PinRef>, Vec<(Strength, String)>);
+    type Group = (BTreeSet<PinRef>, Vec<(Strength, String, usize)>);
     let mut groups: BTreeMap<usize, Group> = BTreeMap::new();
     for (n, p) in pins {
         let r = uf.find(n);
         groups.entry(r).or_default().0.insert(p);
     }
-    for (n, s, name) in names {
+    for (n, s, name, si) in names {
         let r = uf.find(n);
-        groups.entry(r).or_default().1.push((s, name));
+        groups.entry(r).or_default().1.push((s, name, si));
     }
-    let mut nets = vec![];
+    // (name, sheet the name came from, pins)
+    let mut nets: Vec<(String, usize, Vec<PinRef>)> = vec![];
     for (_, (pins, mut nm)) in groups {
         if pins.is_empty() {
             continue;
         }
-        nm.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        nm.dedup();
-        let name = match nm.first() {
-            Some((_, n)) => {
+        nm.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+        nm.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
+        let (name, sheet) = match nm.first() {
+            Some((_, n, si)) => {
                 // Two different names from labels, power ports or ports are a conflict.
                 let others: BTreeSet<&str> = nm.iter().filter(|x| x.0 > Strength::Entry && x.1 != *n).map(|x| x.1.as_str()).collect();
                 if !others.is_empty() {
                     warnings.push(format!("net {n} also named {}", others.into_iter().collect::<Vec<_>>().join(", ")));
                 }
-                n.clone()
+                (n.clone(), *si)
             }
             None if pins.len() < 2 => continue,
             None => {
                 let first = pins.iter().next().unwrap();
-                format!("Net{}_{}", first.designator, first.pin)
+                (format!("Net{}_{}", first.designator, first.pin), 0)
             }
         };
-        nets.push(Net { name, pins: pins.into_iter().collect() });
+        nets.push((name, sheet, pins.into_iter().collect()));
     }
-    nets.sort_by(|a, b| a.name.cmp(&b.name));
-    // Two different groups can end up with one name (e.g. the same label on unjoined sheets
-    // in a hierarchical design); merge them so names stay unique.
-    let mut merged: Vec<Net> = vec![];
-    for n in nets {
-        match merged.last_mut() {
-            Some(m) if m.name == n.name => {
-                m.pins.extend(n.pins);
-                m.pins.sort();
+    // Sheet-local names can repeat on different sheets (hierarchical scope); the later ones
+    // get the sheet name in front so every net name is unique.
+    nets.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut out = vec![];
+    for (name, sheet, pins) in nets {
+        let mut unique = name.clone();
+        if seen.contains(&unique) {
+            let sheet_name = project.sheets.get(sheet).map(|s| s.name.replace(' ', "_")).unwrap_or_default();
+            unique = format!("{sheet_name}_{name}");
+            let mut k = 2;
+            while seen.contains(&unique) {
+                unique = format!("{sheet_name}_{name}_{k}");
+                k += 1;
             }
-            _ => merged.push(n),
         }
+        seen.insert(unique.clone());
+        out.push(Net { name: unique, pins });
     }
-    Netlist { nets: merged, warnings }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Netlist { nets: out, warnings }
 }
 
 #[cfg(test)]
@@ -481,5 +493,164 @@ mod tests {
         let n = netlist(&p);
         assert_eq!(n.net_of("R1", "2"), n.net_of("R2", "1"));
         assert!(n.net_of("R1", "2").is_some());
+    }
+
+    fn push(sheet: &mut sch::Sheet, kind: Kind) {
+        sheet.items.push(sch::Item { id: Id(sheet.items.len() as u64 + 1), origin: None, kind });
+    }
+    fn label(sheet: &mut sch::Sheet, text: &str, at: (f64, f64)) {
+        push(sheet, Kind::NetLabel(sch::Label { at: pt(mil(at.0), mil(at.1)), text: text.into(), angle: 0.0 }));
+    }
+    fn port(sheet: &mut sch::Sheet, name: &str, at: (f64, f64)) {
+        push(sheet, Kind::Port(sch::Port { at: pt(mil(at.0), mil(at.1)), name: name.into(), io: sch::PortIo::Bidirectional, width: mil(100.0), height: mil(100.0), vertical: false }));
+    }
+    fn named(name: &str) -> sch::Sheet {
+        sch::Sheet { name: name.into(), file: format!("{name}.SchDoc"), ..Default::default() }
+    }
+    /// A sheet symbol for `child` with its top left at `at`; entries at 200 mil steps down the left.
+    fn symbol(sheet: &mut sch::Sheet, child: &str, at: (f64, f64), entries: &[&str]) {
+        let entries = entries.iter().enumerate().map(|(i, n)| sch::SheetEntry { name: (*n).into(), side: sch::Side::Left, offset: mil(200.0 * (i as f64 + 1.0)), io: sch::PortIo::Bidirectional }).collect();
+        push(sheet, Kind::SheetSymbol(sch::SheetSymbol { at: pt(mil(at.0), mil(at.1)), size: pt(mil(1000.0), mil(1000.0)), name: child.into(), file: format!("{child}.SchDoc"), entries }));
+    }
+
+    /// R1.2 -> parent wire -> sheet entry SIG -> child port SIG -> wire -> R2.1.
+    fn two_sheets() -> Project {
+        let mut top = named("Top");
+        place(&mut top, "RES-0603", "R1", (1000.0, 1000.0), 0.0); // pins (800,1000) (1200,1000)
+        wire(&mut top, &[(1200.0, 1000.0), (1200.0, 1200.0), (1600.0, 1200.0)]);
+        symbol(&mut top, "Child", (1600.0, 1400.0), &["SIG"]); // entry at (1600, 1200)
+        let mut child = named("Child");
+        port(&mut child, "SIG", (500.0, 1000.0));
+        wire(&mut child, &[(500.0, 1000.0), (800.0, 1000.0)]);
+        place(&mut child, "RES-0603", "R2", (1000.0, 1000.0), 0.0);
+        let mut p = Project::new("t");
+        p.sheets = vec![top, child];
+        p
+    }
+
+    #[test]
+    fn a_sheet_entry_joins_the_port_below_it() {
+        let p = two_sheets();
+        let n = netlist(&p);
+        assert_eq!(n.net_of("R1", "2"), Some("SIG"), "{:#?}", n);
+        assert_eq!(n.net_of("R2", "1"), Some("SIG"));
+        assert_ne!(n.net_of("R1", "1"), Some("SIG"));
+        assert!(n.warnings.is_empty(), "{:?}", n.warnings);
+    }
+
+    #[test]
+    fn a_missing_port_is_a_warning() {
+        let mut p = two_sheets();
+        p.sheets[1].items.retain(|i| !matches!(i.kind, Kind::Port(_)));
+        let n = netlist(&p);
+        assert_ne!(n.net_of("R1", "2"), n.net_of("R2", "1"));
+        assert!(n.warnings.iter().any(|w| w.contains("no port SIG")), "{:?}", n.warnings);
+    }
+
+    #[test]
+    fn scope_decides_whether_labels_reach_other_sheets() {
+        let mut a = named("A");
+        place(&mut a, "RES-0603", "R1", (1000.0, 1000.0), 0.0);
+        wire(&mut a, &[(800.0, 1000.0), (600.0, 1000.0)]);
+        label(&mut a, "X", (600.0, 1000.0));
+        let mut b = named("B");
+        place(&mut b, "RES-0603", "R2", (1000.0, 1000.0), 0.0);
+        wire(&mut b, &[(800.0, 1000.0), (600.0, 1000.0)]);
+        label(&mut b, "X", (600.0, 1000.0));
+        let mut p = Project::new("t");
+        p.sheets = vec![a, b];
+        // No sheet symbols: Automatic is flat, so X is one net.
+        let n = netlist(&p);
+        assert_eq!(n.get("X").unwrap().pins.len(), 2);
+        // Hierarchical keeps each label on its sheet; the second net is named after its sheet.
+        p.params.push(cf_model::Param { name: SCOPE_PARAM.into(), value: "Hierarchical".into() });
+        let n = netlist(&p);
+        assert_eq!(n.get("X").unwrap().pins.len(), 1);
+        assert_eq!(n.net_of("R2", "1"), Some("B_X"));
+        // Global joins them again even with a sheet symbol present.
+        p.params[0].value = "Global".into();
+        symbol(&mut p.sheets[0], "B", (3000.0, 3000.0), &[]);
+        assert_eq!(netlist(&p).get("X").unwrap().pins.len(), 2);
+        assert_eq!(NetScope::parse("Strict Hierarchical"), Some(NetScope::Hierarchical));
+        assert_eq!(net_scope(&p), NetScope::Global);
+    }
+
+    #[test]
+    fn bus_ranges_expand_and_join_member_nets() {
+        assert_eq!(expand("D[0..3]"), ["D0", "D1", "D2", "D3"]);
+        assert_eq!(expand("A[2..0]B"), ["A2B", "A1B", "A0B"]);
+        assert_eq!(expand("CLK"), ["CLK"]);
+        let mut top = named("Top");
+        place(&mut top, "RES-0603", "R1", (1000.0, 1000.0), 0.0); // pin 2 at (1200,1000)
+        place(&mut top, "RES-0603", "R3", (1000.0, 2000.0), 0.0); // pin 2 at (1200,2000)
+        for (y, name) in [(1000.0, "D0"), (2000.0, "D1")] {
+            wire(&mut top, &[(1200.0, y), (1400.0, y)]);
+            label(&mut top, name, (1400.0, y));
+        }
+        // One bus runs down x = 1500 and across to the sheet entry at (1700, 600).
+        push(&mut top, Kind::Bus { points: vec![pt(mil(1500.0), mil(2000.0)), pt(mil(1500.0), mil(600.0)), pt(mil(1700.0), mil(600.0))] });
+        for y in [1000.0, 2000.0] {
+            push(&mut top, Kind::BusEntry { a: pt(mil(1400.0), mil(y)), b: pt(mil(1500.0), mil(y - 100.0)) });
+        }
+        symbol(&mut top, "Child", (1700.0, 800.0), &["D[0..1]"]);
+        let mut child = named("Child");
+        port(&mut child, "D[0..1]", (500.0, 600.0));
+        push(&mut child, Kind::Bus { points: vec![pt(mil(600.0), mil(600.0)), pt(mil(1000.0), mil(600.0))] });
+        place(&mut child, "RES-0603", "R2", (1000.0, 1000.0), 0.0); // pin 1 (800,1000)
+        place(&mut child, "RES-0603", "R4", (1000.0, 2000.0), 0.0); // pin 1 (800,2000)
+        for (y, name) in [(1000.0, "D0"), (2000.0, "D1")] {
+            wire(&mut child, &[(800.0, y), (600.0, y)]);
+            label(&mut child, name, (600.0, y));
+        }
+        let mut p = Project::new("t");
+        p.sheets = vec![top, child];
+        let n = netlist(&p);
+        assert_eq!(n.net_of("R1", "2"), Some("D0"), "{:#?}", n);
+        assert_eq!(n.net_of("R2", "1"), Some("D0"));
+        assert_eq!(n.net_of("R3", "2"), Some("D1"));
+        assert_eq!(n.net_of("R4", "1"), Some("D1"));
+        assert_eq!(n.get("D0").unwrap().pins.len(), 2);
+        assert!(n.warnings.is_empty(), "{:?}", n.warnings);
+        // Without the bus members joining, hierarchical labels would be separate nets.
+        p.sheets[1].items.retain(|i| !matches!(i.kind, Kind::Bus { .. }));
+        let n = netlist(&p);
+        assert!(n.warnings.iter().any(|w| w.contains("not drawn on a bus")), "{:?}", n.warnings);
+    }
+
+    #[test]
+    fn name_priority_is_label_then_power_then_port_then_entry() {
+        // One wire carrying a label, a power port and a port: the label wins, and the other
+        // two names are reported.
+        let mut s = named("S");
+        place(&mut s, "RES-0603", "R1", (1000.0, 1000.0), 0.0);
+        place(&mut s, "RES-0603", "R2", (1600.0, 1000.0), 0.0); // pin 1 at (1400,1000)
+        wire(&mut s, &[(1200.0, 1000.0), (1400.0, 1000.0)]);
+        power(&mut s, "VCC", (1300.0, 1000.0));
+        port(&mut s, "IN", (1250.0, 1000.0));
+        let mut p = Project::new("t");
+        p.sheets = vec![s];
+        let n = netlist(&p);
+        assert_eq!(n.net_of("R1", "2"), Some("VCC"), "power beats port");
+        assert_eq!(n.warnings.len(), 1);
+        assert!(n.warnings[0].contains("also named IN"), "{:?}", n.warnings);
+        label(&mut p.sheets[0], "SIG", (1350.0, 1000.0));
+        let n = netlist(&p);
+        assert_eq!(n.net_of("R1", "2"), Some("SIG"), "label beats power");
+        assert!(n.warnings[0].contains("IN") && n.warnings[0].contains("VCC"), "{:?}", n.warnings);
+        // A port beats a sheet entry, and an entry beats the Net<designator>_<pin> fallback.
+        let mut p = two_sheets();
+        p.sheets[1].items.iter_mut().for_each(|i| {
+            if let Kind::Port(x) = &mut i.kind {
+                x.name = "SIG".into();
+            }
+        });
+        assert_eq!(netlist(&p).net_of("R1", "2"), Some("SIG"));
+        p.sheets[1].items.retain(|i| !matches!(i.kind, Kind::Port(_)));
+        assert_eq!(netlist(&p).net_of("R1", "2"), Some("SIG"), "the entry names the net when nothing stronger does");
+        p.sheets[0].items.retain(|i| !matches!(i.kind, Kind::SheetSymbol(_)));
+        p.sheets[0].items.push(sch::Item { id: Id(99), origin: None, kind: Kind::Wire { points: vec![pt(mil(1200.0), mil(1000.0)), pt(mil(1200.0), mil(1200.0))] } });
+        place(&mut p.sheets[0], "RES-0603", "R9", (1000.0, 1400.0), 90.0); // pin ends (1000,1200) and (1000,1600)
+        wire(&mut p.sheets[0], &[(1000.0, 1200.0), (1200.0, 1200.0)]);
+        assert_eq!(netlist(&p).net_of("R1", "2"), Some("NetR1_2"));
     }
 }

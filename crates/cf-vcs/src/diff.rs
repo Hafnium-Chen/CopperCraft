@@ -35,30 +35,31 @@ pub struct Change {
 
 /// Everything that differs from `a` (older) to `b` (newer).
 pub fn diff(a: &Project, b: &Project) -> Vec<Change> {
-    let mut out = vec![];
-    let mut push = |change, object, on, doc, id, summary: String| out.push(Change { change, object, on, doc, id, summary });
     use ChangeKind::*;
-    if a.name != b.name {
-        push(Changed, "project", "project", None, None, format!("project renamed from {} to {}", a.name, b.name));
-    }
-    for s in params(&a.params, &b.params) {
-        push(Changed, "parameter", "project", None, None, format!("project parameter {s}"));
-    }
-    for (name, c) in by_name(&a.variants, &b.variants, |v| v.name.clone()) {
-        push(c, "variant", "project", None, None, format!("variant {name} {}", verb(c)));
-    }
-    for (name, c) in by_name(&a.libraries, &b.libraries, |l| l.name.clone()) {
-        push(c, "library", "project", None, None, format!("library {name} {}", verb(c)));
-    }
-    for (id, (x, y)) in pair(&a.models, &b.models, |m| m.id) {
-        match (x, y) {
-            (Some(m), None) => push(Removed, "model", "project", None, Some(id), format!("3D model {} removed", m.name)),
-            (None, Some(m)) => push(Added, "model", "project", None, Some(id), format!("3D model {} added", m.name)),
-            (Some(x), Some(y)) if x.step != y.step || x.name != y.name => push(Changed, "model", "project", None, Some(id), format!("3D model {} changed", y.name)),
-            _ => {}
+    let mut out = vec![];
+    {
+        let mut push = |change, object, on, doc, id, summary: String| out.push(Change { change, object, on, doc, id, summary });
+        if a.name != b.name {
+            push(Changed, "project", "project", None, None, format!("project renamed from {} to {}", a.name, b.name));
+        }
+        for s in params(&a.params, &b.params) {
+            push(Changed, "parameter", "project", None, None, format!("project parameter {s}"));
+        }
+        for (name, c) in by_name(&a.variants, &b.variants, |v| v.name.clone()) {
+            push(c, "variant", "project", None, None, format!("variant {name} {}", verb(c)));
+        }
+        for (name, c) in by_name(&a.libraries, &b.libraries, |l| l.name.clone()) {
+            push(c, "library", "project", None, None, format!("library {name} {}", verb(c)));
+        }
+        for (id, (x, y)) in pair(&a.models, &b.models, |m| m.id) {
+            match (x, y) {
+                (Some(m), None) => push(Removed, "model", "project", None, Some(id), format!("3D model {} removed", m.name)),
+                (None, Some(m)) => push(Added, "model", "project", None, Some(id), format!("3D model {} added", m.name)),
+                (Some(x), Some(y)) if x.step != y.step || x.name != y.name => push(Changed, "model", "project", None, Some(id), format!("3D model {} changed", y.name)),
+                _ => {}
+            }
         }
     }
-    drop(push);
     for (id, (x, y)) in pair(&a.sheets, &b.sheets, |s| s.id) {
         match (x, y) {
             (Some(s), None) => out.push(doc(Removed, "sheet", "sheet", id, format!("sheet {} removed", s.name))),
@@ -330,6 +331,12 @@ fn net(board: &Board, n: Option<pcb::NetId>) -> String {
     n.and_then(|n| board.net_name(n)).unwrap_or("no net").to_string()
 }
 
+/// Whether an object moved to another net. The same net renamed is not a move: the rename
+/// is reported once, on the net.
+fn net_moved(ba: &Board, a: Option<pcb::NetId>, bb: &Board, b: Option<pcb::NetId>) -> bool {
+    a != b && net(ba, a) != net(bb, b)
+}
+
 fn board(a: &Board, b: &Board, out: &mut Vec<Change>) {
     use ChangeKind::*;
     let on = |change, object, id, summary| Change { change, object, on: "board", doc: Some(b.id), id, summary };
@@ -372,9 +379,15 @@ fn board(a: &Board, b: &Board, out: &mut Vec<Change>) {
                 if x.footprint.name != y.footprint.name {
                     parts.push(format!("footprint {} to {}", x.footprint.name, y.footprint.name));
                 } else if x.footprint != y.footprint {
-                    let pads = |c: &pcb::Component| c.footprint.items.iter().map(|i| net(b, i.net)).collect::<Vec<_>>();
-                    let pa: Vec<String> = x.footprint.items.iter().map(|i| net(a, i.net)).collect();
-                    parts.push(if pa != pads(y) { "pad nets changed".into() } else { "footprint edited".into() });
+                    let (fx, fy) = (&x.footprint.items, &y.footprint.items);
+                    let nets = fx.len() == fy.len() && fx.iter().zip(fy).any(|(p, q)| net_moved(a, p.net, b, q.net));
+                    let same = fx.len() == fy.len() && fx.iter().zip(fy).all(|(p, q)| p.kind == q.kind) && x.footprint.bodies == y.footprint.bodies && x.footprint.description == y.footprint.description;
+                    if nets {
+                        parts.push("pad nets changed".into());
+                    }
+                    if !same {
+                        parts.push("footprint edited".into());
+                    }
                 }
                 if x.locked != y.locked {
                     parts.push((if y.locked { "locked" } else { "unlocked" }).into());
@@ -391,7 +404,7 @@ fn board(a: &Board, b: &Board, out: &mut Vec<Change>) {
         match (x, y) {
             (Some(x), None) => out.push(on(Removed, pcb_object(&x.kind), Some(id), format!("{} removed", pcb_label(a, x)))),
             (None, Some(y)) => out.push(on(Added, pcb_object(&y.kind), Some(id), format!("{} added", pcb_label(b, y)))),
-            (Some(x), Some(y)) if x.kind != y.kind || net(a, x.net) != net(b, y.net) => {
+            (Some(x), Some(y)) if x.kind != y.kind || net_moved(a, x.net, b, y.net) => {
                 out.push(on(Changed, pcb_object(&y.kind), Some(id), pcb_changed(a, x, b, y)))
             }
             _ => {}
@@ -415,11 +428,11 @@ fn pcb_object(k: &pcb::Kind) -> &'static str {
 
 fn pcb_label(board: &Board, it: &pcb::Item) -> String {
     use pcb::Kind::*;
-    let on_net = |n| if it.net.is_some() { format!(" on {}", net(board, n)) } else { String::new() };
+    let n = if it.net.is_some() { format!("{} ", net(board, it.net)) } else { String::new() };
     match &it.kind {
-        Track { layer, .. } => format!("track on {}{}", layer_name(board, *layer), on_net(it.net)),
-        Arc { layer, .. } => format!("arc on {}{}", layer_name(board, *layer), on_net(it.net)),
-        Via(v) => format!("via at {}{}", at(v.at), on_net(it.net)),
+        Track { layer, .. } => format!("{n}track on {}", layer_name(board, *layer)),
+        Arc { layer, .. } => format!("{n}arc on {}", layer_name(board, *layer)),
+        Via(v) => format!("{n}via at {}", at(v.at)),
         Pad(p) => format!("pad {} at {}", p.name, at(p.at)),
         Fill { layer, .. } => format!("fill on {}", layer_name(board, *layer)),
         Region { layer, .. } => format!("region on {}", layer_name(board, *layer)),
@@ -444,7 +457,7 @@ fn pcb_changed(ba: &Board, x: &pcb::Item, bb: &Board, y: &pcb::Item) -> String {
     use pcb::Kind::*;
     let mut parts = vec![];
     let (na, nb) = (net(ba, x.net), net(bb, y.net));
-    if na != nb {
+    if net_moved(ba, x.net, bb, y.net) {
         parts.push(format!("net {na} to {nb}"));
     }
     match (&x.kind, &y.kind) {
@@ -478,7 +491,7 @@ fn pcb_changed(ba: &Board, x: &pcb::Item, bb: &Board, y: &pcb::Item) -> String {
         (Pour(p), Pour(q)) => {
             layer(ba, p.layer, bb, q.layer, &mut parts);
             let (pn, qn) = (net(ba, p.net), net(bb, q.net));
-            if pn != qn && na == nb {
+            if net_moved(ba, p.net, bb, q.net) && !net_moved(ba, x.net, bb, y.net) {
                 parts.push(format!("net {pn} to {qn}"));
             }
             if p.outline != q.outline {

@@ -48,7 +48,7 @@ fn footprint() -> Footprint {
             layer: Layer::Copper(0),
             shape: PadShape::RoundRect(25),
             size: pt(mm(1.2), mm(1.4)),
-            bottom: None,
+            bottom: None, expansion: Default::default(),
             hole: None,
             net: Some(NetId(net)),
         }),
@@ -64,7 +64,7 @@ fn footprint() -> Footprint {
             layer: Layer::MultiLayer,
             shape: PadShape::Round,
             size: pt(mm(1.8), mm(1.8)),
-            bottom: None,
+            bottom: None, expansion: Default::default(),
             hole: Some(Hole { diameter: mm(0.9), slot: Some(mm(1.6)), plated: true }),
             net: None,
         }),
@@ -266,4 +266,34 @@ fn rule(kind: pcb::RuleKind, name: &str, values: &[(&str, &str)]) -> pcb::Rule {
         r.set(k, *v);
     }
     r
+}
+
+#[test]
+fn board_extras_reach_the_files() {
+    let mut p = project();
+    let b = &mut p.boards[0];
+    b.rules.push(rule(pcb::RuleKind::Clearance, "PowerGap", &[("SCOPE1EXPRESSION", "InNetClass('Power')"), ("SCOPE2EXPRESSION", "All"), ("GAP", "0.4mm")]));
+    b.rules.push(rule(pcb::RuleKind::Height, "Tall", &[("MAXHEIGHT", "5mm")]));
+    if let Some(pcb::Kind::Pour(pour)) = b.items.iter_mut().find_map(|i| matches!(i.kind, pcb::Kind::Pour(_)).then_some(&mut i.kind)) {
+        pour.settings.clearance = Some(mm(0.4));
+        pour.settings.pads = Some(pcb::PourConnect::Direct);
+        pour.fill = vec![Polygon { outline: vec![pt(mm(2.0), mm(2.0)), pt(mm(58.0), mm(2.0)), pt(mm(58.0), mm(18.0)), pt(mm(2.0), mm(18.0))], holes: vec![vec![pt(mm(10.0), mm(5.0)), pt(mm(20.0), mm(5.0)), pt(mm(20.0), mm(10.0))]] }];
+    }
+    b.items.push(pcb::Item {
+        id: Id(101),
+        origin: None,
+        net: None,
+        kind: pcb::Kind::Pad(Pad { name: "".into(), at: pt(mm(5.0), mm(5.0)), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(3.0), mm(3.0)), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(3.0), slot: None, plated: false }), net: None }),
+    });
+    let dir = temp_dir("extras");
+    let files = cf_kicad::write_project(&p, &dir, "demo").unwrap();
+    let pcb = std::fs::read_to_string(&files.boards[0]).unwrap();
+    cf_kicad::sexpr::parse(&pcb).unwrap();
+    assert!(pcb.contains("(clearance 0.4)"), "pour clearance");
+    assert!(pcb.contains("(connect_pads yes"), "direct pad connection");
+    assert!(pcb.contains("filled_polygon"));
+    assert!(pcb.contains("Coppercraft:MountingHole"), "free NPTH pad becomes a mounting hole");
+    let dru = std::fs::read_to_string(files.rules.as_ref().expect("a rules file")).unwrap();
+    assert!(dru.contains("(constraint clearance (min 0.4mm))"), "{dru}");
+    assert!(files.unmapped_rules.iter().any(|r| r.starts_with("Tall")), "{:?}", files.unmapped_rules);
 }

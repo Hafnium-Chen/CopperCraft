@@ -666,6 +666,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cf-altium-import"
+version = "0.1.0"
+dependencies = [
+ "cf-altium",
+ "cf-connect",
+ "cf-drc",
+ "cf-model",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "cf-connect"
 version = "0.1.0"
 dependencies = [
@@ -697,6 +708,7 @@ dependencies = [
  "cf-outjob",
  "cf-parts",
  "cf-pour",
+ "cf-vcs",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -920,6 +932,7 @@ dependencies = [
  "cf-keymap",
  "cf-model",
  "cf-outjob",
+ "earcutr",
  "eframe",
  "egui",
  "image",
@@ -1158,6 +1171,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
+name = "earcutr"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79127ed59a85d7687c409e9978547cffb7dc79675355ed22da6b66fd5f6ead01"
+dependencies = [
+ "itertools 0.11.0",
+ "num-traits",
+]
+
+[[package]]
 name = "ecolor"
 version = "0.37.0"
 source = "git+https://github.com/tangency-labs/solidcraft?rev=feb7a6ceaafe7c436fd439ac3932cfeb60b3b636#feb7a6ceaafe7c436fd439ac3932cfeb60b3b636"
@@ -1211,7 +1234,7 @@ dependencies = [
  "bitflags 2.13.2",
  "emath",
  "epaint",
- "itertools",
+ "itertools 0.15.0",
  "log",
  "nohash-hasher",
  "profiling",
@@ -2681,6 +2704,15 @@ checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.2",
+]
+
+[[package]]
+name = "itertools"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1c173a5686ce8bfa551b3563d0c2170bf24ca44da99c7ca4bfdab5418c3fe57"
+dependencies = [
+ "either",
 ]
 
 [[package]]

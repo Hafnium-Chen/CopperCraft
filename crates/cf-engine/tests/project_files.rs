@@ -42,7 +42,9 @@ fn led_board_round_trips_through_text_files() {
     let header = PathBuf::from(saved["path"].as_str().unwrap());
     assert_eq!(s.path.as_deref(), Some(header.as_path()));
     let names: Vec<PathBuf> = read_all(&dir).into_iter().map(|(p, _)| p).collect();
-    assert_eq!(names, ["LED Board.ccpcb", "LED Board.ccprj", "Main.ccsch"].map(PathBuf::from));
+    assert_eq!(names, [".gitignore", "LED Board.ccpcb", "LED Board.ccprj", "Main.ccsch"].map(PathBuf::from));
+    assert!(dir.join(".git").is_dir(), "the first save of a new project makes a repository");
+    assert_eq!(saved["new_repository"].as_str().map(PathBuf::from), Some(dir.clone()));
 
     assert_eq!(cf_model::file::open(&header).unwrap(), s.project);
 

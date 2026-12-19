@@ -14,7 +14,7 @@ fn symbol_orientation_matches_the_model() {
         return;
     };
     let mut sym = resistor_symbol();
-    sym.pins.push(pin("3", pt(mm(2.54), mm(5.08)), 270.0));
+    sym.pins.push(pin("3", pt(mm(2.54), mm(2.54)), 90.0));
     let mut items = vec![];
     let mut id = 1;
     let mut expect = vec![];
@@ -28,7 +28,7 @@ fn symbol_orientation_matches_the_model() {
         items.push(item(id, Kind::Component(c)));
         id += 1;
         for p in &sym.pins {
-            let w = pl.apply(p.at);
+            let w = pl.apply(p.hot());
             let name = format!("P{}_{}", k + 1, p.number);
             items.push(label(id, w, &name));
             id += 1;

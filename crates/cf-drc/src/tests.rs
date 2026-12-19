@@ -19,7 +19,7 @@ fn pad(id: u64, name: &str, net: Option<NetId>, at: (f64, f64)) -> Item {
         id: Id(id),
         origin: None,
         net: None,
-        kind: pcb::Kind::Pad(Pad { name: name.into(), at: pt(mm(at.0), mm(at.1)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, hole: None, net }),
+        kind: pcb::Kind::Pad(Pad { name: name.into(), at: pt(mm(at.0), mm(at.1)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, expansion: Default::default(), hole: None, net }),
     }
 }
 

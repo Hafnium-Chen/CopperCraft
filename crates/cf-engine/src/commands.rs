@@ -3,7 +3,7 @@
 
 use crate::{Command, Error, Result, Sel, Session, params};
 use cf_model::geom::{Coord, Placement, Point, pt};
-use cf_model::{Id, Param, pcb, sch};
+use cf_model::{Id, pcb, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -64,9 +64,11 @@ mod drag;
 mod edit2;
 mod kicad;
 mod net;
+mod side;
 mod place;
 mod pour;
 mod rules;
+mod sheets;
 mod vcs;
 
 pub fn all() -> Vec<&'static Command> {
@@ -82,9 +84,11 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(kicad::all());
     v.extend(place::all());
     v.extend(net::all());
+    v.extend(side::all());
     v.extend(rules::all());
     v.extend(pour::all());
     v.extend(vcs::all());
+    v.extend(sheets::all());
     v
 }
 
@@ -342,14 +346,16 @@ pub(crate) fn push_sch(s: &mut Session, sheet: usize, kind: sch::Kind) -> Result
     Ok(json!({"id": id.0}))
 }
 
-cmd!(SCH_SHEET_ADD, "sch.sheet.add", "Add Sheet", "Add an empty A-size sheet.", edits: true,
-    example: json!({"name": "Power"}),
+cmd!(SCH_SHEET_ADD, "sch.sheet.add", "Add Sheet", "Add an empty sheet. Optional `size` (A4 A3 A2 A1 A0 A B C D E, default A), `title`, `rev`, `drawn_by`, `date`, `company` fill the title block.", edits: true,
+    example: json!({"name": "Power", "size": "A4", "title": "Power supply", "rev": "A"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { name: String }
+        struct A { name: String, #[serde(flatten)] f: sheets::SheetFields }
         let a: A = params("sch.sheet.add", v)?;
         let id = s.project.new_id();
-        s.project.sheets.push(sch::Sheet { id, name: a.name.clone(), file: format!("{}.SchDoc", a.name), size: pt(cf_model::geom::mil(11000.0), cf_model::geom::mil(8500.0)), items: vec![], params: vec![] });
+        let mut sheet = sch::Sheet { id, name: a.name.clone(), file: format!("{}.SchDoc", a.name), size: pt(cf_model::geom::mil(11000.0), cf_model::geom::mil(8500.0)), items: vec![], params: vec![] };
+        sheets::apply_sheet_fields(&mut sheet, a.f)?;
+        s.project.sheets.push(sheet);
         Ok(json!({"sheet": s.project.sheets.len() - 1}))
     });
 
@@ -403,10 +409,8 @@ cmd!(SCH_SET_PARAM, "sch.set_param", "Set Parameter", "Set a component's designa
         item.origin = None;
         if a.name.eq_ignore_ascii_case("designator") {
             c.designator = a.value;
-        } else if let Some(p) = c.params.iter_mut().find(|p| p.name.eq_ignore_ascii_case(&a.name)) {
-            p.value = a.value;
         } else {
-            c.params.push(Param { name: a.name, value: a.value });
+            sheets::set_param(&mut c.params, &sheets::canonical(&a.name), a.value);
         }
         Ok(json!({}))
     });

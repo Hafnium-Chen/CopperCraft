@@ -1,0 +1,449 @@
+//! Schematic depth: sheet size and title block, ports, sheet symbols and their entries,
+//! buses, text and directives, generic property edits, and the net identifier scope.
+
+use super::{Len, P, push_sch, sheet_mut};
+use crate::{Command, Error, Result, Session, params};
+use cf_model::geom::{Point, mil, pt};
+use cf_model::{Id, Param, sch};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&SCH_SHEET_SET, &SCH_PORT, &SCH_SHEET_SYMBOL, &SCH_SHEET_ENTRY, &SCH_BUS, &SCH_BUS_ENTRY, &SCH_TEXT, &SCH_DIRECTIVE, &SCH_SET_PROPERTY, &SCH_NET_SCOPE]
+}
+
+// ---- sheet size and title block
+
+/// Standard sheet sizes in mil (width, height).
+fn sheet_size(name: &str) -> Option<Point> {
+    let (w, h) = match name.to_ascii_uppercase().as_str() {
+        "A4" => (11693.0, 8268.0),
+        "A3" => (16535.0, 11693.0),
+        "A2" => (23386.0, 16535.0),
+        "A1" => (33110.0, 23386.0),
+        "A0" => (46811.0, 33110.0),
+        "A" => (11000.0, 8500.0),
+        "B" => (17000.0, 11000.0),
+        "C" => (22000.0, 17000.0),
+        "D" => (34000.0, 22000.0),
+        "E" => (44000.0, 34000.0),
+        _ => return None,
+    };
+    Some(pt(mil(w), mil(h)))
+}
+
+/// Set (or add) a parameter, matching the name without regard to case.
+pub(crate) fn set_param(params: &mut Vec<Param>, name: &str, value: String) {
+    match params.iter_mut().find(|p| p.name.eq_ignore_ascii_case(name)) {
+        Some(p) => p.value = value,
+        None => params.push(Param { name: name.into(), value }),
+    }
+}
+
+/// Fields shared by `sch.sheet.add` and `sch.sheet.set`.
+#[derive(Deserialize, Default)]
+pub(crate) struct SheetFields {
+    /// A4, A3, A2, A1, A0, A, B, C, D or E.
+    pub size: Option<String>,
+    pub width: Option<Len>,
+    pub height: Option<Len>,
+    pub title: Option<String>,
+    pub rev: Option<String>,
+    pub drawn_by: Option<String>,
+    pub date: Option<String>,
+    pub company: Option<String>,
+    /// Any other title block or sheet parameters.
+    #[serde(default)]
+    pub params: Vec<Param>,
+}
+
+pub(crate) fn apply_sheet_fields(sheet: &mut sch::Sheet, f: SheetFields) -> Result<()> {
+    if let Some(name) = &f.size {
+        sheet.size = sheet_size(name).ok_or_else(|| Error::Refused(format!("`{name}` is not a sheet size (A4 A3 A2 A1 A0 A B C D E, or give width and height)")))?;
+    }
+    if let Some(w) = f.width {
+        sheet.size.x = w.0;
+    }
+    if let Some(h) = f.height {
+        sheet.size.y = h.0;
+    }
+    for (name, value) in [("Title", f.title), ("Rev", f.rev), ("DrawnBy", f.drawn_by), ("Date", f.date), ("Company", f.company)] {
+        if let Some(v) = value {
+            set_param(&mut sheet.params, name, v);
+        }
+    }
+    for p in f.params {
+        set_param(&mut sheet.params, &p.name, p.value);
+    }
+    Ok(())
+}
+
+cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, size (`size`: A4 A3 A2 A1 A0 A B C D E, or `width` and `height`) and title block parameters (`title`, `rev`, `drawn_by`, `date`, `company`, or any `params`).", edits: true,
+    example: json!({"sheet": 0, "size": "A3", "title": "Power", "rev": "A", "drawn_by": "TH", "date": "2026-12-20"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] sheet: usize, name: Option<String>, #[serde(flatten)] f: SheetFields }
+        let a: A = params("sch.sheet.set", v)?;
+        let sh = sheet_mut(s, a.sheet)?;
+        if let Some(n) = a.name {
+            sh.name = n;
+        }
+        apply_sheet_fields(sh, a.f)?;
+        Ok(json!({"size": [sh.size.x, sh.size.y], "params": sh.params.iter().map(|p| json!({p.name.clone(): p.value.clone()})).collect::<Vec<_>>()}))
+    });
+
+// ---- ports and sheet symbols
+
+cmd!(SCH_PORT, "sch.place.port", "Port", "Place a port named `name`. `io` is unspecified, input, output or bidirectional. A horizontal port connects at its left end `at` and its right end (`width` further); a vertical one at `at` and `width` above it. Ports join the sheet entry of the same name on the sheet above, and with scope Global they join by name everywhere.", edits: true,
+    example: json!({"sheet": 1, "at": ["500mil", "1000mil"], "name": "SIG", "io": "bidirectional"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { sheet: usize, at: P, name: String, #[serde(default)] io: sch::PortIo, width: Option<Len>, height: Option<Len>, #[serde(default)] vertical: bool }
+        let a: A = params("sch.place.port", v)?;
+        if a.name.trim().is_empty() {
+            return Err(Error::Refused("a port needs a name".into()));
+        }
+        let (width, height) = (a.width.map_or(mil(1000.0), |l| l.0), a.height.map_or(mil(100.0), |l| l.0));
+        push_sch(s, a.sheet, sch::Kind::Port(sch::Port { at: a.at.pt(), name: a.name, io: a.io, width, height, vertical: a.vertical }))
+    });
+
+/// The sheet index for a `child_sheet` given as an index or a name.
+fn find_sheet(s: &Session, v: &Value) -> Result<usize> {
+    match v {
+        Value::Number(n) => n.as_u64().map(|i| i as usize).filter(|i| *i < s.project.sheets.len()).ok_or_else(|| Error::Refused(format!("no sheet {n}"))),
+        Value::String(name) => s.project.sheets.iter().position(|x| x.name.eq_ignore_ascii_case(name)).ok_or_else(|| Error::Refused(format!("no sheet named `{name}`"))),
+        _ => Err(Error::Refused("`child_sheet` is a sheet index or name".into())),
+    }
+}
+
+cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet symbol for `child_sheet` (index or name) with its top left corner at `at`. A sheet entry is made for each port on the child sheet (inputs and bidirectional ports on the left, outputs on the right); `size` defaults to fit them. Without `child_sheet`, give `name`, `file` and `entries` yourself.", edits: true,
+    example: json!({"sheet": 0, "at": ["1600mil", "1400mil"], "child_sheet": "Power"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { sheet: usize, at: P, size: Option<P>, name: Option<String>, file: Option<String>, child_sheet: Option<Value>, #[serde(default)] entries: Vec<EntryArgs> }
+        let a: A = params("sch.place.sheet_symbol", v)?;
+        let (mut name, mut file) = (a.name.unwrap_or_default(), a.file.unwrap_or_default());
+        let mut entries: Vec<sch::SheetEntry> = a.entries.into_iter().map(EntryArgs::entry).collect();
+        if let Some(c) = &a.child_sheet {
+            let ci = find_sheet(s, c)?;
+            if ci == a.sheet {
+                return Err(Error::Refused("a sheet cannot contain its own sheet symbol".into()));
+            }
+            let child = &s.project.sheets[ci];
+            if name.is_empty() {
+                name = child.name.clone();
+            }
+            if file.is_empty() {
+                file = child.file.clone();
+            }
+            if entries.is_empty() {
+                let mut seen: Vec<(String, sch::PortIo)> = vec![];
+                for item in &child.items {
+                    if let sch::Kind::Port(p) = &item.kind
+                        && !seen.iter().any(|(n, _)| *n == p.name)
+                    {
+                        seen.push((p.name.clone(), p.io));
+                    }
+                }
+                let (mut left, mut right) = (0, 0);
+                for (n, io) in seen {
+                    let (side, slot) = if io == sch::PortIo::Output { (sch::Side::Right, &mut right) } else { (sch::Side::Left, &mut left) };
+                    *slot += 1;
+                    entries.push(sch::SheetEntry { name: n, side, offset: mil(200.0 * *slot as f64), io });
+                }
+            }
+        }
+        if name.is_empty() {
+            return Err(Error::Refused("give a `child_sheet`, or a `name` for the symbol".into()));
+        }
+        let rows = entries.iter().filter(|e| e.side == sch::Side::Left).count().max(entries.iter().filter(|e| e.side == sch::Side::Right).count());
+        let size = a.size.map(P::pt).unwrap_or_else(|| pt(mil(2000.0), mil((200.0 * (rows as f64 + 1.0)).max(800.0))));
+        let n = entries.len();
+        let r = push_sch(s, a.sheet, sch::Kind::SheetSymbol(sch::SheetSymbol { at: a.at.pt(), size, name, file, entries }))?;
+        Ok(json!({"id": r["id"], "entries": n}))
+    });
+
+#[derive(Deserialize)]
+struct EntryArgs {
+    name: String,
+    #[serde(default = "left")]
+    side: sch::Side,
+    offset: Len,
+    #[serde(default)]
+    io: sch::PortIo,
+}
+fn left() -> sch::Side {
+    sch::Side::Left
+}
+impl EntryArgs {
+    fn entry(self) -> sch::SheetEntry {
+        sch::SheetEntry { name: self.name, side: self.side, offset: self.offset.0, io: self.io }
+    }
+}
+
+cmd!(SCH_SHEET_ENTRY, "sch.place.sheet_entry", "Sheet Entry", "Add an entry to the sheet symbol `id` on `sheet`. `offset` runs down the left or right side from the symbol's top, or along the top or bottom from its left edge.", edits: true,
+    example: json!({"sheet": 0, "id": 12, "name": "SIG", "side": "left", "offset": "200mil", "io": "input"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { sheet: usize, id: u64, #[serde(flatten)] e: EntryArgs }
+        let a: A = params("sch.place.sheet_entry", v)?;
+        let item = sheet_mut(s, a.sheet)?.items.iter_mut().find(|i| i.id == Id(a.id)).ok_or_else(|| Error::Refused(format!("no item {}", a.id)))?;
+        let sch::Kind::SheetSymbol(ss) = &mut item.kind else { return Err(Error::Refused(format!("item {} is not a sheet symbol", a.id))) };
+        if ss.entries.iter().any(|e| e.name == a.e.name) {
+            return Err(Error::Refused(format!("the symbol already has an entry {}", a.e.name)));
+        }
+        let limit = if matches!(a.e.side, sch::Side::Left | sch::Side::Right) { ss.size.y } else { ss.size.x };
+        if a.e.offset.0 < 0 || a.e.offset.0 > limit {
+            return Err(Error::Refused(format!("offset is outside the symbol (0 to {limit} nm)")));
+        }
+        ss.entries.push(a.e.entry());
+        item.origin = None;
+        Ok(json!({}))
+    });
+
+// ---- buses
+
+cmd!(SCH_BUS, "sch.place.bus", "Bus", "Place a bus through `points`. Name it with a net label such as `D[0..7]`, or give a port or sheet entry a name like that: it stands for D0 to D7.", edits: true,
+    example: json!({"sheet": 0, "points": [["1500mil", "900mil"], ["1500mil", "600mil"]]}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { sheet: usize, points: Vec<P> }
+        let a: A = params("sch.place.bus", v)?;
+        if a.points.len() < 2 {
+            return Err(Error::Refused("a bus needs two points".into()));
+        }
+        push_sch(s, a.sheet, sch::Kind::Bus { points: a.points.into_iter().map(P::pt).collect() })
+    });
+
+cmd!(SCH_BUS_ENTRY, "sch.place.bus_entry", "Bus Entry", "Place a 45 degree bus entry whose first end is at `at` (put it on the wire) and whose other end is 100 mil away in `dir` (down_right, up_right, down_left, up_left; default down_right) where it meets the bus.", edits: true,
+    example: json!({"sheet": 0, "at": ["1400mil", "1000mil"], "dir": "down_right"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { sheet: usize, at: P, #[serde(default)] dir: Option<String> }
+        let a: A = params("sch.place.bus_entry", v)?;
+        let (dx, dy) = match a.dir.as_deref().unwrap_or("down_right") {
+            "down_right" => (1.0, -1.0),
+            "up_right" => (1.0, 1.0),
+            "down_left" => (-1.0, -1.0),
+            "up_left" => (-1.0, 1.0),
+            other => return Err(Error::Refused(format!("`{other}` is not a direction (down_right, up_right, down_left, up_left)"))),
+        };
+        let at = a.at.pt();
+        push_sch(s, a.sheet, sch::Kind::BusEntry { a: at, b: pt(at.x + mil(100.0 * dx), at.y + mil(100.0 * dy)) })
+    });
+
+// ---- text, directives, properties
+
+cmd!(SCH_TEXT, "sch.place.text", "Text", "Place a text string.", edits: true,
+    example: json!({"sheet": 0, "at": ["1000mil", "2000mil"], "text": "Power input", "size": "100mil"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { sheet: usize, at: P, text: String, size: Option<Len>, #[serde(default)] angle: f64 }
+        let a: A = params("sch.place.text", v)?;
+        push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: a.text, size: a.size.map_or(mil(100.0), |l| l.0), angle: a.angle, justify: sch::Justify::BottomLeft }))
+    });
+
+cmd!(SCH_DIRECTIVE, "sch.place.directive", "Parameter Set", "Place a directive `name`=`value` (a net class, a differential pair, a rule hint) at `at`. The model has no dedicated directive object yet: it is stored as a text item `#name=value`, which nothing reads back, so it is documentation for now.", edits: true,
+    example: json!({"sheet": 0, "at": ["1000mil", "1000mil"], "name": "NetClass", "value": "Power"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { sheet: usize, at: P, name: String, value: String }
+        let a: A = params("sch.place.directive", v)?;
+        push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: format!("#{}={}", a.name, a.value), size: mil(60.0), angle: 0.0, justify: sch::Justify::BottomLeft }))
+    });
+
+fn val<T: serde::de::DeserializeOwned>(name: &str, v: &Value) -> Result<T> {
+    serde_json::from_value(v.clone()).map_err(|e| Error::Refused(format!("`{name}`: {e}")))
+}
+
+cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at. Junction and no-ERC marker: at. Component: designator, footprint, description, or any parameter name (Value, MPN, Manufacturer...).", edits: true,
+    example: json!({"sheet": 0, "id": 12, "name": "text", "value": "SDA"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { sheet: usize, id: u64, name: String, value: Value }
+        let a: A = params("sch.set_property", v)?;
+        let item = sheet_mut(s, a.sheet)?.items.iter_mut().find(|i| i.id == Id(a.id)).ok_or_else(|| Error::Refused(format!("no item {}", a.id)))?;
+        let key = a.name.to_ascii_lowercase();
+        let val_ = &a.value;
+        let unknown = |kind: &str, names: &str| Error::Refused(format!("a {kind} has no property `{}` (it has {names})", a.name));
+        let at_of = |val_: &Value| val::<P>("at", val_).map(P::pt);
+        match &mut item.kind {
+            sch::Kind::NetLabel(l) => match key.as_str() {
+                "text" | "name" => l.text = val("text", val_)?,
+                "angle" => l.angle = val("angle", val_)?,
+                "at" => l.at = at_of(val_)?,
+                _ => return Err(unknown("net label", "text, angle, at")),
+            },
+            sch::Kind::PowerPort(p) => match key.as_str() {
+                "net" | "name" | "text" => p.net = val("net", val_)?,
+                "style" => p.style = val("style", val_)?,
+                "angle" => p.angle = val("angle", val_)?,
+                "show_net" => p.show_net = val("show_net", val_)?,
+                "at" => p.at = at_of(val_)?,
+                _ => return Err(unknown("power port", "net, style, angle, show_net, at")),
+            },
+            sch::Kind::Port(p) => match key.as_str() {
+                "name" | "text" => p.name = val("name", val_)?,
+                "io" => p.io = val("io", val_)?,
+                "width" => p.width = val::<Len>("width", val_)?.0,
+                "height" => p.height = val::<Len>("height", val_)?.0,
+                "vertical" => p.vertical = val("vertical", val_)?,
+                "at" => p.at = at_of(val_)?,
+                _ => return Err(unknown("port", "name, io, width, height, vertical, at")),
+            },
+            sch::Kind::SheetSymbol(x) => match key.as_str() {
+                "name" => x.name = val("name", val_)?,
+                "file" => x.file = val("file", val_)?,
+                "width" => x.size.x = val::<Len>("width", val_)?.0,
+                "height" => x.size.y = val::<Len>("height", val_)?.0,
+                "at" => x.at = at_of(val_)?,
+                _ => return Err(unknown("sheet symbol", "name, file, width, height, at")),
+            },
+            sch::Kind::Text(t) => match key.as_str() {
+                "text" => t.text = val("text", val_)?,
+                "size" => t.size = val::<Len>("size", val_)?.0,
+                "angle" => t.angle = val("angle", val_)?,
+                "at" => t.at = at_of(val_)?,
+                _ => return Err(unknown("text", "text, size, angle, at")),
+            },
+            sch::Kind::Junction { at } | sch::Kind::NoErc { at } => match key.as_str() {
+                "at" => *at = at_of(val_)?,
+                _ => return Err(unknown("marker", "at")),
+            },
+            sch::Kind::Component(c) => {
+                let text: String = match val_ {
+                    Value::String(t) => t.clone(),
+                    other => other.to_string(),
+                };
+                match key.as_str() {
+                    "designator" => c.designator = text,
+                    "description" => c.description = text,
+                    "footprint" => {
+                        c.footprints.retain(|f| *f != text);
+                        c.footprints.insert(0, text);
+                    }
+                    _ => set_param(&mut c.params, &canonical(&a.name), text),
+                }
+            }
+            sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::BusEntry { .. } | sch::Kind::Shape(_) => return Err(Error::Refused("wires, buses and shapes have no properties to set; move or redraw them".into())),
+        }
+        item.origin = None;
+        Ok(json!({}))
+    });
+
+/// The usual spelling of the parameters the BOM reads.
+pub(crate) fn canonical(name: &str) -> String {
+    match name.to_ascii_lowercase().as_str() {
+        "mpn" => "MPN".into(),
+        "manufacturer" => "Manufacturer".into(),
+        "value" => "Value".into(),
+        _ => name.into(),
+    }
+}
+
+// ---- net identifier scope
+
+cmd!(SCH_NET_SCOPE, "sch.set_net_scope", "Net Identifier Scope", "Choose how far net labels and ports reach, stored in the project. Automatic: global without sheet symbols, hierarchical with them. Global: labels and ports join by name on every sheet. Hierarchical: labels stay on their sheet and a port joins the sheet entry of the same name above it. Power ports are always global.", edits: true,
+    example: json!({"scope": "Hierarchical"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { scope: String }
+        let a: A = params("sch.set_net_scope", v)?;
+        let scope = cf_connect::NetScope::parse(&a.scope).ok_or_else(|| Error::Refused(format!("`{}` is not a scope (Automatic, Global or Hierarchical)", a.scope)))?;
+        set_param(&mut s.project.params, cf_connect::SCOPE_PARAM, scope.name().into());
+        Ok(json!({"scope": scope.name()}))
+    });
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use cf_model::{pcb, sch};
+    use serde_json::{Value, json};
+
+    fn net_of_pad(s: &Session, des: &str, pad: &str) -> Option<String> {
+        let b = &s.project.boards[0];
+        let comp = b.components.iter().find(|c| c.designator == des)?;
+        comp.footprint.items.iter().find_map(|i| match &i.kind {
+            pcb::Kind::Pad(p) if p.name == pad => p.net.map(|n| b.nets[n.0 as usize].name.clone()),
+            _ => None,
+        })
+    }
+
+    /// R1 on Top drives pin SIG of sheet symbol Child, whose port SIG feeds R2.
+    fn two_sheet_design() -> Session {
+        let mut s = Session::default();
+        s.run("project.new", json!({"name": "T"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Top", "size": "A3", "title": "Main", "rev": "B"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Child"})).unwrap();
+        s.run("sch.place.port", json!({"sheet": 1, "at": ["500mil", "1000mil"], "name": "SIG", "io": "input", "width": "100mil"})).unwrap();
+        s.run("sch.place.wire", json!({"sheet": 1, "points": [["500mil", "1000mil"], ["800mil", "1000mil"]]})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["1000mil", "1000mil"]})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"]})).unwrap();
+        let sym = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["1600mil", "1400mil"], "child_sheet": "Child"})).unwrap();
+        assert_eq!(sym["entries"], 1);
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [["1200mil", "1000mil"], ["1200mil", "1200mil"], ["1600mil", "1200mil"]]})).unwrap();
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        s
+    }
+
+    #[test]
+    fn two_sheets_join_through_a_sheet_symbol_and_reach_the_board() {
+        let mut s = two_sheet_design();
+        let n = cf_connect::netlist(&s.project);
+        assert_eq!(n.net_of("R1", "2"), Some("SIG"), "{n:#?}");
+        assert_eq!(n.net_of("R2", "1"), Some("SIG"));
+        s.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert_eq!(net_of_pad(&s, "R1", "2").as_deref(), Some("SIG"));
+        assert_eq!(net_of_pad(&s, "R2", "1").as_deref(), Some("SIG"));
+        assert_eq!(net_of_pad(&s, "R1", "1"), None);
+        // Title block and size landed on the sheet.
+        let top = &s.project.sheets[0];
+        assert_eq!(cf_model::param(&top.params, "Title"), Some("Main"));
+        assert_eq!(cf_model::param(&top.params, "Rev"), Some("B"));
+        s.run("sch.sheet.set", json!({"sheet": 0, "drawn_by": "TH", "date": "2026-12-20"})).unwrap();
+        assert_eq!(cf_model::param(&s.project.sheets[0].params, "DrawnBy"), Some("TH"));
+        assert!(s.run("sch.sheet.set", json!({"sheet": 0, "size": "Z9"})).is_err());
+    }
+
+    #[test]
+    fn scope_is_stored_and_changes_connectivity() {
+        let mut s = two_sheet_design();
+        // Hierarchical, so a port on the top sheet no longer reaches by name.
+        s.run("sch.set_net_scope", json!({"scope": "hierarchical"})).unwrap();
+        assert_eq!(cf_model::param(&s.project.params, "NetIdentifierScope"), Some("Hierarchical"));
+        assert_eq!(cf_connect::netlist(&s.project).net_of("R2", "1"), Some("SIG"));
+        assert!(s.run("sch.set_net_scope", json!({"scope": "nope"})).is_err());
+    }
+
+    #[test]
+    fn properties_flow_through_set_param_and_set_property() {
+        let mut s = two_sheet_design();
+        let id = |s: &Session, d: &str| s.project.sheets[0].items.iter().find(|i| matches!(&i.kind, sch::Kind::Component(c) if c.designator == d)).unwrap().id.0;
+        let r1 = id(&s, "R1");
+        s.run("sch.set_param", json!({"sheet": 0, "id": r1, "name": "mpn", "value": "RC0603FR-0710KL"})).unwrap();
+        s.run("sch.set_property", json!({"sheet": 0, "id": r1, "name": "Manufacturer", "value": "Yageo"})).unwrap();
+        s.run("sch.set_property", json!({"sheet": 0, "id": r1, "name": "value", "value": "4k7"})).unwrap();
+        let c = s.project.sch_components().find(|(_, c)| c.designator == "R1").unwrap().1;
+        assert_eq!(cf_model::param(&c.params, "MPN"), Some("RC0603FR-0710KL"));
+        assert_eq!(cf_model::param(&c.params, "Manufacturer"), Some("Yageo"));
+        assert_eq!(cf_model::param(&c.params, "Value"), Some("4k7"));
+        assert_eq!(c.params.iter().filter(|p| p.name.eq_ignore_ascii_case("mpn")).count(), 1);
+        // Generic edits on other items, and a clear refusal for an unknown property.
+        let label = s.run("sch.place.net_label", json!({"sheet": 0, "at": ["1400mil", "1200mil"], "text": "A"})).unwrap()["id"].as_u64().unwrap();
+        s.run("sch.set_property", json!({"sheet": 0, "id": label, "name": "text", "value": "B"})).unwrap();
+        let e = s.run("sch.set_property", json!({"sheet": 0, "id": label, "name": "colour", "value": 1})).unwrap_err().to_string();
+        assert!(e.contains("colour") && e.contains("text, angle, at"), "{e}");
+        let text = s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "hi"})).unwrap()["id"].as_u64().unwrap();
+        s.run("sch.set_property", json!({"sheet": 0, "id": text, "name": "text", "value": "bye"})).unwrap();
+        s.run("sch.place.directive", json!({"sheet": 0, "at": [0, 0], "name": "NetClass", "value": "Power"})).unwrap();
+        // The new bus placements exist and a sheet entry can be added to a symbol.
+        s.run("sch.place.bus", json!({"sheet": 0, "points": [[0, 0], ["100mil", 0]]})).unwrap();
+        s.run("sch.place.bus_entry", json!({"sheet": 0, "at": [0, 0], "dir": "up_right"})).unwrap();
+        let sym = s.project.sheets[0].items.iter().find(|i| matches!(i.kind, sch::Kind::SheetSymbol(_))).unwrap().id.0;
+        s.run("sch.place.sheet_entry", json!({"sheet": 0, "id": sym, "name": "OUT", "side": "right", "offset": "200mil", "io": "output"})).unwrap();
+        assert!(s.run("sch.place.sheet_entry", json!({"sheet": 0, "id": sym, "name": "OUT", "offset": "200mil"})).is_err());
+        let v: Value = s.run("project.summary", json!({})).unwrap();
+        assert_eq!(v["sheets"].as_array().unwrap().len(), 2);
+    }
+}

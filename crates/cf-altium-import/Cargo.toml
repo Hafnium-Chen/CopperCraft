@@ -1,0 +1,18 @@
+[package]
+name = "cf-altium-import"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Altium projects (PrjPcb, SchDoc, PcbDoc) into Coppercraft's native model, with each object's origin"
+
+[dependencies]
+cf-altium = { path = "../cf-altium" }
+cf-model = { path = "../cf-model" }
+thiserror.workspace = true
+
+[dev-dependencies]
+cf-connect = { path = "../cf-connect" }
+cf-drc = { path = "../cf-drc" }
+
+[lints]
+workspace = true

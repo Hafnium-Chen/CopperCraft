@@ -21,4 +21,5 @@ cf-drc = { path = "../../crates/cf-drc" }
 cf-outjob = { path = "../../crates/cf-outjob" }
 serde_json.workspace = true
 rfd = "0.15"
+earcutr = "0.4"
 image = { version = "0.25", default-features = false, features = ["png"] }

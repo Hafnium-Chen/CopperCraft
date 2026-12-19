@@ -437,8 +437,11 @@ pub fn board(p: &egui::Painter, xf: &Xf, b: &pcb::Board, layers: &[LayerLook], a
             continue;
         }
         let c = color(l);
-        for (_, k, net) in prims.iter().filter(|x| x.0 == l) {
-            prim(p, xf, k, c, fade(hl, *net));
+        // Pours under everything else on their layer.
+        for pours in [true, false] {
+            for (_, k, net) in prims.iter().filter(|x| x.0 == l && matches!(x.1, pcb::Kind::Pour(_)) == pours) {
+                prim(p, xf, k, c, fade(hl, *net));
+            }
         }
     }
     // Holes last, so they read through everything.
@@ -525,17 +528,27 @@ pub fn upright(angle: f64) -> f64 {
 }
 
 fn fill_polygon(pts: &[Pos2], c: Color32) -> Shape {
-    // Ear clipping is overkill here; boards from the outline command are convex, and a fan
-    // from the centroid covers rounded rectangles and most real outlines well enough to show.
-    let n = pts.len() as f32;
-    let centroid = pts.iter().fold(Pos2::ZERO, |a, p| a + p.to_vec2() / n);
+    fill_with_holes(pts, &[], c)
+}
+
+/// A filled polygon of any shape, concave or with holes (pour cutouts), by ear clipping.
+fn fill_with_holes(outline: &[Pos2], holes: &[Vec<Pos2>], c: Color32) -> Shape {
+    let mut flat: Vec<f64> = vec![];
+    let mut starts = vec![];
+    let mut all: Vec<Pos2> = vec![];
+    for (i, ring) in std::iter::once(outline).chain(holes.iter().map(|h| h.as_slice())).enumerate() {
+        if i > 0 {
+            starts.push(all.len());
+        }
+        all.extend_from_slice(ring);
+        flat.extend(ring.iter().flat_map(|p| [p.x as f64, p.y as f64]));
+    }
     let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(centroid, c);
-    for p in pts {
+    for p in &all {
         mesh.colored_vertex(*p, c);
     }
-    for i in 0..pts.len() as u32 {
-        mesh.add_triangle(0, i + 1, (i + 1) % pts.len() as u32 + 1);
+    for t in earcutr::earcut(&flat, &starts, 2).unwrap_or_default().chunks_exact(3) {
+        mesh.add_triangle(t[0] as u32, t[1] as u32, t[2] as u32);
     }
     Shape::mesh(mesh)
 }
@@ -595,19 +608,26 @@ fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, c: Color32, fade: f32) {
         pcb::Kind::Region { polygon, .. } => {
             let pts: Vec<Pos2> = polygon.outline.iter().map(|q| xf.p(*q)).collect();
             if pts.len() > 2 {
-                p.add(fill_polygon(&pts, c));
+                let holes: Vec<Vec<Pos2>> = polygon.holes.iter().map(|h| h.iter().map(|q| xf.p(*q)).collect()).collect();
+                p.add(fill_with_holes(&pts, &holes, c));
             }
         }
         pcb::Kind::Text(t) => text(p, xf, t.at, &t.text, t.height, Align2::CENTER_CENTER, upright(t.angle), c),
         pcb::Kind::Pour(pour) => {
+            // The poured copper, with its clearance cutouts, a little darker than tracks so the
+            // tracks and pads on top still read; then the outline that was drawn, dashed.
             for poly in &pour.fill {
                 let pts: Vec<Pos2> = poly.outline.iter().map(|q| xf.p(*q)).collect();
                 if pts.len() > 2 {
-                    p.add(fill_polygon(&pts, c.gamma_multiply(0.6)));
+                    let holes: Vec<Vec<Pos2>> = poly.holes.iter().map(|h| h.iter().map(|q| xf.p(*q)).collect()).collect();
+                    p.add(fill_with_holes(&pts, &holes, c.gamma_multiply(0.75)));
                 }
             }
-            let pts: Vec<Pos2> = pour.outline.iter().map(|q| xf.p(*q)).collect();
-            p.add(Shape::closed_line(pts, Stroke::new(1.0, c)));
+            let mut pts: Vec<Pos2> = pour.outline.iter().map(|q| xf.p(*q)).collect();
+            if let Some(&first) = pts.first() {
+                pts.push(first);
+                p.extend(Shape::dashed_line(&pts, Stroke::new(1.0, c), 6.0, 4.0));
+            }
         }
     }
 }
@@ -773,7 +793,21 @@ pub fn pick_board(b: &pcb::Board, q: Point, tol: Coord) -> Option<u64> {
         pcb::Kind::Pour(_) | pcb::Kind::Region { .. } => false,
         _ => board_item_box(b, i.id.0).is_some_and(|r| r.inflate(tol).contains(q)),
     });
-    item.map(|i| i.id.0).or_else(|| b.components.iter().rev().find(|c| footprint_box(c).inflate(tol).contains(q)).map(|c| c.id.0))
+    item.map(|i| i.id.0)
+        .or_else(|| b.components.iter().rev().find(|c| footprint_box(c).inflate(tol).contains(q)).map(|c| c.id.0))
+        .or_else(|| b.items.iter().rev().find(|i| matches!(&i.kind, pcb::Kind::Pour(p) if inside(&p.outline, q))).map(|i| i.id.0))
+}
+
+/// Whether `q` is inside the closed polygon `pts` (even-odd rule).
+pub fn inside(pts: &[Point], q: Point) -> bool {
+    let mut odd = false;
+    for (i, a) in pts.iter().enumerate() {
+        let b = pts[(i + 1) % pts.len()];
+        if (a.y > q.y) != (b.y > q.y) && (q.x as f64) < a.x as f64 + (q.y - a.y) as f64 * (b.x - a.x) as f64 / (b.y - a.y) as f64 {
+            odd = !odd;
+        }
+    }
+    odd
 }
 
 /// A symbol drawn faintly where it would be placed, for the part tool.

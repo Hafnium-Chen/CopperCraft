@@ -258,7 +258,8 @@ fn pin_node(p: &cf_model::sch::Pin) -> Node {
     let mut n = node("pin")
         .atom(pin_type(p.electrical))
         .atom("line")
-        .child(at_angle(mm(p.at.x), mm(p.at.y), norm_angle(p.angle)))
+        // KiCad's pin position is the wire end, and its angle points from there to the body.
+        .child(at_angle(mm(p.hot().x), mm(p.hot().y), norm_angle(p.angle + 180.0)))
         .child(node("length").num(mm(p.length)));
     if p.hidden {
         n = n.child(node("hide").atom("yes"));

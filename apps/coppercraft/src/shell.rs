@@ -273,6 +273,7 @@ impl Shell {
                 return;
             }
             "app.new.project" => return self.new_project(),
+            "help.about" => return crate::splash::request_about(),
             "app.open" | "app.open_project" => {
                 if let Some(path) = rfd::FileDialog::new().add_filter("Coppercraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("Command script", &["json"]).pick_file() {
                     self.open(&path);

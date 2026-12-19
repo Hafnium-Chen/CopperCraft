@@ -3,15 +3,11 @@
 //! Every menu item and shortcut dispatches a command id; the engine arrives on day 8.
 
 mod shell;
+mod splash;
 mod view;
 
 fn main() -> eframe::Result {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Coppercraft")
-            .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([800.0, 500.0]),
-        ..Default::default()
-    };
-    eframe::run_native("Coppercraft", options, Box::new(|cc| Ok(Box::new(shell::Shell::new(&cc.egui_ctx, std::env::args_os().nth(1).map(Into::into))))))
+    let splash = splash::enabled();
+    let open = std::env::args_os().nth(1).map(Into::into);
+    eframe::run_native("Coppercraft", splash::native_options(splash), Box::new(move |cc| Ok(Box::new(splash::Boot::new(&cc.egui_ctx, open, splash)))))
 }

@@ -124,8 +124,26 @@ pub struct Pad {
     /// Different shape or size on the bottom side, when the pad has one.
     #[serde(default)]
     pub bottom: Option<(PadShape, Point)>,
+    /// Manual solder mask and paste expansions; unset follows the board rules.
+    #[serde(default, skip_serializing_if = "Expansion::is_empty")]
+    pub expansion: Expansion,
     pub hole: Option<Hole>,
     pub net: Option<NetId>,
+}
+
+/// A pad's own mask and paste expansions (negative paste shrinks the stencil opening).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Expansion {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<Coord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paste: Option<Coord>,
+}
+
+impl Expansion {
+    pub fn is_empty(&self) -> bool {
+        *self == Expansion::default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

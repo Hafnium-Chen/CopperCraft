@@ -6,6 +6,7 @@ use solidcraft_theme::Tokens;
 
 /// Commands the shell carries out today. Add an id here when its handler lands in `dispatch`.
 pub const BUILT: &[&str] = &[
+    "help.about",
     "view.toggle_units",
     "view.fit_document",
     "view.zoom_fit",
@@ -77,6 +78,7 @@ pub const BUILT: &[&str] = &[
     "pcb.place.component",
     "pcb.place.interactive_routing",
     "pcb.drc.run",
+    "pcb.rules",
     "reports.design_rule_check",
     "app.fabrication_outputs.gerber_files",
     "app.fabrication_outputs.gerber_x2_files",

@@ -46,6 +46,12 @@ Claude Code: `claude mcp add coppercraft -s project -- <path>/coppercraft-cli mc
     `screenshot {"doc": "sheet:0"}`. Fix and re-run until clean.
 11. **Save and output.** `project.save {"path": "led.ccprj"}`, then `export.gerbers {"board": 0, "dir": "gerbers"}` or
     `outjob.run {"board": 0, "dir": "Project Outputs"}` (Gerbers, drill, BOM and pick-and-place zipped).
+    For KiCad users: `export.kicad {"dir": "kicad"}` writes a KiCad 10 project (schematics, board with filled pours, `.kicad_dru` rules,
+    stock 3D models). Its `unmapped_rules` lists Altium-style rules KiCad has no equivalent for.
+    Copy, paste and align: `edit.copy`, `edit.paste`, `edit.duplicate`, `edit.align`, `edit.mirror`, `pcb.select_connected`.
+12. **Keep revisions.** The first save makes the folder a git repository. `vcs.commit {"message": "what changed"}`
+    saves and records a revision; `vcs.diff {}` lists what changed since then object by object ("R1 moved 2.0 mm");
+    `vcs.log`, `vcs.tag {"name": "sent-to-fab"}` and `vcs.discard` (back to the last revision) do the rest.
 
 ## Worked example: a powered LED
 
@@ -100,3 +106,13 @@ Then save and make fab files:
   {"command": "outjob.run", "params": {"board": 0, "dir": "Project Outputs"}}
 ]
 ```
+
+## Hierarchy, buses and sheet properties
+
+- `sch.sheet.add {name, size: "A4", title, rev, drawn_by, date, company}` makes a sheet with its title block; `sch.sheet.set` edits them later.
+- Multi-sheet designs: put a `sch.place.port {sheet, at, name, io}` on the child sheet for each signal that leaves it, wire the port, then `sch.place.sheet_symbol {sheet, at, child_sheet}` on the parent. The symbol gets one entry per port; wire the entries on the parent. Entries join the child's port of the same name. `sch.place.sheet_entry` adds one by hand.
+- Net names, strongest first: net label, power port, port, sheet entry. The fallback is `Net<Designator>_<pin>`. Two different labels on one net is reported as an ERC warning.
+- `sch.set_net_scope {scope}`: Automatic (default: global without sheet symbols, hierarchical with them), Global (labels and ports join by name on every sheet) or Hierarchical (labels stay on their sheet). Power ports are always global.
+- Buses: `sch.place.bus {points}`, `sch.place.bus_entry {at, dir}`, and label the bus `D[0..7]` (means D0 to D7). Wire labels `D0`..`D7` join the matching bus members, also across sheets through same-named bus ports and entries.
+- `sch.place.text`, `sch.place.directive {name, value}` (stored as text `#name=value`, documentation only for now), and `sch.set_property {sheet, id, name, value}` for generic edits (the error lists what each item type accepts).
+- `sch.set_param` with `MPN`, `Manufacturer` or `Value` (any case) reaches the BOM.

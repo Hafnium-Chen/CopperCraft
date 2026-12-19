@@ -405,7 +405,7 @@ impl Shell {
                     ui.horizontal(|ui| {
                         for (k, v) in own_values(r) {
                             ui.weak(k);
-                            if let Some(t) = super::cell(ui, cells, format!("rule:{name}:{k}"), v, 64.0) {
+                            if let Some(t) = super::cell(ui, cells, format!("rule:{name}:{k}"), v, 84.0) {
                                 sets.push(json!({ "board": bi, "name": name, "values": { k: t } }));
                             }
                         }

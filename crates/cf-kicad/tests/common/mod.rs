@@ -39,10 +39,10 @@ pub fn pin(number: &str, at: Point, angle: f64) -> Pin {
     }
 }
 
-/// A two-pin resistor symbol with pins at x = -5.08 and 5.08 mm.
+/// A two-pin resistor symbol whose wire ends (hot points) are at x = -5.08 and 5.08 mm.
 pub fn resistor_symbol() -> Symbol {
     Symbol {
-        pins: vec![pin("1", pt(mm(-5.08), 0), 0.0), pin("2", pt(mm(5.08), 0), 180.0)],
+        pins: vec![pin("1", pt(mm(-2.54), 0), 180.0), pin("2", pt(mm(2.54), 0), 0.0)],
         shapes: vec![sch::Shape::Rect { a: pt(mm(-2.54), mm(-1.0)), b: pt(mm(2.54), mm(1.0)), width: mm(0.2), filled: false }],
     }
 }

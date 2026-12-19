@@ -61,6 +61,9 @@ cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. T
             ps.push(Param { name: "MPN".into(), value: mpn });
             if !ps.iter().any(|p| p.name.eq_ignore_ascii_case("Manufacturer")) { ps.push(Param { name: "Manufacturer".into(), value: maker.into() }) }
         }
+        if !part.manufacturer.is_empty() && !ps.iter().any(|p| p.name.eq_ignore_ascii_case("Manufacturer")) {
+            ps.push(Param { name: "Manufacturer".into(), value: part.manufacturer.clone() });
+        }
         let designator = a.designator.unwrap_or(format!("{}?", part.prefix));
         let placement = Placement { at: a.at.pt(), rotation: a.rotation, mirror: a.mirror };
         let pins: Vec<Value> = part.symbol.pins.iter().map(|p| json!({"pin": p.number, "name": p.name, "at": placement.apply(p.hot())})).collect();

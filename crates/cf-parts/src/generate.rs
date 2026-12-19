@@ -332,7 +332,7 @@ pub fn jst_ph(pins: usize) -> Part {
             layer: Layer::MultiLayer,
             shape: if i == 0 { PadShape::Rect } else { PadShape::RoundRect(100) },
             size: pt(mm(1.2), mm(1.75)),
-            bottom: None,
+            bottom: None, expansion: Default::default(),
             hole: Some(Hole { diameter: mm(0.75), slot: None, plated: true }),
             net: None,
         }));
@@ -398,7 +398,7 @@ pub fn usb_c_16p() -> Part {
     }
     let hole = |diameter: f64, slot: Option<f64>, plated: bool| Some(Hole { diameter: mm(diameter), slot: slot.map(mm), plated });
     let mut pad = |name: &str, at: Point, size: Point, angle: f64, shape: PadShape, hole: Option<Hole>| {
-        it.add(pcb::Kind::Pad(Pad { name: name.into(), at, angle, layer: Layer::MultiLayer, shape, size, bottom: None, hole, net: None }));
+        it.add(pcb::Kind::Pad(Pad { name: name.into(), at, angle, layer: Layer::MultiLayer, shape, size, bottom: None, expansion: Default::default(), hole, net: None }));
     };
     // Vertical slots: the pad is rotated 90 degrees so its length (and the slot) runs along Y.
     for x in [-4.32, 4.32] {
