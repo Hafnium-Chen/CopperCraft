@@ -260,6 +260,9 @@ impl Shell {
             "edit.mirror_x" | "edit.mirror_y" => {
                 self.engine("edit.mirror", json!({"axis": &command[command.len() - 1..]}));
             }
+            "edit.find" => self.open_find(false),
+            "edit.replace_text" => self.open_find(true),
+            "edit.find_next" => self.find_go(),
             "sch.design.create_sheet_from_symbol" => {
                 let sel = self.session.selection.iter().find_map(|x| if let cf_engine::Sel::Sheet { sheet, id } = x { Some((*sheet, *id)) } else { None });
                 match sel {

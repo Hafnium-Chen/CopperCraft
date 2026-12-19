@@ -68,6 +68,7 @@ mod docs;
 mod drag;
 mod edit2;
 mod kicad;
+mod find;
 mod labels;
 pub mod library;
 mod net;
@@ -85,9 +86,9 @@ mod sch_route;
 mod rules;
 mod harness;
 mod sheets;
-mod stackup;
 mod frames;
 pub(crate) use frames::stamp as frame_stamp;
+mod stackup;
 mod vcs;
 
 pub fn all() -> Vec<&'static Command> {
@@ -108,6 +109,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(kicad::all());
     v.extend(library::all());
     v.extend(labels::all());
+    v.extend(find::all());
     v.extend(place::all());
     v.extend(net::all());
     v.extend(objects::all());
@@ -122,9 +124,9 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(history::all());
     v.extend(save_as::all());
     v.extend(sheets::all());
+    v.extend(frames::all());
     v.extend(harness::all());
     v.extend(stackup::all());
-    v.extend(frames::all());
     v
 }
 
@@ -167,9 +169,9 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         s.path = Some(path.clone());
         s.dirty = false;
         let repo = if first { vcs::ensure_repo(&path)? } else { None };
+        s.refresh_stamp();
         Ok(json!({"path": path, "new_repository": repo}))
     });
-        s.refresh_stamp();
 
 /// An "Untitled" (or unnamed) project takes its name from where it is first saved: the file's
 /// name for a .ccprj (`rt.ccprj` names it "rt"), else the folder's.
@@ -413,7 +415,7 @@ pub(crate) fn push_sch(s: &mut Session, sheet: usize, kind: sch::Kind) -> Result
     Ok(json!({"id": id.0}))
 }
 
-cmd!(SCH_SHEET_ADD, "sch.sheet.add", "Add Sheet", "Add an empty sheet. Optional `size` (A4 A3 A2 A1 A0 A B C D E, default A), `title`, `rev`, `drawn_by`, `date`, `company` fill the title block.", edits: true,
+cmd!(SCH_SHEET_ADD, "sch.sheet.add", "Add Sheet", "Add an empty sheet. Optional `size` (A4 A3 A2 A1 A0 A B C D E, default A4), `orientation` (landscape or portrait), `template`, `title`, `rev`, `drawn_by`, `date`, `company` fill the title block.", edits: true,
     example: json!({"name": "Power", "size": "A4", "title": "Power supply", "rev": "A"}),
     run: |s, v| {
         #[derive(Deserialize)]
