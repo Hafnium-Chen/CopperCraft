@@ -127,3 +127,30 @@ mod merging {
         assert_eq!(m.conflicts, ["component 2 (C1) was deleted on our side and changed on theirs"]);
     }
 }
+
+/// A release commits its ignored outputs folder; later revisions keep those files, other
+/// outputs stay ignored, and the release tags are listed newest first.
+#[test]
+fn release_outputs_are_committed_kept_and_tagged() {
+    let d = scratch("release");
+    let mut r = init(&d).unwrap();
+    std::fs::write(d.join("a.ccsch"), "one\n").unwrap();
+    r.commit_all("first").unwrap();
+    std::fs::create_dir_all(d.join("Project Outputs/v1")).unwrap();
+    std::fs::write(d.join("Project Outputs/v1/fab.zip"), "zip").unwrap();
+    std::fs::write(d.join("Project Outputs/scratch.gbr"), "g").unwrap();
+    assert!(status(&r).is_empty(), "outputs are ignored");
+    let c = r.commit_including("Release v1", &["Project Outputs/v1"]).unwrap();
+    assert_eq!(c.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["Project Outputs/v1/fab.zip"]);
+    r.tag("release/v1", None).unwrap();
+    assert!(status(&r).is_empty());
+    std::fs::write(d.join("a.ccsch"), "two\n").unwrap();
+    let next = r.commit_all("second").unwrap();
+    assert_eq!(next.files.len(), 1, "the release files stay in later revisions");
+    assert_eq!(r.read_at("HEAD", "Project Outputs/v1/fab.zip").unwrap(), b"zip");
+    r.tag("release/v2", None).unwrap();
+    r.tag("other", None).unwrap();
+    let tags: Vec<String> = r.tags("release/").unwrap().into_iter().map(|(n, _)| n).collect();
+    assert_eq!(tags, ["release/v2", "release/v1"]);
+    let _ = std::fs::remove_dir_all(&d);
+}

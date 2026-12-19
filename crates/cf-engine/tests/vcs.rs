@@ -99,26 +99,26 @@ fn branches_moving_different_parts_merge_in_plain_git() {
     s.run("vcs.commit", json!({"message": "LED board"})).unwrap();
     let st = git(&dir, &["status", "--porcelain"]);
     assert!(st.status.success() && st.stdout.is_empty(), "git agrees nothing changed: {}", String::from_utf8_lossy(&st.stdout));
-    let (j1, d1) = (x_of(&s, "J1"), x_of(&s, "D1"));
+    let (c1, r1) = (x_of(&s, "C1"), x_of(&s, "R1"));
     let base = String::from_utf8(git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).stdout).unwrap().trim().to_string();
 
-    assert!(git(&dir, &["checkout", "-q", "-b", "move-j1"]).status.success());
+    assert!(git(&dir, &["checkout", "-q", "-b", "move-c1"]).status.success());
     let mut a = open(&file);
-    nudge(&mut a, "J1", 3);
-    a.run("vcs.commit", json!({"message": "Move J1"})).unwrap();
+    nudge(&mut a, "C1", 3);
+    a.run("vcs.commit", json!({"message": "Move C1"})).unwrap();
 
     assert!(git(&dir, &["checkout", "-q", &base]).status.success());
     let mut b = open(&file);
-    assert_eq!(x_of(&b, "J1"), j1);
-    nudge(&mut b, "D1", -4);
-    b.run("vcs.commit", json!({"message": "Move D1"})).unwrap();
+    assert_eq!(x_of(&b, "C1"), c1);
+    nudge(&mut b, "R1", -4);
+    b.run("vcs.commit", json!({"message": "Move R1"})).unwrap();
 
-    let m = git(&dir, &["merge", "--no-edit", "move-j1"]);
+    let m = git(&dir, &["merge", "--no-edit", "move-c1"]);
     assert!(m.status.success(), "merge: {}{}", String::from_utf8_lossy(&m.stdout), String::from_utf8_lossy(&m.stderr));
     let mut merged = open(&file);
-    assert_eq!((x_of(&merged, "J1"), x_of(&merged, "D1")), (j1 + 3_000_000, d1 - 4_000_000));
+    assert_eq!((x_of(&merged, "C1"), x_of(&merged, "R1")), (c1 + 3_000_000, r1 - 4_000_000));
     let d = summaries(&merged.run("vcs.diff", json!({"from": "HEAD~2", "to": "HEAD"})).unwrap());
-    assert!(d.iter().any(|s| s == "J1 moved 3.0 mm") && d.iter().any(|s| s == "D1 moved 4.0 mm"), "{d:?}");
+    assert!(d.iter().any(|s| s == "C1 moved 3.0 mm") && d.iter().any(|s| s == "R1 moved 4.0 mm"), "{d:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

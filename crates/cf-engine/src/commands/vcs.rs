@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&VCS_INIT, &VCS_STATUS, &VCS_COMMIT, &VCS_LOG, &VCS_DIFF, &VCS_DISCARD, &VCS_TAG, &VCS_REMOTE_SET, &VCS_PUSH, &VCS_PULL]
+    vec![&VCS_INIT, &VCS_STATUS, &VCS_COMMIT, &VCS_LOG, &VCS_DIFF, &VCS_DISCARD, &VCS_TAG, &VCS_REMOTE_SET, &VCS_PUSH, &VCS_PULL, &VCS_RELEASE, &VCS_RELEASES]
 }
 
 fn refused(e: impl std::fmt::Display) -> Error {
@@ -69,6 +69,7 @@ cmd!(VCS_COMMIT, "vcs.commit", "Save Revision", "Save the project, then record e
         }
         s.run("project.save", json!({}))?;
         let c = repo(s)?.commit_all(&a.message).map_err(refused)?;
+        s.refresh_stamp();
         Ok(serde_json::to_value(c).unwrap_or_default())
     });
 
@@ -174,4 +175,84 @@ cmd!(VCS_PULL, "vcs.pull", "Pull", "Fetch the remote's new revisions and merge t
             s.replace(project, Some(file));
         }
         Ok(serde_json::to_value(p).unwrap_or_default())
+    });
+
+/// Where a release's outputs go: `Project Outputs/<name>` in the project's folder.
+fn release_dir(s: &Session, name: &str) -> Result<PathBuf> {
+    Ok(super::design::project_dir(&project_file(s)?).join("Project Outputs").join(name))
+}
+
+/// The output job a release runs: `job` if given, else the project folder's only .ccoutjob or
+/// .OutJob, else none (outjob.run's default fab set).
+fn release_job(s: &Session, job: Option<PathBuf>) -> Result<Option<PathBuf>> {
+    if job.is_some() {
+        return Ok(job);
+    }
+    let dir = super::design::project_dir(&project_file(s)?);
+    let mut jobs: Vec<PathBuf> = std::fs::read_dir(&dir).map_err(refused)?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ccoutjob") || x.eq_ignore_ascii_case("outjob"))).collect();
+    jobs.sort();
+    match jobs.len() {
+        0 | 1 => Ok(jobs.pop().map(|p| PathBuf::from(p.file_name().unwrap_or_default()))),
+        _ => Err(Error::Refused(format!("the project has {} output jobs ({}); say which with `job`", jobs.len(), jobs.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy()).collect::<Vec<_>>().join(", ")))),
+    }
+}
+
+cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab: checks that every edit is saved and committed and that design.check says ready, runs the project's output job (its only .ccoutjob, `job`, or the default fab set) into Project Outputs/<name>/, saves those outputs as a revision and tags it release/<name>. `notes` go in the revision message. A refused release changes nothing.", edits: false,
+    example: json!({"name": "v1.0", "notes": "First boards for JLCPCB"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { name: String, notes: Option<String>, #[serde(default)] board: usize, job: Option<PathBuf> }
+        let a: A = params("vcs.release", v)?;
+        let name = a.name.trim();
+        if name.is_empty() || !name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) || name.contains("..") || !name.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c)) {
+            return Err(Error::Refused(format!("release name `{name}` should start with a letter or digit and use only letters, digits, `.`, `-` and `_` (for example v1.0)")));
+        }
+        let mut r = repo(s)?;
+        if s.dirty {
+            return Err(Error::Refused("there are unsaved edits; save and commit them first (vcs.commit), so the release is exactly what is in the revision".into()));
+        }
+        let changed = r.status().map_err(refused)?;
+        if !changed.is_empty() {
+            let list: Vec<&str> = changed.iter().take(5).map(|c| c.path.as_str()).collect();
+            return Err(Error::Refused(format!("{} file(s) changed since the last revision ({}{}); commit them first with vcs.commit", changed.len(), list.join(", "), if changed.len() > 5 { ", ..." } else { "" })));
+        }
+        let tag = format!("release/{name}");
+        if r.tags(&tag).map_err(refused)?.iter().any(|(t, _)| *t == tag) {
+            return Err(Error::Refused(format!("there is already a release {name}; pick another name (vcs.releases lists them)")));
+        }
+        let check = s.run("design.check", json!({"board": a.board}))?;
+        if check["ready"] != json!(true) {
+            let failing: Vec<String> = check["checks"].as_array().into_iter().flatten().filter(|c| c["blocking"] == json!(true) && c["ok"] != json!(true)).map(|c| format!("{} ({})", c["name"].as_str().unwrap_or("?"), c["fix"].as_str().unwrap_or(""))).collect();
+            return Err(Error::Refused(format!("design.check is not ready, so nothing was released: {}", failing.join("; "))));
+        }
+        let dir = release_dir(s, name)?;
+        if dir.exists() {
+            return Err(Error::Refused(format!("{} already exists; delete that folder or pick another release name", dir.display())));
+        }
+        let job = release_job(s, a.job)?;
+        let mut params = json!({"board": a.board, "dir": dir});
+        if let Some(j) = &job { params["job"] = json!(j) }
+        let ran = s.run("outjob.run", params).inspect_err(|_| { let _ = std::fs::remove_dir_all(&dir); })?;
+        let rel = r.relative(&dir).map_err(refused)?;
+        let message = match a.notes.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            Some(n) => format!("Release {name}\n\n{n}"),
+            None => format!("Release {name}"),
+        };
+        let c = r.commit_including(&message, &[&rel]).map_err(|e| { let _ = std::fs::remove_dir_all(&dir); refused(e) })?;
+        r.tag(&tag, Some(&c.id)).map_err(refused)?;
+        Ok(json!({"name": name, "tag": tag, "id": c.id, "short": c.short, "dir": dir, "job": job, "files": c.files.len(), "warnings": ran["warnings"]}))
+    });
+
+cmd!(VCS_RELEASES, "vcs.releases", "Releases", "Every release made with vcs.release, newest first: its name, tag, revision, date, notes and the folder its outputs are in (`exists` is false when that folder was deleted; its files are still in the tagged revision).", edits: false,
+    example: json!({}),
+    run: |s, _| {
+        let r = repo(s)?;
+        let mut out = vec![];
+        for (tag, c) in r.tags("release/").map_err(refused)? {
+            let name = tag.trim_start_matches("release/").to_string();
+            let dir = release_dir(s, &name)?;
+            let notes = c.message.split_once("\n\n").map(|(_, n)| n.trim().to_string()).unwrap_or_default();
+            out.push(json!({"name": name, "tag": tag, "id": c.id, "short": c.short, "date": c.date, "author": c.author, "notes": notes, "exists": dir.is_dir(), "dir": dir}));
+        }
+        Ok(json!({"releases": out}))
     });

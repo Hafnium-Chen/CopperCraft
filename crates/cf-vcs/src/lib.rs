@@ -215,8 +215,15 @@ impl Repo {
         }
     }
 
-    /// Every file of the work tree that is not ignored, with the blob id it would have.
-    fn worktree(&self) -> Result<(Files, BTreeMap<String, PathBuf>)> {
+    /// Every file of the work tree that is not ignored, with the blob id it would have. As in
+    /// git, a file the last revision has stays in even when ignored (a release's outputs), and
+    /// folders under `force` (paths ending in `/`) are taken whole.
+    fn worktree(&self, force: &[String]) -> Result<(Files, BTreeMap<String, PathBuf>)> {
+        let tracked = self.commit_files(self.head())?;
+        let kept = |rel: &str, dir: bool| {
+            let d = format!("{rel}/");
+            force.iter().any(|f| rel.starts_with(f.as_str()) || (dir && f.starts_with(&d))) || if dir { tracked.keys().any(|t| t.starts_with(&d)) } else { tracked.contains_key(rel) }
+        };
         let index = self.repo.index_or_empty().map_err(git)?;
         let mut excludes = self.repo.excludes(&index, None, Default::default()).map_err(git)?;
         let (mut files, mut paths) = (Files::new(), BTreeMap::new());
@@ -228,12 +235,12 @@ impl Repo {
                 let rel = format!("{prefix}{name}");
                 let ft = entry.file_type()?;
                 if ft.is_dir() {
-                    if name == ".git" || excludes.at_path(&rel, Some(gix::index::entry::Mode::DIR)).map_err(git)?.is_excluded() {
+                    if name == ".git" || (excludes.at_path(&rel, Some(gix::index::entry::Mode::DIR)).map_err(git)?.is_excluded() && !kept(&rel, true)) {
                         continue;
                     }
                     stack.push((entry.path(), format!("{rel}/")));
                 } else if ft.is_file() {
-                    if excludes.at_path(&rel, Some(gix::index::entry::Mode::FILE)).map_err(git)?.is_excluded() {
+                    if excludes.at_path(&rel, Some(gix::index::entry::Mode::FILE)).map_err(git)?.is_excluded() && !kept(&rel, false) {
                         continue;
                     }
                     let bytes = std::fs::read(entry.path())?;
@@ -273,17 +280,24 @@ impl Repo {
     /// Work tree files that differ from the last commit.
     pub fn status(&self) -> Result<Vec<FileChange>> {
         let head = self.commit_files(self.head())?;
-        Ok(changes(&head, &self.worktree()?.0))
+        Ok(changes(&head, &self.worktree(&[])?.0))
     }
 
     /// Commit every work tree file that is not ignored. The author comes from git config
     /// (`user.name`, `user.email`), or is [`DEFAULT_NAME`].
     pub fn commit_all(&mut self, message: &str) -> Result<Commit> {
+        self.commit_including(message, &[])
+    }
+
+    /// Like [`Repo::commit_all`], and also every file under the folders in `include` (relative
+    /// to the root, ignored or not), which later revisions then keep.
+    pub fn commit_including(&mut self, message: &str, include: &[&str]) -> Result<Commit> {
+        let force: Vec<String> = include.iter().map(|f| format!("{}/", f.trim_end_matches('/'))).collect();
         if message.trim().is_empty() {
             return Err(msg("a revision needs a message saying what changed"));
         }
         let parent = self.head();
-        let (files, paths) = self.worktree()?;
+        let (files, paths) = self.worktree(&force)?;
         if parent.is_some() && changes(&self.commit_files(parent)?, &files).is_empty() {
             return Err(msg("nothing changed since the last revision"));
         }
@@ -396,6 +410,19 @@ impl Repo {
         }
         self.repo.tag_reference(name, target, gix::refs::transaction::PreviousValue::MustNotExist).map_err(|e| msg(format!("could not tag `{name}`: {e}")))?;
         Ok(target.to_string())
+    }
+
+    /// Tags starting with `prefix` (such as `release/`), each with the revision it names, newest first.
+    pub fn tags(&self, prefix: &str) -> Result<Vec<(String, Commit)>> {
+        let mut out = vec![];
+        for r in self.repo.references().map_err(git)?.prefixed(format!("refs/tags/{prefix}").as_str()).map_err(git)? {
+            let mut r = r.map_err(|e| msg(e.to_string()))?;
+            let name = r.name().as_bstr().to_str_lossy().trim_start_matches("refs/tags/").to_string();
+            let id = r.peel_to_id().map_err(git)?.object().map_err(git)?.peel_to_commit().map_err(git)?.id;
+            out.push((name, self.describe(id)?));
+        }
+        out.sort_by(|a, b| b.1.time.cmp(&a.1.time).then(b.0.cmp(&a.0)));
+        Ok(out)
     }
 }
 
