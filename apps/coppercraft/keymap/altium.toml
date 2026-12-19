@@ -421,3 +421,16 @@ command = "place.backspace"
 keys = "M,S"
 command = "edit.move.move_selection"
 context = "schematic"
+
+[[bind]]
+keys = "Z,B"
+command = "view.fit_board"
+
+[[bind]]
+keys = "Z,A"
+command = "view.zoom_fit"
+
+[[bind]]
+keys = "M,M"
+command = "edit.move.move"
+context = "schematic"

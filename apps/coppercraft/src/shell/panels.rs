@@ -5,6 +5,8 @@
 mod board;
 pub(super) use board::layer_looks;
 mod files;
+mod library;
+pub(super) use library::PartDrag;
 mod objects;
 mod project;
 mod tables;
@@ -87,6 +89,10 @@ pub struct State {
     later: Vec<String>,
     /// The panel at the front of the bottom dock last frame, to size the dock when it changes.
     bottom_last: Option<String>,
+    /// The part highlighted in the Components panel.
+    lib_pick: Option<String>,
+    /// The part being placed and the value it is placed with.
+    place_value: (String, String),
 }
 
 type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), cf_model::file::DocNames);
@@ -223,6 +229,14 @@ impl Shell {
                     }
                 }
                 p if p.starts_with("cmd:") => self.dispatch(&p[4..]),
+                p if p.starts_with("search:") => self.opts.search = p[7..].replace('+', " "),
+                p if p.starts_with("place:") => self.pn_place(p[6..].to_string()),
+                p if p.starts_with("pick:") => self.pn.lib_pick = Some(p[5..].to_string()),
+                p if p.starts_with("value:") => {
+                    // value:RES-0603=4k7, the value that part is placed with.
+                    let (part, v) = p[6..].split_once('=').unwrap_or((p, ""));
+                    self.pn.place_value = (part.to_string(), v.to_string());
+                }
                 p if p.starts_with("after:") => self.pn.later.push(p[6..].to_string()),
                 p => self.show_panel(p),
             }

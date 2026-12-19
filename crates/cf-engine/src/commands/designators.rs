@@ -1,0 +1,229 @@
+//! Designators on the silkscreen: find the ones sitting on another part (its courtyard or pads),
+//! and move each to the first clear spot beside its own part.
+
+use super::board_mut;
+use crate::{Command, Error, params};
+use cf_model::geom::{Coord, Placement, Rect, pt, ring_contains, to_mm};
+use cf_model::pcb::{self, Board, Layer, Text};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&PCB_DESIGNATORS_TIDY]
+}
+
+/// Silk keeps this far from a pad's copper: the 0.05 mm mask expansion plus the 0.15 mm starter
+/// SilkToSolderMaskClearance.
+const PAD_GAP: Coord = 200_000;
+/// Gap between a designator and its own part's courtyard, and between two designators.
+const GAP: Coord = 150_000;
+/// Silk stays this far inside the board outline.
+const EDGE_GAP: Coord = 300_000;
+
+/// One part's footprint in board coordinates, per side (`true` is the top).
+struct Part {
+    courtyard: Rect,
+    top: bool,
+    /// Pad rectangles and whether each is on the top, the bottom or both (through-hole).
+    pads: Vec<(Rect, bool, bool)>,
+}
+
+fn world_rect(pl: &Placement, r: Rect) -> Rect {
+    [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)].into_iter().map(|p| pl.apply(p)).collect()
+}
+
+fn parts(b: &Board) -> Vec<Part> {
+    b.components
+        .iter()
+        .map(|c| {
+            let pl = &c.placement;
+            let mut cy = Rect::EMPTY;
+            for i in &c.footprint.items {
+                if let pcb::Kind::Track { layer, a, b, .. } = &i.kind
+                    && *layer == Layer::COURTYARD
+                {
+                    cy.add(*a);
+                    cy.add(*b);
+                }
+            }
+            if cy.is_empty() {
+                cy = cf_parts::tidy::courtyard_rect(&c.footprint);
+            }
+            let pads = c
+                .footprint
+                .items
+                .iter()
+                .filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None })
+                .map(|p| {
+                    let r = world_rect(pl, cf_parts::tidy::pad_rect(p));
+                    match p.layer {
+                        Layer::MultiLayer => (r, true, true),
+                        l => {
+                            let top = (l == Layer::Copper(0)) != pl.mirror;
+                            (r, top, !top)
+                        }
+                    }
+                })
+                .collect();
+            Part { courtyard: world_rect(pl, cy), top: !pl.mirror, pads }
+        })
+        .collect()
+}
+
+/// The footprint item holding a part's designator, if it shows on a silkscreen.
+fn designator_item(c: &pcb::Component) -> Option<usize> {
+    c.footprint.items.iter().position(|i| matches!(&i.kind, pcb::Kind::Text(t) if matches!(t.layer, Layer::TopOverlay | Layer::BottomOverlay) && (t.text == c.designator || t.text == ".Designator")))
+}
+
+/// The box a footprint text covers on the board, strokes included.
+fn text_box(pl: &Placement, t: &Text, shown: &str) -> Rect {
+    let r: Rect = cf_gerber::font::strokes(shown, t.height, t.mirror).into_iter().flat_map(|(a, b)| [a, b]).map(|p| pl.apply(t.at + p.rotated(t.angle))).collect();
+    if r.is_empty() { Rect::new(pl.apply(t.at), pl.apply(t.at)) } else { r.inflate(t.stroke / 2) }
+}
+
+fn overlaps(a: &Rect, b: &Rect) -> bool {
+    a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y
+}
+
+/// Designators that sit on another part's courtyard or pads, or on their own pads.
+pub fn crowded(b: &Board) -> Vec<Value> {
+    let ps = parts(b);
+    let mut out = vec![];
+    for (ci, c) in b.components.iter().enumerate() {
+        let Some(k) = designator_item(c) else { continue };
+        let pcb::Kind::Text(t) = &c.footprint.items[k].kind else { continue };
+        let top = (t.layer == Layer::TopOverlay) != c.placement.mirror;
+        let tb = text_box(&c.placement, t, &c.designator);
+        let mut on = vec![];
+        for (pi, p) in ps.iter().enumerate() {
+            let other = &b.components[pi].designator;
+            if pi != ci && p.top == top && overlaps(&tb, &p.courtyard) {
+                on.push(format!("{other}'s courtyard"));
+            } else if p.pads.iter().any(|(r, t_, b_)| (if top { *t_ } else { *b_ }) && overlaps(&tb, r)) {
+                on.push(if pi == ci { "its own pads".to_string() } else { format!("{other}'s pads") });
+            }
+        }
+        if !on.is_empty() {
+            out.push(json!({"message": format!("{} designator overlaps {}", c.designator, on.join(", ")), "designator": c.designator, "at": tb.centre()}));
+        }
+    }
+    out
+}
+
+/// Move every silkscreen designator to the first clear spot beside its part: above, then right,
+/// below, left, a step further out each round. Returns what moved and what found no spot.
+fn tidy(b: &mut Board, only: Option<&[String]>) -> (Vec<Value>, Vec<String>) {
+    let ps = parts(b);
+    let ring = super::check::outline_ring(b);
+    let inside = |r: &Rect| ring.len() < 3 || [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)].iter().all(|p| ring_contains(&ring, *p));
+    // Boxes of designators already settled, per side; the ones left alone count too.
+    let mut placed: Vec<(Rect, bool)> = vec![];
+    let wanted = |d: &str| only.is_none_or(|o| o.iter().any(|x| x.eq_ignore_ascii_case(d)));
+    for c in &b.components {
+        if let Some(k) = designator_item(c)
+            && !wanted(&c.designator)
+            && let pcb::Kind::Text(t) = &c.footprint.items[k].kind
+        {
+            placed.push((text_box(&c.placement, t, &c.designator), (t.layer == Layer::TopOverlay) != c.placement.mirror));
+        }
+    }
+    let (mut moved, mut stuck) = (vec![], vec![]);
+    for ci in 0..b.components.len() {
+        let c = &b.components[ci];
+        if !wanted(&c.designator) {
+            continue;
+        }
+        let Some(k) = designator_item(c) else { continue };
+        let pl = c.placement;
+        let pcb::Kind::Text(t0) = &c.footprint.items[k].kind else { continue };
+        let top = (t0.layer == Layer::TopOverlay) != pl.mirror;
+        // Read left to right on the board: world angle 0 (see pcb.text.move).
+        let mut t = t0.clone();
+        t.angle = (if pl.mirror { 180.0 + pl.rotation } else { -pl.rotation }).rem_euclid(360.0);
+        let tb = text_box(&pl, &t, &c.designator);
+        let (w, h) = (tb.width(), tb.height());
+        let cy = ps[ci].courtyard;
+        let clear = |r: &Rect| {
+            inside(&r.inflate(EDGE_GAP))
+                && ps.iter().enumerate().all(|(pi, p)| {
+                    (pi == ci || p.top != top || !overlaps(r, &p.courtyard)) && p.pads.iter().all(|(pr, t_, b_)| !(if top { *t_ } else { *b_ }) || !overlaps(r, &pr.inflate(PAD_GAP)))
+                })
+                && placed.iter().all(|(o, side)| *side != top || !overlaps(r, &o.inflate(GAP)))
+        };
+        let mut found = None;
+        'search: for step in 0..4 {
+            let g = GAP + step * 500_000;
+            let (cx, cyy) = (cy.centre().x, cy.centre().y);
+            for target in [
+                Rect::new(pt(cx - w / 2, cy.max.y + g), pt(cx + w - w / 2, cy.max.y + g + h)),
+                Rect::new(pt(cy.max.x + g, cyy - h / 2), pt(cy.max.x + g + w, cyy + h - h / 2)),
+                Rect::new(pt(cx - w / 2, cy.min.y - g - h), pt(cx + w - w / 2, cy.min.y - g)),
+                Rect::new(pt(cy.min.x - g - w, cyy - h / 2), pt(cy.min.x - g, cyy + h - h / 2)),
+            ] {
+                if clear(&target) {
+                    found = Some(target);
+                    break 'search;
+                }
+            }
+        }
+        let c = &mut b.components[ci];
+        let Some(target) = found else {
+            stuck.push(c.designator.clone());
+            if let pcb::Kind::Text(t) = &c.footprint.items[k].kind {
+                placed.push((text_box(&pl, t, &c.designator), top));
+            }
+            continue;
+        };
+        let d = target.min - tb.min;
+        t.at = pl.unapply(pl.apply(t.at) + d);
+        placed.push((target, top));
+        moved.push(json!({"designator": c.designator, "at": [to_mm(target.min.x), to_mm(target.min.y)]}));
+        c.footprint.items[k].kind = pcb::Kind::Text(t);
+        c.origin = None;
+    }
+    (moved, stuck)
+}
+
+cmd!(PCB_DESIGNATORS_TIDY, "pcb.designators.tidy", "Tidy Designators", "Move each component's designator to the first clear spot beside its part (above, then right, below, left), reading left to right, off other parts' courtyards and pads, other designators and the board edge. `designators` limits it to some parts. Parts with no clear spot are listed and left where they are.", edits: true,
+    example: json!({"board": 0}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, designators: Option<Vec<String>> }
+        let a: A = params("pcb.designators.tidy", v)?;
+        let b = board_mut(s, a.board)?;
+        if let Some(d) = &a.designators
+            && let Some(x) = d.iter().find(|x| !b.components.iter().any(|c| c.designator.eq_ignore_ascii_case(x)))
+        {
+            return Err(Error::Refused(format!("no component {x} on the board (update the PCB first)")));
+        }
+        let (moved, stuck) = tidy(b, a.designators.as_deref());
+        let crowded = crowded(b);
+        Ok(json!({"moved": moved, "no_room": stuck, "still_crowded": crowded}))
+    });
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use serde_json::json;
+
+    #[test]
+    fn a_designator_on_a_neighbour_is_found_and_moved_clear() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["600mil", "2100mil"], "designator": "R1"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["600mil", "1800mil"], "designator": "R2"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        s.run("pcb.component.place", json!({"board": 0, "designator": "R1", "at": ["10mm", "10mm"]})).unwrap();
+        s.run("pcb.component.place", json!({"board": 0, "designator": "R2", "at": ["10mm", "12.2mm"]})).unwrap();
+        // R1's text right on top of R2.
+        s.run("pcb.text.move", json!({"designator": "R1", "at": ["9.5mm", "11.8mm"]})).unwrap();
+        let before = super::crowded(&s.project.boards[0]);
+        assert!(before.iter().any(|v| v["message"].as_str().unwrap().starts_with("R1 designator overlaps R2")), "{before:?}");
+        let r = s.run("pcb.designators.tidy", json!({})).unwrap();
+        assert_eq!(r["still_crowded"], json!([]), "{r}");
+        assert_eq!(r["no_room"], json!([]), "{r}");
+        assert!(s.run("pcb.designators.tidy", json!({"designators": ["R9"]})).unwrap_err().to_string().contains("R9"));
+    }
+}

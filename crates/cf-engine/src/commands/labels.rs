@@ -38,3 +38,37 @@ cmd!(SCH_LABEL_MOVE, "sch.label.move", "Move Designator", "Move a part's designa
         }
         Err(Error::Refused(format!("no component {} on any sheet", a.designator)))
     });
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use serde_json::json;
+
+    #[test]
+    fn multi_unit_parts_place_annotate_and_count_once() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        for (i, y) in [(0, 4000), (1, 3000), (2, 2000), (3, 1000)] {
+            let r = s.run("sch.place.part", json!({"sheet": 0, "part": "OPAMP-DUAL-SOIC8", "at": [format!("{}mil", 1000 + 2000 * (i % 2)), format!("{y}mil")]})).unwrap();
+            assert_eq!(r["unit"], 1 + (i % 2), "units go down in turn: {r}");
+        }
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        let mut names: Vec<(String, u32)> = s.project.sch_components().map(|(_, c)| (cf_model::sch::part_designator(c), c.part)).collect();
+        names.sort();
+        let names: Vec<&str> = names.iter().map(|n| n.0.as_str()).collect();
+        assert_eq!(names, ["U1A", "U1B", "U2A", "U2B"], "annotate keeps the units together");
+        // Pin numbers are the package's: U1.7 is unit B's output, U1.1 unit A's.
+        let nl = |s: &mut Session| s.run("design.netlist", json!({})).unwrap();
+        s.run("sch.connect", json!({"from": "U1.1", "to": "U1.6"})).unwrap();
+        let n = nl(&mut s);
+        assert!(n["nets"].as_array().unwrap().iter().any(|n| { let p = n["pins"].as_array().unwrap(); p.len() == 2 }), "{n}");
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert_eq!(s.project.boards[0].components.len(), 2, "one footprint per package");
+        let v = s.run("sch.erc", json!({})).map(|v| v.to_string()).unwrap_or_default();
+        assert!(!v.contains("duplicate_designator"), "{v}");
+        s.run("edit.delete", json!({"items": [{"in": "sheet", "sheet": 0, "id": s.project.sheets[0].items.iter().find(|i| matches!(&i.kind, cf_model::sch::Kind::Component(c) if c.designator == "U2" && c.part == 2)).unwrap().id.0}]})).unwrap();
+        let v = s.run("sch.erc", json!({})).unwrap().to_string();
+        assert!(v.contains("missing_unit") && v.contains("U2B"), "{v}");
+    }
+}

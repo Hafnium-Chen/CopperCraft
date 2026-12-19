@@ -24,6 +24,8 @@ pub enum Tool {
     Power { net: String },
     Label { text: String },
     Junction,
+    /// No ERC: a click on a pin marks it as deliberately unconnected.
+    NoErc,
     Route { points: Vec<Point>, net: Option<String>, layer: u8 },
     Via,
     /// Pasting: the clipboard JSON follows the cursor until a click drops it.
@@ -68,13 +70,17 @@ pub struct Opts {
     pub route_mode: u8,
     /// Move Selection (M,S) is armed: the next drag moves objects without dragging their wires along.
     pub plain_move: bool,
+    /// Move or Move Selection (M,M and M,S): 1 waits for the click that picks what to move, 2 carries it until the next click.
+    pub carry: u8,
+    /// Whether the live drag preview was drawn as a plain move.
+    pub preview_plain: bool,
     /// Shift is held over the canvas.
     pub shift: bool,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), last_part: None, width_set: false, corner: 0, bottom: false, mirror: (false, false), corner_radius: "1mm".into(), pour_net: Some("GND".into()), text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, focus: false, route_mode: 0 , plain_move: false, shift: false}
+        Self { power_net: "GND".into(), label: "NET1".into(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), last_part: None, width_set: false, corner: 0, bottom: false, mirror: (false, false), corner_radius: "1mm".into(), pour_net: Some("GND".into()), text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, focus: false, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false}
     }
 }
 
@@ -137,6 +143,7 @@ impl Tool {
             Tool::Power { .. } => "Power Port",
             Tool::Label { .. } => "Net Label",
             Tool::Junction => "Junction",
+            Tool::NoErc => "No ERC",
             Tool::Route { .. } => "Interactive Routing",
             Tool::Via => "Via",
             Tool::Paste { .. } => "Paste",
@@ -168,6 +175,7 @@ impl Shell {
             "sch.place.power_port" if sheet => Tool::Power { net: self.opts.power_net.clone() },
             "sch.place.net_label" if sheet => Tool::Label { text: self.opts.label.clone() },
             "sch.place.manual_junction" if sheet => Tool::Junction,
+            "sch.place.directives.no_erc" | "sch.place.directives.generic_no_erc" if sheet => Tool::NoErc,
             "sch.place.part" | "pcb.place.component" if sheet || board => {
                 let part = self.opts.last_part.clone().or_else(|| self.session.library.parts.first().map(|p| p.id.clone()));
                 self.show_panel("view.panel.components");
@@ -213,6 +221,12 @@ impl Shell {
 
     /// Esc: finish the wire or track in progress, else leave the tool, else clear the selection.
     fn cancel(&mut self) {
+        if self.opts.carry != 0 {
+            self.opts.carry = 0;
+            self.opts.plain_move = false;
+            (self.drag, self.drag_view) = (None, None);
+            return;
+        }
         match &self.tool {
             Tool::Wire { points } | Tool::Route { points, .. } if !points.is_empty() => self.finish(),
             Tool::Shape { points, rect: false } | Tool::Pour { points } if !points.is_empty() => self.board_finish(),
@@ -276,6 +290,9 @@ impl Shell {
             }
             return;
         }
+        if self.tool == Tool::Select && self.carry_click(raw, tol) {
+            return;
+        }
         let at = self.tool_point(raw, tol);
         let (sheet, board) = (self.sheet_index().unwrap_or(0), self.board_index().unwrap_or(0));
         match self.tool.clone() {
@@ -307,7 +324,7 @@ impl Shell {
                 self.engine("pcb.place.footprint", json!({"board": board, "part": part, "at": [at.x, at.y], "rotation": rotation, "bottom": self.opts.bottom}));
             }
             Tool::PlacePart { part, rotation } => {
-                let p = json!({"sheet": sheet, "part": part, "at": [at.x, at.y], "rotation": rotation});
+                let p = json!({"sheet": sheet, "part": part, "at": [at.x, at.y], "rotation": rotation, "value": self.pn_place_value()});
                 if let Some(id) = self.engine("sch.place.part", p).and_then(|v| v["id"].as_u64()) {
                     for (on, axis) in [(self.opts.mirror.0, "x"), (self.opts.mirror.1, "y")] {
                         if on {
@@ -327,6 +344,9 @@ impl Shell {
             }
             Tool::Junction => {
                 self.engine("sch.place.manual_junction", json!({"sheet": sheet, "at": [at.x, at.y]}));
+            }
+            Tool::NoErc => {
+                self.engine("sch.place.no_erc", json!({"sheet": sheet, "at": [at.x, at.y]}));
             }
             Tool::Paste { clip } => {
                 self.engine("edit.paste", json!({"clipboard": clip, "at": [at.x, at.y], "sheet": sheet, "board": board}));
@@ -350,7 +370,7 @@ impl Shell {
         let raw = self.dev.cursor.or_else(|| resp.hover_pos().map(|s| xf.world(s)));
         if let Some(raw) = raw {
             let ctrl = resp.ctx.input(|i| i.modifiers.command || i.modifiers.ctrl);
-            self.opts.shift = resp.ctx.input(|i| i.modifiers.shift);
+            self.opts.shift = resp.ctx.input(|i| i.modifiers.shift) || self.dev.shift;
             if resp.double_clicked() {
                 self.tool_click(raw, Click::Double, tol);
             } else if resp.clicked() {
@@ -362,11 +382,12 @@ impl Shell {
         // Drag with the select tool moves what is under the cursor, keeping connections.
         if self.tool == Tool::Select {
             if resp.drag_started_by(egui::PointerButton::Primary)
+                && self.opts.carry == 0
                 && let Some(start) = resp.interact_pointer_pos().map(|s| xf.world(s))
             {
                 self.drag_begin(start, tol);
             }
-            if resp.drag_stopped_by(egui::PointerButton::Primary) {
+            if resp.drag_stopped_by(egui::PointerButton::Primary) && self.opts.carry == 0 {
                 match raw {
                     Some(end) => self.drag_end(end),
                     None => (self.drag, self.drag_view) = (None, None),
@@ -392,6 +413,30 @@ impl Shell {
 
     fn grid(&self) -> Coord {
         if self.kind() == DocKind::Schematic { super::prefs::sheet_grid() } else { super::prefs::board_grid() }
+    }
+
+    /// Move and Move Selection, as in Altium: the first click picks the object (or, with something
+    /// already selected and nothing under the click, uses the click as the reference point), the
+    /// object then follows the cursor, and the second click puts it down.
+    fn carry_click(&mut self, raw: Point, tol: Coord) -> bool {
+        match self.opts.carry {
+            1 => {
+                let hit = self.pick_at(raw, tol);
+                if let Some(h) = hit.filter(|h| !self.session.selection.contains(h)) {
+                    let _ = self.session.run("edit.select", json!({"items": [h]}));
+                }
+                if !self.session.selection.is_empty() {
+                    (self.drag, self.drag_view, self.opts.carry) = (Some(raw), None, 2);
+                }
+                true
+            }
+            2 => {
+                self.opts.carry = 0;
+                self.drag_end(raw);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// What is under a raw point in the active document.
@@ -455,9 +500,11 @@ impl Shell {
     pub(super) fn drag_preview(&mut self, now: Point) {
         let Some(start) = self.drag else { return };
         let d = snap(now - start, self.grid());
-        if self.drag_view.as_ref().is_some_and(|v| v.0 == d) {
+        let plain = self.opts.plain_move || self.opts.shift;
+        if self.drag_view.as_ref().is_some_and(|v| v.0 == d) && self.opts.preview_plain == plain {
             return;
         }
+        self.opts.preview_plain = plain;
         if d == Point::ZERO {
             self.drag_view = None;
             return;
@@ -537,37 +584,17 @@ impl Shell {
             Tool::Junction => {
                 p.circle_filled(c, xf.len(1_016_000).max(2.5), navy);
             }
+            Tool::NoErc => {
+                let (r, stroke) = (xf.len(1_016_000).max(4.0), egui::Stroke::new(2.0, Color32::RED));
+                p.line_segment([c - egui::vec2(r, r), c + egui::vec2(r, r)], stroke);
+                p.line_segment([c + egui::vec2(-r, r), c + egui::vec2(r, -r)], stroke);
+            }
             Tool::Via => {
                 let d = len(&self.opts.via_diameter).unwrap_or(600_000);
                 let h = len(&self.opts.via_hole).unwrap_or(300_000);
                 p.circle_filled(c, xf.len(d / 2).max(2.0), Color32::from_gray(0xC0));
                 p.circle_filled(c, xf.len(h / 2).max(1.0), Color32::from_gray(0x40));
             }
-        }
-    }
-
-    /// The Components panel: search the library, click a part to place it.
-    pub(super) fn components_panel(&mut self, ui: &mut egui::Ui) {
-        ui.add(egui::TextEdit::singleline(&mut self.opts.search).hint_text("Search parts").desired_width(f32::INFINITY));
-        ui.add_space(4.0);
-        let mut pick = None;
-        let placing = match &self.tool {
-            Tool::PlacePart { part, .. } => Some(part.as_str()),
-            _ => None,
-        };
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for part in self.session.library.search(&self.opts.search) {
-                let r = ui.selectable_label(placing == Some(part.id.as_str()), egui::RichText::new(&part.id).strong()).on_hover_text(&part.description);
-                if !part.description.is_empty() {
-                    ui.weak(&part.description);
-                }
-                if r.clicked() {
-                    pick = Some(part.id.clone());
-                }
-            }
-        });
-        if let Some(id) = pick {
-            self.pick_part(id);
         }
     }
 

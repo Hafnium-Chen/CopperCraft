@@ -144,6 +144,9 @@ impl Shell {
         if stale || refresh.inner {
             self.pn_read_vcs(dir.clone());
         }
+        if self.remote_row(ui, &dir) {
+            self.pn_read_vcs(dir.clone());
+        }
         let Some(g) = &mut self.pn.git else { return };
         let (mut init, mut commit, mut show, mut pick, mut compare) = (false, None, None, None, None::<String>);
         if let Some(e) = &g.error {

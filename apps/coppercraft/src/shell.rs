@@ -13,6 +13,7 @@ mod recovery;
 mod compare;
 mod file_menu;
 mod guide;
+mod remote;
 mod rules_editor;
 mod sch_tools;
 mod soon;
@@ -43,6 +44,8 @@ pub enum Fit {
     Document,
     /// Everything placed, as Altium's Fit All Objects.
     Objects,
+    /// The board shape (the whole board when it has none), as Altium's Fit Board.
+    Board,
 }
 
 pub struct Doc {
@@ -60,7 +63,8 @@ pub struct Doc {
 
 impl Doc {
     fn new(name: &str, kind: DocKind, index: usize) -> Self {
-        Self { name: name.into(), kind, index, zoom: 0.12, fit: Some(Fit::Objects), centre: pos2(5500.0, 4250.0) }
+        let fit = if kind == DocKind::Pcb { Fit::Board } else { Fit::Objects };
+        Self { name: name.into(), kind, index, zoom: 0.12, fit: Some(fit), centre: pos2(5500.0, 4250.0) }
     }
 }
 
@@ -90,6 +94,30 @@ fn default_layers() -> Vec<Layer> {
         l("Drill Drawing", L::DrillDrawing),
         l("Multi-Layer", L::MultiLayer),
     ]
+}
+
+/// Make the layer tabs `tabs`, keeping each layer's visibility and the current layer when it
+/// is still there. Names are interned: a session sees a few dozen at most.
+fn sync_layers(layers: &mut Vec<Layer>, active: &mut usize, tabs: Vec<(pcb::Layer, String)>, copper: usize) {
+    static NAMES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut intern = |s: String| match names.iter().find(|n| **n == s) {
+        Some(n) => *n,
+        None => {
+            let n: &'static str = Box::leak(s.into_boxed_str());
+            names.push(n);
+            n
+        }
+    };
+    let current = layers.get(*active).map(|l| l.id);
+    let new: Vec<Layer> = tabs
+        .into_iter()
+        .map(|(id, name)| Layer { name: intern(name), id, color: view::layer_color(id, copper), visible: layers.iter().find(|l| l.id == id).is_none_or(|l| l.visible) })
+        .collect();
+    if new.iter().map(|l| (l.id, l.name, l.color)).ne(layers.iter().map(|l| (l.id, l.name, l.color))) {
+        *active = new.iter().position(|l| Some(l.id) == current).unwrap_or(0);
+        *layers = new;
+    }
 }
 
 pub struct Shell {
@@ -367,6 +395,7 @@ impl Shell {
             "view.toggle_units" => self.units_mm = !self.units_mm,
             "view.fit_document" => self.docs[self.active].fit = Some(Fit::Document),
             "view.zoom_fit" => self.docs[self.active].fit = Some(Fit::Objects),
+            "view.fit_board" => self.docs[self.active].fit = Some(if self.kind() == DocKind::Pcb { Fit::Board } else { Fit::Document }),
             "view.zoom_in" => self.docs[self.active].zoom *= 1.25,
             "view.zoom_out" => self.docs[self.active].zoom /= 1.25,
             "pcb.layer.next_signal" if self.kind() == DocKind::Pcb => self.active_layer = (self.active_layer + 1) % self.layers.len(),
@@ -559,7 +588,10 @@ impl Shell {
                     }
                 }
                 DocKind::Pcb => {
-                    let r = project.boards.get(doc.index).map(view::board_extent).filter(|r| !r.is_empty()).map(|r| r.inflate(2_540_000));
+                    let outline = |b: &pcb::Board| -> cf_model::geom::Rect { view::outline_points(b).into_iter().collect() };
+                    let board = project.boards.get(doc.index);
+                    let shape = board.map(outline).filter(|r| how == Fit::Board && !r.is_empty());
+                    let r = shape.or_else(|| board.map(view::board_extent)).filter(|r| !r.is_empty()).map(|r| r.inflate(2_540_000));
                     match r {
                         Some(r) => (pos2(mil(r.min.x), mil(r.min.y)), pos2(mil(r.max.x), mil(r.max.y))),
                         None => (pos2(0.0, 0.0), pos2(4000.0, 3000.0)),
@@ -611,7 +643,6 @@ impl Shell {
                 p.rect_filled(rect, 0.0, Color32::from_gray(0x1C));
                 grid(&p, rect, doc, 100.0, Color32::from_gray(0x30), &to_screen);
                 if let Some(board) = project.boards.get(doc.index) {
-                    let looks = panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
                     let shown = self.pn.board_view(board);
                     let key = {
                         use std::hash::{Hash, Hasher};
@@ -621,7 +652,10 @@ impl Shell {
                         (self.drag_view.as_ref().map(|v| (v.0.x, v.0.y)), [s.tracks, s.vias, s.pads, s.text, s.pours, s.fills]).hash(&mut h);
                         h.finish()
                     };
-                    self.board_cache.update(key, &shown);
+                    if self.board_cache.update(key, &shown) {
+                        sync_layers(&mut self.layers, &mut self.active_layer, view::board_layers(board, &self.board_cache.used_layers()), board.stack.copper_count());
+                    }
+                    let looks = panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
                     view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, self.net_hl.filter(|h| h.0 == doc.index).map(|h| h.1));
                     if self.pn.show.rats {
                         checks::draw_rats(&p, &xf, checks::rats(&mut self.rats, board));
@@ -723,7 +757,7 @@ impl Shell {
             "view.panel.projects" => self.projects(ui),
             "view.panel.properties" => self.properties(ui),
             "view.panel.messages" => self.messages_panel(ui),
-            "view.panel.components" => self.components_panel(ui),
+            "view.panel.components" => self.pn_components(ui),
             other => {
                 let label = here.iter().find(|(c, _)| c == other).map(|(_, l)| l.clone()).unwrap_or_default();
                 self.panel_body(ui, other, &label);

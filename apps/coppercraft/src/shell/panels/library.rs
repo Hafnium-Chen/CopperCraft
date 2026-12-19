@@ -1,0 +1,251 @@
+//! The Components panel: search the library, preview a part's symbol and footprint, drag it onto
+//! a sheet or double-click it to place, and the value a passive is placed with.
+
+use super::super::{Shell, tools::Tool};
+use crate::view;
+use cf_model::geom::{Placement, Point, Rect as GRect};
+use cf_model::{pcb, sch};
+use egui::{Color32, RichText, Sense, Ui, vec2};
+
+/// The payload of a part dragged out of the Components panel.
+#[derive(Clone)]
+pub(in crate::shell) struct PartDrag(pub String);
+
+/// The value a part is placed with when none is typed: its Value parameter (10k, 100n...).
+fn default_value(part: &cf_parts::Part) -> String {
+    cf_model::param(&part.params, "Value").unwrap_or_default().to_string()
+}
+
+/// Resistors, capacitors, inductors and ferrites: parts whose value is chosen when placing.
+fn passive(prefix: &str) -> bool {
+    matches!(prefix, "R" | "C" | "L" | "FB")
+}
+
+/// Verified, Reference-checked or Unverified, from the part's trust fields.
+fn trust(part: &cf_parts::Part) -> (&'static str, Color32, &'static str) {
+    super::project::trust_badge(Some(if part.verified.is_some() {
+        "yes"
+    } else if !part.checked_against.is_empty() {
+        "reference-checked"
+    } else {
+        ""
+    }))
+}
+
+fn symbol_extent(s: &sch::Symbol) -> GRect {
+    let mut r = GRect::new(Point::default(), Point::default());
+    for pin in s.pins.iter().filter(|p| !p.hidden && p.part <= 1) {
+        r.add(pin.at);
+        r.add(pin.hot());
+    }
+    for sh in &s.shapes {
+        if let sch::Shape::Rect { a, b, .. } | sch::Shape::Line { a, b, .. } | sch::Shape::RoundRect { a, b, .. } = sh {
+            r.add(*a);
+            r.add(*b);
+        }
+    }
+    r.inflate(1_270_000)
+}
+
+fn footprint_extent(f: &pcb::Footprint) -> GRect {
+    let mut r = GRect::new(Point::default(), Point::default());
+    for i in &f.items {
+        match &i.kind {
+            pcb::Kind::Pad(p) => r = r.union(GRect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2)),
+            pcb::Kind::Track { a, b, .. } => {
+                r.add(*a);
+                r.add(*b);
+            }
+            _ => {}
+        }
+    }
+    r.inflate(500_000)
+}
+
+/// A view transform that fits `ext` (nm) into `rect`.
+fn fit(rect: egui::Rect, ext: GRect) -> view::Xf {
+    let mil = |c: i64| c as f32 / view::NM_PER_MIL;
+    let (w, h) = (mil(ext.width()).max(1.0), mil(ext.height()).max(1.0));
+    let c = ext.centre();
+    view::Xf { screen: rect.center(), centre: egui::pos2(mil(c.x), mil(c.y)), zoom: (rect.width() / w).min(rect.height() / h) * 0.9 }
+}
+
+impl Shell {
+    /// The Components panel.
+    pub(in crate::shell) fn pn_components(&mut self, ui: &mut Ui) {
+        ui.add(egui::TextEdit::singleline(&mut self.opts.search).hint_text("Search: prefix, value, MPN, footprint, description").desired_width(f32::INFINITY));
+        let placing = match &self.tool {
+            Tool::PlacePart { part, .. } => Some(part.clone()),
+            _ => None,
+        };
+        let found: Vec<cf_parts::Part> = self.session.library.search(&self.opts.search).into_iter().cloned().collect();
+        ui.weak(format!("{} of {} parts. Double-click or drag onto the sheet to place.", found.len(), self.session.library.parts.len()));
+        if self.pn.lib_pick.as_ref().is_none_or(|id| !found.iter().any(|p| &p.id == id)) {
+            self.pn.lib_pick = found.first().map(|p| p.id.clone());
+        }
+        let (mut place, mut dragging) = (None, None);
+        let list_h = (ui.available_height() - 330.0).max(140.0);
+        egui::ScrollArea::vertical().id_salt("lib_list").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
+            for part in &found {
+                let (badge, colour, why) = trust(part);
+                let on = self.pn.lib_pick.as_deref() == Some(part.id.as_str()) || placing.as_deref() == Some(part.id.as_str());
+                let r = ui
+                    .horizontal(|ui| {
+                        let r = ui.selectable_label(on, RichText::new(&part.id).strong());
+                        let (dot, resp) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                        ui.painter().circle_filled(dot.center(), 4.0, colour);
+                        resp.on_hover_text(format!("{badge}: {why}"));
+                        ui.weak(&part.footprint.name);
+                        r
+                    })
+                    .inner
+                    .on_hover_text(&part.description);
+                let r = r.interact(Sense::click_and_drag());
+                if r.clicked() {
+                    self.pn.lib_pick = Some(part.id.clone());
+                }
+                if r.double_clicked() {
+                    place = Some(part.id.clone());
+                }
+                if r.drag_started() {
+                    egui::DragAndDrop::set_payload(ui.ctx(), PartDrag(part.id.clone()));
+                    place = Some(part.id.clone());
+                }
+                if r.dragged() {
+                    dragging = Some(part.id.clone());
+                }
+            }
+        });
+        if let (Some(id), Some(at)) = (dragging, ui.ctx().pointer_latest_pos()) {
+            let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("part_drag")));
+            p.text(at + vec2(12.0, 12.0), egui::Align2::LEFT_TOP, format!("Place {id}"), egui::FontId::proportional(12.0), ui.visuals().strong_text_color());
+        }
+        if let Some(id) = place {
+            self.pn_place(id);
+        }
+        ui.separator();
+        let Some(part) = self.pn.lib_pick.as_ref().and_then(|id| self.session.library.get(id)).cloned() else {
+            ui.weak("No part matches. Try fewer words, or a value such as 10k.");
+            return;
+        };
+        self.pn_part_details(ui, &part);
+    }
+
+    /// The highlighted part: its fields, trust, datasheet and symbol and footprint previews.
+    fn pn_part_details(&mut self, ui: &mut Ui, part: &cf_parts::Part) {
+        let (badge, colour, why) = trust(part);
+        egui::Grid::new("lib_details").num_columns(2).striped(true).show(ui, |ui| {
+            let mut row = |k: &str, v: &str| {
+                ui.label(k);
+                ui.label(v);
+                ui.end_row();
+            };
+            row("Part", &part.id);
+            row("Designator", &format!("{}?", part.prefix));
+            row("Value", &default_value(part));
+            row("MPN", &part.mpn);
+            row("Manufacturer", &part.manufacturer);
+            row("Footprint", &part.footprint.name);
+            row("Description", &part.description);
+            ui.label("Status");
+            ui.label(RichText::new(badge).color(colour).strong()).on_hover_text(why);
+            ui.end_row();
+            ui.label("Datasheet");
+            if part.datasheet.is_empty() {
+                ui.weak("none");
+            } else {
+                ui.hyperlink_to(if part.datasheet_rev.is_empty() { "Open".to_string() } else { format!("Open (rev {})", part.datasheet_rev) }, &part.datasheet).on_hover_text(&part.datasheet);
+            }
+            ui.end_row();
+        });
+        ui.add_space(4.0);
+        let w = ui.available_width();
+        let size = vec2(((w - 8.0) / 2.0).max(60.0), 120.0);
+        ui.horizontal(|ui| {
+            for symbol in [true, false] {
+                ui.vertical(|ui| {
+                    ui.weak(if symbol { "Symbol" } else { "Footprint" });
+                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                    let p = ui.painter_at(rect);
+                    let pl = Placement::default();
+                    if symbol {
+                        p.rect_filled(rect, 4.0, Color32::from_rgb(0xff, 0xfc, 0xf0));
+                        view::symbol_ghost(&p, &fit(rect, symbol_extent(&part.symbol)), &part.symbol, &pl);
+                    } else {
+                        p.rect_filled(rect, 4.0, Color32::from_rgb(0x10, 0x14, 0x1c));
+                        view::footprint_ghost(&p, &fit(rect, footprint_extent(&part.footprint)), &part.footprint, &pl, "");
+                    }
+                });
+            }
+        });
+    }
+
+    /// Start placing `id`; a passive opens Properties with its Value ready to type (Tab does too).
+    pub(in crate::shell) fn pn_place(&mut self, id: String) {
+        self.pn.lib_pick = Some(id.clone());
+        self.pick_part(id);
+        if self.pn_place_sync() && self.sheet_index().is_some() {
+            self.opts.focus = true;
+            self.show_panel("view.panel.properties");
+        }
+    }
+
+    /// Reset the value to the part's default when the part being placed changes. True for a passive.
+    fn pn_place_sync(&mut self) -> bool {
+        let Tool::PlacePart { part, .. } = &self.tool else { return false };
+        let Some(lib) = self.session.library.get(part) else { return false };
+        if self.pn.place_value.0 != lib.id {
+            self.pn.place_value = (lib.id.clone(), default_value(lib));
+        }
+        passive(&lib.prefix)
+    }
+
+    /// The value the part being placed on a sheet gets (None keeps the library's).
+    pub(in crate::shell) fn pn_place_value(&mut self) -> Option<String> {
+        self.pn_place_sync();
+        let v = self.pn.place_value.1.trim();
+        (!v.is_empty()).then(|| v.to_string())
+    }
+
+    /// Properties while placing a part on a sheet: the part, its value and the rotation.
+    pub(in crate::shell) fn pn_place_props(&mut self, ui: &mut Ui) -> bool {
+        if self.sheet_index().is_none() {
+            return false;
+        }
+        let Tool::PlacePart { part, rotation } = &self.tool else { return false };
+        let (part, rotation) = (part.clone(), *rotation);
+        let is_passive = self.pn_place_sync();
+        ui.strong("Place Part");
+        egui::Grid::new("place_props").num_columns(2).show(ui, |ui| {
+            ui.label("Part");
+            ui.label(&part);
+            ui.end_row();
+            ui.label("Value");
+            let r = ui.add(egui::TextEdit::singleline(&mut self.pn.place_value.1).desired_width(120.0).hint_text(if is_passive { "10k, 100n, 4.7u" } else { "" }));
+            if std::mem::take(&mut self.opts.focus) {
+                r.request_focus();
+            }
+            ui.end_row();
+            ui.label("Rotation");
+            ui.label(format!("{rotation:.0} (Space)"));
+            ui.end_row();
+        });
+        ui.weak("Click the sheet to place. The value shows on the sheet and goes into the BOM.");
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passives_default_to_their_library_value_and_previews_have_size() {
+        let lib = cf_parts::Library::default();
+        let r = lib.get("RES-0603").unwrap();
+        assert_eq!(default_value(r), "10k");
+        assert!(passive(&r.prefix));
+        assert_eq!(trust(r).0, if r.verified.is_some() { "Verified" } else if r.checked_against.is_empty() { "Unverified" } else { "Reference-checked" });
+        assert!(symbol_extent(&r.symbol).width() > 0 && footprint_extent(&r.footprint).width() > 1_000_000);
+    }
+}

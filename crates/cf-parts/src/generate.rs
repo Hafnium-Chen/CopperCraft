@@ -549,8 +549,8 @@ pub fn footprint_for(generator: &str, p: &serde_json::Value) -> Result<Footprint
             },
         }
     };
-    let even = |n: usize, lo: usize, hi: usize| if n >= lo && n <= hi && n % 2 == 0 { Ok(n) } else { Err(format!("`{generator}` takes an even pin count from {lo} to {hi}, not {n}")) };
-    let quad = |n: usize| if n >= 8 && n % 4 == 0 { Ok(n) } else { Err(format!("`{generator}` takes a pin count that is a multiple of 4 and at least 8, not {n}")) };
+    let even = |n: usize, lo: usize, hi: usize| if n >= lo && n <= hi && n.is_multiple_of(2) { Ok(n) } else { Err(format!("`{generator}` takes an even pin count from {lo} to {hi}, not {n}")) };
+    let quad = |n: usize| if n >= 8 && n.is_multiple_of(4) { Ok(n) } else { Err(format!("`{generator}` takes a pin count that is a multiple of 4 and at least 8, not {n}")) };
     Ok(match generator.to_ascii_lowercase().as_str() {
         "soic" => soic(even(int("pins")?, 8, 16)?, num("pitch").unwrap_or(1.27)),
         "tssop" => tssop(even(int("pins")?, 8, 28)?),

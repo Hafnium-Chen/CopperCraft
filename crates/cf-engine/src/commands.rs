@@ -62,6 +62,7 @@ mod board;
 mod check;
 mod design;
 mod fab;
+mod designators;
 mod docs;
 mod drag;
 mod edit2;
@@ -94,6 +95,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(board::all());
     v.extend(check::all());
     v.extend(fab::all());
+    v.extend(designators::all());
     v.extend(drag::all());
     v.extend(edit2::all());
     v.extend(kicad::all());
@@ -139,7 +141,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         Ok(json!({"recovery": recovery}))
     });
 
-cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. The first save of a new project outside any git repository makes one there (see vcs.commit).", edits: false,
+cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. The first save of a new project outside any git repository makes one there (see vcs.commit).", edits: false,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -147,6 +149,7 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         let a: A = params("project.save", v)?;
         let (first, old) = (s.path.is_none(), s.path.clone());
         let path = a.path.or(s.path.clone()).ok_or_else(|| Error::Refused("no path to save to".into()))?;
+        name_from_path(s, &path);
         let path = cf_model::file::save(&s.project, &path).map_err(|e| Error::Refused(e.to_string()))?;
         crate::autosave::clear(old.as_deref());
         crate::autosave::clear(Some(&path));
@@ -155,6 +158,19 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         let repo = if first { vcs::ensure_repo(&path)? } else { None };
         Ok(json!({"path": path, "new_repository": repo}))
     });
+
+/// An "Untitled" (or unnamed) project takes its name from where it is first saved: the file's
+/// name for a .ccprj (`rt.ccprj` names it "rt"), else the folder's.
+pub(crate) fn name_from_path(s: &mut Session, path: &std::path::Path) {
+    let n = s.project.name.trim();
+    if !n.is_empty() && !n.eq_ignore_ascii_case("untitled") {
+        return;
+    }
+    let name = if path.extension().is_some() { path.file_stem() } else { path.file_name() };
+    if let Some(name) = name.map(|x| x.to_string_lossy().trim().to_string()).filter(|x| !x.is_empty() && !x.eq_ignore_ascii_case("untitled")) {
+        s.project.name = name;
+    }
+}
 
 cmd!(PROJECT_SUMMARY, "project.summary", "Summary", "Counts of everything in the project.", edits: false,
     example: json!({}),
@@ -440,7 +456,17 @@ cmd!(SCH_SET_PARAM, "sch.set_param", "Set Parameter", "Set a component's designa
         let sch::Kind::Component(c) = &mut item.kind else { return Err(Error::Refused("not a component".into())) };
         item.origin = None;
         if a.name.eq_ignore_ascii_case("designator") {
-            c.designator = a.value;
+            // Renaming one unit of a multi-unit part renames them all.
+            let (old, lib) = (c.designator.clone(), c.lib_ref.clone());
+            let multi = c.part_count > 1;
+            c.designator = a.value.clone();
+            if multi {
+                for sheet in &mut s.project.sheets {
+                    for it in &mut sheet.items {
+                        if let sch::Kind::Component(k) = &mut it.kind && k.designator == old && k.lib_ref == lib && k.part_count > 1 { k.designator = a.value.clone() }
+                    }
+                }
+            }
         } else {
             sheets::set_param(&mut c.params, &sheets::canonical(&a.name), a.value);
         }
@@ -451,20 +477,39 @@ cmd!(SCH_ANNOTATE, "sch.tools.annotate", "Annotate Schematics", "Number every de
     example: json!({}),
     run: |s, _| {
         let mut used: std::collections::HashSet<String> = s.project.sch_components().map(|(_, c)| c.designator.clone()).collect();
-        let mut n = 0;
-        for sheet in &mut s.project.sheets {
+        let mut todo: Vec<(usize, usize)> = vec![];
+        for (si, sheet) in s.project.sheets.iter().enumerate() {
             let mut order: Vec<usize> = (0..sheet.items.len()).filter(|&i| matches!(&sheet.items[i].kind, sch::Kind::Component(c) if c.designator.ends_with('?'))).collect();
             order.sort_by_key(|&i| match &sheet.items[i].kind { sch::Kind::Component(c) => (-c.placement.at.y, c.placement.at.x), _ => (0, 0) });
-            for i in order {
-                let item = &mut sheet.items[i];
-                let sch::Kind::Component(c) = &mut item.kind else { continue };
-                let prefix = c.designator.trim_end_matches('?').to_string();
-                let k = (1..).find(|k| !used.contains(&format!("{prefix}{k}"))).unwrap();
-                c.designator = format!("{prefix}{k}");
-                used.insert(c.designator.clone());
-                item.origin = None;
-                n += 1;
-            }
+            todo.extend(order.into_iter().map(|i| (si, i)));
+        }
+        // The units of one multi-unit part (U?A, U?B) share a number: a unit joins the open group
+        // of its part when that group lacks its unit, otherwise it starts a new one.
+        let mut groups: Vec<(String, String, Vec<u32>, String)> = vec![];
+        let mut n = 0;
+        for (si, i) in todo {
+            let item = &mut s.project.sheets[si].items[i];
+            let sch::Kind::Component(c) = &mut item.kind else { continue };
+            let prefix = c.designator.trim_end_matches('?').to_string();
+            let open = (c.part_count > 1).then(|| groups.iter().position(|g| g.0 == prefix && g.1 == c.lib_ref && !g.2.contains(&c.part) && g.2.len() < c.part_count as usize)).flatten();
+            let name = match open {
+                Some(g) => {
+                    groups[g].2.push(c.part);
+                    groups[g].3.clone()
+                }
+                None => {
+                    let k = (1..).find(|k| !used.contains(&format!("{prefix}{k}"))).unwrap();
+                    let name = format!("{prefix}{k}");
+                    used.insert(name.clone());
+                    if c.part_count > 1 {
+                        groups.push((prefix, c.lib_ref.clone(), vec![c.part], name.clone()));
+                    }
+                    name
+                }
+            };
+            c.designator = name;
+            item.origin = None;
+            n += 1;
         }
         Ok(json!({"annotated": n}))
     });

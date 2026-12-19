@@ -105,7 +105,7 @@ mod merging {
         let ours = edit(BASE, "\"R1\",\"x\":0", "\"R1\",\"x\":5");
         let theirs = edit(BASE, "\"R1\",\"x\":0", "\"R1\",\"x\":7");
         let m = merge(BASE, &ours, &theirs);
-        assert_eq!(m.conflicts, ["component 3 was changed differently on both sides"]);
+        assert_eq!(m.conflicts, ["component 3 (R1) was changed differently on both sides"]);
         assert!(m.text.contains("<<<<<<< ours\n") && m.text.contains(">>>>>>> theirs\n"));
     }
 
@@ -124,6 +124,6 @@ mod merging {
         let ours = BASE.replace("{\"component\":{\"id\":2,\"designator\":\"C1\",\"x\":0}}\n", "");
         let theirs = edit(BASE, "\"C1\",\"x\":0", "\"C1\",\"x\":1");
         let m = merge(BASE, &ours, &theirs);
-        assert_eq!(m.conflicts, ["component 2 was deleted on our side and changed on theirs"]);
+        assert_eq!(m.conflicts, ["component 2 (C1) was deleted on our side and changed on theirs"]);
     }
 }

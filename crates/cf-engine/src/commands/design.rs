@@ -45,7 +45,7 @@ cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. T
     example: json!({"sheet": 0, "part": "RES-0603", "at": ["1500mil", "1200mil"], "rotation": 0, "designator": "R1", "value": "1k"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, part: String, at: P, #[serde(default)] rotation: f64, #[serde(default)] mirror: bool, designator: Option<String>, value: Option<String>, #[serde(default)] params: Vec<Param> }
+        struct A { sheet: usize, part: String, at: P, #[serde(default)] rotation: f64, #[serde(default)] mirror: bool, designator: Option<String>, value: Option<String>, #[serde(default)] params: Vec<Param>, unit: Option<u32> }
         let a: A = params("sch.place.part", v)?;
         let part = s.library.get(&a.part).cloned().ok_or_else(|| Error::Refused(format!("no part `{}` in the library (try library.search)", a.part)))?;
         let mut ps = part.params.clone();
@@ -68,10 +68,39 @@ cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. T
         }
         let designator = a.designator.unwrap_or(format!("{}?", part.prefix));
         let placement = Placement { at: a.at.pt(), rotation: a.rotation, mirror: a.mirror };
-        let pins: Vec<Value> = part.symbol.pins.iter().map(|p| json!({"pin": p.number, "name": p.name, "at": placement.apply(p.hot())})).collect();
-        let comp = sch::Component { designator: designator.clone(), part: 1, part_count: 1, placement, symbol: part.symbol, lib_ref: part.id, description: part.description, params: ps, footprints: vec![part.footprint.name], unique_id: String::new() };
+        // A multi-unit part (a dual op-amp) places one unit at a time. Without `unit`, the next
+        // unit of this designator that is not on a sheet yet goes down.
+        let units = part.unit_count();
+        let placed: Vec<u32> = s.project.sch_components().filter(|(_, c)| c.designator == designator && c.lib_ref == part.id).map(|(_, c)| c.part).collect();
+        let unit = match a.unit {
+            Some(u) if (1..=units).contains(&u) => u,
+            Some(u) => return Err(Error::Refused(format!("{} has {units} unit(s), not {u}", part.id))),
+            None if designator.ends_with('?') => {
+                // Unnumbered units pair up the way annotate will pair them.
+                let mut groups: Vec<Vec<u32>> = vec![];
+                for u in &placed {
+                    match groups.iter_mut().find(|g| !g.contains(u) && g.len() < units as usize) {
+                        Some(g) => g.push(*u),
+                        None => groups.push(vec![*u]),
+                    }
+                }
+                groups.iter().find(|g| g.len() < units as usize).and_then(|g| (1..=units).find(|u| !g.contains(u))).unwrap_or(1)
+            }
+            None => match (1..=units).find(|u| !placed.contains(u)) {
+                Some(u) => u,
+                None if designator.ends_with('?') => 1,
+                None => return Err(Error::Refused(format!("all {units} units of {designator} are already placed; give the next part another designator"))),
+            },
+        };
+        if placed.contains(&unit) && !designator.ends_with('?') {
+            return Err(Error::Refused(format!("unit {unit} of {designator} is already placed")));
+        }
+        let symbol = part.unit(unit);
+        let pins: Vec<Value> = symbol.pins.iter().map(|p| json!({"pin": p.number, "name": p.name, "at": placement.apply(p.hot())})).collect();
+        let comp = sch::Component { designator: designator.clone(), part: unit, part_count: units, placement, symbol, lib_ref: part.id, description: part.description, params: ps, footprints: vec![part.footprint.name], unique_id: String::new() };
         let mut out = push_sch(s, a.sheet, sch::Kind::Component(comp))?;
         out["designator"] = json!(designator);
+        out["unit"] = json!(unit);
         out["pins"] = json!(pins);
         Ok(out)
     });

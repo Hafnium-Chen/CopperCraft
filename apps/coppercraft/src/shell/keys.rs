@@ -196,9 +196,10 @@ impl Shell {
                     Err(e) => self.messages.push(format!("edit.copy: {e}")),
                 }
             }
-            "edit.move.move_selection" => {
-                self.opts.plain_move = true;
-                self.messages.push("Move Selection: drag the selection; wires stay where they are (Esc cancels)".into());
+            "edit.move.move_selection" | "edit.move.move" => {
+                let plain = command == "edit.move.move_selection";
+                (self.opts.plain_move, self.opts.carry) = (plain, 1);
+                self.messages.push(if plain { "Move Selection: click the object, move, click to put it down; wires stay where they are (Esc cancels)" } else { "Move: click the object, move, click to put it down; wires follow (Esc cancels)" }.into());
             }
             "edit.paste" => self.paste_tool(),
             "edit.duplicate" => {

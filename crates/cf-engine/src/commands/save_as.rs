@@ -50,6 +50,7 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
         } else if a.path.extension().is_none() {
             std::fs::create_dir_all(&a.path).map_err(|e| Error::Refused(format!("could not make the folder {}: {e}", a.path.display())))?;
         }
+        super::name_from_path(s, &a.path);
         let path = cf_model::file::save(&s.project, &a.path).map_err(|e| Error::Refused(e.to_string()))?;
         let new_dir = path.parent().unwrap_or(Path::new(".")).canonicalize().unwrap_or_else(|_| path.parent().unwrap_or(Path::new(".")).to_path_buf());
         let mut copied = vec![];

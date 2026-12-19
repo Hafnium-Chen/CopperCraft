@@ -275,21 +275,27 @@ pub struct LayerLook {
     pub visible: bool,
 }
 
-/// Altium's default layer colours.
+/// Altium's default layer colours. Copper `n` between top and bottom is Mid-Layer `n`.
 pub fn layer_color(l: pcb::Layer, copper: usize) -> Color32 {
     use pcb::Layer::*;
+    const MID: [u32; 8] = [0xBC8E00, 0x70DBFA, 0x00CC66, 0x9966FF, 0x00FFFF, 0x800080, 0xFF00FF, 0x808000];
+    const PLANE: [u32; 4] = [0x008000, 0x800000, 0x808000, 0x008080];
+    const MECH: [u32; 16] = [
+        0xFF00FF, 0x800080, 0x008000, 0x808000, 0xFF6600, 0x0080FF, 0x00FF80, 0xFFAAFF, 0xB0B000, 0x80FFFF, 0x6699FF, 0xFF9999, 0xCC66FF, 0x99FF66, 0x00CCCC, 0xFFCC66,
+    ];
+    let pick = |t: &[u32], n: u8| rgb(t[(n.max(1) as usize - 1) % t.len()]);
     match l {
         Copper(0) => rgb(0xFF0000),
-        Copper(n) if n as usize + 1 == copper => rgb(0x0000FF),
-        Copper(n) => [rgb(0xBC8E00), rgb(0x70DBFA), rgb(0x00CC66), rgb(0x9966FF)][n as usize % 4],
-        Plane(_) => rgb(0x008000),
+        Copper(n) if n as usize + 1 >= copper => rgb(0x0000FF),
+        Copper(n) => pick(&MID, n),
+        Plane(n) => pick(&PLANE, n + 1),
+        Mechanical(n) => pick(&MECH, n),
         TopOverlay => rgb(0xFFFF00),
         BottomOverlay => rgb(0x808000),
         TopPaste => rgb(0x808080),
         BottomPaste => rgb(0x800000),
         TopSolder => rgb(0x800080),
         BottomSolder => rgb(0xFF00FF),
-        Mechanical(_) => rgb(0xFF00FF),
         KeepOut => rgb(0xFF00FF),
         DrillGuide => rgb(0x800000),
         DrillDrawing => rgb(0xFF002A),
@@ -309,6 +315,58 @@ fn swap_side(l: pcb::Layer, copper: usize) -> pcb::Layer {
         TopSolder => BottomSolder,
         BottomSolder => TopSolder,
         l => l,
+    }
+}
+
+/// Altium's default name for a layer on a board with `copper` copper layers.
+pub fn layer_name(l: pcb::Layer, copper: usize) -> String {
+    use pcb::Layer::*;
+    match l {
+        Copper(0) => "Top Layer".into(),
+        Copper(n) if n as usize + 1 >= copper => "Bottom Layer".into(),
+        Copper(n) => format!("Mid-Layer {n}"),
+        Plane(n) => format!("Internal Plane {}", n + 1),
+        Mechanical(n) => format!("Mechanical {n}"),
+        TopOverlay => "Top Overlay".into(),
+        BottomOverlay => "Bottom Overlay".into(),
+        TopPaste => "Top Paste".into(),
+        BottomPaste => "Bottom Paste".into(),
+        TopSolder => "Top Solder".into(),
+        BottomSolder => "Bottom Solder".into(),
+        KeepOut => "Keep-Out Layer".into(),
+        DrillGuide => "Drill Guide".into(),
+        DrillDrawing => "Drill Drawing".into(),
+        MultiLayer => "Multi-Layer".into(),
+    }
+}
+
+/// The board's layer tabs in Altium's order with their names: copper and planes in stack order
+/// (named as in the stack), Mechanical 1 and every other mechanical layer in `used`, then the
+/// overlays, paste, solder, drill guide, keep-out, drill drawing and multi-layer.
+pub fn board_layers(b: &pcb::Board, used: &[pcb::Layer]) -> Vec<(pcb::Layer, String)> {
+    use pcb::Layer::*;
+    let copper = b.stack.copper_count().max(2);
+    let mut out: Vec<(pcb::Layer, String)> = b
+        .stack
+        .layers
+        .iter()
+        .filter_map(|s| s.layer.filter(|l| matches!(l, Copper(_) | Plane(_))).map(|l| (l, if s.name.trim().is_empty() { layer_name(l, copper) } else { s.name.trim().to_string() })))
+        .collect();
+    if out.is_empty() {
+        out = [Copper(0), Copper(1)].map(|l| (l, layer_name(l, 2))).into();
+    }
+    let mut mech: Vec<u8> = used.iter().filter_map(|l| if let Mechanical(n) = l { Some(*n) } else { None }).chain([1]).collect();
+    mech.sort_unstable();
+    mech.dedup();
+    out.extend(mech.into_iter().map(|n| (Mechanical(n), layer_name(Mechanical(n), copper))));
+    out.extend([TopOverlay, BottomOverlay, TopPaste, BottomPaste, TopSolder, BottomSolder, DrillGuide, KeepOut, DrillDrawing, MultiLayer].map(|l| (l, layer_name(l, copper))));
+    out
+}
+
+impl BoardCache {
+    /// Every layer something on the board is drawn on (after the last [`BoardCache::update`]).
+    pub fn used_layers(&self) -> Vec<pcb::Layer> {
+        self.layers.iter().map(|l| l.0).collect()
     }
 }
 
@@ -483,9 +541,10 @@ fn bounds(k: &pcb::Kind, t: Option<&Tess>) -> cf_model::geom::Rect {
 impl BoardCache {
     /// Rebuild from `b` unless it was built with the same `key` (anything that changes when the
     /// board does, such as the session's edit count).
-    pub fn update(&mut self, key: u64, b: &pcb::Board) {
+    /// Rebuild for `b` unless `key` is the one it was built for; says whether it rebuilt.
+    pub fn update(&mut self, key: u64, b: &pcb::Board) -> bool {
         if self.key == Some(key) {
-            return;
+            return false;
         }
         self.key = Some(key);
         self.prims = primitives(b);
@@ -528,6 +587,7 @@ impl BoardCache {
         if self.outline.tris.is_empty() {
             self.outline.pts.clear();
         }
+        true
     }
 }
 
@@ -1018,6 +1078,23 @@ pub fn footprint_ghost(p: &egui::Painter, xf: &Xf, fp: &pcb::Footprint, pl: &cf_
 mod tests {
     use super::*;
     use cf_model::geom::pt;
+
+    #[test]
+    fn layer_tabs_follow_the_stack_and_the_mechanical_layers_in_use() {
+        use pcb::Layer::*;
+        let sl = |l: pcb::Layer, name: &str| pcb::StackLayer { layer: Some(l), name: name.into(), kind: pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None };
+        let mut b = pcb::Board::default();
+        b.stack.layers = vec![sl(Copper(0), ""), sl(Copper(1), ""), sl(Copper(2), "GND"), sl(Copper(3), "")];
+        let tabs = board_layers(&b, &[Mechanical(13), Copper(0), Mechanical(2), DrillDrawing]);
+        let names: Vec<&str> = tabs.iter().map(|t| t.1.as_str()).collect();
+        assert_eq!(&names[..7], ["Top Layer", "Mid-Layer 1", "GND", "Bottom Layer", "Mechanical 1", "Mechanical 2", "Mechanical 13"]);
+        assert_eq!(names.last(), Some(&"Multi-Layer"));
+        assert_eq!(layer_color(Copper(3), 4), rgb(0x0000FF));
+        assert_ne!(layer_color(Copper(1), 4), layer_color(Copper(2), 4));
+        assert_ne!(layer_color(Mechanical(2), 4), layer_color(Mechanical(13), 4));
+        // A board without a stack still gets top and bottom.
+        assert_eq!(board_layers(&pcb::Board::default(), &[])[..2].iter().map(|t| t.0).collect::<Vec<_>>(), [Copper(0), Copper(1)]);
+    }
 
     #[test]
     fn the_board_cache_culls_to_the_view_and_rebuilds_on_a_new_key() {

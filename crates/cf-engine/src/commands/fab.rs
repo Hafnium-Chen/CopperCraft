@@ -13,58 +13,84 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_FAB_PRESET]
 }
 
-/// One fab's limits at its standard (cheapest) price for a 2-layer board.
+/// One fab's limits at its standard (cheapest) price for a 2-layer, 1 oz board.
 pub struct Preset {
     pub id: &'static str,
     pub fab: &'static str,
     pub title: &'static str,
-    /// Where the numbers come from; check it when ordering, fabs change their limits.
+    /// Where the numbers come from, and when they were last read there. Fabs change their limits.
     pub source: &'static str,
+    pub checked: &'static str,
     pub track: Coord,
     pub space: Coord,
+    /// Smallest drill without a surcharge.
     pub drill: Coord,
+    /// Annular ring of plated pads.
     pub ring: Coord,
+    /// Smallest via without a surcharge: hole and pad diameter.
     pub via_hole: Coord,
+    pub via_diameter: Coord,
     pub silk_width: Coord,
     pub silk_height: Coord,
+    /// Copper to a routed board edge.
     pub edge: Coord,
 }
 
 impl Preset {
-    /// The smallest via pad: the smallest hole plus the annular ring on both sides.
     pub fn via(&self) -> Coord {
-        self.via_hole + 2 * self.ring
+        self.via_diameter
+    }
+
+    /// The ring the smallest via leaves, which fabs allow below the pad ring.
+    pub fn via_ring(&self) -> Coord {
+        (self.via_diameter - self.via_hole) / 2
     }
 }
 
+/// Values as stated on each fab's capability page on the `checked` date.
 pub const PRESETS: &[Preset] = &[
     Preset {
         id: "jlcpcb-2layer",
         fab: "JLCPCB",
         title: "JLCPCB 2-layer, standard",
         source: "https://jlcpcb.com/capabilities/pcb-capabilities",
-        track: 127_000,
-        space: 127_000,
-        drill: 300_000,
-        ring: 130_000,
-        via_hole: 300_000,
+        checked: "2026-12-20",
+        // "1- and 2-layer: 0.10 / 0.10 mm (4 / 4 mil)" at 1 oz.
+        track: 100_000,
+        space: 100_000,
+        // "Preferred Min. Via hole size: 0.2mm"; 0.1 and 0.15 mm holes cost more.
+        drill: 200_000,
+        // PTH annular ring, 2-layer 1 oz: "absolute minimum 0.18 mm".
+        ring: 180_000,
+        // "0.2mm or 0.25mm hole size with via diameter less than 0.45mm, will cost more".
+        via_hole: 200_000,
+        via_diameter: 450_000,
+        // Legend: "Minimum Line Width >=0.15mm", "Minimum text height 40 mil (1.0mm)".
         silk_width: 150_000,
         silk_height: 1_000_000,
-        edge: 300_000,
+        // "Copper clearance from routed board edges: >=0.2 mm".
+        edge: 200_000,
     },
     Preset {
         id: "pcbway-2layer",
         fab: "PCBWay",
         title: "PCBWay 2-layer, standard",
         source: "https://www.pcbway.com/capabilities.html",
-        track: 152_400,
-        space: 152_400,
-        drill: 300_000,
+        checked: "2026-12-20",
+        // "Min Trace 0.1mm/4mil", "Min Spacing ... 4mil(0.1mm)".
+        track: 100_000,
+        space: 100_000,
+        // "Min drill size is 0.15mm ... smaller than 0.2mm will be subject to extra charges".
+        drill: 200_000,
+        // "Min Width of Annular Ring 0.15mm(6mil)", vias included.
         ring: 150_000,
-        via_hole: 300_000,
+        via_hole: 200_000,
+        via_diameter: 500_000,
+        // "Minimum Character Width(Legend) 0.15mm", "Minimum Character Height (Legend) 0.8mm".
         silk_width: 150_000,
         silk_height: 800_000,
-        edge: 300_000,
+        // "Line to board edge distance, CNC milling 0.25mm" (0.20 mm is their limit column).
+        edge: 250_000,
     },
 ];
 
@@ -83,6 +109,27 @@ fn wide_rule(rules: &mut Vec<Rule>, kind: RuleKind) -> &mut Rule {
             rules.len() - 1
         }
     };
+    &mut rules[i]
+}
+
+/// The rule called `name` scoped to `scope`, made the highest priority of its kind (added if missing).
+fn top_rule<'a>(rules: &'a mut Vec<Rule>, kind: RuleKind, name: &str, scope: &str) -> &'a mut Rule {
+    let i = match rules.iter().position(|r| r.kind() == kind && r.name() == name) {
+        Some(i) => i,
+        None => {
+            let mut r = Rule::new(kind.clone(), name, 1);
+            r.set_scope1(scope);
+            rules.push(r);
+            rules.len() - 1
+        }
+    };
+    let top = rules.iter().enumerate().filter(|(j, r)| *j != i && r.kind() == kind).map(|(_, r)| r.priority()).min().unwrap_or(2);
+    if rules[i].priority() >= top {
+        for r in rules.iter_mut().filter(|r| r.kind() == kind) {
+            r.set_priority(r.priority() + 1);
+        }
+        rules[i].set_priority(top);
+    }
     &mut rules[i]
 }
 
@@ -111,6 +158,10 @@ fn apply(rules: &mut Vec<Rule>, p: &Preset) {
     }
     let r = wide_rule(rules, RuleKind::MinimumAnnularRing);
     r.set("MINIMUMRING", len(p.ring));
+    if p.via_ring() < p.ring {
+        let r = top_rule(rules, RuleKind::MinimumAnnularRing, "MinimumAnnularRing_Vias", "IsVia");
+        r.set("MINIMUMRING", len(p.via_ring()));
+    }
     let r = wide_rule(rules, RuleKind::RoutingVias);
     r.set("MINWIDTH", len(p.via()));
     r.set("MINHOLEWIDTH", len(p.via_hole));
@@ -138,9 +189,9 @@ cmd!(PCB_FAB_PRESET, "pcb.fab.preset", "Fab Capabilities", "Set the design rules
         apply(&mut b.rules, p);
         b.fab.get_or_insert_with(Default::default).preset = p.id.into();
         Ok(json!({
-            "preset": p.id, "fab": p.title, "source": p.source,
+            "preset": p.id, "fab": p.title, "source": p.source, "checked": p.checked,
             "limits": {"track": mm_s(p.track), "space": mm_s(p.space), "drill": mm_s(p.drill), "annular_ring": mm_s(p.ring),
-                "via": mm_s(p.via()), "via_hole": mm_s(p.via_hole), "silk_width": mm_s(p.silk_width), "silk_text_height": mm_s(p.silk_height), "board_edge": mm_s(p.edge)},
+                "via": mm_s(p.via()), "via_ring": mm_s(p.via_ring()), "via_hole": mm_s(p.via_hole), "silk_width": mm_s(p.silk_width), "silk_text_height": mm_s(p.silk_height), "board_edge": mm_s(p.edge)},
         }))
     });
 
@@ -198,13 +249,18 @@ mod tests {
         assert_eq!(r["preset"], "jlcpcb-2layer");
         let rules = &s.project.boards[0].rules;
         let get = |k: &str, key: &str| rules.iter().find(|r| r.kind().to_string() == k && r.scope1().eq_ignore_ascii_case("all")).and_then(|r| r.length(key)).map(|l| l.0);
-        assert_eq!(get("Clearance", "GAP"), Some(127_000));
-        assert_eq!(get("HoleSize", "MINLIMIT"), Some(300_000));
-        assert_eq!(get("RoutingVias", "MINWIDTH"), Some(560_000));
+        assert_eq!(get("Clearance", "GAP"), Some(100_000));
+        assert_eq!(get("HoleSize", "MINLIMIT"), Some(200_000));
+        assert_eq!(get("RoutingVias", "MINWIDTH"), Some(450_000));
+        assert_eq!(get("MinimumAnnularRing", "MINIMUMRING"), Some(180_000));
+        // Vias get their own smaller ring, ahead of the board-wide one.
+        let rings = cf_model::rules::of_kind(rules, &cf_model::pcb::RuleKind::MinimumAnnularRing);
+        assert_eq!((rings[0].scope1(), rings[0].length("MINIMUMRING").map(|l| l.0)), ("IsVia", Some(125_000)));
+        assert_eq!(r["checked"], "2026-12-20");
         let check = |s: &mut Session| s.run("design.check", json!({})).unwrap();
         assert_eq!(check(&mut s)["fab"], "manufacturable at JLCPCB (JLCPCB 2-layer, standard)");
         // A thin track and tiny text are named.
-        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["2mm", "2mm"], ["10mm", "2mm"]], "width": "0.1mm"})).unwrap();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["2mm", "2mm"], ["10mm", "2mm"]], "width": "0.08mm"})).unwrap();
         s.run("pcb.place.text", json!({"board": 0, "at": ["2mm", "10mm"], "text": "TINY", "height": "0.6mm"})).unwrap();
         let c = check(&mut s);
         let fab = c["checks"].as_array().unwrap().iter().find(|c| c["name"] == "fab").unwrap().clone();

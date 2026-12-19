@@ -71,3 +71,26 @@ fn history_lists_changes_and_undo_takes_steps() {
     s.run("edit.undo", json!({"steps": 3})).unwrap();
     assert_eq!(s.run("edit.undo", json!({})).unwrap()["undone"], json!([]));
 }
+
+/// An Untitled project takes its name from the file, or the folder, it is first saved to; a named one keeps its name.
+#[test]
+fn untitled_project_is_named_by_its_first_save() {
+    let dir = temp("untitled");
+    let mut s = Session::default();
+    assert_eq!(s.project.name, "Untitled");
+    s.run("project.save", json!({"path": dir.join("a").join("rt.ccprj")})).unwrap();
+    assert_eq!(s.project.name, "rt");
+    assert!(std::fs::read_to_string(dir.join("a").join("rt.ccprj")).unwrap().contains("\"rt\""));
+    s.run("project.save_as", json!({"path": dir.join("b").join("other.ccprj")})).unwrap();
+    assert_eq!(s.project.name, "rt");
+
+    let mut s = Session::default();
+    let r = s.run("project.save", json!({"path": dir.join("Blinky")})).unwrap();
+    assert_eq!(s.project.name, "Blinky");
+    assert!(r["path"].as_str().unwrap().ends_with("Blinky.ccprj"), "{r}");
+
+    let mut s = Session::default();
+    s.run("project.save_as", json!({"path": dir.join("c").join("fresh.ccprj")})).unwrap();
+    assert_eq!(s.project.name, "fresh");
+    std::fs::remove_dir_all(&dir).ok();
+}

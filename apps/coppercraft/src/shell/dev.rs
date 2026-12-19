@@ -5,7 +5,7 @@
 //! `@x,y` moves the cursor only (for previews), `k:Esc` presses a key, `drag:x,y>x,y` drags with
 //! the select tool and `hold:x,y>x,y` stops before the release (to show the live drag), `c:x,y`
 //! Ctrl+clicks (net highlight), `view:x,y,zoom` centres the view (zoom in px per mil) and
-//! `cmd:<id>` runs a menu command by id, `part:<id>` picks a part as the Components panel does, `doc:N` switches tab, `net:<name>` names the power port or net label being placed (its dropdown), `value:<text>` sets the selected component's Value as its Properties field does, `save:<path>` saves the project there, `eco:validate`, `eco:execute` and `eco:close` press the change order's buttons. `COPPERCRAFT_WIZARD=params.json` opens Design > Make Part
+//! `shift:on` / `shift:off` holds Shift for the clicks after it, `cmd:<id>` runs a menu command by id, `part:<id>` picks a part as the Components panel does, `doc:N` switches tab, `net:<name>` names the power port or net label being placed (its dropdown), `value:<text>` sets the selected component's Value as its Properties field does, `save:<path>` saves the project there, `eco:validate`, `eco:execute` and `eco:close` press the change order's buttons. `COPPERCRAFT_WIZARD=params.json` opens Design > Make Part
 //! filled from library.create_part params (an array makes them in turn) and the click
 //! `wizard:create` presses Create. `COPPERCRAFT_FPS=N` opens the first board, pans and zooms it
 //! for N frames, prints frame and canvas times (ms: mean, p50, p95, max) to stderr and exits.
@@ -22,6 +22,8 @@ pub struct Dev {
     clicks: Vec<String>,
     /// A cursor the clicks set, used when the real pointer is not over the canvas.
     pub cursor: Option<Point>,
+    /// Holds Shift for the clicks that follow (`shift:on`, `shift:off`).
+    pub shift: bool,
     pub frame: u32,
     pub fps: Option<Fps>,
 }
@@ -51,7 +53,7 @@ impl Dev {
         let keys = std::env::var("COPPERCRAFT_KEYS").map(|k| k.split(',').map(str::to_string).collect()).unwrap_or_default();
         let clicks = std::env::var("COPPERCRAFT_CLICKS").map(|k| k.split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
         let fps = std::env::var("COPPERCRAFT_FPS").ok().and_then(|n| n.parse().ok()).map(|n: u32| Fps { left: n, total: n, last: None, base: None, frames: vec![], canvas: vec![] });
-        Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, clicks, cursor: None, frame: 0, fps }
+        Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, clicks, cursor: None, shift: false, frame: 0, fps }
     }
 }
 
@@ -65,7 +67,9 @@ impl Shell {
         };
         for c in std::mem::take(&mut self.dev.clicks) {
             let at = self.dev.cursor.unwrap_or_default();
-            if c == "wizard:create" {
+            if let Some(v) = c.strip_prefix("shift:") {
+                self.dev.shift = v.trim() == "on";
+            } else if c == "wizard:create" {
                 self.wizard_create();
             } else if let Some(k) = c.strip_prefix("k:") {
                 if let Some(cmd) = self.keys.press_text(k, self.context()) {

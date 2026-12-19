@@ -33,8 +33,8 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    A new board starts with starter rules for common low-cost fabs (0.15 mm clearance, tracks 0.15 to 3 mm,
    vias 0.6 mm with a 0.3 mm hole, holes 0.2 to 6.3 mm). `rules.list {}` shows them; `rules.reset {"preset": "altium"}`
    swaps in Altium's own defaults. Once you know the fab, `pcb.fab.preset {"board": 0, "preset": "jlcpcb-2layer"}`
-   (or `pcbway-2layer`) sets the rules to that fab's minimums (track, space, drill, annular ring, via, board edge) and
-   records the choice; design.check then reports `fab`: "manufacturable at JLCPCB" or lists what fails, including silk
+   (or `pcbway-2layer`) sets the rules to that fab's minimums at its standard price (track, space, drill, annular ring, via, board edge;
+   values from the fab's capability page, with the date they were checked in the result) and records the choice; design.check then reports `fab`: "manufacturable at JLCPCB" or lists what fails, including silk
    lines and text too thin or small to print. Change a rule by name, or add a scoped one that wins over the default:
    `rules.set {"name": "Width", "values": {"MAXLIMIT": "1mm"}}`,
    `rules.set {"name": "Power", "kind": "Clearance", "scope1": "InNetClass('Power')", "scope2": "All", "values": {"GAP": "0.3mm"}}`.
@@ -63,7 +63,10 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    (non-plated, in the NPTH drill file; `"plated": true, "net": "GND"` for a grounded one).
    Silkscreen text: `pcb.place.text {"board": 0, "at": [...], "text": "REV A", "height": "1mm"}` (`"layer": "bottom_silk"`
    is mirrored so it reads from below, and `at` is still its lower left corner as seen from the top; the stroke defaults to 15% of the height and at least 0.15 mm, which fabs print; `"top"`/`"bottom"` put it in copper); `pcb.set_text {"board": 0, "id": .., "text": ..}`.
-   Move a designator off a pad or another label: `pcb.text.move {"board": 0, "designator": "J1", "at": ["11.5mm", "5mm"]}`.
+   After placing, `pcb.designators.tidy {"board": 0}` moves every designator to the first clear spot beside its part (above,
+   then right, below, left), off other parts' courtyards and pads, other designators and the edge; `no_room` lists any it
+   could not place. design.check warns (`designators`) when one overlaps another part's courtyard or pads.
+   Move one by hand: `pcb.text.move {"board": 0, "designator": "J1", "at": ["11.5mm", "5mm"]}`.
    Put a placed part on the bottom side (mirrored, pads on bottom copper, silk on the bottom overlay) with
    `pcb.flip {"items": [{"in": "board", "board": 0, "id": 40}]}`; run it again to bring it back to the top.
    `pcb.place.fill` draws a copper rectangle; `pcb.place.keepout {"board": 0, "a": .., "b": ..}` marks an area copper must

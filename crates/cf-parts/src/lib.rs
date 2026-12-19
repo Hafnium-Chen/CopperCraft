@@ -308,26 +308,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn search_covers_prefix_footprint_and_value() {
+        let lib = Library::default();
+        let ids = |q: &str| lib.parts.iter().filter(|p| p.matches(q)).map(|p| p.id.clone()).collect::<Vec<_>>();
+        let r = ids("R");
+        assert!(!r.is_empty() && r.iter().all(|id| lib.get(id).unwrap().prefix == "R"), "R finds resistors only: {r:?}");
+        assert!(ids("0603").iter().any(|id| id == "RES-0603"), "footprint size finds the part");
+        assert!(ids("10k").iter().any(|id| id.starts_with("RES-")), "a value finds the part");
+        assert!(ids("res 0603").contains(&"RES-0603".to_string()));
+        assert!(ids("nosuchpart").is_empty());
+    }
+
+    /// Every pin of every unit.
+    fn all_pins(p: &Part) -> Vec<cf_model::sch::Pin> {
+        if p.units.is_empty() { p.symbol.pins.clone() } else { p.units.iter().flat_map(|u| u.pins.clone()).collect() }
+    }
+
+    #[test]
     fn builtins_round_trip_and_line_up() {
         let lib = Library::default();
         for p in &lib.parts {
             assert_eq!(&Part::parse(&p.to_text()).unwrap(), p, "{}", p.id);
             // Every pin's connection point is on the 100 mil grid, so wires snap to it.
-            for pin in &p.symbol.pins {
+            for pin in all_pins(p) {
                 let h = pin.hot();
                 assert!(h.x % mil(100.0) == 0 && h.y % mil(100.0) == 0, "{} pin {} at {h:?}", p.id, pin.number);
             }
             // Every symbol pin has at least one pad of the same name (shield and USB-C A/B
             // duplicates share a name), and every pad belongs to a pin.
             let pads: Vec<&Pad> = p.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(pad) = &i.kind { Some(pad) } else { None }).collect();
-            for pin in &p.symbol.pins {
+            for pin in all_pins(p) {
                 assert!(pads.iter().any(|pad| pad.name == pin.number), "{} pin {}", p.id, pin.number);
             }
             for pad in pads.iter().filter(|pad| !pad.name.is_empty()) {
-                assert!(p.symbol.pins.iter().any(|pin| pin.number == pad.name), "{} pad {}", p.id, pad.name);
+                assert!(all_pins(p).iter().any(|pin| pin.number == pad.name), "{} pad {}", p.id, pad.name);
             }
             let mut seen = std::collections::HashSet::new();
-            assert!(p.symbol.pins.iter().all(|pin| seen.insert(&pin.number)), "{} duplicate pin number", p.id);
+            assert!(all_pins(p).iter().all(|pin| seen.insert(&pin.number)), "{} duplicate pin number", p.id);
             // Pads keep 0.1 mm apart.
             for (i, a) in pads.iter().enumerate() {
                 for b in pads[i + 1..].iter().filter(|b| a.name.is_empty() || a.name != b.name) {
@@ -480,12 +497,12 @@ mod tests {
         // Power packages.
         close("SOT-223", "1", (-3.15, 2.3, 2.0, 1.5));
         close("SOT-223", "3", (-3.15, -2.3, 2.0, 1.5));
-        assert_eq!(pads("SOT-223").iter().filter(|p| p.0 == "2").map(|p| (p.1, p.4)).last(), Some((3.15, 3.8)));
+        assert_eq!(pads("SOT-223").iter().filter(|p| p.0 == "2").map(|p| (p.1, p.4)).next_back(), Some((3.15, 3.8)));
         close("SOT-89", "1", (-1.95, 1.5, 1.3, 0.9));
         close("SOT-89", "3", (-1.95, -1.5, 1.3, 0.9));
         close("TO-252", "1", (-5.04, 2.28, 2.2, 1.2));
         close("TO-252", "3", (-5.04, -2.28, 2.2, 1.2));
-        assert_eq!(pads("TO-252").iter().filter(|p| p.0 == "2").map(|p| (p.1, p.4)).last(), Some((1.26, 5.8)));
+        assert_eq!(pads("TO-252").iter().filter(|p| p.0 == "2").map(|p| (p.1, p.4)).next_back(), Some((1.26, 5.8)));
         close("SOT-363", "1", (-0.8375, 0.65, 1.025, 0.35));
         close("SOT-363", "6", (0.8375, 0.65, 1.025, 0.35));
         close("MSOP-8", "1", (-2.1125, 0.975, 1.625, 0.4));
@@ -585,17 +602,19 @@ mod tests {
     #[test]
     fn symbol_labels_do_not_overlap() {
         type Box_ = (f64, f64, f64, f64);
+        type Labels = Vec<(String, Box_, u32)>;
         let hit = |a: &Box_, b: &Box_| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
-        for p in &Library::default().parts {
-            let (mut numbers, mut names): (Vec<(String, Box_, u32)>, Vec<(String, Box_, u32)>) = (vec![], vec![]);
-            for pin in &p.symbol.pins {
+        let lib = Library::default();
+        for (p, sym) in lib.parts.iter().flat_map(|p| if p.units.is_empty() { vec![(p, &p.symbol)] } else { p.units.iter().map(|u| (p, u)).collect() }) {
+            let (mut numbers, mut names): (Labels, Labels) = (vec![], vec![]);
+            for pin in &sym.pins {
                 let (body, hot) = (pin.at, pin.hot());
                 let mm = |c: Coord| c as f64 / 1e6;
                 // Pin numbers: flat text 1.524 mm high centred above the middle of the pin (as cf-mcp draws it).
                 let (mx, my) = (mm((body.x + hot.x) / 2), mm((body.y + hot.y) / 2));
                 let w = pin.number.chars().count() as f64 * 0.6 * 1.524;
                 numbers.push((pin.number.clone(), (mx - w / 2.0, my + 0.254, mx + w / 2.0, my + 0.254 + 1.524), pin.part));
-                if let Some(l) = cf_model::sch::pin_label(&p.symbol, pin, &Default::default()) {
+                if let Some(l) = cf_model::sch::pin_label(sym, pin, &Default::default()) {
                     let len = l.text.chars().count() as f64 * 0.6 * 1.27;
                     let (x, y) = (mm(l.at.x), mm(l.at.y));
                     let up = l.anchor.0 == 0.0;

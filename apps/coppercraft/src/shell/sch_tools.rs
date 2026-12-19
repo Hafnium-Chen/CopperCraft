@@ -220,6 +220,16 @@ impl Shell {
     /// Canvas input and preview while one of these tools is active. Returns false when none is,
     /// so the normal tools run instead.
     pub(super) fn sch_tool_frame(&mut self, resp: &egui::Response, p: &egui::Painter, xf: view::Xf) -> bool {
+        // A part dragged from the Components panel and let go over the canvas goes down where it lands.
+        if let Some(drag) = resp.dnd_release_payload::<super::panels::PartDrag>()
+            && let Some(at) = resp.hover_pos().or(resp.interact_pointer_pos())
+        {
+            if !matches!(&self.tool, super::tools::Tool::PlacePart { part, .. } if *part == drag.0) {
+                self.pick_part(drag.0.clone());
+            }
+            let tol = (8.0 / xf.zoom * view::NM_PER_MIL) as cf_model::geom::Coord;
+            self.tool_click(xf.world(at), super::tools::Click::Left, tol);
+        }
         if self.st.tool.is_none() {
             return false;
         }

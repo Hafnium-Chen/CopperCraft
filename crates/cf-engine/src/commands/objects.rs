@@ -366,4 +366,15 @@ mod tests {
         let f = s.run("edit.find_similar", json!({"item": {"in": "sheet", "sheet": 0, "id": r["id"]}, "same": ["kind", "lib_ref"], "select": false})).unwrap();
         assert_eq!(f["count"], 3);
     }
+
+    #[test]
+    fn a_value_given_when_placing_shows_in_the_bom() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "4k7"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        let b = s.run("reports.bill_of_materials", json!({})).unwrap();
+        assert!(b["rows"][0].as_array().unwrap().iter().any(|c| c == "4k7"), "{b}");
+    }
 }

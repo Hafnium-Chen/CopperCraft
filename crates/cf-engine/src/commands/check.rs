@@ -86,6 +86,19 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
         out.push(ErcViolation { kind: "duplicate_designator", severity: "error", message: format!("{} components are all called {d}", items.len()), fix: format!("rename all but one with sch.set_param {{\"name\": \"Designator\"}}, or set them to {}? and run sch.tools.annotate", d.trim_end_matches(|c: char| c.is_ascii_digit())), at: None, items });
     }
 
+    // Units of a multi-unit part that are not on any sheet: their pins float.
+    let mut units: BTreeMap<String, (u32, Vec<u32>, Point)> = BTreeMap::new();
+    for (_, c) in p.sch_components().filter(|(_, c)| c.part_count > 1 && !c.designator.ends_with('?')) {
+        let e = units.entry(c.designator.clone()).or_insert((c.part_count, vec![], c.placement.at));
+        e.1.push(c.part);
+    }
+    for (d, (count, placed, at)) in units {
+        let missing: Vec<String> = (1..=count).filter(|u| !placed.contains(u)).map(|u| format!("{d}{}", (b'A' + (u - 1) as u8) as char)).collect();
+        if !missing.is_empty() {
+            out.push(ErcViolation { kind: "missing_unit", severity: "warning", message: format!("{} not placed (the other units of {d} are)", missing.join(", ")), fix: format!("place the unit with sch.place.part {{\"part\": ..., \"designator\": \"{d}\"}}, or ignore it if the unit is deliberately unused"), at: Some(at), items: vec![] });
+        }
+    }
+
     // Pins on no net, and nets with one pin.
     for ((d, n), pi) in &pins {
         if d.ends_with('?') || waived(pi) || netlist.net_of(d, n).is_some() {
@@ -170,7 +183,7 @@ cmd!(SCH_NO_ERC, "sch.place.no_erc", "Generic No ERC", "Mark a pin as deliberate
 // ---- design.check
 
 /// The board outline as one closed ring of points.
-fn outline_ring(b: &pcb::Board) -> Vec<Point> {
+pub(super) fn outline_ring(b: &pcb::Board) -> Vec<Point> {
     let mut ring = vec![];
     for e in &b.outline {
         match e {
@@ -317,6 +330,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         let unverified_parts: Vec<Value> = by_part.into_iter().map(|(id, (status, ds))| json!(format!("{} ({id}) is {}: check its pins and footprint against the manufacturer datasheet",
             ds.join(", "), if status == "reference-checked" { "reference-checked only (compared with KiCad's library, not the datasheet)" } else { "unverified" }))).collect();
         checks.push(check("unverified_parts", false, unverified_parts, "read the datasheet, then library.verify {part, by, notes} on a project part (library.create_part makes one from a built-in); parts with no datasheet URL need `datasheet` first"));
+        checks.push(check("designators", false, super::designators::crowded(b), "pcb.designators.tidy {} moves each designator to a clear spot beside its part, or pcb.text.move one by hand"));
         checks.push(check("edge_connectors", false, edge_connectors(b), "pcb.component.place the connector so the front of its body (its courtyard) meets the board outline; rotate it so the mouth faces out"));
         checks.push(check("unverified_footprints", false, unverified, "compare the land pattern with the manufacturer datasheet"));
         if b.components.is_empty() {
@@ -351,7 +365,9 @@ mod tests {
         let mut s = Session::default();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
-        let second = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "1000mil"], "designator": "R1"})).unwrap()["id"].clone();
+        let second = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "1000mil"], "designator": "R2"})).unwrap()["id"].clone();
+        // Placing a second R1 is refused, so make the duplicate by renaming.
+        s.run("sch.set_param", json!({"sheet": 0, "id": second, "name": "Designator", "value": "R1"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "CAP-0603", "at": ["1000mil", "2000mil"]})).unwrap();
         s.run("sch.place.power_port", json!({"sheet": 0, "at": ["1300mil", "2000mil"], "net": "VCC"})).unwrap();
         let v = s.run("sch.erc", json!({})).unwrap();
@@ -401,6 +417,8 @@ mod tests {
         let r = s.run("design.check", json!({"board": 0})).unwrap();
         assert_eq!(r["ready"], true, "{r:#}");
         assert_eq!(r["fab"], "manufacturable at JLCPCB (JLCPCB 2-layer, standard)", "{r:#}");
+        let crowded = r["checks"].as_array().unwrap().iter().find(|c| c["name"] == "designators").unwrap();
+        assert_eq!(crowded["count"], 0, "{crowded}");
         let dir = std::env::temp_dir().join(format!("cf-usb-led-{}", std::process::id()));
         s.run("outjob.run", json!({"board": 0, "dir": dir.to_string_lossy()})).unwrap();
         let files: Vec<std::path::PathBuf> = walk(&dir);

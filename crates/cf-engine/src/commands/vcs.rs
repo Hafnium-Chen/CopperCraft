@@ -1,5 +1,6 @@
-//! Revisions: the project folder is a git repository (no `git` program needed). Commit saves
-//! first, so a revision is always what is on disk; diff compares objects, not lines.
+//! Revisions: the project folder is a git repository (no `git` program needed, except for push
+//! and pull to a remote). Commit saves first, so a revision is always what is on disk; diff
+//! compares objects, not lines.
 
 use crate::{Command, Error, Result, Session, params};
 use cf_model::Project;
@@ -8,7 +9,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&VCS_INIT, &VCS_STATUS, &VCS_COMMIT, &VCS_LOG, &VCS_DIFF, &VCS_DISCARD, &VCS_TAG]
+    vec![&VCS_INIT, &VCS_STATUS, &VCS_COMMIT, &VCS_LOG, &VCS_DIFF, &VCS_DISCARD, &VCS_TAG, &VCS_REMOTE_SET, &VCS_PUSH, &VCS_PULL]
 }
 
 fn refused(e: impl std::fmt::Display) -> Error {
@@ -134,4 +135,43 @@ cmd!(VCS_TAG, "vcs.tag", "Tag Revision", "Give the last revision (or `rev`) a na
         let a: A = params("vcs.tag", v)?;
         let id = repo(s)?.tag(&a.name, a.rev.as_deref()).map_err(refused)?;
         Ok(json!({"name": a.name, "id": id}))
+    });
+
+cmd!(VCS_REMOTE_SET, "vcs.remote.set", "Set Remote", "Say where the shared copy of the project lives, so vcs.push and vcs.pull can exchange revisions with it: an SSH address (git@server:team/board.git), an https address, or a folder. An empty `url` removes it; no `url` just shows the current one. Logins come from your SSH agent or git's credential helper; Coppercraft never asks for a password.", edits: false,
+    example: json!({"url": "git@git.example.com:team/led-board.git"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { url: Option<String> }
+        let a: A = params("vcs.remote.set", v)?;
+        let r = repo(s)?;
+        let url = match a.url {
+            Some(u) => r.set_remote(&u).map_err(refused)?,
+            None => r.remote_url(),
+        };
+        Ok(json!({"remote": cf_vcs::REMOTE, "url": url}))
+    });
+
+cmd!(VCS_PUSH, "vcs.push", "Push", "Send this branch's revisions to the remote (vcs.remote.set) so others can pull them. Only committed revisions go; `uncommitted` counts the changed files that stay here until vcs.commit. Refused, with the fix, when the remote has revisions you have not pulled yet.", edits: false,
+    example: json!({}),
+    run: |s, _| {
+        let p = repo(s)?.push().map_err(refused)?;
+        Ok(serde_json::to_value(p).unwrap_or_default())
+    });
+
+cmd!(VCS_PULL, "vcs.pull", "Pull", "Fetch the remote's new revisions and merge them into yours. Schematics and boards merge object by object, so edits to different parts, tracks or wires never conflict. When the same object was changed on both sides nothing changes and `conflicts` lists each one per file; pull again with `prefer`: \"ours\" or \"theirs\" to settle them all that way. Needs every change committed first. The project is reopened after a merge.", edits: false,
+    example: json!({}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { prefer: Option<String> }
+        let a: A = params("vcs.pull", v)?;
+        if s.dirty {
+            return Err(Error::Refused("there are unsaved edits; commit them first (vcs.commit), or discard them, then pull".into()));
+        }
+        let (r, file) = (repo(s)?, project_file(s)?);
+        let p = r.pull(a.prefer.as_deref()).map_err(refused)?;
+        if !p.files.is_empty() {
+            let project = cf_model::file::open(&file).map_err(|e| refused(format!("pulled, but the merged project does not open: {e}")))?;
+            s.replace(project, Some(file));
+        }
+        Ok(serde_json::to_value(p).unwrap_or_default())
     });

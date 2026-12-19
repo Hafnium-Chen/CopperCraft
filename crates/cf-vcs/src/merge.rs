@@ -164,6 +164,11 @@ pub fn merge_prefer(base: &str, ours: &str, theirs: &str, prefer: Option<&str>) 
                 text.push('\n');
                 continue;
             }
+            if let Some(p) = prefer {
+                text.push_str(if p == "theirs" { y } else { x });
+                text.push('\n');
+                continue;
+            }
             conflict(&k, la, lb, &mut text, &mut conflicts);
             continue;
         } else if let Some(p) = prefer {

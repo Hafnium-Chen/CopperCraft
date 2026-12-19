@@ -3,52 +3,19 @@
 //! and were compared with KiCad's stock footprints; none of these parts is marked verified.
 
 use super::generate::{Items, Side, ic_symbol, label, line, part};
-use super::{LINE, Part, mms, pin, smd, two_pin_symbol};
+use super::{LINE, Part, mms, smd, two_pin_symbol};
 use cf_model::Param;
-use cf_model::geom::mil;
-use cf_model::sch::{PinType, Shape, Symbol};
+use cf_model::sch::{Shape, Symbol};
 
-fn unit_pin(number: &str, name: &str, at: (f64, f64), angle: f64, len: f64, ty: PinType, unit: u32) -> cf_model::sch::Pin {
-    let mut p = pin(number, name, super::mils(at.0, at.1), angle, mil(len));
-    p.electrical = ty;
-    p.part = unit;
-    p
-}
-
-/// A dual op-amp in SOIC-8 with three units: A (pins 1, 2, 3), B (pins 7, 6, 5) and the supply
-/// pins (8, 4). Symbol shapes are shared by all units, so every unit is drawn as the same triangle;
-/// each unit's own pins sit in the same places. Units are numbered from 1 in `Pin::part`.
+/// LM358 (TI, SOIC-8): the generic dual op-amp units from [`crate::multi`] with the LM358 pinout.
 pub fn lm358() -> Part {
-    let amp = |inv: &str, non: &str, out: &str, unit: u32| {
-        vec![
-            unit_pin(inv, "IN-", (-200.0, 100.0), 180.0, 200.0, PinType::Input, unit),
-            unit_pin(non, "IN+", (-200.0, -100.0), 180.0, 200.0, PinType::Input, unit),
-            unit_pin(out, "OUT", (200.0, 0.0), 0.0, 200.0, PinType::Output, unit),
-        ]
-    };
-    let mut pins = amp("2", "3", "1", 1);
-    pins.extend(amp("6", "5", "7", 2));
-    pins.push(unit_pin("8", "V+", (0.0, 100.0), 90.0, 100.0, PinType::Power, 3));
-    pins.push(unit_pin("4", "V-", (0.0, -100.0), 270.0, 100.0, PinType::Power, 3));
-    let mut symbol = Symbol {
-        pins,
-        shapes: vec![
-            Shape::Polygon { points: vec![super::mils(-200.0, 200.0), super::mils(-200.0, -200.0), super::mils(200.0, 0.0)], width: LINE, filled: false },
-            line((-170.0, 100.0), (-130.0, 100.0)),
-            line((-170.0, -100.0), (-130.0, -100.0)),
-            line((-150.0, -80.0), (-150.0, -120.0)),
-        ],
-    };
-    label(&mut symbol, 220.0);
-    let mut p = part("LM358DR", "U", "Dual operational amplifier, 3 to 32 V single supply, SOIC-8. Units: A (1, 2, 3), B (5, 6, 7), supply (4, 8)", "LM358", symbol, super::generate::soic(8, 1.27));
+    let mut p = crate::multi::dual_opamp();
+    p.id = "LM358DR".into();
+    p.description = "LM358 dual operational amplifier, 3 to 32 V single supply, SOIC-8. Units: A (1, 2, 3 and supply 8, 4), B (5, 6, 7)".into();
     p.mpn = "LM358DR".into();
     p.manufacturer = "Texas Instruments".into();
+    p.params.push(Param { name: "Value".into(), value: "LM358".into() });
     p
-}
-
-/// Number of units of a symbol (1 for single-part symbols).
-pub fn unit_count(symbol: &Symbol) -> u32 {
-    symbol.pins.iter().map(|p| p.part).max().unwrap_or(1).max(1)
 }
 
 fn crystal2_symbol() -> Symbol {

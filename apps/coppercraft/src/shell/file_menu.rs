@@ -13,6 +13,8 @@ pub struct State {
     history: bool,
     /// Help > Getting Started is open.
     pub guide: bool,
+    /// Storage Manager > Remote (shell/remote.rs).
+    pub remote: super::remote::State,
     /// The recent list the Recent Projects menus were last built from.
     menu_built_from: Option<Vec<PathBuf>>,
 }
