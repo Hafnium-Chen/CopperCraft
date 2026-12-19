@@ -1,0 +1,13 @@
+[package]
+name = "cf-altium"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lossless reader and writer for Altium SchDoc, SchLib, PcbDoc and PcbLib files"
+
+[dependencies]
+cfb = "0.10"
+thiserror.workspace = true
+
+[lints]
+workspace = true

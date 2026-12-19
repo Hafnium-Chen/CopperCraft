@@ -1,4 +1,4 @@
-//! Copperforge's own tool icons, painted in code on a 16 x 16 grid. Same meaning and position as
+//! Coppercraft's own tool icons, painted in code on a 16 x 16 grid. Same meaning and position as
 //! the Altium tools they stand for, our own drawing.
 
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};

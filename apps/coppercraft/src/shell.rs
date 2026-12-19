@@ -88,7 +88,7 @@ impl Shell {
         Self {
             docs: vec![Doc::new("Sheet1.SchDoc", DocKind::Schematic), Doc::new("PCB1.PcbDoc", DocKind::Pcb)],
             active: 0,
-            messages: vec!["Copperforge started".into()],
+            messages: vec!["Coppercraft started".into()],
             layers: default_layers(),
             active_layer: 0,
             units_mm: false,
@@ -167,8 +167,8 @@ impl Shell {
                 ui.menu_button(title, |ui| show_entries(ui, &menu.children, &mut chosen, &|c, p| keys.column(c, context, p)));
             }
         });
-        // Dev: COPPERFORGE_MENU=Place pins that menu open for screenshots.
-        if let Some(menu) = std::env::var("COPPERFORGE_MENU").ok().and_then(|m| self.menus().iter().find(|n| n.label == m)) {
+        // Dev: COPPERCRAFT_MENU=Place pins that menu open for screenshots.
+        if let Some(menu) = std::env::var("COPPERCRAFT_MENU").ok().and_then(|m| self.menus().iter().find(|n| n.label == m)) {
             egui::Area::new(egui::Id::unique("dev_menu")).fixed_pos(pos2(160.0, 26.0)).fade_in(false).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| show_entries(ui, &menu.children, &mut chosen, &|c, p| keys.column(c, context, p)));
             });
@@ -481,7 +481,7 @@ fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Optio
 impl eframe::App for Shell {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if let Ok(i) = std::env::var("COPPERFORGE_DOC").map(|d| d.parse::<usize>().unwrap_or(0)) {
+        if let Ok(i) = std::env::var("COPPERCRAFT_DOC").map(|d| d.parse::<usize>().unwrap_or(0)) {
             if self.dev.frame == 0 && i < self.docs.len() {
                 self.active = i;
             }

@@ -1,0 +1,285 @@
+//! Boards. Coordinates are nanometres in board space, Y up.
+
+use crate::{Id, Origin, Param};
+use cf_geom::{Arc, Coord, Placement, Point, Polygon};
+use serde::{Deserialize, Serialize};
+
+/// A board layer. Copper layers are numbered from the top: `Copper(0)` is the top layer and
+/// `Copper(n - 1)` the bottom, so stacks of any depth need no renumbering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Layer {
+    Copper(u8),
+    /// Internal plane layers, kept apart from signal layers as Altium does.
+    Plane(u8),
+    TopOverlay,
+    BottomOverlay,
+    TopPaste,
+    BottomPaste,
+    TopSolder,
+    BottomSolder,
+    Mechanical(u8),
+    KeepOut,
+    DrillGuide,
+    DrillDrawing,
+    /// Every copper layer at once (through-hole pads, vias).
+    MultiLayer,
+}
+
+impl Layer {
+    pub fn is_copper(self) -> bool {
+        matches!(self, Layer::Copper(_) | Layer::Plane(_) | Layer::MultiLayer)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StackKind {
+    Signal,
+    Plane,
+    Dielectric,
+    SolderMask,
+    Overlay,
+    Paste,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StackLayer {
+    /// The layer, for copper, mask, paste and overlay entries; none for dielectrics.
+    pub layer: Option<Layer>,
+    pub name: String,
+    pub kind: StackKind,
+    pub thickness: Coord,
+    #[serde(default)]
+    pub material: String,
+    #[serde(default)]
+    pub dielectric_constant: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct LayerStack {
+    /// Top to bottom.
+    pub layers: Vec<StackLayer>,
+}
+
+impl LayerStack {
+    pub fn copper_count(&self) -> usize {
+        self.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).count()
+    }
+}
+
+/// A board edge piece: the outline and cutouts are chains of lines and arcs, kept exact.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "edge", rename_all = "snake_case")]
+pub enum Edge {
+    Line { a: Point, b: Point },
+    Arc { arc: Arc },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct NetId(pub u32);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Net {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NetClass {
+    pub name: String,
+    pub nets: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Rule {
+    pub name: String,
+    pub enabled: bool,
+    pub priority: u32,
+    /// The objects the rule applies to, in Altium's query syntax ("All", "InNet('GND')").
+    pub scope: Vec<String>,
+    pub kind: RuleKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "rule", rename_all = "snake_case")]
+pub enum RuleKind {
+    Clearance { min: Coord },
+    Width { min: Coord, preferred: Coord, max: Coord },
+    RoutingVia { diameter: Coord, hole: Coord, min_diameter: Coord, min_hole: Coord },
+    HoleSize { min: Coord, max: Coord },
+    PlaneClearance { clearance: Coord },
+    PolygonConnect { conductor_width: Coord, spokes: u8, air_gap: Coord, direct: bool },
+    SolderMaskExpansion { expansion: Coord },
+    PasteMaskExpansion { expansion: Coord },
+    /// A rule we keep and pass through but do not check yet.
+    Other { kind: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PadShape {
+    Round,
+    Rect,
+    Octagon,
+    /// Corner radius as a percentage of the smaller side's half.
+    RoundRect(u8),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Hole {
+    pub diameter: Coord,
+    /// Slot length when the hole is a slot.
+    pub slot: Option<Coord>,
+    pub plated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pad {
+    pub name: String,
+    pub at: Point,
+    pub angle: f64,
+    pub layer: Layer,
+    pub shape: PadShape,
+    pub size: Point,
+    /// Different shape or size on the bottom side, when the pad has one.
+    #[serde(default)]
+    pub bottom: Option<(PadShape, Point)>,
+    pub hole: Option<Hole>,
+    pub net: Option<NetId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Via {
+    pub at: Point,
+    pub diameter: Coord,
+    pub hole: Coord,
+    pub from: Layer,
+    pub to: Layer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegionKind {
+    Copper,
+    Cutout,
+    BoardCutout,
+    KeepOut,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Text {
+    pub layer: Layer,
+    pub at: Point,
+    pub text: String,
+    pub height: Coord,
+    pub stroke: Coord,
+    pub angle: f64,
+    pub mirror: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Body {
+    /// The 3D model in [`crate::Project::models`], if the body carries one.
+    pub model: Option<Id>,
+    pub layer: Layer,
+    pub outline: Vec<Point>,
+    pub standoff: Coord,
+    pub height: Coord,
+    #[serde(default)]
+    pub params: Vec<Param>,
+}
+
+/// A copper pour: its outline and rules, and the fill last computed for it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pour {
+    pub name: String,
+    pub layer: Layer,
+    pub outline: Vec<Point>,
+    pub net: Option<NetId>,
+    pub order: u32,
+    pub remove_islands: bool,
+    #[serde(default)]
+    pub fill: Vec<Polygon>,
+}
+
+/// One board primitive. Inside a footprint, coordinates are in the footprint's frame.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Kind {
+    Track { layer: Layer, a: Point, b: Point, width: Coord },
+    Arc { layer: Layer, arc: Arc, width: Coord },
+    Via(Via),
+    Pad(Pad),
+    Fill { layer: Layer, a: Point, b: Point, angle: f64 },
+    Region { layer: Layer, polygon: Polygon, kind: RegionKind },
+    Text(Text),
+    Pour(Pour),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    pub id: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<NetId>,
+    pub kind: Kind,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Footprint {
+    pub name: String,
+    pub description: String,
+    pub items: Vec<Item>,
+    #[serde(default)]
+    pub bodies: Vec<Body>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Component {
+    pub id: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+    pub designator: String,
+    /// Mirror means the bottom side.
+    pub placement: Placement,
+    pub footprint: Footprint,
+    pub params: Vec<Param>,
+    pub unique_id: String,
+    pub locked: bool,
+}
+
+impl Component {
+    pub fn bottom(&self) -> bool {
+        self.placement.mirror
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Board {
+    pub id: Id,
+    pub name: String,
+    pub file: String,
+    pub stack: LayerStack,
+    pub outline: Vec<Edge>,
+    #[serde(default)]
+    pub cutouts: Vec<Vec<Edge>>,
+    pub nets: Vec<Net>,
+    #[serde(default)]
+    pub classes: Vec<NetClass>,
+    #[serde(default)]
+    pub rules: Vec<Rule>,
+    pub components: Vec<Component>,
+    /// Free primitives: routing, vias, pours, board graphics.
+    pub items: Vec<Item>,
+}
+
+impl Board {
+    pub fn net(&self, name: &str) -> Option<NetId> {
+        self.nets.iter().position(|n| n.name == name).map(|i| NetId(i as u32))
+    }
+    pub fn net_name(&self, id: NetId) -> Option<&str> {
+        self.nets.get(id.0 as usize).map(|n| n.name.as_str())
+    }
+}

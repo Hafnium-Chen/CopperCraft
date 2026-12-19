@@ -194,7 +194,7 @@ impl ChordState {
 mod tests {
     use super::*;
 
-    const ALTIUM: &str = include_str!("../../../apps/copperforge/keymap/altium.toml");
+    const ALTIUM: &str = include_str!("../../../apps/coppercraft/keymap/altium.toml");
 
     fn s(x: &str) -> Stroke {
         x.parse().unwrap()

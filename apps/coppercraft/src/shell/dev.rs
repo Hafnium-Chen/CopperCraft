@@ -1,5 +1,5 @@
-//! Dev hook for agents and CI: `COPPERFORGE_SHOT=out.png` saves one screenshot after a few frames
-//! and exits; `COPPERFORGE_DOC=1` picks the document, `COPPERFORGE_KEYS="P"` types keys first
+//! Dev hook for agents and CI: `COPPERCRAFT_SHOT=out.png` saves one screenshot after a few frames
+//! and exits; `COPPERCRAFT_DOC=1` picks the document, `COPPERCRAFT_KEYS="P"` types keys first
 //! (comma separated strokes, e.g. "P,W" or "Ctrl+Q"). The control channel replaces this later.
 
 use super::Shell;
@@ -13,8 +13,8 @@ pub struct Dev {
 
 impl Dev {
     pub fn from_env() -> Self {
-        let keys = std::env::var("COPPERFORGE_KEYS").map(|k| k.split(',').map(str::to_string).collect()).unwrap_or_default();
-        Self { shot: std::env::var("COPPERFORGE_SHOT").ok(), keys, frame: 0 }
+        let keys = std::env::var("COPPERCRAFT_KEYS").map(|k| k.split(',').map(str::to_string).collect()).unwrap_or_default();
+        Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, frame: 0 }
     }
 }
 

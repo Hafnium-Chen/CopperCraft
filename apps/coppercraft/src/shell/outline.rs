@@ -1,4 +1,4 @@
-//! The UI's menus, Active Bar groups and panels are data (`apps/copperforge/ui/*.txt`), so the
+//! The UI's menus, Active Bar groups and panels are data (`apps/coppercraft/ui/*.txt`), so the
 //! whole Altium-equivalent surface exists from day one and each command lights up as it is built.
 //!
 //! Format: two spaces of indent per level; a line is `Label  command.id  key=value...` with
