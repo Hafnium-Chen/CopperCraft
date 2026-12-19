@@ -238,7 +238,7 @@ impl Shell {
 /// clicking away); while not being edited it always shows the model's value.
 fn cell(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, width: f32) -> Option<String> {
     let buf = cells.entry(key.clone()).or_insert_with(|| now.to_string());
-    let r = ui.add(egui::TextEdit::singleline(buf).desired_width(width));
+    let r = ui.add_sized([width, ui.spacing().interact_size.y], egui::TextEdit::singleline(buf));
     if r.lost_focus() {
         let out = (buf.as_str() != now).then(|| buf.clone());
         cells.remove(&key);

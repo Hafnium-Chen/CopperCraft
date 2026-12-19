@@ -90,17 +90,29 @@ pub fn project_json(project: &Project, filename: &str) -> Value {
             }
         }
     }
-    json!({
-        "board": {
-            "design_settings": {
-                "rules": {
-                    "min_clearance": d.min_clearance,
-                    "min_track_width": d.min_track,
-                    "min_via_diameter": d.min_via,
-                    "min_through_hole_diameter": d.min_drill
-                }
+    let mut rules = json!({
+        "min_clearance": d.min_clearance,
+        "min_track_width": d.min_track,
+        "min_via_diameter": d.min_via,
+        "min_through_hole_diameter": d.min_drill,
+        // cf-drc's default board edge check; an outline clearance rule replaces it.
+        "min_copper_edge_clearance": 0.3
+    });
+    if let Some(b) = b {
+        use cf_model::rules::board_wide;
+        let mut set = |k: &str, kind: RuleKind, key: &str| {
+            if let Some(l) = board_wide(&b.rules, &kind).and_then(|r| r.length(key)) {
+                rules[k] = json!(mm(l.0));
             }
-        },
+        };
+        set("min_copper_edge_clearance", RuleKind::BoardOutlineClearance, "GAP");
+        set("min_via_annular_width", RuleKind::MinimumAnnularRing, "MINIMUMRING");
+        set("min_hole_to_hole", RuleKind::HoleToHoleClearance, "GAP");
+        set("min_through_hole_diameter", RuleKind::HoleSize, "MINLIMIT");
+        set("min_silk_clearance", RuleKind::SilkToSilkClearance, "SILKTOSILKCLEARANCE");
+    }
+    json!({
+        "board": {"design_settings": {"rules": rules}},
         "meta": {"filename": filename, "version": 3},
         "net_settings": {
             "classes": classes,

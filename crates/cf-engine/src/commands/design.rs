@@ -56,6 +56,11 @@ cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. T
         if let Some(v) = a.value { set("Value", v) }
         for p in a.params { set(&p.name, p.value) }
         if !part.mpn.is_empty() { set("MPN", part.mpn.clone()) }
+        let value = ps.iter().find(|p| p.name.eq_ignore_ascii_case("Value")).map(|p| p.value.clone()).unwrap_or_default();
+        if !ps.iter().any(|p| p.name.eq_ignore_ascii_case("MPN") && !p.value.is_empty()) && let Some((maker, mpn)) = cf_parts::mpn::mpn_for(&part.id, &value) {
+            ps.push(Param { name: "MPN".into(), value: mpn });
+            if !ps.iter().any(|p| p.name.eq_ignore_ascii_case("Manufacturer")) { ps.push(Param { name: "Manufacturer".into(), value: maker.into() }) }
+        }
         let designator = a.designator.unwrap_or(format!("{}?", part.prefix));
         let placement = Placement { at: a.at.pt(), rotation: a.rotation, mirror: a.mirror };
         let pins: Vec<Value> = part.symbol.pins.iter().map(|p| json!({"pin": p.number, "name": p.name, "at": placement.apply(p.hot())})).collect();
@@ -302,7 +307,7 @@ cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, 
         Ok(json!({"dir": dir, "files": files.iter().filter_map(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned()).collect::<Vec<_>>()}))
     });
 
-cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shorts, width, hole, annular ring, board edge clearance and unrouted nets. Returns the violations.", edits: false,
+cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shorts, width, hole, annular ring, board edge clearance and unrouted nets. Returns the violations, and in `stale_pours` any pour needing pcb.pour.repour.", edits: false,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -310,7 +315,10 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         let a: A = params("pcb.drc", v)?;
         let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let found = cf_drc::check(b);
-        Ok(json!({"count": found.len(), "violations": found}))
+        // Pours are repoured only on request; flag fills the copper around them has outgrown.
+        let stale = super::pour::stale(s, a.board);
+        let warnings: Vec<String> = stale.iter().map(|id| format!("pour {id} is out of date with the copper around it (run pcb.pour.repour)")).collect();
+        Ok(json!({"count": found.len(), "violations": found, "stale_pours": stale, "warnings": warnings}))
     });
 
 cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .ccoutjob or Altium .OutJob file; default: Gerbers, drill and job file zipped, plus BOM and pick-and-place) for a board into `dir`. `only` runs one container or output by name. A relative path is taken from the project's folder.", edits: false,
@@ -340,6 +348,11 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
         let outputs: Vec<Value> = report.outputs.iter().map(|o| json!({"container": o.container, "output": o.output, "path": o.path, "files": o.files})).collect();
         Ok(json!({"outputs": outputs, "warnings": warnings}))
     });
+
+/// The folder a project lives in: the path itself when it was opened as a folder, else the file's folder.
+fn project_dir(p: &std::path::Path) -> std::path::PathBuf {
+    if p.is_dir() { p.to_path_buf() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() }
+}
 
 #[cfg(test)]
 mod tests {
@@ -378,7 +391,3 @@ mod tests {
     }
 }
 
-/// The folder a project lives in: the path itself when it was opened as a folder, else the file's folder.
-fn project_dir(p: &std::path::Path) -> std::path::PathBuf {
-    if p.is_dir() { p.to_path_buf() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() }
-}

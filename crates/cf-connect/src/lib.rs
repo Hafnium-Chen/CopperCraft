@@ -6,8 +6,8 @@
 //! labels and ports are global by name when the project has no sheet symbols.
 
 use cf_model::Project;
-use cf_model::geom::{Point, distance_to_segment};
-use cf_model::sch::Kind;
+use cf_model::geom::{Point, distance_to_segment, pt};
+use cf_model::sch::{Kind, Port, SheetEntry, SheetSymbol, Side};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -59,25 +59,127 @@ impl Uf {
     }
 }
 
-/// Names by strength: a power port beats a net label beats a port.
+/// Names by strength, weakest first: a net label beats a power port beats a port beats a sheet
+/// entry, as in Altium.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Strength {
+    Entry,
     Port,
-    Label,
     Power,
+    Label,
+}
+
+/// The project parameter that holds the net identifier scope.
+pub const SCOPE_PARAM: &str = "NetIdentifierScope";
+
+/// How far net labels and ports reach, as Altium's Net Identifier Scope option.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub enum NetScope {
+    /// Global when the project has no sheet symbols, hierarchical when it has.
+    #[default]
+    Automatic,
+    /// Net labels and ports join by name across every sheet; sheet entries still join the
+    /// ports of their child sheet.
+    Global,
+    /// Net labels stay on their sheet; ports join the sheet entries of the symbol above them.
+    /// Power ports stay global.
+    Hierarchical,
+}
+
+impl NetScope {
+    pub fn parse(s: &str) -> Option<NetScope> {
+        match s.trim().to_ascii_lowercase().replace([' ', '_', '-'], "").as_str() {
+            "automatic" | "auto" => Some(NetScope::Automatic),
+            "global" | "flat" => Some(NetScope::Global),
+            "hierarchical" | "stricthierarchical" => Some(NetScope::Hierarchical),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            NetScope::Automatic => "Automatic",
+            NetScope::Global => "Global",
+            NetScope::Hierarchical => "Hierarchical",
+        }
+    }
+}
+
+/// The scope stored in the project (Automatic when unset or unreadable).
+pub fn net_scope(project: &Project) -> NetScope {
+    cf_model::param(&project.params, SCOPE_PARAM).and_then(NetScope::parse).unwrap_or_default()
+}
+
+/// `D[0..7]` -> D0..D7 (and `D[7..0]` -> D7..D0); a name without a range is itself.
+pub fn expand(name: &str) -> Vec<String> {
+    let range = name.find('[').and_then(|l| name[l..].find(']').map(|r| (l, l + r)));
+    if let Some((l, r)) = range
+        && let Some((a, b)) = name[l + 1..r].split_once("..")
+        && let (Ok(a), Ok(b)) = (a.trim().parse::<i64>(), b.trim().parse::<i64>())
+    {
+        let (pre, post) = (&name[..l], &name[r + 1..]);
+        let idx: Vec<i64> = if a <= b { (a..=b).collect() } else { (b..=a).rev().collect() };
+        return idx.into_iter().map(|i| format!("{pre}{i}{post}")).collect();
+    }
+    vec![name.to_string()]
+}
+
+fn is_bus_name(name: &str) -> bool {
+    expand(name).len() > 1 || (expand(name).first().is_some_and(|n| n != name))
 }
 
 fn on(p: Point, a: Point, b: Point) -> bool {
     distance_to_segment(p, a, b) < 1.0
 }
 
+/// Where a sheet entry meets the edge of its symbol (symbol `at` is the top left, Y up).
+pub fn entry_point(ss: &SheetSymbol, e: &SheetEntry) -> Point {
+    let (x, y) = (ss.at.x, ss.at.y);
+    match e.side {
+        Side::Left => pt(x, y - e.offset),
+        Side::Right => pt(x + ss.size.x, y - e.offset),
+        Side::Top => pt(x + e.offset, y),
+        Side::Bottom => pt(x + e.offset, y - ss.size.y),
+    }
+}
+
+/// The two ends where a port connects.
+pub fn port_ends(p: &Port) -> [Point; 2] {
+    if p.vertical { [p.at, pt(p.at.x, p.at.y + p.width)] } else { [p.at, pt(p.at.x + p.width, p.at.y)] }
+}
+
+/// The sheet a sheet symbol stands for: by file name, then file stem, then sheet name.
+pub fn child_sheet(project: &Project, ss: &SheetSymbol) -> Option<usize> {
+    let low = |s: &str| s.to_lowercase();
+    let stem = |s: &str| low(s.rsplit_once('.').map_or(s, |x| x.0));
+    project
+        .sheets
+        .iter()
+        .position(|s| !ss.file.is_empty() && low(&s.file) == low(&ss.file))
+        .or_else(|| project.sheets.iter().position(|s| !ss.file.is_empty() && stem(&s.file) == stem(&ss.file)))
+        .or_else(|| project.sheets.iter().position(|s| !ss.name.is_empty() && low(&s.name) == low(&ss.name)))
+}
+
+fn group(uf: &mut Uf, global: &mut HashMap<(Strength, String), usize>, key: (Strength, String)) -> usize {
+    *global.entry(key).or_insert_with(|| uf.add())
+}
+
 pub fn netlist(project: &Project) -> Netlist {
-    let hierarchical = project.sheets.iter().any(|s| s.items.iter().any(|i| matches!(i.kind, Kind::SheetSymbol(_))));
+    let has_symbols = project.sheets.iter().any(|s| s.items.iter().any(|i| matches!(i.kind, Kind::SheetSymbol(_))));
+    let hier = match net_scope(project) {
+        NetScope::Automatic => has_symbols,
+        NetScope::Global => false,
+        NetScope::Hierarchical => true,
+    };
+    let label_key = |si: usize, text: &str| if hier { format!("{si}/{text}") } else { text.to_string() };
     let mut uf = Uf(vec![]);
     let mut pins: Vec<(usize, PinRef)> = vec![];
     let mut names: Vec<(usize, Strength, String)> = vec![];
     let mut global: HashMap<(Strength, String), usize> = HashMap::new();
     let mut warnings = vec![];
+    // (sheet, name, node, touches a bus) for ports; entries carry the symbol's child sheet.
+    let mut ports: Vec<(usize, String, usize, bool)> = vec![];
+    let mut entries: Vec<(usize, usize, String, usize, bool)> = vec![]; // (sheet, child, name, node, on bus)
+    let mut symbol_notes: Vec<(usize, String, Option<usize>)> = vec![];
 
     for (si, sheet) in project.sheets.iter().enumerate() {
         // Every connectable thing on this sheet: (node, kind of contact).
@@ -85,6 +187,10 @@ pub fn netlist(project: &Project) -> Netlist {
         let mut ends: Vec<(usize, Point)> = vec![]; // wire ends
         let mut points: Vec<(usize, Point)> = vec![]; // pin ends, labels, ports, power ports
         let mut junctions = vec![];
+        let mut bsegs: Vec<(usize, Point, Point)> = vec![];
+        let mut bends: Vec<(usize, Point)> = vec![];
+        let mut sheet_ports: Vec<(usize, String, Vec<Point>)> = vec![];
+        let mut sheet_entries: Vec<(usize, usize, String, Vec<Point>)> = vec![];
         for item in &sheet.items {
             match &item.kind {
                 Kind::Wire { points: pts } => {
@@ -97,6 +203,16 @@ pub fn netlist(project: &Project) -> Netlist {
                         ends.push((n, *b));
                     }
                 }
+                Kind::Bus { points: pts } => {
+                    let n = uf.add();
+                    for w in pts.windows(2) {
+                        bsegs.push((n, w[0], w[1]));
+                    }
+                    if let (Some(a), Some(b)) = (pts.first(), pts.last()) {
+                        bends.push((n, *a));
+                        bends.push((n, *b));
+                    }
+                }
                 Kind::Junction { at } => junctions.push(*at),
                 Kind::Component(c) => {
                     for pin in &c.symbol.pins {
@@ -107,7 +223,7 @@ pub fn netlist(project: &Project) -> Netlist {
                         let at = c.placement.apply(pin.hot());
                         if pin.hidden {
                             // Hidden power pins join the net named after them, as in Altium.
-                            let g = *global.entry((Strength::Power, pin.name.clone())).or_insert_with(|| uf.add());
+                            let g = group(&mut uf, &mut global, (Strength::Power, pin.name.clone()));
                             uf.join(n, g);
                             names.push((n, Strength::Power, pin.name.clone()));
                         }
@@ -118,29 +234,40 @@ pub fn netlist(project: &Project) -> Netlist {
                 Kind::NetLabel(l) => {
                     let n = uf.add();
                     names.push((n, Strength::Label, l.text.clone()));
-                    let key = (Strength::Label, if hierarchical { format!("{si}/{}", l.text) } else { l.text.clone() });
-                    let g = *global.entry(key).or_insert_with(|| uf.add());
+                    let g = group(&mut uf, &mut global, (Strength::Label, label_key(si, &l.text)));
                     uf.join(n, g);
                     points.push((n, l.at));
                 }
                 Kind::PowerPort(p) => {
                     let n = uf.add();
                     names.push((n, Strength::Power, p.net.clone()));
-                    let g = *global.entry((Strength::Power, p.net.clone())).or_insert_with(|| uf.add());
+                    let g = group(&mut uf, &mut global, (Strength::Power, p.net.clone()));
                     uf.join(n, g);
                     points.push((n, p.at));
                 }
                 Kind::Port(p) => {
                     let n = uf.add();
                     names.push((n, Strength::Port, p.name.clone()));
-                    if !hierarchical {
-                        let g = *global.entry((Strength::Port, p.name.clone())).or_insert_with(|| uf.add());
+                    if !hier {
+                        let g = group(&mut uf, &mut global, (Strength::Port, p.name.clone()));
                         uf.join(n, g);
-                    } else {
-                        warnings.push(format!("{}: hierarchical port {} is not connected yet", sheet.name, p.name));
                     }
-                    // The port's connection point is its left end; good enough until ports grow sides.
-                    points.push((n, p.at));
+                    let ends = port_ends(p);
+                    points.extend(ends.iter().map(|e| (n, *e)));
+                    sheet_ports.push((n, p.name.clone(), ends.to_vec()));
+                }
+                Kind::SheetSymbol(ss) => {
+                    let child = child_sheet(project, ss).filter(|&c| c != si);
+                    symbol_notes.push((si, ss.name.clone(), child));
+                    for e in &ss.entries {
+                        let n = uf.add();
+                        names.push((n, Strength::Entry, e.name.clone()));
+                        let at = entry_point(ss, e);
+                        points.push((n, at));
+                        if let Some(c) = child {
+                            sheet_entries.push((n, c, e.name.clone(), vec![at]));
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -159,6 +286,14 @@ pub fn netlist(project: &Project) -> Netlist {
                 uf.join(w[0], w[1]);
             }
         }
+        // Buses join the same way, apart from wires.
+        for &(n, e) in &bends {
+            for &(m, a, b) in &bsegs {
+                if n != m && on(e, a, b) {
+                    uf.join(n, m);
+                }
+            }
+        }
         // Pins, labels and ports onto wires, and onto each other.
         for &(n, p) in &points {
             for &(m, a, b) in &segs {
@@ -175,6 +310,44 @@ pub fn netlist(project: &Project) -> Netlist {
                     by_point.insert(p, n);
                 }
             }
+        }
+        let on_bus = |pts: &[Point]| pts.iter().any(|p| bsegs.iter().any(|(_, a, b)| on(*p, *a, *b)));
+        for (n, name, pts) in sheet_ports {
+            ports.push((si, name, n, on_bus(&pts)));
+        }
+        for (n, c, name, pts) in sheet_entries {
+            entries.push((si, c, name, n, on_bus(&pts)));
+        }
+    }
+
+    // Hierarchy: a sheet entry is the port of the same name on the sheet below it. A bus entry
+    // also joins each member net (D[0..7] -> D0..D7) of the two sheets.
+    for (si, name, child) in &symbol_notes {
+        if child.is_none() {
+            warnings.push(format!("sheet symbol {name} on {}: no sheet to open (check its file name)", project.sheets[*si].name));
+        }
+    }
+    for (si, child, name, node, on_bus) in &entries {
+        let mut found = false;
+        for (psi, pname, pnode, port_on_bus) in &ports {
+            if psi != child || pname != name {
+                continue;
+            }
+            found = true;
+            uf.join(*node, *pnode);
+            if is_bus_name(name) {
+                if !(*on_bus && *port_on_bus) {
+                    warnings.push(format!("bus {name} between {} and {} is not drawn on a bus at both ends", project.sheets[*si].name, project.sheets[*child].name));
+                }
+                for m in expand(name) {
+                    let a = group(&mut uf, &mut global, (Strength::Label, label_key(*si, &m)));
+                    let b = group(&mut uf, &mut global, (Strength::Label, label_key(*child, &m)));
+                    uf.join(a, b);
+                }
+            }
+        }
+        if !found {
+            warnings.push(format!("sheet entry {name} on {} has no port {name} on sheet {}", project.sheets[*si].name, project.sheets[*child].name));
         }
     }
 
@@ -198,7 +371,8 @@ pub fn netlist(project: &Project) -> Netlist {
         nm.dedup();
         let name = match nm.first() {
             Some((_, n)) => {
-                let others: BTreeSet<&str> = nm.iter().filter(|x| x.0 == nm[0].0 && x.1 != *n).map(|x| x.1.as_str()).collect();
+                // Two different names from labels, power ports or ports are a conflict.
+                let others: BTreeSet<&str> = nm.iter().filter(|x| x.0 > Strength::Entry && x.1 != *n).map(|x| x.1.as_str()).collect();
                 if !others.is_empty() {
                     warnings.push(format!("net {n} also named {}", others.into_iter().collect::<Vec<_>>().join(", ")));
                 }

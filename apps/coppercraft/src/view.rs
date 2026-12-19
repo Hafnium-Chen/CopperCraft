@@ -407,8 +407,9 @@ pub fn board_extent(b: &pcb::Board) -> cf_model::geom::Rect {
     r
 }
 
-/// Draw the board, bottom layers first and the active layer on top.
-pub fn board(p: &egui::Painter, xf: &Xf, b: &pcb::Board, layers: &[LayerLook], active: pcb::Layer) {
+/// Draw the board, bottom layers first and the active layer on top. With `hl`, that net is
+/// drawn as is and everything else dimmed, as Altium does for a highlighted net.
+pub fn board(p: &egui::Painter, xf: &Xf, b: &pcb::Board, layers: &[LayerLook], active: pcb::Layer, hl: Option<pcb::NetId>) {
     let outline: Vec<Pos2> = outline_points(b).into_iter().map(|q| xf.p(q)).collect();
     if outline.len() > 2 {
         // The board shape, dark against the darker workspace, as Altium draws it.
@@ -436,8 +437,8 @@ pub fn board(p: &egui::Painter, xf: &Xf, b: &pcb::Board, layers: &[LayerLook], a
             continue;
         }
         let c = color(l);
-        for (_, k, _) in prims.iter().filter(|x| x.0 == l) {
-            prim(p, xf, k, c);
+        for (_, k, net) in prims.iter().filter(|x| x.0 == l) {
+            prim(p, xf, k, c, fade(hl, *net));
         }
     }
     // Holes last, so they read through everything.
@@ -452,6 +453,67 @@ pub fn board(p: &egui::Painter, xf: &Xf, b: &pcb::Board, layers: &[LayerLook], a
                 }
                 _ => {}
             }
+        }
+    }
+    net_labels(p, xf, b, &prims, &visible, hl);
+}
+
+/// How bright an object on `net` is drawn while `hl` is highlighted.
+fn fade(hl: Option<pcb::NetId>, net: Option<pcb::NetId>) -> f32 {
+    if hl.is_some() && net != hl { 0.22 } else { 1.0 }
+}
+
+/// Net names on copper, Altium style: pad number and net inside pads, the net along tracks and
+/// inside vias, each only when it is big enough on screen to read.
+fn net_labels(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: &[(pcb::Layer, pcb::Kind, Option<pcb::NetId>)], visible: &dyn Fn(pcb::Layer) -> bool, hl: Option<pcb::NetId>) {
+    let name = |n: Option<pcb::NetId>| n.and_then(|n| b.net_name(n));
+    // Characters of the proportional font are about 0.6 of their height wide.
+    let fit = |s: &str, room: f64| room / (s.chars().count().max(1) as f64 * 0.6);
+    for (l, k, net) in prims {
+        if !visible(*l) {
+            continue;
+        }
+        let col = rgb(0xF0F0F0).gamma_multiply(fade(hl, *net));
+        match k {
+            pcb::Kind::Pad(pad) => {
+                let (long, short) = (pad.size.x.max(pad.size.y) as f64, pad.size.x.min(pad.size.y) as f64);
+                if xf.len(short as Coord) < 12.0 {
+                    continue;
+                }
+                let angle = upright(pad.angle + if pad.size.y > pad.size.x { 90.0 } else { 0.0 });
+                let lines: Vec<&str> = [Some(pad.name.as_str()).filter(|s| !s.is_empty()), name(*net)].into_iter().flatten().collect();
+                let n = lines.len() as f64;
+                // A round pad holds its text in the square inside the circle.
+                let room = if matches!(pad.shape, pcb::PadShape::Round) { 0.6 } else { 0.85 };
+                let size = lines.iter().map(|s| fit(s, long * room)).fold(short * room * 0.7 / n.max(1.0), f64::min);
+                for (i, s) in lines.iter().enumerate() {
+                    let at = Point::polar(pad.at, (((n - 1.0) / 2.0 - i as f64) * size * 1.1) as Coord, angle + 90.0);
+                    text(p, xf, at, s, size as Coord, Align2::CENTER_CENTER, angle, col);
+                }
+            }
+            pcb::Kind::Via(v) if xf.len(v.diameter) >= 16.0 => {
+                if let Some(s) = name(*net) {
+                    let size = fit(s, v.diameter as f64 * 0.7).min(v.diameter as f64 * 0.4);
+                    text(p, xf, v.at, s, size as Coord, Align2::CENTER_CENTER, 0.0, col);
+                }
+            }
+            pcb::Kind::Track { a, b: e, width, .. } if xf.len(*width) >= 9.0 => {
+                let Some(s) = name(*net) else { continue };
+                let size = *width as f64 * 0.7;
+                let (label, length) = (s.chars().count() as f64 * 0.6 * size, a.distance(*e));
+                if length < label * 1.3 {
+                    continue;
+                }
+                // One name per stretch of about four label lengths, centred in each.
+                let count = (length / (label * 4.0)).floor().max(1.0) as usize;
+                let angle = upright(((e.y - a.y) as f64).atan2((e.x - a.x) as f64).to_degrees());
+                for i in 0..count {
+                    let t = (i as f64 + 0.5) / count as f64;
+                    let at = Point { x: a.x + ((e.x - a.x) as f64 * t) as Coord, y: a.y + ((e.y - a.y) as f64 * t) as Coord };
+                    text(p, xf, at, s, size as Coord, Align2::CENTER_CENTER, angle, col);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -478,7 +540,8 @@ fn fill_polygon(pts: &[Pos2], c: Color32) -> Shape {
     Shape::mesh(mesh)
 }
 
-fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, c: Color32) {
+fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, c: Color32, fade: f32) {
+    let (c, metal) = (c.gamma_multiply(fade), rgb(0xC0C0C0).gamma_multiply(fade));
     match k {
         pcb::Kind::Track { a, b, width, .. } => {
             let w = xf.len(*width).max(1.0);
@@ -490,10 +553,10 @@ fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, c: Color32) {
             p.add(Shape::line(arc.flatten(2_540).into_iter().map(|q| xf.p(q)).collect(), Stroke::new(xf.len(*width).max(1.0), c)));
         }
         pcb::Kind::Via(v) => {
-            p.circle_filled(xf.p(v.at), xf.len(v.diameter / 2), rgb(0xC0C0C0));
+            p.circle_filled(xf.p(v.at), xf.len(v.diameter / 2), metal);
         }
         pcb::Kind::Pad(pad) => {
-            let col = if pad.layer == pcb::Layer::MultiLayer { rgb(0xC0C0C0) } else { c };
+            let col = if pad.layer == pcb::Layer::MultiLayer { metal } else { c };
             let (hw, hh) = (xf.len(pad.size.x) / 2.0, xf.len(pad.size.y) / 2.0);
             let centre = xf.p(pad.at);
             match pad.shape {
@@ -633,6 +696,38 @@ pub fn pads(b: &pcb::Board) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
     }).collect()
 }
 
+/// Every place a track may start or end on copper: pads, vias and track ends, each with the
+/// distance from its centre that still counts as on it, and its net.
+pub fn anchors(b: &pcb::Board) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
+    let mut out = pads(b);
+    for i in &b.items {
+        match &i.kind {
+            pcb::Kind::Via(v) => out.push((v.at, v.diameter / 2, i.net)),
+            pcb::Kind::Track { a, b, width, .. } => out.extend([(*a, width / 2, i.net), (*b, width / 2, i.net)]),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The copper under `q` (pads, vias, tracks, arcs): `Some(net)` when there is any, with `net`
+/// None for copper on no net.
+pub fn copper_at(b: &pcb::Board, q: Point, tol: Coord) -> Option<Option<pcb::NetId>> {
+    let tol = tol as f64;
+    primitives(b).into_iter().rev().find(|(_, k, _)| match k {
+        pcb::Kind::Track { a, b, width, .. } => seg_dist(q, *a, *b) <= *width as f64 / 2.0 + tol,
+        pcb::Kind::Arc { arc, width, .. } => arc.flatten(25_400).windows(2).any(|w| seg_dist(q, w[0], w[1]) <= *width as f64 / 2.0 + tol),
+        pcb::Kind::Via(v) => q.distance(v.at) <= v.diameter as f64 / 2.0 + tol,
+        pcb::Kind::Pad(pad) => {
+            // Into the pad's own frame, where it is an upright box.
+            let (d, r) = (q - pad.at, -pad.angle.to_radians());
+            let (x, y) = (d.x as f64 * r.cos() - d.y as f64 * r.sin(), d.x as f64 * r.sin() + d.y as f64 * r.cos());
+            x.abs() <= pad.size.x as f64 / 2.0 + tol && y.abs() <= pad.size.y as f64 / 2.0 + tol
+        }
+        _ => false,
+    }).map(|x| x.2)
+}
+
 /// A footprint's pads and lines on the board.
 pub fn footprint_box(c: &pcb::Component) -> cf_model::geom::Rect {
     let mut r = cf_model::geom::Rect::new(c.placement.at, c.placement.at);
@@ -702,6 +797,28 @@ pub fn footprint_ghost(p: &egui::Painter, xf: &Xf, fp: &pcb::Footprint, pl: &cf_
         if let pcb::Kind::Text(t) = &mut k {
             t.text = t.text.replace(".Designator", designator);
         }
-        prim(p, xf, &k, layer_color(l, 2).gamma_multiply(0.6));
+        prim(p, xf, &k, layer_color(l, 2), 0.6);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cf_model::geom::pt;
+
+    #[test]
+    fn copper_under_the_cursor_reports_its_net() {
+        let mut b = pcb::Board { nets: vec![pcb::Net { name: "VIN".into() }], ..Default::default() };
+        let vin = b.net("VIN");
+        let track = pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(10_000_000, 0), width: 250_000 };
+        let via = pcb::Kind::Via(pcb::Via { at: pt(0, 5_000_000), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1) });
+        b.items.push(pcb::Item { id: cf_model::Id(1), origin: None, net: vin, kind: track });
+        b.items.push(pcb::Item { id: cf_model::Id(2), origin: None, net: None, kind: via });
+        assert_eq!(copper_at(&b, pt(5_000_000, 100_000), 0), Some(vin));
+        assert_eq!(copper_at(&b, pt(0, 5_200_000), 0), Some(None));
+        assert_eq!(copper_at(&b, pt(5_000_000, 2_000_000), 0), None);
+        // Track ends and the via are places a route may start, each with its net.
+        let a = anchors(&b);
+        assert!(a.contains(&(pt(10_000_000, 0), 125_000, vin)) && a.contains(&(pt(0, 5_000_000), 300_000, None)));
     }
 }

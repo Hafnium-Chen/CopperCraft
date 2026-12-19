@@ -22,6 +22,13 @@ Claude Code: `claude mcp add coppercraft -s project -- <path>/coppercraft-cli mc
    `sch.place.wire` draws a polyline; put a `sch.place.manual_junction` where a wire tees into another.
    Check with `design.netlist {}`.
 6. **Board.** `pcb.board.add {"name": ...}`, then `pcb.outline.rect {"a": [0, 0], "b": ["25mm", "15mm"], "corner_radius": "1mm"}`.
+   A new board starts with starter rules for common low-cost fabs (0.15 mm clearance, tracks 0.15 to 3 mm,
+   vias 0.6 mm with a 0.3 mm hole, holes 0.2 to 6.3 mm). `rules.list {}` shows them; `rules.reset {"preset": "altium"}`
+   swaps in Altium's own defaults. Change a rule by name, or add a scoped one that wins over the default:
+   `rules.set {"name": "Width", "values": {"MAXLIMIT": "1mm"}}`,
+   `rules.set {"name": "Power", "kind": "Clearance", "scope1": "InNetClass('Power')", "scope2": "All", "values": {"GAP": "0.3mm"}}`.
+   `rules.import` / `rules.export` read and write Altium `.RUL` and native `.ccrules` files. DRC messages name
+   the rule that failed, e.g. `Clearance (Power) 0.3mm: ...`.
 7. **Update PCB.** `pcb.update_from_schematic {}` brings every component and net onto the board.
 8. **Place.** `pcb.component.place {"board": 0, "designator": "R1", "at": ["13mm", "10mm"], "rotation": 90}`
    (`"bottom": true` for the back side). Keep pads well inside the outline: DRC checks board edge clearance.
@@ -31,6 +38,10 @@ Claude Code: `claude mcp add coppercraft -s project -- <path>/coppercraft-cli mc
 9. **Route.** `pcb.route {"from": "J1.1", "to": "R1.1", "width": "0.4mm"}` routes pad to pad on one layer, with one
    45 degree bend, through any `through` points. For layer changes place a `pcb.place.via` and draw
    `pcb.place.line` segments on each layer (`layer` 0 is top, the last is bottom) with the net named.
+   A track or via on the wrong net (or on none) moves with `pcb.set_net {"board": 0, "items": [{"in": "board", "board": 0, "id": 12}], "net": "GND"}`
+   (`"net": null` for no net); footprint pads take their nets from the schematic instead.
+   **Ground pour (optional).** `pcb.pour.add {"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]}`
+   fills at once (thermal spokes to GND pads); after moving copper run `pcb.pour.repour {"board": 0}` (pcb.drc lists `stale_pours`).
 10. **Check.** `pcb.drc {"board": 0}` must return `count: 0`. Look at `screenshot {"doc": "board:0"}` and
     `screenshot {"doc": "sheet:0"}`. Fix and re-run until clean.
 11. **Save and output.** `project.save {"path": "led.ccprj"}`, then `export.gerbers {"board": 0, "dir": "gerbers"}` or

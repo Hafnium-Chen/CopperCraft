@@ -22,6 +22,21 @@ pub enum Prim {
     Region(Polygon),
 }
 
+/// X2 attributes of one object: the aperture function (`SMDPad,CuDef`, `Conductor`...) and the
+/// object attributes `.N` (net), `.P` (component pad) and `.C` (component).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Attr {
+    pub func: Option<&'static str>,
+    pub net: Option<String>,
+    pub pad: Option<(String, String)>,
+    pub comp: Option<String>,
+}
+
+/// An attribute field value: characters that would end the field are written as `\uXXXX`.
+fn field(s: &str) -> String {
+    s.chars().map(|c| if matches!(c, ',' | '*' | '%' | '\\') || c.is_control() { format!("\\u{:04X}", c as u32) } else { c.to_string() }).collect()
+}
+
 /// Nanometres as millimetres with six decimals.
 pub fn mm6(nm: Coord) -> String {
     let a = nm.unsigned_abs();
@@ -37,7 +52,9 @@ enum Mode {
 
 pub struct Gerber {
     body: String,
-    aps: Vec<Ap>,
+    aps: Vec<(Ap, Option<&'static str>)>,
+    /// The object attributes in force: net, pad, component.
+    obj: (Option<String>, Option<(String, String)>, Option<String>),
     cur_ap: Option<usize>,
     pos: Option<Point>,
     mode: Option<Mode>,
@@ -50,14 +67,14 @@ fn xy(p: Point) -> String {
 
 impl Gerber {
     pub fn new() -> Gerber {
-        Gerber { body: String::new(), aps: vec![], cur_ap: None, pos: None, mode: None, clear: false }
+        Gerber { body: String::new(), aps: vec![], obj: (None, None, None), cur_ap: None, pos: None, mode: None, clear: false }
     }
 
-    fn select(&mut self, ap: Ap) {
-        let idx = match self.aps.iter().position(|a| *a == ap) {
+    fn select(&mut self, ap: Ap, func: Option<&'static str>) {
+        let idx = match self.aps.iter().position(|a| *a == (ap, func)) {
             Some(i) => i,
             None => {
-                self.aps.push(ap);
+                self.aps.push((ap, func));
                 self.aps.len() - 1
             }
         };
@@ -104,22 +121,45 @@ impl Gerber {
         self.pos = Some(ring[0]);
     }
 
-    pub fn add(&mut self, prim: &Prim) {
+    /// Set the object attributes for what follows, deleting the old ones when they change.
+    fn objects(&mut self, a: &Attr) {
+        let want = (a.net.clone(), a.pad.clone(), a.comp.clone());
+        if want == self.obj {
+            return;
+        }
+        if self.obj != (None, None, None) {
+            self.body.push_str("%TD*%\n");
+        }
+        if let Some(n) = &want.0 {
+            let _ = writeln!(self.body, "%TO.N,{}*%", field(n));
+        }
+        if let Some((d, p)) = &want.1 {
+            let _ = writeln!(self.body, "%TO.P,{},{}*%", field(d), field(p));
+        }
+        if let Some(c) = &want.2 {
+            let _ = writeln!(self.body, "%TO.C,{}*%", field(c));
+        }
+        self.obj = want;
+    }
+
+    pub fn add(&mut self, prim: &Prim, attr: &Attr) {
+        self.objects(attr);
+        let func = attr.func;
         match prim {
             Prim::Flash(p, ap) => {
-                self.select(*ap);
+                self.select(*ap, func);
                 let _ = writeln!(self.body, "{}D03*", xy(*p));
                 self.pos = Some(*p);
             }
             Prim::Draw(a, b, w) => {
-                self.select(Ap::C((*w).max(1)));
+                self.select(Ap::C((*w).max(1)), func);
                 self.set_mode(Mode::Linear);
                 self.move_to(*a);
                 let _ = writeln!(self.body, "{}D01*", xy(*b));
                 self.pos = Some(*b);
             }
             Prim::Arc(arc, w) => {
-                self.select(Ap::C((*w).max(1)));
+                self.select(Ap::C((*w).max(1)), func);
                 let s = arc.start_point();
                 let e = if arc.is_circle() { s } else { arc.end_point() };
                 self.move_to(s);
@@ -131,6 +171,9 @@ impl Gerber {
                 if poly.outline.len() < 3 {
                     return;
                 }
+                if let Some(f) = func {
+                    let _ = writeln!(self.body, "%TA.AperFunction,{f}*%");
+                }
                 self.polarity(false);
                 self.contour(&poly.outline);
                 for h in poly.holes.iter().filter(|h| h.len() >= 3) {
@@ -138,6 +181,9 @@ impl Gerber {
                     self.contour(h);
                 }
                 self.polarity(false);
+                if func.is_some() {
+                    self.body.push_str("%TD.AperFunction*%\n");
+                }
             }
         }
     }
@@ -151,8 +197,11 @@ impl Gerber {
             let _ = writeln!(s, "%TF.{a}*%");
         }
         s.push_str("%FSLAX46Y46*%\n%MOMM*%\n");
-        for (i, ap) in self.aps.iter().enumerate() {
+        for (i, (ap, func)) in self.aps.iter().enumerate() {
             let d = i + 10;
+            if let Some(f) = func {
+                let _ = writeln!(s, "%TA.AperFunction,{f}*%");
+            }
             match *ap {
                 Ap::C(c) => {
                     let _ = writeln!(s, "%ADD{d}C,{}*%", mm6(c));
@@ -174,9 +223,15 @@ impl Gerber {
                     let _ = writeln!(s, "%\n%ADD{d}RR{d}*%");
                 }
             }
+            if func.is_some() {
+                s.push_str("%TD.AperFunction*%\n");
+            }
         }
         s.push_str("G75*\nG01*\n%LPD*%\n");
         s.push_str(&self.body);
+        if self.obj != (None, None, None) {
+            s.push_str("%TD*%\n");
+        }
         s.push_str("M02*\n");
         s
     }

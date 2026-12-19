@@ -90,7 +90,7 @@ fn parse(text: &str) -> Parsed {
             p.defs.insert(format!("D{code}"), def.trim_end_matches('%').to_string());
         } else if t == "LPD" || t == "LPC" || t == "LPD%" || t == "LPC%" {
             clear = t.starts_with("LPC");
-        } else if t.starts_with("AM") || t.starts_with("TF") || t.starts_with("FS") || t.starts_with("MO") || t.starts_with("G04") || t.starts_with("21,") || t.starts_with("1,") || t == "M02" {
+        } else if t.starts_with("AM") || ["TF", "TA", "TO", "TD"].iter().any(|x| t.starts_with(x)) || t.starts_with("FS") || t.starts_with("MO") || t.starts_with("G04") || t.starts_with("21,") || t.starts_with("1,") || t == "M02" {
         } else if t == "G36" {
             region = Some(vec![]);
         } else if t == "G37" {
@@ -341,4 +341,56 @@ fn upside_down_silk_text_is_turned_upright() {
     // On the bottom, seen from below, a mirrored footprint at 0 reads normally and is left alone.
     let bottom = silk(0.0, Some(Placement { at: Point::ZERO, rotation: 0.0, mirror: true }));
     assert_eq!(bottom, up.iter().map(|(a, b)| (pt(-a.x, a.y), pt(-b.x, b.y))).collect::<Vec<_>>());
+}
+
+#[test]
+fn copper_carries_x2_net_pad_and_function_attributes() {
+    let mut b = board();
+    b.nets = vec![Net { name: "VBUS,5V".into() }, Net { name: "GND".into() }];
+    b.items[0].net = Some(NetId(1));
+    if let Kind::Pad(p) = &mut b.components[0].footprint.items[0].kind {
+        p.net = Some(NetId(0));
+    }
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    let top = &f["demo-F_Cu.gbr"];
+    // The comma in the net name is escaped; pads name their component and pin.
+    for want in ["%TO.N,VBUS\\u002C5V*%", "%TO.P,R1,1*%", "%TO.C,R1*%", "%TO.N,GND*%", "%TA.AperFunction,SMDPad,CuDef*%", "%TA.AperFunction,Conductor*%", "%TA.AperFunction,ViaPad*%", "%TD*%"] {
+        assert!(top.contains(want), "missing {want}");
+    }
+    // Every aperture function is set just before its definition and cleared after.
+    assert_eq!(top.matches("%TA.AperFunction").count(), top.matches("%TD.AperFunction*%").count());
+    assert!(f["demo-Edge_Cuts.gbr"].contains("%TA.AperFunction,Profile*%"));
+    assert!(!f["demo-F_Silkscreen.gbr"].contains("%TO."));
+}
+
+#[test]
+fn non_plated_hole_has_no_copper_and_goes_in_the_npth_file() {
+    let mut b = board();
+    let hole = |plated| Some(Hole { diameter: mm(3.2), slot: None, plated });
+    b.items = vec![pad("MH", pt(mm(3.0), mm(3.0)), Layer::MultiLayer, PadShape::Round, pt(mm(3.2), mm(3.2)), hole(false))];
+    b.components.clear();
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(parse(&f["demo-F_Cu.gbr"]).ev.is_empty() && parse(&f["demo-B_Cu.gbr"]).ev.is_empty());
+    assert!(parse(&f["demo-F_Paste.gbr"]).ev.is_empty());
+    assert_eq!(parse(&f["demo-F_Mask.gbr"]).ev.len(), 1);
+    assert!(f["demo-NPTH.drl"].contains("T1C3.2") && f["demo-NPTH.drl"].contains("X3.0Y3.0"));
+    assert!(!f["demo-PTH.drl"].contains("X3.0Y3.0"));
+    // A plated one with a pad has copper on both sides, as a washer pad.
+    b.items = vec![pad("MH", pt(mm(3.0), mm(3.0)), Layer::MultiLayer, PadShape::Round, pt(mm(6.0), mm(6.0)), hole(true))];
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert_eq!(parse(&f["demo-B_Cu.gbr"]).ev.len(), 1);
+    assert!(f["demo-F_Cu.gbr"].contains("AperFunction,WasherPad") && f["demo-PTH.drl"].contains("T1C3.2"));
+}
+
+#[test]
+fn free_text_reaches_silk_and_copper() {
+    let mut b = board();
+    b.items = vec![
+        item(Kind::Text(Text { layer: Layer::BottomOverlay, at: pt(mm(5.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: true })),
+        item(Kind::Text(Text { layer: Layer::Copper(0), at: pt(mm(5.0), mm(8.0)), text: "CU".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false })),
+    ];
+    b.components.clear();
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(parse(&f["demo-B_Silkscreen.gbr"]).ev.len() > 5);
+    assert!(parse(&f["demo-F_Cu.gbr"]).ev.len() > 3 && f["demo-F_Cu.gbr"].contains("NonConductor"));
 }

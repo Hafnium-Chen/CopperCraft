@@ -269,6 +269,7 @@ pub fn footprint_file(lm: &LayerMap, fp: &Footprint, name: &str) -> Node {
         .child(field("Value", name, "F.Fab", false, &format!("fp/{name}/val"), false))
         .child(node("attr").atom(if has_hole { "through_hole" } else { "smd" }))
         .children(items)
+        .child_opt(crate::models::model_node(&fp.name))
         .child(node("embedded_fonts").atom("no"))
 }
 
@@ -306,10 +307,37 @@ fn component_node(
     }
     n.child(node("attr").atom(if has_hole { "through_hole" } else { "smd" }))
         .children(items)
+        .child_opt(crate::models::model_node(&c.footprint.name))
         .child(node("embedded_fonts").atom("no"))
 }
 
-fn zone_node(lm: &LayerMap, nets: &Nets, pour: &Pour, seed: &str) -> Node {
+/// One KiCad filled polygon from a fill piece: holes are joined to the outline by a zero-width
+/// slit (the form KiCad itself stores), through the nearest pair of vertices.
+fn bridged(poly: &cf_model::geom::Polygon) -> Vec<Point> {
+    let mut ring = poly.outline.clone();
+    for hole in poly.holes.iter().filter(|h| h.len() >= 3) {
+        let mut best = (i128::MAX, 0, 0);
+        for (i, o) in ring.iter().enumerate() {
+            for (j, h) in hole.iter().enumerate() {
+                let (dx, dy) = ((o.x - h.x) as i128, (o.y - h.y) as i128);
+                if dx * dx + dy * dy < best.0 {
+                    best = (dx * dx + dy * dy, i, j);
+                }
+            }
+        }
+        let (_, i, j) = best;
+        let mut next: Vec<Point> = ring[..=i].to_vec();
+        next.extend((0..=hole.len()).map(|k| hole[(j + k) % hole.len()]));
+        next.push(ring[i]);
+        next.extend_from_slice(&ring[i + 1..]);
+        ring = next;
+    }
+    ring
+}
+
+fn zone_node(lm: &LayerMap, nets: &Nets, pour: &Pour, ps: &cf_pour::Settings, seed: &str) -> Node {
+    use cf_pour::Connect;
+    let ps = ps.with_pour(&pour.settings);
     let layer = lm.name(pour.layer, false);
     let (nid, nname) = nets.id(pour.net).unwrap_or((0, String::new()));
     let outline: Vec<_> = pour.outline.iter().map(|&p| frame_pt(p)).collect();
@@ -318,7 +346,22 @@ fn zone_node(lm: &LayerMap, nets: &Nets, pour: &Pour, seed: &str) -> Node {
     if filled {
         fill = fill.atom("yes");
     }
-    fill = fill.child(node("thermal_gap").num(0.5)).child(node("thermal_bridge_width").num(0.5));
+    // KiCad has one connection style per zone and always four spokes; the pads' style wins.
+    let (mode, gap, bridge, angle) = match ps.pads {
+        Connect::Direct => (Some("yes"), 0.5, 0.5, None),
+        Connect::None => (Some("no"), 0.5, 0.5, None),
+        Connect::Relief { angle, conductor_width, air_gap, .. } => (None, mm(air_gap), mm(conductor_width), (angle != 0.0).then_some(angle)),
+    };
+    fill = fill.child(node("thermal_gap").num(gap)).child(node("thermal_bridge_width").num(bridge));
+    if let Some(a) = angle {
+        fill = fill.child(node("thermal_bridge_angle").num(a));
+    }
+    fill = fill.child(node("island_removal_mode").int(if pour.remove_islands { 0 } else { 1 }));
+    let mut connect = node("connect_pads");
+    if let Some(m) = mode {
+        connect = connect.atom(m);
+    }
+    connect = connect.child(node("clearance").num(mm(ps.clearance)));
     let mut z = node("zone")
         .child(node("net").int(nid))
         .child(node("net_name").str(&nname))
@@ -327,16 +370,35 @@ fn zone_node(lm: &LayerMap, nets: &Nets, pour: &Pour, seed: &str) -> Node {
         .child(node("name").str(&pour.name))
         .child(node("hatch").atom("edge").num(0.5))
         .child(node("priority").int(pour.order as i64))
-        .child(node("connect_pads").child(node("clearance").num(0.2)))
-        .child(node("min_thickness").num(0.2))
+        .child(connect)
+        .child(node("min_thickness").num(mm(ps.min_width.max(50_000))))
         .child(node("filled_areas_thickness").atom("no"))
         .child(fill)
         .child(node("polygon").child(pts(&outline)));
     for f in &pour.fill {
-        let o: Vec<_> = f.outline.iter().map(|&p| frame_pt(p)).collect();
+        let o: Vec<_> = bridged(f).iter().map(|&p| frame_pt(p)).collect();
         z = z.child(node("filled_polygon").child(node("layer").str(&layer)).child(pts(&o)));
     }
     z
+}
+
+/// A pad on the board by itself (a mounting hole) is a one-pad footprint in KiCad.
+fn free_pad(lm: &LayerMap, nets: &Nets, pad: &Pad, net: Option<NetId>, bi: usize, i: usize) -> Node {
+    let seed = format!("pcb/{bi}/i/{i}");
+    let frame = Frame::placed(Placement { at: pad.at, rotation: 0.0, mirror: false });
+    let local = Pad { at: Point::ZERO, ..pad.clone() };
+    let name = if pad.hole.as_ref().is_some_and(|h| !h.plated) { "MountingHole" } else { "Pad" };
+    let (x, y) = frame_pt(pad.at);
+    node("footprint")
+        .str(&format!("Coppercraft:{name}"))
+        .child(node("layer").str("F.Cu"))
+        .child(node("uuid").str(&uuid(&seed)))
+        .child(at_angle(x, y, 0.0))
+        .child(field("Reference", &format!("H{}", i + 1), "F.SilkS", true, &format!("{seed}/ref"), false))
+        .child(field("Value", name, "F.Fab", true, &format!("{seed}/val"), false))
+        .child(node("attr").atom("exclude_from_pos_files").atom("exclude_from_bom"))
+        .child(pad_node(lm, &frame, Some(nets), &local, net, &seed))
+        .child(node("embedded_fonts").atom("no"))
 }
 
 fn frame_pt(p: Point) -> (f64, f64) {
@@ -427,6 +489,7 @@ pub struct FpNames<'a> {
 pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
     let lm = LayerMap::new(b);
     let nets = Nets { board: b };
+    let pour_settings = cf_pour::Settings::from_board(b);
     let mut layers = node("layers");
     for (id, name, plane, user) in lm.declared() {
         let mut l = node("").int(id).str(&name).atom(if plane { "power" } else { "signal" });
@@ -452,7 +515,7 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
         .child(node("general").child(node("thickness").num(1.6)).child(node("legacy_teardrops").atom("no")))
         .child(node("paper").str("A3"))
         .child(layers)
-        .child(node("setup").child(node("pad_to_mask_clearance").int(0)))
+        .child(node("setup").child(node("pad_to_mask_clearance").num(mask_expansion(b))))
         .child(node("net").int(0).str(""));
     for (i, net) in b.nets.iter().enumerate() {
         n = n.child(node("net").int(i as i64 + 1).str(&net.name));
@@ -524,7 +587,7 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
                         .child(node("uuid").str(&uuid(&s))),
                 );
             }
-            Kind::Pad(_) => {}
+            Kind::Pad(p) => n = n.child(free_pad(&lm, &nets, p, it.net, bi, i)),
             Kind::Fill { layer, a, b: e, angle } => {
                 let p: Vec<_> = fill_corners(*a, *e, *angle).iter().map(|&q| frame_pt(q)).collect();
                 n = n.child(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, &s));
@@ -562,11 +625,17 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
                 if p.net.is_none() {
                     p.net = it.net;
                 }
-                n = n.child(zone_node(&lm, &nets, &p, &s));
+                n = n.child(zone_node(&lm, &nets, &p, &pour_settings, &s));
             }
         }
     }
     n.child(node("embedded_fonts").atom("no"))
+}
+
+/// The board-wide solder mask expansion in mm (KiCad's pad to mask clearance).
+fn mask_expansion(b: &Board) -> f64 {
+    use cf_model::pcb::RuleKind;
+    cf_model::rules::board_wide(&b.rules, &RuleKind::SolderMaskExpansion).and_then(|r| r.length("EXPANSION")).map_or(0.0, |l| mm(l.0))
 }
 
 /// Layer table rows are bare lists `(0 "F.Cu" signal)`: drop the empty head.

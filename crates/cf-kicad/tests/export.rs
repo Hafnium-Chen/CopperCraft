@@ -132,6 +132,7 @@ fn board() -> Board {
                     net: Some(NetId(0)),
                     order: 1,
                     remove_islands: true,
+                    settings: Default::default(),
                     fill: vec![Polygon::new(vec![pt(mm(2.0), mm(2.0)), pt(mm(58.0), mm(2.0)), pt(mm(58.0), mm(18.0)), pt(mm(2.0), mm(18.0))])],
                 }),
             ),

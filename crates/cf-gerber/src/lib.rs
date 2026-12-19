@@ -10,7 +10,7 @@ mod tests;
 
 use cf_geom::{Coord, mm};
 use cf_model::pcb::Board;
-use gbr::{Gerber, Prim};
+use gbr::{Attr, Gerber, Prim};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
@@ -49,16 +49,20 @@ pub fn export(board: &Board, dir: &Path, opts: &Options) -> Result<Vec<PathBuf>,
     Ok(paths)
 }
 
-fn layer_file(prims: &[Prim], attrs: &[String]) -> String {
+fn layer_file(prims: &[(Prim, Attr)], attrs: &[String]) -> String {
     let mut g = Gerber::new();
     // Regions first: their clear-polarity holes must not erase tracks and pads drawn later.
-    for p in prims.iter().filter(|p| matches!(p, Prim::Region(_))) {
-        g.add(p);
+    for (p, a) in prims.iter().filter(|p| matches!(p.0, Prim::Region(_))) {
+        g.add(p, a);
     }
-    for p in prims.iter().filter(|p| !matches!(p, Prim::Region(_))) {
-        g.add(p);
+    for (p, a) in prims.iter().filter(|p| !matches!(p.0, Prim::Region(_))) {
+        g.add(p, a);
     }
     g.finish(attrs)
+}
+
+fn plain(prims: &[Prim], func: Option<&'static str>) -> Vec<(Prim, Attr)> {
+    prims.iter().map(|p| (p.clone(), Attr { func, ..Default::default() })).collect()
 }
 
 /// All output files as `(file name, contents)`, without touching the disk.
@@ -80,7 +84,8 @@ pub fn render(board: &Board, opts: &Options) -> Vec<(String, String)> {
     let sides = ["F", "B"];
     let words = ["Top", "Bot"];
     let push = |files: &mut Vec<_>, name: String, prims: &[Prim], function: String, pol: &str| {
-        let text = layer_file(prims, &[format!("FileFunction,{function}"), format!("FilePolarity,{pol}")]);
+        let func = function.starts_with("Profile").then_some("Profile");
+        let text = layer_file(&plain(prims, func), &[format!("FileFunction,{function}"), format!("FilePolarity,{pol}")]);
         files.push((name, text, function, pol.to_string()));
     };
     for s in 0..2 {

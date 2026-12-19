@@ -10,6 +10,9 @@ use cf_model::{pcb, sch};
 use egui::{RichText, Sense, Ui, vec2};
 use serde_json::{Value, json};
 
+/// A click handled after the panel releases its borrows.
+type Act = Box<dyn FnOnce(&mut Shell)>;
+
 /// A board net: its id, name, pad count and routed length (nm).
 pub struct NetRow {
     pub id: pcb::NetId,
@@ -61,7 +64,7 @@ fn net_objects(b: &pcb::Board, board: usize, net: pcb::NetId) -> (Vec<Sel>, GRec
 
 impl Shell {
     pub(super) fn pn_navigator(&mut self, ui: &mut Ui) {
-        let mut act: Option<Box<dyn FnOnce(&mut Shell)>> = None;
+        let mut act: Option<Act> = None;
         // Nets come from the connectivity of the whole design.
         let sch_nets: Vec<(String, usize)> = if self.pn_sheet().is_none() {
             vec![]
@@ -361,24 +364,55 @@ impl Shell {
         let Some(b) = self.session.project.boards.get(bi) else { return };
         let mut zoom = None;
         let mut run = false;
+        let mut sets: Vec<Value> = vec![];
+        let mut delete = None;
+        let cells = &mut self.pn.cells;
         egui::ScrollArea::vertical().show(ui, |ui| {
             heading(ui, "Rules", Some(b.rules.len()));
             if b.rules.is_empty() {
                 ui.weak("No rules on this board: the checker uses its defaults");
             }
-            egui::Grid::new("rules").striped(true).num_columns(6).spacing(vec2(14.0, 2.0)).show(ui, |ui| {
-                for h in ["On", "Name", "Kind", "Priority", "Scope", "Values"] {
+            egui::Grid::new("rules").striped(true).num_columns(7).spacing(vec2(14.0, 2.0)).show(ui, |ui| {
+                for h in ["On", "Name", "Kind", "Priority", "Scope", "Values", ""] {
                     ui.strong(h);
                 }
                 ui.end_row();
                 for r in &b.rules {
-                    ui.label(if r.enabled() { "yes" } else { "no" });
-                    ui.label(r.name());
+                    let name = r.name().to_string();
+                    let mut on = r.enabled();
+                    if ui.checkbox(&mut on, "").changed() {
+                        sets.push(json!({ "board": bi, "name": name, "enabled": on }));
+                    }
+                    ui.label(&name);
                     ui.label(r.kind().to_string());
-                    ui.label(r.priority().to_string());
-                    let scope = if r.kind().is_binary() { format!("{} / {}", r.scope1(), r.scope2()) } else { r.scope1().to_string() };
-                    ui.label(scope);
-                    ui.label(rule_values(r));
+                    if let Some(t) = super::cell(ui, cells, format!("rule:{name}:priority"), &r.priority().to_string(), 36.0) {
+                        match t.trim().parse::<u32>() {
+                            Ok(n) => sets.push(json!({ "board": bi, "name": name, "priority": n })),
+                            Err(_) => sets.push(json!({ "board": bi, "name": name, "priority": t })),
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        if let Some(t) = super::cell(ui, cells, format!("rule:{name}:scope1"), r.scope1(), 120.0) {
+                            sets.push(json!({ "board": bi, "name": name, "scope1": t }));
+                        }
+                        if r.kind().is_binary() {
+                            ui.label("/");
+                            if let Some(t) = super::cell(ui, cells, format!("rule:{name}:scope2"), r.scope2(), 120.0) {
+                                sets.push(json!({ "board": bi, "name": name, "scope2": t }));
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        for (k, v) in own_values(r) {
+                            ui.weak(k);
+                            if let Some(t) = super::cell(ui, cells, format!("rule:{name}:{k}"), v, 64.0) {
+                                sets.push(json!({ "board": bi, "name": name, "values": { k: t } }));
+                            }
+                        }
+                    });
+                    if ui.small_button("x").on_hover_text("Delete this rule").clicked() {
+                        delete = Some(name.clone());
+                    }
                     ui.end_row();
                 }
             });
@@ -405,6 +439,12 @@ impl Shell {
                 }
             }
         });
+        for p in sets {
+            self.engine("rules.set", p);
+        }
+        if let Some(name) = delete {
+            self.engine("rules.delete", json!({ "board": bi, "name": name }));
+        }
         if run {
             self.pn_run_drc(bi);
         }
@@ -414,8 +454,7 @@ impl Shell {
     }
 }
 
-/// The rule's own values (everything but the keys every rule has), `KEY=VALUE`.
-fn rule_values(r: &pcb::Rule) -> String {
-    let own = r.props().iter().filter(|(k, _)| !cf_model::rules::rule::COMMON_KEYS.contains(&k.as_str()));
-    own.map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("  ")
+/// The rule's own values (everything but the keys every rule has).
+fn own_values(r: &pcb::Rule) -> impl Iterator<Item = (&str, &str)> {
+    r.props().iter().filter(|(k, _)| !cf_model::rules::rule::COMMON_KEYS.contains(&k.as_str())).map(|(k, v)| (k.as_str(), v.as_str()))
 }

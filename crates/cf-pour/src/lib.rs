@@ -9,7 +9,7 @@ mod geo;
 
 use cf_geom::{Coord, Point, Polygon, mil, mm};
 use cf_model::Id;
-use cf_model::pcb::{Board, Edge, Kind, Layer, RegionKind, Rule, RuleKind};
+use cf_model::pcb::{Board, Edge, Kind, Layer, PourConnect, PourSettings, RegionKind, Rule, RuleKind};
 use flat::{Cu, Role};
 use geo::{Contour, Shapes};
 use i_overlay::core::overlay_rule::OverlayRule;
@@ -99,6 +99,38 @@ impl Settings {
     }
 }
 
+impl Connect {
+    fn from_model(c: PourConnect) -> Connect {
+        match c {
+            PourConnect::Direct => Connect::Direct,
+            PourConnect::None => Connect::None,
+            PourConnect::Relief { spokes, angle, width, air_gap } => Connect::Relief { spokes, angle, conductor_width: width, air_gap },
+        }
+    }
+
+    /// As stored in a pour's settings.
+    pub fn to_model(self) -> PourConnect {
+        match self {
+            Connect::Direct => PourConnect::Direct,
+            Connect::None => PourConnect::None,
+            Connect::Relief { spokes, angle, conductor_width, air_gap } => PourConnect::Relief { spokes, angle, width: conductor_width, air_gap },
+        }
+    }
+}
+
+impl Settings {
+    /// These settings with a pour's own overrides applied. [`pour`] does this itself.
+    pub fn with_pour(&self, o: &PourSettings) -> Settings {
+        let mut s = self.clone();
+        s.clearance = o.clearance.unwrap_or(s.clearance);
+        s.edge_clearance = o.edge_clearance.unwrap_or(s.edge_clearance);
+        s.min_width = o.min_width.unwrap_or(s.min_width);
+        s.pads = o.pads.map_or(s.pads, Connect::from_model);
+        s.vias = o.vias.map_or(s.vias, Connect::from_model);
+        s
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     NoPour(Id),
@@ -152,6 +184,23 @@ pub fn repour_all_with(board: &mut Board, s: &Settings) -> Result<(), Error> {
     Ok(())
 }
 
+/// Board pours whose stored fill differs from a fresh pour with the board's own settings: the
+/// copper around them changed since they were poured. Costs one [`repour_all`]; a board with no
+/// pours costs nothing.
+pub fn stale(board: &Board) -> Vec<Id> {
+    if !board.items.iter().any(|i| matches!(i.kind, Kind::Pour(_))) {
+        return vec![];
+    }
+    let mut fresh = board.clone();
+    if repour_all(&mut fresh).is_err() {
+        return vec![];
+    }
+    board.items.iter().zip(&fresh.items).filter_map(|(a, b)| match (&a.kind, &b.kind) {
+        (Kind::Pour(p), Kind::Pour(q)) if p.fill != q.fill => Some(a.id),
+        _ => None,
+    }).collect()
+}
+
 /// Recompute one pour and store its fill.
 pub fn repour(board: &mut Board, id: Id, s: &Settings) -> Result<(), Error> {
     let fill = pour(board, id, s)?;
@@ -161,11 +210,13 @@ pub fn repour(board: &mut Board, id: Id, s: &Settings) -> Result<(), Error> {
     Ok(())
 }
 
-/// The fill of the board pour `id`, without storing it. Fills of pours earlier in the pour
+/// The fill of the board pour `id`, without storing it. `s` is the board-level base; the
+/// pour's own settings override it. Fills of pours earlier in the pour
 /// order (other nets) are obstacles; later ones are ignored.
 pub fn pour(board: &Board, id: Id, s: &Settings) -> Result<Vec<Polygon>, Error> {
     let (idx, item) = board.items.iter().enumerate().find(|(_, it)| it.id == id).ok_or(Error::NoPour(id))?;
     let Kind::Pour(p) = &item.kind else { return Err(Error::NoPour(id)) };
+    let s = &s.with_pour(&p.settings);
     let net = p.net.or(item.net);
     let layers = flat::copper_layers(board);
     let layer = match p.layer {

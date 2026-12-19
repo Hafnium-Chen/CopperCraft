@@ -1,0 +1,16 @@
+[package]
+name = "cf-vcs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Coppercraft revisions: git built in (gitoxide), and object-level diffs between two projects"
+
+[dependencies]
+cf-model = { path = "../cf-model" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+gix = { version = "0.91", default-features = false, features = ["sha1", "revision", "index", "excludes"] }
+
+[lints]
+workspace = true

@@ -196,14 +196,17 @@ fn chip_dims(size: &str) -> Option<(f64, f64, f64, f64, f64, &'static str)> {
         "0402" => (1.02, 0.54, 0.64, 1.0, 0.5, "1005Metric"),
         "0603" => (1.65, 0.8, 0.95, 1.6, 0.8, "1608Metric"),
         "0805" => (1.825, 1.025, 1.4, 2.0, 1.25, "2012Metric"),
-        "1206" => (2.8, 1.25, 1.75, 3.2, 1.6, "3216Metric"),
+        "1206" => (2.925, 1.125, 1.75, 3.2, 1.6, "3216Metric"),
         _ => return None,
     })
 }
 
 /// A two-pad chip part. `prefix` is `R`, `C` or `LED`; `size_code` is `0402`, `0603`, `0805` or `1206`.
 pub fn chip(prefix: &str, size_code: &str) -> Option<Part> {
-    let (pitch, pw, ph, bw, bh, metric) = chip_dims(size_code)?;
+    let (mut pitch, mut pw, ph, bw, bh, metric) = chip_dims(size_code)?;
+    if prefix == "LED" && size_code == "1206" {
+        (pitch, pw) = (2.8, 1.25);
+    }
     let fp = |name: &str, polar: bool| chip_footprint(&format!("{name}_{size_code}_{metric}"), pitch, (pw, ph), (bw, bh), polar);
     let (mut symbol, p) = match prefix {
         "R" => (resistor_symbol(), part(&format!("RES-{size_code}"), "R", &format!("Resistor, {size_code}"), "10k", resistor_symbol(), fp("R", false))),
@@ -224,7 +227,7 @@ fn pin1_marker(it: &mut Items, outer_x: f64, y: f64) {
 
 /// SOT-23-3, -5 or -6 (0.95 mm pitch). Pin 1 top left, counting down the left side then up the right.
 pub fn sot23(pins: usize) -> Footprint {
-    let (x, pw, ph, p) = (1.1375, 1.325, 0.6, 0.95);
+    let (x, pw, ph, p) = if pins == 3 { (0.9375, 1.475, 0.6, 0.95) } else { (1.1375, 1.325, 0.6, 0.95) };
     let mut it = Items::default();
     let pads: Vec<(&str, f64, f64)> = match pins {
         3 => vec![("1", -x, p), ("2", -x, -p), ("3", x, 0.0)],
@@ -270,7 +273,7 @@ pub fn soic(pins: usize, pitch: f64) -> Footprint {
 /// TSSOP with 0.65 mm pitch and a 4.4 mm wide body.
 pub fn tssop(pins: usize) -> Footprint {
     let h = pins as f64 / 2.0 * 0.65;
-    dual_row(&format!("TSSOP-{pins}_4.4mm_P0.65mm"), &format!("TSSOP, {pins} pins, 0.65 mm pitch, 4.4 mm body"), pins, 0.65, 2.85, (1.45, 0.3), (4.4, h))
+    dual_row(&format!("TSSOP-{pins}_4.4mm_P0.65mm"), &format!("TSSOP, {pins} pins, 0.65 mm pitch, 4.4 mm body"), pins, 0.65, 2.8625, (1.475, 0.4), (4.4, h))
 }
 
 /// A generic IC symbol numbered like a two-row package: 1..n/2 down the left, the rest up the right.
@@ -318,7 +321,7 @@ pub fn pin_header(rows: usize, cols: usize) -> Part {
     part(&id, "J", &desc, "", symbol, it.finish(&format!("PinHeader_{rows}x{cols:02}_P2.54mm"), "", top + 0.9))
 }
 
-/// JST PH series, 2.0 mm pitch through hole, side entry. Mechanical outline is approximate.
+/// JST PH series S-B-PH-K, 2.0 mm pitch through hole, side entry.
 pub fn jst_ph(pins: usize) -> Part {
     let mut it = Items::default();
     for i in 0..pins {
@@ -335,24 +338,23 @@ pub fn jst_ph(pins: usize) -> Part {
         }));
     }
     let w = 2.0 * (pins as f64 - 1.0);
-    // Body behind the pads, mating face 6 mm away.
-    it.rect(-1.95, 1.8, w + 1.95, -4.2);
+    it.rect(-1.95, 1.35, w + 1.95, -6.25);
     let names: Vec<String> = (1..=pins).map(|i| i.to_string()).collect();
     let list: Vec<_> = names.iter().map(|s| (s.as_str(), s.as_str(), Side::Left)).collect();
     part(
         &format!("JST-PH-{pins}"),
         "J",
-        &format!("JST PH, {pins} pins, 2.0 mm pitch, THT side entry (verify outline against the JST S{pins}B-PH-K datasheet)"),
+        &format!("JST PH, {pins} pins, 2.0 mm pitch, THT side entry, S{pins}B-PH-K"),
         "",
         ic_symbol(&list),
         it.finish(&format!("JST_PH_S{pins}B-PH-K_1x{pins:02}_P2.00mm_Horizontal"), "", 3.0),
     )
 }
 
-/// 6 x 6 mm through-hole tactile switch, 4 pins: the two on each side are joined inside.
+/// 6 x 6 mm through-hole tactile switch, 4 pins: the two in each row, 6.5 mm apart, are joined inside.
 pub fn tactile_switch_6mm() -> Part {
     let mut it = Items::default();
-    for (n, x, y) in [("1", -3.25, 2.25), ("1", -3.25, -2.25), ("2", 3.25, 2.25), ("2", 3.25, -2.25)] {
+    for (n, x, y) in [("1", -3.25, 2.25), ("1", 3.25, 2.25), ("2", -3.25, -2.25), ("2", 3.25, -2.25)] {
         it.add(tht(n, mms(x, y), mm(2.0), mm(1.1), false));
     }
     it.rect(-3.0, 3.0, 3.0, -3.0);
@@ -364,7 +366,7 @@ pub fn tactile_switch_6mm() -> Part {
 pub fn crystal_3225() -> Part {
     let mut it = Items::default();
     for (n, x, y) in [("1", -1.1, -0.85), ("2", 1.1, -0.85), ("3", 1.1, 0.85), ("4", -1.1, 0.85)] {
-        it.add(smd(n, mms(x, y), mms(1.1, 1.4)));
+        it.add(smd(n, mms(x, y), mms(1.4, 1.2)));
     }
     it.line((-1.7, 1.8), (1.7, 1.8));
     it.line((-1.7, -1.8), (1.7, -1.8));
@@ -372,14 +374,14 @@ pub fn crystal_3225() -> Part {
     part("XTAL-3225", "Y", "Crystal, 3.2 x 2.5 mm, 4 pad SMD", "16M", crystal_symbol(), it.finish("Crystal_SMD_3225-4Pin_3.2x2.5mm", "", 2.7))
 }
 
-/// Generic 16-pin USB 2.0 Type-C receptacle, GCT USB4105-GF-A style: 12 contact pads (A/B
-/// duplicates share a name) and 4 shield through-hole pads.
+/// USB Type-C receptacle, HRO TYPE-C-31-M-12 (16 pin, USB 2.0): 12 contact pads where the A/B
+/// duplicates share a pad and a name, 4 plated shield slots (all named SHIELD) and 2 NPTH pegs.
 pub fn usb_c_16p() -> Part {
     let mut it = Items::default();
     // (name, x, width): the wide outer pads are GND and VBUS, the rest are 0.5 mm pitch signals.
     let contacts = [
-        ("GND", -3.2, 0.6),
-        ("VBUS", -2.4, 0.6),
+        ("GND", -3.25, 0.6),
+        ("VBUS", -2.45, 0.6),
         ("SBU2", -1.75, 0.3),
         ("CC1", -1.25, 0.3),
         ("D-", -0.75, 0.3),
@@ -388,16 +390,25 @@ pub fn usb_c_16p() -> Part {
         ("D+", 0.75, 0.3),
         ("SBU1", 1.25, 0.3),
         ("CC2", 1.75, 0.3),
-        ("VBUS", 2.4, 0.6),
-        ("GND", 3.2, 0.6),
+        ("VBUS", 2.45, 0.6),
+        ("GND", 3.25, 0.6),
     ];
     for (n, x, w) in contacts {
-        it.add(smd(n, mms(x, 0.0), mms(w, 1.15)));
+        it.add(smd(n, mms(x, 4.045), mms(w, 1.45)));
     }
-    for (x, y) in [(-4.32, -1.0), (4.32, -1.0), (-4.32, -5.2), (4.32, -5.2)] {
-        it.add(tht("SHIELD", mms(x, y), mm(1.3), mm(0.8), false));
+    let hole = |diameter: f64, slot: Option<f64>, plated: bool| Some(Hole { diameter: mm(diameter), slot: slot.map(mm), plated });
+    let mut pad = |name: &str, at: Point, size: Point, angle: f64, shape: PadShape, hole: Option<Hole>| {
+        it.add(pcb::Kind::Pad(Pad { name: name.into(), at, angle, layer: Layer::MultiLayer, shape, size, bottom: None, hole, net: None }));
+    };
+    // Vertical slots: the pad is rotated 90 degrees so its length (and the slot) runs along Y.
+    for x in [-4.32, 4.32] {
+        pad("SHIELD", mms(x, 3.13), mms(2.1, 1.0), 90.0, PadShape::RoundRect(100), hole(0.6, Some(1.7), true));
+        pad("SHIELD", mms(x, -1.05), mms(1.6, 1.0), 90.0, PadShape::RoundRect(100), hole(0.6, Some(1.2), true));
     }
-    it.rect(-4.47, 0.8, 4.47, -6.55);
+    for x in [-2.89, 2.89] {
+        pad("", mms(x, 2.6), mms(0.65, 0.65), 0.0, PadShape::Round, hole(0.65, None, false));
+    }
+    it.rect(-4.47, 3.65, 4.47, -3.65);
     let pins = [
         ("VBUS", "VBUS", Side::Left),
         ("CC1", "CC1", Side::Left),
@@ -409,14 +420,18 @@ pub fn usb_c_16p() -> Part {
         ("GND", "GND", Side::Bottom),
         ("SHIELD", "SHIELD", Side::Bottom),
     ];
-    part(
+    let mut p = part(
         "USB-C-16P",
         "J",
-        "USB Type-C receptacle, USB 2.0, 16 pin (12 contacts + 4 shield), GCT USB4105-GF-A style. Land pattern from memory: verify against datasheet before ordering boards",
+        "USB Type-C receptacle, USB 2.0, 16 pin (12 contacts + 4 shield slots), HRO TYPE-C-31-M-12",
         "",
         ic_symbol(&pins),
-        it.finish("USB_C_Receptacle_16P_GCT_USB4105_verify", "Verify against datasheet", 1.9),
-    )
+        it.finish("USB_C_Receptacle_HRO_TYPE-C-31-M-12", "", 6.2),
+    );
+    p.mpn = "TYPE-C-31-M-12".into();
+    p.manufacturer = "HRO (Korean Hroparts)".into();
+    p.params.push(Param { name: "LCSC".into(), value: "C165948".into() });
+    p
 }
 
 // ---- the registry

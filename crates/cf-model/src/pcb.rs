@@ -178,8 +178,42 @@ pub struct Pour {
     pub net: Option<NetId>,
     pub order: u32,
     pub remove_islands: bool,
+    /// This pour's own settings; anything unset follows the board rules.
+    #[serde(default, skip_serializing_if = "PourSettings::is_empty")]
+    pub settings: PourSettings,
     #[serde(default)]
     pub fill: Vec<Polygon>,
+}
+
+/// How a pour's pads connect: Altium's polygon connect styles.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "style", rename_all = "snake_case")]
+pub enum PourConnect {
+    Direct,
+    /// Thermal spokes; `angle` 0 puts them on the pad's axes, 45 on its diagonals.
+    Relief { spokes: u8, angle: f64, width: Coord, air_gap: Coord },
+    None,
+}
+
+/// Per-pour overrides of the board's pour rules.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct PourSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clearance: Option<Coord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_clearance: Option<Coord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pads: Option<PourConnect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vias: Option<PourConnect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_width: Option<Coord>,
+}
+
+impl PourSettings {
+    pub fn is_empty(&self) -> bool {
+        *self == PourSettings::default()
+    }
 }
 
 /// One board primitive. Inside a footprint, coordinates are in the footprint's frame.

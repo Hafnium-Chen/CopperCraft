@@ -295,4 +295,67 @@ impl RuleSet {
         );
         RuleSet { rules }
     }
+
+    /// Coppercraft's starter rules for a new board: Altium's kinds and names, tuned for common
+    /// low-cost fabs (2 layers, 1 oz copper). Kinds not listed keep [`RuleSet::altium_defaults`].
+    pub fn starter() -> RuleSet {
+        let mm = Length::mm;
+        let mut set = RuleSet::altium_defaults();
+        for r in &mut set.rules {
+            let v = match r.values() {
+                RuleValues::Clearance(mut c) => {
+                    c.gap = Some(mm(0.15));
+                    c.generic_clearance = Some(mm(0.15));
+                    RuleValues::Clearance(c)
+                }
+                RuleValues::Width(mut w) => {
+                    let (min, pref, max) = (Some(mm(0.15)), Some(mm(0.25)), Some(mm(3.0)));
+                    (w.limits.min, w.limits.preferred, w.limits.max) = (min, pref, max);
+                    for (_, l) in &mut w.layers {
+                        *l = LayerWidths { min, preferred: pref, max };
+                    }
+                    RuleValues::Width(w)
+                }
+                RuleValues::RoutingVias(v) => RuleValues::RoutingVias(RoutingVias {
+                    width: Some(mm(0.6)),
+                    min_width: Some(mm(0.45)),
+                    max_width: Some(mm(1.5)),
+                    hole: Some(mm(0.3)),
+                    min_hole: Some(mm(0.2)),
+                    max_hole: Some(mm(1.0)),
+                    ..v
+                }),
+                RuleValues::HoleSize(mut h) => {
+                    (h.absolute, h.min, h.max) = (Some(true), Some(mm(0.2)), Some(mm(6.3)));
+                    RuleValues::HoleSize(h)
+                }
+                RuleValues::PolygonConnect(p) => RuleValues::PolygonConnect(PolygonConnect {
+                    style: Some(ConnectStyle::Relief),
+                    entries: Some(4),
+                    conductor_width: Some(mm(0.25)),
+                    air_gap: Some(mm(0.25)),
+                    ..p
+                }),
+                RuleValues::SolderMaskExpansion(_) => RuleValues::SolderMaskExpansion(Expansion { expansion: Some(mm(0.05)) }),
+                RuleValues::PasteMaskExpansion(_) => RuleValues::PasteMaskExpansion(Expansion { expansion: Some(Length::ZERO) }),
+                _ => continue,
+            };
+            r.set_values(&v);
+        }
+        let mut ring = Rule::new(RuleKind::MinimumAnnularRing, "MinimumAnnularRing", 1);
+        ring.set_values(&RuleValues::MinimumAnnularRing(MinimumAnnularRing { minimum: Some(mm(0.13)) }));
+        let mut edge = Rule::new(RuleKind::BoardOutlineClearance, "BoardOutlineClearance", 1);
+        edge.set_values(&RuleValues::OutlineClearance(OutlineClearance { gap: Some(mm(0.3)) }));
+        set.rules.extend([ring, edge]);
+        set
+    }
+
+    /// A named preset: `starter` or `altium`.
+    pub fn preset(name: &str) -> Option<RuleSet> {
+        match name.to_ascii_lowercase().as_str() {
+            "starter" | "coppercraft" => Some(RuleSet::starter()),
+            "altium" => Some(RuleSet::altium_defaults()),
+            _ => None,
+        }
+    }
 }

@@ -152,6 +152,8 @@ pub enum Kind {
     Width,
     Hole,
     AnnularRing,
+    /// A via's diameter or hole outside its RoutingVias rule.
+    ViaSize,
     EdgeClearance,
     Unrouted,
 }
@@ -488,11 +490,30 @@ impl Ctx<'_> {
     fn via(&mut self, item: &Item, v: &Via, xf: Xf, owner: usize, key: &ItemRef) {
         let at = xf.p(v.at);
         self.hole(owner, v.hole, Some(v.diameter), key, at);
+        self.via_size(owner, v, key, at);
         let (Some(a), Some(b)) = (self.cu_pos(v.from), self.cu_pos(v.to)) else {
             return;
         };
         for p in a.min(b)..=a.max(b) {
             self.add(p, item.net, Geo::capsule(at, at, v.diameter), owner, key, false);
+        }
+    }
+
+    /// RoutingVias: the via's diameter and hole within the rule's min..max.
+    fn via_size(&mut self, owner: usize, v: &Via, key: &ItemRef, at: Point) {
+        let Some(r) = applicable(self.rules, &RuleKind::RoutingVias, &self.infos[owner], None) else { return };
+        let RuleValues::RoutingVias(rv) = r.values() else { return };
+        let checks = [("diameter", v.diameter, rv.min_width.map(|l| l.0), rv.max_width.map(|l| l.0)), ("hole", v.hole, rv.min_hole.map(|l| l.0), rv.max_hole.map(|l| l.0))];
+        for (what, size, min, max) in checks {
+            let (msg, limit) = if let Some(m) = min.filter(|m| size < *m) {
+                ("under the minimum", m)
+            } else if let Some(m) = max.filter(|m| size > *m) {
+                ("over the maximum", m)
+            } else {
+                continue;
+            };
+            let m = format!("{}: {key}: via {what} {:.3} mm is {msg} {}", label(r, ""), to_mm(size), mm_str(limit));
+            self.out.push(Violation { kind: Kind::ViaSize, message: m, at, items: vec![key.clone()] });
         }
     }
 
@@ -572,7 +593,7 @@ impl Ctx<'_> {
                     } else {
                         // Different nets (or one without a net): rules scoped to same-net pairs do not apply.
                         let rule = of_kind(self.rules, &RuleKind::Clearance).into_iter().find(|r| {
-                            let scope = r.get("NETSCOPE").map(|s| <NetScope as cf_rules::values::Field>::parse(s));
+                            let scope = r.get("NETSCOPE").map(<NetScope as cf_rules::values::Field>::parse);
                             !matches!(scope, Some(Some(NetScope::SameNet))) && r.applies(ia, Some(ib))
                         });
                         let Some(r) = rule else { continue };

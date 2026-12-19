@@ -11,6 +11,8 @@ use serde_json::json;
 
 /// Rows a table draws at most; the rest are counted.
 const MAX_ROWS: usize = 400;
+/// Sheet index, component id, designator and its parameters.
+type ParamRow = (usize, u64, String, Vec<(String, String)>);
 
 /// One table row: what it is, and the values the columns show.
 struct Row {
@@ -207,7 +209,7 @@ impl Shell {
     pub(super) fn pn_parameters(&mut self, ui: &mut Ui) {
         let p = &self.session.project;
         let mut names: Vec<String> = vec![];
-        let mut rows: Vec<(usize, u64, String, Vec<(String, String)>)> = vec![];
+        let mut rows: Vec<ParamRow> = vec![];
         for (si, sheet) in p.sheets.iter().enumerate() {
             for i in &sheet.items {
                 if let sch::Kind::Component(c) = &i.kind {

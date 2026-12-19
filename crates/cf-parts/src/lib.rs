@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 pub mod generate;
+pub mod mpn;
 
 pub const FORMAT: &str = "ccpart 1";
 
@@ -215,7 +216,7 @@ mod tests {
             for pin in &p.symbol.pins {
                 assert!(pads.iter().any(|pad| pad.name == pin.number), "{} pin {}", p.id, pin.number);
             }
-            for pad in &pads {
+            for pad in pads.iter().filter(|pad| !pad.name.is_empty()) {
                 assert!(p.symbol.pins.iter().any(|pin| pin.number == pad.name), "{} pad {}", p.id, pad.name);
             }
             let mut seen = std::collections::HashSet::new();
@@ -223,8 +224,10 @@ mod tests {
             // Pads keep 0.1 mm apart.
             for (i, a) in pads.iter().enumerate() {
                 for b in &pads[i + 1..] {
-                    let dx = (a.at.x - b.at.x).abs() - (a.size.x + b.size.x) / 2;
-                    let dy = (a.at.y - b.at.y).abs() - (a.size.y + b.size.y) / 2;
+                    let sz = |p: &Pad| if (p.angle as i64).rem_euclid(180) == 90 { pt(p.size.y, p.size.x) } else { p.size };
+                    let (sa, sb) = (sz(a), sz(b));
+                    let dx = (a.at.x - b.at.x).abs() - (sa.x + sb.x) / 2;
+                    let dy = (a.at.y - b.at.y).abs() - (sa.y + sb.y) / 2;
                     assert!(dx >= mm(0.1) || dy >= mm(0.1), "{}: pads {} and {} overlap", p.id, a.name, b.name);
                 }
             }
@@ -240,6 +243,71 @@ mod tests {
         let centres: Vec<i64> = lib.get("RES-0603").unwrap().footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p.at.x) } else { None }).collect();
         assert_eq!(centres, vec![mm(-0.825), mm(0.825)]);
         assert_eq!(lib.get("res-0603").unwrap().prefix, "R");
+    }
+
+    /// `(name, x, y, w, h)` of every pad in mm, Y up, as written in the KiCad reference footprints.
+    fn pads(id: &str) -> Vec<(String, f64, f64, f64, f64)> {
+        let lib = Library::default();
+        let f = |c: Coord| c as f64 / 1e6;
+        lib.get(id).unwrap().footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some((p.name.clone(), f(p.at.x), f(p.at.y), f(p.size.x), f(p.size.y))) } else { None }).collect()
+    }
+
+    fn expect(id: &str, want: &[(&str, f64, f64, f64, f64)]) {
+        let got = pads(id);
+        assert_eq!(got.len(), want.len(), "{id} pad count");
+        for (g, w) in got.iter().zip(want) {
+            let ok = g.0 == w.0 && (g.1 - w.1).abs() < 0.05 && (g.2 - w.2).abs() < 0.05 && (g.3 - w.3).abs() < 0.05 && (g.4 - w.4).abs() < 0.05;
+            assert!(ok, "{id}: got {g:?}, want {w:?}");
+        }
+    }
+
+    #[test]
+    fn land_patterns_match_reference_dimensions() {
+        expect("RES-0402", &[("1", -0.51, 0.0, 0.54, 0.64), ("2", 0.51, 0.0, 0.54, 0.64)]);
+        expect("RES-0603", &[("1", -0.825, 0.0, 0.8, 0.95), ("2", 0.825, 0.0, 0.8, 0.95)]);
+        expect("RES-0805", &[("1", -0.9125, 0.0, 1.025, 1.4), ("2", 0.9125, 0.0, 1.025, 1.4)]);
+        expect("RES-1206", &[("1", -1.4625, 0.0, 1.125, 1.75), ("2", 1.4625, 0.0, 1.125, 1.75)]);
+        expect("LED-1206", &[("1", -1.4, 0.0, 1.25, 1.75), ("2", 1.4, 0.0, 1.25, 1.75)]);
+        expect("SOT23-NPN", &[("1", -0.9375, 0.95, 1.475, 0.6), ("2", -0.9375, -0.95, 1.475, 0.6), ("3", 0.9375, 0.0, 1.475, 0.6)]);
+        expect(
+            "SOT23-5",
+            &[("1", -1.1375, 0.95, 1.325, 0.6), ("2", -1.1375, 0.0, 1.325, 0.6), ("3", -1.1375, -0.95, 1.325, 0.6), ("4", 1.1375, -0.95, 1.325, 0.6), ("5", 1.1375, 0.95, 1.325, 0.6)],
+        );
+        let soic = pads("SOIC-8");
+        assert_eq!((soic[0].1, soic[0].2, soic[0].3, soic[0].4), (-2.475, 1.905, 1.95, 0.6));
+        assert_eq!((soic[7].1, soic[7].2), (2.475, 1.905));
+        let tssop = pads("TSSOP-20");
+        assert!((tssop[0].1 + 2.8625).abs() < 0.05 && (tssop[0].2 - 2.925).abs() < 1e-9 && (tssop[0].3 - 1.475).abs() < 0.05 && (tssop[0].4 - 0.4).abs() < 0.05);
+        expect("XTAL-3225", &[("1", -1.1, -0.85, 1.4, 1.2), ("2", 1.1, -0.85, 1.4, 1.2), ("3", 1.1, 0.85, 1.4, 1.2), ("4", -1.1, 0.85, 1.4, 1.2)]);
+        // Same-numbered tact pads are the 6.5 mm apart pair.
+        expect("SW-TACT-6MM", &[("1", -3.25, 2.25, 2.0, 2.0), ("1", 3.25, 2.25, 2.0, 2.0), ("2", -3.25, -2.25, 2.0, 2.0), ("2", 3.25, -2.25, 2.0, 2.0)]);
+        for (id, n) in [("JST-PH-2", 2), ("JST-PH-3", 3), ("JST-PH-4", 4)] {
+            let p = pads(id);
+            assert_eq!(p.len(), n);
+            for (i, pad) in p.iter().enumerate() {
+                assert_eq!((pad.0.as_str(), pad.1, pad.2, pad.3, pad.4), ((i + 1).to_string().as_str(), 2.0 * i as f64, 0.0, 1.2, 1.75), "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn usb_c_matches_hro_type_c_31_m_12() {
+        let lib = Library::default();
+        let part = lib.get("USB-C-16P").unwrap();
+        assert_eq!(part.mpn, "TYPE-C-31-M-12");
+        assert_eq!(part.param("LCSC"), Some("C165948"));
+        let got = pads("USB-C-16P");
+        let contacts: Vec<_> = got.iter().take(12).collect();
+        let want = [("GND", -3.25, 0.6), ("VBUS", -2.45, 0.6), ("SBU2", -1.75, 0.3), ("CC1", -1.25, 0.3), ("D-", -0.75, 0.3), ("D+", -0.25, 0.3), ("D-", 0.25, 0.3), ("D+", 0.75, 0.3), ("SBU1", 1.25, 0.3), ("CC2", 1.75, 0.3), ("VBUS", 2.45, 0.6), ("GND", 3.25, 0.6)];
+        for (g, w) in contacts.iter().zip(want) {
+            assert!(g.0 == w.0 && (g.1 - w.1).abs() < 1e-9 && (g.2 - 4.045).abs() < 1e-9 && (g.3 - w.2).abs() < 1e-9 && (g.4 - 1.45).abs() < 1e-9, "{g:?}");
+        }
+        let holes: Vec<&Pad> = part.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).skip(12).collect();
+        assert_eq!(holes.len(), 6);
+        // Four plated shield slots (0.6 x 1.7 and 0.6 x 1.2), two 0.65 mm NPTH pegs.
+        let slots: Vec<_> = holes.iter().filter(|p| p.name == "SHIELD").map(|p| (p.at.x / 10_000, p.at.y / 10_000, p.hole.as_ref().unwrap().diameter, p.hole.as_ref().unwrap().slot.unwrap())).collect();
+        assert_eq!(slots, vec![(-432, 313, mm(0.6), mm(1.7)), (-432, -105, mm(0.6), mm(1.2)), (432, 313, mm(0.6), mm(1.7)), (432, -105, mm(0.6), mm(1.2))]);
+        assert!(holes.iter().filter(|p| p.name.is_empty()).all(|p| p.hole.as_ref().is_some_and(|h| !h.plated && h.diameter == mm(0.65) && p.at.y == mm(2.6))));
     }
 
     #[test]

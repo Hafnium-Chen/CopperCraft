@@ -1,0 +1,409 @@
+//! Board furniture: free-form outlines, mounting holes, text, copper fills and keepouts.
+
+use super::{Len, P, board_mut};
+use crate::{Command, Error, Result, Session, params};
+use cf_model::geom::{Arc, Coord, Point, Polygon, Rect, mm, pt};
+use cf_model::{Id, pcb};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&PCB_OUTLINE_POLYGON, &PCB_PLACE_HOLE, &PCB_PLACE_TEXT, &PCB_SET_TEXT, &PCB_TEXT_MOVE, &PCB_PLACE_FILL, &PCB_PLACE_KEEPOUT]
+}
+
+/// A layer by name or copper number: `0`/"top", "bottom", "top_silk", "bottom_silk", "keepout".
+#[derive(Deserialize, Clone)]
+#[serde(untagged)]
+pub(crate) enum LayerArg {
+    N(u8),
+    S(String),
+}
+
+pub(crate) fn layer(b: &pcb::Board, l: &LayerArg) -> Result<pcb::Layer> {
+    let last = b.stack.copper_count().max(2) as u8 - 1;
+    let s = match l {
+        LayerArg::N(n) if *n <= last => return Ok(pcb::Layer::Copper(*n)),
+        LayerArg::N(n) => return Err(Error::Refused(format!("the board has no copper layer {n} (0 is top, {last} is bottom)"))),
+        LayerArg::S(s) => s.to_ascii_lowercase().replace([' ', '_', '-', '.'], ""),
+    };
+    Ok(match s.as_str() {
+        "top" | "toplayer" | "fcu" | "topcopper" => pcb::Layer::Copper(0),
+        "bottom" | "bottomlayer" | "bcu" | "bottomcopper" => pcb::Layer::Copper(last),
+        "topsilk" | "topoverlay" | "silk" | "fsilks" | "topsilkscreen" | "toplegend" => pcb::Layer::TopOverlay,
+        "bottomsilk" | "bottomoverlay" | "bsilks" | "bottomsilkscreen" | "bottomlegend" => pcb::Layer::BottomOverlay,
+        "keepout" | "all" => pcb::Layer::KeepOut,
+        n => match n.parse::<u8>() {
+            Ok(k) => return layer(b, &LayerArg::N(k)),
+            Err(_) => return Err(Error::Refused(format!("`{n}` is not a layer (use top, bottom, top_silk, bottom_silk or a copper number)"))),
+        },
+    })
+}
+
+fn net_id(b: &mut pcb::Board, name: Option<String>) -> Option<pcb::NetId> {
+    let name = name?;
+    Some(b.net(&name).unwrap_or_else(|| {
+        b.nets.push(pcb::Net { name });
+        pcb::NetId(b.nets.len() as u32 - 1)
+    }))
+}
+
+fn push(s: &mut Session, board: usize, net: Option<String>, kind: pcb::Kind) -> Result<Value> {
+    let id = s.project.new_id();
+    let b = board_mut(s, board)?;
+    let net = net_id(b, net);
+    b.items.push(pcb::Item { id, origin: None, net, kind });
+    Ok(json!({"id": id.0}))
+}
+
+// ---- outline
+
+/// Whether segments ab and cd cross or touch (collinear overlaps included).
+fn segments_meet(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let side = |p: Point, q: Point, r: Point| (q - p).cross(r - p).signum();
+    let on = |p: Point, q: Point, r: Point| r.x >= p.x.min(q.x) && r.x <= p.x.max(q.x) && r.y >= p.y.min(q.y) && r.y <= p.y.max(q.y);
+    let (d1, d2, d3, d4) = (side(c, d, a), side(c, d, b), side(a, b, c), side(a, b, d));
+    if d1 * d2 < 0 && d3 * d4 < 0 {
+        return true;
+    }
+    (d1 == 0 && on(c, d, a)) || (d2 == 0 && on(c, d, b)) || (d3 == 0 && on(a, b, c)) || (d4 == 0 && on(a, b, d))
+}
+
+/// The first pair of non-neighbouring sides that cross, as side indices.
+fn self_intersection(pts: &[Point]) -> Option<(usize, usize)> {
+    let n = pts.len();
+    for i in 0..n {
+        for j in i + 1..n {
+            if j == i + 1 || (i == 0 && j == n - 1) {
+                continue;
+            }
+            if segments_meet(pts[i], pts[(i + 1) % n], pts[j], pts[(j + 1) % n]) {
+                return Some((i, j));
+            }
+        }
+    }
+    None
+}
+
+/// Closed outline edges through `pts`, each corner rounded to `r` (0 for sharp corners).
+pub(crate) fn rounded_outline(pts: &[Point], r: Coord) -> Result<Vec<pcb::Edge>> {
+    let n = pts.len();
+    // For each corner: where the side coming in ends, where the side going out starts, the arc.
+    let mut corners: Vec<(Point, Point, Option<Arc>)> = vec![];
+    for i in 0..n {
+        let (prev, v, next) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+        let (u, w) = (prev - v, next - v);
+        let (lu, lw) = (u.length(), w.length());
+        let cross = u.cross(w);
+        if r == 0 || cross == 0 {
+            corners.push((v, v, None));
+            continue;
+        }
+        let (ux, uy, wx, wy) = (u.x as f64 / lu, u.y as f64 / lu, w.x as f64 / lw, w.y as f64 / lw);
+        let half = ((ux * wx + uy * wy).clamp(-1.0, 1.0).acos()) / 2.0;
+        let t = r as f64 / half.tan();
+        if t > lu / 2.0 + 1.0 || t > lw / 2.0 + 1.0 {
+            return Err(Error::Refused(format!("corner {} at ({:.3} mm, {:.3} mm) is too sharp or its sides too short for a {:.3} mm radius (use a smaller corner_radius)", i + 1, cf_model::geom::to_mm(v.x), cf_model::geom::to_mm(v.y), cf_model::geom::to_mm(r))));
+        }
+        let (bx, by) = (ux + wx, uy + wy);
+        let bl = (bx * bx + by * by).sqrt();
+        let dist = r as f64 / half.sin();
+        let c = v + pt((bx / bl * dist).round() as Coord, (by / bl * dist).round() as Coord);
+        let t1 = v + pt((ux * t).round() as Coord, (uy * t).round() as Coord);
+        let t2 = v + pt((wx * t).round() as Coord, (wy * t).round() as Coord);
+        let ang = |p: Point| ((p.y - c.y) as f64).atan2((p.x - c.x) as f64).to_degrees();
+        let start = ang(t1);
+        let sweep = (ang(t2) - start + 540.0).rem_euclid(360.0) - 180.0;
+        corners.push((t1, t2, Some(Arc { centre: c, radius: r, start: start.rem_euclid(360.0), sweep })));
+    }
+    let mut out = vec![];
+    for i in 0..n {
+        let (from, to) = (corners[i].1, corners[(i + 1) % n].0);
+        if from != to {
+            out.push(pcb::Edge::Line { a: from, b: to });
+        }
+        if let Some(arc) = corners[(i + 1) % n].2 {
+            out.push(pcb::Edge::Arc { arc });
+        }
+    }
+    Ok(out)
+}
+
+cmd!(PCB_OUTLINE_POLYGON, "pcb.outline.polygon", "Board Shape: Polygon", "Make the board outline the closed polygon through `points` (at least three corners, sides must not cross), with optional rounded corners.", edits: true,
+    example: json!({"board": 0, "points": [[0, 0], ["40mm", 0], ["40mm", "20mm"], ["20mm", "30mm"], [0, "20mm"]], "corner_radius": "1mm"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, points: Vec<P>, corner_radius: Option<Len> }
+        let a: A = params("pcb.outline.polygon", v)?;
+        let mut pts: Vec<Point> = a.points.iter().map(|p| p.pt()).collect();
+        pts.dedup();
+        if pts.len() > 1 && pts.first() == pts.last() {
+            pts.pop();
+        }
+        if pts.len() < 3 {
+            return Err(Error::Refused(format!("a board outline needs at least three different corners, got {}", pts.len())));
+        }
+        if let Some((i, j)) = self_intersection(&pts) {
+            return Err(Error::Refused(format!("side {} (points {} to {}) crosses side {} (points {} to {}): reorder the points so the outline goes once around the board", i + 1, i + 1, (i + 1) % pts.len() + 1, j + 1, j + 1, (j + 1) % pts.len() + 1)));
+        }
+        if cf_model::geom::ring_area(&pts).abs() < 1.0 {
+            return Err(Error::Refused("those points are all on one line: the outline has no area".into()));
+        }
+        let r = a.corner_radius.map_or(0, |l| l.0);
+        if r < 0 {
+            return Err(Error::Refused("corner_radius cannot be negative".into()));
+        }
+        let edges = rounded_outline(&pts, r)?;
+        let n = edges.len();
+        board_mut(s, a.board)?.outline = edges;
+        Ok(json!({"edges": n}))
+    });
+
+// ---- holes
+
+cmd!(PCB_PLACE_HOLE, "pcb.place.hole", "Mounting Hole", "Place a mounting hole. It is non-plated (no copper, in the NPTH drill file) unless `plated` is true; a plated hole gets a round copper `pad` (default 1 mm wider than the hole) and may sit on a `net` such as GND. DRC keeps copper and the board edge clear of it.", edits: true,
+    example: json!({"board": 0, "at": ["3.5mm", "3.5mm"], "diameter": "3.2mm"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, at: P, diameter: Len, #[serde(default)] plated: bool, pad: Option<Len>, net: Option<String> }
+        let a: A = params("pcb.place.hole", v)?;
+        let d = a.diameter.0;
+        if d < mm(0.2) {
+            return Err(Error::Refused("a hole must be at least 0.2 mm across (an M3 screw wants 3.2mm)".into()));
+        }
+        let pad = match (a.plated, a.pad) {
+            (_, Some(p)) if p.0 < d => return Err(Error::Refused(format!("the pad ({} mm) must be at least as wide as the hole ({} mm)", cf_model::geom::to_mm(p.0), cf_model::geom::to_mm(d)))),
+            (_, Some(p)) => p.0,
+            (true, None) => d + mm(1.0),
+            (false, None) => d,
+        };
+        if !a.plated && a.net.is_some() && pad <= d {
+            return Err(Error::Refused("a non-plated hole with no pad has no copper to put on a net (set plated: true)".into()));
+        }
+        let kind = pcb::Kind::Pad(pcb::Pad {
+            name: "MH".into(), at: a.at.pt(), angle: 0.0, layer: pcb::Layer::MultiLayer, shape: pcb::PadShape::Round, size: pt(pad, pad),
+            bottom: None, hole: Some(pcb::Hole { diameter: d, slot: None, plated: a.plated }), net: None,
+        });
+        let out = push(s, a.board, a.net, kind)?;
+        // Keep the pad's own net in step with the item's.
+        let b = board_mut(s, a.board)?;
+        if let Some(it) = b.items.last_mut() && let pcb::Kind::Pad(p) = &mut it.kind {
+            p.net = it.net;
+        }
+        Ok(out)
+    });
+
+// ---- text
+
+fn default_stroke(height: Coord) -> Coord {
+    (height / 7).max(mm(0.1))
+}
+
+cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on silkscreen (`top_silk`, `bottom_silk`) or copper (`top`, `bottom`). `at` is the text's lower left corner; bottom-side text is mirrored so it reads from below.", edits: true,
+    example: json!({"board": 0, "at": ["2mm", "2mm"], "text": "REV A", "layer": "top_silk", "height": "1mm", "rotation": 0}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, at: P, text: String, layer: Option<LayerArg>, height: Option<Len>, stroke: Option<Len>, #[serde(default)] rotation: f64, mirror: Option<bool> }
+        let a: A = params("pcb.place.text", v)?;
+        if a.text.trim().is_empty() {
+            return Err(Error::Refused("the text is empty".into()));
+        }
+        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let l = layer(b, a.layer.as_ref().unwrap_or(&LayerArg::S("top_silk".into())))?;
+        let last = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
+        if !matches!(l, pcb::Layer::TopOverlay | pcb::Layer::BottomOverlay | pcb::Layer::Copper(_)) {
+            return Err(Error::Refused("text goes on top_silk, bottom_silk or a copper layer".into()));
+        }
+        let height = a.height.map_or(mm(1.0), |h| h.0);
+        if height < mm(0.5) {
+            return Err(Error::Refused("text under 0.5 mm high will not print legibly (most fabs want 0.8 mm or more)".into()));
+        }
+        let mirror = a.mirror.unwrap_or(l == pcb::Layer::BottomOverlay || l == last);
+        let stroke = a.stroke.map_or(default_stroke(height), |w| w.0);
+        push(s, a.board, None, pcb::Kind::Text(pcb::Text { layer: l, at: a.at.pt(), text: a.text, height, stroke, angle: a.rotation.rem_euclid(360.0), mirror }))
+    });
+
+cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item (by `id`): its text, height, layer, rotation or position.", edits: true,
+    example: json!({"board": 0, "id": 40, "text": "REV B", "height": "1.2mm"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, id: u64, text: Option<String>, height: Option<Len>, layer: Option<LayerArg>, rotation: Option<f64>, at: Option<P> }
+        let a: A = params("pcb.set_text", v)?;
+        let b = board_mut(s, a.board)?;
+        let l = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
+        let item = b.items.iter_mut().find(|i| i.id == Id(a.id)).ok_or_else(|| Error::Refused(format!("no board item {} (inspect.list lists them)", a.id)))?;
+        let pcb::Kind::Text(t) = &mut item.kind else { return Err(Error::Refused(format!("item {} is not text", a.id))) };
+        item.origin = None;
+        if let Some(x) = a.text { t.text = x }
+        if let Some(h) = a.height {
+            t.height = h.0;
+            t.stroke = default_stroke(h.0);
+        }
+        if let Some(l) = l { t.layer = l }
+        if let Some(r) = a.rotation { t.angle = r.rem_euclid(360.0) }
+        if let Some(p) = a.at { t.at = p.pt() }
+        Ok(json!({}))
+    });
+
+cmd!(PCB_TEXT_MOVE, "pcb.text.move", "Move Designator", "Move a component's designator (or `which: \"comment\"` for its value text) on the silkscreen: to `at`, or by `dx`, `dy`, with an optional `rotation` as seen on the board.", edits: true,
+    example: json!({"board": 0, "designator": "R1", "dx": 0, "dy": "1mm"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, designator: String, #[serde(default)] which: Option<String>, at: Option<P>, dx: Option<Len>, dy: Option<Len>, rotation: Option<f64> }
+        let a: A = params("pcb.text.move", v)?;
+        let b = board_mut(s, a.board)?;
+        let c = b.components.iter_mut().find(|c| c.designator == a.designator).ok_or_else(|| Error::Refused(format!("no component {} on the board (update the PCB first)", a.designator)))?;
+        let comment = a.which.as_deref().is_some_and(|w| w.eq_ignore_ascii_case("comment") || w.eq_ignore_ascii_case("value"));
+        let value = cf_model::param(&c.params, "Value").unwrap_or("").to_string();
+        let pl = c.placement;
+        let wanted = if comment { value.clone() } else { c.designator.clone() };
+        let item = c.footprint.items.iter_mut().find(|i| matches!(&i.kind, pcb::Kind::Text(t) if t.text == wanted || (!comment && t.text == ".Designator") || (comment && t.text == ".Comment")))
+            .ok_or_else(|| Error::Refused(format!("{} has no {} text on its footprint", a.designator, if comment { "comment" } else { "designator" })))?;
+        let pcb::Kind::Text(t) = &mut item.kind else { unreachable!() };
+        let world = pl.apply(t.at);
+        let to = match (a.at, a.dx, a.dy) {
+            (Some(p), _, _) => p.pt(),
+            (None, dx, dy) => world + pt(dx.map_or(0, |d| d.0), dy.map_or(0, |d| d.0)),
+        };
+        t.at = pl.unapply(to);
+        if let Some(r) = a.rotation {
+            // World angle back into the footprint frame (see Placement::angle).
+            let d = r - pl.rotation;
+            t.angle = (if pl.mirror { 180.0 - d } else { d }).rem_euclid(360.0);
+        }
+        c.origin = None;
+        Ok(json!({"at": to}))
+    });
+
+// ---- fills and keepouts
+
+cmd!(PCB_PLACE_FILL, "pcb.place.fill", "Fill", "Place a solid rectangle of copper from corner `a` to corner `b` on a copper layer, optionally on a `net` (a heat-sink pad, a shield area).", edits: true,
+    example: json!({"board": 0, "layer": "top", "a": ["5mm", "5mm"], "b": ["10mm", "8mm"], "net": "GND"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, layer: Option<LayerArg>, a: P, b: P, net: Option<String> }
+        let a: A = params("pcb.place.fill", v)?;
+        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let l = layer(b, a.layer.as_ref().unwrap_or(&LayerArg::N(0)))?;
+        if !matches!(l, pcb::Layer::Copper(_)) {
+            return Err(Error::Refused("a fill goes on a copper layer (top, bottom or a number)".into()));
+        }
+        let r = Rect::new(a.a.pt(), a.b.pt());
+        if r.width() == 0 || r.height() == 0 {
+            return Err(Error::Refused("the fill has no area: give two opposite corners".into()));
+        }
+        push(s, a.board, a.net, pcb::Kind::Fill { layer: l, a: r.min, b: r.max, angle: 0.0 })
+    });
+
+cmd!(PCB_PLACE_KEEPOUT, "pcb.place.keepout", "Keepout", "Mark an area where no copper may go: a rectangle from `a` to `b`, or a polygon through `points`, on one copper layer or every layer (`layer`: \"all\", the default). design.check reports copper inside it.", edits: true,
+    example: json!({"board": 0, "a": ["20mm", "0mm"], "b": ["30mm", "5mm"], "layer": "all"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, a: Option<P>, b: Option<P>, #[serde(default)] points: Vec<P>, layer: Option<LayerArg> }
+        let a: A = params("pcb.place.keepout", v)?;
+        let ring: Vec<Point> = match (a.a, a.b) {
+            (Some(p), Some(q)) => {
+                let r = Rect::new(p.pt(), q.pt());
+                Polygon::rect(r).outline
+            }
+            _ => a.points.iter().map(|p| p.pt()).collect(),
+        };
+        if ring.len() < 3 || cf_model::geom::ring_area(&ring).abs() < 1.0 {
+            return Err(Error::Refused("a keepout needs an area: give corners `a` and `b`, or three or more `points`".into()));
+        }
+        if self_intersection(&ring).is_some() {
+            return Err(Error::Refused("the keepout's sides cross: reorder the points".into()));
+        }
+        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let l = layer(b, a.layer.as_ref().unwrap_or(&LayerArg::S("all".into())))?;
+        if !matches!(l, pcb::Layer::Copper(_) | pcb::Layer::KeepOut) {
+            return Err(Error::Refused("a keepout goes on a copper layer or \"all\"".into()));
+        }
+        push(s, a.board, None, pcb::Kind::Region { layer: l, polygon: Polygon::new(ring), kind: pcb::RegionKind::KeepOut })
+    });
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use cf_model::geom::{mm, pt};
+    use cf_model::pcb;
+    use serde_json::json;
+
+    fn board() -> Session {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s
+    }
+
+    #[test]
+    fn polygon_outline_rounds_corners_and_refuses_bad_shapes() {
+        let mut s = board();
+        let r = s.run("pcb.outline.polygon", json!({"points": [[0, 0], ["40mm", 0], ["40mm", "20mm"], ["20mm", "30mm"], [0, "20mm"]], "corner_radius": "1mm"})).unwrap();
+        assert_eq!(r["edges"], 10);
+        let b = &s.project.boards[0];
+        // Edges chain end to start, closing the loop.
+        let ends: Vec<(cf_model::geom::Point, cf_model::geom::Point)> = b.outline.iter().map(|e| match e {
+            pcb::Edge::Line { a, b } => (*a, *b),
+            pcb::Edge::Arc { arc } => (arc.start_point(), arc.end_point()),
+        }).collect();
+        for i in 0..ends.len() {
+            let (_, e) = ends[i];
+            let (n, _) = ends[(i + 1) % ends.len()];
+            assert!(e.distance(n) < 5.0, "gap after edge {i}: {e:?} -> {n:?}");
+        }
+        // The first corner's arc bulges inward of the sharp corner, with a quarter turn.
+        let pcb::Edge::Arc { arc } = &b.outline[1] else { panic!("{:?}", b.outline[1]) };
+        assert!((arc.sweep - 90.0).abs() < 1e-6, "{arc:?}");
+        assert_eq!(arc.centre, pt(mm(39.0), mm(1.0)));
+        // Sharp corners: one line per side.
+        assert_eq!(s.run("pcb.outline.polygon", json!({"points": [[0, 0], ["10mm", 0], ["0", "10mm"]]})).unwrap()["edges"], 3);
+        let before = s.project.clone();
+        let bow = s.run("pcb.outline.polygon", json!({"points": [[0, 0], ["10mm", "10mm"], ["10mm", 0], [0, "10mm"]]})).unwrap_err().to_string();
+        assert!(bow.contains("crosses"), "{bow}");
+        assert!(s.run("pcb.outline.polygon", json!({"points": [[0, 0], ["10mm", 0]]})).unwrap_err().to_string().contains("three"));
+        assert!(s.run("pcb.outline.polygon", json!({"points": [[0, 0], ["2mm", 0], ["0", "2mm"]], "corner_radius": "3mm"})).unwrap_err().to_string().contains("radius"));
+        assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn holes_text_fill_keepout() {
+        let mut s = board();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        let h = s.run("pcb.place.hole", json!({"at": ["3.5mm", "3.5mm"], "diameter": "3.2mm"})).unwrap();
+        let g = s.run("pcb.place.hole", json!({"at": ["26.5mm", "3.5mm"], "diameter": "3.2mm", "plated": true, "net": "GND"})).unwrap();
+        assert!(s.run("pcb.place.hole", json!({"at": [0, 0], "diameter": "3mm", "net": "GND"})).is_err());
+        let t = s.run("pcb.place.text", json!({"at": ["2mm", "15mm"], "text": "REV A", "layer": "bottom_silk"})).unwrap();
+        s.run("pcb.set_text", json!({"id": t["id"], "text": "REV B"})).unwrap();
+        s.run("pcb.place.fill", json!({"layer": "bottom", "a": ["10mm", "10mm"], "b": ["14mm", "12mm"], "net": "GND"})).unwrap();
+        s.run("pcb.place.keepout", json!({"a": ["20mm", "10mm"], "b": ["25mm", "15mm"]})).unwrap();
+        assert!(s.run("pcb.place.fill", json!({"layer": "top_silk", "a": [0, 0], "b": ["1mm", "1mm"]})).is_err());
+        let b = &s.project.boards[0];
+        let find = |id: &serde_json::Value| b.items.iter().find(|i| i.id.0 == id.as_u64().unwrap()).unwrap();
+        let pcb::Kind::Pad(p) = &find(&h["id"]).kind else { panic!() };
+        assert!(!p.hole.as_ref().unwrap().plated && p.size.x == mm(3.2));
+        let gi = find(&g["id"]);
+        let pcb::Kind::Pad(p) = &gi.kind else { panic!() };
+        assert_eq!((p.size.x, p.net, gi.net), (mm(4.2), b.net("GND"), b.net("GND")));
+        let pcb::Kind::Text(tx) = &find(&t["id"]).kind else { panic!() };
+        assert!(tx.text == "REV B" && tx.mirror && tx.layer == pcb::Layer::BottomOverlay);
+        let files = cf_gerber::render(b, &cf_gerber::Options::default());
+        let get = |suffix: &str| files.iter().find(|f| f.0.ends_with(suffix)).unwrap().1.clone();
+        assert!(get("NPTH.drl").contains("X3.5Y3.5") && get("PTH.drl").contains("X26.5Y3.5"));
+        assert!(get("B_Silkscreen.gbr").matches("D01").count() > 10);
+        assert!(get("B_Cu.gbr").contains("G36"));
+        // A non-plated hole is not copper, so a track near it on no net is not a short.
+        assert_eq!(cf_drc::check(b).iter().filter(|v| v.kind == cf_drc::Kind::Short).count(), 0);
+    }
+
+    #[test]
+    fn designator_moves_in_world_coordinates() {
+        let mut s = board();
+        s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["10mm", "5mm"], "rotation": 90, "designator": "R1"})).unwrap();
+        let r = s.run("pcb.text.move", json!({"designator": "R1", "at": ["12mm", "5mm"], "rotation": 0})).unwrap();
+        assert_eq!(r["at"], json!({"x": mm(12.0), "y": mm(5.0)}));
+        let c = &s.project.boards[0].components[0];
+        let t = c.footprint.items.iter().find_map(|i| if let pcb::Kind::Text(t) = &i.kind { Some(t) } else { None }).unwrap();
+        assert_eq!(c.placement.apply(t.at), pt(mm(12.0), mm(5.0)));
+        assert_eq!(c.placement.angle(t.angle), 0.0);
+        assert!(s.run("pcb.text.move", json!({"designator": "R9", "dx": "1mm"})).unwrap_err().to_string().contains("R9"));
+    }
+}

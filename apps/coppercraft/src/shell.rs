@@ -8,6 +8,7 @@ mod icons;
 mod keys;
 mod outline;
 mod panels;
+mod rules_editor;
 mod soon;
 mod checks;
 mod tools;
@@ -111,6 +112,12 @@ pub struct Shell {
     msg_at: Vec<(usize, usize, cf_model::geom::Point)>,
     /// State of the panels in shell/panels.rs.
     pn: panels::State,
+    /// The net highlighted with Ctrl+click: (board, net), until Esc or a click on nothing.
+    net_hl: Option<(usize, pcb::NetId)>,
+    /// The net of the copper under the cursor ("No Net" for copper on none).
+    hover_net: Option<String>,
+    /// Design > Rules, the PCB Rules and Constraints Editor.
+    rules_ed: rules_editor::RulesEditor,
 }
 
 impl Shell {
@@ -146,6 +153,9 @@ impl Shell {
             drc: None,
             msg_at: vec![],
             pn: Default::default(),
+            net_hl: None,
+            hover_net: None,
+            rules_ed: Default::default(),
         };
         match open {
             Some(path) => shell.open(&path),
@@ -245,6 +255,9 @@ impl Shell {
             }
             return;
         }
+        if self.clip_command(command) {
+            return;
+        }
         if self.tool_command(command) {
             return;
         }
@@ -275,6 +288,7 @@ impl Shell {
                 return;
             }
             "pcb.drc.run" | "reports.design_rule_check" if self.kind() == DocKind::Pcb => return self.run_drc(board),
+            "pcb.rules" if self.kind() == DocKind::Pcb => return self.open_rules_editor(board),
             "app.fabrication_outputs.gerber_files" | "app.fabrication_outputs.gerber_x2_files" | "app.fabrication_outputs.nc_drill_files" => return self.fab_outputs(board),
             "app.export.gerber_files" | "pcb.fabrication.gerber_files" => {
                 if let Some(dir) = rfd::FileDialog::new().set_title("Folder for Gerber and drill files").pick_folder() {
@@ -457,6 +471,12 @@ impl Shell {
                 ui.separator();
                 ui.monospace(format!("Unrouted: {}", rats.len()));
             }
+            if self.kind() == DocKind::Pcb
+                && let Some(net) = &self.hover_net
+            {
+                ui.separator();
+                ui.monospace(if net == "No Net" { net.clone() } else { format!("Net: {net}") });
+            }
             self.panels_button(ui);
         });
     }
@@ -531,7 +551,7 @@ impl Shell {
                 grid(&p, rect, doc, 100.0, Color32::from_gray(0x30), &to_screen);
                 if let Some(board) = project.boards.get(doc.index) {
                     let looks: Vec<view::LayerLook> = self.layers.iter().map(|l| view::LayerLook { layer: l.id, color: l.color, visible: l.visible }).collect();
-                    view::board(&p, &view::Xf { screen: rect.center(), centre: doc.centre, zoom: doc.zoom }, &self.pn.board_view(board), &looks, self.layers[self.active_layer].id);
+                    view::board(&p, &view::Xf { screen: rect.center(), centre: doc.centre, zoom: doc.zoom }, &self.pn.board_view(board), &looks, self.layers[self.active_layer].id, self.net_hl.filter(|h| h.0 == doc.index).map(|h| h.1));
                     if self.pn.show.rats {
                         checks::draw_rats(&p, &xf, checks::rats(&mut self.rats, board));
                     }
@@ -728,13 +748,14 @@ impl eframe::App for Shell {
             egui::Panel::right("dock_right").default_size(280.0).resizable(true).show(ui, |ui| self.dock(ui, 1));
         }
         if self.dock_has(2) {
-            egui::Panel::bottom("dock_bottom").default_size(220.0).resizable(true).show(ui, |ui| self.dock(ui, 2));
+            egui::Panel::bottom("dock_bottom").default_size(140.0).resizable(true).show(ui, |ui| self.dock(ui, 2));
         }
         egui::Panel::top("doc_tabs").show(ui, |ui| self.doc_tabs(ui));
         if self.kind() == DocKind::Pcb {
             egui::Panel::bottom("layer_tabs").show(ui, |ui| self.layer_tabs(ui));
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.canvas(ui));
+        self.rules_editor(&ctx);
     }
 }
 

@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&RULES_LIST, &RULES_SET, &RULES_DELETE, &RULES_IMPORT, &RULES_EXPORT]
+    vec![&RULES_LIST, &RULES_SET, &RULES_DELETE, &RULES_RESET, &RULES_REPLACE, &RULES_IMPORT, &RULES_EXPORT]
 }
 
 /// The native rules file's header line.
@@ -184,6 +184,45 @@ cmd!(RULES_DELETE, "rules.delete", "Delete Rule", "Delete a design rule by name.
             return Err(Error::Refused(format!("no rule `{}` on board {} (rules.list shows them; there are: {})", a.name, a.board, names.join(", "))));
         }
         Ok(json!({"deleted": a.name}))
+    });
+
+cmd!(RULES_RESET, "rules.reset", "Reset Rules", "Replace all of a board's design rules with a preset: `starter` (tuned for common low-cost 2-layer fabs, what new boards get) or `altium` (Altium's own defaults for a new PCB).", edits: true,
+    example: json!({"board": 0, "preset": "starter"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, #[serde(default = "starter")] preset: String }
+        fn starter() -> String {
+            "starter".into()
+        }
+        let a: A = params("rules.reset", v)?;
+        let set = RuleSet::preset(&a.preset).ok_or_else(|| Error::Refused(format!("no rule preset `{}` (use \"starter\" or \"altium\")", a.preset)))?;
+        let b = board_mut(s, a.board)?;
+        b.rules = set.rules;
+        Ok(json!({"preset": a.preset, "rules": b.rules.len()}))
+    });
+
+cmd!(RULES_REPLACE, "rules.replace", "Replace Rules", "Replace all of a board's design rules at once (one undo step), as the Rules editor's Apply does. Each rule is its list of Altium `KEY=VALUE` strings, as rules.export writes them in a .ccrules file.", edits: true,
+    example: json!({"board": 0, "rules": [["RULEKIND=Clearance", "NAME=Clearance", "ENABLED=TRUE", "PRIORITY=1", "SCOPE1EXPRESSION=All", "SCOPE2EXPRESSION=All", "GAP=0.15mm"]]}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, rules: Vec<Rule> }
+        let a: A = params("rules.replace", v)?;
+        let mut names = std::collections::HashSet::new();
+        for r in &a.rules {
+            if r.name().is_empty() {
+                return Err(Error::Refused(format!("a {} rule has no NAME", r.kind())));
+            }
+            if !names.insert(r.name().to_ascii_lowercase()) {
+                return Err(Error::Refused(format!("two rules are named `{}`: rule names must be unique", r.name())));
+            }
+            check_query(&format!("{} scope1", r.name()), r.scope1())?;
+            if r.kind().is_binary() {
+                check_query(&format!("{} scope2", r.name()), r.scope2())?;
+            }
+        }
+        let b = board_mut(s, a.board)?;
+        b.rules = a.rules;
+        Ok(json!({"rules": b.rules.len()}))
     });
 
 /// Read rules from an Altium `.RUL` export or a native `.ccrules` file.

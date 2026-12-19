@@ -26,6 +26,8 @@ pub enum Tool {
     Junction,
     Route { points: Vec<Point>, net: Option<String>, layer: u8 },
     Via,
+    /// Pasting: the clipboard JSON follows the cursor until a click drops it.
+    Paste { clip: Value },
 }
 
 /// Tool options the Properties panel edits, kept between uses.
@@ -50,6 +52,8 @@ pub enum Click {
     Left,
     Right,
     Double,
+    /// Ctrl+click: highlight the net under the cursor.
+    Ctrl,
 }
 
 // ---- pure geometry, unit tested below
@@ -112,6 +116,7 @@ impl Tool {
             Tool::Junction => "Junction",
             Tool::Route { .. } => "Interactive Routing",
             Tool::Via => "Via",
+            Tool::Paste { .. } => "Paste",
         }
     }
 }
@@ -180,6 +185,7 @@ impl Shell {
         match &self.tool {
             Tool::Wire { points } | Tool::Route { points, .. } if !points.is_empty() => self.finish(),
             Tool::Select => {
+                self.net_hl = None;
                 let _ = self.session.run("edit.select", json!({"items": []}));
             }
             _ => self.tool = Tool::Select,
@@ -207,10 +213,11 @@ impl Shell {
         }
     }
 
-    /// A snapped board point and, when it lands on a pad, that pad's net (None for no net).
+    /// A snapped board point and, when it lands on a pad, via or track end, that object's net
+    /// (None for no net).
     fn board_snap(&self, raw: Point, tol: Coord) -> (Point, Option<Option<String>>) {
         let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return (snap(raw, BOARD_GRID), None) };
-        let near = view::pads(b).into_iter().filter(|(c, half, _)| raw.distance(*c) <= (*half).max(tol) as f64).min_by_key(|(c, _, _)| raw.distance(*c) as i64);
+        let near = view::anchors(b).into_iter().filter(|(c, half, _)| raw.distance(*c) <= (*half).max(tol) as f64).min_by_key(|(c, _, _)| raw.distance(*c) as i64);
         match near {
             Some((c, _, net)) => (c, Some(net.and_then(|n| b.net_name(n)).map(str::to_string))),
             None => (snap(raw, BOARD_GRID), None),
@@ -227,6 +234,11 @@ impl Shell {
 
     /// One click on the canvas at a raw document point.
     pub(super) fn tool_click(&mut self, raw: Point, click: Click, tol: Coord) {
+        if click == Click::Ctrl {
+            // Highlight the net under the cursor; on empty board, or copper on no net, clear it.
+            self.net_hl = self.board_index().and_then(|i| self.session.project.boards.get(i).and_then(|b| view::copper_at(b, raw, tol)).flatten().map(|n| (i, n)));
+            return;
+        }
         if click != Click::Left {
             if matches!(self.tool, Tool::Wire { .. } | Tool::Route { .. }) {
                 self.finish();
@@ -240,6 +252,9 @@ impl Shell {
         match self.tool.clone() {
             Tool::Select => {
                 let hit = self.pick_at(raw, tol);
+                if hit.is_none() {
+                    self.net_hl = None;
+                }
                 let _ = self.session.run("edit.select", json!({"items": hit.into_iter().collect::<Vec<_>>()}));
             }
             Tool::Wire { mut points } => {
@@ -295,11 +310,16 @@ impl Shell {
             Tool::Junction => {
                 self.engine("sch.place.manual_junction", json!({"sheet": sheet, "at": [at.x, at.y]}));
             }
+            Tool::Paste { clip } => {
+                self.engine("edit.paste", json!({"clipboard": clip, "at": [at.x, at.y], "sheet": sheet, "board": board}));
+                self.tool = Tool::Select;
+            }
             Tool::Via => {
-                // A via dropped on a track takes the track's net.
-                let net = self.session.project.boards.get(board).and_then(|b| {
-                    b.items.iter().find(|i| matches!(&i.kind, pcb::Kind::Track { a, b: e, width, .. } if view::seg_dist(at, *a, *e) <= (*width / 2) as f64)).and_then(|i| i.net).and_then(|n| b.net_name(n)).map(str::to_string)
-                });
+                // A via on a pad, via, track end or track takes that net; in the open it has none.
+                let net = match self.board_snap(raw, tol).1 {
+                    Some(net) => net,
+                    None => self.session.project.boards.get(board).and_then(|b| view::copper_at(b, at, 0).flatten().and_then(|n| b.net_name(n)).map(str::to_string)),
+                };
                 let p = json!({"board": board, "at": [at.x, at.y], "diameter": self.opts.via_diameter, "hole": self.opts.via_hole, "net": net});
                 self.engine("pcb.place.via", p);
             }
@@ -311,10 +331,11 @@ impl Shell {
         let tol = (PICK_PX / xf.zoom * view::NM_PER_MIL) as Coord;
         let raw = self.dev.cursor.or_else(|| resp.hover_pos().map(|s| xf.world(s)));
         if let Some(raw) = raw {
+            let ctrl = resp.ctx.input(|i| i.modifiers.command || i.modifiers.ctrl);
             if resp.double_clicked() {
                 self.tool_click(raw, Click::Double, tol);
             } else if resp.clicked() {
-                self.tool_click(raw, Click::Left, tol);
+                self.tool_click(raw, if ctrl && self.tool == Tool::Select { Click::Ctrl } else { Click::Left }, tol);
             } else if resp.secondary_clicked() {
                 self.tool_click(raw, Click::Right, tol);
             }
@@ -333,6 +354,11 @@ impl Shell {
                 }
             }
         }
+        // The net under the cursor, for the status bar.
+        self.hover_net = raw.and_then(|q| {
+            let b = self.session.project.boards.get(self.board_index()?)?;
+            Some(view::copper_at(b, q, tol)?.and_then(|n| b.net_name(n)).unwrap_or("No Net").to_string())
+        });
         if let (Some(_), Some(now)) = (self.drag, raw) {
             self.drag_preview(now);
         }
@@ -464,6 +490,11 @@ impl Shell {
                 cross(navy);
                 p.text(c, Align2::LEFT_BOTTOM, text, FontId::proportional(xf.len(2_540_000).max(9.0)), Color32::BLACK);
             }
+            Tool::Paste { clip } => {
+                cross(navy);
+                let n = ["sheet_items", "board_items", "components"].iter().filter_map(|k| clip[k].as_array()).map(Vec::len).sum::<usize>();
+                p.text(c + egui::vec2(8.0, 8.0), Align2::LEFT_TOP, format!("Paste {n}"), FontId::proportional(11.0), navy);
+            }
             Tool::Junction => {
                 p.circle_filled(c, xf.len(1_016_000).max(2.5), navy);
             }
@@ -557,6 +588,11 @@ impl Shell {
             ui.add_space(8.0);
             return;
         }
+        if let [Sel::Board { board, id }] = self.session.selection.as_slice() {
+            let (board, id) = (*board, *id);
+            self.board_properties(ui, board, id);
+            return;
+        }
         let one = match self.session.selection.as_slice() {
             [Sel::Sheet { sheet, id }] => self.session.project.sheets.get(*sheet).and_then(|s| s.items.iter().find(|i| i.id.0 == *id)).and_then(|i| match &i.kind {
                 sch::Kind::Component(c) => Some((*sheet, *id, c.designator.clone(), cf_model::param(&c.params, "Value").unwrap_or_default().to_string())),
@@ -594,6 +630,73 @@ impl Shell {
         });
         for (name, v) in commit {
             self.engine("sch.set_param", json!({"sheet": sheet, "id": id, "name": name, "value": v}));
+        }
+    }
+
+    /// Properties of one board object: the net (editable for tracks, vias and free pads) and its
+    /// sizes; for a footprint, each pad and its net.
+    fn board_properties(&mut self, ui: &mut egui::Ui, board: usize, id: u64) {
+        let Some(b) = self.session.project.boards.get(board) else { return };
+        let mm = |v: Coord| format!("{:.3}mm", v as f64 / 1e6);
+        let layer = |l: pcb::Layer| self.layers.iter().find(|x| x.id == l).map_or(format!("{l:?}"), |x| x.name.to_string());
+        let net_of = |n: Option<pcb::NetId>| n.and_then(|n| b.net_name(n)).unwrap_or("No Net").to_string();
+        if let Some(c) = b.components.iter().find(|c| c.id.0 == id) {
+            ui.strong(format!("Component {}", c.designator));
+            ui.weak(&c.footprint.name);
+            egui::Grid::new("fp_pads").num_columns(2).striped(true).show(ui, |ui| {
+                ui.strong("Pad");
+                ui.strong("Net");
+                ui.end_row();
+                for i in &c.footprint.items {
+                    if let pcb::Kind::Pad(p) = &i.kind {
+                        ui.label(&p.name);
+                        ui.label(net_of(p.net.or(i.net)));
+                        ui.end_row();
+                    }
+                }
+            });
+            return;
+        }
+        let Some(item) = b.items.iter().find(|i| i.id.0 == id) else { return };
+        let net = match &item.kind {
+            pcb::Kind::Pad(p) => p.net.or(item.net),
+            _ => item.net,
+        };
+        let (title, rows) = match &item.kind {
+            pcb::Kind::Track { layer: l, a, b: e, width } => ("Track", vec![("Layer", layer(*l)), ("Width", mm(*width)), ("Length", mm(a.distance(*e) as Coord))]),
+            pcb::Kind::Arc { layer: l, width, .. } => ("Arc", vec![("Layer", layer(*l)), ("Width", mm(*width))]),
+            pcb::Kind::Via(v) => ("Via", vec![("Diameter", mm(v.diameter)), ("Hole", mm(v.hole)), ("Layers", format!("{} to {}", layer(v.from), layer(v.to)))]),
+            pcb::Kind::Pad(p) => ("Pad", vec![("Designator", p.name.clone()), ("Layer", layer(p.layer)), ("Size", format!("{} x {}", mm(p.size.x), mm(p.size.y))), ("Hole", p.hole.as_ref().map_or("None".into(), |h| mm(h.diameter)))]),
+            _ => {
+                ui.weak("1 selected");
+                return;
+            }
+        };
+        let now = net.and_then(|n| b.net_name(n)).map(str::to_string);
+        let names: Vec<String> = b.nets.iter().map(|n| n.name.clone()).collect();
+        let mut pick: Option<Option<String>> = None;
+        ui.strong(title);
+        egui::Grid::new("board_props").num_columns(2).show(ui, |ui| {
+            ui.label("Net");
+            egui::ComboBox::from_id_salt("board_prop_net").selected_text(now.as_deref().unwrap_or("No Net")).show_ui(ui, |ui| {
+                if ui.selectable_label(now.is_none(), "No Net").clicked() {
+                    pick = Some(None);
+                }
+                for n in &names {
+                    if ui.selectable_label(now.as_ref() == Some(n), n).clicked() {
+                        pick = Some(Some(n.clone()));
+                    }
+                }
+            });
+            ui.end_row();
+            for (name, v) in rows {
+                ui.label(name);
+                ui.label(v);
+                ui.end_row();
+            }
+        });
+        if let Some(net) = pick.filter(|n| *n != now) {
+            self.engine("pcb.set_net", json!({"items": [{"in": "board", "board": board, "id": id}], "net": net}));
         }
     }
 }

@@ -347,9 +347,16 @@ fn relative(path: &str) -> Result<&Path, Error> {
     Ok(p)
 }
 
-fn read_text(dir: &Path, rel: &str) -> Result<String, Error> {
+/// Reads a file's bytes: the disk for [`open`], or anything else (a git revision) for [`open_with`].
+pub type Read<'a> = &'a dyn Fn(&Path) -> std::io::Result<Vec<u8>>;
+
+fn read_bytes(read: Read, dir: &Path, rel: &str) -> Result<Vec<u8>, Error> {
     let path = dir.join(relative(rel)?);
-    std::fs::read_to_string(&path).map_err(|e| format_err(format!("{}: {e}", path.display())))
+    read(&path).map_err(|e| format_err(format!("{}: {e}", path.display())))
+}
+
+fn read_text(read: Read, dir: &Path, rel: &str) -> Result<String, Error> {
+    String::from_utf8(read_bytes(read, dir, rel)?).map_err(|_| format_err(format!("{rel} is not UTF-8 text")))
 }
 
 fn parse_sheet(text: &str, path: &str) -> Result<sch::Sheet, Error> {
@@ -377,7 +384,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
 }
 
 /// Parse a `.ccprj` and the documents it lists, relative to its folder `dir`.
-fn parse_project(dir: &Path, header: &str, header_name: &str) -> Result<Project, Error> {
+fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Result<Project, Error> {
     let (head, lines): (ProjectHeader, Vec<ProjectLine>) = parse_doc(header, PROJECT_FORMAT, header_name)?;
     let mut p = Project { name: head.name, next_id: head.next_id, ..Default::default() };
     let check = |path: &str, what: &str, got: Id, want: Id| {
@@ -389,18 +396,17 @@ fn parse_project(dir: &Path, header: &str, header_name: &str) -> Result<Project,
             ProjectLine::Variant(v) => p.variants.push(v),
             ProjectLine::Library(v) => p.libraries.push(v),
             ProjectLine::Sheet(r) => {
-                let sheet = parse_sheet(&read_text(dir, &r.path)?, &r.path)?;
+                let sheet = parse_sheet(&read_text(read, dir, &r.path)?, &r.path)?;
                 check(&r.path, "sheet", sheet.id, r.id)?;
                 p.sheets.push(sheet);
             }
             ProjectLine::Board(r) => {
-                let board = parse_board(&read_text(dir, &r.path)?, &r.path)?;
+                let board = parse_board(&read_text(read, dir, &r.path)?, &r.path)?;
                 check(&r.path, "board", board.id, r.id)?;
                 p.boards.push(board);
             }
             ProjectLine::Model(m) => {
-                let path = dir.join(relative(&m.path)?);
-                let step = std::fs::read(&path).map_err(|e| format_err(format!("{}: {e}", path.display())))?;
+                let step = read_bytes(read, dir, &m.path)?;
                 p.models.push(Model { id: m.id, name: m.name, step });
             }
         }
@@ -525,7 +531,12 @@ fn save_lone(project: &Project, path: &Path) -> Result<PathBuf, Error> {
 
 /// Open a `.ccprj`, a lone `.ccsch` or `.ccpcb`, or a folder holding one `.ccprj`. The file's format tag decides, not its extension.
 pub fn open(path: &Path) -> Result<Project, Error> {
-    let file = if path.is_dir() {
+    open_with(&locate(path)?, &|p| std::fs::read(p))
+}
+
+/// The file `open` reads for `path`: `path` itself, or a folder's single .ccprj.
+pub fn locate(path: &Path) -> Result<PathBuf, Error> {
+    Ok(if path.is_dir() {
         match projects_in(path)?.as_slice() {
             [one] => one.clone(),
             [] => return Err(format_err(format!("{} has no .{PROJECT_EXT} file", path.display()))),
@@ -533,8 +544,13 @@ pub fn open(path: &Path) -> Result<Project, Error> {
         }
     } else {
         path.to_path_buf()
-    };
-    let bytes = std::fs::read(&file)?;
+    })
+}
+
+/// Open the `.ccprj`, `.ccsch` or `.ccpcb` at `file`, reading it and the documents it lists
+/// through `read` (given paths joined onto `file`'s folder, possibly with `..` in them).
+pub fn open_with(file: &Path, read: Read) -> Result<Project, Error> {
+    let bytes = read(file).map_err(|e| format_err(format!("{}: {e}", file.display())))?;
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let text = String::from_utf8(bytes).map_err(|_| format_err(format!("{} is not a Coppercraft file", file.display())))?;
     let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
@@ -543,7 +559,7 @@ pub fn open(path: &Path) -> Result<Project, Error> {
     let mut p = match tag.split_once(' ').map(|(k, _)| k) {
         Some("ccsch") => Project { name: stem, sheets: vec![parse_sheet(&text, &name)?], ..Default::default() },
         Some("ccpcb") => Project { name: stem, boards: vec![parse_board(&text, &name)?], ..Default::default() },
-        _ => return parse_project(&dir_of(&file), &text, &name),
+        _ => return parse_project(read, &dir_of(file), &text, &name),
     };
     p.next_id = max_id(&p) + 1;
     Ok(p)

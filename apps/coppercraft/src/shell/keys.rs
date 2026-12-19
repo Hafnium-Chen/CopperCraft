@@ -2,6 +2,7 @@
 //! chord is half typed its next keys show in a hint popup, like Altium's accelerator menus.
 
 use super::{DocKind, Shell};
+use serde_json::json;
 use cf_keymap::{ChordState, Context, Keymap, Outcome, Stroke};
 
 pub const ALTIUM: &str = include_str!("../../keymap/altium.toml");
@@ -12,6 +13,10 @@ pub struct Keys {
     /// The typed prefix and the keys that may follow it.
     pub pending: Option<(String, Vec<String>)>,
     typed: Vec<String>,
+    /// The last copy (engine clipboard JSON), kept here and on the system clipboard.
+    pub clip: Option<serde_json::Value>,
+    /// Text waiting to go to the system clipboard on the next frame.
+    to_system: Option<String>,
     /// Menu paths and their labels, from `accel::labels`.
     pub labels: Vec<(Context, String, String)>,
 }
@@ -19,7 +24,7 @@ pub struct Keys {
 impl Keys {
     pub fn altium() -> Self {
         let map = Keymap::from_toml(ALTIUM).expect("the shipped keymap parses (tested in cf-keymap)");
-        Self { map, chord: ChordState::default(), pending: None, typed: Vec::new(), labels: Vec::new() }
+        Self { map, chord: ChordState::default(), pending: None, typed: Vec::new(), clip: None, to_system: None, labels: Vec::new() }
     }
 
     /// Feed one stroke given as text (dev hook and tests); returns a resolved command.
@@ -107,10 +112,14 @@ impl Shell {
     }
 
     pub(super) fn handle_keys(&mut self, ctx: &egui::Context) {
+        if let Some(text) = self.keys.to_system.take() {
+            ctx.copy_text(text);
+        }
         if ctx.egui_wants_keyboard_input() {
             return;
         }
         let mut strokes = Vec::new();
+        let mut pasted = None;
         ctx.input(|i| {
             for e in &i.events {
                 match e {
@@ -127,11 +136,20 @@ impl Shell {
                     // egui turns Ctrl/Cmd+C/X/V into these events and sends no key event for them.
                     egui::Event::Copy => strokes.push(command_stroke("C")),
                     egui::Event::Cut => strokes.push(command_stroke("X")),
-                    egui::Event::Paste(_) => strokes.push(command_stroke("V")),
+                    egui::Event::Paste(text) => {
+                        // Another Coppercraft window's copy arrives as JSON text.
+                        if let Some(v) = serde_json::from_str::<serde_json::Value>(text).ok().filter(|v| v["kind"].is_string() && v["at"].is_array()) {
+                            pasted = Some(v);
+                        }
+                        strokes.push(command_stroke("V"));
+                    }
                     _ => {}
                 }
             }
         });
+        if pasted.is_some() {
+            self.keys.clip = pasted;
+        }
         let context = self.context();
         for s in strokes {
             let label = s.to_string();
@@ -154,6 +172,63 @@ impl Shell {
                     self.keys.pending = None;
                 }
             }
+        }
+    }
+
+    /// Clipboard and arrange commands that need the shell (the clipboard, the paste tool). False for others.
+    pub(super) fn clip_command(&mut self, command: &str) -> bool {
+        let align = |mode: &str| json!({"mode": mode});
+        match command {
+            "edit.copy" | "edit.cut" | "edit.rubber_stamp" => {
+                match self.session.run("edit.copy", json!({})) {
+                    Ok(v) => {
+                        self.keys.to_system = Some(v["clipboard"].to_string());
+                        self.keys.clip = Some(v["clipboard"].clone());
+                        self.messages.push(format!("Copy: {} objects", v["count"]));
+                        match command {
+                            "edit.cut" => {
+                                self.engine("edit.delete", json!({}));
+                            }
+                            "edit.rubber_stamp" => self.paste_tool(),
+                            _ => {}
+                        }
+                    }
+                    Err(e) => self.messages.push(format!("edit.copy: {e}")),
+                }
+            }
+            "edit.paste" => self.paste_tool(),
+            "edit.duplicate" => {
+                self.engine("edit.duplicate", json!({}));
+            }
+            "edit.mirror_x" | "edit.mirror_y" => {
+                self.engine("edit.mirror", json!({"axis": &command[command.len() - 1..]}));
+            }
+            "edit.select.connected_copper" => {
+                self.engine("pcb.select_connected", json!({}));
+            }
+            "edit.align.align_left" => { self.engine("edit.align", align("left")); }
+            "edit.align.align_right" => { self.engine("edit.align", align("right")); }
+            "edit.align.align_top" => { self.engine("edit.align", align("top")); }
+            "edit.align.align_bottom" => { self.engine("edit.align", align("bottom")); }
+            "edit.align.align_horizontal_centers" => { self.engine("edit.align", align("hcenter")); }
+            "edit.align.align_vertical_centers" => { self.engine("edit.align", align("vcenter")); }
+            "edit.align.distribute_horizontally" => { self.engine("edit.align", align("distribute_h")); }
+            "edit.align.distribute_vertically" => { self.engine("edit.align", align("distribute_v")); }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Start pasting: the clipboard follows the cursor until a click, if it fits this editor.
+    fn paste_tool(&mut self) {
+        let want = match self.kind() {
+            DocKind::Schematic => "sheet",
+            DocKind::Pcb => "board",
+        };
+        match self.keys.clip.clone() {
+            Some(clip) if clip["kind"] == want => self.tool = super::tools::Tool::Paste { clip },
+            Some(_) => self.messages.push(format!("Paste: the clipboard holds objects from the other editor, not a {want}")),
+            None => self.messages.push("Paste: nothing copied yet (select objects and press Ctrl+C)".into()),
         }
     }
 

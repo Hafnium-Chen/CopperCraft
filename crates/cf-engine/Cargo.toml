@@ -11,7 +11,10 @@ cf-parts = { path = "../cf-parts" }
 cf-connect = { path = "../cf-connect" }
 cf-gerber = { path = "../cf-gerber" }
 cf-drc = { path = "../cf-drc" }
+cf-pour = { path = "../cf-pour" }
+cf-kicad = { path = "../cf-kicad" }
 cf-outjob = { path = "../cf-outjob" }
+cf-vcs = { path = "../cf-vcs" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

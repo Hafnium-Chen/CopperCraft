@@ -57,11 +57,17 @@ macro_rules! cmd {
     };
 }
 
+mod board;
+mod check;
 mod design;
 mod drag;
+mod edit2;
+mod kicad;
 mod net;
 mod place;
+mod pour;
 mod rules;
+mod vcs;
 
 pub fn all() -> Vec<&'static Command> {
     let mut v = vec![
@@ -69,10 +75,16 @@ pub fn all() -> Vec<&'static Command> {
         &SCH_SHEET_ADD, &SCH_WIRE, &SCH_NET_LABEL, &SCH_POWER, &SCH_JUNCTION, &SCH_SET_PARAM, &SCH_ANNOTATE, &PCB_BOARD_ADD, &PCB_TRACK, &PCB_VIA, &PCB_MOVE_COMPONENT, &INSPECT_LIST,
     ];
     v.extend(design::all());
+    v.extend(board::all());
+    v.extend(check::all());
     v.extend(drag::all());
+    v.extend(edit2::all());
+    v.extend(kicad::all());
     v.extend(place::all());
     v.extend(net::all());
     v.extend(rules::all());
+    v.extend(pour::all());
+    v.extend(vcs::all());
     v
 }
 
@@ -99,17 +111,19 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         Ok(json!({}))
     });
 
-cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from.", edits: false,
+cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. The first save of a new project outside any git repository makes one there (see vcs.commit).", edits: false,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { path: Option<std::path::PathBuf> }
         let a: A = params("project.save", v)?;
+        let first = s.path.is_none();
         let path = a.path.or(s.path.clone()).ok_or_else(|| Error::Refused("no path to save to".into()))?;
         let path = cf_model::file::save(&s.project, &path).map_err(|e| Error::Refused(e.to_string()))?;
         s.path = Some(path.clone());
         s.dirty = false;
-        Ok(json!({"path": path}))
+        let repo = if first { vcs::ensure_repo(&path)? } else { None };
+        Ok(json!({"path": path, "new_repository": repo}))
     });
 
 cmd!(PROJECT_SUMMARY, "project.summary", "Summary", "Counts of everything in the project.", edits: false,
@@ -421,7 +435,7 @@ cmd!(SCH_ANNOTATE, "sch.tools.annotate", "Annotate Schematics", "Number every de
 
 // ---- board
 
-cmd!(PCB_BOARD_ADD, "pcb.board.add", "Add Board", "Add an empty two-layer board.", edits: true,
+cmd!(PCB_BOARD_ADD, "pcb.board.add", "Add Board", "Add an empty two-layer board, with starter design rules for common low-cost fabs (rules.list shows them).", edits: true,
     example: json!({"name": "Main"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -430,7 +444,7 @@ cmd!(PCB_BOARD_ADD, "pcb.board.add", "Add Board", "Add an empty two-layer board.
         let id = s.project.new_id();
         let copper = |i: u8, name: &str| pcb::StackLayer { layer: Some(pcb::Layer::Copper(i)), name: name.into(), kind: pcb::StackKind::Signal, thickness: 35_000, material: "Copper".into(), dielectric_constant: None };
         let core = pcb::StackLayer { layer: None, name: "Core".into(), kind: pcb::StackKind::Dielectric, thickness: 1_510_000, material: "FR-4".into(), dielectric_constant: Some(4.5) };
-        s.project.boards.push(pcb::Board { id, name: a.name.clone(), file: format!("{}.PcbDoc", a.name), stack: pcb::LayerStack { layers: vec![copper(0, "Top Layer"), core, copper(1, "Bottom Layer")] }, rules: cf_model::rules::RuleSet::altium_defaults().rules, ..Default::default() });
+        s.project.boards.push(pcb::Board { id, name: a.name.clone(), file: format!("{}.PcbDoc", a.name), stack: pcb::LayerStack { layers: vec![copper(0, "Top Layer"), core, copper(1, "Bottom Layer")] }, rules: cf_model::rules::RuleSet::starter().rules, ..Default::default() });
         Ok(json!({"board": s.project.boards.len() - 1}))
     });
 

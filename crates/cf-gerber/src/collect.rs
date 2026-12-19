@@ -3,12 +3,13 @@
 use crate::Options;
 use crate::drill::Drill;
 use crate::font;
-use crate::gbr::{Ap, Prim};
+use crate::gbr::{Ap, Attr, Prim};
 use cf_geom::{Arc, Coord, Placement, Point, Polygon, pt};
 use cf_model::pcb::*;
 
 pub struct Collected {
-    pub copper: Vec<Vec<Prim>>,
+    /// Copper primitives with their X2 attributes (aperture function, net, pad, component).
+    pub copper: Vec<Vec<(Prim, Attr)>>,
     pub silk: [Vec<Prim>; 2],
     pub mask: [Vec<Prim>; 2],
     pub paste: [Vec<Prim>; 2],
@@ -29,6 +30,9 @@ struct Ctx {
     mask_exp: Coord,
     paste_exp: Coord,
     out: Collected,
+    /// Net and component of the item being collected, for copper attributes.
+    net: Option<String>,
+    comp: Option<String>,
 }
 
 /// Whether text reads upside down: its reading direction in the world, seen from the side its
@@ -90,12 +94,25 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
         mask_exp,
         paste_exp,
         out: Collected { copper: vec![vec![]; n], silk: Default::default(), mask: Default::default(), paste: Default::default(), edge: vec![], drills: vec![] },
+        net: None,
+        comp: None,
+    };
+    let net_name = |i: &Item| {
+        let id = match &i.kind {
+            Kind::Pad(p) => p.net.or(i.net),
+            Kind::Pour(p) => p.net.or(i.net),
+            _ => i.net,
+        };
+        id.and_then(|n| board.net_name(n)).map(str::to_string)
     };
     for item in &board.items {
+        cx.net = net_name(item);
         cx.item(item, Xf(None));
     }
     for comp in &board.components {
+        cx.comp = Some(comp.designator.clone());
         for item in &comp.footprint.items {
+            cx.net = net_name(item);
             cx.item(item, Xf(Some(comp.placement)));
         }
     }
@@ -216,9 +233,14 @@ impl Ctx {
         }
     }
 
+    /// Copper attributes for the current item with aperture function `func`.
+    fn attr(&self, func: &'static str, pad: Option<&str>) -> Attr {
+        Attr { func: Some(func), net: self.net.clone(), pad: pad.zip(self.comp.as_deref()).map(|(p, c)| (c.to_string(), p.to_string())), comp: self.comp.clone() }
+    }
+
     fn bucket(&mut self, t: Target) -> &mut Vec<Prim> {
         match t {
-            Target::Cu(i) => &mut self.out.copper[i],
+            Target::Cu(_) => unreachable!("copper goes through put_cu"),
             Target::Silk(s) => &mut self.out.silk[s],
             Target::Mask(s) => &mut self.out.mask[s],
             Target::Paste(s) => &mut self.out.paste[s],
@@ -226,8 +248,19 @@ impl Ctx {
     }
 
     fn put(&mut self, layer: Layer, xf: Xf, prim: Prim) {
+        self.put_as(layer, xf, prim, "Conductor");
+    }
+
+    /// Like [`Ctx::put`], with the aperture function copper gets.
+    fn put_as(&mut self, layer: Layer, xf: Xf, prim: Prim, func: &'static str) {
         for t in self.targets(layer, xf.mirror()) {
-            self.bucket(t).push(prim.clone());
+            match t {
+                Target::Cu(i) => {
+                    let a = self.attr(func, None);
+                    self.out.copper[i].push((prim.clone(), a));
+                }
+                t => self.bucket(t).push(prim.clone()),
+            }
         }
     }
 
@@ -273,7 +306,8 @@ impl Ctx {
         }
         for (a, b) in strokes {
             let (a, b) = (xf.p(t.at + a.rotated(t.angle)), xf.p(t.at + b.rotated(t.angle)));
-            self.put(t.layer, xf, Prim::Draw(a, b, t.stroke));
+            let func = if self.net.is_some() { "Conductor" } else { "NonConductor" };
+            self.put_as(t.layer, xf, Prim::Draw(a, b, t.stroke), func);
         }
     }
 
@@ -283,7 +317,8 @@ impl Ctx {
             return;
         };
         for p in a.min(b)..=a.max(b) {
-            self.out.copper[p].push(Prim::Flash(at, Ap::C(v.diameter)));
+            let attr = self.attr("ViaPad", None);
+            self.out.copper[p].push((Prim::Flash(at, Ap::C(v.diameter)), attr));
         }
         self.out.drills.push(Drill { at, dia: v.hole, slot: None, plated: true });
     }
@@ -296,14 +331,25 @@ impl Ctx {
             Layer::MultiLayer => (0..n).collect(),
             l => self.cu_pos(l).into_iter().collect(),
         };
+        // A non-plated hole with no pad bigger than the hole has no copper, only a mask opening.
+        let bare = pad.hole.as_ref().is_some_and(|h| !h.plated && pad.size.x.max(pad.size.y) <= h.diameter);
+        let func = match (&pad.hole, &self.comp) {
+            (None, _) => "SMDPad,CuDef",
+            (Some(h), _) if !h.plated => "WasherPad",
+            (Some(_), Some(_)) => "ComponentPad",
+            (Some(_), None) => "WasherPad",
+        };
+        let attr = self.attr(func, Some(&pad.name));
         for p in positions {
             let (shape, size) = if p + 1 == n && n > 1 { pad.bottom.unwrap_or((pad.shape, pad.size)) } else { (pad.shape, pad.size) };
             let wp = if xf.mirror() { n - 1 - p } else { p };
-            self.out.copper[wp].extend(pad_prims(at, angle, shape, size, 0));
+            if !bare {
+                self.out.copper[wp].extend(pad_prims(at, angle, shape, size, 0).into_iter().map(|q| (q, attr.clone())));
+            }
             if let Some(side) = self.side(wp) {
                 let m = pad_prims(at, angle, shape, size, self.mask_exp);
                 self.out.mask[side].extend(m);
-                if pad.hole.is_none() {
+                if pad.hole.is_none() && !bare {
                     let pp = pad_prims(at, angle, shape, size, self.paste_exp);
                     self.out.paste[side].extend(pp);
                 }

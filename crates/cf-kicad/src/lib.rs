@@ -7,7 +7,9 @@
 
 pub mod sexpr;
 
+mod dru;
 mod layers;
+mod models;
 mod pcb;
 mod pro;
 mod sch;
@@ -41,11 +43,16 @@ pub struct Files {
     pub footprints: Vec<PathBuf>,
     pub sym_lib_table: PathBuf,
     pub fp_lib_table: PathBuf,
+    /// The `.kicad_dru` custom rules file, when any rule needed one.
+    pub rules: Option<PathBuf>,
+    /// Design rules with no KiCad equivalent, each with the reason. Not exported.
+    pub unmapped_rules: Vec<String>,
 }
 
 impl Files {
     pub fn all(&self) -> Vec<&Path> {
         let mut v: Vec<&Path> = vec![&self.project, &self.symbol_lib, &self.sym_lib_table, &self.fp_lib_table];
+        v.extend(self.rules.as_deref());
         v.extend(self.schematics.iter().map(PathBuf::as_path));
         v.extend(self.boards.iter().map(PathBuf::as_path));
         v.extend(self.footprints.iter().map(PathBuf::as_path));
@@ -164,6 +171,16 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     files.fp_lib_table = dir.join("fp-lib-table");
     write(&files.sym_lib_table, &pro::lib_table("sym_lib_table", &nick, &format!("{stem}.kicad_sym")))?;
     write(&files.fp_lib_table, &pro::lib_table("fp_lib_table", &fp_nick, &format!("{stem}.pretty")))?;
+
+    if let Some(b) = project.boards.first() {
+        let d = dru::build(b);
+        files.unmapped_rules = d.unmapped;
+        if d.text.lines().count() > 1 {
+            let p = dir.join(format!("{stem}.kicad_dru"));
+            write(&p, &d.text)?;
+            files.rules = Some(p);
+        }
+    }
 
     files.project = dir.join(format!("{stem}.kicad_pro"));
     let json = pro::project_json(project, &format!("{stem}.kicad_pro"));

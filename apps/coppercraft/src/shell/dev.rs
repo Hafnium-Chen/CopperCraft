@@ -3,7 +3,8 @@
 //! (comma separated strokes, e.g. "P,W" or "Ctrl+Q"). `COPPERCRAFT_CLICKS` then drives the canvas,
 //! `;` separated, in document mils (Y up): `x,y` left click, `r` right click, `d` double click,
 //! `@x,y` moves the cursor only (for previews), `k:Esc` presses a key, `drag:x,y>x,y` drags with
-//! the select tool and `hold:x,y>x,y` stops before the release (to show the live drag). The control channel
+//! the select tool and `hold:x,y>x,y` stops before the release (to show the live drag), `c:x,y`
+//! Ctrl+clicks (net highlight) and `view:x,y,zoom` centres the view (zoom in px per mil). The control channel
 //! replaces this later.
 
 use super::Shell;
@@ -53,6 +54,14 @@ impl Shell {
                 }
             } else if c == "r" || c == "d" {
                 self.tool_click(at, if c == "r" { Click::Right } else { Click::Double }, tol);
+            } else if let Some(v) = c.strip_prefix("view:") {
+                let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if let ([x, y, z], Some(doc)) = (n.as_slice(), self.docs.get_mut(self.active)) {
+                    (doc.centre, doc.zoom, doc.fit) = (egui::pos2(*x, *y), *z, None);
+                }
+            } else if let Some(q) = c.strip_prefix("c:").and_then(point) {
+                self.dev.cursor = Some(q);
+                self.tool_click(q, Click::Ctrl, tol);
             } else if let Some(q) = c.strip_prefix('@').and_then(point) {
                 self.dev.cursor = Some(q);
             } else if let Some(q) = point(&c) {
