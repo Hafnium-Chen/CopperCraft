@@ -262,6 +262,16 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         }
     }
     b.rules = d.rules().iter().map(|r| Rule::from_props(&r.pairs())).collect();
+    // Altium checks only the kinds it has rules for. A disabled rule keeps our DRC from filling in
+    // a default for the rest, so the imported board passes what it passed in Altium.
+    for kind in [RuleKind::MinimumAnnularRing, RuleKind::BoardOutlineClearance, RuleKind::HoleSize, RuleKind::Width, RuleKind::Clearance, RuleKind::ShortCircuit, RuleKind::UnRoutedNet] {
+        if !b.rules.iter().any(|r| r.kind() == kind) {
+            let mut r = Rule::new(kind.clone(), &format!("{kind}_NotInAltium"), b.rules.len() as i64 + 1);
+            r.set_enabled(false);
+            r.set("COMMENT", "Not checked in the Altium design. Enable it to check this board for it.");
+            b.rules.push(r);
+        }
+    }
 
     // Components and their frames.
     let comps = d.components();

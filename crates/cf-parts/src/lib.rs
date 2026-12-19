@@ -16,6 +16,7 @@ pub mod make;
 pub mod mpn;
 pub mod packages;
 pub mod devices;
+pub mod trust;
 
 pub const FORMAT: &str = "ccpart 1";
 
@@ -29,7 +30,7 @@ pub enum Error {
     Format { found: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Part {
     /// Stable id within its library, also the file name.
     pub id: String,
@@ -45,6 +46,63 @@ pub struct Part {
     pub params: Vec<Param>,
     pub symbol: Symbol,
     pub footprint: Footprint,
+    /// The manufacturer's datasheet URL, blank when not known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub datasheet: String,
+    /// The datasheet revision the symbol and footprint were checked against.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub datasheet_rev: String,
+    /// Set when a person or agent checked symbol and footprint against the datasheet (`library.verify`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified: Option<Verification>,
+    /// A reference the part was compared with that is not the manufacturer's datasheet, such as KiCad's stock library. This is not verification.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub checked_against: String,
+    /// A 3D model for the footprint, `${KICAD10_3DMODEL_DIR}/Folder.3dshapes/Name.step`; blank when there is none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model3d: String,
+}
+
+/// Who checked a part against its datasheet, when and what with.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Verification {
+    pub by: String,
+    pub date: String,
+    /// The datasheet URL and revision, or the standard (IPC-7351B) the part was checked against.
+    pub against: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
+/// How far a part can be trusted (AGENTS.md rule 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trust {
+    Verified,
+    ReferenceChecked,
+    Unverified,
+}
+
+impl Trust {
+    /// The text kept in the `Verified` parameter of placed parts and the BOM column.
+    pub fn label(self) -> &'static str {
+        match self {
+            Trust::Verified => "yes",
+            Trust::ReferenceChecked => "reference-checked",
+            Trust::Unverified => "no",
+        }
+    }
+}
+
+impl Part {
+    pub fn trust(&self) -> Trust {
+        if self.verified.is_some() {
+            Trust::Verified
+        } else if !self.checked_against.is_empty() {
+            Trust::ReferenceChecked
+        } else {
+            Trust::Unverified
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -206,7 +264,7 @@ fn two_pin_symbol(shapes: Vec<Shape>, names: [&str; 2], numbers: [&str; 2], half
 /// SOT-23/SOIC/TSSOP, headers, connectors, a switch, a crystal and a USB-C receptacle. All are
 /// generated from parameters in [`mod@generate`].
 pub fn builtin() -> Vec<Part> {
-    generate::all()
+    generate::all().into_iter().map(trust::annotate).collect()
 }
 
 #[cfg(test)]
@@ -404,15 +462,13 @@ mod tests {
         close("SSOP-28", "28", (3.5, 4.225, 1.9, 0.4));
         // Electrolytic caps and inductors.
         for (id, x, w, h) in [("CAP-ELEC-4x5.4", 1.8, 2.6, 1.6), ("CAP-ELEC-5x5.4", 2.2, 3.0, 1.6), ("CAP-ELEC-6.3x5.4", 2.8, 3.5, 1.6), ("CAP-ELEC-6.3x7.7", 2.7, 3.5, 1.6), ("CAP-ELEC-8x10", 3.25, 3.5, 2.5), ("CAP-ELEC-10x10", 4.0, 4.0, 2.5), ("IND-4x4", 1.525, 1.5, 3.6), ("IND-6x6", 2.35, 1.6, 5.7), ("IND-8x8", 2.825, 2.85, 6.6)] {
-            let id = id.replace("8x10", "8.0x10.0").replace("10x10", "10.0x10.0").replace("4x5.4", "4.0x5.4").replace("5x5.4", "5.0x5.4");
-            let id = if id.starts_with("CAP-ELEC-6.3") || id.starts_with("IND") || id.contains(".0x") { id } else { id };
-            close(&id, "1", (-x, 0.0, w, h));
-            close(&id, "2", (x, 0.0, w, h));
+            close(id, "1", (-x, 0.0, w, h));
+            close(id, "2", (x, 0.0, w, h));
         }
         // Through hole.
         close("RES-AXIAL-10.16", "2", (10.16, 0.0, 1.6, 1.6));
         close("RES-AXIAL-7.62", "2", (7.62, 0.0, 1.6, 1.6));
-        for (id, pitch) in [("CAP-RADIAL-5.0", 2.0), ("CAP-RADIAL-6.3", 2.5), ("CAP-RADIAL-8.0", 5.0), ("CAP-RADIAL-10.0", 5.0)] {
+        for (id, pitch) in [("CAP-RADIAL-5", 2.0), ("CAP-RADIAL-6.3", 2.5), ("CAP-RADIAL-8", 5.0), ("CAP-RADIAL-10", 5.0)] {
             close(id, "1", (0.0, 0.0, 1.6, 1.6));
             close(id, "2", (pitch, 0.0, 1.6, 1.6));
         }
@@ -421,7 +477,7 @@ mod tests {
         close("TERM-2-5.08", "2", (5.08, 0.0, 2.6, 2.6));
         close("TERM-2-5.00", "2", (5.0, 0.0, 2.6, 2.6));
         close("TP-1.5", "1", (0.0, 0.0, 1.5, 1.5));
-        close("TP-2.0", "1", (0.0, 0.0, 2.0, 2.0));
+        close("TP-2", "1", (0.0, 0.0, 2.0, 2.0));
         let fid = lib.get("FIDUCIAL-1MM").unwrap();
         let fp = fid.footprint.items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).unwrap();
         assert_eq!((fp.size.x, fp.expansion.mask), (mm(1.0), Some(mm(0.5))));
@@ -459,6 +515,35 @@ mod tests {
         let rp = lib.get("RP2040").unwrap();
         assert_eq!(rp.symbol.pins.iter().find(|p| p.number == "1").unwrap().electrical, cf_model::sch::PinType::Power);
         assert_eq!(rp.symbol.pins.iter().find(|p| p.number == "20").unwrap().electrical, cf_model::sch::PinType::Input);
+    }
+
+    #[test]
+    fn trust_fields_and_3d_models() {
+        let kicad = std::path::Path::new("/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels");
+        let lib = Library::default();
+        let mut with_model = 0;
+        for p in &lib.parts {
+            if !p.model3d.is_empty() {
+                with_model += 1;
+                let rel = p.model3d.strip_prefix("${KICAD10_3DMODEL_DIR}/").unwrap_or_else(|| panic!("{} model3d {}", p.id, p.model3d));
+                assert!(!kicad.exists() || kicad.join(rel).exists(), "{}: {} is not in the installed KiCad", p.id, p.model3d);
+            }
+            // Only generic chip passives count as verified; nothing else is claimed.
+            assert_eq!(p.verified.is_some(), (p.id.starts_with("RES-") || p.id.starts_with("CAP-")) && p.footprint.name.contains("Metric"), "{}", p.id);
+            assert_eq!(Part::parse(&p.to_text()).unwrap(), *p);
+        }
+        assert!(with_model > 60, "{with_model} parts have a 3D model");
+        assert_eq!(lib.get("RES-0603").unwrap().trust(), Trust::Verified);
+        assert_eq!(lib.get("RP2040").unwrap().trust(), Trust::ReferenceChecked);
+        assert_eq!(lib.get("IND-4x4").unwrap().trust(), Trust::Unverified);
+        assert!(lib.get("RP2040").unwrap().datasheet.starts_with("https://datasheets.raspberrypi.com"));
+        assert_eq!(trust::today().len(), 10);
+        // An older file without the new fields still reads.
+        let mut v: serde_json::Value = serde_json::from_str(&lib.get("RP2040").unwrap().to_text()).unwrap();
+        for k in ["datasheet", "model3d", "checked_against"] {
+            v.as_object_mut().unwrap().remove(k);
+        }
+        assert_eq!(Part::parse(&v.to_string()).unwrap().trust(), Trust::Unverified);
     }
 
     #[test]

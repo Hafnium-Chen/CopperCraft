@@ -91,8 +91,8 @@ cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is n
         if s.project_parts.contains(&part.id) && !replace {
             return Err(Error::Refused(format!("the project already has a part `{}`; send \"replace\": true to overwrite it, or give another `id`", part.id)));
         }
-        if cf_parts::builtin().iter().any(|b| b.id.eq_ignore_ascii_case(&part.id)) {
-            return Err(Error::Refused(format!("`{}` is a built-in part id; give another `id`", part.id)));
+        if let Some(b) = cf_parts::builtin().iter().find(|b| b.id.eq_ignore_ascii_case(&part.id) || (!part.mpn.is_empty() && b.mpn.eq_ignore_ascii_case(&part.mpn))) {
+            return Err(Error::Refused(format!("the library already has `{}` (MPN {}); place that part with sch.place.part, or give this one another `id` and `mpn`", b.id, b.mpn)));
         }
         std::fs::create_dir_all(&dir).map_err(|e| Error::Refused(format!("cannot make {}: {e}", dir.display())))?;
         let path = part.save(&dir).map_err(|e| Error::Refused(e.to_string()))?;
@@ -207,5 +207,15 @@ mod tests {
         let r = s.run("library.create_part", json!({"mpn": "QFN16-TEST", "pins": pins, "footprint": {"generator": "qfn", "pins": 16, "pitch": 0.5, "body": 3.0, "ep": [1.7, 1.7]}})).unwrap();
         assert_eq!(r["pins"], 17);
         assert_eq!(r["pads"], 17);
+    }
+
+    #[test]
+    fn builtin_ids_and_mpns_are_refused() {
+        let dir = std::env::temp_dir().join(format!("cf-lib-dup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Session::new();
+        s.path = Some(dir.join("t.ccprj"));
+        let e = s.run("library.create_part", json!({"mpn": "AP2112K-3.3TRG1", "prefix": "U", "pins_csv": "1,A,in\n2,B,in\n3,C,in\n4,D,in\n5,E,out", "footprint": {"generator": "sot23", "pins": 5}})).unwrap_err().to_string();
+        assert!(e.contains("already has") && e.contains("sch.place.part"), "{e}");
     }
 }

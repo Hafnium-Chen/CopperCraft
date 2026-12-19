@@ -1,0 +1,251 @@
+use super::*;
+use cf_geom::{Rect, pt};
+use cf_model::pcb::{Edge, Item, Kind, Net, Pad, PadShape, Via};
+use cf_model::rules::RuleSet;
+
+fn p(x: f64, y: f64) -> Point {
+    pt(mm(x), mm(y))
+}
+
+/// A 30 x 20 mm board with starter rules, nets A, B, C and two A pads at (5,10) and (25,10).
+fn board() -> Board {
+    let r = Rect::new(p(0.0, 0.0), p(30.0, 20.0));
+    let c = [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)];
+    let outline = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
+    let mut b = Board { nets: ["A", "B", "C"].iter().map(|n| Net { name: n.to_string() }).collect(), outline, rules: RuleSet::starter().rules, ..Default::default() };
+    pad(&mut b, 0, p(5.0, 10.0), 1.0);
+    pad(&mut b, 0, p(25.0, 10.0), 1.0);
+    b
+}
+
+fn next_id(b: &Board) -> u64 {
+    b.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1
+}
+
+fn pad(b: &mut Board, net: u32, at: Point, size: f64) -> Id {
+    let id = Id(next_id(b));
+    let kind = Kind::Pad(Pad { name: "1".into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(size), mm(size)), bottom: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) });
+    b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind });
+    id
+}
+
+fn track(b: &mut Board, net: u32, pts: &[Point]) -> Vec<Id> {
+    pts.windows(2)
+        .map(|w| {
+            let id = Id(next_id(b));
+            b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Track { layer: Layer::Copper(0), a: w[0], b: w[1], width: mm(0.25) } });
+            id
+        })
+        .collect()
+}
+
+fn via(b: &mut Board, net: u32, at: Point) -> Id {
+    let id = Id(next_id(b));
+    b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Via(Via { at, diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) }) });
+    id
+}
+
+fn route(b: &Board, mode: Mode) -> InteractiveRoute {
+    InteractiveRoute::start(b, Start::Point(p(5.0, 10.0)), None, Options { mode, ..Default::default() }).expect("start")
+}
+
+/// Apply a committed route and return the board.
+fn commit(b: &Board, r: InteractiveRoute) -> (Board, Changes) {
+    let c = r.commit();
+    let mut out = b.clone();
+    let start = next_id(b);
+    c.apply(&mut out, &mut (start..).map(Id));
+    (out, c)
+}
+
+fn assert_clean(b: &Board) {
+    let v = cf_drc::check(b);
+    assert!(v.is_empty(), "DRC: {:#?}", v.iter().map(|v| &v.message).collect::<Vec<_>>());
+}
+
+fn assert_45(c: &Changes) {
+    for t in &c.tracks {
+        let d = t.b - t.a;
+        assert!(d.x == 0 || d.y == 0 || d.x.abs() == d.y.abs(), "segment {:?} -> {:?} is not at 45 degrees", t.a, t.b);
+    }
+}
+
+#[test]
+fn starts_on_the_pad_net_with_rule_width() {
+    let b = board();
+    let r = route(&b, Mode::Walkaround);
+    assert_eq!(r.net(), Some(NetId(0)));
+    assert_eq!(r.width(), mm(0.25));
+    assert_eq!(r.layer(), Layer::Copper(0));
+}
+
+#[test]
+fn walkaround_goes_around_a_blocking_pad() {
+    let mut b = board();
+    pad(&mut b, 1, p(15.0, 10.0), 2.0);
+    let mut r = route(&b, Mode::Walkaround);
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(prop.reached, "{prop:?}");
+    assert!(prop.tracks.len() >= 3, "should bend around the pad: {:?}", prop.tracks);
+    let (b, c) = commit(&b, r);
+    assert_45(&c);
+    assert_clean(&b);
+}
+
+#[test]
+fn stop_mode_stops_short_and_highlights() {
+    let mut b = board();
+    let blocker = pad(&mut b, 1, p(15.0, 10.0), 2.0);
+    let mut r = route(&b, Mode::Stop);
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(!prop.reached);
+    assert_eq!(prop.blocked, vec![ItemRef::Item(blocker)]);
+    assert!(prop.end.x < mm(14.0) && prop.end.x > mm(13.0), "end {:?}", prop.end);
+    let (b, _) = commit(&b, r);
+    let v = cf_drc::check(&b);
+    assert!(v.iter().all(|v| v.kind == cf_drc::Kind::Unrouted), "{v:?}");
+}
+
+#[test]
+fn shove_moves_one_track() {
+    let mut b = board();
+    // Net B runs along y = 10.3 between two pads at y = 13: in the way of a straight A route.
+    pad(&mut b, 1, p(10.0, 13.0), 1.0);
+    pad(&mut b, 1, p(20.0, 13.0), 1.0);
+    let ids = track(&mut b, 1, &[p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)]);
+    let mut r = route(&b, Mode::Shove);
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(prop.reached);
+    assert_eq!(prop.tracks.len(), 1, "the head stays straight: {:?}", prop.tracks);
+    assert_eq!(prop.moved.len(), 1, "{:?}", prop.moved);
+    let Moved::Line { ids: moved, path, .. } = &prop.moved[0] else { panic!("{:?}", prop.moved) };
+    assert_eq!(moved, &ids);
+    assert_eq!(path.first(), Some(&p(10.0, 13.0)));
+    assert_eq!(path.last(), Some(&p(20.0, 13.0)));
+    let (b, c) = commit(&b, r);
+    assert_45(&c);
+    assert_clean(&b);
+}
+
+#[test]
+fn shove_moves_a_via_and_its_track() {
+    let mut b = board();
+    pad(&mut b, 1, p(15.0, 14.0), 1.0);
+    via(&mut b, 1, p(15.0, 10.4));
+    track(&mut b, 1, &[p(15.0, 14.0), p(15.0, 10.4)]);
+    let mut r = route(&b, Mode::Shove);
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(prop.reached);
+    assert_eq!(prop.tracks.len(), 1, "{:?}", prop.tracks);
+    assert!(prop.moved.iter().any(|m| matches!(m, Moved::Via { .. })), "{:?}", prop.moved);
+    let (b, _) = commit(&b, r);
+    assert_clean(&b);
+}
+
+#[test]
+fn pads_are_not_shoved() {
+    let mut b = board();
+    pad(&mut b, 1, p(15.0, 10.0), 2.0);
+    let mut r = route(&b, Mode::Shove);
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(prop.reached && prop.moved.is_empty());
+    let (b, _) = commit(&b, r);
+    assert_clean(&b);
+}
+
+#[test]
+fn board_edge_keeps_its_clearance() {
+    let b = board();
+    let mut r = route(&b, Mode::Walkaround);
+    // The cursor is closer to the edge than BoardOutlineClearance allows.
+    let prop = r.move_to(p(5.0, 19.9));
+    assert!(!prop.reached);
+    assert!(prop.end.y <= mm(20.0 - 0.3 - 0.125) + 2, "end {:?}", prop.end);
+    let (b, _) = commit(&b, r);
+    assert!(cf_drc::check(&b).iter().all(|v| v.kind == cf_drc::Kind::Unrouted));
+}
+
+#[test]
+fn switch_layer_places_a_via_and_continues_on_bottom() {
+    let mut b = board();
+    // The second A pad is a through pad, so the bottom layer can reach it.
+    if let Kind::Pad(pd) = &mut b.items[1].kind {
+        pd.layer = Layer::MultiLayer;
+        pd.hole = Some(pcb::Hole { diameter: mm(0.5), slot: None, plated: true });
+    }
+    let mut r = route(&b, Mode::Walkaround);
+    r.move_to(p(12.0, 10.0));
+    let v = r.switch_layer().expect("via");
+    assert_eq!(v.at, p(12.0, 10.0));
+    assert_eq!(r.layer(), Layer::Copper(1));
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(prop.reached);
+    let (b, c) = commit(&b, r);
+    assert_eq!(c.vias.len(), 1);
+    assert!(c.tracks.iter().any(|t| t.layer == Layer::Copper(1)));
+    assert_clean(&b);
+}
+
+#[test]
+fn commit_removes_needless_corners() {
+    let b = board();
+    let mut r = route(&b, Mode::Walkaround);
+    for q in [p(8.0, 12.0), p(12.0, 8.0), p(18.0, 12.0)] {
+        r.move_to(q);
+        r.fix();
+    }
+    r.move_to(p(25.0, 10.0));
+    assert!(r.proposal().tracks.len() > 3);
+    let (b, c) = commit(&b, r);
+    assert_eq!(c.tracks.len(), 1, "{:?}", c.tracks);
+    assert_clean(&b);
+}
+
+#[test]
+fn arc45_rounds_corners_and_stays_clean() {
+    let mut b = board();
+    pad(&mut b, 1, p(15.0, 10.0), 2.0);
+    let mut r = InteractiveRoute::start(&b, Start::Point(p(5.0, 10.0)), None, Options { corner: Corner::Arc45, ..Default::default() }).unwrap();
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(prop.reached && !prop.arcs.is_empty(), "{prop:?}");
+    let (b, _) = commit(&b, r);
+    assert_clean(&b);
+}
+
+#[test]
+fn ninety_degree_corners() {
+    let mut b = board();
+    pad(&mut b, 1, p(15.0, 10.0), 2.0);
+    let mut r = InteractiveRoute::start(&b, Start::Point(p(5.0, 10.0)), None, Options { corner: Corner::D90, ..Default::default() }).unwrap();
+    assert!(r.move_to(p(25.0, 10.0)).reached);
+    let (b, c) = commit(&b, r);
+    assert!(c.tracks.iter().all(|t| t.a.x == t.b.x || t.a.y == t.b.y), "{:?}", c.tracks);
+    assert_clean(&b);
+}
+
+/// 200 tracks of other nets in a comb, too tight to pass between; every mode stays fast.
+#[test]
+fn move_to_is_fast_on_a_200_track_board() {
+    let mut b = board();
+    b.outline.clear();
+    for i in 0..200 {
+        let x = 6.0 + (i % 40) as f64 * 0.45;
+        let y0 = 1.0 + (i / 40) as f64 * 3.6;
+        track(&mut b, 1 + (i % 2) as u32, &[p(x, y0), p(x, y0 + 3.0)]);
+    }
+    for mode in [Mode::Walkaround, Mode::Shove, Mode::Stop] {
+        let mut r = route(&b, mode);
+        r.move_to(p(25.0, 30.0));
+        let t = std::time::Instant::now();
+        let n = 20;
+        for k in 0..n {
+            r.move_to(p(20.0 + k as f64 * 0.5, 12.0 + k as f64 * 0.9));
+        }
+        let each = t.elapsed() / n;
+        let limit = if cfg!(debug_assertions) { 150 } else { 10 };
+        eprintln!("{mode:?} move_to on 200 tracks: {each:?}");
+        assert!(each.as_millis() < limit, "{mode:?} move_to took {each:?}");
+        let (b, _) = commit(&b, r);
+        assert!(cf_drc::check(&b).iter().all(|v| v.kind == cf_drc::Kind::Unrouted), "{mode:?}");
+    }
+}

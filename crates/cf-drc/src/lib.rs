@@ -19,6 +19,12 @@ use std::collections::{HashMap, HashSet};
 /// Overlap or contact tolerance in nanometres.
 const TOUCH: f64 = 1.0;
 
+/// Measurement slack for clearance limits in nanometres (one micron, the resolution DRC reports
+/// in). Imported coordinates are rounded to whole nanometres (Altium's unit is 2.54 nm) and arcs
+/// and rounded corners are flattened, so a gap drawn exactly at the rule can measure a hair
+/// short. Nothing a fab could see.
+const SLACK: f64 = 1000.0;
+
 /// Fallback limits, used for any rule kind a board has no rule of at all (so a board with only
 /// some rules, or none, is still checked for everything).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -619,7 +625,7 @@ impl<'a> Ctx<'a> {
                         });
                         let Some(r) = rule else { continue };
                         let Some(gap) = r.length("GAP") else { continue };
-                        if d >= gap.0 as f64 {
+                        if d + SLACK >= gap.0 as f64 {
                             continue;
                         }
                         (Kind::Clearance, format!("{}: {{a}} and {{b}} are {:.3} mm apart", label(r, &mm_str(gap.0)), to_mm(d.max(0.0).round() as Coord)))

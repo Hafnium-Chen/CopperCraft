@@ -279,12 +279,13 @@ pub fn make_part(mut r: Recipe) -> Result<Part, String> {
     } else if r.value.is_empty() && !params.iter().any(|p| p.name.eq_ignore_ascii_case("Value")) {
         params.insert(0, Param { name: "Value".into(), value: if r.mpn.is_empty() { id.clone() } else { r.mpn.clone() } });
     }
+    let ds = r.datasheet.clone();
     if !r.datasheet.is_empty() && !params.iter().any(|p| p.name.eq_ignore_ascii_case("Datasheet")) {
         params.push(Param { name: "Datasheet".into(), value: r.datasheet });
     }
     let symbol = symbol_from_pins(&r.pins);
     let prefix = if r.prefix.is_empty() { "U".into() } else { r.prefix };
-    Ok(Part { id, mpn: r.mpn, manufacturer: r.manufacturer, description: r.description, prefix, params, symbol, footprint: r.footprint })
+    Ok(Part { id, mpn: r.mpn, manufacturer: r.manufacturer, description: r.description, prefix, params, symbol, footprint: r.footprint, datasheet: ds, ..Default::default() })
 }
 
 /// A footprint from a generator, with the error text ready to show.
@@ -294,4 +295,34 @@ pub fn generated(generator: &str, params: &serde_json::Value) -> Result<Footprin
 
 pub fn kind_name(p: PinType) -> &'static str {
     pin_type_name(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_parses_with_header_tabs_and_guesses() {
+        let (p, g) = parse_pin_table("Pin\tName\tType\n1\tVCC\n2\tOUT\tout\n3\tGND").unwrap();
+        assert_eq!(p.len(), 3);
+        assert_eq!(p[0].kind, Kind2::PowerIn);
+        assert_eq!(g, vec!["1", "3"]);
+        assert!(parse_pin_table("1, A, wobble").unwrap_err().contains("line 1"));
+    }
+
+    #[test]
+    fn sides_follow_the_pin_type() {
+        let (p, _) = parse_pin_table("1, VCC, power_in\n2, GND, power_in\n3, IN, in\n4, OUT, out").unwrap();
+        let s = symbol_from_pins(&p);
+        let angle = |n: &str| s.pins.iter().find(|x| x.number == n).unwrap().angle;
+        assert_eq!((angle("1"), angle("2"), angle("3"), angle("4")), (90.0, 270.0, 180.0, 0.0));
+    }
+
+    #[test]
+    fn pin_pad_mismatch_names_both_sides() {
+        let (p, _) = parse_pin_table("1, A, in\n2, B, in\n9, C, in").unwrap();
+        let fp = crate::generate::footprint_for("soic", &serde_json::json!({"pins": 8})).unwrap();
+        let e = check_pins(&p, &fp).unwrap_err();
+        assert!(e.contains("pins with no pad: 9") && e.contains("pads with no pin: 3"), "{e}");
+    }
 }

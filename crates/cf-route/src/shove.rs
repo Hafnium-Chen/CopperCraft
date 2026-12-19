@@ -1,14 +1,16 @@
 //! Push and shove: the head walks around what cannot move (pads, footprint copper, arcs, the
 //! board edge, anything that failed to move), and other nets' free tracks and vias in its way are
-//! rerouted around it with their ends kept, in 45 degree segments.
+//! pushed aside. A track is pushed as its whole line (the run of segments between pads, vias and
+//! branches): the part that collides is rerouted around the head in 45 degree segments and the rest
+//! keeps its shape. A via steps away in one of eight directions and its lines follow it.
 
 use crate::index::{Field, Key, Mov, Ob, Wall};
-use crate::search::{self, Found};
-use crate::{Corner, Head, InteractiveRoute, Moved};
-use cf_drc::world::Shape;
-use cf_geom::{Coord, Point, pt};
+use crate::search;
+use crate::{Corner, Head, InteractiveRoute, Moved, Pushed};
+use cf_drc::world::{Shape, distance};
+use cf_geom::{Coord, Point, Rect, pt};
 use cf_model::pcb;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 /// How many times a failed push turns into a fixed obstacle before giving up on shoving.
 const ATTEMPTS: usize = 6;
@@ -19,43 +21,72 @@ fn length(p: &[Point]) -> f64 {
     p.windows(2).map(|w| w[0].distance(w[1])).sum()
 }
 
+fn is45(a: Point, b: Point) -> bool {
+    let d = b - a;
+    d.x == 0 || d.y == 0 || d.x.abs() == d.y.abs()
+}
+
+/// Reroute the colliding middle of a line (`force_last`: its last segment too, after its end moved)
+/// and keep the rest. None when its ends are in the way or the detour is long.
+fn repair(f: &Field, pts: &[Point], force_last: bool, slack: f64) -> Option<Vec<Point>> {
+    let n = pts.len().checked_sub(1)?;
+    let bad: Vec<bool> = (0..n).map(|i| !f.clear(pts[i], pts[i + 1]) || (force_last && i + 1 == n && !is45(pts[i], pts[i + 1]))).collect();
+    let (Some(mut i0), Some(mut i1)) = (bad.iter().position(|b| *b), bad.iter().rposition(|b| *b)) else { return Some(pts.to_vec()) };
+    while i0 > 0 && !f.clear(pts[i0], pts[i0]) {
+        i0 -= 1;
+    }
+    while i1 + 1 < n && !f.clear(pts[i1 + 1], pts[i1 + 1]) {
+        i1 += 1;
+    }
+    let (from, to) = (pts[i0], pts[i1 + 1]);
+    if !f.clear(from, from) || !f.clear(to, to) {
+        return None;
+    }
+    let found = search::walkaround_with(f, from, to, Corner::D45, search::PUSH);
+    if !found.reached {
+        return None;
+    }
+    let mid = search::gloss(f, &found.path, Corner::D45);
+    let mut out: Vec<Point> = pts[..i0].to_vec();
+    out.extend(mid);
+    out.extend(&pts[i1 + 2..]);
+    let out = search::dedup(out);
+    (length(&out) <= length(pts) + slack).then_some(out)
+}
+
 impl InteractiveRoute {
     pub(crate) fn plan_shove(&self, p: Point) -> Head {
         let corner = self.opts.corner;
         let walls = self.walls_of(&self.moved);
-        let moved = self.all_moved();
+        let moved = &self.moved.items;
         let mut stuck: HashSet<usize> = HashSet::new();
         for _ in 0..ATTEMPTS {
             let skip = |o: &Ob| o.src.is_some_and(|s| moved.contains(&s) || (o.movable.is_some() && !stuck.contains(&s)));
             let f = Field::new(&self.ix, self.layer, self.width, &self.infos[self.layer], self.net, &skip, &walls);
             let mut found = search::walkaround(&f, self.anchor, p, corner);
             found.path = search::gloss(&f, &found.path, corner);
-            // Movable copper the head runs over.
-            let see = |o: &Ob| o.src.is_some_and(|s| moved.contains(&s));
-            let f2 = Field::new(&self.ix, self.layer, self.width, &self.infos[self.layer], self.net, &see, &walls);
-            let mut victims: Vec<usize> = vec![];
-            for w in found.path.windows(2) {
-                for k in f2.hits(w[0], w[1]) {
-                    if let Key::Ob(i) = k
-                        && let Some(s) = self.ix.obs[i].src
-                        && self.ix.obs[i].movable.is_some()
-                        && !victims.contains(&s)
-                    {
-                        victims.push(s);
-                    }
-                }
-            }
+            let victims = self.movables_hit(self.layer, self.width, &self.infos[self.layer], self.net, &found.path, &HashSet::new(), &walls);
             if victims.is_empty() {
-                return self.head_from(&f, found, BTreeMap::new());
+                return self.head_from(&f, found, Pushed::default());
             }
             let mut own = self.own_walls(&found.path);
             own.extend(walls.iter().cloned());
-            let mut done = BTreeMap::new();
-            match self.shove(&mut own, &victims, &mut done, &stuck, DEPTH) {
-                Ok(()) => return self.head_from(&f, found, done),
-                Err(it) => {
-                    stuck.insert(it);
+            // Push each victim; collect every one that will not move so one retry covers them all.
+            let mut done = Pushed::default();
+            let mut failed = vec![];
+            for &v in &victims {
+                let (keep_walls, keep_done) = (own.len(), done.clone());
+                if let Err(it) = self.shove(&mut own, &[v], &mut done, &stuck, DEPTH) {
+                    own.truncate(keep_walls);
+                    done = keep_done;
+                    failed.push(it);
                 }
+            }
+            if failed.is_empty() {
+                return self.head_from(&f, found, done);
+            }
+            for it in failed {
+                stuck.extend(self.line(it).0);
             }
         }
         // Too crowded to push: walk around everything.
@@ -63,22 +94,21 @@ impl InteractiveRoute {
         let f = Field::new(&self.ix, self.layer, self.width, &self.infos[self.layer], self.net, &skip, &walls);
         let mut found = search::walkaround(&f, self.anchor, p, corner);
         found.path = search::gloss(&f, &found.path, corner);
-        self.head_from(&f, found, BTreeMap::new())
+        self.head_from(&f, found, Pushed::default())
     }
 
-    /// Push each victim clear of `walls`; on failure returns the item that would not move.
-    fn shove(&self, walls: &mut Vec<Wall>, victims: &[usize], done: &mut BTreeMap<usize, Moved>, stuck: &HashSet<usize>, depth: usize) -> Result<(), usize> {
+    /// Push each victim clear of `walls`; on failure returns an item that would not move.
+    fn shove(&self, walls: &mut Vec<Wall>, victims: &[usize], done: &mut Pushed, stuck: &HashSet<usize>, depth: usize) -> Result<(), usize> {
         for &it in victims {
-            if done.contains_key(&it) {
+            if done.items.contains(&it) {
                 continue;
             }
             if stuck.contains(&it) {
                 return Err(it);
             }
-            let item = &self.board.items[it];
-            let next = match &item.kind {
-                pcb::Kind::Track { layer, a, b, width } => self.shove_track(walls, it, *layer, *a, *b, *width, done, stuck)?,
-                pcb::Kind::Via(v) => self.shove_via(walls, it, v, done, stuck)?,
+            let next = match &self.board.items[it].kind {
+                pcb::Kind::Track { .. } => self.shove_line(walls, it, done, stuck)?,
+                pcb::Kind::Via(v) => self.shove_via(walls, it, v, done)?,
                 _ => return Err(it),
             };
             if !next.is_empty() {
@@ -91,47 +121,102 @@ impl InteractiveRoute {
         Ok(())
     }
 
-    fn info_of(&self, it: usize) -> Option<cf_drc::Info> {
+    pub(crate) fn info_of(&self, it: usize) -> Option<cf_drc::Info> {
         self.ix.obs.iter().find(|o| o.src == Some(it)).and_then(|o| o.info).map(|i| self.ix.world.infos[i].clone())
     }
 
-    /// Reroute one track from end to end around the walls. Returns movable tracks it now hits.
-    #[allow(clippy::too_many_arguments)]
-    fn shove_track(&self, walls: &mut Vec<Wall>, it: usize, layer: pcb::Layer, a: Point, b: Point, width: Coord, done: &mut BTreeMap<usize, Moved>, stuck: &HashSet<usize>) -> Result<Vec<usize>, usize> {
+    /// The line a track belongs to: same-net, same-layer, same-width tracks joined end to end where
+    /// exactly two meet and no pad or via sits. Items in order, and their points.
+    pub(crate) fn line(&self, it: usize) -> (Vec<usize>, Vec<Point>) {
+        let pcb::Kind::Track { layer, a, b, width } = self.board.items[it].kind else { return (vec![it], vec![]) };
+        let net = self.board.items[it].net;
+        let ends = |p: Point| -> Vec<usize> {
+            self.board.items.iter().enumerate().filter(|(_, t)| t.net == net && matches!(t.kind, pcb::Kind::Track { layer: l, a, b, width: w } if l == layer && w == width && (a == p || b == p))).map(|(i, _)| i).collect()
+        };
+        let lp = self.ix.world.layer_pos(layer);
+        let joint = |p: Point| -> bool {
+            let on_via = self.board.items.iter().any(|t| t.net == net && matches!(&t.kind, pcb::Kind::Via(v) if v.at == p));
+            let probe = Shape::capsule(p, p, 0);
+            let on_pad = lp.is_some_and(|l| {
+                self.ix.near(l, Rect::new(p, p)).any(|i| {
+                    let o = &self.ix.obs[i];
+                    o.net == net && matches!(o.key, Some(cf_drc::ItemRef::Pad { .. })) && distance(&probe, &o.shape).0 <= 0.0
+                })
+            });
+            on_via || on_pad
+        };
+        let other = |i: usize, p: Point| match self.board.items[i].kind {
+            pcb::Kind::Track { a, b, .. } => {
+                if a == p {
+                    b
+                } else {
+                    a
+                }
+            }
+            _ => p,
+        };
+        let walk = |start: Point, items: &mut Vec<usize>| {
+            let mut pts = vec![start];
+            let (mut cur, mut p) = (it, start);
+            loop {
+                let e = ends(p);
+                if e.len() != 2 || joint(p) {
+                    break;
+                }
+                let Some(&nx) = e.iter().find(|&&j| j != cur) else { break };
+                if items.contains(&nx) {
+                    break;
+                }
+                items.push(nx);
+                p = other(nx, p);
+                pts.push(p);
+                cur = nx;
+            }
+            pts
+        };
+        let mut fwd_items = vec![it];
+        let fwd = walk(b, &mut fwd_items);
+        let mut all = fwd_items.clone();
+        let back = walk(a, &mut all);
+        let mut items: Vec<usize> = all[fwd_items.len()..].iter().rev().copied().collect();
+        items.extend(&fwd_items);
+        let mut pts: Vec<Point> = back.iter().rev().copied().collect();
+        pts.extend(fwd);
+        (items, pts)
+    }
+
+    fn slack(&self, width: Coord) -> f64 {
+        8.0 * (width + self.width + 2 * self.ix.max_gap) as f64
+    }
+
+    /// Push the line of a track clear of the walls. Returns movable copper it now hits.
+    fn shove_line(&self, walls: &mut Vec<Wall>, it: usize, done: &mut Pushed, stuck: &HashSet<usize>) -> Result<Vec<usize>, usize> {
+        let pcb::Kind::Track { layer, width, .. } = self.board.items[it].kind else { return Err(it) };
+        let (items, pts) = self.line(it);
         let lp = self.ix.world.layer_pos(layer).ok_or(it)?;
         let info = self.info_of(it).ok_or(it)?;
         let net = self.board.items[it].net;
+        let mine: HashSet<usize> = items.iter().copied().collect();
         let path = {
-            let gone: HashSet<usize> = done.keys().copied().chain(self.moved.keys().copied()).collect();
-            let skip = |o: &Ob| o.src.is_some_and(|s| s == it || gone.contains(&s) || (o.movable == Some(Mov::Track) && !stuck.contains(&s)));
+            let skip = |o: &Ob| o.src.is_some_and(|s| mine.contains(&s) || done.items.contains(&s) || self.moved.items.contains(&s) || (o.movable == Some(Mov::Track) && !stuck.contains(&s)));
             let f = Field::new(&self.ix, lp, width, &info, net, &skip, walls);
-            if !f.clear(a, a) || !f.clear(b, b) {
-                return Err(it);
-            }
-            let found: Found = search::walkaround(&f, a, b, Corner::D45);
-            if !found.reached {
-                return Err(it);
-            }
-            let path = search::gloss(&f, &found.path, Corner::D45);
-            // A push is local: refuse long detours (the head then walks around this track instead).
-            let slack = 8.0 * (width + self.width + 2 * self.ix.max_gap) as f64;
-            if length(&path) > a.distance(b) + slack {
-                return Err(it);
-            }
-            path
+            repair(&f, &pts, false, self.slack(width)).ok_or(it)?
         };
-        let hit = self.movables_hit(lp, width, &info, net, &path, it, done, walls);
-        done.insert(it, Moved::Track { id: self.board.items[it].id, layer, width, path: path.clone() });
+        let mut seen = mine.clone();
+        seen.extend(done.items.iter().copied());
+        let hit = self.movables_hit(lp, width, &info, net, &path, &seen, walls);
         for w in path.windows(2) {
             walls.push(Wall { layer: Some(lp), shape: Shape::capsule(w[0], w[1], width), info: info.clone(), net });
         }
+        let ids = items.iter().map(|&i| self.board.items[i].id).collect();
+        done.add(items, Moved::Line { ids, layer, width, path });
         Ok(hit)
     }
 
-    /// Movable tracks a new path of item `it` would hit.
+    /// Movable copper (by item) a path on layer `lp` would hit, other than `except` and earlier pushes.
     #[allow(clippy::too_many_arguments)]
-    fn movables_hit(&self, lp: usize, width: Coord, info: &cf_drc::Info, net: Option<pcb::NetId>, path: &[Point], it: usize, done: &BTreeMap<usize, Moved>, walls: &[Wall]) -> Vec<usize> {
-        let skip = |o: &Ob| o.src.is_some_and(|s| s == it || done.contains_key(&s) || self.moved.contains_key(&s));
+    pub(crate) fn movables_hit(&self, lp: usize, width: Coord, info: &cf_drc::Info, net: Option<pcb::NetId>, path: &[Point], except: &HashSet<usize>, walls: &[Wall]) -> Vec<usize> {
+        let skip = |o: &Ob| o.src.is_some_and(|s| except.contains(&s) || self.moved.items.contains(&s));
         let f = Field::new(&self.ix, lp, width, info, net, &skip, walls);
         let mut out = vec![];
         for w in path.windows(2) {
@@ -148,9 +233,9 @@ impl InteractiveRoute {
         out
     }
 
-    /// Move a via the shortest way (in one of 8 directions) clear of the walls, and reroute its
-    /// tracks to the new spot.
-    fn shove_via(&self, walls: &mut Vec<Wall>, it: usize, v: &pcb::Via, done: &mut BTreeMap<usize, Moved>, stuck: &HashSet<usize>) -> Result<Vec<usize>, usize> {
+    /// Step a via the shortest way (in one of eight directions) clear of the walls and bring the
+    /// lines that end on it along.
+    fn shove_via(&self, walls: &mut Vec<Wall>, it: usize, v: &pcb::Via, done: &mut Pushed) -> Result<Vec<usize>, usize> {
         let info = self.info_of(it).ok_or(it)?;
         let net = self.board.items[it].net;
         let n = self.ix.world.layers.len();
@@ -158,54 +243,60 @@ impl InteractiveRoute {
             (Some(x), Some(y)) => x.min(y)..=x.max(y),
             _ => 0..=n - 1,
         };
-        // Tracks of the via's net that end on it.
-        let conns: Vec<usize> = self.board.items.iter().enumerate().filter(|(i, t)| *i != it && t.net == net && !done.contains_key(i) && matches!(t.kind, pcb::Kind::Track { a, b, .. } if a == v.at || b == v.at)).map(|(i, _)| i).collect();
-        // Push away from our nearest copper.
+        // The lines that end on the via, each oriented to finish there.
+        let conns: Vec<(Vec<usize>, Vec<Point>)> = self
+            .board
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.net == net && matches!(t.kind, pcb::Kind::Track { a, b, .. } if a == v.at || b == v.at))
+            .map(|(i, _)| {
+                let (items, mut pts) = self.line(i);
+                if pts.first() == Some(&v.at) {
+                    pts.reverse();
+                }
+                (items, pts)
+            })
+            .collect();
+        if conns.iter().any(|(items, _)| items.iter().any(|i| done.items.contains(i))) {
+            return Err(it);
+        }
+        // Away from our nearest copper first.
         let away = walls.iter().filter(|w| w.net == self.net).flat_map(|w| w.shape.segs.iter()).map(|&(a, b)| closest(v.at, a, b)).min_by_key(|q| (v.at - *q).length() as i64).map_or(pt(1, 0), |q| v.at - q);
-        let mut dirs: Vec<Point> = [pt(1, 0), pt(1, 1), pt(0, 1), pt(-1, 1), pt(-1, 0), pt(-1, -1), pt(0, -1), pt(1, -1)].to_vec();
+        let mut dirs = [pt(1, 0), pt(1, 1), pt(0, 1), pt(-1, 1), pt(-1, 0), pt(-1, -1), pt(0, -1), pt(1, -1)];
         dirs.sort_by(|p, q| {
-            let s = |d: Point| -(d.x as f64 * away.x as f64 + d.y as f64 * away.y as f64) / (d.length());
+            let s = |d: Point| -(d.x as f64 * away.x as f64 + d.y as f64 * away.y as f64) / d.length();
             s(*p).total_cmp(&s(*q))
         });
         let step = (v.diameter / 4).max(10_000);
-        let gone: HashSet<usize> = done.keys().copied().chain(self.moved.keys().copied()).chain(conns.iter().copied()).chain([it]).collect();
+        let gone: HashSet<usize> = done.items.iter().copied().chain(self.moved.items.iter().copied()).chain(conns.iter().flat_map(|c| c.0.iter().copied())).chain([it]).collect();
+        let skip = |o: &Ob| o.src.is_some_and(|s| gone.contains(&s));
         for d in dirs.into_iter().take(3) {
-            for k in 1..=24 {
+            'step: for k in 1..=24 {
                 let at = v.at + d * (k * step);
-                let skip = |o: &Ob| o.src.is_some_and(|s| gone.contains(&s));
-                let clear = span.clone().all(|l| Field::new(&self.ix, l, v.diameter, &info, net, &skip, walls).clear(at, at));
-                if !clear {
+                if !span.clone().all(|l| Field::new(&self.ix, l, v.diameter, &info, net, &skip, walls).clear(at, at)) {
                     continue;
                 }
-                // Reroute the via's tracks to the new spot.
                 let mut moves = vec![];
-                for &c in &conns {
-                    let pcb::Kind::Track { layer, a, b, width } = self.board.items[c].kind else { continue };
-                    let far = if a == v.at { b } else { a };
-                    let Some(lp) = self.ix.world.layer_pos(layer) else { break };
-                    let Some(ci) = self.info_of(c) else { break };
-                    let skip = |o: &Ob| o.src.is_some_and(|s| gone.contains(&s));
+                for (items, pts) in &conns {
+                    let pcb::Kind::Track { layer, width, .. } = self.board.items[items[0]].kind else { continue 'step };
+                    let (Some(lp), Some(ci)) = (self.ix.world.layer_pos(layer), self.info_of(items[0])) else { continue 'step };
+                    let mut pts = pts.clone();
+                    if let Some(last) = pts.last_mut() {
+                        *last = at;
+                    }
                     let f = Field::new(&self.ix, lp, width, &ci, net, &skip, walls);
-                    let found = search::walkaround(&f, far, at, Corner::D45);
-                    if !found.reached {
-                        break;
-                    }
-                    let path = search::gloss(&f, &found.path, Corner::D45);
-                    if length(&path) > far.distance(at) + 8.0 * (width + 2 * self.ix.max_gap) as f64 {
-                        break;
-                    }
-                    moves.push((c, lp, layer, width, ci, path));
+                    let Some(path) = repair(&f, &pts, true, self.slack(width)) else { continue 'step };
+                    moves.push((items.clone(), lp, layer, width, ci, path));
                 }
-                if moves.len() != conns.len() {
-                    continue;
-                }
-                done.insert(it, Moved::Via { id: self.board.items[it].id, at });
-                walls.push(Wall { layer: None, shape: Shape::capsule(at, at, v.diameter), info: info.clone(), net });
-                for (c, lp, layer, width, ci, path) in moves {
+                walls.push(Wall { layer: None, shape: Shape::capsule(at, at, v.diameter), info, net });
+                done.add(vec![it], Moved::Via { id: self.board.items[it].id, at });
+                for (items, lp, layer, width, ci, path) in moves {
                     for w in path.windows(2) {
                         walls.push(Wall { layer: Some(lp), shape: Shape::capsule(w[0], w[1], width), info: ci.clone(), net });
                     }
-                    done.insert(c, Moved::Track { id: self.board.items[c].id, layer, width, path });
+                    let ids = items.iter().map(|&i| self.board.items[i].id).collect();
+                    done.add(items, Moved::Line { ids, layer, width, path });
                 }
                 return Ok(vec![]);
             }

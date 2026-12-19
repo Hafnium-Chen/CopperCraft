@@ -51,10 +51,10 @@ fn drill_table(text: &str) -> Vec<(String, f64, usize)> {
             tools.push((t.to_string(), d.parse().unwrap_or(0.0), 0));
         } else if body && l.starts_with('T') {
             cur = tools.iter().position(|x| x.0 == l);
-        } else if body && (l.starts_with('X') || l.starts_with('Y')) {
-            if let Some(i) = cur {
-                tools[i].2 += 1;
-            }
+        } else if body && (l.starts_with('X') || l.starts_with('Y'))
+            && let Some(i) = cur
+        {
+            tools[i].2 += 1;
         }
     }
     tools

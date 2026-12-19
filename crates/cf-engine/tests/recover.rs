@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 #[test]
 fn autosave_is_offered_back_after_a_crash() {
-    let dir = std::env::temp_dir().join(format!("cf-engine-recover-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("cf-engine-recover-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("LED Board.ccprj");
@@ -27,7 +27,10 @@ fn autosave_is_offered_back_after_a_crash() {
     }
     let edited = s.project.clone();
     assert!(dir.join(".coppercraft/autosave/LED Board/autosave.ccprj").exists());
-    assert!(cf_vcs::open(&dir).unwrap().status().unwrap().is_empty(), "git does not see the autosave");
+    let repo = cf_vcs::open(&dir).unwrap();
+    assert_eq!(repo.root(), dir.canonicalize().unwrap(), "the save made its own repository");
+    let seen = repo.status().unwrap();
+    assert!(!seen.is_empty() && seen.iter().all(|f| !f.path.starts_with(".coppercraft")), "git does not see the autosave: {seen:?}");
 
     // "Crash": a new session opens the project and is told about the autosave.
     let mut again = Session::default();

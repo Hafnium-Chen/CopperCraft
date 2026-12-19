@@ -1,0 +1,116 @@
+//! Part trust: datasheet links, verification, the reference a footprint was checked against and
+//! the KiCad 3D model that matches it. Built-in parts are annotated here, in one place.
+
+use crate::{Part, Verification};
+
+/// The environment variable KiCad 10 itself uses for its stock 3D models.
+pub const MODEL_DIR: &str = "${KICAD10_3DMODEL_DIR}";
+
+/// Today as `YYYY-MM-DD` (UTC).
+pub fn today() -> String {
+    let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 86400).unwrap_or(0) as i64;
+    // Civil-from-days (Howard Hinnant).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Manufacturer datasheet pages for built-in parts, only where the canonical URL is known.
+const DATASHEETS: &[(&str, &str)] = &[
+    ("RP2040", "https://datasheets.raspberrypi.com/rp2040/rp2040-datasheet.pdf"),
+    ("ATMEGA328P-AU", "https://ww1.microchip.com/downloads/en/DeviceDoc/ATmega48A-PA-88A-PA-168A-PA-328-P-DS-DS40002061A.pdf"),
+    ("STM32F103C8T6", "https://www.st.com/resource/en/datasheet/stm32f103c8.pdf"),
+    ("AP2112K-3.3TRG1", "https://www.diodes.com/assets/Datasheets/AP2112.pdf"),
+    ("USBLC6-2SC6", "https://www.st.com/resource/en/datasheet/usblc6-2.pdf"),
+];
+
+/// Footprint name to KiCad 3D model (`Folder/Name`, no extension), where the name is not derived by rule.
+const MODELS: &[(&str, &str)] = &[
+    ("SOT-23-3", "Package_TO_SOT_SMD/SOT-23"),
+    ("SOT-23-5", "Package_TO_SOT_SMD/SOT-23-5"),
+    ("SOT-23-6", "Package_TO_SOT_SMD/SOT-23-6"),
+    ("SOT-223-3_TabPin2", "Package_TO_SOT_SMD/SOT-223"),
+    ("SOT-89-3", "Package_TO_SOT_SMD/SOT-89-3"),
+    ("TO-252-3_TabPin2", "Package_TO_SOT_SMD/TO-252-3_TabPin2"),
+    ("SOT-363_SC-70-6", "Package_TO_SOT_SMD/SOT-363_SC-70-6"),
+    ("SOIC-8_3.9mm_P1.27mm", "Package_SO/SOIC-8_3.9x4.9mm_P1.27mm"),
+    ("SOIC-14_3.9mm_P1.27mm", "Package_SO/SOIC-14_3.9x8.7mm_P1.27mm"),
+    ("SOIC-16_3.9mm_P1.27mm", "Package_SO/SOIC-16_3.9x9.9mm_P1.27mm"),
+    ("TSSOP-14_4.4mm_P0.65mm", "Package_SO/TSSOP-14_4.4x5mm_P0.65mm"),
+    ("TSSOP-20_4.4mm_P0.65mm", "Package_SO/TSSOP-20_4.4x6.5mm_P0.65mm"),
+    ("TSSOP-28_4.4mm_P0.65mm", "Package_SO/TSSOP-28_4.4x9.7mm_P0.65mm"),
+    ("MSOP-8_3x3mm_P0.65mm", "Package_SO/MSOP-8_3x3mm_P0.65mm"),
+    ("MSOP-10_3x3mm_P0.5mm", "Package_SO/MSOP-10_3x3mm_P0.5mm"),
+    ("SSOP-16_5.3x6.2mm_P0.65mm", "Package_SO/SSOP-16_5.3x6.2mm_P0.65mm"),
+    ("SSOP-20_5.3x7.2mm_P0.65mm", "Package_SO/SSOP-20_5.3x7.2mm_P0.65mm"),
+    ("SSOP-24_5.3x8.2mm_P0.65mm", "Package_SO/SSOP-24_5.3x8.2mm_P0.65mm"),
+    ("SSOP-28_5.3x10.2mm_P0.65mm", "Package_SO/SSOP-28_5.3x10.2mm_P0.65mm"),
+    ("QFN-56-1EP_7x7mm_P0.4mm_EP3.2x3.2mm", "Package_DFN_QFN/QFN-56-1EP_7x7mm_P0.4mm_EP3.2x3.2mm"),
+    ("TQFP-32_7x7mm_P0.8mm", "Package_QFP/TQFP-32_7x7mm_P0.8mm"),
+    ("LQFP-48_7x7mm_P0.5mm", "Package_QFP/LQFP-48_7x7mm_P0.5mm"),
+    ("D_SOD-123", "Diode_SMD/D_SOD-123"),
+    ("D_SOD-323", "Diode_SMD/D_SOD-323"),
+    ("D_SMA", "Diode_SMD/D_SMA"),
+    ("D_SMB", "Diode_SMD/D_SMB"),
+    ("D_SMC", "Diode_SMD/D_SMC"),
+    ("LED_PLCC4_5.0x5.0mm_P3.2mm", "LED_SMD/LED_WS2812B_PLCC4_5.0x5.0mm_P3.2mm"),
+    ("Crystal_SMD_3225-4Pin_3.2x2.5mm", "Crystal/Crystal_SMD_3225-4Pin_3.2x2.5mm"),
+    ("SW_Push_6mm", "Button_Switch_THT/SW_PUSH_6mm"),
+    ("CP_Elec_4x5.4", "Capacitor_SMD/CP_Elec_4x5.4"),
+    ("CP_Elec_5x5.4", "Capacitor_SMD/CP_Elec_5x5.4"),
+    ("CP_Elec_6.3x5.4", "Capacitor_SMD/CP_Elec_6.3x5.4"),
+    ("CP_Elec_6.3x7.7", "Capacitor_SMD/CP_Elec_6.3x7.7"),
+    ("CP_Elec_8x10", "Capacitor_SMD/CP_Elec_8x10"),
+    ("CP_Elec_10x10", "Capacitor_SMD/CP_Elec_10x10"),
+    ("CP_Radial_D5mm_P2.00mm", "Capacitor_THT/CP_Radial_D5.0mm_P2.00mm"),
+    ("CP_Radial_D6.3mm_P2.50mm", "Capacitor_THT/CP_Radial_D6.3mm_P2.50mm"),
+    ("CP_Radial_D8mm_P5.00mm", "Capacitor_THT/CP_Radial_D8.0mm_P5.00mm"),
+    ("CP_Radial_D10mm_P5.00mm", "Capacitor_THT/CP_Radial_D10.0mm_P5.00mm"),
+    ("TerminalBlock_1x02_P5.00mm_Horizontal", "TerminalBlock_Phoenix/TerminalBlock_Phoenix_MKDS-1,5-2_1x02_P5.00mm_Horizontal"),
+    ("TerminalBlock_1x02_P5.08mm_Horizontal", "TerminalBlock_Phoenix/TerminalBlock_Phoenix_MKDS-1,5-2-5.08_1x02_P5.08mm_Horizontal"),
+];
+
+/// The KiCad stock 3D model (relative, no extension) for a footprint name, when there is a matching one.
+pub fn model_for(name: &str) -> Option<String> {
+    if let Some((_, m)) = MODELS.iter().find(|(n, _)| *n == name) {
+        return Some((*m).into());
+    }
+    let chip = |prefix: &str, dir: &str| name.strip_prefix(prefix).filter(|s| s.contains("Metric")).map(|_| format!("{dir}/{name}"));
+    chip("R_", "Resistor_SMD").or_else(|| chip("C_", "Capacitor_SMD")).or_else(|| chip("LED_", "LED_SMD")).or_else(|| {
+        if name.starts_with("PinHeader_") {
+            Some(format!("Connector_PinHeader_2.54mm/{}", if name.ends_with("_Horizontal") { name.to_string() } else { format!("{name}_Vertical") }))
+        } else if name.starts_with("JST_PH_") {
+            Some(format!("Connector_JST/{name}"))
+        } else if name.starts_with("R_Axial_") {
+            Some(format!("Resistor_THT/{name}"))
+        } else {
+            None
+        }
+    })
+}
+
+/// Fill in the trust fields of a built-in part.
+pub fn annotate(mut p: Part) -> Part {
+    if let Some((_, url)) = DATASHEETS.iter().find(|(id, _)| *id == p.id) {
+        p.datasheet = (*url).into();
+    }
+    if let Some(m) = model_for(&p.footprint.name) {
+        p.model3d = format!("{MODEL_DIR}/{}.3dshapes/{}.step", m.split_once('/').map_or("", |x| x.0), m.split_once('/').map_or("", |x| x.1));
+    }
+    let chip_rc = (p.id.starts_with("RES-") || p.id.starts_with("CAP-")) && p.footprint.name.contains("Metric");
+    if chip_rc {
+        p.verified = Some(Verification { by: "Coppercraft built-in".into(), date: "2026-12-19".into(), against: "IPC-7351B standard chip footprint".into(), notes: "Generic passive; the land pattern follows the standard, not one manufacturer's part.".into() });
+    }
+    // Footprints of everything but the generic inductors were compared with KiCad's stock library.
+    if !p.id.starts_with("IND-") {
+        p.checked_against = format!("KiCad 10 stock footprint library (pad positions and sizes), footprint {}", p.footprint.name);
+    }
+    p
+}

@@ -89,8 +89,7 @@ cmd!(PCB_STACKUP, "pcb.stackup", "Layer Stack", "Set what the fab builds: finish
             if inner.is_some() && n <= 2 {
                 return Err(Error::Refused(format!("the board has {n} copper layers and no inner ones; leave inner_copper out")));
             }
-            let mut k = 0;
-            for l in b.stack.layers.iter_mut().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)) {
+            for (k, l) in b.stack.layers.iter_mut().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).enumerate() {
                 let w = if k == 0 || k == n - 1 { outer } else { inner };
                 if let Some(w) = w {
                     if !(mm(0.005)..=mm(0.21)).contains(&w) {
@@ -98,7 +97,6 @@ cmd!(PCB_STACKUP, "pcb.stackup", "Layer Stack", "Set what the fab builds: finish
                     }
                     l.thickness = w;
                 }
-                k += 1;
             }
             // Keep the finished thickness (the asked one, or the old one) by resizing the dielectrics.
             let want = a.thickness.map(|t| t.0).unwrap_or_else(|| b.thickness());

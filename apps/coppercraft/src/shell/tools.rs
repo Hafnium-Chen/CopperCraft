@@ -500,7 +500,6 @@ impl Shell {
             p.line_segment([c - egui::vec2(0.0, 6.0), c + egui::vec2(0.0, 6.0)], Stroke::new(1.0, col));
         };
         match &self.tool {
-            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole => {}
             Tool::Select => {}
             Tool::Wire { points } => {
                 cross(navy);
@@ -510,7 +509,9 @@ impl Shell {
                     p.add(Shape::line(all.iter().map(|q| xf.p(*q)).collect(), Stroke::new(xf.len(254_000).max(1.5), navy)));
                 }
             }
-            _ if self.board_tool_draw(p, xf, at) => {}
+            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole => {
+                self.board_tool_draw(p, xf, at);
+            }
             Tool::Route { points, layer, .. } => {
                 let col = if points.is_empty() { self.layers[self.active_layer].color } else { view::layer_color(pcb::Layer::Copper(*layer), 2) };
                 cross(Color32::WHITE);

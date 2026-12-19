@@ -43,7 +43,7 @@ impl Items {
 
 pub(crate) fn part(id: &str, prefix: &str, description: &str, value: &str, symbol: Symbol, footprint: Footprint) -> Part {
     let params = if value.is_empty() { vec![] } else { vec![Param { name: "Value".into(), value: value.into() }] };
-    Part { id: id.into(), mpn: String::new(), manufacturer: String::new(), description: description.into(), prefix: prefix.into(), params, symbol, footprint }
+    Part { id: id.into(), mpn: String::new(), manufacturer: String::new(), description: description.into(), prefix: prefix.into(), params, symbol, footprint, ..Default::default() }
 }
 
 pub(crate) fn label(s: &mut Symbol, y_mil: f64) {

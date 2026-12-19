@@ -78,7 +78,7 @@ fn sample() -> Project {
         ..Default::default()
     });
     p.models.push(Model { id: Id(12), name: "R0603.step".into(), step: b"ISO-10303-21; fake".to_vec() });
-    p.next_id = 20;
+    p.next_id = 1000;
     p
 }
 
@@ -132,7 +132,7 @@ fn lines_are_one_per_object_and_canonical() {
     assert_eq!(lines.len(), 1 + 2 + 2 + 3 + 1, "{pcb}");
     assert!(lines[5].starts_with(r#"{"component":{"id":11,"#), "{}", lines[5]);
     assert!(lines[8].contains(r#""origin":{"file":"a.PcbDoc","stream":"Tracks6/Data","index":3}"#), "{}", lines[8]);
-    assert!(r.header.starts_with("{\"format\":\"ccprj 1\",\"name\":\"Demo\",\"next_id\":20}\n"), "{}", r.header);
+    assert!(r.header.starts_with("{\"format\":\"ccprj 1\",\"name\":\"Demo\",\"next_id\":1000}\n"), "{}", r.header);
 }
 
 #[test]

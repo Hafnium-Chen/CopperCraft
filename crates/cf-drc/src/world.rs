@@ -79,12 +79,17 @@ impl World {
     /// The preferred track width for an object, from its Width rule.
     pub fn preferred_width(&self, a: &Info) -> Option<Coord> {
         let RuleValues::Width(w) = applicable(&self.rules, &RuleKind::Width, a, None)?.values() else { return None };
-        w.limits.preferred.or(w.limits.min).map(|l| l.0)
+        w.limits.preferred.or(w.limits.min).map(|l| round10(l.0))
     }
 
     /// The preferred via (diameter, hole) for an object, from its RoutingVias rule.
     pub fn preferred_via(&self, a: &Info) -> Option<(Coord, Coord)> {
         let RuleValues::RoutingVias(v) = applicable(&self.rules, &RuleKind::RoutingVias, a, None)?.values() else { return None };
-        Some((v.width.or(v.min_width)?.0, v.hole.or(v.min_hole)?.0))
+        Some((round10(v.width.or(v.min_width)?.0), round10(v.hole.or(v.min_hole)?.0)))
     }
+}
+
+/// Sizes written in mil come back a nanometre off; new copper gets the round number.
+fn round10(c: Coord) -> Coord {
+    (c + 5).div_euclid(10) * 10
 }

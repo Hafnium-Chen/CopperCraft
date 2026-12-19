@@ -36,7 +36,7 @@ fn default_fab_runs_on_led_board() {
     let root = scratch("fab");
     let job = OutJob::default_fab(&p.name);
     let rep = run(&job, &p, 0, &root, None).unwrap();
-    assert_eq!(rep.outputs.len(), 5);
+    assert_eq!(rep.outputs.len(), 6);
 
     let zip_path = rep.outputs[0].path.clone();
     assert!(zip_path.extension().is_some_and(|e| e == "zip"));
@@ -45,11 +45,15 @@ fn default_fab_runs_on_led_board() {
     assert!(names.iter().any(|n| n.contains("F_Cu")), "{names:?}");
     assert!(names.iter().any(|n| n.ends_with("PTH.drl")), "{names:?}");
     assert!(names.iter().any(|n| n.ends_with(".gbrjob")), "{names:?}");
+    assert!(names.iter().all(|n| !n.contains(' ')), "{names:?}");
+    let mut readme = String::new();
+    z.by_name("readme.txt").unwrap().read_to_string(&mut readme).unwrap();
+    assert!(readme.contains("DRILL TABLE") && readme.contains("HASL") && readme.contains("F_Cu"), "{readme}");
     let mut s = String::new();
     z.by_name(names.iter().find(|n| n.contains("F_Cu")).unwrap()).unwrap().read_to_string(&mut s).unwrap();
     assert!(s.contains("%FSLAX"), "{s}");
 
-    let bom_rep = &rep.outputs[3];
+    let bom_rep = &rep.outputs[4];
     let bom = std::fs::read_to_string(bom_rep.path.join(&bom_rep.files[0])).unwrap();
     let rows: Vec<&str> = bom.lines().skip(1).collect();
     assert_eq!(rows.len(), 4, "{bom}");
@@ -58,7 +62,7 @@ fn default_fab_runs_on_led_board() {
     }
     assert!(bom.starts_with("Designator,Value,Footprint,Quantity,MPN,Manufacturer\n"));
 
-    let pnp_rep = &rep.outputs[4];
+    let pnp_rep = &rep.outputs[5];
     let pnp = std::fs::read_to_string(pnp_rep.path.join(&pnp_rep.files[0])).unwrap();
     let row = |d: &str| -> Vec<String> { pnp.lines().find(|l| l.starts_with(&format!("{d},"))).unwrap().split(',').map(String::from).collect() };
     assert_eq!(pnp.lines().count(), 5);

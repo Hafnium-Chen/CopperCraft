@@ -58,13 +58,25 @@ pub(crate) struct Found {
     pub blockers: Vec<Key>,
 }
 
-/// Limits that keep one mouse move fast.
-const MAX_ROUNDS: usize = 40;
+/// How hard a search may try: rounds of learning obstacles, and heap pops per round.
+#[derive(Clone, Copy)]
+pub(crate) struct Budget {
+    pub rounds: usize,
+    pub pops: usize,
+}
+
+/// For the head: enough to find a way around a crowded board.
+pub(crate) const HEAD: Budget = Budget { rounds: 40, pops: 60_000 };
+/// For a push: a push is local, so give up early.
+pub(crate) const PUSH: Budget = Budget { rounds: 6, pops: 4_000 };
 const MAX_NODES: usize = 3000;
-const MAX_POPS: usize = 60_000;
 
 /// Walk from `s` to `e` around everything in the field.
 pub(crate) fn walkaround(f: &Field, s: Point, e: Point, corner: Corner) -> Found {
+    walkaround_with(f, s, e, corner, HEAD)
+}
+
+pub(crate) fn walkaround_with(f: &Field, s: Point, e: Point, corner: Corner, budget: Budget) -> Found {
     if !f.hits(e, e).is_empty() {
         // The cursor is on an obstacle: go as far as we can towards it.
         return stop(f, s, e, corner, false);
@@ -74,7 +86,7 @@ pub(crate) fn walkaround(f: &Field, s: Point, e: Point, corner: Corner) -> Found
     let mut edges: HashMap<(usize, usize, usize), bool> = HashMap::new();
     let mut blockers: Vec<Key> = vec![];
     let mut best: (Vec<usize>, Vec<Vec<Point>>) = (vec![0], vec![]);
-    for _ in 0..MAX_ROUNDS {
+    for _ in 0..budget.rounds {
         let n = nodes.len();
         let mut came: Vec<Option<(usize, usize)>> = vec![None; n];
         let mut g = vec![i64::MAX; n];
@@ -100,7 +112,7 @@ pub(crate) fn walkaround(f: &Field, s: Point, e: Point, corner: Corner) -> Found
         let mut closest = (cost(s, e, corner), 0usize);
         while let Some(Reverse((_, gv, v, u, var))) = heap.pop() {
             pops += 1;
-            if pops > MAX_POPS {
+            if pops > budget.pops {
                 break;
             }
             if closed[v] {

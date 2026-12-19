@@ -74,6 +74,11 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
 12. **Keep revisions.** The first save makes the folder a git repository. `vcs.commit {"message": "what changed"}`
     saves and records a revision; `vcs.diff {}` lists what changed since then object by object ("R1 moved 2.0 mm");
     `vcs.log`, `vcs.tag {"name": "sent-to-fab"}` and `vcs.discard` (back to the last revision) do the rest.
+    Branches merge object by object: `coppercraft-cli merge-driver` is registered for .ccprj/.ccsch/.ccpcb, so
+    edits to different objects merge cleanly and only the same object changed twice conflicts.
+13. **Recover after a crash.** The app autosaves to `.coppercraft/autosave/` (ignored by git). When `project.open`
+    returns a `recovery` entry, `project.recover {}` restores the unsaved work, or `project.recover {"discard": true}`
+    throws it away.
 
 ## Worked example: a powered LED
 
@@ -138,3 +143,13 @@ Then save and make fab files:
 - Buses: `sch.place.bus {points}`, `sch.place.bus_entry {at, dir}`, and label the bus `D[0..7]` (means D0 to D7). Wire labels `D0`..`D7` join the matching bus members, also across sheets through same-named bus ports and entries.
 - `sch.place.text`, `sch.place.directive {name, value}` (stored as text `#name=value`, documentation only for now), and `sch.set_property {sheet, id, name, value}` for generic edits (the error lists what each item type accepts).
 - `sch.set_param` with `MPN`, `Manufacturer` or `Value` (any case) reaches the BOM.
+
+## Making a part that is not in the library
+
+`library.search` first. If the part is missing, build it (needs a saved project; writes `parts/<id>.ccpart`, found by `library.search` and `sch.place.part` straight away):
+
+- `library.footprints` lists generators (soic, tssop, sot23, chip, pin_header, jst_ph, qfn, dfn, qfp) and their params.
+- `library.import_pins {csv}` parses a pasted datasheet pin table (`number,name[,type]`, comma/tab/semicolon) and shows the guessed types.
+- `library.create_part {mpn, manufacturer, description, prefix, pins | pins_csv, footprint}` where footprint is `{"generator":"soic","pins":8,...}` or an existing part id. Pin types: in, out, bidir, power_in, power_out, passive, nc. Pin count must match the pads or it refuses and says which numbers differ. Exposed-pad packages get an `EP` pin added.
+- Footprints are generated at IPC nominal and unverified: check against the datasheet.
+- Route `sch.connect` to a stub point or use power ports; a pin-to-pin L route can pass through a neighbouring pin end and short it. Check `netlist`.
