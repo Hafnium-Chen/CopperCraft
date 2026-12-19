@@ -1,0 +1,172 @@
+//! Writes a Coppercraft [`Project`] as a KiCad 10 project: `.kicad_pro`, schematics, a project
+//! symbol library, boards, a footprint library and the library tables that point at them.
+//!
+//! Units: the model is nanometres with Y up; KiCad is millimetres with Y down. Schematic pages are
+//! sized to the sheet (grown to fit its items) with the origin at the top left, so a point lands at
+//! `(x, page_height - y)`. Boards keep their own origin and only flip Y.
+
+pub mod sexpr;
+
+mod layers;
+mod pcb;
+mod pro;
+mod sch;
+mod symbols;
+mod util;
+
+use cf_model::Project;
+use cf_model::pcb::{Footprint, Kind};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use util::{Unique, sanitize};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("writing {}: {source}", path.display())]
+    Io { path: PathBuf, source: std::io::Error },
+    #[error("encoding the project file: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+/// The files `write_project` produced.
+#[derive(Debug, Clone, Default)]
+pub struct Files {
+    pub project: PathBuf,
+    /// The root schematic, which is also in `schematics`.
+    pub root_sheet: PathBuf,
+    pub schematics: Vec<PathBuf>,
+    pub boards: Vec<PathBuf>,
+    pub symbol_lib: PathBuf,
+    pub footprint_lib: PathBuf,
+    pub footprints: Vec<PathBuf>,
+    pub sym_lib_table: PathBuf,
+    pub fp_lib_table: PathBuf,
+}
+
+impl Files {
+    pub fn all(&self) -> Vec<&Path> {
+        let mut v: Vec<&Path> = vec![&self.project, &self.symbol_lib, &self.sym_lib_table, &self.fp_lib_table];
+        v.extend(self.schematics.iter().map(PathBuf::as_path));
+        v.extend(self.boards.iter().map(PathBuf::as_path));
+        v.extend(self.footprints.iter().map(PathBuf::as_path));
+        v
+    }
+}
+
+fn write(path: &Path, text: &str) -> Result<(), Error> {
+    std::fs::write(path, text).map_err(|source| Error::Io { path: path.to_path_buf(), source })
+}
+
+fn fp_key(fp: &Footprint) -> String {
+    let items: Vec<Kind> = fp
+        .items
+        .iter()
+        .map(|i| {
+            let mut k = i.kind.clone();
+            if let Kind::Pad(p) = &mut k {
+                p.net = None;
+            }
+            k
+        })
+        .collect();
+    format!("{}|{}|{:?}", fp.name, fp.description, items)
+}
+
+/// Write `project` into `dir` (created if needed) as `<name>.kicad_pro` and friends.
+pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files, Error> {
+    let io = |p: &Path, source| Error::Io { path: p.to_path_buf(), source };
+    std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+    let name = if name.is_empty() { "project" } else { name };
+    let stem = sanitize(name);
+    let nick = stem.clone();
+    let fp_nick = stem.clone();
+    let mut files = Files::default();
+
+    // Footprint library: one entry per unique footprint, named after it and made unique.
+    let mut fp_names = Unique::default();
+    let mut fp_by_key: HashMap<String, String> = HashMap::new();
+    let mut fp_by_name: HashMap<String, String> = HashMap::new();
+    let pretty = dir.join(format!("{stem}.pretty"));
+    std::fs::create_dir_all(&pretty).map_err(|e| io(&pretty, e))?;
+    for b in &project.boards {
+        let lm = layers::LayerMap::new(b);
+        for c in &b.components {
+            let key = fp_key(&c.footprint);
+            if fp_by_key.contains_key(&key) {
+                continue;
+            }
+            let base = if c.footprint.name.is_empty() { "Footprint" } else { &c.footprint.name };
+            let unique = fp_names.take(&sanitize(base));
+            let path = pretty.join(format!("{unique}.kicad_mod"));
+            write(&path, &pcb::footprint_file(&lm, &c.footprint, &unique).to_text())?;
+            files.footprints.push(path);
+            fp_by_name.entry(c.footprint.name.clone()).or_insert_with(|| unique.clone());
+            fp_by_key.insert(key, unique);
+        }
+    }
+
+    // Schematics.
+    let plan = sch::plan(project, name);
+    let mut symlib = symbols::SymLib::default();
+    let (mut pwr, mut page) = (0u32, 0u32);
+    let mut paths: HashMap<String, String> = HashMap::new();
+    let mut outputs: Vec<(String, String)> = vec![];
+    {
+        let mut ctx = sch::Ctx {
+            project,
+            name,
+            nick: &nick,
+            fp_nick: &fp_nick,
+            symlib: &mut symlib,
+            fp_names: &fp_by_name,
+            plan: &plan,
+            pwr_count: &mut pwr,
+            page_no: &mut page,
+            paths: &mut paths,
+        };
+        if plan.root_sheet.is_none() {
+            outputs.push((plan.root_file.clone(), sch::render_root(&mut ctx).text));
+        }
+        for si in 0..project.sheets.len() {
+            let r = sch::render_sheet(&mut ctx, si);
+            outputs.push((plan.sheets[si].file.clone(), r.text));
+        }
+    }
+    for (file, text) in outputs {
+        let p = dir.join(&file);
+        write(&p, &text)?;
+        files.schematics.push(p);
+    }
+    files.root_sheet = dir.join(&plan.root_file);
+
+    // Boards.
+    for (bi, b) in project.boards.iter().enumerate() {
+        let file = if bi == 0 {
+            format!("{stem}.kicad_pcb")
+        } else {
+            let base = if b.name.is_empty() { format!("board{}", bi + 1) } else { sanitize(&b.name) };
+            format!("{stem}_{base}.kicad_pcb")
+        };
+        let lib_name = |c: &cf_model::pcb::Component| {
+            fp_by_key.get(&fp_key(&c.footprint)).cloned().unwrap_or_else(|| sanitize(&c.footprint.name))
+        };
+        let fpn = pcb::FpNames { nick: &fp_nick, lib_name: &lib_name, paths: &paths };
+        let p = dir.join(file);
+        write(&p, &pcb::board_file(b, bi, &fpn).to_text())?;
+        files.boards.push(p);
+    }
+
+    // Libraries and tables.
+    files.symbol_lib = dir.join(format!("{stem}.kicad_sym"));
+    write(&files.symbol_lib, &symlib.file().to_text())?;
+    files.footprint_lib = pretty;
+    files.sym_lib_table = dir.join("sym-lib-table");
+    files.fp_lib_table = dir.join("fp-lib-table");
+    write(&files.sym_lib_table, &pro::lib_table("sym_lib_table", &nick, &format!("{stem}.kicad_sym")))?;
+    write(&files.fp_lib_table, &pro::lib_table("fp_lib_table", &fp_nick, &format!("{stem}.pretty")))?;
+
+    files.project = dir.join(format!("{stem}.kicad_pro"));
+    let json = pro::project_json(project, &format!("{stem}.kicad_pro"));
+    write(&files.project, &(serde_json::to_string_pretty(&json)? + "\n"))?;
+    Ok(files)
+}

@@ -1,24 +1,57 @@
 //! Dev hook for agents and CI: `COPPERCRAFT_SHOT=out.png` saves one screenshot after a few frames
 //! and exits; `COPPERCRAFT_DOC=1` picks the document, `COPPERCRAFT_KEYS="P"` types keys first
-//! (comma separated strokes, e.g. "P,W" or "Ctrl+Q"). The control channel replaces this later.
+//! (comma separated strokes, e.g. "P,W" or "Ctrl+Q"). `COPPERCRAFT_CLICKS` then drives the canvas,
+//! `;` separated, in document mils (Y up): `x,y` left click, `r` right click, `d` double click,
+//! `@x,y` moves the cursor only (for previews), `k:Esc` presses a key. The control channel
+//! replaces this later.
 
 use super::Shell;
+use super::tools::Click;
+use cf_model::geom::{Point, mil};
 
 #[derive(Default)]
 pub struct Dev {
     shot: Option<String>,
     keys: Vec<String>,
+    clicks: Vec<String>,
+    /// A cursor the clicks set, used when the real pointer is not over the canvas.
+    pub cursor: Option<Point>,
     pub frame: u32,
 }
 
 impl Dev {
     pub fn from_env() -> Self {
         let keys = std::env::var("COPPERCRAFT_KEYS").map(|k| k.split(',').map(str::to_string).collect()).unwrap_or_default();
-        Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, frame: 0 }
+        let clicks = std::env::var("COPPERCRAFT_CLICKS").map(|k| k.split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
+        Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, clicks, cursor: None, frame: 0 }
     }
 }
 
 impl Shell {
+    fn dev_clicks(&mut self) {
+        let zoom = self.docs.get(self.active).map(|d| d.zoom).unwrap_or(0.1);
+        let tol = (8.0 / zoom * crate::view::NM_PER_MIL) as cf_model::geom::Coord;
+        let point = |s: &str| {
+            let (x, y) = s.split_once(',')?;
+            Some(Point { x: mil(x.trim().parse().ok()?), y: mil(y.trim().parse().ok()?) })
+        };
+        for c in std::mem::take(&mut self.dev.clicks) {
+            let at = self.dev.cursor.unwrap_or_default();
+            if let Some(k) = c.strip_prefix("k:") {
+                if let Some(cmd) = self.keys.press_text(k, self.context()) {
+                    self.dispatch(&cmd);
+                }
+            } else if c == "r" || c == "d" {
+                self.tool_click(at, if c == "r" { Click::Right } else { Click::Double }, tol);
+            } else if let Some(q) = c.strip_prefix('@').and_then(point) {
+                self.dev.cursor = Some(q);
+            } else if let Some(q) = point(&c) {
+                self.dev.cursor = Some(q);
+                self.tool_click(q, Click::Left, tol);
+            }
+        }
+    }
+
     pub(super) fn dev_frame(&mut self, ctx: &egui::Context) {
         if self.dev.shot.is_none() {
             return;
@@ -31,6 +64,7 @@ impl Shell {
                     self.dispatch(&c);
                 }
             }
+            self.dev_clicks();
         }
         if self.dev.frame == 10
             && let Some(path) = self.dev.shot.clone()

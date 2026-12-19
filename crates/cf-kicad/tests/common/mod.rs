@@ -1,0 +1,121 @@
+#![allow(dead_code)]
+//! Test helpers: a unique temp dir, model builders and kicad-cli runners.
+
+use cf_kicad::sexpr::{self, Node};
+use cf_model::geom::{Placement, Point, mm, pt};
+use cf_model::sch::{self, Pin, PinType, Symbol};
+use cf_model::{Id, Param};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+pub fn temp_dir(tag: &str) -> PathBuf {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let d = std::env::temp_dir().join(format!("cf-kicad-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+pub fn kicad_cli() -> Option<PathBuf> {
+    for c in ["kicad-cli", "/opt/homebrew/bin/kicad-cli", "/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli"] {
+        if Command::new(c).arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
+            return Some(PathBuf::from(c));
+        }
+    }
+    None
+}
+
+pub fn pin(number: &str, at: Point, angle: f64) -> Pin {
+    Pin {
+        number: number.into(),
+        name: number.into(),
+        at,
+        length: mm(2.54),
+        angle,
+        electrical: PinType::Passive,
+        hidden: false,
+        part: 0,
+    }
+}
+
+/// A two-pin resistor symbol with pins at x = -5.08 and 5.08 mm.
+pub fn resistor_symbol() -> Symbol {
+    Symbol {
+        pins: vec![pin("1", pt(mm(-5.08), 0), 0.0), pin("2", pt(mm(5.08), 0), 180.0)],
+        shapes: vec![sch::Shape::Rect { a: pt(mm(-2.54), mm(-1.0)), b: pt(mm(2.54), mm(1.0)), width: mm(0.2), filled: false }],
+    }
+}
+
+pub fn resistor(designator: &str, value: &str, at: Point, uid: &str) -> sch::Component {
+    sch::Component {
+        designator: designator.into(),
+        part: 1,
+        part_count: 1,
+        placement: Placement { at, rotation: 0.0, mirror: false },
+        symbol: resistor_symbol(),
+        lib_ref: "RES".into(),
+        description: "Resistor".into(),
+        params: vec![Param { name: "Value".into(), value: value.into() }, Param { name: "Tolerance".into(), value: "1%".into() }],
+        footprints: vec!["R_0805".into()],
+        unique_id: uid.into(),
+    }
+}
+
+pub fn item(id: u64, kind: sch::Kind) -> sch::Item {
+    sch::Item { id: Id(id), origin: None, kind }
+}
+
+pub fn wire(id: u64, a: Point, b: Point) -> sch::Item {
+    item(id, sch::Kind::Wire { points: vec![a, b] })
+}
+
+pub fn label(id: u64, at: Point, text: &str) -> sch::Item {
+    item(id, sch::Kind::NetLabel(sch::Label { at, text: text.into(), angle: 0.0 }))
+}
+
+/// Run kicad-cli and return its output, panicking on spawn failure only.
+pub fn run(cli: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(cli).args(args).output().expect("spawn kicad-cli")
+}
+
+pub fn out_text(o: &std::process::Output) -> String {
+    format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+/// Net name and its (ref, pin) nodes from a KiCad s-expression netlist.
+pub fn netlist(cli: &Path, sch: &Path, out: &Path) -> Vec<(String, Vec<(String, String)>)> {
+    let o = run(cli, &["sch", "export", "netlist", "--format", "kicadsexpr", "-o", out.to_str().unwrap(), sch.to_str().unwrap()]);
+    assert!(o.status.success(), "netlist failed: {}", out_text(&o));
+    let text = std::fs::read_to_string(out).expect("netlist file");
+    let root: Node = sexpr::parse(&text).expect("netlist parses");
+    let nets = root.find("nets").expect("nets");
+    nets.find_all("net")
+        .map(|n| {
+            let name = n.find("name").and_then(|x| x.arg(0)).unwrap_or("").to_string();
+            let nodes = n
+                .find_all("node")
+                .map(|d| (d.find("ref").and_then(|x| x.arg(0)).unwrap_or("").to_string(), d.find("pin").and_then(|x| x.arg(0)).unwrap_or("").to_string()))
+                .collect();
+            (name, nodes)
+        })
+        .collect()
+}
+
+/// Run kicad-cli with a deadline; `None` when it did not finish (some installs hang on `sch erc`).
+pub fn run_deadline(cli: &Path, args: &[&str], secs: u64) -> Option<std::process::Output> {
+    use std::process::Stdio;
+    let mut child = Command::new(cli).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("spawn kicad-cli");
+    let start = std::time::Instant::now();
+    loop {
+        if child.try_wait().expect("wait").is_some() {
+            return child.wait_with_output().ok();
+        }
+        if start.elapsed().as_secs() >= secs {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}

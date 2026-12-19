@@ -8,6 +8,7 @@ mod icons;
 mod keys;
 mod outline;
 mod soon;
+mod tools;
 
 use crate::view;
 use cf_engine::Session;
@@ -92,6 +93,12 @@ pub struct Shell {
     /// Open panels by command id, and the shown tab of each dock.
     open_panels: Vec<String>,
     dock_tab: [Option<String>; 3],
+    tool: tools::Tool,
+    opts: tools::Opts,
+    /// Where a select-tool drag began (nm).
+    drag: Option<cf_model::geom::Point>,
+    /// Designator and Value being edited in Properties, for one selected part.
+    prop_buf: Option<((usize, u64), String, String)>,
 }
 
 impl Shell {
@@ -118,6 +125,10 @@ impl Shell {
             ui,
             open_panels: ["projects", "navigator", "properties", "components", "messages"].iter().map(|p| format!("view.panel.{p}")).collect(),
             dock_tab: [None, None, None],
+            tool: tools::Tool::Select,
+            opts: tools::Opts::default(),
+            drag: None,
+            prop_buf: None,
         };
         match open {
             Some(path) => shell.open(&path),
@@ -215,6 +226,9 @@ impl Shell {
                 let dock = self.panel_dock(&panel);
                 self.dock_tab[dock] = Some(panel);
             }
+            return;
+        }
+        if self.tool_command(command) {
             return;
         }
         let board = self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index).unwrap_or(0);
@@ -318,6 +332,7 @@ impl Shell {
                 ui.add_space(16.0);
                 if ui.selectable_label(i == self.active, &d.name).clicked() {
                     self.active = i;
+                    self.tool = tools::Tool::Select;
                 }
             }
         });
@@ -346,7 +361,7 @@ impl Shell {
             ui.label(if self.units_mm { "mm" } else { "mils" });
             ui.end_row();
             ui.label("Snap Grid");
-            ui.label(if doc.kind == DocKind::Schematic { "100mil" } else { "5mil" });
+            ui.label(if doc.kind == DocKind::Schematic { "100mil" } else { "0.25mm" });
             ui.end_row();
             if doc.kind == DocKind::Pcb {
                 ui.label("Current Layer");
@@ -355,7 +370,7 @@ impl Shell {
             }
         });
         ui.add_space(8.0);
-        ui.weak("Nothing selected");
+        self.tool_properties(ui);
     }
 
     fn messages_panel(&mut self, ui: &mut egui::Ui) {
@@ -393,7 +408,9 @@ impl Shell {
                 None => ui.monospace("X:- Y:-"),
             };
             ui.separator();
-            ui.monospace(if self.kind() == DocKind::Schematic { "Grid:100mil" } else { "Grid:5mil" });
+            ui.monospace(if self.kind() == DocKind::Schematic { "Grid:100mil" } else { "Grid:0.25mm" });
+            ui.separator();
+            ui.monospace(self.tool.name());
         });
     }
 
@@ -448,6 +465,7 @@ impl Shell {
             self.cursor_mils = None;
         }
         let p = ui.painter_at(rect);
+        let xf = view::Xf { screen: rect.center(), centre: doc.centre, zoom: doc.zoom };
         match kind {
             DocKind::Schematic => {
                 p.rect_filled(rect, 0.0, Color32::from_gray(0xD8));
@@ -470,6 +488,7 @@ impl Shell {
                 }
             }
         }
+        self.tool_frame(ui, &resp, &p, xf);
         self.active_bar_overlay(ui, rect);
         self.chord_hint(ui.ctx(), rect.min + vec2(12.0, 44.0));
     }
@@ -554,6 +573,7 @@ impl Shell {
             "view.panel.projects" => self.projects(ui),
             "view.panel.properties" => self.properties(ui),
             "view.panel.messages" => self.messages_panel(ui),
+            "view.panel.components" => self.components_panel(ui),
             other => {
                 let label = here.iter().find(|(c, _)| c == other).map(|(_, l)| l.as_str()).unwrap_or("");
                 ui.add_space(24.0);

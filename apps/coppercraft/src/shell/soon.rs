@@ -34,6 +34,17 @@ pub const BUILT: &[&str] = &[
     "app.save_project",
     "app.save_project_as",
     "app.export.gerber_files",
+    "sch.place.wire",
+    "sch.place.net_label",
+    "sch.place.power_port",
+    "sch.place.part",
+    "sch.place.manual_junction",
+    "pcb.route.interactive",
+    "pcb.place.line",
+    "pcb.place.via",
+    "edit.rotate",
+    "edit.delete",
+    "view.panel.components",
 ];
 
 pub fn is_built(command: &str) -> bool {

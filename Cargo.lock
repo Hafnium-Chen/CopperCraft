@@ -716,6 +716,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cf-outjob"
+version = "0.1.0"
+dependencies = [
+ "cf-connect",
+ "cf-engine",
+ "cf-geom",
+ "cf-gerber",
+ "cf-model",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "zip",
+]
+
+[[package]]
 name = "cf-parts"
 version = "0.1.0"
 dependencies = [

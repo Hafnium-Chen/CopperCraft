@@ -27,6 +27,11 @@ impl Xf {
     pub fn len(&self, l: Coord) -> f32 {
         l as f32 / NM_PER_MIL * self.zoom
     }
+    /// A screen point back to the document (nm, Y up).
+    pub fn world(&self, s: Pos2) -> Point {
+        let m = self.centre + vec2(s.x - self.screen.x, self.screen.y - s.y) / self.zoom;
+        Point { x: (m.x * NM_PER_MIL) as Coord, y: (m.y * NM_PER_MIL) as Coord }
+    }
     fn stroke(&self, width: Coord, min: f32, c: Color32) -> Stroke {
         Stroke::new(self.len(width).max(min), c)
     }
@@ -233,7 +238,7 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component) {
     }
 }
 
-fn power_port(p: &egui::Painter, xf: &Xf, pp: &sch::PowerPort) {
+pub fn power_port(p: &egui::Painter, xf: &Xf, pp: &sch::PowerPort) {
     let s = xf.stroke(254_000, 1.0, rgb(POWER));
     let dir = |l: f64, side: f64| {
         let (sn, cs) = pp.angle.to_radians().sin_cos();
@@ -532,5 +537,150 @@ fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, c: Color32) {
             let pts: Vec<Pos2> = pour.outline.iter().map(|q| xf.p(*q)).collect();
             p.add(Shape::closed_line(pts, Stroke::new(1.0, c)));
         }
+    }
+}
+
+// ---- picking, for the select tool and the snaps of the placing tools
+
+/// Distance from `q` to the segment a-b, in nm.
+pub fn seg_dist(q: Point, a: Point, b: Point) -> f64 {
+    let (ab, aq) = (b - a, q - a);
+    let len2 = ab.dot(ab) as f64;
+    if len2 == 0.0 {
+        return q.distance(a);
+    }
+    let t = (aq.dot(ab) as f64 / len2).clamp(0.0, 1.0);
+    let foot = Point { x: a.x + (ab.x as f64 * t) as Coord, y: a.y + (ab.y as f64 * t) as Coord };
+    q.distance(foot)
+}
+
+/// A component's body, pins and their wire ends.
+pub fn component_box(c: &sch::Component) -> cf_model::geom::Rect {
+    let mut r = cf_model::geom::Rect::new(c.placement.at, c.placement.at);
+    for pin in c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)) {
+        r.add(c.placement.apply(pin.at));
+        r.add(c.placement.apply(pin.hot()));
+    }
+    for sh in &c.symbol.shapes {
+        if let sch::Shape::Rect { a, b, .. } | sch::Shape::Line { a, b, .. } | sch::Shape::RoundRect { a, b, .. } = sh {
+            r.add(c.placement.apply(*a));
+            r.add(c.placement.apply(*b));
+        }
+    }
+    r
+}
+
+/// The box a selected sheet item is outlined with.
+pub fn sheet_item_box(item: &sch::Item) -> cf_model::geom::Rect {
+    let at = |q: Point, d: Coord| cf_model::geom::Rect::new(q, q).inflate(d);
+    match &item.kind {
+        sch::Kind::Component(c) => component_box(c),
+        sch::Kind::Wire { points } | sch::Kind::Bus { points } => points.iter().copied().collect(),
+        sch::Kind::NetLabel(l) => cf_model::geom::Rect::new(l.at, l.at + cf_model::geom::pt(1_524_000 * l.text.len().max(1) as Coord, 2_540_000)),
+        sch::Kind::PowerPort(p) => {
+            let tip = Point::polar(p.at, 5_080_000, p.angle);
+            cf_model::geom::Rect::new(p.at, tip).inflate(2_540_000)
+        }
+        sch::Kind::Junction { at: q } | sch::Kind::NoErc { at: q } => at(*q, 1_270_000),
+        sch::Kind::BusEntry { a, b } => cf_model::geom::Rect::new(*a, *b),
+        sch::Kind::Port(p) => cf_model::geom::Rect::new(p.at - cf_model::geom::pt(0, p.height / 2), p.at + cf_model::geom::pt(p.width, p.height / 2)),
+        sch::Kind::SheetSymbol(s) => cf_model::geom::Rect::new(s.at, s.at + cf_model::geom::pt(s.size.x, -s.size.y)),
+        sch::Kind::Text(t) => at(t.at, 1_270_000),
+        sch::Kind::Shape(_) => cf_model::geom::Rect::EMPTY,
+    }
+}
+
+/// The topmost sheet item at `q`, within `tol` nm: small things before wires before parts.
+pub fn pick_sheet(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<u64> {
+    let rank = |k: &sch::Kind| match k {
+        sch::Kind::Junction { .. } | sch::Kind::NoErc { .. } | sch::Kind::NetLabel(_) | sch::Kind::PowerPort(_) => 0,
+        sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::BusEntry { .. } => 1,
+        _ => 2,
+    };
+    let hit = |i: &sch::Item| match &i.kind {
+        sch::Kind::Wire { points } | sch::Kind::Bus { points } => points.windows(2).any(|w| seg_dist(q, w[0], w[1]) <= tol as f64),
+        sch::Kind::Shape(_) => false,
+        _ => sheet_item_box(i).inflate(tol).contains(q),
+    };
+    sheet.items.iter().rev().filter(|i| hit(i)).min_by_key(|i| rank(&i.kind)).map(|i| i.id.0)
+}
+
+/// Every pin's wire end on a sheet, where a wire may finish.
+pub fn pin_ends(sheet: &sch::Sheet) -> Vec<Point> {
+    let mut out = vec![];
+    for i in &sheet.items {
+        if let sch::Kind::Component(c) = &i.kind {
+            out.extend(c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)).map(|pin| c.placement.apply(pin.hot())));
+        }
+    }
+    out
+}
+
+/// Every pad on a board: centre, half its larger side, and net.
+pub fn pads(b: &pcb::Board) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
+    primitives(b).into_iter().filter_map(|(_, k, net)| match k {
+        pcb::Kind::Pad(p) => Some((p.at, p.size.x.max(p.size.y) / 2, net)),
+        _ => None,
+    }).collect()
+}
+
+/// A footprint's pads and lines on the board.
+pub fn footprint_box(c: &pcb::Component) -> cf_model::geom::Rect {
+    let mut r = cf_model::geom::Rect::new(c.placement.at, c.placement.at);
+    for i in &c.footprint.items {
+        match &i.kind {
+            pcb::Kind::Pad(p) => {
+                let half = p.size.x.max(p.size.y) / 2;
+                r = r.union(cf_model::geom::Rect::new(c.placement.apply(p.at), c.placement.apply(p.at)).inflate(half));
+            }
+            pcb::Kind::Track { a, b, .. } => {
+                r.add(c.placement.apply(*a));
+                r.add(c.placement.apply(*b));
+            }
+            _ => {}
+        }
+    }
+    r
+}
+
+/// The box a selected board item or component is outlined with.
+pub fn board_item_box(b: &pcb::Board, id: u64) -> Option<cf_model::geom::Rect> {
+    if let Some(c) = b.components.iter().find(|c| c.id.0 == id) {
+        return Some(footprint_box(c));
+    }
+    let i = b.items.iter().find(|i| i.id.0 == id)?;
+    Some(match &i.kind {
+        pcb::Kind::Track { a, b, width, .. } => cf_model::geom::Rect::new(*a, *b).inflate(width / 2),
+        pcb::Kind::Arc { arc, width, .. } => arc.bbox().inflate(width / 2),
+        pcb::Kind::Via(v) => cf_model::geom::Rect::new(v.at, v.at).inflate(v.diameter / 2),
+        pcb::Kind::Pad(p) => cf_model::geom::Rect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2),
+        pcb::Kind::Fill { a, b, .. } => cf_model::geom::Rect::new(*a, *b),
+        pcb::Kind::Text(t) => cf_model::geom::Rect::new(t.at, t.at).inflate(t.height),
+        pcb::Kind::Region { polygon, .. } => polygon.bbox(),
+        pcb::Kind::Pour(p) => p.outline.iter().copied().collect(),
+    })
+}
+
+/// The board item or component at `q`: vias and tracks first, then footprints.
+pub fn pick_board(b: &pcb::Board, q: Point, tol: Coord) -> Option<u64> {
+    let item = b.items.iter().rev().find(|i| match &i.kind {
+        pcb::Kind::Track { a, b, width, .. } => seg_dist(q, *a, *b) <= (width / 2 + tol) as f64,
+        pcb::Kind::Via(v) => q.distance(v.at) <= (v.diameter / 2 + tol) as f64,
+        pcb::Kind::Pour(_) | pcb::Kind::Region { .. } => false,
+        _ => board_item_box(b, i.id.0).is_some_and(|r| r.inflate(tol).contains(q)),
+    });
+    item.map(|i| i.id.0).or_else(|| b.components.iter().rev().find(|c| footprint_box(c).inflate(tol).contains(q)).map(|c| c.id.0))
+}
+
+/// A symbol drawn faintly where it would be placed, for the part tool.
+pub fn symbol_ghost(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pl: &cf_model::geom::Placement) {
+    let f = |q: Point| pl.apply(q);
+    for s in &symbol.shapes {
+        if !matches!(s, sch::Shape::Text(_)) {
+            shape(p, xf, s, &f, "");
+        }
+    }
+    for pin in symbol.pins.iter().filter(|pin| !pin.hidden && pin.part <= 1) {
+        p.line_segment([xf.p(f(pin.at)), xf.p(f(pin.hot()))], xf.stroke(254_000, 1.0, rgb(PIN)));
     }
 }

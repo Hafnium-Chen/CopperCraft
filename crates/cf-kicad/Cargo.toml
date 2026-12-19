@@ -1,0 +1,15 @@
+[package]
+name = "cf-kicad"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Writes Coppercraft projects as KiCad 10 projects, schematics, boards and libraries"
+
+[dependencies]
+cf-model = { path = "../cf-model" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

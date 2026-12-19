@@ -1,0 +1,147 @@
+//! Shared helpers: unit conversion, ids, names and the nodes KiCad repeats everywhere.
+
+use crate::sexpr::{Node, node};
+use cf_model::geom::{Coord, Point};
+use std::collections::HashSet;
+
+pub const GENERATOR: &str = "coppercraft";
+pub const GENERATOR_VERSION: &str = "0.1";
+
+/// Nanometres to millimetres.
+pub fn mm(c: Coord) -> f64 {
+    c as f64 / 1_000_000.0
+}
+
+/// A stable UUID derived from a seed, so re-exporting the same project gives the same files.
+pub fn uuid(seed: &str) -> String {
+    fn fnv(seed: &str, basis: u64) -> u64 {
+        let mut h = basis;
+        for b in seed.bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+        h ^ (h >> 29)
+    }
+    let a = fnv(seed, 0xcbf2_9ce4_8422_2325);
+    let b = fnv(seed, 0x8422_2325_cbf2_9ce4 ^ 0x9e37_79b9_7f4a_7c15);
+    let hi = (a & 0xffff_ffff_ffff_0fff) | 0x4000;
+    let lo = (b & 0x3fff_ffff_ffff_ffff) | 0x8000_0000_0000_0000;
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+        (hi >> 32) as u32,
+        ((hi >> 16) & 0xffff) as u16,
+        (hi & 0xffff) as u16,
+        (lo >> 48) as u16,
+        lo & 0xffff_ffff_ffff
+    )
+}
+
+/// A name safe for file names and library entries: alphanumerics and `-_.+` only.
+pub fn sanitize(s: &str) -> String {
+    let t: String = s.chars().map(|c| if c.is_alphanumeric() || "-_.+".contains(c) { c } else { '_' }).collect();
+    let t = t.trim_matches('_').to_string();
+    if t.is_empty() { "unnamed".into() } else { t }
+}
+
+/// Hands out unique names: the second request for `X` gets `X_2`.
+#[derive(Debug, Default)]
+pub struct Unique(HashSet<String>);
+
+impl Unique {
+    pub fn take(&mut self, base: &str) -> String {
+        let mut name = base.to_string();
+        let mut n = 2;
+        while !self.0.insert(name.to_lowercase()) {
+            name = format!("{base}_{n}");
+            n += 1;
+        }
+        name
+    }
+}
+
+pub fn at(x: f64, y: f64) -> Node {
+    node("at").num(x).num(y)
+}
+
+pub fn at_angle(x: f64, y: f64, a: f64) -> Node {
+    node("at").num(x).num(y).num(a)
+}
+
+pub fn xy(x: f64, y: f64) -> Node {
+    node("xy").num(x).num(y)
+}
+
+pub fn pts(points: &[(f64, f64)]) -> Node {
+    node("pts").children(points.iter().map(|&(x, y)| xy(x, y)))
+}
+
+pub fn font(size: f64) -> Node {
+    node("font").child(node("size").num(size).num(size))
+}
+
+/// `(effects (font (size s s)) [(justify ..)] [(hide yes)])`.
+pub fn effects(size: f64, justify: Option<&str>, hide: bool) -> Node {
+    let mut e = node("effects").child(font(size));
+    if let Some(j) = justify.filter(|j| !j.is_empty()) {
+        let mut jn = node("justify");
+        for w in j.split(' ') {
+            jn = jn.atom(w);
+        }
+        e = e.child(jn);
+    }
+    if hide {
+        e = e.child(node("hide").atom("yes"));
+    }
+    e
+}
+
+pub fn norm_angle(a: f64) -> f64 {
+    let a = a.rem_euclid(360.0);
+    if (a - 360.0).abs() < 1e-9 { 0.0 } else { a }
+}
+
+/// Snap an angle to the nearest quarter turn (schematic labels only take those).
+pub fn quarter(a: f64) -> f64 {
+    norm_angle((a / 90.0).round() * 90.0)
+}
+
+pub fn bbox_points(pts: impl IntoIterator<Item = Point>) -> Option<(Point, Point)> {
+    let mut it = pts.into_iter();
+    let first = it.next()?;
+    let (mut lo, mut hi) = (first, first);
+    for p in it {
+        lo.x = lo.x.min(p.x);
+        lo.y = lo.y.min(p.y);
+        hi.x = hi.x.max(p.x);
+        hi.y = hi.y.max(p.y);
+    }
+    Some((lo, hi))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uuids_are_stable_and_well_formed() {
+        let a = uuid("x");
+        assert_eq!(a, uuid("x"));
+        assert_ne!(a, uuid("y"));
+        assert_eq!(a.len(), 36);
+        assert_eq!(a.as_bytes()[14], b'4');
+    }
+
+    #[test]
+    fn unique_names() {
+        let mut u = Unique::default();
+        assert_eq!(u.take("R"), "R");
+        assert_eq!(u.take("r"), "r_2");
+        assert_eq!(u.take("R"), "R_3");
+    }
+
+    #[test]
+    fn sanitize_names() {
+        assert_eq!(sanitize("a b:c/d"), "a_b_c_d");
+        assert_eq!(sanitize(""), "unnamed");
+    }
+}
