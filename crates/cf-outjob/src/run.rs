@@ -30,7 +30,7 @@ impl Report {
 }
 
 /// Today's date as `YYYY-MM-DD` (UTC).
-fn today() -> String {
+pub fn today() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let z = (secs / 86400) as i64 + 719468;
     let era = z.div_euclid(146097);
@@ -102,6 +102,13 @@ fn generate(out: &Output, project: &Project, bi: usize, variant: Option<&str>, c
             let files = cf_gerber::render(board, &Options { stem: s.stem.clone(), ..Options::default() });
             vec![(file_name(&s.file, "readme.txt", ctx), crate::fabnotes::readme(board, &files).into_bytes())]
         }
+        Kind::SchematicPdf if project.sheets.is_empty() => {
+            warnings.push("no schematic sheets, so no schematic PDF (add sheets with sch.sheet.add, or turn this output off)".into());
+            vec![]
+        }
+        Kind::SchematicPdf => vec![(ctx.expand("{project}-Schematic.pdf"), crate::pdfs::schematic(project, &ctx.date).map_err(Error::Pdf)?)],
+        Kind::AssemblyPdf => vec![(ctx.expand("{project}-Assembly.pdf"), crate::pdfs::assembly(project, bi, variant, &ctx.date, warnings).map_err(Error::Pdf)?)],
+        Kind::FabDrawingPdf => vec![(ctx.expand("{project}-Fab-Drawing.pdf"), crate::pdfs::fab_drawing(project, bi, &ctx.date).map_err(Error::Pdf)?)],
         Kind::Unsupported { type_name } => return Err(Error::Soon(type_name.clone())),
         k => return Err(Error::Soon(k.id().into())),
     })
@@ -144,7 +151,9 @@ pub fn run(job: &OutJob, project: &Project, board_index: usize, out_root: &Path,
             zip = Some(zip::ZipWriter::new(std::fs::File::create(&p)?));
             p
         } else {
-            std::fs::create_dir_all(&folder)?;
+            if generated.iter().any(|g| !g.1.is_empty()) {
+                std::fs::create_dir_all(&folder)?;
+            }
             folder.clone()
         };
         let mut seen = std::collections::BTreeSet::new();

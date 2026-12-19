@@ -36,7 +36,7 @@ fn default_fab_runs_on_led_board() {
     let root = scratch("fab");
     let job = OutJob::default_fab(&p.name);
     let rep = run(&job, &p, 0, &root, None).unwrap();
-    assert_eq!(rep.outputs.len(), 6);
+    assert_eq!(rep.outputs.len(), 9);
     assert!(job.to_text().to_ascii_lowercase().find("jlc").is_none(), "the default job names no fab");
 
     let zip_path = rep.outputs[0].path.clone();
@@ -47,6 +47,31 @@ fn default_fab_runs_on_led_board() {
     assert!(names.iter().any(|n| n.ends_with("PTH.drl")), "{names:?}");
     assert!(names.iter().any(|n| n.ends_with(".gbrjob")), "{names:?}");
     assert!(names.iter().all(|n| !n.contains(' ')), "{names:?}");
+    let pdf = |n: &str| -> Vec<u8> {
+        let o = rep.outputs.iter().find(|o| o.output == n).unwrap();
+        if o.path.extension().is_some_and(|e| e == "zip") {
+            let mut z = zip::ZipArchive::new(std::fs::File::open(&o.path).unwrap()).unwrap();
+            let mut b = vec![];
+            z.by_name(&o.files[0]).unwrap().read_to_end(&mut b).unwrap();
+            b
+        } else {
+            std::fs::read(o.path.join(&o.files[0])).unwrap()
+        }
+    };
+    let pages = |b: &[u8]| String::from_utf8_lossy(b).matches("/Type /Page ").count();
+    for (n, file, count) in [("Fab Drawing", "Fab-Drawing.pdf", 1), ("Assembly Drawing", "Assembly.pdf", 2), ("Schematic", "Schematic.pdf", 1)] {
+        let o = rep.outputs.iter().find(|o| o.output == n).unwrap();
+        assert!(o.files[0].ends_with(file), "{:?}", o.files);
+        let b = pdf(n);
+        assert!(b.starts_with(b"%PDF-1.4") && b.ends_with(b"%%EOF\n"), "{n}");
+        assert_eq!(pages(&b), count, "{n}");
+    }
+    let fab = String::from_utf8_lossy(&pdf("Fab Drawing")).into_owned();
+    for t in ["(Drill table)", "(Stackup \\(top to bottom\\))", "(Fabrication drawing)", "(PTH)", "HASL"] {
+        assert!(fab.contains(t), "{t}");
+    }
+    let asm = String::from_utf8_lossy(&pdf("Assembly Drawing")).into_owned();
+    assert!(asm.contains("(Bill of materials)") && asm.contains("(R1)") && asm.contains("(2 of 2)"), "assembly text");
     let mut readme = String::new();
     z.by_name("readme.txt").unwrap().read_to_string(&mut readme).unwrap();
     assert!(readme.contains("DRILL TABLE") && readme.contains("HASL") && readme.contains("F_Cu"), "{readme}");
@@ -54,7 +79,7 @@ fn default_fab_runs_on_led_board() {
     z.by_name(names.iter().find(|n| n.contains("F_Cu")).unwrap()).unwrap().read_to_string(&mut s).unwrap();
     assert!(s.contains("%FSLAX"), "{s}");
 
-    let bom_rep = &rep.outputs[4];
+    let bom_rep = &rep.outputs[5];
     let bom = std::fs::read_to_string(bom_rep.path.join(&bom_rep.files[0])).unwrap();
     let rows: Vec<&str> = bom.lines().skip(1).collect();
     assert_eq!(rows.len(), 4, "{bom}");
@@ -63,7 +88,7 @@ fn default_fab_runs_on_led_board() {
     }
     assert!(bom.starts_with("Designator,Value,Footprint,Quantity,MPN,Manufacturer,Verified\n"));
 
-    let pnp_rep = &rep.outputs[5];
+    let pnp_rep = &rep.outputs[6];
     let pnp = std::fs::read_to_string(pnp_rep.path.join(&pnp_rep.files[0])).unwrap();
     let row = |d: &str| -> Vec<String> { pnp.lines().find(|l| l.starts_with(&format!("{d},"))).unwrap().split(',').map(String::from).collect() };
     assert_eq!(pnp.lines().count(), 5);
@@ -87,10 +112,10 @@ fn only_filters_and_placeholders_fail() {
     let root = scratch("only");
     let mut job = OutJob::default_fab(&p.name);
     let rep = run(&job, &p, 0, &root, Some("Assembly")).unwrap();
-    assert_eq!(rep.outputs.len(), 2);
+    assert_eq!(rep.outputs.len(), 3);
     assert!(!root.join("Fab").exists());
-    job.containers[1].outputs.push(Output::new("PDF", Kind::SchematicPdf));
-    assert!(matches!(run(&job, &p, 0, &root, Some("Assembly")), Err(Error::Soon(k)) if k == "schematic_pdf"));
+    job.containers[1].outputs.push(Output::new("3D", Kind::Step));
+    assert!(matches!(run(&job, &p, 0, &root, Some("Assembly")), Err(Error::Soon(k)) if k == "step"));
     assert!(matches!(run(&job, &p, 3, &root, None), Err(Error::NoBoard(3))));
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -183,4 +208,18 @@ fn fab_templates_parse_and_run() {
         assert!(name != "pcbway" || b.lines().nth(2).unwrap().starts_with("2,"), "Item # numbers the lines: {b}");
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+/// A board-only project still runs the default job: the schematic PDF warns instead of failing,
+/// and no empty Documentation folder is left behind.
+#[test]
+fn board_only_project_skips_the_schematic_pdf() {
+    let mut p = led_project();
+    p.sheets.clear();
+    let root = scratch("nosheets");
+    let rep = run(&OutJob::default_fab(&p.name), &p, 0, &root, None).unwrap();
+    let sch = rep.outputs.iter().find(|o| o.output == "Schematic").unwrap();
+    assert!(sch.files.is_empty() && sch.warnings.iter().any(|w| w.contains("sch.sheet.add")), "{:?}", sch.warnings);
+    assert!(!sch.path.exists(), "{}", sch.path.display());
+    std::fs::remove_dir_all(&root).ok();
 }

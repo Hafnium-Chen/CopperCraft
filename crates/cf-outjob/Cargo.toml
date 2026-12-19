@@ -10,6 +10,7 @@ cf-geom = { path = "../cf-geom" }
 cf-model = { path = "../cf-model" }
 cf-gerber = { path = "../cf-gerber" }
 cf-connect = { path = "../cf-connect" }
+cf-render = { path = "../cf-render" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

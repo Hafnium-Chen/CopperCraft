@@ -89,12 +89,34 @@
             "file": "{project}-CPL-JLCPCB.csv",
             "units": "mm"
           }
+        },
+        {
+          "enabled": true,
+          "kind": "assembly_pdf",
+          "name": "Assembly Drawing"
+        }
+      ],
+      "zip": false
+    },
+    {
+      "folder": "Documentation/{project}-{date}",
+      "name": "Documentation",
+      "outputs": [
+        {
+          "enabled": true,
+          "kind": "schematic_pdf",
+          "name": "Schematic"
+        },
+        {
+          "enabled": true,
+          "kind": "fab_drawing_pdf",
+          "name": "Fab Drawing"
         }
       ],
       "zip": false
     }
   ],
-  "description": "Upload the zip in Fab/ as the Gerber file; for assembly upload the BOM and CPL from Assembly/. The BOM's LCSC Part # comes from each part's LCSC parameter.",
+  "description": "Upload the zip in Fab/ as the Gerber file; for assembly upload the BOM and CPL from Assembly/. The BOM's LCSC Part # comes from each part's LCSC parameter. The assembly drawing PDF is for checking placement; the schematic and fab drawing PDFs go to Documentation/ for your records.",
   "format": "ccoutjob 1",
   "name": "JLCPCB",
   "source": "https://jlcpcb.com/help/article/bill-of-materials-for-pcb-assembly and https://jlcpcb.com/help/article/pick-place-file-for-pcb-assembly"

@@ -1,18 +1,19 @@
 //! Output jobs: `.ccoutjob` files, Coppercraft's equivalent of Altium OutJob files. A job lists
 //! output containers (a folder, optionally zipped) and the outputs each one produces: Gerber,
-//! drill, BOM, pick and place, netlist. [`run`] writes them from a project; [`import_altium`]
+//! drill, BOM, pick and place, netlist, and PDF schematic, assembly and fabrication drawings. [`run`] writes them from a project; [`import_altium`]
 //! reads an Altium `.OutJob`.
 
 mod altium;
 mod fabnotes;
 mod outputs;
+pub mod pdfs;
 mod run;
 #[cfg(test)]
 mod tests;
 
 pub use altium::import_altium;
 pub use outputs::{bom_table, pnp_table};
-pub use run::{OutputReport, Report, run};
+pub use run::{OutputReport, Report, run, today};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -37,6 +38,9 @@ pub enum Error {
     /// The output kind is modelled but not implemented yet.
     #[error("output `{0}` is not implemented yet")]
     Soon(String),
+    /// A PDF could not be drawn; the message says what to fix.
+    #[error("{0}")]
+    Pdf(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -194,8 +198,12 @@ pub enum Kind {
     Netlist(NetlistSettings),
     /// A readme for the fab: stackup, finish, colours, drill table and file list.
     FabNotes(FabNotesSettings),
+    /// Every schematic sheet with a title block, one A4 page each (vector).
     SchematicPdf,
+    /// Top and bottom assembly views (courtyards, designators, pin-1 marks) and the BOM.
     AssemblyPdf,
+    /// The outline with dimensions, drill symbols and table, stackup and fab notes.
+    FabDrawingPdf,
     Step,
     Ipc2581,
     OdbPlusPlus,
@@ -216,6 +224,7 @@ impl Kind {
             Kind::FabNotes(_) => "fab_notes",
             Kind::SchematicPdf => "schematic_pdf",
             Kind::AssemblyPdf => "assembly_pdf",
+            Kind::FabDrawingPdf => "fab_drawing_pdf",
             Kind::Step => "step",
             Kind::Ipc2581 => "ipc2581",
             Kind::OdbPlusPlus => "odb_plus_plus",
@@ -235,7 +244,8 @@ impl OutJob {
         OutJob { format: FORMAT.into(), name: name.into(), variant: None, containers: vec![], extra: Extra::new() }
     }
 
-    /// Fabrication (zipped Gerber, drill, job file and readme) and assembly (a generic BOM and pick and place). Fab
+    /// Fabrication (zipped Gerber, drill, job file, readme and fab drawing), assembly (a generic BOM, pick and
+    /// place and assembly drawing) and documentation (the schematic PDF). Fab
     /// specific layouts come from templates (`project.add_template`).
     pub fn default_fab(project_name: &str) -> OutJob {
         let mut job = OutJob::new(project_name);
@@ -248,6 +258,7 @@ impl OutJob {
                 Output::new("Drill", Kind::NcDrill(GerberSettings::default())),
                 Output::new("Gerber Job", Kind::GerberJob(GerberSettings::default())),
                 Output::new("Fab Notes", Kind::FabNotes(FabNotesSettings::default())),
+                Output::new("Fab Drawing", Kind::FabDrawingPdf),
             ],
             extra: Extra::new(),
         });
@@ -258,7 +269,15 @@ impl OutJob {
             outputs: vec![
                 Output::new("Bill of Materials", Kind::Bom(BomSettings::default())),
                 Output::new("Pick and Place", Kind::PickAndPlace(PnpSettings::default())),
+                Output::new("Assembly Drawing", Kind::AssemblyPdf),
             ],
+            extra: Extra::new(),
+        });
+        job.containers.push(Container {
+            name: "Documentation".into(),
+            folder: "Documentation/{project}-{date}".into(),
+            zip: false,
+            outputs: vec![Output::new("Schematic", Kind::SchematicPdf)],
             extra: Extra::new(),
         });
         job
