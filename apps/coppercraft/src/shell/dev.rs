@@ -5,7 +5,7 @@
 //! `@x,y` moves the cursor only (for previews), `k:Esc` presses a key, `drag:x,y>x,y` drags with
 //! the select tool and `hold:x,y>x,y` stops before the release (to show the live drag), `c:x,y`
 //! Ctrl+clicks (net highlight), `view:x,y,zoom` centres the view (zoom in px per mil) and
-//! `cmd:<id>` runs a menu command by id, `part:<id>` picks a part as the Components panel does, `doc:N` switches tab, `net:<name>` names the power port or net label being placed (its dropdown), `save:<path>` saves the project there, `eco:validate`, `eco:execute` and `eco:close` press the change order's buttons. `COPPERCRAFT_WIZARD=params.json` opens Design > Make Part
+//! `cmd:<id>` runs a menu command by id, `part:<id>` picks a part as the Components panel does, `doc:N` switches tab, `net:<name>` names the power port or net label being placed (its dropdown), `value:<text>` sets the selected component's Value as its Properties field does, `save:<path>` saves the project there, `eco:validate`, `eco:execute` and `eco:close` press the change order's buttons. `COPPERCRAFT_WIZARD=params.json` opens Design > Make Part
 //! filled from library.create_part params (an array makes them in turn) and the click
 //! `wizard:create` presses Create. `COPPERCRAFT_FPS=N` opens the first board, pans and zooms it
 //! for N frames, prints frame and canvas times (ms: mean, p50, p95, max) to stderr and exits.
@@ -96,6 +96,11 @@ impl Shell {
                 self.active = n;
             } else if let Some(n) = c.strip_prefix("net:") {
                 self.pick_net(n.trim());
+            } else if let Some(v) = c.strip_prefix("value:") {
+                if let [cf_engine::Sel::Sheet { sheet, id }] = self.session.selection.as_slice() {
+                    let (sheet, id) = (*sheet, *id);
+                    self.engine("sch.set_param", serde_json::json!({"sheet": sheet, "id": id, "name": "Value", "value": v.trim()}));
+                }
             } else if let Some(id) = c.strip_prefix("cmd:") {
                 self.dispatch(id.trim());
             } else if let Some(v) = c.strip_prefix("view:") {

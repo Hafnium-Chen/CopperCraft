@@ -69,7 +69,7 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    `pcb.place.fill` draws a copper rectangle; `pcb.place.keepout {"board": 0, "a": .., "b": ..}` marks an area copper must
    stay out of (pours flow around it; pcb.drc reports `keep_out` for anything else inside).
    Every built-in footprint has a courtyard (pads and body plus 0.25 mm, on Mechanical 15, KiCad's CrtYd) and silk
-   that stays 10 mil clear of each pad's mask opening (LEDs keep a cathode bar beside pad 1). Place connectors a cable plugs into (USB, barrel jack, RJ45, card edge) with the
+   that stays 0.15 mm clear of each pad's mask opening (the starter SilkToSolderMaskClearance) (LEDs keep a cathode bar beside pad 1). Place connectors a cable plugs into (USB, barrel jack, RJ45, card edge) with the
    front of the body on the outline: the HRO USB-C body front is 3.65 mm from its origin, away from its pads, so a
    part at y = 3.65 mm, rotation 0 sits flush with a y = 0 edge; design.check warns (`edge_connectors`) when one is
    more than 1 mm inside.

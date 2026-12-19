@@ -513,6 +513,7 @@ pub fn all() -> Vec<Part> {
     v.push(tactile_switch_6mm());
     v.push(crystal_3225());
     v.push(usb_c_16p());
+    v.push(crate::multi::dual_opamp());
     v.extend(crate::devices::all());
     v
 }

@@ -10,11 +10,11 @@ pub fn all() -> Vec<&'static Command> {
     vec![&SCH_LABEL_MOVE]
 }
 
-cmd!(SCH_LABEL_MOVE, "sch.label.move", "Move Designator", "Move a part's designator (or its comment text, with `which`: \"comment\") by dx, dy without moving the part. `reset: true` puts the text back where it is placed by default.", edits: true,
+cmd!(SCH_LABEL_MOVE, "sch.label.move", "Move Designator", "Move a part's designator (or its comment text, with `which`: \"comment\") by dx, dy without moving the part (`unit`: which unit of a multi-unit part, from 1). `reset: true` puts the text back where it is placed by default.", edits: true,
     example: json!({"designator": "U1", "dx": "100mil", "dy": "200mil"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { designator: String, #[serde(default)] which: Option<String>, #[serde(default)] dx: Option<Len>, #[serde(default)] dy: Option<Len>, #[serde(default)] reset: bool }
+        struct A { designator: String, #[serde(default)] unit: Option<u32>, #[serde(default)] which: Option<String>, #[serde(default)] dx: Option<Len>, #[serde(default)] dy: Option<Len>, #[serde(default)] reset: bool }
         let a: A = params("sch.label.move", v)?;
         let name = match a.which.as_deref() {
             None | Some("designator") => DESIGNATOR_OFFSET,
@@ -24,7 +24,7 @@ cmd!(SCH_LABEL_MOVE, "sch.label.move", "Move Designator", "Move a part's designa
         for sheet in &mut s.project.sheets {
             for item in &mut sheet.items {
                 let sch::Kind::Component(c) = &mut item.kind else { continue };
-                if c.designator != a.designator {
+                if c.designator != a.designator || a.unit.is_some_and(|u| u != c.part) {
                     continue;
                 }
                 let now = sch::label_offset(c, name);

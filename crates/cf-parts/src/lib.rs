@@ -12,11 +12,13 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 pub mod generate;
+pub mod multi;
 pub mod make;
 pub mod mpn;
 pub mod tidy;
 pub mod packages;
 pub mod devices;
+pub mod extra;
 pub mod trust;
 
 pub const FORMAT: &str = "ccpart 1";
@@ -62,6 +64,11 @@ pub struct Part {
     /// A 3D model for the footprint, `${KICAD10_3DMODEL_DIR}/Folder.3dshapes/Name.step`; blank when there is none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model3d: String,
+    /// The units of a multi-unit part (a dual op-amp is two), each drawn as its own symbol with
+    /// its pins numbered 1..; empty for an ordinary part, whose one symbol is `symbol`. When
+    /// set, `symbol` is the first unit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub units: Vec<Symbol>,
 }
 
 /// Who checked a part against its datasheet, when and what with.
@@ -95,6 +102,19 @@ impl Trust {
 }
 
 impl Part {
+    /// How many units a placed instance is split into (1 for an ordinary part).
+    pub fn unit_count(&self) -> u32 {
+        self.units.len().max(1) as u32
+    }
+    /// The symbol to place for unit `n` (from 1): only that unit's pins and graphics, every pin
+    /// tagged with the unit. An ordinary part gives its whole symbol.
+    pub fn unit(&self, n: u32) -> Symbol {
+        let mut s = self.units.get(n.max(1) as usize - 1).cloned().unwrap_or_else(|| self.symbol.clone());
+        if !self.units.is_empty() {
+            s.pins.iter_mut().for_each(|p| p.part = n.max(1));
+        }
+        s
+    }
     pub fn trust(&self) -> Trust {
         if self.verified.is_some() {
             Trust::Verified
@@ -138,10 +158,19 @@ impl Part {
     pub fn param(&self, name: &str) -> Option<&str> {
         cf_model::param(&self.params, name)
     }
-    /// Words a search matches: id, MPN, manufacturer, description and parameter values.
+    /// Words a search matches: designator prefix, id, MPN, manufacturer, description, footprint
+    /// name and parameter values (such as the Value). A word of one or two letters ("R", "C",
+    /// "TI") must match the prefix or a whole word, so "R" finds resistors, not every part with an r.
     pub fn matches(&self, query: &str) -> bool {
-        let hay = format!("{} {} {} {} {}", self.id, self.mpn, self.manufacturer, self.description, self.params.iter().map(|p| p.value.as_str()).collect::<Vec<_>>().join(" ")).to_lowercase();
-        query.to_lowercase().split_whitespace().all(|w| hay.contains(w))
+        let hay = format!("{} {} {} {} {} {}", self.id, self.mpn, self.manufacturer, self.description, self.footprint.name, self.params.iter().map(|p| p.value.as_str()).collect::<Vec<_>>().join(" ")).to_lowercase();
+        let words: Vec<&str> = hay.split(|c: char| !c.is_alphanumeric()).collect();
+        query.to_lowercase().split_whitespace().all(|w| {
+            if w.len() <= 2 && w.chars().all(|c| c.is_ascii_alphabetic()) {
+                w.eq_ignore_ascii_case(&self.prefix) || words.contains(&w)
+            } else {
+                hay.contains(w)
+            }
+        })
     }
 }
 
@@ -558,14 +587,14 @@ mod tests {
         type Box_ = (f64, f64, f64, f64);
         let hit = |a: &Box_, b: &Box_| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
         for p in &Library::default().parts {
-            let (mut numbers, mut names): (Vec<(String, Box_)>, Vec<(String, Box_)>) = (vec![], vec![]);
+            let (mut numbers, mut names): (Vec<(String, Box_, u32)>, Vec<(String, Box_, u32)>) = (vec![], vec![]);
             for pin in &p.symbol.pins {
                 let (body, hot) = (pin.at, pin.hot());
                 let mm = |c: Coord| c as f64 / 1e6;
                 // Pin numbers: flat text 1.524 mm high centred above the middle of the pin (as cf-mcp draws it).
                 let (mx, my) = (mm((body.x + hot.x) / 2), mm((body.y + hot.y) / 2));
                 let w = pin.number.chars().count() as f64 * 0.6 * 1.524;
-                numbers.push((pin.number.clone(), (mx - w / 2.0, my + 0.254, mx + w / 2.0, my + 0.254 + 1.524)));
+                numbers.push((pin.number.clone(), (mx - w / 2.0, my + 0.254, mx + w / 2.0, my + 0.254 + 1.524), pin.part));
                 if let Some(l) = cf_model::sch::pin_label(&p.symbol, pin, &Default::default()) {
                     let len = l.text.chars().count() as f64 * 0.6 * 1.27;
                     let (x, y) = (mm(l.at.x), mm(l.at.y));
@@ -576,12 +605,12 @@ mod tests {
                     } else {
                         let (y0, y1) = if up { (y, y + len) } else { (y - len, y) };
                         (x - 0.635, y0, x + 0.635, y1)
-                    }));
+                    }, pin.part));
                 }
             }
             for (what, list) in [("number", &numbers), ("name", &names)] {
                 for (i, a) in list.iter().enumerate() {
-                    for b in &list[i + 1..] {
+                    for b in list[i + 1..].iter().filter(|b| a.2 == 0 || b.2 == 0 || a.2 == b.2) {
                         assert!(!hit(&a.1, &b.1), "{}: pin {what}s {} and {} overlap", p.id, a.0, b.0);
                     }
                 }
@@ -594,6 +623,24 @@ mod tests {
         for p in &Library::default().parts {
             assert!(p.footprint.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Track { layer, .. } if *layer == pcb::Layer::COURTYARD)), "{} has no courtyard", p.id);
         }
+    }
+
+    /// Each part alone on a board with an outline round it must pass DRC: pads, silk, courtyard and mask all clear.
+    #[test]
+    fn every_part_passes_drc_alone() {
+        use cf_model::geom::{Placement, mm};
+        let mut failures = vec![];
+        for p in &Library::default().parts {
+            let mut b = pcb::Board::default();
+            let (lo, hi) = (pt(mm(0.0), mm(0.0)), pt(mm(100.0), mm(100.0)));
+            let c = [lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)];
+            b.outline = (0..4).map(|i| pcb::Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
+            b.components.push(pcb::Component { id: cf_model::Id(1), origin: None, designator: "U1".into(), placement: Placement { at: pt(mm(50.0), mm(50.0)), rotation: 0.0, mirror: false }, footprint: p.footprint.clone(), params: vec![], unique_id: String::new(), locked: false });
+            for v in cf_drc::check(&b) {
+                failures.push(format!("{}: {}", p.id, v.message));
+            }
+        }
+        assert!(failures.is_empty(), "{} DRC violations:\n{}", failures.len(), failures.iter().take(30).cloned().collect::<Vec<_>>().join("\n"));
     }
 
     #[test]

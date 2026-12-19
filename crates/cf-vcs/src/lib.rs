@@ -13,7 +13,9 @@ use std::path::{Component, Path, PathBuf};
 
 mod diff;
 pub mod merge;
+mod remote;
 pub use diff::{Change, ChangeKind, diff};
+pub use remote::{FileConflict, Pulled, Pushed, REMOTE};
 
 /// The author used when git has no `user.name` / `user.email` configured.
 pub const DEFAULT_NAME: &str = "Coppercraft user";

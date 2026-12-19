@@ -185,6 +185,7 @@ fn generics() -> Vec<Part> {
 
 pub fn all() -> Vec<Part> {
     let mut v = generics();
+    v.extend(super::extra::all());
     v.push(device(
         "AMS1117-3.3",
         "Advanced Monolithic Systems",

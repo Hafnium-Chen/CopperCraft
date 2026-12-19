@@ -801,6 +801,7 @@ dependencies = [
 name = "cf-parts"
 version = "0.1.0"
 dependencies = [
+ "cf-drc",
  "cf-model",
  "serde",
  "serde_json",

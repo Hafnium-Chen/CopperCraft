@@ -426,7 +426,10 @@ impl Shell {
     /// The command and params that move what is being dragged by `d`.
     fn drag_command(&self, d: Point) -> (&'static str, Value) {
         match &self.opts.drag_text {
-            Some(l) if self.kind() == DocKind::Schematic => ("sch.label.move", json!({"designator": &l[2..], "which": if l.starts_with('C') { "comment" } else { "designator" }, "dx": d.x, "dy": d.y})),
+            Some(l) if self.kind() == DocKind::Schematic => {
+                let (des, unit) = l[2..].split_once('#').map_or((&l[2..], None), |(a, b)| (a, b.parse::<u32>().ok()));
+                ("sch.label.move", json!({"designator": des, "unit": unit, "which": if l.starts_with('C') { "comment" } else { "designator" }, "dx": d.x, "dy": d.y}))
+            },
             Some(des) => ("pcb.text.move", json!({"board": self.board_index().unwrap_or(0), "designator": des, "dx": d.x, "dy": d.y})),
             // Move Selection, or Shift held, moves the parts and leaves their wires behind.
             None if self.kind() == DocKind::Schematic && (self.opts.plain_move || self.opts.shift) => ("edit.move", json!({"dx": d.x, "dy": d.y})),

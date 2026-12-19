@@ -856,10 +856,12 @@ pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> 
     sheet.items.iter().rev().find_map(|i| {
         let sch::Kind::Component(c) = &i.kind else { return None };
         let (d, v) = sch::component_labels(c);
+        // A unit of a multi-unit part is named `U1#2`, so its label moves alone.
+        let name = if c.part_count > 1 { format!("{}#{}", c.designator, c.part) } else { c.designator.clone() };
         if hit(&d) {
-            Some(format!("D:{}", c.designator))
+            Some(format!("D:{name}"))
         } else {
-            v.filter(hit).map(|_| format!("C:{}", c.designator))
+            v.filter(hit).map(|_| format!("C:{name}"))
         }
     })
 }

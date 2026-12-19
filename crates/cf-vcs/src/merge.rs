@@ -120,6 +120,11 @@ fn merge_header(o: Option<&String>, a: &str, b: &str) -> Option<String> {
 
 /// Merge `ours` and `theirs`, both changed from `base`.
 pub fn merge(base: &str, ours: &str, theirs: &str) -> Merged {
+    merge_prefer(base, ours, theirs, None)
+}
+
+/// [`merge`], settling every conflict with one side when `prefer` is "ours" or "theirs".
+pub fn merge_prefer(base: &str, ours: &str, theirs: &str, prefer: Option<&str>) -> Merged {
     let (o, a, b) = (keyed(base), keyed(ours), keyed(theirs));
     let map = |v: &[(Key, String)]| v.iter().cloned().collect::<BTreeMap<Key, String>>();
     let (mo, ma) = (map(&o), map(&a));
@@ -161,6 +166,8 @@ pub fn merge(base: &str, ours: &str, theirs: &str) -> Merged {
             }
             conflict(&k, la, lb, &mut text, &mut conflicts);
             continue;
+        } else if let Some(p) = prefer {
+            if p == "theirs" { lb } else { la }
         } else {
             conflict(&k, la, lb, &mut text, &mut conflicts);
             continue;
@@ -179,7 +186,12 @@ fn conflict(k: &Key, a: Option<&String>, b: Option<&String>, text: &mut String, 
         (_, None) => "changed on our side and deleted on theirs",
         _ => "changed differently on both sides",
     };
-    conflicts.push(format!("{k} was {what}"));
+    // Name the part when the line has a designator: "component 12 (R1)".
+    let des = [a, b].into_iter().flatten().find_map(|l| l.split("\"designator\":\"").nth(1).and_then(|r| r.split('"').next()).map(str::to_string));
+    conflicts.push(match des {
+        Some(d) => format!("{k} ({d}) was {what}"),
+        None => format!("{k} was {what}"),
+    });
     text.push_str("<<<<<<< ours\n");
     if let Some(a) = a {
         text.push_str(a);
@@ -197,7 +209,9 @@ fn conflict(k: &Key, a: Option<&String>, b: Option<&String>, text: &mut String, 
 /// written in canonical order. Returns the conflicts, empty when clean.
 pub fn merge_files(base: &std::path::Path, ours: &std::path::Path, theirs: &std::path::Path) -> std::io::Result<Vec<String>> {
     let read = |p: &std::path::Path| std::fs::read_to_string(p);
-    let m = merge(&read(base)?, &read(ours)?, &read(theirs)?);
+    // vcs.pull {"prefer": ...} passes its choice through git to this driver.
+    let prefer = std::env::var("COPPERCRAFT_MERGE_PREFER").ok().filter(|p| p == "ours" || p == "theirs");
+    let m = merge_prefer(&read(base)?, &read(ours)?, &read(theirs)?, prefer.as_deref());
     let text = if m.conflicts.is_empty() { cf_model::file::canonical(&m.text).unwrap_or(m.text) } else { m.text };
     std::fs::write(ours, text)?;
     Ok(m.conflicts)

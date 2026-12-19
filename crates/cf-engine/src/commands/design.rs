@@ -288,8 +288,17 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
         let base = s.path.as_deref().map(project_dir);
         let rel = |p: &std::path::Path| match (&base, p.is_relative()) { (Some(b), true) => b.join(p), _ => p.to_path_buf() };
         let mut warnings = vec![];
+        // Output files are named after the project; an unnamed one takes its file's name.
+        let named;
+        let project = match output_name(s) {
+            n if n == s.project.name => &s.project,
+            n => {
+                named = cf_model::Project { name: n, ..s.project.clone() };
+                &named
+            }
+        };
         let job = match &a.job {
-            None => cf_outjob::OutJob::default_fab(&s.project.name),
+            None => cf_outjob::OutJob::default_fab(&project.name),
             Some(p) => {
                 let text = std::fs::read_to_string(rel(p)).map_err(|e| Error::Refused(format!("{}: {e}", p.display())))?;
                 if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("outjob")) {
@@ -301,11 +310,23 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
                 }
             }
         };
-        let report = cf_outjob::run(&job, &s.project, a.board, &rel(&a.dir), a.only.as_deref()).map_err(|e| Error::Refused(e.to_string()))?;
+        let report = cf_outjob::run(&job, project, a.board, &rel(&a.dir), a.only.as_deref()).map_err(|e| Error::Refused(e.to_string()))?;
         warnings.extend(report.warnings().map(String::from));
         let outputs: Vec<Value> = report.outputs.iter().map(|o| json!({"container": o.container, "output": o.output, "path": o.path, "files": o.files})).collect();
         Ok(json!({"outputs": outputs, "warnings": warnings}))
     });
+
+/// The name output files carry: the project's, unless it is still "Untitled", then the saved
+/// file's (or folder's) name, then the first board's.
+fn output_name(s: &crate::Session) -> String {
+    let n = s.project.name.trim();
+    if !n.is_empty() && !n.eq_ignore_ascii_case("untitled") {
+        return n.to_string();
+    }
+    let from_path = s.path.as_deref().and_then(|p| if p.is_dir() { p.file_name() } else { p.file_stem() }).map(|x| x.to_string_lossy().into_owned());
+    let from_board = s.project.boards.first().map(|b| b.name.trim().to_string());
+    [from_path, from_board].into_iter().flatten().find(|x| !x.is_empty() && !x.eq_ignore_ascii_case("untitled")).unwrap_or_else(|| n.to_string())
+}
 
 /// The folder a project lives in: the path itself when it was opened as a folder, else the file's folder.
 fn project_dir(p: &std::path::Path) -> std::path::PathBuf {
@@ -316,6 +337,22 @@ fn project_dir(p: &std::path::Path) -> std::path::PathBuf {
 mod tests {
     use crate::Session;
     use cf_model::pcb;
+
+    /// An unnamed project's outputs take the name it was saved under, not "Untitled".
+    #[test]
+    fn outputs_of_an_untitled_project_use_its_file_name() {
+        let dir = std::env::temp_dir().join(format!("cf-untitled-{}", std::process::id()));
+        let mut s = Session::default();
+        assert_eq!(s.project.name, "Untitled");
+        s.run("pcb.board.add", serde_json::json!({"name": "Main"})).unwrap();
+        s.run("pcb.outline.rect", serde_json::json!({"a": [0, 0], "b": ["20mm", "10mm"]})).unwrap();
+        s.run("project.save", serde_json::json!({"path": dir.join("rt.ccprj")})).unwrap();
+        let r = s.run("outjob.run", serde_json::json!({"dir": "out"})).unwrap();
+        let files: Vec<String> = r["outputs"].as_array().unwrap().iter().flat_map(|o| o["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string())).collect();
+        assert!(files.iter().any(|f| f.ends_with("rt-BOM.csv")) && files.iter().any(|f| f.ends_with("rt-PnP.csv")), "{files:?}");
+        assert!(!files.iter().any(|f| f.contains("Untitled")), "{files:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     /// The example board builds from nothing, and every routed pad is on the right net.
     #[test]

@@ -361,7 +361,7 @@ pub fn component_labels(c: &Component) -> (LabelPlace, Option<LabelPlace>) {
     };
     let d = label_offset(c, DESIGNATOR_OFFSET);
     let k = label_offset(c, COMMENT_OFFSET);
-    let designator = LabelPlace { text: c.designator.clone(), at: dpos + d, anchor: danchor };
+    let designator = LabelPlace { text: part_designator(c), at: dpos + d, anchor: danchor };
     let comment = crate::param(&c.params, "Value").filter(|v| !v.is_empty()).map(|v| LabelPlace { text: v.to_string(), at: cpos + k, anchor: canchor });
     (designator, comment)
 }
@@ -402,4 +402,13 @@ pub fn junction_points(sheet: &Sheet) -> Vec<Point> {
         }
     }
     out
+}
+
+/// The designator as drawn: U1 for an ordinary part, U1A and U1B for the units of a multi-unit one.
+pub fn part_designator(c: &Component) -> String {
+    if c.part_count > 1 && c.part >= 1 && c.part <= 26 {
+        format!("{}{}", c.designator, (b'A' + (c.part - 1) as u8) as char)
+    } else {
+        c.designator.clone()
+    }
 }
