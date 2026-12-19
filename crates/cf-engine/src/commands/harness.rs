@@ -55,7 +55,7 @@ cmd!(SCH_HARNESS_CONNECTOR, "sch.place.harness_connector", "Harness Connector", 
         let size = a.size.map(P::pt).unwrap_or_else(|| if horizontal { pt(mil(1000.0), mil(PITCH * (n + 1.0)).max(mil(400.0))) } else { pt(mil(PITCH * (n + 1.0)).max(mil(1000.0)), mil(600.0)) });
         let entries = names.into_iter().enumerate().map(|(i, name)| sch::HarnessEntry { name, offset: mil(PITCH * (i as f64 + 1.0)) }).collect::<Vec<_>>();
         let count = entries.len();
-        let c = sch::HarnessConnector { at: a.at.pt(), size, type_name: a.type_name, side: a.side, entries };
+        let c = sch::HarnessConnector { at: a.at.pt(), size, type_name: a.type_name, side: a.side, entries, exit: None };
         let (exit, pts) = (cf_connect::harness::exit_point(&c), c.entries.iter().map(|e| json!({"name": e.name, "at": cf_connect::harness::entry_point(&c, e)})).collect::<Vec<_>>());
         let r = push_sch(s, a.sheet, sch::Kind::HarnessConnector(c))?;
         Ok(json!({"id": r["id"], "entries": count, "exit": exit, "entry_points": pts}))

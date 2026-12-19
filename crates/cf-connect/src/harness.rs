@@ -26,11 +26,12 @@ pub fn entry_side(c: &HarnessConnector) -> Side {
 /// Where the signal harness leaves the connector: the middle of its exit edge.
 pub fn exit_point(c: &HarnessConnector) -> Point {
     let (x, y) = (c.at.x, c.at.y);
+    let (down, across) = (c.exit.unwrap_or(c.size.y / 2), c.exit.unwrap_or(c.size.x / 2));
     match c.side {
-        Side::Left => pt(x, y - c.size.y / 2),
-        Side::Right => pt(x + c.size.x, y - c.size.y / 2),
-        Side::Top => pt(x + c.size.x / 2, y),
-        Side::Bottom => pt(x + c.size.x / 2, y - c.size.y),
+        Side::Left => pt(x, y - down),
+        Side::Right => pt(x + c.size.x, y - down),
+        Side::Top => pt(x + across, y),
+        Side::Bottom => pt(x + across, y - c.size.y),
     }
 }
 
@@ -171,6 +172,31 @@ pub fn analyse(project: &Project, hier: bool) -> Harnesses {
                 _ => {}
             }
         }
+        // A port or sheet entry sitting right on a connector's exit, with no harness line between.
+        for &(_, ii, n) in conns.iter().filter(|c| c.0 == si) {
+            let Kind::HarnessConnector(c) = &sheet.items[ii].kind else { continue };
+            let ex = exit_point(c);
+            for item in &sheet.items {
+                let ks = match &item.kind {
+                    Kind::Port(p) if crate::port_ends(p).iter().any(|q| q.distance(ex) < 1.0) => {
+                        let mut ks = vec![format!("P/{si}/{}", p.name)];
+                        if !hier {
+                            ks.push(format!("PG/{}", p.name));
+                        }
+                        ks
+                    }
+                    Kind::SheetSymbol(ss) => match child_sheet(project, ss).filter(|&c| c != si) {
+                        Some(child) => ss.entries.iter().filter(|e| crate::entry_point(ss, e).distance(ex) < 1.0).map(|e| format!("P/{child}/{}", e.name)).collect(),
+                        None => continue,
+                    },
+                    _ => continue,
+                };
+                for k in ks {
+                    let kn = key(&mut u, k);
+                    u.join(n, kn);
+                }
+            }
+        }
         // A harness end that touches nothing.
         for l in &lines {
             let Some(first) = l.2.first() else { continue };
@@ -273,7 +299,7 @@ mod tests {
     }
     fn connector(s: &mut sch::Sheet, ty: &str, at: (f64, f64), side: Side, names: &[&str]) {
         let entries = names.iter().enumerate().map(|(i, n)| HarnessEntry { name: (*n).into(), offset: mil(200.0 * (i as f64 + 1.0)) }).collect();
-        push(s, Kind::HarnessConnector(HarnessConnector { at: pt(mil(at.0), mil(at.1)), size: pt(mil(1000.0), mil(1000.0)), type_name: ty.into(), side, entries }));
+        push(s, Kind::HarnessConnector(HarnessConnector { at: pt(mil(at.0), mil(at.1)), size: pt(mil(1000.0), mil(1000.0)), type_name: ty.into(), side, entries, exit: None }));
     }
     fn named(n: &str) -> sch::Sheet {
         sch::Sheet { name: n.into(), file: format!("{n}.SchDoc"), ..Default::default() }
@@ -333,6 +359,33 @@ mod tests {
         p.sheets[1].items.retain(|i| !matches!(i.kind, Kind::Port(_)));
         let n = netlist(&p);
         assert!(n.net_of("R1", "2").is_none() || n.net_of("R1", "2") != n.net_of("R2", "1"));
+    }
+
+    /// As Altium draws it: the child's port touches the connector's exit, set off the middle,
+    /// with no harness line between.
+    #[test]
+    fn a_port_on_an_offset_exit_needs_no_harness_line() {
+        let mut top = named("Top");
+        connector(&mut top, "SPI", (1000.0, 2000.0), Side::Right, &["SCK"]);
+        res(&mut top, "R1", (400.0, 1800.0));
+        wire(&mut top, &[(600.0, 1800.0), (1000.0, 1800.0)]);
+        harness(&mut top, &[(2000.0, 1500.0), (3000.0, 1500.0)], "");
+        push(&mut top, Kind::SheetSymbol(SheetSymbol { at: pt(mil(3000.0), mil(1700.0)), size: pt(mil(1000.0), mil(1000.0)), name: "Child".into(), file: "Child.SchDoc".into(), entries: vec![SheetEntry { name: "SPI0".into(), side: Side::Left, offset: mil(200.0), io: PortIo::Bidirectional }] }));
+        let mut child = named("Child");
+        connector(&mut child, "SPI", (1000.0, 1500.0), Side::Left, &["SCK"]);
+        if let Kind::HarnessConnector(c) = &mut child.items[0].kind {
+            c.exit = Some(mil(300.0));
+            assert_eq!(exit_point(c), pt(mil(1000.0), mil(1200.0)));
+        }
+        push(&mut child, Kind::Port(sch::Port { at: pt(mil(900.0), mil(1200.0)), name: "SPI0".into(), io: PortIo::Bidirectional, width: mil(100.0), height: mil(100.0), vertical: false }));
+        res(&mut child, "R2", (2400.0, 1300.0));
+        wire(&mut child, &[(2000.0, 1300.0), (2200.0, 1300.0)]);
+        let mut p = Project::new("t");
+        p.sheets = vec![top, child];
+        let n = netlist(&p);
+        assert!(n.net_of("R2", "1").is_some());
+        assert_eq!(n.net_of("R1", "2"), n.net_of("R2", "1"), "{n:#?}");
+        assert!(analyse(&p, true).issues.is_empty(), "{:?}", analyse(&p, true).issues);
     }
 
     #[test]

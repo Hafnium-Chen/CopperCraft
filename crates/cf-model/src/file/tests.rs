@@ -61,7 +61,7 @@ fn sample() -> Project {
                 sch::Item { id: Id(100 + id.0), origin: None, kind: sch::Kind::Wire { points: vec![pt(0, 0), pt(mil(100.0), 0)] } },
                 sch::Item { id: Id(200 + id.0), origin: None, kind: sch::Kind::Junction { at: pt(-5, 7) } },
                 sch::Item { id: Id(300 + id.0), origin: None, kind: sch::Kind::SignalHarness { points: vec![pt(0, 0), pt(mil(500.0), 0)], name: "SPI0".into() } },
-                sch::Item { id: Id(400 + id.0), origin: None, kind: sch::Kind::HarnessConnector(sch::HarnessConnector { at: pt(0, 0), size: pt(mil(1000.0), mil(600.0)), type_name: "SPI".into(), side: sch::Side::Right, entries: vec![sch::HarnessEntry { name: "SCK".into(), offset: mil(200.0) }] }) },
+                sch::Item { id: Id(400 + id.0), origin: None, kind: sch::Kind::HarnessConnector(sch::HarnessConnector { at: pt(0, 0), size: pt(mil(1000.0), mil(600.0)), type_name: "SPI".into(), side: sch::Side::Right, entries: vec![sch::HarnessEntry { name: "SCK".into(), offset: mil(200.0) }], exit: None }) },
             ],
             params: vec![],
             template: if name == "Power" { "Compact".into() } else { String::new() },

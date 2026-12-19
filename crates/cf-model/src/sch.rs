@@ -65,6 +65,10 @@ pub struct HarnessConnector {
     /// The side the signal harness leaves from; the entries sit on the opposite side.
     pub side: Side,
     pub entries: Vec<HarnessEntry>,
+    /// Where the harness leaves the exit edge: the distance from its top (left/right exits) or
+    /// its left end (top/bottom exits). None is the middle of the edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

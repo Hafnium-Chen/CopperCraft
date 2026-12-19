@@ -238,7 +238,6 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     }
     // Harness objects live in /FileHeader in old files and in /Additional in new ones.
     let extra = d.additional.as_ref().map(|a| a.records.get(1..).unwrap_or(&[])).unwrap_or(&[]);
-    let mut found = 0;
     for (n, recs) in [objs, extra].into_iter().enumerate() {
         for (i, kind, ty) in harnesses(recs) {
             if let Some((name, signals)) = ty
@@ -247,11 +246,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                 project.harness_types.push(HarnessType { name, signals });
             }
             sh.items.push(Item { id: id(project), origin: origin(file, if n == 0 { "FileHeader" } else { "Additional" }, i), kind });
-            found += 1;
         }
-    }
-    if found > 0 {
-        warnings.push(format!("{file}: {found} signal harness objects imported; their record fields follow the Altium file format but have not been checked against a real Altium file, so check them on screen"));
     }
     if skipped > 0 {
         warnings.push(format!("{file}: {skipped} objects of kinds Coppercraft does not draw yet (images) were left out"));
@@ -278,7 +273,7 @@ fn harnesses(objs: &[Record]) -> Vec<(usize, Kind, Option<(String, Vec<String>)>
                 let type_name = kids(i, T::HarnessType).map(|k| text(k, "TEXT")).next().unwrap_or_default();
                 let signals = entries.iter().map(|e| e.name.clone()).collect();
                 let size = pt(c(r, "XSIZE"), c(r, "YSIZE"));
-                out.push((i, Kind::HarnessConnector(HarnessConnector { at: at(r), size, type_name: type_name.clone(), side, entries }), Some((type_name, signals))));
+                out.push((i, Kind::HarnessConnector(HarnessConnector { at: at(r), size, type_name: type_name.clone(), side, entries, exit: Some(c(r, "PRIMARYCONNECTIONPOSITION")) }), Some((type_name, signals))));
             }
             Some(T::SignalHarness) => {
                 let name = kids(i, T::HarnessType).map(|k| text(k, "TEXT")).next().unwrap_or_default();
