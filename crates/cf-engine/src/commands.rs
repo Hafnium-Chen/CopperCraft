@@ -58,6 +58,7 @@ macro_rules! cmd {
 }
 
 mod altium;
+mod backanno;
 mod board;
 mod check;
 mod design;
@@ -79,6 +80,7 @@ mod recover;
 mod history;
 mod save_as;
 mod pcb_route;
+mod pdf;
 mod sch_route;
 mod rules;
 mod harness;
@@ -92,6 +94,7 @@ pub fn all() -> Vec<&'static Command> {
         &SCH_SHEET_ADD, &SCH_WIRE, &SCH_NET_LABEL, &SCH_POWER, &SCH_JUNCTION, &SCH_SET_PARAM, &SCH_ANNOTATE, &PCB_BOARD_ADD, &PCB_TRACK, &PCB_VIA, &PCB_MOVE_COMPONENT, &INSPECT_LIST,
     ];
     v.extend(altium::all());
+    v.extend(backanno::all());
     v.extend(design::all());
     v.extend(docs::all());
     v.extend(board::all());
@@ -110,6 +113,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(side::all());
     v.extend(rules::all());
     v.extend(pcb_route::all());
+    v.extend(pdf::all());
     v.extend(pour::all());
     v.extend(vcs::all());
     v.extend(recover::all());

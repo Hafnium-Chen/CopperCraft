@@ -116,7 +116,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    fills at once (thermal spokes to GND pads); after moving copper run `pcb.pour.repour {"board": 0}` (pcb.drc lists `stale_pours`).
 10. **Check.** `pcb.drc {"board": 0}` must return `count: 0`. Besides clearance and widths it reports
     `component_clearance` (courtyards of two parts on the same side overlap; ComponentClearance rule, default gap 0),
-    `silk_to_solder_mask` (silkscreen on a pad's mask opening; SilkToSolderMaskClearance rule) and `keep_out`.
+    `silk_to_solder_mask` (silkscreen on a pad's mask opening; SilkToSolderMaskClearance rule), `keep_out` and
+    `component_off_board` (a courtyard outside or overhanging the outline; edge connectors whose footprint marks the
+    board edge with a Mechanical 14 line, like the starter USB-C, may overhang).
     `export.gerbers` also clears silk off exposed copper the way a fab would and lists each spot in `warnings`. Look at `screenshot {"doc": "board:0"}` and
     `screenshot {"doc": "sheet:0"}`. Fix and re-run until clean. Before ordering run `design.check {"board": 0}`:
     `ready: true` means outline, ERC, DRC, routing, MPNs, annotation, schematic sync, placement and keepouts all pass;
@@ -222,6 +224,7 @@ Then save and make fab files:
 - Multi-sheet designs: put a `sch.place.port {sheet, at, name, io}` on the child sheet for each signal that leaves it, wire the port, then `sch.place.sheet_symbol {sheet, at, child_sheet}` on the parent. The symbol gets one entry per port; wire the entries on the parent. Entries join the child's port of the same name. `sch.place.sheet_entry` adds one by hand.
 - Net names, strongest first: net label, power port, port, sheet entry. The fallback is `Net<Designator>_<pin>`. Two different labels on one net is reported as an ERC warning.
 - `sch.set_net_scope {scope}`: Automatic (default: global without sheet symbols, hierarchical with them), Global (labels and ports join by name on every sheet) or Hierarchical (labels stay on their sheet). Power ports are always global.
+- Signal harnesses (one thick line that carries a named group of signals, such as SPI): define the group with `sch.harness.type {name, signals}`, then `sch.place.harness_connector {sheet, at, type, side, entries?}` on each end. The result has `exit` (where the harness leaves the box) and `entry_points`. Draw `sch.place.signal_harness {sheet, points, name?}` starting and ending exactly on the two `exit` points. A wire or net label on an entry joins the same-named entry on every connector reached by the same harness. Carry a harness over a sheet boundary with a port or sheet entry named after the harness (or a net label of that name in flat designs). `sch.place.harness_entry {sheet, id, name}` adds one entry to a connector (the box grows); `sch.set_property` edits type, side, size and renames entries (`rename_entry` as `[from, to]`). `sch.erc` reports `harness_entry_unmatched`, `harness_type_mismatch` and `harness_dangling`, each with the fix. KiCad export skips harnesses.
 - Buses: `sch.place.bus {points}`, `sch.place.bus_entry {at, dir}`, and label the bus `D[0..7]` (means D0 to D7). Wire labels `D0`..`D7` join the matching bus members, also across sheets through same-named bus ports and entries.
 - `sch.place.text`, `sch.place.directive {name, value}` (stored as text `#name=value`, documentation only for now), and `sch.set_property {sheet, id, name, value}` for generic edits (the error lists what each item type accepts).
 - `sch.set_param` with `MPN`, `Manufacturer` or `Value` (any case) reaches the BOM.
@@ -250,3 +253,9 @@ Then save and make fab files:
 ## Multi-unit parts (schematic)
 
 A part with several units (library id `OPAMP-DUAL-SOIC8`, a dual op-amp) is placed one unit at a time with `sch.place.part`. Without `unit`, the next unit that is not on a sheet yet goes down, so placing it twice with designator `U?` gives U?A and U?B. `sch.tools.annotate` numbers the units of one part together (U1A, U1B). Pins keep the package's numbers (`U1.1`, `U1.7`), the netlist and board see one part, and ERC warns `missing_unit` when a unit is not placed. Renaming one unit's designator renames them all.
+
+## Text overlap and placement helpers
+
+- `sch.labels.tidy {sheet?, designators?}` resets designator and value text to the clearest spot (clear of other text, part bodies and wires). New and moved parts tidy their own text automatically. Power-port and net-label text is not moved by it; the ERC warning `overlapping_text` reports every text that sits on another text, a part body or a wire, with the fix.
+- A multi-unit part is one BOM line per package (U1A and U1B count once).
+- PCB: `edit.align` (left, right, top, bottom, hcenter, vcenter, distribute_h, distribute_v), `pcb.lock` / `pcb.unlock` (locked parts refuse move, drag, align and rotate with the fix), and `pcb.arrange.within_rectangle {designators?, x, y, width, height, gap?}` (Tools > Component Placement > Arrange Within Rectangle; locked parts are skipped).

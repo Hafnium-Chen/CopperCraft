@@ -338,7 +338,7 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         Ok(json!({"count": found.len(), "violations": found, "stale_pours": stale, "warnings": warnings}))
     });
 
-cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .ccoutjob or Altium .OutJob file; default: Gerbers, drill and job file zipped, plus BOM and pick-and-place) for a board into `dir`. `only` runs one container or output by name. A relative path is taken from the project's folder.", edits: false,
+cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .ccoutjob or Altium .OutJob file; default: Gerbers, drill, job file, readme and fab drawing PDF zipped; BOM, pick-and-place and assembly drawing PDF; schematic PDF) for a board into `dir`. `only` runs one container or output by name. A relative path is taken from the project's folder.", edits: false,
     example: json!({"board": 0, "dir": "Project Outputs"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -347,15 +347,9 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
         let base = s.path.as_deref().map(project_dir);
         let rel = |p: &std::path::Path| match (&base, p.is_relative()) { (Some(b), true) => b.join(p), _ => p.to_path_buf() };
         let mut warnings = vec![];
-        // Output files are named after the project; an unnamed one takes its file's name.
-        let named;
-        let project = match output_name(s) {
-            n if n == s.project.name => &s.project,
-            n => {
-                named = cf_model::Project { name: n, ..s.project.clone() };
-                &named
-            }
-        };
+        // Output files are named after the project (an unnamed one takes its file's name), and
+        // PDF title blocks show the revision from version control.
+        let project = &super::pdf::document_project(s);
         let job = match &a.job {
             None => cf_outjob::OutJob::default_fab(&project.name),
             Some(p) => {
@@ -377,7 +371,7 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
 
 /// The name output files carry: the project's, unless it is still "Untitled", then the saved
 /// file's (or folder's) name, then the first board's.
-fn output_name(s: &crate::Session) -> String {
+pub(super) fn output_name(s: &crate::Session) -> String {
     let n = s.project.name.trim();
     if !n.is_empty() && !n.eq_ignore_ascii_case("untitled") {
         return n.to_string();
@@ -388,7 +382,7 @@ fn output_name(s: &crate::Session) -> String {
 }
 
 /// The folder a project lives in: the path itself when it was opened as a folder, else the file's folder.
-fn project_dir(p: &std::path::Path) -> std::path::PathBuf {
+pub(super) fn project_dir(p: &std::path::Path) -> std::path::PathBuf {
     if p.is_dir() { p.to_path_buf() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() }
 }
 

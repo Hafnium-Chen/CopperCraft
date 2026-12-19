@@ -500,14 +500,14 @@ cmd!(PCB_UNLOCK, "pcb.unlock", "Unlock Components", "Unlock board parts (`design
     example: json!({"designators": ["J1"]}),
     run: |s, v| set_lock(s, v, false, "pcb.unlock"));
 
-cmd!(PCB_ARRANGE_RECTANGLE, "pcb.arrange.within_rectangle", "Arrange Within Rectangle", "Tools > Component Placement > Arrange Within Rectangle: pack parts (`designators`, or the selection) into rows inside a rectangle (`x`, `y` is the bottom left corner, `width`, `height`), largest first, with `gap` between them (default 1mm). With no rectangle, the area the parts cover now is used. Locked parts stay put and are skipped. Refuses when the parts do not fit.", edits: true,
+cmd!(PCB_ARRANGE_RECTANGLE, "pcb.arrange.within_rectangle", "Arrange Within Rectangle", "Tools > Component Placement > Arrange Within Rectangle: pack parts (`designators`, or the selection) into rows inside a rectangle (`x`, `y` is the bottom left corner, `width`, `height`), largest first, with `gap` between them (default 2mm, room for the designators). With no rectangle, the area the parts cover now is used. Locked parts stay put and are skipped. Refuses when the parts do not fit.", edits: true,
     example: json!({"designators": ["R1", "R2", "C1"], "x": "10mm", "y": "10mm", "width": "30mm", "height": "20mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, designators: Option<Vec<String>>, x: Option<crate::commands::Len>, y: Option<crate::commands::Len>, width: Option<crate::commands::Len>, height: Option<crate::commands::Len>, gap: Option<crate::commands::Len> }
         let a: A = params("pcb.arrange.within_rectangle", v)?;
         let sels = parts(s, a.board, &a.designators)?;
-        let gap = a.gap.map_or(1_000_000, |g| g.0);
+        let gap = a.gap.map_or(2_000_000, |g| g.0);
         let mut boxes: Vec<(Sel, Rect)> = vec![];
         let mut skipped = vec![];
         for sel in sels {
