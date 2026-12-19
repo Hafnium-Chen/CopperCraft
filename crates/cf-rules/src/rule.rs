@@ -1,0 +1,243 @@
+//! One rule: its ordered `KEY=VALUE` properties are the source of truth, so a rule read from a
+//! file is written back exactly. Typed accessors read from and write into those properties.
+
+use std::sync::OnceLock;
+
+use crate::kind::RuleKind;
+use crate::query::{ObjectInfo, Query};
+use crate::values::RuleValues;
+
+/// A design rule.
+#[derive(Debug, Clone)]
+pub struct Rule {
+    props: Vec<(String, String)>,
+    compiled: OnceLock<(Query, Query)>,
+}
+
+impl PartialEq for Rule {
+    fn eq(&self, other: &Rule) -> bool {
+        self.props == other.props
+    }
+}
+
+/// Keys every rule carries, in the order Altium writes them.
+pub const COMMON_KEYS: &[&str] = &[
+    "SELECTION",
+    "LAYER",
+    "LOCKED",
+    "POLYGONOUTLINE",
+    "USERROUTED",
+    "UNIONINDEX",
+    "RULEKIND",
+    "NETSCOPE",
+    "LAYERKIND",
+    "SCOPE1EXPRESSION",
+    "SCOPE2EXPRESSION",
+    "NAME",
+    "ENABLED",
+    "PRIORITY",
+    "COMMENT",
+    "UNIQUEID",
+    "DEFINEDBYLOGICALDOCUMENT",
+];
+
+/// Altium booleans are `TRUE` / `FALSE`.
+pub fn parse_bool(s: &str) -> Option<bool> {
+    match s.trim().to_ascii_uppercase().as_str() {
+        "TRUE" | "T" | "1" => Some(true),
+        "FALSE" | "F" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+pub fn fmt_bool(b: bool) -> &'static str {
+    if b { "TRUE" } else { "FALSE" }
+}
+
+impl Rule {
+    /// A new rule with Altium's common keys and scopes `All`.
+    pub fn new(kind: RuleKind, name: &str, priority: i64) -> Rule {
+        let binary = kind.is_binary();
+        let pairs: Vec<(String, String)> = COMMON_KEYS
+            .iter()
+            .map(|k| {
+                let v = match *k {
+                    "SELECTION" | "LOCKED" | "POLYGONOUTLINE" | "DEFINEDBYLOGICALDOCUMENT" => "FALSE".to_string(),
+                    "USERROUTED" => "TRUE".to_string(),
+                    "LAYER" => "UNKNOWN".to_string(),
+                    "UNIONINDEX" => "0".to_string(),
+                    "RULEKIND" => kind.name().to_string(),
+                    "NETSCOPE" => "DifferentNets".to_string(),
+                    "LAYERKIND" => "SameLayer".to_string(),
+                    "SCOPE1EXPRESSION" => "All".to_string(),
+                    "SCOPE2EXPRESSION" => if binary { "All" } else { "" }.to_string(),
+                    "NAME" => name.to_string(),
+                    "ENABLED" => "TRUE".to_string(),
+                    "PRIORITY" => priority.to_string(),
+                    "UNIQUEID" => new_unique_id(name, priority),
+                    _ => String::new(),
+                };
+                ((*k).to_string(), v)
+            })
+            .collect();
+        Rule::from_props(&pairs)
+    }
+
+    /// From the ordered pairs of a `.RUL` line or a PcbDoc Rules6 record.
+    pub fn from_props(pairs: &[(String, String)]) -> Rule {
+        Rule { props: pairs.to_vec(), compiled: OnceLock::new() }
+    }
+
+    /// The pairs, in order, exactly as read plus any edits.
+    pub fn props(&self) -> &[(String, String)] {
+        &self.props
+    }
+
+    pub fn to_props(&self) -> Vec<(String, String)> {
+        self.props.clone()
+    }
+
+    /// Value of `key` (case-insensitive). Prefers the `%UTF8%KEY` variant when present.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        let utf = format!("%UTF8%{key}");
+        self.props
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&utf))
+            .or_else(|| self.props.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Set `key`, in place if it exists (and its `%UTF8%` twin), else appended.
+    pub fn set(&mut self, key: &str, value: impl Into<String>) {
+        let value = value.into();
+        let utf = format!("%UTF8%{key}");
+        let mut found = false;
+        for (k, v) in &mut self.props {
+            if k.eq_ignore_ascii_case(key) || k.eq_ignore_ascii_case(&utf) {
+                *v = value.clone();
+                found = true;
+            }
+        }
+        if !found {
+            self.props.push((key.to_string(), value));
+        }
+        self.compiled = OnceLock::new();
+    }
+
+    pub fn remove(&mut self, key: &str) {
+        self.props.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
+        self.compiled = OnceLock::new();
+    }
+
+    pub fn kind(&self) -> RuleKind {
+        RuleKind::parse(self.get("RULEKIND").unwrap_or(""))
+    }
+
+    pub fn name(&self) -> &str {
+        self.get("NAME").unwrap_or("")
+    }
+
+    pub fn set_name(&mut self, v: &str) {
+        self.set("NAME", v);
+    }
+
+    /// Missing `ENABLED` counts as enabled.
+    pub fn enabled(&self) -> bool {
+        self.get("ENABLED").and_then(parse_bool).unwrap_or(true)
+    }
+
+    pub fn set_enabled(&mut self, v: bool) {
+        self.set("ENABLED", fmt_bool(v));
+    }
+
+    /// 1 is the highest priority. Missing or bad values sort last.
+    pub fn priority(&self) -> i64 {
+        self.get("PRIORITY").and_then(|s| s.trim().parse().ok()).unwrap_or(i64::MAX)
+    }
+
+    pub fn set_priority(&mut self, v: i64) {
+        self.set("PRIORITY", v.to_string());
+    }
+
+    pub fn comment(&self) -> &str {
+        self.get("COMMENT").unwrap_or("")
+    }
+
+    pub fn set_comment(&mut self, v: &str) {
+        self.set("COMMENT", v);
+    }
+
+    pub fn unique_id(&self) -> &str {
+        self.get("UNIQUEID").unwrap_or("")
+    }
+
+    pub fn set_unique_id(&mut self, v: &str) {
+        self.set("UNIQUEID", v);
+    }
+
+    pub fn scope1(&self) -> &str {
+        self.get("SCOPE1EXPRESSION").unwrap_or("")
+    }
+
+    pub fn set_scope1(&mut self, v: &str) {
+        self.set("SCOPE1EXPRESSION", v);
+    }
+
+    /// Second object scope; only meaningful for binary rules.
+    pub fn scope2(&self) -> &str {
+        self.get("SCOPE2EXPRESSION").unwrap_or("")
+    }
+
+    pub fn set_scope2(&mut self, v: &str) {
+        self.set("SCOPE2EXPRESSION", v);
+    }
+
+    /// Typed values for this rule's kind.
+    pub fn values(&self) -> RuleValues {
+        RuleValues::read(self)
+    }
+
+    /// Write typed values. Keys whose current text already means the same value are untouched.
+    pub fn set_values(&mut self, v: &RuleValues) {
+        v.write(self);
+    }
+
+    /// Compiled scopes (parsed once, reset by any edit).
+    pub fn queries(&self) -> &(Query, Query) {
+        self.compiled.get_or_init(|| (Query::parse_lenient(self.scope1()), Query::parse_lenient(self.scope2())))
+    }
+
+    /// Warnings from parsing the scopes (unsupported functions, syntax errors).
+    pub fn warnings(&self) -> Vec<String> {
+        let (a, b) = self.queries();
+        a.warnings.iter().chain(&b.warnings).map(|w| format!("rule {:?}: {w}", self.name())).collect()
+    }
+
+    /// Does the rule apply? Unary rules test `a` against scope 1. Binary rules test both
+    /// orders; with no `b`, either scope matching `a` counts.
+    pub fn applies(&self, a: &dyn ObjectInfo, b: Option<&dyn ObjectInfo>) -> bool {
+        let (s1, s2) = self.queries();
+        if !self.kind().is_binary() {
+            return s1.matches(a);
+        }
+        match b {
+            Some(b) => (s1.matches(a) && s2.matches(b)) || (s1.matches(b) && s2.matches(a)),
+            None => s1.matches(a) || s2.matches(a),
+        }
+    }
+}
+
+/// An 8 letter id in Altium's style, derived from name and priority (deterministic).
+fn new_unique_id(name: &str, priority: i64) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in name.bytes().chain(priority.to_le_bytes()) {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    (0..8)
+        .map(|i| {
+            let c = ((h >> (i * 5)) & 31) as u8 % 26;
+            (b'A' + c) as char
+        })
+        .collect()
+}

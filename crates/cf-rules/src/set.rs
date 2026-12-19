@@ -1,0 +1,281 @@
+//! A rule set: priority resolution and Altium's defaults for a new PCB.
+
+use crate::kind::RuleKind;
+use crate::query::ObjectInfo;
+use crate::rul::RulFile;
+use crate::rule::Rule;
+use crate::units::Length;
+use crate::values::*;
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RuleSet {
+    pub rules: Vec<Rule>,
+}
+
+impl RuleSet {
+    pub fn new(rules: Vec<Rule>) -> RuleSet {
+        RuleSet { rules }
+    }
+
+    /// From PcbDoc Rules6 records (each given as its ordered pairs).
+    pub fn from_records<'a>(records: impl IntoIterator<Item = &'a [(String, String)]>) -> RuleSet {
+        RuleSet { rules: records.into_iter().map(Rule::from_props).collect() }
+    }
+
+    pub fn from_rul(f: &RulFile) -> RuleSet {
+        RuleSet { rules: f.rules().cloned().collect() }
+    }
+
+    pub fn to_rul(&self) -> RulFile {
+        RulFile::from_rules(self.rules.iter().cloned())
+    }
+
+    /// Enabled rules of `kind`, highest priority (lowest number) first; ties keep file order.
+    pub fn of_kind(&self, kind: &RuleKind) -> Vec<&Rule> {
+        let mut v: Vec<&Rule> = self.rules.iter().filter(|r| r.enabled() && &r.kind() == kind).collect();
+        v.sort_by_key(|r| r.priority());
+        v
+    }
+
+    /// The rule Altium would apply: the highest priority enabled rule of `kind` whose scopes
+    /// match (both orders for binary rules).
+    pub fn applicable(&self, kind: &RuleKind, a: &dyn ObjectInfo, b: Option<&dyn ObjectInfo>) -> Option<&Rule> {
+        self.of_kind(kind).into_iter().find(|r| r.applies(a, b))
+    }
+
+    /// Every matching enabled rule of `kind`, highest priority first.
+    pub fn all_applicable(&self, kind: &RuleKind, a: &dyn ObjectInfo, b: Option<&dyn ObjectInfo>) -> Vec<&Rule> {
+        self.of_kind(kind).into_iter().filter(|r| r.applies(a, b)).collect()
+    }
+
+    /// Scope warnings across all rules (unsupported functions, syntax errors).
+    pub fn warnings(&self) -> Vec<String> {
+        self.rules.iter().flat_map(Rule::warnings).collect()
+    }
+
+    /// Altium's default rules for a new PCB document.
+    pub fn altium_defaults() -> RuleSet {
+        let mil = Length::mil;
+        let mut rules = Vec::new();
+        let mut add = |kind: RuleKind, name: &str, priority: i64, scope1: &str, values: Option<RuleValues>| {
+            let mut r = Rule::new(kind, name, priority);
+            r.set_scope1(scope1);
+            if let Some(v) = values {
+                r.set_values(&v);
+            }
+            rules.push(r);
+        };
+        add(
+            RuleKind::Clearance,
+            "Clearance",
+            1,
+            "All",
+            Some(RuleValues::Clearance(Clearance { gap: Some(mil(10)), generic_clearance: Some(mil(10)), ..Default::default() })),
+        );
+        add(RuleKind::ShortCircuit, "ShortCircuit", 1, "All", Some(RuleValues::ShortCircuit(ShortCircuit { allowed: Some(false) })));
+        add(RuleKind::UnRoutedNet, "UnRoutedNet", 1, "All", None);
+        add(RuleKind::ModifiedPolygon, "UnpouredPolygon", 1, "All", None);
+        add(
+            RuleKind::Width,
+            "Width",
+            1,
+            "All",
+            Some(RuleValues::Width(Width {
+                limits: WidthLimits {
+                    min: Some(mil(10)),
+                    max: Some(mil(10)),
+                    preferred: Some(mil(10)),
+                    min_impedance: Some(50.0),
+                    max_impedance: Some(50.0),
+                    preferred_impedance: Some(50.0),
+                },
+                layers: vec![
+                    ("TOPLAYER".into(), LayerWidths { min: Some(mil(10)), preferred: Some(mil(10)), max: Some(mil(10)) }),
+                    ("BOTTOMLAYER".into(), LayerWidths { min: Some(mil(10)), preferred: Some(mil(10)), max: Some(mil(10)) }),
+                ],
+            })),
+        );
+        add(RuleKind::RoutingTopology, "RoutingTopology", 1, "All", Some(RuleValues::RoutingTopology(RoutingTopology { topology: Some(Topology::Shortest) })));
+        add(RuleKind::RoutingPriority, "RoutingPriority", 1, "All", Some(RuleValues::RoutingPriority(RoutingPriority { priority: Some(0) })));
+        add(
+            RuleKind::RoutingLayers,
+            "RoutingLayers",
+            1,
+            "All",
+            Some(RuleValues::RoutingLayers(RoutingLayers { layers: vec![("TOP LAYER".into(), true), ("BOTTOM LAYER".into(), true)] })),
+        );
+        add(
+            RuleKind::RoutingCorners,
+            "RoutingCorners",
+            1,
+            "All",
+            Some(RuleValues::RoutingCorners(RoutingCorners { style: Some(CornerStyle::Deg45), min_setback: Some(mil(100)), max_setback: Some(mil(100)) })),
+        );
+        add(
+            RuleKind::RoutingVias,
+            "RoutingVias",
+            1,
+            "All",
+            Some(RuleValues::RoutingVias(RoutingVias {
+                style: Some(ViaStyle::ThroughHole),
+                width: Some(mil(50)),
+                min_width: Some(mil(50)),
+                max_width: Some(mil(50)),
+                hole: Some(mil(28)),
+                min_hole: Some(mil(28)),
+                max_hole: Some(mil(28)),
+            })),
+        );
+        for (i, (name, scope)) in [
+            ("Fanout_BGA", "IsBGA"),
+            ("Fanout_LCC", "IsLCC"),
+            ("Fanout_SOIC", "IsSOIC"),
+            ("Fanout_Small", "(CompPinCount < 5)"),
+            ("Fanout_Default", "All"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            add(
+                RuleKind::FanoutControl,
+                name,
+                i as i64 + 1,
+                scope,
+                Some(RuleValues::FanoutControl(FanoutControl {
+                    style: Some("Auto".into()),
+                    direction: Some("Alternating".into()),
+                    bga_direction: Some("Out".into()),
+                    bga_via_mode: Some("Centered".into()),
+                    via_grid: Some(mil(1)),
+                })),
+            );
+        }
+        add(
+            RuleKind::DiffPairsRouting,
+            "DiffPairsRouting",
+            1,
+            "All",
+            Some(RuleValues::DiffPairsRouting(DiffPairsRouting {
+                gaps: DiffPairGaps { min_gap: Some(mil(10)), max_gap: Some(mil(10)), preferred_gap: Some(mil(10)), max_uncoupled_length: Some(mil(500)) },
+                layers: vec![
+                    ("TOPLAYER".into(), LayerWidths { min: Some(mil(10)), preferred: Some(mil(10)), max: Some(mil(10)) }),
+                    ("BOTTOMLAYER".into(), LayerWidths { min: Some(mil(10)), preferred: Some(mil(10)), max: Some(mil(10)) }),
+                ],
+            })),
+        );
+        add(RuleKind::SolderMaskExpansion, "SolderMaskExpansion", 1, "All", Some(RuleValues::SolderMaskExpansion(Expansion { expansion: Some(mil(4)) })));
+        add(RuleKind::PasteMaskExpansion, "PasteMaskExpansion", 1, "All", Some(RuleValues::PasteMaskExpansion(Expansion { expansion: Some(mil(0)) })));
+        add(
+            RuleKind::PlaneConnect,
+            "PlaneConnect",
+            1,
+            "All",
+            Some(RuleValues::PlaneConnect(PlaneConnect {
+                style: Some(ConnectStyle::Relief),
+                expansion: Some(mil(20)),
+                entries: Some(4),
+                conductor_width: Some(mil(10)),
+                air_gap: Some(mil(10)),
+            })),
+        );
+        add(RuleKind::PlaneClearance, "PlaneClearance", 1, "All", Some(RuleValues::PlaneClearance(PlaneClearance { clearance: Some(mil(20)) })));
+        add(
+            RuleKind::PolygonConnect,
+            "PolygonConnect",
+            1,
+            "All",
+            Some(RuleValues::PolygonConnect(PolygonConnect {
+                style: Some(ConnectStyle::Relief),
+                conductor_width: Some(mil(10)),
+                entries: Some(4),
+                angle: Some(90.0),
+                air_gap: Some(mil(10)),
+            })),
+        );
+        let testpoint = || {
+            Some(RuleValues::Testpoint(Testpoint {
+                side: None,
+                under_component: Some(true),
+                min_size: Some(mil(40)),
+                max_size: Some(mil(100)),
+                preferred_size: Some(mil(40)),
+                min_hole: Some(mil(0)),
+                max_hole: Some(mil(40)),
+                preferred_hole: Some(mil(0)),
+                grid: Some(mil(1)),
+                use_grid: Some(false),
+                grid_tolerance: Some(mil(0)),
+                allow_top: Some(true),
+                allow_bottom: Some(true),
+            }))
+        };
+        add(RuleKind::FabricationTestpoint, "FabricationTestpoint", 1, "All", testpoint());
+        add(
+            RuleKind::FabricationTestPointUsage,
+            "FabricationTestPointUsage",
+            1,
+            "All",
+            Some(RuleValues::TestPointUsage(TestPointUsage { valid: Some("DontCare".into()), allow_multiple: Some(false) })),
+        );
+        add(RuleKind::AssemblyTestpoint, "AssemblyTestpoint", 1, "All", testpoint());
+        add(
+            RuleKind::AssemblyTestPointUsage,
+            "AssemblyTestPointUsage",
+            1,
+            "All",
+            Some(RuleValues::TestPointUsage(TestPointUsage { valid: Some("DontCare".into()), allow_multiple: Some(false) })),
+        );
+        add(
+            RuleKind::HoleSize,
+            "HoleSize",
+            1,
+            "All",
+            Some(RuleValues::HoleSize(HoleSize { absolute: Some(true), min: Some(mil(1)), max: Some(mil(100)), min_percent: Some(20.0), max_percent: Some(80.0) })),
+        );
+        add(RuleKind::LayerPairs, "LayerPairs", 1, "All", Some(RuleValues::LayerPairs(LayerPairs { enforce: Some(true) })));
+        add(
+            RuleKind::HoleToHoleClearance,
+            "HoleToHoleClearance",
+            1,
+            "All",
+            Some(RuleValues::HoleToHoleClearance(HoleToHoleClearance { gap: Some(mil(10)), allow_stacked_microvias: Some(true) })),
+        );
+        add(
+            RuleKind::MinimumSolderMaskSliver,
+            "MinimumSolderMaskSliver",
+            1,
+            "All",
+            Some(RuleValues::MinimumSolderMaskSliver(MinimumSolderMaskSliver { minimum: Some(mil(10)) })),
+        );
+        add(
+            RuleKind::SilkToSolderMaskClearance,
+            "SilkToSolderMaskClearance",
+            1,
+            "IsPad",
+            Some(RuleValues::SilkToSolderMaskClearance(SilkToSolderMaskClearance { gap: Some(mil(10)), to_exposed_copper: Some(true) })),
+        );
+        add(RuleKind::SilkToSilkClearance, "SilkToSilkClearance", 1, "All", Some(RuleValues::SilkToSilkClearance(SilkToSilkClearance { gap: Some(mil(10)) })));
+        add(RuleKind::NetAntennae, "NetAntennae", 1, "All", Some(RuleValues::NetAntennae(NetAntennae { tolerance: Some(mil(0)) })));
+        add(RuleKind::SilkToBoardRegionClearance, "SilkToBoardRegionClearance", 1, "All", None);
+        add(
+            RuleKind::ComponentClearance,
+            "ComponentClearance",
+            1,
+            "All",
+            Some(RuleValues::ComponentClearance(ComponentClearance {
+                gap: Some(mil(10)),
+                vertical_gap: Some(mil(10)),
+                check_mode: Some("FullCheck".into()),
+                show_distances: Some(false),
+            })),
+        );
+        add(
+            RuleKind::Height,
+            "Height",
+            1,
+            "All",
+            Some(RuleValues::Height(Height { min: Some(mil(0)), max: Some(mil(1000)), preferred: Some(mil(500)) })),
+        );
+        RuleSet { rules }
+    }
+}

@@ -1,0 +1,14 @@
+[package]
+name = "cf-rules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Altium-compatible PCB design rules: model, .RUL files, scope queries and priority resolution"
+
+[dependencies]
+
+[dev-dependencies]
+cf-altium = { path = "../cf-altium" }
+
+[lints]
+workspace = true
