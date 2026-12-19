@@ -87,6 +87,8 @@ pub(in crate::shell) struct PeState {
     cells: std::collections::HashMap<String, String>,
     /// The Footprint Wizard, while it is open.
     pub wizard: Option<Wizard>,
+    /// The pasted pin table of Symbol From Pins, while its window is open.
+    pub pin_table: Option<String>,
 }
 
 /// The Footprint Wizard's form: a package kind and its datasheet numbers as typed.
@@ -143,6 +145,7 @@ impl Default for PeState {
             pitch: "2.54".into(),
             cells: Default::default(),
             wizard: None,
+            pin_table: None,
         }
     }
 }
@@ -256,6 +259,11 @@ impl Shell {
             self.pn.pe.count = n.into();
             return true;
         }
+        // Symbol From Pins: `part.pins.text:1,OUT,out|2,IN,in` (| for a new line).
+        if let Some(t) = command.strip_prefix("part.pins.text:") {
+            self.pn.pe.pin_table = Some(t.replace('|', "\n"));
+            return true;
+        }
         // The Footprint Wizard: `part.wizard`, `part.wizard:qfn`, `part.wizard.set:pins=32`, `part.wizard.generate`.
         if let Some(k) = command.strip_prefix("part.wizard:") {
             self.pn.pe.wizard = Some(Wizard::new(k));
@@ -300,6 +308,17 @@ impl Shell {
             "app.save" | "app.save_as" | "part.save" => drop(self.pe_run("part.save", json!({}))),
             "part.courtyard.fit" => drop(self.pe_run("part.courtyard.fit", json!({}))),
             "part.wizard" => self.pn.pe.wizard = Some(Wizard::new("soic")),
+            "part.pins" => self.pn.pe.pin_table = Some(String::new()),
+            "part.pins.apply" => {
+                if let Some(t) = self.pn.pe.pin_table.clone()
+                    && self.pe_run("part.symbol.from_pins", json!({"table": t})).is_some()
+                {
+                    self.pn.pe.pin_table = None;
+                    if let Some(d) = self.docs.get_mut(self.active) {
+                        d.fit = Some(super::super::Fit::Objects);
+                    }
+                }
+            }
             "part.wizard.generate" => {
                 if let Some(w) = &self.pn.pe.wizard {
                     let params = json!({"kind": w.kind, "dims": w.dims()});
@@ -453,7 +472,9 @@ impl Shell {
             for pin in &part.symbol.pins {
                 // The number above the middle of the pin line, and a mark on the electrical end.
                 let mid = xf.p(Point { x: (pin.at.x + pin.hot().x) / 2, y: (pin.at.y + pin.hot().y) / 2 });
-                p.text(mid - vec2(0.0, 2.0), Align2::CENTER_BOTTOM, &pin.number, FontId::proportional(xf.len(40 * MIL).max(9.0)), Color32::from_gray(0x20));
+                // Beside the line for top and bottom pins, above it for left and right ones.
+                let (off, align) = if (pin.angle - 90.0).abs() % 180.0 < 1.0 { (vec2(4.0, 0.0), Align2::LEFT_CENTER) } else { (vec2(0.0, -2.0), Align2::CENTER_BOTTOM) };
+                p.text(mid + off, align, &pin.number, FontId::proportional(xf.len(40 * MIL).max(9.0)), Color32::from_gray(0x20));
                 let h = xf.p(pin.hot());
                 p.circle_stroke(h, 3.0, Stroke::new(1.0, Color32::from_rgb(0x00, 0x60, 0xC0)));
                 if sel == Some(PeSel::Pin(pin.number.clone())) {
@@ -512,10 +533,47 @@ impl Shell {
             self.pe_preview(&p, &xf, symbol, snap(h, if symbol { 50 * MIL } else { 50_000 }));
         }
         self.pe_toolbar(ui, rect, symbol, &part);
-        if !symbol {
+        if symbol {
+            self.pe_pin_table(ui.ctx(), rect);
+        } else {
             self.pe_wizard(ui.ctx(), rect);
         }
         true
+    }
+
+    /// The Symbol From Pins window: paste a datasheet pin table, see the box symbol, apply it.
+    fn pe_pin_table(&mut self, ctx: &egui::Context, canvas: egui::Rect) {
+        let Some(text) = self.pn.pe.pin_table.as_mut() else { return };
+        let (mut open, mut apply) = (true, false);
+        let made = cf_parts::pintable::parse_table(text).and_then(|rows| cf_parts::pintable::symbol(&rows));
+        egui::Window::new("Symbol From Pins").open(&mut open).collapsible(false).resizable(false).default_pos(canvas.right_top() + vec2(-420.0, 60.0)).show(ctx, |ui| {
+            ui.label("Paste the datasheet's pin table, one pin a line:\nnumber, name, type (in, out, io, power, passive, oc)\nsplit by tabs or commas. An optional 4th column\n(left, right, top, bottom) places a pin.");
+            ui.add(egui::TextEdit::multiline(text).code_editor().desired_rows(8).desired_width(380.0).hint_text("1\tOUT\tout\n2\tV-\tpower\n3\tIN+\tin"));
+            let (rect, _) = ui.allocate_exact_size(vec2(380.0, 240.0), Sense::hover());
+            let p = ui.painter_at(rect);
+            p.rect_filled(rect, 4.0, Color32::from_rgb(0xFF, 0xFC, 0xF8));
+            match &made {
+                Ok(sym) => {
+                    let ext = symbol_extent(sym);
+                    let mil = |c: i64| c as f32 / view::NM_PER_MIL;
+                    let zoom = (rect.width() / (mil(ext.width()) * 1.15)).min(rect.height() / (mil(ext.height()) * 1.15));
+                    let xf = view::Xf { screen: rect.center(), centre: pos2(mil(ext.centre().x), mil(ext.centre().y)), zoom };
+                    view::symbol_ghost(&p, &xf, sym, &Placement::default());
+                    let side = |a: f64| sym.pins.iter().filter(|x| x.angle == a).count();
+                    ui.label(format!("{} pins: {} left, {} right, {} top, {} bottom", sym.pins.len(), side(180.0), side(0.0), side(90.0), side(270.0)));
+                }
+                Err(e) if text.trim().is_empty() => drop(ui.weak(e)),
+                Err(e) => drop(ui.colored_label(Color32::from_rgb(0xE0, 0x60, 0x50), e)),
+            }
+            if ui.add_enabled(made.is_ok(), egui::Button::new("Replace Symbol")).on_hover_text("Replace this part's symbol (part.symbol.from_pins)").clicked() {
+                apply = true;
+            }
+        });
+        if !open {
+            self.pn.pe.pin_table = None;
+        } else if apply {
+            self.pe_command("part.pins.apply");
+        }
     }
 
     /// The Footprint Wizard window: a package kind, its datasheet numbers and a live preview.
@@ -646,6 +704,9 @@ impl Shell {
                         }
                     }
                     ui.separator();
+                    if symbol && ui.button("From Pins").on_hover_text("Lay out a box symbol from a pasted pin table").clicked() {
+                        chosen = Some("part.pins");
+                    }
                     if !symbol && ui.button("Wizard").on_hover_text("Work the footprint out from the datasheet's package numbers (IPC-7351B)").clicked() {
                         chosen = Some("part.wizard");
                     }

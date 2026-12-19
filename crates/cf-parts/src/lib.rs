@@ -13,6 +13,7 @@ use std::path::Path;
 
 pub mod generate;
 pub mod ipc;
+pub mod pintable;
 pub mod multi;
 pub mod make;
 pub mod mpn;

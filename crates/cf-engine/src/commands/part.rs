@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 pub fn all() -> Vec<&'static Command> {
     vec![
         &PART_NEW, &PART_OPEN, &PART_CLOSE, &PART_GET, &PART_SET, &PART_SAVE, &PART_PIN_ADD, &PART_PIN_SET, &PART_PIN_REMOVE, &PART_SHAPE_ADD, &PART_SHAPE_REMOVE,
-        &PART_PAD_ADD, &PART_PAD_ARRAY, &PART_PAD_SET, &PART_PAD_REMOVE, &PART_GRAPHIC_ADD, &PART_ITEM_REMOVE, &PART_COURTYARD_FIT, &PART_FOOTPRINT_GENERATE,
+        &PART_PAD_ADD, &PART_PAD_ARRAY, &PART_PAD_SET, &PART_PAD_REMOVE, &PART_GRAPHIC_ADD, &PART_ITEM_REMOVE, &PART_COURTYARD_FIT, &PART_FOOTPRINT_GENERATE, &PART_SYMBOL_FROM_PINS,
     ]
 }
 
@@ -576,6 +576,30 @@ cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Re
         Ok(json!({"footprint": p.footprint.name, "pads": count, "source": record, "pins_without_pads": unmatched}))
     });
 
+cmd!(PART_SYMBOL_FROM_PINS, "part.symbol.from_pins", "Symbol From Pin Table", "Replace an open part's symbol with a box laid out from its pin table: supply pins on top, ground pins (GND, VSS, V-) at the bottom, inputs on the left, outputs on the right, the rest filling the shorter side. Give `pins` as [{number, name, type, side}] (type in, out, bidir, power, passive, open_collector, hiz; side left, right, top or bottom overrides the layout), or `table` as text pasted from a datasheet, one pin a line: number, name, type split by tabs or commas.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "pins": [{"number": "1", "name": "OUT", "type": "out"}, {"number": "2", "name": "V-", "type": "power"}, {"number": "3", "name": "IN+", "type": "in"}, {"number": "4", "name": "IN-", "type": "in"}, {"number": "5", "name": "V+", "type": "power"}]}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct Row { number: Value, name: String, #[serde(default, rename = "type")] kind: String, #[serde(default)] side: String }
+        #[derive(Deserialize)]
+        struct A { part: String, #[serde(default)] pins: Vec<Row>, table: Option<String> }
+        let a: A = params("part.symbol.from_pins", v)?;
+        let rows = match (&a.table, a.pins.is_empty()) {
+            (Some(t), true) => cf_parts::pintable::parse_table(t).map_err(Error::Refused)?,
+            (None, false) => a.pins.iter().map(|r| {
+                let number = r.number.as_str().map(String::from).unwrap_or_else(|| r.number.to_string());
+                Ok(cf_parts::pintable::PinRow { number, name: r.name.clone(), kind: cf_parts::pintable::pin_type(&r.kind)?, side: cf_parts::pintable::side(&r.side)? })
+            }).collect::<std::result::Result<Vec<_>, String>>().map_err(Error::Refused)?,
+            _ => return Err(Error::Refused("give either `pins` ([{number, name, type}]) or `table` (pasted text, one pin a line), not both".into())),
+        };
+        let sym = cf_parts::pintable::symbol(&rows).map_err(Error::Refused)?;
+        let p = edit(s, &a.part)?;
+        p.symbol = sym;
+        p.units.clear();
+        let side = |a: f64| p.symbol.pins.iter().filter(|x| x.angle == a).count();
+        Ok(json!({"pins": p.symbol.pins.len(), "left": side(180.0), "right": side(0.0), "top": side(90.0), "bottom": side(270.0)}))
+    });
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -628,11 +652,25 @@ mod tests {
         assert_eq!(src["dims"]["span"], json!([5.8, 6.2]));
         assert!(src["standard"].as_str().unwrap().contains("IPC-7351B"));
         assert!(p.verified.is_none());
-        let saved = cf_parts::Part::parse(&p.to_text()).unwrap();
+        let saved: cf_parts::Part = serde_json::from_str(&serde_json::to_string(&*p).unwrap()).unwrap();
         assert_eq!(saved.footprint_source, Some(src));
         let e = s.run("part.footprint.generate", json!({"part": "OPA", "kind": "qfp", "dims": {"pins": 32}})).unwrap_err().to_string();
         assert!(e.contains("pitch"), "{e}");
         assert_eq!(open_part(&mut s, "OPA").unwrap().footprint.name, "SOIC-8_3.9x4.9mm_P1.27mm", "a refused generate changes nothing");
+    }
+
+    #[test]
+    fn a_symbol_is_laid_out_from_a_pasted_pin_table() {
+        let mut s = Session::default();
+        s.run("part.new", json!({"id": "AMP", "prefix": "U"})).unwrap();
+        let r = s.run("part.symbol.from_pins", json!({"part": "AMP", "table": "1\tOUT\tout\n2\tV-\tpower\n3\tIN+\tin\n4\tIN-\tin\n5\tV+\tpower"})).unwrap();
+        assert_eq!((r["left"].as_u64(), r["right"].as_u64(), r["top"].as_u64(), r["bottom"].as_u64()), (Some(2), Some(1), Some(1), Some(1)));
+        let r = s.run("part.symbol.from_pins", json!({"part": "AMP", "pins": [{"number": 1, "name": "A", "type": "in", "side": "right"}]})).unwrap();
+        assert_eq!(r["right"], 1);
+        assert_eq!(open_part(&mut s, "AMP").unwrap().symbol.pins[0].number, "1");
+        let e = s.run("part.symbol.from_pins", json!({"part": "AMP", "table": "1,A\n1,B"})).unwrap_err().to_string();
+        assert!(e.contains("twice"), "{e}");
+        assert_eq!(open_part(&mut s, "AMP").unwrap().symbol.pins.len(), 1, "a refused table changes nothing");
     }
 
     #[test]

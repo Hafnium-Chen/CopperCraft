@@ -1,0 +1,138 @@
+//! A box symbol from a pin table, as datasheets list pins: number, name, type and an optional
+//! side. Power pins go on top, ground pins at the bottom, inputs on the left, outputs on the
+//! right, and the rest fill whichever of left and right is shorter, in table order.
+
+use crate::generate::{Side, typed_symbol};
+use cf_model::sch::{PinType, Symbol};
+
+/// One row of a pin table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PinRow {
+    pub number: String,
+    pub name: String,
+    pub kind: PinType,
+    pub side: Option<Side>,
+}
+
+/// A pin type from the words datasheets use (in, out, io, power, passive, oc, hiz, nc...).
+pub fn pin_type(t: &str) -> Result<PinType, String> {
+    use PinType::*;
+    Ok(match t.trim().to_ascii_lowercase().replace([' ', '-'], "_").as_str() {
+        "in" | "i" | "input" | "di" | "ai" | "analog_in" => Input,
+        "out" | "o" | "output" | "do" | "ao" | "analog_out" => Output,
+        "bidir" | "io" | "i/o" | "inout" | "bidirectional" => Io,
+        "power" | "power_in" | "power_out" | "pwr" | "p" | "supply" | "ground" | "gnd" | "g" => Power,
+        "passive" | "nc" | "" | "analog" | "a" | "-" => Passive,
+        "open_collector" | "oc" | "od" | "open_drain" => OpenCollector,
+        "open_emitter" | "oe" => OpenEmitter,
+        "hiz" | "hi_z" | "tristate" | "z" => HiZ,
+        t => return Err(format!("`{t}` is not a pin type (use in, out, bidir, power, passive, open_collector, open_emitter or hiz)")),
+    })
+}
+
+/// A side from left, right, top or bottom (or l, r, t, b).
+pub fn side(s: &str) -> Result<Option<Side>, String> {
+    Ok(match s.trim().to_ascii_lowercase().as_str() {
+        "" => None,
+        "l" | "left" => Some(Side::Left),
+        "r" | "right" => Some(Side::Right),
+        "t" | "top" | "up" => Some(Side::Top),
+        "b" | "bottom" | "down" => Some(Side::Bottom),
+        s => return Err(format!("`{s}` is not a side (use left, right, top or bottom)")),
+    })
+}
+
+/// Whether a power pin is a ground or negative supply, which goes at the bottom.
+pub fn is_ground(name: &str) -> bool {
+    let n = name.trim().to_ascii_uppercase();
+    n.contains("GND") || n.starts_with("VSS") || n.starts_with("VEE") || n == "V-" || n == "EP" || n == "PAD" || n.contains("GROUND") || n == "0V"
+}
+
+/// Rows from pasted text: one pin a line, cells split by tabs (or commas or semicolons), as
+/// `number, name[, type[, side]]`. Blank lines, `#` comments and a header row are skipped.
+pub fn parse_table(text: &str) -> Result<Vec<PinRow>, String> {
+    let mut rows: Vec<PinRow> = vec![];
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let sep = if line.contains('\t') { '\t' } else if line.contains(',') { ',' } else { ';' };
+        let cells: Vec<&str> = line.split(sep).map(str::trim).collect();
+        let lower = cells[0].to_ascii_lowercase();
+        if rows.is_empty() && ["pin", "number", "no", "no.", "#", "pin no", "pin number"].contains(&lower.as_str()) {
+            continue;
+        }
+        if cells.len() < 2 || cells[0].is_empty() {
+            return Err(format!("line {}: `{line}` needs at least a pin number and a name, split by tabs or commas", i + 1));
+        }
+        let kind = pin_type(cells.get(2).copied().unwrap_or("")).map_err(|e| format!("line {}: {e}", i + 1))?;
+        let side = side(cells.get(3).copied().unwrap_or("")).map_err(|e| format!("line {}: {e}", i + 1))?;
+        rows.push(PinRow { number: cells[0].into(), name: cells[1].into(), kind, side });
+    }
+    check(&rows)?;
+    Ok(rows)
+}
+
+fn check(rows: &[PinRow]) -> Result<(), String> {
+    if rows.is_empty() {
+        return Err("the pin table is empty; give one pin a line as number, name, type".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for r in rows {
+        if !seen.insert(r.number.as_str()) {
+            return Err(format!("pin number {} is in the table twice", r.number));
+        }
+    }
+    Ok(())
+}
+
+/// The side a pin goes on when the table does not say.
+fn place(rows: &[PinRow]) -> Vec<Side> {
+    let mut sides: Vec<Option<Side>> = rows.iter().map(|r| r.side.or(match r.kind {
+        PinType::Power if is_ground(&r.name) => Some(Side::Bottom),
+        PinType::Power => Some(Side::Top),
+        PinType::Input => Some(Side::Left),
+        PinType::Output | PinType::OpenCollector | PinType::OpenEmitter | PinType::HiZ => Some(Side::Right),
+        _ => None,
+    })).collect();
+    for i in 0..sides.len() {
+        if sides[i].is_none() {
+            let count = |s: Side| sides.iter().filter(|x| **x == Some(s)).count();
+            sides[i] = Some(if count(Side::Left) <= count(Side::Right) { Side::Left } else { Side::Right });
+        }
+    }
+    sides.into_iter().map(|s| s.unwrap_or(Side::Left)).collect()
+}
+
+/// A box symbol for the rows.
+pub fn symbol(rows: &[PinRow]) -> Result<Symbol, String> {
+    check(rows)?;
+    let sides = place(rows);
+    let pins: Vec<(&str, &str, Side, PinType)> = rows.iter().zip(&sides).map(|(r, s)| (r.name.as_str(), r.number.as_str(), *s, r.kind)).collect();
+    Ok(typed_symbol(&pins))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pasted_table_lays_out_power_inputs_and_outputs() {
+        let t = "Pin\tName\tType\n1\tOUT\tout\n2\tV-\tpower\n3\tIN+\tin\n4\tIN-\tin\n5\tVCC\tpower\n6\tEN\tio\n";
+        let rows = parse_table(t).unwrap();
+        assert_eq!(rows.len(), 6);
+        let s = symbol(&rows).unwrap();
+        let angle = |n: &str| s.pins.iter().find(|p| p.number == n).unwrap().angle;
+        assert_eq!(angle("1"), 0.0, "output on the right");
+        assert_eq!(angle("3"), 180.0, "input on the left");
+        assert_eq!(angle("5"), 90.0, "supply on top");
+        assert_eq!(angle("2"), 270.0, "negative supply at the bottom");
+        assert_eq!(s.pins.iter().find(|p| p.number == "3").unwrap().electrical, PinType::Input);
+        // Commas work too, and a given side wins.
+        let rows = parse_table("1,A,in,right\n2,B").unwrap();
+        assert_eq!(symbol(&rows).unwrap().pins.iter().find(|p| p.number == "1").unwrap().angle, 0.0);
+        assert!(parse_table("1,A\n1,B").unwrap_err().contains("twice"));
+        assert!(parse_table("1,A,sideways").unwrap_err().contains("line 1"));
+    }
+}
