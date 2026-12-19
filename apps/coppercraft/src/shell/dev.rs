@@ -2,7 +2,8 @@
 //! and exits; `COPPERCRAFT_DOC=1` picks the document, `COPPERCRAFT_KEYS="P"` types keys first
 //! (comma separated strokes, e.g. "P,W" or "Ctrl+Q"). `COPPERCRAFT_CLICKS` then drives the canvas,
 //! `;` separated, in document mils (Y up): `x,y` left click, `r` right click, `d` double click,
-//! `@x,y` moves the cursor only (for previews), `k:Esc` presses a key. The control channel
+//! `@x,y` moves the cursor only (for previews), `k:Esc` presses a key, `drag:x,y>x,y` drags with
+//! the select tool and `hold:x,y>x,y` stops before the release (to show the live drag). The control channel
 //! replaces this later.
 
 use super::Shell;
@@ -41,6 +42,15 @@ impl Shell {
                 if let Some(cmd) = self.keys.press_text(k, self.context()) {
                     self.dispatch(&cmd);
                 }
+            } else if let Some((how, rest)) = c.split_once(':').filter(|(h, _)| *h == "drag" || *h == "hold") {
+                let Some((a, b)) = rest.split_once('>').and_then(|(a, b)| Some((point(a)?, point(b)?))) else { continue };
+                self.drag_begin(a, tol);
+                self.dev.cursor = Some(b);
+                if how == "drag" {
+                    self.drag_end(b);
+                } else {
+                    self.drag_preview(b);
+                }
             } else if c == "r" || c == "d" {
                 self.tool_click(at, if c == "r" { Click::Right } else { Click::Double }, tol);
             } else if let Some(q) = c.strip_prefix('@').and_then(point) {
@@ -64,6 +74,7 @@ impl Shell {
                     self.dispatch(&c);
                 }
             }
+            self.pn_dev();
             self.dev_clicks();
         }
         if self.dev.frame == 10

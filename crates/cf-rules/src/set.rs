@@ -12,6 +12,25 @@ pub struct RuleSet {
     pub rules: Vec<Rule>,
 }
 
+/// Enabled rules of `kind` in `rules`, highest priority (lowest number) first; ties keep order.
+pub fn of_kind<'a>(rules: &'a [Rule], kind: &RuleKind) -> Vec<&'a Rule> {
+    let mut v: Vec<&Rule> = rules.iter().filter(|r| r.enabled() && &r.kind() == kind).collect();
+    v.sort_by_key(|r| r.priority());
+    v
+}
+
+/// [`RuleSet::applicable`] over a slice (a board's rules).
+pub fn applicable<'a>(rules: &'a [Rule], kind: &RuleKind, a: &dyn ObjectInfo, b: Option<&dyn ObjectInfo>) -> Option<&'a Rule> {
+    of_kind(rules, kind).into_iter().find(|r| r.applies(a, b))
+}
+
+/// The board-wide rule of `kind` for callers with no object to test (Gerber defaults, KiCad
+/// project settings): the best priority rule whose scopes are `All`, else the best priority one.
+pub fn board_wide<'a>(rules: &'a [Rule], kind: &RuleKind) -> Option<&'a Rule> {
+    let v = of_kind(rules, kind);
+    v.iter().find(|r| r.queries().0.is_all() && (!r.kind().is_binary() || r.queries().1.is_all())).or(v.first()).copied()
+}
+
 impl RuleSet {
     pub fn new(rules: Vec<Rule>) -> RuleSet {
         RuleSet { rules }
@@ -32,15 +51,13 @@ impl RuleSet {
 
     /// Enabled rules of `kind`, highest priority (lowest number) first; ties keep file order.
     pub fn of_kind(&self, kind: &RuleKind) -> Vec<&Rule> {
-        let mut v: Vec<&Rule> = self.rules.iter().filter(|r| r.enabled() && &r.kind() == kind).collect();
-        v.sort_by_key(|r| r.priority());
-        v
+        of_kind(&self.rules, kind)
     }
 
     /// The rule Altium would apply: the highest priority enabled rule of `kind` whose scopes
     /// match (both orders for binary rules).
     pub fn applicable(&self, kind: &RuleKind, a: &dyn ObjectInfo, b: Option<&dyn ObjectInfo>) -> Option<&Rule> {
-        self.of_kind(kind).into_iter().find(|r| r.applies(a, b))
+        applicable(&self.rules, kind, a, b)
     }
 
     /// Every matching enabled rule of `kind`, highest priority first.

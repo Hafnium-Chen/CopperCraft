@@ -1,0 +1,246 @@
+use super::*;
+use crate::{Id, Model, Param, pcb, sch};
+use cf_geom::{Placement, mil, pt};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// A fresh empty folder under the system temp dir.
+pub fn scratch(tag: &str) -> PathBuf {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!("cf-model-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn component(id: u64, designator: &str, x: i64) -> pcb::Component {
+    pcb::Component {
+        id: Id(id),
+        origin: None,
+        designator: designator.into(),
+        placement: Placement { at: pt(x, 2), rotation: 90.0, mirror: true },
+        footprint: pcb::Footprint {
+            name: "R0603".into(),
+            description: "0603 \"chip\"\nresistor".into(),
+            items: vec![pcb::Item {
+                id: Id(0),
+                origin: None,
+                net: None,
+                kind: pcb::Kind::Pad(pcb::Pad {
+                    name: "1".into(),
+                    at: pt(-mil(30.0), 0),
+                    angle: 0.1,
+                    layer: pcb::Layer::Copper(0),
+                    shape: pcb::PadShape::RoundRect(25),
+                    size: pt(mil(30.0), mil(35.0)),
+                    bottom: None,
+                    hole: None,
+                    net: Some(pcb::NetId(0)),
+                }),
+            }],
+            bodies: vec![],
+        },
+        params: vec![Param { name: "Value".into(), value: "1k".into() }],
+        unique_id: format!("U{id}"),
+        locked: false,
+    }
+}
+
+fn sample() -> Project {
+    let mut p = Project::new("Demo");
+    p.params.push(Param { name: "Revision".into(), value: "A".into() });
+    for name in ["Power", "Power/IO: main"] {
+        let id = p.new_id();
+        p.sheets.push(sch::Sheet {
+            id,
+            name: name.into(),
+            file: format!("{name}.SchDoc"),
+            size: pt(mil(11000.0), mil(8500.0)),
+            items: vec![
+                sch::Item { id: Id(100 + id.0), origin: None, kind: sch::Kind::Wire { points: vec![pt(0, 0), pt(mil(100.0), 0)] } },
+                sch::Item { id: Id(200 + id.0), origin: None, kind: sch::Kind::Junction { at: pt(-5, 7) } },
+            ],
+            params: vec![],
+        });
+    }
+    let bid = p.new_id();
+    p.boards.push(pcb::Board {
+        id: bid,
+        name: "Main".into(),
+        nets: vec![pcb::Net { name: "GND".into() }, pcb::Net { name: "VCC".into() }],
+        outline: vec![pcb::Edge::Line { a: pt(0, 0), b: pt(1000, 0) }, pcb::Edge::Line { a: pt(1000, 0), b: pt(0, 0) }],
+        items: vec![pcb::Item {
+            id: Id(10),
+            origin: Some(crate::Origin { file: "a.PcbDoc".into(), stream: "Tracks6/Data".into(), index: 3 }),
+            net: Some(pcb::NetId(0)),
+            kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(mil(50.0), 0), width: mil(10.0) },
+        }],
+        components: vec![component(11, "R1", 1), component(13, "R2", 5), component(14, "R3", 9)],
+        ..Default::default()
+    });
+    p.models.push(Model { id: Id(12), name: "R0603.step".into(), step: b"ISO-10303-21; fake".to_vec() });
+    p.next_id = 20;
+    p
+}
+
+/// Every file under `dir`, relative path to bytes.
+fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.insert(p.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/"), std::fs::read(&p).unwrap());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn round_trips_through_files_beside_the_project() {
+    let dir = scratch("roundtrip");
+    let p = sample();
+    let header = save(&p, &dir).unwrap();
+    assert_eq!(header, dir.join("Demo.ccprj"));
+    let files = tree(&dir);
+    let names: Vec<&str> = files.keys().map(String::as_str).collect();
+    for want in ["Demo.ccprj", "Power.ccsch", "Power_IO_ main.ccsch", "Main.ccpcb"] {
+        assert!(names.contains(&want), "{want} in {names:?}");
+    }
+    assert!(names.iter().any(|n| n.starts_with("models/") && n.ends_with(".step")), "{names:?}");
+    for (name, bytes) in &files {
+        if !name.starts_with("models/") {
+            let text = std::str::from_utf8(bytes).unwrap();
+            assert!(text.ends_with('\n') && !text.contains('\r'), "{name}");
+        }
+    }
+    assert_eq!(open(&header).unwrap(), p);
+    assert_eq!(open(&dir).unwrap(), p);
+    assert_eq!(save(&p, &header).unwrap(), header);
+}
+
+#[test]
+fn lines_are_one_per_object_and_canonical() {
+    let r = render(&sample(), &Previous::default()).unwrap();
+    let pcb = String::from_utf8(r.files["Main.ccpcb"].clone()).unwrap();
+    let lines: Vec<&str> = pcb.lines().collect();
+    assert!(lines[0].starts_with(r#"{"format":"ccpcb 1","id":"#), "{}", lines[0]);
+    // 2 outline edges, 2 nets, 3 components, 1 item.
+    assert_eq!(lines.len(), 1 + 2 + 2 + 3 + 1, "{pcb}");
+    assert!(lines[5].starts_with(r#"{"component":{"id":11,"#), "{}", lines[5]);
+    assert!(lines[8].contains(r#""origin":{"file":"a.PcbDoc","stream":"Tracks6/Data","index":3}"#), "{}", lines[8]);
+    assert!(r.header.starts_with("{\"format\":\"ccprj 1\",\"name\":\"Demo\",\"next_id\":20}\n"), "{}", r.header);
+}
+
+#[test]
+fn saving_twice_is_byte_identical() {
+    let (a, b) = (scratch("twice-a"), scratch("twice-b"));
+    save(&sample(), &a).unwrap();
+    let first = tree(&a);
+    save(&open(&a).unwrap(), &a).unwrap();
+    assert_eq!(tree(&a), first);
+    save(&open(&a).unwrap(), &b).unwrap();
+    assert_eq!(tree(&b), first);
+}
+
+#[test]
+fn moving_a_component_changes_one_line() {
+    let dir = scratch("move");
+    let mut p = sample();
+    save(&p, &dir).unwrap();
+    let before = std::fs::read_to_string(dir.join("Main.ccpcb")).unwrap();
+    p.boards[0].components[1].placement.at = pt(123_456, -7);
+    save(&p, &dir).unwrap();
+    let after = std::fs::read_to_string(dir.join("Main.ccpcb")).unwrap();
+    let (b, a): (Vec<&str>, Vec<&str>) = (before.lines().collect(), after.lines().collect());
+    assert_eq!(a.len(), b.len());
+    let changed: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    assert!(a[changed[0]].contains("\"designator\":\"R2\""));
+}
+
+#[test]
+fn recorded_paths_are_kept_and_new_documents_go_beside() {
+    let dir = scratch("paths");
+    let mut p = sample();
+    let header = save(&p, &dir).unwrap();
+    // Move a sheet somewhere else by hand and point the project at it.
+    std::fs::create_dir_all(dir.join("sch")).unwrap();
+    std::fs::rename(dir.join("Power.ccsch"), dir.join("sch/Supply.ccsch")).unwrap();
+    let text = std::fs::read_to_string(&header).unwrap().replace("\"path\":\"Power.ccsch\"", "\"path\":\"sch/Supply.ccsch\"");
+    std::fs::write(&header, text).unwrap();
+    assert_eq!(open(&header).unwrap(), p);
+    p.sheets[0].name = "Renamed".into();
+    let id = p.new_id();
+    p.sheets.push(sch::Sheet { id, name: "Main".into(), ..Default::default() });
+    save(&p, &header).unwrap();
+    let files = tree(&dir);
+    assert!(files.contains_key("sch/Supply.ccsch") && !files.contains_key("Renamed.ccsch"));
+    assert!(files.contains_key("Main.ccsch"), "{:?}", files.keys());
+    // A second new sheet with the same name gets its id in the file name.
+    let id2 = p.new_id();
+    p.sheets.push(sch::Sheet { id: id2, name: "main".into(), ..Default::default() });
+    save(&p, &header).unwrap();
+    assert!(tree(&dir).contains_key(&format!("main-{}.ccsch", id2.0)));
+    assert_eq!(open(&header).unwrap(), p);
+}
+
+#[test]
+fn deleting_a_sheet_removes_only_its_file() {
+    let dir = scratch("delete");
+    let mut p = sample();
+    let header = save(&p, &dir).unwrap();
+    std::fs::write(dir.join("R.ccpart"), "{}\n").unwrap();
+    std::fs::write(dir.join("notes.txt"), "mine\n").unwrap();
+    p.sheets.remove(0);
+    p.models.clear();
+    save(&p, &header).unwrap();
+    let files = tree(&dir);
+    assert!(!files.contains_key("Power.ccsch"));
+    assert!(files.contains_key("Power_IO_ main.ccsch"));
+    assert!(!files.keys().any(|k| k.ends_with(".step")));
+    assert!(files.contains_key("R.ccpart") && files.contains_key("notes.txt"));
+    assert_eq!(open(&header).unwrap(), p);
+}
+
+#[test]
+fn a_hand_edited_project_cannot_make_save_delete_other_files() {
+    let dir = scratch("guard");
+    std::fs::write(dir.join("keep.txt"), "mine\n").unwrap();
+    std::fs::write(dir.join("x.ccprj"), "{\"format\":\"ccprj 1\",\"name\":\"x\",\"next_id\":1}\n{\"sheet\":{\"id\":1,\"path\":\"keep.txt\"}}\n").unwrap();
+    save(&Project::new("x"), &dir.join("x.ccprj")).unwrap();
+    assert!(dir.join("keep.txt").exists());
+    std::fs::write(dir.join("y.ccprj"), "{\"format\":\"ccprj 1\",\"name\":\"y\",\"next_id\":1}\n{\"sheet\":{\"id\":1,\"path\":\"/etc/hosts\"}}\n").unwrap();
+    assert!(open(&dir.join("y.ccprj")).is_err());
+}
+
+#[test]
+fn lone_documents_open_and_save_back() {
+    let dir = scratch("lone");
+    let p = sample();
+    save(&p, &dir).unwrap();
+    let sheet = dir.join("Power.ccsch");
+    let lone = open(&sheet).unwrap();
+    assert_eq!(lone.sheets, vec![p.sheets[0].clone()]);
+    assert!(lone.next_id > p.sheets[0].items.iter().map(|i| i.id.0).max().unwrap());
+    let before = std::fs::read(&sheet).unwrap();
+    assert_eq!(save(&lone, &sheet).unwrap(), sheet);
+    assert_eq!(std::fs::read(&sheet).unwrap(), before);
+    let board = open(&dir.join("Main.ccpcb")).unwrap();
+    assert_eq!(board.boards, p.boards);
+    assert!(save(&p, &sheet).unwrap_err().to_string().contains(".ccprj"));
+}
+
+#[test]
+fn newer_files_are_refused_plainly() {
+    let dir = scratch("newer");
+    std::fs::write(dir.join("x.ccprj"), "{\"format\":\"ccprj 9\",\"name\":\"x\",\"next_id\":1}\n").unwrap();
+    let err = open(&dir.join("x.ccprj")).unwrap_err().to_string();
+    assert!(err.contains("newer"), "{err}");
+    std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 2\"}\n").unwrap();
+    let err = open(&dir.join("s.ccsch")).unwrap_err().to_string();
+    assert!(err.contains("newer"), "{err}");
+}

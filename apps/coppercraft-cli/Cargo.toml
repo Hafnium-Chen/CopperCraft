@@ -13,6 +13,7 @@ path = "src/main.rs"
 cf-model = { path = "../../crates/cf-model" }
 cf-engine = { path = "../../crates/cf-engine" }
 cf-connect = { path = "../../crates/cf-connect" }
+cf-mcp = { path = "../../crates/cf-mcp" }
 serde_json.workspace = true
 
 [lints]

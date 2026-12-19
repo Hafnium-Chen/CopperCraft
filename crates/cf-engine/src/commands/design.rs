@@ -294,7 +294,7 @@ cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, 
             return Err(Error::Refused("the board has no outline (Design > Board Shape first)".into()));
         }
         let dir = match (&s.path, a.dir.is_relative()) {
-            (Some(p), true) => p.parent().map(|d| d.join(&a.dir)).unwrap_or(a.dir.clone()),
+            (Some(p), true) => project_dir(p).join(&a.dir),
             _ => a.dir.clone(),
         };
         let opts = cf_gerber::Options { stem: a.stem, ..Default::default() };
@@ -309,7 +309,7 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         struct A { #[serde(default)] board: usize }
         let a: A = params("pcb.drc", v)?;
         let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
-        let found = cf_drc::check(b, &cf_drc::Rules::from_board(b));
+        let found = cf_drc::check(b);
         Ok(json!({"count": found.len(), "violations": found}))
     });
 
@@ -319,7 +319,7 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, dir: std::path::PathBuf, job: Option<std::path::PathBuf>, only: Option<String> }
         let a: A = params("outjob.run", v)?;
-        let base = s.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf());
+        let base = s.path.as_deref().map(project_dir);
         let rel = |p: &std::path::Path| match (&base, p.is_relative()) { (Some(b), true) => b.join(p), _ => p.to_path_buf() };
         let mut warnings = vec![];
         let job = match &a.job {
@@ -376,4 +376,9 @@ mod tests {
         let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
         assert!(names.iter().any(|n| n.ends_with("F_Cu.gbr")) && names.iter().any(|n| n.ends_with(".drl")), "{names:?}");
     }
+}
+
+/// The folder a project lives in: the path itself when it was opened as a folder, else the file's folder.
+fn project_dir(p: &std::path::Path) -> std::path::PathBuf {
+    if p.is_dir() { p.to_path_buf() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() }
 }

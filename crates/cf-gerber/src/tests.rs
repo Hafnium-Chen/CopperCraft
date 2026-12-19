@@ -253,7 +253,9 @@ fn mask_paste_and_silk() {
 #[test]
 fn mask_rule_overrides_default() {
     let mut b = board();
-    b.rules.push(Rule { name: "m".into(), enabled: true, priority: 1, scope: vec![], kind: RuleKind::SolderMaskExpansion { expansion: mm(0.1) } });
+    let mut r = Rule::new(RuleKind::SolderMaskExpansion, "m", 1);
+    r.set("EXPANSION", "0.1mm");
+    b.rules.push(r);
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
     assert!(f["demo-F_Mask.gbr"].contains("R,1.150000X1.000000"));
 }
@@ -312,4 +314,31 @@ fn dump_demo_for_inspection() {
     if let Some(dir) = std::env::var_os("CF_GERBER_OUT") {
         export(&board(), std::path::Path::new(&dir), &Options::default()).unwrap();
     }
+}
+
+#[test]
+fn upside_down_silk_text_is_turned_upright() {
+    let silk = |angle: f64, placement: Option<Placement>| {
+        let t = item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, 0), text: "R1".into(), height: mm(1.0), stroke: mm(0.15), angle, mirror: false }));
+        let b = match placement {
+            None => Board { items: vec![t], ..Default::default() },
+            Some(pl) => Board { components: vec![comp("R1", pl, vec![t])], ..Default::default() },
+        };
+        let c = collect::collect(&b, &Options::default());
+        let side = if placement.is_some_and(|p| p.mirror) { 1 } else { 0 };
+        c.silk[side].iter().filter_map(|p| if let gbr::Prim::Draw(a, b, _) = p { Some((*a, *b)) } else { None }).collect::<Vec<_>>()
+    };
+    let up = silk(0.0, None);
+    let r: cf_geom::Rect = up.iter().flat_map(|(a, b)| [*a, *b]).collect();
+    // At 180 degrees the strokes are the upright ones, turned about the text's centre: the same
+    // glyphs, moved back by the box size, instead of the glyphs rotated upside down.
+    let turned = silk(180.0, None);
+    assert_eq!(turned, up.iter().map(|(a, b)| (*a - r.max - r.min, *b - r.max - r.min)).collect::<Vec<_>>());
+    // A footprint rotated 180 does the same; one at 90 stays as it is (reads bottom to top).
+    let placed = silk(0.0, Some(Placement { at: Point::ZERO, rotation: 180.0, mirror: false }));
+    assert_eq!(placed, turned);
+    assert_eq!(silk(90.0, None), up.iter().map(|(a, b)| (a.rotated(90.0), b.rotated(90.0))).collect::<Vec<_>>());
+    // On the bottom, seen from below, a mirrored footprint at 0 reads normally and is left alone.
+    let bottom = silk(0.0, Some(Placement { at: Point::ZERO, rotation: 0.0, mirror: true }));
+    assert_eq!(bottom, up.iter().map(|(a, b)| (pt(-a.x, a.y), pt(-b.x, b.y))).collect::<Vec<_>>());
 }

@@ -1,0 +1,124 @@
+//! Rules drive the checker: scoped rules change DRC results, and rules come in from .RUL and
+//! .ccrules files.
+
+use cf_engine::Session;
+use cf_model::geom::{mm, pt};
+use cf_model::pcb::{self, Item, Layer, Net, NetClass, NetId};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+/// A board with Altium's default rules and three parallel tracks 0.3 mm apart (edge to edge):
+/// PWR, SIG and VBAT, with PWR and VBAT in net class Power.
+fn session() -> Session {
+    let mut s = Session::default();
+    s.run("pcb.board.add", json!({"name": "T"})).unwrap();
+    let ids: Vec<_> = (0..3).map(|_| s.project.new_id()).collect();
+    let b = &mut s.project.boards[0];
+    b.nets = ["PWR", "SIG", "VBAT"].iter().map(|n| Net { name: (*n).into() }).collect();
+    b.classes = vec![NetClass { name: "Power".into(), nets: vec!["PWR".into(), "VBAT".into()] }];
+    b.items = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let y = mm(0.5) * i as i64;
+            Item { id: *id, origin: None, net: Some(NetId(i as u32)), kind: pcb::Kind::Track { layer: Layer::Copper(0), a: pt(0, y), b: pt(mm(5.0), y), width: mm(0.2) } }
+        })
+        .collect();
+    s
+}
+
+fn clearances(s: &mut Session) -> Vec<String> {
+    let v = s.run("pcb.drc", json!({"board": 0})).unwrap();
+    v["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "clearance").map(|v| v["message"].as_str().unwrap().to_string()).collect()
+}
+
+fn scratch(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("cf-engine-rules-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn new_board_gets_altium_defaults_and_is_clean() {
+    let mut s = session();
+    let list = s.run("rules.list", json!({"board": 0})).unwrap();
+    assert!(list["rules"].as_array().unwrap().len() > 30);
+    assert!(clearances(&mut s).is_empty(), "0.3 mm gaps pass the 10 mil default");
+}
+
+#[test]
+fn net_class_clearance_tighter_and_looser() {
+    let mut s = session();
+    // Tighter for Power: PWR-SIG and SIG-VBAT (0.3 mm) break it; PWR-VBAT (0.8 mm) does not.
+    let r = s.run("rules.set", json!({"name": "Power", "kind": "Clearance", "scope1": "InNetClass('Power')", "scope2": "All", "values": {"GAP": "0.4mm"}})).unwrap();
+    assert_eq!(r["rule"]["priority"], 1);
+    let v = clearances(&mut s);
+    assert_eq!(v.len(), 2, "{v:?}");
+    assert!(v.iter().all(|m| m.starts_with("Clearance (Power) 0.4mm: ")), "{v:?}");
+
+    // Looser for Power under a strict default: every pair here has a Power net, so all pass.
+    s.run("rules.set", json!({"name": "Clearance", "values": {"GAP": "0.5mm"}})).unwrap();
+    s.run("rules.set", json!({"name": "Power", "values": {"GAP": "0.2mm"}})).unwrap();
+    assert!(clearances(&mut s).is_empty());
+
+    // Scoping Power to Power-to-Power pairs leaves the SIG pairs to the 0.5 mm default.
+    s.run("rules.set", json!({"name": "Power", "scope2": "InNetClass('Power')"})).unwrap();
+    let v = clearances(&mut s);
+    assert_eq!(v.len(), 2, "{v:?}");
+    assert!(v.iter().all(|m| m.starts_with("Clearance (Clearance) 0.5mm: ")), "{v:?}");
+
+    // Deleting the rule brings the default back for every pair.
+    s.run("rules.delete", json!({"name": "Power"})).unwrap();
+    assert_eq!(clearances(&mut s).len(), 2);
+}
+
+#[test]
+fn bad_query_is_refused_with_its_position() {
+    let mut s = session();
+    let e = s.run("rules.set", json!({"name": "X", "kind": "Clearance", "scope1": "InNetClass('Power'"})).unwrap_err().to_string();
+    assert!(e.contains("scope1") && e.contains("character"), "{e}");
+    assert!(s.project.boards[0].rules.iter().all(|r| r.name() != "X"), "a refused command changes nothing");
+    let e = s.run("rules.set", json!({"name": "Y"})).unwrap_err().to_string();
+    assert!(e.contains("kind"), "{e}");
+}
+
+#[test]
+fn rul_import_then_drc() {
+    let dir = scratch("rul");
+    let path = dir.join("wide.RUL");
+    let line = "|SELECTION=FALSE|LAYER=UNKNOWN|LOCKED=FALSE|POLYGONOUTLINE=FALSE|USERROUTED=TRUE|UNIONINDEX=0|RULEKIND=Clearance|NETSCOPE=DifferentNets|LAYERKIND=SameLayer|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|NAME=Wide|ENABLED=TRUE|PRIORITY=1|COMMENT=|UNIQUEID=ABCDEFGH|DEFINEDBYLOGICALDOCUMENT=FALSE|GAP=20mil|GENERICCLEARANCE=20mil|OBJECTCLEARANCES=|IGNOREPADTOPADCLEARANCEINFOOTPRINT=FALSE\r\n";
+    std::fs::write(&path, line).unwrap();
+    let mut s = session();
+    let r = s.run("rules.import", json!({"path": path, "replace": true})).unwrap();
+    assert_eq!(r["added"], 1);
+    let v = clearances(&mut s);
+    assert_eq!(v.len(), 2, "{v:?}");
+    assert!(v.iter().all(|m| m.starts_with("Clearance (Wide) 0.508mm: ")), "{v:?}");
+
+    // Export as .RUL and .ccrules, import each into a fresh board: same rules.
+    for name in ["out.RUL", "out.ccrules"] {
+        let out = dir.join(name);
+        s.run("rules.export", json!({"path": out})).unwrap();
+        let mut t = session();
+        t.run("rules.import", json!({"path": out, "replace": true})).unwrap();
+        assert_eq!(t.project.boards[0].rules, s.project.boards[0].rules, "{name}");
+    }
+    let text = std::fs::read_to_string(dir.join("out.ccrules")).unwrap();
+    assert_eq!(text.lines().next(), Some(r#"{"format":"ccrules 1"}"#));
+    assert_eq!(text.lines().count(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rules_save_with_the_board() {
+    let mut s = session();
+    s.run("rules.set", json!({"name": "Power", "kind": "Clearance", "scope1": "InNetClass('Power')", "values": {"GAP": "0.4mm"}})).unwrap();
+    let dir = scratch("save");
+    let path = dir.join("T.ccprj");
+    s.run("project.save", json!({"path": path})).unwrap();
+    let mut t = Session::default();
+    t.run("project.open", json!({"path": path})).unwrap();
+    assert_eq!(t.project.boards[0].rules, s.project.boards[0].rules);
+    let _: Value = t.run("rules.list", json!({})).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

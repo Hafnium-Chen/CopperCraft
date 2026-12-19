@@ -1,0 +1,20 @@
+[package]
+name = "cf-pour"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Polygon pour (copper fill) for a Coppercraft board"
+
+[dependencies]
+cf-geom = { path = "../cf-geom" }
+cf-model = { path = "../cf-model" }
+i_overlay = "9.3"
+
+[dev-dependencies]
+cf-drc = { path = "../cf-drc" }
+cf-engine = { path = "../cf-engine" }
+cf-gerber = { path = "../cf-gerber" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

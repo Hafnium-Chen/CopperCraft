@@ -7,7 +7,9 @@ mod dev;
 mod icons;
 mod keys;
 mod outline;
+mod panels;
 mod soon;
+mod checks;
 mod tools;
 
 use crate::view;
@@ -97,8 +99,18 @@ pub struct Shell {
     opts: tools::Opts,
     /// Where a select-tool drag began (nm).
     drag: Option<cf_model::geom::Point>,
+    /// The drag's snapped offset and the project as it would be after it, for the live view.
+    drag_view: Option<(cf_model::geom::Point, cf_model::Project)>,
     /// Designator and Value being edited in Properties, for one selected part.
     prop_buf: Option<((usize, u64), String, String)>,
+    /// The last board the ratsnest was worked out for, and its connections.
+    rats: Option<(pcb::Board, Vec<cf_drc::Rat>)>,
+    /// Violation markers from the last Design Rule Check, by board.
+    drc: Option<(usize, Vec<cf_model::geom::Point>)>,
+    /// Messages that point at a place: (message index, board, location).
+    msg_at: Vec<(usize, usize, cf_model::geom::Point)>,
+    /// State of the panels in shell/panels.rs.
+    pn: panels::State,
 }
 
 impl Shell {
@@ -128,7 +140,12 @@ impl Shell {
             tool: tools::Tool::Select,
             opts: tools::Opts::default(),
             drag: None,
+            drag_view: None,
             prop_buf: None,
+            rats: None,
+            drc: None,
+            msg_at: vec![],
+            pn: Default::default(),
         };
         match open {
             Some(path) => shell.open(&path),
@@ -152,7 +169,7 @@ impl Shell {
         self.rebuild_docs();
     }
 
-    /// Open a .cfproj, or run a .json command script into a new project.
+    /// Open a .ccprj (or a lone .ccsch or .ccpcb), or run a .json command script into a new project.
     fn open(&mut self, path: &std::path::Path) {
         let result = if path.extension().is_some_and(|e| e == "json") {
             std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).map_err(|e| e.to_string())).and_then(|script| {
@@ -244,19 +261,21 @@ impl Shell {
             }
             "app.new.project" => return self.new_project(),
             "app.open" | "app.open_project" => {
-                if let Some(path) = rfd::FileDialog::new().add_filter("Coppercraft project", &["cfproj"]).add_filter("Command script", &["json"]).pick_file() {
+                if let Some(path) = rfd::FileDialog::new().add_filter("Coppercraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("Command script", &["json"]).pick_file() {
                     self.open(&path);
                 }
                 return;
             }
             "app.save" | "app.save_project" | "app.save_all" | "app.save_as" | "app.save_project_as" => {
                 let ask = command.ends_with("_as") || self.session.path.is_none();
-                let path = if ask { rfd::FileDialog::new().add_filter("Coppercraft project", &["cfproj"]).set_file_name(format!("{}.cfproj", self.session.project.name)).save_file() } else { self.session.path.clone() };
+                let path = if ask { rfd::FileDialog::new().add_filter("Coppercraft project", &["ccprj"]).set_file_name(format!("{}.ccprj", self.session.project.name)).save_file() } else { self.session.path.clone() };
                 if let Some(path) = path {
                     self.engine("project.save", json!({"path": path}));
                 }
                 return;
             }
+            "pcb.drc.run" | "reports.design_rule_check" if self.kind() == DocKind::Pcb => return self.run_drc(board),
+            "app.fabrication_outputs.gerber_files" | "app.fabrication_outputs.gerber_x2_files" | "app.fabrication_outputs.nc_drill_files" => return self.fab_outputs(board),
             "app.export.gerber_files" | "pcb.fabrication.gerber_files" => {
                 if let Some(dir) = rfd::FileDialog::new().set_title("Folder for Gerber and drill files").pick_folder() {
                     self.engine("export.gerbers", json!({"board": board, "dir": dir}));
@@ -376,12 +395,28 @@ impl Shell {
     fn messages_panel(&mut self, ui: &mut egui::Ui) {
         if ui.small_button("Clear").clicked() {
             self.messages.clear();
+            self.msg_at.clear();
         }
+        let mut go = None;
         egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
-            for m in &self.messages {
-                ui.monospace(m);
+            for (i, m) in self.messages.iter().enumerate() {
+                match self.msg_at.iter().find(|x| x.0 == i) {
+                    // Messages with a place go there when clicked, as Altium's Messages panel does.
+                    Some(&(_, board, at)) => {
+                        let text = egui::RichText::new(m).monospace().color(ui.visuals().hyperlink_color);
+                        if ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_text("Go to it on the board").clicked() {
+                            go = Some((board, at));
+                        }
+                    }
+                    None => {
+                        ui.monospace(m);
+                    }
+                }
             }
         });
+        if let Some((board, at)) = go {
+            self.go_to(board, at);
+        }
     }
 
     fn layer_tabs(&mut self, ui: &mut egui::Ui) {
@@ -389,10 +424,15 @@ impl Shell {
             for (i, l) in self.layers.iter().enumerate() {
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.fonts_mut(|f| f.layout_no_wrap(l.name.into(), FontId::proportional(12.0), Color32::WHITE).size().x) + 22.0, 20.0), Sense::click());
                 let selected = i == self.active_layer;
-                let fill = if selected { ui.visuals().widgets.active.bg_fill } else { ui.visuals().widgets.inactive.bg_fill };
+                // The current layer's tab is lit and underlined in the layer's colour, as in Altium.
+                let fill = if selected { ui.visuals().selection.bg_fill } else if resp.hovered() { ui.visuals().widgets.hovered.weak_bg_fill } else { ui.visuals().widgets.inactive.bg_fill };
                 ui.painter().rect_filled(r, 2.0, fill);
+                if selected {
+                    ui.painter().rect_filled(Rect::from_min_max(pos2(r.min.x, r.max.y - 3.0), r.max), 0.0, l.color);
+                }
                 ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(5.0, 6.0), vec2(8.0, 8.0)), 1.0, l.color);
-                ui.painter().text(r.min + vec2(17.0, 10.0), Align2::LEFT_CENTER, l.name, FontId::proportional(12.0), ui.visuals().text_color());
+                let text = if selected { ui.visuals().strong_text_color() } else { ui.visuals().text_color() };
+                ui.painter().text(r.min + vec2(17.0, 10.0), Align2::LEFT_CENTER, l.name, FontId::proportional(12.0), text);
                 if resp.clicked() {
                     self.active_layer = i;
                 }
@@ -411,6 +451,13 @@ impl Shell {
             ui.monospace(if self.kind() == DocKind::Schematic { "Grid:100mil" } else { "Grid:0.25mm" });
             ui.separator();
             ui.monospace(self.tool.name());
+            if self.kind() == DocKind::Pcb
+                && let Some((_, rats)) = &self.rats
+            {
+                ui.separator();
+                ui.monospace(format!("Unrouted: {}", rats.len()));
+            }
+            self.panels_button(ui);
         });
     }
 
@@ -418,7 +465,7 @@ impl Shell {
         let kind = self.kind();
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let Some(doc) = self.docs.get_mut(self.active) else { return };
-        let project = &self.session.project;
+        let project = self.drag_view.as_ref().map_or(&self.session.project, |v| &v.1);
         if let Some(how) = doc.fit {
             let mil = |c: i64| c as f32 / view::NM_PER_MIL;
             let (min, max) = match kind {
@@ -484,11 +531,17 @@ impl Shell {
                 grid(&p, rect, doc, 100.0, Color32::from_gray(0x30), &to_screen);
                 if let Some(board) = project.boards.get(doc.index) {
                     let looks: Vec<view::LayerLook> = self.layers.iter().map(|l| view::LayerLook { layer: l.id, color: l.color, visible: l.visible }).collect();
-                    view::board(&p, &view::Xf { screen: rect.center(), centre: doc.centre, zoom: doc.zoom }, board, &looks, self.layers[self.active_layer].id);
+                    view::board(&p, &view::Xf { screen: rect.center(), centre: doc.centre, zoom: doc.zoom }, &self.pn.board_view(board), &looks, self.layers[self.active_layer].id);
+                    if self.pn.show.rats {
+                        checks::draw_rats(&p, &xf, checks::rats(&mut self.rats, board));
+                    }
+                    if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == doc.index) {
+                        checks::draw_marks(&p, &xf, marks);
+                    }
                 }
             }
         }
-        self.tool_frame(ui, &resp, &p, xf);
+        self.tool_frame(&resp, &p, xf);
         self.active_bar_overlay(ui, rect);
         self.chord_hint(ui.ctx(), rect.min + vec2(12.0, 44.0));
     }
@@ -575,14 +628,8 @@ impl Shell {
             "view.panel.messages" => self.messages_panel(ui),
             "view.panel.components" => self.components_panel(ui),
             other => {
-                let label = here.iter().find(|(c, _)| c == other).map(|(_, l)| l.as_str()).unwrap_or("");
-                ui.add_space(24.0);
-                ui.vertical_centered(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(60.0, 20.0), Sense::hover());
-                    soon::pill(ui, r.right(), r.center().y);
-                    ui.add_space(6.0);
-                    ui.weak(format!("The {label} panel is coming soon"));
-                });
+                let label = here.iter().find(|(c, _)| c == other).map(|(_, l)| l.clone()).unwrap_or_default();
+                self.panel_body(ui, other, &label);
             }
         }
         if let Some(c) = close {
@@ -681,7 +728,7 @@ impl eframe::App for Shell {
             egui::Panel::right("dock_right").default_size(280.0).resizable(true).show(ui, |ui| self.dock(ui, 1));
         }
         if self.dock_has(2) {
-            egui::Panel::bottom("dock_bottom").default_size(140.0).resizable(true).show(ui, |ui| self.dock(ui, 2));
+            egui::Panel::bottom("dock_bottom").default_size(220.0).resizable(true).show(ui, |ui| self.dock(ui, 2));
         }
         egui::Panel::top("doc_tabs").show(ui, |ui| self.doc_tabs(ui));
         if self.kind() == DocKind::Pcb {

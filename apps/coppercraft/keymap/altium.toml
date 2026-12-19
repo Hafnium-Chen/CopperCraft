@@ -222,3 +222,187 @@ command = "view.fit_document"
 [[bind]]
 keys = "Shift+F"
 command = "edit.find_similar"
+
+# Added by the shortcut completion pass (Altium defaults).
+
+[[bind]]
+keys = "Ctrl+C"
+command = "edit.copy"
+
+[[bind]]
+keys = "Ctrl+X"
+command = "edit.cut"
+
+[[bind]]
+keys = "Ctrl+V"
+command = "edit.paste"
+
+[[bind]]
+keys = "Ctrl+A"
+command = "edit.select.all"
+
+[[bind]]
+keys = "Ctrl+R"
+command = "edit.rubber_stamp"
+context = "schematic"
+
+[[bind]]
+keys = "Ctrl+D"
+command = "edit.duplicate"
+context = "schematic"
+
+[[bind]]
+keys = "Ctrl+W"
+command = "sch.place.wire"
+context = "schematic"
+
+[[bind]]
+keys = "Ctrl+W"
+command = "pcb.route.interactive"
+context = "pcb"
+
+[[bind]]
+keys = "Ctrl+H"
+command = "edit.replace_text"
+context = "schematic"
+
+[[bind]]
+keys = "Ctrl+H"
+command = "edit.select.connected_copper"
+context = "pcb"
+
+[[bind]]
+keys = "Ctrl+M"
+command = "reports.measure_distance"
+context = "pcb"
+
+[[bind]]
+keys = "Ctrl+G"
+command = "view.grids.set_snap_grid"
+
+[[bind]]
+keys = "Ctrl+Shift+G"
+command = "view.grids.set_global_snap_grid"
+context = "pcb"
+
+[[bind]]
+keys = "Ctrl+PageDown"
+command = "view.zoom_fit"
+
+[[bind]]
+keys = "Ctrl+Home"
+command = "edit.jump.jump_to_origin"
+
+[[bind]]
+keys = "Home"
+command = "view.pan"
+
+[[bind]]
+keys = "End"
+command = "view.refresh"
+
+[[bind]]
+keys = "Ctrl+F4"
+command = "app.close"
+
+[[bind]]
+keys = "Ctrl+Tab"
+command = "window.next_document"
+
+[[bind]]
+keys = "Ctrl+Shift+Tab"
+command = "window.previous_document"
+
+[[bind]]
+keys = "Ctrl+O"
+command = "app.open"
+
+[[bind]]
+keys = "Ctrl+P"
+command = "app.print"
+
+[[bind]]
+keys = "Ctrl+Alt+S"
+command = "app.save_all"
+
+[[bind]]
+keys = "F1"
+command = "help.altium_help"
+
+[[bind]]
+keys = "Shift+F1"
+command = "help.shortcut_keys"
+
+[[bind]]
+keys = "F3"
+command = "edit.find_next"
+
+[[bind]]
+keys = "F11"
+command = "view.panel.properties"
+
+[[bind]]
+keys = "Shift+F4"
+command = "window.tile"
+
+[[bind]]
+keys = "Ctrl+Shift+L"
+command = "edit.align.align_left"
+
+[[bind]]
+keys = "Ctrl+Shift+R"
+command = "edit.align.align_right"
+
+[[bind]]
+keys = "Ctrl+Shift+T"
+command = "edit.align.align_top"
+
+[[bind]]
+keys = "Ctrl+Shift+B"
+command = "edit.align.align_bottom"
+
+[[bind]]
+keys = "Ctrl+Shift+H"
+command = "edit.align.distribute_horizontally"
+
+[[bind]]
+keys = "Ctrl+Shift+V"
+command = "edit.align.distribute_vertically"
+
+[[bind]]
+keys = "A"
+command = "edit.align.align"
+
+[[bind]]
+keys = "Plus"
+command = "view.switch_layer.next_layer"
+context = "pcb"
+
+[[bind]]
+keys = "Minus"
+command = "view.switch_layer.previous_layer"
+context = "pcb"
+
+[[bind]]
+keys = "P,M"
+command = "pcb.route.interactive_multi_routing"
+context = "pcb"
+
+[[bind]]
+keys = "P,I"
+command = "pcb.route.interactive_differential_pair_routing"
+context = "pcb"
+
+[[bind]]
+keys = "E,O,S"
+command = "edit.origin.set"
+context = "pcb"
+
+[[bind]]
+keys = "D,O"
+command = "pcb.design.board_options"
+context = "pcb"
+
+[[bind]]
+keys = "Backspace"
+command = "place.backspace"

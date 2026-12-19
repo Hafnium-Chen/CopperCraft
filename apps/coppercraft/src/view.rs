@@ -51,8 +51,11 @@ fn text(p: &egui::Painter, xf: &Xf, at: Point, s: &str, size: Coord, anchor: Ali
     if angle.rem_euclid(360.0) == 0.0 {
         p.galley(pos, galley, color);
     } else {
+        // The galley turns about its top left corner, so place that corner where the anchor
+        // lands after the turn.
         let rot = -(angle as f32).to_radians();
-        let shape = egui::epaint::TextShape::new(xf.p(at), galley, color).with_angle(rot);
+        let corner = xf.p(at) + egui::emath::Rot2::from_angle(rot) * (pos - xf.p(at));
+        let shape = egui::epaint::TextShape::new(corner, galley, color).with_angle(rot);
         p.add(shape);
     }
 }
@@ -453,6 +456,12 @@ pub fn board(p: &egui::Painter, xf: &Xf, b: &pcb::Board, layers: &[LayerLook], a
     }
 }
 
+/// Text that would read upside down, at an angle in (90, 270], turns 180 about its centre.
+pub fn upright(angle: f64) -> f64 {
+    let a = angle.rem_euclid(360.0);
+    if a > 90.0 && a <= 270.0 { a - 180.0 } else { a }
+}
+
 fn fill_polygon(pts: &[Pos2], c: Color32) -> Shape {
     // Ear clipping is overkill here; boards from the outline command are convex, and a fan
     // from the centroid covers rounded rectangles and most real outlines well enough to show.
@@ -526,7 +535,7 @@ fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, c: Color32) {
                 p.add(fill_polygon(&pts, c));
             }
         }
-        pcb::Kind::Text(t) => text(p, xf, t.at, &t.text, t.height, Align2::CENTER_CENTER, t.angle, c),
+        pcb::Kind::Text(t) => text(p, xf, t.at, &t.text, t.height, Align2::CENTER_CENTER, upright(t.angle), c),
         pcb::Kind::Pour(pour) => {
             for poly in &pour.fill {
                 let pts: Vec<Pos2> = poly.outline.iter().map(|q| xf.p(*q)).collect();
@@ -682,5 +691,17 @@ pub fn symbol_ghost(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pl: &cf_mo
     }
     for pin in symbol.pins.iter().filter(|pin| !pin.hidden && pin.part <= 1) {
         p.line_segment([xf.p(f(pin.at)), xf.p(f(pin.hot()))], xf.stroke(254_000, 1.0, rgb(PIN)));
+    }
+}
+
+/// A footprint at `pl`, drawn faintly, for the place tool.
+pub fn footprint_ghost(p: &egui::Painter, xf: &Xf, fp: &pcb::Footprint, pl: &cf_model::geom::Placement, designator: &str) {
+    let c = pcb::Component { id: cf_model::Id(0), origin: None, designator: String::new(), placement: *pl, footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false };
+    let b = pcb::Board { components: vec![c], ..Default::default() };
+    for (l, mut k, _) in primitives(&b) {
+        if let pcb::Kind::Text(t) = &mut k {
+            t.text = t.text.replace(".Designator", designator);
+        }
+        prim(p, xf, &k, layer_color(l, 2).gamma_multiply(0.6));
     }
 }

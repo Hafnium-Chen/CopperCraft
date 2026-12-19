@@ -17,6 +17,8 @@ solidcraft-ui-text = { workspace = true }
 cf-keymap = { path = "../../crates/cf-keymap" }
 cf-model = { path = "../../crates/cf-model" }
 cf-engine = { path = "../../crates/cf-engine" }
+cf-drc = { path = "../../crates/cf-drc" }
+cf-outjob = { path = "../../crates/cf-outjob" }
 serde_json.workspace = true
 rfd = "0.15"
 image = { version = "0.25", default-features = false, features = ["png"] }

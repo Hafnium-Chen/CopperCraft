@@ -2,10 +2,15 @@
 //! distance and unrouted connections. Units are integer nanometres, Y up.
 
 mod geom;
+mod rats;
+
+pub use rats::{Rat, ratsnest};
 
 use cf_geom::{Arc, Coord, Placement, Point, Rect, mm, pt, to_mm};
 use cf_model::Id;
 use cf_model::pcb::{self, *};
+use cf_model::rules::values::{NetScope, RuleValues};
+use cf_model::rules::{self as cf_rules, ObjectInfo, ObjectKind, applicable, of_kind};
 use geom::{Geo, distance};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -13,6 +18,8 @@ use std::collections::{HashMap, HashSet};
 /// Overlap or contact tolerance in nanometres.
 const TOUCH: f64 = 1.0;
 
+/// Fallback limits, used for any rule kind a board has no rule of at all (so a board with only
+/// some rules, or none, is still checked for everything).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rules {
     pub clearance: Coord,
@@ -29,35 +36,111 @@ impl Default for Rules {
 }
 
 impl Rules {
-    /// The board's own rules where it has them (Clearance, Width, HoleSize, RoutingVias), else
-    /// the defaults. Of several rules of one kind the board-wide one with the best priority wins.
-    pub fn from_board(board: &Board) -> Rules {
-        let mut rules = Rules::default();
-        let mut rs: Vec<&Rule> = board.rules.iter().filter(|r| r.enabled).collect();
-        rs.sort_by_key(|r| (!r.scope.iter().any(|s| s.eq_ignore_ascii_case("all")), r.priority));
-        let (mut c, mut w, mut h, mut v) = (false, false, false, false);
-        for r in rs {
-            match r.kind {
-                RuleKind::Clearance { min } if !c => {
-                    rules.clearance = min;
-                    c = true;
-                }
-                RuleKind::Width { min, .. } if !w => {
-                    rules.min_width = min;
-                    w = true;
-                }
-                RuleKind::HoleSize { min, .. } if !h => {
-                    rules.min_hole = min;
-                    h = true;
-                }
-                RuleKind::RoutingVia { min_diameter, min_hole, .. } if !v && min_diameter > min_hole => {
-                    rules.min_annular = (min_diameter - min_hole) / 2;
-                    v = true;
-                }
-                _ => {}
+    /// These limits as board-wide Altium rules, named "Default".
+    pub fn rule_set(&self) -> Vec<Rule> {
+        let len = |c: Coord| cf_rules::format_length(c);
+        let mk = |kind: RuleKind, values: &[(&str, String)]| {
+            let mut r = Rule::new(kind, "Default", i64::MAX / 2);
+            for (k, v) in values {
+                r.set(k, v.clone());
             }
+            r
+        };
+        vec![
+            mk(RuleKind::Clearance, &[("GAP", len(self.clearance)), ("GENERICCLEARANCE", len(self.clearance))]),
+            mk(RuleKind::ShortCircuit, &[("ALLOWED", "FALSE".into())]),
+            mk(RuleKind::UnRoutedNet, &[]),
+            mk(RuleKind::Width, &[("MINLIMIT", len(self.min_width))]),
+            mk(RuleKind::HoleSize, &[("ABSOLUTEVALUES", "TRUE".into()), ("MINLIMIT", len(self.min_hole))]),
+            mk(RuleKind::MinimumAnnularRing, &[("MINIMUMRING", len(self.min_annular))]),
+            mk(RuleKind::BoardOutlineClearance, &[("GAP", len(self.edge_clearance))]),
+        ]
+    }
+}
+
+/// The kinds the checker reads.
+const CHECKED: &[RuleKind] = &[
+    RuleKind::Clearance,
+    RuleKind::ShortCircuit,
+    RuleKind::UnRoutedNet,
+    RuleKind::Width,
+    RuleKind::HoleSize,
+    RuleKind::MinimumAnnularRing,
+    RuleKind::BoardOutlineClearance,
+];
+
+/// The rules [`check`] uses: the board's own, plus a [`Rules::default`] rule for each checked
+/// kind the board has no rule of.
+pub fn effective_rules(board: &Board) -> Vec<Rule> {
+    let mut out = board.rules.clone();
+    for r in Rules::default().rule_set() {
+        let k = r.kind();
+        if CHECKED.contains(&k) && !board.rules.iter().any(|b| b.kind() == k) {
+            out.push(r);
         }
-        rules
+    }
+    out
+}
+
+/// `0.3mm`: millimetres, at most three decimals.
+fn mm_str(c: Coord) -> String {
+    let s = format!("{:.3}", to_mm(c));
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    format!("{s}mm")
+}
+
+/// `Clearance (Power) 0.3mm`.
+fn label(r: &Rule, value: &str) -> String {
+    if value.is_empty() { format!("{} ({})", r.kind(), r.name()) } else { format!("{} ({}) {value}", r.kind(), r.name()) }
+}
+
+/// What a scope expression sees of one board primitive.
+#[derive(Debug, Clone)]
+struct Info {
+    kind: ObjectKind,
+    net: Option<String>,
+    classes: Vec<String>,
+    component: Option<String>,
+    footprint: Option<String>,
+    layer: Option<String>,
+    polygon: Option<String>,
+    name: Option<String>,
+    hole: Option<Coord>,
+}
+
+impl ObjectInfo for Info {
+    fn kind(&self) -> ObjectKind {
+        self.kind
+    }
+    fn net(&self) -> Option<&str> {
+        self.net.as_deref()
+    }
+    fn net_classes(&self) -> &[String] {
+        &self.classes
+    }
+    fn component(&self) -> Option<&str> {
+        self.component.as_deref()
+    }
+    fn footprint(&self) -> Option<&str> {
+        self.footprint.as_deref()
+    }
+    fn layer(&self) -> Option<&str> {
+        self.layer.as_deref()
+    }
+    fn polygon(&self) -> Option<&str> {
+        self.polygon.as_deref()
+    }
+    fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+    fn has_hole(&self) -> bool {
+        self.hole.is_some()
+    }
+    fn number(&self, property: &str) -> Option<f64> {
+        match property.to_ascii_lowercase().as_str() {
+            "holediameter" | "holesize" => self.hole.map(|h| h as f64),
+            _ => None,
+        }
     }
 }
 
@@ -105,6 +188,8 @@ pub struct Violation {
 
 struct Obj {
     layer: usize,
+    /// Index into `Ctx::infos` (one per source primitive, shared by its copies).
+    info: usize,
     net: Option<NetId>,
     geo: Geo,
     /// Distinct per source primitive; the copies of one through pad on every layer share it.
@@ -114,7 +199,9 @@ struct Obj {
 }
 
 struct Ctx<'a> {
-    rules: &'a Rules,
+    board: &'a Board,
+    rules: &'a [Rule],
+    infos: Vec<Info>,
     layers: Vec<Layer>,
     objs: Vec<Obj>,
     out: Vec<Violation>,
@@ -143,19 +230,24 @@ impl Xf {
     }
 }
 
-/// Run every check on a board.
-pub fn check(board: &Board, rules: &Rules) -> Vec<Violation> {
+/// Run every check on a board, driven by its rules (see [`effective_rules`]).
+pub fn check(board: &Board) -> Vec<Violation> {
+    check_rules(board, &effective_rules(board))
+}
+
+/// Run every check with exactly `rules` (no fallbacks).
+pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     let mut layers: Vec<Layer> = board.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).filter_map(|l| l.layer).collect();
     if layers.is_empty() {
         layers = vec![Layer::Copper(0), Layer::Copper(1)];
     }
-    let mut cx = Ctx { rules, layers, objs: vec![], out: vec![], owners: 0 };
+    let mut cx = Ctx { board, rules, infos: vec![], layers, objs: vec![], out: vec![], owners: 0 };
     for item in &board.items {
         cx.item(item, Xf(None), None);
     }
     for comp in &board.components {
         for item in &comp.footprint.items {
-            cx.item(item, Xf(Some(comp.placement)), Some(&comp.designator));
+            cx.item(item, Xf(Some(comp.placement)), Some(comp));
         }
     }
     cx.pairs(board);
@@ -234,12 +326,60 @@ impl Ctx<'_> {
     }
 
     fn add(&mut self, layer: usize, net: Option<NetId>, geo: Geo, owner: usize, key: &ItemRef, is_pad: bool) {
-        self.objs.push(Obj { layer, net, geo, owner, key: key.clone(), is_pad });
+        self.objs.push(Obj { layer, info: owner, net, geo, owner, key: key.clone(), is_pad });
     }
 
-    fn item(&mut self, item: &Item, xf: Xf, designator: Option<&str>) {
+    /// Altium's name for a layer as seen from the world (after a bottom-side flip).
+    fn layer_name(&self, l: Layer, mirror: bool) -> Option<String> {
+        match l {
+            Layer::MultiLayer => Some("MultiLayer".into()),
+            Layer::Copper(_) => {
+                let p = *self.targets(l, mirror).first()?;
+                Some(if p == 0 {
+                    "Top Layer".into()
+                } else if p + 1 == self.n() {
+                    "Bottom Layer".into()
+                } else {
+                    format!("Mid-Layer {p}")
+                })
+            }
+            Layer::Plane(i) => Some(format!("Internal Plane {i}")),
+            _ => None,
+        }
+    }
+
+    fn info(&self, item: &Item, xf: Xf, comp: Option<&Component>) -> Info {
+        let (kind, layer, net, polygon, name, hole) = match &item.kind {
+            pcb::Kind::Track { layer, .. } => (ObjectKind::Track, Some(*layer), item.net, None, None, None),
+            pcb::Kind::Arc { layer, .. } => (ObjectKind::Arc, Some(*layer), item.net, None, None, None),
+            pcb::Kind::Via(v) => (ObjectKind::Via, Some(Layer::MultiLayer), item.net, None, None, Some(v.hole)),
+            pcb::Kind::Pad(p) => (ObjectKind::Pad, Some(p.layer), p.net.or(item.net), None, Some(p.name.clone()), p.hole.as_ref().map(|h| h.diameter)),
+            pcb::Kind::Fill { layer, .. } => (ObjectKind::Fill, Some(*layer), item.net, None, None, None),
+            pcb::Kind::Region { layer, .. } => (ObjectKind::Region, Some(*layer), item.net, None, None, None),
+            pcb::Kind::Text(t) => (ObjectKind::Text, Some(t.layer), item.net, None, None, None),
+            pcb::Kind::Pour(p) => (ObjectKind::Polygon, Some(p.layer), p.net.or(item.net), Some(p.name.clone()), Some(p.name.clone()), None),
+        };
+        let net = net.and_then(|n| self.board.net_name(n)).map(str::to_string);
+        let classes = net.as_ref().map_or_else(Vec::new, |n| self.board.classes.iter().filter(|c| c.nets.iter().any(|x| x == n)).map(|c| c.name.clone()).collect());
+        Info {
+            kind,
+            net,
+            classes,
+            component: comp.map(|c| c.designator.clone()),
+            footprint: comp.map(|c| c.footprint.name.clone()),
+            layer: layer.and_then(|l| self.layer_name(l, xf.mirror())),
+            polygon,
+            name,
+            hole,
+        }
+    }
+
+    fn item(&mut self, item: &Item, xf: Xf, comp: Option<&Component>) {
         let owner = self.owners;
         self.owners += 1;
+        let info = self.info(item, xf, comp);
+        self.infos.push(info);
+        let designator = comp.map(|c| c.designator.as_str());
         let key = match (&item.kind, designator) {
             (pcb::Kind::Pad(p), Some(d)) => ItemRef::Pad { designator: d.to_string(), pad: p.name.clone() },
             (_, Some(d)) => ItemRef::Part { designator: d.to_string(), id: item.id },
@@ -247,7 +387,9 @@ impl Ctx<'_> {
         };
         match &item.kind {
             pcb::Kind::Track { layer, a, b, width } => {
-                self.width(*width, &key, xf.p(*a));
+                if layer.is_copper() {
+                    self.width(owner, *width, &key, xf.p(*a));
+                }
                 for t in self.targets(*layer, xf.mirror()) {
                     self.add(t, item.net, Geo::capsule(xf.p(*a), xf.p(*b), *width), owner, &key, false);
                 }
@@ -255,7 +397,9 @@ impl Ctx<'_> {
             pcb::Kind::Arc { layer, arc, width } => {
                 let arc = xf.arc(arc);
                 let pts = arc.flatten(2000);
-                self.width(*width, &key, arc.start_point());
+                if layer.is_copper() {
+                    self.width(owner, *width, &key, arc.start_point());
+                }
                 for t in self.targets(*layer, xf.mirror()) {
                     for w in pts.windows(2) {
                         self.add(t, item.net, Geo::capsule(w[0], w[1], *width), owner, &key, false);
@@ -290,27 +434,60 @@ impl Ctx<'_> {
         }
     }
 
-    fn width(&mut self, width: Coord, key: &ItemRef, at: Point) {
-        if width < self.rules.min_width {
-            self.out.push(Violation { kind: Kind::Width, message: format!("{key}: width {:.3} mm is under the minimum {:.3} mm", to_mm(width), to_mm(self.rules.min_width)), at, items: vec![key.clone()] });
-        }
+    fn width(&mut self, owner: usize, width: Coord, key: &ItemRef, at: Point) {
+        let Some(r) = applicable(self.rules, &RuleKind::Width, &self.infos[owner], None) else { return };
+        let RuleValues::Width(w) = r.values() else { return };
+        let (min, max) = (w.limits.min.map(|l| l.0), w.limits.max.map(|l| l.0));
+        let range = match (min, max) {
+            (Some(a), Some(b)) => format!("{}..{}", mm_str(a), mm_str(b)),
+            (Some(a), None) => format!("min {}", mm_str(a)),
+            (None, Some(b)) => format!("max {}", mm_str(b)),
+            (None, None) => return,
+        };
+        let msg = if min.is_some_and(|m| width < m) {
+            "under the minimum"
+        } else if max.is_some_and(|m| width > m) {
+            "over the maximum"
+        } else {
+            return;
+        };
+        self.out.push(Violation { kind: Kind::Width, message: format!("{}: {key}: width {:.3} mm is {msg}", label(r, &range), to_mm(width)), at, items: vec![key.clone()] });
     }
 
-    fn hole(&mut self, dia: Coord, ring: Option<Coord>, key: &ItemRef, at: Point) {
-        if dia < self.rules.min_hole {
-            self.out.push(Violation { kind: Kind::Hole, message: format!("{key}: hole {:.3} mm is under the minimum {:.3} mm", to_mm(dia), to_mm(self.rules.min_hole)), at, items: vec![key.clone()] });
+    fn hole(&mut self, owner: usize, dia: Coord, ring: Option<Coord>, key: &ItemRef, at: Point) {
+        let info = &self.infos[owner];
+        if let Some(r) = applicable(self.rules, &RuleKind::HoleSize, info, None)
+            && let RuleValues::HoleSize(h) = r.values()
+            && h.absolute != Some(false)
+        {
+            let (min, max) = (h.min.map(|l| l.0), h.max.map(|l| l.0));
+            let bad = if min.is_some_and(|m| dia < m) {
+                Some(("under the minimum", min.unwrap_or_default()))
+            } else if max.is_some_and(|m| dia > m) {
+                Some(("over the maximum", max.unwrap_or_default()))
+            } else {
+                None
+            };
+            if let Some((msg, limit)) = bad {
+                let m = format!("{}: {key}: hole {:.3} mm is {msg} {}", label(r, ""), to_mm(dia), mm_str(limit));
+                self.out.push(Violation { kind: Kind::Hole, message: m, at, items: vec![key.clone()] });
+            }
         }
-        if let Some(copper) = ring {
+        if let Some(copper) = ring
+            && let Some(r) = applicable(self.rules, &RuleKind::MinimumAnnularRing, &self.infos[owner], None)
+            && let Some(min) = r.length("MINIMUMRING")
+        {
             let ring = (copper - dia) / 2;
-            if ring < self.rules.min_annular {
-                self.out.push(Violation { kind: Kind::AnnularRing, message: format!("{key}: annular ring {:.3} mm is under the minimum {:.3} mm", to_mm(ring), to_mm(self.rules.min_annular)), at, items: vec![key.clone()] });
+            if ring < min.0 {
+                let m = format!("{}: {key}: annular ring {:.3} mm is under the minimum", label(r, &mm_str(min.0)), to_mm(ring));
+                self.out.push(Violation { kind: Kind::AnnularRing, message: m, at, items: vec![key.clone()] });
             }
         }
     }
 
     fn via(&mut self, item: &Item, v: &Via, xf: Xf, owner: usize, key: &ItemRef) {
         let at = xf.p(v.at);
-        self.hole(v.hole, Some(v.diameter), key, at);
+        self.hole(owner, v.hole, Some(v.diameter), key, at);
         let (Some(a), Some(b)) = (self.cu_pos(v.from), self.cu_pos(v.to)) else {
             return;
         };
@@ -337,13 +514,13 @@ impl Ctx<'_> {
         }
         if let Some(h) = &pad.hole {
             let ring = (h.plated && h.slot.is_none()).then(|| pad.size.x.min(pad.size.y));
-            self.hole(h.diameter, ring, key, at);
+            self.hole(owner, h.diameter, ring, key, at);
         }
     }
 
     /// Clearance, shorts and connectivity, from one sweep over each layer.
     fn pairs(&mut self, board: &Board) {
-        let margin = self.rules.clearance.max(0);
+        let margin = of_kind(self.rules, &RuleKind::Clearance).iter().filter_map(|r| r.length("GAP")).map(|l| l.0).max().unwrap_or(0).max(0);
         let mut uf = Uf::new(self.objs.len());
         let mut first: HashMap<usize, usize> = HashMap::new();
         for (i, o) in self.objs.iter().enumerate() {
@@ -385,21 +562,31 @@ impl Ctx<'_> {
                         continue;
                     }
                     let both = oi.net.is_some() && oj.net.is_some();
-                    let kind = if both && d <= TOUCH {
-                        Kind::Short
-                    } else if d < self.rules.clearance as f64 {
-                        Kind::Clearance
+                    let (ia, ib) = (&self.infos[oi.info], &self.infos[oj.info]);
+                    let (kind, message) = if both && d <= TOUCH {
+                        let Some(r) = applicable(self.rules, &RuleKind::ShortCircuit, ia, Some(ib)) else { continue };
+                        if matches!(r.values(), RuleValues::ShortCircuit(sc) if sc.allowed == Some(true)) {
+                            continue;
+                        }
+                        (Kind::Short, format!("{}: {{a}} and {{b}} on different nets touch", label(r, "")))
                     } else {
-                        continue;
+                        // Different nets (or one without a net): rules scoped to same-net pairs do not apply.
+                        let rule = of_kind(self.rules, &RuleKind::Clearance).into_iter().find(|r| {
+                            let scope = r.get("NETSCOPE").map(|s| <NetScope as cf_rules::values::Field>::parse(s));
+                            !matches!(scope, Some(Some(NetScope::SameNet))) && r.applies(ia, Some(ib))
+                        });
+                        let Some(r) = rule else { continue };
+                        let Some(gap) = r.length("GAP") else { continue };
+                        if d >= gap.0 as f64 {
+                            continue;
+                        }
+                        (Kind::Clearance, format!("{}: {{a}} and {{b}} are {:.3} mm apart", label(r, &mm_str(gap.0)), to_mm(d.max(0.0).round() as Coord)))
                     };
                     let (ka, kb) = if oi.key <= oj.key { (oi.key.clone(), oj.key.clone()) } else { (oj.key.clone(), oi.key.clone()) };
                     if !seen.insert((kind, ka.clone(), kb.clone())) {
                         continue;
                     }
-                    let message = match kind {
-                        Kind::Short => format!("{ka} and {kb} on different nets touch"),
-                        _ => format!("{ka} and {kb} are {:.3} mm apart, minimum {:.3} mm", to_mm(d.max(0.0).round() as Coord), to_mm(self.rules.clearance)),
-                    };
+                    let message = message.replace("{a}", &ka.to_string()).replace("{b}", &kb.to_string());
                     found.push(Violation { kind, message, at, items: vec![ka, kb] });
                 }
             }
@@ -423,10 +610,12 @@ impl Ctx<'_> {
         for (net, list) in nets {
             let name = board.net_name(net).unwrap_or("?");
             let (_, head) = list[0];
+            let Some(rule) = applicable(self.rules, &RuleKind::UnRoutedNet, &self.infos[self.objs[head].info], None) else { continue };
+            let tag = label(rule, "");
             for &(_, i) in &list[1..] {
                 let o = &self.objs[i];
                 let at = o.geo.bbox.centre();
-                self.out.push(Violation { kind: Kind::Unrouted, message: format!("net {name}: {} is not connected to {}", o.key, self.objs[head].key), at, items: vec![self.objs[head].key.clone(), o.key.clone()] });
+                self.out.push(Violation { kind: Kind::Unrouted, message: format!("{tag}: net {name}: {} is not connected to {}", o.key, self.objs[head].key), at, items: vec![self.objs[head].key.clone(), o.key.clone()] });
             }
         }
     }
@@ -443,7 +632,6 @@ impl Ctx<'_> {
         if segs.is_empty() {
             return;
         }
-        let limit = self.rules.edge_clearance;
         let edge: Vec<Geo> = segs.iter().map(|(a, b)| Geo::capsule(*a, *b, 0)).collect();
         let mut seen: HashSet<ItemRef> = HashSet::new();
         let mut found = vec![];
@@ -451,6 +639,8 @@ impl Ctx<'_> {
             if seen.contains(&o.key) {
                 continue;
             }
+            let Some(rule) = applicable(self.rules, &RuleKind::BoardOutlineClearance, &self.infos[o.info], None) else { continue };
+            let Some(limit) = rule.length("GAP").map(|l| l.0) else { continue };
             let probe: Rect = o.geo.bbox.inflate(limit);
             let mut best: Option<(f64, Point)> = None;
             for (e, (a, b)) in edge.iter().zip(&segs) {
@@ -464,7 +654,8 @@ impl Ctx<'_> {
             }
             if let Some((d, at)) = best {
                 seen.insert(o.key.clone());
-                found.push(Violation { kind: Kind::EdgeClearance, message: format!("{} is {:.3} mm from the board edge, minimum {:.3} mm", o.key, to_mm(d.max(0.0).round() as Coord), to_mm(limit)), at, items: vec![o.key.clone()] });
+                let message = format!("{}: {} is {:.3} mm from the board edge", label(rule, &mm_str(limit)), o.key, to_mm(d.max(0.0).round() as Coord));
+                found.push(Violation { kind: Kind::EdgeClearance, message, at, items: vec![o.key.clone()] });
             }
         }
         self.out.extend(found);

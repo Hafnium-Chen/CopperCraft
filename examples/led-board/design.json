@@ -23,6 +23,7 @@
   {"command": "sch.place.wire", "params": {"sheet": 0, "points": [["2700mil", "1200mil"], ["2700mil", "1000mil"]]}},
 
   {"command": "pcb.board.add", "params": {"name": "LED Board"}},
+  {"command": "rules.set", "params": {"name": "Width", "values": {"MINLIMIT": "0.2mm", "PREFEREDWIDTH": "0.25mm", "MAXLIMIT": "1mm"}}},
   {"command": "pcb.outline.rect", "params": {"a": [0, 0], "b": ["25mm", "15mm"], "corner_radius": "1mm"}},
   {"command": "pcb.update_from_schematic", "params": {}},
   {"command": "pcb.component.place", "params": {"board": 0, "designator": "J1", "at": ["4mm", "8.77mm"]}},

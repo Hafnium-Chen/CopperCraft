@@ -1,5 +1,5 @@
 //! Parts. A part is everything about one component in one file: symbol, footprint, the
-//! manufacturer part number and parameters. Libraries are folders of `.cfpart` files kept in
+//! manufacturer part number and parameters. Libraries are folders of `.ccpart` files kept in
 //! git; there is no separate symbol or footprint library to keep in step.
 //!
 //! The built-in parts here are the starter set every project can use without a library.
@@ -13,7 +13,7 @@ use std::path::Path;
 
 pub mod generate;
 
-pub const FORMAT: &str = "cfpart 1";
+pub const FORMAT: &str = "ccpart 1";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -52,7 +52,10 @@ struct File {
 
 impl Part {
     pub fn to_text(&self) -> String {
-        serde_json::to_string_pretty(&File { format: FORMAT.into(), part: self.clone() }).expect("parts serialize")
+        // Struct field order and shortest round-trip floats make this canonical; LF and a final newline keep git happy.
+        let mut s = serde_json::to_string_pretty(&File { format: FORMAT.into(), part: self.clone() }).expect("parts serialize");
+        s.push('\n');
+        s
     }
     pub fn parse(s: &str) -> Result<Part, Error> {
         let f: File = serde_json::from_str(s)?;
@@ -62,7 +65,7 @@ impl Part {
         Ok(f.part)
     }
     pub fn save(&self, dir: &Path) -> Result<std::path::PathBuf, Error> {
-        let path = dir.join(format!("{}.cfpart", self.id));
+        let path = dir.join(format!("{}.ccpart", self.id));
         std::fs::write(&path, self.to_text())?;
         Ok(path)
     }
@@ -79,12 +82,12 @@ impl Part {
     }
 }
 
-/// Every `.cfpart` file in a folder (not recursive), sorted by id.
+/// Every `.ccpart` file in a folder (not recursive), sorted by id.
 pub fn load_dir(dir: &Path) -> Result<Vec<Part>, Error> {
     let mut out = vec![];
     for e in std::fs::read_dir(dir)? {
         let p = e?.path();
-        if p.extension().is_some_and(|x| x == "cfpart") {
+        if p.extension().is_some_and(|x| x == "ccpart") {
             out.push(Part::load(&p)?);
         }
     }
@@ -241,7 +244,7 @@ mod tests {
 
     #[test]
     fn newer_format_is_refused() {
-        let s = Library::default().parts[0].to_text().replace(FORMAT, "cfpart 9");
-        assert!(Part::parse(&s).unwrap_err().to_string().contains("cfpart 9"));
+        let s = Library::default().parts[0].to_text().replace(FORMAT, "ccpart 9");
+        assert!(Part::parse(&s).unwrap_err().to_string().contains("ccpart 9"));
     }
 }

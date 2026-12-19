@@ -59,6 +59,9 @@ macro_rules! cmd {
 
 mod design;
 mod drag;
+mod net;
+mod place;
+mod rules;
 
 pub fn all() -> Vec<&'static Command> {
     let mut v = vec![
@@ -67,6 +70,9 @@ pub fn all() -> Vec<&'static Command> {
     ];
     v.extend(design::all());
     v.extend(drag::all());
+    v.extend(place::all());
+    v.extend(net::all());
+    v.extend(rules::all());
     v
 }
 
@@ -82,8 +88,8 @@ cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the cur
         Ok(json!({}))
     });
 
-cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .cfproj file.", edits: false,
-    example: json!({"path": "/path/to/design.cfproj"}),
+cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb.", edits: false,
+    example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { path: std::path::PathBuf }
@@ -93,14 +99,14 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .cfproj file.", edits
         Ok(json!({}))
     });
 
-cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as .cfproj, to `path` or where it was opened from.", edits: false,
-    example: json!({"path": "/path/to/design.cfproj"}),
+cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from.", edits: false,
+    example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { path: Option<std::path::PathBuf> }
         let a: A = params("project.save", v)?;
         let path = a.path.or(s.path.clone()).ok_or_else(|| Error::Refused("no path to save to".into()))?;
-        cf_model::file::save(&s.project, &path).map_err(|e| Error::Refused(e.to_string()))?;
+        let path = cf_model::file::save(&s.project, &path).map_err(|e| Error::Refused(e.to_string()))?;
         s.path = Some(path.clone());
         s.dirty = false;
         Ok(json!({"path": path}))
@@ -424,7 +430,7 @@ cmd!(PCB_BOARD_ADD, "pcb.board.add", "Add Board", "Add an empty two-layer board.
         let id = s.project.new_id();
         let copper = |i: u8, name: &str| pcb::StackLayer { layer: Some(pcb::Layer::Copper(i)), name: name.into(), kind: pcb::StackKind::Signal, thickness: 35_000, material: "Copper".into(), dielectric_constant: None };
         let core = pcb::StackLayer { layer: None, name: "Core".into(), kind: pcb::StackKind::Dielectric, thickness: 1_510_000, material: "FR-4".into(), dielectric_constant: Some(4.5) };
-        s.project.boards.push(pcb::Board { id, name: a.name.clone(), file: format!("{}.PcbDoc", a.name), stack: pcb::LayerStack { layers: vec![copper(0, "Top Layer"), core, copper(1, "Bottom Layer")] }, ..Default::default() });
+        s.project.boards.push(pcb::Board { id, name: a.name.clone(), file: format!("{}.PcbDoc", a.name), stack: pcb::LayerStack { layers: vec![copper(0, "Top Layer"), core, copper(1, "Bottom Layer")] }, rules: cf_model::rules::RuleSet::altium_defaults().rules, ..Default::default() });
         Ok(json!({"board": s.project.boards.len() - 1}))
     });
 

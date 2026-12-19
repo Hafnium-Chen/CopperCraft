@@ -1,0 +1,421 @@
+//! Navigator, PCB, View Configuration and Layers, Layer Stack Manager, Net Classes, and PCB Rules
+//! and Violations.
+
+use super::{Found, PcbMode, heading, swatch};
+use crate::shell::{DocKind, Shell};
+use crate::view;
+use cf_engine::Sel;
+use cf_model::geom::{Point, Rect as GRect};
+use cf_model::{pcb, sch};
+use egui::{RichText, Sense, Ui, vec2};
+use serde_json::{Value, json};
+
+/// A board net: its id, name, pad count and routed length (nm).
+pub struct NetRow {
+    pub id: pcb::NetId,
+    pub name: String,
+    pub nodes: usize,
+    pub length: f64,
+}
+
+pub fn net_rows(b: &pcb::Board) -> Vec<NetRow> {
+    let mut rows: Vec<NetRow> = b.nets.iter().enumerate().map(|(i, n)| NetRow { id: pcb::NetId(i as u32), name: n.name.clone(), nodes: 0, length: 0.0 }).collect();
+    let pads = b.components.iter().flat_map(|c| c.footprint.items.iter()).chain(b.items.iter());
+    for i in pads {
+        if let pcb::Kind::Pad(p) = &i.kind
+            && let Some(n) = p.net.or(i.net)
+            && let Some(r) = rows.get_mut(n.0 as usize)
+        {
+            r.nodes += 1;
+        }
+    }
+    for i in &b.items {
+        let Some(r) = i.net.and_then(|n| rows.get_mut(n.0 as usize)) else { continue };
+        match &i.kind {
+            pcb::Kind::Track { a, b, .. } => r.length += a.distance(*b),
+            pcb::Kind::Arc { arc, .. } => r.length += arc.radius as f64 * arc.sweep.to_radians().abs(),
+            _ => {}
+        }
+    }
+    rows
+}
+
+/// The routing of a net and the components with a pad on it.
+fn net_objects(b: &pcb::Board, board: usize, net: pcb::NetId) -> (Vec<Sel>, GRect) {
+    let mut sel = vec![];
+    let mut r: Option<GRect> = None;
+    let mut add = |x: GRect| r = Some(r.map_or(x, |r| r.union(x)));
+    for i in b.items.iter().filter(|i| i.net == Some(net)) {
+        sel.push(Sel::Board { board, id: i.id.0 });
+        if let Some(x) = view::board_item_box(b, i.id.0) {
+            add(x);
+        }
+    }
+    for c in &b.components {
+        if c.footprint.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Pad(p) if p.net.or(i.net) == Some(net))) {
+            add(view::footprint_box(c));
+        }
+    }
+    (sel, r.unwrap_or(GRect::new(Point::default(), Point::default())))
+}
+
+impl Shell {
+    pub(super) fn pn_navigator(&mut self, ui: &mut Ui) {
+        let mut act: Option<Box<dyn FnOnce(&mut Shell)>> = None;
+        // Nets come from the connectivity of the whole design.
+        let sch_nets: Vec<(String, usize)> = if self.pn_sheet().is_none() {
+            vec![]
+        } else {
+            self.session
+                .run("design.netlist", json!({}))
+                .ok()
+                .and_then(|v| v.get("nets").and_then(Value::as_array).cloned())
+                .unwrap_or_default()
+                .iter()
+                .map(|n| (n.get("name").and_then(Value::as_str).unwrap_or("?").to_string(), n.get("pins").and_then(Value::as_array).map_or(0, Vec::len)))
+                .collect()
+        };
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            heading(ui, "Documents", Some(self.docs.len()));
+            for (i, d) in self.docs.iter().enumerate() {
+                if ui.selectable_label(i == self.active, &d.name).clicked() {
+                    act = Some(Box::new(move |s: &mut Shell| s.active = i));
+                }
+            }
+            ui.separator();
+            let p = &self.session.project;
+            if let Some(bi) = self.pn_board()
+                && let Some(b) = p.boards.get(bi)
+            {
+                egui::CollapsingHeader::new(format!("Components ({})", b.components.len())).default_open(true).show(ui, |ui| {
+                    for c in &b.components {
+                        let sel = self.session.selection.contains(&Sel::Board { board: bi, id: c.id.0 });
+                        if ui.selectable_label(sel, format!("{}   {}", c.designator, c.footprint.name)).clicked() {
+                            let (id, r) = (c.id.0, view::footprint_box(c));
+                            act = Some(Box::new(move |s: &mut Shell| {
+                                s.pn_select(vec![Sel::Board { board: bi, id }]);
+                                s.pn_zoom_to(r);
+                            }));
+                        }
+                    }
+                });
+                let nets = net_rows(b);
+                egui::CollapsingHeader::new(format!("Nets ({})", nets.len())).default_open(true).show(ui, |ui| {
+                    for n in nets {
+                        if ui.selectable_label(false, format!("{}   {} nodes", n.name, n.nodes)).clicked() {
+                            let (sel, r) = net_objects(b, bi, n.id);
+                            act = Some(Box::new(move |s: &mut Shell| {
+                                s.pn_select(sel);
+                                if !r.is_empty() {
+                                    s.pn_zoom_to(r);
+                                }
+                            }));
+                        }
+                    }
+                });
+            } else if let Some(si) = self.pn_sheet()
+                && let Some(sheet) = p.sheets.get(si)
+            {
+                let parts: Vec<(&sch::Item, &sch::Component)> = sheet.items.iter().filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some((i, c)) } else { None }).collect();
+                egui::CollapsingHeader::new(format!("Components ({})", parts.len())).default_open(true).show(ui, |ui| {
+                    for (i, c) in parts {
+                        let value = cf_model::param(&c.params, "Value").unwrap_or(&c.lib_ref);
+                        let sel = self.session.selection.contains(&Sel::Sheet { sheet: si, id: i.id.0 });
+                        if ui.selectable_label(sel, format!("{}   {}", c.designator, value)).clicked() {
+                            let (id, r) = (i.id.0, view::sheet_item_box(i));
+                            act = Some(Box::new(move |s: &mut Shell| {
+                                s.pn_select(vec![Sel::Sheet { sheet: si, id }]);
+                                s.pn_zoom_to(r);
+                            }));
+                        }
+                    }
+                });
+                // A click on a net selects the labels and power ports that name it on this sheet.
+                let nets = sch_nets;
+                egui::CollapsingHeader::new(format!("Nets ({})", nets.len())).default_open(true).show(ui, |ui| {
+                    for (name, pins) in nets {
+                        if ui.selectable_label(false, format!("{name}   {pins} pins")).clicked() {
+                            let hits: Vec<&sch::Item> = sheet.items.iter().filter(|i| matches!(&i.kind, sch::Kind::NetLabel(l) if l.text == name) || matches!(&i.kind, sch::Kind::PowerPort(pp) if pp.net == name)).collect();
+                            let sel: Vec<Sel> = hits.iter().map(|i| Sel::Sheet { sheet: si, id: i.id.0 }).collect();
+                            let r = hits.iter().map(|i| view::sheet_item_box(i)).reduce(|a, b| a.union(b));
+                            act = Some(Box::new(move |s: &mut Shell| {
+                                s.pn_select(sel);
+                                if let Some(r) = r {
+                                    s.pn_zoom_to(r);
+                                }
+                            }));
+                        }
+                    }
+                });
+            }
+        });
+        if let Some(f) = act {
+            f(self);
+        }
+    }
+
+    pub(super) fn pn_pcb(&mut self, ui: &mut Ui) {
+        let Some(bi) = self.pn_board() else {
+            ui.weak("Open a PCB document");
+            return;
+        };
+        ui.horizontal(|ui| {
+            for (m, label) in [(PcbMode::Nets, "Nets"), (PcbMode::Components, "Components"), (PcbMode::NetClasses, "Net Classes")] {
+                if ui.selectable_label(self.pn.pcb_mode == m, label).clicked() {
+                    self.pn.pcb_mode = m;
+                }
+            }
+        });
+        ui.add(egui::TextEdit::singleline(&mut self.pn.filter).hint_text("Filter").desired_width(f32::INFINITY));
+        ui.separator();
+        let Some(b) = self.session.project.boards.get(bi) else { return };
+        let filter = self.pn.filter.to_lowercase();
+        let hit = |s: &str| filter.is_empty() || s.to_lowercase().contains(&filter);
+        let mut act: Option<(Vec<Sel>, GRect)> = None;
+        egui::ScrollArea::vertical().show(ui, |ui| match self.pn.pcb_mode {
+            PcbMode::Nets => {
+                egui::Grid::new("pcb_nets").striped(true).num_columns(3).show(ui, |ui| {
+                    ui.strong("Net");
+                    ui.strong("Nodes");
+                    ui.strong("Routed");
+                    ui.end_row();
+                    for n in net_rows(b).into_iter().filter(|n| hit(&n.name)) {
+                        if ui.selectable_label(false, &n.name).clicked() {
+                            act = Some(net_objects(b, bi, n.id));
+                        }
+                        ui.label(n.nodes.to_string());
+                        ui.label(self.pn_len(n.length as i64));
+                        ui.end_row();
+                    }
+                });
+            }
+            PcbMode::Components => {
+                egui::Grid::new("pcb_comps").striped(true).num_columns(3).show(ui, |ui| {
+                    ui.strong("Designator");
+                    ui.strong("Footprint");
+                    ui.strong("Layer");
+                    ui.end_row();
+                    for c in b.components.iter().filter(|c| hit(&c.designator) || hit(&c.footprint.name)) {
+                        let sel = self.session.selection.contains(&Sel::Board { board: bi, id: c.id.0 });
+                        if ui.selectable_label(sel, &c.designator).clicked() {
+                            act = Some((vec![Sel::Board { board: bi, id: c.id.0 }], view::footprint_box(c)));
+                        }
+                        ui.label(&c.footprint.name);
+                        ui.label(if c.bottom() { "Bottom" } else { "Top" });
+                        ui.end_row();
+                    }
+                });
+            }
+            PcbMode::NetClasses => self.pn_class_list(ui, b, bi, &mut act),
+        });
+        if let Some((sel, r)) = act {
+            self.pn_select(sel);
+            if !r.is_empty() {
+                self.pn_zoom_to(r);
+            }
+        }
+    }
+
+    /// Net classes and their nets; clicking a net selects its routing.
+    fn pn_class_list(&self, ui: &mut Ui, b: &pcb::Board, bi: usize, act: &mut Option<(Vec<Sel>, GRect)>) {
+        egui::CollapsingHeader::new(format!("All Nets ({})", b.nets.len())).show(ui, |ui| {
+            for (i, n) in b.nets.iter().enumerate() {
+                if ui.selectable_label(false, &n.name).clicked() {
+                    *act = Some(net_objects(b, bi, pcb::NetId(i as u32)));
+                }
+            }
+        });
+        if b.classes.is_empty() {
+            ui.weak("No net classes on this board");
+        }
+        for c in &b.classes {
+            egui::CollapsingHeader::new(format!("{} ({})", c.name, c.nets.len())).default_open(true).show(ui, |ui| {
+                for n in &c.nets {
+                    if ui.selectable_label(false, n).clicked()
+                        && let Some(id) = b.net(n)
+                    {
+                        *act = Some(net_objects(b, bi, id));
+                    }
+                }
+            });
+        }
+    }
+
+    pub(super) fn pn_classes(&mut self, ui: &mut Ui) {
+        let Some(bi) = self.pn_board() else {
+            ui.weak("Open a PCB document");
+            return;
+        };
+        let Some(b) = self.session.project.boards.get(bi) else { return };
+        heading(ui, "Net Classes", Some(b.classes.len()));
+        let mut act = None;
+        egui::ScrollArea::vertical().show(ui, |ui| self.pn_class_list(ui, b, bi, &mut act));
+        if let Some((sel, r)) = act {
+            self.pn_select(sel);
+            if !r.is_empty() {
+                self.pn_zoom_to(r);
+            }
+        }
+    }
+
+    /// Layers (visibility, colour, current layer) and, in View Configuration, object kinds.
+    pub(super) fn pn_view_config(&mut self, ui: &mut Ui, objects: bool) {
+        if self.kind() != DocKind::Pcb {
+            ui.weak("Open a PCB document");
+            return;
+        }
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong("Layers");
+                if ui.small_button("All On").clicked() {
+                    self.layers.iter_mut().for_each(|l| l.visible = true);
+                }
+                if ui.small_button("All Off").clicked() {
+                    self.layers.iter_mut().for_each(|l| l.visible = false);
+                }
+            });
+            egui::Grid::new("vc_layers").num_columns(3).spacing(vec2(8.0, 2.0)).show(ui, |ui| {
+                for (i, l) in self.layers.iter_mut().enumerate() {
+                    ui.checkbox(&mut l.visible, "");
+                    egui::color_picker::color_edit_button_srgba(ui, &mut l.color, egui::color_picker::Alpha::Opaque);
+                    let name = if i == self.active_layer { RichText::new(l.name).strong() } else { RichText::new(l.name) };
+                    if ui.add(egui::Label::new(name).sense(Sense::click())).on_hover_text("Make current").clicked() {
+                        self.active_layer = i;
+                    }
+                    ui.end_row();
+                }
+            });
+            if !objects {
+                return;
+            }
+            ui.separator();
+            ui.strong("Objects");
+            let s = &mut self.pn.show;
+            for (on, label) in [(&mut s.tracks, "Tracks and arcs"), (&mut s.vias, "Vias"), (&mut s.pads, "Pads"), (&mut s.text, "Text"), (&mut s.pours, "Polygons and regions"), (&mut s.fills, "Fills")] {
+                ui.checkbox(on, label);
+            }
+            ui.checkbox(&mut s.rats, "Ratsnest");
+        });
+    }
+
+    pub(super) fn pn_stack(&mut self, ui: &mut Ui) {
+        let Some(b) = self.pn_board().and_then(|i| self.session.project.boards.get(i)) else {
+            ui.weak("Open a PCB document");
+            return;
+        };
+        let stack = &b.stack.layers;
+        let total: i64 = stack.iter().map(|l| l.thickness).sum();
+        ui.horizontal(|ui| {
+            heading(ui, "Layer Stack", Some(stack.len()));
+            ui.weak(format!("{} copper, total {}", b.stack.copper_count(), self.pn_len(total)));
+        });
+        if stack.is_empty() {
+            ui.weak("This board has no stack defined yet");
+            return;
+        }
+        egui::ScrollArea::both().show(ui, |ui| {
+            egui::Grid::new("stack").striped(true).num_columns(5).spacing(vec2(16.0, 3.0)).show(ui, |ui| {
+                for h in ["Name", "Type", "Material", "Thickness", "Dk"] {
+                    ui.strong(h);
+                }
+                ui.end_row();
+                for l in stack {
+                    ui.horizontal(|ui| {
+                        let color = l.layer.map(|x| view::layer_color(x, b.stack.copper_count())).unwrap_or(egui::Color32::from_gray(0x70));
+                        swatch(ui, color);
+                        ui.label(&l.name);
+                    });
+                    ui.label(format!("{:?}", l.kind));
+                    ui.label(&l.material);
+                    ui.label(self.pn_len(l.thickness));
+                    ui.label(l.dielectric_constant.map(|d| format!("{d:.2}")).unwrap_or_default());
+                    ui.end_row();
+                }
+            });
+        });
+    }
+
+    pub(super) fn pn_run_drc(&mut self, board: usize) {
+        let Some(v) = self.engine("pcb.drc", json!({"board": board})) else { return };
+        let found = v.get("violations").and_then(Value::as_array).cloned().unwrap_or_default();
+        let text = |v: &Value| v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
+        self.pn.drc = Some(
+            found
+                .iter()
+                .map(|f| Found {
+                    kind: f.get("kind").map(text).unwrap_or_default(),
+                    message: f.get("message").map(text).unwrap_or_default(),
+                    at: f.get("at").and_then(|a| serde_json::from_value::<Point>(a.clone()).ok()).unwrap_or_default(),
+                })
+                .collect(),
+        );
+        // The same markers Tools > Design Rule Check leaves on the board.
+        self.drc = self.pn.drc.as_ref().map(|v| (board, v.iter().map(|f| f.at).collect()));
+    }
+
+    pub(super) fn pn_rules(&mut self, ui: &mut Ui) {
+        let Some(bi) = self.pn_board() else {
+            ui.weak("Open a PCB document");
+            return;
+        };
+        let Some(b) = self.session.project.boards.get(bi) else { return };
+        let mut zoom = None;
+        let mut run = false;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            heading(ui, "Rules", Some(b.rules.len()));
+            if b.rules.is_empty() {
+                ui.weak("No rules on this board: the checker uses its defaults");
+            }
+            egui::Grid::new("rules").striped(true).num_columns(6).spacing(vec2(14.0, 2.0)).show(ui, |ui| {
+                for h in ["On", "Name", "Kind", "Priority", "Scope", "Values"] {
+                    ui.strong(h);
+                }
+                ui.end_row();
+                for r in &b.rules {
+                    ui.label(if r.enabled() { "yes" } else { "no" });
+                    ui.label(r.name());
+                    ui.label(r.kind().to_string());
+                    ui.label(r.priority().to_string());
+                    let scope = if r.kind().is_binary() { format!("{} / {}", r.scope1(), r.scope2()) } else { r.scope1().to_string() };
+                    ui.label(scope);
+                    ui.label(rule_values(r));
+                    ui.end_row();
+                }
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                heading(ui, "Violations", self.pn.drc.as_ref().map(Vec::len));
+                if ui.button("Run DRC").clicked() {
+                    run = true;
+                }
+            });
+            match &self.pn.drc {
+                None => {
+                    ui.weak("Run DRC to list violations");
+                }
+                Some(v) if v.is_empty() => {
+                    ui.label("No violations");
+                }
+                Some(v) => {
+                    for f in v {
+                        if ui.selectable_label(false, format!("[{}] {}", f.kind, f.message)).on_hover_text("Zoom to it").clicked() {
+                            zoom = Some(GRect::new(f.at, f.at).inflate(1_000_000));
+                        }
+                    }
+                }
+            }
+        });
+        if run {
+            self.pn_run_drc(bi);
+        }
+        if let Some(r) = zoom {
+            self.pn_zoom_to(r);
+        }
+    }
+}
+
+/// The rule's own values (everything but the keys every rule has), `KEY=VALUE`.
+fn rule_values(r: &pcb::Rule) -> String {
+    let own = r.props().iter().filter(|(k, _)| !cf_model::rules::rule::COMMON_KEYS.contains(&k.as_str()));
+    own.map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("  ")
+}

@@ -161,7 +161,7 @@ mod coverage {
         let ui = Ui::load();
         let cmds = ui.commands();
         let map = cf_keymap::Keymap::from_toml(super::super::keys::ALTIUM).unwrap();
-        let missing: Vec<_> = map.bindings.iter().map(|b| b.command.as_str()).filter(|c| *c != "app.cancel" && !cmds.contains(c)).collect();
+        let missing: Vec<_> = map.bindings.iter().map(|b| b.command.as_str()).filter(|c| !matches!(*c, "app.cancel" | "place.backspace") && !cmds.contains(c)).collect();
         assert!(missing.is_empty(), "keymap commands with no menu or tool: {missing:?}");
     }
 

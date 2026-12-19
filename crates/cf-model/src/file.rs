@@ -1,11 +1,48 @@
-//! `.cfproj`: a ZIP container (SolidCraft's format crate) holding `document.json`, the project in
-//! JSON tagged `"format": "cfprojN"`, and one blob per 3D model. Older formats upgrade on open
-//! through the format family's steps; a file from a newer build says so instead of misreading.
+//! Projects on disk: one text file per thing, like Altium's documents, made to live in git, diff
+//! line by line and merge.
+//!
+//! ```text
+//! LED Board.ccprj       the project (like .PrjPcb): name, parameters, variants, libraries,
+//!                       next free id, and its documents by path relative to this file
+//! Main.ccsch            a schematic sheet (like .SchDoc)
+//! LED Board.ccpcb       a board (like .PcbDoc)
+//! models/<sha256>.step  3D model bytes, named by content
+//! ```
+//!
+//! Documents may live anywhere the project's relative paths point. A new sheet or board is
+//! written next to the `.ccprj`, named from its sheet or board name; a document the previous
+//! `.ccprj` already listed keeps its path on every later save, even after a rename. Parts
+//! (`.ccpart`), libraries (`.ccschlib`, `.ccpcblib`), output jobs (`.ccoutjob`) and rules
+//! (`.ccrules`) are their own files, owned by their crates; saving a project never touches them.
+//!
+//! Every text file is line-oriented canonical JSON. Line 1 is a header object whose first key is
+//! the format tag (`{"format":"ccsch 1",...}`); after it comes exactly one line per object, each
+//! a one-key object naming its kind (`{"item":{...}}`, `{"component":{...}}`). Objects with an
+//! [`Id`] (schematic items, board components and items) are sorted by Id within their kind;
+//! ordered lists without ids (stack layers, outline edges, nets, whose position is their
+//! [`pcb::NetId`], classes, rules, and the project's sheets, boards and models) keep their
+//! order. A footprint stays on its component's line, so one component is one line, and an
+//! imported object's [`crate::Origin`] sits inline on its line. Keys follow the struct field
+//! order, coordinates are integers, floats are printed shortest round-trip, lines end in LF and
+//! every file ends in one. Saving the same project twice gives the same bytes, and changing one
+//! object changes one line.
+//!
+//! Saving writes every file to a temporary name and renames it into place, the `.ccprj` last,
+//! then removes the documents and models the previous `.ccprj` listed that the project no longer
+//! has. Files it never listed are never touched. A lone `.ccsch` or `.ccpcb` opens as a project of that one document and saves back to it.
 
-use crate::Project;
-use serde_json::Value;
-use solidcraft_format::container::{Limits, Reader, Writer};
-use solidcraft_format::{Family, FormatError, Formats};
+use crate::{Id, LibraryPin, Model, Param, Project, Variant, pcb, sch};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
+
+pub const PROJECT_EXT: &str = "ccprj";
+pub const SHEET_EXT: &str = "ccsch";
+pub const BOARD_EXT: &str = "ccpcb";
+pub const PROJECT_FORMAT: &str = "ccprj 1";
+pub const SHEET_FORMAT: &str = "ccsch 1";
+pub const BOARD_FORMAT: &str = "ccpcb 1";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -17,133 +54,500 @@ pub enum Error {
     Json(#[from] serde_json::Error),
 }
 
-impl From<FormatError> for Error {
-    fn from(e: FormatError) -> Error {
-        Error::Format(e.to_string())
+fn format_err(msg: impl Into<String>) -> Error {
+    Error::Format(msg.into())
+}
+
+// ---- line types
+
+#[derive(Serialize, Deserialize)]
+struct ProjectHeader {
+    format: String,
+    name: String,
+    next_id: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct DocRef {
+    id: Id,
+    path: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ModelRef {
+    id: Id,
+    name: String,
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ProjectLine {
+    Param(Param),
+    Variant(Variant),
+    Library(LibraryPin),
+    Sheet(DocRef),
+    Board(DocRef),
+    Model(ModelRef),
+}
+
+#[derive(Serialize, Deserialize)]
+struct SheetHeader {
+    format: String,
+    id: Id,
+    name: String,
+    file: String,
+    size: crate::geom::Point,
+    #[serde(default)]
+    params: Vec<Param>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SheetLine {
+    Item(sch::Item),
+}
+
+#[derive(Serialize, Deserialize)]
+struct BoardHeader {
+    format: String,
+    id: Id,
+    name: String,
+    file: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum BoardLine {
+    Stack(pcb::StackLayer),
+    Outline(pcb::Edge),
+    Cutout(Vec<pcb::Edge>),
+    Net(pcb::Net),
+    Class(pcb::NetClass),
+    Rule(pcb::Rule),
+    Component(pcb::Component),
+    Item(pcb::Item),
+}
+
+// ---- writing
+
+/// A text document being built line by line.
+#[derive(Default)]
+struct Doc(String);
+
+impl Doc {
+    fn header<T: Serialize>(&mut self, v: &T) -> Result<(), Error> {
+        self.0.push_str(&serde_json::to_string(v)?);
+        self.0.push('\n');
+        Ok(())
+    }
+
+    /// Append `{"key":value}`.
+    fn line<T: Serialize>(&mut self, key: &str, v: &T) -> Result<(), Error> {
+        self.0.push_str("{\"");
+        self.0.push_str(key);
+        self.0.push_str("\":");
+        self.0.push_str(&serde_json::to_string(v)?);
+        self.0.push_str("}\n");
+        Ok(())
     }
 }
 
-pub const FAMILY: Family<'static, Error> = Family {
-    app: "Coppercraft",
-    noun: "project",
-    prefix: "cfproj",
-    legacy_prefix: None,
-    untagged: None,
-    aliases: &[],
-    formats: Formats { hand: &[], folded: &[], pending: &[] },
-};
+fn sheet_text(sheet: &sch::Sheet) -> Result<String, Error> {
+    let mut doc = Doc::default();
+    doc.header(&SheetHeader { format: SHEET_FORMAT.into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone() })?;
+    let mut items: Vec<&sch::Item> = sheet.items.iter().collect();
+    items.sort_by_key(|i| i.id);
+    for item in items {
+        doc.line("item", item)?;
+    }
+    Ok(doc.0)
+}
 
-/// Generous limits: a project with every model of a dense board stays far below them.
-fn limits() -> Limits {
-    Limits {
-        max_entries: 100_000,
-        max_expanded: || 4 << 30,
-        part_limit: |_| 1 << 30,
-        level: |_, _| 6,
-        check_size: |_| Ok(()),
-        cancelled: None,
+fn board_text(board: &pcb::Board) -> Result<String, Error> {
+    let mut doc = Doc::default();
+    doc.header(&BoardHeader { format: BOARD_FORMAT.into(), id: board.id, name: board.name.clone(), file: board.file.clone() })?;
+    for l in &board.stack.layers {
+        doc.line("stack", l)?;
+    }
+    for e in &board.outline {
+        doc.line("outline", e)?;
+    }
+    for c in &board.cutouts {
+        doc.line("cutout", c)?;
+    }
+    for n in &board.nets {
+        doc.line("net", n)?;
+    }
+    for c in &board.classes {
+        doc.line("class", c)?;
+    }
+    for r in &board.rules {
+        doc.line("rule", r)?;
+    }
+    let mut comps: Vec<&pcb::Component> = board.components.iter().collect();
+    comps.sort_by_key(|c| c.id);
+    for c in comps {
+        doc.line("component", c)?;
+    }
+    let mut items: Vec<&pcb::Item> = board.items.iter().collect();
+    items.sort_by_key(|i| i.id);
+    for item in items {
+        doc.line("item", item)?;
+    }
+    Ok(doc.0)
+}
+
+/// A file name from a user's name: anything that is not a letter, digit, space, `-`, `_`, `.`,
+/// `(` or `)` becomes `_`.
+fn sanitise(name: &str, fallback: &str) -> String {
+    let ok = |c: char| c.is_alphanumeric() || " -_.()".contains(c);
+    let s: String = name.trim().chars().map(|c| if ok(c) { c } else { '_' }).take(80).collect();
+    let s = s.trim_matches(|c: char| c == '.' || c == ' ').to_string();
+    if s.is_empty() { fallback.into() } else { s }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Paths the previous `.ccprj` gave each sheet and board, by Id.
+#[derive(Default)]
+struct Previous {
+    sheets: BTreeMap<Id, String>,
+    boards: BTreeMap<Id, String>,
+    /// Every document and model it listed, for removing what the project no longer has.
+    files: Vec<String>,
+}
+
+fn previous(header: &str) -> Previous {
+    let mut out = Previous::default();
+    let parsed: Result<(ProjectHeader, Vec<ProjectLine>), Error> = parse_doc(header, PROJECT_FORMAT, "");
+    let Ok((_, lines)) = parsed else { return out };
+    for l in lines {
+        match l {
+            ProjectLine::Sheet(r) if relative(&r.path).is_ok() => {
+                out.files.push(r.path.clone());
+                out.sheets.insert(r.id, r.path);
+            }
+            ProjectLine::Board(r) if relative(&r.path).is_ok() => {
+                out.files.push(r.path.clone());
+                out.boards.insert(r.id, r.path);
+            }
+            ProjectLine::Model(m) if relative(&m.path).is_ok() => out.files.push(m.path),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Every file of the project by path relative to the `.ccprj`, and the `.ccprj` text.
+struct Rendered {
+    header: String,
+    files: BTreeMap<String, Vec<u8>>,
+}
+
+fn render(project: &Project, prev: &Previous) -> Result<Rendered, Error> {
+    let mut head = Doc::default();
+    head.header(&ProjectHeader { format: PROJECT_FORMAT.into(), name: project.name.clone(), next_id: project.next_id })?;
+    for p in &project.params {
+        head.line("param", p)?;
+    }
+    for v in &project.variants {
+        head.line("variant", v)?;
+    }
+    for l in &project.libraries {
+        head.line("library", l)?;
+    }
+    let mut files = BTreeMap::new();
+    // Kept paths first, so a new document never takes a name an existing one keeps.
+    let mut taken: BTreeSet<String> = project
+        .sheets
+        .iter()
+        .filter_map(|s| prev.sheets.get(&s.id))
+        .chain(project.boards.iter().filter_map(|b| prev.boards.get(&b.id)))
+        .map(|p| p.to_lowercase())
+        .collect();
+    let mut name_for = |kept: Option<&String>, name: &str, id: Id, ext: &str, fallback: &str| -> String {
+        if let Some(p) = kept {
+            return p.clone();
+        }
+        let base = sanitise(name, fallback);
+        let mut path = format!("{base}.{ext}");
+        if !taken.insert(path.to_lowercase()) {
+            path = format!("{base}-{}.{ext}", id.0);
+            taken.insert(path.to_lowercase());
+        }
+        path
+    };
+    for sheet in &project.sheets {
+        let path = name_for(prev.sheets.get(&sheet.id), &sheet.name, sheet.id, SHEET_EXT, "Sheet");
+        head.line("sheet", &DocRef { id: sheet.id, path: path.clone() })?;
+        files.insert(path, sheet_text(sheet)?.into_bytes());
+    }
+    for board in &project.boards {
+        let path = name_for(prev.boards.get(&board.id), &board.name, board.id, BOARD_EXT, "Board");
+        head.line("board", &DocRef { id: board.id, path: path.clone() })?;
+        files.insert(path, board_text(board)?.into_bytes());
+    }
+    for m in &project.models {
+        let path = format!("models/{}.step", sha256_hex(&m.step));
+        head.line("model", &ModelRef { id: m.id, name: m.name.clone(), path: path.clone() })?;
+        files.insert(path, m.step.clone());
+    }
+    Ok(Rendered { header: head.0, files })
+}
+
+// ---- reading
+
+/// Split a document into its header and lines, checking the format tag.
+fn parse_doc<H: DeserializeOwned, L: DeserializeOwned>(text: &str, format: &str, path: &str) -> Result<(H, Vec<L>), Error> {
+    let mut lines = text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty());
+    let (_, first) = lines.next().ok_or_else(|| format_err(format!("{path}: empty file")))?;
+    check_format(&format_of(first, path)?, format, path)?;
+    let header: H = serde_json::from_str(first).map_err(|e| format_err(format!("{path}:1: {e}")))?;
+    let mut out = Vec::new();
+    for (n, line) in lines {
+        out.push(serde_json::from_str(line).map_err(|e| format_err(format!("{path}:{}: {e}", n + 1)))?);
+    }
+    Ok((header, out))
+}
+
+/// The format tag on a header line.
+fn format_of(first: &str, path: &str) -> Result<String, Error> {
+    #[derive(Deserialize)]
+    struct Tag {
+        format: String,
+    }
+    let tag: Tag = serde_json::from_str(first).map_err(|e| format_err(format!("{path}: not a Coppercraft file ({e})")))?;
+    Ok(tag.format)
+}
+
+fn check_format(found: &str, want: &str, path: &str) -> Result<(), Error> {
+    if found == want {
+        return Ok(());
+    }
+    let (want_kind, want_ver) = want.split_once(' ').expect("format tags are `kind N`");
+    match found.split_once(' ') {
+        Some((kind, ver)) if kind == want_kind && ver.parse::<u32>().unwrap_or(0) > want_ver.parse::<u32>().unwrap_or(0) => {
+            Err(format_err(format!("{path} was saved by a newer Coppercraft (format `{found}`, this build reads `{want}`)")))
+        }
+        _ => Err(format_err(format!("{path}: format `{found}` is not `{want}`"))),
     }
 }
 
-pub fn to_bytes(project: &Project) -> Result<Vec<u8>, Error> {
-    let mut w = Writer::new(limits());
-    let mut doc = serde_json::to_value(project)?;
-    let blobs: Vec<Value> = project.models.iter().map(|m| w.blob(&m.step, "step", true)).collect::<Result<_, _>>()?;
-    let obj = doc.as_object_mut().expect("a project serialises to an object");
-    obj.insert("model_blobs".into(), Value::Array(blobs));
-    let mut tagged = serde_json::Map::new();
-    tagged.insert("format".into(), Value::String(FAMILY.format_string(FAMILY.current())));
-    tagged.extend(std::mem::take(obj));
-    w.part("document.json", &serde_json::to_vec_pretty(&Value::Object(tagged))?, true)?;
-    Ok(w.finish()?)
+/// A document path from a `.ccprj`: relative to it (it may climb out with `..`), never absolute.
+fn relative(path: &str) -> Result<&Path, Error> {
+    let p = Path::new(path);
+    let ok = !path.is_empty() && p.components().all(|c| matches!(c, Component::Normal(_) | Component::ParentDir)) && p.components().any(|c| matches!(c, Component::Normal(_)));
+    if !ok {
+        return Err(format_err(format!("`{path}` is not a path relative to the project")));
+    }
+    Ok(p)
 }
 
-pub fn from_bytes(bytes: &[u8]) -> Result<Project, Error> {
-    let mut r = Reader::new(std::io::Cursor::new(bytes), limits())?;
-    let raw = r.document(256 << 20)?;
-    let mut doc: Value = serde_json::from_slice(&raw)?;
-    let (version, applied) = FAMILY.take_version(&mut doc)?;
-    if let Some(newer) = FAMILY.newer(version, applied.as_deref()) {
-        return Err(Error::Format(format!("this project was saved by a newer Coppercraft (format {}, this build reads up to {})", newer.format, newer.reads_up_to)));
-    }
-    FAMILY.upgrade(&mut doc, version, applied.as_deref())?;
-    let blobs = doc.as_object_mut().and_then(|o| o.remove("model_blobs")).unwrap_or(Value::Array(vec![]));
-    let mut project: Project = serde_json::from_value(doc)?;
-    let blobs = blobs.as_array().cloned().unwrap_or_default();
-    for (m, b) in project.models.iter_mut().zip(blobs) {
-        m.step = r.blob(&serde_json::json!({ "step": b }), "step", "step")?.to_vec();
-    }
-    Ok(project)
+fn read_text(dir: &Path, rel: &str) -> Result<String, Error> {
+    let path = dir.join(relative(rel)?);
+    std::fs::read_to_string(&path).map_err(|e| format_err(format!("{}: {e}", path.display())))
 }
 
-pub fn save(project: &Project, path: &std::path::Path) -> Result<(), Error> {
-    std::fs::write(path, to_bytes(project)?)?;
+fn parse_sheet(text: &str, path: &str) -> Result<sch::Sheet, Error> {
+    let (h, items): (SheetHeader, Vec<SheetLine>) = parse_doc(text, SHEET_FORMAT, path)?;
+    let items = items.into_iter().map(|SheetLine::Item(i)| i).collect();
+    Ok(sch::Sheet { id: h.id, name: h.name, file: h.file, size: h.size, items, params: h.params })
+}
+
+fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
+    let (h, lines): (BoardHeader, Vec<BoardLine>) = parse_doc(text, BOARD_FORMAT, path)?;
+    let mut b = pcb::Board { id: h.id, name: h.name, file: h.file, ..Default::default() };
+    for l in lines {
+        match l {
+            BoardLine::Stack(v) => b.stack.layers.push(v),
+            BoardLine::Outline(v) => b.outline.push(v),
+            BoardLine::Cutout(v) => b.cutouts.push(v),
+            BoardLine::Net(v) => b.nets.push(v),
+            BoardLine::Class(v) => b.classes.push(v),
+            BoardLine::Rule(v) => b.rules.push(v),
+            BoardLine::Component(v) => b.components.push(v),
+            BoardLine::Item(v) => b.items.push(v),
+        }
+    }
+    Ok(b)
+}
+
+/// Parse a `.ccprj` and the documents it lists, relative to its folder `dir`.
+fn parse_project(dir: &Path, header: &str, header_name: &str) -> Result<Project, Error> {
+    let (head, lines): (ProjectHeader, Vec<ProjectLine>) = parse_doc(header, PROJECT_FORMAT, header_name)?;
+    let mut p = Project { name: head.name, next_id: head.next_id, ..Default::default() };
+    let check = |path: &str, what: &str, got: Id, want: Id| {
+        if got == want { Ok(()) } else { Err(format_err(format!("{path}: {what} id {} but the project lists {}", got.0, want.0))) }
+    };
+    for line in lines {
+        match line {
+            ProjectLine::Param(v) => p.params.push(v),
+            ProjectLine::Variant(v) => p.variants.push(v),
+            ProjectLine::Library(v) => p.libraries.push(v),
+            ProjectLine::Sheet(r) => {
+                let sheet = parse_sheet(&read_text(dir, &r.path)?, &r.path)?;
+                check(&r.path, "sheet", sheet.id, r.id)?;
+                p.sheets.push(sheet);
+            }
+            ProjectLine::Board(r) => {
+                let board = parse_board(&read_text(dir, &r.path)?, &r.path)?;
+                check(&r.path, "board", board.id, r.id)?;
+                p.boards.push(board);
+            }
+            ProjectLine::Model(m) => {
+                let path = dir.join(relative(&m.path)?);
+                let step = std::fs::read(&path).map_err(|e| format_err(format!("{}: {e}", path.display())))?;
+                p.models.push(Model { id: m.id, name: m.name, step });
+            }
+        }
+    }
+    Ok(p)
+}
+
+/// The largest Id in a lone document, so a project opened from one hands out fresh ids.
+fn max_id(p: &Project) -> u64 {
+    let sch = p.sheets.iter().flat_map(|s| std::iter::once(s.id).chain(s.items.iter().map(|i| i.id)));
+    let pcb = p.boards.iter().flat_map(|b| std::iter::once(b.id).chain(b.components.iter().map(|c| c.id)).chain(b.items.iter().map(|i| i.id)));
+    sch.chain(pcb).map(|i| i.0).max().unwrap_or(0)
+}
+
+// ---- paths
+
+fn has_ext(path: &Path, ext: &str) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))
+}
+
+/// The `.ccprj` files directly inside a folder.
+fn projects_in(dir: &Path) -> Result<Vec<PathBuf>, Error> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_file() && has_ext(p, PROJECT_EXT)).collect();
+    found.sort();
+    Ok(found)
+}
+
+/// Where `save` writes for a requested path: a `.ccprj` path as is; a folder (or any path with
+/// no recognised extension) gets its only `.ccprj` or `<project name>.ccprj`; a `.ccsch` or `.ccpcb` is a lone document.
+enum Target {
+    Project(PathBuf),
+    Lone(PathBuf),
+}
+
+fn target(project: &Project, path: &Path) -> Result<Target, Error> {
+    if has_ext(path, SHEET_EXT) || has_ext(path, BOARD_EXT) {
+        return Ok(Target::Lone(path.to_path_buf()));
+    }
+    if has_ext(path, PROJECT_EXT) && !path.is_dir() {
+        return Ok(Target::Project(path.to_path_buf()));
+    }
+    let existing = if path.is_dir() { projects_in(path)? } else { vec![] };
+    Ok(Target::Project(match existing.as_slice() {
+        [one] => one.clone(),
+        _ => path.join(format!("{}.{PROJECT_EXT}", sanitise(&project.name, "Project"))),
+    }))
+}
+
+// ---- disk
+
+/// Write `bytes` to `path` through a temporary file and a rename. Unchanged files are left
+/// alone, so their modification times stay put.
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    if std::fs::read(path).is_ok_and(|old| old == bytes) {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.tmp{}", std::process::id()));
+    std::fs::write(&tmp, bytes)?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(())
 }
 
-pub fn open(path: &std::path::Path) -> Result<Project, Error> {
-    from_bytes(&std::fs::read(path)?)
+fn remove_if_present(path: &Path) -> Result<(), Error> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+fn dir_of(path: &Path) -> PathBuf {
+    path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf()
+}
+
+/// Save the project. `path` is the `.ccprj` to write, a folder to write `<name>.ccprj` in, or a
+/// lone `.ccsch`/`.ccpcb` when the project is
+/// just that one document. Returns the file written, which is the path to open it again.
+pub fn save(project: &Project, path: &Path) -> Result<PathBuf, Error> {
+    let header = match target(project, path)? {
+        Target::Lone(doc) => return save_lone(project, &doc),
+        Target::Project(h) => h,
+    };
+    let dir = dir_of(&header);
+    let prev = std::fs::read(&header).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
+    let rendered = render(project, &prev)?;
+    for (rel, bytes) in &rendered.files {
+        write_atomic(&dir.join(relative(rel)?), bytes)?;
+    }
+    write_atomic(&header, rendered.header.as_bytes())?;
+    // Only our own kinds of file: a hand-edited `.ccprj` cannot make a save delete anything else.
+    let ours = |p: &str| has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step"));
+    for old in prev.files {
+        if ours(&old) && !rendered.files.contains_key(&old) {
+            remove_if_present(&dir.join(relative(&old)?))?;
+        }
+    }
+    Ok(header)
+}
+
+fn save_lone(project: &Project, path: &Path) -> Result<PathBuf, Error> {
+    let lone = |what: &str| format_err(format!("{} holds one {what}; this project has {} sheets, {} boards and {} models, so save it as a .{PROJECT_EXT}", path.display(), project.sheets.len(), project.boards.len(), project.models.len()));
+    let text = if has_ext(path, SHEET_EXT) {
+        match (project.sheets.as_slice(), project.boards.is_empty(), project.models.is_empty()) {
+            ([sheet], true, true) => sheet_text(sheet)?,
+            _ => return Err(lone("sheet")),
+        }
+    } else {
+        match (project.boards.as_slice(), project.sheets.is_empty(), project.models.is_empty()) {
+            ([board], true, true) => board_text(board)?,
+            _ => return Err(lone("board")),
+        }
+    };
+    write_atomic(path, text.as_bytes())?;
+    Ok(path.to_path_buf())
+}
+
+/// Open a `.ccprj`, a lone `.ccsch` or `.ccpcb`, or a folder holding one `.ccprj`. The file's format tag decides, not its extension.
+pub fn open(path: &Path) -> Result<Project, Error> {
+    let file = if path.is_dir() {
+        match projects_in(path)?.as_slice() {
+            [one] => one.clone(),
+            [] => return Err(format_err(format!("{} has no .{PROJECT_EXT} file", path.display()))),
+            _ => return Err(format_err(format!("{} has several .{PROJECT_EXT} files; open one of them", path.display()))),
+        }
+    } else {
+        path.to_path_buf()
+    };
+    let bytes = std::fs::read(&file)?;
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let text = String::from_utf8(bytes).map_err(|_| format_err(format!("{} is not a Coppercraft file", file.display())))?;
+    let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let tag = format_of(first, &name)?;
+    let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut p = match tag.split_once(' ').map(|(k, _)| k) {
+        Some("ccsch") => Project { name: stem, sheets: vec![parse_sheet(&text, &name)?], ..Default::default() },
+        Some("ccpcb") => Project { name: stem, boards: vec![parse_board(&text, &name)?], ..Default::default() },
+        _ => return parse_project(&dir_of(&file), &text, &name),
+    };
+    p.next_id = max_id(&p) + 1;
+    Ok(p)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Model, Param, pcb, sch};
-    use cf_geom::{Placement, mil, pt};
-
-    fn sample() -> Project {
-        let mut p = Project::new("Demo");
-        let id = p.new_id();
-        p.params.push(Param { name: "Revision".into(), value: "A".into() });
-        p.sheets.push(sch::Sheet {
-            id,
-            name: "Power".into(),
-            file: "Power.SchDoc".into(),
-            size: pt(mil(11000.0), mil(8500.0)),
-            items: vec![sch::Item { id: Id(9), origin: None, kind: sch::Kind::Wire { points: vec![pt(0, 0), pt(mil(100.0), 0)] } }],
-            params: vec![],
-        });
-        let bid = p.new_id();
-        p.boards.push(pcb::Board {
-            id: bid,
-            name: "Main".into(),
-            nets: vec![pcb::Net { name: "GND".into() }],
-            items: vec![pcb::Item {
-                id: Id(10),
-                origin: Some(crate::Origin { file: "a.PcbDoc".into(), stream: "Tracks6/Data".into(), index: 3 }),
-                net: Some(pcb::NetId(0)),
-                kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(mil(50.0), 0), width: mil(10.0) },
-            }],
-            components: vec![pcb::Component {
-                id: Id(11),
-                origin: None,
-                designator: "R1".into(),
-                placement: Placement { at: pt(1, 2), rotation: 90.0, mirror: true },
-                footprint: pcb::Footprint::default(),
-                params: vec![],
-                unique_id: "ABCD".into(),
-                locked: false,
-            }],
-            ..Default::default()
-        });
-        p.models.push(Model { id: Id(12), name: "R0603.step".into(), step: b"ISO-10303-21; fake".to_vec() });
-        p
-    }
-    use crate::Id;
-
-    #[test]
-    fn round_trips() {
-        let p = sample();
-        let bytes = to_bytes(&p).unwrap();
-        assert!(solidcraft_format::container::is_container(&bytes));
-        assert_eq!(from_bytes(&bytes).unwrap(), p);
-    }
-
-    #[test]
-    fn newer_files_are_refused_plainly() {
-        let mut w = Writer::new(limits());
-        w.part("document.json", br#"{"format":"cfproj99","name":"x"}"#, true).unwrap();
-        let err = from_bytes(&w.finish().unwrap()).unwrap_err().to_string();
-        assert!(err.contains("newer"), "{err}");
-    }
-}
+mod tests;

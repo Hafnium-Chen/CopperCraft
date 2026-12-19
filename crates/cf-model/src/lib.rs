@@ -9,6 +9,7 @@ pub mod pcb;
 pub mod sch;
 
 pub use cf_geom as geom;
+pub use cf_rules as rules;
 
 /// A stable id, unique within a project.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -45,7 +46,7 @@ pub struct Variant {
     pub overrides: Vec<(String, Param)>,
 }
 
-/// A part library pinned by commit, like a lockfile entry: `.cfpart` files live in git.
+/// A part library pinned by commit, like a lockfile entry: `.ccpart` files live in git.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibraryPin {
     pub name: String,

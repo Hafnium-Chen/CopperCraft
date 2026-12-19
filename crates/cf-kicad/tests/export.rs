@@ -114,8 +114,8 @@ fn board() -> Board {
         nets: vec![Net { name: "GND".into() }, Net { name: "SIG".into() }],
         classes: vec![NetClass { name: "Power".into(), nets: vec!["GND".into()] }],
         rules: vec![
-            pcb::Rule { name: "Clearance".into(), enabled: true, priority: 1, scope: vec!["All".into()], kind: pcb::RuleKind::Clearance { min: mm(0.15) } },
-            pcb::Rule { name: "Width".into(), enabled: true, priority: 1, scope: vec!["All".into()], kind: pcb::RuleKind::Width { min: mm(0.15), preferred: mm(0.25), max: mm(2.0) } },
+            rule(pcb::RuleKind::Clearance, "Clearance", &[("GAP", "0.15mm")]),
+            rule(pcb::RuleKind::Width, "Width", &[("MINLIMIT", "0.15mm"), ("PREFEREDWIDTH", "0.25mm"), ("MAXLIMIT", "2mm")]),
         ],
         components: vec![comp(1, "R1", pt(mm(20.0), mm(10.0)), 0.0, false), comp(2, "R2", pt(mm(40.0), mm(10.0)), 90.0, true)],
         items: vec![
@@ -257,4 +257,12 @@ fn hierarchy_connects_sheet_entries_to_ports() {
     assert_eq!(files.schematics.len(), 2, "the top sheet is the root, no synthetic one");
     let nets = netlist(&cli, &files.root_sheet, &dir.join("hier.net"));
     nets_have(&nets, "SIG", &[("R1", "2"), ("R2", "1")]);
+}
+
+fn rule(kind: pcb::RuleKind, name: &str, values: &[(&str, &str)]) -> pcb::Rule {
+    let mut r = pcb::Rule::new(kind, name, 1);
+    for (k, v) in values {
+        r.set(k, *v);
+    }
+    r
 }

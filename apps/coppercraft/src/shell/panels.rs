@@ -1,0 +1,267 @@
+//! The Altium-style panels beyond Projects, Properties, Messages and Components, and the Panels
+//! button at the right of the status bar that turns them on and off. Panels read the session's
+//! project; anything that changes the design runs an engine command.
+
+mod board;
+mod files;
+mod tables;
+
+use super::{DocKind, Shell, soon};
+use crate::view;
+use cf_engine::Sel;
+use cf_model::geom::{Coord, Point, Rect as GRect};
+use cf_model::pcb;
+use egui::{Align2, Color32, Rect, Sense, Stroke, Ui, pos2, vec2};
+use serde_json::json;
+use std::collections::HashMap;
+
+/// Object kinds the View Configuration panel can hide.
+pub struct Show {
+    pub tracks: bool,
+    pub vias: bool,
+    pub pads: bool,
+    pub text: bool,
+    pub pours: bool,
+    pub fills: bool,
+    pub rats: bool,
+}
+
+impl Default for Show {
+    fn default() -> Self {
+        Self { tracks: true, vias: true, pads: true, text: true, pours: true, fills: true, rats: true }
+    }
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum PcbMode {
+    #[default]
+    Nets,
+    Components,
+    NetClasses,
+}
+
+/// A DRC violation as the panel lists it.
+pub struct Found {
+    kind: String,
+    message: String,
+    at: Point,
+}
+
+#[derive(Default)]
+pub struct State {
+    popup: bool,
+    pcb_mode: PcbMode,
+    /// List panels show only the selection.
+    list_selected: bool,
+    filter: String,
+    pub show: Show,
+    drc: Option<Vec<Found>>,
+    outjob_dir: String,
+    outjob_log: Vec<String>,
+    explorer: Option<(std::path::PathBuf, Vec<files::Entry>)>,
+    git: Option<files::Git>,
+    /// Text of the table cell being edited, by cell key.
+    cells: HashMap<String, String>,
+}
+
+impl State {
+    /// The board as the canvas should draw it, without the object kinds hidden in View Configuration.
+    pub fn board_view<'a>(&self, b: &'a pcb::Board) -> std::borrow::Cow<'a, pcb::Board> {
+        let s = &self.show;
+        if s.tracks && s.vias && s.pads && s.text && s.pours && s.fills {
+            return std::borrow::Cow::Borrowed(b);
+        }
+        let keep = |k: &pcb::Kind| match k {
+            pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } => s.tracks,
+            pcb::Kind::Via(_) => s.vias,
+            pcb::Kind::Pad(_) => s.pads,
+            pcb::Kind::Text(_) => s.text,
+            pcb::Kind::Pour(_) | pcb::Kind::Region { .. } => s.pours,
+            pcb::Kind::Fill { .. } => s.fills,
+        };
+        let mut b = b.clone();
+        b.items.retain(|i| keep(&i.kind));
+        for c in &mut b.components {
+            c.footprint.items.retain(|i| keep(&i.kind));
+        }
+        std::borrow::Cow::Owned(b)
+    }
+}
+
+/// One line saying what a panel that is not built yet will do.
+fn about(id: &str) -> &'static str {
+    match id {
+        "view.panel.differences" => "Compare two revisions of a document or the schematic against the board, and list what changed.",
+        "view.panel.snippets" => "Save a selection as a reusable snippet and place it into any sheet or board.",
+        "view.panel.todo" => "Notes and tasks pinned to the project, ticked off as the design moves along.",
+        "view.panel.board_insight" => "A magnified lens and a readout of the objects under the cursor.",
+        "view.panel.polygon_manager" => "Every copper pour on the board: net, layer, pour order, and repour or shelve them in one place.",
+        "view.panel.sch_filter" => "Select schematic objects with a query, such as every part whose Value is 10k.",
+        "view.panel.pcb_filter" => "Select board objects with a query, such as every via on GND.",
+        _ => "This panel is on the way.",
+    }
+}
+
+impl Shell {
+    /// The content of a docked panel the shell itself does not draw.
+    pub(super) fn panel_body(&mut self, ui: &mut Ui, id: &str, label: &str) {
+        match id {
+            "view.panel.navigator" => self.pn_navigator(ui),
+            "view.panel.pcb" => self.pn_pcb(ui),
+            "view.panel.pcb_list" => self.pn_pcb_list(ui),
+            "view.panel.sch_list" => self.pn_sch_list(ui),
+            "view.panel.parameter_manager" => self.pn_parameters(ui),
+            "view.panel.view_configuration" => self.pn_view_config(ui, true),
+            "view.panel.layers" => self.pn_view_config(ui, false),
+            "view.panel.layer_stack_manager" => self.pn_stack(ui),
+            "view.panel.net_classes" => self.pn_classes(ui),
+            "view.panel.pcb_rules_and_violations" => self.pn_rules(ui),
+            "view.panel.output_jobs" => self.pn_outjobs(ui),
+            "view.panel.explorer" => self.pn_explorer(ui),
+            "view.panel.storage_manager" => self.pn_storage(ui),
+            _ => {
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.strong(label);
+                    let (r, _) = ui.allocate_exact_size(vec2(44.0, 18.0), Sense::hover());
+                    soon::pill(ui, r.right(), r.center().y);
+                });
+                ui.add_space(4.0);
+                ui.weak(about(id));
+            }
+        }
+    }
+
+    /// The Panels button at the far right of the status bar and the list it opens.
+    pub(super) fn panels_button(&mut self, ui: &mut Ui) {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let button = ui.selectable_label(self.pn.popup, "Panels").on_hover_text("Turn panels on and off");
+            if button.clicked() {
+                self.pn.popup = !self.pn.popup;
+            }
+            if self.pn.popup {
+                self.pn_popup(ui.ctx(), button.rect);
+            }
+        });
+    }
+
+    fn pn_popup(&mut self, ctx: &egui::Context, button: Rect) {
+        let ed = if self.kind() == DocKind::Schematic { "sch" } else { "pcb" };
+        let rows: Vec<(String, String)> = self
+            .ui
+            .panels
+            .iter()
+            .filter(|p| p.attr("editors").is_none_or(|e| e.split(',').any(|x| x == ed)))
+            .filter_map(|p| Some((p.command.clone()?, p.label.clone())))
+            .collect();
+        let mut chosen = None;
+        let area = egui::Area::new(egui::Id::unique("panels_popup")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(pos2(button.right(), button.top() - 2.0)).order(egui::Order::Foreground).fade_in(false).show(ctx, |ui| {
+            egui::Frame::menu(ui.style()).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let width = rows.iter().map(|(c, l)| soon::row_width(ui, l, None, soon::is_built(c))).fold(220.0, f32::max);
+                for (c, label) in &rows {
+                    let r = soon::menu_row(ui, width, None, label, None, None, soon::is_built(c));
+                    if self.open_panels.contains(c) {
+                        let m = pos2(r.rect.left() + 14.0, r.rect.center().y);
+                        let ink = solidcraft_theme::Tokens::get().accent;
+                        ui.painter().line(vec![m + vec2(-5.0, 0.0), m + vec2(-1.5, 3.5), m + vec2(5.0, -4.0)], Stroke::new(1.8, ink));
+                    }
+                    if r.clicked() {
+                        chosen = Some(c.clone());
+                    }
+                }
+            });
+        });
+        if let Some(c) = chosen {
+            self.dispatch(&c);
+        } else if ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p) && !button.contains(p))) {
+            self.pn.popup = false;
+        }
+    }
+
+    /// Dev hook: `COPPERCRAFT_PANELS="view.panel.pcb,popup"` opens panels (and the Panels list).
+    pub(super) fn pn_dev(&mut self) {
+        let Ok(list) = std::env::var("COPPERCRAFT_PANELS") else { return };
+        for p in list.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            match p {
+                "popup" => self.pn.popup = true,
+                "components" => self.pn.pcb_mode = PcbMode::Components,
+                "drc" => {
+                    if let Some(b) = self.pn_board() {
+                        self.pn_run_drc(b);
+                    }
+                }
+                p => self.show_panel(p),
+            }
+        }
+    }
+
+    // ---- helpers shared by the panels
+
+    fn pn_board(&self) -> Option<usize> {
+        self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index)
+    }
+
+    fn pn_sheet(&self) -> Option<usize> {
+        self.docs.get(self.active).filter(|d| d.kind == DocKind::Schematic).map(|d| d.index)
+    }
+
+    /// A length in the current units.
+    fn pn_len(&self, c: Coord) -> String {
+        if self.units_mm { format!("{:.3}mm", c as f64 / 1e6) } else { format!("{:.1}mil", c as f64 / view::NM_PER_MIL as f64) }
+    }
+
+    /// A typed length: a bare number is in the current units.
+    fn pn_parse(&self, s: &str) -> Option<Coord> {
+        let s = s.trim();
+        let s = if s.parse::<f64>().is_ok() { format!("{s}{}", if self.units_mm { "mm" } else { "mil" }) } else { s.to_string() };
+        serde_json::from_value::<cf_engine::commands::Len>(json!(s)).ok().map(|l| l.0)
+    }
+
+    fn pn_select(&mut self, items: Vec<Sel>) {
+        // Selecting changes nothing in the design, so it is not logged in Messages.
+        let _ = self.session.run("edit.select", json!({"items": items}));
+    }
+
+    /// Centre the view on `r` and zoom so it fills a good part of the canvas.
+    fn pn_zoom_to(&mut self, r: GRect) {
+        let Some(doc) = self.docs.get_mut(self.active) else { return };
+        let mil = |c: Coord| c as f32 / view::NM_PER_MIL;
+        let c = r.centre();
+        doc.centre = pos2(mil(c.x), mil(c.y));
+        let size = mil(r.width().max(r.height())).max(100.0);
+        doc.zoom = (500.0 / size).clamp(0.005, 50.0);
+    }
+}
+
+/// An editable table cell. Returns the new text when the user commits a change (Enter or
+/// clicking away); while not being edited it always shows the model's value.
+fn cell(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, width: f32) -> Option<String> {
+    let buf = cells.entry(key.clone()).or_insert_with(|| now.to_string());
+    let r = ui.add(egui::TextEdit::singleline(buf).desired_width(width));
+    if r.lost_focus() {
+        let out = (buf.as_str() != now).then(|| buf.clone());
+        cells.remove(&key);
+        return out;
+    }
+    if !r.has_focus() {
+        cells.remove(&key);
+    }
+    None
+}
+
+/// A small coloured square, as the layer swatches.
+fn swatch(ui: &mut Ui, color: Color32) {
+    let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+    ui.painter().rect_filled(r, 1.0, color);
+}
+
+/// A panel heading with a dim count.
+fn heading(ui: &mut Ui, title: &str, count: Option<usize>) {
+    ui.horizontal(|ui| {
+        ui.strong(title);
+        if let Some(n) = count {
+            ui.weak(format!("({n})"));
+        }
+    });
+}

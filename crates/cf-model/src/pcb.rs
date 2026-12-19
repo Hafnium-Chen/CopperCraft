@@ -91,30 +91,9 @@ pub struct NetClass {
     pub nets: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Rule {
-    pub name: String,
-    pub enabled: bool,
-    pub priority: u32,
-    /// The objects the rule applies to, in Altium's query syntax ("All", "InNet('GND')").
-    pub scope: Vec<String>,
-    pub kind: RuleKind,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "rule", rename_all = "snake_case")]
-pub enum RuleKind {
-    Clearance { min: Coord },
-    Width { min: Coord, preferred: Coord, max: Coord },
-    RoutingVia { diameter: Coord, hole: Coord, min_diameter: Coord, min_hole: Coord },
-    HoleSize { min: Coord, max: Coord },
-    PlaneClearance { clearance: Coord },
-    PolygonConnect { conductor_width: Coord, spokes: u8, air_gap: Coord, direct: bool },
-    SolderMaskExpansion { expansion: Coord },
-    PasteMaskExpansion { expansion: Coord },
-    /// A rule we keep and pass through but do not check yet.
-    Other { kind: String },
-}
+/// A design rule: a lossless Altium rule record (its `KEY=VALUE` pairs in order). Typed values,
+/// scope queries and priority resolution live in [`cf_rules`].
+pub use cf_rules::{Rule, RuleKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -7,12 +7,17 @@ use std::process::ExitCode;
 
 const HELP: &str = "coppercraft-cli <command>
 
-  run <script.json> [--open design.cfproj] [--save out.cfproj]
+  run <script.json> [--open <project>] [--save <project>]
         run a command script (a JSON array of {command, params})
-  do <command> [params-json] [--open design.cfproj] [--save out.cfproj]
+  do <command> [params-json] [--open <project>] [--save <project>]
         run one command
   commands [--json]          list every command (with example params as JSON)
-  netlist <design.cfproj>    the schematic's nets
+  netlist <project>          the schematic's nets
+  mcp [--project <project>] [--core]
+        serve MCP over stdio for agents (--core lists only the five core tools)
+
+A <project> is a .ccprj (its .ccsch/.ccpcb documents sit beside it); --save also takes a
+folder. --open also reads a lone .ccsch/.ccpcb.
 ";
 
 fn main() -> ExitCode {
@@ -44,8 +49,8 @@ fn session(open: Option<String>) -> Result<Session, String> {
 
 fn finish(s: &mut Session, save: Option<String>) -> Result<(), String> {
     if let Some(p) = save {
-        s.run("project.save", json!({"path": p})).map_err(|e| e.to_string())?;
-        eprintln!("saved {p}");
+        let out = s.run("project.save", json!({"path": p})).map_err(|e| e.to_string())?;
+        eprintln!("saved {}", out["path"].as_str().unwrap_or(&p));
     }
     Ok(())
 }
@@ -108,6 +113,10 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 }
             }
             Ok(())
+        }
+        "mcp" => {
+            let project = flag(&mut args, "--project").map(PathBuf::from);
+            cf_mcp::serve_stdio(project.as_deref(), args.iter().any(|a| a == "--core"))
         }
         "help" | "--help" | "-h" => {
             print!("{HELP}");

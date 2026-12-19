@@ -28,7 +28,7 @@ fn kinds(v: &[Violation]) -> Vec<Kind> {
 }
 
 fn run(b: &Board) -> Vec<Violation> {
-    check(b, &Rules::default())
+    check(b)
 }
 
 #[test]
@@ -115,6 +115,31 @@ fn led_example_is_clean() {
     s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
     let b = &s.project.boards[0];
     assert!(b.components.len() >= 4 && !b.items.is_empty(), "board should be populated");
-    let v = check(b, &Rules::default());
+    let v = check(b);
     assert!(v.is_empty(), "{:#?}", v.iter().map(|v| (v.kind, &v.message)).collect::<Vec<_>>());
+}
+
+#[test]
+fn ratsnest_is_a_spanning_tree_of_islands() {
+    let mut b = board();
+    // Three A pads in a row, one B pad: A needs two lines (nearest neighbours), B none.
+    b.items = vec![pad(1, "1", n(0), (0.0, 0.0)), pad(2, "2", n(0), (10.0, 0.0)), pad(3, "3", n(0), (4.0, 0.0)), pad(4, "4", n(1), (0.0, 5.0))];
+    let r = ratsnest(&b);
+    assert_eq!(r.len(), 2);
+    let len: i64 = r.iter().map(|r| (r.a.x - r.b.x).abs()).sum();
+    assert_eq!(len, mm(10.0), "joins 0-4-10, not 0-10");
+    // A track from 0 to 4 leaves one connection, from 4 to 10.
+    b.items.push(track(5, n(0), (0.0, 0.0), (4.0, 0.0), 0.25));
+    let r = ratsnest(&b);
+    assert_eq!(r.len(), 1);
+    assert_eq!((r[0].a.x.min(r[0].b.x), r[0].a.x.max(r[0].b.x)), (mm(4.0), mm(10.0)));
+    b.items.push(track(6, n(0), (4.0, 0.0), (10.0, 0.0), 0.25));
+    assert!(ratsnest(&b).is_empty());
+}
+
+#[test]
+fn led_example_has_no_ratsnest() {
+    let mut s = cf_engine::Session::default();
+    s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
+    assert!(ratsnest(&s.project.boards[0]).is_empty());
 }

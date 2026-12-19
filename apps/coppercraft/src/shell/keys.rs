@@ -84,6 +84,12 @@ impl Keys {
     }
 }
 
+fn command_stroke(key: &str) -> Stroke {
+    let mut s = Stroke::new(key);
+    s.ctrl = true;
+    s
+}
+
 /// egui's key name for a key, in the keymap's spelling.
 fn key_name(key: egui::Key) -> &'static str {
     match key {
@@ -110,13 +116,18 @@ impl Shell {
                 match e {
                     egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } => {
                         let mut s = Stroke::new(key_name(*key));
-                        s.ctrl = modifiers.command;
+                        // Cmd+Tab belongs to the OS on macOS, so Tab chords use the physical Ctrl key.
+                        s.ctrl = if *key == egui::Key::Tab { modifiers.ctrl } else { modifiers.command };
                         s.shift = modifiers.shift;
                         s.alt = modifiers.alt;
                         strokes.push(s);
                     }
                     // Keys with no egui::Key of their own, such as `*` for the next signal layer.
                     egui::Event::Text(t) if t == "*" => strokes.push(Stroke::new("*")),
+                    // egui turns Ctrl/Cmd+C/X/V into these events and sends no key event for them.
+                    egui::Event::Copy => strokes.push(command_stroke("C")),
+                    egui::Event::Cut => strokes.push(command_stroke("X")),
+                    egui::Event::Paste(_) => strokes.push(command_stroke("V")),
                     _ => {}
                 }
             }
@@ -128,7 +139,11 @@ impl Shell {
                 Outcome::Command(c) => {
                     self.keys.typed.clear();
                     self.keys.pending = None;
-                    self.dispatch(&c);
+                    if c == "place.backspace" {
+                        self.place_backspace();
+                    } else {
+                        self.dispatch(&c);
+                    }
                 }
                 Outcome::Pending(next) => {
                     self.keys.typed.push(label);
@@ -139,6 +154,16 @@ impl Shell {
                     self.keys.pending = None;
                 }
             }
+        }
+    }
+
+    /// Backspace: drop the last wire or route point while placing, otherwise delete the selection.
+    fn place_backspace(&mut self) {
+        match &mut self.tool {
+            super::tools::Tool::Wire { points } | super::tools::Tool::Route { points, .. } if !points.is_empty() => {
+                points.pop();
+            }
+            _ => self.dispatch("edit.delete"),
         }
     }
 
@@ -169,4 +194,38 @@ pub fn humanize(command: &str) -> String {
         let mut c = w.chars();
         c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
     }).collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resolves(k: &mut Keys, stroke: &str, ctx: Context) -> Option<String> {
+        k.press_text(stroke, ctx)
+    }
+
+    #[test]
+    fn ctrl_w_is_context_sensitive() {
+        let mut k = Keys::altium();
+        assert_eq!(resolves(&mut k, "Ctrl+W", Context::Schematic).as_deref(), Some("sch.place.wire"));
+        assert_eq!(resolves(&mut k, "Ctrl+W", Context::Pcb).as_deref(), Some("pcb.route.interactive"));
+        assert_eq!(resolves(&mut k, "Ctrl+Shift+L", Context::Pcb).as_deref(), Some("edit.align.align_left"));
+    }
+
+    /// Every bound command is a menu command or a built one, so it either runs or shows the Soon toast.
+    #[test]
+    fn every_binding_resolves_to_a_known_command() {
+        let mut known: std::collections::HashSet<String> = super::super::soon::BUILT.iter().map(|s| s.to_string()).collect();
+        known.insert("place.backspace".into());
+        for src in [include_str!("../../ui/menus/schematic.txt"), include_str!("../../ui/menus/pcb.txt"), include_str!("../../ui/activebar/schematic.txt"), include_str!("../../ui/activebar/pcb.txt")] {
+            for line in src.lines().filter(|l| !l.trim_start().starts_with('#')) {
+                if let Some(id) = line.split_whitespace().last() {
+                    known.insert(id.to_string());
+                }
+            }
+        }
+        let map = Keymap::from_toml(ALTIUM).unwrap();
+        let unknown: Vec<_> = map.bindings.iter().filter(|b| !known.contains(&b.command)).map(|b| b.command.clone()).collect();
+        assert!(unknown.is_empty(), "unknown command ids: {unknown:?}");
+    }
 }

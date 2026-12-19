@@ -129,6 +129,11 @@ impl Rule {
         self.compiled = OnceLock::new();
     }
 
+    /// A length property (`GAP`, `MINLIMIT`, ...), parsed.
+    pub fn length(&self, key: &str) -> Option<crate::units::Length> {
+        self.get(key).and_then(crate::units::parse_length).map(crate::units::Length)
+    }
+
     pub fn kind(&self) -> RuleKind {
         RuleKind::parse(self.get("RULEKIND").unwrap_or(""))
     }

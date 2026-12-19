@@ -3,7 +3,7 @@ name = "cf-parts"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Coppercraft parts: one .cfpart file per component (symbol, footprint, MPN, parameters)"
+description = "Coppercraft parts: one .ccpart file per component (symbol, footprint, MPN, parameters)"
 
 [dependencies]
 cf-model = { path = "../cf-model" }

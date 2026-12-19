@@ -133,7 +133,7 @@ impl Shell {
             "sch.place.power_port" if sheet => Tool::Power { net: self.opts.power_net.clone() },
             "sch.place.net_label" if sheet => Tool::Label { text: self.opts.label.clone() },
             "sch.place.manual_junction" if sheet => Tool::Junction,
-            "sch.place.part" if sheet => {
+            "sch.place.part" | "pcb.place.component" if sheet || board => {
                 let part = self.opts.last_part.clone().or_else(|| self.session.library.parts.first().map(|p| p.id.clone()));
                 self.show_panel("view.panel.components");
                 match part {
@@ -141,7 +141,7 @@ impl Shell {
                     None => return true,
                 }
             }
-            "pcb.route.interactive" | "pcb.place.line" if board => Tool::Route { points: vec![], net: None, layer: 0 },
+            "pcb.route.interactive" | "pcb.place.interactive_routing" | "pcb.place.line" if board => Tool::Route { points: vec![], net: None, layer: 0 },
             "pcb.place.via" if board => Tool::Via,
             "edit.rotate" => {
                 if let Tool::PlacePart { rotation, .. } = &mut self.tool {
@@ -239,10 +239,7 @@ impl Shell {
         let (sheet, board) = (self.sheet_index().unwrap_or(0), self.board_index().unwrap_or(0));
         match self.tool.clone() {
             Tool::Select => {
-                let hit = match self.kind() {
-                    DocKind::Schematic => self.session.project.sheets.get(sheet).and_then(|s| view::pick_sheet(s, raw, tol)).map(|id| Sel::Sheet { sheet, id }),
-                    DocKind::Pcb => self.session.project.boards.get(board).and_then(|b| view::pick_board(b, raw, tol)).map(|id| Sel::Board { board, id }),
-                };
+                let hit = self.pick_at(raw, tol);
                 let _ = self.session.run("edit.select", json!({"items": hit.into_iter().collect::<Vec<_>>()}));
             }
             Tool::Wire { mut points } => {
@@ -278,6 +275,10 @@ impl Shell {
                     self.finish();
                 }
             }
+            // On a board the part's footprint goes on alone (designator R? and so on).
+            Tool::PlacePart { part, rotation } if self.board_index().is_some() => {
+                self.engine("pcb.place.footprint", json!({"board": board, "part": part, "at": [at.x, at.y], "rotation": rotation}));
+            }
             Tool::PlacePart { part, rotation } => {
                 let p = json!({"sheet": sheet, "part": part, "at": [at.x, at.y], "rotation": rotation});
                 self.engine("sch.place.part", p);
@@ -306,7 +307,7 @@ impl Shell {
     }
 
     /// Canvas input and the tool overlay, after the document is drawn.
-    pub(super) fn tool_frame(&mut self, ui: &egui::Ui, resp: &egui::Response, p: &egui::Painter, xf: view::Xf) {
+    pub(super) fn tool_frame(&mut self, resp: &egui::Response, p: &egui::Painter, xf: view::Xf) {
         let tol = (PICK_PX / xf.zoom * view::NM_PER_MIL) as Coord;
         let raw = self.dev.cursor.or_else(|| resp.hover_pos().map(|s| xf.world(s)));
         if let Some(raw) = raw {
@@ -318,46 +319,96 @@ impl Shell {
                 self.tool_click(raw, Click::Right, tol);
             }
         }
-        // Drag with the select tool moves what is under the cursor.
+        // Drag with the select tool moves what is under the cursor, keeping connections.
         if self.tool == Tool::Select {
-            let grid = if self.kind() == DocKind::Schematic { SHEET_GRID } else { BOARD_GRID };
             if resp.drag_started_by(egui::PointerButton::Primary)
                 && let Some(start) = resp.interact_pointer_pos().map(|s| xf.world(s))
             {
-                self.tool_click(start, Click::Left, tol);
-                self.drag = (!self.session.selection.is_empty()).then_some(start);
+                self.drag_begin(start, tol);
             }
-            if resp.drag_stopped_by(egui::PointerButton::Primary)
-                && let (Some(start), Some(end)) = (self.drag.take(), raw)
-            {
-                let d = snap(end - start, grid);
-                if d != Point::ZERO {
-                    self.engine("edit.move", json!({"dx": d.x, "dy": d.y}));
+            if resp.drag_stopped_by(egui::PointerButton::Primary) {
+                match raw {
+                    Some(end) => self.drag_end(end),
+                    None => (self.drag, self.drag_view) = (None, None),
                 }
             }
         }
-        let offset = match (self.drag, raw) {
-            (Some(start), Some(now)) if ui.input(|i| i.pointer.primary_down()) => snap(now - start, if self.kind() == DocKind::Schematic { SHEET_GRID } else { BOARD_GRID }),
-            _ => Point::ZERO,
-        };
-        self.draw_selection(p, &xf, offset);
+        if let (Some(_), Some(now)) = (self.drag, raw) {
+            self.drag_preview(now);
+        }
+        self.draw_selection(p, &xf);
         if let Some(raw) = raw {
             self.draw_tool(p, &xf, self.tool_point(raw, tol));
         }
     }
 
-    fn draw_selection(&self, p: &egui::Painter, xf: &view::Xf, offset: Point) {
+    fn grid(&self) -> Coord {
+        if self.kind() == DocKind::Schematic { SHEET_GRID } else { BOARD_GRID }
+    }
+
+    /// What is under a raw point in the active document.
+    fn pick_at(&self, raw: Point, tol: Coord) -> Option<Sel> {
         let (sheet, board) = (self.sheet_index(), self.board_index());
+        match (sheet, board) {
+            (Some(sheet), _) => self.session.project.sheets.get(sheet).and_then(|s| view::pick_sheet(s, raw, tol)).map(|id| Sel::Sheet { sheet, id }),
+            (_, Some(board)) => self.session.project.boards.get(board).and_then(|b| view::pick_board(b, raw, tol)).map(|id| Sel::Board { board, id }),
+            _ => None,
+        }
+    }
+
+    /// Press on an object to drag it (and the rest of the selection, if it was selected).
+    pub(super) fn drag_begin(&mut self, start: Point, tol: Coord) {
+        let hit = self.pick_at(start, tol);
+        if hit.is_none_or(|h| !self.session.selection.contains(&h)) {
+            let _ = self.session.run("edit.select", json!({"items": hit.into_iter().collect::<Vec<_>>()}));
+        }
+        self.drag = (!self.session.selection.is_empty()).then_some(start);
+        self.drag_view = None;
+    }
+
+    fn drag_command(&self) -> &'static str {
+        if self.kind() == DocKind::Schematic { "sch.drag" } else { "pcb.drag" }
+    }
+
+    /// Release: one undoable drag that keeps wires and tracks connected.
+    pub(super) fn drag_end(&mut self, end: Point) {
+        self.drag_view = None;
+        let Some(start) = self.drag.take() else { return };
+        let d = snap(end - start, self.grid());
+        if d != Point::ZERO {
+            self.engine(self.drag_command(), json!({"dx": d.x, "dy": d.y}));
+        }
+    }
+
+    /// While dragging, the document as it would be after the drag, drawn instead of the real one.
+    pub(super) fn drag_preview(&mut self, now: Point) {
+        let Some(start) = self.drag else { return };
+        let d = snap(now - start, self.grid());
+        if self.drag_view.as_ref().is_some_and(|v| v.0 == d) {
+            return;
+        }
+        if d == Point::ZERO {
+            self.drag_view = None;
+            return;
+        }
+        let mut tmp = cf_engine::Session::new(self.session.project.clone());
+        tmp.selection = self.session.selection.clone();
+        self.drag_view = tmp.run(self.drag_command(), json!({"dx": d.x, "dy": d.y})).ok().map(|_| (d, tmp.project));
+    }
+
+    fn draw_selection(&self, p: &egui::Painter, xf: &view::Xf) {
+        let (sheet, board) = (self.sheet_index(), self.board_index());
+        let project = self.drag_view.as_ref().map_or(&self.session.project, |v| &v.1);
         let stroke = Stroke::new(1.5, Color32::from_rgb(0x00, 0xB4, 0xFF));
         for sel in &self.session.selection {
             let r = match *sel {
-                Sel::Sheet { sheet: s, id } if Some(s) == sheet => self.session.project.sheets.get(s).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).map(view::sheet_item_box),
-                Sel::Board { board: b, id } if Some(b) == board => self.session.project.boards.get(b).and_then(|bd| view::board_item_box(bd, id)),
+                Sel::Sheet { sheet: s, id } if Some(s) == sheet => project.sheets.get(s).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).map(view::sheet_item_box),
+                Sel::Board { board: b, id } if Some(b) == board => project.boards.get(b).and_then(|bd| view::board_item_box(bd, id)),
                 _ => None,
             };
             if let Some(r) = r.filter(|r| !r.is_empty()) {
                 let r = r.inflate((3.0 / xf.zoom * view::NM_PER_MIL) as Coord);
-                let rect = egui::Rect::from_two_pos(xf.p(r.min + offset), xf.p(r.max + offset));
+                let rect = egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max));
                 p.rect_stroke(rect, 2.0, stroke, StrokeKind::Outside);
             }
         }
@@ -396,10 +447,13 @@ impl Shell {
                 }
             }
             Tool::PlacePart { part, rotation } => {
-                if let Some(part) = self.session.library.get(part) {
-                    view::symbol_ghost(p, xf, &part.symbol, &Placement { at, rotation: *rotation, mirror: false });
+                let pl = Placement { at, rotation: *rotation, mirror: false };
+                match self.session.library.get(part) {
+                    Some(part) if self.board_index().is_some() => view::footprint_ghost(p, xf, &part.footprint, &pl, &format!("{}?", part.prefix)),
+                    Some(part) => view::symbol_ghost(p, xf, &part.symbol, &pl),
+                    None => {}
                 }
-                cross(navy);
+                cross(if self.board_index().is_some() { Color32::WHITE } else { navy });
             }
             Tool::Power { net } => {
                 let ground = net.to_uppercase().contains("GND");
@@ -443,7 +497,9 @@ impl Shell {
             }
         });
         if let Some(id) = pick {
+            // A board takes the footprint alone; anywhere else the part goes on a sheet.
             if self.sheet_index().is_none()
+                && self.board_index().is_none()
                 && let Some(i) = self.docs.iter().position(|d| d.kind == DocKind::Schematic)
             {
                 self.active = i;

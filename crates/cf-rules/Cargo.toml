@@ -6,8 +6,10 @@ license.workspace = true
 description = "Altium-compatible PCB design rules: model, .RUL files, scope queries and priority resolution"
 
 [dependencies]
+serde.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 cf-altium = { path = "../cf-altium" }
 
 [lints]

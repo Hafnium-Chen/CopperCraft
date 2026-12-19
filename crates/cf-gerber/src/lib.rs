@@ -3,7 +3,7 @@
 
 mod collect;
 mod drill;
-mod font;
+pub mod font;
 mod gbr;
 #[cfg(test)]
 mod tests;

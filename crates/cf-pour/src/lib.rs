@@ -1,0 +1,326 @@
+//! Polygon pour (copper fill). A pour's fill is its outline, inside the board less the edge
+//! clearance, with every copper object of another net cut away at the clearance. Pads of the
+//! pour's net join through thermal reliefs (or directly), same-net tracks and vias merge, necks
+//! narrower than the minimum width are opened away and islands with no same-net copper dropped.
+//! Units are integer nanometres, Y up.
+
+mod flat;
+mod geo;
+
+use cf_geom::{Coord, Point, Polygon, mil, mm};
+use cf_model::Id;
+use cf_model::pcb::{Board, Edge, Kind, Layer, RegionKind, Rule, RuleKind};
+use flat::{Cu, Role};
+use geo::{Contour, Shapes};
+use i_overlay::core::overlay_rule::OverlayRule;
+
+/// How a same-net pad or via joins the pour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Connect {
+    /// The pour flows straight into the copper.
+    Direct,
+    /// An air gap around the copper bridged by spokes.
+    Relief {
+        spokes: u8,
+        /// Angle of the first spoke from the pad's own axis: 0 puts spokes on the axes, 45 on the diagonals.
+        angle: f64,
+        conductor_width: Coord,
+        air_gap: Coord,
+    },
+    /// Not connected: kept clear like copper of another net.
+    None,
+}
+
+impl Connect {
+    /// Altium's default polygon connect style: relief, 4 spokes at 90 degrees, 10 mil wide, 10 mil gap.
+    pub fn altium_relief() -> Connect {
+        Connect::Relief { spokes: 4, angle: 0.0, conductor_width: mil(10.0), air_gap: mil(10.0) }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    /// Gap to copper of other nets.
+    pub clearance: Coord,
+    /// Gap to the board edge and board cutouts.
+    pub edge_clearance: Coord,
+    /// How pads of the pour's net connect.
+    pub pads: Connect,
+    /// How vias of the pour's net connect.
+    pub vias: Connect,
+    /// Copper narrower than this is removed (necks and slivers). Zero keeps everything.
+    pub min_width: Coord,
+    /// Drop fill pieces touching no copper of the pour's net. A pour with `remove_islands` off
+    /// keeps them either way.
+    pub remove_islands: bool,
+    /// Largest error allowed when arcs and circles become straight edges. Obstacles are
+    /// approximated from the outside, so the error never eats into a clearance.
+    pub tolerance: Coord,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            clearance: mil(10.0),
+            // Matches cf-drc's default board edge check.
+            edge_clearance: mm(0.3),
+            pads: Connect::altium_relief(),
+            vias: Connect::Direct,
+            min_width: mil(5.0),
+            remove_islands: true,
+            tolerance: mm(0.005),
+        }
+    }
+}
+
+impl Settings {
+    /// Defaults, overridden by the board's Clearance and PolygonConnect rules where it has them
+    /// (of several, the board-wide one with the best priority).
+    pub fn from_board(board: &Board) -> Settings {
+        let mut s = Settings::default();
+        use cf_model::rules::{board_wide, values::ConnectStyle, values::RuleValues};
+        if let Some(gap) = board_wide(&board.rules, &RuleKind::Clearance).and_then(|r| r.length("GAP")) {
+            s.clearance = gap.0;
+        }
+        if let Some(RuleValues::PolygonConnect(p)) = board_wide(&board.rules, &RuleKind::PolygonConnect).map(Rule::values) {
+            s.pads = match p.style {
+                Some(ConnectStyle::Direct) => Connect::Direct,
+                Some(ConnectStyle::NoConnect) => Connect::None,
+                _ => Connect::Relief {
+                    spokes: p.entries.map_or(4, |e| e.clamp(0, 255) as u8),
+                    // Altium's 45 degree relief puts the spokes on the diagonals.
+                    angle: if p.angle.is_some_and(|a| (a - 45.0).abs() < 0.5) { 45.0 } else { 0.0 },
+                    conductor_width: p.conductor_width.map_or(s.clearance, |l| l.0),
+                    air_gap: p.air_gap.map_or(s.clearance, |l| l.0),
+                },
+            };
+        }
+        s
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    NoPour(Id),
+    NotCopper(Id),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::NoPour(id) => write!(f, "no pour with id {} on the board (list the board items to find it)", id.0),
+            Error::NotCopper(id) => write!(f, "pour {} is not on a copper layer of the board stack (move it to a copper layer)", id.0),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// The ids of the board's pours, in pour order (lowest `order` first, then board order).
+pub fn pour_ids(board: &Board) -> Vec<Id> {
+    let mut v: Vec<(u32, usize, Id)> = board.items.iter().enumerate().filter_map(|(i, it)| match &it.kind {
+        Kind::Pour(p) => Some((p.order, i, it.id)),
+        _ => None,
+    }).collect();
+    v.sort();
+    v.into_iter().map(|(_, _, id)| id).collect()
+}
+
+/// Recompute every board pour in pour order with the board's own settings, storing each fill.
+pub fn repour_all(board: &mut Board) -> Result<(), Error> {
+    let s = Settings::from_board(board);
+    repour_all_with(board, &s)
+}
+
+/// [`repour_all`] with explicit settings. Pours earlier in the order are obstacles to later
+/// ones of other nets. On error nothing changes.
+pub fn repour_all_with(board: &mut Board, s: &Settings) -> Result<(), Error> {
+    let mut work = board.clone();
+    let ids = pour_ids(&work);
+    for it in &mut work.items {
+        if let Kind::Pour(p) = &mut it.kind {
+            p.fill.clear();
+        }
+    }
+    for id in ids {
+        let fill = pour(&work, id, s)?;
+        if let Some(Kind::Pour(p)) = work.items.iter_mut().find(|it| it.id == id).map(|it| &mut it.kind) {
+            p.fill = fill;
+        }
+    }
+    *board = work;
+    Ok(())
+}
+
+/// Recompute one pour and store its fill.
+pub fn repour(board: &mut Board, id: Id, s: &Settings) -> Result<(), Error> {
+    let fill = pour(board, id, s)?;
+    if let Some(Kind::Pour(p)) = board.items.iter_mut().find(|it| it.id == id).map(|it| &mut it.kind) {
+        p.fill = fill;
+    }
+    Ok(())
+}
+
+/// The fill of the board pour `id`, without storing it. Fills of pours earlier in the pour
+/// order (other nets) are obstacles; later ones are ignored.
+pub fn pour(board: &Board, id: Id, s: &Settings) -> Result<Vec<Polygon>, Error> {
+    let (idx, item) = board.items.iter().enumerate().find(|(_, it)| it.id == id).ok_or(Error::NoPour(id))?;
+    let Kind::Pour(p) = &item.kind else { return Err(Error::NoPour(id)) };
+    let net = p.net.or(item.net);
+    let layers = flat::copper_layers(board);
+    let layer = match p.layer {
+        Layer::Copper(_) | Layer::Plane(_) => flat::cu_pos(&layers, p.layer).ok_or(Error::NotCopper(id))?,
+        _ => return Err(Error::NotCopper(id)),
+    };
+    let tol = s.tolerance.max(100);
+    let tolf = tol as f64;
+    let key = (p.order, idx);
+    // Pours later in the order, and this one, do not count as copper here.
+    let skip: Vec<usize> = board.items.iter().enumerate().filter_map(|(i, it)| match &it.kind {
+        Kind::Pour(q) if (q.order, i) >= key => Some(i),
+        _ => None,
+    }).collect();
+
+    let outline: Vec<Contour> = geo::polygon(std::slice::from_ref(&p.outline));
+    let mut allowed = geo::union(&outline);
+    if !board.outline.is_empty() {
+        allowed = geo::op(&allowed, &board_area(board, s.edge_clearance, tol), OverlayRule::Intersect);
+    }
+
+    let cu: Vec<Cu> = flat::flatten(board, tol).into_iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !skip.contains(&i))).collect();
+    let same = |c: &Cu| net.is_some() && c.net == net;
+    let clear = s.clearance as f64;
+    let mut obstacles: Vec<Contour> = vec![];
+    let mut reliefs: Vec<(&Cu, Connect)> = vec![];
+    let mut own: Vec<Contour> = vec![];
+    for c in &cu {
+        let connect = match c.role {
+            Role::Pad => s.pads,
+            Role::Via => s.vias,
+            _ => Connect::Direct,
+        };
+        match c.role {
+            Role::Cutout => c.geo.grown(0.0, tolf, &mut obstacles),
+            Role::KeepOut => c.geo.grown(clear, tolf, &mut obstacles),
+            Role::Hole(plated) if !(plated && same(c)) => c.geo.grown(clear, tolf, &mut obstacles),
+            Role::Hole(_) => {}
+            _ if !same(c) || connect == Connect::None => c.geo.grown(clear, tolf, &mut obstacles),
+            _ => {
+                c.geo.grown(0.0, tolf, &mut own);
+                if let Connect::Relief { .. } = connect {
+                    reliefs.push((c, connect));
+                }
+            }
+        }
+    }
+    let allowed = geo::op(&allowed, &geo::union(&obstacles), OverlayRule::Difference);
+
+    let mut gaps = vec![];
+    for (c, k) in &reliefs {
+        if let Connect::Relief { air_gap, .. } = k {
+            c.geo.grown(*air_gap as f64, tolf, &mut gaps);
+        }
+    }
+    let mut fill = geo::op(&allowed, &geo::union(&gaps), OverlayRule::Difference);
+    fill = geo::open(&fill, s.min_width as f64 / 2.0, tolf);
+
+    let mut spokes: Vec<Contour> = vec![];
+    for (c, k) in &reliefs {
+        let Connect::Relief { spokes: n, angle, conductor_width, air_gap } = *k else { continue };
+        for i in 0..n.max(1) {
+            let a = (c.angle + angle + 360.0 * f64::from(i) / f64::from(n.max(1))).to_radians();
+            let d = (a.cos(), a.sin());
+            let len = c.geo.reach(c.at, d) + air_gap as f64 + conductor_width as f64;
+            let from = (c.at.x as f64, c.at.y as f64);
+            let to = (from.0 + d.0 * len, from.1 + d.1 * len);
+            let Some(bar) = geo::bar(from, to, conductor_width as f64 / 2.0 - 2.0) else { continue };
+            let piece = geo::op(&geo::union(&[bar]), &allowed, OverlayRule::Intersect);
+            if piece.iter().any(|sh| geo::overlaps(sh, &fill)) {
+                spokes.extend(piece.into_iter().flatten());
+            }
+        }
+    }
+    if !spokes.is_empty() {
+        fill = geo::op(&fill, &geo::union(&spokes), OverlayRule::Union);
+    }
+
+    if s.remove_islands && p.remove_islands && net.is_some() {
+        let own = geo::union(&own);
+        fill.retain(|sh| geo::overlaps(sh, &own));
+    }
+    Ok(fill.into_iter().filter(|sh| geo::area(sh) > 0.0).map(to_polygon).collect())
+}
+
+fn to_polygon(sh: Vec<Contour>) -> Polygon {
+    let mut rings = sh.into_iter().map(|c| c.into_iter().map(geo::point).collect::<Vec<Point>>());
+    Polygon { outline: rings.next().unwrap_or_default(), holes: rings.collect() }
+}
+
+fn edge_points(e: &Edge, tol: Coord) -> Vec<Point> {
+    match e {
+        Edge::Line { a, b } => vec![*a, *b],
+        Edge::Arc { arc } => arc.flatten(tol),
+    }
+}
+
+/// Edges into closed loops, joining ends that meet within a micron.
+fn loops(edges: &[Edge], tol: Coord) -> Vec<Vec<Point>> {
+    let near = |a: Point, b: Point| (a.x - b.x).abs() <= 1000 && (a.y - b.y).abs() <= 1000;
+    let mut rest: Vec<Vec<Point>> = edges.iter().map(|e| edge_points(e, tol)).filter(|p| p.len() >= 2).collect();
+    let mut out = vec![];
+    while !rest.is_empty() {
+        let mut chain = rest.remove(0);
+        loop {
+            let end = *chain.last().unwrap_or(&Point::ZERO);
+            if chain.len() > 2 && near(end, chain[0]) {
+                break;
+            }
+            let Some(i) = rest.iter().position(|p| near(p[0], end) || near(*p.last().unwrap_or(&p[0]), end)) else { break };
+            let mut next = rest.remove(i);
+            if !near(next[0], end) {
+                next.reverse();
+            }
+            chain.extend(next.into_iter().skip(1));
+        }
+        if chain.len() >= 3 {
+            out.push(chain);
+        }
+    }
+    out
+}
+
+/// The board less its cutouts, shrunk by the edge clearance.
+fn board_area(board: &Board, edge: Coord, tol: Coord) -> Shapes {
+    let tolf = tol as f64;
+    let mut cutouts: Vec<Vec<Point>> = board.cutouts.iter().flat_map(|c| loops(c, tol)).collect();
+    for it in &board.items {
+        if let Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } = &it.kind {
+            cutouts.push(polygon.outline.clone());
+        }
+    }
+    for comp in &board.components {
+        for it in &comp.footprint.items {
+            if let Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } = &it.kind {
+                cutouts.push(polygon.outline.iter().map(|q| comp.placement.apply(*q)).collect());
+            }
+        }
+    }
+    let outer: Vec<Contour> = loops(&board.outline, tol).iter().map(|l| geo::ring(l, true)).collect();
+    // Odd-even between outline loops would be nicer; boards have one outline loop.
+    let mut area = geo::union(&outer);
+    let mut band: Vec<Contour> = vec![];
+    for c in &cutouts {
+        band.push(geo::ring(c, true));
+    }
+    // Flattened arcs may stray `tol` from the true edge, either way.
+    let r = edge as f64 + tolf;
+    for l in loops(&board.outline, tol).iter().chain(&cutouts) {
+        let c: Contour = l.iter().map(|p| geo::ip(*p)).collect();
+        geo::stroke_ring(&c, r, tolf, &mut band);
+    }
+    area = geo::op(&area, &geo::union(&band), OverlayRule::Difference);
+    area
+}
+
+#[cfg(test)]
+mod tests;

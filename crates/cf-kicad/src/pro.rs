@@ -26,28 +26,24 @@ struct Defaults {
 fn defaults(b: Option<&Board>) -> Defaults {
     let mut d = Defaults { clearance: 0.2, track: 0.25, via: 0.8, drill: 0.4, min_clearance: 0.0, min_track: 0.0, min_via: 0.0, min_drill: 0.0 };
     let Some(b) = b else { return d };
-    let mut seen = (false, false, false);
-    for r in b.rules.iter().filter(|r| r.enabled) {
-        match &r.kind {
-            RuleKind::Clearance { min } if !seen.0 => {
-                d.clearance = mm(*min);
-                d.min_clearance = mm(*min);
-                seen.0 = true;
-            }
-            RuleKind::Width { min, preferred, .. } if !seen.1 => {
-                d.track = mm(*preferred);
-                d.min_track = mm(*min);
-                seen.1 = true;
-            }
-            RuleKind::RoutingVia { diameter, hole, min_diameter, min_hole } if !seen.2 => {
-                d.via = mm(*diameter);
-                d.drill = mm(*hole);
-                d.min_via = mm(*min_diameter);
-                d.min_drill = mm(*min_hole);
-                seen.2 = true;
-            }
-            _ => {}
-        }
+    use cf_model::rules::board_wide;
+    let mm_of = |r: Option<&cf_model::pcb::Rule>, key: &str| r.and_then(|r| r.length(key)).map(|l| mm(l.0));
+    let c = board_wide(&b.rules, &RuleKind::Clearance);
+    if let Some(v) = mm_of(c, "GAP") {
+        d.clearance = v;
+        d.min_clearance = v;
+    }
+    let w = board_wide(&b.rules, &RuleKind::Width);
+    if let (Some(pref), Some(min)) = (mm_of(w, "PREFEREDWIDTH"), mm_of(w, "MINLIMIT")) {
+        d.track = pref;
+        d.min_track = min;
+    }
+    let v = board_wide(&b.rules, &RuleKind::RoutingVias);
+    if let (Some(dia), Some(hole)) = (mm_of(v, "WIDTH"), mm_of(v, "HOLEWIDTH")) {
+        d.via = dia;
+        d.drill = hole;
+        d.min_via = mm_of(v, "MINWIDTH").unwrap_or(dia);
+        d.min_drill = mm_of(v, "MINHOLEWIDTH").unwrap_or(hole);
     }
     d
 }
@@ -73,12 +69,10 @@ fn class(name: &str, d: &Defaults, clearance: f64, track: f64) -> Value {
 }
 
 /// A scoped rule's value for a net class, when its scope names the class.
-fn class_rule(b: &Board, class: &str, pick: impl Fn(&RuleKind) -> Option<f64>) -> Option<f64> {
-    let needle = format!("InNetClass('{class}')").to_lowercase();
-    b.rules
-        .iter()
-        .filter(|r| r.enabled && r.scope.iter().any(|s| s.to_lowercase().replace(' ', "").contains(&needle.replace(' ', ""))))
-        .find_map(|r| pick(&r.kind))
+fn class_rule(b: &Board, class: &str, kind: RuleKind, key: &str) -> Option<f64> {
+    let needle = format!("InNetClass('{class}')").to_lowercase().replace(' ', "");
+    let names = |s: &str| s.to_lowercase().replace(' ', "").contains(&needle);
+    cf_model::rules::of_kind(&b.rules, &kind).into_iter().filter(|r| names(r.scope1()) || names(r.scope2())).find_map(|r| r.length(key)).map(|l| mm(l.0))
 }
 
 pub fn project_json(project: &Project, filename: &str) -> Value {
@@ -88,8 +82,8 @@ pub fn project_json(project: &Project, filename: &str) -> Value {
     let mut patterns = vec![];
     if let Some(b) = b {
         for c in b.classes.iter().filter(|c| !matches!(c.name.as_str(), "Default" | "All Nets")) {
-            let cl = class_rule(b, &c.name, |k| if let RuleKind::Clearance { min } = k { Some(mm(*min)) } else { None }).unwrap_or(d.clearance);
-            let tw = class_rule(b, &c.name, |k| if let RuleKind::Width { preferred, .. } = k { Some(mm(*preferred)) } else { None }).unwrap_or(d.track);
+            let cl = class_rule(b, &c.name, RuleKind::Clearance, "GAP").unwrap_or(d.clearance);
+            let tw = class_rule(b, &c.name, RuleKind::Width, "PREFEREDWIDTH").unwrap_or(d.track);
             classes.push(class(&c.name, &d, cl, tw));
             for n in &c.nets {
                 patterns.push(json!({"netclass": c.name, "pattern": n}));
