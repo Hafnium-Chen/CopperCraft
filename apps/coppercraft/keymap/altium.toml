@@ -4,6 +4,7 @@
 #   https://www.altium.com/documentation/altium-designer/shortcut-keys/pcb-editors
 # Menu chords (P,W and so on) follow the menu structure in ui/menus. Bindings for commands
 # Altium does not list as shortcuts were removed (Ctrl+Q, schematic Ctrl+D).
+# Not bound because they clash with a single-key binding: X,A (X mirrors) and PCB G,G (G opens the grid menu).
 
 
 [[bind]]
@@ -517,4 +518,48 @@ context = "pcb"
 [[bind]]
 keys = "Ctrl+PageUp"
 command = "view.400"
+context = "pcb"
+
+[[bind]]
+keys = "V,F"
+command = "view.fit_board"
+context = "pcb"
+
+[[bind]]
+keys = "V,G,S"
+command = "view.grids.set_snap_grid"
+context = "schematic"
+
+[[bind]]
+keys = "S,Y"
+command = "edit.select.all_on_layer"
+context = "pcb"
+
+[[bind]]
+keys = "E,W"
+command = "edit.break_wire"
+context = "schematic"
+
+[[bind]]
+keys = "P,V,K"
+command = "sch.place.directives.compile_mask"
+context = "schematic"
+
+[[bind]]
+keys = "P,V,N"
+command = "sch.place.directives.no_erc"
+context = "schematic"
+
+[[bind]]
+keys = "T,P"
+command = "app.preferences"
+
+[[bind]]
+keys = "O,D"
+command = "view.view_configuration"
+context = "pcb"
+
+[[bind]]
+keys = "T,G,M"
+command = "pcb.tools.polygon_pours.polygon_manager"
 context = "pcb"
