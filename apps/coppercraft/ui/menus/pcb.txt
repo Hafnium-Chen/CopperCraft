@@ -450,8 +450,8 @@ Route
     Setup...                                    pcb.route.auto_route.setup
   Interactive Routing                           pcb.route.interactive
   Interactive Multi-Routing                     pcb.route.interactive_multi_routing
-  Interactive Differential Pair Routing         pcb.route.interactive_differential_pair_routing
-  Interactive Length Tuning                     pcb.route.interactive_length_tuning
+  Interactive Differential Pair Routing         pcb.route.diff_pair
+  Interactive Length Tuning                     pcb.route.tune_length
   Interactive Diff Pair Length Tuning           pcb.route.interactive_diff_pair_length_tuning
   Interactive Skew Tuning                       pcb.route.interactive_skew_tuning
   Fanout

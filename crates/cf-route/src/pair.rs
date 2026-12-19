@@ -223,6 +223,8 @@ struct PadAt {
     layer: Option<Layer>,
     net: Option<NetId>,
     centre: Point,
+    /// How far the pad reaches from its centre, any direction.
+    reach: f64,
 }
 
 fn pad_at(board: &Board, layers: &[Layer], r: &str) -> Result<PadAt, String> {
@@ -242,7 +244,7 @@ fn pad_at(board: &Board, layers: &[Layer], r: &str) -> Result<PadAt, String> {
         Layer::MultiLayer => None,
         l => Some(l),
     };
-    Ok(PadAt { at: c.placement.apply(pad.at), layer, net: pad.net.or(item.net), centre: c.placement.at })
+    Ok(PadAt { at: c.placement.apply(pad.at), layer, net: pad.net.or(item.net), centre: c.placement.at, reach: pad.size.x.max(pad.size.y) as f64 / 2.0 })
 }
 
 /// One end of the pair as the centreline sees it.
@@ -261,7 +263,7 @@ fn along(p: Point, d: (f64, f64), t: f64) -> Point {
     pt(p.x + (d.0 * t).round() as Coord, p.y + (d.1 * t).round() as Coord)
 }
 
-fn end(f: &Field, p: &PadAt, n: &PadAt, what: &str) -> Result<End, String> {
+fn end(f: &Field, p: &PadAt, n: &PadAt, run: f64, what: &str) -> Result<End, String> {
     let v = n.at - p.at;
     let l = v.length();
     if l < 1.0 {
@@ -273,7 +275,9 @@ fn end(f: &Field, p: &PadAt, n: &PadAt, what: &str) -> Result<End, String> {
     if d.0 * (out.x as f64) + d.1 * (out.y as f64) < 0.0 {
         d = (-d.0, -d.1);
     }
-    for k in 1..=24 {
+    // Far enough out that the tracks can leave the pads straight before they bend onto the pair.
+    let first = ((run / 250_000.0).ceil() as i32).max(1);
+    for k in first..first + 24 {
         let e = along(m, d, k as f64 * 250_000.0);
         if f.clear(e, e) {
             return Ok(End { m, d, e, h: l / 2.0 });
@@ -386,8 +390,13 @@ pub fn route_pair(board: &Board, pair: &Pair, a: &PairEnd, b: &PairEnd, opts: &P
     let mut fat = Field::new(&ix, l, 2 * width + gap, &ip, Some(pos), &skip, &[]);
     fat.own = Some(&own);
     let (pa, na, pb, nb) = (&pads[0], &pads[1], &pads[2], &pads[3]);
-    let ea = end(&fat, pa, na, &format!("{}/{}", a.pos, a.neg))?;
-    let eb = end(&fat, pb, nb, &format!("{}/{}", b.pos, b.neg))?;
+    // Each track leaves its pad straight until clear of the other pad, then bends 45 degrees onto the pair line.
+    let clear_of = |p: &PadAt, n: &PadAt| p.reach.max(n.reach) + min_gap as f64 + width as f64 / 2.0;
+    let (run_a, run_b) = (clear_of(pa, na), clear_of(pb, nb));
+    let bend = |p: &PadAt, n: &PadAt| ((n.at - p.at).length() / 2.0 - s).abs();
+    // Plus a pitch, so the inside track still has its stub when the pair turns at the escape point.
+    let ea = end(&fat, pa, na, run_a + bend(pa, na) + 2.0 * s, &format!("{}/{}", a.pos, a.neg))?;
+    let eb = end(&fat, pb, nb, run_b + bend(pb, nb) + 2.0 * s, &format!("{}/{}", b.pos, b.neg))?;
     // Which side each net is on, looking along the route: it must be the same at both ends.
     let side = |d: (f64, f64), p: Point, m: Point| d.0 * (p.y - m.y) as f64 - d.1 * (p.x - m.x) as f64 > 0.0;
     let pos_left = side(ea.d, pa.at, ea.m);
@@ -427,15 +436,16 @@ pub fn route_pair(board: &Board, pair: &Pair, a: &PairEnd, b: &PairEnd, opts: &P
     let mut paths = [offset(&centre, sp), offset(&centre, -sp)];
     for (path, (p0, p1)) in paths.iter_mut().zip([(pa.at, pb.at), (na.at, nb.at)]) {
         // Stubs: pads to their lines at 45 degrees.
-        for (e, pad, first) in [(&ea, p0, true), (&eb, p1, false)] {
+        for (e, pad, run, first) in [(&ea, p0, run_a, true), (&eb, p1, run_b, false)] {
             let k = if first { 0 } else { path.len() - 1 };
             let nb = if first { 1 } else { path.len() - 2 };
             let o = path[k];
             let dl = (e.h - s).abs();
             path[k] = pad;
-            if dl > 1000.0 && dl + 1000.0 < o.distance(path[nb]) {
-                let q = along(o, e.d, dl);
-                path.insert(if first { 1 } else { k }, q);
+            if dl > 1000.0 && run + dl + 1000.0 < o.distance(path[nb]) {
+                let (p1, q) = (along(pad, e.d, run), along(o, e.d, run + dl));
+                let at = if first { 1 } else { k };
+                path.splice(at..at, if first { [p1, q] } else { [q, p1] });
             }
         }
         *path = search::dedup(std::mem::take(path));

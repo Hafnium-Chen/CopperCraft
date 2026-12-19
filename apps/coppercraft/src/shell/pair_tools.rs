@@ -12,9 +12,12 @@ use serde_json::json;
 
 const PAIR: Color32 = Color32::from_rgb(0x40, 0xE0, 0xFF);
 
-/// The component pad under a point: (designator, its centre, its net).
-fn pad_under(b: &pcb::Board, at: Point, tol: Coord) -> Option<(String, Point, Option<pcb::NetId>)> {
-    let mut best: Option<(f64, (String, Point, Option<pcb::NetId>))> = None;
+/// A pad: (designator, its centre, its net).
+type PadHit = (String, Point, Option<pcb::NetId>);
+
+/// The component pad under a point.
+fn pad_under(b: &pcb::Board, at: Point, tol: Coord) -> Option<PadHit> {
+    let mut best: Option<(f64, PadHit)> = None;
     for c in &b.components {
         for i in &c.footprint.items {
             let pcb::Kind::Pad(p) = &i.kind else { continue };
@@ -35,7 +38,6 @@ impl Shell {
         match command {
             "pcb.route.diff_pair"
             | "pcb.route.differential_pair"
-            | "pcb.route.interactive_differential_pair_routing"
             | "pcb.place.interactive_differential_pair_routing"
             | "pcb.tools.interactive_differential_pair_routing" => {
                 self.tool = Tool::DiffPair { from: None };
@@ -43,7 +45,6 @@ impl Shell {
             }
             "pcb.route.tune_length"
             | "pcb.route.length_tuning"
-            | "pcb.route.interactive_length_tuning"
             | "pcb.tools.interactive_length_tuning"
             | "pcb.route.diff_pair_length_tuning"
             | "pcb.route.interactive_diff_pair_length_tuning"

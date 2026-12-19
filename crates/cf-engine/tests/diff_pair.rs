@@ -211,3 +211,41 @@ fn tunes_a_net_to_a_target_and_refuses_what_cannot_fit() {
     assert!((after - mm(22.0)).abs() < 100, "{t}");
     assert_clean(&s);
 }
+
+/// The real USB-C-16P has D+ and D- twice (A6/B6, A7/B7): the pair takes one of each and keeps clear
+/// of the other two, then tuning matches it.
+#[test]
+fn usb_c_pair_keeps_clear_of_the_duplicate_pads() {
+    let mut s = Session::default();
+    let steps = json!([
+        ["sch.sheet.add", {"name": "Main"}],
+        ["sch.place.part", {"sheet": 0, "part": "USB-C-16P", "at": ["1500mil", "2000mil"], "designator": "J1"}],
+        ["sch.place.part", {"sheet": 0, "part": "SOIC-8", "at": ["4000mil", "2000mil"], "designator": "U2"}],
+        ["sch.connect", {"from": "J1.D+", "to": ["2500mil", "2600mil"]}],
+        ["sch.place.net_label", {"sheet": 0, "at": ["2500mil", "2600mil"], "text": "D+"}],
+        ["sch.connect", {"from": "J1.D-", "to": ["2500mil", "2800mil"]}],
+        ["sch.place.net_label", {"sheet": 0, "at": ["2500mil", "2800mil"], "text": "D-"}],
+        ["sch.connect", {"from": "U2.3", "to": ["3300mil", "2600mil"]}],
+        ["sch.place.net_label", {"sheet": 0, "at": ["3300mil", "2600mil"], "text": "D+"}],
+        ["sch.connect", {"from": "U2.2", "to": ["3300mil", "2800mil"]}],
+        ["sch.place.net_label", {"sheet": 0, "at": ["3300mil", "2800mil"], "text": "D-"}],
+        ["pcb.board.add", {"name": "USB"}],
+        ["pcb.outline.polygon", {"board": 0, "points": [[0, 0], ["40mm", 0], ["40mm", "30mm"], [0, "30mm"]]}],
+        ["pcb.update_from_schematic", {}],
+        ["pcb.component.place", {"board": 0, "designator": "J1", "at": ["14mm", "3.65mm"]}],
+        ["pcb.component.place", {"board": 0, "designator": "U2", "at": ["30mm", "22mm"]}],
+        ["rules.set", {"name": "Clearance", "values": {"GAP": "0.15mm", "GENERICCLEARANCE": "0.15mm"}}],
+        ["rules.set", {"name": "DiffPairsRouting", "values": {"MINLIMIT": "0.15mm", "MOSTFREQGAP": "0.15mm", "MAXLIMIT": "0.15mm"}}],
+        ["rules.set", {"name": "USB lengths", "kind": "MatchedLengths", "scope1": "InAnyDifferentialPair", "values": {"TOLERANCE": "0.05mm"}}]
+    ]);
+    for st in steps.as_array().unwrap() {
+        s.run(st[0].as_str().unwrap(), st[1].clone()).unwrap_or_else(|e| panic!("{}: {e}", st[0]));
+    }
+    let r = s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U2"})).unwrap();
+    assert_eq!(r["pair"], "D", "{r}");
+    assert_clean(&s);
+    s.run("pcb.route.tune_length", json!({"pair": "D", "amplitude": "0.6mm"})).unwrap();
+    assert_clean(&s);
+    let c = s.run("design.check", json!({})).unwrap();
+    assert_eq!(c["diff_pairs"][0]["matched"], true, "{}", c["diff_pairs"]);
+}
