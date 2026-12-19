@@ -27,6 +27,7 @@ impl Shell {
                 self.show_panel("view.panel.properties");
                 Tool::Pour { points: vec![] }
             }
+            "pcb.tools.component_placement.arrange_within_rectangle" => Tool::Arrange { corner: None },
             "pcb.place.string" => Tool::Text,
             "pcb.place.hole" => Tool::Hole,
             "pcb.tools.repour_all" | "pcb.tools.polygon_pours.repour_selected" => {
@@ -40,7 +41,7 @@ impl Shell {
 
     /// Where a board tool puts a point: shapes and pours on the grid, the rest as other tools.
     pub(super) fn board_tool_point(&self, raw: Point) -> Option<Point> {
-        matches!(self.tool, Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole).then(|| snap(raw, super::prefs::board_grid()))
+        matches!(self.tool, Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::Arrange { .. }).then(|| snap(raw, super::prefs::board_grid()))
     }
 
     /// A click with a board tool. False when the tool is not one of these.
@@ -72,6 +73,15 @@ impl Shell {
                     self.board_finish();
                 }
             }
+            Tool::Arrange { corner } => match (click, corner) {
+                (Click::Left, None) => self.tool = Tool::Arrange { corner: Some(at) },
+                (Click::Left, Some(a)) => {
+                    let (lo, hi) = (Point { x: a.x.min(at.x), y: a.y.min(at.y) }, Point { x: a.x.max(at.x), y: a.y.max(at.y) });
+                    let ok = self.engine("pcb.arrange.within_rectangle", json!({"board": board, "x": lo.x, "y": lo.y, "width": hi.x - lo.x, "height": hi.y - lo.y})).is_some();
+                    self.tool = if ok { Tool::Select } else { Tool::Arrange { corner: None } };
+                }
+                _ => self.tool = Tool::Select,
+            },
             Tool::Text if click == Click::Left => {
                 let silk = if matches!(active, pcb::Layer::BottomOverlay) || active == pcb::Layer::Copper(self.copper_count() as u8 - 1) { "bottom_silk" } else { "top_silk" };
                 self.engine("pcb.place.text", json!({"board": board, "at": [at.x, at.y], "text": self.opts.text, "height": self.opts.text_height, "layer": silk, "rotation": self.opts.text_rotation}));
@@ -125,6 +135,12 @@ impl Shell {
                 }
                 cross(SHAPE);
             }
+            Tool::Arrange { corner } => {
+                if let Some(a) = *corner {
+                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(a), c), 0.0, Stroke::new(1.5, SHAPE), egui::StrokeKind::Middle);
+                }
+                cross(SHAPE);
+            }
             Tool::Shape { points, .. } | Tool::Pour { points } => {
                 let col = if matches!(self.tool, Tool::Pour { .. }) { self.layers[self.active_layer].color } else { SHAPE };
                 let mut pts: Vec<egui::Pos2> = points.iter().map(|q| xf.p(*q)).collect();
@@ -162,6 +178,7 @@ impl Shell {
             Tool::Shape { rect: true, .. } => ("Board Shape", "Click two opposite corners"),
             Tool::Shape { .. } => ("Board Shape", "Click each corner; click the first again, or right click, to close"),
             Tool::Pour { .. } => ("Polygon Pour", "Click each corner; click the first again, or right click, to pour"),
+            Tool::Arrange { .. } => ("Arrange Within Rectangle", "Select the parts first, then click two opposite corners of the area"),
             Tool::Text => ("String", "Click to place; Space rotates"),
             Tool::Hole => ("Hole", "Click to place a non-plated hole"),
             _ => return false,

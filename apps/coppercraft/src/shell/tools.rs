@@ -40,6 +40,8 @@ pub enum Tool {
     Hole,
     /// Differential pair routing: the first part, pair name and pad clicked.
     DiffPair { from: Option<(String, String, Point)> },
+    /// Arrange Within Rectangle: the first corner once clicked.
+    Arrange { corner: Option<Point> },
 }
 
 /// Tool options the Properties panel edits, kept between uses.
@@ -154,6 +156,7 @@ impl Tool {
             Tool::Text => "String",
             Tool::Hole => "Hole",
             Tool::DiffPair { .. } => "Interactive Differential Pair Routing",
+            Tool::Arrange { .. } => "Arrange Within Rectangle",
         }
     }
 }
@@ -234,7 +237,7 @@ impl Shell {
             Tool::Wire { points } | Tool::Route { points, .. } if !points.is_empty() => self.finish(),
             Tool::Shape { points, rect: false } | Tool::Pour { points } if !points.is_empty() => self.board_finish(),
             Tool::Select => {
-                self.net_hl = None;
+                self.set_net_hl(None);
                 let _ = self.session.run("edit.select", json!({"items": []}));
             }
             _ => self.tool = Tool::Select,
@@ -274,8 +277,14 @@ impl Shell {
     /// One click on the canvas at a raw document point.
     pub(super) fn tool_click(&mut self, raw: Point, click: Click, tol: Coord) {
         if click == Click::Ctrl {
-            // Highlight the net under the cursor; on empty board, or copper on no net, clear it.
-            self.net_hl = self.board_index().and_then(|i| self.session.project.boards.get(i).and_then(|b| view::copper_at(b, raw, tol)).flatten().map(|n| (i, n)));
+            // Highlight the net under the cursor on every document; on nothing, or copper on no
+            // net, clear it.
+            let name = match (self.board_index(), self.sheet_index()) {
+                (Some(i), _) => self.session.project.boards.get(i).and_then(|b| view::copper_at(b, raw, tol).flatten().and_then(|n| b.net_name(n)).map(str::to_string)),
+                (_, Some(si)) => self.sheet_net_at(si, raw, tol),
+                _ => None,
+            };
+            self.set_net_hl(name);
             return;
         }
         if self.board_tool_click(self.tool_point(raw, tol), click) || self.pair_tool_click(self.tool_point(raw, tol), click, tol) {
@@ -295,11 +304,11 @@ impl Shell {
         let at = self.tool_point(raw, tol);
         let (sheet, board) = (self.sheet_index().unwrap_or(0), self.board_index().unwrap_or(0));
         match self.tool.clone() {
-            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } => {}
+            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } => {}
             Tool::Select => {
                 let hit = self.pick_at(raw, tol);
                 if hit.is_none() {
-                    self.net_hl = None;
+                    self.set_net_hl(None);
                 }
                 let _ = self.session.run("edit.select", json!({"items": hit.into_iter().collect::<Vec<_>>()}));
             }
@@ -556,7 +565,7 @@ impl Shell {
                     p.add(Shape::line(all.iter().map(|q| xf.p(*q)).collect(), Stroke::new(xf.len(254_000).max(1.5), navy)));
                 }
             }
-            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole => {
+            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::Arrange { .. } => {
                 self.board_tool_draw(p, xf, at);
             }
             Tool::DiffPair { .. } => {
