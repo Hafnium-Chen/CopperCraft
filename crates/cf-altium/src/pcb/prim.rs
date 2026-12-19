@@ -1,0 +1,241 @@
+//! Binary primitive records (Tracks6, Arcs6, Vias6, Pads6, Fills6, Texts6, Regions6,
+//! ComponentBodies6, ...). Each record is one type byte followed by length prefixed
+//! subrecords (`u32 length`, data). Most types have one subrecord, texts two, pads six.
+//!
+//! Typed views wrap a [`Prim`] that owns the exact bytes. Getters read fields at fixed offsets
+//! of the main subrecord; setters patch those bytes in place, so an edited record re-encodes with
+//! every other byte (including parts we do not understand) untouched.
+
+use super::layer::Layer;
+use super::record::{Record, idx, rd_u16, rd_u32, unidx, wr};
+
+/// Primitive record type bytes.
+pub mod kind {
+    pub const ARC: u8 = 1;
+    pub const PAD: u8 = 2;
+    pub const VIA: u8 = 3;
+    pub const TRACK: u8 = 4;
+    pub const TEXT: u8 = 5;
+    pub const FILL: u8 = 6;
+    pub const REGION: u8 = 11;
+    pub const BODY: u8 = 12;
+}
+
+/// Number of subrecords following the type byte.
+fn sub_count(ty: u8) -> usize {
+    match ty {
+        kind::PAD => 6,
+        kind::TEXT => 2,
+        _ => 1,
+    }
+}
+
+/// A raw primitive: type byte plus subrecords.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prim {
+    raw: Vec<u8>,
+}
+
+impl Record for Prim {
+    fn frame(data: &[u8]) -> Option<usize> {
+        let ty = *data.first()?;
+        if ty == 0 || ty > 0x20 {
+            return None;
+        }
+        let mut p = 1;
+        for _ in 0..sub_count(ty) {
+            if p + 4 > data.len() {
+                return None;
+            }
+            p += 4 + rd_u32(data, p) as usize;
+            if p > data.len() {
+                return None;
+            }
+        }
+        Some(p)
+    }
+
+    fn from_raw(raw: Vec<u8>) -> Self {
+        Prim { raw }
+    }
+
+    fn raw(&self) -> &[u8] {
+        &self.raw
+    }
+}
+
+impl Prim {
+    pub fn kind(&self) -> u8 {
+        self.raw[0]
+    }
+
+    pub fn sub_count(&self) -> usize {
+        sub_count(self.kind())
+    }
+
+    /// Byte range of the data of subrecord `i` (after its length prefix).
+    fn range(&self, i: usize) -> Option<(usize, usize)> {
+        let mut p = 1;
+        for k in 0..=i {
+            let n = rd_u32(&self.raw, p) as usize;
+            if p + 4 + n > self.raw.len() {
+                return None;
+            }
+            if k == i {
+                return Some((p + 4, p + 4 + n));
+            }
+            p += 4 + n;
+        }
+        None
+    }
+
+    /// Data of subrecord `i`.
+    pub fn sub(&self, i: usize) -> &[u8] {
+        self.range(i).map_or(&[][..], |(s, e)| &self.raw[s..e])
+    }
+
+    pub fn sub_mut(&mut self, i: usize) -> &mut [u8] {
+        match self.range(i) {
+            Some((s, e)) => &mut self.raw[s..e],
+            None => &mut [],
+        }
+    }
+
+    /// Replace subrecord `i` with `data`, fixing its length prefix.
+    pub fn replace_sub(&mut self, i: usize, data: &[u8]) {
+        if let Some((s, e)) = self.range(i) {
+            self.raw.splice(s..e, data.iter().copied());
+            self.raw[s - 4..s].copy_from_slice(&(data.len() as u32).to_le_bytes());
+        }
+    }
+}
+
+/// Common header of the main subrecord: layer u8, flags u16, net u16, polygon u16,
+/// component u16, 4 unknown bytes. Offsets are relative to the main subrecord.
+pub trait Primitive: Sized {
+    const KIND: u8;
+    /// Index of the subrecord holding the header and geometry.
+    const MAIN: usize = 0;
+    fn prim(&self) -> &Prim;
+    fn prim_mut(&mut self) -> &mut Prim;
+
+    fn main(&self) -> &[u8] {
+        self.prim().sub(Self::MAIN)
+    }
+
+    fn patch(&mut self, at: usize, bytes: &[u8]) {
+        wr(self.prim_mut().sub_mut(Self::MAIN), at, bytes);
+    }
+
+    fn layer_id(&self) -> u8 {
+        self.main().first().copied().unwrap_or(0)
+    }
+
+    fn layer(&self) -> Layer {
+        Layer::from_id(self.layer_id())
+    }
+
+    fn set_layer_id(&mut self, id: u8) {
+        self.patch(0, &[id]);
+    }
+
+    /// Set the layer; returns false (and changes nothing) if it has no one byte id.
+    fn set_layer(&mut self, layer: Layer) -> bool {
+        match layer.id() {
+            Some(id) => {
+                self.set_layer_id(id);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn flags(&self) -> u16 {
+        rd_u16(self.main(), 1)
+    }
+
+    fn set_flags(&mut self, v: u16) {
+        self.patch(1, &v.to_le_bytes());
+    }
+
+    fn net(&self) -> Option<u16> {
+        idx(rd_u16(self.main(), 3))
+    }
+
+    fn set_net(&mut self, v: Option<u16>) {
+        self.patch(3, &unidx(v).to_le_bytes());
+    }
+
+    fn polygon(&self) -> Option<u16> {
+        idx(rd_u16(self.main(), 5))
+    }
+
+    fn component(&self) -> Option<u16> {
+        idx(rd_u16(self.main(), 7))
+    }
+
+    fn set_component(&mut self, v: Option<u16>) {
+        self.patch(7, &unidx(v).to_le_bytes());
+    }
+}
+
+/// Define a typed wrapper around [`Prim`] with `Record` and `Primitive` impls.
+macro_rules! prim_type {
+    ($(#[$m:meta])* $name:ident, $kind:expr, $main:expr) => {
+        $(#[$m])*
+        #[derive(Debug, Clone, PartialEq)]
+        pub struct $name(pub(crate) $crate::pcb::prim::Prim);
+
+        impl $crate::pcb::record::Record for $name {
+            fn frame(data: &[u8]) -> Option<usize> {
+                if data.first() != Some(&$kind) {
+                    return None;
+                }
+                <$crate::pcb::prim::Prim as $crate::pcb::record::Record>::frame(data)
+            }
+            fn from_raw(raw: Vec<u8>) -> Self {
+                $name(<$crate::pcb::prim::Prim as $crate::pcb::record::Record>::from_raw(raw))
+            }
+            fn raw(&self) -> &[u8] {
+                self.0.raw()
+            }
+        }
+
+        impl $crate::pcb::prim::Primitive for $name {
+            const KIND: u8 = $kind;
+            const MAIN: usize = $main;
+            fn prim(&self) -> &$crate::pcb::prim::Prim {
+                &self.0
+            }
+            fn prim_mut(&mut self) -> &mut $crate::pcb::prim::Prim {
+                &mut self.0
+            }
+        }
+    };
+}
+pub(crate) use prim_type;
+
+/// Getters and setters for an `i32` coordinate or size field at a fixed offset.
+macro_rules! i32_field {
+    ($get:ident, $set:ident, $off:expr) => {
+        pub fn $get(&self) -> i32 {
+            $crate::pcb::record::rd_i32(self.main(), $off)
+        }
+        pub fn $set(&mut self, v: i32) {
+            self.patch($off, &v.to_le_bytes());
+        }
+    };
+}
+pub(crate) use i32_field;
+
+macro_rules! f64_field {
+    ($get:ident, $set:ident, $off:expr) => {
+        pub fn $get(&self) -> f64 {
+            $crate::pcb::record::rd_f64(self.main(), $off)
+        }
+        pub fn $set(&mut self, v: f64) {
+            self.patch($off, &v.to_le_bytes());
+        }
+    };
+}
+pub(crate) use f64_field;

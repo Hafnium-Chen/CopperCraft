@@ -1,0 +1,15 @@
+[package]
+name = "cf-gerber"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Gerber X2 and Excellon fabrication output from a Coppercraft board"
+
+[dependencies]
+cf-geom = { path = "../cf-geom" }
+cf-model = { path = "../cf-model" }
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

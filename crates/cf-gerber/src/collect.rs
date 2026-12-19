@@ -1,0 +1,303 @@
+//! Flatten a board into per-layer primitives, in world coordinates.
+
+use crate::Options;
+use crate::drill::Drill;
+use crate::font;
+use crate::gbr::{Ap, Prim};
+use cf_geom::{Arc, Coord, Placement, Point, Polygon, pt};
+use cf_model::pcb::*;
+
+pub struct Collected {
+    pub copper: Vec<Vec<Prim>>,
+    pub silk: [Vec<Prim>; 2],
+    pub mask: [Vec<Prim>; 2],
+    pub paste: [Vec<Prim>; 2],
+    pub edge: Vec<Prim>,
+    pub drills: Vec<Drill>,
+}
+
+#[derive(Clone, Copy)]
+enum Target {
+    Cu(usize),
+    Silk(usize),
+    Mask(usize),
+    Paste(usize),
+}
+
+struct Ctx {
+    layers: Vec<Layer>,
+    mask_exp: Coord,
+    paste_exp: Coord,
+    out: Collected,
+}
+
+/// Footprint frame to world.
+#[derive(Clone, Copy)]
+struct Xf(Option<Placement>);
+
+impl Xf {
+    fn p(&self, p: Point) -> Point {
+        self.0.map_or(p, |pl| pl.apply(p))
+    }
+    fn mirror(&self) -> bool {
+        self.0.is_some_and(|p| p.mirror)
+    }
+    fn angle(&self, a: f64) -> f64 {
+        self.0.map_or(a, |p| p.angle(a))
+    }
+    fn arc(&self, a: &Arc) -> Arc {
+        match self.0 {
+            None => *a,
+            Some(pl) => Arc {
+                centre: pl.apply(a.centre),
+                radius: a.radius,
+                start: pl.angle(a.start),
+                sweep: if pl.mirror { -a.sweep } else { a.sweep },
+            },
+        }
+    }
+    fn polygon(&self, g: &Polygon) -> Polygon {
+        Polygon { outline: g.outline.iter().map(|p| self.p(*p)).collect(), holes: g.holes.iter().map(|h| h.iter().map(|p| self.p(*p)).collect()).collect() }
+    }
+}
+
+pub fn collect(board: &Board, opts: &Options) -> Collected {
+    let mut layers: Vec<Layer> = board.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).filter_map(|l| l.layer).collect();
+    if layers.is_empty() {
+        layers = vec![Layer::Copper(0), Layer::Copper(1)];
+    }
+    let mut mask_exp = opts.mask_expansion;
+    let mut paste_exp = opts.paste_expansion;
+    for r in board.rules.iter().filter(|r| r.enabled) {
+        match r.kind {
+            RuleKind::SolderMaskExpansion { expansion } => mask_exp = expansion,
+            RuleKind::PasteMaskExpansion { expansion } => paste_exp = expansion,
+            _ => {}
+        }
+    }
+    let n = layers.len();
+    let mut cx = Ctx {
+        layers,
+        mask_exp,
+        paste_exp,
+        out: Collected { copper: vec![vec![]; n], silk: Default::default(), mask: Default::default(), paste: Default::default(), edge: vec![], drills: vec![] },
+    };
+    for item in &board.items {
+        cx.item(item, Xf(None));
+    }
+    for comp in &board.components {
+        for item in &comp.footprint.items {
+            cx.item(item, Xf(Some(comp.placement)));
+        }
+    }
+    let w = opts.profile_width;
+    for e in board.outline.iter().chain(board.cutouts.iter().flatten()) {
+        cx.out.edge.push(match e {
+            Edge::Line { a, b } => Prim::Draw(*a, *b, w),
+            Edge::Arc { arc } => Prim::Arc(*arc, w),
+        });
+    }
+    cx.out
+}
+
+fn rotated_rect(c: Point, w: Coord, h: Coord, angle: f64) -> Polygon {
+    let (hw, hh) = (w / 2, h / 2);
+    Polygon::new([pt(-hw, -hh), pt(hw, -hh), pt(hw, hh), pt(-hw, hh)].iter().map(|p| p.rotated(angle) + c).collect())
+}
+
+fn rounded_rect(c: Point, w: Coord, h: Coord, r: Coord, angle: f64) -> Polygon {
+    let (hw, hh) = (w / 2 - r, h / 2 - r);
+    let mut pts = vec![];
+    for (k, (sx, sy)) in [(1, 1), (-1, 1), (-1, -1), (1, -1)].into_iter().enumerate() {
+        let centre = pt(sx * hw, sy * hh);
+        for i in 0..=8 {
+            let a = k as f64 * 90.0 + 90.0 * i as f64 / 8.0;
+            pts.push(centre + Point::polar(Point::ZERO, r, a));
+        }
+    }
+    Polygon::new(pts.iter().map(|p| p.rotated(angle) + c).collect())
+}
+
+fn octagon(c: Point, w: Coord, h: Coord, angle: f64) -> Polygon {
+    let (hw, hh, k) = (w / 2, h / 2, w.min(h) / 4);
+    let v = [pt(hw - k, -hh), pt(hw, -hh + k), pt(hw, hh - k), pt(hw - k, hh), pt(-hw + k, hh), pt(-hw, hh - k), pt(-hw, -hh + k), pt(-hw + k, -hh)];
+    Polygon::new(v.iter().map(|p| p.rotated(angle) + c).collect())
+}
+
+/// Copper shape of a pad grown by `grow` on every side.
+pub fn pad_prims(at: Point, angle: f64, shape: PadShape, size: Point, grow: Coord) -> Vec<Prim> {
+    let (mut w, mut h) = (size.x + 2 * grow, size.y + 2 * grow);
+    if w <= 0 || h <= 0 {
+        return vec![];
+    }
+    let a = angle.rem_euclid(360.0);
+    let q = a % 90.0;
+    let axis = q < 1e-6 || 90.0 - q < 1e-6;
+    if axis && ((a / 90.0).round() as i64) % 2 == 1 {
+        std::mem::swap(&mut w, &mut h);
+    }
+    let a = if axis { 0.0 } else { a };
+    let round_like = |w: Coord, h: Coord| -> Vec<Prim> {
+        if w == h {
+            vec![Prim::Flash(at, Ap::C(w))]
+        } else if axis {
+            vec![Prim::Flash(at, Ap::O(w, h))]
+        } else {
+            let (long, short) = (w.max(h), w.min(h));
+            let half = pt((long - short) / 2, 0);
+            let half = if w >= h { half } else { pt(0, (long - short) / 2) };
+            vec![Prim::Draw(at - half.rotated(a), at + half.rotated(a), short)]
+        }
+    };
+    let region = |p: Polygon| vec![Prim::Region(p)];
+    match shape {
+        PadShape::Round => round_like(w, h),
+        PadShape::Rect => {
+            if axis { vec![Prim::Flash(at, Ap::R(w, h))] } else { region(rotated_rect(at, w, h, a)) }
+        }
+        PadShape::Octagon => region(octagon(at, w, h, a)),
+        PadShape::RoundRect(pct) => {
+            let r0 = (size.x.min(size.y) as f64 / 2.0 * pct as f64 / 100.0).round() as Coord + grow;
+            if r0 <= 0 {
+                return pad_prims(at, angle, PadShape::Rect, size, grow);
+            }
+            if 2 * r0 >= w.min(h) {
+                return round_like(w, h);
+            }
+            if axis { vec![Prim::Flash(at, Ap::RoundRect(w, h, r0))] } else { region(rounded_rect(at, w, h, r0, a)) }
+        }
+    }
+}
+
+impl Ctx {
+    fn n(&self) -> usize {
+        self.layers.len()
+    }
+
+    fn cu_pos(&self, l: Layer) -> Option<usize> {
+        self.layers.iter().position(|x| *x == l).or(match l {
+            Layer::Copper(i) if (i as usize) < self.n() => Some(i as usize),
+            _ => None,
+        })
+    }
+
+    fn side(&self, pos: usize) -> Option<usize> {
+        if pos == 0 {
+            Some(0)
+        } else if pos + 1 == self.n() {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
+    fn targets(&self, l: Layer, mirror: bool) -> Vec<Target> {
+        let s = usize::from(mirror);
+        let flip = |side: usize| side ^ s;
+        match l {
+            Layer::Copper(_) | Layer::Plane(_) => self.cu_pos(l).map(|p| Target::Cu(if mirror { self.n() - 1 - p } else { p })).into_iter().collect(),
+            Layer::MultiLayer => (0..self.n()).map(Target::Cu).collect(),
+            Layer::TopOverlay => vec![Target::Silk(flip(0))],
+            Layer::BottomOverlay => vec![Target::Silk(flip(1))],
+            Layer::TopSolder => vec![Target::Mask(flip(0))],
+            Layer::BottomSolder => vec![Target::Mask(flip(1))],
+            Layer::TopPaste => vec![Target::Paste(flip(0))],
+            Layer::BottomPaste => vec![Target::Paste(flip(1))],
+            _ => vec![],
+        }
+    }
+
+    fn bucket(&mut self, t: Target) -> &mut Vec<Prim> {
+        match t {
+            Target::Cu(i) => &mut self.out.copper[i],
+            Target::Silk(s) => &mut self.out.silk[s],
+            Target::Mask(s) => &mut self.out.mask[s],
+            Target::Paste(s) => &mut self.out.paste[s],
+        }
+    }
+
+    fn put(&mut self, layer: Layer, xf: Xf, prim: Prim) {
+        for t in self.targets(layer, xf.mirror()) {
+            self.bucket(t).push(prim.clone());
+        }
+    }
+
+    fn item(&mut self, item: &Item, xf: Xf) {
+        match &item.kind {
+            Kind::Track { layer, a, b, width } => self.put(*layer, xf, Prim::Draw(xf.p(*a), xf.p(*b), *width)),
+            Kind::Arc { layer, arc, width } => self.put(*layer, xf, Prim::Arc(xf.arc(arc), *width)),
+            Kind::Via(v) => self.via(v, xf),
+            Kind::Pad(p) => self.pad(p, xf),
+            Kind::Fill { layer, a, b, angle } => {
+                let c = pt((a.x + b.x) / 2, (a.y + b.y) / 2);
+                let poly = rotated_rect(Point::ZERO, (b.x - a.x).abs(), (b.y - a.y).abs(), *angle);
+                let poly = Polygon::new(poly.outline.iter().map(|p| *p + c).collect());
+                self.put(*layer, xf, Prim::Region(xf.polygon(&poly)));
+            }
+            Kind::Region { layer, polygon, kind } => match kind {
+                RegionKind::Copper => self.put(*layer, xf, Prim::Region(xf.polygon(polygon))),
+                RegionKind::BoardCutout => {
+                    let o = &polygon.outline;
+                    for i in 0..o.len() {
+                        self.out.edge.push(Prim::Draw(xf.p(o[i]), xf.p(o[(i + 1) % o.len()]), cf_geom::mm(0.1)));
+                    }
+                }
+                _ => {}
+            },
+            Kind::Text(t) => self.text(t, xf),
+            Kind::Pour(p) => {
+                for g in &p.fill {
+                    self.put(p.layer, xf, Prim::Region(xf.polygon(g)));
+                }
+            }
+        }
+    }
+
+    fn text(&mut self, t: &Text, xf: Xf) {
+        for (a, b) in font::strokes(&t.text, t.height, t.mirror) {
+            let (a, b) = (xf.p(t.at + a.rotated(t.angle)), xf.p(t.at + b.rotated(t.angle)));
+            self.put(t.layer, xf, Prim::Draw(a, b, t.stroke));
+        }
+    }
+
+    fn via(&mut self, v: &Via, xf: Xf) {
+        let at = xf.p(v.at);
+        let (Some(a), Some(b)) = (self.cu_pos(v.from), self.cu_pos(v.to)) else {
+            return;
+        };
+        for p in a.min(b)..=a.max(b) {
+            self.out.copper[p].push(Prim::Flash(at, Ap::C(v.diameter)));
+        }
+        self.out.drills.push(Drill { at, dia: v.hole, slot: None, plated: true });
+    }
+
+    fn pad(&mut self, pad: &Pad, xf: Xf) {
+        let n = self.n();
+        let at = xf.p(pad.at);
+        let angle = xf.angle(pad.angle);
+        let positions: Vec<usize> = match pad.layer {
+            Layer::MultiLayer => (0..n).collect(),
+            l => self.cu_pos(l).into_iter().collect(),
+        };
+        for p in positions {
+            let (shape, size) = if p + 1 == n && n > 1 { pad.bottom.unwrap_or((pad.shape, pad.size)) } else { (pad.shape, pad.size) };
+            let wp = if xf.mirror() { n - 1 - p } else { p };
+            self.out.copper[wp].extend(pad_prims(at, angle, shape, size, 0));
+            if let Some(side) = self.side(wp) {
+                let m = pad_prims(at, angle, shape, size, self.mask_exp);
+                self.out.mask[side].extend(m);
+                if pad.hole.is_none() {
+                    let pp = pad_prims(at, angle, shape, size, self.paste_exp);
+                    self.out.paste[side].extend(pp);
+                }
+            }
+        }
+        if let Some(h) = &pad.hole {
+            let slot = h.slot.filter(|s| *s > h.diameter).map(|len| {
+                let half = pt((len - h.diameter) / 2, 0).rotated(angle);
+                (at - half, at + half)
+            });
+            self.out.drills.push(Drill { at, dia: h.diameter, slot, plated: h.plated });
+        }
+    }
+}

@@ -1,0 +1,254 @@
+//! Text property records: `u32 length`, then `|KEY=VALUE|KEY=VALUE|...` and a NUL. Used by
+//! Board6, Components6, Nets6, Classes6, Rules6, Polygons6, Models/Data and many small streams.
+//!
+//! The record keeps its raw bytes. `set` splices only the one value (or appends a new pair) and
+//! fixes the length, so untouched pairs, odd spacing and encodings survive an edit.
+
+use super::record::{Record, rd_u32};
+
+/// A property record with `P` prefix bytes before the length (Rules6 has a 2 byte rule kind).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PropRec<const P: usize> {
+    raw: Vec<u8>,
+}
+
+/// The usual record: `u32 length`, properties.
+pub type PropRecord = PropRec<0>;
+/// Rules6 record: `u16 rule kind`, `u32 length`, properties.
+pub type RuleRecord = PropRec<2>;
+
+impl<const P: usize> Record for PropRec<P> {
+    fn frame(data: &[u8]) -> Option<usize> {
+        if data.len() < P + 4 {
+            return None;
+        }
+        // The high byte is a flag in some streams (sch uses it for text/binary); the payload
+        // length is the low 24 bits.
+        let n = (rd_u32(data, P) & 0x00FF_FFFF) as usize;
+        (P + 4 + n <= data.len()).then_some(P + 4 + n)
+    }
+
+    fn from_raw(raw: Vec<u8>) -> Self {
+        PropRec { raw }
+    }
+
+    fn raw(&self) -> &[u8] {
+        &self.raw
+    }
+}
+
+impl<const P: usize> PropRec<P> {
+    /// The bytes before the length prefix (Rules6 rule kind).
+    pub fn prefix(&self) -> &[u8] {
+        &self.raw[..P]
+    }
+
+    /// Build a record from `(key, value)` pairs.
+    pub fn from_pairs<K: AsRef<str>, V: AsRef<str>>(pairs: &[(K, V)]) -> Self {
+        let mut body = Vec::new();
+        for (k, v) in pairs {
+            body.push(b'|');
+            body.extend_from_slice(k.as_ref().as_bytes());
+            body.push(b'=');
+            body.extend_from_slice(v.as_ref().as_bytes());
+        }
+        body.push(0);
+        let mut raw = vec![0; P];
+        raw.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        raw.extend_from_slice(&body);
+        PropRec { raw }
+    }
+
+    /// The text between the length prefix and the trailing NUL (if any).
+    pub fn body(&self) -> &[u8] {
+        let b = &self.raw[P + 4..];
+        b.strip_suffix(&[0]).unwrap_or(b)
+    }
+
+    /// Byte ranges of each `KEY=VALUE` segment inside `raw` (without the separating pipes).
+    fn segments(&self) -> Vec<(usize, usize)> {
+        let body_end = P + 4 + self.body().len();
+        let mut out = Vec::new();
+        let mut start = P + 4;
+        for i in (P + 4)..=body_end {
+            if i == body_end || self.raw[i] == b'|' {
+                if i > start {
+                    out.push((start, i));
+                }
+                start = i + 1;
+            }
+        }
+        out
+    }
+
+    /// All pairs in file order. A segment without `=` has an empty value.
+    pub fn pairs(&self) -> Vec<(String, String)> {
+        self.segments()
+            .into_iter()
+            .map(|(s, e)| {
+                let seg = &self.raw[s..e];
+                match seg.iter().position(|&c| c == b'=') {
+                    Some(p) => (lossy(&seg[..p]), lossy(&seg[p + 1..])),
+                    None => (lossy(seg), String::new()),
+                }
+            })
+            .collect()
+    }
+
+    fn find(&self, key: &str) -> Option<(usize, usize)> {
+        let k = key.as_bytes();
+        self.segments().into_iter().find_map(|(s, e)| {
+            let seg = &self.raw[s..e];
+            (seg.len() > k.len() && &seg[..k.len()] == k && seg[k.len()] == b'=').then_some((s + k.len() + 1, e))
+        })
+    }
+
+    /// Value of `key`. Falls back to the `%UTF8%KEY` variant Altium uses for non ASCII text.
+    pub fn get(&self, key: &str) -> Option<String> {
+        if let Some((s, e)) = self.find(&format!("%UTF8%{key}")) {
+            return Some(lossy(&self.raw[s..e]));
+        }
+        self.find(key).map(|(s, e)| lossy(&self.raw[s..e]))
+    }
+
+    pub fn get_i64(&self, key: &str) -> Option<i64> {
+        self.get(key)?.trim().parse().ok()
+    }
+
+    pub fn get_f64(&self, key: &str) -> Option<f64> {
+        self.get(key)?.trim().parse().ok()
+    }
+
+    pub fn get_bool(&self, key: &str) -> Option<bool> {
+        match self.get(key)?.trim().to_ascii_uppercase().as_str() {
+            "TRUE" | "T" | "1" => Some(true),
+            "FALSE" | "F" | "0" => Some(false),
+            _ => None,
+        }
+    }
+
+    pub fn contains(&self, key: &str) -> bool {
+        self.find(key).is_some()
+    }
+
+    /// Set `key` to `value`, replacing the existing value in place or appending a new pair.
+    pub fn set(&mut self, key: &str, value: &str) {
+        match self.find(key) {
+            Some((s, e)) => {
+                self.raw.splice(s..e, value.bytes());
+            }
+            None => {
+                let at = P + 4 + self.body().len();
+                let mut add = vec![b'|'];
+                add.extend_from_slice(key.as_bytes());
+                add.push(b'=');
+                add.extend_from_slice(value.as_bytes());
+                if at == P + 4 {
+                    // empty body: it still needs the trailing NUL
+                    add.push(0);
+                }
+                self.raw.splice(at..at, add);
+            }
+        }
+        self.fix_len();
+    }
+
+    /// Remove `key` if present. Returns whether it existed.
+    pub fn remove(&mut self, key: &str) -> bool {
+        let k = key.as_bytes();
+        let hit = self.segments().into_iter().find(|&(s, e)| {
+            let seg = &self.raw[s..e];
+            seg.len() > k.len() && &seg[..k.len()] == k && seg[k.len()] == b'='
+        });
+        match hit {
+            Some((s, e)) => {
+                // take the pipe before the segment with it
+                self.raw.drain(s.saturating_sub(1).max(P + 4)..e);
+                self.fix_len();
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn fix_len(&mut self) {
+        let n = (self.raw.len() - P - 4) as u32;
+        let flag = self.raw[P + 3];
+        self.raw[P..P + 4].copy_from_slice(&n.to_le_bytes());
+        self.raw[P + 3] = flag;
+    }
+}
+
+fn lossy(b: &[u8]) -> String {
+    match std::str::from_utf8(b) {
+        Ok(s) => s.to_string(),
+        // Windows-1252 text: map bytes to the same code points (exact for ASCII and Latin-1).
+        Err(_) => b.iter().map(|&c| c as char).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(body: &str) -> PropRecord {
+        let mut b = body.as_bytes().to_vec();
+        b.push(0);
+        let mut raw = (b.len() as u32).to_le_bytes().to_vec();
+        raw.extend(b);
+        PropRecord::from_raw(raw)
+    }
+
+    #[test]
+    fn reads_pairs() {
+        let r = rec("|RECORD=Net|NAME=GND|ID=3");
+        assert_eq!(r.get("NAME").as_deref(), Some("GND"));
+        assert_eq!(r.get_i64("ID"), Some(3));
+        assert_eq!(r.get("NOPE"), None);
+        assert_eq!(r.pairs().len(), 3);
+        assert_eq!(r.pairs()[0], ("RECORD".into(), "Net".into()));
+    }
+
+    #[test]
+    fn set_in_place_and_append() {
+        let mut r = rec("|A=1|B=22|C=3");
+        r.set("B", "x");
+        assert_eq!(r.get("B").as_deref(), Some("x"));
+        assert_eq!(r.get("C").as_deref(), Some("3"));
+        let before = r.raw().to_vec();
+        r.set("D", "4");
+        assert_eq!(r.get("D").as_deref(), Some("4"));
+        assert_eq!(&r.raw()[4..before.len() - 1], &before[4..before.len() - 1]);
+        assert_eq!(rd_u32(r.raw(), 0) as usize, r.raw().len() - 4);
+        assert_eq!(*r.raw().last().unwrap(), 0);
+        assert!(r.remove("A"));
+        assert_eq!(r.get("A"), None);
+        assert_eq!(r.pairs().len(), 3);
+    }
+
+    #[test]
+    fn utf8_variant_and_tail() {
+        let r = rec("|%UTF8%NAME=caf\u{e9}|NAME=cafe");
+        assert_eq!(r.get("NAME").as_deref(), Some("caf\u{e9}"));
+        let recs = Records::<PropRecord>::decode(&[r.raw(), &[1, 2][..]].concat());
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs.tail, vec![1, 2]);
+        assert_eq!(recs.encode(), [r.raw(), &[1, 2][..]].concat());
+    }
+
+    use super::super::record::Records;
+
+    #[test]
+    fn rule_prefix() {
+        let inner = rec("|NAME=Clearance");
+        let mut raw = vec![0x3e, 0x00];
+        raw.extend_from_slice(inner.raw());
+        let mut r = RuleRecord::from_raw(raw.clone());
+        assert_eq!(RuleRecord::frame(&raw), Some(raw.len()));
+        assert_eq!(r.prefix(), &[0x3e, 0]);
+        r.set("NAME", "X");
+        assert_eq!(r.get("NAME").as_deref(), Some("X"));
+        assert_eq!(&r.raw()[..2], &[0x3e, 0]);
+        assert_eq!(RuleRecord::frame(r.raw()), Some(r.raw().len()));
+    }
+}

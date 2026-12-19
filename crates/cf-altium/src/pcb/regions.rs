@@ -1,0 +1,205 @@
+//! Regions6, ShapeBasedRegions6 and BoardRegions: one subrecord holding a header, a property
+//! string and an outline. Component bodies share this layout (see [`super::bodies`]).
+//!
+//! Subrecord: header (13), 5 bytes unknown, `u32` property length, properties (`|KEY=VALUE|`,
+//! NUL terminated; keys include `V7_LAYER`, `KIND`, `NAME`), `u32` vertex count, outline, then
+//! zero or more holes, each `u32 count` followed by that many `(f64 x, f64 y)` pairs.
+//!
+//! Two encodings of the outline exist and a file stores both: Regions6 uses `(f64 x, f64 y)`
+//! pairs; ShapeBasedRegions6 uses `count + 1` 37 byte vertices (round flag, x, y, arc centre
+//! x/y, radius as `i32`, start/end angle as `f64`), the last repeating the first.
+
+use super::layer::Layer;
+use super::prim::{Primitive, prim_type};
+use super::props::PropRecord;
+use super::record::{Record, rd_f64, rd_i32, rd_u32, wr};
+
+prim_type!(Region, super::prim::kind::REGION, 0);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Vertex {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// A vertex of a shape based outline: a straight or arc segment ending at (`x`, `y`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShapeVertex {
+    pub is_round: bool,
+    pub x: i32,
+    pub y: i32,
+    pub cx: i32,
+    pub cy: i32,
+    pub radius: i32,
+    pub start_angle: f64,
+    pub end_angle: f64,
+}
+
+const SHAPE_STRIDE: usize = 37;
+
+/// Outline access shared by regions and bodies, over the main subrecord bytes.
+pub(crate) struct OutlineView<'a>(pub &'a [u8]);
+
+impl OutlineView<'_> {
+    pub fn props(&self) -> PropRecord {
+        let n = rd_u32(self.0, 18) as usize;
+        let body = self.0.get(22..22 + n).unwrap_or(&[]);
+        let mut raw = (body.len() as u32).to_le_bytes().to_vec();
+        raw.extend_from_slice(body);
+        PropRecord::from_raw(raw)
+    }
+
+    fn count_at(&self) -> usize {
+        22 + rd_u32(self.0, 18) as usize
+    }
+
+    pub fn vertex_count(&self) -> usize {
+        rd_u32(self.0, self.count_at()) as usize
+    }
+
+    fn verts_at(&self) -> usize {
+        self.count_at() + 4
+    }
+
+    /// Number of vertices actually stored for the outline.
+    fn stored(&self, shape_based: bool) -> usize {
+        if shape_based { self.vertex_count() + 1 } else { self.vertex_count() }
+    }
+
+    fn holes_at(&self, shape_based: bool) -> usize {
+        self.verts_at() + self.stored(shape_based) * if shape_based { SHAPE_STRIDE } else { 16 }
+    }
+
+    pub fn vertices(&self, shape_based: bool) -> Vec<Vertex> {
+        let at = self.verts_at();
+        let n = self.vertex_count();
+        if self.0.len() < at + n * if shape_based { SHAPE_STRIDE } else { 16 } {
+            return vec![];
+        }
+        (0..n)
+            .map(|i| {
+                if shape_based {
+                    let o = at + i * SHAPE_STRIDE;
+                    Vertex { x: f64::from(rd_i32(self.0, o + 1)), y: f64::from(rd_i32(self.0, o + 5)) }
+                } else {
+                    Vertex { x: rd_f64(self.0, at + i * 16), y: rd_f64(self.0, at + i * 16 + 8) }
+                }
+            })
+            .collect()
+    }
+
+    pub fn shape_vertices(&self) -> Vec<ShapeVertex> {
+        let at = self.verts_at();
+        let n = self.stored(true);
+        if self.0.len() < at + n * SHAPE_STRIDE {
+            return vec![];
+        }
+        (0..n)
+            .map(|i| {
+                let o = at + i * SHAPE_STRIDE;
+                ShapeVertex {
+                    is_round: self.0[o] != 0,
+                    x: rd_i32(self.0, o + 1),
+                    y: rd_i32(self.0, o + 5),
+                    cx: rd_i32(self.0, o + 9),
+                    cy: rd_i32(self.0, o + 13),
+                    radius: rd_i32(self.0, o + 17),
+                    start_angle: rd_f64(self.0, o + 21),
+                    end_angle: rd_f64(self.0, o + 29),
+                }
+            })
+            .collect()
+    }
+
+    /// Holes after the outline. `None` if the trailing bytes are not a clean run of holes.
+    pub fn holes(&self, shape_based: bool) -> Option<Vec<Vec<Vertex>>> {
+        let mut p = self.holes_at(shape_based);
+        let mut out = vec![];
+        while p < self.0.len() {
+            if p + 4 > self.0.len() {
+                return None;
+            }
+            let n = rd_u32(self.0, p) as usize;
+            p += 4;
+            if p + n * 16 > self.0.len() {
+                return None;
+            }
+            out.push((0..n).map(|i| Vertex { x: rd_f64(self.0, p + i * 16), y: rd_f64(self.0, p + i * 16 + 8) }).collect());
+            p += n * 16;
+        }
+        Some(out)
+    }
+
+    /// Byte offset of vertex `i`'s coordinates inside the subrecord.
+    pub fn vertex_at(&self, shape_based: bool, i: usize) -> usize {
+        if shape_based { self.verts_at() + i * SHAPE_STRIDE + 1 } else { self.verts_at() + i * 16 }
+    }
+}
+
+/// Patch vertex `i` in place. Shape based vertices are rounded to whole units.
+pub(crate) fn patch_vertex(sub: &mut [u8], shape_based: bool, i: usize, x: f64, y: f64) -> bool {
+    let (n, at) = {
+        let v = OutlineView(sub);
+        (v.vertex_count(), v.vertex_at(shape_based, i))
+    };
+    if i >= n {
+        return false;
+    }
+    if shape_based {
+        wr(sub, at, &(x.round() as i32).to_le_bytes());
+        wr(sub, at + 4, &(y.round() as i32).to_le_bytes());
+        // the closing vertex repeats the first
+        if i == 0 {
+            let end = OutlineView(sub).vertex_at(true, n);
+            wr(sub, end, &(x.round() as i32).to_le_bytes());
+            wr(sub, end + 4, &(y.round() as i32).to_le_bytes());
+        }
+    } else {
+        wr(sub, at, &x.to_le_bytes());
+        wr(sub, at + 8, &y.to_le_bytes());
+    }
+    true
+}
+
+impl Region {
+    fn view(&self) -> OutlineView<'_> {
+        OutlineView(self.main())
+    }
+
+    /// Property string as a record (`V7_LAYER`, `KIND`, `NAME`, ...). Read only copy.
+    pub fn props(&self) -> PropRecord {
+        self.view().props()
+    }
+
+    pub fn vertex_count(&self) -> usize {
+        self.view().vertex_count()
+    }
+
+    /// Region `KIND` property: 0 copper, 1 polygon cutout, 2 board cutout, ...
+    pub fn kind(&self) -> Option<i64> {
+        self.props().get_i64("KIND")
+    }
+
+    /// Layer named by the `V7_LAYER` property (covers mechanical layers above 16).
+    pub fn v7_layer(&self) -> Option<Layer> {
+        Layer::from_v7_name(&self.props().get("V7_LAYER")?)
+    }
+
+    /// Outline vertices in Altium units. `shape_based` selects the ShapeBasedRegions6 encoding.
+    pub fn outline(&self, shape_based: bool) -> Vec<Vertex> {
+        self.view().vertices(shape_based)
+    }
+
+    pub fn shape_outline(&self) -> Vec<ShapeVertex> {
+        self.view().shape_vertices()
+    }
+
+    pub fn holes(&self, shape_based: bool) -> Option<Vec<Vec<Vertex>>> {
+        self.view().holes(shape_based)
+    }
+
+    /// Move outline vertex `i` in place. Returns false if `i` is out of range.
+    pub fn set_vertex(&mut self, shape_based: bool, i: usize, x: f64, y: f64) -> bool {
+        patch_vertex(self.0.sub_mut(0), shape_based, i, x, y)
+    }
+}

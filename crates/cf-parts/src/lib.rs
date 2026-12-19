@@ -6,10 +6,12 @@
 
 use cf_model::geom::{Coord, Point, mil, mm, pt};
 use cf_model::pcb::{self, Footprint, Hole, Layer, Pad, PadShape};
-use cf_model::sch::{Justify, Pin, PinType, Shape, Symbol, Text};
+use cf_model::sch::{Pin, PinType, Shape, Symbol};
 use cf_model::{Id, Param};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+
+pub mod generate;
 
 pub const FORMAT: &str = "cfpart 1";
 
@@ -183,78 +185,11 @@ fn two_pin_symbol(shapes: Vec<Shape>, names: [&str; 2], numbers: [&str; 2], half
     Symbol { pins: vec![pin(numbers[0], names[0], mils(-half, 0.0), 180.0, len), pin(numbers[1], names[1], mils(half, 0.0), 0.0, len)], shapes }
 }
 
-fn header(n: usize) -> Part {
-    let pitch = 2.54;
-    let mut items = vec![];
-    for i in 0..n {
-        items.push(item(i as u64 + 1, tht(&(i + 1).to_string(), mms(0.0, -(i as f64) * pitch), mm(1.7), mm(1.0), i == 0)));
-    }
-    let (top, bottom) = (1.33, -((n - 1) as f64) * pitch - 1.33);
-    let k = n as u64 + 1;
-    items.push(item(k, silk(mms(-1.33, top), mms(1.33, top))));
-    items.push(item(k + 1, silk(mms(1.33, top), mms(1.33, bottom))));
-    items.push(item(k + 2, silk(mms(1.33, bottom), mms(-1.33, bottom))));
-    items.push(item(k + 3, silk(mms(-1.33, bottom), mms(-1.33, top))));
-    items.push(item(k + 4, designator(mms(0.0, top + 0.9))));
-    let pins = (0..n).map(|i| pin(&(i + 1).to_string(), &format!("{}", i + 1), mils(0.0, -100.0 * i as f64), 180.0, mil(100.0))).collect();
-    let body = Shape::Rect { a: mils(0.0, 50.0), b: mils(100.0, -100.0 * (n as f64 - 1.0) - 50.0), width: LINE, filled: false };
-    Part {
-        id: format!("HDR-1x{n:02}-2.54"),
-        mpn: String::new(),
-        manufacturer: String::new(),
-        description: format!("Pin header, 1x{n}, 2.54 mm"),
-        prefix: "J".into(),
-        params: vec![],
-        symbol: Symbol { pins, shapes: vec![body] },
-        footprint: Footprint { name: format!("PinHeader_1x{n:02}_P2.54mm"), description: String::new(), items, bodies: vec![] },
-    }
-}
-
-/// The starter parts: resistor, capacitor and LED in 0603, pin headers 1x2 to 1x4.
+/// The starter parts: chip resistors, capacitors and LEDs, transistors, regulators, ICs in
+/// SOT-23/SOIC/TSSOP, headers, connectors, a switch, a crystal and a USB-C receptacle. All are
+/// generated from parameters in [`mod@generate`].
 pub fn builtin() -> Vec<Part> {
-    let res = two_pin_symbol(vec![Shape::Rect { a: mils(-100.0, 40.0), b: mils(100.0, -40.0), width: LINE, filled: false }], ["1", "2"], ["1", "2"], 100.0);
-    let cap = two_pin_symbol(
-        vec![Shape::Line { a: mils(-20.0, 60.0), b: mils(-20.0, -60.0), width: LINE * 2 }, Shape::Line { a: mils(20.0, 60.0), b: mils(20.0, -60.0), width: LINE * 2 }],
-        ["1", "2"],
-        ["1", "2"],
-        20.0,
-    );
-    // Anode on the left, cathode (pad 1, as on the footprint) on the right.
-    let led = two_pin_symbol(
-        vec![
-            Shape::Polygon { points: vec![mils(-40.0, 50.0), mils(-40.0, -50.0), mils(40.0, 0.0)], width: LINE, filled: true },
-            Shape::Line { a: mils(40.0, 50.0), b: mils(40.0, -50.0), width: LINE },
-            Shape::Line { a: mils(20.0, 70.0), b: mils(60.0, 110.0), width: LINE },
-            Shape::Line { a: mils(50.0, 60.0), b: mils(90.0, 100.0), width: LINE },
-        ],
-        ["A", "K"],
-        ["2", "1"],
-        40.0,
-    );
-    let label = |s: &mut Symbol, text: &str| {
-        s.shapes.push(Shape::Text(Text { at: mils(0.0, 80.0), text: text.into(), size: mil(60.0), angle: 0.0, justify: Justify::BottomCentre }));
-    };
-    let (mut res, mut cap, mut led) = (res, cap, led);
-    for s in [&mut res, &mut cap, &mut led] {
-        label(s, ".Designator");
-    }
-    let p = |id: &str, prefix: &str, description: &str, value: &str, symbol: Symbol, footprint: Footprint| Part {
-        id: id.into(),
-        mpn: String::new(),
-        manufacturer: String::new(),
-        description: description.into(),
-        prefix: prefix.into(),
-        params: vec![Param { name: "Value".into(), value: value.into() }],
-        symbol,
-        footprint,
-    };
-    let mut parts = vec![
-        p("RES-0603", "R", "Resistor, 0603", "10k", res, chip("R_0603_1608Metric", 1.65, (0.8, 0.95), (1.6, 0.8), false)),
-        p("CAP-0603", "C", "Capacitor, 0603", "100n", cap, chip("C_0603_1608Metric", 1.65, (0.8, 0.95), (1.6, 0.8), false)),
-        p("LED-0603", "D", "LED, 0603", "Red", led, chip("LED_0603_1608Metric", 1.65, (0.8, 0.95), (1.6, 0.8), true)),
-    ];
-    parts.extend((2..=4).map(header));
-    parts
+    generate::all()
 }
 
 #[cfg(test)]
@@ -271,12 +206,36 @@ mod tests {
                 let h = pin.hot();
                 assert!(h.x % mil(100.0) == 0 && h.y % mil(100.0) == 0, "{} pin {} at {h:?}", p.id, pin.number);
             }
-            // Every symbol pin has a pad of the same name.
+            // Every symbol pin has at least one pad of the same name (shield and USB-C A/B
+            // duplicates share a name), and every pad belongs to a pin.
+            let pads: Vec<&Pad> = p.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(pad) = &i.kind { Some(pad) } else { None }).collect();
             for pin in &p.symbol.pins {
-                assert!(p.footprint.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Pad(pad) if pad.name == pin.number)), "{} pin {}", p.id, pin.number);
+                assert!(pads.iter().any(|pad| pad.name == pin.number), "{} pin {}", p.id, pin.number);
+            }
+            for pad in &pads {
+                assert!(p.symbol.pins.iter().any(|pin| pin.number == pad.name), "{} pad {}", p.id, pad.name);
+            }
+            let mut seen = std::collections::HashSet::new();
+            assert!(p.symbol.pins.iter().all(|pin| seen.insert(&pin.number)), "{} duplicate pin number", p.id);
+            // Pads keep 0.1 mm apart.
+            for (i, a) in pads.iter().enumerate() {
+                for b in &pads[i + 1..] {
+                    let dx = (a.at.x - b.at.x).abs() - (a.size.x + b.size.x) / 2;
+                    let dy = (a.at.y - b.at.y).abs() - (a.size.y + b.size.y) / 2;
+                    assert!(dx >= mm(0.1) || dy >= mm(0.1), "{}: pads {} and {} overlap", p.id, a.name, b.name);
+                }
             }
         }
         assert_eq!(lib.search("0603 led").count(), 1);
+        for id in ["RES-0402", "CAP-0805", "LED-1206", "SOT23-NPN", "SOT23-NMOS", "LDO-SOT23-5", "SOIC-8", "TSSOP-20", "HDR-2x05-2.54", "JST-PH-4", "SW-TACT-6MM", "XTAL-3225", "USB-C-16P"] {
+            assert!(lib.get(id).is_some(), "{id}");
+        }
+        let mut ids: Vec<_> = lib.parts.iter().map(|p| &p.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), lib.parts.len(), "duplicate ids");
+        let centres: Vec<i64> = lib.get("RES-0603").unwrap().footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p.at.x) } else { None }).collect();
+        assert_eq!(centres, vec![mm(-0.825), mm(0.825)]);
         assert_eq!(lib.get("res-0603").unwrap().prefix, "R");
     }
 

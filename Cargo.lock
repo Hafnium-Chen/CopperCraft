@@ -643,10 +643,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "cf-drc"
+version = "0.1.0"
+dependencies = [
+ "cf-engine",
+ "cf-geom",
+ "cf-model",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cf-engine"
 version = "0.1.0"
 dependencies = [
  "cf-connect",
+ "cf-gerber",
  "cf-model",
  "cf-parts",
  "serde",
@@ -710,6 +722,13 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "cf-rules"
+version = "0.1.0"
+dependencies = [
+ "cf-altium",
 ]
 
 [[package]]

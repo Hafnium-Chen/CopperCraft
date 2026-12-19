@@ -1,0 +1,109 @@
+//! Pads6: six subrecords.
+//!
+//! 0: name (length byte + text), 1: unknown, 2: layer name text, 3: unknown,
+//! 4: main geometry, 5: optional size-and-shape block for per layer sizes.
+//!
+//! Main subrecord: header (13), x, y, top size x/y, mid size x/y, bottom size x/y, hole size
+//! (i32 each), top/mid/bottom shape (u8), rotation (f64 degrees), plated (u8), ...
+
+use super::prim::{Primitive, f64_field, i32_field, prim_type};
+use super::record::{rd_f64, rd_i32};
+
+prim_type!(Pad, super::prim::kind::PAD, 4);
+
+/// Pad shapes as stored (the `top_shape`/`mid_shape`/`bottom_shape` bytes).
+pub mod shape {
+    pub const ROUND: u8 = 1;
+    pub const RECT: u8 = 2;
+    pub const OCTAGONAL: u8 = 3;
+    pub const ROUNDED_RECT: u8 = 9;
+}
+
+impl Pad {
+    i32_field!(x, set_x, 13);
+    i32_field!(y, set_y, 17);
+    i32_field!(top_size_x, set_top_size_x, 21);
+    i32_field!(top_size_y, set_top_size_y, 25);
+    i32_field!(mid_size_x, set_mid_size_x, 29);
+    i32_field!(mid_size_y, set_mid_size_y, 33);
+    i32_field!(bottom_size_x, set_bottom_size_x, 37);
+    i32_field!(bottom_size_y, set_bottom_size_y, 41);
+    i32_field!(hole, set_hole, 45);
+    f64_field!(rotation, set_rotation, 52);
+
+    pub fn top_shape(&self) -> u8 {
+        self.main().get(49).copied().unwrap_or(0)
+    }
+
+    pub fn mid_shape(&self) -> u8 {
+        self.main().get(50).copied().unwrap_or(0)
+    }
+
+    pub fn bottom_shape(&self) -> u8 {
+        self.main().get(51).copied().unwrap_or(0)
+    }
+
+    pub fn set_shapes(&mut self, top: u8, mid: u8, bottom: u8) {
+        self.patch(49, &[top, mid, bottom]);
+    }
+
+    pub fn plated(&self) -> bool {
+        self.main().get(60).copied().unwrap_or(0) != 0
+    }
+
+    pub fn set_plated(&mut self, v: bool) {
+        self.patch(60, &[u8::from(v)]);
+    }
+
+    /// Pad name (the designator pin, `1`, `A3`, ...).
+    pub fn name(&self) -> String {
+        let s = self.0.sub(0);
+        let n = s.first().copied().unwrap_or(0) as usize;
+        s.get(1..1 + n).map(|b| b.iter().map(|&c| c as char).collect()).unwrap_or_default()
+    }
+
+    pub fn set_name(&mut self, name: &str) {
+        let mut v = vec![name.len().min(255) as u8];
+        v.extend_from_slice(&name.as_bytes()[..name.len().min(255)]);
+        self.0.replace_sub(0, &v);
+    }
+
+    /// The optional size-and-shape block (per layer sizes, hole shape, slot).
+    pub fn size_and_shape(&self) -> Option<PadSizeShape<'_>> {
+        let s = self.0.sub(5);
+        (s.len() >= PadSizeShape::MIN_LEN).then_some(PadSizeShape(s))
+    }
+}
+
+/// Read only view of the pad size-and-shape subrecord: 29 per layer x sizes, 29 y sizes,
+/// 29 shapes, hole shape, slot size and rotation.
+pub struct PadSizeShape<'a>(&'a [u8]);
+
+impl PadSizeShape<'_> {
+    pub const MIN_LEN: usize = 275;
+
+    pub fn size_x(&self, layer_slot: usize) -> i32 {
+        rd_i32(self.0, layer_slot.min(28) * 4)
+    }
+
+    pub fn size_y(&self, layer_slot: usize) -> i32 {
+        rd_i32(self.0, 116 + layer_slot.min(28) * 4)
+    }
+
+    pub fn shape(&self, layer_slot: usize) -> u8 {
+        self.0[232 + layer_slot.min(28)]
+    }
+
+    /// 0 round, 1 square, 2 slot (as Altium stores it).
+    pub fn hole_shape(&self) -> u8 {
+        self.0[262]
+    }
+
+    pub fn slot_size(&self) -> i32 {
+        rd_i32(self.0, 263)
+    }
+
+    pub fn slot_rotation(&self) -> f64 {
+        rd_f64(self.0, 267)
+    }
+}

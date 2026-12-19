@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_PLACE_PART, &SCH_CONNECT, &INSPECT_PINS, &DESIGN_NETLIST, &PCB_UPDATE, &PCB_OUTLINE_RECT, &PCB_ROUTE, &LIB_SEARCH]
+    vec![&SCH_PLACE_PART, &SCH_CONNECT, &INSPECT_PINS, &DESIGN_NETLIST, &PCB_UPDATE, &PCB_OUTLINE_RECT, &PCB_ROUTE, &LIB_SEARCH, &EXPORT_GERBERS]
 }
 
 /// "R1.2" -> ("R1", "2").
@@ -283,6 +283,25 @@ cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\")
         Ok(json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });
 
+cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, Excellon drill files and a job file for a board into `dir`. A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false,
+    example: json!({"board": 0, "dir": "gerbers"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, dir: std::path::PathBuf, #[serde(default)] stem: String }
+        let a: A = params("export.gerbers", v)?;
+        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        if b.outline.is_empty() {
+            return Err(Error::Refused("the board has no outline (Design > Board Shape first)".into()));
+        }
+        let dir = match (&s.path, a.dir.is_relative()) {
+            (Some(p), true) => p.parent().map(|d| d.join(&a.dir)).unwrap_or(a.dir.clone()),
+            _ => a.dir.clone(),
+        };
+        let opts = cf_gerber::Options { stem: a.stem, ..Default::default() };
+        let files = cf_gerber::export(b, &dir, &opts).map_err(|e| Error::Refused(format!("could not write Gerbers: {e}")))?;
+        Ok(json!({"dir": dir, "files": files.iter().filter_map(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned()).collect::<Vec<_>>()}))
+    });
+
 #[cfg(test)]
 mod tests {
     use crate::Session;
@@ -313,5 +332,9 @@ mod tests {
         let err = s.run("pcb.route", serde_json::json!({"from": "R1.1", "to": "D1.1", "width": "0.2mm"})).unwrap_err().to_string();
         assert!(err.contains("VIN") && err.contains("GND"), "{err}");
         assert_eq!(s.project, before);
+        // And it makes fab output.
+        let files = cf_gerber::render(&s.project.boards[0], &cf_gerber::Options::default());
+        let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(names.iter().any(|n| n.ends_with("F_Cu.gbr")) && names.iter().any(|n| n.ends_with(".drl")), "{names:?}");
     }
 }

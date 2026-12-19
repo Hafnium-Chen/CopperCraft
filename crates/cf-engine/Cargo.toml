@@ -9,6 +9,7 @@ description = "Coppercraft's session: every change is a named command with JSON 
 cf-model = { path = "../cf-model" }
 cf-parts = { path = "../cf-parts" }
 cf-connect = { path = "../cf-connect" }
+cf-gerber = { path = "../cf-gerber" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

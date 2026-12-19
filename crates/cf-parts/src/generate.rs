@@ -1,0 +1,473 @@
+//! Parametric generators for the starter library. Every part here is computed from a few
+//! numbers (pitch, pad size, pin count); there is no hand-drawn per-part geometry.
+
+use super::{LINE, Part, chip as chip_footprint, designator, item, mils, mms, pin, silk, smd, tht, two_pin_symbol};
+use cf_model::Param;
+use cf_model::geom::{Point, mil, mm, pt};
+use cf_model::pcb::{self, Footprint, Hole, Item, Layer, Pad, PadShape};
+use cf_model::sch::{Justify, Shape, Symbol, Text};
+
+/// Which edge of an IC symbol a pin sits on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// Collects footprint items with sequential ids.
+#[derive(Default)]
+struct Items(Vec<Item>);
+
+impl Items {
+    fn add(&mut self, kind: pcb::Kind) {
+        let n = self.0.len() as u64 + 1;
+        self.0.push(item(n, kind));
+    }
+    fn line(&mut self, a: (f64, f64), b: (f64, f64)) {
+        self.add(silk(mms(a.0, a.1), mms(b.0, b.1)));
+    }
+    /// An unfilled silk rectangle.
+    fn rect(&mut self, x0: f64, y0: f64, x1: f64, y1: f64) {
+        self.line((x0, y0), (x1, y0));
+        self.line((x1, y0), (x1, y1));
+        self.line((x1, y1), (x0, y1));
+        self.line((x0, y1), (x0, y0));
+    }
+    fn finish(mut self, name: &str, description: &str, des_y: f64) -> Footprint {
+        self.add(designator(mms(0.0, des_y)));
+        Footprint { name: name.into(), description: description.into(), items: self.0, bodies: vec![] }
+    }
+}
+
+fn part(id: &str, prefix: &str, description: &str, value: &str, symbol: Symbol, footprint: Footprint) -> Part {
+    let params = if value.is_empty() { vec![] } else { vec![Param { name: "Value".into(), value: value.into() }] };
+    Part { id: id.into(), mpn: String::new(), manufacturer: String::new(), description: description.into(), prefix: prefix.into(), params, symbol, footprint }
+}
+
+fn label(s: &mut Symbol, y_mil: f64) {
+    s.shapes.push(Shape::Text(Text { at: mils(0.0, y_mil), text: ".Designator".into(), size: mil(60.0), angle: 0.0, justify: Justify::BottomCentre }));
+}
+
+fn line(a: (f64, f64), b: (f64, f64)) -> Shape {
+    Shape::Line { a: mils(a.0, a.1), b: mils(b.0, b.1), width: LINE }
+}
+
+// ---- symbols
+
+/// A rectangle IC symbol from `(name, number, side)` pins. Pins are 200 mil long, spaced on the
+/// 100 mil grid, in the order given along each side (left and right top to bottom, top and
+/// bottom left to right).
+pub fn ic_symbol(pins: &[(&str, &str, Side)]) -> Symbol {
+    let on = |s: Side| pins.iter().filter(|p| p.2 == s).collect::<Vec<_>>();
+    let (l, r, t, b) = (on(Side::Left), on(Side::Right), on(Side::Top), on(Side::Bottom));
+    let rows = l.len().max(r.len()).max(1) as i64;
+    let cols = t.len().max(b.len()) as i64;
+    let w = (((cols + 3) / 2) * 100).max(300);
+    let y0 = 100 * (rows / 2);
+    let (top, bottom) = (y0 + 100, y0 - 100 * (rows - 1) - 100);
+    let len = mil(200.0);
+    let mut out = vec![];
+    let mut put = |list: &[&(&str, &str, Side)], f: &dyn Fn(i64, i64) -> (Point, f64)| {
+        for (i, p) in list.iter().enumerate() {
+            let (at, angle) = f(i as i64, list.len() as i64);
+            out.push(pin(p.1, p.0, at, angle, len));
+        }
+    };
+    put(&l, &|i, _| (mils(-w as f64, (y0 - 100 * i) as f64), 180.0));
+    put(&r, &|i, _| (mils(w as f64, (y0 - 100 * i) as f64), 0.0));
+    put(&t, &|i, n| (mils((-100 * ((n - 1) / 2) + 100 * i) as f64, top as f64), 90.0));
+    put(&b, &|i, n| (mils((-100 * ((n - 1) / 2) + 100 * i) as f64, bottom as f64), 270.0));
+    let mut s = Symbol { pins: out, shapes: vec![Shape::Rect { a: mils(-w as f64, top as f64), b: mils(w as f64, bottom as f64), width: LINE, filled: false }] };
+    label(&mut s, top as f64 + if t.is_empty() { 20.0 } else { 250.0 });
+    s
+}
+
+fn resistor_symbol() -> Symbol {
+    two_pin_symbol(vec![Shape::Rect { a: mils(-100.0, 40.0), b: mils(100.0, -40.0), width: LINE, filled: false }], ["1", "2"], ["1", "2"], 100.0)
+}
+
+fn capacitor_symbol() -> Symbol {
+    two_pin_symbol(
+        vec![Shape::Line { a: mils(-20.0, 60.0), b: mils(-20.0, -60.0), width: LINE * 2 }, Shape::Line { a: mils(20.0, 60.0), b: mils(20.0, -60.0), width: LINE * 2 }],
+        ["1", "2"],
+        ["1", "2"],
+        20.0,
+    )
+}
+
+/// Anode on the left, cathode (pad 1, as on the footprint) on the right.
+fn led_symbol() -> Symbol {
+    two_pin_symbol(
+        vec![
+            Shape::Polygon { points: vec![mils(-40.0, 50.0), mils(-40.0, -50.0), mils(40.0, 0.0)], width: LINE, filled: true },
+            Shape::Line { a: mils(40.0, 50.0), b: mils(40.0, -50.0), width: LINE },
+            Shape::Line { a: mils(20.0, 70.0), b: mils(60.0, 110.0), width: LINE },
+            Shape::Line { a: mils(50.0, 60.0), b: mils(90.0, 100.0), width: LINE },
+        ],
+        ["A", "K"],
+        ["2", "1"],
+        40.0,
+    )
+}
+
+/// Three-terminal transistor: control pin left, upper and lower terminals at x = 100 mil.
+fn transistor_symbol(control: (&str, &str), upper: (&str, &str), lower: (&str, &str), shapes: Vec<Shape>) -> Symbol {
+    let mut s = Symbol {
+        pins: vec![
+            pin(control.1, control.0, mils(-100.0, 0.0), 180.0, mil(100.0)),
+            pin(upper.1, upper.0, mils(100.0, 100.0), 90.0, mil(100.0)),
+            pin(lower.1, lower.0, mils(100.0, -100.0), 270.0, mil(100.0)),
+        ],
+        shapes,
+    };
+    s.shapes.push(Shape::Text(Text { at: mils(160.0, 0.0), text: ".Designator".into(), size: mil(60.0), angle: 0.0, justify: Justify::BottomLeft }));
+    s
+}
+
+fn npn_symbol(b: &str, c: &str, e: &str) -> Symbol {
+    // Arrow on the emitter, pointing out of the base bar.
+    let (dx, dy) = (120.0_f64, -80.0_f64);
+    let n = (dx * dx + dy * dy).sqrt();
+    let (ux, uy) = (dx / n, dy / n);
+    let tip = (88.0, -92.0);
+    let back = (tip.0 - 30.0 * ux, tip.1 - 30.0 * uy);
+    let (nx, ny) = (-uy, ux);
+    let shapes = vec![
+        Shape::Line { a: mils(-20.0, 60.0), b: mils(-20.0, -60.0), width: LINE * 2 },
+        line((-100.0, 0.0), (-20.0, 0.0)),
+        line((-20.0, 20.0), (100.0, 100.0)),
+        line((-20.0, -20.0), (100.0, -100.0)),
+        Shape::Polygon { points: vec![mils(tip.0, tip.1), mils(back.0 + 8.0 * nx, back.1 + 8.0 * ny), mils(back.0 - 8.0 * nx, back.1 - 8.0 * ny)], width: LINE, filled: true },
+    ];
+    transistor_symbol(("B", b), ("C", c), ("E", e), shapes)
+}
+
+fn nmos_symbol(g: &str, d: &str, s: &str) -> Symbol {
+    let shapes = vec![
+        line((-100.0, 0.0), (-40.0, 0.0)),
+        line((-40.0, 60.0), (-40.0, -60.0)),
+        line((-20.0, 70.0), (-20.0, 30.0)),
+        line((-20.0, 20.0), (-20.0, -20.0)),
+        line((-20.0, -30.0), (-20.0, -70.0)),
+        line((-20.0, 50.0), (100.0, 50.0)),
+        line((100.0, 50.0), (100.0, 100.0)),
+        line((-20.0, -50.0), (100.0, -50.0)),
+        line((100.0, -50.0), (100.0, -100.0)),
+        line((0.0, 0.0), (100.0, 0.0)),
+        Shape::Polygon { points: vec![mils(-20.0, 0.0), mils(0.0, 10.0), mils(0.0, -10.0)], width: LINE, filled: true },
+    ];
+    transistor_symbol(("G", g), ("D", d), ("S", s), shapes)
+}
+
+fn crystal_symbol() -> Symbol {
+    let mut s = Symbol {
+        pins: vec![
+            pin("1", "1", mils(-100.0, 0.0), 180.0, mil(100.0)),
+            pin("3", "3", mils(100.0, 0.0), 0.0, mil(100.0)),
+            pin("2", "GND", mils(-100.0, -100.0), 270.0, mil(100.0)),
+            pin("4", "GND", mils(100.0, -100.0), 270.0, mil(100.0)),
+        ],
+        shapes: vec![
+            Shape::Rect { a: mils(-100.0, 100.0), b: mils(100.0, -100.0), width: LINE, filled: false },
+            line((-100.0, 0.0), (-50.0, 0.0)),
+            line((50.0, 0.0), (100.0, 0.0)),
+            Shape::Line { a: mils(-50.0, 40.0), b: mils(-50.0, -40.0), width: LINE * 2 },
+            Shape::Line { a: mils(50.0, 40.0), b: mils(50.0, -40.0), width: LINE * 2 },
+            Shape::Rect { a: mils(-20.0, 30.0), b: mils(20.0, -30.0), width: LINE, filled: false },
+        ],
+    };
+    label(&mut s, 120.0);
+    s
+}
+
+fn switch_symbol() -> Symbol {
+    let mut s = two_pin_symbol(vec![line((-100.0, 0.0), (-40.0, 0.0)), line((40.0, 0.0), (100.0, 0.0)), line((-40.0, 0.0), (30.0, 50.0))], ["1", "2"], ["1", "2"], 100.0);
+    label(&mut s, 80.0);
+    s
+}
+
+// ---- chip parts
+
+/// `(pad spacing, pad w, pad h, body w, body h, metric code)` per imperial size, IPC-7351 nominal.
+fn chip_dims(size: &str) -> Option<(f64, f64, f64, f64, f64, &'static str)> {
+    Some(match size {
+        "0402" => (1.02, 0.54, 0.64, 1.0, 0.5, "1005Metric"),
+        "0603" => (1.65, 0.8, 0.95, 1.6, 0.8, "1608Metric"),
+        "0805" => (1.825, 1.025, 1.4, 2.0, 1.25, "2012Metric"),
+        "1206" => (2.8, 1.25, 1.75, 3.2, 1.6, "3216Metric"),
+        _ => return None,
+    })
+}
+
+/// A two-pad chip part. `prefix` is `R`, `C` or `LED`; `size_code` is `0402`, `0603`, `0805` or `1206`.
+pub fn chip(prefix: &str, size_code: &str) -> Option<Part> {
+    let (pitch, pw, ph, bw, bh, metric) = chip_dims(size_code)?;
+    let fp = |name: &str, polar: bool| chip_footprint(&format!("{name}_{size_code}_{metric}"), pitch, (pw, ph), (bw, bh), polar);
+    let (mut symbol, p) = match prefix {
+        "R" => (resistor_symbol(), part(&format!("RES-{size_code}"), "R", &format!("Resistor, {size_code}"), "10k", resistor_symbol(), fp("R", false))),
+        "C" => (capacitor_symbol(), part(&format!("CAP-{size_code}"), "C", &format!("Capacitor, {size_code}"), "100n", capacitor_symbol(), fp("C", false))),
+        "LED" => (led_symbol(), part(&format!("LED-{size_code}"), "D", &format!("LED, {size_code}"), "Red", led_symbol(), fp("LED", true))),
+        _ => return None,
+    };
+    label(&mut symbol, 80.0);
+    Some(Part { symbol, ..p })
+}
+
+// ---- SMD packages
+
+fn pin1_marker(it: &mut Items, outer_x: f64, y: f64) {
+    let dir = if outer_x < 0.0 { -1.0 } else { 1.0 };
+    it.line((outer_x + dir * 0.1, y), (outer_x + dir * 0.6, y));
+}
+
+/// SOT-23-3, -5 or -6 (0.95 mm pitch). Pin 1 top left, counting down the left side then up the right.
+pub fn sot23(pins: usize) -> Footprint {
+    let (x, pw, ph, p) = (1.1375, 1.325, 0.6, 0.95);
+    let mut it = Items::default();
+    let pads: Vec<(&str, f64, f64)> = match pins {
+        3 => vec![("1", -x, p), ("2", -x, -p), ("3", x, 0.0)],
+        5 => vec![("1", -x, p), ("2", -x, 0.0), ("3", -x, -p), ("4", x, -p), ("5", x, p)],
+        6 => vec![("1", -x, p), ("2", -x, 0.0), ("3", -x, -p), ("4", x, -p), ("5", x, 0.0), ("6", x, p)],
+        _ => panic!("sot23 pins must be 3, 5 or 6"),
+    };
+    for (n, px, py) in &pads {
+        it.add(smd(n, mms(*px, *py), mms(pw, ph)));
+    }
+    it.line((-0.65, 1.55), (0.65, 1.55));
+    it.line((-0.65, -1.55), (0.65, -1.55));
+    pin1_marker(&mut it, -x - pw / 2.0, p);
+    it.finish(&format!("SOT-23-{pins}"), &format!("SOT-23, {pins} pins, 0.95 mm pitch"), 2.4)
+}
+
+/// Two rows of pads, pin 1 top left, counting down the left and up the right.
+fn dual_row(name: &str, description: &str, n: usize, pitch: f64, x: f64, pad: (f64, f64), body: (f64, f64)) -> Footprint {
+    assert!(n >= 4 && n.is_multiple_of(2), "{name}: pin count must be even and at least 4");
+    let per = n / 2;
+    let y0 = (per as f64 - 1.0) * pitch / 2.0;
+    let mut it = Items::default();
+    for i in 0..per {
+        it.add(smd(&(i + 1).to_string(), mms(-x, y0 - i as f64 * pitch), mms(pad.0, pad.1)));
+    }
+    for i in 0..per {
+        it.add(smd(&(per + i + 1).to_string(), mms(x, -y0 + i as f64 * pitch), mms(pad.0, pad.1)));
+    }
+    let ty = body.1 / 2.0 + 0.1;
+    it.line((-body.0 / 2.0, ty), (body.0 / 2.0, ty));
+    it.line((-body.0 / 2.0, -ty), (body.0 / 2.0, -ty));
+    pin1_marker(&mut it, -x - pad.0 / 2.0, y0);
+    it.finish(name, description, ty + 0.9)
+}
+
+/// SOIC with 1.27 mm pitch and a 3.9 mm wide body, 8 to 16 pins.
+pub fn soic(pins: usize, pitch: f64) -> Footprint {
+    assert!((pitch - 1.27).abs() < 1e-9, "soic is 1.27 mm pitch");
+    let h = pins as f64 / 2.0 * pitch - 0.2;
+    dual_row(&format!("SOIC-{pins}_3.9mm_P1.27mm"), &format!("SOIC, {pins} pins, 1.27 mm pitch, 3.9 mm body"), pins, pitch, 2.475, (1.95, 0.6), (3.9, h))
+}
+
+/// TSSOP with 0.65 mm pitch and a 4.4 mm wide body.
+pub fn tssop(pins: usize) -> Footprint {
+    let h = pins as f64 / 2.0 * 0.65;
+    dual_row(&format!("TSSOP-{pins}_4.4mm_P0.65mm"), &format!("TSSOP, {pins} pins, 0.65 mm pitch, 4.4 mm body"), pins, 0.65, 2.85, (1.45, 0.3), (4.4, h))
+}
+
+/// A generic IC symbol numbered like a two-row package: 1..n/2 down the left, the rest up the right.
+fn package_symbol(pins: usize) -> Symbol {
+    let per = if pins == 3 { 2 } else { pins / 2 };
+    let names: Vec<String> = (1..=pins).map(|i| i.to_string()).collect();
+    let mut list = vec![];
+    for n in names.iter().take(per) {
+        list.push((n.as_str(), n.as_str(), Side::Left));
+    }
+    for n in names.iter().skip(per).rev() {
+        list.push((n.as_str(), n.as_str(), Side::Right));
+    }
+    ic_symbol(&list)
+}
+
+// ---- through hole
+
+/// A 2.54 mm pin header. `rows` is 1 or 2, `cols` the pins per row. Two-row numbering runs
+/// across then down (1 2 / 3 4 ...).
+pub fn pin_header(rows: usize, cols: usize) -> Part {
+    assert!(rows == 1 || rows == 2, "pin_header rows must be 1 or 2");
+    let pitch = 2.54;
+    let mut it = Items::default();
+    for r in 0..cols {
+        for c in 0..rows {
+            let n = r * rows + c + 1;
+            it.add(tht(&n.to_string(), mms(c as f64 * pitch, -(r as f64) * pitch), mm(1.7), mm(1.0), n == 1));
+        }
+    }
+    let (x0, x1) = (-1.33, (rows as f64 - 1.0) * pitch + 1.33);
+    let (top, bottom) = (1.33, -((cols - 1) as f64) * pitch - 1.33);
+    it.rect(x0, top, x1, bottom);
+    let symbol = if rows == 1 {
+        let pins = (0..cols).map(|i| pin(&(i + 1).to_string(), &(i + 1).to_string(), mils(0.0, -100.0 * i as f64), 180.0, mil(100.0))).collect();
+        let body = Shape::Rect { a: mils(0.0, 50.0), b: mils(100.0, -100.0 * (cols as f64 - 1.0) - 50.0), width: LINE, filled: false };
+        Symbol { pins, shapes: vec![body] }
+    } else {
+        let names: Vec<String> = (1..=cols * 2).map(|i| i.to_string()).collect();
+        let list: Vec<_> = names.iter().enumerate().map(|(i, s)| (s.as_str(), s.as_str(), if i % 2 == 0 { Side::Left } else { Side::Right })).collect();
+        ic_symbol(&list)
+    };
+    let id = format!("HDR-{rows}x{cols:02}-2.54");
+    let desc = format!("Pin header, {rows}x{cols}, 2.54 mm");
+    part(&id, "J", &desc, "", symbol, it.finish(&format!("PinHeader_{rows}x{cols:02}_P2.54mm"), "", top + 0.9))
+}
+
+/// JST PH series, 2.0 mm pitch through hole, side entry. Mechanical outline is approximate.
+pub fn jst_ph(pins: usize) -> Part {
+    let mut it = Items::default();
+    for i in 0..pins {
+        it.add(pcb::Kind::Pad(Pad {
+            name: (i + 1).to_string(),
+            at: mms(2.0 * i as f64, 0.0),
+            angle: 0.0,
+            layer: Layer::MultiLayer,
+            shape: if i == 0 { PadShape::Rect } else { PadShape::RoundRect(100) },
+            size: pt(mm(1.2), mm(1.75)),
+            bottom: None,
+            hole: Some(Hole { diameter: mm(0.75), slot: None, plated: true }),
+            net: None,
+        }));
+    }
+    let w = 2.0 * (pins as f64 - 1.0);
+    // Body behind the pads, mating face 6 mm away.
+    it.rect(-1.95, 1.8, w + 1.95, -4.2);
+    let names: Vec<String> = (1..=pins).map(|i| i.to_string()).collect();
+    let list: Vec<_> = names.iter().map(|s| (s.as_str(), s.as_str(), Side::Left)).collect();
+    part(
+        &format!("JST-PH-{pins}"),
+        "J",
+        &format!("JST PH, {pins} pins, 2.0 mm pitch, THT side entry (verify outline against the JST S{pins}B-PH-K datasheet)"),
+        "",
+        ic_symbol(&list),
+        it.finish(&format!("JST_PH_S{pins}B-PH-K_1x{pins:02}_P2.00mm_Horizontal"), "", 3.0),
+    )
+}
+
+/// 6 x 6 mm through-hole tactile switch, 4 pins: the two on each side are joined inside.
+pub fn tactile_switch_6mm() -> Part {
+    let mut it = Items::default();
+    for (n, x, y) in [("1", -3.25, 2.25), ("1", -3.25, -2.25), ("2", 3.25, 2.25), ("2", 3.25, -2.25)] {
+        it.add(tht(n, mms(x, y), mm(2.0), mm(1.1), false));
+    }
+    it.rect(-3.0, 3.0, 3.0, -3.0);
+    it.line((-3.55, 3.55), (-2.55, 3.55));
+    part("SW-TACT-6MM", "SW", "Tactile switch, 6 x 6 mm, through hole, 4 pins", "", switch_symbol(), it.finish("SW_Push_6mm", "", 4.0))
+}
+
+/// 3.2 x 2.5 mm 4-pad SMD crystal. Pins 1 and 3 are the crystal, 2 and 4 ground.
+pub fn crystal_3225() -> Part {
+    let mut it = Items::default();
+    for (n, x, y) in [("1", -1.1, -0.85), ("2", 1.1, -0.85), ("3", 1.1, 0.85), ("4", -1.1, 0.85)] {
+        it.add(smd(n, mms(x, y), mms(1.1, 1.4)));
+    }
+    it.line((-1.7, 1.8), (1.7, 1.8));
+    it.line((-1.7, -1.8), (1.7, -1.8));
+    it.line((-2.2, -1.5), (-2.2, -1.9));
+    part("XTAL-3225", "Y", "Crystal, 3.2 x 2.5 mm, 4 pad SMD", "16M", crystal_symbol(), it.finish("Crystal_SMD_3225-4Pin_3.2x2.5mm", "", 2.7))
+}
+
+/// Generic 16-pin USB 2.0 Type-C receptacle, GCT USB4105-GF-A style: 12 contact pads (A/B
+/// duplicates share a name) and 4 shield through-hole pads.
+pub fn usb_c_16p() -> Part {
+    let mut it = Items::default();
+    // (name, x, width): the wide outer pads are GND and VBUS, the rest are 0.5 mm pitch signals.
+    let contacts = [
+        ("GND", -3.2, 0.6),
+        ("VBUS", -2.4, 0.6),
+        ("SBU2", -1.75, 0.3),
+        ("CC1", -1.25, 0.3),
+        ("D-", -0.75, 0.3),
+        ("D+", -0.25, 0.3),
+        ("D-", 0.25, 0.3),
+        ("D+", 0.75, 0.3),
+        ("SBU1", 1.25, 0.3),
+        ("CC2", 1.75, 0.3),
+        ("VBUS", 2.4, 0.6),
+        ("GND", 3.2, 0.6),
+    ];
+    for (n, x, w) in contacts {
+        it.add(smd(n, mms(x, 0.0), mms(w, 1.15)));
+    }
+    for (x, y) in [(-4.32, -1.0), (4.32, -1.0), (-4.32, -5.2), (4.32, -5.2)] {
+        it.add(tht("SHIELD", mms(x, y), mm(1.3), mm(0.8), false));
+    }
+    it.rect(-4.47, 0.8, 4.47, -6.55);
+    let pins = [
+        ("VBUS", "VBUS", Side::Left),
+        ("CC1", "CC1", Side::Left),
+        ("CC2", "CC2", Side::Left),
+        ("SBU1", "SBU1", Side::Left),
+        ("SBU2", "SBU2", Side::Left),
+        ("D+", "D+", Side::Right),
+        ("D-", "D-", Side::Right),
+        ("GND", "GND", Side::Bottom),
+        ("SHIELD", "SHIELD", Side::Bottom),
+    ];
+    part(
+        "USB-C-16P",
+        "J",
+        "USB Type-C receptacle, USB 2.0, 16 pin (12 contacts + 4 shield), GCT USB4105-GF-A style. Land pattern from memory: verify against datasheet before ordering boards",
+        "",
+        ic_symbol(&pins),
+        it.finish("USB_C_Receptacle_16P_GCT_USB4105_verify", "Verify against datasheet", 1.9),
+    )
+}
+
+// ---- the registry
+
+fn ic(id: &str, prefix: &str, description: &str, symbol: Symbol, footprint: Footprint) -> Part {
+    part(id, prefix, description, "", symbol, footprint)
+}
+
+fn ldo(pins: usize) -> Part {
+    let (symbol, desc) = if pins == 3 {
+        (ic_symbol(&[("IN", "3", Side::Left), ("GND", "1", Side::Bottom), ("OUT", "2", Side::Right)]), "LDO regulator, SOT-23-3: 1 GND, 2 OUT, 3 IN (check against the chosen device)")
+    } else {
+        (
+            ic_symbol(&[("IN", "1", Side::Left), ("EN", "3", Side::Left), ("GND", "2", Side::Bottom), ("NC", "4", Side::Bottom), ("OUT", "5", Side::Right)]),
+            "LDO regulator, SOT-23-5: 1 IN, 2 GND, 3 EN, 4 NC, 5 OUT (check against the chosen device)",
+        )
+    };
+    ic(&format!("LDO-SOT23-{pins}"), "U", desc, symbol, sot23(pins))
+}
+
+/// Every generated part.
+pub fn all() -> Vec<Part> {
+    let mut v = vec![];
+    for size in ["0402", "0603", "0805", "1206"] {
+        for prefix in ["R", "C", "LED"] {
+            v.extend(chip(prefix, size));
+        }
+    }
+    v.push(ic("SOT23-NPN", "Q", "NPN transistor, SOT-23: 1 base, 2 emitter, 3 collector", npn_symbol("1", "3", "2"), sot23(3)));
+    v.push(ic("SOT23-NMOS", "Q", "N-channel MOSFET, SOT-23: 1 gate, 2 source, 3 drain", nmos_symbol("1", "3", "2"), sot23(3)));
+    v.push(ldo(3));
+    v.push(ldo(5));
+    v.push(ic("SOT23-5", "U", "Generic IC, SOT-23-5", package_symbol(5), sot23(5)));
+    v.push(ic("SOT23-6", "U", "Generic IC, SOT-23-6", package_symbol(6), sot23(6)));
+    for n in [8, 14, 16] {
+        v.push(ic(&format!("SOIC-{n}"), "U", &format!("Generic IC, SOIC-{n}, 1.27 mm pitch"), package_symbol(n), soic(n, 1.27)));
+    }
+    for n in [14, 20, 28] {
+        v.push(ic(&format!("TSSOP-{n}"), "U", &format!("Generic IC, TSSOP-{n}, 0.65 mm pitch"), package_symbol(n), tssop(n)));
+    }
+    for n in 2..=4 {
+        v.push(pin_header(1, n));
+    }
+    for n in [3, 4, 5, 8] {
+        v.push(pin_header(2, n));
+    }
+    for n in [2, 3, 4, 5, 6] {
+        v.push(jst_ph(n));
+    }
+    v.push(tactile_switch_6mm());
+    v.push(crystal_3225());
+    v.push(usb_c_16p());
+    v
+}
