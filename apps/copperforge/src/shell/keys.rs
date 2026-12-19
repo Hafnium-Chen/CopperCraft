@@ -12,12 +12,14 @@ pub struct Keys {
     /// The typed prefix and the keys that may follow it.
     pub pending: Option<(String, Vec<String>)>,
     typed: Vec<String>,
+    /// Menu paths and their labels, from `accel::labels`.
+    pub labels: Vec<(Context, String, String)>,
 }
 
 impl Keys {
     pub fn altium() -> Self {
         let map = Keymap::from_toml(ALTIUM).expect("the shipped keymap parses (tested in cf-keymap)");
-        Self { map, chord: ChordState::default(), pending: None, typed: Vec::new() }
+        Self { map, chord: ChordState::default(), pending: None, typed: Vec::new(), labels: Vec::new() }
     }
 
     /// Feed one stroke given as text (dev hook and tests); returns a resolved command.
@@ -45,12 +47,30 @@ impl Keys {
 
     /// What a typed chord prefix leads to: the command it runs, or "..." for a deeper menu.
     pub fn describe(&self, prefix: &str, ctx: Context) -> String {
+        if let Some((_, _, l)) = self.labels.iter().find(|(c, p, _)| *c == ctx && p == prefix) {
+            return l.clone();
+        }
         let keys = |b: &cf_keymap::Binding| b.keys.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(",");
         let ok = |b: &&cf_keymap::Binding| b.context == ctx || b.context == Context::Any;
         if let Some(b) = self.map.bindings.iter().filter(ok).find(|b| keys(b) == prefix) {
             return humanize(&b.command);
         }
         "...".into()
+    }
+
+    /// The right-hand column of a menu row: a direct shortcut (Ctrl+S, Q), or a chord that is not
+    /// already the item's underlined path.
+    pub fn column(&self, command: &str, ctx: Context, path: Option<&str>) -> Option<String> {
+        let mut all: Vec<String> = self
+            .map
+            .bindings
+            .iter()
+            .filter(|b| b.command == command && (b.context == ctx || b.context == Context::Any))
+            .map(|b| b.keys.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(","))
+            .filter(|k| Some(k.as_str()) != path)
+            .collect();
+        all.sort_by_key(|k| k.contains(','));
+        all.into_iter().next()
     }
 
     /// The shortcut text a menu shows for a command in a context, e.g. "P,W".

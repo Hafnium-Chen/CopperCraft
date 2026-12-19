@@ -1,0 +1,372 @@
+# Altium Designer (AD24/AD25) Schematic Editor main menu bar, structure and wording per public Altium documentation and product knowledge.
+File
+  New
+    Project...                                  app.new.project
+    Schematic                                   app.new.schematic
+    PCB                                         app.new.pcb
+    Library
+      Schematic Library                         app.new.library.schematic_library
+      PCB Library                               app.new.library.pcb_library
+      Component Library Package                 app.new.library.component_library_package
+    Output Job File                             app.new.output_job_file
+    Draftsman Document                          app.new.draftsman_document
+    Text Document                               app.new.text_document
+    CAM Document                                app.new.cam_document
+    Database Link File                          app.new.database_link_file
+  Open...                                       app.open
+  Open Project...                               app.open_project
+  Open Project Group...                         app.open_project_group
+  ---
+  Close                                         app.close
+  Close Project                                 app.close_project
+  Close All Documents                           app.close_all_documents
+  ---
+  Save                                          app.save
+  Save As...                                    app.save_as
+  Save Copy As...                               app.save_copy_as
+  Save All                                      app.save_all
+  Save Project                                  app.save_project
+  Save Project As...                            app.save_project_as
+  Import
+    Altium Project...                           app.import.altium
+    Import Wizard...                            app.import.import_wizard
+    KiCad Project...                            app.import.kicad_project
+    Eagle Project...                            app.import.eagle_project
+    OrCAD Project...                            app.import.orcad_project
+    PADS Project...                             app.import.pads_project
+  Export
+    KiCad Project...                            app.export.kicad
+    Altium Project...                           app.export.altium
+    Gerber Files...                             app.export.gerber_files
+    ODB++ Files...                              app.export.odb_files
+    NC Drill Files...                           app.export.nc_drill_files
+    IPC-2581 Files...                           app.export.ipc_2581_files
+    STEP 3D...                                  app.export.step_3d
+    Netlist...                                  app.export.netlist
+  ---
+  Smart PDF...                                  app.smart_pdf
+  Print Preview...                              app.print_preview
+  Print...                                      app.print
+  Default Prints...                             app.default_prints
+  Page Setup...                                 app.page_setup
+  ---
+  Recent Documents
+    Clear Recent Documents                      app.recent_documents.clear_recent_documents
+  Recent Projects
+    Clear Recent Projects                       app.recent_projects.clear_recent_projects
+  ---
+  Exit                                          app.exit
+Edit
+  Undo                                          edit.undo
+  Redo                                          edit.redo
+  ---
+  Cut                                           edit.cut
+  Copy                                          edit.copy
+  Copy as Text                                  edit.copy_as_text
+  Smart Paste...                                edit.smart_paste
+  Paste                                         edit.paste
+  Paste Array...                                edit.paste_array
+  Duplicate                                     edit.duplicate
+  Delete                                        edit.delete
+  ---
+  Find Text...                                  edit.find
+  Find Similar Objects...                       edit.find_similar
+  Replace Text...                               edit.replace_text
+  Find Next                                     edit.find_next
+  Jump
+    Jump to Origin                              edit.jump.jump_to_origin
+    Jump to Location...                         edit.jump.jump_to_location
+    Jump to Net...                              edit.jump.jump_to_net
+    Jump to Component...                        edit.jump.jump_to_component
+    Jump to Previous Position                   edit.jump.jump_to_previous_position
+    Jump to Next Position                       edit.jump.jump_to_next_position
+  ---
+  Select
+    Inside Area                                 edit.select.inside_area
+    Outside Area                                edit.select.outside_area
+    Touching Rectangle                          edit.select.touching_rectangle
+    Touching Line                               edit.select.touching_line
+    All                                         edit.select.all
+    Connection                                  edit.select.connection
+    Toggle Selection                            edit.select.toggle_selection
+    Selected Net Labels                         edit.select.selected_net_labels
+  Deselect
+    Inside Area                                 edit.deselect.inside_area
+    Outside Area                                edit.deselect.outside_area
+    Touching Rectangle                          edit.deselect.touching_rectangle
+    Touching Line                               edit.deselect.touching_line
+    All                                         edit.deselect.all
+    All on Current Document                     edit.deselect.all_on_current_document
+    All Open Documents                          edit.deselect.all_open_documents
+    Toggle Selection                            edit.deselect.toggle_selection
+  Move
+    Drag                                        edit.move.drag
+    Move                                        edit.move.move
+    Move Selection                              edit.move.move_selection
+    Rotate Selection                            edit.rotate
+    Rotate Selection Clockwise                  edit.move.rotate_selection_clockwise
+    Bring To Front                              edit.move.bring_to_front
+    Send To Back                                edit.move.send_to_back
+    Bring To Front Of                           edit.move.bring_to_front_of
+    Send To Back Of                             edit.move.send_to_back_of
+  Mirror
+    Mirror Horizontally                         edit.mirror_x
+    Mirror Vertically                           edit.mirror_y
+  Align
+    Align Left                                  edit.align.align_left
+    Align Right                                 edit.align.align_right
+    Align Horizontal Centers                    edit.align.align_horizontal_centers
+    Distribute Horizontally                     edit.align.distribute_horizontally
+    Align Top                                   edit.align.align_top
+    Align Bottom                                edit.align.align_bottom
+    Align Vertical Centers                      edit.align.align_vertical_centers
+    Distribute Vertically                       edit.align.distribute_vertically
+    Align To Grid                               edit.align.align_to_grid
+    Align...                                    edit.align.align
+  Break Wire                                    edit.break_wire
+  Change                                        edit.change
+  Rubber Stamp                                  edit.rubber_stamp
+  Make Excluded From Variants                   edit.make_excluded_from_variants
+  Parameter Manager...                          edit.parameter_manager
+  Properties                                    edit.properties
+  Cycle Corner Mode                             edit.cycle_corner_mode
+View
+  Fit Document                                  view.fit_document
+  Fit All Objects                               view.zoom_fit
+  Area                                          view.area
+  Around Point                                  view.around_point
+  Selected Objects                              view.selected_objects
+  50%                                           view.50
+  100%                                          view.100
+  200%                                          view.200
+  400%                                          view.400
+  Zoom In                                       view.zoom_in
+  Zoom Out                                      view.zoom_out
+  Pan                                           view.pan
+  Refresh                                       view.refresh
+  ---
+  Full Screen                                   view.full_screen
+  Panels
+    Projects                                    view.panel.projects
+    Properties                                  view.panel.properties
+    Messages                                    view.panel.messages
+    Components                                  view.panel.components
+    Navigator                                   view.panel.navigator
+    Storage Manager                             view.panel.storage_manager
+    Explorer                                    view.panel.explorer
+    Differences                                 view.panel.differences
+    Output Jobs                                 view.panel.output_jobs
+    Snippets                                    view.panel.snippets
+    To-Do                                       view.panel.todo
+  Toolbars
+    Navigation                                  view.toolbars.navigation
+    Schematic Standard                          view.toolbars.schematic_standard
+    Wiring                                      view.toolbars.wiring
+    Utilities                                   view.toolbars.utilities
+    Align                                       view.toolbars.align
+    Formatting                                  view.toolbars.formatting
+    Mixed Sim                                   view.toolbars.mixed_sim
+    Customize...                                view.toolbars.customize
+  Workspace Panels
+    Reset Panel Layout                          view.workspace_panels.reset_panel_layout
+  Status Bar                                    view.status_bar
+  Command Status                                view.command_status
+  ---
+  Grids
+    Grid Menu...                                view.grid_menu
+    Cycle Snap Grid                             view.grids.cycle_snap_grid
+    Toggle Visible Grid                         view.grids.toggle_visible_grid
+    Toggle Snap Grid                            view.grids.toggle_snap_grid
+    Set Snap Grid...                            view.grids.set_snap_grid
+  Toggle Units                                  view.toggle_units
+  ---
+  Show Hidden Pins                              view.show_hidden_pins
+  Show Hidden Fields                            view.show_hidden_fields
+  Show Variants                                 view.show_variants
+  Show Parameters                               view.show_parameters
+  Show Net Colors                               view.show_net_colors
+  Show Differential Pair Identifiers            view.show_differential_pair_identifiers
+  Compile Mask                                  view.compile_mask
+  Highlight Nets                                view.highlight_nets
+  Clear Highlights                              view.clear_highlights
+Project
+  Compile Document                              project.compile_document
+  Compile PCB Project                           project.compile_pcb_project
+  Add New to Project
+    Schematic                                   project.add_new_to_project.schematic
+    PCB                                         project.add_new_to_project.pcb
+    Schematic Library                           project.add_new_to_project.schematic_library
+    PCB Library                                 project.add_new_to_project.pcb_library
+    Output Job File                             project.add_new_to_project.output_job_file
+    Draftsman Document                          project.add_new_to_project.draftsman_document
+  Add Existing to Project...                    project.add_existing_to_project
+  Remove from Project...                        project.remove_from_project
+  Show Differences...                           project.show_differences
+  Variants...                                   project.variants
+  Version Control
+    Show History...                             project.version_control.show_history
+    Commit...                                   project.version_control.commit
+    Revert...                                   project.version_control.revert
+    Diff...                                     project.version_control.diff
+  Project Options...                            project.project_options
+  Project Packager...                           project.project_packager
+  Project Releaser...                           project.project_releaser
+  Release Project...                            project.release_project
+Place
+  Bus                                           sch.place.bus
+  Bus Entry                                     sch.place.bus_entry
+  Wire                                          sch.place.wire
+  Net Label                                     sch.place.net_label
+  Power Port                                    sch.place.power_port
+  Port                                          sch.place.port
+  Off Sheet Connector                           sch.place.off_sheet_connector
+  Part...                                       sch.place.part
+  Sheet Symbol                                  sch.place.sheet_symbol
+  Sheet Entry                                   sch.place.sheet_entry
+  Add Sheet From File...                        sch.place.add_sheet_from_file
+  Signal Harness
+    Signal Harness                              sch.place.signal_harness.signal_harness
+    Harness Connector                           sch.place.signal_harness.harness_connector
+    Harness Entry                               sch.place.signal_harness.harness_entry
+    Predefined Harness Connector                sch.place.signal_harness.predefined_harness_connector
+  Directives
+    No ERC                                      sch.place.directives.no_erc
+    Compile Mask                                sch.place.directives.compile_mask
+    Parameter Set                               sch.place.directives.parameter_set
+    Differential Pair                           sch.place.directives.differential_pair
+    Blanket                                     sch.place.directives.blanket
+    Generic No ERC                              sch.place.directives.generic_no_erc
+    Net Class                                   sch.place.directives.net_class
+  Device Sheet Symbol                           sch.place.device_sheet_symbol
+  Manual Junction                               sch.place.manual_junction
+  Drawing Tools
+    Arc                                         sch.place.drawing_tools.arc
+    Full Circle                                 sch.place.drawing_tools.full_circle
+    Elliptical Arc                              sch.place.drawing_tools.elliptical_arc
+    Ellipse                                     sch.place.drawing_tools.ellipse
+    Line                                        sch.place.drawing_tools.line
+    Rectangle                                   sch.place.drawing_tools.rectangle
+    Rounded Rectangle                           sch.place.drawing_tools.rounded_rectangle
+    Polygon                                     sch.place.drawing_tools.polygon
+    Bezier                                      sch.place.drawing_tools.bezier
+    Graphic...                                  sch.place.drawing_tools.graphic
+    Text Frame                                  sch.place.drawing_tools.text_frame
+    Note                                        sch.place.drawing_tools.note
+    Pie Chart                                   sch.place.drawing_tools.pie_chart
+  Text String                                   sch.place.text
+  Parameter                                     sch.place.parameter
+  Annotations                                   sch.place.annotations
+  Mixed Sim
+    Sim Probe                                   sch.place.mixed_sim.sim_probe
+    Sim Source                                  sch.place.mixed_sim.sim_source
+Design
+  Update Schematics in Sheet                    sch.design.update_schematics_in_sheet
+  Update PCB Document                           sch.design.update_pcb
+  Browse Library...                             sch.design.browse_library
+  Add/Remove Library...                         sch.design.add_remove_library
+  Make Schematic Library                        sch.design.make_schematic_library
+  Make Integrated Library                       sch.design.make_integrated_library
+  Generate Schematic Library                    sch.design.generate_schematic_library
+  Generate Component Libraries                  sch.design.generate_component_libraries
+  Import Library                                sch.design.import_library
+  Template
+    Set Template File Name...                   sch.design.template.set_template_file_name
+    Update Template                             sch.design.template.update_template
+    General Template...                         sch.design.template.general_template
+    Remove Current Template                     sch.design.template.remove_current_template
+    Remove Template                             sch.design.template.remove_template
+  Netlist For Project
+    EDIF                                        sch.design.netlist_for_project.edif
+    Protel                                      sch.design.netlist_for_project.protel
+    Multiwire                                   sch.design.netlist_for_project.multiwire
+  Netlist For Document
+    EDIF                                        sch.design.netlist_for_document.edif
+    Protel                                      sch.design.netlist_for_document.protel
+  Simulate
+    Mixed Sim                                   sch.design.simulate.mixed_sim
+    Sim Dashboard                               sch.design.simulate.sim_dashboard
+    Generate Netlist                            sch.design.simulate.generate_netlist
+  Create Sheet From Symbol                      sch.design.create_sheet_from_symbol
+  Create Symbol From Sheet                      sch.design.create_symbol_from_sheet
+  Create Harness Definition                     sch.design.create_harness_definition
+  Generate Library                              sch.design.generate_library
+  Synchronize Sheet Entries and Ports           sch.design.synchronize_sheet_entries_and_ports
+  Navigate Hierarchy
+    Up/Down Hierarchy                           sch.design.navigate_hierarchy.up_down_hierarchy
+    Up Hierarchy                                sch.design.navigate_hierarchy.up_hierarchy
+    Down Hierarchy                              sch.design.navigate_hierarchy.down_hierarchy
+  Design Rules...                               sch.design.design_rules
+Tools
+  Find Component                                sch.tools.find_component
+  Properties                                    sch.tools.properties
+  Annotation
+    Annotate Schematics...                      sch.tools.annotate
+    Reset Schematic Designators...              sch.tools.annotation.reset_schematic_designators
+    Reset Duplicate Schematic Designators...    sch.tools.annotation.reset_duplicate_schematic_designators
+    Force Annotate All Schematics...            sch.tools.annotation.force_annotate_all_schematics
+    Back Annotate Schematics...                 sch.tools.annotation.back_annotate_schematics
+    Number Schematic Sheets...                  sch.tools.annotation.number_schematic_sheets
+    Import Component Designators                sch.tools.annotation.import_component_designators
+  Annotate Schematic Quietly                    sch.tools.annotate_schematic_quietly
+  Reset Schematic Designators                   sch.tools.reset_schematic_designators
+  Parameter Manager...                          sch.tools.parameter_manager
+  Component Rule Check...                       sch.tools.component_rule_check
+  Footprint Manager...                          sch.tools.footprint_manager
+  Schematic Preferences...                      sch.tools.schematic_preferences
+  Convert
+    Convert Part To Normal                      sch.tools.convert.convert_part_to_normal
+    Convert Part To Instance                    sch.tools.convert.convert_part_to_instance
+    Convert Parts to Sheet Symbol               sch.tools.convert.convert_parts_to_sheet_symbol
+  Cross Probe                                   sch.tools.cross_probe
+  Select PCB Components                         sch.tools.select_pcb_components
+  Cross Select Mode                             sch.tools.cross_select_mode
+  Cross Probe To PCB                            sch.tools.cross_probe_to_pcb
+  Compare Components                            sch.tools.compare_components
+  Net Identifier Scope                          sch.tools.net_identifier_scope
+  Net Color Override                            sch.tools.net_color_override
+  Compile Mask                                  sch.tools.compile_mask
+  Preferences...                                app.preferences
+  Component Management                          sch.tools.component_management
+  Generate Footprint Report                     sch.tools.generate_footprint_report
+  Supplier Links                                sch.tools.supplier_links
+  ERC...                                        sch.tools.erc
+  Swap Parts                                    sch.tools.swap_parts
+  Reset Unique Identifiers                      sch.tools.reset_unique_identifiers
+  Mark Differential Pair Nets                   sch.tools.mark_differential_pair_nets
+  Set Net Class                                 sch.tools.set_net_class
+  Generate Stackup From Template                sch.tools.generate_stackup_from_template
+Reports
+  Bill of Materials                             reports.bill_of_materials
+  Component Cross Reference                     reports.component_cross_reference
+  Report Project Hierarchy                      reports.report_project_hierarchy
+  Report Single Pin Nets                        reports.report_single_pin_nets
+  Simple BOM                                    reports.simple_bom
+  Port Cross Reference
+    Add to Sheet                                reports.port_cross_reference.add_to_sheet
+    Remove From Sheet                           reports.port_cross_reference.remove_from_sheet
+  Report Duplicate Net Names                    reports.report_duplicate_net_names
+  Net Connectivity                              reports.net_connectivity
+  Report Project Statistics                     reports.report_project_statistics
+  Reports Manager...                            reports.reports_manager
+  Project Variants                              reports.project_variants
+  Export Component Data...                      reports.export_component_data
+Window
+  Tile                                          window.tile
+  Tile Horizontally                             window.tile_horizontally
+  Tile Vertically                               window.tile_vertically
+  Cascade                                       window.cascade
+  Arrange All Windows Horizontally              window.arrange_all_windows_horizontally
+  Arrange All Windows Vertically                window.arrange_all_windows_vertically
+  Close Documents                               window.close_documents
+  Close All Documents                           window.close_all_documents
+  Next Document                                 window.next_document
+  Previous Document                             window.previous_document
+Help
+  Altium Help                                   help.altium_help
+  Shortcut Keys                                 help.shortcut_keys
+  Keyboard Shortcuts...                         help.keyboard_shortcuts
+  Online Documentation                          help.online_documentation
+  Release Notes                                 help.release_notes
+  Check for Updates                             help.check_for_updates
+  ---
+  About...                                      help.about

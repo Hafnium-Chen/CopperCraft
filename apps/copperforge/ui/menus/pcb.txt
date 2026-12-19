@@ -1,0 +1,507 @@
+# Altium Designer (AD24/AD25) PCB Editor main menu bar, structure and wording per public Altium documentation and product knowledge.
+File
+  New
+    Project...                                  app.new.project
+    Schematic                                   app.new.schematic
+    PCB                                         app.new.pcb
+    Library
+      Schematic Library                         app.new.library.schematic_library
+      PCB Library                               app.new.library.pcb_library
+      Component Library Package                 app.new.library.component_library_package
+    Output Job File                             app.new.output_job_file
+    Draftsman Document                          app.new.draftsman_document
+    Text Document                               app.new.text_document
+    CAM Document                                app.new.cam_document
+    Database Link File                          app.new.database_link_file
+  Open...                                       app.open
+  Open Project...                               app.open_project
+  Open Project Group...                         app.open_project_group
+  ---
+  Close                                         app.close
+  Close Project                                 app.close_project
+  Close All Documents                           app.close_all_documents
+  ---
+  Save                                          app.save
+  Save As...                                    app.save_as
+  Save Copy As...                               app.save_copy_as
+  Save All                                      app.save_all
+  Save Project                                  app.save_project
+  Save Project As...                            app.save_project_as
+  Import
+    Altium Project...                           app.import.altium
+    Import Wizard...                            app.import.import_wizard
+    KiCad Project...                            app.import.kicad_project
+    Eagle Project...                            app.import.eagle_project
+    OrCAD Project...                            app.import.orcad_project
+    PADS Project...                             app.import.pads_project
+  Export
+    KiCad Project...                            app.export.kicad
+    Altium Project...                           app.export.altium
+    Gerber Files...                             app.export.gerber_files
+    ODB++ Files...                              app.export.odb_files
+    NC Drill Files...                           app.export.nc_drill_files
+    IPC-2581 Files...                           app.export.ipc_2581_files
+    STEP 3D...                                  app.export.step_3d
+    Netlist...                                  app.export.netlist
+  ---
+  Fabrication Outputs
+    Gerber Files...                             app.fabrication_outputs.gerber_files
+    Gerber X2 Files...                          app.fabrication_outputs.gerber_x2_files
+    NC Drill Files...                           app.fabrication_outputs.nc_drill_files
+    ODB++ Files...                              app.fabrication_outputs.odb_files
+    IPC-2581 Files...                           app.fabrication_outputs.ipc_2581_files
+    Test Point Report...                        app.fabrication_outputs.test_point_report
+  Assembly Outputs
+    Generate Pick and Place Files...            app.assembly_outputs.generate_pick_and_place_files
+    Assembly Drawings                           app.assembly_outputs.assembly_drawings
+  Smart PDF...                                  app.smart_pdf
+  Print Preview...                              app.print_preview
+  Print...                                      app.print
+  Default Prints...                             app.default_prints
+  Page Setup...                                 app.page_setup
+  ---
+  Recent Documents
+    Clear Recent Documents                      app.recent_documents.clear_recent_documents
+  Recent Projects
+    Clear Recent Projects                       app.recent_projects.clear_recent_projects
+  ---
+  Exit                                          app.exit
+Edit
+  Undo                                          edit.undo
+  Redo                                          edit.redo
+  ---
+  Cut                                           edit.cut
+  Copy                                          edit.copy
+  Copy as Text                                  edit.copy_as_text
+  Smart Paste...                                edit.smart_paste
+  Paste                                         edit.paste
+  Paste Array...                                edit.paste_array
+  Duplicate                                     edit.duplicate
+  Delete                                        edit.delete
+  ---
+  Find Text...                                  edit.find
+  Find Similar Objects...                       edit.find_similar
+  Replace Text...                               edit.replace_text
+  Find Next                                     edit.find_next
+  Jump
+    Jump to Origin                              edit.jump.jump_to_origin
+    Jump to Location...                         edit.jump.jump_to_location
+    Jump to Net...                              edit.jump.jump_to_net
+    Jump to Component...                        edit.jump.jump_to_component
+    Jump to Previous Position                   edit.jump.jump_to_previous_position
+    Jump to Next Position                       edit.jump.jump_to_next_position
+  ---
+  Select
+    Lasso Select                                edit.select.lasso_select
+    Inside Area                                 edit.select.inside_area
+    Outside Area                                edit.select.outside_area
+    All                                         edit.select.all
+    Board                                       edit.select.board
+    Net                                         edit.select.net
+    Connected Copper                            edit.select.connected_copper
+    Physical Connection                         edit.select.physical_connection
+    Component Connections                       edit.select.component_connections
+    Component Nets                              edit.select.component_nets
+    All on Layer                                edit.select.all_on_layer
+    Free Objects                                edit.select.free_objects
+    All Locked                                  edit.select.all_locked
+    Off Grid Pads                               edit.select.off_grid_pads
+    Toggle Selection                            edit.select.toggle_selection
+  Deselect
+    Inside Area                                 edit.deselect.inside_area
+    Outside Area                                edit.deselect.outside_area
+    All                                         edit.deselect.all
+    All on Layer                                edit.deselect.all_on_layer
+    Free Objects                                edit.deselect.free_objects
+    All Locked                                  edit.deselect.all_locked
+    Off Grid Pads                               edit.deselect.off_grid_pads
+    Toggle Selection                            edit.deselect.toggle_selection
+  Move
+    Drag                                        edit.move.drag
+    Move                                        edit.move.move
+    Move Selection                              edit.move.move_selection
+    Rotate Selection                            edit.rotate
+    Flip Selection                              edit.move.flip_selection
+    Component                                   edit.move.component
+    Drag Track End                              edit.move.drag_track_end
+    Break Track                                 edit.move.break_track
+    Re-Route                                    edit.move.re_route
+    Move Selection by X, Y...                   edit.move.move_selection_by_x_y
+    Bring To Front                              edit.move.bring_to_front
+    Send To Back                                edit.move.send_to_back
+  Mirror
+    Mirror X                                    edit.mirror_x
+    Mirror Y                                    edit.mirror_y
+  Align
+    Align Left                                  edit.align.align_left
+    Align Right                                 edit.align.align_right
+    Align Horizontal Centers                    edit.align.align_horizontal_centers
+    Distribute Horizontally                     edit.align.distribute_horizontally
+    Align Top                                   edit.align.align_top
+    Align Bottom                                edit.align.align_bottom
+    Align Vertical Centers                      edit.align.align_vertical_centers
+    Distribute Vertically                       edit.align.distribute_vertically
+    Align To Grid                               edit.align.align_to_grid
+    Move All Components Origin To Grid          edit.align.move_all_components_origin_to_grid
+    Position Component Text...                  edit.align.position_component_text
+    Align...                                    edit.align.align
+  Origin
+    Set                                         edit.origin.set
+    Reset                                       edit.origin.reset
+  Slice Tracks                                  edit.slice_tracks
+  Change                                        edit.change
+  Snap Selection To Grid                        edit.snap_selection_to_grid
+  Rubber Stamp                                  edit.rubber_stamp
+  Paste Special...                              edit.paste_special
+  Properties                                    edit.properties
+  Cycle Corner Mode                             edit.cycle_corner_mode
+View
+  Fit Document                                  view.fit_document
+  Fit Board                                     view.fit_board
+  Fit All Objects                               view.zoom_fit
+  Area                                          view.area
+  Around Point                                  view.around_point
+  Selected Objects                              view.selected_objects
+  Filtered Objects                              view.filtered_objects
+  50%                                           view.50
+  100%                                          view.100
+  200%                                          view.200
+  400%                                          view.400
+  Zoom In                                       view.zoom_in
+  Zoom Out                                      view.zoom_out
+  Pan                                           view.pan
+  Refresh                                       view.refresh
+  ---
+  2D Layout Mode                                view.2d_layout_mode
+  3D Layout Mode                                view.3d_layout_mode
+  Board Planning Mode                           view.board_planning_mode
+  Flip Board                                    pcb.layer.flip
+  Single Layer Mode                             pcb.view.single_layer_mode
+  Switch Layer
+    Next Signal Layer                           pcb.layer.next_signal
+    Previous Signal Layer                       view.switch_layer.previous_signal_layer
+    Next Layer                                  view.switch_layer.next_layer
+    Previous Layer                              view.switch_layer.previous_layer
+    Top Layer                                   view.switch_layer.top_layer
+    Bottom Layer                                view.switch_layer.bottom_layer
+    All Layers                                  view.switch_layer.all_layers
+  View Configuration...                         view.view_configuration
+  Full Screen                                   view.full_screen
+  Panels
+    Projects                                    view.panel.projects
+    Properties                                  view.panel.properties
+    Messages                                    view.panel.messages
+    Components                                  view.panel.components
+    Navigator                                   view.panel.navigator
+    Storage Manager                             view.panel.storage_manager
+    Explorer                                    view.panel.explorer
+    Differences                                 view.panel.differences
+    Output Jobs                                 view.panel.output_jobs
+    Snippets                                    view.panel.snippets
+    To-Do                                       view.panel.todo
+    PCB                                         view.panel.pcb
+    PCB Filter                                  view.panel.pcb_filter
+    View Configuration                          view.panel.view_configuration
+    Layer Stack Manager                         view.panel.layer_stack_manager
+    PCB List                                    view.panel.pcb_list
+    Net Class Panel                             view.panel.net_classes
+    Board Insight                               view.panel.board_insight
+    PCB Rules And Violations                    view.panel.pcb_rules_and_violations
+  Toolbars
+    Navigation                                  view.toolbars.navigation
+    PCB Standard                                view.toolbars.pcb_standard
+    Wiring                                      view.toolbars.wiring
+    Utilities                                   view.toolbars.utilities
+    Align                                       view.toolbars.align
+    Layers                                      view.toolbars.layers
+    Customize...                                view.toolbars.customize
+  Status Bar                                    view.status_bar
+  Command Status                                view.command_status
+  ---
+  Grids
+    Grid Menu...                                view.grid_menu
+    Cycle Snap Grid                             view.grids.cycle_snap_grid
+    Toggle Visible Grid                         view.grids.toggle_visible_grid
+    Toggle Snap Grid                            view.grids.toggle_snap_grid
+    Set Global Snap Grid...                     view.grids.set_global_snap_grid
+    Set Snap Grid...                            view.grids.set_snap_grid
+    Grid Manager...                             view.grids.grid_manager
+  Toggle Units                                  view.toggle_units
+  ---
+  Connections
+    Show All                                    view.connections.show_all
+    Hide All                                    view.connections.hide_all
+    Show Net                                    view.connections.show_net
+    Hide Net                                    view.connections.hide_net
+    Show Component Nets                         view.connections.show_component_nets
+    Hide Component Nets                         view.connections.hide_component_nets
+  Show Rooms                                    view.show_rooms
+  Show Violations                               view.show_violations
+  Show Pad Numbers                              view.show_pad_numbers
+  Show Net Names                                view.show_net_names
+  Show Origin Marker                            view.show_origin_marker
+  Show Board Insight                            view.show_board_insight
+  Highlight Nets                                view.highlight_nets
+  Clear Highlights                              view.clear_highlights
+Project
+  Compile PCB Project                           project.compile_pcb_project
+  Compile Document                              project.compile_document
+  Add New to Project
+    Schematic                                   project.add_new_to_project.schematic
+    PCB                                         project.add_new_to_project.pcb
+    Schematic Library                           project.add_new_to_project.schematic_library
+    PCB Library                                 project.add_new_to_project.pcb_library
+    Output Job File                             project.add_new_to_project.output_job_file
+    Draftsman Document                          project.add_new_to_project.draftsman_document
+  Add Existing to Project...                    project.add_existing_to_project
+  Remove from Project...                        project.remove_from_project
+  Show Differences...                           project.show_differences
+  Variants...                                   project.variants
+  Version Control
+    Show History...                             project.version_control.show_history
+    Commit...                                   project.version_control.commit
+    Revert...                                   project.version_control.revert
+    Diff...                                     project.version_control.diff
+  Project Options...                            project.project_options
+  Project Packager...                           project.project_packager
+  Project Releaser...                           project.project_releaser
+  Release Project...                            project.release_project
+Place
+  Arc
+    Arc (Center)                                pcb.place.arc
+    Arc (Edge)                                  pcb.place.arc.arc_edge
+    Arc (Any Angle)                             pcb.place.arc.arc_any_angle
+    Full Circle                                 pcb.place.arc.full_circle
+  Pad                                           pcb.place.pad
+  Via                                           pcb.place.via
+  Interactive Routing                           pcb.place.interactive_routing
+  Interactive Differential Pair Routing         pcb.place.interactive_differential_pair_routing
+  Interactive Multi-Routing                     pcb.place.interactive_multi_routing
+  Component...                                  pcb.place.component
+  String                                        pcb.place.string
+  Text Frame                                    pcb.place.text_frame
+  Line                                          pcb.place.line
+  Fill                                          pcb.place.fill
+  Solid Region                                  pcb.place.solid_region
+  Solid Region (Board Cutout)                   pcb.place.solid_region_board_cutout
+  Polygon Pour...                               pcb.place.polygon_pour
+  Polygon Pour Cutout                           pcb.place.polygon_pour_cutout
+  Keepout
+    Arc                                         pcb.place.keepout.arc
+    Full Circle                                 pcb.place.keepout.full_circle
+    Track                                       pcb.place.keepout.track
+    Fill                                        pcb.place.keepout.fill
+    Region                                      pcb.place.keepout.region
+  Slot                                          pcb.place.slot
+  Dimension
+    Linear Dimension                            pcb.place.dimension
+    Angular Dimension                           pcb.place.dimension.angular_dimension
+    Radial Dimension                            pcb.place.dimension.radial_dimension
+    Leader Dimension                            pcb.place.dimension.leader_dimension
+    Datum Dimension                             pcb.place.dimension.datum_dimension
+    Baseline Dimension                          pcb.place.dimension.baseline_dimension
+    Center Dimension                            pcb.place.dimension.center_dimension
+    Linear Dimension (Quick)                    pcb.place.dimension.linear_dimension_quick
+    Ordinate Dimension                          pcb.place.dimension.ordinate_dimension
+  Coordinate                                    pcb.place.coordinate
+  Embedded Board Array/Panelize                 pcb.place.embedded_board_array_panelize
+  Design View                                   pcb.place.design_view
+  Object From File                              pcb.place.object_from_file
+  Drill Table                                   pcb.place.drill_table
+  Layer Stack Table                             pcb.place.layer_stack_table
+  Room                                          pcb.place.room
+  3D Body                                       pcb.place.3d_body
+  Component Outline                             pcb.place.component_outline
+Design
+  Import Changes From Project                   pcb.design.import_changes
+  Update Schematics in Project                  pcb.design.update_schematics_in_project
+  Import Changes From Document                  pcb.design.import_changes_from_document
+  Rules...                                      pcb.rules
+  Rule Wizard...                                pcb.design.rule_wizard
+  Board Shape
+    Redefine Board Shape                        pcb.design.board_shape.redefine_board_shape
+    Edit Board Shape                            pcb.design.board_shape.edit_board_shape
+    Define from Selected Objects                pcb.design.board_shape.define_from_selected_objects
+    Define from 3D Body                         pcb.design.board_shape.define_from_3d_body
+    Move Board Vertices                         pcb.design.board_shape.move_board_vertices
+    Create Primitives From Board Shape          pcb.design.board_shape.create_primitives_from_board_shape
+    Auto-Position Sheet                         pcb.design.board_shape.auto_position_sheet
+  Layer Stack Manager...                        pcb.layer_stack
+  Layer Stack Tables                            pcb.design.layer_stack_tables
+  Classes...                                    pcb.design.classes
+  Netlist
+    Edit Nets...                                pcb.design.netlist.edit_nets
+    Create Netlist From Connected Copper        pcb.design.netlist.create_netlist_from_connected_copper
+    Netlist Manager...                          pcb.design.netlist.netlist_manager
+  Browse Components                             pcb.design.browse_components
+  Make PCB Library                              pcb.design.make_pcb_library
+  Make Integrated Library                       pcb.design.make_integrated_library
+  Board Options...                              pcb.design.board_options
+  Board Insight Modes                           pcb.design.board_insight_modes
+  Move Origin                                   pcb.design.move_origin
+  Panelization                                  pcb.design.panelization
+  Room
+    Place Room                                  pcb.design.room.place_room
+  Xsignals
+    Create Xsignals                             pcb.design.xsignals.create_xsignals
+    Xsignal Wizard                              pcb.design.xsignals.xsignal_wizard
+  Differential Pair
+    Add Differential Pair                       pcb.design.differential_pair.add_differential_pair
+    Differential Pairs Editor                   pcb.design.differential_pair.differential_pairs_editor
+  Variants                                      pcb.design.variants
+Tools
+  Design Rule Check...                          pcb.drc.run
+  Reset Error Markers                           pcb.tools.reset_error_markers
+  Component Placement
+    Arrange Within Room                         pcb.tools.component_placement.arrange_within_room
+    Arrange Within Rectangle                    pcb.tools.component_placement.arrange_within_rectangle
+    Arrange Outside Board                       pcb.tools.component_placement.arrange_outside_board
+    Place From File                             pcb.tools.component_placement.place_from_file
+    Reposition Selected Components              pcb.tools.component_placement.reposition_selected_components
+    Swap Component Pins                         pcb.tools.component_placement.swap_component_pins
+    Swap Component Gates                        pcb.tools.component_placement.swap_component_gates
+    Place Components Manually                   pcb.tools.component_placement.place_components_manually
+    Align Components                            pcb.tools.component_placement.align_components
+    Auto Placement                              pcb.tools.component_placement.auto_placement
+    Shove                                       pcb.tools.component_placement.shove
+    Setup Placement                             pcb.tools.component_placement.setup_placement
+  Interactive Length Tuning                     pcb.tools.interactive_length_tuning
+  Interactive Diff Pair Length Tuning           pcb.tools.interactive_diff_pair_length_tuning
+  Interactive Skew Tuning                       pcb.tools.interactive_skew_tuning
+  Interactive Multi-Trace Length Tuning         pcb.tools.interactive_multi_trace_length_tuning
+  Interactive Xsignal Length Tuning             pcb.tools.interactive_xsignal_length_tuning
+  Interactive Phase Tuning                      pcb.tools.interactive_phase_tuning
+  Interactive Differential Pair Routing         pcb.tools.interactive_differential_pair_routing
+  Convert
+    Explode Component to Free Primitives        pcb.tools.convert.explode_component_to_free_primitives
+    Create Component From 3D Body               pcb.tools.convert.create_component_from_3d_body
+    Create Region From Selected Primitives      pcb.tools.convert.create_region_from_selected_primitives
+    Create Board Cutout From Selected Primitives  pcb.tools.convert.create_board_cutout_from_selected_primitives
+    Create Polygon From Selected Primitives     pcb.tools.convert.create_polygon_from_selected_primitives
+    Create Union From Selected Objects          pcb.tools.convert.create_union_from_selected_objects
+    Break Union                                 pcb.tools.convert.break_union
+    Convert Selected Lines To Tracks            pcb.tools.convert.convert_selected_lines_to_tracks
+    Convert Selected Tracks To Lines            pcb.tools.convert.convert_selected_tracks_to_lines
+    Convert Selected Arcs To Tracks             pcb.tools.convert.convert_selected_arcs_to_tracks
+  Teardrops...                                  pcb.tools.teardrops
+  Polygon Pours
+    Polygon Manager...                          pcb.tools.polygon_pours.polygon_manager
+    Repour Selected                             pcb.tools.polygon_pours.repour_selected
+    Repour All                                  pcb.tools.repour_all
+    Repour Modified                             pcb.tools.polygon_pours.repour_modified
+    Shelve Selected                             pcb.tools.polygon_pours.shelve_selected
+    Restore Selected                            pcb.tools.polygon_pours.restore_selected
+    Restore All Polygons                        pcb.tools.polygon_pours.restore_all_polygons
+    Shelve All Polygons                         pcb.tools.polygon_pours.shelve_all_polygons
+  Outline Selected Objects                      pcb.tools.outline_selected_objects
+  Conversion                                    pcb.tools.conversion
+  Remove Unused Pad Shapes                      pcb.tools.remove_unused_pad_shapes
+  Reannotate
+    Re-Annotate...                              pcb.tools.reannotate.re_annotate
+    Back Annotate...                            pcb.tools.reannotate.back_annotate
+  Cross Probe                                   pcb.tools.cross_probe
+  Cross Select Mode                             pcb.tools.cross_select_mode
+  Net Length Report                             pcb.tools.net_length_report
+  Equalize Net Lengths                          pcb.tools.equalize_net_lengths
+  Via Stitching/Shielding
+    Add Stitching to Net...                     pcb.tools.via_stitching_shielding.add_stitching_to_net
+    Add Shielding...                            pcb.tools.via_stitching_shielding.add_shielding
+    Remove Stitching Vias                       pcb.tools.via_stitching_shielding.remove_stitching_vias
+  Convert Via Style                             pcb.tools.convert_via_style
+  Update From PCB Libraries...                  pcb.tools.update_from_pcb_libraries
+  Update Footprint From Library                 pcb.tools.update_footprint_from_library
+  Component Footprint Mismatch                  pcb.tools.component_footprint_mismatch
+  Place Hidden Origin                           pcb.tools.place_hidden_origin
+  Select Net By Layer                           pcb.tools.select_net_by_layer
+  Density Map                                   pcb.tools.density_map
+  Preferences...                                app.preferences
+  Legacy Tools
+    Interactive Router Settings                 pcb.tools.legacy_tools.interactive_router_settings
+    Convert to Standard Via                     pcb.tools.legacy_tools.convert_to_standard_via
+Route
+  Auto Route
+    All...                                      pcb.route.auto_route.all
+    Net                                         pcb.route.auto_route.net
+    Net Class...                                pcb.route.auto_route.net_class
+    Connection                                  pcb.route.auto_route.connection
+    Component                                   pcb.route.auto_route.component
+    Area                                        pcb.route.auto_route.area
+    Room                                        pcb.route.auto_route.room
+    Stop                                        pcb.route.auto_route.stop
+    Reset                                       pcb.route.auto_route.reset
+    Pause                                       pcb.route.auto_route.pause
+    Setup...                                    pcb.route.auto_route.setup
+  Interactive Routing                           pcb.route.interactive
+  Interactive Multi-Routing                     pcb.route.interactive_multi_routing
+  Interactive Differential Pair Routing         pcb.route.interactive_differential_pair_routing
+  Interactive Length Tuning                     pcb.route.interactive_length_tuning
+  Interactive Diff Pair Length Tuning           pcb.route.interactive_diff_pair_length_tuning
+  Interactive Skew Tuning                       pcb.route.interactive_skew_tuning
+  Fanout
+    Fan Out Component                           pcb.route.fanout.fan_out_component
+    Fan Out Selected Components                 pcb.route.fanout.fan_out_selected_components
+    Fan Out Net                                 pcb.route.fanout.fan_out_net
+    Fan Out Pad                                 pcb.route.fanout.fan_out_pad
+    Fan Out Connection                          pcb.route.fanout.fan_out_connection
+    Fan Out Room                                pcb.route.fanout.fan_out_room
+    Fan Out Area                                pcb.route.fanout.fan_out_area
+    Fan Out Power Plane                         pcb.route.fanout.fan_out_power_plane
+    Fan Out Differential Pair                   pcb.route.fanout.fan_out_differential_pair
+  Interactive Routing Settings...               pcb.route.interactive_routing_settings
+  Unroute
+    All                                         pcb.route.unroute.all
+    Net                                         pcb.route.unroute.net
+    Connection                                  pcb.route.unroute.connection
+    Component                                   pcb.route.unroute.component
+    Room                                        pcb.route.unroute.room
+  Glossing
+    Gloss Selected                              pcb.route.glossing.gloss_selected
+    Gloss Net                                   pcb.route.glossing.gloss_net
+    Gloss All                                   pcb.route.glossing.gloss_all
+  Retrace Selected                              pcb.route.retrace_selected
+  Slice Tracks                                  pcb.route.slice_tracks
+  Remove Loops                                  pcb.route.remove_loops
+  Follow Selected Tracks                        pcb.route.follow_selected_tracks
+  Set Routing Rules                             pcb.route.set_routing_rules
+  Re-Route                                      pcb.route.re_route
+Reports
+  Board Information...                          reports.board_information
+  Bill of Materials                             reports.bill_of_materials
+  Component Cross Reference                     reports.component_cross_reference
+  Simple BOM                                    reports.simple_bom
+  Project Reports                               reports.project_reports
+  Measure Distance                              reports.measure_distance
+  Measure Primitives                            reports.measure_primitives
+  Measure Selected Objects                      reports.measure_selected_objects
+  Net Status List                               reports.net_status_list
+  Routing Status                                reports.routing_status
+  Component Rule Check...                       reports.component_rule_check
+  Differential Pairs Routing                    reports.differential_pairs_routing
+  Reports Manager...                            reports.reports_manager
+  Design Rule Check...                          reports.design_rule_check
+  Violation Report                              reports.violation_report
+  Free Primitives Report                        reports.free_primitives_report
+  Layer Stack Report                            reports.layer_stack_report
+  Embedded Board Report                         reports.embedded_board_report
+  Export Component Data...                      reports.export_component_data
+  3D Model Export                               reports.3d_model_export
+Window
+  Tile                                          window.tile
+  Tile Horizontally                             window.tile_horizontally
+  Tile Vertically                               window.tile_vertically
+  Cascade                                       window.cascade
+  Arrange All Windows Horizontally              window.arrange_all_windows_horizontally
+  Arrange All Windows Vertically                window.arrange_all_windows_vertically
+  Close Documents                               window.close_documents
+  Close All Documents                           window.close_all_documents
+  Next Document                                 window.next_document
+  Previous Document                             window.previous_document
+Help
+  Altium Help                                   help.altium_help
+  Shortcut Keys                                 help.shortcut_keys
+  Keyboard Shortcuts...                         help.keyboard_shortcuts
+  Online Documentation                          help.online_documentation
+  Release Notes                                 help.release_notes
+  Check for Updates                             help.check_for_updates
+  ---
+  About...                                      help.about

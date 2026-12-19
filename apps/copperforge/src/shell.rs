@@ -2,9 +2,12 @@
 //! left, Properties on the right, Messages below, the Active Bar over the canvas and, in a PCB
 //! document, the layer tabs along the bottom. Drawn with our own glyphs, not Altium's artwork.
 
+mod accel;
 mod dev;
 mod icons;
 mod keys;
+mod outline;
+mod soon;
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
@@ -56,159 +59,6 @@ fn default_layers() -> Vec<Layer> {
     ]
 }
 
-/// A menu entry: a command, a separator or a submenu.
-pub enum Entry {
-    Item { label: &'static str, command: &'static str, keys: &'static str },
-    Sep,
-    Sub { label: &'static str, entries: Vec<Entry> },
-}
-
-fn item(label: &'static str, command: &'static str, keys: &'static str) -> Entry {
-    Entry::Item { label, command, keys }
-}
-
-fn sub(label: &'static str, entries: Vec<Entry>) -> Entry {
-    Entry::Sub { label, entries }
-}
-
-/// The menu bar for a document kind, in Altium's order and wording.
-pub fn menus(kind: DocKind) -> Vec<(&'static str, Vec<Entry>)> {
-    use Entry::Sep;
-    let file = vec![
-        sub("New", vec![item("Project...", "app.project.new", ""), item("Schematic", "app.new.schematic", ""), item("PCB", "app.new.pcb", "")]),
-        item("Open...", "app.open", "Ctrl+O"),
-        item("Open Project...", "app.project.open", ""),
-        Sep,
-        item("Save", "app.save", "Ctrl+S"),
-        item("Save As...", "app.save_as", ""),
-        item("Save All", "app.save_all", ""),
-        Sep,
-        sub("Import", vec![item("Altium Project...", "app.import.altium", "")]),
-        sub("Export", vec![item("KiCad Project...", "app.export.kicad", ""), item("Altium Project...", "app.export.altium", "")]),
-        Sep,
-        item("Exit", "app.exit", "Alt+F4"),
-    ];
-    let edit = vec![
-        item("Undo", "edit.undo", "Ctrl+Z"),
-        item("Redo", "edit.redo", "Ctrl+Y"),
-        Sep,
-        item("Cut", "edit.cut", "Ctrl+X"),
-        item("Copy", "edit.copy", "Ctrl+C"),
-        item("Paste", "edit.paste", "Ctrl+V"),
-        item("Delete", "edit.delete", "Delete"),
-        Sep,
-        sub("Select", vec![item("All", "edit.select.all", "Ctrl+A"), item("Inside Area", "edit.select.inside", ""), item("Touching Line", "edit.select.touching_line", "")]),
-        item("Find Similar Objects", "edit.find_similar", "Shift+F"),
-        item("Find Text...", "edit.find", "Ctrl+F"),
-        Sep,
-        sub("Move", vec![item("Drag", "edit.drag", ""), item("Move", "edit.move", ""), item("Rotate Selection", "edit.rotate", "Space")]),
-        sub("Align", vec![item("Align Left", "edit.align.left", ""), item("Align Right", "edit.align.right", ""), item("Align Top", "edit.align.top", "")]),
-    ];
-    let view = vec![
-        item("Fit Document", "view.fit_document", "V,D"),
-        item("Fit All Objects", "view.zoom_fit", "V,F"),
-        item("Zoom In", "view.zoom_in", "PgUp"),
-        item("Zoom Out", "view.zoom_out", "PgDn"),
-        Sep,
-        sub("Panels", vec![item("Projects", "view.panel.projects", ""), item("Properties", "view.panel.properties", ""), item("Messages", "view.panel.messages", "")]),
-        item("Toggle Units", "view.toggle_units", "Ctrl+Q"),
-        sub("Grids", vec![item("Cycle Snap Grid", "view.grid_menu", "G")]),
-    ];
-    let project = vec![
-        item("Validate PCB Project", "project.validate", ""),
-        item("Add Existing to Project...", "project.add_existing", ""),
-        item("Remove from Project...", "project.remove", ""),
-        Sep,
-        item("Project Options...", "project.options", ""),
-    ];
-    let tools_common = vec![item("Preferences...", "app.preferences", "")];
-    let reports = vec![item("Bill of Materials", "reports.bom", ""), item("Netlist", "reports.netlist", "")];
-    let window = vec![item("Tile", "window.tile", ""), item("Close All", "window.close_all", "")];
-    let help = vec![item("Shortcut Keys", "help.shortcuts", ""), item("About...", "help.about", "")];
-
-    match kind {
-        DocKind::Schematic => {
-            let place = vec![
-                item("Part...", "sch.place.part", "P,P"),
-                item("Wire", "sch.place.wire", "P,W"),
-                item("Bus", "sch.place.bus", "P,B"),
-                item("Net Label", "sch.place.net_label", "P,N"),
-                item("Power Port", "sch.place.power_port", "P,O"),
-                item("Manual Junction", "sch.place.manual_junction", "P,J"),
-                item("Port", "sch.place.port", "P,R"),
-                item("Sheet Symbol", "sch.place.sheet_symbol", "P,S"),
-                Sep,
-                item("Text String", "sch.place.text", "P,T"),
-            ];
-            let design = vec![item("Update PCB Document", "sch.design.update_pcb", "D,U"), item("Netlist For Project", "sch.netlist", "")];
-            let mut tools = vec![
-                sub("Annotation", vec![item("Annotate Schematics...", "sch.tools.annotate", "T,A,A"), item("Reset Schematic Designators", "sch.annotate.reset", "")]),
-                item("Cross Probe", "sch.cross_probe", ""),
-                Sep,
-            ];
-            tools.extend(tools_common);
-            vec![("File", file), ("Edit", edit), ("View", view), ("Project", project), ("Place", place), ("Design", design), ("Tools", tools), ("Reports", reports), ("Window", window), ("Help", help)]
-        }
-        DocKind::Pcb => {
-            let place = vec![
-                item("Component...", "pcb.place.component", "P,C"),
-                item("Track", "pcb.place.line", "P,L"),
-                item("Via", "pcb.place.via", "P,V"),
-                item("Pad", "pcb.place.pad", "P,P"),
-                item("Polygon Pour...", "pcb.place.polygon_pour", "P,G"),
-                item("String", "pcb.place.string", "P,S"),
-                item("Arc (Center)", "pcb.place.arc", "P,A"),
-                item("Fill", "pcb.place.fill", "P,F"),
-                item("Dimension", "pcb.place.dimension", "P,D"),
-            ];
-            let design = vec![item("Import Changes From Schematic", "pcb.design.import_changes", "D,I"), item("Rules...", "pcb.rules", "D,R"), item("Layer Stack Manager...", "pcb.layer_stack", "D,K")];
-            let mut tools = vec![
-                item("Design Rule Check...", "pcb.drc.run", "T,D,R"),
-                sub("Polygon Pours", vec![item("Repour All", "pcb.tools.repour_all", "T,G,A")]),
-                item("Cross Probe", "pcb.cross_probe", ""),
-                Sep,
-            ];
-            tools.extend(tools_common);
-            let route = vec![item("Interactive Routing", "pcb.route.interactive", "P,T"), item("Un-Route", "pcb.unroute", "")];
-            vec![("File", file), ("Edit", edit), ("View", view), ("Project", project), ("Place", place), ("Design", design), ("Tools", tools), ("Route", route), ("Reports", reports), ("Window", window), ("Help", help)]
-        }
-    }
-}
-
-/// One Active Bar tool: a command and our own glyph (text for now, painted icons later).
-struct Tool {
-    glyph: &'static str,
-    tip: &'static str,
-    command: &'static str,
-}
-
-fn active_bar(kind: DocKind) -> Vec<Vec<Tool>> {
-    let t = |glyph, tip, command| Tool { glyph, tip, command };
-    match kind {
-        DocKind::Schematic => vec![
-            vec![t("select", "Select", "edit.select.inside")],
-            vec![t("move", "Move", "edit.move")],
-            vec![t("align", "Align", "edit.align.left")],
-            vec![t("wire", "Wire (P,W)", "sch.place.wire"), t("bus", "Bus (P,B)", "sch.place.bus")],
-            vec![t("power", "Power Port (P,O)", "sch.place.power_port")],
-            vec![t("part", "Part (P,P)", "sch.place.part")],
-            vec![t("net", "Net Label (P,N)", "sch.place.net_label"), t("port", "Port (P,R)", "sch.place.port")],
-            vec![t("text", "Text String (P,T)", "sch.place.text")],
-        ],
-        DocKind::Pcb => vec![
-            vec![t("select", "Select", "edit.select.inside")],
-            vec![t("move", "Move", "edit.move")],
-            vec![t("align", "Align", "edit.align.left")],
-            vec![t("component", "Component (P,C)", "pcb.place.component")],
-            vec![t("route", "Interactive Routing (P,T)", "pcb.route.interactive")],
-            vec![t("via", "Via (P,V)", "pcb.place.via"), t("pad", "Pad (P,P)", "pcb.place.pad")],
-            vec![t("polygon", "Polygon Pour (P,G)", "pcb.place.polygon_pour"), t("fill", "Fill (P,F)", "pcb.place.fill")],
-            vec![t("track", "Track (P,L)", "pcb.place.line"), t("string", "String (P,S)", "pcb.place.string")],
-            vec![t("dimension", "Dimension (P,D)", "pcb.place.dimension")],
-        ],
-    }
-}
-
 pub struct Shell {
     docs: Vec<Doc>,
     active: usize,
@@ -217,16 +67,24 @@ pub struct Shell {
     active_layer: usize,
     units_mm: bool,
     cursor_mils: Option<Pos2>,
-    show_projects: bool,
-    show_properties: bool,
-    show_messages: bool,
     keys: keys::Keys,
     dev: dev::Dev,
+    exit: bool,
+    ui: outline::Ui,
+    /// Open panels by command id, and the shown tab of each dock.
+    open_panels: Vec<String>,
+    dock_tab: [Option<String>; 3],
 }
 
 impl Shell {
     pub fn new(ctx: &egui::Context) -> Self {
-        ctx.set_visuals(egui::Visuals::dark());
+        solidcraft_theme::apply(ctx);
+        let mut ui = outline::Ui::load();
+        let mut keys = keys::Keys::altium();
+        let made = [accel::assign(&mut ui.sch_menus, &keys.map, cf_keymap::Context::Schematic), accel::assign(&mut ui.pcb_menus, &keys.map, cf_keymap::Context::Pcb)];
+        keys.map.bindings.extend(made.into_iter().flatten());
+        accel::labels(&ui.sch_menus, cf_keymap::Context::Schematic, &mut keys.labels);
+        accel::labels(&ui.pcb_menus, cf_keymap::Context::Pcb, &mut keys.labels);
         Self {
             docs: vec![Doc::new("Sheet1.SchDoc", DocKind::Schematic), Doc::new("PCB1.PcbDoc", DocKind::Pcb)],
             active: 0,
@@ -235,11 +93,12 @@ impl Shell {
             active_layer: 0,
             units_mm: false,
             cursor_mils: None,
-            show_projects: true,
-            show_properties: true,
-            show_messages: true,
-            keys: keys::Keys::altium(),
+            keys,
             dev: dev::Dev::from_env(),
+            exit: false,
+            ui,
+            open_panels: ["projects", "navigator", "properties", "components", "messages"].iter().map(|p| format!("view.panel.{p}")).collect(),
+            dock_tab: [None, None, None],
         }
     }
 
@@ -250,30 +109,72 @@ impl Shell {
     /// Every menu item, tool and shortcut ends here. Shell-level commands run now; the rest are
     /// logged until the engine (day 8) owns them.
     pub fn dispatch(&mut self, command: &str) {
+        if let Some(panel) = command.strip_prefix("view.panel.").map(|_| command.to_string()) {
+            if let Some(i) = self.open_panels.iter().position(|p| *p == panel) {
+                self.open_panels.remove(i);
+            } else {
+                self.open_panels.push(panel.clone());
+                let dock = self.panel_dock(&panel);
+                self.dock_tab[dock] = Some(panel);
+            }
+            return;
+        }
+        if !soon::is_built(command) {
+            let label = self.label_of(command).unwrap_or_else(|| keys::humanize(command));
+            self.messages.push(format!("{label} is coming soon"));
+            return;
+        }
         match command {
             "view.toggle_units" => self.units_mm = !self.units_mm,
-            "view.panel.projects" => self.show_projects = !self.show_projects,
-            "view.panel.properties" => self.show_properties = !self.show_properties,
-            "view.panel.messages" => self.show_messages = !self.show_messages,
             "view.fit_document" | "view.zoom_fit" => self.docs[self.active].fit = true,
             "view.zoom_in" => self.docs[self.active].zoom *= 1.25,
             "view.zoom_out" => self.docs[self.active].zoom /= 1.25,
             "pcb.layer.next_signal" if self.kind() == DocKind::Pcb => self.active_layer = (self.active_layer + 1) % self.layers.len(),
+            "window.next_document" => self.active = (self.active + 1) % self.docs.len(),
+            "window.previous_document" => self.active = (self.active + self.docs.len() - 1) % self.docs.len(),
+            "app.exit" => self.exit = true,
             _ => {}
         }
         self.messages.push(format!("command: {command}"));
+    }
+
+    fn label_of(&self, command: &str) -> Option<String> {
+        fn find(nodes: &[outline::Node], c: &str) -> Option<String> {
+            nodes.iter().find_map(|n| if n.command.as_deref() == Some(c) { Some(n.label.trim_end_matches("...").to_string()) } else { find(&n.children, c) })
+        }
+        self.ui.all().find_map(|n| find(std::slice::from_ref(n), command))
+    }
+
+    fn menus(&self) -> &[outline::Node] {
+        if self.kind() == DocKind::Schematic { &self.ui.sch_menus } else { &self.ui.pcb_menus }
+    }
+
+    /// 0 left, 1 right, 2 bottom.
+    fn panel_dock(&self, command: &str) -> usize {
+        match self.ui.panels.iter().find(|p| p.command.as_deref() == Some(command)).and_then(|p| p.attr("dock")) {
+            Some("left") => 0,
+            Some("bottom") => 2,
+            _ => 1,
+        }
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         let mut chosen = None;
         let (keys, context) = (&self.keys, self.context());
         egui::MenuBar::new().ui(ui, |ui| {
-            for (title, entries) in menus(self.kind()) {
-                ui.menu_button(title, |ui| show_entries(ui, &entries, &mut chosen, &|c| keys.shortcut(c, context)));
+            for menu in self.menus() {
+                let title = accel::job(&menu.label, menu.accel, egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label), Color32::PLACEHOLDER);
+                ui.menu_button(title, |ui| show_entries(ui, &menu.children, &mut chosen, &|c, p| keys.column(c, context, p)));
             }
         });
+        // Dev: COPPERFORGE_MENU=Place pins that menu open for screenshots.
+        if let Some(menu) = std::env::var("COPPERFORGE_MENU").ok().and_then(|m| self.menus().iter().find(|n| n.label == m)) {
+            egui::Area::new(egui::Id::unique("dev_menu")).fixed_pos(pos2(160.0, 26.0)).fade_in(false).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| show_entries(ui, &menu.children, &mut chosen, &|c, p| keys.column(c, context, p)));
+            });
+        }
         if let Some(c) = chosen {
-            self.dispatch(c);
+            self.dispatch(&c);
         }
     }
 
@@ -290,8 +191,6 @@ impl Shell {
     }
 
     fn projects(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Projects");
-        ui.separator();
         egui::CollapsingHeader::new("Untitled.PrjPcb").default_open(true).show(ui, |ui| {
             egui::CollapsingHeader::new("Source Documents").default_open(true).show(ui, |ui| {
                 for i in 0..self.docs.len() {
@@ -307,8 +206,6 @@ impl Shell {
     }
 
     fn properties(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Properties");
-        ui.separator();
         let doc = &self.docs[self.active];
         ui.label(if doc.kind == DocKind::Schematic { "Document Options" } else { "Board" });
         egui::Grid::new("props").num_columns(2).show(ui, |ui| {
@@ -329,12 +226,9 @@ impl Shell {
     }
 
     fn messages_panel(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.strong("Messages");
-            if ui.small_button("Clear").clicked() {
-                self.messages.clear();
-            }
-        });
+        if ui.small_button("Clear").clicked() {
+            self.messages.clear();
+        }
         egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
             for m in &self.messages {
                 ui.monospace(m);
@@ -420,38 +314,106 @@ impl Shell {
     }
 
     fn active_bar_overlay(&mut self, ui: &mut egui::Ui, canvas: Rect) {
-        let mut chosen = None;
+        let mut chosen: Option<String> = None;
+        let bar = if self.kind() == DocKind::Schematic { &self.ui.sch_bar } else { &self.ui.pcb_bar };
+        let (keys, context) = (&self.keys, self.context());
+        let width = bar.len() as f32 * 28.0 + 8.0;
         egui::Area::new(egui::Id::unique("active_bar"))
-            .fixed_pos(pos2(canvas.center().x - 150.0, canvas.top() + 6.0))
+            .fixed_pos(pos2(canvas.center().x - width / 2.0, canvas.top() + 6.0))
             .fade_in(false)
             .order(egui::Order::Foreground)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).inner_margin(3.0).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        for group in active_bar(self.kind()) {
-                            let first = &group[0];
-                            let r = icons::button(ui, first.glyph, 26.0).on_hover_text(first.tip);
+                        for group in bar {
+                            let tools: Vec<&outline::Node> = if group.children.is_empty() { vec![group] } else { group.children.iter().filter(|n| !n.separator).collect() };
+                            let Some(first) = tools.first() else { continue };
+                            let cmd = first.command.clone().unwrap_or_default();
+                            let built = soon::is_built(&cmd);
+                            let r = icons::button(ui, first.attr("icon").unwrap_or("box"), 26.0);
+                            if !built {
+                                // A dot marks a group whose tool is not built yet.
+                                ui.painter().circle_filled(r.rect.right_top() + vec2(-4.0, 4.0), 2.5, solidcraft_theme::Tokens::get().accent);
+                            }
+                            let tip = format!("{}{}", first.label, if built { "" } else { " (Soon)" });
+                            let r = r.on_hover_text(tip);
                             if r.clicked() {
-                                chosen = Some(first.command);
+                                chosen = Some(cmd);
                             }
                             // Right-click opens the group's other tools, as on the Active Bar.
-                            if group.len() > 1 {
-                                r.context_menu(|ui| {
-                                    for t in &group {
-                                        if ui.horizontal(|ui| { let r = icons::button(ui, t.glyph, 20.0); ui.label(t.tip); r }).inner.clicked() {
-                                            chosen = Some(t.command);
-                                            ui.close();
-                                        }
+                            r.context_menu(|ui| {
+                                soon_heading(ui, &group.label);
+                                for t in &tools {
+                                    let c = t.command.as_deref().unwrap_or_default();
+                                    if soon::menu_row(ui, 240.0, t.attr("icon"), &t.label, None, keys.shortcut(c, context).as_deref(), soon::is_built(c)).clicked() {
+                                        chosen = Some(c.to_string());
+                                        ui.close();
                                     }
-                                });
-                            }
+                                }
+                            });
                         }
                     });
                 });
             });
         if let Some(c) = chosen {
-            self.dispatch(c);
+            self.dispatch(&c);
         }
+    }
+
+    /// Altium-style docks: each side holds its open panels as tabs.
+    fn dock(&mut self, ui: &mut egui::Ui, dock: usize) {
+        let ed = if self.kind() == DocKind::Schematic { "sch" } else { "pcb" };
+        let here: Vec<(String, String)> = self
+            .ui
+            .panels
+            .iter()
+            .filter(|p| p.command.as_ref().is_some_and(|c| self.open_panels.contains(c) && self.panel_dock(c) == dock))
+            .filter(|p| p.attr("editors").is_none_or(|e| e.split(',').any(|x| x == ed)))
+            .map(|p| (p.command.clone().unwrap(), p.label.clone()))
+            .collect();
+        let shown = match &self.dock_tab[dock] {
+            Some(t) if here.iter().any(|(c, _)| c == t) => t.clone(),
+            _ => here[0].0.clone(),
+        };
+        let mut close = None;
+        ui.horizontal(|ui| {
+            for (c, label) in &here {
+                if ui.selectable_label(*c == shown, label).clicked() {
+                    self.dock_tab[dock] = Some(c.clone());
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("x").on_hover_text("Close panel").clicked() {
+                    close = Some(shown.clone());
+                }
+            });
+        });
+        ui.separator();
+        match shown.as_str() {
+            "view.panel.projects" => self.projects(ui),
+            "view.panel.properties" => self.properties(ui),
+            "view.panel.messages" => self.messages_panel(ui),
+            other => {
+                let label = here.iter().find(|(c, _)| c == other).map(|(_, l)| l.as_str()).unwrap_or("");
+                ui.add_space(24.0);
+                ui.vertical_centered(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(60.0, 20.0), Sense::hover());
+                    soon::pill(ui, r.right(), r.center().y);
+                    ui.add_space(6.0);
+                    ui.weak(format!("The {label} panel is coming soon"));
+                });
+            }
+        }
+        if let Some(c) = close {
+            self.dispatch(&c);
+        }
+    }
+
+    fn dock_has(&self, dock: usize) -> bool {
+        let ed = if self.kind() == DocKind::Schematic { "sch" } else { "pcb" };
+        self.ui.panels.iter().any(|p| {
+            p.command.as_ref().is_some_and(|c| self.open_panels.contains(c) && self.panel_dock(c) == dock) && p.attr("editors").is_none_or(|e| e.split(',').any(|x| x == ed))
+        })
     }
 }
 
@@ -476,23 +438,41 @@ fn grid(p: &egui::Painter, rect: Rect, doc: &Doc, step: f32, color: Color32, to_
     }
 }
 
-/// `shortcut` gives the keymap's keys for a command; the menu's own text is the fallback.
-fn show_entries(ui: &mut egui::Ui, entries: &[Entry], chosen: &mut Option<&'static str>, shortcut: &dyn Fn(&str) -> Option<String>) {
+fn soon_heading(ui: &mut egui::Ui, label: &str) {
+    ui.label(egui::RichText::new(label).small().color(solidcraft_theme::Tokens::get().form_dim));
+}
+
+/// `shortcut` gives the keymap's keys for a command.
+fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Option<String>, shortcut: &dyn Fn(&str, Option<&str>) -> Option<String>) {
+    // Submenu rows are flat like item rows, with their label where item labels start.
+    let w = &mut ui.style_mut().visuals.widgets.inactive;
+    (w.weak_bg_fill, w.bg_stroke) = (egui::Color32::TRANSPARENT, egui::Stroke::NONE);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let built = |c: &str| soon::is_built(c) || c.starts_with("view.panel.");
+    let width = entries
+        .iter()
+        .map(|e| match &e.command {
+            Some(c) => soon::row_width(ui, &e.label, shortcut(c, e.attr("path")).as_deref(), built(c)),
+            None => soon::row_width(ui, &e.label, None, true) + 16.0,
+        })
+        .fold(200.0, f32::max);
     for e in entries {
-        match e {
-            Entry::Item { label, command, keys } => {
-                let keys = shortcut(command).unwrap_or_else(|| keys.to_string());
-                let b = egui::Button::new(*label).shortcut_text(keys);
-                if ui.add(b).clicked() {
-                    *chosen = Some(command);
-                    ui.close();
-                }
-            }
-            Entry::Sep => {
-                ui.separator();
-            }
-            Entry::Sub { label, entries } => {
-                ui.menu_button(*label, |ui| show_entries(ui, entries, chosen, shortcut));
+        if e.separator {
+            ui.separator();
+        } else if !e.children.is_empty() {
+            ui.scope(|ui| {
+                ui.spacing_mut().button_padding = vec2(26.0, 3.0);
+                ui.set_min_width(width);
+                let label = accel::job(&e.label, e.accel, egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label), Color32::PLACEHOLDER);
+                let r = ui.menu_button(label, |ui| show_entries(ui, &e.children, chosen, shortcut)).response;
+                let (c, x) = (r.rect.center().y, r.rect.left() + width - 14.0);
+                let ink = solidcraft_theme::Tokens::get().form_dim;
+                ui.painter().line(vec![pos2(x - 3.0, c - 4.0), pos2(x + 1.0, c), pos2(x - 3.0, c + 4.0)], Stroke::new(1.2, ink));
+            });
+        } else if let Some(c) = &e.command {
+            if soon::menu_row(ui, width, e.attr("icon"), &e.label, e.accel, shortcut(c, e.attr("path")).as_deref(), built(c)).clicked() {
+                *chosen = Some(c.clone());
+                ui.close();
             }
         }
     }
@@ -510,14 +490,17 @@ impl eframe::App for Shell {
         self.handle_keys(&ctx);
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        if self.show_projects {
-            egui::Panel::left("projects").default_size(240.0).resizable(true).show(ui, |ui| self.projects(ui));
+        if self.exit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        if self.show_properties {
-            egui::Panel::right("properties").default_size(280.0).resizable(true).show(ui, |ui| self.properties(ui));
+        if self.dock_has(0) {
+            egui::Panel::left("dock_left").default_size(240.0).resizable(true).show(ui, |ui| self.dock(ui, 0));
         }
-        if self.show_messages {
-            egui::Panel::bottom("messages").default_size(120.0).resizable(true).show(ui, |ui| self.messages_panel(ui));
+        if self.dock_has(1) {
+            egui::Panel::right("dock_right").default_size(280.0).resizable(true).show(ui, |ui| self.dock(ui, 1));
+        }
+        if self.dock_has(2) {
+            egui::Panel::bottom("dock_bottom").default_size(140.0).resizable(true).show(ui, |ui| self.dock(ui, 2));
         }
         egui::Panel::top("doc_tabs").show(ui, |ui| self.doc_tabs(ui));
         if self.kind() == DocKind::Pcb {

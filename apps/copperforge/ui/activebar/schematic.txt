@@ -1,0 +1,74 @@
+# Altium Designer (AD24/AD25) Schematic Editor Active Bar groups, per public Altium documentation and product knowledge.
+Filter and Selection
+  Filter and Selection                          sch.select.filter icon=select
+  Lasso Select                                  sch.select.lasso icon=select
+  Rectangle Select                              sch.select.rectangle icon=select
+  Select Connected                              sch.select.connection icon=select
+  Select All                                    sch.select.all icon=select
+Move
+  Move                                          sch.move.move icon=move
+  Drag                                          sch.move.drag icon=move
+  Move Selection                                sch.move.selection icon=move
+  Rotate Selection                              edit.rotate icon=move
+  Mirror Horizontally                           edit.mirror_x icon=move
+  Mirror Vertically                             edit.mirror_y icon=move
+Align
+  Align Left                                    sch.align.left icon=align
+  Align Right                                   sch.align.right icon=align
+  Align Horizontal Centers                      sch.align.horizontal_centers icon=align
+  Distribute Horizontally                       sch.align.distribute_horizontally icon=align
+  Align Top                                     sch.align.top icon=align
+  Align Bottom                                  sch.align.bottom icon=align
+  Align Vertical Centers                        sch.align.vertical_centers icon=align
+  Distribute Vertically                         sch.align.distribute_vertically icon=align
+  Align To Grid                                 sch.align.to_grid icon=align
+Wire
+  Wire                                          sch.place.wire icon=wire
+  Bus                                           sch.place.bus icon=bus
+  Signal Harness                                sch.place.signal_harness icon=bus
+  Bus Entry                                     sch.place.bus_entry icon=bus
+  Manual Junction                               sch.place.manual_junction icon=wire
+Net Label
+  Net Label                                     sch.place.net_label icon=net
+  Port                                          sch.place.port icon=port
+  Off Sheet Connector                           sch.place.off_sheet_connector icon=port
+Power
+  Power Port                                    sch.place.power_port icon=power
+  GND Power Port                                sch.place.power.gnd icon=power
+  VCC Power Port                                sch.place.power.vcc icon=power
+  +12 Power Port                                sch.place.power.plus_12 icon=power
+  +5 Power Port                                 sch.place.power.plus_5 icon=power
+  +3.3 Power Port                               sch.place.power.plus_3v3 icon=power
+  -5 Power Port                                 sch.place.power.minus_5 icon=power
+  Arrow Power Port                              sch.place.power.arrow icon=power
+  Bar Power Port                                sch.place.power.bar icon=power
+  Wave Power Port                               sch.place.power.wave icon=power
+  Circle Power Port                             sch.place.power.circle icon=power
+  Signal Ground Power Port                      sch.place.power.signal_ground icon=power
+  Earth Power Port                              sch.place.power.earth icon=power
+Component
+  Part...                                       sch.place.part icon=part
+  Sheet Symbol                                  sch.place.sheet_symbol icon=sheet
+  Sheet Entry                                   sch.place.sheet_entry icon=sheet
+  Device Sheet Symbol                           sch.place.device_sheet_symbol icon=sheet
+  Add Sheet From File...                        sch.place.add_sheet_from_file icon=sheet
+Directives
+  No ERC                                        sch.place.directives.no_erc icon=net
+  Parameter Set                                 sch.place.directives.parameter_set icon=net
+  Differential Pair                             sch.place.directives.differential_pair icon=net
+  Blanket                                       sch.place.directives.blanket icon=net
+  Compile Mask                                  sch.place.directives.compile_mask icon=net
+  Generic No ERC                                sch.place.directives.generic_no_erc icon=net
+Drawing Tools
+  Line                                          sch.place.drawing_tools.line icon=text
+  Arc                                           sch.place.drawing_tools.arc icon=text
+  Full Circle                                   sch.place.drawing_tools.full_circle icon=text
+  Ellipse                                       sch.place.drawing_tools.ellipse icon=text
+  Rectangle                                     sch.place.drawing_tools.rectangle icon=text
+  Rounded Rectangle                             sch.place.drawing_tools.rounded_rectangle icon=text
+  Polygon                                       sch.place.drawing_tools.polygon icon=text
+  Bezier                                        sch.place.drawing_tools.bezier icon=text
+Text
+  Text String                                   sch.place.text icon=text
+  Text Frame                                    sch.place.text_frame icon=text
+  Note                                          sch.place.note icon=text

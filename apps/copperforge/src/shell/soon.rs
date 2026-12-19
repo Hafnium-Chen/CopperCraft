@@ -1,0 +1,70 @@
+//! Built or soon: every command in the UI data is one or the other. A soon item is drawn greyed
+//! with a "Soon" pill and, when invoked, says so in Messages instead of doing nothing.
+
+use egui::{Align2, Color32, FontId, Rect, Response, Sense, Ui, vec2};
+use solidcraft_theme::Tokens;
+
+/// Commands the shell carries out today. Add an id here when its handler lands in `dispatch`.
+pub const BUILT: &[&str] = &[
+    "view.toggle_units",
+    "view.fit_document",
+    "view.zoom_fit",
+    "view.zoom_in",
+    "view.zoom_out",
+    "pcb.layer.next_signal",
+    "view.panel.projects",
+    "view.panel.properties",
+    "view.panel.messages",
+    "app.exit",
+    "app.cancel",
+    "window.next_document",
+    "window.previous_document",
+];
+
+pub fn is_built(command: &str) -> bool {
+    BUILT.contains(&command)
+}
+
+/// A small "Soon" pill ending at `right`, vertically centred on `cy`; returns its width.
+pub fn pill(ui: &Ui, right: f32, cy: f32) -> f32 {
+    let t = Tokens::get();
+    let font = FontId::proportional((t.font_small - 1.0).max(9.0));
+    let galley = ui.painter().layout_no_wrap("Soon".into(), font, t.accent);
+    let size = galley.size() + vec2(10.0, 2.0);
+    let r = Rect::from_min_size(egui::pos2(right - size.x, cy - size.y / 2.0), size);
+    ui.painter().rect_filled(r, size.y / 2.0, t.accent_soft);
+    ui.painter().galley(r.center() - galley.size() / 2.0, galley, t.accent);
+    size.x
+}
+
+/// One menu row: optional icon, label, shortcut, and a Soon pill when the command is not built.
+/// The width a [`menu_row`] needs, so a menu can size every row to its widest.
+pub fn row_width(ui: &Ui, label: &str, shortcut: Option<&str>, built: bool) -> f32 {
+    let font = FontId::proportional(Tokens::get().font_label);
+    let w = |s: &str| ui.painter().layout_no_wrap(s.into(), font.clone(), Color32::WHITE).size().x;
+    28.0 + w(label) + 24.0 + shortcut.map_or(0.0, |s| w(s) + 16.0) + if built { 0.0 } else { 44.0 } + 8.0
+}
+
+pub fn menu_row(ui: &mut Ui, width: f32, icon: Option<&str>, label: &str, accel: Option<usize>, shortcut: Option<&str>, built: bool) -> Response {
+    let t = Tokens::get();
+    let font = FontId::proportional(t.font_label);
+    let (r, resp) = ui.allocate_exact_size(vec2(width, 22.0), Sense::click());
+    let hovered = resp.hovered();
+    if hovered {
+        ui.painter().rect_filled(r.shrink2(vec2(2.0, 0.0)), t.radius_sm, ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    let ink = if built { t.form_ink } else { t.form_dim };
+    if let Some(name) = icon {
+        super::icons::paint(ui.painter(), Rect::from_center_size(egui::pos2(r.left() + 15.0, r.center().y), vec2(14.0, 14.0)), name, ink);
+    }
+    let galley = ui.painter().layout_job(super::accel::job(label, accel, font.clone(), ink));
+    ui.painter().galley(egui::pos2(r.left() + 28.0, r.center().y - galley.size().y / 2.0), galley, ink);
+    let mut right = r.right() - 8.0;
+    if !built {
+        right -= pill(ui, right, r.center().y) + 8.0;
+    }
+    if let Some(keys) = shortcut {
+        ui.painter().text(egui::pos2(right, r.center().y), Align2::RIGHT_CENTER, keys, font, t.form_dim);
+    }
+    if !built { resp.on_hover_text("Coming soon") } else { resp }
+}
