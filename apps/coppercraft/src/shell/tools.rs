@@ -260,11 +260,7 @@ impl Shell {
     /// (None for no net).
     fn board_snap(&self, raw: Point, tol: Coord) -> (Point, Option<Option<String>>) {
         let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return (snap(raw, super::prefs::board_grid()), None) };
-        let near = view::anchors(b).into_iter().filter(|(c, half, _)| raw.distance(*c) <= (*half).max(tol) as f64).min_by_key(|(c, _, _)| raw.distance(*c) as i64);
-        match near {
-            Some((c, _, net)) => (c, Some(net.and_then(|n| b.net_name(n)).map(str::to_string))),
-            None => (snap(raw, super::prefs::board_grid()), None),
-        }
+        board_snap(b, raw, tol, super::prefs::board_grid())
     }
 
     /// Where the active tool would put something for a raw cursor point.
@@ -319,14 +315,12 @@ impl Shell {
                 }
             }
             Tool::Route { .. } => {
-                let (mut snapped, mut copper) = self.board_snap(raw, tol);
-                // A start just off copper takes the nearest pad, via or track end within three
-                // grid steps; with none, the route starts a free track on no net.
+                let (snapped, copper) = match self.board_index().and_then(|i| self.session.project.boards.get(i)) {
+                    Some(b) if self.live.is_none() => route_start(b, raw, tol, super::prefs::board_grid()),
+                    _ => self.board_snap(raw, tol),
+                };
                 if copper.is_none() && self.live.is_none() {
-                    (snapped, copper) = self.board_snap(raw, tol.max(3 * super::prefs::board_grid()));
-                    if copper.is_none() {
-                        self.messages.push("No copper here: starting a free track on no net (start on a pad, via or track end to route a net)".into());
-                    }
+                    self.messages.push("No copper here: starting a free track on no net (start on a pad, via or track end to route a net)".into());
                 }
                 self.live_click(if copper.is_some() { snapped } else { at }, copper);
             }
@@ -584,7 +578,7 @@ impl Shell {
             Tool::Power { net } => {
                 let ground = net.to_uppercase().contains("GND");
                 let style = if ground { sch::PowerStyle::PowerGround } else { sch::PowerStyle::Bar };
-                view::power_port(p, xf, &sch::PowerPort { at, net: net.clone(), style, angle: if ground { 270.0 } else { 90.0 }, show_net: true });
+                view::power_port(p, xf, &sch::PowerPort { at, net: net.clone(), style, angle: if ground { 270.0 } else { 90.0 }, show_net: true, label: Default::default() });
             }
             Tool::Label { text } => {
                 cross(navy);
@@ -814,9 +808,41 @@ impl Shell {
     }
 }
 
+/// The pad, via or track end under `raw` (within `tol` or the pad's half size), or the grid point.
+/// The inner option is the copper's net.
+fn board_snap(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord) -> (Point, Option<Option<String>>) {
+    let near = view::anchors(b).into_iter().filter(|(c, half, _)| raw.distance(*c) <= (*half).max(tol) as f64).min_by_key(|(c, _, _)| raw.distance(*c) as i64);
+    match near {
+        Some((c, _, net)) => (c, Some(net.and_then(|n| b.net_name(n)).map(str::to_string))),
+        None => (snap(raw, grid), None),
+    }
+}
+
+/// Where a route starts: on copper under the cursor, else on the nearest pad, via or track end
+/// within three grid steps; with none, a free track on no net starts at the grid point.
+fn route_start(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord) -> (Point, Option<Option<String>>) {
+    match board_snap(b, raw, tol, grid) {
+        (_, None) => board_snap(b, raw, tol.max(3 * grid), grid),
+        hit => hit,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_route_started_near_copper_snaps_to_it() {
+        let mut b = pcb::Board { nets: vec![pcb::Net { name: "GND".into() }], ..Default::default() };
+        let via = pcb::Via { at: pt(0, 0), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1) };
+        b.items.push(pcb::Item { id: cf_model::Id(1), origin: None, net: Some(pcb::NetId(0)), kind: pcb::Kind::Via(via) });
+        // Two grid steps off the via: past the pick tolerance, but it still starts on GND.
+        let near = pt(2 * BOARD_GRID, 0);
+        assert_eq!(board_snap(&b, near, 100_000, BOARD_GRID).1, None);
+        assert_eq!(route_start(&b, near, 100_000, BOARD_GRID), (pt(0, 0), Some(Some("GND".into()))));
+        // Far from any copper it is a free track at the grid point.
+        assert_eq!(route_start(&b, pt(5_000_000, 260_000), 100_000, BOARD_GRID), (pt(5_000_000, 250_000), None));
+    }
 
     #[test]
     fn snaps_to_grid() {
