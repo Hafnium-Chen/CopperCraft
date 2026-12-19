@@ -157,12 +157,14 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
         Some(h) if flag(h, "USECUSTOMSHEET") => pt(c(h, "CUSTOMX"), c(h, "CUSTOMY")),
         Some(h) => {
             let (w, ht) = SHEETS.get(int(h, "SHEETSTYLE") as usize).copied().unwrap_or(SHEETS[0]);
+            // WORKSPACEORIENTATION=1 turns the standard sheet to portrait.
+            let (w, ht) = if int(h, "WORKSPACEORIENTATION") == 1 { (ht, w) } else { (w, ht) };
             pt(mil(w as f64 * 10.0), mil(ht as f64 * 10.0))
         }
         None => pt(mil(11_500.0), mil(7_600.0)),
     };
     let name = file.trim_end_matches(".SchDoc").trim_end_matches(".schdoc").to_string();
-    let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![] };
+    let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![], template: String::new() };
     let mut skipped = 0;
     for (i, r) in objs.iter().enumerate() {
         // Children are read with their parents.
@@ -259,30 +261,24 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
 
 /// The harness connectors (215, with entries 216 and a type name 217 below them) and signal
 /// harnesses (218, with an optional name in a 217 below) among `objs`, as (record index, item,
-/// and for connectors the harness type with its signals).
+/// and for connectors the harness type with its signals). An entry or type with no OWNERINDEX
+/// belongs to record 0 (Altium leaves out zero values).
 fn harnesses(objs: &[Record]) -> Vec<(usize, Kind, Option<(String, Vec<String>)>)> {
-    let kids = |i: usize, t: T| objs.iter().filter(move |r| r.owner_index() == Some(i) && r.kind() == Some(t));
+    let kids = |i: usize, t: T| objs.iter().filter(move |r| r.owner_index().unwrap_or(0) == i && r.kind() == Some(t));
     let mut out = vec![];
     for (i, r) in objs.iter().enumerate() {
         match r.kind() {
             Some(T::HarnessConnector) => {
-                let raw: Vec<(&Record, Side)> = kids(i, T::HarnessEntry).map(|e| (e, [Side::Left, Side::Right, Side::Top, Side::Bottom][int(e, "SIDE").clamp(0, 3) as usize])).collect();
-                // Entries sit on one edge; the harness leaves from the opposite one.
-                let entry_side = raw.first().map(|e| e.1).unwrap_or(Side::Left);
-                let exit = match entry_side {
-                    Side::Left => Side::Right,
-                    Side::Right => Side::Left,
-                    Side::Top => Side::Bottom,
-                    Side::Bottom => Side::Top,
-                };
-                let entries: Vec<HarnessEntry> = raw
-                    .iter()
-                    .map(|(e, _)| HarnessEntry { name: text(e, "NAME"), offset: mil(int(e, "DISTANCEFROMTOP") as f64 * 100.0) + int(e, "DISTANCEFROMTOP_FRAC1") * 254 / 100 })
+                // HARNESSCONNECTORSIDE is the edge the harness leaves from; entries sit on the opposite one.
+                let side = [Side::Left, Side::Right, Side::Top, Side::Bottom][int(r, "HARNESSCONNECTORSIDE").clamp(0, 3) as usize];
+                // Entry offsets count in 100 mil steps plus a millionth-step fraction.
+                let entries: Vec<HarnessEntry> = kids(i, T::HarnessEntry)
+                    .map(|e| HarnessEntry { name: text(e, "NAME"), offset: mil(int(e, "DISTANCEFROMTOP") as f64 * 100.0) + int(e, "DISTANCEFROMTOP_FRAC1") * 254 / 100 })
                     .collect();
                 let type_name = kids(i, T::HarnessType).map(|k| text(k, "TEXT")).next().unwrap_or_default();
                 let signals = entries.iter().map(|e| e.name.clone()).collect();
                 let size = pt(c(r, "XSIZE"), c(r, "YSIZE"));
-                out.push((i, Kind::HarnessConnector(HarnessConnector { at: at(r), size, type_name: type_name.clone(), side: exit, entries }), Some((type_name, signals))));
+                out.push((i, Kind::HarnessConnector(HarnessConnector { at: at(r), size, type_name: type_name.clone(), side, entries }), Some((type_name, signals))));
             }
             Some(T::SignalHarness) => {
                 let name = kids(i, T::HarnessType).map(|k| text(k, "TEXT")).next().unwrap_or_default();
@@ -306,10 +302,11 @@ mod tests {
     #[test]
     fn harness_records_become_connectors_and_signal_harnesses() {
         let objs = vec![
-            rec("|RECORD=215|LOCATION.X=100|LOCATION.Y=200|XSIZE=60|YSIZE=40|"),
-            rec("|RECORD=216|OWNERINDEX=0|NAME=SCK|SIDE=0|DISTANCEFROMTOP=1|"),
-            rec("|RECORD=216|OWNERINDEX=0|NAME=MOSI|SIDE=0|DISTANCEFROMTOP=2|"),
-            rec("|RECORD=217|OWNERINDEX=0|TEXT=SPI|"),
+            // Field case and the missing OWNERINDEX=0 as Altium writes them in /Additional.
+            rec("|RECORD=215|Location.X=100|Location.Y=200|XSize=60|YSize=40|PrimaryConnectionPosition=20|HarnessConnectorSide=1|"),
+            rec("|RECORD=216|OwnerIndexAdditionalList=T|DistanceFromTop=1|Name=SCK|"),
+            rec("|RECORD=216|OwnerIndexAdditionalList=T|DistanceFromTop=1|DistanceFromTop_Frac1=500000|Name=MOSI|"),
+            rec("|RECORD=217|OwnerIndexAdditionalList=T|Location.X=100|Location.Y=200|Text=SPI|"),
             rec("|RECORD=218|LOCATIONCOUNT=2|X1=160|Y1=180|X2=220|Y2=180|"),
             rec("|RECORD=217|OWNERINDEX=4|TEXT=SPI0|"),
         ];
@@ -320,7 +317,7 @@ mod tests {
         // Altium counts coordinates in 10 mil units.
         assert_eq!(c.at, pt(mil(1000.0), mil(2000.0)));
         assert_eq!(c.size, pt(mil(600.0), mil(400.0)));
-        assert_eq!((c.entries[1].name.as_str(), c.entries[1].offset), ("MOSI", mil(200.0)));
+        assert_eq!((c.entries[1].name.as_str(), c.entries[1].offset), ("MOSI", mil(150.0)));
         assert_eq!(h[0].2, Some(("SPI".to_string(), vec!["SCK".to_string(), "MOSI".to_string()])));
         let Kind::SignalHarness { points, name } = &h[1].1 else { panic!("harness") };
         assert_eq!((points.len(), name.as_str()), (2, "SPI0"));
