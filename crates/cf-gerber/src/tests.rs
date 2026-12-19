@@ -394,3 +394,20 @@ fn free_text_reaches_silk_and_copper() {
     assert!(parse(&f["demo-B_Silkscreen.gbr"]).ev.len() > 5);
     assert!(parse(&f["demo-F_Cu.gbr"]).ev.len() > 3 && f["demo-F_Cu.gbr"].contains("NonConductor"));
 }
+
+#[test]
+fn silk_over_a_pad_is_cleared_and_warned_about() {
+    let mut b = board();
+    let silk = |y: f64| item(Kind::Track { layer: Layer::TopOverlay, a: pt(mm(-2.0), mm(y)), b: pt(mm(2.0), mm(y)), width: mm(0.15) });
+    let p = Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror: false };
+    b.components = vec![comp("R9", p, vec![pad("1", pt(0, 0), Layer::Copper(0), PadShape::Rect, pt(mm(1.0), mm(1.0)), None), silk(0.0)])];
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(f["demo-F_Silkscreen.gbr"].contains("%LPC*%"));
+    let w = silk_warnings(&b, &Options::default());
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].contains("top"), "{w:?}");
+    // Silk well clear of the pad is left alone.
+    b.components[0].footprint.items[1] = silk(2.0);
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(!f["demo-F_Silkscreen.gbr"].contains("%LPC*%") && silk_warnings(&b, &Options::default()).is_empty());
+}

@@ -128,6 +128,7 @@ impl Shell {
             "view.panel.output_jobs" => self.pn_outjobs(ui),
             "view.panel.explorer" => self.pn_explorer(ui),
             "view.panel.storage_manager" => self.pn_storage(ui),
+            "view.panel.differences" => self.compare_panel(ui),
             _ => {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -219,7 +220,7 @@ impl Shell {
 
     /// A length in the current units.
     fn pn_len(&self, c: Coord) -> String {
-        if self.units_mm { format!("{:.3}mm", c as f64 / 1e6) } else { format!("{:.1}mil", c as f64 / view::NM_PER_MIL as f64) }
+        len_text(c, self.units_mm)
     }
 
     /// A typed length: a bare number is in the current units.
@@ -275,4 +276,29 @@ fn heading(ui: &mut Ui, title: &str, count: Option<usize>) {
             ui.weak(format!("({n})"));
         }
     });
+}
+
+/// A length as a plain number in mm or mil, rounded to the grid's precision (1 um, 0.01 mil) with
+/// trailing zeros trimmed: 150000 nm is "0.15" in mm. Used by every panel and the rules editor.
+pub(in crate::shell) fn len_number(nm: Coord, mm: bool) -> String {
+    let s = if mm { format!("{:.3}", nm as f64 / 1e6) } else { format!("{:.2}", nm as f64 / view::NM_PER_MIL as f64) };
+    let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.') } else { &s };
+    if s == "-0" { "0".into() } else { s.to_string() }
+}
+
+/// A length with its unit: "0.15mm" or "5.91mil".
+pub(in crate::shell) fn len_text(nm: Coord, mm: bool) -> String {
+    format!("{}{}", len_number(nm, mm), if mm { "mm" } else { "mil" })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn lengths_are_rounded_and_trimmed() {
+        assert_eq!(super::len_text(150_000, true), "0.15mm");
+        assert_eq!(super::len_text(150_000, false), "5.91mil");
+        assert_eq!(super::len_text(254_000, false), "10mil");
+        assert_eq!(super::len_text(-1, true), "0mm");
+        assert_eq!(super::len_number(2_540_000, true), "2.54");
+    }
 }

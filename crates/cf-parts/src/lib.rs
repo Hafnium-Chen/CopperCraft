@@ -14,6 +14,7 @@ use std::path::Path;
 pub mod generate;
 pub mod make;
 pub mod mpn;
+pub mod tidy;
 pub mod packages;
 pub mod devices;
 pub mod trust;
@@ -264,7 +265,10 @@ fn two_pin_symbol(shapes: Vec<Shape>, names: [&str; 2], numbers: [&str; 2], half
 /// SOT-23/SOIC/TSSOP, headers, connectors, a switch, a crystal and a USB-C receptacle. All are
 /// generated from parameters in [`mod@generate`].
 pub fn builtin() -> Vec<Part> {
-    generate::all().into_iter().map(trust::annotate).collect()
+    generate::all().into_iter().map(trust::annotate).map(|mut p| {
+        tidy::finish_footprint(&mut p.footprint);
+        p
+    }).collect()
 }
 
 #[cfg(test)]

@@ -71,6 +71,10 @@ mod side;
 mod place;
 mod pour;
 mod recover;
+mod history;
+mod save_as;
+mod pcb_route;
+mod sch_route;
 mod rules;
 mod sheets;
 mod stackup;
@@ -94,9 +98,12 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(net::all());
     v.extend(side::all());
     v.extend(rules::all());
+    v.extend(pcb_route::all());
     v.extend(pour::all());
     v.extend(vcs::all());
     v.extend(recover::all());
+    v.extend(history::all());
+    v.extend(save_as::all());
     v.extend(sheets::all());
     v.extend(stackup::all());
     v
@@ -161,10 +168,16 @@ cmd!(PROJECT_SUMMARY, "project.summary", "Summary", "Counts of everything in the
 
 // ---- edit
 
-cmd!(EDIT_UNDO, "edit.undo", "Undo", "Undo the last change.", edits: false, example: json!({}),
-    run: |s, _| Ok(json!({"undone": s.undo()})));
-cmd!(EDIT_REDO, "edit.redo", "Redo", "Redo the last undone change.", edits: false, example: json!({}),
-    run: |s, _| Ok(json!({"redone": s.redo()})));
+cmd!(EDIT_UNDO, "edit.undo", "Undo", "Undo the last change, or the last `steps` changes (edit.history lists them).", edits: false, example: json!({}),
+    run: |s, v| {
+        let n = history::steps("edit.undo", v, s.history().0.len())?;
+        Ok(json!({"undone": (0..n).filter_map(|_| s.undo()).collect::<Vec<_>>()}))
+    });
+cmd!(EDIT_REDO, "edit.redo", "Redo", "Redo the last undone change, or the next `steps` of them.", edits: false, example: json!({}),
+    run: |s, v| {
+        let n = history::steps("edit.redo", v, s.history().1.len())?;
+        Ok(json!({"redone": (0..n).filter_map(|_| s.redo()).collect::<Vec<_>>()}))
+    });
 
 cmd!(EDIT_SELECT, "edit.select", "Select", "Replace the selection (empty clears it).", edits: false,
     example: json!({"items": [{"in": "sheet", "sheet": 0, "id": 12}]}),

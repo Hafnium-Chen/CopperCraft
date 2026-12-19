@@ -76,6 +76,9 @@ pub(crate) fn walkaround(f: &Field, s: Point, e: Point, corner: Corner) -> Found
     walkaround_with(f, s, e, corner, HEAD)
 }
 
+
+/// A* queue entry: (estimate, cost so far, node, previous node, round).
+type Entry = (i64, i64, usize, usize, usize);
 pub(crate) fn walkaround_with(f: &Field, s: Point, e: Point, corner: Corner, budget: Budget) -> Found {
     if !f.hits(e, e).is_empty() {
         // The cursor is on an obstacle: go as far as we can towards it.
@@ -91,7 +94,7 @@ pub(crate) fn walkaround_with(f: &Field, s: Point, e: Point, corner: Corner, bud
         let mut came: Vec<Option<(usize, usize)>> = vec![None; n];
         let mut g = vec![i64::MAX; n];
         let mut closed = vec![false; n];
-        let mut heap: BinaryHeap<Reverse<(i64, i64, usize, usize, usize)>> = BinaryHeap::new();
+        let mut heap: BinaryHeap<Reverse<Entry>> = BinaryHeap::new();
         g[0] = 0;
         closed[0] = true;
         let mut found: Vec<Key> = vec![];
@@ -297,7 +300,7 @@ pub(crate) fn fillet(f: &Field, p: &[Point], radius: Coord) -> Vec<Piece> {
         let half = (turn / 2.0).tan();
         let room = (c.distance(a).min(c.distance(b)) / 2.0).min(c.distance(from));
         let mut t = radius as f64 * half;
-        if turn < 1e-3 || turn > 3.0 || t < 1.0 {
+        if !(1e-3..=3.0).contains(&turn) || t < 1.0 {
             continue;
         }
         t = t.min(room);

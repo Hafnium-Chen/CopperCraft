@@ -16,6 +16,7 @@ File
   Open...                                       app.open
   Open Project...                               app.open_project
   Open Project Group...                         app.open_project_group
+  Home                                          app.home
   ---
   Close                                         app.close
   Close Project                                 app.close_project
@@ -59,6 +60,7 @@ File
 Edit
   Undo                                          edit.undo
   Redo                                          edit.redo
+  Undo History...                               edit.undo_history
   ---
   Cut                                           edit.cut
   Copy                                          edit.copy

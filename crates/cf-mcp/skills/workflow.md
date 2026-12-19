@@ -42,6 +42,10 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    A part with no schematic symbol (a mounting hole, a test point) goes straight on the board with
    `pcb.place.footprint {"board": 0, "part": "RES-0603", "at": ["10mm", "5mm"]}`; note that
    `pcb.update_from_schematic` removes footprints the schematic does not have.
+   Change a placed part with `pcb.component.set {"designator": "R1", "new_designator": "R10", "comment": "1k",
+   "footprint": "RES-0805", "layer": "bottom", "rotation": 90, "x": "13mm", "y": "10mm", "locked": true}`;
+   only the fields you give change. A new designator is also given to the schematic part, and a new
+   footprint keeps the nets of pads with the same name.
    A board that is not a rectangle: `pcb.outline.polygon {"board": 0, "points": [[0, 0], ["40mm", 0], ["40mm", "30mm"], [0, "30mm"]], "corner_radius": "2mm"}`.
    Mounting holes are board items, not parts: `pcb.place.hole {"board": 0, "at": ["3.5mm", "3.5mm"], "diameter": "3.2mm"}`
    (non-plated, in the NPTH drill file; `"plated": true, "net": "GND"` for a grounded one).
@@ -50,9 +54,16 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    Move a designator off a pad or another label: `pcb.text.move {"board": 0, "designator": "J1", "at": ["11.5mm", "5mm"]}`.
    `pcb.place.fill` draws a copper rectangle; `pcb.place.keepout {"board": 0, "a": .., "b": ..}` marks an area copper must
    stay out of (checked by design.check).
-9. **Route.** `pcb.route {"from": "J1.1", "to": "R1.1", "width": "0.4mm"}` routes pad to pad on one layer, with one
-   45 degree bend, through any `through` points. For layer changes place a `pcb.place.via` and draw
-   `pcb.place.line` segments on each layer (`layer` 0 is top, the last is bottom) with the net named.
+9. **Route.** `pcb.route {"from": "J1.1", "to": "R1.1"}` routes pad to pad on one layer with 45 degree corners,
+   going around other copper at the clearance rules, through any `through` points. `width` defaults to the Width
+   rule's preferred width (give `"width": "0.4mm"` for power). `"mode": "shove"` pushes other nets' tracks and vias
+   aside instead (pads and the board edge never move; the result lists them in `moved`). If it cannot get there it
+   refuses, naming what is in the way: add a `through` point, try another `layer`, or shove.
+   To change layer, use `pcb.route.interactive {"from": "J1.1", "to_points": [["12mm", "8mm"], "via", "R1.1"]}`:
+   it goes to each point or pad in turn, and `"via"` drops a via and carries on one layer down (`"via:top"` for a
+   given layer). `mode` is walkaround, shove, stop or ignore; `corner` is "45", "90", "arc45" or "any";
+   `"partial": true` keeps the route up to where it got stuck (see `reached` and `blocked`). Every committed route
+   leaves no clearance violations, and corners that are not needed are removed.
    A track or via on the wrong net (or on none) moves with `pcb.set_net {"board": 0, "items": [{"in": "board", "board": 0, "id": 12}], "net": "GND"}`
    (`"net": null` for no net); footprint pads take their nets from the schematic instead.
    **Ground pour (optional).** `pcb.pour.add {"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]}`
@@ -137,6 +148,7 @@ Then save and make fab files:
 ## Hierarchy, buses and sheet properties
 
 - `sch.sheet.add {name, size: "A4", title, rev, drawn_by, date, company}` makes a sheet with its title block; `sch.sheet.set` edits them later.
+- Documents: `pcb.board.set {board, name}` renames a board; `sch.sheet.remove {sheet}` and `pcb.board.remove {board}` take a sheet or board (index or name) out of the project.
 - Multi-sheet designs: put a `sch.place.port {sheet, at, name, io}` on the child sheet for each signal that leaves it, wire the port, then `sch.place.sheet_symbol {sheet, at, child_sheet}` on the parent. The symbol gets one entry per port; wire the entries on the parent. Entries join the child's port of the same name. `sch.place.sheet_entry` adds one by hand.
 - Net names, strongest first: net label, power port, port, sheet entry. The fallback is `Net<Designator>_<pin>`. Two different labels on one net is reported as an ERC warning.
 - `sch.set_net_scope {scope}`: Automatic (default: global without sheet symbols, hierarchical with them), Global (labels and ports join by name on every sheet) or Hierarchical (labels stay on their sheet). Power ports are always global.
@@ -151,5 +163,6 @@ Then save and make fab files:
 - `library.footprints` lists generators (soic, tssop, sot23, chip, pin_header, jst_ph, qfn, dfn, qfp) and their params.
 - `library.import_pins {csv}` parses a pasted datasheet pin table (`number,name[,type]`, comma/tab/semicolon) and shows the guessed types.
 - `library.create_part {mpn, manufacturer, description, prefix, pins | pins_csv, footprint}` where footprint is `{"generator":"soic","pins":8,...}` or an existing part id. Pin types: in, out, bidir, power_in, power_out, passive, nc. Pin count must match the pads or it refuses and says which numbers differ. Exposed-pad packages get an `EP` pin added.
+- Trust: parts are `verified` (checked against the manufacturer datasheet), `reference-checked` (footprint compared with KiCad's library only) or unverified. Placed parts carry a `Verified` parameter (`yes`, `reference-checked`, `no`) that shows in the BOM; `design.check` warns (`unverified_parts`) but does not block. After reading the datasheet, `library.verify {part, by, notes, datasheet, datasheet_rev}` records it on a project part (refused without a datasheet URL; built-in parts are fixed, so create a copy first); `library.unverify {part}` removes it. Never verify from memory. Parts also carry `model3d`, a KiCad 3D model path under `${KICAD10_3DMODEL_DIR}`.
 - Footprints are generated at IPC nominal and unverified: check against the datasheet.
 - Route `sch.connect` to a stub point or use power ports; a pin-to-pin L route can pass through a neighbouring pin end and short it. Check `netlist`.

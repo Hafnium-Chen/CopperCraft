@@ -5,12 +5,14 @@ mod collect;
 mod drill;
 pub mod font;
 mod gbr;
+mod silkclip;
 #[cfg(test)]
 mod tests;
 
 use cf_geom::{Coord, mm};
 use cf_model::pcb::Board;
 use gbr::{Attr, Gerber, Prim};
+pub use silkclip::silk_warnings;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
@@ -93,7 +95,10 @@ pub fn render(board: &Board, opts: &Options) -> Vec<(String, String)> {
     for s in 0..2 {
         push(&mut files, format!("{stem}-{}_Mask.gbr", sides[s]), &c.mask[s], format!("Soldermask,{}", words[s]), "Negative");
         push(&mut files, format!("{stem}-{}_Paste.gbr", sides[s]), &c.paste[s], format!("Paste,{}", words[s]), "Positive");
-        push(&mut files, format!("{stem}-{}_Silkscreen.gbr", sides[s]), &c.silk[s], format!("Legend,{}", words[s]), "Positive");
+        // Silk is clipped off the mask openings, as a fab would do (silk_warnings says where).
+        let function = format!("Legend,{}", words[s]);
+        let text = silkclip::clipped_file(&c.silk[s], &c.mask[s], &[format!("FileFunction,{function}"), "FilePolarity,Positive".into()]);
+        files.push((format!("{stem}-{}_Silkscreen.gbr", sides[s]), text, function, "Positive".into()));
     }
     push(&mut files, format!("{stem}-Edge_Cuts.gbr"), &c.edge, "Profile,NP".into(), "Positive");
 

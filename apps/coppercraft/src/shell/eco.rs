@@ -86,7 +86,7 @@ impl Shell {
         }
         let (mut open, mut validate, mut execute, mut close) = (true, false, false, false);
         let e = &self.eco;
-        egui::Window::new("Engineering Change Order").id(egui::Id::unique("eco")).open(&mut open).collapsible(false).default_size([640.0, 420.0]).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        egui::Window::new("Engineering Change Order").id(egui::Id::unique("eco")).open(&mut open).collapsible(false).fade_in(false).min_width(620.0).default_size([680.0, 420.0]).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             ui.label(RichText::new("Modifications").strong());
             egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
                 egui::Grid::new("eco_grid").striped(true).num_columns(5).min_col_width(60.0).show(ui, |ui| {
@@ -125,24 +125,32 @@ impl Shell {
             });
         });
         if validate {
-            let board = self.eco.board;
-            match preview(&self.session, board) {
-                Ok(c) => (self.eco.changes, self.eco.validated) = (c, true),
-                Err(err) => self.eco.error = Some(err),
-            }
+            self.eco_validate();
         }
         if execute {
-            let board = self.eco.board;
-            if self.engine("pcb.update_from_schematic", json!({"board": board})).is_some() {
-                self.eco.done = true;
-                if let Some(i) = self.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == board) {
-                    self.active = i;
-                    self.docs[i].fit = Some(Fit::Objects);
-                }
-            }
+            self.eco_execute();
         }
         if close || !open {
             self.eco.open = false;
+        }
+    }
+
+    pub(super) fn eco_validate(&mut self) {
+        let board = self.eco.board;
+        match preview(&self.session, board) {
+            Ok(c) => (self.eco.changes, self.eco.validated) = (c, true),
+            Err(err) => self.eco.error = Some(err),
+        }
+    }
+
+    pub(super) fn eco_execute(&mut self) {
+        let board = self.eco.board;
+        if self.engine("pcb.update_from_schematic", json!({"board": board})).is_some() {
+            self.eco.done = true;
+            if let Some(i) = self.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == board) {
+                self.active = i;
+                self.docs[i].fit = Some(Fit::Objects);
+            }
         }
     }
 }

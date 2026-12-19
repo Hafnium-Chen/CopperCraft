@@ -5,7 +5,7 @@ use crate::{id, origin};
 use cf_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRecord};
 use cf_model::geom::{Arc, Coord, Placement, Point, Polygon, pt};
 use cf_model::pcb::*;
-use cf_model::{Param, Project};
+use cf_model::{Id, Param, Project};
 
 fn nm(v: i32) -> Coord {
     ap::units_to_nm(v)
@@ -272,6 +272,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
             b.rules.push(r);
         }
     }
+    batch_drc(d, &mut b.rules);
 
     // Components and their frames.
     let comps = d.components();
@@ -445,12 +446,205 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         };
         put(&mut b, project, None, "Polygons6", i, netid, Kind::Pour(pour));
     }
+    bodies(project, d, &cx, &frames, &mut b, warnings);
+    planes(d, &cx, &mut b, project, warnings);
     b
+}
+
+/// Component bodies, with their embedded STEP models kept as they are (saved once each under
+/// `models/`, named by content) and the model's placement in the footprint frame.
+fn bodies(project: &mut Project, d: &PcbDoc, cx: &Ctx, frames: &[Frame], b: &mut Board, warnings: &mut Vec<String>) {
+    let models = d.models();
+    let mut ids: Vec<Option<Id>> = vec![None; models.len()];
+    let mut loose = 0;
+    for (i, bd) in d.bodies().iter().enumerate() {
+        let Some(c) = owner(bd.component(), frames.len()) else {
+            loose += 1;
+            continue;
+        };
+        let fr = &frames[c];
+        let props = bd.props();
+        let model = bd.model_id().and_then(|mid| models.iter().position(|m| m.id().is_some_and(|x| x.eq_ignore_ascii_case(&mid)))).and_then(|k| {
+            if ids[k].is_none() {
+                let step = d.model_step(k)?;
+                let existing = project.models.iter().find(|m| m.step == step).map(|m| m.id);
+                ids[k] = Some(existing.unwrap_or_else(|| {
+                    let mid = id(project);
+                    project.models.push(cf_model::Model { id: mid, name: models[k].name().unwrap_or_default(), step });
+                    mid
+                }));
+            }
+            ids[k]
+        });
+        let placement = model.map(|_| {
+            let (rx, ry, rz) = bd.model_rotation().unwrap_or_default();
+            let at = pt(len(props.get("MODEL.2D.X")).unwrap_or(0), len(props.get("MODEL.2D.Y")).unwrap_or(0));
+            ModelPlacement { offset: fr.p(at), angle: fr.angle(num(props.get("MODEL.2D.ROTATION"))), rotation: [rx, ry, rz], dz: len(props.get("MODEL.3D.DZ")).unwrap_or(0) }
+        });
+        let layer = cx.layer(bd.v7_layer().unwrap_or(bd.layer()));
+        let layer = if fr.pl.mirror { cx.flip(layer) } else { layer };
+        let keep = ["IDENTIFIER", "NAME", "MODEL.NAME", "MODEL.MODELTYPE", "BODYCOLOR3D", "BODYOPACITY3D", "MODEL.CYLINDER.RADIUS", "MODEL.CYLINDER.HEIGHT"];
+        let params = keep.iter().filter_map(|k| props.get(k).filter(|v| !v.is_empty()).map(|v| Param { name: (*k).into(), value: v })).collect();
+        b.components[c].footprint.bodies.push(Body {
+            model,
+            layer,
+            outline: ring(&bd.outline(false)).into_iter().map(|q| fr.p(q)).collect(),
+            standoff: bd.standoff_height().map(nm).unwrap_or(0),
+            height: bd.overall_height().map(nm).unwrap_or(0),
+            params,
+            placement,
+            origin: origin(cx.file, "ComponentBodies6", i),
+        });
+    }
+    if loose > 0 {
+        warnings.push(format!("{}: {loose} 3D bodies belong to no component and were skipped", cx.file));
+    }
+}
+
+/// A closed outline around a stroke from `a` to `b` of width `w` (round ends).
+/// Altium's batch DRC checks only the rule kinds in `RULESETTOCHECK` (Design Rule Checker
+/// Options6). Rules of a kind it leaves out keep guiding routing but get `DRCCHECK=FALSE`, so
+/// our DRC passes what Altium's passed. Indices are Altium's rule kind enumeration.
+fn batch_drc(d: &PcbDoc, rules: &mut [Rule]) {
+    const INDEX: &[(u32, RuleKind)] = &[
+        (0, RuleKind::Clearance),
+        (2, RuleKind::Width),
+        (11, RuleKind::RoutingVias),
+        (15, RuleKind::ShortCircuit),
+        (16, RuleKind::UnRoutedNet),
+        (19, RuleKind::MinimumAnnularRing),
+        (24, RuleKind::ComponentClearance),
+        (42, RuleKind::HoleSize),
+        (54, RuleKind::SilkToSolderMaskClearance),
+    ];
+    let Some(data) = d.compound.stream("/Design Rule Checker Options6/Data") else { return };
+    let text: String = data.iter().map(|&b| b as char).collect();
+    let Some(set) = text.split(['|', '\0']).find_map(|kv| kv.strip_prefix("RULESETTOCHECK=")) else { return };
+    let checked: Vec<u32> = set.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+    for r in rules.iter_mut() {
+        if INDEX.iter().any(|(i, k)| *k == r.kind() && !checked.contains(i)) {
+            r.set("DRCCHECK", "FALSE");
+        }
+    }
+}
+
+fn capsule(a: Point, b: Point, w: Coord) -> Polygon {
+    let r = w as f64 / 2.0;
+    let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    let base = dy.atan2(dx).to_degrees();
+    let mut outline = vec![];
+    for (c, from) in [(b, base - 90.0), (a, base + 90.0)] {
+        for k in 0..=8 {
+            let t = (from + 22.5 * k as f64).to_radians();
+            outline.push(pt(c.x + (r * t.cos()).round() as Coord, c.y + (r * t.sin()).round() as Coord));
+        }
+    }
+    Polygon { outline, holes: vec![] }
+}
+
+/// Internal planes as positive copper: a pour over the board on the plane's net, kept back
+/// from the edge by the plane's pullback, with PlaneClearance and PlaneConnect as its settings,
+/// and filled here. Lines drawn on a plane layer split it, so they become cutouts.
+fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, warnings: &mut Vec<String>) {
+    use cf_model::rules::board_wide;
+    let rec = d.board();
+    let key = |k: String| rec.and_then(|r| r.get(&k));
+    let rule_len = |kind: RuleKind, k: &str| board_wide(&b.rules, &kind).and_then(|r| r.length(k)).map(|l| l.0);
+    let connect = board_wide(&b.rules, &RuleKind::PlaneConnect).map(|r| match r.get("PLANECONNECTSTYLE").unwrap_or("Relief").to_ascii_lowercase().as_str() {
+        "direct" => PourConnect::Direct,
+        "noconnect" => PourConnect::None,
+        _ => PourConnect::Relief {
+            spokes: r.get("RELIEFENTRIES").and_then(|v| v.trim().parse().ok()).unwrap_or(4),
+            angle: 45.0,
+            width: r.length("RELIEFCONDUCTORWIDTH").map_or(254_000, |l| l.0),
+            air_gap: r.length("RELIEFAIRGAP").map_or(254_000, |l| l.0),
+        },
+    });
+    let clearance = rule_len(RuleKind::PlaneClearance, "CLEARANCE");
+    let mut made = vec![];
+    for l in d.copper_layers() {
+        let AL::Plane(k) = AL::from_id(l.id) else { continue };
+        let layer = cx.layer(AL::Plane(k));
+        let name = key(format!("PLANE{k}NETNAME")).or_else(|| key(format!("LAYER{}NETNAME", l.id))).filter(|n| !n.is_empty() && n != "(No Net)");
+        let netid = name.as_ref().and_then(|n| b.nets.iter().position(|x| &x.name == n)).map(|i| NetId(i as u32));
+        if netid.is_none() {
+            warnings.push(format!("{}: plane {} has no net, so it fills as unconnected copper (set the pour's net, then pcb.pour.repour)", cx.file, l.name));
+        }
+        let settings = PourSettings { clearance, edge_clearance: Some(len(key(format!("LAYER{}PULLBACKDISTANCE", l.id))).unwrap_or(508_000)), pads: connect, vias: connect, min_width: None };
+        made.push(add_plane(b, project, cx.file, layer, &l.name, netid, settings));
+    }
+    fill_planes(b, &made, cx.file, warnings);
+}
+
+/// The pour standing for plane `layer`; its split lines (strokes on the layer) become cutouts.
+fn add_plane(b: &mut Board, project: &mut Project, file: &str, layer: Layer, name: &str, netid: Option<NetId>, settings: PourSettings) -> Id {
+    let mut cuts = vec![];
+    b.items.retain(|it| match &it.kind {
+        Kind::Track { layer: x, a, b: e, width } if *x == layer => {
+            cuts.push((it.origin.clone(), capsule(*a, *e, *width)));
+            false
+        }
+        Kind::Arc { layer: x, arc, width } if *x == layer => {
+            let pts = arc.flatten(1_000);
+            cuts.extend(pts.windows(2).map(|w| (it.origin.clone(), capsule(w[0], w[1], *width))));
+            false
+        }
+        _ => true,
+    });
+    for (o, polygon) in cuts {
+        b.items.push(Item { id: id(project), origin: o, net: None, kind: Kind::Region { layer, polygon, kind: RegionKind::Cutout } });
+    }
+    let pour = Pour { name: format!("{name} plane"), layer, outline: edge_points(&b.outline), net: netid, order: 0, remove_islands: false, settings, fill: vec![] };
+    let pid = id(project);
+    b.items.push(Item { id: pid, origin: origin(file, "Board6", 0), net: netid, kind: Kind::Pour(pour) });
+    pid
+}
+
+fn fill_planes(b: &mut Board, made: &[Id], file: &str, warnings: &mut Vec<String>) {
+    let s = cf_pour::Settings::from_board(b);
+    for &pid in made {
+        if let Err(e) = cf_pour::repour(b, pid, &s) {
+            warnings.push(format!("{file}: a plane could not be filled: {e}"));
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plane_fills_positive_with_clearance_and_split_lines() {
+        let mm = |v: f64| (v * 1e6) as Coord;
+        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None };
+        let mut b = Board { stack: LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] }, ..Default::default() };
+        let c = [pt(0, 0), pt(mm(20.0), 0), pt(mm(20.0), mm(20.0)), pt(0, mm(20.0))];
+        b.outline = (0..4).map(|k| Edge::Line { a: c[k], b: c[(k + 1) % 4] }).collect();
+        b.nets = vec![Net { name: "GND".into() }, Net { name: "SIG".into() }];
+        let mut project = Project::default();
+        for (at, n) in [(pt(mm(5.0), mm(5.0)), 0), (pt(mm(15.0), mm(15.0)), 1)] {
+            let pad = Pad { name: "1".into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(0.8), slot: None, plated: true }), net: Some(NetId(n)) };
+            b.items.push(Item { id: id(&mut project), origin: None, net: Some(NetId(n)), kind: Kind::Pad(pad) });
+        }
+        // A split line across the plane at y = 10mm.
+        b.items.push(Item { id: id(&mut project), origin: None, net: None, kind: Kind::Track { layer: Layer::Plane(0), a: pt(0, mm(10.0)), b: pt(mm(20.0), mm(10.0)), width: mm(0.5) } });
+        let settings = PourSettings { edge_clearance: Some(mm(0.5)), ..Default::default() };
+        let pid = add_plane(&mut b, &mut project, "t", Layer::Plane(0), "Plane1", Some(NetId(0)), settings);
+        let mut w = vec![];
+        fill_planes(&mut b, &[pid], "t", &mut w);
+        assert!(w.is_empty(), "{w:?}");
+        assert!(!b.items.iter().any(|i| matches!(i.kind, Kind::Track { .. })), "the split line is a cutout now");
+        let fill = b.items.iter().find_map(|i| if let Kind::Pour(p) = &i.kind { Some(p.fill.clone()) } else { None }).unwrap();
+        let inside = |q: Point| fill.iter().any(|p| p.contains(q));
+        assert!(inside(pt(mm(2.0), mm(2.0))), "copper in the open");
+        assert!(!inside(pt(mm(15.0), mm(15.0) + mm(1.0))), "the SIG pad is cleared");
+        assert!(!inside(pt(mm(10.0), mm(10.0))), "the split line cuts the plane");
+        assert!(!inside(pt(mm(0.2), mm(2.0))), "pulled back from the edge");
+        // The inner (plane) Gerber carries the fill as positive regions.
+        let files = cf_gerber::render(&b, &cf_gerber::Options::default());
+        let inner = files.iter().find(|(n, _)| n.contains("In1")).map(|(_, t)| t.as_str()).unwrap_or_default();
+        assert!(inner.contains("G36") && inner.contains("%LPD*%"), "{:?}", files.iter().map(|f| &f.0).collect::<Vec<_>>());
+    }
 
     #[test]
     fn frame_round_trips_through_placement() {

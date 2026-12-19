@@ -8,11 +8,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_PLACE_PART, &SCH_CONNECT, &INSPECT_PINS, &DESIGN_NETLIST, &PCB_UPDATE, &PCB_OUTLINE_RECT, &PCB_ROUTE, &LIB_SEARCH, &EXPORT_GERBERS, &PCB_DRC, &OUTJOB_RUN]
+    vec![&SCH_PLACE_PART, &SCH_CONNECT, &INSPECT_PINS, &DESIGN_NETLIST, &PCB_UPDATE, &PCB_OUTLINE_RECT, &LIB_SEARCH, &EXPORT_GERBERS, &PCB_DRC, &OUTJOB_RUN]
 }
 
 /// "R1.2" -> ("R1", "2").
-fn pin_ref(s: &str) -> Result<(&str, &str)> {
+pub(crate) fn pin_ref(s: &str) -> Result<(&str, &str)> {
     s.rsplit_once('.').ok_or_else(|| Error::Refused(format!("`{s}` is not a pin (write it as R1.2)")))
 }
 
@@ -56,6 +56,8 @@ cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. T
         if let Some(v) = a.value { set("Value", v) }
         for p in a.params { set(&p.name, p.value) }
         if !part.mpn.is_empty() { set("MPN", part.mpn.clone()) }
+        set("Verified", part.trust().label().into());
+        if !part.datasheet.is_empty() && !a_has_datasheet(&part) { set("Datasheet", part.datasheet.clone()) }
         let value = ps.iter().find(|p| p.name.eq_ignore_ascii_case("Value")).map(|p| p.value.clone()).unwrap_or_default();
         if !ps.iter().any(|p| p.name.eq_ignore_ascii_case("MPN") && !p.value.is_empty()) && let Some((maker, mpn)) = cf_parts::mpn::mpn_for(&part.id, &value) {
             ps.push(Param { name: "MPN".into(), value: mpn });
@@ -97,13 +99,14 @@ enum End {
     At(P),
 }
 
-cmd!(SCH_CONNECT, "sch.connect", "Connect", "Wire one pin (\"R1.2\") to another pin or a point, horizontal first then vertical (or `vertical_first`).", edits: true,
+cmd!(SCH_CONNECT, "sch.connect", "Connect", "Wire one pin (\"R1.2\") to another pin or a point, horizontal first then vertical (or `vertical_first`). The route never touches another pin, wire, label or symbol body: it detours on the 100 mil grid, or refuses and says what is in the way.", edits: true,
     example: json!({"from": "R1.2", "to": "D1.2"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { from: String, to: End, #[serde(default)] vertical_first: bool }
         let a: A = params("sch.connect", v)?;
         let (sheet, p) = sch_pin(s, &a.from)?;
+        let to_name = match &a.to { End::Pin(r) => r.clone(), End::At(_) => "that point".into() };
         let q = match a.to {
             End::Pin(r) => {
                 let (sq, q) = sch_pin(s, &r)?;
@@ -114,13 +117,10 @@ cmd!(SCH_CONNECT, "sch.connect", "Connect", "Wire one pin (\"R1.2\") to another 
             }
             End::At(q) => q.pt(),
         };
-        let corner = if a.vertical_first { pt(p.x, q.y) } else { pt(q.x, p.y) };
-        let mut points = vec![p];
-        if corner != p && corner != q { points.push(corner) }
-        if q != p { points.push(q) }
-        if points.len() < 2 {
+        if q == p {
             return Err(Error::Refused("those ends are the same point".into()));
         }
+        let points = super::sch_route::route(&super::sch_route::Obstacles::of(&s.project.sheets[sheet]), p, q, a.vertical_first, (&a.from, &to_name))?;
         push_sch(s, sheet, sch::Kind::Wire { points })
     });
 
@@ -233,7 +233,7 @@ cmd!(PCB_OUTLINE_RECT, "pcb.outline.rect", "Board Shape: Rectangle", "Make the b
     });
 
 /// A pad's board position, layer and net, by "R1.2".
-fn board_pad(b: &pcb::Board, r: &str) -> Result<(Point, pcb::Layer, Option<pcb::NetId>)> {
+pub(crate) fn board_pad(b: &pcb::Board, r: &str) -> Result<(Point, pcb::Layer, Option<pcb::NetId>)> {
     let (des, num) = pin_ref(r)?;
     let c = b.components.iter().find(|c| c.designator == des).ok_or_else(|| Error::Refused(format!("no component {des} on the board (update the PCB first)")))?;
     let pad = c.footprint.items.iter().find_map(|i| match &i.kind { pcb::Kind::Pad(p) if p.name == num => Some(p), _ => None }).ok_or_else(|| Error::Refused(format!("{des} has no pad {num}")))?;
@@ -244,52 +244,6 @@ fn board_pad(b: &pcb::Board, r: &str) -> Result<(Point, pcb::Layer, Option<pcb::
     };
     Ok((c.placement.apply(pad.at), layer, pad.net))
 }
-
-cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\"), straight or with one 45 degree bend, through any `via` points. Both pads must be on the same net (or none).", edits: true,
-    example: json!({"board": 0, "from": "R1.2", "to": "D1.2", "width": "0.25mm", "layer": 0}),
-    run: |s, v| {
-        #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, from: String, to: String, width: Len, layer: Option<u8>, #[serde(default)] through: Vec<P> }
-        let a: A = params("pcb.route", v)?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
-        let (p, pl, pn) = board_pad(b, &a.from)?;
-        let (q, ql, qn) = board_pad(b, &a.to)?;
-        if pn != qn {
-            let name = |n: Option<pcb::NetId>| n.and_then(|n| b.net_name(n)).unwrap_or("no net").to_string();
-            return Err(Error::Refused(format!("{} is on {} but {} is on {}", a.from, name(pn), a.to, name(qn))));
-        }
-        let layer = match (a.layer, pl, ql) {
-            (Some(l), _, _) => pcb::Layer::Copper(l),
-            (None, pcb::Layer::Copper(l), _) | (None, _, pcb::Layer::Copper(l)) => pcb::Layer::Copper(l),
-            _ => pcb::Layer::Copper(0),
-        };
-        for (end, l) in [(&a.from, pl), (&a.to, ql)] {
-            if l != pcb::Layer::MultiLayer && l != layer {
-                return Err(Error::Refused(format!("{end} is not on that layer")));
-            }
-        }
-        let mut stops = vec![p];
-        stops.extend(a.through.iter().map(|t| t.pt()));
-        stops.push(q);
-        let mut path = vec![p];
-        for w in stops.windows(2) {
-            let (u, t) = (w[0], w[1]);
-            let d = t - u;
-            if d.x != 0 && d.y != 0 && d.x.abs() != d.y.abs() {
-                // Diagonal first, then straight.
-                let k = d.x.abs().min(d.y.abs());
-                path.push(u + pt(k * d.x.signum(), k * d.y.signum()));
-            }
-            path.push(t);
-        }
-        path.dedup();
-        let ids: Vec<cf_model::Id> = (1..path.len()).map(|_| s.project.new_id()).collect();
-        let b = board_mut(s, a.board)?;
-        for (w, id) in path.windows(2).zip(&ids) {
-            b.items.push(pcb::Item { id: *id, origin: None, net: pn, kind: pcb::Kind::Track { layer, a: w[0], b: w[1], width: a.width.0 } });
-        }
-        Ok(json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
-    });
 
 cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, Excellon drill files and a job file for a board into `dir`. A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false,
     example: json!({"board": 0, "dir": "gerbers"}),
@@ -307,7 +261,8 @@ cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, 
         };
         let opts = cf_gerber::Options { stem: a.stem, ..Default::default() };
         let files = cf_gerber::export(b, &dir, &opts).map_err(|e| Error::Refused(format!("could not write Gerbers: {e}")))?;
-        Ok(json!({"dir": dir, "files": files.iter().filter_map(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned()).collect::<Vec<_>>()}))
+        let warnings = cf_gerber::silk_warnings(b, &opts);
+        Ok(json!({"dir": dir, "files": files.iter().filter_map(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned()).collect::<Vec<_>>(), "warnings": warnings}))
     });
 
 cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shorts, width, hole, annular ring, board edge clearance and unrouted nets. Returns the violations, and in `stale_pours` any pour needing pcb.pour.repour.", edits: false,
@@ -394,3 +349,7 @@ mod tests {
     }
 }
 
+
+fn a_has_datasheet(part: &cf_parts::Part) -> bool {
+    part.params.iter().any(|p| p.name.eq_ignore_ascii_case("Datasheet") && !p.value.is_empty())
+}

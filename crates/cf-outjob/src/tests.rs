@@ -60,7 +60,7 @@ fn default_fab_runs_on_led_board() {
     for d in ["J1", "C1", "R1", "D1"] {
         assert!(rows.iter().any(|r| r.starts_with(d)), "{d} in {bom}");
     }
-    assert!(bom.starts_with("Designator,Value,Footprint,Quantity,MPN,Manufacturer\n"));
+    assert!(bom.starts_with("Designator,Value,Footprint,Quantity,MPN,Manufacturer,Verified\n"));
 
     let pnp_rep = &rep.outputs[5];
     let pnp = std::fs::read_to_string(pnp_rep.path.join(&pnp_rep.files[0])).unwrap();

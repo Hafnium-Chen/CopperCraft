@@ -60,11 +60,13 @@ pub struct Opts {
     pub text_height: String,
     pub text_rotation: f64,
     pub hole: String,
+    /// The designator being dragged on its own (instead of the selection).
+    pub drag_text: Option<String>,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), last_part: None, width_set: false, corner: 0, bottom: false, mirror: (false, false), corner_radius: "1mm".into(), pour_net: Some("GND".into()), text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into() }
+        Self { power_net: "GND".into(), label: "NET1".into(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), last_part: None, width_set: false, corner: 0, bottom: false, mirror: (false, false), corner_radius: "1mm".into(), pour_net: Some("GND".into()), text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None }
     }
 }
 
@@ -435,6 +437,12 @@ impl Shell {
 
     /// Press on an object to drag it (and the rest of the selection, if it was selected).
     pub(super) fn drag_begin(&mut self, start: Point, tol: Coord) {
+        // A component's designator drags on its own, as in Altium.
+        self.opts.drag_text = self.board_index().and_then(|b| self.session.project.boards.get(b)).and_then(|b| view::designator_at(b, start, tol));
+        if self.opts.drag_text.is_some() {
+            (self.drag, self.drag_view) = (Some(start), None);
+            return;
+        }
         let hit = self.pick_at(start, tol);
         if hit.is_none_or(|h| !self.session.selection.contains(&h)) {
             let _ = self.session.run("edit.select", json!({"items": hit.into_iter().collect::<Vec<_>>()}));
@@ -443,8 +451,13 @@ impl Shell {
         self.drag_view = None;
     }
 
-    fn drag_command(&self) -> &'static str {
-        if self.kind() == DocKind::Schematic { "sch.drag" } else { "pcb.drag" }
+    /// The command and params that move what is being dragged by `d`.
+    fn drag_command(&self, d: Point) -> (&'static str, Value) {
+        match &self.opts.drag_text {
+            Some(des) => ("pcb.text.move", json!({"board": self.board_index().unwrap_or(0), "designator": des, "dx": d.x, "dy": d.y})),
+            None if self.kind() == DocKind::Schematic => ("sch.drag", json!({"dx": d.x, "dy": d.y})),
+            None => ("pcb.drag", json!({"dx": d.x, "dy": d.y})),
+        }
     }
 
     /// Release: one undoable drag that keeps wires and tracks connected.
@@ -453,8 +466,10 @@ impl Shell {
         let Some(start) = self.drag.take() else { return };
         let d = snap(end - start, self.grid());
         if d != Point::ZERO {
-            self.engine(self.drag_command(), json!({"dx": d.x, "dy": d.y}));
+            let (cmd, params) = self.drag_command(d);
+            self.engine(cmd, params);
         }
+        self.opts.drag_text = None;
     }
 
     /// While dragging, the document as it would be after the drag, drawn instead of the real one.
@@ -470,7 +485,8 @@ impl Shell {
         }
         let mut tmp = cf_engine::Session::new(self.session.project.clone());
         tmp.selection = self.session.selection.clone();
-        self.drag_view = tmp.run(self.drag_command(), json!({"dx": d.x, "dy": d.y})).ok().map(|_| (d, tmp.project));
+        let (cmd, params) = self.drag_command(d);
+        self.drag_view = tmp.run(cmd, params).ok().map(|_| (d, tmp.project));
     }
 
     fn draw_selection(&self, p: &egui::Painter, xf: &view::Xf) {
@@ -582,6 +598,13 @@ impl Shell {
             }
         });
         if let Some(id) = pick {
+            self.pick_part(id);
+        }
+    }
+
+    /// Start placing library part `id` (the Components panel, or `part:<id>` in dev clicks).
+    pub(super) fn pick_part(&mut self, id: String) {
+        {
             // A board takes the footprint alone; anywhere else the part goes on a sheet.
             if self.sheet_index().is_none()
                 && self.board_index().is_none()
@@ -736,6 +759,7 @@ impl Shell {
             pcb::Kind::Track { layer: l, a, b: e, width } => ("Track", vec![("Layer", layer(*l)), ("Width", mm(*width)), ("Length", mm(a.distance(*e) as Coord))]),
             pcb::Kind::Arc { layer: l, width, .. } => ("Arc", vec![("Layer", layer(*l)), ("Width", mm(*width))]),
             pcb::Kind::Via(v) => ("Via", vec![("Diameter", mm(v.diameter)), ("Hole", mm(v.hole)), ("Layers", format!("{} to {}", layer(v.from), layer(v.to)))]),
+            pcb::Kind::Pour(p) => ("Polygon Pour", vec![("Name", p.name.clone()), ("Layer", layer(p.layer)), ("Remove Islands", if p.remove_islands { "Yes" } else { "No" }.into()), ("Filled", format!("{} piece(s)", p.fill.len()))]),
             pcb::Kind::Pad(p) => ("Pad", vec![("Designator", p.name.clone()), ("Layer", layer(p.layer)), ("Size", format!("{} x {}", mm(p.size.x), mm(p.size.y))), ("Hole", p.hole.as_ref().map_or("None".into(), |h| mm(h.diameter)))]),
             _ => {
                 ui.weak("1 selected");
@@ -765,7 +789,12 @@ impl Shell {
                 ui.end_row();
             }
         });
+        let pour = title == "Polygon Pour";
         if let Some(net) = pick.filter(|n| *n != now) {
+            if pour {
+                self.engine("pcb.pour.set", json!({"board": board, "id": id, "net": net}));
+                return;
+            }
             self.engine("pcb.set_net", json!({"items": [{"in": "board", "board": board, "id": id}], "net": net}));
         }
     }

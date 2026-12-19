@@ -1,0 +1,236 @@
+//! File > New > Project: a dialog for the project's name and folder, then a project saved on disk
+//! with one empty sheet and one board (or the USB LED template), under version control, opened on
+//! its schematic. File > New > Schematic and PCB add a document to the open project.
+//! Dev: `COPPERCRAFT_NEW_PROJECT=1` opens the dialog at start, for screenshots.
+
+use super::{DocKind, Shell};
+use cf_engine::Session;
+use egui::{Color32, RichText};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+pub(super) const LED_BOARD: &str = include_str!("../../../../examples/led-board/design.json");
+pub(super) const USB_LED_BOARD: &str = include_str!("../../../../examples/usb_led_board.json");
+
+#[derive(Default)]
+pub struct Dialog {
+    open: bool,
+    name: String,
+    /// The folder the project's own folder goes in.
+    parent: String,
+    template: bool,
+    error: Option<String>,
+    focus: bool,
+}
+
+/// ~/Documents/Coppercraft
+fn default_parent() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("Documents").join("Coppercraft")
+}
+
+/// A bundled command script without the steps that write output files, so it runs from anywhere.
+pub(super) fn script(text: &str) -> Value {
+    let mut v: Value = serde_json::from_str(text).expect("bundled script");
+    if let Some(steps) = v.as_array_mut() {
+        steps.retain(|s| !s["command"].as_str().is_some_and(|c| c == "outjob.run" || c.starts_with("export.")));
+    }
+    v
+}
+
+/// Run a script into a fresh session with no undo history and nothing unsaved.
+pub(super) fn session_from(script: &Value) -> Result<Session, String> {
+    let mut s = Session::default();
+    s.run_script(script).map_err(|e| e.to_string())?;
+    s.reset_history();
+    s.dirty = false;
+    Ok(s)
+}
+
+/// The template renamed to the project, or one empty sheet and a 50 x 50 mm board with rounded corners.
+fn steps(name: &str, template: bool) -> Value {
+    if !template {
+        return json!([
+            {"command": "project.new", "params": {"name": name}},
+            {"command": "sch.sheet.add", "params": {"name": "Main"}},
+            {"command": "pcb.board.add", "params": {"name": name}},
+            {"command": "pcb.outline.rect", "params": {"board": 0, "a": [0, 0], "b": ["50mm", "50mm"], "corner_radius": "2mm"}},
+        ]);
+    }
+    let mut v = script(USB_LED_BOARD);
+    for s in v.as_array_mut().into_iter().flatten() {
+        if matches!(s["command"].as_str(), Some("project.new" | "pcb.board.add")) {
+            s["params"]["name"] = json!(name);
+        }
+    }
+    v
+}
+
+/// Make `dir`, build the project in it, save `<name>.ccprj` and start version control.
+/// Returns the session, the project file and a note if version control could not start.
+pub(super) fn create(name: &str, dir: &Path, template: bool) -> Result<(Session, PathBuf, Option<String>), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Give the project a name.".into());
+    }
+    if name.contains(['/', '\\', ':']) || name.starts_with('.') {
+        return Err(format!("\"{name}\" can't be a file name: leave out / \\ : and a leading dot."));
+    }
+    let file = dir.join(format!("{name}.ccprj"));
+    if file.exists() {
+        return Err(format!("{} already exists. Choose another name or folder.", file.display()));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
+    let mut s = session_from(&steps(name, template))?;
+    s.run("project.save", json!({"path": file})).map_err(|e| e.to_string())?;
+    let vcs = s.run("vcs.init", json!({})).err().map(|e| format!("version control was not started: {e}"));
+    s.reset_history();
+    s.dirty = false;
+    Ok((s, file, vcs))
+}
+
+impl Shell {
+    /// File > New > Project.
+    pub(super) fn np_show(&mut self) {
+        let parent = default_parent();
+        let name = (1..).map(|n| format!("Board{n}")).find(|n| !parent.join(n).exists()).unwrap_or_default();
+        self.np = Dialog { open: true, name, parent: parent.display().to_string(), template: false, error: None, focus: true };
+    }
+
+    /// Replace the open project with `s`, show its first schematic and leave Home.
+    pub(super) fn np_use(&mut self, s: Session, note: String) {
+        self.session = s;
+        self.pn = Default::default();
+        self.docs.clear();
+        self.rebuild_docs();
+        self.active = self.docs.iter().position(|d| d.kind == DocKind::Schematic).unwrap_or(0);
+        self.tool = super::tools::Tool::Select;
+        self.home.active = false;
+        self.messages.push(note);
+    }
+
+    /// File > New > Schematic or PCB: the next free SheetN or PCBN, added to the open project.
+    pub(super) fn add_document(&mut self, kind: DocKind) {
+        let p = &self.session.project;
+        let (base, names): (&str, Vec<&str>) = match kind {
+            DocKind::Schematic => ("Sheet", p.sheets.iter().map(|s| s.name.as_str()).collect()),
+            DocKind::Pcb => ("PCB", p.boards.iter().map(|b| b.name.as_str()).collect()),
+        };
+        let name = (1..).map(|n| format!("{base}{n}")).find(|n| !names.iter().any(|x| x.eq_ignore_ascii_case(n))).unwrap_or_default();
+        let made = match kind {
+            DocKind::Schematic => self.engine("sch.sheet.add", json!({"name": name})).and_then(|v| v["sheet"].as_u64()),
+            DocKind::Pcb => self.engine("pcb.board.add", json!({"name": name})).and_then(|v| v["board"].as_u64()),
+        };
+        if let Some(i) = made
+            && let Some(at) = self.docs.iter().position(|d| d.kind == kind && d.index == i as usize)
+        {
+            self.active = at;
+            self.home.active = false;
+        }
+    }
+
+    pub(super) fn new_project_dialog(&mut self, ctx: &egui::Context) {
+        if std::env::var_os("COPPERCRAFT_NEW_PROJECT").is_some() && self.dev.frame == 1 && !self.np.open {
+            self.np_show();
+        }
+        if !self.np.open {
+            return;
+        }
+        let (mut go, mut cancel) = (false, false);
+        let t = solidcraft_theme::Tokens::get();
+        let d = &mut self.np;
+        let modal = egui::Modal::new(egui::Id::unique("new-project")).show(ctx, |ui| {
+            ui.set_width(520.0);
+            ui.label(RichText::new("New Project").size(t.font_heading).strong());
+            ui.add_space(10.0);
+            egui::Grid::new("np-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                ui.label("Name");
+                let r = ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(380.0));
+                if d.focus {
+                    r.request_focus();
+                    d.focus = false;
+                }
+                ui.end_row();
+                ui.label("Location");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut d.parent).desired_width(300.0));
+                    if ui.button("Browse...").clicked()
+                        && let Some(dir) = rfd::FileDialog::new().set_title("Folder for the new project").set_directory(&d.parent).pick_folder()
+                    {
+                        d.parent = dir.display().to_string();
+                    }
+                });
+                ui.end_row();
+                ui.label("");
+                ui.label(RichText::new(format!("Creates {}", Path::new(&d.parent).join(d.name.trim()).display())).color(t.form_dim).small());
+                ui.end_row();
+            });
+            ui.add_space(10.0);
+            ui.label("Start from");
+            ui.radio_value(&mut d.template, false, "An empty project: one schematic sheet and a 50 x 50 mm two-layer board");
+            ui.radio_value(&mut d.template, true, "A template: USB-C 5 V input, 3.3 V LDO and an LED, placed and routed");
+            ui.add_space(6.0);
+            ui.label(RichText::new("The folder becomes a git repository, so every saved revision can be compared and restored.").color(t.form_dim).small());
+            if let Some(e) = &d.error {
+                ui.add_space(6.0);
+                ui.label(RichText::new(e).color(Color32::from_rgb(0xE0, 0x6C, 0x6C)));
+            }
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    go |= ui.add(egui::Button::new(RichText::new("Create").strong()).fill(t.accent)).clicked();
+                    cancel |= ui.button("Cancel").clicked();
+                });
+            });
+            go |= ui.input(|i| i.key_pressed(egui::Key::Enter));
+        });
+        if cancel || modal.should_close() {
+            self.np.open = false;
+            return;
+        }
+        if !go {
+            return;
+        }
+        let dir = Path::new(&self.np.parent).join(self.np.name.trim());
+        match create(&self.np.name, &dir, self.np.template) {
+            Ok((s, file, vcs)) => {
+                self.np.open = false;
+                self.np_use(s, format!("created {}", file.display()));
+                self.messages.extend(vcs);
+                self.home.remember(&file);
+            }
+            Err(e) => self.np.error = Some(e),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creates_both_starts_on_disk() {
+        let root = std::env::temp_dir().join(format!("cc-new-project-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (name, template) in [("Blank", false), ("Usb Start", true)] {
+            let dir = root.join(name);
+            let (s, file, vcs) = create(name, &dir, template).unwrap();
+            assert!(vcs.is_none(), "{vcs:?}");
+            assert_eq!(file, dir.join(format!("{name}.ccprj")));
+            for f in [format!("{name}.ccprj"), "Main.ccsch".into(), format!("{name}.ccpcb"), ".git".into()] {
+                assert!(dir.join(&f).exists(), "{f} missing in {}", dir.display());
+            }
+            assert_eq!((s.project.sheets.len(), s.project.boards.len(), s.dirty), (1, 1, false));
+            assert!(create(name, &dir, template).is_err(), "a second project of the same name is refused");
+        }
+        assert!(create("a/b", &root.join("x"), false).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn examples_build() {
+        for text in [LED_BOARD, USB_LED_BOARD] {
+            let s = session_from(&script(text)).unwrap();
+            assert!(!s.project.boards.is_empty() && s.path.is_none());
+        }
+    }
+}

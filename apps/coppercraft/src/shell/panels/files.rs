@@ -145,7 +145,7 @@ impl Shell {
             self.pn_read_vcs(dir.clone());
         }
         let Some(g) = &mut self.pn.git else { return };
-        let (mut init, mut commit, mut show, mut pick) = (false, None, None, None);
+        let (mut init, mut commit, mut show, mut pick, mut compare) = (false, None, None, None, None::<String>);
         if let Some(e) = &g.error {
             ui.weak(e);
             if ui.button("Start Version Control").on_hover_text("Make this folder a git repository so every saved revision is kept").clicked() {
@@ -184,7 +184,14 @@ impl Shell {
                 let last = g.log.len().saturating_sub(1);
                 for (i, r) in g.log.iter().enumerate() {
                     let open = g.open.as_ref().is_some_and(|(id, _)| *id == r.id);
-                    let row = ui.selectable_label(open, format!("{}  {}  {}  {}", r.short, r.date, r.author, r.message)).on_hover_text("Show what this revision changed");
+                    let row = ui
+                        .horizontal(|ui| {
+                            if ui.small_button("Compare").on_hover_text("Show the design as it is now against this revision").clicked() {
+                                compare = Some(r.id.clone());
+                            }
+                            ui.selectable_label(open, format!("{}  {}  {}  {}", r.short, r.date, r.author, r.message)).on_hover_text("Show what this revision changed")
+                        })
+                        .inner;
                     if row.clicked() {
                         show = Some((r.id.clone(), open, i == last && g.log.len() < 50));
                     }
@@ -215,6 +222,9 @@ impl Shell {
                     }
                 }
             });
+        }
+        if let Some(rev) = compare {
+            self.compare_start(&rev);
         }
         if init {
             self.engine("vcs.init", json!({}));

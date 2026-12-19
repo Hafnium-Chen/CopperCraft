@@ -10,12 +10,16 @@ mod outline;
 mod panels;
 mod part_wizard;
 mod recovery;
+mod compare;
+mod file_menu;
 mod rules_editor;
 mod sch_tools;
 mod soon;
 mod boardtools;
 mod checks;
 mod eco;
+mod home;
+mod new_project;
 mod tools;
 
 use crate::view;
@@ -130,6 +134,13 @@ pub struct Shell {
     eco: eco::Eco,
     /// Autosave, crash recovery and the unsaved-changes prompt (shell/recovery.rs).
     rec: recovery::State,
+    /// Compare mode: the design against a saved revision.
+    cmp: compare::State,
+    /// Open, Save As, Recent Projects, Close and the Undo History window (shell/file_menu.rs).
+    fm: file_menu::State,
+    /// The Home page tab (shell/home.rs) and File > New > Project (shell/new_project.rs).
+    home: home::State,
+    np: new_project::Dialog,
 }
 
 impl Shell {
@@ -148,7 +159,7 @@ impl Shell {
             messages: vec!["Coppercraft started".into()],
             layers: default_layers(),
             active_layer: 0,
-            units_mm: false,
+            units_mm: true,
             cursor_mils: None,
             keys,
             dev: dev::Dev::from_env(),
@@ -172,6 +183,10 @@ impl Shell {
             wiz: Default::default(),
             eco: Default::default(),
             rec: Default::default(),
+            cmp: Default::default(),
+            fm: Default::default(),
+            home: home::State::new(home::at_start(open.is_some())),
+            np: Default::default(),
         };
         match open {
             Some(path) => shell.open(&path),
@@ -215,6 +230,8 @@ impl Shell {
                 self.messages.push(format!("opened {}", path.display()));
                 self.rebuild_docs();
                 self.offer_recovery(Some(path));
+                // A folder opens its .ccprj; Recent lists the file.
+                self.home_opened(&cf_model::file::locate(path).unwrap_or_else(|_| path.to_path_buf()));
             }
             Err(e) => {
                 self.messages.push(format!("could not open {}: {e}", path.display()));
@@ -271,6 +288,9 @@ impl Shell {
             }
             return;
         }
+        if self.file_command(command) {
+            return;
+        }
         if self.tool_key(command) || self.clip_command(command) {
             return;
         }
@@ -291,7 +311,11 @@ impl Shell {
                 let board = self.board_index().or_else(|| self.docs.iter().find(|d| d.kind == DocKind::Pcb).map(|d| d.index)).unwrap_or(0);
                 return self.open_eco(board);
             }
-            "app.new.project" => return self.new_project(),
+            "project.show_differences" => return self.compare_start("HEAD"),
+            "app.new.project" => return self.np_show(),
+            "app.new.schematic" => return self.add_document(DocKind::Schematic),
+            "app.new.pcb" => return self.add_document(DocKind::Pcb),
+            "app.home" => return self.home_show(),
             "help.about" => return crate::splash::request_about(),
             "app.open" | "app.open_project" => {
                 if let Some(path) = rfd::FileDialog::new().add_filter("Coppercraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("Command script", &["json"]).pick_file() {
@@ -303,7 +327,9 @@ impl Shell {
                 let ask = command.ends_with("_as") || self.session.path.is_none();
                 let path = if ask { rfd::FileDialog::new().add_filter("Coppercraft project", &["ccprj"]).set_file_name(format!("{}.ccprj", self.session.project.name)).save_file() } else { self.session.path.clone() };
                 if let Some(path) = path {
-                    self.engine("project.save", json!({"path": path}));
+                    if self.engine("project.save", json!({"path": path})).is_some() {
+                        self.home.remember(&path);
+                    }
                 }
                 return;
             }
@@ -381,11 +407,13 @@ impl Shell {
 
     fn doc_tabs(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
+            self.home_tab(ui);
             for (i, d) in self.docs.iter().enumerate() {
                 icons::paint(ui.painter(), Rect::from_min_size(ui.cursor().min + vec2(0.0, 3.0), Vec2::splat(14.0)), if d.kind == DocKind::Schematic { "sheet" } else { "board" }, ui.visuals().text_color());
                 ui.add_space(16.0);
-                if ui.selectable_label(i == self.active, &d.name).clicked() {
+                if ui.selectable_label(i == self.active && !self.home.active, &d.name).clicked() {
                     self.active = i;
+                    self.home.active = false;
                     self.tool = tools::Tool::Select;
                 }
             }
@@ -577,6 +605,7 @@ impl Shell {
                 }
             }
         }
+        self.compare_draw(&p, xf);
         if layer_wheel {
             self.tool_key("pcb.layer.next_signal");
         }
@@ -717,7 +746,7 @@ fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Optio
     let w = &mut ui.style_mut().visuals.widgets.inactive;
     (w.weak_bg_fill, w.bg_stroke) = (egui::Color32::TRANSPARENT, egui::Stroke::NONE);
     ui.spacing_mut().item_spacing.y = 0.0;
-    let built = |c: &str| soon::is_built(c) || c.starts_with("view.panel.");
+    let built = |c: &str| soon::is_built(c) || c.starts_with("view.panel.") || file_menu::is_recent_entry(c);
     let width = entries
         .iter()
         .map(|e| match &e.command {
@@ -756,11 +785,17 @@ impl eframe::App for Shell {
             }
         }
         self.dev_frame(&ctx);
-        self.handle_keys(&ctx);
+        if !self.home.active {
+            self.handle_keys(&ctx);
+        }
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         if self.exit {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        self.new_project_dialog(&ctx);
+        if self.home_page(ui) {
+            return;
         }
         if self.dock_has(0) {
             egui::Panel::left("dock_left").default_size(240.0).resizable(true).show(ui, |ui| self.dock(ui, 0));
@@ -779,6 +814,7 @@ impl eframe::App for Shell {
         self.rules_editor(&ctx);
         self.part_wizard(&ctx);
         self.eco_window(&ctx);
+        self.file_menu_ui(&ctx);
         self.recovery(&ctx);
     }
 }

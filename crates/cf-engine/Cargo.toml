@@ -11,6 +11,7 @@ cf-parts = { path = "../cf-parts" }
 cf-connect = { path = "../cf-connect" }
 cf-gerber = { path = "../cf-gerber" }
 cf-drc = { path = "../cf-drc" }
+cf-route = { path = "../cf-route" }
 cf-pour = { path = "../cf-pour" }
 cf-kicad = { path = "../cf-kicad" }
 cf-outjob = { path = "../cf-outjob" }

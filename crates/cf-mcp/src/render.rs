@@ -565,6 +565,22 @@ fn component(v: &mut View, c: &sch::Component) {
         } else {
             v.text(&pin.number, mid + pt(0, 254_000), 1_524_000, 0.0, false, (0.5, 0.0), thin * 0.8, PIN);
         }
+        if let Some(l) = sch::pin_label(&c.symbol, pin, &c.placement) {
+            v.text(&l.text, l.at, 1_270_000, l.angle, false, l.anchor, thin * 0.8, PIN);
+            if !l.bars.is_empty() {
+                let segs = text_segments(&l.text, l.at, 1_270_000, l.angle, false, l.anchor);
+                let r: Rect = segs.iter().flat_map(|(a, b)| [*a, *b]).collect();
+                // Along the text and above it: along x for flat text, up for rotated text.
+                let (u, n) = if l.angle == 0.0 { ((1.0, 0.0), (0.0, 1.0)) } else { ((0.0, 1.0), (-1.0, 0.0)) };
+                let (lo, len) = if l.angle == 0.0 { (r.min.x as f64, r.width() as f64) } else { (r.min.y as f64, r.height() as f64) };
+                let off = if l.angle == 0.0 { r.max.y as f64 + 300_000.0 } else { r.min.x as f64 - 300_000.0 };
+                let at = |t: f64| if l.angle == 0.0 { pt((lo + t * len) as Coord, off as Coord) } else { pt(off as Coord, (lo + t * len) as Coord) };
+                let _ = (u, n);
+                for (a, b) in &l.bars {
+                    v.polyline(&[at(*a), at(*b)], thin * 0.8, PIN, 255, false);
+                }
+            }
+        }
     }
     for sh in &c.symbol.shapes {
         if let sch::Shape::Rect { a, b, .. } | sch::Shape::Line { a, b, .. } = sh {

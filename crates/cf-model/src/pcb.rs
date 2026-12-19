@@ -27,6 +27,10 @@ pub enum Layer {
 }
 
 impl Layer {
+    /// Footprint courtyards (the area a part needs, body or pads plus 0.25 mm) live on Mechanical 15,
+    /// as in Altium's IPC footprint wizard. A bottom-side part's courtyard is on the bottom.
+    pub const COURTYARD: Layer = Layer::Mechanical(15);
+
     pub fn is_copper(self) -> bool {
         matches!(self, Layer::Copper(_) | Layer::Plane(_) | Layer::MultiLayer)
     }
@@ -185,6 +189,22 @@ pub struct Body {
     pub height: Coord,
     #[serde(default)]
     pub params: Vec<Param>,
+    /// Where the model sits on the footprint, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<ModelPlacement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+}
+
+/// A 3D model's place in its footprint's frame: `offset` of the model origin, `angle` about Z on
+/// the board (degrees, counter-clockwise), then the model's own `rotation` about X, Y and Z and
+/// its height `dz` above the body's layer.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct ModelPlacement {
+    pub offset: Point,
+    pub angle: f64,
+    pub rotation: [f64; 3],
+    pub dz: Coord,
 }
 
 /// A copper pour: its outline and rules, and the fill last computed for it.

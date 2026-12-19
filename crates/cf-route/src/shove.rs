@@ -13,7 +13,7 @@ use cf_model::pcb;
 use std::collections::HashSet;
 
 /// How many times a failed push turns into a fixed obstacle before giving up on shoving.
-const ATTEMPTS: usize = 6;
+const ATTEMPTS: usize = 3;
 /// How deep a push may chain into further pushes.
 const DEPTH: usize = 3;
 
@@ -75,6 +75,11 @@ impl InteractiveRoute {
             let mut done = Pushed::default();
             let mut failed = vec![];
             for &v in &victims {
+                // A line the head crosses cannot be pushed aside: the head must go around it.
+                if self.crosses(v, &found.path) {
+                    failed.push(v);
+                    continue;
+                }
                 let (keep_walls, keep_done) = (own.len(), done.clone());
                 if let Err(it) = self.shove(&mut own, &[v], &mut done, &stuck, DEPTH) {
                     own.truncate(keep_walls);
@@ -121,6 +126,17 @@ impl InteractiveRoute {
         Ok(())
     }
 
+    /// True when the line of item `it` (a track on our layer) crosses a head path.
+    fn crosses(&self, it: usize, path: &[Point]) -> bool {
+        let pcb::Kind::Track { layer, .. } = self.board.items[it].kind else { return false };
+        if self.ix.world.layer_pos(layer) != Some(self.layer) {
+            return false;
+        }
+        let (_, pts) = self.line(it);
+        let o = |p: Point, q: Point, r: Point| (q - p).cross(r - p).signum();
+        pts.windows(2).any(|v| path.windows(2).any(|h| o(h[0], h[1], v[0]) * o(h[0], h[1], v[1]) < 0 && o(v[0], v[1], h[0]) * o(v[0], v[1], h[1]) < 0))
+    }
+
     pub(crate) fn info_of(&self, it: usize) -> Option<cf_drc::Info> {
         self.ix.obs.iter().find(|o| o.src == Some(it)).and_then(|o| o.info).map(|i| self.ix.world.infos[i].clone())
     }
@@ -131,11 +147,12 @@ impl InteractiveRoute {
         let pcb::Kind::Track { layer, a, b, width } = self.board.items[it].kind else { return (vec![it], vec![]) };
         let net = self.board.items[it].net;
         let ends = |p: Point| -> Vec<usize> {
-            self.board.items.iter().enumerate().filter(|(_, t)| t.net == net && matches!(t.kind, pcb::Kind::Track { layer: l, a, b, width: w } if l == layer && w == width && (a == p || b == p))).map(|(i, _)| i).collect()
+            let all = self.ends.get(&(layer, p)).map_or(&[][..], |v| v.as_slice());
+            all.iter().copied().filter(|&i| self.board.items[i].net == net && matches!(self.board.items[i].kind, pcb::Kind::Track { width: w, .. } if w == width)).collect()
         };
         let lp = self.ix.world.layer_pos(layer);
         let joint = |p: Point| -> bool {
-            let on_via = self.board.items.iter().any(|t| t.net == net && matches!(&t.kind, pcb::Kind::Via(v) if v.at == p));
+            let on_via = self.vias_at.get(&p).is_some_and(|v| v.iter().any(|&i| self.board.items[i].net == net));
             let probe = Shape::capsule(p, p, 0);
             let on_pad = lp.is_some_and(|l| {
                 self.ix.near(l, Rect::new(p, p)).any(|i| {
@@ -245,12 +262,12 @@ impl InteractiveRoute {
         };
         // The lines that end on the via, each oriented to finish there.
         let conns: Vec<(Vec<usize>, Vec<Point>)> = self
-            .board
-            .items
+            .ends
             .iter()
-            .enumerate()
-            .filter(|(_, t)| t.net == net && matches!(t.kind, pcb::Kind::Track { a, b, .. } if a == v.at || b == v.at))
-            .map(|(i, _)| {
+            .filter(|((_, p), _)| *p == v.at)
+            .flat_map(|(_, items)| items.iter().copied())
+            .filter(|&i| self.board.items[i].net == net)
+            .map(|i| {
                 let (items, mut pts) = self.line(i);
                 if pts.first() == Some(&v.at) {
                     pts.reverse();

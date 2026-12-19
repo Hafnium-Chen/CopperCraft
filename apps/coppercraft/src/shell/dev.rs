@@ -5,7 +5,7 @@
 //! `@x,y` moves the cursor only (for previews), `k:Esc` presses a key, `drag:x,y>x,y` drags with
 //! the select tool and `hold:x,y>x,y` stops before the release (to show the live drag), `c:x,y`
 //! Ctrl+clicks (net highlight), `view:x,y,zoom` centres the view (zoom in px per mil) and
-//! `cmd:<id>` runs a menu command by id. `COPPERCRAFT_WIZARD=params.json` opens Design > Make Part
+//! `cmd:<id>` runs a menu command by id, `part:<id>` picks a part as the Components panel does, `doc:N` switches tab, `eco:validate` and `eco:execute` press the change order's buttons. `COPPERCRAFT_WIZARD=params.json` opens Design > Make Part
 //! filled from library.create_part params (an array makes them in turn) and the click
 //! `wizard:create` presses Create. The control channel replaces this later.
 
@@ -58,6 +58,14 @@ impl Shell {
                 }
             } else if c == "r" || c == "d" {
                 self.any_click(at, if c == "r" { Click::Right } else { Click::Double }, tol);
+            } else if c == "eco:validate" {
+                self.eco_validate();
+            } else if c == "eco:execute" {
+                self.eco_execute();
+            } else if let Some(id) = c.strip_prefix("part:") {
+                self.pick_part(id.trim().to_string());
+            } else if let Some(n) = c.strip_prefix("doc:").and_then(|n| n.trim().parse::<usize>().ok()).filter(|n| *n < self.docs.len()) {
+                self.active = n;
             } else if let Some(id) = c.strip_prefix("cmd:") {
                 self.dispatch(id.trim());
             } else if let Some(v) = c.strip_prefix("view:") {

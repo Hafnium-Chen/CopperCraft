@@ -672,7 +672,9 @@ dependencies = [
  "cf-altium",
  "cf-connect",
  "cf-drc",
+ "cf-gerber",
  "cf-model",
+ "cf-pour",
  "thiserror 2.0.21",
 ]
 
@@ -709,6 +711,7 @@ dependencies = [
  "cf-outjob",
  "cf-parts",
  "cf-pour",
+ "cf-route",
  "cf-vcs",
  "serde",
  "serde_json",
@@ -945,9 +948,11 @@ dependencies = [
  "cf-model",
  "cf-outjob",
  "cf-parts",
+ "cf-vcs",
  "earcutr",
  "eframe",
  "egui",
+ "fmv-macos-events",
  "image",
  "rfd",
  "serde_json",
@@ -1506,6 +1511,17 @@ dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
  "zlib-rs",
+]
+
+[[package]]
+name = "fmv-macos-events"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8386efe5eb0d78f7e11475fb41c683b3f38dc367d2e104097f18c7c9dec553b2"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]

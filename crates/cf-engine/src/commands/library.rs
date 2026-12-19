@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&LIB_CREATE_PART, &LIB_IMPORT_PINS, &LIB_FOOTPRINTS]
+    vec![&LIB_CREATE_PART, &LIB_IMPORT_PINS, &LIB_FOOTPRINTS, &LIB_VERIFY, &LIB_UNVERIFY]
 }
 
 #[derive(Deserialize)]
@@ -121,6 +121,74 @@ cmd!(LIB_FOOTPRINTS, "library.footprints", "Footprint Generators", "List the foo
     example: json!({}),
     run: |_, _| Ok(Value::Array(cf_parts::generate::GENERATORS.iter().map(|(n, p)| json!({"generator": n, "params": p})).collect())));
 
+/// Which kind of part id a verification change may touch: only parts kept in the project's parts/ folder can change.
+fn project_part(s: &Session, id: &str) -> Result<cf_parts::Part> {
+    let part = s.library.get(id).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` in the library (try library.search)")))?;
+    if !s.project_parts.contains(&part.id) {
+        return Err(Error::Refused(format!("`{id}` is a built-in part; its trust is fixed in the program. Make your own copy with library.create_part (a new `id`, `\"footprint\": \"{id}\"`), check it against the datasheet, then library.verify the copy")));
+    }
+    Ok(part)
+}
+
+/// Save a changed project part and refresh the `Verified` parameter of every placed instance of it.
+fn store_trust(s: &mut Session, part: cf_parts::Part) -> Result<Value> {
+    let dir = project_parts_dir(s)?;
+    part.save(&dir).map_err(|e| Error::Refused(e.to_string()))?;
+    let label = part.trust().label();
+    let set = |ps: &mut Vec<Param>| match ps.iter_mut().find(|p| p.name.eq_ignore_ascii_case("Verified")) {
+        Some(p) => p.value = label.into(),
+        None => ps.push(Param { name: "Verified".into(), value: label.into() }),
+    };
+    let mut designators = vec![];
+    for sheet in &mut s.project.sheets {
+        for item in &mut sheet.items {
+            if let cf_model::sch::Kind::Component(c) = &mut item.kind && c.lib_ref == part.id {
+                set(&mut c.params);
+                designators.push(c.designator.clone());
+            }
+        }
+    }
+    for b in &mut s.project.boards {
+        for c in b.components.iter_mut().filter(|c| designators.contains(&c.designator)) {
+            set(&mut c.params);
+        }
+    }
+    let out = json!({"id": part.id, "status": part.trust().label(), "verified": part.verified, "datasheet": part.datasheet, "datasheet_rev": part.datasheet_rev, "updated_instances": designators});
+    s.add_project_part(part);
+    Ok(out)
+}
+
+cmd!(LIB_VERIFY, "library.verify", "Verify Part", "Record that you checked a project part's symbol (pin names and numbers) and footprint (pad positions and sizes) against the manufacturer's datasheet. Refused when the part has no datasheet URL; pass `datasheet` (and `datasheet_rev`) to set one. Only do this after reading the datasheet: unverified parts are flagged by design.check and in the BOM. A KiCad-library comparison is not verification.", edits: true,
+    example: json!({"part": "ATTINY85-20SU", "by": "sam", "notes": "pinout and SOIC-8 land pattern checked against DS40002196G", "datasheet": "https://ww1.microchip.com/downloads/en/DeviceDoc/ATtiny25-45-85-DataSheet-DS40002196G.pdf", "datasheet_rev": "G"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, by: String, #[serde(default)] notes: String, #[serde(default)] datasheet: Option<String>, #[serde(default)] datasheet_rev: Option<String> }
+        let a: A = params("library.verify", v)?;
+        let mut part = project_part(s, &a.part)?;
+        if let Some(d) = a.datasheet { part.datasheet = d }
+        if let Some(r) = a.datasheet_rev { part.datasheet_rev = r }
+        if part.datasheet.trim().is_empty() {
+            return Err(Error::Refused(format!("`{}` has no datasheet URL, so there is nothing to verify against; send `datasheet` (the manufacturer's PDF link) with library.verify", part.id)));
+        }
+        if a.by.trim().is_empty() {
+            return Err(Error::Refused("say who checked it: `by`".into()));
+        }
+        let against = if part.datasheet_rev.is_empty() { part.datasheet.clone() } else { format!("{} rev {}", part.datasheet, part.datasheet_rev) };
+        part.verified = Some(cf_parts::Verification { by: a.by, date: cf_parts::trust::today(), against, notes: a.notes });
+        store_trust(s, part)
+    });
+
+cmd!(LIB_UNVERIFY, "library.unverify", "Unverify Part", "Remove the verification record of a project part, for example after its pins or footprint were edited.", edits: true,
+    example: json!({"part": "ATTINY85-20SU"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String }
+        let a: A = params("library.unverify", v)?;
+        let mut part = project_part(s, &a.part)?;
+        part.verified = None;
+        store_trust(s, part)
+    });
+
 #[cfg(test)]
 mod tests {
     use crate::Session;
@@ -211,11 +279,71 @@ mod tests {
 
     #[test]
     fn builtin_ids_and_mpns_are_refused() {
-        let dir = std::env::temp_dir().join(format!("cf-lib-dup-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut s = Session::new();
-        s.path = Some(dir.join("t.ccprj"));
+        let d = dir("dup");
+        let mut s = Session::default();
+        s.run("project.new", json!({"name": "Dup"})).unwrap();
+        s.run("project.save", json!({"path": d.join("d.ccprj")})).unwrap();
         let e = s.run("library.create_part", json!({"mpn": "AP2112K-3.3TRG1", "prefix": "U", "pins_csv": "1,A,in\n2,B,in\n3,C,in\n4,D,in\n5,E,out", "footprint": {"generator": "sot23", "pins": 5}})).unwrap_err().to_string();
         assert!(e.contains("already has") && e.contains("sch.place.part"), "{e}");
+    }
+
+    #[test]
+    fn verifying_needs_a_datasheet_and_reaches_placed_parts() {
+        let d = dir("verify");
+        let mut s = Session::default();
+        s.run("project.new", json!({"name": "V"})).unwrap();
+        s.run("project.save", json!({"path": d.join("v.ccprj")})).unwrap();
+        let mut no_ds = attiny();
+        no_ds.as_object_mut().unwrap().remove("datasheet");
+        no_ds["mpn"] = json!("NODS-1");
+        s.run("library.create_part", no_ds).unwrap();
+        let err = s.run("library.verify", json!({"part": "NODS-1", "by": "t"})).unwrap_err().to_string();
+        assert!(err.contains("no datasheet URL"), "{err}");
+        let err = s.run("library.verify", json!({"part": "RP2040", "by": "t"})).unwrap_err().to_string();
+        assert!(err.contains("built-in"), "{err}");
+        s.run("library.create_part", attiny()).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "ATTINY85-20SU", "at": ["4000mil", "3000mil"], "designator": "U1"})).unwrap();
+        let verified = |s: &Session| s.project.sch_components().find(|(_, c)| c.designator == "U1").map(|(_, c)| cf_model::param(&c.params, "Verified").unwrap().to_string()).unwrap();
+        assert_eq!(verified(&s), "no");
+        let r = s.run("library.verify", json!({"part": "ATTINY85-20SU", "by": "sam", "notes": "checked", "datasheet_rev": "G"})).unwrap();
+        assert_eq!(r["status"], "yes");
+        assert_eq!(verified(&s), "yes");
+        let text = std::fs::read_to_string(d.join("parts/ATTINY85-20SU.ccpart")).unwrap();
+        assert!(text.contains("\"verified\"") && text.contains("rev G"), "saved with the record");
+        s.run("library.unverify", json!({"part": "ATTINY85-20SU"})).unwrap();
+        assert_eq!(verified(&s), "no");
+    }
+
+    /// Wires never run over a pin end they should not join, and ERC flags one drawn by hand.
+    #[test]
+    fn connect_detours_around_neighbouring_pins_and_erc_flags_wires_over_pins() {
+        let d = dir("route");
+        let mut s = Session::default();
+        s.run("project.new", json!({"name": "R"})).unwrap();
+        s.run("project.save", json!({"path": d.join("r.ccprj")})).unwrap();
+        s.run("library.create_part", attiny()).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "ATTINY85-20SU", "at": ["4000mil", "3000mil"], "designator": "U1"})).unwrap();
+        let pins = s.run("inspect.pins", json!({"designator": "U1"})).unwrap();
+        let xy = |v: &serde_json::Value| if v.is_array() { (v[0].as_i64().unwrap(), v[1].as_i64().unwrap()) } else { (v["x"].as_i64().unwrap(), v["y"].as_i64().unwrap()) };
+        let at = |n: &str| xy(&pins["pins"].as_array().unwrap().iter().find(|p| p["pin"] == n).unwrap()["at"]);
+        // Pin 4 to a point level with pin 2's column: the straight L would run through pin 3's end.
+        let (p2, p4) = (at("2"), at("4"));
+        s.run("sch.connect", json!({"from": "U1.4", "to": [p2.0, p4.1 - 5_080_000]})).unwrap();
+        s.run("sch.connect", json!({"from": "U1.2", "to": [p2.0 + 5_080_000, p2.1 - 10_160_000]})).unwrap();
+        let nl = s.run("design.netlist", json!({})).unwrap();
+        for net in nl["nets"].as_array().unwrap() {
+            let pins = net["pins"].as_array().unwrap();
+            assert!(!(pins.iter().any(|p| p["pin"] == "2") && pins.iter().any(|p| p["pin"] == "4")) && !(pins.iter().any(|p| p["pin"] == "3") && pins.iter().any(|p| p["pin"] == "4")), "shorted: {net}");
+        }
+        // A hand-drawn wire straight over pin 4's end (not stopping at it) is an ERC error.
+        let h = at("3");
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[h.0, h.1 - 1_000_000], [h.0, h.1 + 1_000_000]]})).unwrap();
+        let erc = s.run("sch.erc", json!({})).unwrap();
+        assert!(erc["violations"].as_array().unwrap().iter().any(|v| v["kind"] == "wire_over_pin" && v["message"].as_str().unwrap().contains("U1.3")), "{erc}");
+        // Nothing clean to do: refuse with a hint.
+        let e = s.run("sch.connect", json!({"from": "U1.1", "to": "U1.1"})).unwrap_err().to_string();
+        assert!(e.contains("same point"), "{e}");
     }
 }

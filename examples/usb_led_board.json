@@ -100,7 +100,7 @@
 
   {"command": "pcb.place.text", "params": {"board": 0, "at": ["4mm", "14mm"], "text": "USB LED", "height": "1.5mm"}},
   {"command": "pcb.place.text", "params": {"board": 0, "at": ["4mm", "11.5mm"], "text": "REV A", "height": "1mm"}},
-  {"command": "pcb.place.text", "params": {"board": 0, "at": ["33mm", "24mm"], "text": "USB LED", "height": "1.5mm", "layer": "bottom_silk"}},
+  {"command": "pcb.place.text", "params": {"board": 0, "at": ["4mm", "14mm"], "text": "USB LED", "height": "1.5mm", "layer": "bottom_silk"}},
 
   {"command": "pcb.text.move", "params": {"board": 0, "designator": "J1", "at": ["11.5mm", "5mm"]}},
 

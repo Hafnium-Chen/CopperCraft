@@ -56,8 +56,22 @@ fn pcb_counts_match_the_raw_records() {
         let all = b.items.iter().chain(b.components.iter().flat_map(|c| &c.footprint.items));
         assert!(all.clone().all(|i| i.origin.is_some()) && b.components.iter().all(|c| c.origin.is_some()));
         println!("rules {} classes {} copper layers {} outline edges {}", b.rules.len(), b.classes.len(), b.stack.copper_count(), b.outline.len());
+        // 3D bodies: every component body, each embedded model stored once as STEP.
+        let bodies: Vec<_> = b.components.iter().flat_map(|c| &c.footprint.bodies).collect();
+        let raw_bodies = d.bodies().iter().filter(|x| x.component().is_some()).count();
+        let with_model = bodies.iter().filter(|x| x.model.is_some()).count();
+        let steps = p.models.iter().filter(|m| m.step.starts_with(b"ISO-10303")).count();
+        println!("bodies: raw {raw_bodies} imported {} with a model {with_model} models {} step {steps} {}", bodies.len(), p.models.len(), if bodies.len() == raw_bodies && steps == p.models.len() { "pass" } else { "FAIL" });
+        assert_eq!(bodies.len(), raw_bodies);
+        assert!(bodies.iter().all(|x| x.origin.is_some() && x.model.is_some() == x.placement.is_some()));
+        assert_eq!(steps, p.models.len());
         let v = cf_drc::check(&b);
-        println!("drc ran: {} violations", v.len());
+        let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
+        for x in &v {
+            *by_kind.entry(format!("{:?}", x.kind)).or_default() += 1;
+        }
+        println!("drc ran: {} violations {by_kind:?} {}", v.len(), if v.is_empty() { "pass" } else { "FAIL" });
+        assert!(v.is_empty(), "the board passes Altium's batch DRC, so it must pass ours");
     }
 }
 
@@ -111,7 +125,7 @@ fn schematic_netlist_matches_the_board() {
             }
         }
         let pct = 100.0 * ok as f64 / pins.len().max(1) as f64;
-        println!("pins {} matched {} ({pct:.1}%) unnamed in schematic {} different net {} {}", pins.len(), ok, not_in_sch, differ, if pct >= 95.0 { "pass" } else { "FAIL" });
-        assert!(pct >= 95.0);
+        println!("pins {} matched {} ({pct:.1}%) unnamed in schematic {} different net {} {}", pins.len(), ok, not_in_sch, differ, if ok == pins.len() { "pass" } else { "FAIL" });
+        assert_eq!(ok, pins.len(), "every PCB pin must be on its schematic net");
     }
 }

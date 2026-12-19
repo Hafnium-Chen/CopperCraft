@@ -143,7 +143,7 @@ impl Shell {
         let mut changes = vec![];
         let mut pick = None;
         let units = if self.units_mm { "mm" } else { "mil" };
-        let fmt = |c: Coord| if self.units_mm { format!("{:.3}", c as f64 / 1e6) } else { format!("{:.1}", c as f64 / crate::view::NM_PER_MIL as f64) };
+        let fmt = |c: Coord| super::len_number(c, self.units_mm);
         let mut cells = std::mem::take(&mut self.pn.cells);
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
             let heads: &[&str] = if sch { &["Kind", "Designator / Name", "Value", "X", "Y"] } else { &["Kind", "Designator / Net", "Layer", "X", "Y", "Size"] };

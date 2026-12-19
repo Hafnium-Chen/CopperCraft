@@ -1,6 +1,7 @@
 //! Not losing work: autosave (every minute or 20 changes, see `cf_engine::autosave`), the offer
 //! to recover an autosave newer than the files, the `*` unsaved marker in the title bar, and
-//! Save / Don't Save / Cancel when closing with unsaved changes.
+//! Save / Don't Save / Cancel before closing the window or the project, or opening another,
+//! with unsaved changes.
 
 use super::Shell;
 use cf_engine::autosave;
@@ -13,13 +14,24 @@ pub struct State {
     timer: autosave::Timer,
     /// An autosave to offer back: the project path it belongs to (None: never saved), and it.
     offer: Option<(Option<PathBuf>, autosave::Pending)>,
-    /// Asking what to do with unsaved changes before closing.
-    closing: bool,
+    /// What to do once unsaved changes are dealt with (asking first when there are some).
+    closing: Option<After>,
     /// The user chose; let the window close.
     may_close: bool,
     /// Checked for an autosave of a never-saved project at start-up.
     started: bool,
     title: String,
+}
+
+/// Something that replaces or ends the open project.
+#[derive(Clone)]
+pub enum After {
+    /// Close the window (quit).
+    Window,
+    /// File > Close: back to an empty project and the Home page.
+    Close,
+    /// Open this project instead.
+    Open(PathBuf),
 }
 
 #[derive(Clone, Copy)]
@@ -31,17 +43,41 @@ enum Choice {
     Cancel,
 }
 
+/// A scripted or screenshot run (COPPERCRAFT_SHOT, _CLICKS, _KEYS, or COPPERCRAFT_NO_PROMPT=1):
+/// no autosave, no recovery offer and no unsaved-changes prompt, so it runs and exits unattended.
+/// `COPPERCRAFT_NO_PROMPT=0` turns the prompts back on in such a run, to take a picture of them.
+pub(super) fn automated() -> bool {
+    match std::env::var("COPPERCRAFT_NO_PROMPT") {
+        Ok(v) if !v.is_empty() => v != "0",
+        _ => ["COPPERCRAFT_SHOT", "COPPERCRAFT_CLICKS", "COPPERCRAFT_KEYS"].iter().any(|k| std::env::var_os(k).is_some()),
+    }
+}
+
 impl Shell {
     /// After opening `path` (None: a new project), offer its autosave if one is newer than its files.
     pub(super) fn offer_recovery(&mut self, path: Option<&Path>) {
+        if automated() {
+            return;
+        }
         self.rec.offer = autosave::pending(path).map(|p| (path.map(Path::to_path_buf), p));
+    }
+
+    /// Close the project, open another, or quit: first asking about unsaved changes (not in automated runs).
+    pub(super) fn guard(&mut self, after: After) {
+        self.rec.closing = Some(after);
     }
 
     /// Once a frame, after everything else is drawn.
     pub(super) fn recovery(&mut self, ctx: &egui::Context) {
+        if (!self.session.dirty || automated()) && let Some(after) = self.rec.closing.take() {
+            self.carry_out(ctx, after);
+        }
+        if automated() {
+            return self.title(ctx);
+        }
         if !self.rec.started {
             self.rec.started = true;
-            if self.session.path.is_none() && self.rec.offer.is_none() && self.dev.frame == 0 && std::env::var_os("COPPERCRAFT_SHOT").is_none() {
+            if self.session.path.is_none() && self.rec.offer.is_none() && self.dev.frame == 0 {
                 self.offer_recovery(None);
             }
         }
@@ -56,11 +92,16 @@ impl Shell {
         if ctx.input(|i| i.viewport().close_requested()) && self.session.dirty && !self.rec.may_close {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.exit = false;
-            self.rec.closing = true;
+            self.rec.closing = Some(After::Window);
         }
-        let choice = if self.rec.closing {
+        let choice = if let Some(after) = &self.rec.closing {
             let name = self.display_name();
-            ask(ctx, "Save changes?", &format!("{name} has changes that are not saved. Save them before closing?"), &[("Save", Choice::Save), ("Don't Save", Choice::DontSave), ("Cancel", Choice::Cancel)])
+            let doing = match after {
+                After::Window => "quitting",
+                After::Close => "closing it",
+                After::Open(_) => "opening another project",
+            };
+            ask(ctx, "Save changes?", &format!("{name} has changes that are not saved. Save them before {doing}?"), &[("Save", Choice::Save), ("Don't Save", Choice::DontSave), ("Cancel", Choice::Cancel)])
         } else if let Some((path, p)) = &self.rec.offer {
             let name = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "A project that was never saved".into());
             let text = format!("{name} has work from {} that was autosaved but never saved, probably because Coppercraft closed unexpectedly. Recover it, or discard it and keep the files as they are?", ago(p.saved_at));
@@ -76,23 +117,34 @@ impl Shell {
             }
             Some(Choice::Save) => {
                 self.dispatch("app.save");
-                if !self.session.dirty {
-                    self.close(ctx);
+                if !self.session.dirty && let Some(after) = self.rec.closing.take() {
+                    self.carry_out(ctx, after);
                 }
             }
             Some(Choice::DontSave) => {
                 autosave::clear(self.session.path.as_deref());
-                self.close(ctx);
+                if let Some(after) = self.rec.closing.take() {
+                    self.carry_out(ctx, after);
+                }
             }
-            Some(Choice::Cancel) => self.rec.closing = false,
+            Some(Choice::Cancel) => self.rec.closing = None,
             None => {}
         }
     }
 
-    fn close(&mut self, ctx: &egui::Context) {
-        self.rec.closing = false;
-        self.rec.may_close = true;
-        ctx.send_viewport_cmd(ViewportCommand::Close);
+    fn carry_out(&mut self, ctx: &egui::Context, after: After) {
+        match after {
+            After::Window => {
+                self.rec.may_close = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            After::Close => {
+                self.new_project();
+                self.home_show();
+                self.messages.push("closed the project".into());
+            }
+            After::Open(path) => self.open(&path),
+        }
     }
 
     fn display_name(&self) -> String {

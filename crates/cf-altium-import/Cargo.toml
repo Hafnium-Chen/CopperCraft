@@ -8,11 +8,13 @@ description = "Altium projects (PrjPcb, SchDoc, PcbDoc) into Coppercraft's nativ
 [dependencies]
 cf-altium = { path = "../cf-altium" }
 cf-model = { path = "../cf-model" }
+cf-pour = { path = "../cf-pour" }
 thiserror.workspace = true
 
 [dev-dependencies]
 cf-connect = { path = "../cf-connect" }
 cf-drc = { path = "../cf-drc" }
+cf-gerber = { path = "../cf-gerber" }
 
 [lints]
 workspace = true

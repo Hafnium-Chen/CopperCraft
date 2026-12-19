@@ -1,0 +1,131 @@
+//! pcb.route and pcb.route.interactive: go around copper, shove other nets, change layer, and
+//! leave the board DRC clean.
+
+use cf_engine::Session;
+use cf_model::geom::{Placement, Point, mm, pt};
+use cf_model::pcb::{Component, Edge, Footprint, Hole, Item, Kind, Layer, Net, NetId, Pad, PadShape};
+use cf_model::rules::RuleSet;
+use serde_json::{Value, json};
+
+fn p(x: f64, y: f64) -> Point {
+    pt(mm(x), mm(y))
+}
+
+/// A one-pad component `des` with pad 1 at `at` on net `net` (a through pad when `through`).
+fn part(s: &mut Session, des: &str, at: Point, net: u32, size: f64, through: bool) {
+    let (cid, pid) = (s.project.new_id(), s.project.new_id());
+    let (layer, hole) = if through { (Layer::MultiLayer, Some(Hole { diameter: mm(size / 2.0), slot: None, plated: true })) } else { (Layer::Copper(0), None) };
+    let pad = Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer, shape: PadShape::Round, size: p(size, size), bottom: None, expansion: Default::default(), hole, net: Some(NetId(net)) };
+    let footprint = Footprint { name: "PAD".into(), description: String::new(), items: vec![Item { id: pid, origin: None, net: Some(NetId(net)), kind: Kind::Pad(pad) }], bodies: vec![] };
+    let c = Component { id: cid, origin: None, designator: des.into(), placement: Placement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false };
+    s.project.boards[0].components.push(c);
+}
+
+fn track(s: &mut Session, net: u32, pts: &[Point]) -> Vec<u64> {
+    pts.windows(2)
+        .map(|w| {
+            let id = s.project.new_id();
+            s.project.boards[0].items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Track { layer: Layer::Copper(0), a: w[0], b: w[1], width: mm(0.25) } });
+            id.0
+        })
+        .collect()
+}
+
+/// A 30 x 20 mm two-layer board with starter rules, nets A and B, and A pads R1.1 at (5, 10)
+/// and R2.1 at (25, 10).
+fn session() -> Session {
+    let mut s = Session::default();
+    s.run("pcb.board.add", json!({"name": "T"})).unwrap();
+    let b = &mut s.project.boards[0];
+    let c = [p(0.0, 0.0), p(30.0, 0.0), p(30.0, 20.0), p(0.0, 20.0)];
+    b.outline = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
+    b.nets = ["A", "B"].iter().map(|n| Net { name: (*n).into() }).collect();
+    b.rules = RuleSet::starter().rules;
+    part(&mut s, "R1", p(5.0, 10.0), 0, 1.0, false);
+    part(&mut s, "R2", p(25.0, 10.0), 0, 1.0, true);
+    s
+}
+
+fn assert_clean(s: &Session) {
+    let v = cf_drc::check(&s.project.boards[0]);
+    assert!(v.is_empty(), "DRC: {:#?}", v.iter().map(|v| &v.message).collect::<Vec<_>>());
+}
+
+fn tracks(s: &Session) -> Vec<(Point, Point)> {
+    s.project.boards[0].items.iter().filter_map(|i| if let Kind::Track { a, b, .. } = i.kind { Some((a, b)) } else { None }).collect()
+}
+
+#[test]
+fn routes_around_a_blocking_pad() {
+    let mut s = session();
+    part(&mut s, "U1", p(15.0, 10.0), 1, 2.0, false);
+    let r = s.run("pcb.route", json!({"from": "R1.1", "to": "R2.1"})).unwrap();
+    assert!(r["ids"].as_array().unwrap().len() >= 3, "{r}");
+    for (a, b) in tracks(&s) {
+        let d = b - a;
+        assert!(d.x == 0 || d.y == 0 || d.x.abs() == d.y.abs(), "{a:?} -> {b:?} is not at 45 degrees");
+    }
+    // Width came from the Width rule.
+    assert!(s.project.boards[0].items.iter().all(|i| !matches!(i.kind, Kind::Track { width, .. } if width != mm(0.25))));
+    assert_clean(&s);
+}
+
+#[test]
+fn stop_mode_refuses_naming_the_blocker_and_changes_nothing() {
+    let mut s = session();
+    part(&mut s, "U1", p(15.0, 10.0), 1, 2.0, false);
+    let before = s.project.clone();
+    let err = s.run("pcb.route", json!({"from": "R1.1", "to": "R2.1", "mode": "stop"})).unwrap_err().to_string();
+    assert!(err.contains("U1.1") && err.contains("shove"), "{err}");
+    assert_eq!(s.project, before);
+}
+
+#[test]
+fn shove_moves_one_track_and_stays_clean() {
+    let mut s = session();
+    part(&mut s, "U2", p(10.0, 13.0), 1, 1.0, false);
+    part(&mut s, "U3", p(20.0, 13.0), 1, 1.0, false);
+    let line = track(&mut s, 1, &[p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)]);
+    let r = s.run("pcb.route", json!({"from": "R1.1", "to": "R2.1", "mode": "shove"})).unwrap();
+    let moved = r["moved"].as_array().unwrap();
+    assert_eq!(moved.len(), 1, "{r}");
+    let ids: Vec<u64> = moved[0]["ids"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    assert!(ids.iter().all(|i| line.contains(i)), "{ids:?} {line:?}");
+    // The new A track is one straight segment; the B line went round it.
+    assert_eq!(r["tracks"], json!(1), "{r}");
+    assert_clean(&s);
+    // One undo step puts everything back.
+    s.run("edit.undo", json!({})).unwrap();
+    assert_eq!(tracks(&s).len(), line.len());
+}
+
+#[test]
+fn interactive_route_through_points_and_a_via() {
+    let mut s = session();
+    let r = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": [["12mm", "10mm"], "via", "R2.1"], "corner": "45"})).unwrap();
+    assert_eq!(r["vias"], json!(1), "{r}");
+    assert_eq!(r["reached"], json!(true));
+    let b = &s.project.boards[0];
+    let bottom = Layer::Copper(b.stack.copper_count() as u8 - 1);
+    assert!(b.items.iter().any(|i| matches!(i.kind, Kind::Track { layer, .. } if layer == bottom)), "nothing on the bottom");
+    assert_clean(&s);
+}
+
+#[test]
+fn interactive_partial_keeps_what_fits() {
+    let mut s = session();
+    part(&mut s, "U1", p(15.0, 10.0), 1, 2.0, false);
+    let r: Value = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": ["R2.1"], "mode": "stop", "partial": true})).unwrap();
+    assert_eq!(r["reached"], json!(false), "{r}");
+    assert!(r["blocked"].as_array().unwrap().iter().any(|b| b == "U1.1"), "{r}");
+    let v = cf_drc::check(&s.project.boards[0]);
+    assert!(v.iter().all(|v| v.message.to_lowercase().contains("unrouted")), "{:#?}", v.iter().map(|v| &v.message).collect::<Vec<_>>());
+}
+
+#[test]
+fn pads_on_other_nets_are_refused() {
+    let mut s = session();
+    part(&mut s, "U1", p(15.0, 10.0), 1, 1.0, false);
+    let err = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": ["U1.1"]})).unwrap_err().to_string();
+    assert!(err.contains("R1.1 is on A but U1.1 is on B"), "{err}");
+}

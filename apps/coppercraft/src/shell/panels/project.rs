@@ -156,21 +156,7 @@ impl Shell {
             Some(Do::Remove(DocKind::Pcb, i)) => {
                 self.engine("pcb.board.remove", json!({"board": i}));
             }
-            Some(Do::Add(kind)) => {
-                let p = &self.session.project;
-                let (base, names): (&str, Vec<&str>) = match kind {
-                    DocKind::Schematic => ("Sheet", p.sheets.iter().map(|s| s.name.as_str()).collect()),
-                    DocKind::Pcb => ("PCB", p.boards.iter().map(|b| b.name.as_str()).collect()),
-                };
-                let name = (1..).map(|n| format!("{base}{n}")).find(|n| !names.iter().any(|x| x.eq_ignore_ascii_case(n))).unwrap_or_default();
-                let made = match kind {
-                    DocKind::Schematic => self.engine("sch.sheet.add", json!({"name": name})).and_then(|v| v["sheet"].as_u64()),
-                    DocKind::Pcb => self.engine("pcb.board.add", json!({"name": name})).and_then(|v| v["board"].as_u64()),
-                };
-                if let Some(i) = made {
-                    self.pn_open_doc(kind, i as usize);
-                }
-            }
+            Some(Do::Add(kind)) => self.dispatch(if kind == DocKind::Schematic { "app.new.schematic" } else { "app.new.pcb" }),
             Some(Do::Save) => self.dispatch("app.save_project"),
         }
     }
@@ -199,6 +185,7 @@ impl Shell {
         let comment = cf_model::param(&c.params, "Comment").or_else(|| cf_model::param(&c.params, "Value")).unwrap_or("").to_string();
         let (footprint, bottom, locked, rot, at) = (c.footprint.name.clone(), c.placement.mirror, c.locked, c.placement.rotation, c.placement.at);
         let (x, y) = (self.pn_len(at.x), self.pn_len(at.y));
+        let trust = trust_badge(cf_model::param(&c.params, "Verified"));
         let mut set: Option<(&str, Value)> = None;
         ui.add_space(6.0);
         ui.strong("Component");
@@ -235,6 +222,10 @@ impl Shell {
                 set = Some(("locked", json!(l)));
             }
             ui.end_row();
+            ui.label("Part");
+            let (text, color, tip) = trust;
+            ui.label(egui::RichText::new(text).color(color)).on_hover_text(tip);
+            ui.end_row();
         });
         let Some((key, v)) = set else { return };
         let v = match key {
@@ -249,5 +240,25 @@ impl Shell {
             _ => v,
         };
         self.engine("pcb.component.set", json!({"board": board, "designator": designator, key: v}));
+    }
+}
+
+/// The part's trust badge from its "Verified" parameter: text, colour and what it means.
+fn trust_badge(v: Option<&str>) -> (&'static str, egui::Color32, &'static str) {
+    match v.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("yes") => ("Verified", egui::Color32::from_rgb(0x5c, 0xb8, 0x5c), "Checked against the datasheet or the IPC standard"),
+        Some("reference-checked") => ("Reference-checked", egui::Color32::from_rgb(0xe0, 0xb0, 0x40), "Footprint compared with a reference library only, not the datasheet"),
+        _ => ("Unverified", egui::Color32::from_rgb(0xe0, 0x60, 0x50), "Not checked against a datasheet: check the footprint before ordering boards"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn trust_reads_the_verified_parameter() {
+        assert_eq!(super::trust_badge(Some("YES")).0, "Verified");
+        assert_eq!(super::trust_badge(Some("reference-checked")).0, "Reference-checked");
+        assert_eq!(super::trust_badge(Some("no")).0, "Unverified");
+        assert_eq!(super::trust_badge(None).0, "Unverified");
     }
 }

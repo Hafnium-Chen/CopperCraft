@@ -188,6 +188,21 @@ impl Gerber {
         }
     }
 
+    /// Erase `prim` from everything drawn so far (clear polarity); used to clip silk off pad openings.
+    pub fn add_clear(&mut self, prim: &Prim) {
+        match prim {
+            Prim::Region(poly) if poly.outline.len() >= 3 => {
+                self.polarity(true);
+                self.contour(&poly.outline);
+            }
+            Prim::Region(_) => {}
+            other => {
+                self.polarity(true);
+                self.add(other, &Attr::default());
+            }
+        }
+    }
+
     /// The finished file: attributes, format, aperture definitions, then the body.
     pub fn finish(self, attrs: &[String]) -> String {
         let mut s = String::new();

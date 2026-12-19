@@ -109,9 +109,7 @@ fn kinds_of(cat: Category, draft: &[Rule]) -> Vec<RuleKind> {
 
 /// A length in the dialog's units, trimmed.
 fn show_len(nm: i64, mm: bool) -> String {
-    let v = if mm { nm as f64 / 1e6 } else { nm as f64 / 25_400.0 };
-    let s = format!("{v:.4}");
-    s.trim_end_matches('0').trim_end_matches('.').to_string()
+    super::panels::len_number(nm, mm)
 }
 
 /// What was typed into a length field: a bare number is in the dialog's units.

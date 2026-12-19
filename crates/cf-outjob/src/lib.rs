@@ -118,7 +118,7 @@ impl Default for GerberSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BomSettings {
-    /// Column names: Designator, Value, Footprint, Quantity, MPN, Manufacturer, Description,
+    /// Column names: Designator, Value, Footprint, Quantity, MPN, Manufacturer, Verified (yes, reference-checked, no), Description,
     /// or any component parameter name.
     pub columns: Vec<String>,
     /// One line per distinct value and footprint, with the designators joined.
@@ -131,7 +131,7 @@ pub struct BomSettings {
 impl Default for BomSettings {
     fn default() -> Self {
         BomSettings {
-            columns: ["Designator", "Value", "Footprint", "Quantity", "MPN", "Manufacturer"].iter().map(|s| s.to_string()).collect(),
+            columns: ["Designator", "Value", "Footprint", "Quantity", "MPN", "Manufacturer", "Verified"].iter().map(|s| s.to_string()).collect(),
             group: true,
             format: BomFormat::Csv,
             file: String::new(),

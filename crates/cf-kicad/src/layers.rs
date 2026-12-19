@@ -139,6 +139,8 @@ impl LayerMap {
             Layer::Mechanical(n) => {
                 if n == 1 && self.edge_free {
                     "Edge.Cuts".into()
+                } else if Layer::Mechanical(n) == Layer::COURTYARD {
+                    f("F.CrtYd", "B.CrtYd")
                 } else {
                     format!("User.{}", n.clamp(1, 9))
                 }

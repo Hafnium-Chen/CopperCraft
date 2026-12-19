@@ -27,6 +27,12 @@ const COPPER: Color32 = Color32::from_rgb(0xE8, 0x8D, 0x55);
 
 static ABOUT: AtomicBool = AtomicBool::new(false);
 
+/// Files macOS asks the app to open (Finder double-click, Open With, the Dock icon).
+#[cfg(target_os = "macos")]
+pub type Inbox = fmv_macos_events::Inbox;
+#[cfg(not(target_os = "macos"))]
+pub type Inbox = ();
+
 /// Ask for the About box (Help > About); the next frame shows it.
 pub fn request_about() {
     ABOUT.store(true, Ordering::Relaxed);
@@ -49,6 +55,13 @@ pub fn icon() -> egui::IconData {
     let img = image::load_from_memory(ICON).expect("bundled logo").to_rgba8();
     let (width, height) = img.dimensions();
     egui::IconData { rgba: img.into_raw(), width, height }
+}
+
+/// The 128 px logo as a texture, for the Home page.
+pub fn logo_texture(ctx: &egui::Context) -> TextureHandle {
+    let img = image::load_from_memory(LOGO).expect("bundled logo").to_rgba8();
+    let opts = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
+    ctx.load_texture("home-logo", egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), opts)
 }
 
 /// Window options: a centred borderless splash, or the editor window straight away.
@@ -168,10 +181,16 @@ pub struct Boot {
     frame: u32,
     shot: Option<String>,
     about: bool,
+    inbox: Inbox,
 }
 
 impl Boot {
-    pub fn new(ctx: &egui::Context, open: Option<PathBuf>, splash: bool) -> Self {
+    pub fn new(ctx: &egui::Context, open: Option<PathBuf>, splash: bool, inbox: Inbox) -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            let ctx = ctx.clone();
+            inbox.set_wake(move || ctx.request_repaint());
+        }
         let about = std::env::var_os("COPPERCRAFT_ABOUT").is_some();
         let mut boot = Self {
             shell: None,
@@ -183,6 +202,7 @@ impl Boot {
             frame: 0,
             shot: std::env::var("COPPERCRAFT_SHOT_SPLASH").ok(),
             about,
+            inbox,
         };
         if splash {
             solidcraft_theme::apply(ctx);
@@ -243,6 +263,28 @@ impl Boot {
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
+    /// Open what Finder sent (before the shell exists, it opens with it), and quit when asked.
+    #[cfg(target_os = "macos")]
+    fn apple_events(&mut self, ctx: &egui::Context) {
+        for event in self.inbox.drain() {
+            match event {
+                fmv_macos_events::Event::Open(paths) => {
+                    for p in paths {
+                        match &mut self.shell {
+                            Some(shell) => shell.open_path(&p),
+                            None => self.open = Some(p),
+                        }
+                    }
+                }
+                fmv_macos_events::Event::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                _ => {}
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn apple_events(&mut self, _ctx: &egui::Context) {}
+
     fn about_box(&mut self, ctx: &egui::Context) {
         if ABOUT.swap(false, Ordering::Relaxed) {
             self.about = true;
@@ -268,6 +310,7 @@ impl Boot {
 
 impl eframe::App for Boot {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.apple_events(ui.ctx());
         match self.phase {
             Phase::Splash => return self.splash_frame(ui),
             Phase::Fading(t) => {

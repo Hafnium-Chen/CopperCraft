@@ -1,6 +1,7 @@
 //! Design rule checks for a board: clearance, shorts, widths, holes, annular rings, board edge
 //! distance and unrouted connections. Units are integer nanometres, Y up.
 
+mod fab;
 mod geom;
 mod rats;
 pub mod world;
@@ -163,6 +164,12 @@ pub enum Kind {
     ViaSize,
     EdgeClearance,
     Unrouted,
+    /// Copper inside a keepout region.
+    KeepOut,
+    /// Overlapping component courtyards.
+    ComponentClearance,
+    /// Silkscreen on a solder mask opening.
+    SilkToSolderMask,
 }
 
 /// What a violation points at.
@@ -239,9 +246,12 @@ impl Xf {
     }
 }
 
-/// Run every check on a board, driven by its rules (see [`effective_rules`]).
+/// Run every check on a board, driven by its rules (see [`effective_rules`]). A rule with
+/// `DRCCHECK=FALSE` still guides routing but is not checked (an Altium design whose batch DRC
+/// leaves that rule kind out imports this way).
 pub fn check(board: &Board) -> Vec<Violation> {
-    check_rules(board, &effective_rules(board))
+    let rules: Vec<Rule> = effective_rules(board).into_iter().filter(|r| r.get("DRCCHECK") != Some("FALSE")).collect();
+    check_rules(board, &rules)
 }
 
 /// Run every check with exactly `rules` (no fallbacks).
@@ -249,6 +259,7 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     let mut cx = Ctx::flatten(board, rules);
     cx.pairs(board);
     cx.edges(board);
+    cx.fab(board);
     cx.out
 }
 

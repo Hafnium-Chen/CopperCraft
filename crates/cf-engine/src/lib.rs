@@ -183,6 +183,11 @@ impl Session {
         self.redo.last().map(|(t, _)| t.as_str())
     }
 
+    /// Titles of the changes that can be undone (oldest first) and redone (next first).
+    pub fn history(&self) -> (Vec<&str>, Vec<&str>) {
+        (self.undo.iter().map(|u| u.0.as_str()).collect(), self.redo.iter().rev().map(|r| r.0.as_str()).collect())
+    }
+
     /// Start a new history, as after opening a file.
     pub fn reset_history(&mut self) {
         self.undo.clear();

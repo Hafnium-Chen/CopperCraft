@@ -242,7 +242,7 @@ impl Shell {
             ("place.backspace", Tool::Shape { points, .. } | Tool::Pour { points }) => {
                 points.pop();
             }
-            _ if self.drag.is_some() || (board.is_some() && command == "pcb.layer.flip") => {
+            _ if (self.drag.is_some() && self.opts.drag_text.is_none()) || (board.is_some() && command == "pcb.layer.flip") => {
                 // While a drag is held (or on a selection, for L), act on the selection.
                 let has_parts = board.and_then(|b| self.session.project.boards.get(b)).is_some_and(|b| self.session.selection.iter().any(|s| matches!(s, Sel::Board { id, .. } if b.components.iter().any(|c| c.id.0 == *id))));
                 match command {
@@ -293,7 +293,7 @@ impl Shell {
         let mut rules: Vec<&pcb::Rule> = b.rules.iter().filter(|r| r.enabled() && r.kind() == pcb::RuleKind::Width).collect();
         rules.sort_by_key(|r| r.priority());
         if let Some(w) = rules.first().and_then(|r| r.length("PREFEREDWIDTH")) {
-            self.opts.width = format!("{}mm", w.0 as f64 / 1e6);
+            self.opts.width = format!("{}mm", (w.0 as f64 / 1e3).round() / 1e3);
         }
     }
 }

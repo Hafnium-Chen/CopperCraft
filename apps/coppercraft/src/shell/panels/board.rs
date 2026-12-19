@@ -5,7 +5,7 @@ use super::{Found, PcbMode, heading, swatch};
 use crate::shell::{DocKind, Shell};
 use crate::view;
 use cf_engine::Sel;
-use cf_model::geom::{Point, Rect as GRect};
+use cf_model::geom::{Coord, Point, Rect as GRect};
 use cf_model::{pcb, sch};
 use egui::{RichText, Sense, Ui, vec2};
 use serde_json::{Value, json};
@@ -367,6 +367,7 @@ impl Shell {
         let mut editor = false;
         let mut sets: Vec<Value> = vec![];
         let mut delete = None;
+        let mm = self.units_mm;
         let cells = &mut self.pn.cells;
         egui::ScrollArea::vertical().show(ui, |ui| {
             heading(ui, "Rules", Some(b.rules.len()));
@@ -406,7 +407,11 @@ impl Shell {
                     ui.horizontal(|ui| {
                         for (k, v) in own_values(r) {
                             ui.weak(k);
-                            if let Some(t) = super::cell(ui, cells, format!("rule:{name}:{k}"), v, 84.0) {
+                            // Lengths show in the current units; a bare number typed into one is in them too.
+                            let len = rule_length(v);
+                            let shown = len.map_or_else(|| v.to_string(), |nm| super::len_text(nm, mm));
+                            if let Some(t) = super::cell(ui, cells, format!("rule:{name}:{k}"), &shown, 84.0) {
+                                let t = if len.is_some() && t.trim().parse::<f64>().is_ok() { format!("{}{}", t.trim(), if mm { "mm" } else { "mil" }) } else { t };
                                 sets.push(json!({ "board": bi, "name": name, "values": { k: t } }));
                             }
                         }
@@ -459,6 +464,11 @@ impl Shell {
             self.pn_zoom_to(r);
         }
     }
+}
+
+/// A rule value that is a length with a unit ("10mil", "0.254mm"), in nm.
+fn rule_length(v: &str) -> Option<Coord> {
+    v.trim().ends_with(|c: char| c.is_ascii_alphabetic()).then(|| cf_model::rules::parse_length(v.trim())).flatten()
 }
 
 /// The rule's own values (everything but the keys every rule has).

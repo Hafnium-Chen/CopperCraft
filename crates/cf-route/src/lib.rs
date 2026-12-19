@@ -25,7 +25,7 @@ use cf_model::rules::ObjectKind;
 use index::{Field, Index, Key, Ob, Wall};
 use search::Piece;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// What the head does about obstacles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -247,6 +247,9 @@ pub struct InteractiveRoute {
     moved: Pushed,
     head: Head,
     flip: bool,
+    /// Free tracks by (layer, end point), and free vias by position, for finding lines.
+    ends: HashMap<(Layer, Point), Vec<usize>>,
+    vias_at: HashMap<Point, Vec<usize>>,
 }
 
 impl InteractiveRoute {
@@ -306,7 +309,21 @@ impl InteractiveRoute {
         let via_info = ix.world.info(board, ObjectKind::Via, net, None, Some(via.1));
         let width = opts.width.or_else(|| ix.world.preferred_width(&infos[layer])).unwrap_or(mm(0.25));
         let head = Head { end: at, reached: true, ..Default::default() };
-        Ok(InteractiveRoute { board: board.clone(), ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], moved: Pushed::default(), head, flip: false })
+        let mut ends: HashMap<(Layer, Point), Vec<usize>> = HashMap::new();
+        let mut vias_at: HashMap<Point, Vec<usize>> = HashMap::new();
+        for (i, it) in board.items.iter().enumerate() {
+            match &it.kind {
+                pcb::Kind::Track { layer, a, b, .. } => {
+                    ends.entry((*layer, *a)).or_default().push(i);
+                    if a != b {
+                        ends.entry((*layer, *b)).or_default().push(i);
+                    }
+                }
+                pcb::Kind::Via(v) => vias_at.entry(v.at).or_default().push(i),
+                _ => {}
+            }
+        }
+        Ok(InteractiveRoute { board: board.clone(), ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], moved: Pushed::default(), head, flip: false, ends, vias_at })
     }
 
     pub fn net(&self) -> Option<NetId> {

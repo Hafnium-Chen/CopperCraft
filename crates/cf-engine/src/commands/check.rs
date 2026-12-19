@@ -120,8 +120,21 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
             out.push(ErcViolation { kind: "output_conflict", severity: "error", message: format!("net {}: {} outputs drive each other", net.name, outputs.len()), fix: "only one output per net: split the net or use open-collector pins".into(), at: None, items: outputs });
         }
     }
+    // A wire passing over a pin end it does not stop at joins that pin to its net by accident.
+    for (si, sheet) in p.sheets.iter().enumerate() {
+        for item in &sheet.items {
+            let sch::Kind::Wire { points } = &item.kind else { continue };
+            for ((d, n), pi) in pins.iter().filter(|(_, pi)| pi.sheet == si) {
+                let hit = points.windows(2).any(|w| distance_to_segment(pi.at, w[0], w[1]) < 1.0) && !points.iter().any(|v| v.distance(pi.at) < 1.0);
+                if hit {
+                    out.push(ErcViolation { kind: "wire_over_pin", severity: "error", message: format!("a wire runs over the end of {d}.{n} ({}) without stopping at it, which joins {d}.{n} to that wire's net", pi.name), fix: "re-route the wire around the pin (sch.connect detours on its own), or delete it and wire to the pin from its own end".into(), at: Some(pi.at), items: vec![SchRef { sheet: si, id: item.id.0, pin: None }, pref(d, n, pi)] });
+                }
+            }
+        }
+    }
     for w in &netlist.warnings {
-        out.push(ErcViolation { kind: "netlist", severity: "warning", message: w.clone(), fix: "give each net one name".into(), at: None, items: vec![] });
+        let short = w.starts_with("net ") && w.contains(" also named ");
+        out.push(ErcViolation { kind: if short { "net_short" } else { "netlist" }, severity: if short { "error" } else { "warning" }, message: w.clone(), fix: "give each net one name".into(), at: None, items: vec![] });
     }
     out
 }
@@ -156,69 +169,8 @@ cmd!(SCH_NO_ERC, "sch.place.no_erc", "Generic No ERC", "Mark a pin as deliberate
 
 // ---- design.check
 
-/// Copper inside keepout regions, as messages.
-fn keepout_hits(b: &pcb::Board) -> Vec<String> {
-    let zones: Vec<(pcb::Layer, &Vec<Point>, u64)> = b.items.iter().filter_map(|i| match &i.kind {
-        pcb::Kind::Region { layer, polygon, kind: pcb::RegionKind::KeepOut } => Some((*layer, &polygon.outline, i.id.0)),
-        _ => None,
-    }).collect();
-    if zones.is_empty() {
-        return vec![];
-    }
-    let last = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
-    let world = |l: pcb::Layer, mirror: bool| match l {
-        pcb::Layer::Copper(0) if mirror => last,
-        pcb::Layer::Copper(i) if mirror && pcb::Layer::Copper(i) == last => pcb::Layer::Copper(0),
-        l => l,
-    };
-    // (what, layer, segment a, b, half width)
-    let mut copper: Vec<(String, pcb::Layer, Point, Point, f64)> = vec![];
-    for i in &b.items {
-        match &i.kind {
-            pcb::Kind::Track { layer, a, b: e, width } => copper.push((format!("track {}", i.id.0), *layer, *a, *e, *width as f64 / 2.0)),
-            pcb::Kind::Via(v) => copper.push((format!("via {}", i.id.0), pcb::Layer::MultiLayer, v.at, v.at, v.diameter as f64 / 2.0)),
-            pcb::Kind::Pad(p) if p.size.x.max(p.size.y) > p.hole.as_ref().map_or(0, |h| h.diameter) || p.hole.as_ref().is_some_and(|h| h.plated) => {
-                copper.push((format!("pad {}", i.id.0), p.layer, p.at, p.at, p.size.x.max(p.size.y) as f64 / 2.0))
-            }
-            pcb::Kind::Fill { layer, a, b: e, .. } => {
-                let c = Point { x: (a.x + e.x) / 2, y: (a.y + e.y) / 2 };
-                let (lo, hi) = if (e.x - a.x).abs() >= (e.y - a.y).abs() { (Point { x: a.x.min(e.x), y: c.y }, Point { x: a.x.max(e.x), y: c.y }) } else { (Point { x: c.x, y: a.y.min(e.y) }, Point { x: c.x, y: a.y.max(e.y) }) };
-                copper.push((format!("fill {}", i.id.0), *layer, lo, hi, ((e.x - a.x).abs().min((e.y - a.y).abs()) / 2) as f64));
-            }
-            _ => {}
-        }
-    }
-    for c in &b.components {
-        for i in &c.footprint.items {
-            if let pcb::Kind::Pad(p) = &i.kind && p.layer.is_copper() {
-                let at = c.placement.apply(p.at);
-                copper.push((format!("{}.{}", c.designator, p.name), world(p.layer, c.bottom()), at, at, p.size.x.max(p.size.y) as f64 / 2.0));
-            }
-        }
-    }
-    let mut out = vec![];
-    for (what, layer, a, e, half) in copper {
-        for (zl, ring, id) in &zones {
-            let hits_layer = *zl == pcb::Layer::KeepOut || layer == pcb::Layer::MultiLayer || *zl == layer;
-            if !hits_layer {
-                continue;
-            }
-            let n = ring.len();
-            let inside = ring_contains(ring, a) || ring_contains(ring, e) || (0..n).any(|k| {
-                let (p, q) = (ring[k], ring[(k + 1) % n]);
-                cf_model::geom::segment_distance(a, e, p, q) < half || distance_to_segment(p, a, e) < half
-            });
-            if inside {
-                out.push(format!("{what} is inside keepout {id}"));
-                break;
-            }
-        }
-    }
-    out
-}
-
-/// Pads that sit outside the board outline.
-fn off_board(b: &pcb::Board) -> Vec<String> {
+/// The board outline as one closed ring of points.
+fn outline_ring(b: &pcb::Board) -> Vec<Point> {
     let mut ring = vec![];
     for e in &b.outline {
         match e {
@@ -229,6 +181,48 @@ fn off_board(b: &pcb::Board) -> Vec<String> {
             }
         }
     }
+    ring
+}
+
+/// How far a connector may sit inside the outline before a cable cannot reach it.
+const EDGE_SLACK: i64 = 1_000_000;
+
+/// Connectors a cable plugs into (USB, barrel jacks, RJ45, card edges) whose courtyard is more
+/// than 1 mm inside the board outline.
+fn edge_connectors(b: &pcb::Board) -> Vec<Value> {
+    let ring = outline_ring(b);
+    if ring.len() < 3 {
+        return vec![];
+    }
+    let mut out = vec![];
+    for c in &b.components {
+        let text = format!("{} {}", c.footprint.name, c.footprint.description).to_ascii_lowercase();
+        if !["usb", "barrel", "jack", "rj45", "edge"].iter().any(|w| text.contains(w)) {
+            continue;
+        }
+        let mut pts: Vec<Point> = c.footprint.items.iter().filter_map(|i| match &i.kind {
+            pcb::Kind::Track { layer, a, b, .. } if *layer == pcb::Layer::COURTYARD => Some([*a, *b]),
+            _ => None,
+        }).flatten().collect();
+        if pts.is_empty() {
+            pts = c.footprint.items.iter().filter_map(|i| match &i.kind { pcb::Kind::Pad(p) => Some(p.at), _ => None }).collect();
+        }
+        let pts: Vec<Point> = pts.into_iter().map(|p| c.placement.apply(p)).collect();
+        if pts.is_empty() || pts.iter().any(|p| !ring_contains(&ring, *p)) {
+            continue; // overhangs the edge, or touches it
+        }
+        let n = ring.len();
+        let gap = pts.iter().flat_map(|p| (0..n).map(move |k| (p, k))).map(|(p, k)| distance_to_segment(*p, ring[k], ring[(k + 1) % n])).fold(f64::MAX, f64::min);
+        if gap > EDGE_SLACK as f64 {
+            out.push(json!(format!("{} ({}) is {:.2} mm in from the board edge: a plug cannot reach it", c.designator, c.footprint.name, to_mm(gap.round() as i64))));
+        }
+    }
+    out
+}
+
+/// Pads that sit outside the board outline.
+fn off_board(b: &pcb::Board) -> Vec<String> {
+    let ring = outline_ring(b);
     if ring.len() < 3 {
         return vec![];
     }
@@ -267,6 +261,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
 
         let drc = cf_drc::check(b);
         let (unrouted, other): (Vec<_>, Vec<_>) = drc.into_iter().partition(|x| x.kind == cf_drc::Kind::Unrouted);
+        let (keepouts, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind == cf_drc::Kind::KeepOut);
         checks.push(check("drc", true, other.iter().map(|x| json!({"message": x.message, "at": x.at})).collect(), "run pcb.drc for locations; move parts or tracks apart, widen or shorten as the message says"));
         checks.push(check("unrouted", true, unrouted.iter().map(|x| json!(x.message)).collect(), "route the listed connections with pcb.route (or pcb.place.line and vias), or cover them with a pour on that net"));
 
@@ -303,11 +298,26 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         }
         checks.push(check("board_matches_schematic", true, mismatch, "pcb.update_from_schematic {}"));
         checks.push(check("parts_on_board", true, off_board(b).into_iter().map(|d| json!(format!("{d} has pads outside the board outline"))).collect(), "pcb.component.place each listed part inside the outline"));
-        checks.push(check("keepouts", true, keepout_hits(b).into_iter().map(|m| json!(m)).collect(), "move the copper out of the keepout, or delete the keepout"));
+        checks.push(check("keepouts", true, keepouts.iter().map(|x| json!(x.message)).collect(), "move the copper out of the keepout, or delete the keepout"));
 
         // Advice that does not block.
         checks.push(check("erc_warnings", false, warns.iter().map(|x| json!(x.message)).collect(), ""));
         let unverified: Vec<Value> = b.components.iter().filter(|c| c.footprint.name.to_ascii_lowercase().contains("verify") || c.footprint.description.to_ascii_lowercase().contains("verify")).map(|c| json!(format!("{}: footprint {} is drawn from memory; check it against the datasheet before ordering", c.designator, c.footprint.name))).collect();
+        // Parts nobody checked against a datasheet (AGENTS.md rule 6), one line per library part.
+        let mut by_part: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+        for (_, c) in p.sch_components() {
+            let status = match s.library.get(&c.lib_ref) {
+                Some(part) => part.trust().label().to_string(),
+                None => param(&c.params, "Verified").unwrap_or("no").to_string(),
+            };
+            if status != "yes" {
+                by_part.entry(c.lib_ref.clone()).or_insert((status, vec![])).1.push(c.designator.clone());
+            }
+        }
+        let unverified_parts: Vec<Value> = by_part.into_iter().map(|(id, (status, ds))| json!(format!("{} ({id}) is {}: check its pins and footprint against the manufacturer datasheet",
+            ds.join(", "), if status == "reference-checked" { "reference-checked only (compared with KiCad's library, not the datasheet)" } else { "unverified" }))).collect();
+        checks.push(check("unverified_parts", false, unverified_parts, "read the datasheet, then library.verify {part, by, notes} on a project part (library.create_part makes one from a built-in); parts with no datasheet URL need `datasheet` first"));
+        checks.push(check("edge_connectors", false, edge_connectors(b), "pcb.component.place the connector so the front of its body (its courtyard) meets the board outline; rotate it so the mouth faces out"));
         checks.push(check("unverified_footprints", false, unverified, "compare the land pattern with the manufacturer datasheet"));
         if b.components.is_empty() {
             checks.push(check("empty", false, vec![json!("the board has no components")], "pcb.update_from_schematic {}"));

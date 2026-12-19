@@ -1,0 +1,156 @@
+//! File and Edit menu commands about the project as a whole: Open (a .ccprj or a project folder),
+//! Save As (copies the folder, `project.save_as`), Recent Projects, Close (asking about unsaved
+//! changes first, see `recovery`), and the Undo History window (`edit.history`, `edit.undo`).
+
+use super::recovery::After;
+use super::{Shell, outline};
+use serde_json::json;
+use std::path::PathBuf;
+
+#[derive(Default)]
+pub struct State {
+    /// The Undo History window is open.
+    history: bool,
+    /// The recent list the Recent Projects menus were last built from.
+    menu_built_from: Option<Vec<PathBuf>>,
+}
+
+const RECENT: &str = "app.recent_projects.open.";
+
+/// Whether `command` is one of the Recent Projects entries this module adds to the menus.
+pub fn is_recent_entry(command: &str) -> bool {
+    command.starts_with(RECENT)
+}
+
+fn node(label: String, command: Option<String>) -> outline::Node {
+    outline::Node { label, command, attrs: vec![], children: vec![], separator: false, accel: None }
+}
+
+/// The Recent Projects submenu: one row per project, then Clear.
+fn recent_menu(recent: &[PathBuf], clear: &outline::Node) -> Vec<outline::Node> {
+    let mut v: Vec<outline::Node> = recent
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let folder = p.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            node(format!("{}  {name}  ({folder})", i + 1), Some(format!("{RECENT}{i}")))
+        })
+        .collect();
+    if v.is_empty() {
+        v.push(node("No recent projects".into(), None));
+    }
+    v.push(outline::Node { separator: true, ..node(String::new(), None) });
+    v.push(clear.clone());
+    v
+}
+
+fn set_recent(nodes: &mut [outline::Node], recent: &[PathBuf]) {
+    for n in nodes {
+        if n.label == "Recent Projects" {
+            let clear = n.children.iter().find(|c| c.command.as_deref() == Some("app.recent_projects.clear_recent_projects")).cloned();
+            let clear = clear.unwrap_or_else(|| node("Clear Recent Projects".into(), Some("app.recent_projects.clear_recent_projects".into())));
+            n.children = recent_menu(recent, &clear);
+        } else {
+            set_recent(&mut n.children, recent);
+        }
+    }
+}
+
+impl Shell {
+    /// Menu commands handled here; false for anything else.
+    pub(super) fn file_command(&mut self, command: &str) -> bool {
+        match command {
+            "app.open" => {
+                let picked = rfd::FileDialog::new().add_filter("Coppercraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("Command script", &["json"]).pick_file();
+                if let Some(path) = picked {
+                    self.guard(After::Open(path));
+                }
+            }
+            "app.open_project" => {
+                if let Some(dir) = rfd::FileDialog::new().set_title("Open the folder of a project (the one holding its .ccprj)").pick_folder() {
+                    match cf_model::file::locate(&dir) {
+                        Ok(file) => self.guard(After::Open(file)),
+                        Err(e) => self.messages.push(format!("could not open {}: {e}", dir.display())),
+                    }
+                }
+            }
+            "app.save_as" | "app.save_project_as" => {
+                let name = self.session.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| format!("{}.ccprj", self.session.project.name));
+                if let Some(path) = rfd::FileDialog::new().set_title("Save the project as (its folder's other files are copied along)").add_filter("Coppercraft project", &["ccprj"]).set_file_name(name).save_file() {
+                    self.save_as(path);
+                }
+            }
+            "app.close" | "app.close_project" => self.guard(After::Close),
+            "app.recent_projects.clear_recent_projects" => {
+                self.home.clear_recent();
+                self.messages.push("cleared the recent projects".into());
+            }
+            "edit.undo_history" => self.fm.history = !self.fm.history,
+            c if is_recent_entry(c) => {
+                let path = c[RECENT.len()..].parse::<usize>().ok().and_then(|i| self.home.recent().get(i).cloned());
+                if let Some(path) = path {
+                    self.guard(After::Open(path));
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn save_as(&mut self, path: PathBuf) {
+        if let Some(v) = self.engine("project.save_as", json!({"path": path})) {
+            let saved = v["path"].as_str().map(PathBuf::from).unwrap_or(path);
+            self.home.remember(&saved);
+        }
+    }
+
+    /// Once a frame: keep the Recent Projects menus current and draw the Undo History window.
+    pub(super) fn file_menu_ui(&mut self, ctx: &egui::Context) {
+        if self.fm.menu_built_from.as_deref() != Some(self.home.recent()) {
+            let recent = self.home.recent().to_vec();
+            set_recent(&mut self.ui.sch_menus, &recent);
+            set_recent(&mut self.ui.pcb_menus, &recent);
+            self.fm.menu_built_from = Some(recent);
+        }
+        if self.fm.history {
+            self.undo_history(ctx);
+        }
+    }
+
+    /// Every change that can be undone or redone; clicking one goes back (or forward) to just after it.
+    fn undo_history(&mut self, ctx: &egui::Context) {
+        let (undo, redo): (Vec<String>, Vec<String>) = {
+            let (u, r) = self.session.history();
+            (u.into_iter().map(String::from).collect(), r.into_iter().map(String::from).collect())
+        };
+        let mut open = true;
+        let mut go: Option<(&str, usize)> = None;
+        egui::Window::new("Undo History").open(&mut open).default_width(280.0).resizable(true).show(ctx, |ui| {
+            ui.weak("Click a step to go back to just after it. Ctrl+Z undoes one, Ctrl+Y redoes one.");
+            ui.separator();
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                if ui.selectable_label(undo.is_empty(), "Opened").on_hover_text("Undo everything").clicked() && !undo.is_empty() {
+                    go = Some(("edit.undo", undo.len()));
+                }
+                for (i, title) in undo.iter().enumerate() {
+                    let current = i + 1 == undo.len();
+                    let r = ui.selectable_label(current, format!("{}. {title}", i + 1));
+                    if r.clicked() && !current {
+                        go = Some(("edit.undo", undo.len() - 1 - i));
+                    }
+                }
+                for (j, title) in redo.iter().enumerate() {
+                    let text = egui::RichText::new(format!("{}. {title}", undo.len() + j + 1)).weak().italics();
+                    if ui.selectable_label(false, text).on_hover_text("Undone; click to redo up to here").clicked() {
+                        go = Some(("edit.redo", j + 1));
+                    }
+                }
+            });
+        });
+        self.fm.history = open;
+        if let Some((id, steps)) = go {
+            self.engine(id, json!({"steps": steps}));
+        }
+    }
+}

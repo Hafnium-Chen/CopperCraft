@@ -198,7 +198,7 @@ fn default_stroke(height: Coord) -> Coord {
     (height / 7).max(mm(0.1))
 }
 
-cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on silkscreen (`top_silk`, `bottom_silk`) or copper (`top`, `bottom`). `at` is the text's lower left corner; bottom-side text is mirrored so it reads from below.", edits: true,
+cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on silkscreen (`top_silk`, `bottom_silk`) or copper (`top`, `bottom`). `at` is the text's lower left corner as seen from the top; bottom-side text is mirrored so it reads from below and still starts at `at`.", edits: true,
     example: json!({"board": 0, "at": ["2mm", "2mm"], "text": "REV A", "layer": "top_silk", "height": "1mm", "rotation": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -219,7 +219,12 @@ cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on si
         }
         let mirror = a.mirror.unwrap_or(l == pcb::Layer::BottomOverlay || l == last);
         let stroke = a.stroke.map_or(default_stroke(height), |w| w.0);
-        push(s, a.board, None, pcb::Kind::Text(pcb::Text { layer: l, at: a.at.pt(), text: a.text, height, stroke, angle: a.rotation.rem_euclid(360.0), mirror }))
+        // Mirrored text grows left from its anchor; shift the anchor so `at` stays the lower left
+        // corner as seen from the top, like unmirrored text.
+        let angle = a.rotation.rem_euclid(360.0);
+        let width = cf_gerber::font::strokes(&a.text, height, false).iter().flat_map(|(p, q)| [p.x, q.x]).max().unwrap_or(0);
+        let at = if mirror { a.at.pt() + pt(width, 0).rotated(angle) } else { a.at.pt() };
+        push(s, a.board, None, pcb::Kind::Text(pcb::Text { layer: l, at, text: a.text, height, stroke, angle, mirror }))
     });
 
 cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item (by `id`): its text, height, layer, rotation or position.", edits: true,

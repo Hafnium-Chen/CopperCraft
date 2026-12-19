@@ -209,6 +209,7 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component) {
         } else {
             text(p, xf, mid, &pin.number, 1_524_000, Align2::CENTER_BOTTOM, 0.0, rgb(PIN));
         }
+        pin_name(p, xf, &c.symbol, pin, &c.placement);
     }
     for sh in &c.symbol.shapes {
         if let sch::Shape::Rect { a, b, .. } | sch::Shape::Line { a, b, .. } = sh {
@@ -732,6 +733,22 @@ pub fn anchors(b: &pcb::Board) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
 
 /// The copper under `q` (pads, vias, tracks, arcs): `Some(net)` when there is any, with `net`
 /// None for copper on no net.
+/// The component whose designator text on the silkscreen is under `q`, for dragging it alone.
+pub fn designator_at(b: &pcb::Board, q: Point, tol: Coord) -> Option<String> {
+    b.components.iter().rev().find_map(|c| {
+        c.footprint.items.iter().find_map(|i| match &i.kind {
+            pcb::Kind::Text(t) if t.text == c.designator || t.text == ".Designator" => {
+                let (at, a) = (c.placement.apply(t.at), upright(t.angle + c.placement.rotation).to_radians());
+                let (dx, dy) = ((q.x - at.x) as f64, (q.y - at.y) as f64);
+                let (u, v) = (dx * a.cos() + dy * a.sin(), -dx * a.sin() + dy * a.cos());
+                let h = t.height as f64;
+                (u.abs() <= c.designator.chars().count() as f64 * 0.35 * h + tol as f64 && v.abs() <= 0.5 * h + tol as f64).then(|| c.designator.clone())
+            }
+            _ => None,
+        })
+    })
+}
+
 pub fn copper_at(b: &pcb::Board, q: Point, tol: Coord) -> Option<Option<pcb::NetId>> {
     let tol = tol as f64;
     primitives(b).into_iter().rev().find(|(_, k, _)| match k {
@@ -810,6 +827,27 @@ pub fn inside(pts: &[Point], q: Point) -> bool {
     odd
 }
 
+/// A pin's name inside the body with overbars (`~RESET`), as Altium draws it.
+fn pin_name(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pin: &sch::Pin, pl: &cf_model::geom::Placement) {
+    let Some(l) = sch::pin_label(symbol, pin, pl) else { return };
+    let size = 1_270_000;
+    let px = xf.len(size);
+    if px < 3.0 {
+        return;
+    }
+    let anchor = if l.anchor.0 == 0.0 { Align2::LEFT_CENTER } else { Align2::RIGHT_CENTER };
+    text(p, xf, l.at, &l.text, size, anchor, l.angle, rgb(PIN));
+    if l.bars.is_empty() {
+        return;
+    }
+    let w = p.layout_no_wrap(l.text.clone(), FontId::proportional(px), rgb(PIN)).size().x;
+    let (u, n) = if l.angle == 0.0 { (egui::vec2(1.0, 0.0), egui::vec2(0.0, -1.0)) } else { (egui::vec2(0.0, -1.0), egui::vec2(-1.0, 0.0)) };
+    let start = xf.p(l.at) - u * (l.anchor.0 as f32 * w) + n * (px * 0.55);
+    for (a, b) in &l.bars {
+        p.line_segment([start + u * (*a as f32 * w), start + u * (*b as f32 * w)], egui::Stroke::new(1.0, rgb(PIN)));
+    }
+}
+
 /// A symbol drawn faintly where it would be placed, for the part tool.
 pub fn symbol_ghost(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pl: &cf_model::geom::Placement) {
     let f = |q: Point| pl.apply(q);
@@ -820,6 +858,7 @@ pub fn symbol_ghost(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pl: &cf_mo
     }
     for pin in symbol.pins.iter().filter(|pin| !pin.hidden && pin.part <= 1) {
         p.line_segment([xf.p(f(pin.at)), xf.p(f(pin.hot()))], xf.stroke(254_000, 1.0, rgb(PIN)));
+        pin_name(p, xf, symbol, pin, pl);
     }
 }
 

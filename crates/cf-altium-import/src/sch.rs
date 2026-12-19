@@ -201,8 +201,9 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                     .map(|e| SheetEntry {
                         name: text(e, "NAME"),
                         side: [Side::Left, Side::Right, Side::Top, Side::Bottom][int(e, "SIDE").clamp(0, 3) as usize],
-                        // DISTANCEFROMTOP counts 100 mil steps; FRAC1 is 1/100000 of a step.
-                        offset: mil(int(e, "DISTANCEFROMTOP") as f64 * 100.0) + int(e, "DISTANCEFROMTOP_FRAC1") * 254 / 10,
+                        // DISTANCEFROMTOP counts 100 mil steps; FRAC1 is a millionth of a step
+                        // (500000 puts an entry on the 50 mil half step).
+                        offset: mil(int(e, "DISTANCEFROMTOP") as f64 * 100.0) + int(e, "DISTANCEFROMTOP_FRAC1") * 254 / 100,
                         io: port_io(int(e, "IOTYPE")),
                     })
                     .collect();
