@@ -100,7 +100,11 @@ pub(crate) fn tidy_sheet(sheet: &mut sch::Sheet, only: Option<&[cf_model::Id]>, 
                     }
                 }
                 let texts = sch::sheet_texts(sheet);
-                let Some(t) = texts.iter().find(|t| t.item == id && t.label == label) else { break };
+                let Some(t) = texts.iter().find(|t| t.item == id && t.label == label) else {
+                    // This part shows no such text.
+                    best = Some((now.x, now.y));
+                    break;
+                };
                 if sch::text_hits(sheet, &texts, t).is_empty() {
                     best = Some((dx, dy));
                     break;
@@ -122,11 +126,48 @@ pub(crate) fn tidy_sheet(sheet: &mut sch::Sheet, only: Option<&[cf_model::Id]>, 
             }
         }
     }
+    // Power-port names: the same search, on the port's own offset.
+    let mut ports: Vec<usize> = (0..sheet.items.len()).filter(|&i| matches!(&sheet.items[i].kind, sch::Kind::PowerPort(p) if p.show_net) && only.is_none_or(|o| o.contains(&sheet.items[i].id))).collect();
+    ports.sort_by_key(|&i| match &sheet.items[i].kind { sch::Kind::PowerPort(p) => (p.at.x, -p.at.y), _ => (0, 0) });
+    for &i in &ports {
+        let id = sheet.items[i].id;
+        let was = match &sheet.items[i].kind { sch::Kind::PowerPort(p) => p.label, _ => continue };
+        let step = 635_000;
+        let mut cands = vec![was, cf_model::geom::Point::ZERO];
+        for k in 1..=24i64 {
+            for (dx, dy) in [(k * 3, 0), (-k * 3, 0), (0, k), (0, -k), (k * 3, k), (-k * 3, k), (k * 3, -k), (-k * 3, -k)] {
+                cands.push(cf_model::geom::Point { x: dx * step, y: dy * step });
+            }
+        }
+        let mut best = None;
+        for c in cands {
+            if let sch::Kind::PowerPort(p) = &mut sheet.items[i].kind {
+                p.label = c;
+            }
+            let texts = sch::sheet_texts(sheet);
+            let Some(t) = texts.iter().find(|t| t.item == id && t.label == 3) else { break };
+            if sch::text_hits(sheet, &texts, t).is_empty() {
+                best = Some(c);
+                break;
+            }
+        }
+        let sch::Kind::PowerPort(p) = &mut sheet.items[i].kind else { continue };
+        let what = format!("{} port", p.net);
+        match best {
+            Some(c) if c != was => moved.push(json!(what)),
+            Some(_) => {}
+            None => {
+                p.label = was;
+                stuck.push(json!(what));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::Session;
+    use cf_model::sch;
     use serde_json::json;
 
     #[test]
@@ -173,5 +214,20 @@ mod tests {
         s.run("sch.labels.tidy", json!({})).unwrap();
         assert!(!kinds(&mut s).contains("overlapping_text"));
         assert!(s.run("sch.labels.tidy", json!({"designators": ["R9"]})).is_err());
+    }
+
+    #[test]
+    fn tidy_moves_power_port_names_off_wires() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.place.power_port", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "net": "VBUS", "angle": 90})).unwrap();
+        // A wire running through where the name is drawn.
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [["600mil", "1170mil"], ["1400mil", "1170mil"]]})).unwrap();
+        assert!(s.run("sch.erc", json!({})).unwrap().to_string().contains("overlapping_text"));
+        let r = s.run("sch.labels.tidy", json!({})).unwrap();
+        assert!(r["moved"].to_string().contains("VBUS port") && r["stuck"].as_array().unwrap().is_empty(), "{r}");
+        assert!(!s.run("sch.erc", json!({})).unwrap().to_string().contains("overlapping_text"));
+        let sch::Kind::PowerPort(p) = &s.project.sheets[0].items.iter().find(|i| matches!(i.kind, sch::Kind::PowerPort(_))).unwrap().kind else { unreachable!() };
+        assert_ne!(p.label, cf_model::geom::Point::ZERO);
     }
 }

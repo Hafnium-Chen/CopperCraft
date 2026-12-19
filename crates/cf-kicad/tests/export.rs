@@ -9,7 +9,7 @@ use common::*;
 use std::path::Path;
 
 fn pwr(id: u64, at: Point) -> sch::Item {
-    item(id, Kind::PowerPort(PowerPort { at, net: "GND".into(), style: PowerStyle::PowerGround, angle: 270.0, show_net: true }))
+    item(id, Kind::PowerPort(PowerPort { at, net: "GND".into(), style: PowerStyle::PowerGround, angle: 270.0, show_net: true, label: Default::default() }))
 }
 
 fn sheet(id: u64, name: &str, ref_: &str, with_port: bool) -> Sheet {

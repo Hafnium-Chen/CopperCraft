@@ -1,0 +1,793 @@
+//! Drawings of boards and sheets from the model, to a PNG (tiny-skia, no window, no GPU) or to a
+//! vector PDF page ([`pdf`]). Colours follow Altium's defaults, as the app's own view does. Text
+//! uses the stroke font the Gerber writer plots silk with, turned so it never reads upside down.
+
+pub mod pdf;
+
+use cf_model::geom::{Coord, Point, Rect, pt};
+use cf_model::{pcb, sch};
+use tiny_skia::{Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
+
+/// Longest side of a picture, in pixels, when the caller names none.
+pub const DEFAULT_SIZE: u32 = 1200;
+const MARGIN_PX: f32 = 24.0;
+
+type Xy = (f32, f32);
+
+/// Something to draw on, in its own units: pixels (Y down) or PDF points (Y up).
+pub trait Canvas {
+    fn stroke(&mut self, paths: &[&[Xy]], close: bool, width: f32, rgb: u32, alpha: u8);
+    fn fill(&mut self, rings: &[&[Xy]], rgb: u32, alpha: u8);
+    fn disc(&mut self, c: Xy, r: f32, rgb: u32, alpha: u8);
+    fn ring(&mut self, c: Xy, r: f32, width: f32, rgb: u32);
+    /// The thinnest line worth drawing.
+    fn hairline(&self) -> f32;
+}
+
+fn color(rgb: u32, alpha: u8) -> Color {
+    Color::from_rgba8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, alpha)
+}
+
+fn paint(rgb: u32, alpha: u8) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color(color(rgb, alpha));
+    p.anti_alias = true;
+    p
+}
+
+fn sk_path(paths: &[&[Xy]], close: bool) -> Option<tiny_skia::Path> {
+    let mut pb = PathBuilder::new();
+    for p in paths {
+        for (i, (x, y)) in p.iter().enumerate() {
+            if i == 0 { pb.move_to(*x, *y) } else { pb.line_to(*x, *y) }
+        }
+        if p.len() == 1 {
+            // A dot: a zero-length segment that round caps make visible.
+            pb.line_to(p[0].0 + 0.01, p[0].1);
+        }
+        if close && p.len() > 1 {
+            pb.close();
+        }
+    }
+    pb.finish()
+}
+
+impl Canvas for Pixmap {
+    fn stroke(&mut self, paths: &[&[Xy]], close: bool, width: f32, rgb: u32, alpha: u8) {
+        let Some(path) = sk_path(paths, close) else { return };
+        let stroke = Stroke { width: width.max(0.75), line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
+        self.stroke_path(&path, &paint(rgb, alpha), &stroke, Transform::identity(), None);
+    }
+    fn fill(&mut self, rings: &[&[Xy]], rgb: u32, alpha: u8) {
+        let rings: Vec<&[Xy]> = rings.iter().copied().filter(|r| r.len() >= 3).collect();
+        if let Some(path) = sk_path(&rings, true) {
+            self.fill_path(&path, &paint(rgb, alpha), FillRule::EvenOdd, Transform::identity(), None);
+        }
+    }
+    fn disc(&mut self, (x, y): Xy, r: f32, rgb: u32, alpha: u8) {
+        if let Some(path) = PathBuilder::from_circle(x, y, r) {
+            self.fill_path(&path, &paint(rgb, alpha), FillRule::Winding, Transform::identity(), None);
+        }
+    }
+    fn ring(&mut self, (x, y): Xy, r: f32, width: f32, rgb: u32) {
+        if let Some(path) = PathBuilder::from_circle(x, y, r.max(1.0)) {
+            let stroke = Stroke { width: width.max(0.75), ..Stroke::default() };
+            self.stroke_path(&path, &paint(rgb, 255), &stroke, Transform::identity(), None);
+        }
+    }
+    fn hairline(&self) -> f32 {
+        0.75
+    }
+}
+
+impl Canvas for pdf::Page {
+    fn stroke(&mut self, paths: &[&[Xy]], close: bool, width: f32, rgb: u32, alpha: u8) {
+        pdf::Page::stroke(self, paths, close, width.max(0.15), rgb, alpha);
+    }
+    fn fill(&mut self, rings: &[&[Xy]], rgb: u32, alpha: u8) {
+        pdf::Page::fill(self, rings, rgb, alpha);
+    }
+    fn disc(&mut self, c: Xy, r: f32, rgb: u32, alpha: u8) {
+        pdf::Page::disc(self, c, r, rgb, alpha);
+    }
+    fn ring(&mut self, c: Xy, r: f32, width: f32, rgb: u32) {
+        pdf::Page::ring(self, c, r, width.max(0.15), rgb);
+    }
+    fn hairline(&self) -> f32 {
+        0.15
+    }
+}
+
+/// Maps document nanometres (Y up) onto a canvas: scaled, placed, and optionally seen from
+/// below (mirrored left to right, as a bottom-side assembly view is drawn).
+pub struct View<'a> {
+    pub canvas: &'a mut dyn Canvas,
+    /// Canvas units per nanometre.
+    pub scale: f64,
+    origin: (f64, f64),
+    sx: f64,
+    sy: f64,
+}
+
+impl<'a> View<'a> {
+    /// `extent` fitted and centred in the canvas box `(x, y, w, h)` (`x, y` its top-left corner when
+    /// `y_down`, else its bottom-left).
+    pub fn fit(canvas: &'a mut dyn Canvas, extent: Rect, area: (f32, f32, f32, f32), y_down: bool, from_below: bool) -> View<'a> {
+        let (x, y, w, h) = (f64::from(area.0), f64::from(area.1), f64::from(area.2), f64::from(area.3));
+        let (ew, eh) = (extent.width().max(1) as f64, extent.height().max(1) as f64);
+        let scale = (w / ew).min(h / eh);
+        let (cx, cy) = ((extent.min.x as f64 + extent.max.x as f64) / 2.0, (extent.min.y as f64 + extent.max.y as f64) / 2.0);
+        let sx = if from_below { -scale } else { scale };
+        let sy = if y_down { -scale } else { scale };
+        let origin = (x + w / 2.0 - cx * sx, y + h / 2.0 - cy * sy);
+        View { canvas, scale, origin, sx, sy }
+    }
+
+    pub fn xy(&self, q: Point) -> Xy {
+        ((self.origin.0 + q.x as f64 * self.sx) as f32, (self.origin.1 + q.y as f64 * self.sy) as f32)
+    }
+
+    pub fn len(&self, l: Coord) -> f32 {
+        (l as f64 * self.scale) as f32
+    }
+
+    pub fn hairline(&self) -> f32 {
+        self.canvas.hairline()
+    }
+
+    /// `n` picture pixels in canvas units (a PDF page's hairline is thinner than a pixel's).
+    pub fn px(&self, n: f32) -> f32 {
+        n * self.canvas.hairline() / 0.75
+    }
+
+    pub fn polyline(&mut self, pts: &[Point], width: f32, rgb: u32, alpha: u8, close: bool) {
+        let p: Vec<Xy> = pts.iter().map(|q| self.xy(*q)).collect();
+        self.canvas.stroke(&[&p], close, width, rgb, alpha);
+    }
+
+    pub fn fill(&mut self, rings: &[&[Point]], rgb: u32, alpha: u8) {
+        let rs: Vec<Vec<Xy>> = rings.iter().map(|r| r.iter().map(|q| self.xy(*q)).collect()).collect();
+        let refs: Vec<&[Xy]> = rs.iter().map(Vec::as_slice).collect();
+        self.canvas.fill(&refs, rgb, alpha);
+    }
+
+    pub fn disc(&mut self, at: Point, radius: Coord, min: f32, rgb: u32, alpha: u8) {
+        let r = self.len(radius).max(min);
+        let c = self.xy(at);
+        self.canvas.disc(c, r, rgb, alpha);
+    }
+
+    pub fn ring(&mut self, at: Point, radius: Coord, width: f32, rgb: u32) {
+        let r = self.len(radius);
+        let c = self.xy(at);
+        self.canvas.ring(c, r, width, rgb);
+    }
+
+    pub fn segments(&mut self, segs: &[(Point, Point)], width: f32, rgb: u32) {
+        let ps: Vec<[Xy; 2]> = segs.iter().map(|(a, b)| [self.xy(*a), self.xy(*b)]).collect();
+        let refs: Vec<&[Xy]> = ps.iter().map(|p| if p[0] == p[1] { &p[..1] } else { &p[..] }).collect();
+        self.canvas.stroke(&refs, false, width, rgb, 255);
+    }
+
+    /// `text` `height` high at `at`, `anchor` the fraction of its width and height that sits on
+    /// `at` ((0, 0) bottom left, (0.5, 0.5) centre).
+    #[allow(clippy::too_many_arguments)]
+    pub fn text(&mut self, text: &str, at: Point, height: Coord, angle: f64, mirror: bool, anchor: (f64, f64), width: f32, rgb: u32) {
+        if text.is_empty() {
+            return;
+        }
+        let segs = text_segments(text, at, height, angle, mirror, anchor);
+        self.segments(&segs, width, rgb);
+    }
+}
+
+fn png_view(extent: Rect, size: u32, background: u32) -> Option<Pixmap> {
+    let size = size.clamp(64, 4096) as f32;
+    let (w, h) = (extent.width().max(1) as f32, extent.height().max(1) as f32);
+    let scale = (size - 2.0 * MARGIN_PX) / w.max(h);
+    let (pw, ph) = ((w * scale + 2.0 * MARGIN_PX).ceil(), (h * scale + 2.0 * MARGIN_PX).ceil());
+    let mut pixmap = Pixmap::new(pw as u32, ph as u32)?;
+    pixmap.fill(color(background, 255));
+    Some(pixmap)
+}
+
+fn encode(p: &Pixmap) -> Result<Vec<u8>, String> {
+    p.encode_png().map_err(|e| format!("could not encode the picture: {e}"))
+}
+
+/// Text that would read upside down: its angle is in (90, 270].
+pub fn upside_down(angle: f64) -> bool {
+    let a = angle.rem_euclid(360.0);
+    a > 90.0 && a <= 270.0
+}
+
+/// The stroke-font segments of `text` in document space: anchored, turned 180 degrees about its
+/// own centre when it would read upside down, then rotated by `angle` about `at`.
+pub fn text_segments(text: &str, at: Point, height: Coord, angle: f64, mirror: bool, anchor: (f64, f64)) -> Vec<(Point, Point)> {
+    let strokes = cf_gerber::font::strokes(text, height, mirror);
+    let r: Rect = strokes.iter().flat_map(|(a, b)| [*a, *b]).collect();
+    if r.is_empty() {
+        return vec![];
+    }
+    let off = pt(-(r.min.x as f64 + anchor.0 * r.width() as f64).round() as Coord, -(anchor.1 * height as f64).round() as Coord);
+    let mut segs: Vec<(Point, Point)> = strokes.into_iter().map(|(a, b)| (a + off, b + off)).collect();
+    if upside_down(angle) {
+        let c2 = r.min + r.max + off + off;
+        segs = segs.into_iter().map(|(a, b)| (c2 - a, c2 - b)).collect();
+    }
+    segs.into_iter().map(|(a, b)| (at + a.rotated(angle), at + b.rotated(angle))).collect()
+}
+
+// ---- board
+
+/// Altium's default layer colours.
+pub fn layer_color(l: pcb::Layer, copper: usize) -> u32 {
+    use pcb::Layer::*;
+    match l {
+        Copper(0) => 0xFF0000,
+        Copper(n) if n as usize + 1 == copper => 0x0000FF,
+        Copper(n) => [0xBC8E00, 0x70DBFA, 0x00CC66, 0x9966FF][n as usize % 4],
+        Plane(_) => 0x008000,
+        TopOverlay => 0xFFFF00,
+        BottomOverlay => 0x808000,
+        TopPaste => 0x808080,
+        BottomPaste => 0x800000,
+        TopSolder => 0x800080,
+        BottomSolder | Mechanical(_) | KeepOut => 0xFF00FF,
+        DrillGuide => 0x800000,
+        DrillDrawing => 0xFF002A,
+        MultiLayer => 0xC0C0C0,
+    }
+}
+
+/// Paint order: bottom side first, the top overlay last.
+fn layer_rank(l: pcb::Layer) -> i32 {
+    use pcb::Layer::*;
+    match l {
+        BottomOverlay | BottomPaste | BottomSolder => 0,
+        Plane(n) => 1 + n as i32,
+        Copper(n) => 40 - (n as i32).min(30),
+        MultiLayer => 50,
+        TopSolder | TopPaste => 51,
+        TopOverlay => 52,
+        _ => 53,
+    }
+}
+
+/// The layers drawn when the caller names none: everything but mask and paste, which would
+/// cover the copper.
+fn shown_by_default(l: pcb::Layer) -> bool {
+    !matches!(l, pcb::Layer::TopSolder | pcb::Layer::BottomSolder | pcb::Layer::TopPaste | pcb::Layer::BottomPaste)
+}
+
+/// The same layer on the other side of the board.
+pub fn swap_side(l: pcb::Layer, copper: usize) -> pcb::Layer {
+    use pcb::Layer::*;
+    let last = copper.max(2) as u8 - 1;
+    match l {
+        Copper(n) => Copper(last - n.min(last)),
+        TopOverlay => BottomOverlay,
+        BottomOverlay => TopOverlay,
+        TopPaste => BottomPaste,
+        BottomPaste => TopPaste,
+        TopSolder => BottomSolder,
+        BottomSolder => TopSolder,
+        l => l,
+    }
+}
+
+pub fn layer_of(k: &pcb::Kind) -> pcb::Layer {
+    match k {
+        pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => *layer,
+        pcb::Kind::Via(_) => pcb::Layer::MultiLayer,
+        pcb::Kind::Pad(p) => p.layer,
+        pcb::Kind::Text(t) => t.layer,
+        pcb::Kind::Pour(p) => p.layer,
+    }
+}
+
+/// A footprint's primitives placed in board space (bottom-side parts on the swapped layers).
+pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
+    let pl = c.placement;
+    let side = |l: pcb::Layer| if pl.mirror { swap_side(l, copper) } else { l };
+    let mut out = vec![];
+    for i in &c.footprint.items {
+        let mut k = i.kind.clone();
+        match &mut k {
+            pcb::Kind::Track { layer, a, b, .. } | pcb::Kind::Fill { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
+            pcb::Kind::Arc { layer, arc, .. } => {
+                *layer = side(*layer);
+                let s = pl.apply(arc.start_point());
+                arc.centre = pl.apply(arc.centre);
+                arc.start = ((s.y - arc.centre.y) as f64).atan2((s.x - arc.centre.x) as f64).to_degrees();
+                if pl.mirror {
+                    arc.sweep = -arc.sweep;
+                }
+            }
+            pcb::Kind::Pad(pad) => {
+                pad.layer = side(pad.layer);
+                pad.at = pl.apply(pad.at);
+                pad.angle = pl.angle(pad.angle);
+            }
+            pcb::Kind::Via(v) => v.at = pl.apply(v.at),
+            pcb::Kind::Text(t) => {
+                t.layer = side(t.layer);
+                t.at = pl.apply(t.at);
+                t.angle = (t.angle + pl.rotation).rem_euclid(360.0);
+                t.mirror ^= pl.mirror;
+            }
+            pcb::Kind::Region { layer, polygon, .. } => {
+                *layer = side(*layer);
+                polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|q| *q = pl.apply(*q));
+            }
+            pcb::Kind::Pour(_) => {}
+        }
+        out.push(k);
+    }
+    out
+}
+
+/// Every primitive on the board in board space, footprints included.
+pub fn primitives(b: &pcb::Board) -> Vec<pcb::Kind> {
+    let copper = b.stack.copper_count();
+    let mut out: Vec<pcb::Kind> = b.items.iter().map(|i| i.kind.clone()).collect();
+    for c in &b.components {
+        out.extend(placed(c, copper));
+    }
+    out
+}
+
+fn chain_points(edges: &[pcb::Edge]) -> Vec<Point> {
+    let mut pts = vec![];
+    for e in edges {
+        match e {
+            pcb::Edge::Line { a, b } => pts.extend([*a, *b]),
+            pcb::Edge::Arc { arc } => pts.extend(arc.flatten(25_400)),
+        }
+    }
+    pts.dedup();
+    pts
+}
+
+pub fn outline_points(b: &pcb::Board) -> Vec<Point> {
+    chain_points(&b.outline)
+}
+
+/// The board's cutouts as point rings.
+pub fn cutout_points(b: &pcb::Board) -> Vec<Vec<Point>> {
+    b.cutouts.iter().map(|c| chain_points(c)).filter(|r| r.len() > 2).collect()
+}
+
+/// A pad's outline in board space.
+pub fn pad_outline(at: Point, angle: f64, shape: pcb::PadShape, size: Point) -> Vec<Point> {
+    let (w, h) = (size.x as f64, size.y as f64);
+    let m = w.min(h);
+    let local: Vec<(f64, f64)> = match shape {
+        pcb::PadShape::Octagon => {
+            let c = m * 0.25;
+            let (x, y) = (w / 2.0, h / 2.0);
+            vec![(x - c, y), (x, y - c), (x, -y + c), (x - c, -y), (-x + c, -y), (-x, -y + c), (-x, y - c), (-x + c, y)]
+        }
+        pcb::PadShape::Rect => rounded(w, h, 0.0),
+        pcb::PadShape::Round => rounded(w, h, m / 2.0),
+        pcb::PadShape::RoundRect(pct) => rounded(w, h, f64::from(pct.min(100)) / 100.0 * m / 2.0),
+    };
+    let (s, c) = angle.to_radians().sin_cos();
+    local.into_iter().map(|(x, y)| at + pt((x * c - y * s).round() as Coord, (x * s + y * c).round() as Coord)).collect()
+}
+
+/// A `w` by `h` rectangle about the origin with corners of radius `r`.
+fn rounded(w: f64, h: f64, r: f64) -> Vec<(f64, f64)> {
+    let (x, y) = (w / 2.0 - r, h / 2.0 - r);
+    if r <= 0.0 {
+        return vec![(x, y), (-x, y), (-x, -y), (x, -y)];
+    }
+    let mut out = vec![];
+    for (cx, cy, start) in [(x, y, 0.0), (-x, y, 90.0), (-x, -y, 180.0), (x, -y, 270.0)] {
+        for i in 0..=8 {
+            let t = (start + 90.0 * f64::from(i) / 8.0_f64).to_radians();
+            out.push((cx + r * t.cos(), cy + r * t.sin()));
+        }
+    }
+    out
+}
+
+/// The area a board drawing covers: its outline, else what is on it.
+pub fn board_extent(b: &pcb::Board) -> Rect {
+    let mut extent: Rect = outline_points(b).into_iter().collect();
+    if extent.is_empty() {
+        for c in &b.components {
+            extent.add(c.placement.at);
+        }
+        for k in &b.items {
+            if let pcb::Kind::Track { a, b, .. } = k.kind {
+                extent.add(a);
+                extent.add(b);
+            }
+        }
+    }
+    extent
+}
+
+/// Which layers to draw: `None` for the default set.
+pub fn board_png(b: &pcb::Board, layers: Option<&[pcb::Layer]>, size: u32) -> Result<Vec<u8>, String> {
+    let extent = board_extent(b);
+    if extent.is_empty() {
+        return Err("the board is empty: give it an outline (pcb.outline.rect) or place something first".into());
+    }
+    let extent = extent.inflate(1_000_000);
+    let mut pm = png_view(extent, size, 0x2B2B2B).ok_or("picture too large")?;
+    let (w, h) = (pm.width() as f32, pm.height() as f32);
+    let mut v = View::fit(&mut pm, extent, (MARGIN_PX, MARGIN_PX, w - 2.0 * MARGIN_PX, h - 2.0 * MARGIN_PX), true, false);
+    draw_board(&mut v, b, layers);
+    encode(&pm)
+}
+
+/// The board's layers as the editor shows them: outline black, layers in Altium's colours.
+pub fn draw_board(v: &mut View, b: &pcb::Board, layers: Option<&[pcb::Layer]>) {
+    let copper = b.stack.copper_count().max(2);
+    let outline = outline_points(b);
+    let prims = primitives(b);
+    if outline.len() > 2 {
+        v.fill(&[&outline], 0x000000, 255);
+    }
+    let shown = |l: pcb::Layer| match layers {
+        Some(ls) => ls.contains(&l) || (l == pcb::Layer::MultiLayer && ls.iter().any(|x| x.is_copper())),
+        None => shown_by_default(l),
+    };
+    let mut order: Vec<pcb::Layer> = prims.iter().map(layer_of).collect();
+    order.sort_by_key(|l| layer_rank(*l));
+    order.dedup();
+    for layer in order.into_iter().filter(|l| shown(*l)) {
+        let col = layer_color(layer, copper);
+        let alpha = if layer.is_copper() { 220 } else { 255 };
+        for k in prims.iter().filter(|k| layer_of(k) == layer) {
+            draw_board_prim(v, k, col, alpha);
+        }
+    }
+    // Holes last, so they read through every layer.
+    for k in &prims {
+        match k {
+            pcb::Kind::Pad(p) if shown(p.layer) => {
+                if let Some(h) = &p.hole {
+                    v.disc(p.at, h.diameter / 2, 1.0, 0x1A1A1A, 255);
+                }
+            }
+            pcb::Kind::Via(via) if shown(pcb::Layer::MultiLayer) => v.disc(via.at, via.hole / 2, 1.0, 0x1A1A1A, 255),
+            _ => {}
+        }
+    }
+    if outline.len() > 2 {
+        v.polyline(&outline, 1.5, 0xFFFF00, 255, true);
+    }
+}
+
+pub fn draw_board_prim(v: &mut View, k: &pcb::Kind, col: u32, alpha: u8) {
+    match k {
+        pcb::Kind::Track { a, b, width, .. } => {
+            let w = v.len(*width);
+            v.polyline(&[*a, *b], w, col, alpha, false);
+        }
+        pcb::Kind::Arc { arc, width, .. } => {
+            let w = v.len(*width);
+            v.polyline(&arc.flatten(5_000), w, col, alpha, false);
+        }
+        pcb::Kind::Via(via) => v.disc(via.at, via.diameter / 2, 1.5, col, alpha),
+        pcb::Kind::Pad(p) => {
+            let col = if p.layer == pcb::Layer::MultiLayer { 0xC0C0C0 } else { col };
+            let ring = pad_outline(p.at, p.angle, p.shape, p.size);
+            v.fill(&[&ring], col, alpha);
+        }
+        pcb::Kind::Fill { a, b, angle, .. } => {
+            let c = pt((a.x + b.x) / 2, (a.y + b.y) / 2);
+            let size = pt((b.x - a.x).abs(), (b.y - a.y).abs());
+            let ring = pad_outline(c, *angle, pcb::PadShape::Rect, size);
+            v.fill(&[&ring], col, alpha);
+        }
+        pcb::Kind::Region { polygon, kind, .. } => {
+            let a = if matches!(kind, pcb::RegionKind::Copper) { alpha } else { 90 };
+            let mut rings: Vec<&[Point]> = vec![&polygon.outline];
+            rings.extend(polygon.holes.iter().map(Vec::as_slice));
+            v.fill(&rings, col, a);
+        }
+        pcb::Kind::Pour(p) => {
+            if p.fill.is_empty() {
+                v.polyline(&p.outline, 1.0, col, 160, true);
+            }
+            for poly in &p.fill {
+                let mut rings: Vec<&[Point]> = vec![&poly.outline];
+                rings.extend(poly.holes.iter().map(Vec::as_slice));
+                v.fill(&rings, col, alpha);
+            }
+        }
+        pcb::Kind::Text(t) => {
+            let w = v.len(t.stroke);
+            v.text(&t.text, t.at, t.height, t.angle, t.mirror, (0.0, 0.0), w, col);
+        }
+    }
+}
+
+// ---- schematic
+
+const WIRE: u32 = 0x000080;
+/// Signal harnesses and their connectors, as the app draws them.
+const HARNESS: u32 = 0x00776B;
+const HARNESS_FILL: u32 = 0xD9F2EE;
+const BODY_FILL: u32 = 0xFFFFB0;
+const BODY_LINE: u32 = 0x800000;
+const PIN: u32 = 0x000000;
+const POWER: u32 = 0x000080;
+const LABEL: u32 = 0x000000;
+const DESIGNATOR: u32 = 0x000080;
+/// The paper colour of a sheet picture.
+pub const SHEET_BG: u32 = 0xFFFCF8;
+/// Height of net labels and sheet names (100 mil); designators and values are 80 mil.
+const LABEL_H: Coord = 2_540_000;
+const NAME_H: Coord = 2_032_000;
+/// 10 mil, the thinnest schematic line drawn.
+const THIN: Coord = 254_000;
+
+fn anchor(j: sch::Justify) -> (f64, f64) {
+    use sch::Justify::*;
+    match j {
+        BottomLeft => (0.0, 0.0),
+        BottomCentre => (0.5, 0.0),
+        BottomRight => (1.0, 0.0),
+        MiddleLeft => (0.0, 0.5),
+        MiddleCentre => (0.5, 0.5),
+        MiddleRight => (1.0, 0.5),
+        TopLeft => (0.0, 1.0),
+        TopCentre => (0.5, 1.0),
+        TopRight => (1.0, 1.0),
+    }
+}
+
+/// The area a sheet's objects cover.
+pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
+    let mut r = Rect::EMPTY;
+    for item in &sheet.items {
+        match &item.kind {
+            sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points.iter().for_each(|q| r.add(*q)),
+            sch::Kind::Component(c) => {
+                r.add(c.placement.at);
+                c.symbol.pins.iter().for_each(|p| r.add(c.placement.apply(p.hot())));
+            }
+            sch::Kind::NetLabel(l) => r.add(l.at),
+            sch::Kind::PowerPort(p) => {
+                r.add(p.at);
+                r.add(Point::polar(p.at, 5_842_000, p.angle));
+            }
+            sch::Kind::Junction { at } | sch::Kind::NoErc { at } => r.add(*at),
+            sch::Kind::Port(p) => {
+                r.add(p.at);
+                r.add(p.at + pt(p.width, 0));
+            }
+            sch::Kind::SheetSymbol(s) => {
+                r.add(s.at);
+                r.add(s.at + pt(s.size.x, -s.size.y));
+            }
+            sch::Kind::HarnessConnector(c) => {
+                r.add(c.at);
+                r.add(c.at + pt(c.size.x, -c.size.y));
+            }
+            sch::Kind::Text(t) => r.add(t.at),
+            sch::Kind::BusEntry { a, b } => {
+                r.add(*a);
+                r.add(*b);
+            }
+            sch::Kind::Shape(_) => {}
+        }
+    }
+    r
+}
+
+pub fn sheet_png(sheet: &sch::Sheet, size: u32) -> Result<Vec<u8>, String> {
+    let extent = sheet_extent(sheet);
+    if extent.is_empty() {
+        return Err(format!("sheet `{}` is empty: place parts first (sch.place.part)", sheet.name));
+    }
+    let extent = extent.inflate(5_080_000);
+    let mut pm = png_view(extent, size, SHEET_BG).ok_or("picture too large")?;
+    let (w, h) = (pm.width() as f32, pm.height() as f32);
+    let mut v = View::fit(&mut pm, extent, (MARGIN_PX, MARGIN_PX, w - 2.0 * MARGIN_PX, h - 2.0 * MARGIN_PX), true, false);
+    draw_sheet(&mut v, sheet);
+    encode(&pm)
+}
+
+/// Everything on a sheet, in Altium's default schematic colours (the paper is the caller's).
+pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
+    let thin = v.len(THIN).max(v.px(1.0));
+    for item in &sheet.items {
+        match &item.kind {
+            sch::Kind::Component(c) => component(v, c),
+            sch::Kind::Shape(s) => shape(v, s, &|q| q),
+            _ => {}
+        }
+    }
+    for item in &sheet.items {
+        match &item.kind {
+            sch::Kind::Wire { points } => v.polyline(points, thin, WIRE, 255, false),
+            sch::Kind::Bus { points } => v.polyline(points, (thin * 3.0).max(v.px(2.0)), WIRE, 255, false),
+            sch::Kind::SignalHarness { points, name } => {
+                v.polyline(points, (thin * 6.0).max(v.px(4.0)), HARNESS, 255, false);
+                if let Some(q) = points.first() {
+                    v.text(name, *q + pt(0, 254_000), NAME_H, 0.0, false, (0.0, 0.0), thin, HARNESS);
+                }
+            }
+            sch::Kind::HarnessConnector(c) => {
+                use cf_connect::harness::{entry_point, entry_side, exit_point};
+                let r = [c.at, c.at + pt(c.size.x, 0), c.at + pt(c.size.x, -c.size.y), c.at - pt(0, c.size.y)];
+                v.fill(&[&r], HARNESS_FILL, 255);
+                v.polyline(&r, thin, HARNESS, 255, true);
+                v.text(&c.type_name, c.at + pt(0, 254_000), LABEL_H, 0.0, false, (0.0, 0.0), thin, HARNESS);
+                let (inward, anchor) = match entry_side(c) {
+                    sch::Side::Left => (pt(1_524_000, 0), (0.0, 0.5)),
+                    sch::Side::Right => (pt(-1_524_000, 0), (1.0, 0.5)),
+                    sch::Side::Top => (pt(0, -1_524_000), (0.5, 1.0)),
+                    sch::Side::Bottom => (pt(0, 1_524_000), (0.5, 0.0)),
+                };
+                for e in &c.entries {
+                    let at = entry_point(c, e);
+                    v.disc(at, 508_000, v.px(3.0), HARNESS, 255);
+                    v.text(&e.name, at + inward, NAME_H, 0.0, false, anchor, thin, HARNESS);
+                }
+                v.disc(exit_point(c), 762_000, v.px(4.0), HARNESS, 255);
+            }
+            sch::Kind::BusEntry { a, b } => v.polyline(&[*a, *b], thin, WIRE, 255, false),
+            sch::Kind::Junction { at } => v.disc(*at, 1_016_000, v.px(2.5), WIRE, 255),
+            sch::Kind::NoErc { at } => {
+                let d = 762_000;
+                v.polyline(&[*at - pt(d, d), *at + pt(d, d)], v.px(1.5), 0xFF0000, 255, false);
+                v.polyline(&[*at - pt(d, -d), *at + pt(d, -d)], v.px(1.5), 0xFF0000, 255, false);
+            }
+            sch::Kind::NetLabel(l) => {
+                v.disc(l.at, 381_000, v.px(2.0), LABEL, 255);
+                v.text(&l.text, l.at + pt(0, 254_000), LABEL_H, l.angle, false, (0.0, 0.0), thin, LABEL);
+            }
+            sch::Kind::PowerPort(pp) => power_port(v, pp, thin),
+            sch::Kind::Port(p) => {
+                let r = [p.at + pt(0, p.height / 2), p.at + pt(p.width, p.height / 2), p.at + pt(p.width, -p.height / 2), p.at - pt(0, p.height / 2)];
+                v.fill(&[&r], BODY_FILL, 255);
+                v.polyline(&r, thin, BODY_LINE, 255, true);
+                v.text(&p.name, p.at + pt(254_000, 0), 2_032_000, 0.0, false, (0.0, 0.5), thin, LABEL);
+            }
+            sch::Kind::SheetSymbol(s) => {
+                let r = [s.at, s.at + pt(s.size.x, 0), s.at + pt(s.size.x, -s.size.y), s.at - pt(0, s.size.y)];
+                v.fill(&[&r], 0xD8F0FF, 255);
+                v.polyline(&r, thin, BODY_LINE, 255, true);
+                v.text(&s.name, s.at + pt(0, 254_000), LABEL_H, 0.0, false, (0.0, 0.0), thin, LABEL);
+                v.text(&s.file, s.at - pt(0, s.size.y + 254_000), NAME_H, 0.0, false, (0.0, 1.0), thin, LABEL);
+                for e in &s.entries {
+                    let look = sch::entry_look(s, e, NAME_H);
+                    v.fill(&[&look.outline], 0xFFFF80, 255);
+                    v.polyline(&look.outline, thin, BODY_LINE, 255, true);
+                    v.text(&e.name, look.text_at, NAME_H, look.angle, false, look.anchor, thin, BODY_LINE);
+                }
+            }
+            sch::Kind::Text(t) => v.text(&t.text, t.at, t.size.max(1_270_000), t.angle, false, anchor(t.justify), thin, DESIGNATOR),
+            sch::Kind::Component(_) | sch::Kind::Shape(_) => {}
+        }
+    }
+    for q in sch::junction_points(sheet) {
+        v.disc(q, 1_016_000, v.px(2.5), WIRE, 255);
+    }
+}
+
+fn component(v: &mut View, c: &sch::Component) {
+    let f = |q: Point| c.placement.apply(q);
+    let thin = v.len(THIN).max(v.px(1.0));
+    for s in &c.symbol.shapes {
+        match s {
+            // The designator and comment are placed by `sch::component_labels`, clear of the pins.
+            sch::Shape::Text(t) if t.text.contains(".Designator") => {}
+            sch::Shape::Text(t) => v.text(&t.text, f(t.at), t.size.max(1_270_000), c.placement.angle(t.angle), false, anchor(t.justify), thin, DESIGNATOR),
+            _ => shape(v, s, &f),
+        }
+    }
+    for pin in c.symbol.pins.iter().filter(|p| !p.hidden && (p.part == 0 || p.part == c.part)) {
+        let (a, b) = (f(pin.at), f(pin.hot()));
+        v.polyline(&[a, b], thin, PIN, 255, false);
+        // The pin number halfway along: above a horizontal pin, left of a vertical one.
+        let mid = pt((a.x + b.x) / 2, (a.y + b.y) / 2);
+        if a.x == b.x {
+            v.text(&pin.number, mid - pt(508_000, 0), 1_524_000, 0.0, false, (1.0, 0.5), thin * 0.8, PIN);
+        } else {
+            v.text(&pin.number, mid + pt(0, 254_000), 1_524_000, 0.0, false, (0.5, 0.0), thin * 0.8, PIN);
+        }
+        if let Some(l) = sch::pin_label(&c.symbol, pin, &c.placement) {
+            v.text(&l.text, l.at, 1_270_000, l.angle, false, l.anchor, thin * 0.8, PIN);
+            if !l.bars.is_empty() {
+                let segs = text_segments(&l.text, l.at, 1_270_000, l.angle, false, l.anchor);
+                let r: Rect = segs.iter().flat_map(|(a, b)| [*a, *b]).collect();
+                // Along the text and above it: along x for flat text, up for rotated text.
+                let (lo, len) = if l.angle == 0.0 { (r.min.x as f64, r.width() as f64) } else { (r.min.y as f64, r.height() as f64) };
+                let off = if l.angle == 0.0 { r.max.y as f64 + 300_000.0 } else { r.min.x as f64 - 300_000.0 };
+                let at = |t: f64| if l.angle == 0.0 { pt((lo + t * len) as Coord, off as Coord) } else { pt(off as Coord, (lo + t * len) as Coord) };
+                for (a, b) in &l.bars {
+                    v.polyline(&[at(*a), at(*b)], thin * 0.8, PIN, 255, false);
+                }
+            }
+        }
+    }
+    let (d, val) = sch::component_labels(c);
+    v.text(&d.text, d.at, NAME_H, 0.0, false, d.anchor, thin, DESIGNATOR);
+    if let Some(val) = val {
+        v.text(&val.text, val.at, NAME_H, 0.0, false, val.anchor, thin, LABEL);
+    }
+}
+
+fn shape(v: &mut View, s: &sch::Shape, f: &dyn Fn(Point) -> Point) {
+    let w = |v: &View, width: Coord| v.len(width.max(THIN)).max(v.px(1.0));
+    match s {
+        sch::Shape::Line { a, b, width } => {
+            let w = w(v, *width);
+            v.polyline(&[f(*a), f(*b)], w, BODY_LINE, 255, false);
+        }
+        sch::Shape::Polyline { points, width } | sch::Shape::Bezier { points, width } => {
+            let pts: Vec<Point> = points.iter().map(|q| f(*q)).collect();
+            let w = w(v, *width);
+            v.polyline(&pts, w, BODY_LINE, 255, false);
+        }
+        sch::Shape::Polygon { points, width, filled } => {
+            let pts: Vec<Point> = points.iter().map(|q| f(*q)).collect();
+            v.fill(&[&pts], if *filled { BODY_LINE } else { BODY_FILL }, 255);
+            let w = w(v, *width);
+            v.polyline(&pts, w, BODY_LINE, 255, true);
+        }
+        sch::Shape::Rect { a, b, width, filled } | sch::Shape::RoundRect { a, b, width, filled, .. } => {
+            let pts = [*a, pt(b.x, a.y), *b, pt(a.x, b.y)].map(f);
+            v.fill(&[&pts], if *filled { BODY_LINE } else { BODY_FILL }, 255);
+            let w = w(v, *width);
+            v.polyline(&pts, w, BODY_LINE, 255, true);
+        }
+        sch::Shape::Arc { arc, width } => {
+            let pts: Vec<Point> = arc.flatten(25_400).into_iter().map(f).collect();
+            let w = w(v, *width);
+            v.polyline(&pts, w, BODY_LINE, 255, false);
+        }
+        sch::Shape::Ellipse { centre, radius, width, filled } => {
+            let pts: Vec<Point> = (0..32)
+                .map(|i| {
+                    let t = f64::from(i) / 32.0 * std::f64::consts::TAU;
+                    f(*centre + pt((radius.x as f64 * t.cos()) as Coord, (radius.y as f64 * t.sin()) as Coord))
+                })
+                .collect();
+            if *filled {
+                v.fill(&[&pts], BODY_FILL, 255);
+            }
+            let w = w(v, *width);
+            v.polyline(&pts, w, BODY_LINE, 255, true);
+        }
+        sch::Shape::Text(_) => {}
+    }
+}
+
+fn power_port(v: &mut View, pp: &sch::PowerPort, thin: f32) {
+    // `l` mils along the port's direction, `side` mils across it.
+    let dir = |l: f64, side: f64| {
+        let (sn, cs) = pp.angle.to_radians().sin_cos();
+        pp.at + pt(((l * cs - side * sn) * 25_400.0) as Coord, ((l * sn + side * cs) * 25_400.0) as Coord)
+    };
+    v.polyline(&[pp.at, dir(100.0, 0.0)], thin, POWER, 255, false);
+    let label_at = match pp.style {
+        sch::PowerStyle::PowerGround | sch::PowerStyle::SignalGround | sch::PowerStyle::Earth => {
+            for (i, half) in [100.0, 65.0, 30.0].iter().enumerate() {
+                let l = 100.0 + i as f64 * 30.0;
+                v.polyline(&[dir(l, -half), dir(l, *half)], thin, POWER, 255, false);
+            }
+            dir(230.0, 0.0)
+        }
+        sch::PowerStyle::Circle => {
+            v.ring(dir(125.0, 0.0), 635_000, thin, POWER);
+            dir(180.0, 0.0)
+        }
+        _ => {
+            v.polyline(&[dir(100.0, -100.0), dir(100.0, 100.0)], thin, POWER, 255, false);
+            dir(140.0, 0.0)
+        }
+    };
+    if pp.show_net {
+        let below = (pp.angle.rem_euclid(360.0) - 270.0).abs() < 45.0;
+        v.text(&pp.net, label_at + pp.label, NAME_H, 0.0, false, (0.5, if below { 1.0 } else { 0.0 }), thin, POWER);
+    }
+}
