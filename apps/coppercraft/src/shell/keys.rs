@@ -126,7 +126,8 @@ impl Shell {
                     egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } => {
                         let mut s = Stroke::new(key_name(*key));
                         // Cmd+Tab belongs to the OS on macOS, so Tab chords use the physical Ctrl key.
-                        s.ctrl = if *key == egui::Key::Tab { modifiers.ctrl } else { modifiers.command };
+                        // Elsewhere the physical Ctrl key and Cmd both count as Ctrl, so Altium users' Ctrl+W works on a Mac.
+                        s.ctrl = if *key == egui::Key::Tab { modifiers.ctrl } else { modifiers.command || modifiers.ctrl };
                         s.shift = modifiers.shift;
                         s.alt = modifiers.alt;
                         strokes.push(s);
