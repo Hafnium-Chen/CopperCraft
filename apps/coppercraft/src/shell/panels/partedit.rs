@@ -1,0 +1,764 @@
+//! The symbol and footprint editor. A part open for editing (`part.open`, `part.new`) shows as two
+//! document tabs: its symbol on a schematic canvas and its footprint on a PCB canvas. Their doc
+//! index is [`PART_DOC`] plus the part's place in `Session::editing`, so nothing that reads sheets
+//! or boards by index finds them. Every change runs a `part.*` command.
+
+use super::super::{Doc, DocKind, Shell, grid};
+use super::library::{footprint_extent, symbol_extent};
+use crate::view;
+use cf_model::geom::{Arc, Coord, Placement, Point, pt};
+use cf_model::{pcb, sch};
+use egui::{Align2, Color32, FontId, Pos2, Sense, Stroke, Ui, pos2, vec2};
+use serde_json::{Value, json};
+
+/// Doc indexes from here up are parts in the editor, not sheets or boards.
+pub(in crate::shell) const PART_DOC: usize = usize::MAX / 2;
+const MIL: Coord = 25_400;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub(in crate::shell) enum PeTool {
+    #[default]
+    Select,
+    Pin,
+    Line,
+    Rect,
+    Arc,
+    Pad,
+    ThPad,
+    Silk,
+    Courtyard,
+}
+
+impl PeTool {
+    fn name(self) -> &'static str {
+        match self {
+            PeTool::Select => "Select",
+            PeTool::Pin => "Pin",
+            PeTool::Line => "Line",
+            PeTool::Rect => "Rectangle",
+            PeTool::Arc => "Arc",
+            PeTool::Pad => "SMD Pad",
+            PeTool::ThPad => "Through-Hole Pad",
+            PeTool::Silk => "Silk Line",
+            PeTool::Courtyard => "Courtyard Line",
+        }
+    }
+    fn command(self) -> &'static str {
+        match self {
+            PeTool::Select => "part.tool.select",
+            PeTool::Pin => "part.tool.pin",
+            PeTool::Line => "part.tool.line",
+            PeTool::Rect => "part.tool.rect",
+            PeTool::Arc => "part.tool.arc",
+            PeTool::Pad => "part.tool.pad",
+            PeTool::ThPad => "part.tool.th_pad",
+            PeTool::Silk => "part.tool.silk",
+            PeTool::Courtyard => "part.tool.courtyard",
+        }
+    }
+    const SYMBOL: [PeTool; 5] = [PeTool::Select, PeTool::Pin, PeTool::Line, PeTool::Rect, PeTool::Arc];
+    const FOOTPRINT: [PeTool; 5] = [PeTool::Select, PeTool::Pad, PeTool::ThPad, PeTool::Silk, PeTool::Courtyard];
+}
+
+/// What is selected in the part editor.
+#[derive(Clone, PartialEq, Debug)]
+pub(in crate::shell) enum PeSel {
+    Pin(String),
+    Shape(usize),
+    Pad(String),
+    Item(u64),
+}
+
+pub(in crate::shell) struct PeState {
+    pub tool: PeTool,
+    /// Points clicked so far by a line, rectangle or arc tool.
+    points: Vec<Point>,
+    pub sel: Option<PeSel>,
+    /// Direction new pins point out of the body (Space turns it).
+    pin_angle: f64,
+    pin_type: String,
+    pad_w: String,
+    pad_h: String,
+    hole: String,
+    /// Pads per click and their pitch along X, for headers and IC rows.
+    count: String,
+    pitch: String,
+    /// Text being typed in a Properties field, by field key.
+    cells: std::collections::HashMap<String, String>,
+}
+
+impl Default for PeState {
+    fn default() -> Self {
+        Self {
+            tool: PeTool::Select,
+            points: vec![],
+            sel: None,
+            pin_angle: 180.0,
+            pin_type: "passive".into(),
+            pad_w: "1.5".into(),
+            pad_h: "0.6".into(),
+            hole: "1.0".into(),
+            count: "1".into(),
+            pitch: "2.54".into(),
+            cells: Default::default(),
+        }
+    }
+}
+
+fn snap(p: Point, g: Coord) -> Point {
+    pt((p.x as f64 / g as f64).round() as Coord * g, (p.y as f64 / g as f64).round() as Coord * g)
+}
+fn mils(c: Coord) -> String {
+    format!("{}mil", (c as f64 / MIL as f64 * 100.0).round() / 100.0)
+}
+fn mms(c: Coord) -> String {
+    format!("{}mm", (c as f64 / 1e4).round() / 100.0)
+}
+fn mm_num(c: Coord) -> String {
+    format!("{}", (c as f64 / 1e4).round() / 100.0)
+}
+fn mil_num(c: Coord) -> String {
+    format!("{}", (c as f64 / MIL as f64 * 100.0).round() / 100.0)
+}
+
+/// Distance from `q` to the segment ab.
+fn seg_dist(q: Point, a: Point, b: Point) -> f64 {
+    let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 == 0.0 { 0.0 } else { (((q.x - a.x) as f64 * dx + (q.y - a.y) as f64 * dy) / len2).clamp(0.0, 1.0) };
+    ((q.x as f64 - a.x as f64 - t * dx).powi(2) + (q.y as f64 - a.y as f64 - t * dy).powi(2)).sqrt()
+}
+
+/// The pin, shape, pad or footprint item under `q` (within `tol`), pins and pads first.
+fn pick(part: &cf_parts::Part, symbol: bool, q: Point, tol: Coord) -> Option<PeSel> {
+    let tol = tol as f64;
+    if symbol {
+        if let Some(p) = part.symbol.pins.iter().find(|p| seg_dist(q, p.at, p.hot()) <= tol) {
+            return Some(PeSel::Pin(p.number.clone()));
+        }
+        return part.symbol.shapes.iter().position(|s| match s {
+            sch::Shape::Line { a, b, .. } => seg_dist(q, *a, *b) <= tol,
+            sch::Shape::Rect { a, b, .. } | sch::Shape::RoundRect { a, b, .. } => {
+                let c = [*a, pt(b.x, a.y), *b, pt(a.x, b.y)];
+                (0..4).any(|k| seg_dist(q, c[k], c[(k + 1) % 4]) <= tol)
+            }
+            sch::Shape::Arc { arc, .. } => (((q.x - arc.centre.x) as f64).hypot((q.y - arc.centre.y) as f64) - arc.radius as f64).abs() <= tol,
+            sch::Shape::Polyline { points, .. } | sch::Shape::Polygon { points, .. } => points.windows(2).any(|w| seg_dist(q, w[0], w[1]) <= tol),
+            _ => false,
+        }).map(PeSel::Shape);
+    }
+    for i in &part.footprint.items {
+        if let pcb::Kind::Pad(p) = &i.kind
+            && cf_parts::tidy::pad_rect(p).inflate(tol as Coord).contains(q)
+        {
+            return Some(PeSel::Pad(p.name.clone()));
+        }
+    }
+    part.footprint.items.iter().find(|i| match &i.kind {
+        pcb::Kind::Track { a, b, width, .. } => seg_dist(q, *a, *b) <= tol + *width as f64 / 2.0,
+        pcb::Kind::Arc { arc, .. } => (((q.x - arc.centre.x) as f64).hypot((q.y - arc.centre.y) as f64) - arc.radius as f64).abs() <= tol,
+        pcb::Kind::Text(t) => seg_dist(q, t.at, t.at) <= tol * 3.0,
+        _ => false,
+    }).map(|i| PeSel::Item(i.id.0))
+}
+
+impl Shell {
+    /// The open part and whether its symbol (not its footprint) is the active document.
+    pub(in crate::shell) fn pe_active(&self) -> Option<(cf_parts::Part, bool)> {
+        let d = self.docs.get(self.active).filter(|d| d.index >= PART_DOC)?;
+        Some((self.session.editing.get(d.index - PART_DOC)?.clone(), d.kind == DocKind::Schematic))
+    }
+
+    /// Document tabs for the parts open in the editor: symbol and footprint each.
+    pub(in crate::shell) fn pe_docs(&self) -> Vec<(String, DocKind, usize)> {
+        self.session.editing.iter().enumerate().flat_map(|(i, p)| [(format!("{} Symbol", p.id), DocKind::Schematic, PART_DOC + i), (format!("{} Footprint", p.id), DocKind::Pcb, PART_DOC + i)]).collect()
+    }
+
+    /// Open a part for editing (`part.open` params) and show its symbol.
+    pub(in crate::shell) fn pe_open(&mut self, params: Value) {
+        if let Some(v) = self.engine("part.open", params)
+            && let Some(id) = v["part"].as_str()
+        {
+            self.pe_show(id, DocKind::Schematic);
+        }
+    }
+
+    fn pe_show(&mut self, id: &str, kind: DocKind) {
+        if let Some(i) = self.session.editing.iter().position(|p| p.id == id)
+            && let Some(d) = self.docs.iter().position(|d| d.index == PART_DOC + i && d.kind == kind)
+        {
+            self.active = d;
+            self.home.active = false;
+            self.tool = super::super::tools::Tool::Select;
+            self.pn.pe = PeState::default();
+            self.show_panel("view.panel.properties");
+        }
+    }
+
+    /// Run a part command on the active part, adding its id.
+    fn pe_run(&mut self, id: &str, mut params: Value) -> Option<Value> {
+        let (part, _) = self.pe_active()?;
+        params["part"] = json!(part.id);
+        self.engine(id, params)
+    }
+
+    /// Commands while a part document is active: its tools, Esc, Delete, Space and Save.
+    pub(in crate::shell) fn pe_command(&mut self, command: &str) -> bool {
+        if let Some(id) = command.strip_prefix("part.edit:") {
+            self.pe_open(json!({"part": id}));
+            return true;
+        }
+        let Some((part, symbol)) = self.pe_active() else { return false };
+        if let Some(t) = PeTool::SYMBOL.iter().chain(&PeTool::FOOTPRINT).find(|t| t.command() == command) {
+            self.pn.pe.tool = *t;
+            self.pn.pe.points.clear();
+            return true;
+        }
+        match command {
+            "app.cancel" => {
+                if self.pn.pe.points.is_empty() {
+                    self.pn.pe.tool = PeTool::Select;
+                    self.pn.pe.sel = None;
+                }
+                self.pn.pe.points.clear();
+            }
+            "edit.rotate" => self.pn.pe.pin_angle = (self.pn.pe.pin_angle + 90.0) % 360.0,
+            "edit.delete" | "edit.clear" => match self.pn.pe.sel.take() {
+                Some(PeSel::Pin(n)) => drop(self.pe_run("part.pin.remove", json!({"pin": n}))),
+                Some(PeSel::Shape(i)) => drop(self.pe_run("part.shape.remove", json!({"index": i}))),
+                Some(PeSel::Pad(n)) => drop(self.pe_run("part.pad.remove", json!({"pad": n}))),
+                Some(PeSel::Item(id)) => drop(self.pe_run("part.item.remove", json!({"ids": [id]}))),
+                None => {}
+            },
+            "app.save" | "app.save_as" | "part.save" => drop(self.pe_run("part.save", json!({}))),
+            "part.courtyard.fit" => drop(self.pe_run("part.courtyard.fit", json!({}))),
+            "view.zoom_fit" | "view.fit_document" | "view.fit_all" => {
+                if let Some(d) = self.docs.get_mut(self.active) {
+                    d.fit = Some(super::super::Fit::Objects);
+                }
+            }
+            "part.close" => {
+                self.pe_run("part.close", json!({}));
+                self.active = self.docs.iter().position(|d| d.index < PART_DOC).unwrap_or(0);
+            }
+            _ => {
+                let _ = (part, symbol);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// A click on a part canvas at `raw` (document nm). False when no part document is active.
+    pub(in crate::shell) fn pe_click(&mut self, raw: Point, left: bool, tol: Coord) -> bool {
+        let Some((part, symbol)) = self.pe_active() else { return false };
+        if !left {
+            // Right click ends the shape being drawn, then the tool.
+            if self.pn.pe.points.is_empty() {
+                self.pn.pe.tool = PeTool::Select;
+            }
+            self.pn.pe.points.clear();
+            return true;
+        }
+        let at = snap(raw, if symbol { 50 * MIL } else { 50_000 });
+        let st = &mut self.pn.pe;
+        match st.tool {
+            PeTool::Select => st.sel = pick(&part, symbol, raw, tol),
+            PeTool::Pin => {
+                let p = json!({"at": [mils(at.x), mils(at.y)], "angle": st.pin_angle, "type": st.pin_type});
+                if let Some(v) = self.pe_run("part.pin.add", p) {
+                    self.pn.pe.sel = v["pin"].as_str().map(|n| PeSel::Pin(n.into()));
+                }
+            }
+            PeTool::Line | PeTool::Rect | PeTool::Silk | PeTool::Courtyard => {
+                st.points.push(at);
+                if st.points.len() == 2 {
+                    let (a, b) = (st.points[0], st.points[1]);
+                    st.points.clear();
+                    if a != b {
+                        let shape = if st.tool == PeTool::Rect { "rect" } else { "line" };
+                        let (ab, cmd) = if symbol { (json!([[mils(a.x), mils(a.y)], [mils(b.x), mils(b.y)]]), "part.shape.add") } else { (json!([[mms(a.x), mms(a.y)], [mms(b.x), mms(b.y)]]), "part.graphic.add") };
+                        let mut p = json!({"shape": shape, "a": ab[0], "b": ab[1]});
+                        if !symbol {
+                            p["layer"] = json!(if st.tool == PeTool::Courtyard { "courtyard" } else { "silk" });
+                        }
+                        let line = st.tool == PeTool::Line || !symbol;
+                        self.pe_run(cmd, p);
+                        // Lines chain on from where the last one ended, as Altium's do.
+                        if line {
+                            self.pn.pe.points.push(b);
+                        }
+                    }
+                }
+            }
+            PeTool::Arc => {
+                st.points.push(at);
+                if st.points.len() == 3 {
+                    let (c, s, e) = (st.points[0], st.points[1], st.points[2]);
+                    st.points.clear();
+                    let r = ((s.x - c.x) as f64).hypot((s.y - c.y) as f64) as Coord;
+                    let ang = |q: Point| ((q.y - c.y) as f64).atan2((q.x - c.x) as f64).to_degrees().rem_euclid(360.0).round();
+                    if r > 0 {
+                        let end = if s == e { ang(s) + 360.0 } else { ang(e) };
+                        self.pe_run("part.shape.add", json!({"shape": "arc", "centre": [mils(c.x), mils(c.y)], "radius": mils(r), "start": ang(s), "end": end}));
+                    }
+                }
+            }
+            PeTool::Pad | PeTool::ThPad => {
+                let num = |s: &str| s.trim().parse::<f64>().ok().filter(|v| *v > 0.0);
+                let (Some(w), Some(h)) = (num(&st.pad_w), num(&st.pad_h)) else {
+                    self.messages.push("Pad size must be numbers in mm, such as 1.5 and 0.6".into());
+                    return true;
+                };
+                let count = st.count.trim().parse::<usize>().unwrap_or(1).max(1);
+                let mut p = json!({"at": [mms(at.x), mms(at.y)], "size": [format!("{w}mm"), format!("{h}mm")]});
+                if st.tool == PeTool::ThPad {
+                    p["hole"] = json!(format!("{}mm", num(&st.hole).unwrap_or(1.0)));
+                }
+                if count > 1 {
+                    p["count"] = json!(count);
+                    p["pitch"] = json!([format!("{}mm", num(&st.pitch).unwrap_or(2.54)), "0mm"]);
+                    self.pe_run("part.pad.array", p);
+                } else if let Some(v) = self.pe_run("part.pad.add", p) {
+                    self.pn.pe.sel = v["pad"].as_str().map(|n| PeSel::Pad(n.into()));
+                }
+            }
+        }
+        true
+    }
+
+    /// The canvas of a part document. False when the active document is not a part.
+    pub(in crate::shell) fn pe_canvas(&mut self, ui: &mut Ui) -> bool {
+        let Some((part, symbol)) = self.pe_active() else { return false };
+        let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let doc = &mut self.docs[self.active];
+        if doc.fit.take().is_some() {
+            let ext = if symbol { symbol_extent(&part.symbol) } else { footprint_extent(&part.footprint) };
+            // An empty or tiny part still shows a useful area round the origin.
+            let (w, h) = if symbol { (600 * MIL, 400 * MIL) } else { (3_000_000, 2_000_000) };
+            let ext = ext.union(cf_model::geom::Rect::new(pt(-w, -h), pt(w, h)));
+            let mil = |c: i64| c as f32 / view::NM_PER_MIL;
+            let (w, h) = (mil(ext.width()) * 1.3, mil(ext.height()) * 1.3);
+            doc.zoom = (rect.width() / w).min(rect.height() / h);
+            doc.centre = pos2(mil(ext.centre().x), mil(ext.centre().y));
+        }
+        if resp.dragged_by(egui::PointerButton::Secondary) {
+            doc.centre -= vec2(resp.drag_delta().x, -resp.drag_delta().y) / doc.zoom;
+        }
+        let xf = view::Xf { screen: rect.center(), centre: doc.centre, zoom: doc.zoom };
+        if let Some(hover) = resp.hover_pos() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                let before = xf.world(hover);
+                doc.zoom = (doc.zoom * (1.0 + scroll * 0.002)).clamp(0.005, 50.0);
+                let after = view::Xf { zoom: doc.zoom, ..xf }.world(hover);
+                doc.centre += vec2((before.x - after.x) as f32, (before.y - after.y) as f32) / view::NM_PER_MIL;
+            }
+        }
+        let xf = view::Xf { screen: rect.center(), centre: doc.centre, zoom: doc.zoom };
+        let doc: &Doc = &self.docs[self.active];
+        let to_screen = |d: &Doc, w: Pos2| rect.center() + vec2(w.x - d.centre.x, d.centre.y - w.y) * d.zoom;
+        let p = ui.painter_at(rect);
+        let (bg, line) = if symbol { (Color32::from_rgb(0xFF, 0xFC, 0xF8), Color32::from_gray(0xE4)) } else { (Color32::from_gray(0x1C), Color32::from_gray(0x30)) };
+        p.rect_filled(rect, 0.0, bg);
+        grid(&p, rect, doc, if symbol { 100.0 } else { 1000.0 / 25.4 }, line, &to_screen);
+        // The origin, which becomes the part's handle when it is placed.
+        let o = xf.p(Point::default());
+        let oc = if symbol { Color32::from_rgb(0x80, 0x00, 0x00) } else { Color32::WHITE };
+        p.line_segment([o - vec2(10.0, 0.0), o + vec2(10.0, 0.0)], Stroke::new(1.0, oc));
+        p.line_segment([o - vec2(0.0, 10.0), o + vec2(0.0, 10.0)], Stroke::new(1.0, oc));
+        let hl = Stroke::new(2.0, Color32::from_rgb(0x30, 0xA0, 0xFF));
+        let sel = self.pn.pe.sel.clone();
+        if symbol {
+            view::symbol_ghost(&p, &xf, &part.symbol, &Placement::default());
+            for pin in &part.symbol.pins {
+                // The number above the middle of the pin line, and a mark on the electrical end.
+                let mid = xf.p(Point { x: (pin.at.x + pin.hot().x) / 2, y: (pin.at.y + pin.hot().y) / 2 });
+                p.text(mid - vec2(0.0, 2.0), Align2::CENTER_BOTTOM, &pin.number, FontId::proportional(xf.len(40 * MIL).max(9.0)), Color32::from_gray(0x20));
+                let h = xf.p(pin.hot());
+                p.circle_stroke(h, 3.0, Stroke::new(1.0, Color32::from_rgb(0x00, 0x60, 0xC0)));
+                if sel == Some(PeSel::Pin(pin.number.clone())) {
+                    p.line_segment([xf.p(pin.at), h], hl);
+                }
+            }
+            if let Some(PeSel::Shape(i)) = &sel
+                && let Some(s) = part.symbol.shapes.get(*i)
+            {
+                match s {
+                    sch::Shape::Line { a, b, .. } => drop(p.line_segment([xf.p(*a), xf.p(*b)], hl)),
+                    sch::Shape::Rect { a, b, .. } | sch::Shape::RoundRect { a, b, .. } => drop(p.rect_stroke(egui::Rect::from_two_pos(xf.p(*a), xf.p(*b)), 0.0, hl, egui::StrokeKind::Middle)),
+                    sch::Shape::Arc { arc, .. } => drop(p.circle_stroke(xf.p(arc.centre), xf.len(arc.radius), hl)),
+                    _ => {}
+                }
+            }
+        } else {
+            let c = pcb::Component { id: cf_model::Id(0), origin: None, designator: format!("{}?", part.prefix), placement: Placement::default(), footprint: part.footprint.clone(), params: vec![], unique_id: String::new(), locked: false };
+            let b = pcb::Board { components: vec![c], ..Default::default() };
+            // Drawn in this order: mask and paste, copper, then silk and courtyard on top.
+            let layers = [pcb::Layer::TopSolder, pcb::Layer::TopPaste, pcb::Layer::Mechanical(13), pcb::Layer::KeepOut, pcb::Layer::Copper(0), pcb::Layer::MultiLayer, pcb::Layer::TopOverlay, pcb::Layer::COURTYARD];
+            let looks: Vec<view::LayerLook> = layers.iter().map(|l| view::LayerLook { layer: *l, color: view::layer_color(*l, 2), visible: !matches!(l, pcb::Layer::TopSolder | pcb::Layer::TopPaste) }).collect();
+            view::board(&p, &xf, &b, &looks, pcb::Layer::Copper(0), None);
+            for i in &part.footprint.items {
+                let on = match (&sel, &i.kind) {
+                    (Some(PeSel::Pad(n)), pcb::Kind::Pad(q)) => q.name == *n,
+                    (Some(PeSel::Item(id)), _) => i.id.0 == *id,
+                    _ => false,
+                };
+                if !on {
+                    continue;
+                }
+                match &i.kind {
+                    pcb::Kind::Pad(q) => {
+                        let r = cf_parts::tidy::pad_rect(q);
+                        p.rect_stroke(egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max)), 0.0, hl, egui::StrokeKind::Outside);
+                    }
+                    pcb::Kind::Track { a, b, .. } => drop(p.line_segment([xf.p(*a), xf.p(*b)], hl)),
+                    pcb::Kind::Arc { arc, .. } => drop(p.circle_stroke(xf.p(arc.centre), xf.len(arc.radius), hl)),
+                    _ => {}
+                }
+            }
+        }
+        // Clicks, and a preview of what the next click makes.
+        let hover = self.dev.cursor.or_else(|| resp.hover_pos().map(|s| xf.world(s)));
+        self.cursor_mils = hover.map(|h| pos2(h.x as f32 / view::NM_PER_MIL, h.y as f32 / view::NM_PER_MIL));
+        let tol = (6.0 / xf.zoom * view::NM_PER_MIL) as Coord;
+        if let Some(h) = resp.interact_pointer_pos().map(|s| xf.world(s)) {
+            if resp.clicked() {
+                self.pe_click(h, true, tol);
+            } else if resp.secondary_clicked() {
+                self.pe_click(h, false, tol);
+            }
+        }
+        if let Some(h) = hover {
+            self.pe_preview(&p, &xf, symbol, snap(h, if symbol { 50 * MIL } else { 50_000 }));
+        }
+        self.pe_toolbar(ui, rect, symbol, &part);
+        true
+    }
+
+    fn pe_preview(&self, p: &egui::Painter, xf: &view::Xf, symbol: bool, at: Point) {
+        let st = &self.pn.pe;
+        let ink = if symbol { Color32::from_rgb(0x00, 0x00, 0x80) } else { Color32::WHITE };
+        let s = Stroke::new(1.0, ink);
+        match st.tool {
+            PeTool::Select => {}
+            PeTool::Pin => {
+                let body = Point::polar(at, 200 * MIL, st.pin_angle + 180.0);
+                p.line_segment([xf.p(body), xf.p(at)], Stroke::new(2.0, ink));
+                p.circle_stroke(xf.p(at), 3.0, s);
+            }
+            PeTool::Line | PeTool::Silk | PeTool::Courtyard => {
+                if let Some(a) = st.points.first() {
+                    p.line_segment([xf.p(*a), xf.p(at)], s);
+                }
+            }
+            PeTool::Rect => {
+                if let Some(a) = st.points.first() {
+                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(*a), xf.p(at)), 0.0, s, egui::StrokeKind::Middle);
+                }
+            }
+            PeTool::Arc => match st.points.as_slice() {
+                [c] => drop(p.circle_stroke(xf.p(*c), xf.p(*c).distance(xf.p(at)), s)),
+                [c, a] => {
+                    let r = ((a.x - c.x) as f64).hypot((a.y - c.y) as f64) as Coord;
+                    let ang = |q: Point| ((q.y - c.y) as f64).atan2((q.x - c.x) as f64).to_degrees();
+                    let arc = Arc::from_angles(*c, r, ang(*a), ang(at));
+                    let pts: Vec<Pos2> = (0..=32).map(|k| xf.p(Point::polar(arc.centre, r, arc.start + arc.sweep * k as f64 / 32.0))).collect();
+                    p.add(egui::Shape::line(pts, s));
+                }
+                _ => {}
+            },
+            PeTool::Pad | PeTool::ThPad => {
+                let num = |v: &str| v.trim().parse::<f64>().unwrap_or(1.0);
+                let (w, h) = ((num(&st.pad_w) * 1e6) as Coord, (num(&st.pad_h) * 1e6) as Coord);
+                let n = st.count.trim().parse::<i64>().unwrap_or(1).clamp(1, 200);
+                let pitch = (num(&st.pitch) * 1e6) as Coord;
+                for k in 0..n {
+                    let c = at + pt(pitch * k, 0);
+                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(c - pt(w / 2, h / 2)), xf.p(c + pt(w / 2, h / 2))), 2.0, s, egui::StrokeKind::Middle);
+                    if st.tool == PeTool::ThPad {
+                        p.circle_stroke(xf.p(c), xf.len((num(&st.hole) * 5e5) as Coord), s);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The editor's tool strip across the top of the canvas.
+    fn pe_toolbar(&mut self, ui: &mut Ui, canvas: egui::Rect, symbol: bool, part: &cf_parts::Part) {
+        let tools = if symbol { PeTool::SYMBOL } else { PeTool::FOOTPRINT };
+        let mut chosen = None;
+        egui::Area::new(egui::Id::unique("part_tools")).fixed_pos(canvas.left_top() + vec2(12.0, 8.0)).order(egui::Order::Foreground).fade_in(false).show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).inner_margin(4.0).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(format!("{} {}", part.id, if symbol { "Symbol" } else { "Footprint" }));
+                    ui.separator();
+                    for t in tools {
+                        if ui.selectable_label(self.pn.pe.tool == t, t.name()).clicked() {
+                            chosen = Some(t.command());
+                        }
+                    }
+                    ui.separator();
+                    if !symbol && ui.button("Fit Courtyard").on_hover_text("A courtyard 0.25 mm around the pads and silk (part.courtyard.fit)").clicked() {
+                        chosen = Some("part.courtyard.fit");
+                    }
+                    if ui.button("Save").on_hover_text("Write the .ccpart; placing the part then uses this version (Ctrl+S)").clicked() {
+                        chosen = Some("part.save");
+                    }
+                });
+            });
+        });
+        if let Some(c) = chosen {
+            self.pe_command(c);
+        }
+    }
+
+    /// A text field that runs `apply` with the new text on Enter or when it loses focus.
+    fn pe_field(&mut self, ui: &mut Ui, key: &str, now: &str) -> Option<String> {
+        let buf = self.pn.pe.cells.entry(key.to_string()).or_insert_with(|| now.to_string());
+        let r = ui.add(egui::TextEdit::singleline(buf).desired_width(110.0));
+        if r.lost_focus() {
+            let v = self.pn.pe.cells.remove(key).unwrap_or_default();
+            return (v != now).then_some(v);
+        }
+        if !r.has_focus() {
+            *self.pn.pe.cells.get_mut(key).expect("just added") = now.to_string();
+        }
+        None
+    }
+
+    /// Properties for the part editor: the selected pin, shape or pad, else the part and the tool.
+    pub(in crate::shell) fn pe_props(&mut self, ui: &mut Ui) -> bool {
+        let Some((part, symbol)) = self.pe_active() else { return false };
+        match self.pn.pe.sel.clone() {
+            Some(PeSel::Pin(n)) if let Some(pin) = part.symbol.pins.iter().find(|p| p.number == n) => {
+                ui.strong(format!("Pin {n}"));
+                let mut set = None;
+                let hot = pin.hot();
+                egui::Grid::new("pe_pin").num_columns(2).show(ui, |ui| {
+                    for (label, key, now) in [("Number", "number", pin.number.clone()), ("Name", "name", pin.name.clone()), ("X (mil)", "x", mil_num(hot.x)), ("Y (mil)", "y", mil_num(hot.y)), ("Length (mil)", "length", mil_num(pin.length))] {
+                        ui.label(label);
+                        if let Some(v) = self.pe_field(ui, &format!("pin.{n}.{key}"), &now) {
+                            set = Some(match key {
+                                "x" => json!({"at": [format!("{v}mil"), mils(hot.y)]}),
+                                "y" => json!({"at": [mils(hot.x), format!("{v}mil")]}),
+                                "length" => json!({"length": format!("{v}mil")}),
+                                k => json!({k: v}),
+                            });
+                        }
+                        ui.end_row();
+                    }
+                    ui.label("Type");
+                    let now = cf_parts::pin_type_name(pin.electrical);
+                    egui::ComboBox::from_id_salt("pe_pin_type").selected_text(now).show_ui(ui, |ui| {
+                        for t in ["in", "out", "bidir", "power", "passive", "open_collector", "open_emitter", "hiz"] {
+                            if ui.selectable_label(now == t, t).clicked() {
+                                set = Some(json!({"type": t}));
+                            }
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Points");
+                    egui::ComboBox::from_id_salt("pe_pin_angle").selected_text(side(pin.angle)).show_ui(ui, |ui| {
+                        for a in [0.0, 90.0, 180.0, 270.0] {
+                            if ui.selectable_label(pin.angle == a, side(a)).clicked() {
+                                set = Some(json!({"angle": a}));
+                            }
+                        }
+                    });
+                    ui.end_row();
+                    let mut hidden = pin.hidden;
+                    ui.label("Hidden");
+                    if ui.checkbox(&mut hidden, "").changed() {
+                        set = Some(json!({"hidden": hidden}));
+                    }
+                    ui.end_row();
+                });
+                if let Some(mut p) = set {
+                    p["pin"] = json!(n);
+                    let new = p["number"].as_str().map(str::to_string);
+                    if self.pe_run("part.pin.set", p).is_some()
+                        && let Some(m) = new
+                    {
+                        self.pn.pe.sel = Some(PeSel::Pin(m));
+                    }
+                }
+                if ui.button("Delete pin").clicked() {
+                    self.pe_command("edit.delete");
+                }
+            }
+            Some(PeSel::Pad(n)) if let Some(pad) = super::super::panels::partedit::pad(&part, &n) => {
+                ui.strong(format!("Pad {n}"));
+                let mut set = None;
+                egui::Grid::new("pe_pad").num_columns(2).show(ui, |ui| {
+                    let hole = pad.hole.as_ref().map_or("0".to_string(), |h| mm_num(h.diameter));
+                    for (label, key, now) in [("Name", "name", pad.name.clone()), ("X (mm)", "x", mm_num(pad.at.x)), ("Y (mm)", "y", mm_num(pad.at.y)), ("Width (mm)", "w", mm_num(pad.size.x)), ("Height (mm)", "h", mm_num(pad.size.y)), ("Hole (mm, 0 = SMD)", "hole", hole), ("Angle", "angle", format!("{}", pad.angle))] {
+                        ui.label(label);
+                        if let Some(v) = self.pe_field(ui, &format!("pad.{n}.{key}"), &now) {
+                            set = Some(match key {
+                                "x" => json!({"at": [format!("{v}mm"), mms(pad.at.y)]}),
+                                "y" => json!({"at": [mms(pad.at.x), format!("{v}mm")]}),
+                                "w" => json!({"size": [format!("{v}mm"), mms(pad.size.y)]}),
+                                "h" => json!({"size": [mms(pad.size.x), format!("{v}mm")]}),
+                                "hole" => json!({"hole": format!("{v}mm")}),
+                                "angle" => json!({"angle": v.trim().parse::<f64>().unwrap_or(0.0)}),
+                                k => json!({k: v}),
+                            });
+                        }
+                        ui.end_row();
+                    }
+                    ui.label("Shape");
+                    let now = match pad.shape {
+                        pcb::PadShape::Rect => "rect",
+                        pcb::PadShape::Round => "round",
+                        pcb::PadShape::Octagon => "octagon",
+                        pcb::PadShape::RoundRect(_) => "roundrect",
+                    };
+                    egui::ComboBox::from_id_salt("pe_pad_shape").selected_text(now).show_ui(ui, |ui| {
+                        for t in ["rect", "round", "roundrect", "octagon"] {
+                            if ui.selectable_label(now == t, t).clicked() {
+                                set = Some(json!({"shape": t}));
+                            }
+                        }
+                    });
+                    ui.end_row();
+                });
+                if let Some(mut p) = set {
+                    p["pad"] = json!(n);
+                    let new = p["name"].as_str().map(str::to_string);
+                    if self.pe_run("part.pad.set", p).is_some()
+                        && let Some(m) = new
+                    {
+                        self.pn.pe.sel = Some(PeSel::Pad(m));
+                    }
+                }
+                if ui.button("Delete pad").clicked() {
+                    self.pe_command("edit.delete");
+                }
+            }
+            Some(sel @ (PeSel::Shape(_) | PeSel::Item(_))) => {
+                ui.strong(match sel {
+                    PeSel::Shape(i) => format!("Symbol graphic {i}"),
+                    _ => "Footprint graphic".into(),
+                });
+                ui.weak("Delete removes it.");
+                if ui.button("Delete").clicked() {
+                    self.pe_command("edit.delete");
+                }
+            }
+            _ => self.pe_part_props(ui, &part, symbol),
+        }
+        true
+    }
+
+    /// The part's own fields, its trust, the active tool's options and Save.
+    fn pe_part_props(&mut self, ui: &mut Ui, part: &cf_parts::Part, symbol: bool) {
+        ui.strong("Component");
+        let value = cf_model::param(&part.params, "Value").unwrap_or_default().to_string();
+        let mut set = None;
+        egui::Grid::new("pe_part").num_columns(2).show(ui, |ui| {
+            for (label, key, now) in [("ID", "id", part.id.clone()), ("Designator", "prefix", part.prefix.clone()), ("Value", "value", value), ("Description", "description", part.description.clone()), ("MPN", "mpn", part.mpn.clone()), ("Manufacturer", "manufacturer", part.manufacturer.clone()), ("Datasheet", "datasheet", part.datasheet.clone()), ("Footprint", "footprint", part.footprint.name.clone())] {
+                ui.label(label);
+                if let Some(v) = self.pe_field(ui, &format!("part.{key}"), &now) {
+                    set = Some(json!({key: v}));
+                }
+                ui.end_row();
+            }
+            let (badge, colour, why) = super::project::trust_badge(Some(part.trust().label()));
+            ui.label("Status");
+            ui.label(egui::RichText::new(badge).color(colour).strong()).on_hover_text(why);
+            ui.end_row();
+            ui.label("Contents");
+            ui.label(format!("{} pins, {} pads", part.symbol.pins.len(), part.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count()));
+            ui.end_row();
+        });
+        if let Some(p) = set {
+            self.pe_run("part.set", p);
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Save").clicked() {
+                self.pe_command("part.save");
+            }
+            if ui.button("Close").on_hover_text("Close without saving").clicked() {
+                self.pe_command("part.close");
+            }
+        });
+        ui.add_space(8.0);
+        let st = &mut self.pn.pe;
+        ui.strong(format!("Tool: {}", st.tool.name()));
+        egui::Grid::new("pe_tool").num_columns(2).show(ui, |ui| match st.tool {
+            PeTool::Pin => {
+                ui.label("Points");
+                ui.label(format!("{} (Space turns)", side(st.pin_angle)));
+                ui.end_row();
+                ui.label("Type");
+                egui::ComboBox::from_id_salt("pe_new_pin_type").selected_text(st.pin_type.clone()).show_ui(ui, |ui| {
+                    for t in ["in", "out", "bidir", "power", "passive"] {
+                        ui.selectable_value(&mut st.pin_type, t.to_string(), t);
+                    }
+                });
+                ui.end_row();
+            }
+            PeTool::Pad | PeTool::ThPad => {
+                for (label, v) in [("Width (mm)", &mut st.pad_w), ("Height (mm)", &mut st.pad_h)] {
+                    ui.label(label);
+                    ui.add(egui::TextEdit::singleline(v).desired_width(80.0));
+                    ui.end_row();
+                }
+                if st.tool == PeTool::ThPad {
+                    ui.label("Hole (mm)");
+                    ui.add(egui::TextEdit::singleline(&mut st.hole).desired_width(80.0));
+                    ui.end_row();
+                }
+                ui.label("Pads per click");
+                ui.add(egui::TextEdit::singleline(&mut st.count).desired_width(80.0));
+                ui.end_row();
+                ui.label("Pitch X (mm)");
+                ui.add(egui::TextEdit::singleline(&mut st.pitch).desired_width(80.0));
+                ui.end_row();
+            }
+            PeTool::Select => {
+                ui.weak(if symbol { "Click a pin or graphic to edit it." } else { "Click a pad or graphic to edit it." });
+                ui.end_row();
+            }
+            PeTool::Arc => {
+                ui.weak("Click the centre, the start, then the end.");
+                ui.end_row();
+            }
+            _ => {
+                ui.weak("Click the start, then the end. Right click stops.");
+                ui.end_row();
+            }
+        });
+    }
+}
+
+fn side(angle: f64) -> &'static str {
+    match angle.rem_euclid(360.0) as i64 {
+        0 => "Right",
+        90 => "Up",
+        180 => "Left",
+        _ => "Down",
+    }
+}
+
+fn pad<'a>(part: &'a cf_parts::Part, name: &str) -> Option<&'a pcb::Pad> {
+    part.footprint.items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { (p.name == name).then_some(p) } else { None })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picking_finds_pins_shapes_and_pads() {
+        let lib = cf_parts::Library::default();
+        let r = lib.get("RES-0603").unwrap();
+        let pin = &r.symbol.pins[0];
+        assert_eq!(pick(r, true, pin.hot(), 10 * MIL), Some(PeSel::Pin(pin.number.clone())));
+        let p1 = pad(r, "1").unwrap();
+        assert_eq!(pick(r, false, p1.at, 10_000), Some(PeSel::Pad("1".into())));
+        assert_eq!(pick(r, true, pt(5000 * MIL, 0), 10 * MIL), None);
+        assert_eq!(snap(pt(74 * MIL, -26 * MIL), 50 * MIL), pt(50 * MIL, -50 * MIL));
+    }
+}

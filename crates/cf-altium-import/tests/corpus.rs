@@ -45,10 +45,18 @@ fn pcb_counts_match_the_raw_records() {
         let b = cf_altium_import::board(&mut p, &d, "x.PcbDoc", &mut vec![]);
         let got = counts(&b);
         let s = d.summary();
-        let fill_regions = d.regions().iter().filter(|r| r.polygon().is_some()).count();
-        let want = [("components", s.components), ("pads", s.pads), ("tracks", s.tracks), ("vias", s.vias), ("arcs", s.arcs), ("fills", s.fills), ("nets", s.nets), ("polygons", s.polygons), ("fill_regions", fill_regions)];
+        // Every region record with an area becomes a pour fill piece, a region item or a board
+        // cutout (a region drawn as a line, two distinct corners, is dropped).
+        let corners = |r: &cf_altium::pcb::Region| {
+            let mut v: Vec<(i64, i64)> = r.outline(false).iter().map(|q| (q.x.round() as i64, q.y.round() as i64)).collect();
+            v.sort_unstable();
+            v.dedup();
+            v.len()
+        };
+        let regions = d.regions().iter().filter(|r| corners(r) > 2).count();
+        let want = [("components", s.components), ("pads", s.pads), ("tracks", s.tracks), ("vias", s.vias), ("arcs", s.arcs), ("fills", s.fills), ("nets", s.nets), ("polygons", s.polygons), ("regions", regions)];
         for (k, w) in want {
-            let g = got.get(k).copied().unwrap_or(0);
+            let g = got.get(k).copied().unwrap_or(0) + if k == "regions" { got.get("fill_regions").copied().unwrap_or(0) + b.cutouts.len() } else { 0 };
             println!("{k}: raw {w} imported {g} {}", if g == w { "pass" } else { "FAIL" });
             assert_eq!(g, w, "{k}");
         }

@@ -1,0 +1,626 @@
+//! The symbol and footprint editor: open a part as a working copy, change its pins, graphics and
+//! pads, and save it back to a .ccpart. Every edit marks the part Unverified, because what was
+//! checked against the datasheet is no longer what is in the file.
+
+use super::{Len, P};
+use crate::{Command, Error, Result, Session, params};
+use cf_model::geom::{Arc, Coord, Point, Rect, mm, pt};
+use cf_model::{Id, Param, pcb, sch};
+use cf_parts::Part;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub fn all() -> Vec<&'static Command> {
+    vec![
+        &PART_NEW, &PART_OPEN, &PART_CLOSE, &PART_GET, &PART_SET, &PART_SAVE, &PART_PIN_ADD, &PART_PIN_SET, &PART_PIN_REMOVE, &PART_SHAPE_ADD, &PART_SHAPE_REMOVE,
+        &PART_PAD_ADD, &PART_PAD_ARRAY, &PART_PAD_SET, &PART_PAD_REMOVE, &PART_GRAPHIC_ADD, &PART_ITEM_REMOVE, &PART_COURTYARD_FIT,
+    ]
+}
+
+/// The open part `id` (part.open or part.new first).
+pub fn open_part<'a>(s: &'a mut Session, id: &str) -> Result<&'a mut Part> {
+    let names = s.editing.iter().map(|p| p.id.clone()).collect::<Vec<_>>().join(", ");
+    s.editing.iter_mut().find(|p| p.id.eq_ignore_ascii_case(id)).ok_or_else(|| {
+        Error::Refused(if names.is_empty() { format!("part `{id}` is not open (part.open {{\"part\": \"{id}\"}} first)") } else { format!("part `{id}` is not open; open parts: {names}") })
+    })
+}
+
+/// The open part, marked Unverified: an edited symbol or footprint has not been checked.
+fn edit<'a>(s: &'a mut Session, id: &str) -> Result<&'a mut Part> {
+    let p = open_part(s, id)?;
+    p.verified = None;
+    p.checked_against.clear();
+    Ok(p)
+}
+
+fn pin_type(t: &str) -> Result<sch::PinType> {
+    use sch::PinType::*;
+    Ok(match t.to_ascii_lowercase().replace([' ', '-'], "_").as_str() {
+        "in" | "input" => Input,
+        "out" | "output" => Output,
+        "bidir" | "io" | "inout" => Io,
+        "power" | "power_in" | "power_out" | "pwr" => Power,
+        "passive" | "nc" | "" => Passive,
+        "open_collector" | "oc" => OpenCollector,
+        "open_emitter" | "oe" => OpenEmitter,
+        "hiz" | "hi_z" | "tristate" => HiZ,
+        t => return Err(Error::Refused(format!("`{t}` is not a pin type (use in, out, bidir, power, passive, open_collector, open_emitter or hiz)"))),
+    })
+}
+
+fn pad_shape(s: &str) -> Result<pcb::PadShape> {
+    Ok(match s.to_ascii_lowercase().as_str() {
+        "rect" | "rectangle" | "square" => pcb::PadShape::Rect,
+        "round" | "circle" | "oval" => pcb::PadShape::Round,
+        "octagon" => pcb::PadShape::Octagon,
+        "roundrect" | "rounded" => pcb::PadShape::RoundRect(25),
+        s => return Err(Error::Refused(format!("`{s}` is not a pad shape (use rect, round, roundrect or octagon)"))),
+    })
+}
+
+/// A footprint graphics layer by name: silk (top overlay), courtyard (Mechanical 15) and the rest.
+fn fp_layer(l: &str) -> Result<pcb::Layer> {
+    Ok(match l.to_ascii_lowercase().replace([' ', '_', '-', '.'], "").as_str() {
+        "silk" | "topsilk" | "topoverlay" | "overlay" => pcb::Layer::TopOverlay,
+        "courtyard" | "mechanical15" | "mech15" => pcb::Layer::COURTYARD,
+        "assembly" | "mechanical13" | "mech13" => pcb::Layer::Mechanical(13),
+        "top" | "toplayer" | "copper" => pcb::Layer::Copper(0),
+        "keepout" => pcb::Layer::KeepOut,
+        l => return Err(Error::Refused(format!("`{l}` is not a footprint layer (use silk, courtyard, assembly, top or keepout)"))),
+    })
+}
+
+fn next_item_id(f: &pcb::Footprint) -> u64 {
+    f.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1
+}
+
+fn pads(f: &pcb::Footprint) -> impl Iterator<Item = &pcb::Pad> {
+    f.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None })
+}
+
+/// The next number after the highest numeric one (pins or pads), as Altium's auto-increment.
+fn next_number<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    (names.filter_map(|n| n.parse::<u64>().ok()).max().unwrap_or(0) + 1).to_string()
+}
+
+fn make_pad(name: String, at: Point, size: Point, shape: Option<&str>, hole: Option<Coord>, angle: f64) -> Result<pcb::Pad> {
+    if size.x <= 0 || size.y <= 0 {
+        return Err(Error::Refused("pad size must be more than 0 both ways, such as [\"1mm\", \"1.5mm\"]".into()));
+    }
+    if let Some(h) = hole.filter(|h| *h >= size.x.min(size.y)) {
+        return Err(Error::Refused(format!("a {:.2} mm hole does not fit in a {:.2} x {:.2} mm pad; make the pad bigger or the hole smaller", h as f64 / 1e6, size.x as f64 / 1e6, size.y as f64 / 1e6)));
+    }
+    let shape = match shape {
+        Some(s) => pad_shape(s)?,
+        None if hole.is_some() => pcb::PadShape::Round,
+        None => pcb::PadShape::RoundRect(25),
+    };
+    Ok(pcb::Pad {
+        name,
+        at,
+        angle,
+        layer: if hole.is_some() { pcb::Layer::MultiLayer } else { pcb::Layer::Copper(0) },
+        shape,
+        size,
+        bottom: None,
+        expansion: Default::default(),
+        hole: hole.map(|d| pcb::Hole { diameter: d, slot: None, plated: true }),
+        net: None,
+    })
+}
+
+fn summary(p: &Part) -> Value {
+    json!({"part": p.id, "pins": p.symbol.pins.len(), "shapes": p.symbol.shapes.len(), "pads": pads(&p.footprint).count(), "footprint": p.footprint.name, "verified": p.trust().label()})
+}
+
+cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symbol and footprint editor. Add pins (part.pin.add), body graphics (part.shape.add), pads (part.pad.add, part.pad.array) and silk, then part.save.", edits: true,
+    example: json!({"id": "MY-SENSOR", "prefix": "U", "description": "Humidity sensor"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { id: String, #[serde(default)] prefix: Option<String>, #[serde(default)] description: String, #[serde(default)] mpn: String }
+        let a: A = params("part.new", v)?;
+        let id = a.id.trim().to_string();
+        if id.is_empty() || id.contains(['/', '\\']) {
+            return Err(Error::Refused("give the part an `id` without slashes, such as \"MY-SENSOR\"".into()));
+        }
+        if s.editing.iter().any(|p| p.id.eq_ignore_ascii_case(&id)) || s.library.get(&id).is_some() {
+            return Err(Error::Refused(format!("a part `{id}` already exists; part.open it to edit it, or choose another id")));
+        }
+        let part = Part {
+            id: id.clone(),
+            mpn: a.mpn,
+            prefix: a.prefix.unwrap_or_else(|| "U".into()),
+            description: a.description,
+            footprint: pcb::Footprint { name: id.clone(), ..Default::default() },
+            ..Default::default()
+        };
+        let out = summary(&part);
+        s.editing.push(part);
+        Ok(out)
+    });
+
+cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and footprint editor: a library part by id (`part`) or a .ccpart file (`path`). A built-in part opens as an editable copy named `as` (default <id>-EDIT), since built-ins cannot change; a project part is edited in place. Nothing changes until part.save.", edits: true,
+    example: json!({"part": "RES-0603", "as": "RES-0603-WIDE"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: Option<String>, path: Option<std::path::PathBuf>, #[serde(rename = "as")] new_id: Option<String> }
+        let a: A = params("part.open", v)?;
+        let mut part = match (&a.part, &a.path) {
+            (_, Some(path)) => Part::load(path).map_err(|e| Error::Refused(format!("cannot read {}: {e}", path.display())))?,
+            (Some(id), None) => s.library.get(id).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` in the library (try library.search)")))?,
+            (None, None) => return Err(Error::Refused("give `part` (a library id) or `path` (a .ccpart file)".into())),
+        };
+        let builtin = a.path.is_none() && !s.project_parts.contains(&part.id);
+        if let Some(id) = a.new_id.clone().or_else(|| builtin.then(|| format!("{}-EDIT", part.id))) {
+            if s.library.get(&id).is_some() && a.new_id.is_some() {
+                return Err(Error::Refused(format!("the library already has `{id}`; pick another `as`")));
+            }
+            part.id = id;
+        }
+        if let Some(open) = s.editing.iter().find(|p| p.id.eq_ignore_ascii_case(&part.id)) {
+            return Ok(json!({"part": open.id, "already_open": true}));
+        }
+        if let Some(path) = &a.path {
+            s.part_files.insert(part.id.clone(), path.clone());
+        }
+        let mut out = summary(&part);
+        out["copy"] = json!(builtin);
+        s.editing.push(part);
+        Ok(out)
+    });
+
+cmd!(PART_CLOSE, "part.close", "Close Component", "Close a part in the editor without saving it (part.save first to keep the changes).", edits: true,
+    example: json!({"part": "RES-0603-WIDE"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String }
+        let a: A = params("part.close", v)?;
+        let id = open_part(s, &a.part)?.id.clone();
+        s.editing.retain(|p| p.id != id);
+        Ok(json!({"closed": id}))
+    });
+
+cmd!(PART_GET, "part.get", "Component Details", "An open part as JSON: its pins, symbol shapes, pads and footprint items with their ids, to refer to in part.pin.set, part.pad.set and part.item.remove.", edits: false,
+    example: json!({"part": "RES-0603-WIDE"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String }
+        let a: A = params("part.get", v)?;
+        let p = open_part(s, &a.part)?;
+        Ok(serde_json::to_value(&*p).unwrap_or_default())
+    });
+
+cmd!(PART_SET, "part.set", "Component Properties", "Change an open part's fields: `id` (renames it), `prefix` (R, C, U), `value`, `mpn`, `manufacturer`, `description`, `datasheet`, `footprint` (the footprint's name). Only the fields you give change.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "description": "Resistor, 0603, wide pads", "value": "10k"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, id: Option<String>, prefix: Option<String>, value: Option<String>, mpn: Option<String>, manufacturer: Option<String>, description: Option<String>, datasheet: Option<String>, footprint: Option<String> }
+        let a: A = params("part.set", v)?;
+        if let Some(id) = &a.id
+            && (s.library.get(id).is_some() || s.editing.iter().any(|p| p.id.eq_ignore_ascii_case(id)))
+        {
+            return Err(Error::Refused(format!("a part `{id}` already exists; choose another id")));
+        }
+        let p = edit(s, &a.part)?;
+        for (f, v) in [(&mut p.prefix, a.prefix), (&mut p.mpn, a.mpn), (&mut p.manufacturer, a.manufacturer), (&mut p.description, a.description), (&mut p.datasheet, a.datasheet), (&mut p.footprint.name, a.footprint)] {
+            if let Some(v) = v {
+                *f = v;
+            }
+        }
+        if let Some(v) = a.value {
+            match p.params.iter_mut().find(|q| q.name.eq_ignore_ascii_case("Value")) {
+                Some(q) => q.value = v,
+                None => p.params.push(Param { name: "Value".into(), value: v }),
+            }
+        }
+        if let Some(id) = a.id {
+            p.id = id;
+        }
+        Ok(summary(p))
+    });
+
+cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part to its .ccpart: the file it was opened from, `path` if given, or the project's parts/ folder. The library then holds the saved version, so the next sch.place.part uses it. Edited parts are saved Unverified.", edits: false,
+    example: json!({"part": "RES-0603-WIDE"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, path: Option<std::path::PathBuf> }
+        let a: A = params("part.save", v)?;
+        let part = open_part(s, &a.part)?.clone();
+        if part.symbol.pins.is_empty() {
+            return Err(Error::Refused(format!("`{}` has no pins; add some with part.pin.add before saving", part.id)));
+        }
+        let missing: Vec<&str> = part.symbol.pins.iter().map(|p| p.number.as_str()).filter(|n| !pads(&part.footprint).any(|p| p.name == *n)).collect();
+        let path = match a.path.or_else(|| s.part_files.get(&part.id).cloned()) {
+            Some(p) => p,
+            None => {
+                let dir = s.parts_dir().ok_or_else(|| Error::Refused("save the project first (project.save {\"path\": \"design.ccprj\"}), or give `path`; parts are kept in a parts/ folder beside the project".into()))?;
+                std::fs::create_dir_all(&dir).map_err(|e| Error::Refused(format!("cannot make {}: {e}", dir.display())))?;
+                dir.join(format!("{}.ccpart", part.id))
+            }
+        };
+        std::fs::write(&path, part.to_text()).map_err(|e| Error::Refused(format!("cannot write {}: {e}", path.display())))?;
+        s.library.parts.retain(|p| p.id != part.id);
+        s.add_project_part(part.clone());
+        s.part_files.insert(part.id.clone(), path.clone());
+        let mut out = summary(&part);
+        out["path"] = json!(path);
+        if !missing.is_empty() {
+            out["warning"] = json!(format!("pins without a pad of the same name: {} (add pads, or the board will have nothing to route them to)", missing.join(", ")));
+        }
+        Ok(out)
+    });
+
+// ---- symbol
+
+cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's symbol. `at` is the electrical end where wires connect; `angle` points from the body out to that end (0 right, 90 up, 180 left, 270 down). `number` defaults to the next free number; `type` is in, out, bidir, power, passive (default), open_collector, open_emitter or hiz.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "at": ["-300mil", "0mil"], "angle": 180, "name": "A", "type": "passive"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, at: P, #[serde(default)] angle: f64, number: Option<String>, #[serde(default)] name: String, #[serde(rename = "type", default)] kind: String, length: Option<Len> }
+        let a: A = params("part.pin.add", v)?;
+        let electrical = pin_type(&a.kind)?;
+        let p = edit(s, &a.part)?;
+        let number = a.number.unwrap_or_else(|| next_number(p.symbol.pins.iter().map(|p| p.number.as_str())));
+        if p.symbol.pins.iter().any(|q| q.number == number) {
+            return Err(Error::Refused(format!("`{}` already has pin {number}; give another `number` or change that pin with part.pin.set", p.id)));
+        }
+        let length = a.length.map_or(mm(5.08), |l| l.0);
+        let hot = a.at.pt();
+        // The pin is stored by its body end, `length` back from the electrical end.
+        let at = Point::polar(hot, length, a.angle + 180.0);
+        let name = if a.name.is_empty() { number.clone() } else { a.name };
+        p.symbol.pins.push(sch::Pin { number: number.clone(), name, at, length, angle: a.angle.rem_euclid(360.0), electrical, hidden: false, part: 0 });
+        Ok(json!({"pin": number, "pins": p.symbol.pins.len()}))
+    });
+
+cmd!(PART_PIN_SET, "part.pin.set", "Pin Properties", "Change one pin of an open part, found by its number (`pin`): `number`, `name`, `type`, `at` (the electrical end), `angle`, `length`, `hidden`. Only the fields you give change.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "pin": "1", "name": "A", "type": "passive"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, pin: String, number: Option<String>, name: Option<String>, #[serde(rename = "type")] kind: Option<String>, at: Option<P>, angle: Option<f64>, length: Option<Len>, hidden: Option<bool> }
+        let a: A = params("part.pin.set", v)?;
+        let electrical = a.kind.as_deref().map(pin_type).transpose()?;
+        let p = edit(s, &a.part)?;
+        if let Some(n) = &a.number
+            && *n != a.pin
+            && p.symbol.pins.iter().any(|q| q.number == *n)
+        {
+            return Err(Error::Refused(format!("`{}` already has pin {n}", p.id)));
+        }
+        let id = p.id.clone();
+        let pin = p.symbol.pins.iter_mut().find(|q| q.number == a.pin).ok_or_else(|| Error::Refused(format!("`{id}` has no pin {} (part.get lists them)", a.pin)))?;
+        // Keep the electrical end still unless `at` moves it.
+        let hot = a.at.map_or(pin.hot(), P::pt);
+        let out = a.angle.unwrap_or(pin.angle);
+        if let Some(l) = a.length {
+            pin.length = l.0;
+        }
+        if a.at.is_some() || a.angle.is_some() || a.length.is_some() {
+            pin.angle = out.rem_euclid(360.0);
+            pin.at = Point::polar(hot, pin.length, out + 180.0);
+        }
+        if let Some(n) = a.number {
+            pin.number = n;
+        }
+        if let Some(n) = a.name {
+            pin.name = n;
+        }
+        if let Some(e) = electrical {
+            pin.electrical = e;
+        }
+        if let Some(h) = a.hidden {
+            pin.hidden = h;
+        }
+        Ok(json!({"pin": pin.number}))
+    });
+
+cmd!(PART_PIN_REMOVE, "part.pin.remove", "Delete Pin", "Remove a pin, by number, from an open part's symbol.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "pin": "2"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, pin: String }
+        let a: A = params("part.pin.remove", v)?;
+        let p = edit(s, &a.part)?;
+        let n = p.symbol.pins.len();
+        p.symbol.pins.retain(|q| q.number != a.pin);
+        if p.symbol.pins.len() == n {
+            return Err(Error::Refused(format!("`{}` has no pin {}", p.id, a.pin)));
+        }
+        Ok(json!({"pins": p.symbol.pins.len()}))
+    });
+
+cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open part's symbol: `shape` line (a to b), rect (corners a and b, `filled` optional) or arc (`centre`, `radius`, `start` and `end` angles counter-clockwise). Width defaults to 10 mil. Returns the shape's `index` for part.shape.remove.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "shape": "rect", "a": ["-100mil", "40mil"], "b": ["100mil", "-40mil"]}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, shape: String, a: Option<P>, b: Option<P>, centre: Option<P>, radius: Option<Len>, #[serde(default)] start: f64, #[serde(default = "full")] end: f64, width: Option<Len>, #[serde(default)] filled: bool }
+        fn full() -> f64 {
+            360.0
+        }
+        let a: A = params("part.shape.add", v)?;
+        let width = a.width.map_or(254_000, |w| w.0);
+        let ends = || match (a.a, a.b) {
+            (Some(x), Some(y)) if x.pt() != y.pt() => Ok((x.pt(), y.pt())),
+            _ => Err(Error::Refused(format!("a {} needs two different points `a` and `b`", a.shape))),
+        };
+        let shape = match a.shape.to_ascii_lowercase().as_str() {
+            "line" => {
+                let (x, y) = ends()?;
+                sch::Shape::Line { a: x, b: y, width }
+            }
+            "rect" | "rectangle" => {
+                let (x, y) = ends()?;
+                sch::Shape::Rect { a: x, b: y, width, filled: a.filled }
+            }
+            "arc" | "circle" => {
+                let (Some(c), Some(r)) = (a.centre, a.radius.filter(|r| r.0 > 0)) else { return Err(Error::Refused("an arc needs `centre` and a `radius` more than 0".into())) };
+                sch::Shape::Arc { arc: Arc::from_angles(c.pt(), r.0, a.start, a.end), width }
+            }
+            k => return Err(Error::Refused(format!("`{k}` is not a symbol shape (use line, rect or arc)"))),
+        };
+        let p = edit(s, &a.part)?;
+        p.symbol.shapes.push(shape);
+        Ok(json!({"index": p.symbol.shapes.len() - 1}))
+    });
+
+cmd!(PART_SHAPE_REMOVE, "part.shape.remove", "Delete Symbol Graphic", "Remove a symbol shape by its `index` (part.get lists them, in order).", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "index": 0}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, index: usize }
+        let a: A = params("part.shape.remove", v)?;
+        let p = edit(s, &a.part)?;
+        if a.index >= p.symbol.shapes.len() {
+            return Err(Error::Refused(format!("`{}` has {} symbol shapes (0 to {})", p.id, p.symbol.shapes.len(), p.symbol.shapes.len().saturating_sub(1))));
+        }
+        p.symbol.shapes.remove(a.index);
+        Ok(json!({"shapes": p.symbol.shapes.len()}))
+    });
+
+// ---- footprint
+
+cmd!(PART_PAD_ADD, "part.pad.add", "Place Pad", "Add a pad to an open part's footprint. SMD by default; give `hole` (drill diameter) for a plated through-hole pad. `name` (matching a pin number) defaults to the next free number; `shape` is rect, round, roundrect (SMD default) or octagon.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "at": ["-0.8mm", "0mm"], "size": ["0.9mm", "1mm"]}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, at: P, size: P, name: Option<String>, shape: Option<String>, hole: Option<Len>, #[serde(default)] angle: f64 }
+        let a: A = params("part.pad.add", v)?;
+        let p = edit(s, &a.part)?;
+        let name = a.name.unwrap_or_else(|| next_number(pads(&p.footprint).map(|p| p.name.as_str())));
+        let pad = make_pad(name.clone(), a.at.pt(), a.size.pt(), a.shape.as_deref(), a.hole.map(|h| h.0), a.angle)?;
+        let id = next_item_id(&p.footprint);
+        p.footprint.items.push(pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Pad(pad) });
+        Ok(json!({"pad": name, "id": id}))
+    });
+
+cmd!(PART_PAD_ARRAY, "part.pad.array", "Place Pad Array", "Add a row (or grid) of pads, as a header or an IC side: `count` pads from `at`, each `pitch` [dx, dy] on from the last, numbered from `start` (default: the next free number). With `rows` and `row_pitch` it repeats the row, numbering on. Other fields as part.pad.add.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "at": ["0mm", "0mm"], "count": 4, "pitch": ["2.54mm", "0mm"], "size": ["1.7mm", "1.7mm"], "hole": "1mm"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, at: P, count: usize, pitch: P, size: P, start: Option<u64>, #[serde(default = "one")] rows: usize, row_pitch: Option<P>, shape: Option<String>, hole: Option<Len>, #[serde(default)] angle: f64 }
+        fn one() -> usize {
+            1
+        }
+        let a: A = params("part.pad.array", v)?;
+        if a.count == 0 || a.rows == 0 || a.count * a.rows > 1000 {
+            return Err(Error::Refused("give `count` (and `rows`) from 1 up to 1000 pads in all".into()));
+        }
+        if a.rows > 1 && a.row_pitch.is_none() {
+            return Err(Error::Refused("several `rows` need a `row_pitch` [dx, dy] between them".into()));
+        }
+        let p = edit(s, &a.part)?;
+        let first = a.start.unwrap_or_else(|| next_number(pads(&p.footprint).map(|p| p.name.as_str())).parse().unwrap_or(1));
+        let (step, row) = (a.pitch.pt(), a.row_pitch.map_or(pt(0, 0), P::pt));
+        let mut id = next_item_id(&p.footprint);
+        let mut names = vec![];
+        for r in 0..a.rows {
+            for i in 0..a.count {
+                let n = first + (r * a.count + i) as u64;
+                if pads(&p.footprint).any(|q| q.name == n.to_string()) {
+                    return Err(Error::Refused(format!("`{}` already has pad {n}; give another `start`", p.id)));
+                }
+                let at = a.at.pt() + step * i as i64 + row * r as i64;
+                let pad = make_pad(n.to_string(), at, a.size.pt(), a.shape.as_deref(), a.hole.map(|h| h.0), a.angle)?;
+                p.footprint.items.push(pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Pad(pad) });
+                names.push(n.to_string());
+                id += 1;
+            }
+        }
+        Ok(json!({"pads": names}))
+    });
+
+cmd!(PART_PAD_SET, "part.pad.set", "Pad Properties", "Change one pad of an open part, found by name (`pad`): `name`, `at`, `size`, `shape`, `hole` (a drill for through-hole, or 0 to make it SMD), `angle`. Only the fields you give change.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "pad": "1", "size": ["1.1mm", "1mm"]}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, pad: String, name: Option<String>, at: Option<P>, size: Option<P>, shape: Option<String>, hole: Option<Len>, angle: Option<f64> }
+        let a: A = params("part.pad.set", v)?;
+        let p = edit(s, &a.part)?;
+        let id = p.id.clone();
+        if let Some(n) = &a.name
+            && *n != a.pad
+            && pads(&p.footprint).any(|q| q.name == *n)
+        {
+            return Err(Error::Refused(format!("`{id}` already has pad {n}")));
+        }
+        let pad = p.footprint.items.iter_mut().find_map(|i| if let pcb::Kind::Pad(q) = &mut i.kind { (q.name == a.pad).then_some(q) } else { None });
+        let pad = pad.ok_or_else(|| Error::Refused(format!("`{id}` has no pad {} (part.get lists them)", a.pad)))?;
+        let hole = match a.hole {
+            Some(h) if h.0 <= 0 => None,
+            Some(h) => Some(h.0),
+            None => pad.hole.as_ref().map(|h| h.diameter),
+        };
+        let shape = a.shape.clone().or_else(|| {
+            Some(match pad.shape {
+                pcb::PadShape::Rect => "rect",
+                pcb::PadShape::Round => "round",
+                pcb::PadShape::Octagon => "octagon",
+                pcb::PadShape::RoundRect(_) => "roundrect",
+            }.into())
+        });
+        let new = make_pad(a.name.unwrap_or(pad.name.clone()), a.at.map_or(pad.at, P::pt), a.size.map_or(pad.size, P::pt), shape.as_deref(), hole, a.angle.unwrap_or(pad.angle))?;
+        *pad = pcb::Pad { expansion: pad.expansion, bottom: pad.bottom, ..new };
+        Ok(json!({"pad": pad.name}))
+    });
+
+cmd!(PART_PAD_REMOVE, "part.pad.remove", "Delete Pad", "Remove a pad, by name, from an open part's footprint.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "pad": "2"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, pad: String }
+        let a: A = params("part.pad.remove", v)?;
+        let p = edit(s, &a.part)?;
+        let n = p.footprint.items.len();
+        p.footprint.items.retain(|i| !matches!(&i.kind, pcb::Kind::Pad(q) if q.name == a.pad));
+        if p.footprint.items.len() == n {
+            return Err(Error::Refused(format!("`{}` has no pad {}", p.id, a.pad)));
+        }
+        Ok(json!({"pads": pads(&p.footprint).count()}))
+    });
+
+cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on an open part's footprint: `shape` line (a to b), rect (four lines, corners a and b) or arc (`centre`, `radius`, `start`, `end`), on `layer` silk (default), courtyard, assembly or keepout. Width defaults to 0.15 mm on silk and 0.05 mm on the courtyard. Returns the new item `ids`.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "shape": "line", "a": ["-0.3mm", "0.7mm"], "b": ["0.3mm", "0.7mm"], "layer": "silk"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, shape: String, a: Option<P>, b: Option<P>, centre: Option<P>, radius: Option<Len>, #[serde(default)] start: f64, #[serde(default = "full")] end: f64, width: Option<Len>, #[serde(default = "silk")] layer: String }
+        fn full() -> f64 {
+            360.0
+        }
+        fn silk() -> String {
+            "silk".into()
+        }
+        let a: A = params("part.graphic.add", v)?;
+        let layer = fp_layer(&a.layer)?;
+        let width = a.width.map_or(if layer == pcb::Layer::COURTYARD { 50_000 } else { 150_000 }, |w| w.0);
+        let ends = || match (a.a, a.b) {
+            (Some(x), Some(y)) if x.pt() != y.pt() => Ok((x.pt(), y.pt())),
+            _ => Err(Error::Refused(format!("a {} needs two different points `a` and `b`", a.shape))),
+        };
+        let kinds: Vec<pcb::Kind> = match a.shape.to_ascii_lowercase().as_str() {
+            "line" => {
+                let (x, y) = ends()?;
+                vec![pcb::Kind::Track { layer, a: x, b: y, width }]
+            }
+            "rect" | "rectangle" => {
+                let (x, y) = ends()?;
+                let c = [x, pt(y.x, x.y), y, pt(x.x, y.y)];
+                (0..4).map(|k| pcb::Kind::Track { layer, a: c[k], b: c[(k + 1) % 4], width }).collect()
+            }
+            "arc" | "circle" => {
+                let (Some(c), Some(r)) = (a.centre, a.radius.filter(|r| r.0 > 0)) else { return Err(Error::Refused("an arc needs `centre` and a `radius` more than 0".into())) };
+                vec![pcb::Kind::Arc { layer, arc: Arc::from_angles(c.pt(), r.0, a.start, a.end), width }]
+            }
+            k => return Err(Error::Refused(format!("`{k}` is not a footprint graphic (use line, rect or arc)"))),
+        };
+        let p = edit(s, &a.part)?;
+        let mut ids = vec![];
+        for kind in kinds {
+            let id = next_item_id(&p.footprint);
+            p.footprint.items.push(pcb::Item { id: Id(id), origin: None, net: None, kind });
+            ids.push(id);
+        }
+        Ok(json!({"ids": ids}))
+    });
+
+cmd!(PART_ITEM_REMOVE, "part.item.remove", "Delete Footprint Item", "Remove footprint items (pads, silk, courtyard lines, text) by their `ids` (part.get lists them).", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "ids": [3]}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, ids: Vec<u64> }
+        let a: A = params("part.item.remove", v)?;
+        let p = edit(s, &a.part)?;
+        if let Some(bad) = a.ids.iter().find(|id| !p.footprint.items.iter().any(|i| i.id.0 == **id)) {
+            return Err(Error::Refused(format!("`{}` has no footprint item {bad} (part.get lists them)", p.id)));
+        }
+        p.footprint.items.retain(|i| !a.ids.contains(&i.id.0));
+        Ok(json!({"items": p.footprint.items.len()}))
+    });
+
+cmd!(PART_COURTYARD_FIT, "part.courtyard.fit", "Fit Courtyard", "Replace an open part's courtyard with a rectangle around its pads and silk, plus `margin` (default 0.25 mm, the IPC nominal), and keep the silk off the pads.", edits: true,
+    example: json!({"part": "RES-0603-WIDE"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, margin: Option<Len> }
+        let a: A = params("part.courtyard.fit", v)?;
+        let p = edit(s, &a.part)?;
+        p.footprint.items.retain(|i| !matches!(&i.kind, pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } if *layer == pcb::Layer::COURTYARD));
+        let r: Rect = cf_parts::tidy::courtyard_rect(&p.footprint);
+        if r.is_empty() {
+            return Err(Error::Refused(format!("`{}` has no pads or silk to fit a courtyard around; add pads first", p.id)));
+        }
+        let extra = a.margin.map_or(0, |m| m.0 - cf_parts::tidy::COURTYARD_EXCESS);
+        let r = r.inflate(extra);
+        cf_parts::tidy::clip_silk(&mut p.footprint, cf_parts::tidy::MASK_EXPANSION + cf_parts::tidy::SILK_TO_MASK);
+        let c = [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)];
+        for k in 0..4 {
+            let id = next_item_id(&p.footprint);
+            p.footprint.items.push(pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::COURTYARD, a: c[k], b: c[(k + 1) % 4], width: cf_parts::tidy::COURTYARD_LINE } });
+        }
+        Ok(json!({"courtyard": [[r.min.x, r.min.y], [r.max.x, r.max.y]]}))
+    });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_part_is_drawn_saved_and_placed() {
+        let dir = std::env::temp_dir().join(format!("cf-part-edit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
+        s.run("part.new", json!({"id": "HDR4", "prefix": "J", "description": "4 pin header"})).unwrap();
+        for (i, name) in ["VCC", "SDA", "SCL", "GND"].iter().enumerate() {
+            let y = format!("{}mil", 150 - 100 * i as i64);
+            s.run("part.pin.add", json!({"part": "HDR4", "at": ["-400mil", y], "angle": 180, "name": name, "type": if i == 0 || i == 3 { "power" } else { "bidir" }})).unwrap();
+        }
+        s.run("part.shape.add", json!({"part": "HDR4", "shape": "rect", "a": ["-200mil", "250mil"], "b": ["200mil", "-250mil"]})).unwrap();
+        s.run("part.shape.add", json!({"part": "HDR4", "shape": "arc", "centre": ["0mil", "0mil"], "radius": "50mil"})).unwrap();
+        let r = s.run("part.pad.array", json!({"part": "HDR4", "at": ["0mm", "0mm"], "count": 4, "pitch": ["2.54mm", "0mm"], "size": ["1.7mm", "1.7mm"], "hole": "1mm"})).unwrap();
+        assert_eq!(r["pads"], json!(["1", "2", "3", "4"]));
+        s.run("part.pad.set", json!({"part": "HDR4", "pad": "1", "shape": "rect"})).unwrap();
+        s.run("part.graphic.add", json!({"part": "HDR4", "shape": "rect", "a": ["-1.27mm", "1.27mm"], "b": ["8.89mm", "-1.27mm"]})).unwrap();
+        let c = s.run("part.courtyard.fit", json!({"part": "HDR4"})).unwrap();
+        assert!(c["courtyard"][0][0].as_i64().unwrap() < -1_270_000);
+        // Undo covers the editor: the courtyard goes, then comes back.
+        s.undo().unwrap();
+        assert!(!open_part(&mut s, "HDR4").unwrap().footprint.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Track { layer, .. } if *layer == pcb::Layer::COURTYARD)));
+        s.redo().unwrap();
+        // Refusals say what to do.
+        assert!(s.run("part.pin.add", json!({"part": "HDR4", "at": [0, 0], "number": "1"})).unwrap_err().to_string().contains("already has pin 1"));
+        assert!(s.run("part.pad.add", json!({"part": "HDR4", "at": [0, 0], "size": ["1mm", "1mm"], "hole": "1.2mm"})).unwrap_err().to_string().contains("does not fit"));
+        assert!(s.run("part.pin.set", json!({"part": "NOPE", "pin": "1"})).unwrap_err().to_string().contains("not open"));
+        let saved = s.run("part.save", json!({"part": "HDR4"})).unwrap();
+        assert!(dir.join("parts/HDR4.ccpart").exists(), "{saved}");
+        assert_eq!(saved["verified"], "no");
+        let placed = s.run("sch.place.part", json!({"sheet": 0, "part": "HDR4", "at": ["1000mil", "1000mil"]})).unwrap();
+        assert!(placed["pins"].as_array().unwrap().len() == 4, "{placed}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn editing_a_builtin_makes_an_unverified_copy_that_placing_uses() {
+        let dir = std::env::temp_dir().join(format!("cf-part-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
+        let o = s.run("part.open", json!({"part": "RES-0603"})).unwrap();
+        assert_eq!((o["part"].as_str(), o["copy"].as_bool()), (Some("RES-0603-EDIT"), Some(true)));
+        assert_eq!(s.library.get("RES-0603").unwrap().trust().label(), "yes");
+        s.run("part.pad.set", json!({"part": "RES-0603-EDIT", "pad": "1", "size": ["1.2mm", "1mm"]})).unwrap();
+        assert!(open_part(&mut s, "RES-0603-EDIT").unwrap().verified.is_none());
+        s.run("part.save", json!({"part": "RES-0603-EDIT"})).unwrap();
+        let wide = s.library.get("RES-0603-EDIT").unwrap();
+        assert_eq!(pads(&wide.footprint).find(|p| p.name == "1").unwrap().size.x, 1_200_000);
+        // Saving again after another edit replaces the library copy.
+        s.run("part.pad.set", json!({"part": "RES-0603-EDIT", "pad": "2", "size": ["1.2mm", "1mm"]})).unwrap();
+        s.run("part.save", json!({"part": "RES-0603-EDIT"})).unwrap();
+        assert_eq!(s.library.parts.iter().filter(|p| p.id == "RES-0603-EDIT").count(), 1);
+        assert_eq!(pads(&s.library.get("RES-0603-EDIT").unwrap().footprint).find(|p| p.name == "2").unwrap().size.x, 1_200_000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

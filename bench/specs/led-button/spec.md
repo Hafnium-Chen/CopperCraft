@@ -1,0 +1,3 @@
+# Button with power LED
+
+A 30 mm by 24 mm board with a push button and a power indicator LED. Power and the button signal come in on a three-pin 2.54 mm header J1: pin 1 is VIN (3.3 V to 5 V), pin 2 is BTN and pin 3 is GND. A 6 mm through-hole tactile switch SW1 connects BTN (pin 1) to GND (pin 2) when pressed. A 10 k 0603 resistor R1 pulls BTN up to VIN (pin 1 on VIN, pin 2 on BTN). A 1 k 0603 resistor R2 runs from VIN (pin 1) to a net called LED (pin 2), and a green 0603 LED D1 has its anode (pin 2) on LED and its cathode (pin 1) on GND. A 100 nF 0603 capacitor C1 decouples the supply (pin 2 on VIN, pin 1 on GND). Use these designators and the net names VIN, BTN, LED and GND, route everything on the board, and make the fab files.

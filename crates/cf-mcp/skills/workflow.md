@@ -32,9 +32,12 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
 6. **Board.** `pcb.board.add {"name": ...}`, then `pcb.outline.rect {"a": [0, 0], "b": ["25mm", "15mm"], "corner_radius": "1mm"}`.
    A new board starts with starter rules for common low-cost fabs (0.15 mm clearance, tracks 0.15 to 3 mm,
    vias 0.6 mm with a 0.3 mm hole, holes 0.2 to 6.3 mm). `rules.list {}` shows them; `rules.reset {"preset": "altium"}`
-   swaps in Altium's own defaults. Once you know the fab, `pcb.fab.preset {"board": 0, "preset": "jlcpcb-2layer"}`
-   (or `pcbway-2layer`) sets the rules to that fab's minimums at its standard price (track, space, drill, annular ring, via, board edge;
-   values from the fab's capability page, with the date they were checked in the result) and records the choice; design.check then reports `fab`: "manufacturable at JLCPCB" or lists what fails, including silk
+   swaps in Altium's own defaults. Once you know the fab, import its rules template:
+   `project.add_template {"kind": "rules", "name": "JLCPCB 2-layer", "board": 0}` (or `"PCBWay 2-layer"`). It sets the
+   rules to that fab's minimums at its standard price (track, space, drill, annular ring, via, board edge; each rule's
+   comment names the capability page and the date it was checked, and the result repeats them). Rules of the same name
+   are replaced, your own scoped rules are kept. design.check then reports `fab` against the rules in force: "meets the
+   JLCPCB 2-layer rules (...)" or a list of what fails, including silk
    lines and text too thin or small to print. Change a rule by name, or add a scoped one that wins over the default:
    `rules.set {"name": "Width", "values": {"MAXLIMIT": "1mm"}}`,
    `rules.set {"name": "Power", "kind": "Clearance", "scope1": "InNetClass('Power')", "scope2": "All", "values": {"GAP": "0.3mm"}}`.
@@ -91,6 +94,22 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    Fan out an IC's ground pads to a plane or the other side with `pcb.fanout {"net": "GND", "component": "U1"}`:
    a short stub and a via per SMD pad on the net, straight out from the part (`layer` picks where the via leads,
    `gap` the pad-to-via spacing). Pads with no room come back in `skipped` with the reason.
+   **Differential pairs (USB D+/D-).** Route both nets together with `pcb.route.diff_pair {"from": "J1", "to": "U1"}`:
+   two tracks side by side at the DiffPairsRouting rule's width and gap, going around other copper as one, with
+   short stubs into the pads. Pairs are found from net names (D+/D-, USB_P/USB_N, DP/DN); name one with `pair`
+   ("D") or `nets` (["D+", "D-"]), or give the pads, positive first (`"from": ["J1.A6", "J1.A7"]`). Route the pair
+   first, before other tracks crowd it; `through` points steer it. The pair stays on one layer, and is refused
+   if it would have to cross (D+ left of D- at one end, right at the other): flip or rotate a part. Fine pitch
+   parts (USB-C at 0.5 mm) need a smaller Clearance rule than the starter 10 mil, for example
+   `rules.set {"name": "Clearance", "values": {"GAP": "0.15mm"}}` and a matching DiffPairsRouting gap. Each
+   bend makes the outside track longer: the result gives both `lengths` and the `mismatch`. Add
+   `rules.set {"name": "USB lengths", "kind": "MatchedLengths", "scope1": "InAnyDifferentialPair", "values": {"TOLERANCE": "0.15mm"}}`
+   and design.check blocks (`matched_lengths`) when a pair is further apart than that; `diff_pairs` in its result
+   lists every routed pair. To fix a mismatch, `pcb.route.tune_length {"pair": "D"}` adds accordion bumps to the
+   shorter net until it matches the longer one (or `{"net": "D+", "target": "22mm"}`, or `"match_to": "CLK"`);
+   `amplitude` (bump height, default 4x the width) and `spacing` (gap between bumps, default 3x the width) are
+   optional. It only adds length, keeps every bump inside clearance and refuses when there is not enough straight
+   track to fit the length; then run design.check again to see `matched: true`.
    A track or via on the wrong net (or on none) moves with `pcb.set_net {"board": 0, "items": [{"in": "board", "board": 0, "id": 12}], "net": "GND"}`
    (`"net": null` for no net); footprint pads take their nets from the schematic instead.
    **Ground pour (optional).** `pcb.pour.add {"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]}`
@@ -108,9 +127,15 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     Say what the fab builds first: `pcb.stackup {"board": 0, "thickness": "1.6mm", "copper": "1oz", "finish": "ENIG", "mask": "green", "silk": "white"}`
     (`pcb.stackup {"board": 0}` alone shows it; the default is 1.6 mm, 1 oz, lead-free HASL, green, white). It goes into the
     Gerber job file and a `readme.txt` in the Fab zip with a drill table. The zip uploads as is to JLCPCB or PCBWay
-    (KiCad-style names, no spaces); the Assembly CSVs use the column names their assembly services expect: a generic BOM,
-    a JLCPCB BOM (Comment, Designator, Footprint, LCSC Part #) and a pick-and-place file. Put a part's LCSC number in
-    an `LCSC` parameter (`sch.set_param`); without one JLCPCB matches by Comment and Footprint and the BOM warns.
+    (KiCad-style names, no spaces). The default job's Assembly folder has a generic BOM and pick-and-place file
+    (Designator, Value, Footprint, X, Y, Rotation, Side). For a fab's own column names and file names, add its output
+    job after saving: `project.add_template {"kind": "outjob", "name": "JLCPCB"}` (or `"PCBWay"`) writes `JLCPCB.ccoutjob`
+    into the project folder; run it with `outjob.run {"board": 0, "dir": "Project Outputs", "job": "JLCPCB.ccoutjob"}`.
+    JLCPCB's BOM is Comment, Designator, Footprint, JLCPCB Part # and its CPL Designator, Mid X, Mid Y, Layer, Rotation;
+    PCBWay's BOM carries Mfg Part # from `MPN`. A column written `Header=Source` (`JLCPCB Part #=LCSC`) takes its header
+    and its values from different names. Put a part's LCSC number in an `LCSC` parameter (`sch.set_param`);
+    without one the BOM warns and the assembler matches by value and footprint. The `.ccoutjob` is plain JSON: edit
+    its columns and file names to suit another assembler.
     For KiCad users: `export.kicad {"dir": "kicad"}` writes a KiCad 10 project (schematics, board with filled pours, `.kicad_dru` rules,
     stock 3D models). Its `unmapped_rules` lists Altium-style rules KiCad has no equivalent for.
     Copy, paste and align: `edit.copy`, `edit.paste`, `edit.duplicate`, `edit.align`, `edit.mirror`, `pcb.select_connected`.
@@ -119,6 +144,13 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     `vcs.log`, `vcs.tag {"name": "sent-to-fab"}` and `vcs.discard` (back to the last revision) do the rest.
     Branches merge object by object: `coppercraft-cli merge-driver` is registered for .ccprj/.ccsch/.ccpcb, so
     edits to different objects merge cleanly and only the same object changed twice conflicts.
+    Sharing with a team (needs the `git` program; it uses your SSH agent or git credential helper and never
+    prompts): `vcs.remote.set {"url": "git@server:team/board.git"}` once (no url shows it, "" removes it), then
+    `vcs.commit` and `vcs.push {}`. If push says "pull first", run `vcs.pull {}` with the project saved: it merges
+    object by object and reopens the project. When the same object changed on both sides nothing is changed and
+    `conflicts` lists each one (`"component 21 (R1) was changed differently on both sides"`); settle them with
+    `vcs.pull {"prefer": "ours"}` (keep yours) or `{"prefer": "theirs"}` (take the remote's), then push.
+    An Untitled project takes its name from the file or folder it is first saved to.
     `project.save_as {"path": "copy/Copy.ccprj"}` copies the whole project folder (notes, datasheets, everything but
     git history and outputs) and starts a fresh repository there; the session then works on the copy.
     Undo is per step: `edit.history {}` lists the undo and redo titles, and `edit.undo {"steps": 3}` or
@@ -178,7 +210,8 @@ Then save and make fab files:
 ```json
 [
   {"command": "project.save", "params": {"path": "led-board.ccprj"}},
-  {"command": "outjob.run", "params": {"board": 0, "dir": "Project Outputs"}}
+  {"command": "project.add_template", "params": {"kind": "outjob", "name": "JLCPCB"}},
+  {"command": "outjob.run", "params": {"board": 0, "dir": "Project Outputs", "job": "JLCPCB.ccoutjob"}}
 ]
 ```
 
@@ -202,9 +235,18 @@ Then save and make fab files:
 - `library.create_part {mpn, manufacturer, description, prefix, pins | pins_csv, footprint}` where footprint is `{"generator":"soic","pins":8,...}` or an existing part id. Pin types: in, out, bidir, power_in, power_out, passive, nc. Pin count must match the pads or it refuses and says which numbers differ. Exposed-pad packages get an `EP` pin added.
 - Trust: parts are `verified` (checked against the manufacturer datasheet), `reference-checked` (footprint compared with KiCad's library only) or unverified. Placed parts carry a `Verified` parameter (`yes`, `reference-checked`, `no`) that shows in the BOM; `design.check` warns (`unverified_parts`) but does not block. After reading the datasheet, `library.verify {part, by, notes, datasheet, datasheet_rev}` records it on a project part (refused without a datasheet URL; built-in parts are fixed, so create a copy first); `library.unverify {part}` removes it. Never verify from memory. Parts also carry `model3d`, a KiCad 3D model path under `${KICAD10_3DMODEL_DIR}`.
 - Footprints are generated at IPC nominal and unverified: check against the datasheet.
+- Drawing a part by hand (the symbol and footprint editor; the GUI's Edit Part runs the same commands): `part.new {id, prefix, description, mpn}` or `part.open {part}` (a built-in part opens as an editable copy `<id>-EDIT`) or `part.open {path}` (a .ccpart file). Then, all undoable and all naming `part`:
+  - Symbol: `part.pin.add {at, angle, name, number, type, length}` where `at` is the pin's electrical end (where wires connect) and `angle` the way it points out of the body (180 = left); numbers count up when left out. `part.pin.set {pin, ...}`, `part.pin.remove {pin}`. Graphics: `part.shape.add {shape: line|rect, a, b}` or `{shape: arc, centre, radius, start, end}`, `part.shape.remove {index}`.
+  - Footprint: `part.pad.add {at, size, name, shape, hole, angle}` (no hole = SMD; `hole` makes it through-hole), `part.pad.array {at, count, pitch, rows, row_pitch, size, hole}` for headers and IC rows, `part.pad.set {pad, ...}` (`hole: 0` makes it SMD), `part.pad.remove {pad}`. Silk and courtyard: `part.graphic.add {shape, a, b, layer: silk|courtyard|assembly}`, `part.item.remove {ids}`, `part.courtyard.fit {margin}` (0.25 mm round pads and silk, clips silk off the pads).
+  - `part.set {value, mpn, manufacturer, description, datasheet, prefix, footprint}`, `part.get {part}` to read it back, `part.save {part, path}` writes the .ccpart (refused with no pins; warns about pins without a pad) and makes it the one `sch.place.part` uses. `part.close` drops unsaved edits.
+  - Every edit marks the part unverified. Check it against the datasheet, then `library.verify`.
 - Route `sch.connect` to a stub point or use power ports; a pin-to-pin L route can pass through a neighbouring pin end and short it. Check `netlist`.
 
 ## Labels and junction dots (schematic)
 
 - `sch.label.move {designator, which?: "designator"|"comment", dx?, dy?, reset?}` nudges a part's designator or value text without moving the part. Offsets are stored as the `_DesignatorOffset` and `_CommentOffset` params.
-- Junction dots are drawn automatically wherever three or more connections meet (a wire ending on another wire's side, a three-way corner). They appear and vanish as wires change. Crossing wires still join only through `sch.place.manual_junction`.
+- Junction dots are drawn automatically wherever three or more connections meet (a wire ending on another wire's side, a three-way corner). They appear and vanish as wires change. Crossing wires still join only through `sch.place.manual_junction`. A pin joins a wire only where the wire ends or turns on the pin's end (or under a junction): a wire drawn straight across a pin end leaves it unconnected, and ERC warns `wire_through_pin`.
+
+## Multi-unit parts (schematic)
+
+A part with several units (library id `OPAMP-DUAL-SOIC8`, a dual op-amp) is placed one unit at a time with `sch.place.part`. Without `unit`, the next unit that is not on a sheet yet goes down, so placing it twice with designator `U?` gives U?A and U?B. `sch.tools.annotate` numbers the units of one part together (U1A, U1B). Pins keep the package's numbers (`U1.1`, `U1.7`), the netlist and board see one part, and ERC warns `missing_unit` when a unit is not placed. Renaming one unit's designator renames them all.

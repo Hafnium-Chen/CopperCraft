@@ -1,0 +1,101 @@
+{
+  "checked": "2026-12-20",
+  "columns_checked": "2026-12-20: BOM columns as the page and its sample BOM (Comment, Designator, Footprint, optional JLCPCB Part #); CPL columns as the page and its sample CPL (Designator, Mid X, Mid Y, Layer, Rotation; mm). The page asks for Layer Top/Bottom, the sample writes T/B.",
+  "containers": [
+    {
+      "folder": "Fab/{project}-{date}",
+      "name": "Fabrication",
+      "outputs": [
+        {
+          "enabled": true,
+          "kind": "gerber",
+          "name": "Gerber",
+          "settings": {
+            "layers": [],
+            "mask_expansion_mm": 0.05,
+            "paste_expansion_mm": 0.0,
+            "profile_width_mm": 0.1,
+            "stem": ""
+          }
+        },
+        {
+          "enabled": true,
+          "kind": "nc_drill",
+          "name": "Drill",
+          "settings": {
+            "layers": [],
+            "mask_expansion_mm": 0.05,
+            "paste_expansion_mm": 0.0,
+            "profile_width_mm": 0.1,
+            "stem": ""
+          }
+        },
+        {
+          "enabled": true,
+          "kind": "gerber_job",
+          "name": "Gerber Job",
+          "settings": {
+            "layers": [],
+            "mask_expansion_mm": 0.05,
+            "paste_expansion_mm": 0.0,
+            "profile_width_mm": 0.1,
+            "stem": ""
+          }
+        },
+        {
+          "enabled": true,
+          "kind": "fab_notes",
+          "name": "Fab Notes",
+          "settings": {
+            "file": "",
+            "stem": ""
+          }
+        }
+      ],
+      "zip": true
+    },
+    {
+      "folder": "Assembly/{project}-{date}",
+      "name": "Assembly",
+      "outputs": [
+        {
+          "enabled": true,
+          "kind": "bom",
+          "name": "BOM",
+          "settings": {
+            "columns": [
+              "Comment",
+              "Designator",
+              "Footprint",
+              "JLCPCB Part #=LCSC"
+            ],
+            "file": "{project}-BOM-JLCPCB.csv",
+            "format": "csv",
+            "group": true
+          }
+        },
+        {
+          "enabled": true,
+          "kind": "pick_and_place",
+          "name": "Pick and Place",
+          "settings": {
+            "columns": [
+              "Designator",
+              "Mid X",
+              "Mid Y",
+              "Layer",
+              "Rotation"
+            ],
+            "file": "{project}-CPL-JLCPCB.csv",
+            "units": "mm"
+          }
+        }
+      ],
+      "zip": false
+    }
+  ],
+  "description": "Upload the zip in Fab/ as the Gerber file; for assembly upload the BOM and CPL from Assembly/. The BOM's LCSC Part # comes from each part's LCSC parameter.",
+  "format": "ccoutjob 1",
+  "name": "JLCPCB",
+  "source": "https://jlcpcb.com/help/article/bill-of-materials-for-pcb-assembly and https://jlcpcb.com/help/article/pick-place-file-for-pcb-assembly"
+}

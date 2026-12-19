@@ -219,6 +219,9 @@ impl Shell {
             "edit.align.align_vertical_centers" => { self.engine("edit.align", align("vcenter")); }
             "edit.align.distribute_horizontally" => { self.engine("edit.align", align("distribute_h")); }
             "edit.align.distribute_vertically" => { self.engine("edit.align", align("distribute_v")); }
+            "pcb.tools.component_placement.arrange_within_rectangle" => { self.engine("pcb.arrange.within_rectangle", json!({})); }
+            "pcb.tools.component_placement.lock" => { self.engine("pcb.lock", json!({})); }
+            "pcb.tools.component_placement.unlock" => { self.engine("pcb.unlock", json!({})); }
             _ => return false,
         }
         true

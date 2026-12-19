@@ -256,7 +256,7 @@ fn val<T: serde::de::DeserializeOwned>(name: &str, v: &Value) -> Result<T> {
     serde_json::from_value(v.clone()).map_err(|e| Error::Refused(format!("`{name}`: {e}")))
 }
 
-cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at. Junction and no-ERC marker: at. Component: designator, footprint, description, or any parameter name (Value, MPN, Manufacturer...).", edits: true,
+cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, or any parameter name (Value, MPN, Manufacturer...).", edits: true,
     example: json!({"sheet": 0, "id": 12, "name": "text", "value": "SDA"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -298,6 +298,30 @@ cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property 
                 "height" => x.size.y = val::<Len>("height", val_)?.0,
                 "at" => x.at = at_of(val_)?,
                 _ => return Err(unknown("sheet symbol", "name, file, width, height, at")),
+            },
+            sch::Kind::HarnessConnector(c) => match key.as_str() {
+                "type" | "name" | "type_name" => c.type_name = val("type", val_)?,
+                "side" => c.side = val("side", val_)?,
+                "width" => c.size.x = val::<Len>("width", val_)?.0,
+                "height" => c.size.y = val::<Len>("height", val_)?.0,
+                "at" => c.at = at_of(val_)?,
+                "rename_entry" => {
+                    let (from, to): (String, String) = val("rename_entry", val_)?;
+                    if c.entries.iter().any(|e| e.name == to) {
+                        return Err(Error::Refused(format!("the connector already has an entry {to}")));
+                    }
+                    c.entries.iter_mut().find(|e| e.name == from).ok_or_else(|| Error::Refused(format!("the connector has no entry {from}")))?.name = to;
+                }
+                _ => return Err(unknown("harness connector", "type, side, width, height, at, rename_entry as [from, to]")),
+            },
+            sch::Kind::SignalHarness { points, name } => match key.as_str() {
+                "name" | "text" => *name = val("name", val_)?,
+                "at" => {
+                    let to = at_of(val_)?;
+                    let d = to - points[0];
+                    points.iter_mut().for_each(|p| *p = *p + d);
+                }
+                _ => return Err(unknown("signal harness", "name, at")),
             },
             sch::Kind::Text(t) => match key.as_str() {
                 "text" => t.text = val("text", val_)?,

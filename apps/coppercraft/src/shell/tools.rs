@@ -38,6 +38,8 @@ pub enum Tool {
     Text,
     /// A mounting hole.
     Hole,
+    /// Differential pair routing: the first part, pair name and pad clicked.
+    DiffPair { from: Option<(String, String, Point)> },
 }
 
 /// Tool options the Properties panel edits, kept between uses.
@@ -151,22 +153,23 @@ impl Tool {
             Tool::Pour { .. } => "Polygon Pour",
             Tool::Text => "String",
             Tool::Hole => "Hole",
+            Tool::DiffPair { .. } => "Interactive Differential Pair Routing",
         }
     }
 }
 
 impl Shell {
     pub(super) fn sheet_index(&self) -> Option<usize> {
-        self.docs.get(self.active).filter(|d| d.kind == DocKind::Schematic).map(|d| d.index)
+        self.docs.get(self.active).filter(|d| d.kind == DocKind::Schematic && d.index < super::panels::PART_DOC).map(|d| d.index)
     }
 
     pub(super) fn board_index(&self) -> Option<usize> {
-        self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index)
+        self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb && d.index < super::panels::PART_DOC).map(|d| d.index)
     }
 
     /// Commands the tools own. Returns false for anything else (and for a tool in the wrong editor).
     pub(super) fn tool_command(&mut self, command: &str) -> bool {
-        if self.tool_key(command) || self.board_tool(command) {
+        if self.tool_key(command) || self.board_tool(command) || self.pair_tool(command) {
             return true;
         }
         let (sheet, board) = (self.sheet_index().is_some(), self.board_index().is_some());
@@ -279,7 +282,7 @@ impl Shell {
             self.net_hl = self.board_index().and_then(|i| self.session.project.boards.get(i).and_then(|b| view::copper_at(b, raw, tol)).flatten().map(|n| (i, n)));
             return;
         }
-        if self.board_tool_click(self.tool_point(raw, tol), click) {
+        if self.board_tool_click(self.tool_point(raw, tol), click) || self.pair_tool_click(self.tool_point(raw, tol), click, tol) {
             return;
         }
         if click != Click::Left {
@@ -296,7 +299,7 @@ impl Shell {
         let at = self.tool_point(raw, tol);
         let (sheet, board) = (self.sheet_index().unwrap_or(0), self.board_index().unwrap_or(0));
         match self.tool.clone() {
-            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole => {}
+            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } => {}
             Tool::Select => {
                 let hit = self.pick_at(raw, tol);
                 if hit.is_none() {
@@ -316,7 +319,15 @@ impl Shell {
                 }
             }
             Tool::Route { .. } => {
-                let (snapped, copper) = self.board_snap(raw, tol);
+                let (mut snapped, mut copper) = self.board_snap(raw, tol);
+                // A start just off copper takes the nearest pad, via or track end within three
+                // grid steps; with none, the route starts a free track on no net.
+                if copper.is_none() && self.live.is_none() {
+                    (snapped, copper) = self.board_snap(raw, tol.max(3 * super::prefs::board_grid()));
+                    if copper.is_none() {
+                        self.messages.push("No copper here: starting a free track on no net (start on a pad, via or track end to route a net)".into());
+                    }
+                }
                 self.live_click(if copper.is_some() { snapped } else { at }, copper);
             }
             // On a board the part's footprint goes on alone (designator R? and so on).
@@ -554,6 +565,9 @@ impl Shell {
             Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole => {
                 self.board_tool_draw(p, xf, at);
             }
+            Tool::DiffPair { .. } => {
+                self.pair_tool_draw(p, xf, at);
+            }
             Tool::Route { .. } => {
                 self.live_draw(p, xf);
                 cross(Color32::WHITE);
@@ -616,7 +630,7 @@ impl Shell {
 
     /// Properties for the active tool, or for one selected schematic part.
     pub(super) fn tool_properties(&mut self, ui: &mut egui::Ui) {
-        if self.board_tool_props(ui) {
+        if self.board_tool_props(ui) || self.pair_tool_props(ui) {
             return;
         }
         if self.tool != Tool::Select {

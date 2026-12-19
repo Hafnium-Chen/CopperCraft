@@ -125,6 +125,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -766,6 +767,7 @@ dependencies = [
  "cf-gerber",
  "cf-model",
  "serde_json",
+ "solidcraft-control",
  "solidcraft-mcp-server",
  "tiny-skia",
 ]
@@ -949,6 +951,7 @@ dependencies = [
  "cf-drc",
  "cf-engine",
  "cf-keymap",
+ "cf-mcp",
  "cf-model",
  "cf-outjob",
  "cf-parts",
@@ -962,6 +965,8 @@ dependencies = [
  "rfd",
  "rstar",
  "serde_json",
+ "solidcraft-control",
+ "solidcraft-mcp-server",
  "solidcraft-theme",
  "solidcraft-ui-kit",
  "solidcraft-ui-text",
@@ -4473,6 +4478,16 @@ version = "0.57.0"
 source = "git+https://github.com/tangency-labs/solidcraft?rev=feb7a6ceaafe7c436fd439ac3932cfeb60b3b636#feb7a6ceaafe7c436fd439ac3932cfeb60b3b636"
 
 [[package]]
+name = "solidcraft-control"
+version = "0.57.0"
+source = "git+https://github.com/tangency-labs/solidcraft?rev=feb7a6ceaafe7c436fd439ac3932cfeb60b3b636#feb7a6ceaafe7c436fd439ac3932cfeb60b3b636"
+dependencies = [
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "solidcraft-icon-svg"
 version = "0.57.0"
 source = "git+https://github.com/tangency-labs/solidcraft?rev=feb7a6ceaafe7c436fd439ac3932cfeb60b3b636#feb7a6ceaafe7c436fd439ac3932cfeb60b3b636"
@@ -4712,7 +4727,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",

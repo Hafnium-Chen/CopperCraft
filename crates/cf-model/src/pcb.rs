@@ -335,15 +335,27 @@ pub struct FabSpec {
     pub finish: String,
     pub mask: String,
     pub silk: String,
-    /// The fab capability preset the rules were set from (`jlcpcb-2layer`), empty for none;
-    /// design.check measures the board against it.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub preset: String,
+    /// The fab rules template the design rules came from, if any; design.check reports against it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<FabRules>,
+}
+
+/// A fab rules template as imported (`templates/rules`): its name, where its numbers come from,
+/// and the silkscreen limits that are not design rules.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FabRules {
+    pub name: String,
+    pub source: String,
+    pub checked: String,
+    /// Smallest silkscreen line width and text height the fab prints; 0 means no limit.
+    pub silk_min_width: Coord,
+    pub silk_min_text_height: Coord,
 }
 
 impl Default for FabSpec {
     fn default() -> Self {
-        FabSpec { finish: "HASL lead-free".into(), mask: "Green".into(), silk: "White".into(), preset: String::new() }
+        FabSpec { finish: "HASL lead-free".into(), mask: "Green".into(), silk: "White".into(), rules: None }
     }
 }
 

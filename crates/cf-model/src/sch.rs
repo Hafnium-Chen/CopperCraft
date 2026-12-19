@@ -40,6 +40,42 @@ pub enum Kind {
     NoErc { at: Point },
     Text(Text),
     Shape(Shape),
+    HarnessConnector(HarnessConnector),
+    /// A thick wire carrying several named signals between harness connectors.
+    SignalHarness {
+        points: Vec<Point>,
+        /// The harness name, like a net label on it. Same-named harnesses are one harness.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        name: String,
+    },
+}
+
+/// A box that ends a signal harness and fans it out into named entries (Altium's Harness Connector).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HarnessConnector {
+    /// Top-left corner, like a sheet symbol.
+    pub at: Point,
+    pub size: Point,
+    /// The harness type it carries ([`HarnessType::name`]), e.g. "SPI".
+    pub type_name: String,
+    /// The side the signal harness leaves from; the entries sit on the opposite side.
+    pub side: Side,
+    pub entries: Vec<HarnessEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HarnessEntry {
+    /// The signal's name; it joins the same-named entry on the connectors the harness joins.
+    pub name: String,
+    /// Distance from the connector's top (left/right entries) or left edge (top/bottom).
+    pub offset: i64,
+}
+
+/// A named bundle of signals, e.g. SPI = SCK, MOSI, MISO, CS.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct HarnessType {
+    pub name: String,
+    pub signals: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -389,6 +425,11 @@ pub fn junction_points(sheet: &Sheet) -> Vec<Point> {
     cands.dedup();
     let mut out = vec![];
     for q in cands {
+        // A pin end only joins a wire that ends or turns on it, so a wire passing a lone pin end
+        // makes no dot (cf-connect follows the same rule).
+        if !segs.iter().any(|(a, b)| *a == q || *b == q) {
+            continue;
+        }
         let mut arms = pins.iter().filter(|p| **p == q).count();
         for (a, b) in &segs {
             if *a == q || *b == q {
@@ -411,4 +452,138 @@ pub fn part_designator(c: &Component) -> String {
     } else {
         c.designator.clone()
     }
+}
+
+/// Height of a part's designator and value text.
+pub const LABEL_H: i64 = 2_032_000;
+
+/// The box a placed label covers, from the stroke font's average advance.
+pub fn label_rect(l: &LabelPlace) -> cf_geom::Rect {
+    text_rect(&l.text, l.at, l.anchor, LABEL_H, 0.0)
+}
+
+fn text_rect(text: &str, at: Point, anchor: (f64, f64), h: i64, angle: f64) -> cf_geom::Rect {
+    let w = (text.chars().count() as f64 * 0.6 * h as f64) as i64;
+    let (x0, y0) = (at.x - (anchor.0 * w as f64) as i64, at.y - (anchor.1 * h as f64) as i64);
+    let turned = (angle.rem_euclid(180.0) - 90.0).abs() < 1.0;
+    if turned {
+        // Text turned a quarter: the box stands on its anchor corner.
+        let (x0, y0) = (at.x - (anchor.1 * h as f64) as i64, at.y - (anchor.0 * w as f64) as i64);
+        return cf_geom::Rect::new(Point { x: x0, y: y0 }, Point { x: x0 + h, y: y0 + w });
+    }
+    cf_geom::Rect::new(Point { x: x0, y: y0 }, Point { x: x0 + w, y: y0 + h })
+}
+
+fn justify_anchor(j: Justify) -> (f64, f64) {
+    match j {
+        Justify::BottomLeft => (0.0, 0.0),
+        Justify::BottomCentre => (0.5, 0.0),
+        Justify::BottomRight => (1.0, 0.0),
+        Justify::MiddleLeft => (0.0, 0.5),
+        Justify::MiddleCentre => (0.5, 0.5),
+        Justify::MiddleRight => (1.0, 0.5),
+        Justify::TopLeft => (0.0, 1.0),
+        Justify::TopCentre => (0.5, 1.0),
+        Justify::TopRight => (1.0, 1.0),
+    }
+}
+
+/// Where a power port's net name is drawn: its anchor point and whether it hangs below it.
+fn power_label(pp: &PowerPort) -> (Point, bool) {
+    let (sn, cs) = pp.angle.to_radians().sin_cos();
+    let dir = |l: f64| pp.at + Point { x: (l * cs * 25_400.0) as i64, y: (l * sn * 25_400.0) as i64 };
+    let at = match pp.style {
+        PowerStyle::PowerGround | PowerStyle::SignalGround | PowerStyle::Earth => dir(230.0),
+        PowerStyle::Circle => dir(180.0),
+        _ => dir(140.0),
+    };
+    (at, (pp.angle.rem_euclid(360.0) - 270.0).abs() < 45.0)
+}
+
+/// Text on a sheet and the box each piece covers. `label` is 1 for a designator and 2 for a value
+/// (the two a person can move with `sch.label.move`), 0 for everything else.
+#[derive(Debug, Clone)]
+pub struct SheetText {
+    pub what: String,
+    pub rect: cf_geom::Rect,
+    pub item: Id,
+    pub label: u8,
+}
+
+pub fn sheet_texts(sheet: &Sheet) -> Vec<SheetText> {
+    let mut out = vec![];
+    for i in &sheet.items {
+        match &i.kind {
+            Kind::Component(c) => {
+                let (d, v) = component_labels(c);
+                out.push(SheetText { what: part_designator(c), rect: label_rect(&d), item: i.id, label: 1 });
+                if let Some(v) = v {
+                    out.push(SheetText { what: format!("{} value {}", part_designator(c), v.text), rect: label_rect(&v), item: i.id, label: 2 });
+                }
+            }
+            Kind::NetLabel(l) => out.push(SheetText { what: format!("net label {}", l.text), rect: text_rect(&l.text, l.at, (0.0, 0.0), 2_540_000, l.angle), item: i.id, label: 0 }),
+            Kind::PowerPort(p) if p.show_net => {
+                let (at, below) = power_label(p);
+                out.push(SheetText { what: format!("power port {}", p.net), rect: text_rect(&p.net, at, (0.5, if below { 1.0 } else { 0.0 }), LABEL_H, 0.0), item: i.id, label: 0 });
+            }
+            Kind::Text(t) => out.push(SheetText { what: format!("text {}", t.text), rect: text_rect(&t.text, t.at, justify_anchor(t.justify), t.size.max(1_270_000), t.angle), item: i.id, label: 0 }),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn shrink(r: cf_geom::Rect, by: i64) -> cf_geom::Rect {
+    cf_geom::Rect::new(Point { x: r.min.x + by, y: r.min.y + by }, Point { x: r.max.x - by, y: r.max.y - by })
+}
+
+fn rects_meet(a: cf_geom::Rect, b: cf_geom::Rect) -> bool {
+    a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y
+}
+
+fn seg_meets_rect(a: Point, b: Point, r: cf_geom::Rect) -> bool {
+    let seg = cf_geom::Rect::new(Point { x: a.x.min(b.x) - 1, y: a.y.min(b.y) - 1 }, Point { x: a.x.max(b.x) + 1, y: a.y.max(b.y) + 1 });
+    rects_meet(seg, r)
+}
+
+/// What the text `t` collides with: other text, a part body or a wire, by name.
+pub fn text_hits(sheet: &Sheet, texts: &[SheetText], t: &SheetText) -> Vec<String> {
+    let mine = shrink(t.rect, 100_000);
+    let mut out = vec![];
+    for o in texts.iter().filter(|o| !(o.item == t.item && o.label == t.label)) {
+        if rects_meet(mine, shrink(o.rect, 100_000)) {
+            out.push(o.what.clone());
+        }
+    }
+    for i in &sheet.items {
+        match &i.kind {
+            Kind::Component(c) => {
+                if rects_meet(mine, shrink(component_extent(c), 100_000)) {
+                    out.push(format!("the body of {}", part_designator(c)));
+                }
+            }
+            Kind::Wire { points } if points.windows(2).any(|w| seg_meets_rect(w[0], w[1], mine)) => out.push("a wire".into()),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Pairs of text that overlap each other, a part body or a wire: `(text, what it hits, where)`.
+pub fn text_overlaps(sheet: &Sheet) -> Vec<(SheetText, String)> {
+    let texts = sheet_texts(sheet);
+    let mut out = vec![];
+    for t in &texts {
+        // Each text-text pair once.
+        let hits: Vec<String> = text_hits(sheet, &texts, t);
+        let mut seen = std::collections::BTreeSet::new();
+        for h in hits {
+            if seen.insert(h.clone()) {
+                out.push((t.clone(), h));
+            }
+        }
+    }
+    // A text-text pair shows up from both sides: keep the one whose name sorts first.
+    out.retain(|(t, h)| !texts.iter().any(|o| &o.what == h) || t.what <= *h);
+    out
 }

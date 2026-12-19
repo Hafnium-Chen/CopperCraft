@@ -119,21 +119,16 @@ impl Default for GerberSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BomSettings {
-    /// Column names: Designator, Value (or Comment), Footprint, Quantity, MPN, Manufacturer, Verified (yes, reference-checked,
-    /// no), Description, LCSC Part # (from an `LCSC` parameter), or any component parameter name.
+    /// Column names: Designator, Value (or Comment), Footprint (or Package), Quantity (or Qty), MPN (or Mfg Part #),
+    /// Manufacturer, Verified (yes, reference-checked,
+    /// no), Description, Item # (the line number), LCSC Part # (from an `LCSC` parameter), or any component parameter
+    /// name. `Header=Source` writes the header `Header` filled from `Source` (`JLCPCB Part #=LCSC`).
     pub columns: Vec<String>,
     /// One line per distinct value and footprint, with the designators joined.
     pub group: bool,
     pub format: BomFormat,
     /// File name template; empty means `{project}-BOM.csv`.
     pub file: String,
-}
-
-impl BomSettings {
-    /// JLCPCB's assembly BOM: Comment, Designator, Footprint, LCSC Part #.
-    pub fn jlcpcb() -> BomSettings {
-        BomSettings { columns: ["Comment", "Designator", "Footprint", "LCSC Part #"].map(String::from).to_vec(), file: "{project}-BOM-JLCPCB.csv".into(), ..Default::default() }
-    }
 }
 
 impl Default for BomSettings {
@@ -151,13 +146,24 @@ impl Default for BomSettings {
 #[serde(default)]
 pub struct PnpSettings {
     pub units: Units,
+    /// Column names, each written as given: Designator, Value (or Comment, Val), Footprint (or Package), X (or Mid X,
+    /// PosX), Y (or Mid Y, PosY), Rotation (or Rot), Side (or Layer, written Top/Bottom), or any component parameter name;
+    /// `Header=Source` as for the BOM.
+    pub columns: Vec<String>,
     /// File name template; empty means `{project}-PnP.csv`.
     pub file: String,
 }
 
 impl Default for PnpSettings {
     fn default() -> Self {
-        PnpSettings { units: Units::Mm, file: String::new() }
+        PnpSettings { units: Units::Mm, columns: Self::generic_columns(), file: String::new() }
+    }
+}
+
+impl PnpSettings {
+    /// Designator, Value, Footprint, X, Y, Rotation, Side.
+    pub fn generic_columns() -> Vec<String> {
+        ["Designator", "Value", "Footprint", "X", "Y", "Rotation", "Side"].map(String::from).to_vec()
     }
 }
 
@@ -229,8 +235,8 @@ impl OutJob {
         OutJob { format: FORMAT.into(), name: name.into(), variant: None, containers: vec![], extra: Extra::new() }
     }
 
-    /// Fabrication (zipped Gerber, drill, job file and readme) and assembly (a generic BOM, JLCPCB's BOM, and pick and
-    /// place in JLCPCB's column layout).
+    /// Fabrication (zipped Gerber, drill, job file and readme) and assembly (a generic BOM and pick and place). Fab
+    /// specific layouts come from templates (`project.add_template`).
     pub fn default_fab(project_name: &str) -> OutJob {
         let mut job = OutJob::new(project_name);
         job.containers.push(Container {
@@ -251,7 +257,6 @@ impl OutJob {
             zip: false,
             outputs: vec![
                 Output::new("Bill of Materials", Kind::Bom(BomSettings::default())),
-                Output::new("BOM (JLCPCB)", Kind::Bom(BomSettings::jlcpcb())),
                 Output::new("Pick and Place", Kind::PickAndPlace(PnpSettings::default())),
             ],
             extra: Extra::new(),

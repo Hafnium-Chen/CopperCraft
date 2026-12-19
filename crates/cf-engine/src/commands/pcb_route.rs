@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&PCB_ROUTE, &PCB_ROUTE_INTERACTIVE, &PCB_FANOUT]
+    vec![&PCB_ROUTE, &PCB_ROUTE_INTERACTIVE, &PCB_ROUTE_DIFF_PAIR, &PCB_TUNE_LENGTH, &PCB_FANOUT]
 }
 
 /// A stop: a point, a pad (`"R1.2"`), or `"via"` / `"via:bottom"` to change layer.
@@ -90,6 +90,19 @@ fn finish(s: &mut Session, board: usize, r: InteractiveRoute) -> Result<Value> {
         area.add(p);
     }
     let new = ch.apply(b, &mut ids.into_iter());
+    let repoured = repour_crossed(b, area)?;
+    Ok(json!({
+        "repoured": repoured,
+        "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(),
+        "tracks": ch.tracks.len() + ch.arcs.len(),
+        "vias": ch.vias.len(),
+        "moved": ch.moved,
+        "end": [ch.end.x, ch.end.y],
+    }))
+}
+
+/// Repour the out-of-date pours whose outline comes near `area` (new copper cuts through them).
+fn repour_crossed(b: &mut pcb::Board, area: cf_model::geom::Rect) -> Result<Vec<u64>> {
     let mut repoured = vec![];
     let stale = cf_pour::stale(b);
     if !stale.is_empty() {
@@ -102,14 +115,7 @@ fn finish(s: &mut Session, board: usize, r: InteractiveRoute) -> Result<Value> {
             }
         }
     }
-    Ok(json!({
-        "repoured": repoured,
-        "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(),
-        "tracks": ch.tracks.len() + ch.arcs.len(),
-        "vias": ch.vias.len(),
-        "moved": ch.moved,
-        "end": [ch.end.x, ch.end.y],
-    }))
+    Ok(repoured)
 }
 
 fn options(mode: Option<Mode>, corner: Option<Corner>, width: Option<Len>) -> Options {
@@ -351,3 +357,163 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
         Ok(json!({"ids": ids, "fanned": fanned, "skipped": skipped}))
     });
 
+
+/// One end of a pair: a component (`"J1"`) or its two pads, positive first (`["J1.A6", "J1.A7"]`).
+#[derive(Deserialize, Clone)]
+#[serde(untagged)]
+enum PairAt {
+    Part(String),
+    Pads([String; 2]),
+}
+
+impl PairAt {
+    fn part(&self) -> &str {
+        match self {
+            PairAt::Part(d) => d,
+            PairAt::Pads([p, _]) => p.split('.').next().unwrap_or(p),
+        }
+    }
+}
+
+/// Which pair to route: from `pair` (its name or one of its nets), `nets`, the pads given, or the
+/// only pair that runs between the two parts.
+fn pick_pair(b: &pcb::Board, pair: Option<&str>, nets: Option<&[String; 2]>, from: &PairAt, to: &PairAt) -> Result<cf_route::Pair> {
+    let all = cf_route::pairs(b);
+    let name = |n: pcb::NetId| b.net_name(n).unwrap_or("?").to_string();
+    let none = || "nets named like a pair (D+ and D-, USB_P and USB_N, DP and DN)".to_string();
+    if let Some([p, n]) = nets {
+        let id = |x: &str| b.net(x).ok_or_else(|| Error::Refused(format!("no net {x} on the board (update the PCB from the schematic)")));
+        let (pos, neg) = (id(p)?, id(n)?);
+        let found = all.iter().find(|q| q.pos == pos && q.neg == neg).cloned();
+        return Ok(found.unwrap_or(cf_route::Pair { name: p.trim_end_matches(['+', '-', 'P', 'N', '_']).to_string(), pos, neg }));
+    }
+    if let Some(q) = pair {
+        return all.iter().find(|x| x.name == q || name(x.pos) == q || name(x.neg) == q).cloned().ok_or_else(|| {
+            let have: Vec<String> = all.iter().map(|x| format!("{} ({}/{})", x.name, name(x.pos), name(x.neg))).collect();
+            Error::Refused(format!("no differential pair {q}; the board has {} (or give `nets`: [positive, negative])", if have.is_empty() { format!("none: name the nets as {}", none()) } else { have.join(", ") }))
+        });
+    }
+    if let PairAt::Pads([p, n]) = from {
+        let (_, _, pn) = board_pad(b, p)?;
+        let (_, _, nn) = board_pad(b, n)?;
+        let (Some(pos), Some(neg)) = (pn, nn) else { return Err(Error::Refused(format!("{p} and {n} need nets (update the PCB from the schematic)"))) };
+        return Ok(all.iter().find(|x| x.pos == pos && x.neg == neg).cloned().unwrap_or(cf_route::Pair { name: name(pos), pos, neg }));
+    }
+    let fits: Vec<&cf_route::Pair> = all.iter().filter(|x| cf_route::pair_end(b, x, from.part()).is_ok() && cf_route::pair_end(b, x, to.part()).is_ok()).collect();
+    match fits.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => Err(Error::Refused(format!("no differential pair runs between {} and {}: the pads need {} (or give `nets`)", from.part(), to.part(), none()))),
+        many => Err(Error::Refused(format!("several pairs run between {} and {}: {}; say which with `pair`", from.part(), to.part(), many.iter().map(|x| x.name.as_str()).collect::<Vec<_>>().join(", ")))),
+    }
+}
+
+cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair Routing", "Route a differential pair (USB D+ and D-) side by side from one part to another: two tracks at the DiffPairsRouting rule's width and gap, going around other copper together, with short stubs into the pads. `from` and `to` are parts (\"J1\") or their two pads, positive first; the pair is found from net names (D+/D-, USB_P/USB_N, DP/DN), or name it with `pair` or `nets`. The result gives both lengths and the mismatch against the MatchedLengths rule's tolerance.", edits: true,
+    example: json!({"board": 0, "from": "J1", "to": "U1", "pair": "D", "layer": "top"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, from: PairAt, to: PairAt, pair: Option<String>, nets: Option<[String; 2]>, width: Option<Len>, gap: Option<Len>, layer: Option<LayerArg>, #[serde(default)] through: Vec<P> }
+        let a: A = params("pcb.route.diff_pair", v)?;
+        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let pair = pick_pair(b, a.pair.as_deref(), a.nets.as_ref(), &a.from, &a.to)?;
+        let end = |at: &PairAt| -> Result<cf_route::PairEnd> {
+            match at {
+                PairAt::Part(d) => cf_route::pair_end(b, &pair, d).map_err(Error::Refused),
+                PairAt::Pads([p, n]) => Ok(cf_route::PairEnd { pos: p.clone(), neg: n.clone() }),
+            }
+        };
+        let (ea, eb) = (end(&a.from)?, end(&a.to)?);
+        let opts = cf_route::PairOptions { width: a.width.map(|w| w.0), gap: a.gap.map(|g| g.0), layer: a.layer.as_ref().map(|l| layer(b, l)).transpose()?, through: a.through.iter().map(|p| p.pt()).collect() };
+        let r = cf_route::route_pair(b, &pair, &ea, &eb, &opts).map_err(Error::Refused)?;
+        let ids: Vec<Id> = (0..r.ids_needed()).map(|_| s.project.new_id()).collect();
+        let b = board_mut(s, a.board)?;
+        let mut area = cf_model::geom::Rect::EMPTY;
+        for p in r.pos.iter().chain(&r.neg) {
+            area.add(*p);
+        }
+        let new = r.apply(b, &mut ids.into_iter());
+        let repoured = repour_crossed(b, area)?;
+        let (pn, nn) = (b.net_name(r.pair.pos).unwrap_or("?").to_string(), b.net_name(r.pair.neg).unwrap_or("?").to_string());
+        Ok(json!({
+            "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(),
+            "pair": r.pair.name,
+            "nets": [pn, nn],
+            "pads": {"from": [ea.pos, ea.neg], "to": [eb.pos, eb.neg]},
+            "layer": layer_name(b, r.layer),
+            "width": r.width,
+            "gap": r.gap,
+            "lengths": {pn: r.pos_length, nn: r.neg_length},
+            "mismatch": r.mismatch,
+            "tolerance": r.tolerance,
+            "matched": r.tolerance.map(|t| r.mismatch <= t),
+            "repoured": repoured,
+        }))
+    });
+
+cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Lengthen a routed net with accordion meanders (square bumps to one side of its straight tracks) until it reaches a length, keeping the clearance rules. Give a `pair` (\"D\") to bring its shorter net up to the longer one, or a `net` with a `target` length or a net to `match_to` (a net of a pair matches its partner by default). `amplitude` is how far a bump stands out, `spacing` the space between its legs.", edits: true,
+    example: json!({"board": 0, "pair": "D", "amplitude": "0.5mm", "spacing": "0.3mm", "style": "accordion"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, net: Option<String>, pair: Option<String>, target: Option<Len>, match_to: Option<String>, amplitude: Option<Len>, spacing: Option<Len>, style: Option<String> }
+        let a: A = params("pcb.route.tune_length", v)?;
+        if let Some(st) = a.style.as_deref().filter(|st| *st != "accordion") {
+            return Err(Error::Refused(format!("style {st} is not built; use \"accordion\"")));
+        }
+        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let id = |x: &str| b.net(x).ok_or_else(|| Error::Refused(format!("no net {x} on the board (net names are case sensitive; update the PCB from the schematic)")));
+        let len = |n: pcb::NetId| cf_route::net_length(b, n);
+        let opts = |target| cf_route::TuneOptions { target, amplitude: a.amplitude.map(|x| x.0), spacing: a.spacing.map(|x| x.0) };
+        let all = cf_route::pairs(b);
+        let mut jobs: Vec<(pcb::NetId, Coord)> = vec![];
+        let mut pair = None;
+        match (&a.pair, &a.net) {
+            (Some(q), _) => {
+                let pr = pick_pair(b, Some(q), None, &PairAt::Part(String::new()), &PairAt::Part(String::new()))?;
+                match a.target {
+                    Some(t) => jobs.extend([(pr.pos, t.0), (pr.neg, t.0)].into_iter().filter(|(n, t)| len(*n) < *t)),
+                    None => {
+                        let (lp, ln) = (len(pr.pos), len(pr.neg));
+                        if lp == 0 || ln == 0 {
+                            return Err(Error::Refused(format!("route both nets of pair {} first (pcb.route.diff_pair)", pr.name)));
+                        }
+                        jobs.push(if lp < ln { (pr.pos, ln) } else { (pr.neg, lp) });
+                    }
+                }
+                pair = Some(pr);
+            }
+            (None, Some(n)) => {
+                let net = id(n)?;
+                let target = match (a.target, &a.match_to) {
+                    (Some(t), _) => t.0,
+                    (None, Some(m)) => len(id(m)?),
+                    (None, None) => {
+                        let pr = all.iter().find(|p| p.pos == net || p.neg == net).ok_or_else(|| Error::Refused(format!("give a `target` length or a net to `match_to` for {n}")))?;
+                        pair = Some(pr.clone());
+                        len(if pr.pos == net { pr.neg } else { pr.pos })
+                    }
+                };
+                jobs.push((net, target));
+            }
+            (None, None) => return Err(Error::Refused("give the `net` (with `target` or `match_to`) or the `pair` to tune".into())),
+        }
+        let mut done = vec![];
+        for (net, target) in jobs {
+            let b = &s.project.boards[a.board];
+            let t = cf_route::tune_length(b, net, &opts(target)).map_err(Error::Refused)?;
+            let ids: Vec<Id> = (0..t.ids_needed()).map(|_| s.project.new_id()).collect();
+            let b = board_mut(s, a.board)?;
+            let mut area = cf_model::geom::Rect::EMPTY;
+            for p in t.replace.iter().flat_map(|(_, p)| p) {
+                area.add(*p);
+            }
+            let new = t.apply(b, &mut ids.into_iter());
+            let repoured = repour_crossed(b, area)?;
+            done.push(json!({"net": b.net_name(net), "before": t.before, "after": t.after, "target": t.target, "bumps": t.bumps, "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(), "changed": t.replace.iter().map(|(i, _)| i.0).collect::<Vec<_>>(), "repoured": repoured}));
+        }
+        let b = &s.project.boards[a.board];
+        let matched = pair.map(|pr| {
+            let m = (cf_route::net_length(b, pr.pos) - cf_route::net_length(b, pr.neg)).abs();
+            let tol = cf_route::pair_rules(b, &pr, None).tolerance;
+            json!({"pair": pr.name, "mismatch": m, "tolerance": tol, "matched": tol.map(|t| m <= t)})
+        });
+        Ok(json!({"tuned": done, "pair": matched}))
+    });

@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 use solidcraft_mcp_server::{Effect, Info, Server, Tools, image_result, object, string, text_result, tool};
 use std::path::Path;
 
+pub mod attach;
 pub mod render;
 #[cfg(test)]
 mod tests;
@@ -73,11 +74,14 @@ pub struct CoppercraftTools {
     pub session: Session,
     /// List only [`CORE_TOOLS`].
     pub core_only: bool,
+    /// Attach mode: commands, scripts and screenshots go to the open window instead of `session`
+    /// (which then only supplies the command list).
+    pub attached: Option<attach::Attached>,
 }
 
 impl CoppercraftTools {
     pub fn new(session: Session) -> Self {
-        CoppercraftTools { session, core_only: false }
+        CoppercraftTools { session, core_only: false, attached: None }
     }
 
     fn command_for_tool(&self, name: &str) -> Option<&'static Command> {
@@ -86,7 +90,11 @@ impl CoppercraftTools {
 
     fn run_command(&mut self, id: &str, params: Value) -> Value {
         let id = self.session.commands().iter().find(|c| c.id == id || tool_name(c.id) == id).map_or(id.to_string(), |c| c.id.to_string());
-        match self.session.run(&id, params) {
+        let result = match &mut self.attached {
+            Some(a) => a.call("command.run", json!({"id": id, "params": params})),
+            None => self.session.run(&id, params).map_err(|e| e.to_string()),
+        };
+        match result {
             Ok(v) => text_result(v.to_string(), false),
             Err(e) => text_result(format!("{e}"), true),
         }
@@ -122,6 +130,12 @@ impl CoppercraftTools {
     }
 
     fn run_script(&mut self, a: &Value) -> Value {
+        if let Some(w) = &mut self.attached {
+            return match w.call("command.script", json!({"steps": a["steps"]})) {
+                Ok(v) => text_result(v.to_string(), false),
+                Err(e) => text_result(format!("{e} (earlier steps stay applied; edit_undo {{\"steps\": n}} takes back the last n)"), true),
+            };
+        }
         match self.session.run_script(&a["steps"]) {
             Ok(out) => text_result(json!({"steps": out.len(), "results": out}).to_string(), false),
             Err(e) => text_result(format!("{e} (earlier steps stay applied; edit_undo {{\"steps\": n}} takes back the last n)"), true),
@@ -254,7 +268,15 @@ impl Tools for CoppercraftTools {
                 self.run_command(id, params)
             }
             "run_script" => self.run_script(args),
-            "screenshot" => self.screenshot(args),
+            "screenshot" => {
+                if let Some(w) = &mut self.attached {
+                    match w.project() {
+                        Ok(p) => self.session.project = p,
+                        Err(e) => return text_result(e, true),
+                    }
+                }
+                self.screenshot(args)
+            }
             "skill_reference" => skill(args),
             _ => match self.command_for_tool(name) {
                 Some(c) => self.run_command(c.id, args.clone()),
@@ -280,6 +302,22 @@ pub fn server(project: Option<&Path>, core_only: bool) -> Result<Server<Coppercr
     tools.core_only = core_only;
     let info = Info { name: "coppercraft", title: "Coppercraft", version: env!("CARGO_PKG_VERSION"), max_line: 32 << 20 };
     Ok(Server::new(info, tools))
+}
+
+/// A server whose tools drive the open window (see [`attach`]); `port` and `token` as
+/// [`attach::Attached::new`].
+pub fn server_attached(port: Option<u16>, token: Option<&str>, core_only: bool) -> Result<Server<CoppercraftTools>, String> {
+    let mut tools = CoppercraftTools::new(Session::default());
+    tools.attached = Some(attach::Attached::new(port, token)?);
+    tools.core_only = core_only;
+    let info = Info { name: "coppercraft", title: "Coppercraft", version: env!("CARGO_PKG_VERSION"), max_line: 32 << 20 };
+    Ok(Server::new(info, tools))
+}
+
+/// Serve MCP on stdin/stdout for the open window until the client closes the connection.
+pub fn serve_stdio_attached(port: Option<u16>, core_only: bool) -> Result<(), String> {
+    let mut s = server_attached(port, None, core_only)?;
+    s.serve(std::io::stdin().lock(), std::io::stdout().lock()).map_err(|e| e.to_string())
 }
 
 /// Serve MCP on stdin/stdout until the client closes the connection.

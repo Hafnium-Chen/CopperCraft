@@ -1,5 +1,5 @@
 use super::*;
-use cf_geom::{Rect, pt};
+use cf_geom::{Rect, mil, pt};
 use cf_model::pcb::{Edge, Item, Kind, Net, Pad, PadShape, Via};
 use cf_model::rules::RuleSet;
 
@@ -297,4 +297,16 @@ fn tracks_cut_through_pours_which_repour_around_them() {
     assert_eq!(cf_pour::stale(&b), vec![id]);
     cf_pour::repour_all(&mut b).unwrap();
     assert_clean(&b);
+}
+
+#[test]
+fn pairs_come_from_net_names() {
+    let mut b = board();
+    b.nets.extend(["D+", "D-", "USB_P", "USB_N", "TXP", "TXN", "VBUS"].iter().map(|n| Net { name: n.to_string() }));
+    let found: Vec<(String, String, String)> = pairs(&b).into_iter().map(|p| (p.name, b.net_name(p.pos).unwrap().into(), b.net_name(p.neg).unwrap().into())).collect();
+    let want = [("D", "D+", "D-"), ("USB", "USB_P", "USB_N"), ("TX", "TXP", "TXN")].map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string()));
+    assert_eq!(found, want);
+    // Starter rules: 10 mil tracks, 10 mil gap, no MatchedLengths.
+    let r = pair_rules(&b, &pairs(&b)[0], None);
+    assert_eq!((r.width, r.gap, r.tolerance), (mil(10.0), mil(10.0), None));
 }

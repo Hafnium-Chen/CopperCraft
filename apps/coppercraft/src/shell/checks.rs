@@ -53,6 +53,19 @@ impl Shell {
         self.drc = Some((board, marks));
     }
 
+    /// Tools > ERC: every schematic violation goes to Messages, errors first.
+    pub(super) fn run_erc(&mut self) {
+        let Some(v) = self.engine("sch.erc", json!({})) else { return };
+        let mut list: Vec<&serde_json::Value> = v["violations"].as_array().into_iter().flatten().collect();
+        list.sort_by_key(|x| x["severity"] != "error");
+        for x in &list {
+            self.messages.push(format!("  {} {}: {}", x["severity"].as_str().unwrap_or("?"), x["kind"].as_str().unwrap_or("?"), x["message"].as_str().unwrap_or("")));
+        }
+        if list.is_empty() {
+            self.messages.push("  no violations".into());
+        }
+    }
+
     /// File > Fabrication Outputs: the default job (Gerbers, drill, job file, BOM, pick and place)
     /// into "Project Outputs" beside the saved project, or a folder you pick if it is not saved.
     pub(super) fn fab_outputs(&mut self, board: usize) {

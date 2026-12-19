@@ -9,6 +9,9 @@ File
       PCB Library                               app.new.library.pcb_library
       Component Library Package                 app.new.library.component_library_package
     Output Job File                             app.new.output_job_file
+    Output Job from Template
+      JLCPCB                                    template.outjob.jlcpcb
+      PCBWay                                    template.outjob.pcbway
     Draftsman Document                          app.new.draftsman_document
     Text Document                               app.new.text_document
     CAM Document                                app.new.cam_document
@@ -260,10 +263,14 @@ Project
   Show Differences...                           project.show_differences
   Variants...                                   project.variants
   Version Control
-    Show History...                             project.version_control.show_history
-    Commit...                                   project.version_control.commit
+    Save Revision...                            project.version_control.commit
+    History...                                  project.version_control.show_history
     Revert...                                   project.version_control.revert
     Diff...                                     project.version_control.diff
+    ---
+    Push                                        project.version_control.push
+    Pull                                        project.version_control.pull
+    Set Remote...                               project.version_control.set_remote
   Project Options...                            project.project_options
   Project Packager...                           project.project_packager
   Project Releaser...                           project.project_releaser
@@ -322,6 +329,9 @@ Design
   Make Part...                                  design.make_part
   Rules...                                      pcb.rules
   Rule Wizard...                                pcb.design.rule_wizard
+  Import Rules from Template
+    JLCPCB 2-layer                              template.rules.jlcpcb_2layer
+    PCBWay 2-layer                              template.rules.pcbway_2layer
   Board Shape
     Define from Rectangle                       pcb.design.board_shape.define_from_rectangle
     Redefine Board Shape                        pcb.design.board_shape.redefine_board_shape
@@ -360,6 +370,8 @@ Tools
   Component Placement
     Arrange Within Room                         pcb.tools.component_placement.arrange_within_room
     Arrange Within Rectangle                    pcb.tools.component_placement.arrange_within_rectangle
+    Lock Selected Components                    pcb.tools.component_placement.lock
+    Unlock Selected Components                  pcb.tools.component_placement.unlock
     Arrange Outside Board                       pcb.tools.component_placement.arrange_outside_board
     Place From File                             pcb.tools.component_placement.place_from_file
     Reposition Selected Components              pcb.tools.component_placement.reposition_selected_components

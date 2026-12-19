@@ -99,6 +99,10 @@ cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. T
         let pins: Vec<Value> = symbol.pins.iter().map(|p| json!({"pin": p.number, "name": p.name, "at": placement.apply(p.hot())})).collect();
         let comp = sch::Component { designator: designator.clone(), part: unit, part_count: units, placement, symbol, lib_ref: part.id, description: part.description, params: ps, footprints: vec![part.footprint.name], unique_id: String::new() };
         let mut out = push_sch(s, a.sheet, sch::Kind::Component(comp))?;
+        // New text goes clear of what is already there.
+        if let Some(id) = out["id"].as_u64() && let Some(sheet) = s.project.sheets.get_mut(a.sheet) {
+            super::labels::tidy_sheet(sheet, Some(&[cf_model::Id(id)]), false, &mut vec![], &mut vec![]);
+        }
         out["designator"] = json!(designator);
         out["unit"] = json!(unit);
         out["pins"] = json!(pins);
@@ -165,6 +169,13 @@ fn footprint_bbox(f: &pcb::Footprint) -> Rect {
     }).collect()
 }
 
+/// Sort key for designators so R2 comes before R10: the letters, then the number.
+fn designator_key(d: &str) -> (String, u64, String) {
+    let cut = d.find(|c: char| c.is_ascii_digit()).unwrap_or(d.len());
+    let digits: String = d[cut..].chars().take_while(char::is_ascii_digit).collect();
+    (d[..cut].to_string(), digits.parse().unwrap_or(0), d.to_string())
+}
+
 fn board_bbox(b: &pcb::Board) -> Rect {
     b.outline.iter().flat_map(|e| match e {
         pcb::Edge::Line { a, b } => vec![*a, *b],
@@ -172,7 +183,7 @@ fn board_bbox(b: &pcb::Board) -> Rect {
     }).collect()
 }
 
-cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: add missing footprints (placed beside the board), remove ones no longer in the schematic, and set every pad's net.", edits: true,
+cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: add missing footprints (packed in rows to the right of the board, one block per sheet), remove ones no longer in the schematic, and set every pad's net.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -183,10 +194,18 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
             return Err(Error::Refused(format!("annotate first: {} not numbered", unannotated.join(", "))));
         }
         let netlist = cf_connect::netlist(&s.project);
+        // Each part once, with the sheet it is first on, in sheet then designator order.
         let mut wanted: Vec<sch::Component> = vec![];
-        for (_, c) in s.project.sch_components() {
-            if !wanted.iter().any(|w| w.designator == c.designator) { wanted.push(c.clone()) }
+        let mut sheet_of: Vec<usize> = vec![];
+        for (si, sheet) in s.project.sheets.iter().enumerate() {
+            for item in &sheet.items {
+                let sch::Kind::Component(c) = &item.kind else { continue };
+                if !wanted.iter().any(|w| w.designator == c.designator) { wanted.push(c.clone()); sheet_of.push(si) }
+            }
         }
+        let mut order: Vec<usize> = (0..wanted.len()).collect();
+        order.sort_by_key(|&i| (sheet_of[i], designator_key(&wanted[i].designator)));
+        let (wanted, sheet_of): (Vec<sch::Component>, Vec<usize>) = order.into_iter().map(|i| (wanted[i].clone(), sheet_of[i])).unzip();
         let mut footprints = vec![];
         for c in &wanted {
             let part = s.library.get(&c.lib_ref).ok_or_else(|| Error::Refused(format!("{}: part `{}` is not in the library", c.designator, c.lib_ref)))?;
@@ -203,18 +222,29 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         for n in &netlist.nets {
             if b.net(&n.name).is_none() { b.nets.push(pcb::Net { name: n.name.clone() }) }
         }
-        // New footprints go in a row just below the board (or the origin, with no board yet).
+        // New footprints go to the right of the board (and of parts already parked there), packed
+        // in rows no wider than the board, one block per sheet, as Altium's component rooms do.
         let area = board_bbox(b);
-        let (mut x, y) = if area.is_empty() { (0, -mm(5.0)) } else { (area.min.x, area.min.y - mm(5.0)) };
+        let reach = |c: &pcb::Component| { let r = footprint_bbox(&c.footprint); c.placement.at.x + [r.min.x, r.max.x, r.min.y, r.max.y].iter().map(|v| v.abs()).max().unwrap_or(0) };
+        let right = b.components.iter().map(reach).chain((!area.is_empty()).then_some(area.max.x)).max();
+        let x0 = right.map_or(0, |r| r + mm(5.0));
+        let wrap = if area.is_empty() { mm(40.0) } else { area.width().max(mm(30.0)) };
+        let (mut x, mut y, mut row_h, mut block) = (x0, if area.is_empty() { 0 } else { area.max.y }, 0, None);
         let mut added = vec![];
-        for ((c, mut fp), id) in wanted.iter().zip(footprints).zip(ids) {
+        for (((c, mut fp), id), sheet) in wanted.iter().zip(footprints).zip(ids).zip(sheet_of) {
             if b.components.iter().any(|k| k.designator == c.designator) { continue }
             for item in &mut fp.items {
                 if let pcb::Kind::Text(t) = &mut item.kind { t.text = t.text.replace(".Designator", &c.designator) }
             }
             let bb = footprint_bbox(&fp);
+            let new_block = block.is_some_and(|b| b != sheet);
+            if new_block || (x > x0 && x + bb.width() > x0 + wrap) {
+                (x, y, row_h) = (x0, y - row_h - mm(if new_block { 5.0 } else { 2.0 }), 0);
+            }
+            block = Some(sheet);
             let at = pt(x - bb.min.x, y - bb.max.y);
             x += bb.width() + mm(2.0);
+            row_h = row_h.max(bb.height());
             let params = c.params.clone();
             b.components.push(pcb::Component { id, origin: None, designator: c.designator.clone(), placement: Placement { at, rotation: 0.0, mirror: false }, footprint: fp, params, unique_id: String::new(), locked: false });
             added.push(c.designator.clone());
@@ -381,6 +411,45 @@ mod tests {
         assert!(files.iter().any(|f| f.ends_with("rt-BOM.csv")) && files.iter().any(|f| f.ends_with("rt-PnP.csv")), "{files:?}");
         assert!(!files.iter().any(|f| f.contains("Untitled")), "{files:?}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// New parts land in a packed block to the right of the board, one block per sheet, not in
+    /// one long row.
+    #[test]
+    fn new_parts_pack_beside_the_board_by_sheet() {
+        use serde_json::json;
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "B"})).unwrap();
+        for i in 0..12 {
+            s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{}mil", 500 + 600 * i), "1000mil"]})).unwrap();
+        }
+        for i in 0..3 {
+            s.run("sch.place.part", json!({"sheet": 1, "part": "CAP-0603", "at": [format!("{}mil", 500 + 600 * i), "1000mil"]})).unwrap();
+        }
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        s.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "10mm"]})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        let b = &s.project.boards[0];
+        let at = |d: &str| b.components.iter().find(|c| c.designator == d).unwrap().placement.at;
+        let boxes: Vec<(String, cf_model::geom::Rect)> = b.components.iter().map(|c| {
+            let r = super::footprint_bbox(&c.footprint);
+            (c.designator.clone(), cf_model::geom::Rect::new(c.placement.at + r.min, c.placement.at + r.max))
+        }).collect();
+        for (d, r) in &boxes {
+            assert!(r.min.x >= cf_model::geom::mm(25.0), "{d} is not right of the board: {r:?}");
+        }
+        for (i, (d, r)) in boxes.iter().enumerate() {
+            for (e, q) in &boxes[i + 1..] {
+                assert!(r.max.x <= q.min.x || q.max.x <= r.min.x || r.max.y <= q.min.y || q.max.y <= r.min.y, "{d} overlaps {e}");
+            }
+        }
+        let width = boxes.iter().map(|b| b.1.max.x).max().unwrap() - boxes.iter().map(|b| b.1.min.x).min().unwrap();
+        assert!(width <= cf_model::geom::mm(32.0), "rows wrap at the board's width (30 mm at least): {width}");
+        assert!(at("R2").x < at("R10").x || at("R2").y > at("R10").y, "R2 comes before R10");
+        let lowest_r = (1..=12).map(|i| at(&format!("R{i}")).y).min().unwrap();
+        assert!((1..=3).all(|i| at(&format!("C{i}")).y < lowest_r), "sheet B's block is below sheet A's");
     }
 
     /// The example board builds from nothing, and every routed pad is on the right net.

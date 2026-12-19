@@ -49,8 +49,8 @@ pub struct Session {
     pub project: Project,
     pub path: Option<std::path::PathBuf>,
     pub selection: Vec<Sel>,
-    undo: Vec<(String, Project)>,
-    redo: Vec<(String, Project)>,
+    undo: Vec<(String, Project, Vec<cf_parts::Part>)>,
+    redo: Vec<(String, Project, Vec<cf_parts::Part>)>,
     /// Changes since the last save.
     pub dirty: bool,
     /// Counts every change to the project (commands, undo, redo), for autosave.
@@ -60,6 +60,11 @@ pub struct Session {
     pub library: cf_parts::Library,
     /// Ids of the library parts that came from this project's parts/ folder.
     pub project_parts: Vec<String>,
+    /// Parts open in the symbol and footprint editor (`part.*` commands). Undo covers them as it
+    /// does the project.
+    pub editing: Vec<cf_parts::Part>,
+    /// The .ccpart file each part opened by path came from (part.save writes it back there).
+    pub part_files: std::collections::HashMap<String, std::path::PathBuf>,
 }
 
 impl Default for Session {
@@ -70,7 +75,7 @@ impl Default for Session {
 
 impl Session {
     pub fn new(project: Project) -> Session {
-        Session { project, path: None, selection: vec![], undo: vec![], redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: cf_parts::Library::default(), project_parts: vec![] }
+        Session { project, path: None, selection: vec![], undo: vec![], redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: cf_parts::Library::default(), project_parts: vec![], editing: vec![], part_files: Default::default() }
     }
 
     /// Swap in another project, keeping the library; history and selection start over.
@@ -126,11 +131,11 @@ impl Session {
         if !cmd.edits {
             return (cmd.run)(self, params);
         }
-        let before = self.project.clone();
+        let (before, parts) = (self.project.clone(), self.editing.clone());
         match (cmd.run)(self, params) {
             Ok(v) => {
-                if self.project != before {
-                    self.undo.push((cmd.title.to_string(), before));
+                if self.project != before || self.editing != parts {
+                    self.undo.push((cmd.title.to_string(), before, parts));
                     self.redo.clear();
                     self.dirty = true;
                     self.edits += 1;
@@ -138,7 +143,7 @@ impl Session {
                 Ok(v)
             }
             Err(e) => {
-                self.project = before;
+                (self.project, self.editing) = (before, parts);
                 Err(e)
             }
         }
@@ -158,29 +163,29 @@ impl Session {
     }
 
     pub fn undo(&mut self) -> Option<String> {
-        let (title, before) = self.undo.pop()?;
-        let now = std::mem::replace(&mut self.project, before);
-        self.redo.push((title.clone(), now));
+        let (title, before, parts) = self.undo.pop()?;
+        let now = (std::mem::replace(&mut self.project, before), std::mem::replace(&mut self.editing, parts));
+        self.redo.push((title.clone(), now.0, now.1));
         self.dirty = true;
         self.edits += 1;
         Some(title)
     }
 
     pub fn redo(&mut self) -> Option<String> {
-        let (title, after) = self.redo.pop()?;
-        let now = std::mem::replace(&mut self.project, after);
-        self.undo.push((title.clone(), now));
+        let (title, after, parts) = self.redo.pop()?;
+        let now = (std::mem::replace(&mut self.project, after), std::mem::replace(&mut self.editing, parts));
+        self.undo.push((title.clone(), now.0, now.1));
         self.dirty = true;
         self.edits += 1;
         Some(title)
     }
 
     pub fn can_undo(&self) -> Option<&str> {
-        self.undo.last().map(|(t, _)| t.as_str())
+        self.undo.last().map(|(t, ..)| t.as_str())
     }
 
     pub fn can_redo(&self) -> Option<&str> {
-        self.redo.last().map(|(t, _)| t.as_str())
+        self.redo.last().map(|(t, ..)| t.as_str())
     }
 
     /// Titles of the changes that can be undone (oldest first) and redone (next first).

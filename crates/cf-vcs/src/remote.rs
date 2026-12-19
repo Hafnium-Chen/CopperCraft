@@ -164,7 +164,8 @@ impl Repo {
             args.extend(["-c", &email]);
         }
         let x = prefer.map(|p| format!("-X{p}"));
-        args.extend(["merge", "--no-edit"]);
+        let message = format!("Merge {REMOTE}/{branch}");
+        args.extend(["merge", "--no-edit", "-m", &message]);
         if let Some(x) = &x {
             args.push(x);
         }

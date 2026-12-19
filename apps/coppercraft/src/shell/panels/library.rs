@@ -32,7 +32,7 @@ fn trust(part: &cf_parts::Part) -> (&'static str, Color32, &'static str) {
     }))
 }
 
-fn symbol_extent(s: &sch::Symbol) -> GRect {
+pub(super) fn symbol_extent(s: &sch::Symbol) -> GRect {
     let mut r = GRect::new(Point::default(), Point::default());
     for pin in s.pins.iter().filter(|p| !p.hidden && p.part <= 1) {
         r.add(pin.at);
@@ -47,7 +47,7 @@ fn symbol_extent(s: &sch::Symbol) -> GRect {
     r.inflate(1_270_000)
 }
 
-fn footprint_extent(f: &pcb::Footprint) -> GRect {
+pub(super) fn footprint_extent(f: &pcb::Footprint) -> GRect {
     let mut r = GRect::new(Point::default(), Point::default());
     for i in &f.items {
         match &i.kind {
@@ -78,7 +78,7 @@ impl Shell {
             Tool::PlacePart { part, .. } => Some(part.clone()),
             _ => None,
         };
-        let found: Vec<cf_parts::Part> = self.session.library.search(&self.opts.search).into_iter().cloned().collect();
+        let found: Vec<cf_parts::Part> = self.session.library.search(&self.opts.search).cloned().collect();
         ui.weak(format!("{} of {} parts. Double-click or drag onto the sheet to place.", found.len(), self.session.library.parts.len()));
         if self.pn.lib_pick.as_ref().is_none_or(|id| !found.iter().any(|p| &p.id == id)) {
             self.pn.lib_pick = found.first().map(|p| p.id.clone());
@@ -158,6 +158,9 @@ impl Shell {
             }
             ui.end_row();
         });
+        if ui.button("Edit Part").on_hover_text("Open its symbol and footprint in the part editor (a built-in part opens as an unverified copy)").clicked() {
+            self.pe_open(serde_json::json!({"part": part.id}));
+        }
         ui.add_space(4.0);
         let w = ui.available_width();
         let size = vec2(((w - 8.0) / 2.0).max(60.0), 120.0);

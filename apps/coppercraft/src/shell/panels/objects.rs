@@ -39,7 +39,7 @@ const PROPS: &[(&str, &str)] = &[
 impl Shell {
     /// Properties of one free track, arc, via or pad, editable. False when the selection is not one.
     pub(in crate::shell) fn pn_object_props(&mut self, ui: &mut Ui) -> bool {
-        if self.pn_place_props(ui) {
+        if self.pe_props(ui) || self.pn_place_props(ui) {
             return true;
         }
         if self.tool != tools::Tool::Select {

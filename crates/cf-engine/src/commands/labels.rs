@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_LABEL_MOVE]
+    vec![&SCH_LABEL_MOVE, &SCH_LABELS_TIDY]
 }
 
 cmd!(SCH_LABEL_MOVE, "sch.label.move", "Move Designator", "Move a part's designator (or its comment text, with `which`: \"comment\") by dx, dy without moving the part (`unit`: which unit of a multi-unit part, from 1). `reset: true` puts the text back where it is placed by default.", edits: true,
@@ -38,6 +38,91 @@ cmd!(SCH_LABEL_MOVE, "sch.label.move", "Move Designator", "Move a part's designa
         }
         Err(Error::Refused(format!("no component {} on any sheet", a.designator)))
     });
+
+
+cmd!(SCH_LABELS_TIDY, "sch.labels.tidy", "Tidy Designators", "Move each part's designator and value text to the nearest spot that is clear of other text, part bodies and wires (the default spot first, then above, below and to the sides, nearest first). `sheet` limits it to one sheet and `designators` to some parts. Text that finds no clear spot is listed in `stuck` and left where it is; move the power port or wire in its way.", edits: true,
+    example: json!({"sheet": 0}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { sheet: Option<usize>, #[serde(default)] designators: Vec<String> }
+        let a: A = params("sch.labels.tidy", v)?;
+        for d in &a.designators {
+            if !s.project.sch_components().any(|(_, c)| &c.designator == d) {
+                return Err(Error::Refused(format!("no component {d} on any sheet")));
+            }
+        }
+        let (mut moved, mut stuck) = (vec![], vec![]);
+        for si in 0..s.project.sheets.len() {
+            if a.sheet.is_some_and(|x| x != si) {
+                continue;
+            }
+            let sheet = &mut s.project.sheets[si];
+            let only: Vec<cf_model::Id> = sheet.items.iter().filter(|i| matches!(&i.kind, sch::Kind::Component(c) if !a.designators.is_empty() && a.designators.contains(&c.designator))).map(|i| i.id).collect();
+            let all = a.designators.is_empty();
+            tidy_sheet(sheet, if all { None } else { Some(&only) }, true, &mut moved, &mut stuck);
+        }
+        Ok(json!({"moved": moved, "stuck": stuck}))
+    });
+
+/// Put the designator and value text of the chosen parts (all, with `None`) where nothing else is.
+/// With `reset`, every label starts from its default spot; without, a label that is already clear
+/// stays where a person put it. Parts go left to right, each avoiding the ones before it.
+pub(crate) fn tidy_sheet(sheet: &mut sch::Sheet, only: Option<&[cf_model::Id]>, reset: bool, moved: &mut Vec<serde_json::Value>, stuck: &mut Vec<serde_json::Value>) {
+    let mut order: Vec<usize> = (0..sheet.items.len()).filter(|&i| matches!(&sheet.items[i].kind, sch::Kind::Component(_)) && only.is_none_or(|o| o.contains(&sheet.items[i].id))).collect();
+    order.sort_by_key(|&i| match &sheet.items[i].kind { sch::Kind::Component(c) => (c.placement.at.x, -c.placement.at.y), _ => (0, 0) });
+    if reset {
+        for &i in &order {
+            if let sch::Kind::Component(c) = &mut sheet.items[i].kind {
+                c.params.retain(|p| !p.name.eq_ignore_ascii_case(DESIGNATOR_OFFSET) && !p.name.eq_ignore_ascii_case(COMMENT_OFFSET));
+            }
+        }
+    }
+    for &i in &order {
+        for (label, name) in [(1u8, DESIGNATOR_OFFSET), (2u8, COMMENT_OFFSET)] {
+            let step = 635_000;
+            let now = match &sheet.items[i].kind {
+                sch::Kind::Component(c) => sch::label_offset(c, name),
+                _ => continue,
+            };
+            let mut cands = vec![(now.x, now.y), (0, 0)];
+            for k in 1..=24i64 {
+                for (dx, dy) in [(0, k), (0, -k), (k * 4, 0), (-k * 4, 0), (k * 4, k), (-k * 4, k), (k * 4, -k), (-k * 4, -k)] {
+                    cands.push((dx * step, dy * step));
+                }
+            }
+            let id = sheet.items[i].id;
+            let mut best = None;
+            for (dx, dy) in cands {
+                if let sch::Kind::Component(c) = &mut sheet.items[i].kind {
+                    c.params.retain(|p| !p.name.eq_ignore_ascii_case(name));
+                    if (dx, dy) != (0, 0) {
+                        c.params.push(cf_model::Param { name: name.into(), value: format!("{dx},{dy}") });
+                    }
+                }
+                let texts = sch::sheet_texts(sheet);
+                let Some(t) = texts.iter().find(|t| t.item == id && t.label == label) else { break };
+                if sch::text_hits(sheet, &texts, t).is_empty() {
+                    best = Some((dx, dy));
+                    break;
+                }
+            }
+            let sch::Kind::Component(c) = &mut sheet.items[i].kind else { continue };
+            let what = format!("{} {}", sch::part_designator(c), if label == 1 { "designator" } else { "value" });
+            match best {
+                Some(o) if o != (now.x, now.y) => moved.push(json!(what)),
+                Some(_) => {}
+                None => {
+                    // Nowhere clear: back to where the label was.
+                    c.params.retain(|p| !p.name.eq_ignore_ascii_case(name));
+                    if (now.x, now.y) != (0, 0) {
+                        c.params.push(cf_model::Param { name: name.into(), value: format!("{},{}", now.x, now.y) });
+                    }
+                    stuck.push(json!(what));
+                }
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -70,5 +155,23 @@ mod tests {
         s.run("edit.delete", json!({"items": [{"in": "sheet", "sheet": 0, "id": s.project.sheets[0].items.iter().find(|i| matches!(&i.kind, cf_model::sch::Kind::Component(c) if c.designator == "U2" && c.part == 2)).unwrap().id.0}]})).unwrap();
         let v = s.run("sch.erc", json!({})).unwrap().to_string();
         assert!(v.contains("missing_unit") && v.contains("U2B"), "{v}");
+    }
+
+    #[test]
+    fn tidy_clears_overlapping_part_text_and_erc_warns_before() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        // R3 sits right under R1, so R1's value lands on R3's designator.
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "5.1k"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "800mil"], "designator": "R3", "value": "5.1k"})).unwrap();
+        let kinds = |s: &mut Session| s.run("sch.erc", json!({})).unwrap().to_string();
+        assert!(kinds(&mut s).contains("overlapping_text"), "{}", kinds(&mut s));
+        let r = s.run("sch.labels.tidy", json!({})).unwrap();
+        assert!(r["stuck"].as_array().unwrap().is_empty(), "{r}");
+        assert!(!kinds(&mut s).contains("overlapping_text"), "{}", kinds(&mut s));
+        // Idempotent: a second run moves nothing new and keeps the text clear.
+        s.run("sch.labels.tidy", json!({})).unwrap();
+        assert!(!kinds(&mut s).contains("overlapping_text"));
+        assert!(s.run("sch.labels.tidy", json!({"designators": ["R9"]})).is_err());
     }
 }

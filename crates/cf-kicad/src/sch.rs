@@ -41,6 +41,8 @@ fn sheet_points(s: &Sheet) -> Vec<Point> {
             Kind::SheetSymbol(ss) => v.extend([ss.at, Point { x: ss.at.x + ss.size.x, y: ss.at.y - ss.size.y }]),
             Kind::Text(t) => v.push(t.at),
             Kind::Shape(_) => {}
+            Kind::HarnessConnector(c) => v.extend([c.at, Point { x: c.at.x + c.size.x, y: c.at.y - c.size.y }]),
+            Kind::SignalHarness { points, .. } => v.extend(points),
         }
     }
     v
@@ -561,6 +563,8 @@ pub fn render_sheet(ctx: &mut Ctx, si: usize) -> Rendered {
             }
             Kind::Text(t) => body = body.child(text_node(t, &pt, Some(&seed))),
             Kind::Shape(s) => body = body.children(shape_nodes(s, &pt, Some(&seed))),
+            // KiCad has no signal harness; the entries' wires and labels already carry the nets.
+            Kind::HarnessConnector(_) | Kind::SignalHarness { .. } => {}
         }
     }
     let _ = justify_str;

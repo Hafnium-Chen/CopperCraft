@@ -47,7 +47,9 @@ impl Shell {
             .collect();
         let open: Vec<_> = all.iter().filter(|d| !self.pn.closed.contains(&d.3)).map(|d| (d.0.clone(), d.1, d.2)).collect();
         // The editor always has a document to show.
-        if open.is_empty() { all.into_iter().take(1).map(|d| (d.0, d.1, d.2)).collect() } else { open }
+        let mut docs = if open.is_empty() { all.into_iter().take(1).map(|d| (d.0, d.1, d.2)).collect() } else { open };
+        docs.extend(self.pe_docs());
+        docs
     }
 
     fn pn_doc_id(&self, kind: DocKind, i: usize) -> Option<u64> {

@@ -15,6 +15,8 @@ pub struct State {
     pub guide: bool,
     /// Storage Manager > Remote (shell/remote.rs).
     pub remote: super::remote::State,
+    /// The control channel agents attach to (shell/control.rs).
+    pub control: super::control::State,
     /// The recent list the Recent Projects menus were last built from.
     menu_built_from: Option<Vec<PathBuf>>,
 }
@@ -66,7 +68,7 @@ impl Shell {
     pub(super) fn file_command(&mut self, command: &str) -> bool {
         match command {
             "app.open" => {
-                let picked = rfd::FileDialog::new().add_filter("Coppercraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("Command script", &["json"]).pick_file();
+                let picked = rfd::FileDialog::new().add_filter("Coppercraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("Coppercraft part", &["ccpart"]).add_filter("Command script", &["json"]).pick_file();
                 if let Some(path) = picked {
                     self.guard(After::Open(path));
                 }
@@ -98,7 +100,7 @@ impl Shell {
                     self.guard(After::Open(path));
                 }
             }
-            _ => return false,
+            c => return self.vc_command(c),
         }
         true
     }

@@ -227,6 +227,14 @@ fn objects(s: &Session, item: Sel) -> Vec<(Sel, Map<String, Value>)> {
                         "Port"
                     }
                     sch::Kind::SheetSymbol(_) => "Sheet Symbol",
+                    sch::Kind::HarnessConnector(c) => {
+                        m.insert("text".into(), json!(c.type_name));
+                        "Harness Connector"
+                    }
+                    sch::Kind::SignalHarness { name, .. } => {
+                        m.insert("text".into(), json!(name));
+                        "Signal Harness"
+                    }
                     sch::Kind::NoErc { .. } => "No ERC",
                     sch::Kind::Text(t) => {
                         m.insert("text".into(), json!(t.text));
@@ -376,5 +384,26 @@ mod tests {
         s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
         let b = s.run("reports.bill_of_materials", json!({})).unwrap();
         assert!(b["rows"][0].as_array().unwrap().iter().any(|c| c == "4k7"), "{b}");
+    }
+
+    #[test]
+    fn a_multi_unit_part_is_one_bom_line_per_package() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        for i in 0..4 {
+            s.run("sch.place.part", json!({"sheet": 0, "part": "OPAMP-DUAL-SOIC8", "at": [format!("{}mil", 1000 + 1500 * i), "2000mil"]})).unwrap();
+        }
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        s.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        let b = s.run("reports.bill_of_materials", json!({"group": false})).unwrap();
+        let rows = b["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "four units are two packages: {b}");
+        assert!(rows.iter().all(|r| !r[0].as_str().unwrap().contains('A')), "no U1A in the BOM: {b}");
+        let g = s.run("reports.bill_of_materials", json!({})).unwrap();
+        assert_eq!(g["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(g["rows"][0][3], "2", "quantity counts packages: {g}");
+        let p = s.run("reports.pick_place", json!({"units": "mil"})).unwrap();
+        assert_eq!(p["rows"].as_array().unwrap().len(), 2, "one placement per package");
     }
 }

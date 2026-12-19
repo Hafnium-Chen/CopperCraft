@@ -114,6 +114,13 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                 stretched += 1;
             }
         }
+        // Part text follows the part and steps clear of anything it now sits on.
+        for sel in &items {
+            let Sel::Sheet { sheet, id } = *sel else { continue };
+            if let Some(sh) = s.project.sheets.get_mut(sheet) {
+                super::labels::tidy_sheet(sh, Some(&[Id(id)]), false, &mut vec![], &mut vec![]);
+            }
+        }
         Ok(json!({"moved": items.len(), "wires_stretched": stretched}))
     });
 

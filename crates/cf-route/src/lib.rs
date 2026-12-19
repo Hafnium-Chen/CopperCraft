@@ -9,12 +9,16 @@
 //! Units are integer nanometres, Y up.
 
 mod index;
+mod pair;
 mod search;
 mod shove;
+mod tune;
 #[cfg(test)]
 mod tests;
 
 pub use cf_drc::ItemRef;
+pub use pair::{Pair, PairEnd, PairOptions, PairRoute, PairRules, net_length, pair_end, pair_rules, pairs, route_pair};
+pub use tune::{TuneOptions, Tuned, tune_length};
 
 use cf_drc::Info;
 use cf_drc::world::Shape;

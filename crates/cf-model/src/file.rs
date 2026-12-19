@@ -86,6 +86,7 @@ enum ProjectLine {
     Param(Param),
     Variant(Variant),
     Library(LibraryPin),
+    HarnessType(crate::sch::HarnessType),
     Sheet(DocRef),
     Board(DocRef),
     Model(ModelRef),
@@ -325,6 +326,9 @@ fn render(project: &Project, prev: &Previous) -> Result<Rendered, Error> {
     for l in &project.libraries {
         head.line("library", l)?;
     }
+    for t in &project.harness_types {
+        head.line("harness_type", t)?;
+    }
     let mut files = BTreeMap::new();
     let (sheet_paths, board_paths) = doc_paths(project, prev);
     for (sheet, path) in project.sheets.iter().zip(sheet_paths) {
@@ -440,6 +444,7 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
             ProjectLine::Param(v) => p.params.push(v),
             ProjectLine::Variant(v) => p.variants.push(v),
             ProjectLine::Library(v) => p.libraries.push(v),
+            ProjectLine::HarnessType(v) => p.harness_types.push(v),
             ProjectLine::Sheet(r) => {
                 let sheet = parse_sheet(&read_text(read, dir, &r.path)?, &r.path)?;
                 check(&r.path, "sheet", sheet.id, r.id)?;

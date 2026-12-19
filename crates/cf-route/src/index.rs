@@ -117,21 +117,23 @@ pub(crate) struct Field<'a> {
     /// Board obstacles to look through (moved originals, things to be shoved).
     pub skip: &'a dyn Fn(&Ob) -> bool,
     pub walls: &'a [Wall],
+    /// Same-net copper to keep clear of anyway (a pair's other pads on its own nets).
+    pub own: Option<&'a dyn Fn(&Ob) -> bool>,
     clear: RefCell<HashMap<(u8, Option<usize>), Coord>>,
     hulls: RefCell<HashMap<Key, std::rc::Rc<Vec<Point>>>>,
 }
 
 impl<'a> Field<'a> {
     pub fn new(ix: &'a Index, layer: usize, width: Coord, info: &'a Info, net: Option<NetId>, skip: &'a dyn Fn(&Ob) -> bool, walls: &'a [Wall]) -> Field<'a> {
-        Field { ix, layer, width, info, net, skip, walls, clear: RefCell::default(), hulls: RefCell::default() }
+        Field { ix, layer, width, info, net, skip, walls, own: None, clear: RefCell::default(), hulls: RefCell::default() }
     }
 
     fn see(&self, o: &Ob) -> bool {
         // Same-net copper is ours to touch (net-less copper too when we have no net), the edge never is.
         if o.info.is_some() && o.net == self.net {
-            return false;
+            return self.own.is_some_and(|f| f(o));
         }
-        !(self.skip)(o)
+        !(self.skip)(o) || self.own.is_some_and(|f| f(o))
     }
 
     /// The clearance to keep from a key.

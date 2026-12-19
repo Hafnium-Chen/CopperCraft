@@ -68,17 +68,24 @@ fn lines(project: &Project, board: &Board, variant: Option<&str>, warnings: &mut
     out
 }
 
+/// A column as `Header=Source`: the header written to the file, and the field it is filled from
+/// (`JLCPCB Part #=LCSC`). A plain name is both.
+fn split_column(c: &str) -> (&str, &str) {
+    c.split_once('=').map_or((c.trim(), c.trim()), |(h, f)| (h.trim(), f.trim()))
+}
+
 fn cell(l: &[&Line], column: &str) -> String {
     let first = l[0];
     let p = |name: &str| param(&first.params, name).unwrap_or("").to_string();
     match column.to_ascii_lowercase().as_str() {
         "designator" => l.iter().map(|x| x.designator.as_str()).collect::<Vec<_>>().join(", "),
         "value" | "comment" => p("Value"),
-        "footprint" => first.footprint.clone(),
+        "footprint" | "package" => first.footprint.clone(),
+        "mpn" | "mfg part #" | "manufacturer part number" | "part number" => p("MPN"),
         "quantity" | "qty" => l.len().to_string(),
         "description" => first.description.clone(),
-        // JLCPCB's assembly BOM column; read from an `LCSC` (or `LCSC Part #`) parameter.
-        "lcsc part #" | "lcsc part" | "lcsc" | "jlcpcb part #" => if p("LCSC").is_empty() { p("LCSC Part #") } else { p("LCSC") },
+        // The LCSC distributor part number, read from an `LCSC` (or `LCSC Part #`) parameter.
+        "lcsc part #" | "lcsc part" | "lcsc" => if p("LCSC").is_empty() { p("LCSC Part #") } else { p("LCSC") },
         _ => p(column),
     }
 }
@@ -121,15 +128,19 @@ pub fn bom_table(project: &Project, board: &Board, variant: Option<&str>, s: &Bo
         if mpns.len() > 1 && !mpns.contains("") || mpns.len() > 2 {
             warnings.push(format!("{} share a value and footprint but have different MPNs", cell(g, "Designator")));
         }
-        if s.columns.iter().any(|c| c.to_ascii_lowercase().starts_with("lcsc")) && cell(g, "LCSC").is_empty() {
+        if s.columns.iter().any(|c| split_column(c).1.to_ascii_lowercase().starts_with("lcsc")) && cell(g, "LCSC").is_empty() {
             no_lcsc.push(cell(g, "Designator"));
         }
-        rows.push(s.columns.iter().map(|c| cell(g, c)).collect());
+        let n = rows.len() + 1;
+        rows.push(s.columns.iter().map(|c| match split_column(c).1.to_ascii_lowercase().as_str() {
+            "item #" | "item" | "line #" | "line#" | "#" => n.to_string(),
+            f => cell(g, f),
+        }).collect());
     }
     if !no_lcsc.is_empty() {
-        warnings.push(format!("no LCSC part number (JLCPCB will match by Comment and Footprint, or set an LCSC parameter): {}", no_lcsc.join("; ")));
+        warnings.push(format!("no LCSC part number (set an LCSC parameter, or the assembler matches by value and footprint): {}", no_lcsc.join("; ")));
     }
-    (s.columns.clone(), rows)
+    (s.columns.iter().map(|c| split_column(c).0.to_string()).collect(), rows)
 }
 
 pub(crate) fn pnp(project: &Project, board: &Board, variant: Option<&str>, s: &PnpSettings, warnings: &mut Vec<String>) -> String {
@@ -145,24 +156,25 @@ pub fn pnp_table(project: &Project, board: &Board, variant: Option<&str>, s: &Pn
         Units::Mm => to_mm(c),
         Units::Mil => to_mil(c),
     };
-    // Column names JLCPCB's and PCBWay's assembly upload recognise.
-    let columns = ["Designator", "Val", "Package", "Mid X", "Mid Y", "Rotation", "Layer"].map(String::from).to_vec();
+    let columns = if s.columns.is_empty() { PnpSettings::generic_columns() } else { s.columns.clone() };
     let mut rows = vec![];
     for l in &all {
         let Some(c) = board.components.iter().find(|c| c.designator == l.designator) else { continue };
         let rot = c.placement.rotation.rem_euclid(360.0);
         let rot = if rot.abs() < 1e-9 { 0.0 } else { rot };
-        rows.push(vec![
-            l.designator.clone(),
-            param(&l.params, "Value").unwrap_or("").to_string(),
-            l.footprint.clone(),
-            format!("{:.4}", unit(c.placement.at.x)),
-            format!("{:.4}", unit(c.placement.at.y)),
-            format!("{rot:.2}"),
-            if c.bottom() { "Bottom" } else { "Top" }.to_string(),
-        ]);
+        let p = |name: &str| param(&l.params, name).unwrap_or("").to_string();
+        rows.push(columns.iter().map(|col| match split_column(col).1.to_ascii_lowercase().as_str() {
+            "designator" | "ref" | "refdes" => l.designator.clone(),
+            "value" | "val" | "comment" => p("Value"),
+            "footprint" | "package" => l.footprint.clone(),
+            "x" | "mid x" | "posx" | "center-x(mm)" => format!("{:.4}", unit(c.placement.at.x)),
+            "y" | "mid y" | "posy" | "center-y(mm)" => format!("{:.4}", unit(c.placement.at.y)),
+            "rotation" | "rot" => format!("{rot:.2}"),
+            "side" | "layer" => if c.bottom() { "Bottom" } else { "Top" }.to_string(),
+            _ => p(split_column(col).1),
+        }).collect());
     }
-    (columns, rows)
+    (columns.iter().map(|c| split_column(c).0.to_string()).collect(), rows)
 }
 
 pub(crate) fn netlist(project: &Project, _s: &NetlistSettings, warnings: &mut Vec<String>) -> String {

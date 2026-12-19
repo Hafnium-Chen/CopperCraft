@@ -36,7 +36,8 @@ fn default_fab_runs_on_led_board() {
     let root = scratch("fab");
     let job = OutJob::default_fab(&p.name);
     let rep = run(&job, &p, 0, &root, None).unwrap();
-    assert_eq!(rep.outputs.len(), 7);
+    assert_eq!(rep.outputs.len(), 6);
+    assert!(job.to_text().to_ascii_lowercase().find("jlc").is_none(), "the default job names no fab");
 
     let zip_path = rep.outputs[0].path.clone();
     assert!(zip_path.extension().is_some_and(|e| e == "zip"));
@@ -62,15 +63,11 @@ fn default_fab_runs_on_led_board() {
     }
     assert!(bom.starts_with("Designator,Value,Footprint,Quantity,MPN,Manufacturer,Verified\n"));
 
-    let jlc_rep = &rep.outputs[5];
-    let jlc = std::fs::read_to_string(jlc_rep.path.join(&jlc_rep.files[0])).unwrap();
-    assert!(jlc_rep.files[0].ends_with("-BOM-JLCPCB.csv") && jlc.starts_with("Comment,Designator,Footprint,LCSC Part #\n"), "{jlc}");
-    assert_eq!(jlc.lines().count(), 5, "{jlc}");
-
-    let pnp_rep = &rep.outputs[6];
+    let pnp_rep = &rep.outputs[5];
     let pnp = std::fs::read_to_string(pnp_rep.path.join(&pnp_rep.files[0])).unwrap();
     let row = |d: &str| -> Vec<String> { pnp.lines().find(|l| l.starts_with(&format!("{d},"))).unwrap().split(',').map(String::from).collect() };
     assert_eq!(pnp.lines().count(), 5);
+    assert!(pnp.starts_with("Designator,Value,Footprint,X,Y,Rotation,Side\n"), "{pnp}");
     let check = |d: &str, x: f64, y: f64, rot: f64| {
         let r = row(d);
         let n = |i: usize| r[i].parse::<f64>().unwrap();
@@ -90,7 +87,7 @@ fn only_filters_and_placeholders_fail() {
     let root = scratch("only");
     let mut job = OutJob::default_fab(&p.name);
     let rep = run(&job, &p, 0, &root, Some("Assembly")).unwrap();
-    assert_eq!(rep.outputs.len(), 3);
+    assert_eq!(rep.outputs.len(), 2);
     assert!(!root.join("Fab").exists());
     job.containers[1].outputs.push(Output::new("PDF", Kind::SchematicPdf));
     assert!(matches!(run(&job, &p, 0, &root, Some("Assembly")), Err(Error::Soon(k)) if k == "schematic_pdf"));
@@ -108,7 +105,7 @@ fn gerber_layer_filter_and_mil_units() {
         name: "A".into(),
         folder: "a".into(),
         zip: false,
-        outputs: vec![Output::new("G", Kind::Gerber(g)), Output::new("P", Kind::PickAndPlace(PnpSettings { units: Units::Mil, file: "pnp.csv".into() }))],
+        outputs: vec![Output::new("G", Kind::Gerber(g)), Output::new("P", Kind::PickAndPlace(PnpSettings { units: Units::Mil, file: "pnp.csv".into(), ..Default::default() }))],
         extra: Default::default(),
     });
     let rep = run(&job, &p, 0, &root, None).unwrap();
@@ -164,4 +161,26 @@ fn altium_import_maps_types() {
     assert!(warnings.iter().any(|w| w.contains("Test Point Report")));
     // The imported job survives a save and load.
     assert_eq!(OutJob::parse(&job.to_text()).unwrap(), job);
+}
+
+#[test]
+fn fab_templates_parse_and_run() {
+    let p = led_project();
+    for (name, text, bom, pnp) in [
+        ("jlc", include_str!("../../../templates/outjobs/JLCPCB.ccoutjob"), "Comment,Designator,Footprint,JLCPCB Part #\n", "Designator,Mid X,Mid Y,Layer,Rotation\n"),
+        ("pcbway", include_str!("../../../templates/outjobs/PCBWay.ccoutjob"), "Item #,Designator,Qty,Manufacturer,Mfg Part #,Description / Value,Package/Footprint\n", "Designator,Footprint,Mid X,Mid Y,Layer,Rotation,Comment\n"),
+    ] {
+        let job = OutJob::parse(text).unwrap();
+        assert_eq!(job.to_text(), text, "{name} is in canonical form");
+        let root = scratch(name);
+        let rep = run(&job, &p, 0, &root, None).unwrap();
+        let read = |o: &crate::OutputReport| std::fs::read_to_string(o.path.join(&o.files[0])).unwrap();
+        let b = read(&rep.outputs[4]);
+        let c = read(&rep.outputs[5]);
+        assert!(b.starts_with(bom) && b.lines().count() == 5, "{name}: {b}");
+        assert!(c.starts_with(pnp) && c.lines().count() == 5, "{name}: {c}");
+        assert!(c.contains("R1,"), "{c}");
+        assert!(name != "pcbway" || b.lines().nth(2).unwrap().starts_with("2,"), "Item # numbers the lines: {b}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

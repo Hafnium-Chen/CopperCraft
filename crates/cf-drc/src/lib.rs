@@ -704,7 +704,7 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
                 let (d, at) = distance(&o.geo, e);
-                if d < limit as f64 && best.is_none_or(|(bd, _)| d < bd) {
+                if d + SLACK < limit as f64 && best.is_none_or(|(bd, _)| d < bd) {
                     best = Some((d, at));
                 }
             }

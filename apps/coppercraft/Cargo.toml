@@ -22,6 +22,8 @@ cf-drc = { path = "../../crates/cf-drc" }
 cf-route = { path = "../../crates/cf-route" }
 cf-outjob = { path = "../../crates/cf-outjob" }
 cf-vcs = { path = "../../crates/cf-vcs" }
+cf-mcp = { path = "../../crates/cf-mcp" }
+solidcraft-control.workspace = true
 serde_json.workspace = true
 rfd = "0.15"
 earcutr = "0.4"
@@ -32,3 +34,6 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # glue out of this crate.
 [target.'cfg(target_os = "macos")'.dependencies]
 fmv-macos-events = "0.2"
+
+[dev-dependencies]
+solidcraft-mcp-server = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }

@@ -12,12 +12,14 @@ mod part_wizard;
 mod recovery;
 mod compare;
 mod file_menu;
+mod control;
 mod guide;
 mod remote;
 mod rules_editor;
 mod sch_tools;
 mod soon;
 mod boardtools;
+mod pair_tools;
 mod checks;
 mod eco;
 mod live_route;
@@ -253,6 +255,12 @@ impl Shell {
 
     /// Open a .ccprj (or a lone .ccsch or .ccpcb), or run a .json command script into a new project.
     fn open(&mut self, path: &std::path::Path) {
+        if path.extension().is_some_and(|e| e == "ccpart") {
+            if self.docs.is_empty() {
+                self.new_project();
+            }
+            return self.pe_open(json!({"path": path}));
+        }
         let result = if path.extension().is_some_and(|e| e == "json") {
             std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).map_err(|e| e.to_string())).and_then(|script| {
                 let mut s = Session::default();
@@ -328,7 +336,7 @@ impl Shell {
             }
             return;
         }
-        if self.file_command(command) {
+        if self.pe_command(command) || self.file_command(command) {
             return;
         }
         if self.tool_key(command) || self.clip_command(command) {
@@ -359,7 +367,7 @@ impl Shell {
             "app.preferences" => return self.prefs_show(),
             "help.about" => return crate::splash::request_about(),
             "app.open" | "app.open_project" => {
-                if let Some(path) = rfd::FileDialog::new().add_filter("Coppercraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("Command script", &["json"]).pick_file() {
+                if let Some(path) = rfd::FileDialog::new().add_filter("Coppercraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("Coppercraft part", &["ccpart"]).add_filter("Command script", &["json"]).pick_file() {
                     self.open(&path);
                 }
                 return;
@@ -375,8 +383,16 @@ impl Shell {
                 return;
             }
             "pcb.drc.run" | "reports.design_rule_check" if self.kind() == DocKind::Pcb => return self.run_drc(board),
+            "sch.tools.erc" | "project.compile_pcb_project" => return self.run_erc(),
             "design.make_part" => return self.open_part_wizard(),
             "pcb.rules" if self.kind() == DocKind::Pcb => return self.open_rules_editor(board),
+            // File > New > Output Job from Template, Design > Import Rules from Template.
+            c if c.starts_with("template.") => {
+                if let Some((kind, name)) = c["template.".len()..].split_once('.') {
+                    self.engine("project.add_template", json!({"kind": kind, "name": name, "board": board}));
+                }
+                return;
+            }
             "app.fabrication_outputs.gerber_files" | "app.fabrication_outputs.gerber_x2_files" | "app.fabrication_outputs.nc_drill_files" => return self.fab_outputs(board),
             "app.export.gerber_files" | "pcb.fabrication.gerber_files" => {
                 if let Some(dir) = rfd::FileDialog::new().set_title("Folder for Gerber and drill files").pick_folder() {
@@ -569,6 +585,9 @@ impl Shell {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
+        if self.pe_canvas(ui) {
+            return;
+        }
         let kind = self.kind();
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let Some(doc) = self.docs.get_mut(self.active) else { return };
@@ -846,6 +865,7 @@ impl eframe::App for Shell {
             }
         }
         self.dev_frame(&ctx);
+        self.control_frame(&ctx);
         if !self.home.active {
             self.handle_keys(&ctx);
         }

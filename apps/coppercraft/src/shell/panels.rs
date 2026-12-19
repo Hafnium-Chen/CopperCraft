@@ -8,6 +8,8 @@ mod files;
 mod library;
 pub(super) use library::PartDrag;
 mod objects;
+mod partedit;
+pub(super) use partedit::PART_DOC;
 mod project;
 mod tables;
 
@@ -93,6 +95,8 @@ pub struct State {
     lib_pick: Option<String>,
     /// The part being placed and the value it is placed with.
     place_value: (String, String),
+    /// The symbol and footprint editor.
+    pe: partedit::PeState,
 }
 
 type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), cf_model::file::DocNames);

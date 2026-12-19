@@ -17,8 +17,10 @@ const HELP: &str = "coppercraft-cli <command>
         import an Altium design and write it as a .ccprj project in <out-dir>
   merge-driver <base> <ours> <theirs>
         git's merge driver for .ccprj/.ccsch/.ccpcb: merges objects by id, writes <ours>
-  mcp [--project <project>] [--core]
-        serve MCP over stdio for agents (--core lists only the five core tools)
+  mcp [--project <project>] [--core] [--attach [--port <port>]]
+        serve MCP over stdio for agents (--core lists only the five core tools). Without a
+        window by default; --attach drives the open Coppercraft window instead, so you watch
+        each command land and can undo it there (--port picks the window, default the last one)
 
 A <project> is a .ccprj (its .ccsch/.ccpcb documents sit beside it); --save also takes a
 folder. --open also reads a lone .ccsch/.ccpcb.
@@ -143,7 +145,18 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         }
         "mcp" => {
             let project = flag(&mut args, "--project").map(PathBuf::from);
-            cf_mcp::serve_stdio(project.as_deref(), args.iter().any(|a| a == "--core"))
+            let core = args.iter().any(|a| a == "--core");
+            if args.iter().any(|a| a == "--attach") {
+                if project.is_some() {
+                    return Err("--attach drives the project open in the window; open it there (File > Open) instead of --project".into());
+                }
+                let port = match flag(&mut args, "--port") {
+                    Some(p) => Some(p.parse::<u16>().map_err(|_| format!("--port takes a port number like 27879, not `{p}`"))?),
+                    None => None,
+                };
+                return cf_mcp::serve_stdio_attached(port, core);
+            }
+            cf_mcp::serve_stdio(project.as_deref(), core)
         }
         "help" | "--help" | "-h" => {
             print!("{HELP}");

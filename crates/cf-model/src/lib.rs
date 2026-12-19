@@ -76,6 +76,9 @@ pub struct Project {
     pub variants: Vec<Variant>,
     #[serde(default)]
     pub libraries: Vec<LibraryPin>,
+    /// Signal harness types (SPI, I2C...) schematic harness connectors can carry.
+    #[serde(default)]
+    pub harness_types: Vec<sch::HarnessType>,
     #[serde(default)]
     pub models: Vec<Model>,
     /// The next unused [`Id`].

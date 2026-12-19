@@ -219,6 +219,8 @@ fn sch_object(k: &sch::Kind) -> &'static str {
         NoErc { .. } => "no_erc",
         Text(_) => "text",
         Shape(_) => "shape",
+        HarnessConnector(_) => "harness_connector",
+        SignalHarness { .. } => "signal_harness",
     }
 }
 
@@ -236,6 +238,8 @@ fn sch_label(k: &sch::Kind) -> String {
         NoErc { at: p } => format!("no-ERC marker at {}", at(*p)),
         Text(t) => format!("text \"{}\"", t.text),
         Shape(_) => "shape".into(),
+        HarnessConnector(c) => format!("harness connector {}", c.type_name),
+        SignalHarness { name, points } => if name.is_empty() { format!("signal harness from {}", points.first().map(|p| at(*p)).unwrap_or_default()) } else { format!("signal harness {name}") },
     }
 }
 

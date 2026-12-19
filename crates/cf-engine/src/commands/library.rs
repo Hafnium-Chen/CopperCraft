@@ -337,11 +337,11 @@ mod tests {
             let pins = net["pins"].as_array().unwrap();
             assert!(!(pins.iter().any(|p| p["pin"] == "2") && pins.iter().any(|p| p["pin"] == "4")) && !(pins.iter().any(|p| p["pin"] == "3") && pins.iter().any(|p| p["pin"] == "4")), "shorted: {net}");
         }
-        // A hand-drawn wire straight over pin 4's end (not stopping at it) is an ERC error.
+        // A hand-drawn wire straight over pin 3's end (not stopping at it) does not connect it, and ERC warns.
         let h = at("3");
         s.run("sch.place.wire", json!({"sheet": 0, "points": [[h.0, h.1 - 1_000_000], [h.0, h.1 + 1_000_000]]})).unwrap();
         let erc = s.run("sch.erc", json!({})).unwrap();
-        assert!(erc["violations"].as_array().unwrap().iter().any(|v| v["kind"] == "wire_over_pin" && v["message"].as_str().unwrap().contains("U1.3")), "{erc}");
+        assert!(erc["violations"].as_array().unwrap().iter().any(|v| v["kind"] == "wire_through_pin" && v["severity"] == "warning" && v["message"].as_str().unwrap().contains("U1.3")), "{erc}");
         // Nothing clean to do: refuse with a hint.
         let e = s.run("sch.connect", json!({"from": "U1.1", "to": "U1.1"})).unwrap_err().to_string();
         assert!(e.contains("same point"), "{e}");

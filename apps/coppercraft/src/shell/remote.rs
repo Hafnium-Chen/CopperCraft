@@ -15,20 +15,53 @@ pub struct State {
     typed: String,
     /// The last pull that stopped on conflicts: (file, objects).
     conflicts: Vec<(String, Vec<String>)>,
+    /// A button pressed by the screenshot hook (`remote:push`, `remote:pull`, `remote:ours`, `remote:theirs`).
+    pub press: Option<String>,
+    /// Put the cursor in the address field next frame (Project > Version Control > Set Remote).
+    focus: bool,
 }
 
 impl Shell {
+    /// Project > Version Control: each item opens Storage Manager, where the revision box, the
+    /// history and the Remote row live; Push and Pull also press their buttons.
+    pub(super) fn vc_command(&mut self, command: &str) -> bool {
+        let Some(item) = command.strip_prefix("project.version_control.") else { return false };
+        if !matches!(item, "commit" | "show_history" | "push" | "pull" | "set_remote") {
+            return false;
+        }
+        self.show_panel("view.panel.storage_manager");
+        if self.session.path.is_none() {
+            self.messages.push("save the project first (File > Save): revisions and the remote belong to its folder".into());
+            return true;
+        }
+        match item {
+            "push" | "pull" => self.fm.remote.press = Some(item.into()),
+            "set_remote" => self.fm.remote.focus = true,
+            _ => {}
+        }
+        true
+    }
+
     /// The Remote row of Storage Manager. True after a push or pull, so the panel rereads history.
     pub(super) fn remote_row(&mut self, ui: &mut egui::Ui, dir: &Path) -> bool {
         if self.fm.remote.dir.as_deref() != Some(dir) {
             let url = self.session.run("vcs.remote.set", json!({})).ok().and_then(|v| v["url"].as_str().map(String::from)).unwrap_or_default();
-            self.fm.remote = State { dir: Some(dir.to_path_buf()), typed: url.clone(), url, conflicts: vec![] };
+            let (press, focus) = (self.fm.remote.press.take(), self.fm.remote.focus);
+            self.fm.remote = State { dir: Some(dir.to_path_buf()), typed: url.clone(), url, conflicts: vec![], press, focus };
         }
-        let mut act: Option<(&str, Value)> = None;
+        let mut act: Option<(&str, Value)> = match self.fm.remote.press.take().as_deref() {
+            Some("push") => Some(("vcs.push", json!({}))),
+            Some("pull") => Some(("vcs.pull", json!({}))),
+            Some(p @ ("ours" | "theirs")) => Some(("vcs.pull", json!({"prefer": p}))),
+            _ => None,
+        };
         ui.horizontal(|ui| {
             ui.label("Remote");
             let st = &mut self.fm.remote;
             let r = ui.add(egui::TextEdit::singleline(&mut st.typed).hint_text("git@server:team/board.git, https://... or a folder").desired_width(260.0));
+            if std::mem::take(&mut st.focus) {
+                r.request_focus();
+            }
             let changed = st.typed.trim() != st.url;
             if changed && (ui.small_button("Set").on_hover_text("Use this address for Push and Pull (empty removes it)").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))) {
                 act = Some(("vcs.remote.set", json!({"url": st.typed.trim()})));

@@ -99,6 +99,14 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
         }
     }
 
+    // Text on top of other text, a part body or a wire.
+    for (si, sheet) in p.sheets.iter().enumerate() {
+        for (t, hit) in sch::text_overlaps(sheet) {
+            let fix = if t.label != 0 { "sch.labels.tidy {} moves part text to a clear spot, or sch.label.move one by hand" } else { "move the text, port or wire so they no longer cross" };
+            out.push(ErcViolation { kind: "overlapping_text", severity: "warning", message: format!("{} overlaps {hit}", t.what), fix: fix.into(), at: Some(t.rect.centre()), items: vec![SchRef { sheet: si, id: t.item.0, pin: None }] });
+        }
+    }
+
     // Pins on no net, and nets with one pin.
     for ((d, n), pi) in &pins {
         if d.ends_with('?') || waived(pi) || netlist.net_of(d, n).is_some() {
@@ -133,17 +141,28 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
             out.push(ErcViolation { kind: "output_conflict", severity: "error", message: format!("net {}: {} outputs drive each other", net.name, outputs.len()), fix: "only one output per net: split the net or use open-collector pins".into(), at: None, items: outputs });
         }
     }
-    // A wire passing over a pin end it does not stop at joins that pin to its net by accident.
+    // A wire passing over a pin end it does not stop at leaves that pin unconnected (a pin joins
+    // a wire only at the wire's ends, corners or a junction), which looks connected but is not.
     for (si, sheet) in p.sheets.iter().enumerate() {
         for item in &sheet.items {
             let sch::Kind::Wire { points } = &item.kind else { continue };
             for ((d, n), pi) in pins.iter().filter(|(_, pi)| pi.sheet == si) {
                 let hit = points.windows(2).any(|w| distance_to_segment(pi.at, w[0], w[1]) < 1.0) && !points.iter().any(|v| v.distance(pi.at) < 1.0);
                 if hit {
-                    out.push(ErcViolation { kind: "wire_over_pin", severity: "error", message: format!("a wire runs over the end of {d}.{n} ({}) without stopping at it, which joins {d}.{n} to that wire's net", pi.name), fix: "re-route the wire around the pin (sch.connect detours on its own), or delete it and wire to the pin from its own end".into(), at: Some(pi.at), items: vec![SchRef { sheet: si, id: item.id.0, pin: None }, pref(d, n, pi)] });
+                    out.push(ErcViolation { kind: "wire_through_pin", severity: "warning", message: format!("a wire runs over the end of {d}.{n} ({}) without stopping at it, so {d}.{n} is not connected to it", pi.name), fix: format!("to connect {d}.{n}, end the wire on it or place a junction there (sch.place.manual_junction); otherwise route the wire clear of the pin (sch.connect detours on its own)"), at: Some(pi.at), items: vec![SchRef { sheet: si, id: item.id.0, pin: None }, pref(d, n, pi)] });
                 }
             }
         }
+    }
+    // Signal harnesses: entries nobody answers, mixed types, loose ends.
+    for i in cf_connect::harness::analyse(p, cf_connect::hierarchical(p)).issues {
+        use cf_connect::harness::IssueKind::*;
+        let (kind, fix) = match i.kind {
+            UnmatchedEntry => ("harness_entry_unmatched", "add the same entry to the other harness connector (sch.place.harness_entry), or delete this one"),
+            TypeMismatch => ("harness_type_mismatch", "use one harness type on every connector of the harness (sch.set_property {\"name\": \"type\"}), and keep entries to the type's signals (sch.harness.type)"),
+            Dangling => ("harness_dangling", "draw the signal harness between two harness connectors (sch.place.signal_harness), ending on the middle of each connector's exit edge"),
+        };
+        out.push(ErcViolation { kind, severity: "warning", message: i.message, fix: fix.into(), at: Some(i.at), items: vec![SchRef { sheet: i.sheet, id: i.id.0, pin: None }] });
     }
     for w in &netlist.warnings {
         let short = w.starts_with("net ") && w.contains(" also named ");
@@ -257,7 +276,7 @@ fn check(name: &'static str, blocking: bool, details: Vec<Value>, fix: &str) -> 
     Check { name, ok: details.is_empty(), blocking, count: details.len(), details: details.into_iter().take(50).collect(), fix: if fix.is_empty() { String::new() } else { fix.into() } }
 }
 
-cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, board out of step with the schematic, parts off the board and copper in keepouts. `ready` is true when every blocking check passes; each failing check says how to fix it.", edits: false,
+cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, board out of step with the schematic, parts off the board, copper in keepouts, and differential pair lengths against the MatchedLengths rule (`diff_pairs` lists each routed pair's lengths). `ready` is true when every blocking check passes; each failing check says how to fix it.", edits: false,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -312,6 +331,23 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         checks.push(check("board_matches_schematic", true, mismatch, "pcb.update_from_schematic {}"));
         checks.push(check("parts_on_board", true, off_board(b).into_iter().map(|d| json!(format!("{d} has pads outside the board outline"))).collect(), "pcb.component.place each listed part inside the outline"));
         checks.push(check("keepouts", true, keepouts.iter().map(|x| json!(x.message)).collect(), "move the copper out of the keepout, or delete the keepout"));
+        // Differential pairs: each routed pair's two lengths against its MatchedLengths tolerance.
+        let mut pairs = vec![];
+        let mut unmatched = vec![];
+        for pr in cf_route::pairs(b) {
+            let (lp, ln) = (cf_route::net_length(b, pr.pos), cf_route::net_length(b, pr.neg));
+            if lp == 0 || ln == 0 {
+                continue;
+            }
+            let (np, nn) = (b.net_name(pr.pos).unwrap_or("?"), b.net_name(pr.neg).unwrap_or("?"));
+            let tol = cf_route::pair_rules(b, &pr, None).tolerance;
+            let mismatch = (lp - ln).abs();
+            if let Some(t) = tol.filter(|t| mismatch > *t) {
+                unmatched.push(json!(format!("{np} is {:.3}mm and {nn} is {:.3}mm: {:.3}mm apart, more than the {:.3}mm MatchedLengths tolerance", to_mm(lp), to_mm(ln), to_mm(mismatch), to_mm(t))));
+            }
+            pairs.push(json!({"pair": pr.name, "nets": [np, nn], "lengths": [lp, ln], "mismatch": mismatch, "tolerance": tol, "matched": tol.map(|t| mismatch <= t)}));
+        }
+        checks.push(check("matched_lengths", true, unmatched, "lengthen the shorter track of each pair (route it with a small detour), or route the pair again with pcb.route.diff_pair so both run side by side"));
 
         // Advice that does not block.
         checks.push(check("erc_warnings", false, warns.iter().map(|x| json!(x.message)).collect(), ""));
@@ -337,10 +373,10 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
             checks.push(check("empty", false, vec![json!("the board has no components")], "pcb.update_from_schematic {}"));
         }
 
-        // Against the fab picked with pcb.fab.preset, if any.
-        let fab = super::fab::capability(b);
+        // Against the rules in force, when they came from a fab rules template.
+        let fab = super::templates::capability(b);
         if let Some((_, fails)) = &fab {
-            checks.push(check("fab", true, fails.clone(), "fix each item, or pick another fab with pcb.fab.preset"));
+            checks.push(check("fab", true, fails.clone(), "fix each item, or import another fab's rules with project.add_template"));
         }
         let ready = checks.iter().all(|c| c.ok || !c.blocking);
         let failing: Vec<&str> = checks.iter().filter(|c| !c.ok && c.blocking).map(|c| c.name).collect();
@@ -348,7 +384,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
             let r: cf_model::geom::Rect = b.outline.iter().flat_map(|e| match e { pcb::Edge::Line { a, b } => vec![*a, *b], pcb::Edge::Arc { arc } => { let r = arc.bbox(); vec![r.min, r.max] } }).collect();
             json!({"width_mm": to_mm(r.width()), "height_mm": to_mm(r.height())})
         };
-        Ok(json!({"ready": ready, "failing": failing, "board": {"name": b.name, "size": size, "components": b.components.len(), "copper_layers": b.stack.copper_count()}, "fab": fab.map(|(v, _)| v), "checks": checks}))
+        Ok(json!({"ready": ready, "failing": failing, "board": {"name": b.name, "size": size, "components": b.components.len(), "copper_layers": b.stack.copper_count()}, "fab": fab.map(|(v, _)| v), "diff_pairs": pairs, "checks": checks}))
     });
 
 #[cfg(test)]
@@ -411,22 +447,29 @@ mod tests {
     #[test]
     fn usb_led_board_example_is_ready() {
         let script: serde_json::Value = serde_json::from_str(include_str!("../../../../examples/usb_led_board.json")).unwrap();
-        let steps: Vec<serde_json::Value> = script.as_array().unwrap().iter().filter(|c| c["command"] != "outjob.run").cloned().collect();
+        // The script saves into the working folder; here it saves into a scratch folder instead.
+        let dir = std::env::temp_dir().join(format!("cf-usb-led-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut steps: Vec<serde_json::Value> = script.as_array().unwrap().clone();
+        for c in steps.iter_mut().filter(|c| c["command"] == "project.save") {
+            c["params"]["path"] = json!(dir.join("usb_led_board.ccprj"));
+        }
+        let at = steps.iter().position(|c| c["command"] == "project.save").unwrap();
         let mut s = Session::default();
-        s.run_script(&serde_json::Value::Array(steps)).unwrap();
+        s.run_script(&serde_json::Value::Array(steps[..at].to_vec())).unwrap();
         let r = s.run("design.check", json!({"board": 0})).unwrap();
         assert_eq!(r["ready"], true, "{r:#}");
-        assert_eq!(r["fab"], "manufacturable at JLCPCB (JLCPCB 2-layer, standard)", "{r:#}");
+        assert_eq!(r["fab"], "meets the JLCPCB 2-layer rules (https://jlcpcb.com/capabilities/pcb-capabilities checked 2026-12-20)", "{r:#}");
         let crowded = r["checks"].as_array().unwrap().iter().find(|c| c["name"] == "designators").unwrap();
         assert_eq!(crowded["count"], 0, "{crowded}");
-        let dir = std::env::temp_dir().join(format!("cf-usb-led-{}", std::process::id()));
-        s.run("outjob.run", json!({"board": 0, "dir": dir.to_string_lossy()})).unwrap();
-        let files: Vec<std::path::PathBuf> = walk(&dir);
-        let bom = std::fs::read_to_string(files.iter().find(|f| f.to_string_lossy().ends_with("BOM.csv")).unwrap()).unwrap();
-        assert!(bom.contains("\"R1, R2\",5.1k,R_0603_1608Metric,2,RC0603FR-075K1L,Yageo"), "{bom}");
-        assert!(bom.contains("AP2112K-3.3TRG1"), "{bom}");
-        let jlc = std::fs::read_to_string(files.iter().find(|f| f.to_string_lossy().ends_with("BOM-JLCPCB.csv")).unwrap()).unwrap();
-        assert!(jlc.starts_with("Comment,Designator,Footprint,LCSC Part #"), "{jlc}");
+        s.run_script(&serde_json::Value::Array(steps[at..].to_vec())).unwrap();
+        let files: Vec<std::path::PathBuf> = walk(&dir.join("Project Outputs"));
+        let bom = std::fs::read_to_string(files.iter().find(|f| f.to_string_lossy().ends_with("BOM-JLCPCB.csv")).unwrap()).unwrap();
+        assert!(bom.starts_with("Comment,Designator,Footprint,JLCPCB Part #\n"), "{bom}");
+        assert!(bom.contains("5.1k,\"R1, R2\",R_0603_1608Metric,"), "{bom}");
+        assert!(bom.contains("\n3.3V,U1,SOT-23-5,\n"), "{bom}");
+        let cpl = std::fs::read_to_string(files.iter().find(|f| f.to_string_lossy().ends_with("CPL-JLCPCB.csv")).unwrap()).unwrap();
+        assert!(cpl.starts_with("Designator,Mid X,Mid Y,Layer,Rotation\n"), "{cpl}");
         let zip = files.iter().find(|f| f.extension().is_some_and(|e| e == "zip")).unwrap();
         fab_zip_is_sound(&std::fs::read(zip).unwrap());
         std::fs::remove_dir_all(&dir).ok();

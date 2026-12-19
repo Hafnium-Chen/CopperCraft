@@ -61,7 +61,7 @@ mod altium;
 mod board;
 mod check;
 mod design;
-mod fab;
+mod templates;
 mod designators;
 mod docs;
 mod drag;
@@ -71,6 +71,7 @@ mod labels;
 pub mod library;
 mod net;
 mod objects;
+pub mod part;
 mod side;
 mod place;
 mod pour;
@@ -80,6 +81,7 @@ mod save_as;
 mod pcb_route;
 mod sch_route;
 mod rules;
+mod harness;
 mod sheets;
 mod stackup;
 mod vcs;
@@ -94,7 +96,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(docs::all());
     v.extend(board::all());
     v.extend(check::all());
-    v.extend(fab::all());
+    v.extend(templates::all());
     v.extend(designators::all());
     v.extend(drag::all());
     v.extend(edit2::all());
@@ -104,6 +106,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(place::all());
     v.extend(net::all());
     v.extend(objects::all());
+    v.extend(part::all());
     v.extend(side::all());
     v.extend(rules::all());
     v.extend(pcb_route::all());
@@ -113,6 +116,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(history::all());
     v.extend(save_as::all());
     v.extend(sheets::all());
+    v.extend(harness::all());
     v.extend(stackup::all());
     v
 }
@@ -312,6 +316,8 @@ fn anchor(s: &Session, sel: Sel) -> Option<Point> {
             sch::Kind::Junction { at } | sch::Kind::NoErc { at } => *at,
             sch::Kind::BusEntry { a, .. } => *a,
             sch::Kind::SheetSymbol(x) => x.at,
+            sch::Kind::HarnessConnector(x) => x.at,
+            sch::Kind::SignalHarness { points, .. } => points[0],
             sch::Kind::Text(t) => t.at,
             sch::Kind::Shape(_) => Point::ZERO,
         }),
@@ -350,6 +356,8 @@ fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, turn: f64) -
                 sch::Kind::PowerPort(p) => (p.at, p.angle) = (f(p.at), (p.angle + turn).rem_euclid(360.0)),
                 sch::Kind::Port(p) => p.at = f(p.at),
                 sch::Kind::SheetSymbol(x) => x.at = f(x.at),
+                sch::Kind::HarnessConnector(x) => x.at = f(x.at),
+                sch::Kind::SignalHarness { points, .. } => points.iter_mut().for_each(|p| *p = f(*p)),
                 sch::Kind::Text(t) => (t.at, t.angle) = (f(t.at), (t.angle + turn).rem_euclid(360.0)),
                 sch::Kind::Shape(_) => return Err(Error::Soon("Moving drawing shapes".into())),
             }
@@ -357,6 +365,9 @@ fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, turn: f64) -
         Sel::Board { board, id } => {
             let b = board_mut(s, board)?;
             if let Some(c) = b.components.iter_mut().find(|c| c.id == Id(id)) {
+                if c.locked {
+                    return Err(Error::Refused(format!("{0} is locked; unlock it first with pcb.unlock {{\"designators\": [\"{0}\"]}}", c.designator)));
+                }
                 c.origin = None;
                 c.placement.at = f(c.placement.at);
                 spin(&mut c.placement.rotation);

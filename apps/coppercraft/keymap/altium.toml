@@ -400,7 +400,7 @@ context = "pcb"
 
 [[bind]]
 keys = "P,I"
-command = "pcb.route.interactive_differential_pair_routing"
+command = "pcb.route.diff_pair"
 context = "pcb"
 
 [[bind]]

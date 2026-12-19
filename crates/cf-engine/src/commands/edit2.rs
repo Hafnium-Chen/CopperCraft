@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&EDIT_COPY, &EDIT_PASTE, &EDIT_DUPLICATE, &EDIT_ALIGN, &EDIT_MIRROR, &PCB_SELECT_CONNECTED]
+    vec![&EDIT_COPY, &EDIT_PASTE, &EDIT_DUPLICATE, &EDIT_ALIGN, &EDIT_MIRROR, &PCB_SELECT_CONNECTED, &PCB_LOCK, &PCB_UNLOCK, &PCB_ARRANGE_RECTANGLE]
 }
 
 /// Copied objects. `at` is the middle of the copy: paste puts that point where you ask.
@@ -172,6 +172,10 @@ fn extent(s: &Session, sel: Sel) -> Option<Rect> {
         }
         Sel::Board { board, id } => {
             let b = s.project.boards.get(board)?;
+            if let Some(c) = b.components.iter().find(|c| c.id == Id(id)) {
+                let r: Rect = c.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(Rect::new(c.placement.apply(p.at), c.placement.apply(p.at)).inflate(p.size.x.max(p.size.y) / 2)) } else { None }).fold(Rect::EMPTY, |a, r| a.union(r));
+                return Some(if r.is_empty() { Rect::new(at, at) } else { r });
+            }
             let Some(item) = b.items.iter().find(|i| i.id == Id(id)) else { return Some(Rect::new(at, at)) };
             Some(match &item.kind {
                 pcb::Kind::Track { a, b, width, .. } => pts(&[*a, *b]).inflate(width / 2),
@@ -338,6 +342,50 @@ mod tests {
         }
     }
 
+    fn board_with(parts: &[(&str, i64, i64)]) -> Session {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        for (d, x, y) in parts {
+            s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": [format!("{x}mm"), format!("{y}mm")], "designator": d})).unwrap();
+        }
+        s
+    }
+
+    fn at(s: &Session, d: &str) -> (i64, i64) {
+        let c = s.project.boards[0].components.iter().find(|c| c.designator == d).unwrap();
+        (c.placement.at.x / 1_000_000, c.placement.at.y / 1_000_000)
+    }
+
+    #[test]
+    fn locked_parts_refuse_moves_and_arrange_skips_them() {
+        let mut s = board_with(&[("R1", 0, 0), ("R2", 20, 7), ("R3", 40, 3), ("R4", 5, 30)]);
+        // Align and distribute on the board.
+        let three: Vec<Sel> = (0..3).map(|i| Sel::Board { board: 0, id: s.project.boards[0].components[i].id.0 }).collect();
+        s.run("edit.align", json!({"mode": "left", "items": three})).unwrap();
+        assert_eq!(at(&s, "R1").0, at(&s, "R3").0);
+        s.run("pcb.lock", json!({"designators": ["R4"]})).unwrap();
+        let e = s.run("pcb.component.set", json!({"designator": "R4", "x": "1mm"})).unwrap_err().to_string();
+        assert!(e.contains("R4 is locked") && e.contains("pcb.unlock"), "{e}");
+        let id = s.project.boards[0].components[3].id.0;
+        let e = s.run("pcb.drag", json!({"items": [Sel::Board { board: 0, id }], "dx": 100, "dy": 0})).unwrap_err().to_string();
+        assert!(e.contains("R4 is locked"), "{e}");
+        let before = at(&s, "R4");
+        let all: Vec<&str> = vec!["R1", "R2", "R3", "R4"];
+        let r = s.run("pcb.arrange.within_rectangle", json!({"designators": all, "x": "10mm", "y": "10mm", "width": "10mm", "height": "10mm"})).unwrap();
+        assert_eq!(r["moved"], 3);
+        assert_eq!(r["skipped_locked"], json!(["R4"]));
+        assert_eq!(at(&s, "R4"), before);
+        for d in ["R1", "R2", "R3"] {
+            let (x, y) = at(&s, d);
+            assert!((9..=21).contains(&x) && (9..=21).contains(&y), "{d} at {x},{y}");
+        }
+        let e = s.run("pcb.arrange.within_rectangle", json!({"designators": ["R1", "R2", "R3"], "x": 0, "y": 0, "width": "1mm", "height": "1mm"})).unwrap_err().to_string();
+        assert!(e.contains("do not fit"), "{e}");
+        s.run("pcb.unlock", json!({"designators": ["R4"]})).unwrap();
+        s.run("pcb.component.set", json!({"designator": "R4", "x": "1mm"})).unwrap();
+        assert_eq!(at(&s, "R4").0, 1);
+    }
+
     #[test]
     fn copy_paste_and_duplicate_make_fresh_objects() {
         let (mut s, ids) = sheet();
@@ -411,3 +459,92 @@ mod tests {
         let _: Value = json!(null);
     }
 }
+
+/// Board components named by `designators`, or the selected ones.
+fn parts(s: &Session, board: usize, names: &Option<Vec<String>>) -> Result<Vec<Sel>> {
+    let b = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
+    match names {
+        Some(n) => n.iter().map(|d| b.components.iter().find(|c| &c.designator == d).map(|c| Sel::Board { board, id: c.id.0 }).ok_or_else(|| Error::Refused(format!("no component {d} on board {board} (inspect.list shows the designators)")))).collect(),
+        None => {
+            let v: Vec<Sel> = s.selection.iter().copied().filter(|x| matches!(x, Sel::Board { board: bd, id } if *bd == board && b.components.iter().any(|c| c.id.0 == *id))).collect();
+            if v.is_empty() {
+                return Err(Error::Refused("no parts selected; select some or pass `designators`".into()));
+            }
+            Ok(v)
+        }
+    }
+}
+
+fn set_lock(s: &mut Session, v: Value, lock: bool, id: &str) -> Result<Value> {
+    #[derive(Deserialize)]
+    struct A { #[serde(default)] board: usize, designators: Option<Vec<String>> }
+    let a: A = params(id, v)?;
+    let sels = parts(s, a.board, &a.designators)?;
+    let b = board_mut(s, a.board)?;
+    let mut done = vec![];
+    for sel in sels {
+        let Sel::Board { id, .. } = sel else { continue };
+        if let Some(c) = b.components.iter_mut().find(|c| c.id.0 == id) {
+            c.locked = lock;
+            done.push(c.designator.clone());
+        }
+    }
+    Ok(json!({"locked": lock, "parts": done}))
+}
+
+cmd!(PCB_LOCK, "pcb.lock", "Lock Components", "Lock board parts (`designators`, or the selection) so moves, drags, aligns and rotations refuse them until `pcb.unlock`. Use it on connectors and mounting holes that must not shift.", edits: true,
+    example: json!({"designators": ["J1"]}),
+    run: |s, v| set_lock(s, v, true, "pcb.lock"));
+
+cmd!(PCB_UNLOCK, "pcb.unlock", "Unlock Components", "Unlock board parts (`designators`, or the selection) so they can be moved again.", edits: true,
+    example: json!({"designators": ["J1"]}),
+    run: |s, v| set_lock(s, v, false, "pcb.unlock"));
+
+cmd!(PCB_ARRANGE_RECTANGLE, "pcb.arrange.within_rectangle", "Arrange Within Rectangle", "Tools > Component Placement > Arrange Within Rectangle: pack parts (`designators`, or the selection) into rows inside a rectangle (`x`, `y` is the bottom left corner, `width`, `height`), largest first, with `gap` between them (default 1mm). With no rectangle, the area the parts cover now is used. Locked parts stay put and are skipped. Refuses when the parts do not fit.", edits: true,
+    example: json!({"designators": ["R1", "R2", "C1"], "x": "10mm", "y": "10mm", "width": "30mm", "height": "20mm"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, designators: Option<Vec<String>>, x: Option<crate::commands::Len>, y: Option<crate::commands::Len>, width: Option<crate::commands::Len>, height: Option<crate::commands::Len>, gap: Option<crate::commands::Len> }
+        let a: A = params("pcb.arrange.within_rectangle", v)?;
+        let sels = parts(s, a.board, &a.designators)?;
+        let gap = a.gap.map_or(1_000_000, |g| g.0);
+        let mut boxes: Vec<(Sel, Rect)> = vec![];
+        let mut skipped = vec![];
+        for sel in sels {
+            let Sel::Board { id, .. } = sel else { continue };
+            let c = s.project.boards[a.board].components.iter().find(|c| c.id.0 == id).unwrap();
+            if c.locked {
+                skipped.push(c.designator.clone());
+            } else if let Some(r) = extent(s, sel) {
+                boxes.push((sel, r));
+            }
+        }
+        if boxes.is_empty() {
+            return Err(Error::Refused("every part is locked; unlock some (pcb.unlock) first".into()));
+        }
+        let cover = boxes.iter().fold(Rect::EMPTY, |acc, (_, r)| acc.union(*r));
+        let (x0, y0) = (a.x.map_or(cover.min.x, |l| l.0), a.y.map_or(cover.min.y, |l| l.0));
+        let (w, h) = (a.width.map_or(cover.max.x - cover.min.x, |l| l.0), a.height.map_or(cover.max.y - cover.min.y, |l| l.0));
+        boxes.sort_by_key(|(_, r)| -((r.max.y - r.min.y) * 1_000_000 + (r.max.x - r.min.x)));
+        // Rows from the top, left to right.
+        let (mut cx, mut cy, mut row_h) = (x0, y0 + h, 0i64);
+        let mut moves = vec![];
+        for (sel, r) in &boxes {
+            let (bw, bh) = (r.max.x - r.min.x, r.max.y - r.min.y);
+            if cx > x0 && cx + bw > x0 + w {
+                cx = x0;
+                cy -= row_h + gap;
+                row_h = 0;
+            }
+            if cx + bw > x0 + w || cy - bh < y0 {
+                return Err(Error::Refused(format!("the parts do not fit in {}x{} mm; make the rectangle bigger or the gap smaller", w / 1_000_000, h / 1_000_000)));
+            }
+            moves.push((*sel, pt(cx - r.min.x, cy - bh - r.min.y)));
+            cx += bw + gap;
+            row_h = row_h.max(bh);
+        }
+        for (sel, d) in &moves {
+            transform(s, *sel, &|p| p + *d, 0.0)?;
+        }
+        Ok(json!({"moved": moves.len(), "skipped_locked": skipped}))
+    });

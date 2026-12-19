@@ -28,13 +28,26 @@ fn default_parent() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("Documents").join("Coppercraft")
 }
 
-/// A bundled command script without the steps that write output files, so it runs from anywhere.
+/// A step that writes files: outputs, the save itself, and output job templates (which go in the
+/// project folder, so they wait for the save).
+fn writes_files(step: &Value) -> bool {
+    let c = step["command"].as_str().unwrap_or("");
+    c == "outjob.run" || c == "project.save" || c.starts_with("export.") || (c == "project.add_template" && step["params"]["kind"] == "outjob")
+}
+
+/// A bundled command script without the steps that write files, so it runs from anywhere.
 pub(super) fn script(text: &str) -> Value {
     let mut v: Value = serde_json::from_str(text).expect("bundled script");
     if let Some(steps) = v.as_array_mut() {
-        steps.retain(|s| !s["command"].as_str().is_some_and(|c| c == "outjob.run" || c.starts_with("export.")));
+        steps.retain(|s| !writes_files(s));
     }
     v
+}
+
+/// The bundled script's output job templates, added once the project is saved.
+fn templates_after_save(text: &str) -> Vec<Value> {
+    let v: Value = serde_json::from_str(text).expect("bundled script");
+    v.as_array().into_iter().flatten().filter(|s| s["command"] == "project.add_template" && writes_files(s)).cloned().collect()
 }
 
 /// Run a script into a fresh session with no undo history and nothing unsaved.
@@ -82,6 +95,9 @@ pub(super) fn create(name: &str, dir: &Path, template: bool) -> Result<(Session,
     std::fs::create_dir_all(dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
     let mut s = session_from(&steps(name, template))?;
     s.run("project.save", json!({"path": file})).map_err(|e| e.to_string())?;
+    for step in templates_after_save(if template { USB_LED_BOARD } else { "[]" }) {
+        s.run("project.add_template", step["params"].clone()).map_err(|e| e.to_string())?;
+    }
     let vcs = s.run("vcs.init", json!({})).err().map(|e| format!("version control was not started: {e}"));
     s.reset_history();
     s.dirty = false;
@@ -220,6 +236,7 @@ mod tests {
                 assert!(dir.join(&f).exists(), "{f} missing in {}", dir.display());
             }
             assert_eq!((s.project.sheets.len(), s.project.boards.len(), s.dirty), (1, 1, false));
+            assert_eq!(dir.join("JLCPCB.ccoutjob").exists(), template, "the USB start brings its fab's output job");
             assert!(create(name, &dir, template).is_err(), "a second project of the same name is refused");
         }
         assert!(create("a/b", &root.join("x"), false).is_err());
