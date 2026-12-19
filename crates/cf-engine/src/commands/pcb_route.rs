@@ -407,11 +407,11 @@ fn pick_pair(b: &pcb::Board, pair: Option<&str>, nets: Option<&[String; 2]>, fro
     }
 }
 
-cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair Routing", "Route a differential pair (USB D+ and D-) side by side from one part to another: two tracks at the DiffPairsRouting rule's width and gap, going around other copper together, with short stubs into the pads. `from` and `to` are parts (\"J1\") or their two pads, positive first; the pair is found from net names (D+/D-, USB_P/USB_N, DP/DN), or name it with `pair` or `nets`. The result gives both lengths and the mismatch against the MatchedLengths rule's tolerance.", edits: true,
+cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair Routing", "Route a differential pair (USB D+ and D-) side by side from one part to another: two tracks at the DiffPairsRouting rule's width and gap, going around other copper together, with short stubs into the pads. `from` and `to` are parts (\"J1\") or their two pads, positive first; the pair is found from net names (D+/D-, USB_P/USB_N, DP/DN), or name it with `pair` or `nets`. When a part has a pair net on two pads (USB-C's A6/B6 and A7/B7), the extra pads are tied in under it (`join_duplicates`, on by default): a same-layer link where there is room, else a stub to a via pair and a link on the other outer layer; the ties count towards the lengths. The result gives both lengths and the mismatch against the MatchedLengths rule's tolerance.", edits: true,
     example: json!({"board": 0, "from": "J1", "to": "U1", "pair": "D", "layer": "top"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, from: PairAt, to: PairAt, pair: Option<String>, nets: Option<[String; 2]>, width: Option<Len>, gap: Option<Len>, layer: Option<LayerArg>, #[serde(default)] through: Vec<P> }
+        struct A { #[serde(default)] board: usize, from: PairAt, to: PairAt, pair: Option<String>, nets: Option<[String; 2]>, width: Option<Len>, gap: Option<Len>, layer: Option<LayerArg>, #[serde(default)] through: Vec<P>, join_duplicates: Option<bool> }
         let a: A = params("pcb.route.diff_pair", v)?;
         let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let pair = pick_pair(b, a.pair.as_deref(), a.nets.as_ref(), &a.from, &a.to)?;
@@ -424,15 +424,32 @@ cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair 
         let (ea, eb) = (end(&a.from)?, end(&a.to)?);
         let opts = cf_route::PairOptions { width: a.width.map(|w| w.0), gap: a.gap.map(|g| g.0), layer: a.layer.as_ref().map(|l| layer(b, l)).transpose()?, through: a.through.iter().map(|p| p.pt()).collect() };
         let r = cf_route::route_pair(b, &pair, &ea, &eb, &opts).map_err(Error::Refused)?;
+        let mut work = b.clone();
         let ids: Vec<Id> = (0..r.ids_needed()).map(|_| s.project.new_id()).collect();
-        let b = board_mut(s, a.board)?;
         let mut area = cf_model::geom::Rect::EMPTY;
         for p in r.pos.iter().chain(&r.neg) {
             area.add(*p);
         }
-        let new = r.apply(b, &mut ids.into_iter());
+        let mut new = r.apply(&mut work, &mut ids.into_iter());
+        let mut ties = vec![];
+        if a.join_duplicates != Some(false) {
+            for des in [a.from.part(), a.to.part()] {
+                let t = cf_route::join_duplicates(&work, &r.pair, des, r.layer, r.width).map_err(Error::Refused)?;
+                for p in t.points() {
+                    area.add(p);
+                }
+                let ids: Vec<Id> = (0..t.ids_needed()).map(|_| s.project.new_id()).collect();
+                new.extend(t.apply(&mut work, &mut ids.into_iter()));
+                let name = |n| work.net_name(n).unwrap_or("?").to_string();
+                ties.extend(t.ties.iter().map(|x| json!({"pad": x.pad, "at": [x.at.x, x.at.y], "net": name(x.net), "length": x.length, "vias": x.vias.len()})));
+            }
+        }
+        let b = board_mut(s, a.board)?;
+        *b = work;
         let repoured = repour_crossed(b, area)?;
         let (pn, nn) = (b.net_name(r.pair.pos).unwrap_or("?").to_string(), b.net_name(r.pair.neg).unwrap_or("?").to_string());
+        let (lp, ln) = (cf_route::net_length(b, r.pair.pos), cf_route::net_length(b, r.pair.neg));
+        let mismatch = (lp - ln).abs();
         Ok(json!({
             "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(),
             "pair": r.pair.name,
@@ -441,10 +458,11 @@ cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair 
             "layer": layer_name(b, r.layer),
             "width": r.width,
             "gap": r.gap,
-            "lengths": {pn: r.pos_length, nn: r.neg_length},
-            "mismatch": r.mismatch,
+            "lengths": {pn: lp, nn: ln},
+            "mismatch": mismatch,
             "tolerance": r.tolerance,
-            "matched": r.tolerance.map(|t| r.mismatch <= t),
+            "matched": r.tolerance.map(|t| mismatch <= t),
+            "ties": ties,
             "repoured": repoured,
         }))
     });

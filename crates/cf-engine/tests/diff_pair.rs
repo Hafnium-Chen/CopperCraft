@@ -72,7 +72,7 @@ fn track_widths(s: &Session) -> Vec<i64> {
 
 fn routed(s: &Session, n: &str) -> bool {
     let b = &s.project.boards[0];
-    !cf_drc::check(b).iter().any(|v| v.kind == cf_drc::Kind::Unrouted && v.message.contains(&format!(" {n} ")))
+    !cf_drc::check(b).iter().any(|v| v.kind == cf_drc::Kind::Unrouted && v.message.contains(&format!("net {n}:")))
 }
 
 #[test]
@@ -212,10 +212,8 @@ fn tunes_a_net_to_a_target_and_refuses_what_cannot_fit() {
     assert_clean(&s);
 }
 
-/// The real USB-C-16P has D+ and D- twice (A6/B6, A7/B7): the pair takes one of each and keeps clear
-/// of the other two, then tuning matches it.
-#[test]
-fn usb_c_pair_keeps_clear_of_the_duplicate_pads() {
+/// A USB-C-16P (J1) and a SOIC-8 (U2) with D+/D- between them, at 0.5 mm pitch rules.
+fn usb_c_session() -> Session {
     let mut s = Session::default();
     let steps = json!([
         ["sch.sheet.add", {"name": "Main"}],
@@ -241,11 +239,42 @@ fn usb_c_pair_keeps_clear_of_the_duplicate_pads() {
     for st in steps.as_array().unwrap() {
         s.run(st[0].as_str().unwrap(), st[1].clone()).unwrap_or_else(|e| panic!("{}: {e}", st[0]));
     }
+    s
+}
+
+/// The real USB-C-16P has D+ and D- twice (A6/B6, A7/B7): the pair takes one of each and keeps clear
+/// of the other two, ties them in, then tuning matches it.
+#[test]
+fn usb_c_pair_keeps_clear_of_the_duplicate_pads() {
+    let mut s = usb_c_session();
     let r = s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U2"})).unwrap();
     assert_eq!(r["pair"], "D", "{r}");
     assert_clean(&s);
+    // The second D+ and D- pads are tied in.
+    let ties = r["ties"].as_array().unwrap();
+    assert_eq!(ties.len(), 2, "{r}");
+    assert!(routed(&s, "D+") && routed(&s, "D-"), "{r}");
     s.run("pcb.route.tune_length", json!({"pair": "D", "amplitude": "0.6mm"})).unwrap();
     assert_clean(&s);
     let c = s.run("design.check", json!({})).unwrap();
     assert_eq!(c["diff_pairs"][0]["matched"], true, "{}", c["diff_pairs"]);
+}
+
+/// With copper behind the connector between its D- pads there is no same-layer way round: a
+/// duplicate is tied through a via pair on the bottom layer; join_duplicates: false leaves them.
+#[test]
+fn usb_c_duplicates_go_through_vias_when_the_back_is_blocked() {
+    let mut s = usb_c_session();
+    let id = s.project.new_id();
+    s.project.boards[0].items.push(Item { id, origin: None, net: None, kind: Kind::Track { layer: Layer::Copper(0), a: p(13.75, 1.0), b: p(13.75, 6.5), width: mm(0.3) } });
+    let off = s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U2", "join_duplicates": false})).unwrap();
+    assert_eq!(off["ties"], json!([]), "{off}");
+    assert!(!routed(&s, "D+"), "{off}");
+    s.run("edit.undo", json!({})).unwrap();
+    let r = s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U2"})).unwrap();
+    let ties = r["ties"].as_array().unwrap();
+    assert_eq!(ties.len(), 2, "{r}");
+    assert!(ties.iter().any(|t| t["vias"] == 2), "{r}");
+    assert!(routed(&s, "D+") && routed(&s, "D-"), "{r}");
+    assert_clean(&s);
 }
