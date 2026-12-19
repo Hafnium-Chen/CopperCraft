@@ -33,7 +33,7 @@ fn sheet(id: u64, name: &str, ref_: &str, with_port: bool) -> Sheet {
         items.push(wire(8, pt(mm(80.0), mm(100.0)), p1));
         items.push(label(9, pt(mm(80.0), mm(100.0)), "LOCAL"));
     }
-    Sheet { id: Id(id), name: name.into(), file: format!("{name}.SchDoc"), size: pt(mm(297.0), mm(210.0)), items, params: vec![] }
+    Sheet { id: Id(id), name: name.into(), file: format!("{name}.SchDoc"), size: pt(mm(297.0), mm(210.0)), items, params: vec![], template: String::new() }
 }
 
 fn footprint() -> Footprint {
@@ -235,7 +235,7 @@ fn hierarchy_connects_sheet_entries_to_ports() {
         eprintln!("kicad-cli not found, skipping");
         return;
     };
-    let mut top = Sheet { id: Id(1), name: "Top".into(), file: "Top.SchDoc".into(), size: pt(mm(297.0), mm(210.0)), items: vec![], params: vec![] };
+    let mut top = Sheet { id: Id(1), name: "Top".into(), file: "Top.SchDoc".into(), size: pt(mm(297.0), mm(210.0)), items: vec![], params: vec![], template: String::new() };
     top.items.push(item(1, Kind::Component(resistor("R1", "1k", pt(mm(60.0), mm(140.0)), "a"))));
     top.items.push(wire(2, pt(mm(65.08), mm(140.0)), pt(mm(100.0), mm(140.0))));
     top.items.push(item(
@@ -248,7 +248,7 @@ fn hierarchy_connects_sheet_entries_to_ports() {
             entries: vec![sch::SheetEntry { name: "SIG".into(), side: sch::Side::Left, offset: mm(10.0), io: sch::PortIo::Bidirectional }],
         }),
     ));
-    let mut child = Sheet { id: Id(2), name: "Child".into(), file: "Child.SchDoc".into(), size: pt(mm(297.0), mm(210.0)), items: vec![], params: vec![] };
+    let mut child = Sheet { id: Id(2), name: "Child".into(), file: "Child.SchDoc".into(), size: pt(mm(297.0), mm(210.0)), items: vec![], params: vec![], template: String::new() };
     child.items.push(item(1, Kind::Component(resistor("R2", "1k", pt(mm(100.0), mm(100.0)), "b"))));
     child.items.push(wire(2, pt(mm(80.0), mm(100.0)), pt(mm(94.92), mm(100.0))));
     child.items.push(item(3, Kind::Port(sch::Port { at: pt(mm(80.0), mm(100.0)), name: "SIG".into(), io: sch::PortIo::Bidirectional, width: mm(10.0), height: mm(2.0), vertical: false })));
