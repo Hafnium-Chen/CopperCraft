@@ -46,11 +46,11 @@ fn neighbouring_components_merge_with_the_driver() {
     assert!(git(&dir, &["config", "merge.coppercraft.driver", &driver]).status.success());
     s.run("vcs.commit", json!({"message": "LED board"})).unwrap();
 
-    // C1 and R1 are on neighbouring lines.
+    // C1 and D1 are on neighbouring lines (the board takes parts in designator order).
     let pcb = std::fs::read_to_string(dir.join("LED Board.ccpcb")).unwrap();
     let line = |d: &str| pcb.lines().position(|l| l.starts_with("{\"component\":") && l.contains(&format!("\"designator\":\"{d}\""))).unwrap();
-    assert_eq!(line("R1"), line("C1") + 1);
-    let (c1, r1) = (x_of(&s, "C1"), x_of(&s, "R1"));
+    assert_eq!(line("D1"), line("C1") + 1);
+    let (c1, d1) = (x_of(&s, "C1"), x_of(&s, "D1"));
     let base = String::from_utf8(git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).stdout).unwrap().trim().to_string();
 
     assert!(git(&dir, &["checkout", "-q", "-b", "move-c1"]).status.success());
@@ -60,25 +60,25 @@ fn neighbouring_components_merge_with_the_driver() {
 
     assert!(git(&dir, &["checkout", "-q", &base]).status.success());
     let mut b = open(&file);
-    nudge(&mut b, "R1", -2_000_000);
-    b.run("vcs.commit", json!({"message": "Move R1"})).unwrap();
+    nudge(&mut b, "D1", -2_000_000);
+    b.run("vcs.commit", json!({"message": "Move D1"})).unwrap();
 
     let m = git(&dir, &["merge", "--no-edit", "move-c1"]);
     assert!(m.status.success(), "merge: {}{}", String::from_utf8_lossy(&m.stdout), String::from_utf8_lossy(&m.stderr));
     let merged = open(&file);
-    assert_eq!((x_of(&merged, "C1"), x_of(&merged, "R1")), (c1 + 1_000_000, r1 - 2_000_000));
+    assert_eq!((x_of(&merged, "C1"), x_of(&merged, "D1")), (c1 + 1_000_000, d1 - 2_000_000));
     let st = git(&dir, &["status", "--porcelain"]);
     assert!(st.stdout.is_empty(), "{}", String::from_utf8_lossy(&st.stdout));
 
     // The same component moved differently on both sides is a real conflict.
     assert!(git(&dir, &["checkout", "-q", "-b", "other"]).status.success());
     let mut a = open(&file);
-    nudge(&mut a, "R1", 1_000_000);
-    a.run("vcs.commit", json!({"message": "R1 right"})).unwrap();
+    nudge(&mut a, "D1", 1_000_000);
+    a.run("vcs.commit", json!({"message": "D1 right"})).unwrap();
     assert!(git(&dir, &["checkout", "-q", &base]).status.success());
     let mut b = open(&file);
-    nudge(&mut b, "R1", -1_000_000);
-    b.run("vcs.commit", json!({"message": "R1 left"})).unwrap();
+    nudge(&mut b, "D1", -1_000_000);
+    b.run("vcs.commit", json!({"message": "D1 left"})).unwrap();
     let m = git(&dir, &["merge", "--no-edit", "other"]);
     assert!(!m.status.success());
     let text = std::fs::read_to_string(dir.join("LED Board.ccpcb")).unwrap();
