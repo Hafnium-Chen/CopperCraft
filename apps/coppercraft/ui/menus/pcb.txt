@@ -35,6 +35,7 @@ File
     Altium Project...                           app.import.altium
     Import Wizard...                            app.import.import_wizard
     KiCad Project...                            app.import.kicad_project
+    KiCad Library...                            app.import.kicad_library
     Eagle Project...                            app.import.eagle_project
     OrCAD Project...                            app.import.orcad_project
     PADS Project...                             app.import.pads_project
@@ -271,6 +272,8 @@ Project
     Push                                        project.version_control.push
     Pull                                        project.version_control.pull
     Set Remote...                               project.version_control.set_remote
+    ---
+    Release...                                  project.version_control.release
   Project Options...                            project.project_options
   Project Packager...                           project.project_packager
   Project Releaser...                           project.project_releaser

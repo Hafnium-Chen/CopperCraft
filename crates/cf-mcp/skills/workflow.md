@@ -123,11 +123,12 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    (`"net": null` for no net); footprint pads take their nets from the schematic instead.
    **Ground pour (optional).** `pcb.pour.add {"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]}`
    fills at once (thermal spokes to GND pads); after moving copper run `pcb.pour.repour {"board": 0}` (pcb.drc lists `stale_pours`).
-10. **Check.** `pcb.drc {"board": 0}` must return `count: 0`. Besides clearance and widths it reports
+10. **Check.** `pcb.drc {"board": 0}` must return `errors: 0` (each violation has a `severity`). Besides clearance and widths it reports
     `component_clearance` (courtyards of two parts on the same side overlap; ComponentClearance rule, default gap 0),
     `silk_to_solder_mask` (silkscreen on a pad's mask opening; SilkToSolderMaskClearance rule), `keep_out` and
-    `component_off_board` (a courtyard outside or overhanging the outline; edge connectors whose footprint marks the
-    board edge with a Mechanical 14 line, like the starter USB-C, may overhang).
+    `component_off_board` (a warning, not an error: a courtyard outside or overhanging the outline; edge connectors
+    whose footprint marks the board edge with a Mechanical 14 line, like the starter USB-C, are not reported;
+    design.check lists the rest under the non-blocking `courtyards_on_board`).
     `export.gerbers` also clears silk off exposed copper the way a fab would and lists each spot in `warnings`. Look at `screenshot {"doc": "board:0"}` and
     `screenshot {"doc": "sheet:0"}`. Fix and re-run until clean. Before ordering run `design.check {"board": 0}`:
     `ready: true` means outline, ERC, DRC, routing, MPNs, annotation, schematic sync, placement and keepouts all pass;

@@ -15,6 +15,8 @@ pub struct State {
     pub guide: bool,
     /// Storage Manager > Remote (shell/remote.rs).
     pub remote: super::remote::State,
+    /// Storage Manager > Releases (shell/release.rs).
+    pub release: super::release::State,
     /// The control channel agents attach to (shell/control.rs).
     pub control: super::control::State,
     /// The recent list the Recent Projects menus were last built from.
@@ -78,6 +80,16 @@ impl Shell {
                     match cf_model::file::locate(&dir) {
                         Ok(file) => self.guard(After::Open(file)),
                         Err(e) => self.messages.push(format!("could not open {}: {e}", dir.display())),
+                    }
+                }
+            }
+            "app.import.kicad_library" => {
+                let symbols = rfd::FileDialog::new().set_title("KiCad symbol library (.kicad_sym)").add_filter("KiCad symbol library", &["kicad_sym"]).pick_file();
+                let folders = symbols.as_ref().and_then(|_| rfd::FileDialog::new().set_title("KiCad footprint folders (.pretty), pick one or more").pick_folders());
+                if let (Some(symbols), Some(folders)) = (symbols, folders) {
+                    if let Some(v) = self.engine("library.import.kicad", json!({"symbols": symbols, "footprints": folders})) {
+                        let n = |k: &str| v[k].as_u64().unwrap_or(0);
+                        self.messages.push(format!("imported {} KiCad parts as Unverified ({} skipped); find them in the Components panel", n("imported"), n("skipped_count")));
                     }
                 }
             }
