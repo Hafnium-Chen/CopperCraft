@@ -209,9 +209,21 @@ impl Shell {
             return true;
         }
         let Some((part, symbol)) = self.pe_active() else { return false };
+        // Dev hook for the Pads per click field: `part.tool.count:4`.
+        if let Some(n) = command.strip_prefix("part.tool.count:") {
+            self.pn.pe.count = n.into();
+            return true;
+        }
         if let Some(t) = PeTool::SYMBOL.iter().chain(&PeTool::FOOTPRINT).find(|t| t.command() == command) {
-            self.pn.pe.tool = *t;
-            self.pn.pe.points.clear();
+            let st = &mut self.pn.pe;
+            // Each pad tool starts from a size that suits it: a 0805-ish SMD pad, a header pad.
+            match (st.tool == *t, t) {
+                (false, PeTool::Pad) => (st.pad_w, st.pad_h) = ("1.5".into(), "0.6".into()),
+                (false, PeTool::ThPad) => (st.pad_w, st.pad_h) = ("1.7".into(), "1.7".into()),
+                _ => {}
+            }
+            st.tool = *t;
+            st.points.clear();
             return true;
         }
         match command {
