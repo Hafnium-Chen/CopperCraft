@@ -62,18 +62,19 @@ fn a_tool_call_lands_in_the_open_window() {
     };
     let summary: Value = serde_json::from_str(&text(&first)).unwrap();
     assert_eq!(summary["name"], "LED Board", "{summary}");
-    assert_eq!(summary["undo"], false, "{summary}");
+    assert!(summary["undo"].is_null(), "{summary}");
 
     // An edit through MCP lands in the window: the screenshot (drawn from the window's design)
-    // shows R1 moved, and the headless session behind the tools is untouched.
+    // shows R1 moved. The edit ran in the window, not in the headless session behind the tools
+    // (the screenshot then syncs that session from the window).
     let r = tools.call("pcb_component_place", &json!({"board": 0, "designator": "R1", "at": ["30mm", "4mm"]}));
     assert_ne!(r["isError"], json!(true), "{r}");
+    assert!(tools.session.project.boards.iter().flat_map(|b| &b.components).all(|c| c.placement.at.x != 30_000_000));
     let shot = tools.call("screenshot", &json!({"doc": "board:0", "size": 200}));
     let caption = shot["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect::<String>();
     assert!(caption.contains("R1 at (30.000, 4.000) mm"), "{caption}");
-    assert!(tools.session.project.boards[0].components.iter().all(|c| c.designator != "R1" || c.placement.at.x != 30_000_000));
     let summary: Value = serde_json::from_str(&text(&tools.call("call_command", &json!({"id": "project.summary"})))).unwrap();
-    assert_eq!((summary["undo"].clone(), summary["dirty"].clone()), (json!(true), json!(true)), "{summary}");
+    assert!(summary["undo"].is_string() && summary["dirty"] == json!(true), "{summary}");
 
     // Undo in the window takes it back.
     let r = tools.call("edit_undo", &json!({}));

@@ -1,0 +1,17 @@
+[package]
+name = "cf-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Spec-to-board benchmark: feeds one-paragraph board specs to an agent through MCP and scores the boards it makes"
+
+[dependencies]
+cf-engine = { path = "../crates/cf-engine" }
+cf-model = { path = "../crates/cf-model" }
+cf-connect = { path = "../crates/cf-connect" }
+cf-mcp = { path = "../crates/cf-mcp" }
+serde_json.workspace = true
+zip.workspace = true
+
+[lints]
+workspace = true

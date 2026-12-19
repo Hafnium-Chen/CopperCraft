@@ -681,6 +681,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cf-bench"
+version = "0.1.0"
+dependencies = [
+ "cf-connect",
+ "cf-engine",
+ "cf-mcp",
+ "cf-model",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
 name = "cf-connect"
 version = "0.1.0"
 dependencies = [
@@ -763,6 +775,7 @@ dependencies = [
 name = "cf-mcp"
 version = "0.1.0"
 dependencies = [
+ "cf-connect",
  "cf-engine",
  "cf-gerber",
  "cf-model",
@@ -793,6 +806,7 @@ dependencies = [
  "cf-geom",
  "cf-gerber",
  "cf-model",
+ "cf-render",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -821,6 +835,17 @@ dependencies = [
  "cf-model",
  "i_overlay",
  "serde_json",
+]
+
+[[package]]
+name = "cf-render"
+version = "0.1.0"
+dependencies = [
+ "cf-connect",
+ "cf-geom",
+ "cf-gerber",
+ "cf-model",
+ "tiny-skia",
 ]
 
 [[package]]
@@ -948,6 +973,7 @@ dependencies = [
 name = "coppercraft"
 version = "0.1.0"
 dependencies = [
+ "cf-connect",
  "cf-drc",
  "cf-engine",
  "cf-keymap",

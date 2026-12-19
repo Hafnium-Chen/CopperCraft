@@ -96,7 +96,7 @@ impl CoppercraftTools {
         };
         match result {
             Ok(v) => text_result(v.to_string(), false),
-            Err(e) => text_result(format!("{e}"), true),
+            Err(e) => text_result(e, true),
         }
     }
 

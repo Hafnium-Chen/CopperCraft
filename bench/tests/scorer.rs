@@ -1,0 +1,63 @@
+//! The scripted agent (each spec's golden.json through the MCP server) scores 100 on every spec,
+//! and the scorer takes points off for what is wrong: a wrong net, unrouted copper, no fab zip.
+
+use cf_bench::{Spec, score, scripted_agent, specs};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+fn temp(name: &str) -> PathBuf {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let d = std::env::temp_dir().join(format!("cf-bench-{name}-{}-{t}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("specs")
+}
+
+#[test]
+fn golden_boards_score_full_marks() {
+    let all = specs(&root()).unwrap();
+    assert!(all.len() >= 3, "expected at least 3 specs, found {}", all.len());
+    for spec in &all {
+        let dir = temp(&spec.id);
+        let project = dir.join("board").join("board.ccprj");
+        scripted_agent(&spec.golden().unwrap(), &project).unwrap_or_else(|e| panic!("{}: {e}", spec.id));
+        let sc = score(spec, &project);
+        assert_eq!(sc.points, 100.0, "{}: {}", spec.id, sc.json());
+        assert!(spec.text.split_whitespace().count() > 30, "{}: the spec should be a paragraph", spec.id);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[test]
+fn the_scorer_takes_points_off() {
+    let spec = Spec::load(&root().join("led")).unwrap();
+    let golden = spec.golden().unwrap();
+
+    // No routing: DRC finds the unrouted nets and design.check is not ready; the nets still match.
+    let dir = temp("unrouted");
+    let project = dir.join("board").join("board.ccprj");
+    let steps: Vec<Value> = golden.as_array().unwrap().iter().filter(|s| !s["command"].as_str().unwrap().starts_with("pcb.route") && s["command"] != "pcb.place.line" && s["command"] != "pcb.place.via").cloned().collect();
+    scripted_agent(&Value::Array(steps), &project).unwrap();
+    let sc = score(&spec, &project);
+    assert_eq!(sc.nets_matched, sc.nets_total, "{}", sc.json());
+    assert!(sc.drc_violations.unwrap() > 0 && !sc.ready, "{}", sc.json());
+    assert!(sc.fab_zip.is_some(), "{}", sc.json());
+    assert_eq!(sc.points, 60.0, "{}", sc.json());
+
+    // A reference net the board does not have (one pin moved to another net) costs its share.
+    let mut wrong = Spec::load(&root().join("led")).unwrap();
+    let pin = wrong.nets[0].1.pop_first().unwrap();
+    wrong.nets[1].1.insert(pin);
+    let sc = score(&wrong, &project);
+    assert_eq!(sc.nets_matched, sc.nets_total - 2, "{}", sc.json());
+    assert!(sc.net_misses[0]["found"].to_string().contains(':'), "{}", sc.json());
+    std::fs::remove_dir_all(&dir).ok();
+
+    // Nothing saved: zero, with the reason.
+    let sc = score(&spec, &dir.join("missing.ccprj"));
+    assert_eq!(sc.points, 0.0);
+    assert!(sc.notes[0].contains("could not open"), "{:?}", sc.notes);
+}
