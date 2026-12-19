@@ -764,7 +764,9 @@ dependencies = [
 name = "cf-kicad"
 version = "0.1.0"
 dependencies = [
+ "cf-drc",
  "cf-model",
+ "cf-parts",
  "cf-pour",
  "serde",
  "serde_json",

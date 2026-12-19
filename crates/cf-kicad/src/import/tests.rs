@@ -1,0 +1,199 @@
+use super::*;
+use cf_model::geom::{Placement, mm};
+use cf_model::pcb::Board;
+use cf_parts::Trust;
+
+const SYM: &str = r##"(kicad_symbol_lib (version 20241209) (generator "x")
+  (symbol "R" (pin_numbers (hide yes)) (pin_names (offset 0))
+    (property "Reference" "R" (at 2 0 90))
+    (property "Value" "R" (at 0 0 90))
+    (property "Footprint" "Fix:RES" (at 0 0 0))
+    (property "Datasheet" "~" (at 0 0 0))
+    (property "Description" "Resistor" (at 0 0 0))
+    (symbol "R_0_1" (rectangle (start -1.016 -2.54) (end 1.016 2.54) (stroke (width 0.254) (type default)) (fill (type none))))
+    (symbol "R_1_1"
+      (pin passive line (at 0 3.81 270) (length 1.27) (name "~" (effects)) (number "1" (effects)))
+      (pin passive line (at 0 -3.81 90) (length 1.27) (name "~" (effects)) (number "2" (effects)))))
+  (symbol "OA" (property "Reference" "U") (property "Value" "OA") (property "Footprint" "Fix:RES") (property "Datasheet" "https://example.com/oa.pdf")
+    (symbol "OA_0_1" (arc (start 0 1) (mid 1 0) (end 0 -1) (stroke (width 0) (type default)) (fill (type none))))
+    (symbol "OA_1_1" (pin input line (at -5.08 2.54 0) (length 2.54) (name "+" (effects)) (number "1" (effects))))
+    (symbol "OA_2_1" (pin output line (at 5.08 0 180) (length 2.54) (name "~{OUT}" (effects)) (number "2" (effects))))
+    (symbol "OA_2_2" (pin output line (at 5.08 0 180) (length 2.54) (name "ALT" (effects)) (number "2" (effects)))))
+  (symbol "OA2" (extends "OA") (property "Reference" "U") (property "Value" "OA2"))
+  (symbol "GND" (power) (property "Reference" "#PWR") (property "Value" "GND")
+    (symbol "GND_1_1" (pin power_in line (at 0 0 270) (length 0) (name "GND" (effects)) (number "1" (effects))))))
+"##;
+
+const MOD: &str = r#"(footprint "RES" (version 20241229) (descr "two pads")
+  (property "Reference" "REF**" (at 0 -1.5 0) (layer "F.SilkS"))
+  (fp_line (start -0.5 -0.8) (end 0.5 -0.8) (stroke (width 0.12) (type solid)) (layer "F.SilkS"))
+  (fp_rect (start -1.6 -0.8) (end 1.6 0.8) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd"))
+  (fp_text user "${REFERENCE}" (at 0 0) (layer "F.Fab"))
+  (pad "1" smd roundrect (at -0.8 0) (size 0.9 0.95) (layers "F.Cu" "F.Mask" "F.Paste") (roundrect_rratio 0.25))
+  (pad "2" smd custom (at 0.8 0 90) (size 0.5 0.5) (layers "F.Cu" "F.Mask" "F.Paste")
+    (options (clearance outline) (anchor circle))
+    (primitives (gr_poly (pts (xy 0 0) (xy 0.4 0) (xy 0.4 0.4)) (width 0) (fill yes))))
+  (model "${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step" (offset (xyz 0 0 0))))
+"#;
+
+fn fixture(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("cf-kicad-import-{name}-{}", std::process::id()));
+    let pretty = dir.join("Fix.pretty");
+    std::fs::create_dir_all(&pretty).unwrap();
+    std::fs::write(dir.join("Fix.kicad_sym"), SYM).unwrap();
+    std::fs::write(pretty.join("RES.kicad_mod"), MOD).unwrap();
+    dir
+}
+
+#[test]
+fn a_symbol_and_its_footprint_become_an_unverified_part() {
+    let dir = fixture("basic");
+    let r = import(&dir.join("Fix.kicad_sym"), &[dir.join("Fix.pretty")], &Options::default()).unwrap();
+    let ids: Vec<_> = r.parts.iter().map(|p| p.part.id.as_str()).collect();
+    // The power symbol is skipped, OA2 extends OA.
+    assert!(ids.contains(&"Fix_R") && ids.contains(&"Fix_OA") && ids.contains(&"Fix_OA2"), "{ids:?} {:?}", r.skipped);
+    assert!(r.skipped.iter().any(|(n, why)| n == "GND" && why.contains("power")));
+    let r1 = &r.parts.iter().find(|p| p.part.id == "Fix_R").unwrap().part;
+    assert_eq!(r1.trust(), Trust::Unverified);
+    assert_eq!(r1.source, "imported from KiCad Fix:R");
+    assert_eq!((r1.prefix.as_str(), r1.description.as_str()), ("R", "Resistor"));
+    assert!(r1.datasheet.is_empty());
+    // The wire end of pin 1 is where KiCad put it (Y up in symbols), and the pin points out of the body.
+    let p1 = r1.symbol.pins.iter().find(|p| p.number == "1").unwrap();
+    assert_eq!(p1.hot(), pt(0, mm(3.81)));
+    assert_eq!(p1.angle, 90.0);
+    assert_eq!(p1.name, "");
+    assert_eq!(r1.model3d, "${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step");
+    // Footprint: Y flips, the custom pad keeps its anchor plus a copper polygon, a courtyard is there.
+    let pads: Vec<_> = r1.footprint.items.iter().filter_map(|i| match &i.kind { Kind::Pad(p) => Some(p), _ => None }).collect();
+    assert_eq!(pads.len(), 2);
+    assert_eq!(pads[0].shape, PadShape::RoundRect(50));
+    assert_eq!(pads[1].angle, 90.0);
+    assert!(r1.footprint.items.iter().any(|i| matches!(&i.kind, Kind::Region { .. })));
+    assert!(r1.footprint.items.iter().any(|i| matches!(&i.kind, Kind::Track { layer, .. } if *layer == Layer::COURTYARD)));
+    // The part file round-trips.
+    assert_eq!(Part::parse(&r1.to_text()).unwrap(), *r1);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn units_pins_arcs_and_styles() {
+    let dir = fixture("units");
+    let r = import(&dir.join("Fix.kicad_sym"), &[dir.join("Fix.pretty")], &Options { only: vec!["OA".into()], ..Default::default() }).unwrap();
+    // Pin 2 is only in unit 2's alternate style 1; OA's pad 1 exists but pad 2 too (custom pad). Pairing passes.
+    let oa = &r.parts[0];
+    assert_eq!(oa.part.units.len(), 2);
+    // Unit 1 has the shared arc and pin 1; unit 2 the shared arc and the output pin (style 1 only).
+    assert_eq!(oa.part.units[0].pins.len(), 1);
+    assert_eq!(oa.part.units[1].pins.len(), 1);
+    assert_eq!(oa.part.units[1].pins[0].name, "~{OUT}");
+    assert_eq!(oa.part.units[1].pins[0].electrical, PinType::Output);
+    assert!(matches!(oa.part.units[0].shapes[0], Shape::Arc { .. }));
+    if let Shape::Arc { arc, .. } = oa.part.units[0].shapes[0] {
+        // Through (0,1), (1,0), (0,-1): centre at the origin, clockwise.
+        assert_eq!(arc.centre, pt(0, 0));
+        assert!(arc.sweep < 0.0, "{arc:?}");
+    }
+    assert!(oa.warnings.iter().any(|w| w.contains("alternate")));
+    // A symbol naming no footprint is skipped unless one is given.
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn a_missing_footprint_skips_the_symbol_with_the_reason() {
+    let dir = fixture("missing");
+    let r = import(&dir.join("Fix.kicad_sym"), &[], &Options::default()).unwrap();
+    assert!(r.parts.is_empty());
+    assert!(r.skipped.iter().any(|(n, why)| n == "R" && why.contains("Fix:RES")), "{:?}", r.skipped);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// A part alone on a board with an outline round it.
+fn drc_alone(p: &Part) -> Vec<String> {
+    let mut b = Board::default();
+    let (lo, hi) = (pt(0, 0), pt(mm(400.0), mm(400.0)));
+    let c = [lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)];
+    b.outline = (0..4).map(|i| pcb::Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
+    b.components.push(pcb::Component { id: Id(1), origin: None, designator: "U1".into(), placement: Placement { at: pt(mm(200.0), mm(200.0)), rotation: 0.0, mirror: false }, footprint: p.footprint.clone(), params: vec![], unique_id: String::new(), locked: false });
+    cf_drc::check(&b).into_iter().map(|v| format!("{}: {}", p.id, v.message)).collect()
+}
+
+const KICAD: &str = "/Applications/KiCad/KiCad.app/Contents/SharedSupport";
+
+/// KiCad's own libraries, when installed: Device:R, LM358 and SOIC-8 come through and pass DRC alone.
+#[test]
+fn kicad_standard_libraries_import() {
+    let root = Path::new(KICAD);
+    if !root.exists() {
+        return;
+    }
+    let (fps, syms) = (root.join("footprints"), root.join("symbols"));
+    let mut failures = vec![];
+    let cases = [
+        ("Device", "R", "Resistor_SMD", "R_0603_1608Metric"),
+        ("Device", "C", "Capacitor_SMD", "C_0603_1608Metric"),
+        ("Amplifier_Operational", "LM358", "Package_SO", "SOIC-8_3.9x4.9mm_P1.27mm"),
+    ];
+    for (lib, sym, fplib, fpname) in cases {
+        let opts = Options { only: vec![sym.into()], footprint: Some(format!("{fplib}:{fpname}")) };
+        let r = import(&syms.join(format!("{lib}.kicad_sym")), &[fps.join(format!("{fplib}.pretty"))], &opts).unwrap();
+        let Some(p) = r.parts.first() else {
+            failures.push(format!("{lib}:{sym} skipped: {:?}", r.skipped));
+            continue;
+        };
+        let p = &p.part;
+        assert_eq!(p.trust(), Trust::Unverified);
+        assert!(p.source.contains(&format!("{lib}:{sym}")));
+        assert!(p.footprint.items.iter().any(|i| matches!(&i.kind, Kind::Track { layer, .. } if *layer == Layer::COURTYARD)), "{} has no courtyard", p.id);
+        failures.extend(drc_alone(p));
+        if sym == "LM358" {
+            assert_eq!(p.units.len(), 3, "LM358 is two op-amps and a supply unit");
+            assert_eq!(p.symbol.pins.len() + p.units[1].pins.len() + p.units[2].pins.len() >= 8, true);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Every footprint in a few stock folders parses, and each one alone on a board passes DRC (counts only).
+#[test]
+fn kicad_footprint_folders_pass_drc_alone() {
+    let root = Path::new(KICAD).join("footprints");
+    if !root.exists() {
+        return;
+    }
+    let (mut n, mut bad) = (0, vec![]);
+    for dir in ["Package_SO.pretty", "Resistor_SMD.pretty", "Capacitor_SMD.pretty", "Connector_PinHeader_2.54mm.pretty"] {
+        let mut files: Vec<_> = std::fs::read_dir(root.join(dir)).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "kicad_mod")).collect();
+        files.sort();
+        for f in files {
+            let parsed = parse_footprint(&std::fs::read_to_string(&f).unwrap()).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+            let part = Part { id: f.file_stem().unwrap().to_string_lossy().into(), footprint: parsed.footprint, ..Part::default() };
+            n += 1;
+            let v = drc_alone(&part);
+            if !v.is_empty() {
+                // Thermal-via footprints use 0.2 mm drills, below the default 0.3 mm HoleSize rule: a true finding.
+                if !part.id.contains("ThermalVias") {
+                    bad.push(format!("{}: {}", part.id, v[0]));
+                }
+            }
+        }
+    }
+    println!("{n} footprints, {} fail DRC alone", bad.len());
+    assert!(bad.is_empty(), "{} of {n} fail DRC alone, e.g. {:?}", bad.len(), bad.iter().take(10).collect::<Vec<_>>());
+}
+
+/// Whole stock symbol libraries convert (counts only): every symbol is imported or skipped with a reason.
+#[test]
+fn kicad_symbol_libraries_convert() {
+    let root = Path::new(KICAD).join("symbols");
+    if !root.exists() {
+        return;
+    }
+    for lib in ["Device", "Amplifier_Operational", "MCU_Microchip_ATmega", "Connector_Generic", "Regulator_Linear", "74xx"] {
+        let (ok, skipped) = parse_symbols(&std::fs::read_to_string(root.join(format!("{lib}.kicad_sym"))).unwrap(), lib).unwrap();
+        println!("{lib}: {} converted, {} skipped", ok.len(), skipped.len());
+        assert!(ok.len() > 10 && ok.iter().all(|(i, _)| !i.part.symbol.pins.is_empty()));
+        let multi = ok.iter().filter(|(i, _)| i.part.units.len() > 1).count();
+        println!("  {multi} multi-unit");
+    }
+}

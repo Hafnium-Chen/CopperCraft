@@ -64,6 +64,9 @@ pub struct Part {
     /// A 3D model for the footprint, `${KICAD10_3DMODEL_DIR}/Folder.3dshapes/Name.step`; blank when there is none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model3d: String,
+    /// Where an imported part came from, such as `imported from KiCad Device:R`; blank for parts made here.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
     /// The units of a multi-unit part (a dual op-amp is two), each drawn as its own symbol with
     /// its pins numbered 1..; empty for an ordinary part, whose one symbol is `symbol`. When
     /// set, `symbol` is the first unit.
