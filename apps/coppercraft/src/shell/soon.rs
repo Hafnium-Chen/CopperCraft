@@ -136,7 +136,6 @@ pub const BUILT: &[&str] = &[
     "pcb.tools.interactive_differential_pair_routing",
     "pcb.route.tune_length",
     "pcb.route.length_tuning",
-    "pcb.route.interactive_length_tuning",
     "pcb.tools.interactive_length_tuning",
     "pcb.route.diff_pair_length_tuning",
     "pcb.route.interactive_diff_pair_length_tuning",
