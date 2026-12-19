@@ -1,0 +1,583 @@
+//! Vector PDF documents: the schematic (every sheet), the assembly drawing (each side with
+//! courtyards, designators and pin-1 marks, then the BOM) and the fabrication drawing (outline
+//! with dimensions, drill table, stackup and notes). Every page has a border and a title block
+//! naming the project, the document, the page, the revision and the date.
+
+use crate::BomSettings;
+use cf_geom::{Coord, Point, Rect, to_mm};
+use cf_model::pcb::{self, Board, Layer, StackKind};
+use cf_model::{Project, param};
+use cf_render::pdf::{A4_LANDSCAPE, Doc, PT_PER_MM, Page, text_width};
+use cf_render::{Canvas, View};
+use std::collections::BTreeMap;
+
+const MARGIN: f32 = 10.0 * PT_PER_MM;
+const BLOCK_W: f32 = 110.0 * PT_PER_MM;
+const BLOCK_H: f32 = 20.0 * PT_PER_MM;
+const INK: u32 = 0x000000;
+const GREY: u32 = 0x707070;
+const RULE: u32 = 0xB0B0B0;
+
+/// What every title block says.
+pub struct Info<'a> {
+    pub project: &'a str,
+    pub revision: String,
+    pub date: &'a str,
+}
+
+impl Info<'_> {
+    /// The project's details: its revision is the `Revision` parameter (the engine sets it from
+    /// version control), or "-" when there is none.
+    pub fn of<'a>(project: &'a Project, date: &'a str) -> Info<'a> {
+        let revision = param(&project.params, "Revision").filter(|r| !r.is_empty()).unwrap_or("-").to_string();
+        Info { project: &project.name, revision, date }
+    }
+}
+
+fn fmt_mm(c: Coord) -> String {
+    let s = format!("{:.3}", to_mm(c));
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// A page with its border and title block; returns the page and the drawing area left above
+/// the block, as `(x, y, w, h)` from the bottom left.
+fn frame(info: &Info, document: &str, sheet: &str, n: usize, of: usize) -> (Page, (f32, f32, f32, f32)) {
+    let mut p = Page::new(A4_LANDSCAPE);
+    let (w, h) = (p.width, p.height);
+    p.rect((MARGIN, MARGIN), (w - 2.0 * MARGIN, h - 2.0 * MARGIN), Some(0xFFFFFF), Some((0.8, INK)));
+    let (bx, by) = (w - MARGIN - BLOCK_W, MARGIN);
+    p.rect((bx, by), (BLOCK_W, BLOCK_H), Some(0xFFFFFF), Some((0.8, INK)));
+    let row = BLOCK_H / 3.0;
+    for i in 1..3 {
+        p.line((bx, by + row * i as f32), (bx + BLOCK_W, by + row * i as f32), 0.4, INK);
+    }
+    let col = BLOCK_W * 0.62;
+    p.line((bx + col, by), (bx + col, by + 2.0 * row), 0.4, INK);
+    let cell = |p: &mut Page, x: f32, y: f32, label: &str, value: &str, bold: bool| {
+        p.text((x + 3.0, y + row - 7.0), 5.0, label, GREY, false, 0.0);
+        p.text((x + 3.0, y + 3.0), if bold { 9.0 } else { 8.0 }, value, INK, bold, 0.0);
+    };
+    cell(&mut p, bx, by + 2.0 * row, "Project", info.project, true);
+    cell(&mut p, bx, by + row, "Document", &if sheet.is_empty() { document.to_string() } else { format!("{document}: {sheet}") }, false);
+    cell(&mut p, bx + col, by + row, "Revision", &info.revision, false);
+    cell(&mut p, bx, by, "Date", info.date, false);
+    cell(&mut p, bx + col, by, "Page", &format!("{n} of {of}"), false);
+    p.text((MARGIN + 3.0, MARGIN + 3.0), 5.0, "Coppercraft", RULE, false, 0.0);
+    let area = (MARGIN + 6.0, MARGIN + BLOCK_H + 6.0, w - 2.0 * MARGIN - 12.0, h - 2.0 * MARGIN - BLOCK_H - 12.0);
+    (p, area)
+}
+
+/// `s` cut to fit `w` points, with an ellipsis when cut.
+fn fit(s: &str, size: f32, w: f32, bold: bool) -> String {
+    if text_width(s, size, bold) <= w {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().collect();
+    while !out.is_empty() && text_width(&format!("{out}..."), size, bold) > w {
+        out.pop();
+    }
+    format!("{out}...")
+}
+
+/// `s` broken into lines no wider than `w`, at spaces (a designator list breaks after commas).
+fn wrap(s: &str, size: f32, w: f32) -> Vec<String> {
+    let mut lines: Vec<String> = vec![];
+    let mut cur = String::new();
+    for word in s.split(' ') {
+        let next = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+        if text_width(&next, size, false) > w && !cur.is_empty() {
+            lines.push(std::mem::take(&mut cur));
+            cur = word.to_string();
+        } else {
+            cur = next;
+        }
+    }
+    lines.push(cur);
+    lines.into_iter().map(|l| fit(&l, size, w, false)).collect()
+}
+
+/// A table with a bold header row: column widths fit the text, shrunk to `max_w` if they must
+/// be. Rows go down from `top`; returns the rows that did not fit above `bottom`.
+#[allow(clippy::too_many_arguments)]
+fn table(p: &mut Page, x: f32, top: f32, bottom: f32, max_w: f32, size: f32, header: &[String], rows: &[Vec<String>], right: &[bool]) -> usize {
+    let pad = 3.0;
+    let mut widths: Vec<f32> = header.iter().map(|h| text_width(h, size, true) + 2.0 * pad).collect();
+    for r in rows {
+        for (i, c) in r.iter().enumerate().take(widths.len()) {
+            widths[i] = widths[i].max(text_width(c, size, false) + 2.0 * pad).min(max_w * 0.5);
+        }
+    }
+    let total: f32 = widths.iter().sum();
+    if total > max_w {
+        widths.iter_mut().for_each(|w| *w *= max_w / total);
+    }
+    let total: f32 = widths.iter().sum();
+    let line = size * 1.3;
+    let mut y = top;
+    p.rect((x, y - line - 2.0), (total, line + 2.0), Some(0xE8E8E8), None);
+    let mut cx = x;
+    for (i, h) in header.iter().enumerate() {
+        p.text((cx + pad, y - line + 1.5), size, &fit(h, size, widths[i] - 2.0 * pad, true), INK, true, 0.0);
+        cx += widths[i];
+    }
+    y -= line + 2.0;
+    p.line((x, y), (x + total, y), 0.6, INK);
+    for (n, r) in rows.iter().enumerate() {
+        let cells: Vec<Vec<String>> = r.iter().enumerate().map(|(i, c)| wrap(c, size, widths.get(i).copied().unwrap_or(0.0) - 2.0 * pad)).collect();
+        let lines = cells.iter().map(Vec::len).max().unwrap_or(1);
+        let h = line * lines as f32 + 2.0;
+        if y - h < bottom {
+            return rows.len() - n;
+        }
+        let mut cx = x;
+        for (i, c) in cells.iter().enumerate().take(widths.len()) {
+            for (k, l) in c.iter().enumerate() {
+                let ty = y - line * (k + 1) as f32 + 1.5;
+                if right.get(i).copied().unwrap_or(false) {
+                    p.text((cx + widths[i] - pad, ty), size, l, INK, false, 1.0);
+                } else {
+                    p.text((cx + pad, ty), size, l, INK, false, 0.0);
+                }
+            }
+            cx += widths[i];
+        }
+        y -= h;
+        p.line((x, y), (x + total, y), 0.3, RULE);
+    }
+    0
+}
+
+/// Pages of a table under a heading, continued on as many pages as it takes.
+fn table_pages(info: &Info, document: &str, heading: &str, header: &[String], rows: &[Vec<String>], right: &[bool]) -> Vec<(Page, String)> {
+    let mut out = vec![];
+    let mut rest = rows;
+    loop {
+        let (mut p, (x, y, w, h)) = frame(info, document, heading, 0, 0);
+        let title = if out.is_empty() { heading.to_string() } else { format!("{heading} (continued)") };
+        p.text((x, y + h - 12.0), 12.0, &title, INK, true, 0.0);
+        let left = table(&mut p, x, y + h - 24.0, y, w, 8.0, header, rest, right);
+        out.push((p, heading.to_string()));
+        if left == 0 || left == rest.len() {
+            break;
+        }
+        rest = &rest[rest.len() - left..];
+    }
+    out
+}
+
+// ---- schematic
+
+/// Every sheet, one page each, fitted to A4 landscape.
+pub fn schematic(project: &Project, date: &str) -> Result<Vec<u8>, String> {
+    if project.sheets.is_empty() {
+        return Err("the project has no schematic sheets: add one first (sch.sheet.add)".into());
+    }
+    let info = Info::of(project, date);
+    let n = project.sheets.len();
+    let mut doc = Doc::new(&format!("{} schematic", project.name));
+    for (i, sheet) in project.sheets.iter().enumerate() {
+        let (mut p, area) = frame(&info, "Schematic", &sheet.name, i + 1, n);
+        let extent = cf_render::sheet_extent(sheet);
+        if extent.is_empty() {
+            p.text((area.0 + area.2 / 2.0, area.1 + area.3 / 2.0), 12.0, "This sheet is empty.", GREY, false, 0.5);
+        } else {
+            // Fitted to what is drawn, not the whole sheet, so small sheets stay readable.
+            let extent = extent.inflate(5_080_000);
+            let mut v = View::fit(&mut p, extent, area, false, false);
+            cf_render::draw_sheet(&mut v, sheet);
+        }
+        doc.pages.push(p);
+    }
+    Ok(doc.to_bytes())
+}
+
+// ---- assembly
+
+fn side_parts(b: &Board, bottom: bool) -> impl Iterator<Item = &pcb::Component> {
+    b.components.iter().filter(move |c| c.bottom() == bottom)
+}
+
+/// The first pad named 1 (or A1), the one a pin-1 mark goes on.
+fn pin1(prims: &[pcb::Kind]) -> Option<Point> {
+    let pads: Vec<&pcb::Pad> = prims.iter().filter_map(|k| if let pcb::Kind::Pad(p) = k { Some(p) } else { None }).collect();
+    if pads.len() < 2 {
+        return None;
+    }
+    pads.iter().find(|p| p.name == "1").or_else(|| pads.iter().find(|p| p.name.eq_ignore_ascii_case("A1"))).map(|p| p.at)
+}
+
+fn courtyard_layer(l: Layer) -> bool {
+    matches!(l, Layer::Mechanical(15) | Layer::Mechanical(16))
+}
+
+fn kind_bbox(k: &pcb::Kind) -> Rect {
+    match k {
+        pcb::Kind::Track { a, b, .. } | pcb::Kind::Fill { a, b, .. } => [*a, *b].into_iter().collect(),
+        pcb::Kind::Arc { arc, .. } => arc.bbox(),
+        pcb::Kind::Pad(p) => cf_render::pad_outline(p.at, p.angle, p.shape, p.size).into_iter().collect(),
+        pcb::Kind::Region { polygon, .. } => polygon.outline.iter().copied().collect(),
+        pcb::Kind::Via(v) => Rect::new(v.at, v.at).inflate(v.diameter / 2),
+        pcb::Kind::Text(_) | pcb::Kind::Pour(_) => Rect::EMPTY,
+    }
+}
+
+/// One side of the board as an assembler sees it: outline, pads, courtyards, pin-1 dots and
+/// designators. The bottom is drawn as seen from below (mirrored left to right).
+fn assembly_side(p: &mut Page, area: (f32, f32, f32, f32), b: &Board, bottom: bool, fitted: &dyn Fn(&str) -> bool) {
+    let copper = b.stack.copper_count().max(2);
+    let extent = cf_render::board_extent(b).inflate(1_000_000);
+    let outline = cf_render::outline_points(b);
+    let cutouts = cf_render::cutout_points(b);
+    let mut v = View::fit(p, extent, area, false, bottom);
+    let hair = v.hairline();
+    if outline.len() > 2 {
+        let mut rings: Vec<&[Point]> = vec![&outline];
+        rings.extend(cutouts.iter().map(Vec::as_slice));
+        v.fill(&rings, 0xF4F7F0, 255);
+        v.polyline(&outline, 1.0, INK, 255, true);
+        for c in &cutouts {
+            v.polyline(c, 1.0, INK, 255, true);
+        }
+    }
+    let side_copper = if bottom { Layer::Copper(copper as u8 - 1) } else { Layer::Copper(0) };
+    let mut labels = vec![];
+    for c in side_parts(b, bottom) {
+        let prims = cf_render::placed(c, copper);
+        let dnp = !fitted(&c.designator);
+        for k in &prims {
+            if let pcb::Kind::Pad(pad) = k
+                && (pad.layer == side_copper || pad.layer == Layer::MultiLayer)
+            {
+                let ring = cf_render::pad_outline(pad.at, pad.angle, pad.shape, pad.size);
+                v.fill(&[&ring], 0xC8C8C8, 255);
+            }
+        }
+        let mut court = Rect::EMPTY;
+        for k in prims.iter().filter(|k| courtyard_layer(cf_render::layer_of(k))) {
+            court = court.union(kind_bbox(k));
+            let col = if dnp { 0xB0B0B0 } else { 0x006080 };
+            match k {
+                pcb::Kind::Track { a, b, .. } => v.polyline(&[*a, *b], (hair * 3.0).max(0.5), col, 255, false),
+                pcb::Kind::Arc { arc, .. } => v.polyline(&arc.flatten(10_000), (hair * 3.0).max(0.5), col, 255, false),
+                pcb::Kind::Region { polygon, .. } => v.polyline(&polygon.outline, (hair * 3.0).max(0.5), col, 255, true),
+                _ => {}
+            }
+        }
+        if court.is_empty() {
+            court = prims.iter().filter(|k| matches!(k, pcb::Kind::Pad(_))).fold(Rect::EMPTY, |r, k| r.union(kind_bbox(k)));
+        }
+        if court.is_empty() {
+            court = Rect::new(c.placement.at, c.placement.at).inflate(500_000);
+        }
+        if !dnp && let Some(at) = pin1(&prims) {
+            v.disc(at, 0, 1.6, 0xD00000, 255);
+        }
+        labels.push((c.designator.clone(), court, dnp));
+    }
+    // Designators last, over everything, sized to their courtyard.
+    for (d, court, dnp) in labels {
+        let tall = court.height() > court.width() * 5 / 4;
+        let (long, short) = if tall { (court.height(), court.width()) } else { (court.width(), court.height()) };
+        let chars = d.chars().count().max(1) as Coord;
+        let height = (short * 45 / 100).min(long * 80 / 100 / chars * 10 / 7).clamp(350_000, 1_500_000);
+        // Upright text, turned a quarter to run along a tall part so it reads from the right
+        // edge of the page; the bottom view mirrors it back, so it is drawn mirrored there.
+        let text = if dnp { format!("{d} DNP") } else { d };
+        let w = v.len(height / 8).max(0.4);
+        let c = court.centre();
+        let turn = match (tall, bottom) {
+            (false, _) => 0.0,
+            (true, false) => 90.0,
+            (true, true) => 270.0,
+        };
+        let segs: Vec<(Point, Point)> = cf_render::text_segments(&text, c, height, 0.0, bottom, (0.5, 0.5)).into_iter().map(|(a, b)| (c + (a - c).rotated(turn), c + (b - c).rotated(turn))).collect();
+        v.segments(&segs, w, if dnp { 0x909090 } else { INK });
+    }
+}
+
+/// Top and bottom assembly views (the bottom only when parts are on it), then the BOM.
+pub fn assembly(project: &Project, board_index: usize, variant: Option<&str>, date: &str, warnings: &mut Vec<String>) -> Result<Vec<u8>, String> {
+    let b = project.boards.get(board_index).ok_or(format!("no board {board_index} in the project (pcb.board.add first)"))?;
+    if cf_render::board_extent(b).is_empty() {
+        return Err("the board is empty: give it an outline (pcb.outline.rect) and place parts first".into());
+    }
+    let info = Info::of(project, date);
+    let var = variant.and_then(|v| project.variants.iter().find(|x| x.name == v));
+    let fitted = |d: &str| var.is_none_or(|v| !v.not_fitted.iter().any(|x| x == d));
+    let mut pages: Vec<(Page, String)> = vec![];
+    for bottom in [false, true] {
+        let n = side_parts(b, bottom).count();
+        if bottom && n == 0 {
+            continue;
+        }
+        let name = if bottom { "Bottom side (seen from below)" } else { "Top side" };
+        let (mut p, (x, y, w, h)) = frame(&info, "Assembly", name, 0, 0);
+        p.text((x, y + h - 12.0), 12.0, name, INK, true, 0.0);
+        let mut note = format!("{n} part{} on this side.", if n == 1 { "" } else { "s" });
+        if !bottom && side_parts(b, true).count() == 0 {
+            note.push_str(" No parts on the bottom side.");
+        }
+        note.push_str(" Red dot: pin 1. Outlines: courtyards.");
+        p.text((x, y + h - 24.0), 8.0, &note, GREY, false, 0.0);
+        assembly_side(&mut p, (x, y, w, h - 32.0), b, bottom, &fitted);
+        pages.push((p, name.into()));
+    }
+    let s = BomSettings { columns: ["Item #", "Quantity", "Designator", "Value", "Footprint", "MPN", "Manufacturer"].iter().map(|s| s.to_string()).collect(), ..BomSettings::default() };
+    let (header, rows) = crate::bom_table(project, b, variant, &s, warnings);
+    pages.extend(table_pages(&info, "Assembly", "Bill of materials", &header, &rows, &[true, true]));
+    Ok(numbered(&info, "Assembly", pages).to_bytes())
+}
+
+/// The finished pages, with "n of m" in each title block.
+fn numbered(info: &Info, document: &str, pages: Vec<(Page, String)>) -> Doc {
+    let n = pages.len();
+    let pages: Vec<(Page, String)> = pages
+        .into_iter()
+        .enumerate()
+        .map(|(i, (mut p, sheet))| {
+            // The frame was drawn with page 0 of 0: cover that cell and write the real number.
+            let (bx, by) = (p.width - MARGIN - BLOCK_W, MARGIN);
+            let col = BLOCK_W * 0.62;
+            let row = BLOCK_H / 3.0;
+            p.rect((bx + col + 0.6, by + 0.6), (BLOCK_W - col - 1.2, row - 1.0), Some(0xFFFFFF), None);
+            p.text((bx + col + 3.0, by + row - 7.0), 5.0, "Page", GREY, false, 0.0);
+            p.text((bx + col + 3.0, by + 3.0), 8.0, &format!("{} of {n}", i + 1), INK, false, 0.0);
+            (p, sheet)
+        })
+        .collect();
+    let mut d = Doc::new(&format!("{} {}", info.project, document.to_lowercase()));
+    d.pages = pages.into_iter().map(|(p, _)| p).collect();
+    d
+}
+
+// ---- fabrication drawing
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Tool {
+    diameter: Coord,
+    slot: Coord,
+    plated: bool,
+}
+
+/// Every hole on the board, grouped by size and plating.
+fn holes(b: &Board) -> BTreeMap<Tool, Vec<Point>> {
+    let mut out: BTreeMap<Tool, Vec<Point>> = BTreeMap::new();
+    for k in cf_render::primitives(b) {
+        match k {
+            pcb::Kind::Pad(p) => {
+                if let Some(h) = &p.hole {
+                    out.entry(Tool { diameter: h.diameter, slot: h.slot.unwrap_or(0), plated: h.plated }).or_default().push(p.at);
+                }
+            }
+            pcb::Kind::Via(v) => out.entry(Tool { diameter: v.hole, slot: 0, plated: true }).or_default().push(v.at),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Drill symbol `n` (one per tool) centred on `c`, `r` points across.
+fn drill_symbol(canvas: &mut dyn Canvas, n: usize, (x, y): (f32, f32), r: f32) {
+    let w = 0.5;
+    let poly = |k: usize, rot: f32| -> Vec<(f32, f32)> { (0..k).map(|i| { let t = rot + i as f32 * std::f32::consts::TAU / k as f32; (x + r * t.cos(), y + r * t.sin()) }).collect() };
+    use std::f32::consts::FRAC_PI_2;
+    match n % 8 {
+        0 => {
+            canvas.ring((x, y), r, w, INK);
+            canvas.stroke(&[&[(x - r, y), (x + r, y)], &[(x, y - r), (x, y + r)]], false, w, INK, 255);
+        }
+        1 => canvas.stroke(&[&poly(4, std::f32::consts::FRAC_PI_4)], true, w, INK, 255),
+        2 => canvas.stroke(&[&poly(3, FRAC_PI_2)], true, w, INK, 255),
+        3 => canvas.stroke(&[&[(x - r, y - r), (x + r, y + r)], &[(x - r, y + r), (x + r, y - r)]], false, w, INK, 255),
+        4 => canvas.stroke(&[&poly(4, 0.0)], true, w, INK, 255),
+        5 => canvas.stroke(&[&poly(6, 0.0)], true, w, INK, 255),
+        6 => {
+            canvas.ring((x, y), r, w, INK);
+            canvas.stroke(&[&[(x - r * 0.7, y - r * 0.7), (x + r * 0.7, y + r * 0.7)], &[(x - r * 0.7, y + r * 0.7), (x + r * 0.7, y - r * 0.7)]], false, w, INK, 255);
+        }
+        _ => canvas.stroke(&[&poly(3, -FRAC_PI_2)], true, w, INK, 255),
+    }
+}
+
+fn arrow(p: &mut Page, tip: (f32, f32), dir: (f32, f32)) {
+    let (l, s) = (5.0, 1.6);
+    let back = (tip.0 - dir.0 * l, tip.1 - dir.1 * l);
+    let n = (-dir.1 * s, dir.0 * s);
+    p.fill(&[&[tip, (back.0 + n.0, back.1 + n.1), (back.0 - n.0, back.1 - n.1)]], INK, 255);
+}
+
+/// A dimension between two page points along x (`horizontal`) or y, offset to `at`.
+fn dimension(p: &mut Page, a: (f32, f32), b: (f32, f32), at: f32, horizontal: bool, label: &str) {
+    if horizontal {
+        p.line((a.0, a.1), (a.0, at - 3.0), 0.3, GREY);
+        p.line((b.0, b.1), (b.0, at - 3.0), 0.3, GREY);
+        p.line((a.0, at), (b.0, at), 0.4, INK);
+        arrow(p, (a.0, at), (-1.0, 0.0));
+        arrow(p, (b.0, at), (1.0, 0.0));
+        p.text(((a.0 + b.0) / 2.0, at - 9.0), 8.0, label, INK, false, 0.5);
+    } else {
+        p.line((a.0, a.1), (at - 3.0, a.1), 0.3, GREY);
+        p.line((b.0, b.1), (at - 3.0, b.1), 0.3, GREY);
+        p.line((at, a.1), (at, b.1), 0.4, INK);
+        arrow(p, (at, a.1), (0.0, -1.0));
+        arrow(p, (at, b.1), (0.0, 1.0));
+        p.text_up((at - 3.0, (a.1 + b.1) / 2.0), 8.0, label, INK, 0.5);
+    }
+}
+
+/// The smallest value of `key` over the enabled rules of `kind`.
+fn rule_min(b: &Board, kind: &str, key: &str) -> Option<Coord> {
+    b.rules.iter().filter(|r| r.enabled() && r.kind().name().eq_ignore_ascii_case(kind)).filter_map(|r| r.length(key)).map(|l| l.0).min()
+}
+
+/// The board outline with overall dimensions and drill symbols, then the drill table, the
+/// stackup and the fab notes.
+pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<Vec<u8>, String> {
+    let b = project.boards.get(board_index).ok_or(format!("no board {board_index} in the project (pcb.board.add first)"))?;
+    let outline = cf_render::outline_points(b);
+    if outline.len() < 3 {
+        return Err("the board has no outline: draw one first (pcb.outline.rect)".into());
+    }
+    let info = Info::of(project, date);
+    let (mut p, (x, y, w, h)) = frame(&info, "Fabrication drawing", "", 1, 1);
+    let panel = 92.0 * PT_PER_MM;
+    let bbox: Rect = outline.iter().copied().collect();
+    let tools = holes(b);
+    // The drawing: left of the tables, with room for the dimensions below and to the left.
+    let area = (x + 28.0, y + 28.0, w - panel - 40.0, h - 40.0);
+    let (x0, y0, x1, y1) = {
+        let cutouts = cf_render::cutout_points(b);
+        let mut v = View::fit(&mut p, bbox, area, false, false);
+        let mut rings: Vec<&[Point]> = vec![&outline];
+        rings.extend(cutouts.iter().map(Vec::as_slice));
+        v.fill(&rings, 0xEEF3E6, 255);
+        v.polyline(&outline, 1.2, INK, 255, true);
+        for c in &cutouts {
+            v.polyline(c, 1.2, INK, 255, true);
+        }
+        let (lo, hi) = (v.xy(bbox.min), v.xy(bbox.max));
+        let mut syms = vec![];
+        for (i, (t, pts)) in tools.iter().enumerate() {
+            let r = (v.len(t.diameter) / 2.0).clamp(1.8, 4.0);
+            for q in pts {
+                syms.push((i, v.xy(*q), r));
+            }
+        }
+        for (i, at, r) in &syms {
+            drill_symbol(v.canvas, *i, *at, *r);
+        }
+        (lo.0, lo.1, hi.0, hi.1)
+    };
+    dimension(&mut p, (x0, y0), (x1, y0), y0 - 16.0, true, &format!("{} mm", fmt_mm(bbox.width())));
+    dimension(&mut p, (x0, y0), (x0, y1), x0 - 16.0, false, &format!("{} mm", fmt_mm(bbox.height())));
+    p.text((x, y + h - 12.0), 12.0, "Fabrication drawing", INK, true, 0.0);
+    p.text((x, y + h - 24.0), 8.0, "Seen from the top. Dimensions in millimetres. Drill symbols as in the drill table.", GREY, false, 0.0);
+
+    // The panel on the right: drill table, stackup, notes.
+    let px = x + w - panel;
+    let mut top = y + h - 4.0;
+    p.text((px, top - 8.0), 10.0, "Drill table", INK, true, 0.0);
+    top -= 14.0;
+    let header: Vec<String> = ["Symbol", "Size (mm)", "Plated", "Count"].iter().map(|s| s.to_string()).collect();
+    let rows: Vec<Vec<String>> = tools
+        .iter()
+        .map(|(t, pts)| {
+            let size = if t.slot > 0 { format!("{} x {} slot", fmt_mm(t.diameter), fmt_mm(t.slot)) } else { fmt_mm(t.diameter) };
+            vec![String::new(), size, if t.plated { "PTH" } else { "NPTH" }.into(), pts.len().to_string()]
+        })
+        .chain(std::iter::once(vec!["Total".into(), String::new(), String::new(), tools.values().map(Vec::len).sum::<usize>().to_string()]))
+        .collect();
+    let line = 8.0 * 1.3;
+    table(&mut p, px, top, y, panel, 7.5, &header, &rows, &[false, true, false, true]);
+    for i in 0..tools.len() {
+        let cy = top - line - 2.0 - (i as f32 + 0.5) * (7.5 * 1.3 + 2.0);
+        drill_symbol(&mut p, i, (px + 12.0, cy), 3.0);
+    }
+    top -= (rows.len() as f32 + 1.0) * (7.5 * 1.3 + 2.0) + 14.0;
+
+    p.text((px, top - 8.0), 10.0, "Stackup (top to bottom)", INK, true, 0.0);
+    top -= 14.0;
+    let header: Vec<String> = ["Layer", "Type", "Material", "Thickness (mm)"].iter().map(|s| s.to_string()).collect();
+    let kind = |k: StackKind| match k {
+        StackKind::Signal => "Copper",
+        StackKind::Plane => "Copper plane",
+        StackKind::Dielectric => "Dielectric",
+        StackKind::SolderMask => "Solder mask",
+        StackKind::Overlay => "Silkscreen",
+        StackKind::Paste => "Paste",
+    };
+    let rows: Vec<Vec<String>> = b
+        .stack
+        .layers
+        .iter()
+        .filter(|l| l.kind != StackKind::Paste)
+        .map(|l| vec![l.name.clone(), kind(l.kind).into(), l.material.clone(), if l.thickness > 0 { fmt_mm(l.thickness) } else { String::new() }])
+        .chain(std::iter::once(vec!["Finished".into(), String::new(), String::new(), fmt_mm(b.thickness())]))
+        .collect();
+    table(&mut p, px, top, y, panel, 7.5, &header, &rows, &[false, false, false, true]);
+    top -= (rows.len() as f32 + 1.0) * (7.5 * 1.3 + 2.0) + 14.0;
+
+    p.text((px, top - 8.0), 10.0, "Notes", INK, true, 0.0);
+    top -= 18.0;
+    for (i, n) in notes(b).iter().enumerate() {
+        let lines = wrap(n, 7.5, panel - 14.0);
+        p.text((px, top), 7.5, &format!("{}.", i + 1), INK, false, 0.0);
+        for l in lines {
+            if top < y + 4.0 {
+                break;
+            }
+            p.text((px + 12.0, top), 7.5, &l, INK, false, 0.0);
+            top -= 7.5 * 1.3;
+        }
+        top -= 3.0;
+    }
+    let mut doc = Doc::new(&format!("{} fabrication drawing", project.name));
+    doc.pages.push(p);
+    Ok(doc.to_bytes())
+}
+
+/// The fab notes: what to build, from the stack, the fab spec and the rules in force.
+fn notes(b: &Board) -> Vec<String> {
+    let fab = b.fab.clone().unwrap_or_default();
+    let cu = b.stack.copper_count();
+    let mut out = vec![
+        format!("Material FR-4, {cu} copper layers, finished thickness {} mm.", fmt_mm(b.thickness())),
+        format!("Surface finish: {}.", fab.finish),
+        format!("Solder mask: {}, both sides. Silkscreen: {}.", fab.mask, fab.silk),
+    ];
+    match &fab.rules {
+        Some(r) => out.push(format!("Designed to the {} rules ({}, checked {}).", r.name, r.source, r.checked)),
+        None => out.push("Designed to the board's own design rules (no fab rules template imported).".into()),
+    }
+    let mut mins = vec![];
+    for (label, kind, key) in [
+        ("track", "Width", "MINLIMIT"),
+        ("spacing", "Clearance", "GAP"),
+        ("hole", "HoleSize", "MINLIMIT"),
+        ("annular ring", "MinimumAnnularRing", "MINIMUMRING"),
+        ("via diameter", "RoutingVias", "MINWIDTH"),
+        ("via hole", "RoutingVias", "MINHOLEWIDTH"),
+        ("copper to edge", "BoardOutlineClearance", "GAP"),
+    ] {
+        if let Some(v) = rule_min(b, kind, key) {
+            mins.push(format!("{label} {} mm", fmt_mm(v)));
+        }
+    }
+    if !mins.is_empty() {
+        out.push(format!("Minimums in the design rules: {}.", mins.join(", ")));
+    }
+    out.push("Drill sizes are finished hole sizes.".into());
+    out.push("The Gerber and drill files define the features; this drawing is for reference. Where they differ, ask before building.".into());
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrap_and_fit() {
+        assert_eq!(wrap("R1, R2, R3, R4", 8.0, 30.0).len(), 2);
+        assert!(fit("a very long footprint name indeed", 8.0, 40.0, false).ends_with("..."));
+    }
+}
