@@ -3,6 +3,7 @@
 
 mod geom;
 mod rats;
+pub mod world;
 
 pub use rats::{Rat, ratsnest};
 
@@ -96,7 +97,7 @@ fn label(r: &Rule, value: &str) -> String {
 
 /// What a scope expression sees of one board primitive.
 #[derive(Debug, Clone)]
-struct Info {
+pub struct Info {
     kind: ObjectKind,
     net: Option<String>,
     classes: Vec<String>,
@@ -239,22 +240,28 @@ pub fn check(board: &Board) -> Vec<Violation> {
 
 /// Run every check with exactly `rules` (no fallbacks).
 pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
-    let mut layers: Vec<Layer> = board.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).filter_map(|l| l.layer).collect();
-    if layers.is_empty() {
-        layers = vec![Layer::Copper(0), Layer::Copper(1)];
-    }
-    let mut cx = Ctx { board, rules, infos: vec![], layers, objs: vec![], out: vec![], owners: 0 };
-    for item in &board.items {
-        cx.item(item, Xf(None), None);
-    }
-    for comp in &board.components {
-        for item in &comp.footprint.items {
-            cx.item(item, Xf(Some(comp.placement)), Some(comp));
-        }
-    }
+    let mut cx = Ctx::flatten(board, rules);
     cx.pairs(board);
     cx.edges(board);
     cx.out
+}
+
+/// Copper layers in stack order (top first).
+fn copper_layers(board: &Board) -> Vec<Layer> {
+    let layers: Vec<Layer> = board.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).filter_map(|l| l.layer).collect();
+    if layers.is_empty() { vec![Layer::Copper(0), Layer::Copper(1)] } else { layers }
+}
+
+/// The board outline and cutouts as straight segments.
+fn edge_segs(board: &Board) -> Vec<(Point, Point)> {
+    let mut segs: Vec<(Point, Point)> = vec![];
+    for e in board.outline.iter().chain(board.cutouts.iter().flatten()) {
+        match e {
+            Edge::Line { a, b } => segs.push((*a, *b)),
+            Edge::Arc { arc } => segs.extend(arc.flatten(2000).windows(2).map(|w| (w[0], w[1]))),
+        }
+    }
+    segs
 }
 
 fn rotated(pts: &[Point], c: Point, angle: f64) -> Vec<Point> {
@@ -306,7 +313,21 @@ fn pad_geo(at: Point, angle: f64, shape: PadShape, size: Point) -> Option<Geo> {
     })
 }
 
-impl Ctx<'_> {
+impl<'a> Ctx<'a> {
+    /// Every copper primitive of the board, checking sizes against `rules` on the way.
+    fn flatten(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
+        let mut cx = Ctx { board, rules, infos: vec![], layers: copper_layers(board), objs: vec![], out: vec![], owners: 0 };
+        for item in &board.items {
+            cx.item(item, Xf(None), None);
+        }
+        for comp in &board.components {
+            for item in &comp.footprint.items {
+                cx.item(item, Xf(Some(comp.placement)), Some(comp));
+            }
+        }
+        cx
+    }
+
     fn n(&self) -> usize {
         self.layers.len()
     }
@@ -643,13 +664,7 @@ impl Ctx<'_> {
 
     /// Copper too close to the board edge or a cutout.
     fn edges(&mut self, board: &Board) {
-        let mut segs: Vec<(Point, Point)> = vec![];
-        for e in board.outline.iter().chain(board.cutouts.iter().flatten()) {
-            match e {
-                Edge::Line { a, b } => segs.push((*a, *b)),
-                Edge::Arc { arc } => segs.extend(arc.flatten(2000).windows(2).map(|w| (w[0], w[1]))),
-            }
-        }
+        let segs = edge_segs(board);
         if segs.is_empty() {
             return;
         }

@@ -23,10 +23,10 @@ fn init_commit_status_log_read_discard_tag() {
     std::fs::write(d.join("Project Outputs/x.gbr"), "g").unwrap();
     assert_eq!(
         status(&r),
-        vec![(".gitignore".into(), FileStatus::Added), ("a.ccsch".into(), FileStatus::Added), ("models/m.step".into(), FileStatus::Added)]
+        vec![(".gitattributes".into(), FileStatus::Added), (".gitignore".into(), FileStatus::Added), ("a.ccsch".into(), FileStatus::Added), ("models/m.step".into(), FileStatus::Added)]
     );
     let first = r.commit_all("first").unwrap();
-    assert_eq!(first.files.len(), 3);
+    assert_eq!(first.files.len(), 4);
     assert!(!first.author.is_empty());
     assert!(status(&r).is_empty());
     assert!(r.commit_all("again").unwrap_err().to_string().contains("nothing changed"));
@@ -75,4 +75,55 @@ fn millimetres_read_well() {
     assert_eq!(diff::mm(2_000_000.0), "2.0");
     assert_eq!(diff::mm(250_000.0), "0.25");
     assert_eq!(diff::mm(400_000.0), "0.4");
+}
+
+mod merging {
+    use crate::merge::merge;
+
+    const BASE: &str = "{\"format\":\"ccprj 1\",\"name\":\"P\",\"next_id\":10}
+{\"component\":{\"id\":1,\"designator\":\"J1\",\"x\":0}}
+{\"component\":{\"id\":2,\"designator\":\"C1\",\"x\":0}}
+{\"component\":{\"id\":3,\"designator\":\"R1\",\"x\":0}}
+";
+
+    fn edit(text: &str, from: &str, to: &str) -> String {
+        assert!(text.contains(from));
+        text.replacen(from, to, 1)
+    }
+
+    #[test]
+    fn neighbouring_objects_merge() {
+        let ours = edit(BASE, "\"C1\",\"x\":0", "\"C1\",\"x\":5");
+        let theirs = edit(BASE, "\"R1\",\"x\":0", "\"R1\",\"x\":7");
+        let m = merge(BASE, &ours, &theirs);
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert!(m.text.contains("\"C1\",\"x\":5") && m.text.contains("\"R1\",\"x\":7"), "{}", m.text);
+    }
+
+    #[test]
+    fn same_object_changed_twice_conflicts_and_says_which() {
+        let ours = edit(BASE, "\"R1\",\"x\":0", "\"R1\",\"x\":5");
+        let theirs = edit(BASE, "\"R1\",\"x\":0", "\"R1\",\"x\":7");
+        let m = merge(BASE, &ours, &theirs);
+        assert_eq!(m.conflicts, ["component 3 was changed differently on both sides"]);
+        assert!(m.text.contains("<<<<<<< ours\n") && m.text.contains(">>>>>>> theirs\n"));
+    }
+
+    #[test]
+    fn both_sides_adding_keeps_both_with_fresh_ids_and_the_larger_next_id() {
+        let ours = edit(BASE, "\"next_id\":10", "\"next_id\":11") + "{\"component\":{\"id\":10,\"designator\":\"D1\",\"x\":0}}\n";
+        let theirs = edit(BASE, "\"next_id\":10", "\"next_id\":12") + "{\"component\":{\"id\":10,\"designator\":\"D2\",\"x\":0}}\n";
+        let m = merge(BASE, &ours, &theirs);
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert!(m.text.contains("\"next_id\":12"));
+        assert!(m.text.contains("{\"id\":10,\"designator\":\"D1\"") && m.text.contains("{\"id\":11,\"designator\":\"D2\""), "{}", m.text);
+    }
+
+    #[test]
+    fn deleting_what_the_other_side_changed_conflicts() {
+        let ours = BASE.replace("{\"component\":{\"id\":2,\"designator\":\"C1\",\"x\":0}}\n", "");
+        let theirs = edit(BASE, "\"C1\",\"x\":0", "\"C1\",\"x\":1");
+        let m = merge(BASE, &ours, &theirs);
+        assert_eq!(m.conflicts, ["component 2 was deleted on our side and changed on theirs"]);
+    }
 }

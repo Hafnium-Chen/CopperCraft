@@ -1,0 +1,141 @@
+//! Not losing work: autosave (every minute or 20 changes, see `cf_engine::autosave`), the offer
+//! to recover an autosave newer than the files, the `*` unsaved marker in the title bar, and
+//! Save / Don't Save / Cancel when closing with unsaved changes.
+
+use super::Shell;
+use cf_engine::autosave;
+use egui::ViewportCommand;
+use serde_json::json;
+use std::path::{Path, PathBuf};
+
+#[derive(Default)]
+pub struct State {
+    timer: autosave::Timer,
+    /// An autosave to offer back: the project path it belongs to (None: never saved), and it.
+    offer: Option<(Option<PathBuf>, autosave::Pending)>,
+    /// Asking what to do with unsaved changes before closing.
+    closing: bool,
+    /// The user chose; let the window close.
+    may_close: bool,
+    /// Checked for an autosave of a never-saved project at start-up.
+    started: bool,
+    title: String,
+}
+
+#[derive(Clone, Copy)]
+enum Choice {
+    Recover,
+    Discard,
+    Save,
+    DontSave,
+    Cancel,
+}
+
+impl Shell {
+    /// After opening `path` (None: a new project), offer its autosave if one is newer than its files.
+    pub(super) fn offer_recovery(&mut self, path: Option<&Path>) {
+        self.rec.offer = autosave::pending(path).map(|p| (path.map(Path::to_path_buf), p));
+    }
+
+    /// Once a frame, after everything else is drawn.
+    pub(super) fn recovery(&mut self, ctx: &egui::Context) {
+        if !self.rec.started {
+            self.rec.started = true;
+            if self.session.path.is_none() && self.rec.offer.is_none() && self.dev.frame == 0 && std::env::var_os("COPPERCRAFT_SHOT").is_none() {
+                self.offer_recovery(None);
+            }
+        }
+        if let Some(Err(e)) = self.rec.timer.tick(&self.session) {
+            self.messages.push(e);
+        }
+        if self.session.dirty {
+            ctx.request_repaint_after(self.rec.timer.every);
+        }
+        self.title(ctx);
+
+        if ctx.input(|i| i.viewport().close_requested()) && self.session.dirty && !self.rec.may_close {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.exit = false;
+            self.rec.closing = true;
+        }
+        let choice = if self.rec.closing {
+            let name = self.display_name();
+            ask(ctx, "Save changes?", &format!("{name} has changes that are not saved. Save them before closing?"), &[("Save", Choice::Save), ("Don't Save", Choice::DontSave), ("Cancel", Choice::Cancel)])
+        } else if let Some((path, p)) = &self.rec.offer {
+            let name = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "A project that was never saved".into());
+            let text = format!("{name} has work from {} that was autosaved but never saved, probably because Coppercraft closed unexpectedly. Recover it, or discard it and keep the files as they are?", ago(p.saved_at));
+            ask(ctx, "Recover unsaved work?", &text, &[("Recover", Choice::Recover), ("Discard", Choice::Discard)])
+        } else {
+            None
+        };
+        match choice {
+            Some(Choice::Recover) | Some(Choice::Discard) => {
+                let Some((path, _)) = self.rec.offer.take() else { return };
+                let discard = matches!(choice, Some(Choice::Discard));
+                self.engine("project.recover", json!({"path": path, "discard": discard}));
+            }
+            Some(Choice::Save) => {
+                self.dispatch("app.save");
+                if !self.session.dirty {
+                    self.close(ctx);
+                }
+            }
+            Some(Choice::DontSave) => {
+                autosave::clear(self.session.path.as_deref());
+                self.close(ctx);
+            }
+            Some(Choice::Cancel) => self.rec.closing = false,
+            None => {}
+        }
+    }
+
+    fn close(&mut self, ctx: &egui::Context) {
+        self.rec.closing = false;
+        self.rec.may_close = true;
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+
+    fn display_name(&self) -> String {
+        self.session.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| self.session.project.name.clone())
+    }
+
+    /// "LED Board.ccprj* - Coppercraft": the star marks unsaved changes.
+    fn title(&mut self, ctx: &egui::Context) {
+        let title = format!("{}{} - Coppercraft", self.display_name(), if self.session.dirty { "*" } else { "" });
+        if title != self.rec.title {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.rec.title = title;
+        }
+    }
+}
+
+/// A small modal question; returns the button pressed this frame.
+fn ask(ctx: &egui::Context, title: &str, text: &str, buttons: &[(&str, Choice)]) -> Option<Choice> {
+    let mut picked = None;
+    egui::Modal::new(egui::Id::new(("coppercraft.ask", title))).show(ctx, |ui| {
+        ui.set_max_width(380.0);
+        ui.heading(title);
+        ui.add_space(6.0);
+        ui.label(text);
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            for (i, (label, _)) in buttons.iter().enumerate() {
+                if ui.button(*label).clicked() {
+                    picked = Some(i);
+                }
+            }
+        });
+    });
+    picked.map(|i| buttons[i].1)
+}
+
+/// "3 minutes ago" from a Unix time.
+fn ago(t: u64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(t);
+    match now.saturating_sub(t) {
+        s if s < 90 => "a minute ago".into(),
+        s if s < 90 * 60 => format!("{} minutes ago", s / 60),
+        s if s < 36 * 3600 => format!("{} hours ago", s / 3600),
+        s => format!("{} days ago", s / 86400),
+    }
+}

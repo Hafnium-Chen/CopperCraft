@@ -122,7 +122,8 @@ pub(crate) fn pnp(project: &Project, board: &Board, variant: Option<&str>, s: &P
         Units::Mm => to_mm(c),
         Units::Mil => to_mil(c),
     };
-    let mut out = csv_line(&["Designator", "Value", "Footprint", "X", "Y", "Rotation", "Side"].map(String::from));
+    // Column names JLCPCB's and PCBWay's assembly upload recognise.
+    let mut out = csv_line(&["Designator", "Val", "Package", "Mid X", "Mid Y", "Rotation", "Layer"].map(String::from));
     for l in &all {
         let Some(c) = board.components.iter().find(|c| c.designator == l.designator) else { continue };
         let rot = c.placement.rotation.rem_euclid(360.0);

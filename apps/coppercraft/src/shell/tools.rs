@@ -28,6 +28,14 @@ pub enum Tool {
     Via,
     /// Pasting: the clipboard JSON follows the cursor until a click drops it.
     Paste { clip: Value },
+    /// Board shape: two corners of a rectangle, or the corners of a polygon.
+    Shape { points: Vec<Point>, rect: bool },
+    /// Polygon pour: its corners so far.
+    Pour { points: Vec<Point> },
+    /// A silkscreen string.
+    Text,
+    /// A mounting hole.
+    Hole,
 }
 
 /// Tool options the Properties panel edits, kept between uses.
@@ -39,11 +47,24 @@ pub struct Opts {
     pub via_hole: String,
     pub search: String,
     pub last_part: Option<String>,
+    /// The route width was typed in, so it no longer follows the Width rule.
+    pub width_set: bool,
+    /// Routing corner style, an index into boardtools::CORNERS.
+    pub corner: u8,
+    /// The part being placed goes on the bottom side (L) / is mirrored in x, y (X, Y).
+    pub bottom: bool,
+    pub mirror: (bool, bool),
+    pub corner_radius: String,
+    pub pour_net: Option<String>,
+    pub text: String,
+    pub text_height: String,
+    pub text_rotation: f64,
+    pub hole: String,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), last_part: None }
+        Self { power_net: "GND".into(), label: "NET1".into(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), last_part: None, width_set: false, corner: 0, bottom: false, mirror: (false, false), corner_radius: "1mm".into(), pour_net: Some("GND".into()), text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into() }
     }
 }
 
@@ -97,11 +118,11 @@ pub fn tidy(points: &[Point]) -> Vec<Point> {
     out
 }
 
-fn xy(points: &[Point]) -> Value {
+pub(super) fn xy(points: &[Point]) -> Value {
     json!(points.iter().map(|q| [q.x, q.y]).collect::<Vec<_>>())
 }
 
-fn len(s: &str) -> Option<Coord> {
+pub(super) fn len(s: &str) -> Option<Coord> {
     serde_json::from_value::<cf_engine::commands::Len>(json!(s)).ok().map(|l| l.0)
 }
 
@@ -117,21 +138,28 @@ impl Tool {
             Tool::Route { .. } => "Interactive Routing",
             Tool::Via => "Via",
             Tool::Paste { .. } => "Paste",
+            Tool::Shape { .. } => "Board Shape",
+            Tool::Pour { .. } => "Polygon Pour",
+            Tool::Text => "String",
+            Tool::Hole => "Hole",
         }
     }
 }
 
 impl Shell {
-    fn sheet_index(&self) -> Option<usize> {
+    pub(super) fn sheet_index(&self) -> Option<usize> {
         self.docs.get(self.active).filter(|d| d.kind == DocKind::Schematic).map(|d| d.index)
     }
 
-    fn board_index(&self) -> Option<usize> {
+    pub(super) fn board_index(&self) -> Option<usize> {
         self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index)
     }
 
     /// Commands the tools own. Returns false for anything else (and for a tool in the wrong editor).
     pub(super) fn tool_command(&mut self, command: &str) -> bool {
+        if self.tool_key(command) || self.board_tool(command) {
+            return true;
+        }
         let (sheet, board) = (self.sheet_index().is_some(), self.board_index().is_some());
         let tool = match command {
             "sch.place.wire" if sheet => Tool::Wire { points: vec![] },
@@ -141,6 +169,7 @@ impl Shell {
             "sch.place.part" | "pcb.place.component" if sheet || board => {
                 let part = self.opts.last_part.clone().or_else(|| self.session.library.parts.first().map(|p| p.id.clone()));
                 self.show_panel("view.panel.components");
+                (self.opts.bottom, self.opts.mirror) = (false, (false, false));
                 match part {
                     Some(part) => Tool::PlacePart { part, rotation: 0.0 },
                     None => return true,
@@ -184,6 +213,7 @@ impl Shell {
     fn cancel(&mut self) {
         match &self.tool {
             Tool::Wire { points } | Tool::Route { points, .. } if !points.is_empty() => self.finish(),
+            Tool::Shape { points, rect: false } | Tool::Pour { points } if !points.is_empty() => self.board_finish(),
             Tool::Select => {
                 self.net_hl = None;
                 let _ = self.session.run("edit.select", json!({"items": []}));
@@ -228,7 +258,7 @@ impl Shell {
     fn tool_point(&self, raw: Point, tol: Coord) -> Point {
         match self.kind() {
             DocKind::Schematic => snap(raw, SHEET_GRID),
-            DocKind::Pcb => self.board_snap(raw, tol).0,
+            DocKind::Pcb => self.board_tool_point(raw).unwrap_or_else(|| self.board_snap(raw, tol).0),
         }
     }
 
@@ -237,6 +267,9 @@ impl Shell {
         if click == Click::Ctrl {
             // Highlight the net under the cursor; on empty board, or copper on no net, clear it.
             self.net_hl = self.board_index().and_then(|i| self.session.project.boards.get(i).and_then(|b| view::copper_at(b, raw, tol)).flatten().map(|n| (i, n)));
+            return;
+        }
+        if self.board_tool_click(self.tool_point(raw, tol), click) {
             return;
         }
         if click != Click::Left {
@@ -250,6 +283,7 @@ impl Shell {
         let at = self.tool_point(raw, tol);
         let (sheet, board) = (self.sheet_index().unwrap_or(0), self.board_index().unwrap_or(0));
         match self.tool.clone() {
+            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole => {}
             Tool::Select => {
                 let hit = self.pick_at(raw, tol);
                 if hit.is_none() {
@@ -272,6 +306,7 @@ impl Shell {
                 let (snapped, pad) = self.board_snap(raw, tol);
                 let done = match points.last() {
                     None => {
+                        self.route_width();
                         net = pad.flatten();
                         layer = match self.layers[self.active_layer].id {
                             pcb::Layer::Copper(n) => n,
@@ -281,7 +316,17 @@ impl Shell {
                         false
                     }
                     Some(&last) => {
-                        points.extend(path45(last, at));
+                        // Ending on copper of another net would short them: refuse, and say how.
+                        if let (Some(Some(there)), Some(here)) = (&pad, &net)
+                            && there != here
+                        {
+                            self.messages.push(format!("that copper is on {there} and this track is on {here}: end on {here} copper or in empty space (right click)"));
+                            return;
+                        }
+                        if net.is_none() {
+                            net = pad.clone().flatten();
+                        }
+                        points.extend(super::boardtools::corner_path(self.opts.corner, last, if pad.is_some() { snapped } else { at }));
                         pad.is_some()
                     }
                 };
@@ -292,11 +337,17 @@ impl Shell {
             }
             // On a board the part's footprint goes on alone (designator R? and so on).
             Tool::PlacePart { part, rotation } if self.board_index().is_some() => {
-                self.engine("pcb.place.footprint", json!({"board": board, "part": part, "at": [at.x, at.y], "rotation": rotation}));
+                self.engine("pcb.place.footprint", json!({"board": board, "part": part, "at": [at.x, at.y], "rotation": rotation, "bottom": self.opts.bottom}));
             }
             Tool::PlacePart { part, rotation } => {
                 let p = json!({"sheet": sheet, "part": part, "at": [at.x, at.y], "rotation": rotation});
-                self.engine("sch.place.part", p);
+                if let Some(id) = self.engine("sch.place.part", p).and_then(|v| v["id"].as_u64()) {
+                    for (on, axis) in [(self.opts.mirror.0, "x"), (self.opts.mirror.1, "y")] {
+                        if on {
+                            self.engine("edit.mirror", json!({"items": [{"in": "sheet", "sheet": sheet, "id": id}], "axis": axis}));
+                        }
+                    }
+                }
             }
             Tool::Power { net } => {
                 let ground = net.to_uppercase().contains("GND");
@@ -449,6 +500,7 @@ impl Shell {
             p.line_segment([c - egui::vec2(0.0, 6.0), c + egui::vec2(0.0, 6.0)], Stroke::new(1.0, col));
         };
         match &self.tool {
+            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole => {}
             Tool::Select => {}
             Tool::Wire { points } => {
                 cross(navy);
@@ -458,12 +510,13 @@ impl Shell {
                     p.add(Shape::line(all.iter().map(|q| xf.p(*q)).collect(), Stroke::new(xf.len(254_000).max(1.5), navy)));
                 }
             }
+            _ if self.board_tool_draw(p, xf, at) => {}
             Tool::Route { points, layer, .. } => {
                 let col = if points.is_empty() { self.layers[self.active_layer].color } else { view::layer_color(pcb::Layer::Copper(*layer), 2) };
                 cross(Color32::WHITE);
                 if let Some(&last) = points.last() {
                     let mut all = points.clone();
-                    all.extend(path45(last, at));
+                    all.extend(super::boardtools::corner_path(self.opts.corner, last, at));
                     let w = xf.len(len(&self.opts.width).unwrap_or(250_000)).max(1.5);
                     let pts: Vec<egui::Pos2> = all.iter().map(|q| xf.p(*q)).collect();
                     for q in &pts {
@@ -475,7 +528,7 @@ impl Shell {
             Tool::PlacePart { part, rotation } => {
                 let pl = Placement { at, rotation: *rotation, mirror: false };
                 match self.session.library.get(part) {
-                    Some(part) if self.board_index().is_some() => view::footprint_ghost(p, xf, &part.footprint, &pl, &format!("{}?", part.prefix)),
+                    Some(part) if self.board_index().is_some() => view::footprint_ghost(p, xf, &part.footprint, &Placement { mirror: self.opts.bottom, ..pl }, &format!("{}?", part.prefix)),
                     Some(part) => view::symbol_ghost(p, xf, &part.symbol, &pl),
                     None => {}
                 }
@@ -536,12 +589,16 @@ impl Shell {
                 self.active = i;
             }
             self.opts.last_part = Some(id.clone());
+            (self.opts.bottom, self.opts.mirror) = (false, (false, false));
             self.tool = Tool::PlacePart { part: id, rotation: 0.0 };
         }
     }
 
     /// Properties for the active tool, or for one selected schematic part.
     pub(super) fn tool_properties(&mut self, ui: &mut egui::Ui) {
+        if self.board_tool_props(ui) {
+            return;
+        }
         if self.tool != Tool::Select {
             ui.strong(self.tool.name());
             egui::Grid::new("tool_props").num_columns(2).show(ui, |ui| {
@@ -567,7 +624,19 @@ impl Shell {
                     }
                     Tool::Route { net, .. } => {
                         ui.label("Width");
-                        ui.text_edit_singleline(&mut self.opts.width);
+                        if ui.text_edit_singleline(&mut self.opts.width).changed() {
+                            self.opts.width_set = true;
+                        }
+                        ui.end_row();
+                        ui.label("Corners");
+                        ui.label(format!("{} (Shift+Space)", super::boardtools::CORNERS[self.opts.corner as usize]));
+                        ui.end_row();
+                        ui.label("Via");
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut self.opts.via_diameter).desired_width(60.0));
+                            ui.label("hole");
+                            ui.add(egui::TextEdit::singleline(&mut self.opts.via_hole).desired_width(60.0));
+                        });
                         ui.end_row();
                         ui.label("Net");
                         ui.label(net.as_deref().unwrap_or("(from start pad)"));

@@ -76,6 +76,11 @@ command = "pcb.design.import_changes"
 context = "pcb"
 
 [[bind]]
+keys = "D,U"
+command = "pcb.design.import_changes"
+context = "pcb"
+
+[[bind]]
 keys = "T,D,R"
 command = "pcb.drc.run"
 context = "pcb"

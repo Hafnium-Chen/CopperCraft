@@ -68,6 +68,8 @@ fn plain(prims: &[Prim], func: Option<&'static str>) -> Vec<(Prim, Attr)> {
 /// All output files as `(file name, contents)`, without touching the disk.
 pub fn render(board: &Board, opts: &Options) -> Vec<(String, String)> {
     let stem = if opts.stem.is_empty() { board.name.clone() } else { opts.stem.clone() };
+    // Fab upload tools (JLCPCB, PCBWay) choke on spaces and odd characters in file names.
+    let stem: String = stem.trim().chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
     let stem = if stem.is_empty() { "board".to_string() } else { stem };
     let c = collect::collect(board, opts);
     let n = c.copper.len();
@@ -116,7 +118,37 @@ fn job_file(board: &Board, stem: &str, files: &[(String, String, String, String)
         }
     }
     let (w, h) = if bbox.is_empty() { (0.0, 0.0) } else { (cf_geom::to_mm(bbox.width()), cf_geom::to_mm(bbox.height())) };
-    let thickness: Coord = board.stack.layers.iter().map(|l| l.thickness).sum();
+    let thickness: Coord = board.thickness();
+    let fab = board.fab.clone().unwrap_or_default();
+    // The job file spec's finish names.
+    let finish = match fab.finish.as_str() {
+        "HASL" => "HAL SnPb",
+        "HASL lead-free" => "HAL lead-free",
+        "Immersion silver" => "Immersion Silver",
+        "Immersion tin" => "Immersion Tin",
+        f => f,
+    };
+    let mut stackup = vec![serde_json::json!({"Type": "Legend", "Color": fab.silk, "Name": "Top Silkscreen"}), serde_json::json!({"Type": "SolderPaste", "Name": "Top Paste"})];
+    let masks = board.stack.layers.iter().any(|l| l.kind == cf_model::pcb::StackKind::SolderMask);
+    if !masks {
+        stackup.push(serde_json::json!({"Type": "SolderMask", "Color": fab.mask, "Thickness": 0.01, "Name": "Top Solder Mask"}));
+    }
+    for l in &board.stack.layers {
+        use cf_model::pcb::StackKind as K;
+        let t = cf_geom::to_mm(l.thickness);
+        stackup.push(match l.kind {
+            K::Signal | K::Plane => serde_json::json!({"Type": "Copper", "Thickness": t, "Name": l.name}),
+            K::Dielectric => serde_json::json!({"Type": "Dielectric", "Thickness": t, "Material": if l.material.is_empty() { "FR4" } else { l.material.as_str() }, "Name": l.name}),
+            K::SolderMask => serde_json::json!({"Type": "SolderMask", "Color": fab.mask, "Thickness": t, "Name": l.name}),
+            // Legend and paste are listed once a side, outside the stack loop.
+            K::Overlay | K::Paste => continue,
+        });
+    }
+    if !masks {
+        stackup.push(serde_json::json!({"Type": "SolderMask", "Color": fab.mask, "Thickness": 0.01, "Name": "Bottom Solder Mask"}));
+    }
+    stackup.push(serde_json::json!({"Type": "SolderPaste", "Name": "Bottom Paste"}));
+    stackup.push(serde_json::json!({"Type": "Legend", "Color": fab.silk, "Name": "Bottom Silkscreen"}));
     let mut list: Vec<serde_json::Value> = files
         .iter()
         .map(|f| serde_json::json!({"Path": f.0, "FileFunction": f.2.split(',').next().unwrap_or(""), "FilePolarity": f.3}))
@@ -131,8 +163,10 @@ fn job_file(board: &Board, stem: &str, files: &[(String, String, String, String)
             "Size": {"X": w, "Y": h},
             "LayerNumber": copper,
             "BoardThickness": cf_geom::to_mm(thickness),
+            "Finish": finish,
         },
         "FilesAttributes": list,
+        "MaterialStackup": stackup,
     });
     serde_json::to_string_pretty(&v).unwrap_or_default()
 }

@@ -30,6 +30,8 @@ struct Row {
 enum Change {
     Move(Sel, Coord, Coord),
     Param(usize, u64, &'static str, String),
+    /// pcb.component.set on a board component by designator.
+    Component(usize, String, serde_json::Value),
 }
 
 fn layer_name(l: pcb::Layer) -> String {
@@ -126,7 +128,8 @@ impl Shell {
     }
 
     /// The list table. X and Y move the object; in a schematic, Designator and Value set the part's
-    /// parameters. Other columns are read-only until a command edits them.
+    /// parameters, and on a board a component's designator, X and Y go through pcb.component.set.
+    /// Other columns are read-only until a command edits them.
     fn pn_table(&mut self, ui: &mut Ui, rows: Vec<Row>, sch: bool) {
         let all = rows.len();
         let selection = self.session.selection.clone();
@@ -164,18 +167,34 @@ impl Shell {
                                 changes.push(Change::Param(*sheet, *id, "Value", v));
                             }
                         }
+                        (false, Sel::Board { board, .. }, _) if r.kind == "Component" => {
+                            if let Some(v) = cell(ui, &mut cells, format!("{key}d"), &r.name, 90.0) {
+                                changes.push(Change::Component(*board, r.name.clone(), json!({"new_designator": v})));
+                            }
+                            ui.label(&r.layer);
+                        }
                         _ => {
                             ui.label(&r.name);
                             ui.label(&r.layer);
                         }
                     }
+                    let component = match r.sel {
+                        Sel::Board { board, .. } if r.kind == "Component" => Some(board),
+                        _ => None,
+                    };
                     match r.at {
                         Some(at) => {
                             if let Some(v) = cell(ui, &mut cells, format!("{key}x"), &fmt(at.x), 84.0).and_then(|v| self.pn_parse(&v)) {
-                                changes.push(Change::Move(r.sel, v - at.x, 0));
+                                changes.push(match component {
+                                    Some(b) => Change::Component(b, r.name.clone(), json!({"x": v})),
+                                    None => Change::Move(r.sel, v - at.x, 0),
+                                });
                             }
                             if let Some(v) = cell(ui, &mut cells, format!("{key}y"), &fmt(at.y), 84.0).and_then(|v| self.pn_parse(&v)) {
-                                changes.push(Change::Move(r.sel, 0, v - at.y));
+                                changes.push(match component {
+                                    Some(b) => Change::Component(b, r.name.clone(), json!({"y": v})),
+                                    None => Change::Move(r.sel, 0, v - at.y),
+                                });
                             }
                         }
                         None => {
@@ -201,6 +220,11 @@ impl Shell {
             match c {
                 Change::Move(sel, dx, dy) => self.engine("edit.move", json!({"items": [sel], "dx": dx, "dy": dy})),
                 Change::Param(sheet, id, name, value) => self.engine("sch.set_param", json!({"sheet": sheet, "id": id, "name": name, "value": value})),
+                Change::Component(board, designator, mut v) => {
+                    v["board"] = json!(board);
+                    v["designator"] = json!(designator);
+                    self.engine("pcb.component.set", v)
+                }
             };
         }
     }

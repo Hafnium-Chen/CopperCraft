@@ -1,0 +1,300 @@
+//! Board tools beyond routing (the board shape, polygon pours, strings and holes) and the keys
+//! that act on whatever is being placed, dragged or routed: Space, L, X, Y, `*`, Shift+Space, Tab.
+//! Every change is an engine command.
+
+use super::Shell;
+use super::tools::{BOARD_GRID, Click, Tool, len, snap, tidy, xy};
+use crate::view;
+use cf_engine::Sel;
+use cf_model::geom::Point;
+use cf_model::pcb;
+use egui::{Align2, Color32, FontId, Shape, Stroke};
+use serde_json::json;
+
+const SHAPE: Color32 = Color32::from_rgb(0xFF, 0xD0, 0x40);
+
+/// Routing corner styles, cycled with Shift+Space.
+pub const CORNERS: [&str; 3] = ["45 degree", "90 degree", "Any angle"];
+
+/// The points after `a` of a track to `b` in corner style `corner` (an index into CORNERS).
+pub fn corner_path(corner: u8, a: Point, b: Point) -> Vec<Point> {
+    match corner {
+        1 => super::tools::l_path(a, b),
+        2 => vec![b],
+        _ => super::tools::path45(a, b),
+    }
+}
+
+impl Shell {
+    /// Start a board tool from a menu or key. False for any other command.
+    pub(super) fn board_tool(&mut self, command: &str) -> bool {
+        let Some(board) = self.board_index() else { return false };
+        self.tool = match command {
+            "pcb.design.board_shape.define_from_rectangle" => Tool::Shape { points: vec![], rect: true },
+            "pcb.design.board_shape.redefine_board_shape" => Tool::Shape { points: vec![], rect: false },
+            "pcb.place.polygon_pour" => {
+                self.show_panel("view.panel.properties");
+                Tool::Pour { points: vec![] }
+            }
+            "pcb.place.string" => Tool::Text,
+            "pcb.place.hole" => Tool::Hole,
+            "pcb.tools.repour_all" | "pcb.tools.polygon_pours.repour_selected" => {
+                self.engine("pcb.pour.repour", json!({"board": board}));
+                return true;
+            }
+            _ => return false,
+        };
+        true
+    }
+
+    /// Where a board tool puts a point: shapes and pours on the grid, the rest as other tools.
+    pub(super) fn board_tool_point(&self, raw: Point) -> Option<Point> {
+        matches!(self.tool, Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole).then(|| snap(raw, BOARD_GRID))
+    }
+
+    /// A click with a board tool. False when the tool is not one of these.
+    pub(super) fn board_tool_click(&mut self, at: Point, click: Click) -> bool {
+        let Some(board) = self.board_index() else { return false };
+        let active = self.layers[self.active_layer].id;
+        match self.tool.clone() {
+            Tool::Shape { mut points, rect: true } => match (click, points.first()) {
+                (Click::Left, None) => self.tool = Tool::Shape { points: vec![at], rect: true },
+                (Click::Left, Some(&a)) => {
+                    points.clear();
+                    let ok = self.engine("pcb.outline.rect", json!({"board": board, "a": [a.x, a.y], "b": [at.x, at.y], "corner_radius": self.opts.corner_radius})).is_some();
+                    self.tool = if ok { Tool::Select } else { Tool::Shape { points, rect: true } };
+                }
+                _ => self.tool = Tool::Select,
+            },
+            Tool::Shape { mut points, .. } | Tool::Pour { mut points } => {
+                // A click on the first corner, a double click or a right click closes the shape.
+                let close = click != Click::Left || (points.len() >= 3 && points[0] == at);
+                if !close {
+                    if points.last() != Some(&at) {
+                        points.push(at);
+                    }
+                    self.tool = match self.tool {
+                        Tool::Pour { .. } => Tool::Pour { points },
+                        _ => Tool::Shape { points, rect: false },
+                    };
+                } else {
+                    self.board_finish();
+                }
+            }
+            Tool::Text if click == Click::Left => {
+                let silk = if matches!(active, pcb::Layer::BottomOverlay) || active == pcb::Layer::Copper(self.copper_count() as u8 - 1) { "bottom_silk" } else { "top_silk" };
+                self.engine("pcb.place.text", json!({"board": board, "at": [at.x, at.y], "text": self.opts.text, "height": self.opts.text_height, "layer": silk, "rotation": self.opts.text_rotation}));
+            }
+            Tool::Hole if click == Click::Left => {
+                self.engine("pcb.place.hole", json!({"board": board, "at": [at.x, at.y], "diameter": self.opts.hole}));
+            }
+            Tool::Text | Tool::Hole => self.tool = Tool::Select,
+            _ => return false,
+        }
+        true
+    }
+
+    /// Close the polygon in progress: the board shape or a pour. Fewer than three corners does nothing.
+    pub(super) fn board_finish(&mut self) {
+        let board = self.board_index().unwrap_or(0);
+        let layer = match self.layers[self.active_layer].id {
+            pcb::Layer::Copper(n) => n,
+            _ => 0,
+        };
+        match std::mem::replace(&mut self.tool, Tool::Select) {
+            Tool::Shape { points, rect: false } if points.len() >= 3 => {
+                self.engine("pcb.outline.polygon", json!({"board": board, "points": xy(&points), "corner_radius": self.opts.corner_radius}));
+            }
+            Tool::Pour { points } if points.len() >= 3 => {
+                self.engine("pcb.pour.add", json!({"board": board, "layer": layer, "net": self.opts.pour_net, "points": xy(&points)}));
+                self.tool = Tool::Pour { points: vec![] };
+            }
+            Tool::Pour { .. } => self.tool = Tool::Pour { points: vec![] },
+            _ => {}
+        }
+    }
+
+    fn copper_count(&self) -> usize {
+        self.board_index().and_then(|b| self.session.project.boards.get(b)).map_or(2, |b| b.stack.copper_count().max(2))
+    }
+
+    /// The preview of a board tool at the snapped cursor. False when the tool is not one of these.
+    pub(super) fn board_tool_draw(&self, p: &egui::Painter, xf: &view::Xf, at: Point) -> bool {
+        let c = xf.p(at);
+        let cross = |col: Color32| {
+            p.line_segment([c - egui::vec2(6.0, 0.0), c + egui::vec2(6.0, 0.0)], Stroke::new(1.0, col));
+            p.line_segment([c - egui::vec2(0.0, 6.0), c + egui::vec2(0.0, 6.0)], Stroke::new(1.0, col));
+        };
+        match &self.tool {
+            Tool::Shape { points, rect: true } => {
+                if let Some(&a) = points.first() {
+                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(a), c), 0.0, Stroke::new(1.5, SHAPE), egui::StrokeKind::Middle);
+                    let (w, h) = ((at.x - a.x).abs() as f64 / 1e6, (at.y - a.y).abs() as f64 / 1e6);
+                    p.text(c + egui::vec2(10.0, 10.0), Align2::LEFT_TOP, format!("{w:.2} x {h:.2} mm"), FontId::proportional(12.0), SHAPE);
+                }
+                cross(SHAPE);
+            }
+            Tool::Shape { points, .. } | Tool::Pour { points } => {
+                let col = if matches!(self.tool, Tool::Pour { .. }) { self.layers[self.active_layer].color } else { SHAPE };
+                let mut pts: Vec<egui::Pos2> = points.iter().map(|q| xf.p(*q)).collect();
+                pts.push(c);
+                p.add(Shape::line(pts.clone(), Stroke::new(1.5, col)));
+                if pts.len() >= 3 {
+                    p.extend(Shape::dashed_line(&[c, pts[0]], Stroke::new(1.0, col), 6.0, 4.0));
+                }
+                if let Some(first) = points.first().filter(|f| **f == at && points.len() >= 3) {
+                    p.circle_stroke(xf.p(*first), 7.0, Stroke::new(1.5, Color32::WHITE));
+                }
+                cross(col);
+            }
+            Tool::Text => {
+                let h = xf.len(len(&self.opts.text_height).unwrap_or(1_000_000)).max(6.0);
+                p.text(c, Align2::LEFT_BOTTOM, &self.opts.text, FontId::proportional(h), Color32::from_rgb(0xFF, 0xFF, 0x00));
+                cross(Color32::WHITE);
+            }
+            Tool::Hole => {
+                let d = len(&self.opts.hole).unwrap_or(3_200_000);
+                p.circle_filled(c, xf.len(d / 2).max(2.0), Color32::from_gray(0x40));
+                p.circle_stroke(c, xf.len(d / 2).max(2.0), Stroke::new(1.0, Color32::from_gray(0xC0)));
+                cross(Color32::WHITE);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Properties for a board tool. False when the tool is not one of these.
+    pub(super) fn board_tool_props(&mut self, ui: &mut egui::Ui) -> bool {
+        let nets: Vec<String> = self.board_index().and_then(|b| self.session.project.boards.get(b)).map(|b| b.nets.iter().map(|n| n.name.clone()).collect()).unwrap_or_default();
+        let layer = self.layers[self.active_layer].name;
+        let (title, hint) = match &self.tool {
+            Tool::Shape { rect: true, .. } => ("Board Shape", "Click two opposite corners"),
+            Tool::Shape { .. } => ("Board Shape", "Click each corner; click the first again, or right click, to close"),
+            Tool::Pour { .. } => ("Polygon Pour", "Click each corner; click the first again, or right click, to pour"),
+            Tool::Text => ("String", "Click to place; Space rotates"),
+            Tool::Hole => ("Hole", "Click to place a non-plated hole"),
+            _ => return false,
+        };
+        ui.strong(title);
+        ui.weak(hint);
+        let opts = &mut self.opts;
+        egui::Grid::new("board_tool_props").num_columns(2).show(ui, |ui| {
+            match &self.tool {
+                Tool::Shape { .. } => {
+                    ui.label("Corner Radius");
+                    ui.text_edit_singleline(&mut opts.corner_radius);
+                }
+                Tool::Pour { .. } => {
+                    ui.label("Net");
+                    egui::ComboBox::from_id_salt("pour_net").selected_text(opts.pour_net.as_deref().unwrap_or("No Net")).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut opts.pour_net, None, "No Net");
+                        for n in nets {
+                            ui.selectable_value(&mut opts.pour_net, Some(n.clone()), n);
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Layer");
+                    ui.label(format!("{layer} (the active layer)"));
+                }
+                Tool::Text => {
+                    ui.label("Text");
+                    ui.text_edit_singleline(&mut opts.text);
+                    ui.end_row();
+                    ui.label("Height");
+                    ui.text_edit_singleline(&mut opts.text_height);
+                    ui.end_row();
+                    ui.label("Rotation");
+                    ui.label(format!("{:.0}", opts.text_rotation));
+                }
+                Tool::Hole => {
+                    ui.label("Diameter");
+                    ui.text_edit_singleline(&mut opts.hole);
+                }
+                _ => {}
+            }
+            ui.end_row();
+        });
+        ui.add_space(8.0);
+        true
+    }
+
+    /// Keys that act on what is being placed, dragged or routed, before their usual meaning.
+    pub(super) fn tool_key(&mut self, command: &str) -> bool {
+        let board = self.board_index();
+        match (command, &mut self.tool) {
+            ("edit.rotate", Tool::Text) => self.opts.text_rotation = (self.opts.text_rotation + 90.0) % 360.0,
+            ("pcb.layer.flip", Tool::PlacePart { .. }) if board.is_some() => self.opts.bottom = !self.opts.bottom,
+            ("edit.mirror_x" | "edit.mirror_y", Tool::PlacePart { .. }) => {
+                if board.is_some() {
+                    self.messages.push("A footprint is mirrored by putting it on the bottom side: press L".into());
+                } else if command.ends_with('x') {
+                    self.opts.mirror.0 = !self.opts.mirror.0;
+                } else {
+                    self.opts.mirror.1 = !self.opts.mirror.1;
+                }
+            }
+            ("edit.cycle_corner_mode", Tool::Route { .. }) => {
+                self.opts.corner = (self.opts.corner + 1) % CORNERS.len() as u8;
+                self.messages.push(format!("Corner mode: {}", CORNERS[self.opts.corner as usize]));
+            }
+            ("pcb.layer.next_signal", Tool::Route { points, .. }) if !points.is_empty() => self.route_layer_switch(),
+            ("edit.properties", tool) if *tool != Tool::Select => self.show_panel("view.panel.properties"),
+            ("place.backspace", Tool::Shape { points, .. } | Tool::Pour { points }) => {
+                points.pop();
+            }
+            _ if self.drag.is_some() || (board.is_some() && command == "pcb.layer.flip") => {
+                // While a drag is held (or on a selection, for L), act on the selection.
+                let has_parts = board.and_then(|b| self.session.project.boards.get(b)).is_some_and(|b| self.session.selection.iter().any(|s| matches!(s, Sel::Board { id, .. } if b.components.iter().any(|c| c.id.0 == *id))));
+                match command {
+                    "edit.rotate" => {
+                        self.engine("edit.rotate", json!({}));
+                    }
+                    "pcb.layer.flip" if has_parts => {
+                        self.engine("pcb.flip", json!({}));
+                    }
+                    "edit.mirror_x" | "edit.mirror_y" if board.is_some() && has_parts => {
+                        self.messages.push("A footprint is mirrored by putting it on the bottom side: press L".into());
+                    }
+                    "edit.mirror_x" | "edit.mirror_y" => {
+                        self.engine("edit.mirror", json!({"axis": &command[command.len() - 1..]}));
+                    }
+                    _ => return false,
+                }
+                self.drag_view = None;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// `*` while routing: finish this layer's track, drop a via and carry on on the other side.
+    pub(super) fn route_layer_switch(&mut self) {
+        let (Tool::Route { points, net, layer }, Some(board)) = (self.tool.clone(), self.board_index()) else { return };
+        let Some(&last) = points.last() else { return };
+        let n = self.copper_count() as u8;
+        let next = if layer + 1 >= n { 0 } else if n == 2 { 1 } else { layer + 1 };
+        let pts = tidy(&points);
+        if pts.len() >= 2 {
+            self.engine("pcb.place.line", json!({"board": board, "layer": layer, "points": xy(&pts), "width": self.opts.width, "net": net}));
+        }
+        self.engine("pcb.place.via", json!({"board": board, "at": [last.x, last.y], "diameter": self.opts.via_diameter, "hole": self.opts.via_hole, "net": net}));
+        self.tool = Tool::Route { points: vec![last], net, layer: next };
+        if let Some(i) = self.layers.iter().position(|l| l.id == pcb::Layer::Copper(next)) {
+            self.active_layer = i;
+        }
+    }
+
+    /// The width a new route starts with: the last one typed in, else the Width rule's preferred width.
+    pub(super) fn route_width(&mut self) {
+        if self.opts.width_set {
+            return;
+        }
+        let Some(b) = self.board_index().and_then(|b| self.session.project.boards.get(b)) else { return };
+        let mut rules: Vec<&pcb::Rule> = b.rules.iter().filter(|r| r.enabled() && r.kind() == pcb::RuleKind::Width).collect();
+        rules.sort_by_key(|r| r.priority());
+        if let Some(w) = rules.first().and_then(|r| r.length("PREFEREDWIDTH")) {
+            self.opts.width = format!("{}mm", w.0 as f64 / 1e6);
+        }
+    }
+}
+

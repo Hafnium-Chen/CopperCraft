@@ -1,7 +1,7 @@
 //! Startup splash and Help > About. The app starts as a small borderless window showing a
 //! raytraced board render with the logo, version and a status line; the shell loads behind it.
-//! After at least three seconds the window gets its frame back, grows to the editor size and the
-//! splash card fades out over the shell. `COPPERCRAFT_NO_SPLASH=1` and the dev hooks (any other
+//! After at least three seconds the window gets its frame back, is maximised for the editor and
+//! the splash card fades out over the shell. `COPPERCRAFT_NO_SPLASH=1` and the dev hooks (any other
 //! `COPPERCRAFT_*` variable, e.g. `COPPERCRAFT_SHOT`) skip it; `COPPERCRAFT_SHOT_SPLASH=out.png`
 //! saves a screenshot of the splash and exits. `COPPERCRAFT_ABOUT=1` opens About at start.
 //! Art: assets/brand (logo SVGs, PNG sizes, the render and the scripts that make them).
@@ -19,7 +19,7 @@ const ICON: &[u8] = include_bytes!("../assets/brand/png/logo-256.png");
 
 /// The splash window, the same 16:9 as the render.
 const SPLASH: Vec2 = vec2(960.0, 540.0);
-/// The editor window the splash grows into (clamped to the monitor).
+/// The editor window size when the splash is skipped, and before maximising.
 const MAIN: Vec2 = vec2(1440.0, 900.0);
 const MIN_SHOW: Duration = Duration::from_secs(3);
 const FADE: f32 = 0.45;
@@ -55,12 +55,15 @@ pub fn icon() -> egui::IconData {
 pub fn native_options(splash: bool) -> eframe::NativeOptions {
     let viewport = egui::ViewportBuilder::default().with_title("Coppercraft").with_icon(icon());
     let viewport = if splash {
-        viewport.with_inner_size(SPLASH).with_decorations(std::env::var_os("CC_DEC").is_some()).with_resizable(std::env::var_os("CC_RES").is_some())
+        viewport.with_inner_size(SPLASH).with_decorations(false).with_resizable(false).with_window_level(egui::WindowLevel::AlwaysOnTop)
     } else {
         viewport.with_inner_size(MAIN).with_min_inner_size([800.0, 500.0])
     };
-    // The splash sets its own size, so the remembered editor geometry would fight it.
-    eframe::NativeOptions { viewport, centered: splash, persist_window: !splash, ..Default::default() }
+    // eframe restores the last window geometry from its storage even with `persist_window` off,
+    // which would open the splash full size, so a splash start keeps its state in a folder of
+    // its own that never holds window geometry (the editor is maximised after the splash).
+    let persistence_path = if splash { eframe::storage_dir("Coppercraft").map(|d| d.join("session")) } else { None };
+    eframe::NativeOptions { viewport, centered: splash, persist_window: !splash, persistence_path, ..Default::default() }
 }
 
 /// Textures for the splash card.
@@ -194,7 +197,6 @@ impl Boot {
     fn splash_frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.frame += 1;
-        if std::env::var_os("CC_DBG").is_some() { eprintln!("f{} {:?} {:?} ppp={}", self.frame, ctx.content_rect(), ctx.input(|i| i.viewport().inner_rect), ctx.pixels_per_point()); }
         ctx.request_repaint();
         let elapsed = self.start.elapsed();
         if let Some(art) = &self.art {
@@ -230,19 +232,14 @@ impl Boot {
         }
     }
 
-    /// Give the window its frame back and grow it to the editor size around its current centre.
+    /// Give the window its frame back and maximise it for the editor.
     fn grow(ctx: &egui::Context) {
-        let (outer, monitor) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().monitor_size));
-        let monitor = monitor.unwrap_or(MAIN);
-        let size = vec2(MAIN.x.min(monitor.x * 0.94), MAIN.y.min(monitor.y * 0.88));
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
         ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(vec2(800.0, 500.0)));
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-        if let Some(outer) = outer {
-            let at = outer.center() - size / 2.0;
-            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos2(at.x.max(0.0), at.y.max(30.0))));
-        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(MAIN));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
@@ -255,7 +252,7 @@ impl Boot {
         }
         let art = self.art.get_or_insert_with(|| Art::load(ctx));
         let screen = ctx.content_rect();
-        let w = (screen.width() * 0.8).min(SPLASH.x).max(320.0);
+        let w = (screen.width() * 0.8).clamp(320.0, SPLASH.x);
         let size = vec2(w, w * SPLASH.y / SPLASH.x);
         let modal = egui::Modal::new(egui::Id::unique("about")).frame(egui::Frame::NONE).backdrop_color(Color32::from_black_alpha(150)).show(ctx, |ui| {
             let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());

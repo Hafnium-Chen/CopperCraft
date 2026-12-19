@@ -4,6 +4,7 @@
 
 mod board;
 mod files;
+mod project;
 mod tables;
 
 use super::{DocKind, Shell, soon};
@@ -62,7 +63,15 @@ pub struct State {
     git: Option<files::Git>,
     /// Text of the table cell being edited, by cell key.
     cells: HashMap<String, String>,
+    /// Sheets and boards (by Id) whose tabs the user closed.
+    closed: std::collections::HashSet<u64>,
+    /// The document being renamed in the Projects tree, and the name typed so far.
+    renaming: Option<(DocKind, usize, String)>,
+    /// File names, keyed by the save path and each document's id and name.
+    names: Option<NamesKey>,
 }
+
+type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), cf_model::file::DocNames);
 
 impl State {
     /// The board as the canvas should draw it, without the object kinds hidden in View Configuration.
@@ -179,7 +188,8 @@ impl Shell {
         }
     }
 
-    /// Dev hook: `COPPERCRAFT_PANELS="view.panel.pcb,popup"` opens panels (and the Panels list).
+    /// Dev hook: `COPPERCRAFT_PANELS="view.panel.pcb,popup"` opens panels (and the Panels list);
+    /// `cmd:<id>` runs a menu command, such as `cmd:sch.place.port`.
     pub(super) fn pn_dev(&mut self) {
         let Ok(list) = std::env::var("COPPERCRAFT_PANELS") else { return };
         for p in list.split(',').map(str::trim).filter(|p| !p.is_empty()) {
@@ -191,6 +201,7 @@ impl Shell {
                         self.pn_run_drc(b);
                     }
                 }
+                p if p.starts_with("cmd:") => self.dispatch(&p[4..]),
                 p => self.show_panel(p),
             }
         }

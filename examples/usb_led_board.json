@@ -109,5 +109,6 @@
   {"command": "pcb.drc", "params": {"board": 0}},
   {"command": "sch.erc", "params": {}},
   {"command": "design.check", "params": {"board": 0}},
+  {"command": "pcb.stackup", "params": {"board": 0, "thickness": "1.6mm", "copper": "1oz", "finish": "HASL lead-free", "mask": "green", "silk": "white"}},
   {"command": "outjob.run", "params": {"board": 0, "dir": "Project Outputs"}}
 ]

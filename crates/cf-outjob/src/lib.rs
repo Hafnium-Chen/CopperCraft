@@ -4,6 +4,7 @@
 //! reads an Altium `.OutJob`.
 
 mod altium;
+mod fabnotes;
 mod outputs;
 mod run;
 #[cfg(test)]
@@ -159,6 +160,15 @@ pub struct NetlistSettings {
     pub file: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FabNotesSettings {
+    /// Gerber file name stem the notes list; empty means the board name.
+    pub stem: String,
+    /// File name template; empty means `readme.txt`.
+    pub file: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "settings", rename_all = "snake_case")]
 pub enum Kind {
@@ -168,6 +178,8 @@ pub enum Kind {
     Bom(BomSettings),
     PickAndPlace(PnpSettings),
     Netlist(NetlistSettings),
+    /// A readme for the fab: stackup, finish, colours, drill table and file list.
+    FabNotes(FabNotesSettings),
     SchematicPdf,
     AssemblyPdf,
     Step,
@@ -187,6 +199,7 @@ impl Kind {
             Kind::Bom(_) => "bom",
             Kind::PickAndPlace(_) => "pick_and_place",
             Kind::Netlist(_) => "netlist",
+            Kind::FabNotes(_) => "fab_notes",
             Kind::SchematicPdf => "schematic_pdf",
             Kind::AssemblyPdf => "assembly_pdf",
             Kind::Step => "step",
@@ -219,6 +232,7 @@ impl OutJob {
                 Output::new("Gerber", Kind::Gerber(GerberSettings::default())),
                 Output::new("Drill", Kind::NcDrill(GerberSettings::default())),
                 Output::new("Gerber Job", Kind::GerberJob(GerberSettings::default())),
+                Output::new("Fab Notes", Kind::FabNotes(FabNotesSettings::default())),
             ],
             extra: Extra::new(),
         });

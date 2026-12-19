@@ -120,6 +120,7 @@ struct BoardHeader {
 #[serde(rename_all = "snake_case")]
 enum BoardLine {
     Stack(pcb::StackLayer),
+    Fab(pcb::FabSpec),
     Outline(pcb::Edge),
     Cutout(Vec<pcb::Edge>),
     Net(pcb::Net),
@@ -169,6 +170,9 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     doc.header(&BoardHeader { format: BOARD_FORMAT.into(), id: board.id, name: board.name.clone(), file: board.file.clone() })?;
     for l in &board.stack.layers {
         doc.line("stack", l)?;
+    }
+    if let Some(f) = &board.fab {
+        doc.line("fab", f)?;
     }
     for e in &board.outline {
         doc.line("outline", e)?;
@@ -242,25 +246,9 @@ fn previous(header: &str) -> Previous {
     out
 }
 
-/// Every file of the project by path relative to the `.ccprj`, and the `.ccprj` text.
-struct Rendered {
-    header: String,
-    files: BTreeMap<String, Vec<u8>>,
-}
-
-fn render(project: &Project, prev: &Previous) -> Result<Rendered, Error> {
-    let mut head = Doc::default();
-    head.header(&ProjectHeader { format: PROJECT_FORMAT.into(), name: project.name.clone(), next_id: project.next_id })?;
-    for p in &project.params {
-        head.line("param", p)?;
-    }
-    for v in &project.variants {
-        head.line("variant", v)?;
-    }
-    for l in &project.libraries {
-        head.line("library", l)?;
-    }
-    let mut files = BTreeMap::new();
+/// The path, relative to the `.ccprj`, that each sheet and board is saved at: the one the
+/// previous `.ccprj` gave it, or a new one from its name.
+fn doc_paths(project: &Project, prev: &Previous) -> (Vec<String>, Vec<String>) {
     // Kept paths first, so a new document never takes a name an existing one keeps.
     let mut taken: BTreeSet<String> = project
         .sheets
@@ -281,13 +269,69 @@ fn render(project: &Project, prev: &Previous) -> Result<Rendered, Error> {
         }
         path
     };
-    for sheet in &project.sheets {
-        let path = name_for(prev.sheets.get(&sheet.id), &sheet.name, sheet.id, SHEET_EXT, "Sheet");
+    let sheets = project.sheets.iter().map(|d| name_for(prev.sheets.get(&d.id), &d.name, d.id, SHEET_EXT, "Sheet")).collect();
+    let boards = project.boards.iter().map(|d| name_for(prev.boards.get(&d.id), &d.name, d.id, BOARD_EXT, "Board")).collect();
+    (sheets, boards)
+}
+
+/// The file names a project has, or would have if saved now.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DocNames {
+    /// The `.ccprj` (or the lone `.ccsch`/`.ccpcb`) file name.
+    pub project: String,
+    /// Each sheet's path, relative to the project file, in project order.
+    pub sheets: Vec<String>,
+    /// Each board's path, relative to the project file, in project order.
+    pub boards: Vec<String>,
+}
+
+/// The names `save` gives the project's files. `saved` is where it was opened from or last saved
+/// (a `.ccprj`, a lone document, or nothing for a new project).
+pub fn doc_names(project: &Project, saved: Option<&Path>) -> DocNames {
+    let file_name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match saved.and_then(|p| target(project, p).ok()) {
+        Some(Target::Lone(doc)) => {
+            let name = file_name(&doc);
+            let one = |n: usize| if n == 1 { vec![name.clone()] } else { vec![] };
+            DocNames { project: name.clone(), sheets: one(project.sheets.len()), boards: one(project.boards.len()) }
+        }
+        Some(Target::Project(header)) => {
+            let prev = std::fs::read(&header).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
+            let (sheets, boards) = doc_paths(project, &prev);
+            DocNames { project: file_name(&header), sheets, boards }
+        }
+        None => {
+            let (sheets, boards) = doc_paths(project, &Previous::default());
+            DocNames { project: format!("{}.{PROJECT_EXT}", sanitise(&project.name, "Project")), sheets, boards }
+        }
+    }
+}
+
+/// Every file of the project by path relative to the `.ccprj`, and the `.ccprj` text.
+struct Rendered {
+    header: String,
+    files: BTreeMap<String, Vec<u8>>,
+}
+
+fn render(project: &Project, prev: &Previous) -> Result<Rendered, Error> {
+    let mut head = Doc::default();
+    head.header(&ProjectHeader { format: PROJECT_FORMAT.into(), name: project.name.clone(), next_id: project.next_id })?;
+    for p in &project.params {
+        head.line("param", p)?;
+    }
+    for v in &project.variants {
+        head.line("variant", v)?;
+    }
+    for l in &project.libraries {
+        head.line("library", l)?;
+    }
+    let mut files = BTreeMap::new();
+    let (sheet_paths, board_paths) = doc_paths(project, prev);
+    for (sheet, path) in project.sheets.iter().zip(sheet_paths) {
         head.line("sheet", &DocRef { id: sheet.id, path: path.clone() })?;
         files.insert(path, sheet_text(sheet)?.into_bytes());
     }
-    for board in &project.boards {
-        let path = name_for(prev.boards.get(&board.id), &board.name, board.id, BOARD_EXT, "Board");
+    for (board, path) in project.boards.iter().zip(board_paths) {
         head.line("board", &DocRef { id: board.id, path: path.clone() })?;
         files.insert(path, board_text(board)?.into_bytes());
     }
@@ -371,6 +415,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
     for l in lines {
         match l {
             BoardLine::Stack(v) => b.stack.layers.push(v),
+            BoardLine::Fab(v) => b.fab = Some(v),
             BoardLine::Outline(v) => b.outline.push(v),
             BoardLine::Cutout(v) => b.cutouts.push(v),
             BoardLine::Net(v) => b.nets.push(v),
@@ -411,14 +456,27 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
             }
         }
     }
+    // A merge of two branches can bring in ids past the header's count: never reuse them.
+    p.next_id = p.next_id.max(max_id(&p) + 1);
     Ok(p)
+}
+
+/// A sheet or board text rewritten in canonical order (as a save would write it), for tools
+/// such as a merge driver. Project files and anything else come back unchanged.
+pub fn canonical(text: &str) -> Result<String, Error> {
+    let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    match format_of(first, "")?.split_once(' ').map(|(k, _)| k) {
+        Some("ccsch") => sheet_text(&parse_sheet(text, "")?),
+        Some("ccpcb") => board_text(&parse_board(text, "")?),
+        _ => Ok(text.to_string()),
+    }
 }
 
 /// The largest Id in a lone document, so a project opened from one hands out fresh ids.
 fn max_id(p: &Project) -> u64 {
     let sch = p.sheets.iter().flat_map(|s| std::iter::once(s.id).chain(s.items.iter().map(|i| i.id)));
     let pcb = p.boards.iter().flat_map(|b| std::iter::once(b.id).chain(b.components.iter().map(|c| c.id)).chain(b.items.iter().map(|i| i.id)));
-    sch.chain(pcb).map(|i| i.0).max().unwrap_or(0)
+    sch.chain(pcb).chain(p.models.iter().map(|m| m.id)).map(|i| i.0).max().unwrap_or(0)
 }
 
 // ---- paths

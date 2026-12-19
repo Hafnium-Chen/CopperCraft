@@ -8,9 +8,14 @@ mod icons;
 mod keys;
 mod outline;
 mod panels;
+mod part_wizard;
+mod recovery;
 mod rules_editor;
+mod sch_tools;
 mod soon;
+mod boardtools;
 mod checks;
+mod eco;
 mod tools;
 
 use crate::view;
@@ -112,12 +117,19 @@ pub struct Shell {
     msg_at: Vec<(usize, usize, cf_model::geom::Point)>,
     /// State of the panels in shell/panels.rs.
     pn: panels::State,
+    /// Schematic placing tools beyond the basic ones (ports, sheet symbols, buses, text).
+    st: sch_tools::State,
     /// The net highlighted with Ctrl+click: (board, net), until Esc or a click on nothing.
     net_hl: Option<(usize, pcb::NetId)>,
     /// The net of the copper under the cursor ("No Net" for copper on none).
     hover_net: Option<String>,
     /// Design > Rules, the PCB Rules and Constraints Editor.
     rules_ed: rules_editor::RulesEditor,
+    /// Design > Make Part.
+    wiz: part_wizard::Wizard,
+    eco: eco::Eco,
+    /// Autosave, crash recovery and the unsaved-changes prompt (shell/recovery.rs).
+    rec: recovery::State,
 }
 
 impl Shell {
@@ -153,14 +165,19 @@ impl Shell {
             drc: None,
             msg_at: vec![],
             pn: Default::default(),
+            st: Default::default(),
             net_hl: None,
             hover_net: None,
             rules_ed: Default::default(),
+            wiz: Default::default(),
+            eco: Default::default(),
+            rec: Default::default(),
         };
         match open {
             Some(path) => shell.open(&path),
             None => shell.new_project(),
         }
+        shell.dev_wizard();
         shell
     }
 
@@ -197,6 +214,7 @@ impl Shell {
                 self.session = s;
                 self.messages.push(format!("opened {}", path.display()));
                 self.rebuild_docs();
+                self.offer_recovery(Some(path));
             }
             Err(e) => {
                 self.messages.push(format!("could not open {}: {e}", path.display()));
@@ -209,9 +227,7 @@ impl Shell {
 
     /// One document tab per sheet and per board.
     fn rebuild_docs(&mut self) {
-        let p = &self.session.project;
-        let mut docs: Vec<Doc> = p.sheets.iter().enumerate().map(|(i, s)| Doc::new(&s.file, DocKind::Schematic, i)).collect();
-        docs.extend(p.boards.iter().enumerate().map(|(i, b)| Doc::new(&b.file, DocKind::Pcb, i)));
+        let mut docs: Vec<Doc> = self.pn_open_docs().into_iter().map(|(name, kind, i)| Doc::new(&name, kind, i)).collect();
         // Keep the view of documents that are still there.
         for d in &mut docs {
             if let Some(old) = self.docs.iter().find(|o| o.kind == d.kind && o.index == d.index) {
@@ -255,7 +271,10 @@ impl Shell {
             }
             return;
         }
-        if self.clip_command(command) {
+        if self.tool_key(command) || self.clip_command(command) {
+            return;
+        }
+        if self.sch_tool_command(command) {
             return;
         }
         if self.tool_command(command) {
@@ -269,8 +288,8 @@ impl Shell {
                 return;
             }
             "sch.design.update_pcb" | "pcb.design.import_changes" => {
-                self.engine("pcb.update_from_schematic", json!({"board": board}));
-                return;
+                let board = self.board_index().or_else(|| self.docs.iter().find(|d| d.kind == DocKind::Pcb).map(|d| d.index)).unwrap_or(0);
+                return self.open_eco(board);
             }
             "app.new.project" => return self.new_project(),
             "help.about" => return crate::splash::request_about(),
@@ -289,6 +308,7 @@ impl Shell {
                 return;
             }
             "pcb.drc.run" | "reports.design_rule_check" if self.kind() == DocKind::Pcb => return self.run_drc(board),
+            "design.make_part" => return self.open_part_wizard(),
             "pcb.rules" if self.kind() == DocKind::Pcb => return self.open_rules_editor(board),
             "app.fabrication_outputs.gerber_files" | "app.fabrication_outputs.gerber_x2_files" | "app.fabrication_outputs.nc_drill_files" => return self.fab_outputs(board),
             "app.export.gerber_files" | "pcb.fabrication.gerber_files" => {
@@ -373,18 +393,7 @@ impl Shell {
     }
 
     fn projects(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new(format!("{}.PrjPcb", self.session.project.name)).default_open(true).show(ui, |ui| {
-            egui::CollapsingHeader::new("Source Documents").default_open(true).show(ui, |ui| {
-                for i in 0..self.docs.len() {
-                    if ui.selectable_label(i == self.active, &self.docs[i].name).clicked() {
-                        self.active = i;
-                    }
-                }
-            });
-            egui::CollapsingHeader::new("Libraries").show(ui, |ui| {
-                ui.weak("Pinned part libraries (git)");
-            });
-        });
+        self.pn_projects(ui);
     }
 
     fn properties(&mut self, ui: &mut egui::Ui) {
@@ -404,7 +413,10 @@ impl Shell {
             }
         });
         ui.add_space(8.0);
-        self.tool_properties(ui);
+        if !self.sch_tool_props(ui) {
+            self.pn_component_props(ui);
+            self.tool_properties(ui);
+        }
     }
 
     fn messages_panel(&mut self, ui: &mut egui::Ui) {
@@ -520,8 +532,11 @@ impl Shell {
         }
         let to_screen = |doc: &Doc, w: Pos2| rect.center() + vec2(w.x - doc.centre.x, doc.centre.y - w.y) * doc.zoom;
         let to_world = |doc: &Doc, s: Pos2| doc.centre + vec2(s.x - rect.center().x, rect.center().y - s.y) / doc.zoom;
+        // Ctrl+Shift+wheel while routing changes layer (and drops a via) instead of zooming.
+        let layer_wheel = matches!(self.tool, tools::Tool::Route { .. })
+            && ui.input(|i| i.modifiers.shift && (i.modifiers.ctrl || i.modifiers.command) && i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. })));
         if let Some(hover) = resp.hover_pos() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            let scroll = if layer_wheel { 0.0 } else { ui.input(|i| i.smooth_scroll_delta.y) };
             if scroll != 0.0 {
                 let before = to_world(doc, hover);
                 doc.zoom = (doc.zoom * (1.0 + scroll * 0.002)).clamp(0.005, 50.0);
@@ -562,7 +577,12 @@ impl Shell {
                 }
             }
         }
-        self.tool_frame(&resp, &p, xf);
+        if layer_wheel {
+            self.tool_key("pcb.layer.next_signal");
+        }
+        if !self.sch_tool_frame(&resp, &p, xf) {
+            self.tool_frame(&resp, &p, xf);
+        }
         self.active_bar_overlay(ui, rect);
         self.chord_hint(ui.ctx(), rect.min + vec2(12.0, 44.0));
     }
@@ -749,7 +769,7 @@ impl eframe::App for Shell {
             egui::Panel::right("dock_right").default_size(280.0).resizable(true).show(ui, |ui| self.dock(ui, 1));
         }
         if self.dock_has(2) {
-            egui::Panel::bottom("dock_bottom").default_size(140.0).resizable(true).show(ui, |ui| self.dock(ui, 2));
+            egui::Panel::bottom("dock_bottom").default_size(220.0).resizable(true).show(ui, |ui| self.dock(ui, 2));
         }
         egui::Panel::top("doc_tabs").show(ui, |ui| self.doc_tabs(ui));
         if self.kind() == DocKind::Pcb {
@@ -757,6 +777,9 @@ impl eframe::App for Shell {
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.canvas(ui));
         self.rules_editor(&ctx);
+        self.part_wizard(&ctx);
+        self.eco_window(&ctx);
+        self.recovery(&ctx);
     }
 }
 

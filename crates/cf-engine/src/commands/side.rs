@@ -2,7 +2,7 @@
 //! component is picked up.
 
 use super::{Targets, board_mut, targets};
-use crate::{Command, Error, Result, Sel, params};
+use crate::{Command, Error, Sel, params};
 use cf_model::Id;
 use serde::Deserialize;
 use serde_json::json;

@@ -1,0 +1,117 @@
+//! Import checks against the local corpus (skipped when it is absent). Prints counts and
+//! pass/fail only, never names or contents.
+
+use cf_altium::pcb::{PcbDoc, Primitive};
+use cf_model::pcb::{Board, Kind};
+use std::collections::{BTreeMap, HashMap};
+
+fn projects() -> Vec<std::path::PathBuf> {
+    cf_altium::corpus_files(&["PrjPcb"])
+}
+
+/// Counts of imported pads, tracks and vias, footprints included, and pour fill regions.
+fn counts(b: &Board) -> BTreeMap<&'static str, usize> {
+    let mut m = BTreeMap::new();
+    let items = b.items.iter().chain(b.components.iter().flat_map(|c| &c.footprint.items));
+    for i in items {
+        let k = match &i.kind {
+            Kind::Pad(_) => "pads",
+            Kind::Track { .. } => "tracks",
+            Kind::Via(_) => "vias",
+            Kind::Arc { .. } => "arcs",
+            Kind::Fill { .. } => "fills",
+            Kind::Pour(p) => {
+                *m.entry("fill_regions").or_default() += p.fill.len();
+                "polygons"
+            }
+            Kind::Region { .. } => "fill_regions",
+            Kind::Text(_) => "texts",
+        };
+        *m.entry(k).or_default() += 1;
+    }
+    m.insert("components", b.components.len());
+    m.insert("nets", b.nets.len());
+    m
+}
+
+/// A pin as (designator, pad name).
+type Pin = (String, String);
+
+#[test]
+fn pcb_counts_match_the_raw_records() {
+    for f in cf_altium::corpus_files(&["PcbDoc"]) {
+        let d = PcbDoc::read(&f).unwrap();
+        let mut p = cf_model::Project::new("t");
+        let b = cf_altium_import::board(&mut p, &d, "x.PcbDoc", &mut vec![]);
+        let got = counts(&b);
+        let s = d.summary();
+        let fill_regions = d.regions().iter().filter(|r| r.polygon().is_some()).count();
+        let want = [("components", s.components), ("pads", s.pads), ("tracks", s.tracks), ("vias", s.vias), ("arcs", s.arcs), ("fills", s.fills), ("nets", s.nets), ("polygons", s.polygons), ("fill_regions", fill_regions)];
+        for (k, w) in want {
+            let g = got.get(k).copied().unwrap_or(0);
+            println!("{k}: raw {w} imported {g} {}", if g == w { "pass" } else { "FAIL" });
+            assert_eq!(g, w, "{k}");
+        }
+        // Every item carries its origin.
+        let all = b.items.iter().chain(b.components.iter().flat_map(|c| &c.footprint.items));
+        assert!(all.clone().all(|i| i.origin.is_some()) && b.components.iter().all(|c| c.origin.is_some()));
+        println!("rules {} classes {} copper layers {} outline edges {}", b.rules.len(), b.classes.len(), b.stack.copper_count(), b.outline.len());
+        let v = cf_drc::check(&b);
+        println!("drc ran: {} violations", v.len());
+    }
+}
+
+#[test]
+fn schematic_netlist_matches_the_board() {
+    for prj in projects() {
+        let imp = cf_altium_import::import(&prj).unwrap();
+        let p = &imp.project;
+        println!("sheets {} boards {} warnings {}", p.sheets.len(), p.boards.len(), imp.warnings.len());
+        assert!(p.sheets.iter().all(|s| s.items.iter().all(|i| i.origin.is_some())));
+        let net = cf_connect::netlist(p);
+        let sch: HashMap<(String, String), String> = net.nets.iter().flat_map(|n| n.pins.iter().map(move |pin| ((pin.designator.clone(), pin.pin.clone()), n.name.clone()))).collect();
+        let Some(b) = p.boards.first() else { continue };
+        // Pins by board net; each net pair is matched by majority both ways.
+        let mut pins: Vec<(Pin, Option<String>, Option<String>)> = vec![];
+        for c in &b.components {
+            for i in &c.footprint.items {
+                if let Kind::Pad(pad) = &i.kind
+                    && !pad.name.is_empty()
+                {
+                    let key = (c.designator.clone(), pad.name.clone());
+                    let pcb = pad.net.and_then(|n| b.net_name(n)).map(str::to_string);
+                    // A pin drawn as several pads (thermal pad copies) counts once, with any pad's net.
+                    match pins.iter_mut().find(|(k, _, _)| *k == key) {
+                        Some(e) => e.2 = e.2.take().or(pcb),
+                        None => pins.push((key.clone(), sch.get(&key).cloned(), pcb)),
+                    }
+                }
+            }
+        }
+        let majority = |pairs: Vec<(Option<String>, Option<String>)>| {
+            let mut m: HashMap<Option<String>, HashMap<Option<String>, usize>> = HashMap::new();
+            for (a, b) in pairs {
+                *m.entry(a).or_default().entry(b).or_default() += 1;
+            }
+            m.into_iter().map(|(a, bs)| (a, bs.into_iter().max_by_key(|(b, n)| (*n, b.clone())).map(|(b, _)| b).unwrap())).collect::<HashMap<_, _>>()
+        };
+        let s2p = majority(pins.iter().map(|(_, s, p)| (s.clone(), p.clone())).collect());
+        let p2s = majority(pins.iter().map(|(_, s, p)| (p.clone(), s.clone())).collect());
+        let (mut ok, mut not_in_sch, mut differ) = (0, 0, 0);
+        for (_, s, pc) in &pins {
+            let single = |n: &Option<String>| n.is_none() || n.as_deref().is_some_and(|x| x.starts_with("Net") || x.starts_with("N$"));
+            if s.is_none() && (pc.is_none() || single(pc)) {
+                ok += 1;
+            } else if s.is_none() {
+                not_in_sch += 1;
+            } else if s2p.get(s) == Some(pc) && p2s.get(pc) == Some(s) {
+                ok += 1;
+            } else {
+                differ += 1;
+            }
+        }
+        let pct = 100.0 * ok as f64 / pins.len().max(1) as f64;
+        println!("pins {} matched {} ({pct:.1}%) unnamed in schematic {} different net {} {}", pins.len(), ok, not_in_sch, differ, if pct >= 95.0 { "pass" } else { "FAIL" });
+        assert!(pct >= 95.0);
+    }
+}

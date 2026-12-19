@@ -1,0 +1,376 @@
+//! Schematic placing tools beyond wires, parts, power ports and net labels: ports, sheet symbols
+//! and entries, buses and bus entries, text and No ERC markers, as Altium's Place menu has them.
+//! Each click runs the matching `sch.place.*` command.
+
+use super::tools::{Click, SHEET_GRID, l_path, snap, tidy, xy};
+use super::{DocKind, Shell};
+use crate::view;
+use cf_model::geom::{Coord, Point};
+use cf_model::sch;
+use egui::{Align2, Color32, FontId, Shape, Stroke, StrokeKind, Ui, vec2};
+use serde_json::json;
+
+#[derive(Clone, PartialEq)]
+pub enum Tool {
+    Port,
+    SheetSymbol,
+    SheetEntry,
+    Bus { points: Vec<Point> },
+    BusEntry,
+    Text,
+    NoErc,
+}
+
+const DIRS: [&str; 4] = ["down_right", "up_right", "up_left", "down_left"];
+const IOS: [&str; 4] = ["unspecified", "input", "output", "bidirectional"];
+const MIL: Coord = 25_400;
+
+pub struct State {
+    pub tool: Option<Tool>,
+    port: String,
+    port_io: usize,
+    entry: String,
+    entry_io: usize,
+    /// The sheet a new sheet symbol stands for.
+    child: Option<usize>,
+    text: String,
+    dir: usize,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, text: "Text".into(), dir: 0 }
+    }
+}
+
+/// "SIG1" -> "SIG2", "D" -> "D1": the next name after one is placed, as Altium increments them.
+fn next_name(s: &str) -> String {
+    let base = s.trim_end_matches(|c: char| c.is_ascii_digit());
+    let n: u64 = s[base.len()..].parse().unwrap_or(0);
+    format!("{base}{}", n + 1)
+}
+
+impl Tool {
+    fn name(&self) -> &'static str {
+        match self {
+            Tool::Port => "Port",
+            Tool::SheetSymbol => "Sheet Symbol",
+            Tool::SheetEntry => "Sheet Entry",
+            Tool::Bus { .. } => "Bus",
+            Tool::BusEntry => "Bus Entry",
+            Tool::Text => "Text String",
+            Tool::NoErc => "No ERC",
+        }
+    }
+}
+
+impl Shell {
+    /// Menu and Active Bar commands for these tools. Esc and other tools end them.
+    pub(super) fn sch_tool_command(&mut self, command: &str) -> bool {
+        let sheet = self.docs.get(self.active).is_some_and(|d| d.kind == DocKind::Schematic);
+        let tool = match command {
+            "sch.place.port" => Tool::Port,
+            "sch.place.sheet_symbol" => Tool::SheetSymbol,
+            "sch.place.sheet_entry" => Tool::SheetEntry,
+            "sch.place.bus" => Tool::Bus { points: vec![] },
+            "sch.place.bus_entry" => Tool::BusEntry,
+            "sch.place.text" => Tool::Text,
+            "sch.place.directives.no_erc" | "sch.place.directives.generic_no_erc" | "sch.place.no_erc" => Tool::NoErc,
+            "edit.rotate" if self.st.tool == Some(Tool::BusEntry) => {
+                self.st.dir = (self.st.dir + 1) % DIRS.len();
+                return true;
+            }
+            "app.cancel" if self.st.tool.is_some() => {
+                match &self.st.tool {
+                    Some(Tool::Bus { points }) if !points.is_empty() => self.sch_finish_bus(),
+                    _ => self.st.tool = None,
+                }
+                return true;
+            }
+            c => {
+                // Choosing any other placing tool ends this one.
+                if c.contains(".place.") || c.starts_with("pcb.route") {
+                    self.st.tool = None;
+                }
+                return false;
+            }
+        };
+        if !sheet {
+            return false;
+        }
+        self.tool = super::tools::Tool::Select;
+        if tool == Tool::SheetSymbol {
+            let me = self.docs[self.active].index;
+            let n = self.session.project.sheets.len();
+            if self.st.child.is_none_or(|c| c == me || c >= n) {
+                self.st.child = (0..n).find(|&i| i != me);
+            }
+        }
+        self.st.tool = Some(tool);
+        true
+    }
+
+    fn sch_finish_bus(&mut self) {
+        if let Some(Tool::Bus { points }) = self.st.tool.replace(Tool::Bus { points: vec![] }) {
+            let points = tidy(&points);
+            if let (Some(sheet), true) = (self.sheet_index(), points.len() >= 2) {
+                self.engine("sch.place.bus", json!({"sheet": sheet, "points": xy(&points)}));
+            }
+        }
+    }
+
+    /// A click for these tools. Returns false when none is active, so the normal tools get it.
+    pub(super) fn sch_tool_click(&mut self, raw: Point, click: Click) -> bool {
+        let Some(tool) = self.st.tool.clone() else { return false };
+        let Some(sheet) = self.sheet_index() else {
+            self.st.tool = None;
+            return false;
+        };
+        let at = snap(raw, SHEET_GRID);
+        if click == Click::Right || click == Click::Double {
+            match tool {
+                Tool::Bus { points } if !points.is_empty() => {
+                    if click == Click::Double
+                        && let Some(Tool::Bus { points }) = &mut self.st.tool
+                        && points.last() != Some(&at)
+                    {
+                        let last = *points.last().unwrap_or(&at);
+                        points.extend(l_path(last, at));
+                    }
+                    self.sch_finish_bus();
+                }
+                _ if click == Click::Right => self.st.tool = None,
+                _ => {}
+            }
+            return true;
+        }
+        if click != Click::Left {
+            return true;
+        }
+        match tool {
+            Tool::Port => {
+                let p = json!({"sheet": sheet, "at": [at.x, at.y], "name": self.st.port, "io": IOS[self.st.port_io]});
+                if self.engine("sch.place.port", p).is_some() {
+                    self.st.port = next_name(&self.st.port);
+                }
+            }
+            Tool::SheetSymbol => match self.st.child {
+                Some(child) => {
+                    self.engine("sch.place.sheet_symbol", json!({"sheet": sheet, "at": [at.x, at.y], "child_sheet": child}));
+                }
+                None => self.messages.push("a sheet symbol stands for another sheet: add one first (Projects, right click the project, Add New to Project > Schematic)".into()),
+            },
+            Tool::SheetEntry => match self.sch_symbol_at(sheet, raw) {
+                Some((id, side, offset)) => {
+                    let p = json!({"sheet": sheet, "id": id, "name": self.st.entry, "io": IOS[self.st.entry_io], "side": side, "offset": offset});
+                    if self.engine("sch.place.sheet_entry", p).is_some() {
+                        self.st.entry = next_name(&self.st.entry);
+                    }
+                }
+                None => self.messages.push("click on the left or right edge of a sheet symbol to add an entry there".into()),
+            },
+            Tool::Bus { mut points } => {
+                match points.last() {
+                    None => points.push(at),
+                    Some(&last) => points.extend(l_path(last, at)),
+                }
+                self.st.tool = Some(Tool::Bus { points });
+            }
+            Tool::BusEntry => {
+                self.engine("sch.place.bus_entry", json!({"sheet": sheet, "at": [at.x, at.y], "dir": DIRS[self.st.dir]}));
+            }
+            Tool::Text => {
+                self.engine("sch.place.text", json!({"sheet": sheet, "at": [at.x, at.y], "text": self.st.text, "size": "100mil"}));
+            }
+            Tool::NoErc => {
+                self.engine("sch.place.no_erc", json!({"sheet": sheet, "at": [at.x, at.y]}));
+            }
+        }
+        true
+    }
+
+    /// The sheet symbol under `raw`, which side the click is nearer, and the entry offset from the
+    /// symbol's top (snapped to the grid).
+    fn sch_symbol_at(&self, sheet: usize, raw: Point) -> Option<(u64, &'static str, Coord)> {
+        let s = self.session.project.sheets.get(sheet)?;
+        s.items.iter().find_map(|i| {
+            let sch::Kind::SheetSymbol(sym) = &i.kind else { return None };
+            let (l, r, top, bottom) = (sym.at.x, sym.at.x + sym.size.x, sym.at.y, sym.at.y - sym.size.y);
+            let slack = 50 * MIL;
+            if raw.x < l - slack || raw.x > r + slack || raw.y > top || raw.y < bottom {
+                return None;
+            }
+            let side = if raw.x - l <= r - raw.x { "left" } else { "right" };
+            let offset = ((top - raw.y) as f64 / SHEET_GRID as f64).round() as Coord * SHEET_GRID;
+            Some((i.id.0, side, offset.clamp(SHEET_GRID, (sym.size.y - SHEET_GRID).max(SHEET_GRID))))
+        })
+    }
+
+    /// Canvas input and preview while one of these tools is active. Returns false when none is,
+    /// so the normal tools run instead.
+    pub(super) fn sch_tool_frame(&mut self, resp: &egui::Response, p: &egui::Painter, xf: view::Xf) -> bool {
+        if self.st.tool.is_none() {
+            return false;
+        }
+        if self.sheet_index().is_none() {
+            self.st.tool = None;
+            return false;
+        }
+        let raw = self.dev.cursor.or_else(|| resp.hover_pos().map(|s| xf.world(s)));
+        if let Some(raw) = raw {
+            let click = if resp.double_clicked() {
+                Some(Click::Double)
+            } else if resp.clicked() {
+                Some(Click::Left)
+            } else if resp.secondary_clicked() {
+                Some(Click::Right)
+            } else {
+                None
+            };
+            if let Some(c) = click {
+                self.sch_tool_click(raw, c);
+            }
+        }
+        if let (Some(raw), Some(tool)) = (raw, &self.st.tool) {
+            self.sch_tool_draw(p, &xf, tool, snap(raw, SHEET_GRID));
+        }
+        true
+    }
+
+    fn sch_tool_draw(&self, p: &egui::Painter, xf: &view::Xf, tool: &Tool, at: Point) {
+        let navy = Color32::from_rgb(0x00, 0x00, 0x80);
+        let c = xf.p(at);
+        let thin = Stroke::new(1.0, navy);
+        let cross = || {
+            p.line_segment([c - vec2(6.0, 0.0), c + vec2(6.0, 0.0)], thin);
+            p.line_segment([c - vec2(0.0, 6.0), c + vec2(0.0, 6.0)], thin);
+        };
+        let font = FontId::proportional(xf.len(100 * MIL).max(9.0));
+        match tool {
+            Tool::Port => {
+                let (w, h) = (xf.len(600 * MIL), xf.len(100 * MIL));
+                let pts = vec![c + vec2(0.0, -h / 2.0), c + vec2(w - h / 2.0, -h / 2.0), c + vec2(w, 0.0), c + vec2(w - h / 2.0, h / 2.0), c + vec2(0.0, h / 2.0)];
+                p.add(Shape::convex_polygon(pts, Color32::from_rgb(0xFF, 0xFF, 0xB0), thin));
+                p.text(c + vec2(h / 2.0, 0.0), Align2::LEFT_CENTER, &self.st.port, font, navy);
+            }
+            Tool::SheetSymbol => {
+                let r = egui::Rect::from_min_size(c, vec2(xf.len(1500 * MIL), xf.len(1000 * MIL)));
+                p.rect(r, 0.0, Color32::from_rgba_unmultiplied(0x80, 0xC0, 0x80, 0x50), Stroke::new(1.5, navy), StrokeKind::Inside);
+                let child = self.st.child.and_then(|i| self.session.project.sheets.get(i)).map_or("(no other sheet)", |s| s.name.as_str());
+                p.text(r.min - vec2(0.0, 2.0), Align2::LEFT_BOTTOM, child, font, navy);
+            }
+            Tool::SheetEntry => {
+                cross();
+                p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, &self.st.entry, font, navy);
+            }
+            Tool::Bus { points } => {
+                let mut all = points.clone();
+                if let Some(&last) = points.last() {
+                    all.extend(l_path(last, at));
+                }
+                cross();
+                if all.len() >= 2 {
+                    p.add(Shape::line(all.iter().map(|q| xf.p(*q)).collect(), Stroke::new(xf.len(30 * MIL).max(3.0), navy)));
+                }
+            }
+            Tool::BusEntry => {
+                let d = xf.len(100 * MIL);
+                let (dx, dy) = match DIRS[self.st.dir] {
+                    "down_right" => (d, d),
+                    "up_right" => (d, -d),
+                    "up_left" => (-d, -d),
+                    _ => (-d, d),
+                };
+                p.line_segment([c, c + vec2(dx, dy)], Stroke::new(xf.len(10 * MIL).max(1.5), navy));
+            }
+            Tool::Text => {
+                cross();
+                p.text(c, Align2::LEFT_BOTTOM, &self.st.text, font, Color32::BLACK);
+            }
+            Tool::NoErc => {
+                let s = xf.len(40 * MIL).max(4.0);
+                let red = Stroke::new(2.0, Color32::RED);
+                p.line_segment([c - vec2(s, s), c + vec2(s, s)], red);
+                p.line_segment([c - vec2(s, -s), c + vec2(s, -s)], red);
+            }
+        }
+    }
+
+    /// The active tool's options in the Properties panel. Returns false when none is active.
+    pub(super) fn sch_tool_props(&mut self, ui: &mut Ui) -> bool {
+        let Some(tool) = self.st.tool.clone() else { return false };
+        ui.strong(tool.name());
+        let sheets: Vec<(usize, String)> = self.session.project.sheets.iter().enumerate().map(|(i, s)| (i, s.name.clone())).collect();
+        let me = self.sheet_index();
+        let st = &mut self.st;
+        egui::Grid::new("sch_tool_props").num_columns(2).show(ui, |ui| {
+            let io = |ui: &mut Ui, id: &str, v: &mut usize| {
+                egui::ComboBox::from_id_salt(id).selected_text(IOS[*v]).show_ui(ui, |ui| {
+                    for (i, name) in IOS.iter().enumerate() {
+                        ui.selectable_value(v, i, *name);
+                    }
+                });
+            };
+            match tool {
+                Tool::Port => {
+                    ui.label("Name");
+                    ui.text_edit_singleline(&mut st.port);
+                    ui.end_row();
+                    ui.label("I/O Type");
+                    io(ui, "sch_port_io", &mut st.port_io);
+                }
+                Tool::SheetEntry => {
+                    ui.label("Name");
+                    ui.text_edit_singleline(&mut st.entry);
+                    ui.end_row();
+                    ui.label("I/O Type");
+                    io(ui, "sch_entry_io", &mut st.entry_io);
+                }
+                Tool::SheetSymbol => {
+                    ui.label("Sheet");
+                    let now = st.child.and_then(|c| sheets.iter().find(|s| s.0 == c)).map_or("(none)", |s| s.1.as_str());
+                    egui::ComboBox::from_id_salt("sch_child").selected_text(now).show_ui(ui, |ui| {
+                        for (i, name) in sheets.iter().filter(|s| Some(s.0) != me) {
+                            ui.selectable_value(&mut st.child, Some(*i), name);
+                        }
+                    });
+                }
+                Tool::BusEntry => {
+                    ui.label("Direction");
+                    ui.label(format!("{} (Space)", DIRS[st.dir].replace('_', " ")));
+                }
+                Tool::Text => {
+                    ui.label("Text");
+                    ui.text_edit_singleline(&mut st.text);
+                }
+                Tool::Bus { .. } => {
+                    ui.weak("Click corners, right click to finish. Name it with a net label like D[0..7]");
+                }
+                Tool::NoErc => {
+                    ui.weak("Click a pin end so ERC does not report it");
+                }
+            }
+            ui.end_row();
+        });
+        ui.add_space(8.0);
+        true
+    }
+
+    /// A canvas click from anywhere (the canvas or the dev hook): these tools first, then the rest.
+    pub(super) fn any_click(&mut self, raw: Point, click: Click, tol: Coord) {
+        if click != Click::Ctrl && self.sch_tool_click(raw, click) {
+            return;
+        }
+        self.tool_click(raw, click, tol);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn names_count_up() {
+        assert_eq!(super::next_name("SIG1"), "SIG2");
+        assert_eq!(super::next_name("D"), "D1");
+        assert_eq!(super::next_name("A9"), "A10");
+    }
+}

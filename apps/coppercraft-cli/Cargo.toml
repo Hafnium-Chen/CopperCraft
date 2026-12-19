@@ -14,6 +14,7 @@ cf-model = { path = "../../crates/cf-model" }
 cf-engine = { path = "../../crates/cf-engine" }
 cf-connect = { path = "../../crates/cf-connect" }
 cf-mcp = { path = "../../crates/cf-mcp" }
+cf-vcs = { path = "../../crates/cf-vcs" }
 serde_json.workspace = true
 
 [lints]

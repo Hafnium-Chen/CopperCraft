@@ -364,6 +364,7 @@ impl Shell {
         let Some(b) = self.session.project.boards.get(bi) else { return };
         let mut zoom = None;
         let mut run = false;
+        let mut editor = false;
         let mut sets: Vec<Value> = vec![];
         let mut delete = None;
         let cells = &mut self.pn.cells;
@@ -422,6 +423,9 @@ impl Shell {
                 if ui.button("Run DRC").clicked() {
                     run = true;
                 }
+                if ui.button("Open Rules Editor").on_hover_text("Design > Rules: every rule with all its settings").clicked() {
+                    editor = true;
+                }
             });
             match &self.pn.drc {
                 None => {
@@ -447,6 +451,9 @@ impl Shell {
         }
         if run {
             self.pn_run_drc(bi);
+        }
+        if editor {
+            self.open_rules_editor(bi);
         }
         if let Some(r) = zoom {
             self.pn_zoom_to(r);

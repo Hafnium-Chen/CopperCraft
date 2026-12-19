@@ -1,0 +1,148 @@
+//! Design > Update PCB Document: the Engineering Change Order dialog. It previews what
+//! `pcb.update_from_schematic` would change on a copy of the project, lets the user validate
+//! the list, then executes the real command (undoable as one step).
+
+use super::{DocKind, Fit, Shell};
+use cf_engine::Session;
+use cf_model::pcb;
+use egui::{Color32, RichText};
+use serde_json::json;
+
+/// One line of the change list: action, object, detail.
+type Change = (&'static str, String, String);
+
+#[derive(Default)]
+pub struct Eco {
+    pub open: bool,
+    board: usize,
+    changes: Vec<Change>,
+    /// Why the update cannot run, in the engine's words.
+    error: Option<String>,
+    validated: bool,
+    done: bool,
+}
+
+/// What running the update would change, found by running it on a copy of the project.
+fn preview(s: &Session, board: usize) -> Result<Vec<Change>, String> {
+    let mut copy = Session::new(s.project.clone());
+    copy.library = s.library.clone();
+    copy.run("pcb.update_from_schematic", json!({"board": board})).map_err(|e| e.to_string())?;
+    let (Some(old), Some(new)) = (s.project.boards.get(board), copy.project.boards.get(board)) else { return Ok(vec![]) };
+    let mut out: Vec<Change> = vec![];
+    for c in &new.components {
+        if !old.components.iter().any(|o| o.designator == c.designator) {
+            out.push(("Add Component", c.designator.clone(), c.footprint.name.clone()));
+        }
+    }
+    for c in &old.components {
+        if !new.components.iter().any(|n| n.designator == c.designator) {
+            out.push(("Remove Component", c.designator.clone(), c.footprint.name.clone()));
+        }
+    }
+    for n in &new.nets {
+        if old.net(&n.name).is_none() {
+            out.push(("Add Net", n.name.clone(), String::new()));
+        }
+    }
+    let pads = |b: &pcb::Board, c: &pcb::Component| -> Vec<(String, String)> {
+        c.footprint.items.iter().filter_map(|i| match &i.kind {
+            pcb::Kind::Pad(p) => Some((p.name.clone(), p.net.and_then(|n| b.net_name(n)).unwrap_or("No Net").to_string())),
+            _ => None,
+        }).collect()
+    };
+    for c in &new.components {
+        let Some(o) = old.components.iter().find(|o| o.designator == c.designator) else { continue };
+        let before = pads(old, o);
+        for (pad, net) in pads(new, c) {
+            match before.iter().find(|b| b.0 == pad) {
+                Some((_, was)) if *was != net => out.push(("Change Pad Net", format!("{}.{pad}", c.designator), format!("{was} to {net}"))),
+                _ => {}
+            }
+        }
+    }
+    let order = |a: &str| ["Remove Component", "Add Component", "Add Net", "Change Pad Net"].iter().position(|x| *x == a).unwrap_or(9);
+    out.sort_by(|a, b| order(a.0).cmp(&order(b.0)).then(a.1.cmp(&b.1)));
+    Ok(out)
+}
+
+impl Shell {
+    /// Open the change order for `board`, filled with a fresh preview.
+    pub(super) fn open_eco(&mut self, board: usize) {
+        if self.session.project.boards.get(board).is_none() {
+            self.messages.push("there is no PCB in this project yet: add one with File > New > PCB first".into());
+            return;
+        }
+        let (changes, error) = match preview(&self.session, board) {
+            Ok(c) => (c, None),
+            Err(e) => (vec![], Some(e)),
+        };
+        self.eco = Eco { open: true, board, changes, error, validated: false, done: false };
+    }
+
+    /// Draw the dialog and act on its buttons.
+    pub(super) fn eco_window(&mut self, ctx: &egui::Context) {
+        if !self.eco.open {
+            return;
+        }
+        let (mut open, mut validate, mut execute, mut close) = (true, false, false, false);
+        let e = &self.eco;
+        egui::Window::new("Engineering Change Order").id(egui::Id::unique("eco")).open(&mut open).collapsible(false).default_size([640.0, 420.0]).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.label(RichText::new("Modifications").strong());
+            egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
+                egui::Grid::new("eco_grid").striped(true).num_columns(5).min_col_width(60.0).show(ui, |ui| {
+                    for h in ["Action", "Affected Object", "Detail", "Check", "Done"] {
+                        ui.label(RichText::new(h).strong());
+                    }
+                    ui.end_row();
+                    for (action, object, detail) in &e.changes {
+                        ui.label(*action);
+                        ui.label(object);
+                        ui.label(detail);
+                        let tick = |ui: &mut egui::Ui, on: bool| {
+                            ui.label(if on { RichText::new("OK").color(Color32::from_rgb(0x4C, 0xC2, 0x5A)) } else { RichText::new("") })
+                        };
+                        tick(ui, e.validated || e.done);
+                        tick(ui, e.done);
+                        ui.end_row();
+                    }
+                });
+                if e.changes.is_empty() && e.error.is_none() {
+                    ui.label("The PCB already matches the schematic: nothing to change.");
+                }
+            });
+            if let Some(err) = &e.error {
+                ui.colored_label(Color32::from_rgb(0xE0, 0x60, 0x50), err);
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                let can = e.error.is_none() && !e.changes.is_empty() && !e.done;
+                validate = ui.add_enabled(can, egui::Button::new("Validate Changes")).clicked();
+                execute = ui.add_enabled(can, egui::Button::new("Execute Changes")).clicked();
+                close = ui.button("Close").clicked();
+                if e.done {
+                    ui.label("Changes executed. New footprints are placed below the board.");
+                }
+            });
+        });
+        if validate {
+            let board = self.eco.board;
+            match preview(&self.session, board) {
+                Ok(c) => (self.eco.changes, self.eco.validated) = (c, true),
+                Err(err) => self.eco.error = Some(err),
+            }
+        }
+        if execute {
+            let board = self.eco.board;
+            if self.engine("pcb.update_from_schematic", json!({"board": board})).is_some() {
+                self.eco.done = true;
+                if let Some(i) = self.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == board) {
+                    self.active = i;
+                    self.docs[i].fit = Some(Fit::Objects);
+                }
+            }
+        }
+        if close || !open {
+            self.eco.open = false;
+        }
+    }
+}

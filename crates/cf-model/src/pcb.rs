@@ -304,6 +304,23 @@ pub struct Board {
     pub components: Vec<Component>,
     /// Free primitives: routing, vias, pours, board graphics.
     pub items: Vec<Item>,
+    /// Surface finish and colours for the fab; none means [`FabSpec::default`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fab: Option<FabSpec>,
+}
+
+/// What the fab is asked for beyond the layer stack (whose layers give thickness and copper).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FabSpec {
+    pub finish: String,
+    pub mask: String,
+    pub silk: String,
+}
+
+impl Default for FabSpec {
+    fn default() -> Self {
+        FabSpec { finish: "HASL lead-free".into(), mask: "Green".into(), silk: "White".into() }
+    }
 }
 
 impl Board {
@@ -312,5 +329,11 @@ impl Board {
     }
     pub fn net_name(&self, id: NetId) -> Option<&str> {
         self.nets.get(id.0 as usize).map(|n| n.name.as_str())
+    }
+    /// Finished thickness: every stack layer, plus 10 um of solder mask a side when the stack
+    /// lists no mask layers.
+    pub fn thickness(&self) -> Coord {
+        let masks = self.stack.layers.iter().any(|l| l.kind == StackKind::SolderMask);
+        self.stack.layers.iter().map(|l| l.thickness).sum::<Coord>() + if masks || self.stack.layers.is_empty() { 0 } else { 20_000 }
     }
 }

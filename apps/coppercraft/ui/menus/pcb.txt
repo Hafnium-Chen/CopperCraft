@@ -273,6 +273,7 @@ Place
     Arc (Any Angle)                             pcb.place.arc.arc_any_angle
     Full Circle                                 pcb.place.arc.full_circle
   Pad                                           pcb.place.pad
+  Hole                                          pcb.place.hole
   Via                                           pcb.place.via
   Interactive Routing                           pcb.place.interactive_routing
   Interactive Differential Pair Routing         pcb.place.interactive_differential_pair_routing
@@ -316,9 +317,11 @@ Design
   Import Changes From Project                   pcb.design.import_changes
   Update Schematics in Project                  pcb.design.update_schematics_in_project
   Import Changes From Document                  pcb.design.import_changes_from_document
+  Make Part...                                  design.make_part
   Rules...                                      pcb.rules
   Rule Wizard...                                pcb.design.rule_wizard
   Board Shape
+    Define from Rectangle                       pcb.design.board_shape.define_from_rectangle
     Redefine Board Shape                        pcb.design.board_shape.redefine_board_shape
     Edit Board Shape                            pcb.design.board_shape.edit_board_shape
     Define from Selected Objects                pcb.design.board_shape.define_from_selected_objects

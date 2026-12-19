@@ -262,6 +262,7 @@ Place
 Design
   Update Schematics in Sheet                    sch.design.update_schematics_in_sheet
   Update PCB Document                           sch.design.update_pcb
+  Make Part...                                  design.make_part
   Browse Library...                             sch.design.browse_library
   Add/Remove Library...                         sch.design.add_remove_library
   Make Schematic Library                        sch.design.make_schematic_library

@@ -244,3 +244,21 @@ fn newer_files_are_refused_plainly() {
     let err = open(&dir.join("s.ccsch")).unwrap_err().to_string();
     assert!(err.contains("newer"), "{err}");
 }
+
+#[test]
+fn doc_names_match_what_save_writes() {
+    let mut p = Project::new("LED Board");
+    p.sheets.push(sch::Sheet { id: Id(1), name: "Main".into(), file: "Main.SchDoc".into(), ..Default::default() });
+    p.boards.push(pcb::Board { id: Id(2), name: "LED Board".into(), file: "LED Board.PcbDoc".into(), ..Default::default() });
+    let fresh = doc_names(&p, None);
+    assert_eq!((fresh.project.as_str(), fresh.sheets.as_slice(), fresh.boards.as_slice()), ("LED Board.ccprj", &["Main.ccsch".to_string()][..], &["LED Board.ccpcb".to_string()][..]));
+    let dir = scratch("names");
+    let header = save(&p, &dir).unwrap();
+    // A rename keeps the saved file name, as save does.
+    p.sheets[0].name = "Power".into();
+    let saved = doc_names(&p, Some(&header));
+    assert_eq!(saved.sheets, ["Main.ccsch"]);
+    for (rel, _) in [&saved.sheets[..], &saved.boards[..]].concat().iter().map(|r| (r, ())) {
+        assert!(dir.join(rel).is_file(), "{rel}");
+    }
+}

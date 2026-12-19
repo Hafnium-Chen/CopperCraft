@@ -3,8 +3,9 @@
 
 use cf_geom::{Point, Rect, pt, ring_contains};
 
-#[derive(Clone)]
-pub(crate) struct Geo {
+/// A copper shape: segments with a radius, plus optional filled rings.
+#[derive(Clone, Debug)]
+pub struct Geo {
     pub segs: Vec<(Point, Point)>,
     /// Half width: a track is a segment with a radius, a round pad a zero length one.
     pub r: f64,
@@ -17,12 +18,14 @@ pub(crate) struct Geo {
 }
 
 impl Geo {
+    /// A segment of width `width` with round ends.
     pub fn capsule(a: Point, b: Point, width: i64) -> Geo {
         let r = width as f64 / 2.0;
         let core = Rect::new(a, b);
         Geo { segs: vec![(a, b)], r, rings: vec![], core, bbox: core.inflate(r.ceil() as i64) }
     }
 
+    /// Filled rings, even-odd (outline first, then holes).
     pub fn polygon(rings: Vec<Vec<Point>>) -> Geo {
         let mut segs = vec![];
         let mut core = Rect::EMPTY;
@@ -80,7 +83,7 @@ fn seg_closest(a: Point, b: Point, c: Point, d: Point) -> (f64, (f64, f64)) {
 }
 
 /// Edge to edge distance (negative when they overlap) and a point near where it is smallest.
-pub(crate) fn distance(a: &Geo, b: &Geo) -> (f64, Point) {
+pub fn distance(a: &Geo, b: &Geo) -> (f64, Point) {
     let mut best = (f64::INFINITY, (0.0, 0.0));
     for &(p, q) in &a.segs {
         if rect_gap(Rect::new(p, q), b.core) > best.0 {

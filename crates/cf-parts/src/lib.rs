@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 pub mod generate;
+pub mod make;
 pub mod mpn;
+pub mod packages;
+pub mod devices;
 
 pub const FORMAT: &str = "ccpart 1";
 
@@ -120,6 +123,16 @@ impl Library {
     }
 }
 
+pub fn pin_type_name(p: PinType) -> &'static str {
+    match p {
+        PinType::Input => "in",
+        PinType::Output => "out",
+        PinType::Io => "bidir",
+        PinType::Power => "power",
+        _ => "passive",
+    }
+}
+
 // ---- built-ins
 
 const LINE: Coord = 254_000; // 10 mil symbol lines
@@ -223,7 +236,7 @@ mod tests {
             assert!(p.symbol.pins.iter().all(|pin| seen.insert(&pin.number)), "{} duplicate pin number", p.id);
             // Pads keep 0.1 mm apart.
             for (i, a) in pads.iter().enumerate() {
-                for b in &pads[i + 1..] {
+                for b in pads[i + 1..].iter().filter(|b| a.name.is_empty() || a.name != b.name) {
                     let sz = |p: &Pad| if (p.angle as i64).rem_euclid(180) == 90 { pt(p.size.y, p.size.x) } else { p.size };
                     let (sa, sb) = (sz(a), sz(b));
                     let dx = (a.at.x - b.at.x).abs() - (sa.x + sb.x) / 2;
@@ -308,6 +321,144 @@ mod tests {
         let slots: Vec<_> = holes.iter().filter(|p| p.name == "SHIELD").map(|p| (p.at.x / 10_000, p.at.y / 10_000, p.hole.as_ref().unwrap().diameter, p.hole.as_ref().unwrap().slot.unwrap())).collect();
         assert_eq!(slots, vec![(-432, 313, mm(0.6), mm(1.7)), (-432, -105, mm(0.6), mm(1.2)), (432, 313, mm(0.6), mm(1.7)), (432, -105, mm(0.6), mm(1.2))]);
         assert!(holes.iter().filter(|p| p.name.is_empty()).all(|p| p.hole.as_ref().is_some_and(|h| !h.plated && h.diameter == mm(0.65) && p.at.y == mm(2.6))));
+    }
+
+
+    /// The named pad `n` (first match) as `(x, y, w, h)` in mm.
+    fn pad(id: &str, n: &str) -> (f64, f64, f64, f64) {
+        let p = pads(id).into_iter().find(|p| p.0 == n).unwrap_or_else(|| panic!("{id} has no pad {n}"));
+        (p.1, p.2, p.3, p.4)
+    }
+
+    fn close(id: &str, n: &str, want: (f64, f64, f64, f64)) {
+        let g = pad(id, n);
+        let ok = (g.0 - want.0).abs() < 0.05 && (g.1 - want.1).abs() < 0.05 && (g.2 - want.2).abs() < 0.05 && (g.3 - want.3).abs() < 0.05;
+        assert!(ok, "{id} pad {n}: got {g:?}, want {want:?}");
+    }
+
+    /// Reference values are the pads of KiCad 10's stock footprints (Y flipped to Y up).
+    #[test]
+    fn new_generators_match_kicad_reference_dimensions() {
+        let lib = Library::default();
+        let fp = |f: &cf_model::pcb::Footprint, n: &str| {
+            let p = f.items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { (p.name == n).then_some(p) } else { None }).unwrap_or_else(|| panic!("{} has no pad {n}", f.name));
+            let f = |c: Coord| c as f64 / 1e6;
+            (f(p.at.x), f(p.at.y), f(p.size.x), f(p.size.y))
+        };
+        let near = |name: &str, g: (f64, f64, f64, f64), w: (f64, f64, f64, f64)| assert!((g.0 - w.0).abs() < 0.05 && (g.1 - w.1).abs() < 0.05 && (g.2 - w.2).abs() < 0.05 && (g.3 - w.3).abs() < 0.05, "{name}: got {g:?}, want {w:?}");
+        // QFN-56 7x7 P0.4 EP3.2 (RP2040), QFN-32 5x5 P0.5, QFN-16 3x3 P0.5, QFN-48 7x7 P0.5.
+        let q = generate::qfn(56, 0.4, 7.0, Some((3.2, 3.2)));
+        near("qfn56 1", fp(&q, "1"), (-3.4375, 2.6, 0.875, 0.2));
+        near("qfn56 14", fp(&q, "14"), (-3.4375, -2.6, 0.875, 0.2));
+        near("qfn56 25", fp(&q, "25"), (1.4 - 0.0, -3.4375, 0.2, 0.875));
+        near("qfn56 32", fp(&q, "32"), (3.4375, -1.4, 0.875, 0.2));
+        near("qfn56 48", fp(&q, "48"), (0.6, 3.4375, 0.2, 0.875));
+        near("qfn56 EP", fp(&q, "EP"), (0.0, 0.0, 3.2, 3.2));
+        let paste = q.items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { (p.name == "EP").then_some(p.expansion.paste) } else { None }).unwrap();
+        assert!(paste.is_some_and(|p| p < 0), "exposed pad paste is windowed");
+        let q = generate::qfn(32, 0.5, 5.0, Some((3.45, 3.45)));
+        near("qfn32 1", fp(&q, "1"), (-2.4375, 1.75, 0.875, 0.25));
+        let q = generate::qfn(16, 0.5, 3.0, Some((1.7, 1.7)));
+        near("qfn16 1", fp(&q, "1"), (-1.4625, 0.75, 0.825, 0.25));
+        let q = generate::qfn(48, 0.5, 7.0, Some((5.6, 5.6)));
+        near("qfn48 48", fp(&q, "48"), (-2.75, 3.4375, 0.25, 0.875));
+        // DFN-8 3x3 P0.65 EP1.55x2.4.
+        let d = generate::dfn(8, 0.65, 3.0, 3.0, Some((1.55, 2.4)));
+        near("dfn8 1", fp(&d, "1"), (-1.55, 0.975, 0.65, 0.35));
+        near("dfn8 5", fp(&d, "5"), (1.55, -0.975, 0.65, 0.35));
+        near("dfn8 EP", fp(&d, "EP"), (0.0, 0.0, 1.55, 2.4));
+        // TQFP-32 7x7 P0.8, LQFP-48 7x7 P0.5, TQFP-44 10x10 P0.8.
+        let f = generate::qfp(32, 0.8, 7.0, None, None);
+        near("tqfp32 1", fp(&f, "1"), (-4.1625, 2.8, 1.475, 0.55));
+        near("tqfp32 9", fp(&f, "9"), (-2.8, -4.1625, 0.55, 1.475));
+        near("tqfp32 25", fp(&f, "25"), (2.8, 4.1625, 0.55, 1.475));
+        let f = generate::qfp(48, 0.5, 7.0, None, None);
+        near("lqfp48 1", fp(&f, "1"), (-4.1625, 2.75, 1.475, 0.3));
+        near("lqfp48 37", fp(&f, "37"), (2.75, 4.1625, 0.3, 1.475));
+        let f = generate::qfp(44, 0.8, 10.0, None, None);
+        near("tqfp44 1", fp(&f, "1"), (-5.6625, 4.0, 1.475, 0.55));
+        // Diodes.
+        for (id, x, w, h) in [("D-SOD-123", 1.65, 0.9, 1.2), ("D-SOD-323", 1.05, 0.6, 0.45), ("D-SMA", 2.0, 2.5, 1.8), ("D-SMB", 2.15, 2.5, 2.3), ("D-SMC", 3.4, 2.5, 3.3)] {
+            close(id, "1", (-x, 0.0, w, h));
+            close(id, "2", (x, 0.0, w, h));
+        }
+        close("LED-PLCC2", "1", (-1.5, 0.0, 1.5, 2.6));
+        close("LED-PLCC2", "2", (1.5, 0.0, 1.5, 2.6));
+        // Power packages.
+        close("SOT-223", "1", (-3.15, 2.3, 2.0, 1.5));
+        close("SOT-223", "3", (-3.15, -2.3, 2.0, 1.5));
+        assert_eq!(pads("SOT-223").iter().filter(|p| p.0 == "2").map(|p| (p.1, p.4)).last(), Some((3.15, 3.8)));
+        close("SOT-89", "1", (-1.95, 1.5, 1.3, 0.9));
+        close("SOT-89", "3", (-1.95, -1.5, 1.3, 0.9));
+        close("TO-252", "1", (-5.04, 2.28, 2.2, 1.2));
+        close("TO-252", "3", (-5.04, -2.28, 2.2, 1.2));
+        assert_eq!(pads("TO-252").iter().filter(|p| p.0 == "2").map(|p| (p.1, p.4)).last(), Some((1.26, 5.8)));
+        close("SOT-363", "1", (-0.8375, 0.65, 1.025, 0.35));
+        close("SOT-363", "6", (0.8375, 0.65, 1.025, 0.35));
+        close("MSOP-8", "1", (-2.1125, 0.975, 1.625, 0.4));
+        close("MSOP-8", "8", (2.1125, 0.975, 1.625, 0.4));
+        close("MSOP-10", "1", (-2.1, 1.0, 1.5, 0.35));
+        close("SSOP-16", "1", (-3.4125, 2.275, 1.775, 0.5));
+        close("SSOP-20", "1", (-3.5, 2.925, 1.9, 0.4));
+        close("SSOP-28", "1", (-3.5, 4.225, 1.9, 0.4));
+        close("SSOP-28", "28", (3.5, 4.225, 1.9, 0.4));
+        // Electrolytic caps and inductors.
+        for (id, x, w, h) in [("CAP-ELEC-4x5.4", 1.8, 2.6, 1.6), ("CAP-ELEC-5x5.4", 2.2, 3.0, 1.6), ("CAP-ELEC-6.3x5.4", 2.8, 3.5, 1.6), ("CAP-ELEC-6.3x7.7", 2.7, 3.5, 1.6), ("CAP-ELEC-8x10", 3.25, 3.5, 2.5), ("CAP-ELEC-10x10", 4.0, 4.0, 2.5), ("IND-4x4", 1.525, 1.5, 3.6), ("IND-6x6", 2.35, 1.6, 5.7), ("IND-8x8", 2.825, 2.85, 6.6)] {
+            let id = id.replace("8x10", "8.0x10.0").replace("10x10", "10.0x10.0").replace("4x5.4", "4.0x5.4").replace("5x5.4", "5.0x5.4");
+            let id = if id.starts_with("CAP-ELEC-6.3") || id.starts_with("IND") || id.contains(".0x") { id } else { id };
+            close(&id, "1", (-x, 0.0, w, h));
+            close(&id, "2", (x, 0.0, w, h));
+        }
+        // Through hole.
+        close("RES-AXIAL-10.16", "2", (10.16, 0.0, 1.6, 1.6));
+        close("RES-AXIAL-7.62", "2", (7.62, 0.0, 1.6, 1.6));
+        for (id, pitch) in [("CAP-RADIAL-5.0", 2.0), ("CAP-RADIAL-6.3", 2.5), ("CAP-RADIAL-8.0", 5.0), ("CAP-RADIAL-10.0", 5.0)] {
+            close(id, "1", (0.0, 0.0, 1.6, 1.6));
+            close(id, "2", (pitch, 0.0, 1.6, 1.6));
+        }
+        close("HDR-1x03-RA-2.54", "1", (0.0, 0.0, 1.7, 1.7));
+        close("HDR-1x03-RA-2.54", "3", (0.0, -5.08, 1.7, 1.7));
+        close("TERM-2-5.08", "2", (5.08, 0.0, 2.6, 2.6));
+        close("TERM-2-5.00", "2", (5.0, 0.0, 2.6, 2.6));
+        close("TP-1.5", "1", (0.0, 0.0, 1.5, 1.5));
+        close("TP-2.0", "1", (0.0, 0.0, 2.0, 2.0));
+        let fid = lib.get("FIDUCIAL-1MM").unwrap();
+        let fp = fid.footprint.items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).unwrap();
+        assert_eq!((fp.size.x, fp.expansion.mask), (mm(1.0), Some(mm(0.5))));
+        close("LED-PLCC2", "1", (-1.5, 0.0, 1.5, 2.6));
+        // WS2812B 5050.
+        close("WS2812B", "1", (-2.45, 1.65, 1.5, 0.9));
+        close("WS2812B", "3", (2.45, -1.65, 1.5, 0.9));
+    }
+
+    /// Every real part: a symbol pin for every distinct pad, and the pinouts we are sure of.
+    #[test]
+    fn device_symbols_match_their_footprints() {
+        let lib = Library::default();
+        let devices = ["AMS1117-3.3", "AP2112K-3.3TRG1", "MCP1700T-3302E/TT", "AO3400A", "AO3401A", "BSS138", "MMBT3904", "MMBT3906", "1N4148W", "SS34", "B5819W", "USBLC6-2SC6", "CH340C", "W25Q16JVSNIQ", "RP2040", "ATMEGA328P-AU", "STM32F103C8T6", "WS2812B", "XTAL-3225-12M"];
+        let expected_pins = [3, 5, 3, 3, 3, 3, 3, 3, 2, 2, 2, 6, 16, 8, 57, 32, 48, 4, 4];
+        for (id, want) in devices.iter().zip(expected_pins) {
+            let p = lib.get(id).unwrap_or_else(|| panic!("{id} missing"));
+            let mut names: Vec<&str> = p.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(pad) = &i.kind { Some(pad.name.as_str()) } else { None }).collect();
+            names.sort();
+            names.dedup();
+            assert_eq!(p.symbol.pins.len(), names.len(), "{id}: symbol pins vs distinct pads");
+            assert_eq!(p.symbol.pins.len(), want, "{id} pin count");
+            assert!(!p.mpn.is_empty() || p.id == "XTAL-3225-12M", "{id} has an MPN");
+        }
+        let pin = |id: &str, n: &str| lib.get(id).unwrap().symbol.pins.iter().find(|p| p.number == n).unwrap().name.clone();
+        assert_eq!((pin("AMS1117-3.3", "1"), pin("AMS1117-3.3", "2"), pin("AMS1117-3.3", "3")), ("GND".into(), "VOUT".into(), "VIN".into()));
+        assert_eq!((pin("RP2040", "EP"), pin("RP2040", "46"), pin("RP2040", "47"), pin("RP2040", "26"), pin("RP2040", "20")), ("GND".into(), "USB_DM".into(), "USB_DP".into(), "RUN".into(), "XIN".into()));
+        assert_eq!((pin("ATMEGA328P-AU", "29"), pin("ATMEGA328P-AU", "18"), pin("ATMEGA328P-AU", "7")), ("PC6-RESET".into(), "AVCC".into(), "PB6-XTAL1".into()));
+        assert_eq!((pin("STM32F103C8T6", "44"), pin("STM32F103C8T6", "7"), pin("STM32F103C8T6", "34")), ("BOOT0".into(), "NRST".into(), "PA13".into()));
+        assert_eq!((pin("CH340C", "2"), pin("CH340C", "3"), pin("CH340C", "16")), ("TXD".into(), "RXD".into(), "VCC".into()));
+        assert_eq!((pin("W25Q16JVSNIQ", "1"), pin("W25Q16JVSNIQ", "8")), ("~CS".into(), "VCC".into()));
+        assert_eq!((pin("USBLC6-2SC6", "2"), pin("USBLC6-2SC6", "5")), ("GND".into(), "VBUS".into()));
+        assert_eq!(lib.get("RP2040").unwrap().param("LCSC"), Some("C2040"));
+        // Typed pins: supplies are power, the clock input an input.
+        let rp = lib.get("RP2040").unwrap();
+        assert_eq!(rp.symbol.pins.iter().find(|p| p.number == "1").unwrap().electrical, cf_model::sch::PinType::Power);
+        assert_eq!(rp.symbol.pins.iter().find(|p| p.number == "20").unwrap().electrical, cf_model::sch::PinType::Input);
     }
 
     #[test]

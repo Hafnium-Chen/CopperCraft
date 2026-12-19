@@ -285,7 +285,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         });
     }
     let n = comps.len();
-    let mut put = |b: &mut Board, project: &mut Project, comp: Option<usize>, stream: &str, i: usize, netid: Option<NetId>, kind: Kind| {
+    let put = |b: &mut Board, project: &mut Project, comp: Option<usize>, stream: &str, i: usize, netid: Option<NetId>, kind: Kind| {
         let item = Item { id: id(project), origin: origin(cx.file, stream, i), net: netid, kind };
         match comp {
             Some(c) => b.components[c].footprint.items.push(item),

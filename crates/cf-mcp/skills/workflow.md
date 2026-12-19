@@ -8,6 +8,9 @@ per-command tool runs them, `run_script` runs many). A failed command changes no
 Claude Code: `claude mcp add coppercraft -s project -- <path>/coppercraft-cli mcp --project design.ccprj`
 (add `--core` to list only the five core tools: find_commands, call_command, run_script, screenshot, skill_reference).
 
+Starting from an Altium design: `project.import_altium {"path": "design.PrjPcb"}` (or one .SchDoc/.PcbDoc) loads it
+as the open project, then `project.save`. From a shell: `coppercraft-cli convert design.PrjPcb out/`.
+
 ## Steps
 
 1. **Spec.** Write down the parts, nets and board size before placing anything. `library.search {"query": "0603 res"}`
@@ -20,7 +23,11 @@ Claude Code: `claude mcp add coppercraft -s project -- <path>/coppercraft-cli mc
    A power port names a net everywhere it touches a wire.
 5. **Connect.** `sch.connect {"from": "R1.2", "to": "D1.2"}` wires pin to pin, or pin to a point `["800mil", "1000mil"]`.
    `sch.place.wire` draws a polyline; put a `sch.place.manual_junction` where a wire tees into another.
-   Check with `design.netlist {}`.
+   Check with `design.netlist {}`. A pin left open on purpose (USB D+/D-, SBU, an NC pin) gets
+   `sch.place.no_erc {"pin": "J1.SBU1"}`; then `sch.erc {}` must return `count: 0` (it reports unnumbered or
+   repeated designators, open pins, single-pin nets and undriven power, each with a `fix`).
+   Starter parts get an orderable MPN and Manufacturer from their value when placed (resistors `"5.1k"`,
+   capacitors `"1u"`, LEDs `"Red"`, LDOs `"3.3V"`); set `MPN` with `sch.set_param` for anything else.
 6. **Board.** `pcb.board.add {"name": ...}`, then `pcb.outline.rect {"a": [0, 0], "b": ["25mm", "15mm"], "corner_radius": "1mm"}`.
    A new board starts with starter rules for common low-cost fabs (0.15 mm clearance, tracks 0.15 to 3 mm,
    vias 0.6 mm with a 0.3 mm hole, holes 0.2 to 6.3 mm). `rules.list {}` shows them; `rules.reset {"preset": "altium"}`
@@ -35,6 +42,14 @@ Claude Code: `claude mcp add coppercraft -s project -- <path>/coppercraft-cli mc
    A part with no schematic symbol (a mounting hole, a test point) goes straight on the board with
    `pcb.place.footprint {"board": 0, "part": "RES-0603", "at": ["10mm", "5mm"]}`; note that
    `pcb.update_from_schematic` removes footprints the schematic does not have.
+   A board that is not a rectangle: `pcb.outline.polygon {"board": 0, "points": [[0, 0], ["40mm", 0], ["40mm", "30mm"], [0, "30mm"]], "corner_radius": "2mm"}`.
+   Mounting holes are board items, not parts: `pcb.place.hole {"board": 0, "at": ["3.5mm", "3.5mm"], "diameter": "3.2mm"}`
+   (non-plated, in the NPTH drill file; `"plated": true, "net": "GND"` for a grounded one).
+   Silkscreen text: `pcb.place.text {"board": 0, "at": [...], "text": "REV A", "height": "1mm"}` (`"layer": "bottom_silk"`
+   is mirrored and grows to the left of `at`; `"top"`/`"bottom"` put it in copper); `pcb.set_text {"board": 0, "id": .., "text": ..}`.
+   Move a designator off a pad or another label: `pcb.text.move {"board": 0, "designator": "J1", "at": ["11.5mm", "5mm"]}`.
+   `pcb.place.fill` draws a copper rectangle; `pcb.place.keepout {"board": 0, "a": .., "b": ..}` marks an area copper must
+   stay out of (checked by design.check).
 9. **Route.** `pcb.route {"from": "J1.1", "to": "R1.1", "width": "0.4mm"}` routes pad to pad on one layer, with one
    45 degree bend, through any `through` points. For layer changes place a `pcb.place.via` and draw
    `pcb.place.line` segments on each layer (`layer` 0 is top, the last is bottom) with the net named.
@@ -43,9 +58,16 @@ Claude Code: `claude mcp add coppercraft -s project -- <path>/coppercraft-cli mc
    **Ground pour (optional).** `pcb.pour.add {"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]}`
    fills at once (thermal spokes to GND pads); after moving copper run `pcb.pour.repour {"board": 0}` (pcb.drc lists `stale_pours`).
 10. **Check.** `pcb.drc {"board": 0}` must return `count: 0`. Look at `screenshot {"doc": "board:0"}` and
-    `screenshot {"doc": "sheet:0"}`. Fix and re-run until clean.
+    `screenshot {"doc": "sheet:0"}`. Fix and re-run until clean. Before ordering run `design.check {"board": 0}`:
+    `ready: true` means outline, ERC, DRC, routing, MPNs, annotation, schematic sync, placement and keepouts all pass;
+    each failing check carries a `fix`. `examples/usb_led_board.json` is a complete USB-C, LDO, LED and button board
+    built this way (pours, holes, text, design.check, outjob.run).
 11. **Save and output.** `project.save {"path": "led.ccprj"}`, then `export.gerbers {"board": 0, "dir": "gerbers"}` or
     `outjob.run {"board": 0, "dir": "Project Outputs"}` (Gerbers, drill, BOM and pick-and-place zipped).
+    Say what the fab builds first: `pcb.stackup {"board": 0, "thickness": "1.6mm", "copper": "1oz", "finish": "ENIG", "mask": "green", "silk": "white"}`
+    (`pcb.stackup {"board": 0}` alone shows it; the default is 1.6 mm, 1 oz, lead-free HASL, green, white). It goes into the
+    Gerber job file and a `readme.txt` in the Fab zip with a drill table. The zip uploads as is to JLCPCB or PCBWay
+    (KiCad-style names, no spaces); the Assembly CSVs use the column names their assembly services expect.
     For KiCad users: `export.kicad {"dir": "kicad"}` writes a KiCad 10 project (schematics, board with filled pours, `.kicad_dru` rules,
     stock 3D models). Its `unmapped_rules` lists Altium-style rules KiCad has no equivalent for.
     Copy, paste and align: `edit.copy`, `edit.paste`, `edit.duplicate`, `edit.align`, `edit.mirror`, `pcb.select_connected`.

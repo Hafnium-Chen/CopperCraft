@@ -1,4 +1,4 @@
-//! Explorer (the project's folder), Storage Manager (its git status, read-only for now) and
+//! Explorer (the project's folder), Storage Manager (revisions through the `vcs.*` commands) and
 //! Output Jobs (the default job, run per container through `outjob.run`).
 
 use super::heading;
@@ -6,7 +6,6 @@ use crate::shell::Shell;
 use egui::{RichText, Ui};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 pub struct Entry {
     depth: usize,
@@ -14,14 +13,35 @@ pub struct Entry {
     dir: bool,
 }
 
-/// Git state of the project folder.
+/// Version control state of the project folder, from the `vcs.*` commands.
 #[derive(Default)]
 pub struct Git {
     dir: PathBuf,
+    /// Why there is nothing to show (no repository yet, or git failed).
     error: Option<String>,
     branch: String,
-    changes: Vec<String>,
-    log: Vec<String>,
+    unsaved: bool,
+    /// (status, path) of files that differ from the last revision.
+    changes: Vec<(String, String)>,
+    log: Vec<Revision>,
+    /// The revision whose change list is shown, and that list or why there is none.
+    open: Option<(String, Result<Vec<Change>, String>)>,
+    /// The Save Revision message being typed.
+    message: String,
+}
+
+pub struct Revision {
+    id: String,
+    short: String,
+    message: String,
+    author: String,
+    date: String,
+}
+
+pub struct Change {
+    change: String,
+    summary: String,
+    sel: Option<cf_engine::Sel>,
 }
 
 /// Folders, then files, sorted by name, a few levels deep. Hidden entries and build output are skipped.
@@ -38,25 +58,6 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<Entry>) {
             walk(&path, depth + 1, out);
         }
     }
-}
-
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output().map_err(|e| format!("could not run git: {e}"))?;
-    if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
-}
-
-fn read_git(dir: &Path) -> Git {
-    let mut g = Git { dir: dir.to_path_buf(), ..Default::default() };
-    match git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]) {
-        Ok(b) => g.branch = b.trim().to_string(),
-        Err(e) => {
-            g.error = Some(if e.contains("not a git repository") { "This folder is not a git repository".into() } else { e });
-            return g;
-        }
-    }
-    g.changes = git(dir, &["status", "--porcelain", "--", "."]).unwrap_or_default().lines().map(String::from).collect();
-    g.log = git(dir, &["log", "-20", "--pretty=format:%h  %ar  %an  %s", "--", "."]).unwrap_or_default().lines().map(String::from).collect();
-    g
 }
 
 impl Shell {
@@ -98,43 +99,144 @@ impl Shell {
         });
     }
 
+    /// Read status and history through vcs.status and vcs.log (not logged in Messages).
+    fn pn_read_vcs(&mut self, dir: PathBuf) {
+        let message = self.pn.git.take().map(|g| g.message).unwrap_or_default();
+        let mut g = Git { dir, message, ..Default::default() };
+        match self.session.run("vcs.status", json!({})) {
+            Err(e) => g.error = Some(e.to_string()),
+            Ok(v) => {
+                g.branch = v["branch"].as_str().unwrap_or("").to_string();
+                g.unsaved = v["unsaved"].as_bool().unwrap_or(false);
+                g.changes = v["files"].as_array().into_iter().flatten().map(|f| (f["status"].as_str().unwrap_or("").to_string(), f["path"].as_str().unwrap_or("").to_string())).collect();
+                let log = self.session.run("vcs.log", json!({"limit": 50})).unwrap_or_default();
+                let text = |c: &Value, k: &str| c[k].as_str().unwrap_or("").to_string();
+                g.log = log["commits"].as_array().into_iter().flatten().map(|c| Revision { id: text(c, "id"), short: text(c, "short"), message: text(c, "message"), author: text(c, "author"), date: text(c, "date").replacen('T', " ", 1).chars().take(16).collect() }).collect();
+            }
+        }
+        self.pn.git = Some(g);
+    }
+
+    /// What revision `id` changed, from vcs.diff against its parent.
+    fn pn_revision_changes(&mut self, id: &str, first: bool) -> Result<Vec<Change>, String> {
+        if first {
+            return Err("The first revision: everything in it was added".into());
+        }
+        let v = self.session.run("vcs.diff", json!({"from": format!("{id}~1"), "to": id})).map_err(|e| e.to_string())?;
+        Ok(v["changes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| Change { change: c["change"].as_str().unwrap_or("").to_string(), summary: c["summary"].as_str().unwrap_or("").to_string(), sel: serde_json::from_value(c["sel"].clone()).ok() })
+            .collect())
+    }
+
     pub(super) fn pn_storage(&mut self, ui: &mut Ui) {
         let Some(dir) = self.pn_folder() else {
-            ui.weak("Save the project to see its revisions");
+            ui.weak("Save the project to keep its revisions");
             return;
         };
         let stale = self.pn.git.as_ref().is_none_or(|g| g.dir != dir);
         let refresh = ui.horizontal(|ui| {
             ui.strong("Storage");
-            ui.weak("git, read-only");
             ui.small_button("Refresh").clicked()
         });
         if stale || refresh.inner {
-            self.pn.git = Some(read_git(&dir));
+            self.pn_read_vcs(dir.clone());
         }
-        let Some(g) = &self.pn.git else { return };
+        let Some(g) = &mut self.pn.git else { return };
+        let (mut init, mut commit, mut show, mut pick) = (false, None, None, None);
         if let Some(e) = &g.error {
             ui.weak(e);
-            return;
-        }
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            if ui.button("Start Version Control").on_hover_text("Make this folder a git repository so every saved revision is kept").clicked() {
+                init = true;
+            }
+        } else {
             ui.horizontal(|ui| {
                 ui.label("Branch");
                 ui.monospace(&g.branch);
             });
-            heading(ui, "Changed files", Some(g.changes.len()));
-            if g.changes.is_empty() {
-                ui.weak("No local changes");
+            ui.add_space(4.0);
+            ui.strong("Save Revision");
+            ui.horizontal(|ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut g.message).hint_text("What changed").desired_width(220.0));
+                let go = ui.add_enabled(!g.message.trim().is_empty(), egui::Button::new("Commit")).on_hover_text("Save the project and record every file in its folder as a revision").clicked();
+                if go || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !g.message.trim().is_empty()) {
+                    commit = Some(g.message.trim().to_string());
+                }
+            });
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                heading(ui, "Changed files", Some(g.changes.len()));
+                if g.unsaved {
+                    ui.weak("The design has edits not yet saved (Commit saves them)");
+                }
+                if g.changes.is_empty() {
+                    ui.weak("Nothing changed since the last revision");
+                }
+                for (status, path) in &g.changes {
+                    ui.horizontal(|ui| {
+                        ui.weak(status);
+                        ui.monospace(path);
+                    });
+                }
+                ui.add_space(6.0);
+                heading(ui, "History", Some(g.log.len()));
+                let last = g.log.len().saturating_sub(1);
+                for (i, r) in g.log.iter().enumerate() {
+                    let open = g.open.as_ref().is_some_and(|(id, _)| *id == r.id);
+                    let row = ui.selectable_label(open, format!("{}  {}  {}  {}", r.short, r.date, r.author, r.message)).on_hover_text("Show what this revision changed");
+                    if row.clicked() {
+                        show = Some((r.id.clone(), open, i == last && g.log.len() < 50));
+                    }
+                    if open && let Some((_, list)) = &g.open {
+                        match list {
+                            Err(e) => {
+                                ui.weak(format!("    {e}"));
+                            }
+                            Ok(v) if v.is_empty() => {
+                                ui.weak("    No design changes (other files only)");
+                            }
+                            Ok(v) => {
+                                for c in v {
+                                    let text = format!("    {}  {}", c.change, c.summary);
+                                    match c.sel {
+                                        Some(sel) => {
+                                            if ui.selectable_label(false, text).on_hover_text("Select it").clicked() {
+                                                pick = Some(sel);
+                                            }
+                                        }
+                                        None => {
+                                            ui.label(text);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        if init {
+            self.engine("vcs.init", json!({}));
+            self.pn_read_vcs(dir.clone());
+        }
+        if let Some(message) = commit {
+            if self.engine("vcs.commit", json!({"message": message})).is_some()
+                && let Some(g) = &mut self.pn.git
+            {
+                g.message.clear();
             }
-            for c in &g.changes {
-                ui.monospace(c);
+            self.pn_read_vcs(dir);
+        }
+        if let Some((id, was_open, first)) = show {
+            let list = if was_open { None } else { Some((id.clone(), self.pn_revision_changes(&id, first))) };
+            if let Some(g) = &mut self.pn.git {
+                g.open = list;
             }
-            ui.add_space(6.0);
-            heading(ui, "History", Some(g.log.len()));
-            for c in &g.log {
-                ui.monospace(c);
-            }
-        });
+        }
+        if let Some(sel) = pick {
+            self.pn_select(vec![sel]);
+        }
     }
 
     pub(super) fn pn_outjobs(&mut self, ui: &mut Ui) {

@@ -7,6 +7,7 @@ use solidcraft_theme::Tokens;
 /// Commands the shell carries out today. Add an id here when its handler lands in `dispatch`.
 pub const BUILT: &[&str] = &[
     "help.about",
+    "design.make_part",
     "view.toggle_units",
     "view.fit_document",
     "view.zoom_fit",
@@ -83,6 +84,16 @@ pub const BUILT: &[&str] = &[
     "app.fabrication_outputs.gerber_files",
     "app.fabrication_outputs.gerber_x2_files",
     "app.fabrication_outputs.nc_drill_files",
+    "pcb.design.board_shape.define_from_rectangle",
+    "pcb.design.board_shape.redefine_board_shape",
+    "pcb.place.polygon_pour",
+    "pcb.place.string",
+    "pcb.place.hole",
+    "pcb.tools.repour_all",
+    "pcb.tools.polygon_pours.repour_selected",
+    "edit.cycle_corner_mode",
+    "pcb.layer.flip",
+    "edit.properties",
 ];
 
 pub fn is_built(command: &str) -> bool {

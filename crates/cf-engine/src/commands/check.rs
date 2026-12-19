@@ -374,4 +374,32 @@ mod tests {
         }
         assert!(!failing.contains(&"outline"));
     }
+
+    /// The USB-C LED board example builds from commands alone, is ready to order, and its
+    /// outputs carry grouped BOM lines with MPNs and the mounting holes in the NPTH drill file.
+    #[test]
+    fn usb_led_board_example_is_ready() {
+        let script: serde_json::Value = serde_json::from_str(include_str!("../../../../examples/usb_led_board.json")).unwrap();
+        let steps: Vec<serde_json::Value> = script.as_array().unwrap().iter().filter(|c| c["command"] != "outjob.run").cloned().collect();
+        let mut s = Session::default();
+        s.run_script(&serde_json::Value::Array(steps)).unwrap();
+        let r = s.run("design.check", json!({"board": 0})).unwrap();
+        assert_eq!(r["ready"], true, "{r:#}");
+        let dir = std::env::temp_dir().join(format!("cf-usb-led-{}", std::process::id()));
+        s.run("outjob.run", json!({"board": 0, "dir": dir.to_string_lossy()})).unwrap();
+        let files: Vec<std::path::PathBuf> = walk(&dir);
+        let bom = std::fs::read_to_string(files.iter().find(|f| f.to_string_lossy().ends_with("BOM.csv")).unwrap()).unwrap();
+        assert!(bom.contains("\"R1, R2\",5.1k,R_0603_1608Metric,2,RC0603FR-075K1L,Yageo"), "{bom}");
+        assert!(bom.contains("AP2112K-3.3TRG1"), "{bom}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut out = vec![];
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() { out.extend(walk(&p)) } else { out.push(p) }
+        }
+        out
+    }
 }

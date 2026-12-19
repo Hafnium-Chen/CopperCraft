@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub mod autosave;
 pub mod commands;
 
 #[derive(Debug, thiserror::Error)]
@@ -52,9 +53,13 @@ pub struct Session {
     redo: Vec<(String, Project)>,
     /// Changes since the last save.
     pub dirty: bool,
+    /// Counts every change to the project (commands, undo, redo), for autosave.
+    pub edits: u64,
     registry: Vec<&'static Command>,
     /// Parts to place from: the built-ins plus loaded libraries.
     pub library: cf_parts::Library,
+    /// Ids of the library parts that came from this project's parts/ folder.
+    pub project_parts: Vec<String>,
 }
 
 impl Default for Session {
@@ -65,16 +70,46 @@ impl Default for Session {
 
 impl Session {
     pub fn new(project: Project) -> Session {
-        Session { project, path: None, selection: vec![], undo: vec![], redo: vec![], dirty: false, registry: commands::all(), library: cf_parts::Library::default() }
+        Session { project, path: None, selection: vec![], undo: vec![], redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: cf_parts::Library::default(), project_parts: vec![] }
     }
 
     /// Swap in another project, keeping the library; history and selection start over.
     pub fn replace(&mut self, project: Project, path: Option<std::path::PathBuf>) {
         self.project = project;
         self.path = path;
+        self.load_project_parts();
         self.selection.clear();
         self.dirty = false;
         self.reset_history();
+    }
+
+    /// The folder this project keeps its own parts in, once it has a path.
+    pub fn parts_dir(&self) -> Option<std::path::PathBuf> {
+        let p = self.path.as_ref()?;
+        let dir = if p.is_dir() { p.clone() } else { p.parent()?.to_path_buf() };
+        Some(if dir.as_os_str().is_empty() { std::path::PathBuf::from("parts") } else { dir.join("parts") })
+    }
+
+    /// Put one project part into the library, replacing an older one with the same id.
+    pub fn add_project_part(&mut self, part: cf_parts::Part) {
+        self.library.parts.retain(|p| !(self.project_parts.contains(&p.id) && p.id == part.id));
+        if !self.project_parts.contains(&part.id) {
+            self.project_parts.push(part.id.clone());
+        }
+        self.library.parts.push(part);
+    }
+
+    /// Reload the parts/ folder beside the project (and forget the previous project's parts).
+    pub fn load_project_parts(&mut self) {
+        let old = std::mem::take(&mut self.project_parts);
+        self.library.parts.retain(|p| !old.contains(&p.id));
+        if let Some(dir) = self.parts_dir().filter(|d| d.is_dir())
+            && let Ok(parts) = cf_parts::load_dir(&dir)
+        {
+            for p in parts {
+                self.add_project_part(p);
+            }
+        }
     }
 
     pub fn commands(&self) -> &[&'static Command] {
@@ -98,6 +133,7 @@ impl Session {
                     self.undo.push((cmd.title.to_string(), before));
                     self.redo.clear();
                     self.dirty = true;
+                    self.edits += 1;
                 }
                 Ok(v)
             }
@@ -126,6 +162,7 @@ impl Session {
         let now = std::mem::replace(&mut self.project, before);
         self.redo.push((title.clone(), now));
         self.dirty = true;
+        self.edits += 1;
         Some(title)
     }
 
@@ -134,6 +171,7 @@ impl Session {
         let now = std::mem::replace(&mut self.project, after);
         self.undo.push((title.clone(), now));
         self.dirty = true;
+        self.edits += 1;
         Some(title)
     }
 

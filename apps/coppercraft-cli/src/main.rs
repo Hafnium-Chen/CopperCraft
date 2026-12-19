@@ -13,6 +13,10 @@ const HELP: &str = "coppercraft-cli <command>
         run one command
   commands [--json]          list every command (with example params as JSON)
   netlist <project>          the schematic's nets
+  convert <x.PrjPcb|x.SchDoc|x.PcbDoc> <out-dir>
+        import an Altium design and write it as a .ccprj project in <out-dir>
+  merge-driver <base> <ours> <theirs>
+        git's merge driver for .ccprj/.ccsch/.ccpcb: merges objects by id, writes <ours>
   mcp [--project <project>] [--core]
         serve MCP over stdio for agents (--core lists only the five core tools)
 
@@ -113,6 +117,29 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 }
             }
             Ok(())
+        }
+        "convert" => {
+            let (Some(src), Some(out)) = (args.get(1), args.get(2)) else { return Err("convert needs an Altium file and an output folder: convert design.PrjPcb out/".into()) };
+            let mut s = Session::default();
+            let r = s.run("project.import_altium", json!({"path": src})).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
+            let written = cf_model::file::save(&s.project, std::path::Path::new(out)).map_err(|e| format!("{out}: {e}"))?;
+            for w in r["warnings"].as_array().into_iter().flatten() {
+                eprintln!("warning: {}", w.as_str().unwrap_or_default());
+            }
+            let n = |k: &str| r[k].as_u64().unwrap_or(0);
+            eprintln!("{} sheets, {} boards, {} schematic components, {} board components, {} tracks, {} vias, {} pours, {} nets", n("sheets"), n("boards"), n("sheet_components"), n("board_components"), n("tracks"), n("vias"), n("pours"), n("nets"));
+            println!("{}", written.display());
+            Ok(())
+        }
+        "merge-driver" => {
+            let [base, ours, theirs] = [1, 2, 3].map(|i| args.get(i).map(PathBuf::from));
+            let (Some(base), Some(ours), Some(theirs)) = (base, ours, theirs) else { return Err("merge-driver needs three files: base, ours, theirs (git passes %O %A %B)".into()) };
+            let conflicts = cf_vcs::merge::merge_files(&base, &ours, &theirs).map_err(|e| format!("merge-driver: {e}"))?;
+            if conflicts.is_empty() {
+                return Ok(());
+            }
+            Err(format!("{} conflict(s): {}. Edit the file, keep one side between the <<<<<<< and >>>>>>> markers, then save.", conflicts.len(), conflicts.join("; ")))
         }
         "mcp" => {
             let project = flag(&mut args, "--project").map(PathBuf::from);

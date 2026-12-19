@@ -4,8 +4,10 @@
 //! `;` separated, in document mils (Y up): `x,y` left click, `r` right click, `d` double click,
 //! `@x,y` moves the cursor only (for previews), `k:Esc` presses a key, `drag:x,y>x,y` drags with
 //! the select tool and `hold:x,y>x,y` stops before the release (to show the live drag), `c:x,y`
-//! Ctrl+clicks (net highlight) and `view:x,y,zoom` centres the view (zoom in px per mil). The control channel
-//! replaces this later.
+//! Ctrl+clicks (net highlight), `view:x,y,zoom` centres the view (zoom in px per mil) and
+//! `cmd:<id>` runs a menu command by id. `COPPERCRAFT_WIZARD=params.json` opens Design > Make Part
+//! filled from library.create_part params (an array makes them in turn) and the click
+//! `wizard:create` presses Create. The control channel replaces this later.
 
 use super::Shell;
 use super::tools::Click;
@@ -39,7 +41,9 @@ impl Shell {
         };
         for c in std::mem::take(&mut self.dev.clicks) {
             let at = self.dev.cursor.unwrap_or_default();
-            if let Some(k) = c.strip_prefix("k:") {
+            if c == "wizard:create" {
+                self.wizard_create();
+            } else if let Some(k) = c.strip_prefix("k:") {
                 if let Some(cmd) = self.keys.press_text(k, self.context()) {
                     self.dispatch(&cmd);
                 }
@@ -53,7 +57,9 @@ impl Shell {
                     self.drag_preview(b);
                 }
             } else if c == "r" || c == "d" {
-                self.tool_click(at, if c == "r" { Click::Right } else { Click::Double }, tol);
+                self.any_click(at, if c == "r" { Click::Right } else { Click::Double }, tol);
+            } else if let Some(id) = c.strip_prefix("cmd:") {
+                self.dispatch(id.trim());
             } else if let Some(v) = c.strip_prefix("view:") {
                 let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                 if let ([x, y, z], Some(doc)) = (n.as_slice(), self.docs.get_mut(self.active)) {
@@ -61,12 +67,12 @@ impl Shell {
                 }
             } else if let Some(q) = c.strip_prefix("c:").and_then(point) {
                 self.dev.cursor = Some(q);
-                self.tool_click(q, Click::Ctrl, tol);
+                self.any_click(q, Click::Ctrl, tol);
             } else if let Some(q) = c.strip_prefix('@').and_then(point) {
                 self.dev.cursor = Some(q);
             } else if let Some(q) = point(&c) {
                 self.dev.cursor = Some(q);
-                self.tool_click(q, Click::Left, tol);
+                self.any_click(q, Click::Left, tol);
             }
         }
     }

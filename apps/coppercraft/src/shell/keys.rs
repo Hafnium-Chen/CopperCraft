@@ -234,6 +234,9 @@ impl Shell {
 
     /// Backspace: drop the last wire or route point while placing, otherwise delete the selection.
     fn place_backspace(&mut self) {
+        if self.tool_key("place.backspace") {
+            return;
+        }
         match &mut self.tool {
             super::tools::Tool::Wire { points } | super::tools::Tool::Route { points, .. } if !points.is_empty() => {
                 points.pop();

@@ -98,6 +98,10 @@ fn generate(out: &Output, project: &Project, bi: usize, variant: Option<&str>, c
         Kind::Bom(s) => vec![(file_name(&s.file, "{project}-BOM.csv", ctx), outputs::bom(project, board, variant, s, warnings)?.into_bytes())],
         Kind::PickAndPlace(s) => vec![(file_name(&s.file, "{project}-PnP.csv", ctx), outputs::pnp(project, board, variant, s, warnings).into_bytes())],
         Kind::Netlist(s) => vec![(file_name(&s.file, "{project}-netlist.txt", ctx), outputs::netlist(project, s, warnings).into_bytes())],
+        Kind::FabNotes(s) => {
+            let files = cf_gerber::render(board, &Options { stem: s.stem.clone(), ..Options::default() });
+            vec![(file_name(&s.file, "readme.txt", ctx), crate::fabnotes::readme(board, &files).into_bytes())]
+        }
         Kind::Unsupported { type_name } => return Err(Error::Soon(type_name.clone())),
         k => return Err(Error::Soon(k.id().into())),
     })

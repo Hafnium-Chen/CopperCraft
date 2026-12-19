@@ -15,6 +15,7 @@ cf-pour = { path = "../cf-pour" }
 cf-kicad = { path = "../cf-kicad" }
 cf-outjob = { path = "../cf-outjob" }
 cf-vcs = { path = "../cf-vcs" }
+cf-altium-import = { path = "../cf-altium-import" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

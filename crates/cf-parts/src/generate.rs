@@ -18,39 +18,39 @@ pub enum Side {
 
 /// Collects footprint items with sequential ids.
 #[derive(Default)]
-struct Items(Vec<Item>);
+pub(crate) struct Items(pub(crate) Vec<Item>);
 
 impl Items {
-    fn add(&mut self, kind: pcb::Kind) {
+    pub(crate) fn add(&mut self, kind: pcb::Kind) {
         let n = self.0.len() as u64 + 1;
         self.0.push(item(n, kind));
     }
-    fn line(&mut self, a: (f64, f64), b: (f64, f64)) {
+    pub(crate) fn line(&mut self, a: (f64, f64), b: (f64, f64)) {
         self.add(silk(mms(a.0, a.1), mms(b.0, b.1)));
     }
     /// An unfilled silk rectangle.
-    fn rect(&mut self, x0: f64, y0: f64, x1: f64, y1: f64) {
+    pub(crate) fn rect(&mut self, x0: f64, y0: f64, x1: f64, y1: f64) {
         self.line((x0, y0), (x1, y0));
         self.line((x1, y0), (x1, y1));
         self.line((x1, y1), (x0, y1));
         self.line((x0, y1), (x0, y0));
     }
-    fn finish(mut self, name: &str, description: &str, des_y: f64) -> Footprint {
+    pub(crate) fn finish(mut self, name: &str, description: &str, des_y: f64) -> Footprint {
         self.add(designator(mms(0.0, des_y)));
         Footprint { name: name.into(), description: description.into(), items: self.0, bodies: vec![] }
     }
 }
 
-fn part(id: &str, prefix: &str, description: &str, value: &str, symbol: Symbol, footprint: Footprint) -> Part {
+pub(crate) fn part(id: &str, prefix: &str, description: &str, value: &str, symbol: Symbol, footprint: Footprint) -> Part {
     let params = if value.is_empty() { vec![] } else { vec![Param { name: "Value".into(), value: value.into() }] };
     Part { id: id.into(), mpn: String::new(), manufacturer: String::new(), description: description.into(), prefix: prefix.into(), params, symbol, footprint }
 }
 
-fn label(s: &mut Symbol, y_mil: f64) {
+pub(crate) fn label(s: &mut Symbol, y_mil: f64) {
     s.shapes.push(Shape::Text(Text { at: mils(0.0, y_mil), text: ".Designator".into(), size: mil(60.0), angle: 0.0, justify: Justify::BottomCentre }));
 }
 
-fn line(a: (f64, f64), b: (f64, f64)) -> Shape {
+pub(crate) fn line(a: (f64, f64), b: (f64, f64)) -> Shape {
     Shape::Line { a: mils(a.0, a.1), b: mils(b.0, b.1), width: LINE }
 }
 
@@ -59,6 +59,18 @@ fn line(a: (f64, f64), b: (f64, f64)) -> Shape {
 /// A rectangle IC symbol from `(name, number, side)` pins. Pins are 200 mil long, spaced on the
 /// 100 mil grid, in the order given along each side (left and right top to bottom, top and
 /// bottom left to right).
+/// Like [`ic_symbol`] but with each pin's electrical type, `(name, number, side, type)`.
+pub fn typed_symbol(pins: &[(&str, &str, Side, cf_model::sch::PinType)]) -> Symbol {
+    let plain: Vec<(&str, &str, Side)> = pins.iter().map(|p| (p.0, p.1, p.2)).collect();
+    let mut s = ic_symbol(&plain);
+    for p in &mut s.pins {
+        if let Some(t) = pins.iter().find(|q| q.1 == p.number) {
+            p.electrical = t.3;
+        }
+    }
+    s
+}
+
 pub fn ic_symbol(pins: &[(&str, &str, Side)]) -> Symbol {
     let on = |s: Side| pins.iter().filter(|p| p.2 == s).collect::<Vec<_>>();
     let (l, r, t, b) = (on(Side::Left), on(Side::Right), on(Side::Top), on(Side::Bottom));
@@ -84,11 +96,11 @@ pub fn ic_symbol(pins: &[(&str, &str, Side)]) -> Symbol {
     s
 }
 
-fn resistor_symbol() -> Symbol {
+pub(crate) fn resistor_symbol() -> Symbol {
     two_pin_symbol(vec![Shape::Rect { a: mils(-100.0, 40.0), b: mils(100.0, -40.0), width: LINE, filled: false }], ["1", "2"], ["1", "2"], 100.0)
 }
 
-fn capacitor_symbol() -> Symbol {
+pub(crate) fn capacitor_symbol() -> Symbol {
     two_pin_symbol(
         vec![Shape::Line { a: mils(-20.0, 60.0), b: mils(-20.0, -60.0), width: LINE * 2 }, Shape::Line { a: mils(20.0, 60.0), b: mils(20.0, -60.0), width: LINE * 2 }],
         ["1", "2"],
@@ -98,7 +110,7 @@ fn capacitor_symbol() -> Symbol {
 }
 
 /// Anode on the left, cathode (pad 1, as on the footprint) on the right.
-fn led_symbol() -> Symbol {
+pub(crate) fn led_symbol() -> Symbol {
     two_pin_symbol(
         vec![
             Shape::Polygon { points: vec![mils(-40.0, 50.0), mils(-40.0, -50.0), mils(40.0, 0.0)], width: LINE, filled: true },
@@ -113,7 +125,7 @@ fn led_symbol() -> Symbol {
 }
 
 /// Three-terminal transistor: control pin left, upper and lower terminals at x = 100 mil.
-fn transistor_symbol(control: (&str, &str), upper: (&str, &str), lower: (&str, &str), shapes: Vec<Shape>) -> Symbol {
+pub(crate) fn transistor_symbol(control: (&str, &str), upper: (&str, &str), lower: (&str, &str), shapes: Vec<Shape>) -> Symbol {
     let mut s = Symbol {
         pins: vec![
             pin(control.1, control.0, mils(-100.0, 0.0), 180.0, mil(100.0)),
@@ -126,7 +138,7 @@ fn transistor_symbol(control: (&str, &str), upper: (&str, &str), lower: (&str, &
     s
 }
 
-fn npn_symbol(b: &str, c: &str, e: &str) -> Symbol {
+pub(crate) fn npn_symbol(b: &str, c: &str, e: &str) -> Symbol {
     // Arrow on the emitter, pointing out of the base bar.
     let (dx, dy) = (120.0_f64, -80.0_f64);
     let n = (dx * dx + dy * dy).sqrt();
@@ -144,7 +156,7 @@ fn npn_symbol(b: &str, c: &str, e: &str) -> Symbol {
     transistor_symbol(("B", b), ("C", c), ("E", e), shapes)
 }
 
-fn nmos_symbol(g: &str, d: &str, s: &str) -> Symbol {
+pub(crate) fn nmos_symbol(g: &str, d: &str, s: &str) -> Symbol {
     let shapes = vec![
         line((-100.0, 0.0), (-40.0, 0.0)),
         line((-40.0, 60.0), (-40.0, -60.0)),
@@ -161,7 +173,7 @@ fn nmos_symbol(g: &str, d: &str, s: &str) -> Symbol {
     transistor_symbol(("G", g), ("D", d), ("S", s), shapes)
 }
 
-fn crystal_symbol() -> Symbol {
+pub(crate) fn crystal_symbol() -> Symbol {
     let mut s = Symbol {
         pins: vec![
             pin("1", "1", mils(-100.0, 0.0), 180.0, mil(100.0)),
@@ -220,7 +232,7 @@ pub fn chip(prefix: &str, size_code: &str) -> Option<Part> {
 
 // ---- SMD packages
 
-fn pin1_marker(it: &mut Items, outer_x: f64, y: f64) {
+pub(crate) fn pin1_marker(it: &mut Items, outer_x: f64, y: f64) {
     let dir = if outer_x < 0.0 { -1.0 } else { 1.0 };
     it.line((outer_x + dir * 0.1, y), (outer_x + dir * 0.6, y));
 }
@@ -245,7 +257,7 @@ pub fn sot23(pins: usize) -> Footprint {
 }
 
 /// Two rows of pads, pin 1 top left, counting down the left and up the right.
-fn dual_row(name: &str, description: &str, n: usize, pitch: f64, x: f64, pad: (f64, f64), body: (f64, f64)) -> Footprint {
+pub(crate) fn dual_row(name: &str, description: &str, n: usize, pitch: f64, x: f64, pad: (f64, f64), body: (f64, f64)) -> Footprint {
     assert!(n >= 4 && n.is_multiple_of(2), "{name}: pin count must be even and at least 4");
     let per = n / 2;
     let y0 = (per as f64 - 1.0) * pitch / 2.0;
@@ -277,7 +289,7 @@ pub fn tssop(pins: usize) -> Footprint {
 }
 
 /// A generic IC symbol numbered like a two-row package: 1..n/2 down the left, the rest up the right.
-fn package_symbol(pins: usize) -> Symbol {
+pub(crate) fn package_symbol(pins: usize) -> Symbol {
     let per = if pins == 3 { 2 } else { pins / 2 };
     let names: Vec<String> = (1..=pins).map(|i| i.to_string()).collect();
     let mut list = vec![];
@@ -436,11 +448,11 @@ pub fn usb_c_16p() -> Part {
 
 // ---- the registry
 
-fn ic(id: &str, prefix: &str, description: &str, symbol: Symbol, footprint: Footprint) -> Part {
+pub(crate) fn ic(id: &str, prefix: &str, description: &str, symbol: Symbol, footprint: Footprint) -> Part {
     part(id, prefix, description, "", symbol, footprint)
 }
 
-fn ldo(pins: usize) -> Part {
+pub(crate) fn ldo(pins: usize) -> Part {
     let (symbol, desc) = if pins == 3 {
         (ic_symbol(&[("IN", "3", Side::Left), ("GND", "1", Side::Bottom), ("OUT", "2", Side::Right)]), "LDO regulator, SOT-23-3: 1 GND, 2 OUT, 3 IN (check against the chosen device)")
     } else {
@@ -484,5 +496,68 @@ pub fn all() -> Vec<Part> {
     v.push(tactile_switch_6mm());
     v.push(crystal_3225());
     v.push(usb_c_16p());
+    v.extend(crate::devices::all());
     v
+}
+
+// QFN, DFN and QFP generators live in `packages`.
+pub use crate::packages::{dfn, qfn, qfp};
+
+/// Generator names `footprint_for` knows, with their params, for help texts and pickers.
+pub const GENERATORS: &[(&str, &str)] = &[
+    ("soic", "pins (8..16, even); pitch 1.27"),
+    ("tssop", "pins (8..28, even)"),
+    ("sot23", "pins (3, 5 or 6)"),
+    ("chip", "size (0402, 0603, 0805, 1206)"),
+    ("pin_header", "rows (1 or 2), cols"),
+    ("jst_ph", "pins (2..6)"),
+    ("qfn", "pins (multiple of 4), pitch (mm), body (mm square), ep ([w, h] mm, optional)"),
+    ("dfn", "pins (even), pitch (mm), body_w, body_h (mm), ep ([w, h] mm, optional)"),
+    ("qfp", "pins (multiple of 4), pitch (mm), body (mm square), lead_span (mm, optional), ep ([w, h], optional)"),
+];
+
+/// A footprint from a generator name and its params (see [`GENERATORS`]). The error says what is
+/// wrong and what to send instead.
+pub fn footprint_for(generator: &str, p: &serde_json::Value) -> Result<Footprint, String> {
+    let num = |k: &str| p.get(k).and_then(|v| v.as_f64());
+    let need = |k: &str| num(k).ok_or_else(|| format!("footprint `{generator}` needs `{k}` (a number); params: {}", GENERATORS.iter().find(|g| g.0 == generator).map(|g| g.1).unwrap_or("")));
+    let int = |k: &str| need(k).map(|v| v as usize);
+    let ep = || -> Result<Option<(f64, f64)>, String> {
+        match p.get("ep") {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(v) => match v.as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect::<Vec<_>>()) {
+                Some(a) if a.len() == 2 => Ok(Some((a[0], a[1]))),
+                _ => Err("`ep` is the exposed pad size as [width, height] in mm, e.g. [2.0, 2.0]".into()),
+            },
+        }
+    };
+    let even = |n: usize, lo: usize, hi: usize| if n >= lo && n <= hi && n % 2 == 0 { Ok(n) } else { Err(format!("`{generator}` takes an even pin count from {lo} to {hi}, not {n}")) };
+    let quad = |n: usize| if n >= 8 && n % 4 == 0 { Ok(n) } else { Err(format!("`{generator}` takes a pin count that is a multiple of 4 and at least 8, not {n}")) };
+    Ok(match generator.to_ascii_lowercase().as_str() {
+        "soic" => soic(even(int("pins")?, 8, 16)?, num("pitch").unwrap_or(1.27)),
+        "tssop" => tssop(even(int("pins")?, 8, 28)?),
+        "sot23" | "sot-23" => match int("pins")? {
+            n @ (3 | 5 | 6) => sot23(n),
+            n => return Err(format!("`sot23` takes 3, 5 or 6 pins, not {n}")),
+        },
+        "chip" => {
+            let size = p.get("size").and_then(|v| v.as_str().map(String::from).or_else(|| v.as_u64().map(|n| format!("{n:04}")))).ok_or("`chip` needs `size`: 0402, 0603, 0805 or 1206")?;
+            chip("R", &size).ok_or(format!("`chip` size `{size}` is not one of 0402, 0603, 0805, 1206"))?.footprint
+        }
+        "pin_header" => {
+            let (rows, cols) = (int("rows")?, int("cols")?);
+            if !(1..=2).contains(&rows) || cols == 0 || cols > 40 {
+                return Err("`pin_header` takes rows 1 or 2 and cols 1 to 40".into());
+            }
+            pin_header(rows, cols).footprint
+        }
+        "jst_ph" => match int("pins")? {
+            n @ 2..=16 => jst_ph(n).footprint,
+            n => return Err(format!("`jst_ph` takes 2 to 16 pins, not {n}")),
+        },
+        "qfn" => qfn(quad(int("pins")?)?, need("pitch")?, need("body")?, ep()?),
+        "qfp" => qfp(quad(int("pins")?)?, need("pitch")?, need("body")?, num("lead_span"), ep()?),
+        "dfn" => dfn(even(int("pins")?, 4, 40)?, need("pitch")?, need("body_w")?, need("body_h")?, ep()?),
+        other => return Err(format!("no footprint generator `{other}`; use one of: {}", GENERATORS.iter().map(|g| g.0).collect::<Vec<_>>().join(", "))),
+    })
 }

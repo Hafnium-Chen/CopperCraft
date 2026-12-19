@@ -57,18 +57,23 @@ macro_rules! cmd {
     };
 }
 
+mod altium;
 mod board;
 mod check;
 mod design;
+mod docs;
 mod drag;
 mod edit2;
 mod kicad;
+pub mod library;
 mod net;
 mod side;
 mod place;
 mod pour;
+mod recover;
 mod rules;
 mod sheets;
+mod stackup;
 mod vcs;
 
 pub fn all() -> Vec<&'static Command> {
@@ -76,19 +81,24 @@ pub fn all() -> Vec<&'static Command> {
         &PROJECT_NEW, &PROJECT_OPEN, &PROJECT_SAVE, &PROJECT_SUMMARY, &EDIT_UNDO, &EDIT_REDO, &EDIT_SELECT, &EDIT_DELETE, &EDIT_MOVE, &EDIT_ROTATE,
         &SCH_SHEET_ADD, &SCH_WIRE, &SCH_NET_LABEL, &SCH_POWER, &SCH_JUNCTION, &SCH_SET_PARAM, &SCH_ANNOTATE, &PCB_BOARD_ADD, &PCB_TRACK, &PCB_VIA, &PCB_MOVE_COMPONENT, &INSPECT_LIST,
     ];
+    v.extend(altium::all());
     v.extend(design::all());
+    v.extend(docs::all());
     v.extend(board::all());
     v.extend(check::all());
     v.extend(drag::all());
     v.extend(edit2::all());
     v.extend(kicad::all());
+    v.extend(library::all());
     v.extend(place::all());
     v.extend(net::all());
     v.extend(side::all());
     v.extend(rules::all());
     v.extend(pour::all());
     v.extend(vcs::all());
+    v.extend(recover::all());
     v.extend(sheets::all());
+    v.extend(stackup::all());
     v
 }
 
@@ -104,15 +114,16 @@ cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the cur
         Ok(json!({}))
     });
 
-cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb.", edits: false,
+cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave newer than the files is waiting (after a crash), the result has `recovery`; run project.recover to get it back.", edits: false,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { path: std::path::PathBuf }
         let a: A = params("project.open", v)?;
         let p = cf_model::file::open(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
+        let recovery = crate::autosave::pending(Some(&a.path));
         s.replace(p, Some(a.path));
-        Ok(json!({}))
+        Ok(json!({"recovery": recovery}))
     });
 
 cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. The first save of a new project outside any git repository makes one there (see vcs.commit).", edits: false,
@@ -121,9 +132,11 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         #[derive(Deserialize)]
         struct A { path: Option<std::path::PathBuf> }
         let a: A = params("project.save", v)?;
-        let first = s.path.is_none();
+        let (first, old) = (s.path.is_none(), s.path.clone());
         let path = a.path.or(s.path.clone()).ok_or_else(|| Error::Refused("no path to save to".into()))?;
         let path = cf_model::file::save(&s.project, &path).map_err(|e| Error::Refused(e.to_string()))?;
+        crate::autosave::clear(old.as_deref());
+        crate::autosave::clear(Some(&path));
         s.path = Some(path.clone());
         s.dirty = false;
         let repo = if first { vcs::ensure_repo(&path)? } else { None };
