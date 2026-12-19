@@ -1,0 +1,126 @@
+//! PDF documents (File > Smart PDF): the schematic, the assembly drawing and the fabrication
+//! drawing, each with a title block whose revision comes from version control.
+
+use super::design::{output_name, project_dir};
+use crate::{Command, Error, Result, Session, params};
+use cf_model::{Param, Project};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&EXPORT_PDF_SCHEMATIC, &EXPORT_PDF_ASSEMBLY, &EXPORT_PDF_FAB_DRAWING]
+}
+
+/// The revision a title block shows: the project's `Revision` parameter if set, else the
+/// short id of the last commit, with "+" when the saved files have changed since.
+fn revision(s: &Session) -> Option<String> {
+    if let Some(r) = cf_model::param(&s.project.params, "Revision").filter(|r| !r.trim().is_empty()) {
+        return Some(r.to_string());
+    }
+    let file = cf_model::file::locate(s.path.as_deref()?).ok()?;
+    let repo = cf_vcs::open(&file).ok()?;
+    let head = repo.log(1).ok()?.into_iter().next()?;
+    let dirty = repo.status().is_ok_and(|c| !c.is_empty());
+    Some(format!("{}{}", head.short, if dirty { "+" } else { "" }))
+}
+
+/// The project as documents show it: named for its files when untitled, with its revision.
+pub(super) fn document_project(s: &Session) -> Project {
+    let mut p = s.project.clone();
+    p.name = output_name(s);
+    if let Some(r) = revision(s) {
+        p.params.retain(|q| !q.name.eq_ignore_ascii_case("Revision"));
+        p.params.push(Param { name: "Revision".into(), value: r });
+    }
+    p
+}
+
+/// Where to write: `path` (a folder gets the default name), relative to the project's folder,
+/// or `Project Outputs/<default>` beside the project.
+fn target(s: &Session, path: Option<PathBuf>, default: &str) -> PathBuf {
+    let base = s.path.as_deref().map(project_dir).unwrap_or_default();
+    let p = match path {
+        Some(p) if p.is_relative() => base.join(p),
+        Some(p) => p,
+        None => base.join("Project Outputs"),
+    };
+    if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) { p } else { p.join(default) }
+}
+
+fn write(path: &Path, bytes: &[u8], warnings: Vec<String>) -> Result<Value> {
+    if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(d).map_err(|e| Error::Refused(format!("could not make {}: {e}", d.display())))?;
+    }
+    std::fs::write(path, bytes).map_err(|e| Error::Refused(format!("could not write {}: {e} (is it open in a PDF viewer?)", path.display())))?;
+    let pages = String::from_utf8_lossy(bytes).matches("/Type /Page ").count();
+    Ok(json!({"path": path, "pages": pages, "bytes": bytes.len(), "warnings": warnings}))
+}
+
+#[derive(Deserialize)]
+struct A {
+    #[serde(default)]
+    board: usize,
+    path: Option<PathBuf>,
+    variant: Option<String>,
+}
+
+cmd!(EXPORT_PDF_SCHEMATIC, "export.pdf.schematic", "Schematic PDF", "Write every schematic sheet to one vector PDF, a page per sheet, each with a title block (project, sheet, page, revision, date). The revision is the project's Revision parameter, else the last commit's short id (with + when there are unsaved-to-git changes). `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-Schematic.pdf`.", edits: false,
+    example: json!({"path": "Project Outputs"}),
+    run: |s, v| {
+        let a: A = params("export.pdf.schematic", v)?;
+        let p = document_project(s);
+        let bytes = cf_outjob::pdfs::schematic(&p, &cf_outjob::today()).map_err(Error::Refused)?;
+        write(&target(s, a.path, &format!("{}-Schematic.pdf", p.name)), &bytes, vec![])
+    });
+
+cmd!(EXPORT_PDF_ASSEMBLY, "export.pdf.assembly", "Assembly Drawing PDF", "Write the assembly drawing of board `board` to a PDF: the top side, the bottom side seen from below (when parts are on it), each with courtyards, pads, designators and a red pin-1 dot, then the bill of materials (for `variant` if given; not-fitted parts are marked DNP). `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-Assembly.pdf`.", edits: false,
+    example: json!({"board": 0, "path": "Project Outputs"}),
+    run: |s, v| {
+        let a: A = params("export.pdf.assembly", v)?;
+        let p = document_project(s);
+        let mut warnings = vec![];
+        let bytes = cf_outjob::pdfs::assembly(&p, a.board, a.variant.as_deref(), &cf_outjob::today(), &mut warnings).map_err(Error::Refused)?;
+        write(&target(s, a.path, &format!("{}-Assembly.pdf", p.name)), &bytes, warnings)
+    });
+
+cmd!(EXPORT_PDF_FAB_DRAWING, "export.pdf.fab_drawing", "Fabrication Drawing PDF", "Write the fabrication drawing of board `board` to a PDF: the outline with its overall dimensions and a symbol on every hole, the drill table, the layer stackup, and notes (material, finish, mask and silk colours, the fab rules template in force and its minimums). `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-Fab-Drawing.pdf`.", edits: false,
+    example: json!({"board": 0, "path": "Project Outputs"}),
+    run: |s, v| {
+        let a: A = params("export.pdf.fab_drawing", v)?;
+        let p = document_project(s);
+        let bytes = cf_outjob::pdfs::fab_drawing(&p, a.board, &cf_outjob::today()).map_err(Error::Refused)?;
+        write(&target(s, a.path, &format!("{}-Fab-Drawing.pdf", p.name)), &bytes, vec![])
+    });
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use serde_json::json;
+
+    #[test]
+    fn pdfs_of_the_led_board() {
+        let dir = std::env::temp_dir().join(format!("cf-pdf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = Session::default();
+        s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+        s.run("project.save", json!({"path": dir.join("led.ccprj")})).unwrap();
+        s.run("vcs.commit", json!({"message": "first"})).unwrap();
+        let short = s.run("vcs.log", json!({})).unwrap()["commits"][0]["short"].as_str().unwrap().to_string();
+        for (cmd, file, pages) in [("export.pdf.schematic", "Schematic", 1), ("export.pdf.assembly", "Assembly", 2), ("export.pdf.fab_drawing", "Fab-Drawing", 1)] {
+            let r = s.run(cmd, json!({"board": 0})).unwrap();
+            let path = std::path::PathBuf::from(r["path"].as_str().unwrap());
+            assert!(path.ends_with(format!("Project Outputs/{}-{file}.pdf", s.project.name)), "{path:?}");
+            assert_eq!(r["pages"], pages, "{cmd}");
+            let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+            assert!(text.starts_with("%PDF-") && text.contains(&format!("({short})")), "{cmd}: revision {short}");
+        }
+        // A Revision parameter wins over the commit, and a path names the file.
+        s.project.params.push(cf_model::Param { name: "Revision".into(), value: "B".into() });
+        let r = s.run("export.pdf.fab_drawing", json!({"path": "docs/fab.pdf"})).unwrap();
+        assert!(r["path"].as_str().unwrap().ends_with("docs/fab.pdf"));
+        assert!(String::from_utf8_lossy(&std::fs::read(dir.join("docs/fab.pdf")).unwrap()).contains("(B) Tj"));
+        assert!(s.run("export.pdf.assembly", json!({"board": 4})).unwrap_err().to_string().contains("no board 4"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
