@@ -73,7 +73,8 @@ fn pcb_counts_match_the_raw_records() {
         assert_eq!(bodies.len(), raw_bodies);
         assert!(bodies.iter().all(|x| x.origin.is_some() && x.model.is_some() == x.placement.is_some()));
         assert_eq!(steps, p.models.len());
-        let v = cf_drc::check(&b);
+        // Courtyards past the edge are a warning only (Altium has no such rule).
+        let v: Vec<_> = cf_drc::check(&b).into_iter().filter(|x| x.kind.severity() == "error").collect();
         let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
         for x in &v {
             *by_kind.entry(format!("{:?}", x.kind)).or_default() += 1;

@@ -335,7 +335,13 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         // Pours are repoured only on request; flag fills the copper around them has outgrown.
         let stale = super::pour::stale(s, a.board);
         let warnings: Vec<String> = stale.iter().map(|id| format!("pour {id} is out of date with the copper around it (run pcb.pour.repour)")).collect();
-        Ok(json!({"count": found.len(), "violations": found, "stale_pours": stale, "warnings": warnings}))
+        let errors = found.iter().filter(|x| x.kind.severity() == "error").count();
+        let violations: Vec<Value> = found.iter().map(|x| {
+            let mut j = json!(x);
+            j["severity"] = json!(x.kind.severity());
+            j
+        }).collect();
+        Ok(json!({"count": found.len(), "errors": errors, "violations": violations, "stale_pours": stale, "warnings": warnings}))
     });
 
 cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .ccoutjob or Altium .OutJob file; default: Gerbers, drill, job file, readme and fab drawing PDF zipped; BOM, pick-and-place and assembly drawing PDF; schematic PDF) for a board into `dir`. `only` runs one container or output by name. A relative path is taken from the project's folder.", edits: false,

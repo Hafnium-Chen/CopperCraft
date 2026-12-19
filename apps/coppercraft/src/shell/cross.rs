@@ -1,0 +1,197 @@
+//! Cross-probing between the schematic and the board, as Altium's Cross Select Mode: selecting
+//! parts in one document selects the same parts in the other when you switch to it, and a net
+//! highlighted with Ctrl+click lights up on the sheets and on the board alike.
+
+use super::{DocKind, Shell};
+use crate::view;
+use cf_engine::Sel;
+use cf_model::geom::{Coord, Point, distance_to_segment};
+use cf_model::{Project, sch};
+use egui::{Color32, Stroke};
+use serde_json::json;
+
+#[derive(Default)]
+pub struct Cross {
+    /// The selection last seen, and the document that was active then.
+    seen: Vec<Sel>,
+    doc: usize,
+    /// The same parts in the other kind of document.
+    pub sel: Vec<Sel>,
+    /// The net highlighted with Ctrl+click, by name, and the board highlight it was last synced with.
+    pub net: Option<String>,
+    hl_seen: Option<(usize, cf_model::pcb::NetId)>,
+    /// The connectivity for the sheet highlight, with the edit count it was worked out at.
+    netlist: Option<(u64, cf_connect::Netlist)>,
+}
+
+/// The board parts for selected schematic parts, and the schematic parts (every unit, every
+/// sheet) for selected board parts, matched by designator.
+pub fn counterparts(p: &Project, sel: &[Sel]) -> Vec<Sel> {
+    let mut names: Vec<(bool, &str)> = vec![];
+    for s in sel {
+        match *s {
+            Sel::Sheet { sheet, id } => {
+                if let Some(sch::Kind::Component(c)) = p.sheets.get(sheet).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).map(|i| &i.kind) {
+                    names.push((true, c.designator.as_str()));
+                }
+            }
+            Sel::Board { board, id } => {
+                if let Some(c) = p.boards.get(board).and_then(|b| b.components.iter().find(|c| c.id.0 == id)) {
+                    names.push((false, c.designator.as_str()));
+                }
+            }
+        }
+    }
+    let mut out = vec![];
+    for (bi, b) in p.boards.iter().enumerate() {
+        out.extend(b.components.iter().filter(|c| names.contains(&(true, c.designator.as_str()))).map(|c| Sel::Board { board: bi, id: c.id.0 }));
+    }
+    for (si, sh) in p.sheets.iter().enumerate() {
+        for i in &sh.items {
+            if let sch::Kind::Component(c) = &i.kind
+                && names.contains(&(false, c.designator.as_str()))
+            {
+                out.push(Sel::Sheet { sheet: si, id: i.id.0 });
+            }
+        }
+    }
+    out
+}
+
+impl Shell {
+    fn on_active(&self, s: &Sel) -> bool {
+        self.on_doc(self.active, s)
+    }
+
+    fn on_doc(&self, doc: usize, s: &Sel) -> bool {
+        match (self.docs.get(doc), s) {
+            (Some(d), Sel::Sheet { sheet, .. }) => d.kind == DocKind::Schematic && d.index == *sheet,
+            (Some(d), Sel::Board { board, .. }) => d.kind == DocKind::Pcb && d.index == *board,
+            _ => false,
+        }
+    }
+
+    /// Once a frame: follow selection changes, and carry the selection across on a document switch.
+    pub(super) fn cross_frame(&mut self) {
+        // A selection change belongs to the document that was active when it was made, even when
+        // a tab switch lands in the same frame.
+        if self.session.selection != self.cross.seen {
+            self.cross.seen = self.session.selection.clone();
+            let mine: Vec<Sel> = self.session.selection.iter().copied().filter(|s| self.on_doc(self.cross.doc, s)).collect();
+            self.cross.sel = counterparts(&self.session.project, &mine);
+        }
+        if self.cross.doc != self.active {
+            self.cross.doc = self.active;
+            let here: Vec<Sel> = self.cross.sel.iter().copied().filter(|s| self.on_active(s)).collect();
+            if !here.is_empty() && !self.session.selection.iter().any(|s| self.on_active(s)) {
+                let _ = self.session.run("edit.select", json!({"items": here}));
+            }
+        }
+        if self.net_hl != self.cross.hl_seen {
+            self.cross.hl_seen = self.net_hl;
+            let name = self.net_hl.and_then(|(b, n)| self.session.project.boards.get(b).and_then(|b| b.net_name(n)).map(str::to_string));
+            self.cross.net = name;
+        }
+    }
+
+    /// Highlight `name` on every document (None clears it).
+    pub(super) fn set_net_hl(&mut self, name: Option<String>) {
+        self.net_hl = name.as_deref().and_then(|n| self.session.project.boards.iter().enumerate().find_map(|(i, b)| b.net(n).map(|id| (i, id))));
+        (self.cross.hl_seen, self.cross.net) = (self.net_hl, name);
+    }
+
+    fn sheet_netlist(&mut self) -> &cf_connect::Netlist {
+        let edits = self.session.edits;
+        if self.cross.netlist.as_ref().is_none_or(|n| n.0 != edits) {
+            self.cross.netlist = Some((edits, cf_connect::netlist(&self.session.project)));
+        }
+        &self.cross.netlist.as_ref().expect("just set").1
+    }
+
+    /// The net of the pin, wire, label or port under `raw` on sheet `si`.
+    pub(super) fn sheet_net_at(&mut self, si: usize, raw: Point, tol: Coord) -> Option<String> {
+        let project = self.session.project.clone();
+        let sheet = project.sheets.get(si)?;
+        let n = self.sheet_netlist();
+        for i in &sheet.items {
+            let hit = match &i.kind {
+                sch::Kind::Component(c) => {
+                    let pin = c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part).find(|p| c.placement.apply(p.hot()).distance(raw) <= tol as f64);
+                    if let Some(net) = pin.and_then(|p| n.net_of(&c.designator, &p.number)) {
+                        return Some(net.to_string());
+                    }
+                    false
+                }
+                sch::Kind::Wire { points } => points.windows(2).any(|w| distance_to_segment(raw, w[0], w[1]) <= tol as f64),
+                sch::Kind::NetLabel(l) => l.at.distance(raw) <= tol as f64,
+                sch::Kind::PowerPort(p) => p.at.distance(raw) <= tol as f64,
+                sch::Kind::Port(p) => p.at.distance(raw) <= tol as f64,
+                _ => false,
+            };
+            if hit && let Some(net) = n.items.get(&(si, i.id)) {
+                return Some(net.clone());
+            }
+        }
+        None
+    }
+
+    /// Draw the highlighted net over sheet `si`: its wires, labels, ports and pins.
+    pub(super) fn cross_draw_sheet(&mut self, p: &egui::Painter, xf: &view::Xf, si: usize) {
+        let Some(name) = self.cross.net.clone() else { return };
+        let project = self.session.project.clone();
+        let Some(sheet) = project.sheets.get(si) else { return };
+        let n = self.sheet_netlist();
+        let glow = Stroke::new(xf.len(25_400 * 12).max(5.0), Color32::from_rgba_unmultiplied(0x20, 0xA0, 0xFF, 110));
+        let dot = |at: Point| p.circle_filled(xf.p(at), xf.len(25_400 * 18).max(6.0), Color32::from_rgba_unmultiplied(0x20, 0xA0, 0xFF, 140));
+        for i in &sheet.items {
+            match &i.kind {
+                sch::Kind::Component(c) => {
+                    for pin in c.symbol.pins.iter().filter(|q| q.part == 0 || q.part == c.part) {
+                        if n.net_of(&c.designator, &pin.number) == Some(name.as_str()) {
+                            p.line_segment([xf.p(c.placement.apply(pin.hot())), xf.p(c.placement.apply(pin.at))], glow);
+                            dot(c.placement.apply(pin.hot()));
+                        }
+                    }
+                }
+                _ if n.items.get(&(si, i.id)) != Some(&name) => {}
+                sch::Kind::Wire { points } => {
+                    p.add(egui::Shape::line(points.iter().map(|q| xf.p(*q)).collect(), glow));
+                }
+                sch::Kind::NetLabel(l) => {
+                    dot(l.at);
+                }
+                sch::Kind::PowerPort(q) => {
+                    dot(q.at);
+                }
+                sch::Kind::Port(q) => {
+                    dot(q.at);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cf_engine::Session;
+
+    #[test]
+    fn parts_select_across_by_designator() {
+        let mut s = Session::new(Project::new("t"));
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        for (d, x) in [("R1", 1000), ("R2", 2000)] {
+            s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{x}mil"), "1000mil"], "designator": d})).unwrap();
+        }
+        s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        let p = &s.project;
+        let r2_sheet = p.sheets[0].items.iter().find(|i| matches!(&i.kind, sch::Kind::Component(c) if c.designator == "R2")).unwrap().id.0;
+        let r2_board = p.boards[0].components.iter().find(|c| c.designator == "R2").unwrap().id.0;
+        assert_eq!(counterparts(p, &[Sel::Sheet { sheet: 0, id: r2_sheet }]), vec![Sel::Board { board: 0, id: r2_board }]);
+        assert_eq!(counterparts(p, &[Sel::Board { board: 0, id: r2_board }]), vec![Sel::Sheet { sheet: 0, id: r2_sheet }]);
+        // A wire or track has no counterpart.
+        assert!(counterparts(p, &[Sel::Sheet { sheet: 0, id: 9999 }]).is_empty());
+    }
+}

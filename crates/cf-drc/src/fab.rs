@@ -16,6 +16,45 @@ impl Ctx<'_> {
         if !self.switched_off(&RuleKind::SilkToSolderMaskClearance) {
             self.silk_to_mask(board);
         }
+        self.off_board(board);
+    }
+
+    /// Courtyards that leave the board outline, partly or wholly. Parts whose footprint marks the
+    /// board edge (a [`Layer::BOARD_EDGE`] line, or a "PCB Edge" note as in KiCad's connectors)
+    /// are meant to overhang it and are skipped.
+    fn off_board(&mut self, board: &Board) {
+        let mut ring: Vec<Point> = vec![];
+        for e in &board.outline {
+            match e {
+                Edge::Line { a, .. } => ring.push(*a),
+                Edge::Arc { arc } => {
+                    let pts = arc.flatten(2000);
+                    ring.extend(&pts[..pts.len().saturating_sub(1)]);
+                }
+            }
+        }
+        if ring.len() < 3 {
+            return;
+        }
+        for c in &board.components {
+            let marked = c.footprint.items.iter().any(|i| match &i.kind {
+                pcb::Kind::Track { layer, .. } => *layer == Layer::BOARD_EDGE,
+                pcb::Kind::Text(t) => t.text.to_ascii_lowercase().contains("pcb edge"),
+                _ => false,
+            });
+            let Some(yard) = courtyard(c).filter(|_| !marked) else { continue };
+            let out: Vec<Point> = yard.iter().copied().filter(|p| !cf_geom::ring_contains(&ring, *p)).collect();
+            // A notch in the outline can bite into a courtyard whose corners are all on the board.
+            let notch = ring.iter().find(|p| cf_geom::ring_contains(&yard, **p) && !yard.iter().any(|q| q.distance(**p) < 2.0));
+            let at = match (out.first(), notch) {
+                (Some(p), _) => *p,
+                (None, Some(p)) => *p,
+                (None, None) => continue,
+            };
+            let what = if out.len() == yard.len() { "is outside the board outline" } else { "overhangs the board edge" };
+            let message = format!("{} {what}: move it onto the board (pcb.component.place), or grow the outline", c.designator);
+            self.out.push(Violation { kind: Kind::ComponentOffBoard, message, at, items: vec![ItemRef::Part { designator: c.designator.clone(), id: Id(0) }] });
+        }
     }
 
     /// The board has rules of `kind` but all are disabled: the designer turned the check off,
@@ -264,6 +303,32 @@ mod tests {
         assert!(kinds(&b).is_empty());
         // Bottom-side parts do not collide with top-side ones.
         b.components[1].placement = Placement { at: pt(mm(1.0), 0), rotation: 0.0, mirror: true };
+        assert!(kinds(&b).is_empty());
+    }
+
+    #[test]
+    fn parts_off_or_over_the_board_edge_are_flagged_unless_marked() {
+        let yard = || -> Vec<Item> {
+            let s = square(pt(0, 0), mm(1.0));
+            (0..4).map(|i| Item { id: Id(9), origin: None, net: None, kind: pcb::Kind::Track { layer: Layer::COURTYARD, a: s[i], b: s[(i + 1) % 4], width: 50_000 } }).collect()
+        };
+        let o = square(pt(0, 0), mm(10.0));
+        let outline = (0..4).map(|i| Edge::Line { a: o[i], b: o[(i + 1) % 4] }).collect();
+        let mut b = Board { outline, components: vec![part("U1", pt(0, 0), yard())], ..Default::default() };
+        assert!(kinds(&b).is_empty());
+        // Touching the edge from inside is fine, poking 0.5 mm past it is not.
+        b.components[0].placement.at = pt(mm(9.0), 0);
+        assert!(kinds(&b).is_empty());
+        b.components[0].placement.at = pt(mm(9.5), 0);
+        let v = check(&b);
+        assert_eq!(v.iter().map(|v| v.kind).collect::<Vec<_>>(), vec![Kind::ComponentOffBoard]);
+        assert_eq!(v[0].kind.severity(), "warning", "Altium has no such rule, so it never blocks");
+        assert!(v[0].message.contains("U1 overhangs the board edge"), "{}", v[0].message);
+        b.components[0].placement.at = pt(mm(30.0), 0);
+        assert!(check(&b)[0].message.contains("U1 is outside the board outline"));
+        // An edge connector marks where the board edge goes and may overhang it.
+        b.components[0].placement.at = pt(mm(9.5), 0);
+        b.components[0].footprint.items.push(Item { id: Id(10), origin: None, net: None, kind: pcb::Kind::Track { layer: Layer::BOARD_EDGE, a: pt(mm(0.5), mm(-1.0)), b: pt(mm(0.5), mm(1.0)), width: 100_000 } });
         assert!(kinds(&b).is_empty());
     }
 

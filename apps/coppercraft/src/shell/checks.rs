@@ -44,7 +44,8 @@ impl Shell {
         for x in v["violations"].as_array().into_iter().flatten() {
             let at = Point { x: x["at"]["x"].as_i64().unwrap_or(0), y: x["at"]["y"].as_i64().unwrap_or(0) };
             self.msg_at.push((self.messages.len(), board, at));
-            self.messages.push(format!("  {}: {}", x["kind"].as_str().unwrap_or("?"), x["message"].as_str().unwrap_or("")));
+            let warn = if x["severity"] == "warning" { " (warning)" } else { "" };
+            self.messages.push(format!("  {}{warn}: {}", x["kind"].as_str().unwrap_or("?"), x["message"].as_str().unwrap_or("")));
             marks.push(at);
         }
         if marks.is_empty() {

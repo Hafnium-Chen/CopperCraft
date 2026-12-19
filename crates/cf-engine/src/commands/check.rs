@@ -338,6 +338,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         let drc = cf_drc::check(b);
         let (unrouted, other): (Vec<_>, Vec<_>) = drc.into_iter().partition(|x| x.kind == cf_drc::Kind::Unrouted);
         let (keepouts, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind == cf_drc::Kind::KeepOut);
+        let (overhang, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind.severity() == "warning");
         checks.push(check("drc", true, other.iter().map(|x| json!({"message": x.message, "at": x.at})).collect(), "run pcb.drc for locations; move parts or tracks apart, widen or shorten as the message says"));
         checks.push(check("unrouted", true, unrouted.iter().map(|x| json!(x.message)).collect(), "route the listed connections with pcb.route (or pcb.place.line and vias), or cover them with a pour on that net"));
 
@@ -374,6 +375,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         }
         checks.push(check("board_matches_schematic", true, mismatch, "pcb.update_from_schematic {}"));
         checks.push(check("parts_on_board", true, off_board(b).into_iter().map(|d| json!(format!("{d} has pads outside the board outline"))).collect(), "pcb.component.place each listed part inside the outline"));
+        checks.push(check("courtyards_on_board", false, overhang.iter().map(|x| json!(x.message)).collect(), "move each listed part onto the board (pcb.component.place), or grow the outline; a connector meant to overhang the edge can stay"));
         checks.push(check("keepouts", true, keepouts.iter().map(|x| json!(x.message)).collect(), "move the copper out of the keepout, or delete the keepout"));
         // Differential pairs: each routed pair's two lengths against its MatchedLengths tolerance.
         let mut pairs = vec![];

@@ -170,6 +170,16 @@ pub enum Kind {
     ComponentClearance,
     /// Silkscreen on a solder mask opening.
     SilkToSolderMask,
+    /// A component's courtyard outside or overhanging the board outline. A warning: Altium has
+    /// no such rule, and edge connectors often overhang on purpose.
+    ComponentOffBoard,
+}
+
+impl Kind {
+    /// "error", or "warning" for findings that do not stop a board being made.
+    pub fn severity(self) -> &'static str {
+        if self == Kind::ComponentOffBoard { "warning" } else { "error" }
+    }
 }
 
 /// What a violation points at.
