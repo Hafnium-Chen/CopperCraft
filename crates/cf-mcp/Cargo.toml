@@ -6,14 +6,12 @@ license.workspace = true
 description = "Coppercraft's MCP server: every engine command as a tool, headless screenshots, bundled guides"
 
 [dependencies]
-cf-connect = { path = "../cf-connect" }
 cf-engine = { path = "../cf-engine" }
 cf-model = { path = "../cf-model" }
-cf-gerber = { path = "../cf-gerber" }
+cf-render = { path = "../cf-render" }
 serde_json.workspace = true
 solidcraft-control.workspace = true
 solidcraft-mcp-server = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
-tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }
 
 [lints]
 workspace = true

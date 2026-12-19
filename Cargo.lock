@@ -777,14 +777,12 @@ dependencies = [
 name = "cf-mcp"
 version = "0.1.0"
 dependencies = [
- "cf-connect",
  "cf-engine",
- "cf-gerber",
  "cf-model",
+ "cf-render",
  "serde_json",
  "solidcraft-control",
  "solidcraft-mcp-server",
- "tiny-skia",
 ]
 
 [[package]]

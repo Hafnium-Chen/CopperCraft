@@ -14,7 +14,8 @@ use solidcraft_mcp_server::{Effect, Info, Server, Tools, image_result, object, s
 use std::path::Path;
 
 pub mod attach;
-pub mod render;
+/// Headless pictures of boards and sheets (shared with the PDF outputs).
+pub use cf_render as render;
 #[cfg(test)]
 mod tests;
 
