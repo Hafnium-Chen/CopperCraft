@@ -1,0 +1,72 @@
+# AGENTS.md
+
+Guidance for AI agents working in this repository, and the rules that keep Coppercraft good for AI agents that use it. Coppercraft aims to be the default PCB tool for agents: someone who does not know how to design a board should be able to describe one and get fab files. Every change here should make that easier, or at least not harder.
+
+## Two kinds of agent
+
+1. **Agents that develop Coppercraft** (you, editing this repo): read "Working in this repo".
+2. **Agents that design boards with Coppercraft** (through `coppercraft-cli` or the MCP server): their guides live in `crates/cf-mcp/skills/`. When you add or change a command, update those guides in the same change.
+
+## Working in this repo
+
+```sh
+cargo build                       # whole workspace
+cargo test --workspace            # all tests
+cargo clippy --workspace --all-targets
+./target/debug/coppercraft-cli commands --json   # every command, with example params
+./target/debug/coppercraft-cli run examples/led-board/design.json
+```
+
+- Rust 2024, `unsafe_code = "forbid"`, workspace lints. Keep code compact and match the style around it.
+- Units are integer nanometres, Y up, angles in degrees counter-clockwise. Never store floats for positions.
+- The desktop app takes headless screenshots for checking UI work: `COPPERCRAFT_SHOT=out.png [COPPERCRAFT_DOC=1] [COPPERCRAFT_KEYS="P,W"] [COPPERCRAFT_CLICKS="x,y;r"] ./target/debug/coppercraft <project or script>`. Look at the picture before saying a UI change works.
+- Commit messages describe the change. Do not add AI attribution lines.
+- Customer design files used as a test corpus (`COPPERCRAFT_CORPUS`) never go into the repo, and tests print only counts and pass/fail, never their contents.
+
+## The rules that make Coppercraft agent-friendly
+
+### 1. Everything is a command
+Every change to a design goes through `cf_engine::Session::run(id, params)`. The GUI, the CLI, scripts and the MCP server all call the same commands. Never mutate the project from the app directly: add a command instead.
+
+A command has:
+- an id in the Altium-like namespace (`sch.place.wire`, `pcb.route`, `export.gerbers`), matching the keymap id when the app has a menu item for it;
+- a title (the menu text) and one or two sentences of help written for someone who has never used an EDA tool;
+- an example params object that actually runs (a test checks every example parses);
+- `edits: true` if it changes the design, so it is undoable and snapshotted.
+
+### 2. Inputs are forgiving, outputs are exact
+- Lengths accept nanometre numbers or strings with units: `"0.25mm"`, `"10mil"`, `"2.54mm"`.
+- Points are `[x, y]`; pins are `"R1.2"`; layers and nets by name.
+- Sensible defaults for everything optional (designator `R?` then annotate, board 0, layer from the pad).
+- Results are JSON with the ids that were created, so the next step can refer to them.
+
+### 3. Refuse with the fix
+An error must say what is wrong and what to do next, in plain words, naming the objects:
+`R1.1 is on VIN and D1.1 is on GND`, `no component R3 on the board (update the PCB first)`, `the board has no outline (Design > Board Shape first)`.
+A failed command changes nothing (the session restores its snapshot). Never leave a half-applied change.
+
+### 4. Check, don't trust
+Agents cannot see the board the way a person does, so give them checks:
+- `pcb.drc`, ERC and (soon) `design.check` return violations as JSON with locations and object references.
+- `screenshot` renders any sheet or board to PNG for vision-capable models.
+- Netlists and diffs are available as data.
+When you add a feature, add the check that proves it worked.
+
+### 5. Text files, stable ids
+Design files are text: one header line, then one canonical JSON line per object sorted by its stable `Id`, keys in a fixed order. Saving twice gives identical bytes; changing one object changes one line. Keep it that way: it is what makes agent edits reviewable in git and lets two people (or agents) merge their work.
+
+### 6. Never guess hardware
+A footprint or symbol drawn from memory is unverified. Parts carry their datasheet and verification status, and unverified parts are flagged in checks and the BOM. Do not mark a part verified unless it was checked against the manufacturer datasheet named in the part.
+
+### 7. The UI matches Altium in function, not in artwork
+Menus, panels, shortcut chords and command names follow Altium so its users feel at home. Icons, colours of the chrome, logos and help text are our own. Altium appears only as a file format we read and write. Unbuilt features stay visible with a **Soon** badge (`apps/coppercraft/src/shell/soon.rs` lists the built ones).
+
+## Where things live
+
+- `crates/cf-engine/src/commands.rs`, `commands/design.rs`: command definitions (`cmd!` macro).
+- `crates/cf-model`: the design model and file formats.
+- `crates/cf-parts`: components and the parametric starter library (`generate.rs`).
+- `apps/coppercraft/ui/*.txt`: menus, Active Bar and panels as data.
+- `apps/coppercraft/keymap/altium.toml`: shortcut chords to command ids.
+- `crates/cf-mcp/skills/*.md`: guides for agents that use Coppercraft.
+- `examples/`: scripts that build complete boards; each one is also a test.
