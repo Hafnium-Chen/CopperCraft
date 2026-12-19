@@ -310,13 +310,50 @@ pub fn parse_overbar(name: &str) -> (String, Vec<(f64, f64)>) {
     (text, ranges.into_iter().map(|(a, b)| (a as f64 / n, b as f64 / n)).collect())
 }
 
+/// Whether the symbol has a body outline to write pin names inside: a rectangle, or a closed
+/// outline (polygon, closed polyline or a loop of lines, like an op-amp's triangle) at least
+/// 300 mil across both ways, so a diode's or transistor's small arrows do not count.
+pub fn has_body(symbol: &Symbol) -> bool {
+    const BIG: i64 = 300 * 25_400;
+    let big = |pts: &[Point]| {
+        let (xs, ys) = (pts.iter().map(|p| p.x), pts.iter().map(|p| p.y));
+        let w = xs.clone().max().unwrap_or(0) - xs.min().unwrap_or(0);
+        let h = ys.clone().max().unwrap_or(0) - ys.min().unwrap_or(0);
+        w >= BIG && h >= BIG
+    };
+    let mut segs: Vec<(Point, Point)> = vec![];
+    for s in &symbol.shapes {
+        match s {
+            Shape::Rect { .. } | Shape::RoundRect { .. } => return true,
+            Shape::Polygon { points, .. } if points.len() >= 3 && big(points) => return true,
+            Shape::Polyline { points, .. } if points.len() >= 4 && points.first() == points.last() && big(points) => return true,
+            Shape::Polyline { points, .. } => segs.extend(points.windows(2).map(|w| (w[0], w[1]))),
+            Shape::Line { a, b, .. } => segs.push((*a, *b)),
+            _ => {}
+        }
+    }
+    // Lines that close a loop: drop segments with a loose end until none are left to drop.
+    loop {
+        let degree = |p: Point| segs.iter().filter(|(a, b)| *a == p || *b == p).count();
+        let before = segs.len();
+        let keep: Vec<bool> = segs.iter().map(|(a, b)| degree(*a) >= 2 && degree(*b) >= 2).collect();
+        let mut k = keep.into_iter();
+        segs.retain(|_| k.next().unwrap_or(false));
+        if segs.len() == before {
+            break;
+        }
+    }
+    let pts: Vec<Point> = segs.iter().flat_map(|(a, b)| [*a, *b]).collect();
+    segs.len() >= 3 && big(&pts)
+}
+
 /// The label for `pin` placed with `pl`, or None when the name adds nothing (empty, the same as
 /// the number) or the symbol has no body to put it in.
 pub fn pin_label(symbol: &Symbol, pin: &Pin, pl: &crate::geom::Placement) -> Option<PinLabel> {
     if pin.hidden || pin.name.is_empty() || pin.name == pin.number || pin.name == "~" || pin.name == "*" {
         return None;
     }
-    if !symbol.shapes.iter().any(|s| matches!(s, Shape::Rect { .. } | Shape::RoundRect { .. })) {
+    if !has_body(symbol) {
         return None;
     }
     let (body, hot) = (pl.apply(pin.at), pl.apply(pin.hot()));
@@ -344,6 +381,25 @@ mod pin_label_tests {
         assert_eq!(t, "AWRB");
         assert_eq!(b, vec![(0.25, 0.75)]);
         assert_eq!(parse_overbar("~").0, "~");
+    }
+
+    #[test]
+    fn a_triangle_body_gets_pin_names_but_small_arrows_do_not() {
+        let mil = |x: i64, y: i64| Point { x: x * 25_400, y: y * 25_400 };
+        let line = |a, b| Shape::Line { a, b, width: 254_000 };
+        let pin = Pin { number: "3".into(), name: "IN+".into(), at: mil(-200, 100), length: 200 * 25_400, angle: 180.0, electrical: PinType::Input, hidden: false, part: 0 };
+        let mut s = Symbol { pins: vec![pin.clone()], ..Default::default() };
+        s.shapes = vec![line(mil(-200, 300), mil(-200, -300)), line(mil(-200, -300), mil(300, 0)), line(mil(300, 0), mil(-200, 300))];
+        let l = pin_label(&s, &pin, &crate::geom::Placement::default()).expect("op-amp triangle of lines is a body");
+        assert_eq!(l.text, "IN+");
+        assert!(l.at.x > pin.at.x, "inside the body");
+        // An open pair of lines is not a body, nor is a small filled arrow.
+        s.shapes.pop();
+        assert!(pin_label(&s, &pin, &crate::geom::Placement::default()).is_none());
+        s.shapes = vec![Shape::Polygon { points: vec![mil(0, 0), mil(40, 20), mil(0, 40)], width: 0, filled: true }];
+        assert!(!has_body(&s));
+        s.shapes = vec![Shape::Polygon { points: vec![mil(-200, 300), mil(-200, -300), mil(300, 0)], width: 254_000, filled: false }];
+        assert!(has_body(&s));
     }
 }
 
