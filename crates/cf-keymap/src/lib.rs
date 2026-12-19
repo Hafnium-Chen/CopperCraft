@@ -1,0 +1,279 @@
+//! Altium-compatible keyboard shortcut engine. Toolkit-free: strokes are plain data.
+
+use serde::Deserialize;
+use std::{fmt, str::FromStr};
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum Error {
+    #[error("invalid keymap TOML: {0}")]
+    Toml(String),
+    #[error("invalid stroke {0:?}")]
+    Stroke(String),
+    #[error("empty key chord")]
+    EmptyChord,
+    #[error("unknown context {0:?}")]
+    Context(String),
+}
+
+/// Where a binding is active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Context {
+    #[default]
+    Any,
+    Schematic,
+    Pcb,
+}
+
+/// A key name normalised to uppercase with whitespace removed ("Page Up" -> "PAGEUP").
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Key(String);
+
+impl Key {
+    pub fn new(name: &str) -> Key {
+        Key(name.split_whitespace().collect::<String>().to_uppercase())
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Stroke {
+    pub key: Key,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+impl Stroke {
+    pub fn new(key: &str) -> Stroke {
+        Stroke { key: Key::new(key), ctrl: false, shift: false, alt: false }
+    }
+}
+
+impl FromStr for Stroke {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Stroke, Error> {
+        let bad = || Error::Stroke(s.to_string());
+        let s = s.trim();
+        // A trailing "+" is the plus key itself ("Ctrl++").
+        let (mods, key) = match s.strip_suffix('+') {
+            Some("") => ("", "+"),
+            Some(m) => (m.strip_suffix('+').ok_or_else(bad)?, "+"),
+            None => s.rsplit_once('+').unwrap_or(("", s)),
+        };
+        let mut out = Stroke::new(key);
+        if out.key.0.is_empty() {
+            return Err(bad());
+        }
+        for m in mods.split('+').filter(|m| !m.is_empty()) {
+            match m.trim().to_lowercase().as_str() {
+                "ctrl" | "control" => out.ctrl = true,
+                "shift" => out.shift = true,
+                "alt" => out.alt = true,
+                _ => return Err(bad()),
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl fmt::Display for Stroke {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (on, name) in [(self.ctrl, "Ctrl+"), (self.shift, "Shift+"), (self.alt, "Alt+")] {
+            if on {
+                f.write_str(name)?;
+            }
+        }
+        f.write_str(&self.key.0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binding {
+    pub keys: Vec<Stroke>,
+    pub command: String,
+    pub context: Context,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Keymap {
+    pub bindings: Vec<Binding>,
+}
+
+#[derive(Deserialize)]
+struct RawFile {
+    #[serde(default)]
+    bind: Vec<RawBind>,
+}
+
+#[derive(Deserialize)]
+struct RawBind {
+    keys: String,
+    command: String,
+    #[serde(default)]
+    context: Context,
+}
+
+impl Keymap {
+    pub fn from_toml(src: &str) -> Result<Keymap, Error> {
+        let raw: RawFile = toml::from_str(src).map_err(|e| Error::Toml(e.to_string()))?;
+        let bindings = raw
+            .bind
+            .into_iter()
+            .map(|b| {
+                let keys = b.keys.split(',').map(str::parse).collect::<Result<Vec<Stroke>, _>>()?;
+                if keys.is_empty() {
+                    return Err(Error::EmptyChord);
+                }
+                Ok(Binding { keys, command: b.command, context: b.context })
+            })
+            .collect::<Result<_, Error>>()?;
+        Ok(Keymap { bindings })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Command(String),
+    /// A prefix matched; the list holds the valid next keys for a hint popup.
+    Pending(Vec<String>),
+    NoMatch,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ChordState {
+    pending: Vec<Stroke>,
+}
+
+impl ChordState {
+    pub fn is_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    pub fn press(&mut self, keymap: &Keymap, stroke: Stroke, ctx: Context) -> Outcome {
+        if self.is_pending() && stroke == Stroke::new("Esc") {
+            self.pending.clear();
+            return Outcome::NoMatch;
+        }
+        self.pending.push(stroke);
+        let n = self.pending.len();
+        let cands = || {
+            keymap
+                .bindings
+                .iter()
+                .filter(|b| (b.context == Context::Any || b.context == ctx) && b.keys.starts_with(&self.pending))
+        };
+        let exact = cands()
+            .filter(|b| b.keys.len() == n)
+            .max_by_key(|b| b.context == ctx && ctx != Context::Any)
+            .map(|b| b.command.clone());
+        let out = if let Some(cmd) = exact {
+            Outcome::Command(cmd)
+        } else {
+            let mut next: Vec<String> = Vec::new();
+            for b in cands() {
+                let k = b.keys[n].to_string();
+                if !next.contains(&k) {
+                    next.push(k);
+                }
+            }
+            if next.is_empty() {
+                Outcome::NoMatch
+            } else {
+                return Outcome::Pending(next);
+            }
+        };
+        self.pending.clear();
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALTIUM: &str = include_str!("../../../apps/copperforge/keymap/altium.toml");
+
+    fn s(x: &str) -> Stroke {
+        x.parse().unwrap()
+    }
+
+    #[test]
+    fn parse_strokes() {
+        let st = s("Ctrl+Q");
+        assert!(st.ctrl && !st.shift && st.key.as_str() == "Q");
+        let st = s("Shift+Space");
+        assert!(st.shift && st.key.as_str() == "SPACE");
+        assert_eq!(s("p"), Stroke::new("P"));
+        assert_eq!(s("*").key.as_str(), "*");
+        assert_eq!(s("Page Up").key.as_str(), "PAGEUP");
+        assert!(s("Ctrl++").ctrl);
+        assert!("Foo+Q".parse::<Stroke>().is_err());
+        assert!("".parse::<Stroke>().is_err());
+        assert_eq!(s("Ctrl+Shift+s").to_string(), "Ctrl+Shift+S");
+    }
+
+    #[test]
+    fn parse_toml() {
+        let km = Keymap::from_toml("[[bind]]\nkeys = \"P,W\"\ncommand = \"x\"\ncontext = \"pcb\"\n[[bind]]\nkeys=\"F2\"\ncommand=\"y\"").unwrap();
+        assert_eq!(km.bindings[0].keys, vec![s("P"), s("W")]);
+        assert_eq!(km.bindings[0].context, Context::Pcb);
+        assert_eq!(km.bindings[1].context, Context::Any);
+        assert!(Keymap::from_toml("[[bind]]\nkeys=\"Bogus+Q\"\ncommand=\"y\"").is_err());
+        assert!(Keymap::from_toml("[[bind]]\nkeys=\"Q\"\ncommand=\"y\"\ncontext=\"nope\"").is_err());
+    }
+
+    #[test]
+    fn chords() {
+        let km = Keymap::from_toml(ALTIUM).unwrap();
+        let mut cs = ChordState::default();
+        match cs.press(&km, s("P"), Context::Schematic) {
+            Outcome::Pending(next) => {
+                assert!(["W", "N", "O"].iter().all(|k| next.iter().any(|n| n == k)), "{next:?}");
+                assert!(!next.contains(&"V".to_string()), "pcb-only key leaked: {next:?}");
+            }
+            o => panic!("{o:?}"),
+        }
+        assert_eq!(cs.press(&km, s("W"), Context::Schematic), Outcome::Command("sch.place.wire".into()));
+        assert!(!cs.is_pending());
+        cs.press(&km, s("T"), Context::Pcb);
+        cs.press(&km, s("D"), Context::Pcb);
+        assert_eq!(cs.press(&km, s("R"), Context::Pcb), Outcome::Command("pcb.drc.run".into()));
+        assert_eq!(cs.press(&km, s("Ctrl+S"), Context::Pcb), Outcome::Command("app.save".into()));
+    }
+
+    #[test]
+    fn context_precedence_and_cancel() {
+        let km = Keymap::from_toml(
+            "[[bind]]\nkeys=\"Q\"\ncommand=\"any\"\n[[bind]]\nkeys=\"Q\"\ncommand=\"pcb\"\ncontext=\"pcb\"\n[[bind]]\nkeys=\"A,B\"\ncommand=\"ab\"",
+        )
+        .unwrap();
+        let mut cs = ChordState::default();
+        assert_eq!(cs.press(&km, s("Q"), Context::Pcb), Outcome::Command("pcb".into()));
+        assert_eq!(cs.press(&km, s("Q"), Context::Schematic), Outcome::Command("any".into()));
+        assert_eq!(cs.press(&km, s("A"), Context::Pcb), Outcome::Pending(vec!["B".into()]));
+        assert_eq!(cs.press(&km, s("Esc"), Context::Pcb), Outcome::NoMatch);
+        assert!(!cs.is_pending());
+        cs.press(&km, s("A"), Context::Pcb);
+        assert_eq!(cs.press(&km, s("Z"), Context::Pcb), Outcome::NoMatch);
+        assert!(!cs.is_pending());
+        assert_eq!(cs.press(&km, s("B"), Context::Pcb), Outcome::NoMatch);
+    }
+
+    #[test]
+    fn altium_file_is_consistent() {
+        let km = Keymap::from_toml(ALTIUM).unwrap();
+        let b = &km.bindings;
+        for (i, x) in b.iter().enumerate() {
+            for y in &b[i + 1..] {
+                if x.context != y.context {
+                    continue;
+                }
+                assert!(x.keys != y.keys, "duplicate {:?} in {:?}", x.keys, x.context);
+                assert!(!y.keys.starts_with(&x.keys) && !x.keys.starts_with(&y.keys), "prefix clash {:?} / {:?}", x.keys, y.keys);
+            }
+        }
+    }
+}

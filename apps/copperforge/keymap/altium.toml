@@ -1,0 +1,224 @@
+# Altium Designer default shortcuts. Chords are comma separated strokes.
+
+[[bind]]
+keys = "P,W"
+command = "sch.place.wire"
+context = "schematic"
+
+[[bind]]
+keys = "P,N"
+command = "sch.place.net_label"
+context = "schematic"
+
+[[bind]]
+keys = "P,O"
+command = "sch.place.power_port"
+context = "schematic"
+
+[[bind]]
+keys = "P,P"
+command = "sch.place.part"
+context = "schematic"
+
+[[bind]]
+keys = "P,B"
+command = "sch.place.bus"
+context = "schematic"
+
+[[bind]]
+keys = "P,J"
+command = "sch.place.manual_junction"
+context = "schematic"
+
+[[bind]]
+keys = "T,A,A"
+command = "sch.tools.annotate"
+context = "schematic"
+
+[[bind]]
+keys = "D,U"
+command = "sch.design.update_pcb"
+context = "schematic"
+
+[[bind]]
+keys = "P,T"
+command = "pcb.route.interactive"
+context = "pcb"
+
+[[bind]]
+keys = "P,V"
+command = "pcb.place.via"
+context = "pcb"
+
+[[bind]]
+keys = "P,C"
+command = "pcb.place.component"
+context = "pcb"
+
+[[bind]]
+keys = "P,G"
+command = "pcb.place.polygon_pour"
+context = "pcb"
+
+[[bind]]
+keys = "P,L"
+command = "pcb.place.line"
+context = "pcb"
+
+[[bind]]
+keys = "P,S"
+command = "pcb.place.string"
+context = "pcb"
+
+[[bind]]
+keys = "D,I"
+command = "pcb.design.import_changes"
+context = "pcb"
+
+[[bind]]
+keys = "T,D,R"
+command = "pcb.drc.run"
+context = "pcb"
+
+[[bind]]
+keys = "T,G,A"
+command = "pcb.tools.repour_all"
+context = "pcb"
+
+[[bind]]
+keys = "L"
+command = "pcb.layer.flip"
+context = "pcb"
+
+[[bind]]
+keys = "*"
+command = "pcb.layer.next_signal"
+context = "pcb"
+
+[[bind]]
+keys = "Shift+S"
+command = "pcb.view.single_layer_mode"
+context = "pcb"
+
+[[bind]]
+keys = "Q"
+command = "view.toggle_units"
+context = "pcb"
+
+[[bind]]
+keys = "Ctrl+Q"
+command = "view.toggle_units"
+
+[[bind]]
+keys = "Space"
+command = "edit.rotate"
+
+[[bind]]
+keys = "X"
+command = "edit.mirror_x"
+
+[[bind]]
+keys = "Y"
+command = "edit.mirror_y"
+
+[[bind]]
+keys = "Shift+Space"
+command = "edit.cycle_corner_mode"
+
+[[bind]]
+keys = "Ctrl+S"
+command = "app.save"
+
+[[bind]]
+keys = "Ctrl+Z"
+command = "edit.undo"
+
+[[bind]]
+keys = "Ctrl+Y"
+command = "edit.redo"
+
+[[bind]]
+keys = "Delete"
+command = "edit.delete"
+
+[[bind]]
+keys = "Esc"
+command = "app.cancel"
+
+[[bind]]
+keys = "V,F"
+command = "view.zoom_fit"
+
+[[bind]]
+keys = "PageUp"
+command = "view.zoom_in"
+
+[[bind]]
+keys = "PageDown"
+command = "view.zoom_out"
+
+[[bind]]
+keys = "G"
+command = "view.grid_menu"
+
+[[bind]]
+keys = "Tab"
+command = "edit.properties"
+
+[[bind]]
+keys = "Ctrl+F"
+command = "edit.find"
+
+# Added with the shell's menus (Altium defaults).
+[[bind]]
+keys = "P,R"
+command = "sch.place.port"
+context = "schematic"
+
+[[bind]]
+keys = "P,S"
+command = "sch.place.sheet_symbol"
+context = "schematic"
+
+[[bind]]
+keys = "P,T"
+command = "sch.place.text"
+context = "schematic"
+
+[[bind]]
+keys = "P,P"
+command = "pcb.place.pad"
+context = "pcb"
+
+[[bind]]
+keys = "P,A"
+command = "pcb.place.arc"
+context = "pcb"
+
+[[bind]]
+keys = "P,F"
+command = "pcb.place.fill"
+context = "pcb"
+
+[[bind]]
+keys = "P,D"
+command = "pcb.place.dimension"
+context = "pcb"
+
+[[bind]]
+keys = "D,R"
+command = "pcb.rules"
+context = "pcb"
+
+[[bind]]
+keys = "D,K"
+command = "pcb.layer_stack"
+context = "pcb"
+
+[[bind]]
+keys = "V,D"
+command = "view.fit_document"
+
+[[bind]]
+keys = "Shift+F"
+command = "edit.find_similar"

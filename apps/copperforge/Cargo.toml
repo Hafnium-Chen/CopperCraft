@@ -1,0 +1,18 @@
+[package]
+name = "copperforge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+egui = { workspace = true }
+eframe = { workspace = true }
+solidcraft-theme = { workspace = true }
+solidcraft-ui-kit = { workspace = true }
+solidcraft-ui-text = { workspace = true }
+cf-keymap = { path = "../../crates/cf-keymap" }
+image = { version = "0.25", default-features = false, features = ["png"] }
