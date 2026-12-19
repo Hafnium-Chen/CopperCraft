@@ -347,10 +347,10 @@ impl Ctx {
                 self.out.copper[wp].extend(pad_prims(at, angle, shape, size, 0).into_iter().map(|q| (q, attr.clone())));
             }
             if let Some(side) = self.side(wp) {
-                let m = pad_prims(at, angle, shape, size, self.mask_exp);
+                let m = pad_prims(at, angle, shape, size, pad.expansion.mask.unwrap_or(self.mask_exp));
                 self.out.mask[side].extend(m);
                 if pad.hole.is_none() && !bare {
-                    let pp = pad_prims(at, angle, shape, size, self.paste_exp);
+                    let pp = pad_prims(at, angle, shape, size, pad.expansion.paste.unwrap_or(self.paste_exp));
                     self.out.paste[side].extend(pp);
                 }
             }

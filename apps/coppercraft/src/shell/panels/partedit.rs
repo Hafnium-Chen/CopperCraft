@@ -85,6 +85,47 @@ pub(in crate::shell) struct PeState {
     pitch: String,
     /// Text being typed in a Properties field, by field key.
     cells: std::collections::HashMap<String, String>,
+    /// The Footprint Wizard, while it is open.
+    pub wizard: Option<Wizard>,
+}
+
+/// The Footprint Wizard's form: a package kind and its datasheet numbers as typed.
+pub(in crate::shell) struct Wizard {
+    kind: String,
+    cells: Vec<(&'static str, String)>,
+}
+
+impl Wizard {
+    /// The form for `kind`, filled with its example numbers.
+    fn new(kind: &str) -> Wizard {
+        let ex: Value = cf_parts::ipc::KINDS.iter().find(|k| k.0 == kind).and_then(|k| serde_json::from_str(k.2).ok()).unwrap_or(json!({}));
+        let text = |v: &Value| match v {
+            Value::Array(a) => a.iter().map(Value::to_string).collect::<Vec<_>>().join(", "),
+            Value::String(s) => s.clone(),
+            v => v.to_string(),
+        };
+        Wizard { kind: kind.into(), cells: cf_parts::ipc::fields(kind).iter().map(|f| (*f, ex.get(*f).map(text).unwrap_or_default())).collect() }
+    }
+
+    /// The typed numbers as `dims`: "0.4, 1.27" is a range, one number a basic size, blank left out.
+    fn dims(&self) -> Value {
+        let mut m = serde_json::Map::new();
+        for (k, t) in &self.cells {
+            let t = t.trim();
+            if t.is_empty() {
+                continue;
+            }
+            let num = |x: f64| if x.fract() == 0.0 && x.abs() < 1e9 { json!(x as i64) } else { json!(x) };
+            let nums: Option<Vec<f64>> = t.split([',', ' ']).filter(|x| !x.is_empty()).map(|x| x.parse().ok()).collect();
+            m.insert(k.to_string(), match nums.as_deref() {
+                _ if *k == "size" => json!(t),
+                Some([x]) => num(*x),
+                Some(v @ [_, ..]) => json!(v.iter().map(|x| num(*x)).collect::<Vec<_>>()),
+                _ => json!(t),
+            });
+        }
+        Value::Object(m)
+    }
 }
 
 impl Default for PeState {
@@ -101,6 +142,7 @@ impl Default for PeState {
             count: "1".into(),
             pitch: "2.54".into(),
             cells: Default::default(),
+            wizard: None,
         }
     }
 }
@@ -214,6 +256,19 @@ impl Shell {
             self.pn.pe.count = n.into();
             return true;
         }
+        // The Footprint Wizard: `part.wizard`, `part.wizard:qfn`, `part.wizard.set:pins=32`, `part.wizard.generate`.
+        if let Some(k) = command.strip_prefix("part.wizard:") {
+            self.pn.pe.wizard = Some(Wizard::new(k));
+            return true;
+        }
+        if let Some(kv) = command.strip_prefix("part.wizard.set:")
+            && let (Some((k, v)), Some(w)) = (kv.split_once('='), self.pn.pe.wizard.as_mut())
+        {
+            if let Some(c) = w.cells.iter_mut().find(|c| c.0 == k) {
+                c.1 = v.into();
+            }
+            return true;
+        }
         if let Some(t) = PeTool::SYMBOL.iter().chain(&PeTool::FOOTPRINT).find(|t| t.command() == command) {
             let st = &mut self.pn.pe;
             // Each pad tool starts from a size that suits it: a 0805-ish SMD pad, a header pad.
@@ -244,6 +299,18 @@ impl Shell {
             },
             "app.save" | "app.save_as" | "part.save" => drop(self.pe_run("part.save", json!({}))),
             "part.courtyard.fit" => drop(self.pe_run("part.courtyard.fit", json!({}))),
+            "part.wizard" => self.pn.pe.wizard = Some(Wizard::new("soic")),
+            "part.wizard.generate" => {
+                if let Some(w) = &self.pn.pe.wizard {
+                    let params = json!({"kind": w.kind, "dims": w.dims()});
+                    if self.pe_run("part.footprint.generate", params).is_some() {
+                        self.pn.pe.wizard = None;
+                        if let Some(d) = self.docs.get_mut(self.active) {
+                            d.fit = Some(super::super::Fit::Objects);
+                        }
+                    }
+                }
+            }
             "view.zoom_fit" | "view.fit_document" | "view.fit_all" => {
                 if let Some(d) = self.docs.get_mut(self.active) {
                     d.fit = Some(super::super::Fit::Objects);
@@ -445,7 +512,75 @@ impl Shell {
             self.pe_preview(&p, &xf, symbol, snap(h, if symbol { 50 * MIL } else { 50_000 }));
         }
         self.pe_toolbar(ui, rect, symbol, &part);
+        if !symbol {
+            self.pe_wizard(ui.ctx(), rect);
+        }
         true
+    }
+
+    /// The Footprint Wizard window: a package kind, its datasheet numbers and a live preview.
+    fn pe_wizard(&mut self, ctx: &egui::Context, canvas: egui::Rect) {
+        let Some(w) = self.pn.pe.wizard.as_mut() else { return };
+        let (mut open, mut generate, mut kind) = (true, false, None);
+        let dims = w.dims();
+        let made = cf_parts::ipc::generate(&w.kind, &dims);
+        egui::Window::new("Footprint Wizard").open(&mut open).collapsible(false).resizable(false).default_pos(canvas.right_top() + vec2(-380.0, 60.0)).show(ctx, |ui| {
+            ui.label("Numbers from the datasheet's package drawing, in mm.\nA range is min, max. Blank uses the JEDEC outline.");
+            egui::ComboBox::from_label("Package").selected_text(w.kind.to_uppercase()).show_ui(ui, |ui| {
+                for (k, help, _) in cf_parts::ipc::KINDS {
+                    if ui.selectable_label(w.kind == *k, k.to_uppercase()).on_hover_text(*help).clicked() {
+                        kind = Some(*k);
+                    }
+                }
+            });
+            egui::Grid::new("wizard_dims").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                for (k, t) in &mut w.cells {
+                    ui.label(*k).on_hover_text(cf_parts::ipc::describe(k));
+                    ui.add(egui::TextEdit::singleline(t).desired_width(140.0).hint_text("default"));
+                    ui.end_row();
+                }
+            });
+            let (rect, _) = ui.allocate_exact_size(vec2(340.0, 220.0), Sense::hover());
+            let p = ui.painter_at(rect);
+            p.rect_filled(rect, 4.0, Color32::from_gray(0x1C));
+            match &made {
+                Ok((fp, rec)) => {
+                    let ext = footprint_extent(fp);
+                    let mil = |c: i64| c as f32 / view::NM_PER_MIL;
+                    let zoom = (rect.width() / (mil(ext.width()) * 1.2)).min(rect.height() / (mil(ext.height()) * 1.2));
+                    let xf = view::Xf { screen: rect.center(), centre: pos2(mil(ext.centre().x), mil(ext.centre().y)), zoom };
+                    let c = pcb::Component { id: cf_model::Id(0), origin: None, designator: "U?".into(), placement: Placement::default(), footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false };
+                    let b = pcb::Board { components: vec![c], ..Default::default() };
+                    let layers = [pcb::Layer::Copper(0), pcb::Layer::MultiLayer, pcb::Layer::TopPaste, pcb::Layer::TopOverlay, pcb::Layer::COURTYARD];
+                    let looks: Vec<view::LayerLook> = layers.iter().map(|l| view::LayerLook { layer: *l, color: view::layer_color(*l, 2), visible: true }).collect();
+                    view::board(&p, &xf, &b, &looks, pcb::Layer::Copper(0), None);
+                    // Paste windows over an exposed pad, outlined so they show on the copper.
+                    for i in &fp.items {
+                        if let pcb::Kind::Fill { layer: pcb::Layer::TopPaste, a, b, .. } = &i.kind {
+                            p.rect_stroke(egui::Rect::from_two_pos(xf.p(*a), xf.p(*b)), 0.0, Stroke::new(1.0, Color32::from_gray(0xE0)), egui::StrokeKind::Inside);
+                        }
+                    }
+                    let pads = fp.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count();
+                    ui.strong(format!("{} ({pads} pads)", fp.name));
+                    ui.small(format!("Used: {}", rec["dims"]));
+                    ui.small(cf_parts::ipc::STANDARD);
+                }
+                Err(e) => drop(ui.colored_label(Color32::from_rgb(0xE0, 0x60, 0x50), e)),
+            }
+            ui.horizontal(|ui| {
+                if ui.add_enabled(made.is_ok(), egui::Button::new("Generate")).on_hover_text("Replace this footprint (part.footprint.generate); the numbers are kept in the part for review").clicked() {
+                    generate = true;
+                }
+            });
+        });
+        if let Some(k) = kind {
+            *w = Wizard::new(k);
+        }
+        if !open {
+            self.pn.pe.wizard = None;
+        } else if generate {
+            self.pe_command("part.wizard.generate");
+        }
     }
 
     fn pe_preview(&self, p: &egui::Painter, xf: &view::Xf, symbol: bool, at: Point) {
@@ -511,6 +646,9 @@ impl Shell {
                         }
                     }
                     ui.separator();
+                    if !symbol && ui.button("Wizard").on_hover_text("Work the footprint out from the datasheet's package numbers (IPC-7351B)").clicked() {
+                        chosen = Some("part.wizard");
+                    }
                     if !symbol && ui.button("Fit Courtyard").on_hover_text("A courtyard 0.25 mm around the pads and silk (part.courtyard.fit)").clicked() {
                         chosen = Some("part.courtyard.fit");
                     }
@@ -542,6 +680,24 @@ impl Shell {
     /// Properties for the part editor: the selected pin, shape or pad, else the part and the tool.
     pub(in crate::shell) fn pe_props(&mut self, ui: &mut Ui) -> bool {
         let Some((part, symbol)) = self.pe_active() else { return false };
+        // The part being edited heads the panel in both its tabs, in place of the sheet or board.
+        ui.label(format!("Part ({})", if symbol { "symbol" } else { "footprint" }));
+        egui::Grid::new("pe_head").num_columns(2).show(ui, |ui| {
+            ui.label("ID");
+            ui.strong(&part.id);
+            ui.end_row();
+            ui.label("MPN");
+            ui.label(if part.mpn.is_empty() { "none" } else { &part.mpn });
+            ui.end_row();
+            let (badge, colour, why) = super::project::trust_badge(Some(part.trust().label()));
+            ui.label("Status");
+            ui.label(egui::RichText::new(badge).color(colour).strong()).on_hover_text(why);
+            ui.end_row();
+            ui.label("Snap Grid");
+            ui.label(if symbol { "50mil" } else { "0.05mm" });
+            ui.end_row();
+        });
+        ui.add_space(8.0);
         match self.pn.pe.sel.clone() {
             Some(PeSel::Pin(n)) if let Some(pin) = part.symbol.pins.iter().find(|p| p.number == n) => {
                 ui.strong(format!("Pin {n}"));
@@ -676,10 +832,6 @@ impl Shell {
                 }
                 ui.end_row();
             }
-            let (badge, colour, why) = super::project::trust_badge(Some(part.trust().label()));
-            ui.label("Status");
-            ui.label(egui::RichText::new(badge).color(colour).strong()).on_hover_text(why);
-            ui.end_row();
             ui.label("Contents");
             ui.label(format!("{} pins, {} pads", part.symbol.pins.len(), part.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count()));
             ui.end_row();

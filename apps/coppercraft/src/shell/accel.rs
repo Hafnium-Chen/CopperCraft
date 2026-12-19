@@ -33,6 +33,15 @@ pub fn assign(menus: &mut [Node], map: &Keymap, ctx: Context) -> Vec<Binding> {
         .collect()
 }
 
+/// Forget underline letters and paths, before `assign` runs again for another keymap.
+pub fn reset(nodes: &mut [Node]) {
+    for n in nodes {
+        n.accel = None;
+        n.attrs.retain(|(k, _)| k != "path");
+        reset(&mut n.children);
+    }
+}
+
 fn letter(s: &Stroke) -> Option<char> {
     let k = s.key.as_str();
     (!s.ctrl && !s.alt && !s.shift && k.len() == 1).then(|| k.chars().next().unwrap()).filter(char::is_ascii_alphanumeric)

@@ -1,0 +1,452 @@
+# KiCad default hotkeys, mapped to Coppercraft command ids.
+# Source: KiCad 10.0.7 source, the DefaultHotkey of each TOOL_ACTION (the same version as the KiCad
+# installed here; the in-app list is Help > List Hotkeys, Ctrl+F1):
+#   https://gitlab.com/kicad/code/kicad/-/raw/10.0.7/eeschema/tools/sch_actions.cpp
+#   https://gitlab.com/kicad/code/kicad/-/raw/10.0.7/pcbnew/tools/pcb_actions.cpp
+#   https://gitlab.com/kicad/code/kicad/-/raw/10.0.7/common/tool/actions.cpp
+# The manual (https://docs.kicad.org/10.0/en/eeschema/eeschema.html, Hotkeys) only points to that list.
+#
+# Mapping notes: KiCad "Place No Connect" maps to No ERC and "Hierarchical Label" to Port, the nearest
+# Coppercraft objects. Routing keys only start the tool; keys used while a tool runs are not bound.
+#
+# KiCad hotkeys with no matching Coppercraft command (left out on purpose).
+# Schematic editor:
+#   Place Global Labels (Ctrl+L), Place Design Block (Shift+B), Unfold from Bus (C), Repeat Last Item
+#   (Insert), Edit Reference Designator (U), Edit Value (V), Edit Footprint (F), Autoplace Fields (O),
+#   Swap (Alt+S), Select Node (Alt+3), Next and Previous Net Item (Tab, Shift+Tab), Edit with Symbol
+#   Editor (Ctrl+E), Edit Library Symbol (Ctrl+Shift+E), Import Graphics (Ctrl+Shift+F), Leave Sheet
+#   (Alt+Backspace), Navigate Back and Forward (Alt+Left, Alt+Right), Previous and Next Sheet (PageUp,
+#   PageDown), Hierarchy Navigator (Ctrl+H), Switch Segment Posture (/), Simulation: New Analysis Tab,
+#   Open and Save Workbook, Run Simulation (R), Probe (Shift+P), Add Tuned Value (Shift+T)
+# PCB editor:
+#   Draw Polygons (Ctrl+Shift+P), Draw Bezier (Ctrl+Shift+B), Add a Similar Zone (Ctrl+Shift+.),
+#   Import Graphics (Ctrl+Shift+F), Place Footprint Anchor (Ctrl+Shift+N), Increase and Decrease Line
+#   Width (Ctrl++, Ctrl+-), Switch Arc Posture (/), Delete Last Point, Place Design Block (Shift+B),
+#   Open in Footprint Editor (Ctrl+E), Edit Library Footprint (Ctrl+Shift+E), Get and Move Footprint
+#   (T), Move Individually (Ctrl+M), Duplicate and Increment (Ctrl+Shift+D), Swap (Alt+S), Pack and
+#   Move Footprints (P), Delete Full Track (Shift+Delete), Create Array (Ctrl+T), Switch Track Width
+#   Next and Previous (W, Shift+W), Increase and Decrease Via Size, Toggle Lock (L; only Lock Selected
+#   exists), Toggle Net Highlight (Alt+`), Sketch Tracks (K), Toggle Layer (V), Layer Opacity
+#   (braces), Cycle Layer Pair Presets (Shift+V), Inactive Layer View Mode (H), Create Corner
+#   (Insert), Position Relative To (Shift+P), Select All Unconnected Footprints (O), Grab Nearest
+#   Unconnected Footprints (Shift+O), Unfill All Zones (Ctrl+B), Route Selected (Shift+X), Route
+#   Selected From Other End (Shift+E), Route From Other End (Ctrl+E), Attempt Finish (F while
+#   routing), Autoroute Selected (Shift+F), Drag Free Angle (G), Length Tuning Settings (Ctrl+L),
+#   Interactive Router Settings (Ctrl+<), Show Datasheet (D), Toggle Snapping Between Active and All
+#   Layers (Shift+S), Previous Grid (Shift+N), Grid Overrides (Ctrl+Shift+G), Reset Local Coordinates
+#   (Space), Find Previous (Shift+F3), Find Next Marker (Ctrl+Shift+F3), Zoom to Selection Area
+#   (Ctrl+F5), Search (Ctrl+G), Cursor and pan keys (arrows, Shift+arrows, Ctrl+arrows, Enter, End),
+#   Tuner spacing and amplitude (1-4), Unroute Segment (Backspace)
+
+[[bind]]
+keys = "Ctrl+N"
+command = "app.new.schematic"
+context = "schematic"
+
+[[bind]]
+keys = "Ctrl+N"
+command = "app.new.pcb"
+context = "pcb"
+
+[[bind]]
+keys = "Ctrl+O"
+command = "app.open"
+
+[[bind]]
+keys = "Ctrl+S"
+command = "app.save"
+
+[[bind]]
+keys = "Ctrl+Shift+S"
+command = "app.save_as"
+
+[[bind]]
+keys = "Ctrl+P"
+command = "app.print"
+
+[[bind]]
+keys = "Ctrl+Z"
+command = "edit.undo"
+
+[[bind]]
+keys = "Ctrl+Y"
+command = "edit.redo"
+
+[[bind]]
+keys = "Ctrl+X"
+command = "edit.cut"
+
+[[bind]]
+keys = "Ctrl+C"
+command = "edit.copy"
+
+[[bind]]
+keys = "Ctrl+Shift+C"
+command = "edit.copy_as_text"
+
+[[bind]]
+keys = "Ctrl+V"
+command = "edit.paste"
+
+[[bind]]
+keys = "Ctrl+Shift+V"
+command = "edit.paste_special"
+
+[[bind]]
+keys = "Ctrl+A"
+command = "edit.select.all"
+
+[[bind]]
+keys = "Ctrl+Shift+A"
+command = "edit.deselect.all"
+
+[[bind]]
+keys = "Ctrl+D"
+command = "edit.duplicate"
+
+[[bind]]
+keys = "Delete"
+command = "edit.delete"
+
+[[bind]]
+keys = "Backspace"
+command = "place.backspace"
+
+[[bind]]
+keys = "Esc"
+command = "app.cancel"
+
+[[bind]]
+keys = "Ctrl+F"
+command = "edit.find"
+
+[[bind]]
+keys = "Ctrl+Alt+F"
+command = "edit.replace_text"
+context = "schematic"
+
+[[bind]]
+keys = "F3"
+command = "edit.find_next"
+
+[[bind]]
+keys = "Home"
+command = "view.fit_document"
+context = "schematic"
+
+[[bind]]
+keys = "Home"
+command = "view.fit_board"
+context = "pcb"
+
+[[bind]]
+keys = "Ctrl+Home"
+command = "view.zoom_fit"
+
+[[bind]]
+keys = "F1"
+command = "view.zoom_in"
+
+[[bind]]
+keys = "F2"
+command = "view.zoom_out"
+
+[[bind]]
+keys = "F4"
+command = "view.pan"
+
+[[bind]]
+keys = "F5"
+command = "view.refresh"
+
+[[bind]]
+keys = "N"
+command = "view.grids.cycle_snap_grid"
+
+[[bind]]
+keys = "Ctrl+U"
+command = "view.toggle_units"
+
+[[bind]]
+keys = "Ctrl+Shift+M"
+command = "reports.measure_distance"
+
+[[bind]]
+keys = "F8"
+command = "sch.design.update_pcb"
+context = "schematic"
+
+[[bind]]
+keys = "F8"
+command = "pcb.design.import_changes"
+context = "pcb"
+
+[[bind]]
+keys = "Ctrl+,"
+command = "app.preferences"
+
+[[bind]]
+keys = "Ctrl+F1"
+command = "help.shortcut_keys"
+
+[[bind]]
+keys = "Shift+Space"
+command = "edit.cycle_corner_mode"
+
+[[bind]]
+keys = "`"
+command = "view.highlight_nets"
+
+[[bind]]
+keys = "Shift+`"
+command = "view.clear_highlights"
+
+[[bind]]
+keys = "A"
+command = "sch.place.part"
+context = "schematic"
+
+[[bind]]
+keys = "P"
+command = "sch.place.power_port"
+context = "schematic"
+
+[[bind]]
+keys = "Q"
+command = "sch.place.directives.no_erc"
+context = "schematic"
+
+[[bind]]
+keys = "J"
+command = "sch.place.manual_junction"
+context = "schematic"
+
+[[bind]]
+keys = "Z"
+command = "sch.place.bus_entry"
+context = "schematic"
+
+[[bind]]
+keys = "L"
+command = "sch.place.net_label"
+context = "schematic"
+
+[[bind]]
+keys = "H"
+command = "sch.place.port"
+context = "schematic"
+
+[[bind]]
+keys = "S"
+command = "sch.place.sheet_symbol"
+context = "schematic"
+
+[[bind]]
+keys = "T"
+command = "sch.place.text"
+context = "schematic"
+
+[[bind]]
+keys = "W"
+command = "sch.place.wire"
+context = "schematic"
+
+[[bind]]
+keys = "B"
+command = "sch.place.bus"
+context = "schematic"
+
+[[bind]]
+keys = "I"
+command = "sch.place.drawing_tools.line"
+context = "schematic"
+
+[[bind]]
+keys = "R"
+command = "edit.rotate"
+context = "schematic"
+
+[[bind]]
+keys = "Shift+R"
+command = "edit.move.rotate_selection_clockwise"
+context = "schematic"
+
+[[bind]]
+keys = "X"
+command = "edit.mirror_x"
+context = "schematic"
+
+[[bind]]
+keys = "Y"
+command = "edit.mirror_y"
+context = "schematic"
+
+[[bind]]
+keys = "E"
+command = "edit.properties"
+context = "schematic"
+
+[[bind]]
+keys = "M"
+command = "edit.move.move"
+context = "schematic"
+
+[[bind]]
+keys = "G"
+command = "edit.move.drag"
+context = "schematic"
+
+[[bind]]
+keys = "Ctrl+4"
+command = "edit.select.connection"
+context = "schematic"
+
+[[bind]]
+keys = "Alt+Up"
+command = "sch.design.navigate_hierarchy.up_hierarchy"
+context = "schematic"
+
+[[bind]]
+keys = "Ctrl+Shift+L"
+command = "pcb.place.line"
+context = "pcb"
+
+[[bind]]
+keys = "Ctrl+Shift+C"
+command = "pcb.place.arc.full_circle"
+context = "pcb"
+
+[[bind]]
+keys = "Ctrl+Shift+A"
+command = "pcb.place.arc"
+context = "pcb"
+
+[[bind]]
+keys = "Ctrl+Shift+T"
+command = "pcb.place.string"
+context = "pcb"
+
+[[bind]]
+keys = "Ctrl+Shift+H"
+command = "pcb.place.dimension"
+context = "pcb"
+
+[[bind]]
+keys = "Ctrl+Shift+Z"
+command = "pcb.place.polygon_pour"
+context = "pcb"
+
+[[bind]]
+keys = "Ctrl+Shift+X"
+command = "pcb.place.via"
+context = "pcb"
+
+[[bind]]
+keys = "Ctrl+Shift+K"
+command = "pcb.place.keepout.region"
+context = "pcb"
+
+[[bind]]
+keys = "Shift+C"
+command = "pcb.place.polygon_pour_cutout"
+context = "pcb"
+
+[[bind]]
+keys = "A"
+command = "pcb.place.component"
+context = "pcb"
+
+[[bind]]
+keys = "M"
+command = "edit.move.move"
+context = "pcb"
+
+[[bind]]
+keys = "Shift+M"
+command = "edit.move.move_selection_by_x_y"
+context = "pcb"
+
+[[bind]]
+keys = "R"
+command = "edit.rotate"
+context = "pcb"
+
+[[bind]]
+keys = "Shift+R"
+command = "edit.move.rotate_selection_clockwise"
+context = "pcb"
+
+[[bind]]
+keys = "F"
+command = "edit.move.flip_selection"
+context = "pcb"
+
+[[bind]]
+keys = "X"
+command = "pcb.route.interactive"
+context = "pcb"
+
+[[bind]]
+keys = "6"
+command = "pcb.route.diff_pair"
+context = "pcb"
+
+[[bind]]
+keys = "7"
+command = "pcb.route.length_tuning"
+context = "pcb"
+
+[[bind]]
+keys = "8"
+command = "pcb.route.interactive_diff_pair_length_tuning"
+context = "pcb"
+
+[[bind]]
+keys = "9"
+command = "pcb.route.interactive_skew_tuning"
+context = "pcb"
+
+[[bind]]
+keys = "E"
+command = "edit.properties"
+context = "pcb"
+
+[[bind]]
+keys = "D"
+command = "edit.move.drag"
+context = "pcb"
+
+[[bind]]
+keys = "U"
+command = "edit.select.connected_copper"
+context = "pcb"
+
+[[bind]]
+keys = "B"
+command = "pcb.tools.repour_all"
+context = "pcb"
+
+[[bind]]
+keys = "PageUp"
+command = "view.switch_layer.top_layer"
+context = "pcb"
+
+[[bind]]
+keys = "PageDown"
+command = "view.switch_layer.bottom_layer"
+context = "pcb"
+
+[[bind]]
+keys = "+"
+command = "view.switch_layer.next_layer"
+context = "pcb"
+
+[[bind]]
+keys = "-"
+command = "view.switch_layer.previous_layer"
+context = "pcb"
+
+[[bind]]
+keys = "Alt+3"
+command = "view.3d_layout_mode"
+context = "pcb"

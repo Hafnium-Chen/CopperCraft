@@ -1,4 +1,10 @@
 # Altium Designer default shortcuts. Chords are comma separated strokes.
+# Checked against Altium's published shortcut tables (Schematic Editor and PCB Editor pages):
+#   https://www.altium.com/documentation/altium-designer/shortcut-keys/schematic-editors
+#   https://www.altium.com/documentation/altium-designer/shortcut-keys/pcb-editors
+# Menu chords (P,W and so on) follow the menu structure in ui/menus. Bindings for commands
+# Altium does not list as shortcuts were removed (Ctrl+Q, schematic Ctrl+D).
+
 
 [[bind]]
 keys = "P,W"
@@ -126,10 +132,6 @@ command = "view.toggle_units"
 context = "pcb"
 
 [[bind]]
-keys = "Ctrl+Q"
-command = "view.toggle_units"
-
-[[bind]]
 keys = "Space"
 command = "edit.rotate"
 
@@ -185,6 +187,12 @@ command = "view.zoom_out"
 [[bind]]
 keys = "G"
 command = "view.grid_menu"
+context = "pcb"
+
+[[bind]]
+keys = "G"
+command = "view.grids.cycle_snap_grid"
+context = "schematic"
 
 [[bind]]
 keys = "Tab"
@@ -195,6 +203,7 @@ keys = "Ctrl+F"
 command = "edit.find"
 
 # Added with the shell's menus (Altium defaults).
+
 [[bind]]
 keys = "P,R"
 command = "sch.place.port"
@@ -269,12 +278,6 @@ command = "edit.select.all"
 [[bind]]
 keys = "Ctrl+R"
 command = "edit.rubber_stamp"
-context = "schematic"
-
-[[bind]]
-keys = "Ctrl+D"
-command = "edit.duplicate"
-context = "schematic"
 
 [[bind]]
 keys = "Ctrl+W"
@@ -304,6 +307,7 @@ context = "pcb"
 [[bind]]
 keys = "Ctrl+G"
 command = "view.grids.set_snap_grid"
+context = "pcb"
 
 [[bind]]
 keys = "Ctrl+Shift+G"
@@ -399,12 +403,12 @@ keys = "A"
 command = "edit.align.align"
 
 [[bind]]
-keys = "Plus"
+keys = "+"
 command = "view.switch_layer.next_layer"
 context = "pcb"
 
 [[bind]]
-keys = "Minus"
+keys = "-"
 command = "view.switch_layer.previous_layer"
 context = "pcb"
 
@@ -449,3 +453,68 @@ command = "view.zoom_fit"
 keys = "M,M"
 command = "edit.move.move"
 context = "schematic"
+
+[[bind]]
+keys = "Ctrl+Shift+G"
+command = "view.grids.toggle_visible_grid"
+context = "schematic"
+
+[[bind]]
+keys = "Ctrl+D"
+command = "view.view_configuration"
+context = "pcb"
+
+[[bind]]
+keys = "Ctrl+F"
+command = "pcb.layer.flip"
+context = "pcb"
+
+[[bind]]
+keys = "F5"
+command = "sch.tools.net_color_override"
+context = "schematic"
+
+[[bind]]
+keys = "Ctrl+Shift+X"
+command = "sch.tools.cross_select_mode"
+context = "schematic"
+
+[[bind]]
+keys = "Ctrl+Shift+X"
+command = "pcb.tools.cross_select_mode"
+context = "pcb"
+
+[[bind]]
+keys = "Ctrl+Shift+D"
+command = "edit.align.align_to_grid"
+context = "schematic"
+
+[[bind]]
+keys = "Ctrl+Shift+D"
+command = "edit.align.align_to_grid"
+context = "pcb"
+
+[[bind]]
+keys = "Ctrl+B"
+command = "edit.select.board"
+context = "pcb"
+
+[[bind]]
+keys = "1"
+command = "view.board_planning_mode"
+context = "pcb"
+
+[[bind]]
+keys = "2"
+command = "view.2d_layout_mode"
+context = "pcb"
+
+[[bind]]
+keys = "3"
+command = "view.3d_layout_mode"
+context = "pcb"
+
+[[bind]]
+keys = "Ctrl+PageUp"
+command = "view.400"
+context = "pcb"

@@ -2,6 +2,9 @@ Other people's work in CopperCraft
 
 Parts of the code come from SolidCraft, https://github.com/tangency-labs/solidcraft.
 
+The keys of the KiCad keyboard preset, apps/coppercraft/keymap/kicad.toml, come from the source code of
+KiCad, copyright the KiCad developers, under the GNU General Public License, version 3 or later.
+
 The MIT licence of SolidCraft
 
 Copyright (c) 2026 SolidCraft contributors

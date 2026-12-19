@@ -21,11 +21,14 @@ mod soon;
 mod boardtools;
 mod pair_tools;
 mod checks;
+mod smart_pdf;
 mod eco;
+mod cross;
 mod live_route;
 mod home;
 mod new_project;
 mod prefs;
+mod presets;
 mod tools;
 
 use crate::view;
@@ -167,6 +170,8 @@ pub struct Shell {
     /// Design > Make Part.
     wiz: part_wizard::Wizard,
     eco: eco::Eco,
+    /// Cross-probing between the schematic and the board (shell/cross.rs).
+    cross: cross::Cross,
     /// The interactive route in progress.
     live: Option<live_route::Live>,
     /// Autosave, crash recovery and the unsaved-changes prompt (shell/recovery.rs).
@@ -186,11 +191,8 @@ impl Shell {
     pub fn new(ctx: &egui::Context, open: Option<std::path::PathBuf>) -> Self {
         solidcraft_theme::apply(ctx);
         let mut ui = outline::Ui::load();
-        let mut keys = keys::Keys::altium();
-        let made = [accel::assign(&mut ui.sch_menus, &keys.map, cf_keymap::Context::Schematic), accel::assign(&mut ui.pcb_menus, &keys.map, cf_keymap::Context::Pcb)];
-        keys.map.bindings.extend(made.into_iter().flatten());
-        accel::labels(&ui.sch_menus, cf_keymap::Context::Schematic, &mut keys.labels);
-        accel::labels(&ui.pcb_menus, cf_keymap::Context::Pcb, &mut keys.labels);
+        let mut keys = keys::Keys::new(presets::load(prefs::get().keymap));
+        keys::bind_menus(&mut ui, &mut keys);
         let mut shell = Self {
             session: Session::default(),
             docs: vec![],
@@ -222,6 +224,7 @@ impl Shell {
             rules_ed: Default::default(),
             wiz: Default::default(),
             eco: Default::default(),
+            cross: Default::default(),
             live: None,
             rec: Default::default(),
             cmp: Default::default(),
@@ -359,6 +362,7 @@ impl Shell {
                 let board = self.board_index().or_else(|| self.docs.iter().find(|d| d.kind == DocKind::Pcb).map(|d| d.index)).unwrap_or(0);
                 return self.open_eco(board);
             }
+            "pcb.design.update_schematics_in_project" => return self.open_eco_back(board),
             "project.show_differences" => return self.compare_start("HEAD"),
             "app.new.project" => return self.np_show(),
             "app.new.schematic" => return self.add_document(DocKind::Schematic),
@@ -394,6 +398,7 @@ impl Shell {
                 return;
             }
             "app.fabrication_outputs.gerber_files" | "app.fabrication_outputs.gerber_x2_files" | "app.fabrication_outputs.nc_drill_files" => return self.fab_outputs(board),
+            "app.smart_pdf" => return self.smart_pdf(board),
             "app.export.gerber_files" | "pcb.fabrication.gerber_files" => {
                 if let Some(dir) = rfd::FileDialog::new().set_title("Folder for Gerber and drill files").pick_folder() {
                     self.engine("export.gerbers", json!({"board": board, "dir": dir}));
@@ -483,6 +488,9 @@ impl Shell {
     }
 
     fn properties(&mut self, ui: &mut egui::Ui) {
+        if self.pe_props(ui) {
+            return;
+        }
         let doc = &self.docs[self.active];
         ui.label(if doc.kind == DocKind::Schematic { "Document Options" } else { "Board" });
         egui::Grid::new("props").num_columns(2).show(ui, |ui| {
@@ -685,6 +693,10 @@ impl Shell {
                 }
             }
         }
+        if kind == DocKind::Schematic {
+            let si = self.docs.get(self.active).map_or(0, |d| d.index);
+            self.cross_draw_sheet(&p, &xf, si);
+        }
         self.compare_draw(&p, xf);
         if layer_wheel {
             self.tool_key("pcb.layer.next_signal");
@@ -866,6 +878,7 @@ impl eframe::App for Shell {
         }
         self.dev_frame(&ctx);
         self.control_frame(&ctx);
+        self.cross_frame();
         if !self.home.active {
             self.handle_keys(&ctx);
         }

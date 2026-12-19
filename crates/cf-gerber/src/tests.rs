@@ -261,6 +261,27 @@ fn mask_rule_overrides_default() {
 }
 
 #[test]
+fn a_pads_own_expansion_beats_the_board_rule() {
+    // An exposed pad with no paste of its own (paste windows are separate fills) and a pad with
+    // a wider mask opening.
+    let mut b = Board { name: "e".into(), ..Default::default() };
+    let mut ep = pad("EP", pt(mm(10.0), mm(10.0)), Layer::Copper(0), PadShape::Rect, pt(mm(2.0), mm(2.0)), None);
+    let mut wide = pad("1", pt(mm(20.0), mm(10.0)), Layer::Copper(0), PadShape::Rect, pt(mm(1.0), mm(1.0)), None);
+    if let Kind::Pad(p) = &mut ep.kind {
+        p.expansion.paste = Some(-mm(2.0));
+    }
+    if let Kind::Pad(p) = &mut wide.kind {
+        p.expansion.mask = Some(mm(0.2));
+    }
+    b.items.extend([ep, wide]);
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    let pa = parse(&f["e-F_Paste.gbr"]);
+    assert!(!pa.ev.iter().any(|e| matches!(e, Ev::Flash { x: 10_000_000, .. })), "the exposed pad has no paste");
+    assert!(pa.ev.iter().any(|e| matches!(e, Ev::Flash { x: 20_000_000, .. })));
+    assert!(f["e-F_Mask.gbr"].contains("R,1.400000X1.400000"), "own mask expansion 0.2 mm a side");
+}
+
+#[test]
 fn edge_cuts_and_drill() {
     let f = files();
     let e = parse(&f["demo-Edge_Cuts.gbr"]);

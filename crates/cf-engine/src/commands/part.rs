@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 pub fn all() -> Vec<&'static Command> {
     vec![
         &PART_NEW, &PART_OPEN, &PART_CLOSE, &PART_GET, &PART_SET, &PART_SAVE, &PART_PIN_ADD, &PART_PIN_SET, &PART_PIN_REMOVE, &PART_SHAPE_ADD, &PART_SHAPE_REMOVE,
-        &PART_PAD_ADD, &PART_PAD_ARRAY, &PART_PAD_SET, &PART_PAD_REMOVE, &PART_GRAPHIC_ADD, &PART_ITEM_REMOVE, &PART_COURTYARD_FIT,
+        &PART_PAD_ADD, &PART_PAD_ARRAY, &PART_PAD_SET, &PART_PAD_REMOVE, &PART_GRAPHIC_ADD, &PART_ITEM_REMOVE, &PART_COURTYARD_FIT, &PART_FOOTPRINT_GENERATE,
     ]
 }
 
@@ -559,6 +559,23 @@ cmd!(PART_COURTYARD_FIT, "part.courtyard.fit", "Fit Courtyard", "Replace an open
         Ok(json!({"courtyard": [[r.min.x, r.min.y], [r.max.x, r.max.y]]}))
     });
 
+cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Replace an open part's footprint with one worked out from the datasheet's package numbers by the IPC-7351B equations (nominal density): pads, silk, pin 1 mark and courtyard. `kind` is chip, soic, tssop, msop, sot23, sot223, qfn, dfn, qfp, header or bga. `dims` holds the drawing's numbers in mm as [min, max] (or one number): pins, pitch, span (lead tip to tip), lead_len, lead_w, body, body_l, body_w, ep (exposed pad [w, h]), paste (exposed pad paste share, default 0.6); chip takes `size` like \"0603\". Missing numbers fall back to the JEDEC outline and are listed in the result. The numbers used are kept in the part for review, and the part stays Unverified until checked against the datasheet.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "kind": "soic", "dims": {"pins": 8, "pitch": 1.27, "span": [5.8, 6.2], "lead_len": [0.4, 1.27], "lead_w": [0.31, 0.51]}}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, kind: String, #[serde(default)] dims: Value }
+        let a: A = params("part.footprint.generate", v)?;
+        let (fp, record) = cf_parts::ipc::generate(&a.kind, &a.dims).map_err(Error::Refused)?;
+        let p = edit(s, &a.part)?;
+        let pins = p.symbol.pins.iter().map(|x| x.number.as_str()).collect::<std::collections::BTreeSet<_>>();
+        let pads = fp.items.iter().filter_map(|i| match &i.kind { pcb::Kind::Pad(x) => Some(x.name.as_str()), _ => None }).collect::<std::collections::BTreeSet<_>>();
+        let unmatched: Vec<&str> = pins.iter().filter(|n| !pads.contains(*n)).copied().collect();
+        let count = pads.len();
+        p.footprint = fp;
+        p.footprint_source = Some(record.clone());
+        Ok(json!({"footprint": p.footprint.name, "pads": count, "source": record, "pins_without_pads": unmatched}))
+    });
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,6 +615,24 @@ mod tests {
         let placed = s.run("sch.place.part", json!({"sheet": 0, "part": "HDR4", "at": ["1000mil", "1000mil"]})).unwrap();
         assert!(placed["pins"].as_array().unwrap().len() == 4, "{placed}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_footprint_is_generated_from_datasheet_numbers_and_kept_for_review() {
+        let mut s = Session::default();
+        s.run("part.new", json!({"id": "OPA", "prefix": "U"})).unwrap();
+        let r = s.run("part.footprint.generate", json!({"part": "OPA", "kind": "soic", "dims": {"pins": 8, "span": [5.8, 6.2]}})).unwrap();
+        assert_eq!(r["pads"], 8);
+        let p = open_part(&mut s, "OPA").unwrap();
+        let src = p.footprint_source.clone().unwrap();
+        assert_eq!(src["dims"]["span"], json!([5.8, 6.2]));
+        assert!(src["standard"].as_str().unwrap().contains("IPC-7351B"));
+        assert!(p.verified.is_none());
+        let saved = cf_parts::Part::parse(&p.to_text()).unwrap();
+        assert_eq!(saved.footprint_source, Some(src));
+        let e = s.run("part.footprint.generate", json!({"part": "OPA", "kind": "qfp", "dims": {"pins": 32}})).unwrap_err().to_string();
+        assert!(e.contains("pitch"), "{e}");
+        assert_eq!(open_part(&mut s, "OPA").unwrap().footprint.name, "SOIC-8_3.9x4.9mm_P1.27mm", "a refused generate changes nothing");
     }
 
     #[test]

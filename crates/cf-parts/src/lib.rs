@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 pub mod generate;
+pub mod ipc;
 pub mod multi;
 pub mod make;
 pub mod mpn;
@@ -72,6 +73,10 @@ pub struct Part {
     /// set, `symbol` is the first unit.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub units: Vec<Symbol>,
+    /// The datasheet numbers a generated footprint was made from (`part.footprint.generate`):
+    /// `{kind, dims, standard}`, kept so a reviewer can check the inputs against the drawing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footprint_source: Option<serde_json::Value>,
 }
 
 /// Who checked a part against its datasheet, when and what with.
@@ -428,6 +433,8 @@ mod tests {
         for (g, w) in contacts.iter().zip(want) {
             assert!(g.0 == w.0 && (g.1 - w.1).abs() < 1e-9 && (g.2 - 4.045).abs() < 1e-9 && (g.3 - w.2).abs() < 1e-9 && (g.4 - 1.45).abs() < 1e-9, "{g:?}");
         }
+        // The board edge is marked at the shell's front face, opposite the contact pads, so DRC lets it overhang.
+        assert!(part.footprint.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Track { layer, a, b, .. } if *layer == pcb::Layer::BOARD_EDGE && a.y == b.y && a.y < 0)));
         let holes: Vec<&Pad> = part.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).skip(12).collect();
         assert_eq!(holes.len(), 6);
         // Four plated shield slots (0.6 x 1.7 and 0.6 x 1.2), two 0.65 mm NPTH pegs.

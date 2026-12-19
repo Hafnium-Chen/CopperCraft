@@ -1,10 +1,12 @@
 //! Tools > Preferences, laid out as in Altium: a category tree on the left, the page on the right,
 //! and OK / Cancel / Apply. Stored as prefs.json in the app data folder. Covers the default units,
 //! the schematic and PCB snap grids, the autosave interval, the theme (dark only for now) and the
-//! keymap, shown read-only. Dev: `COPPERCRAFT_PREFS=<page>` (general, autosave, keys, schematic,
+//! keyboard preset (Altium, KiCad or the User preset, with a searchable, rebindable table). Dev: `COPPERCRAFT_PREFS=<page>` (general, autosave, keys, schematic,
 //! pcb) opens the dialog on that page; dev runs never write the file.
 
+use super::presets::{self, Preset};
 use super::Shell;
+use cf_keymap::{Binding, Context, Keymap, Stroke};
 use cf_model::geom::Coord;
 use egui::{Color32, RichText};
 use serde_json::json;
@@ -18,11 +20,12 @@ pub struct Prefs {
     pub sheet_grid: Coord,
     pub board_grid: Coord,
     pub autosave_secs: u64,
+    pub keymap: Preset,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { units_mm: true, sheet_grid: super::tools::SHEET_GRID, board_grid: super::tools::BOARD_GRID, autosave_secs: 60 }
+        Self { units_mm: true, sheet_grid: super::tools::SHEET_GRID, board_grid: super::tools::BOARD_GRID, autosave_secs: 60, keymap: Preset::default() }
     }
 }
 
@@ -76,6 +79,15 @@ fn file() -> Option<std::path::PathBuf> {
 }
 
 fn load() -> Prefs {
+    let mut p = load_file();
+    // Dev hook: COPPERCRAFT_KEYMAP=altium|kicad|user picks the preset for this run.
+    if let Some(k) = std::env::var("COPPERCRAFT_KEYMAP").ok().and_then(|k| Preset::from_id(&k)) {
+        p.keymap = k;
+    }
+    p
+}
+
+fn load_file() -> Prefs {
     let d = Prefs::default();
     let Some(v) = file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else { return d };
     let pick = |key: &str, allowed: &[Coord], default: Coord| v[key].as_i64().filter(|g| allowed.contains(g)).unwrap_or(default);
@@ -84,6 +96,7 @@ fn load() -> Prefs {
         sheet_grid: pick("sheet_grid_nm", &SHEET_GRIDS.map(|g| g.0), d.sheet_grid),
         board_grid: pick("board_grid_nm", &BOARD_GRIDS.map(|g| g.0), d.board_grid),
         autosave_secs: v["autosave_seconds"].as_u64().filter(|s| AUTOSAVE.iter().any(|a| a.0 == *s)).unwrap_or(d.autosave_secs),
+        keymap: v["keymap"].as_str().and_then(Preset::from_id).unwrap_or(d.keymap),
     }
 }
 
@@ -96,7 +109,7 @@ fn store(p: &Prefs) -> Result<(), String> {
         return Ok(());
     }
     let Some(f) = file() else { return Err("no app data folder to save preferences in".into()) };
-    let v = json!({"units": if p.units_mm { "mm" } else { "mil" }, "sheet_grid_nm": p.sheet_grid, "board_grid_nm": p.board_grid, "autosave_seconds": p.autosave_secs, "theme": "dark"});
+    let v = json!({"units": if p.units_mm { "mm" } else { "mil" }, "sheet_grid_nm": p.sheet_grid, "board_grid_nm": p.board_grid, "autosave_seconds": p.autosave_secs, "keymap": p.keymap.id(), "theme": "dark"});
     std::fs::create_dir_all(f.parent().unwrap_or(std::path::Path::new("."))).and_then(|_| std::fs::write(&f, format!("{}\n", serde_json::to_string_pretty(&v).unwrap_or_default()))).map_err(|e| format!("could not save preferences: {e}"))
 }
 
@@ -123,6 +136,21 @@ pub struct Dialog {
     page: Page,
     filter: String,
     error: Option<String>,
+    /// The keymap being edited and the preset it stands for.
+    map: Option<(Preset, Keymap)>,
+    /// The keymap changed since the dialog opened or was last applied.
+    map_dirty: bool,
+    show_unbound: bool,
+    cap: Option<Capture>,
+}
+
+/// A row being rebound: waiting for keys.
+struct Capture {
+    command: String,
+    ctx: Context,
+    /// The binding being replaced, if the row had one.
+    index: Option<usize>,
+    strokes: Vec<Stroke>,
 }
 
 impl Shell {
@@ -130,7 +158,26 @@ impl Shell {
         self.prefs_ui = Dialog { draft: Some(get()), ..Default::default() };
     }
 
+    /// True while the rebinding box waits for keys, so they do not also run commands.
+    pub(super) fn prefs_capturing(&self) -> bool {
+        self.prefs_ui.draft.is_some() && self.prefs_ui.cap.is_some()
+    }
+
     fn prefs_apply(&mut self, p: Prefs) {
+        if p.keymap != get().keymap || self.prefs_ui.map_dirty {
+            let map = match self.prefs_ui.map.take() {
+                Some((pr, m)) if pr == p.keymap => m,
+                _ => presets::load(p.keymap),
+            };
+            if p.keymap == Preset::User
+                && let Err(e) = presets::save_user(&map)
+            {
+                self.prefs_ui.error = Some(e);
+            }
+            self.set_keymap(map.clone());
+            self.prefs_ui.map = Some((p.keymap, map));
+            self.prefs_ui.map_dirty = false;
+        }
         self.units_mm = p.units_mm;
         self.prefs_ui.error = store(&p).err();
     }
@@ -187,7 +234,7 @@ impl Shell {
                     ui.label(RichText::new(e).color(Color32::from_rgb(0xE0, 0x6C, 0x6C)));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    apply |= ui.add_enabled(p != get(), egui::Button::new("Apply")).clicked();
+                    apply |= ui.add_enabled(p != get() || self.prefs_ui.map_dirty, egui::Button::new("Apply")).clicked();
                     cancel |= ui.button("Cancel").clicked();
                     ok |= ui.add(egui::Button::new(RichText::new("OK").strong()).fill(t.accent)).clicked();
                 });
@@ -268,45 +315,177 @@ impl Shell {
                     ui.end_row();
                 });
             }
-            Page::Keys => {
-                title(ui, "Keyboard Shortcuts", "Key sequences follow Altium: press the letters one after another. Read-only for now.");
-                ui.add(egui::TextEdit::singleline(&mut self.prefs_ui.filter).hint_text("Filter by command or keys").desired_width(f32::INFINITY));
-                ui.add_space(6.0);
-                let filter = self.prefs_ui.filter.to_lowercase();
-                let mut rows: Vec<(String, String, &'static str)> = self
-                    .keys
-                    .map
-                    .bindings
-                    .iter()
-                    .map(|b| {
-                        let keys = b.keys.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
-                        let what = self.label_of(&b.command).unwrap_or_else(|| super::keys::humanize(&b.command));
-                        let ctx = match b.context {
-                            cf_keymap::Context::Any => "All",
-                            cf_keymap::Context::Schematic => "Schematic",
-                            cf_keymap::Context::Pcb => "PCB",
-                        };
-                        (what, keys, ctx)
-                    })
-                    .filter(|r| filter.is_empty() || r.0.to_lowercase().contains(&filter) || r.1.to_lowercase().contains(&filter))
-                    .collect();
-                rows.sort_by(|a, b| a.2.cmp(b.2).then(a.0.cmp(&b.0)));
-                rows.dedup();
-                egui::ScrollArea::vertical().max_height(ui.available_height() - 8.0).show(ui, |ui| {
-                    egui::Grid::new("prefs-keys").num_columns(3).striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
-                        for h in ["Command", "Keys", "Editor"] {
-                            ui.label(RichText::new(h).strong());
-                        }
-                        ui.end_row();
-                        for (what, keys, ctx) in &rows {
-                            ui.label(what);
-                            ui.monospace(keys);
-                            ui.label(RichText::new(*ctx).color(t.form_dim));
-                            ui.end_row();
-                        }
-                    });
-                });
+            Page::Keys => self.keys_page(ui, p),
+        }
+    }
+
+    /// The draft keymap, loaded for the preset `p` names.
+    fn draft_map(&mut self, p: &Prefs) -> &mut Keymap {
+        if self.prefs_ui.map.as_ref().map(|m| m.0) != Some(p.keymap) {
+            let prev = self.prefs_ui.map.take();
+            let km = match p.keymap {
+                Preset::User if presets::user_exists() => presets::load(Preset::User),
+                // The first User preset is a copy of what was showing.
+                Preset::User => prev.map(|m| m.1).unwrap_or_else(|| presets::builtin(Preset::Altium)),
+                other => presets::builtin(other),
+            };
+            self.prefs_ui.map = Some((p.keymap, km));
+        }
+        &mut self.prefs_ui.map.as_mut().expect("just set").1
+    }
+
+    fn keys_page(&mut self, ui: &mut egui::Ui, p: &mut Prefs) {
+        let t = solidcraft_theme::Tokens::get();
+        ui.label(RichText::new("Keyboard Shortcuts").size(t.font_heading).strong());
+        ui.label(RichText::new("Pick a preset, or click a row and press new keys to rebind it. Changing a shortcut makes a User preset, a copy you can keep editing.").color(t.form_dim));
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label("Preset");
+            egui::ComboBox::from_id_salt("prefs-keymap").selected_text(p.keymap.title()).width(150.0).show_ui(ui, |ui| {
+                for pr in Preset::ALL {
+                    if ui.selectable_value(&mut p.keymap, pr, pr.title()).clicked() {
+                        self.prefs_ui.cap = None;
+                    }
+                }
+            });
+            if p.keymap == Preset::User {
+                for from in [Preset::Altium, Preset::KiCad] {
+                    if ui.button(format!("Copy from {}", from.id().replace("kicad", "KiCad").replace("altium", "Altium"))).on_hover_text("Replace the User preset with a fresh copy").clicked() {
+                        self.prefs_ui.map = Some((Preset::User, presets::builtin(from)));
+                        self.prefs_ui.map_dirty = true;
+                        self.prefs_ui.cap = None;
+                    }
+                }
             }
+        });
+        let user_note = presets::user_file().map(|f| format!("User preset file: {}", f.display()));
+        if let (Preset::User, Some(n)) = (p.keymap, user_note) {
+            ui.label(RichText::new(n).color(t.form_dim).small());
+        }
+        self.draft_map(p);
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.prefs_ui.filter).hint_text("Search by command, title or keys").desired_width(380.0));
+            ui.checkbox(&mut self.prefs_ui.show_unbound, "Show commands with no shortcut");
+        });
+        self.capture_bar(ui, p);
+        ui.add_space(4.0);
+
+        // The rows: every binding, then (optionally) every menu command that has none.
+        struct Row {
+            index: Option<usize>,
+            command: String,
+            title: String,
+            keys: String,
+            ctx: Context,
+        }
+        let map = &self.prefs_ui.map.as_ref().expect("loaded above").1;
+        let mut rows: Vec<Row> = map
+            .bindings
+            .iter()
+            .enumerate()
+            .map(|(i, b)| Row { index: Some(i), command: b.command.clone(), title: self.label_of(&b.command).unwrap_or_else(|| super::keys::humanize(&b.command)), keys: cf_keymap::chord_text(&b.keys).replace(',', ", "), ctx: b.context })
+            .collect();
+        if self.prefs_ui.show_unbound {
+            for (ctx, menus) in [(Context::Schematic, &self.ui.sch_menus), (Context::Pcb, &self.ui.pcb_menus)] {
+                let mut cmds = Vec::new();
+                menus.iter().for_each(|n| n.commands(&mut cmds));
+                cmds.sort();
+                cmds.dedup();
+                for c in cmds.into_iter().filter(|c| !c.starts_with("view.panel.") && !c.starts_with("app.recent")) {
+                    if !map.bindings.iter().any(|b| b.command == c && b.context.overlaps(ctx)) {
+                        rows.push(Row { index: None, command: c.to_string(), title: self.label_of(c).unwrap_or_else(|| super::keys::humanize(c)), keys: String::new(), ctx });
+                    }
+                }
+            }
+        }
+        let filter = self.prefs_ui.filter.to_lowercase();
+        rows.retain(|r| filter.is_empty() || r.command.to_lowercase().contains(&filter) || r.title.to_lowercase().contains(&filter) || r.keys.to_lowercase().contains(&filter));
+        let editor = |c: Context| match c {
+            Context::Any => "All",
+            Context::Schematic => "Schematic",
+            Context::Pcb => "PCB",
+        };
+        rows.sort_by(|a, b| editor(a.ctx).cmp(editor(b.ctx)).then(a.title.cmp(&b.title)).then(a.keys.cmp(&b.keys)));
+        let mut start: Option<Capture> = None;
+        egui::ScrollArea::vertical().max_height(ui.available_height() - 8.0).auto_shrink([false, false]).show(ui, |ui| {
+            egui::Grid::new("prefs-keys").num_columns(4).striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
+                for h in ["Title", "Shortcut", "Editor", "Command"] {
+                    ui.label(RichText::new(h).strong());
+                }
+                ui.end_row();
+                for r in &rows {
+                    let active = self.prefs_ui.cap.as_ref().is_some_and(|c| c.command == r.command && c.ctx == r.ctx && c.index == r.index);
+                    let resp = ui.selectable_label(active, &r.title);
+                    if resp.clicked() {
+                        // Keep keyboard focus off the row, or Space and Enter would click it again.
+                        resp.surrender_focus();
+                        start = Some(Capture { command: r.command.clone(), ctx: r.ctx, index: r.index, strokes: vec![] });
+                    }
+                    ui.monospace(if active { "press keys..." } else if r.keys.is_empty() { "-" } else { &r.keys });
+                    ui.label(RichText::new(editor(r.ctx)).color(t.form_dim));
+                    ui.label(RichText::new(&r.command).color(t.form_dim).small());
+                    ui.end_row();
+                }
+            });
+        });
+        if start.is_some() {
+            self.prefs_ui.cap = start;
+        }
+    }
+
+    /// The box above the table while a row waits for keys: the keys typed, a conflict warning, and Set / Clear / Cancel.
+    fn capture_bar(&mut self, ui: &mut egui::Ui, p: &mut Prefs) {
+        let Some(mut cap) = self.prefs_ui.cap.take() else { return };
+        for s in ui.ctx().input(|i| super::keys::strokes_in(&i.events)) {
+            if cap.strokes.len() < 4 {
+                cap.strokes.push(s);
+            }
+        }
+        let t = solidcraft_theme::Tokens::get();
+        let map = &self.prefs_ui.map.as_ref().expect("loaded").1;
+        let title = self.label_of(&cap.command).unwrap_or_else(|| super::keys::humanize(&cap.command));
+        let conflicts = if cap.strokes.is_empty() { vec![] } else { map.conflicts(&cap.strokes, cap.ctx, cap.index) };
+        let typed = cf_keymap::chord_text(&cap.strokes).replace(',', ", ");
+        let (mut set, mut clear, mut cancel) = (false, false, false);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Rebinding {title}:")).strong());
+                ui.monospace(if typed.is_empty() { "press the keys now (several keys make a chord)".to_string() } else { typed.clone() });
+            });
+            for &i in &conflicts {
+                let b = &map.bindings[i];
+                let what = self.label_of(&b.command).unwrap_or_else(|| super::keys::humanize(&b.command));
+                ui.label(RichText::new(format!("{} clashes with {what} ({}). Set will unbind it.", cf_keymap::chord_text(&b.keys).replace(',', ", "), match b.context { Context::Any => "all editors", Context::Schematic => "Schematic", Context::Pcb => "PCB" })).color(Color32::from_rgb(0xE0, 0xA0, 0x40)));
+            }
+            ui.horizontal(|ui| {
+                set = ui.add_enabled(!cap.strokes.is_empty(), egui::Button::new("Set")).clicked();
+                if ui.add_enabled(!cap.strokes.is_empty(), egui::Button::new("Retype")).clicked() {
+                    cap.strokes.clear();
+                }
+                clear = ui.add_enabled(cap.index.is_some(), egui::Button::new("Remove this shortcut")).clicked();
+                cancel = ui.button("Cancel").clicked();
+                let _ = t;
+            });
+        });
+        if set || clear {
+            // Editing always lands in the User preset: the draft is a copy of the shown one.
+            p.keymap = Preset::User;
+            let (_, km) = self.prefs_ui.map.as_mut().expect("loaded");
+            let own = cap.index;
+            let drop: Vec<usize> = if set { conflicts.iter().copied().chain(own).collect() } else { own.into_iter().collect() };
+            let mut i = 0;
+            km.bindings.retain(|_| {
+                i += 1;
+                !drop.contains(&(i - 1))
+            });
+            if set {
+                km.bindings.push(Binding { keys: cap.strokes.clone(), command: cap.command.clone(), context: cap.ctx });
+            }
+            self.prefs_ui.map.as_mut().expect("loaded").0 = Preset::User;
+            self.prefs_ui.map_dirty = true;
+        } else if !cancel {
+            self.prefs_ui.cap = Some(cap);
         }
     }
 }

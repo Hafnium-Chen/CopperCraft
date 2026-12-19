@@ -90,6 +90,28 @@ impl fmt::Display for Stroke {
     }
 }
 
+/// Parse "P,W" or "Ctrl+,": a comma separates strokes except when it is the key itself
+/// (right after a "+", or a whole stroke on its own).
+pub fn parse_chord(text: &str) -> Result<Vec<Stroke>, Error> {
+    let chars: Vec<char> = text.chars().collect();
+    let (mut parts, mut cur) = (Vec::new(), String::new());
+    for (i, &c) in chars.iter().enumerate() {
+        let key_comma = c == ',' && (cur.ends_with('+') || (cur.is_empty() && chars.get(i + 1).is_none_or(|n| *n == ',')));
+        if c == ',' && !key_comma {
+            parts.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(c);
+        }
+    }
+    parts.push(cur);
+    parts.iter().map(|p| p.parse()).collect()
+}
+
+/// A chord as text, strokes joined by commas ("P,W", "Ctrl+Shift+L").
+pub fn chord_text(keys: &[Stroke]) -> String {
+    keys.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(",")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Binding {
     pub keys: Vec<Stroke>,
@@ -116,14 +138,56 @@ struct RawBind {
     context: Context,
 }
 
+impl Context {
+    pub fn name(self) -> &'static str {
+        match self {
+            Context::Any => "any",
+            Context::Schematic => "schematic",
+            Context::Pcb => "pcb",
+        }
+    }
+
+    /// Two contexts are live at the same time when they are equal or either one is `Any`.
+    pub fn overlaps(self, other: Context) -> bool {
+        self == other || self == Context::Any || other == Context::Any
+    }
+}
+
 impl Keymap {
+    /// The keymap as TOML text that `from_toml` reads back to an equal keymap.
+    pub fn to_toml(&self) -> String {
+        let mut out = String::new();
+        for b in &self.bindings {
+            // Stroke text never needs escaping except the quote and backslash keys.
+            let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+            out.push_str(&format!("[[bind]]\nkeys = \"{}\"\ncommand = \"{}\"\n", esc(&chord_text(&b.keys)), esc(&b.command)));
+            if b.context != Context::Any {
+                out.push_str(&format!("context = \"{}\"\n", b.context.name()));
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Bindings that would clash with `keys` in `ctx`: the same chord, or one chord a prefix of the
+    /// other (the shorter one would fire before the longer could be typed). `skip` is an index to ignore.
+    pub fn conflicts(&self, keys: &[Stroke], ctx: Context, skip: Option<usize>) -> Vec<usize> {
+        let mut out = Vec::new();
+        for (i, b) in self.bindings.iter().enumerate() {
+            if Some(i) != skip && b.context.overlaps(ctx) && (b.keys.starts_with(keys) || keys.starts_with(&b.keys)) {
+                out.push(i);
+            }
+        }
+        out
+    }
+
     pub fn from_toml(src: &str) -> Result<Keymap, Error> {
         let raw: RawFile = toml::from_str(src).map_err(|e| Error::Toml(e.to_string()))?;
         let bindings = raw
             .bind
             .into_iter()
             .map(|b| {
-                let keys = b.keys.split(',').map(str::parse).collect::<Result<Vec<Stroke>, _>>()?;
+                let keys = parse_chord(&b.keys)?;
                 if keys.is_empty() {
                     return Err(Error::EmptyChord);
                 }
@@ -260,6 +324,28 @@ mod tests {
         assert_eq!(cs.press(&km, s("Z"), Context::Pcb), Outcome::NoMatch);
         assert!(!cs.is_pending());
         assert_eq!(cs.press(&km, s("B"), Context::Pcb), Outcome::NoMatch);
+    }
+
+    #[test]
+    fn toml_round_trip_keeps_every_binding() {
+        for src in [ALTIUM, include_str!("../../../apps/coppercraft/keymap/kicad.toml")] {
+            let km = Keymap::from_toml(src).unwrap();
+            let again = Keymap::from_toml(&km.to_toml()).unwrap();
+            assert_eq!(km.bindings, again.bindings);
+        }
+        let odd = Keymap::from_toml("[[bind]]\nkeys = \"Ctrl+,\"\ncommand = \"a\"\n[[bind]]\nkeys = \"\\\\\"\ncommand = \"b\"\n[[bind]]\nkeys = \"Ctrl++\"\ncommand = \"c\"\ncontext = \"pcb\"").unwrap();
+        assert_eq!(Keymap::from_toml(&odd.to_toml()).unwrap().bindings, odd.bindings);
+    }
+
+    #[test]
+    fn conflicts_see_same_chords_prefixes_and_overlapping_contexts() {
+        let km = Keymap::from_toml("[[bind]]\nkeys=\"P,W\"\ncommand=\"a\"\ncontext=\"schematic\"\n[[bind]]\nkeys=\"Q\"\ncommand=\"b\"\n[[bind]]\nkeys=\"Z\"\ncommand=\"c\"\ncontext=\"pcb\"").unwrap();
+        assert_eq!(km.conflicts(&[s("P"), s("W")], Context::Schematic, None), vec![0]);
+        assert_eq!(km.conflicts(&[s("P")], Context::Schematic, None), vec![0]);
+        assert!(km.conflicts(&[s("P")], Context::Pcb, None).is_empty());
+        assert_eq!(km.conflicts(&[s("Q")], Context::Pcb, None), vec![1]);
+        assert!(km.conflicts(&[s("Q")], Context::Pcb, Some(1)).is_empty());
+        assert!(km.conflicts(&[s("Z")], Context::Schematic, None).is_empty());
     }
 
     #[test]
