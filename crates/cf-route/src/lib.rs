@@ -80,6 +80,9 @@ pub struct Options {
     pub via: Option<(Coord, Coord)>,
     /// Corner arc radius in `arc45` mode; default four track widths.
     pub arc_radius: Option<Coord>,
+    /// Keep every fixed point (click or waypoint) as a corner when glossing on commit; by default
+    /// commit may cut corners across them.
+    pub keep_points: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -247,6 +250,8 @@ pub struct InteractiveRoute {
     moved: Pushed,
     head: Head,
     flip: bool,
+    /// Where each fix ended (kept by gloss with `keep_points`).
+    points: HashSet<Point>,
     /// Free tracks by (layer, end point), and free vias by position, for finding lines.
     ends: HashMap<(Layer, Point), Vec<usize>>,
     vias_at: HashMap<Point, Vec<usize>>,
@@ -323,12 +328,17 @@ impl InteractiveRoute {
                 _ => {}
             }
         }
-        Ok(InteractiveRoute { board: board.clone(), ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], moved: Pushed::default(), head, flip: false, ends, vias_at })
+        Ok(InteractiveRoute { board: board.clone(), ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], moved: Pushed::default(), head, flip: false, points: HashSet::new(), ends, vias_at })
     }
 
     pub fn net(&self) -> Option<NetId> {
         self.net
     }
+    /// Via (diameter, hole) a layer change drops.
+    pub fn via(&self) -> (Coord, Coord) {
+        self.via
+    }
+
     pub fn width(&self) -> Coord {
         self.width
     }
@@ -372,6 +382,7 @@ impl InteractiveRoute {
         self.fixed.extend(head.pieces.iter().map(|p| (self.layer, *p)));
         self.moved.extend(head.moved);
         self.anchor = head.end;
+        self.points.insert(head.end);
         self.head = Head { end: head.end, reached: true, ..Default::default() };
     }
 
@@ -573,7 +584,23 @@ impl InteractiveRoute {
             let f = Field::new(&ix, l, self.width_on(l), &self.infos[l], self.net, &none, &[]);
             // Only gloss a run that is clear as it stands (a stop or ignore head may not be).
             let ok = pts.windows(2).all(|w| f.clear(w[0], w[1]));
-            let pts = if ok { search::gloss(&f, &search::dedup(pts), self.opts.corner) } else { pts };
+            let pts = if !ok {
+                pts
+            } else if self.opts.keep_points {
+                // Gloss between the kept points only.
+                let pts = search::dedup(pts);
+                let mut out = vec![pts[0]];
+                let mut from = 0;
+                for k in 1..pts.len() {
+                    if k + 1 == pts.len() || self.points.contains(&pts[k]) {
+                        out.extend(search::gloss(&f, &pts[from..=k], self.opts.corner).into_iter().skip(1));
+                        from = k;
+                    }
+                }
+                out
+            } else {
+                search::gloss(&f, &search::dedup(pts), self.opts.corner)
+            };
             out.extend(pts.windows(2).map(|w| (l, Piece::Line(w[0], w[1]))));
             i = j;
         }

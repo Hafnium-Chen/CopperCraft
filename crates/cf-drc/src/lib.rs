@@ -247,10 +247,13 @@ impl Xf {
 }
 
 /// Run every check on a board, driven by its rules (see [`effective_rules`]). A rule with
-/// `DRCCHECK=FALSE` still guides routing but is not checked (an Altium design whose batch DRC
-/// leaves that rule kind out imports this way).
+/// `DRCCHECK=FALSE` still guides routing but is checked as if disabled (an Altium design whose
+/// batch DRC leaves that rule kind out imports this way).
 pub fn check(board: &Board) -> Vec<Violation> {
-    let rules: Vec<Rule> = effective_rules(board).into_iter().filter(|r| r.get("DRCCHECK") != Some("FALSE")).collect();
+    let mut rules = effective_rules(board);
+    for r in rules.iter_mut().filter(|r| r.get("DRCCHECK") == Some("FALSE")) {
+        r.set_enabled(false);
+    }
     check_rules(board, &rules)
 }
 

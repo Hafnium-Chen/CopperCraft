@@ -133,6 +133,7 @@ impl Shell {
             return false;
         }
         egui::Panel::top("doc_tabs").show(ui, |ui| self.doc_tabs(ui));
+        self.recovery(&ui.ctx().clone());
         let t = solidcraft_theme::Tokens::get();
         let mut act = None;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.file_background)).show(ui, |ui| {

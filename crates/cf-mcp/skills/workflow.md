@@ -46,14 +46,29 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    "footprint": "RES-0805", "layer": "bottom", "rotation": 90, "x": "13mm", "y": "10mm", "locked": true}`;
    only the fields you give change. A new designator is also given to the schematic part, and a new
    footprint keeps the nets of pads with the same name.
+   Change tracks, arcs, vias and free pads with `pcb.items.set {"items": [{"in": "board", "board": 0, "id": 40}],
+   "width": "0.5mm", "layer": "bottom", "diameter": "0.8mm", "hole": "0.4mm", "size": ["1mm", "1mm"], "net": "GND"}`
+   (`items` defaults to the selection; `"net": null` clears the net). Each field goes to the items it fits.
+   Find objects like one you have: `edit.find_similar {"item": {...}, "same": ["kind", "net", "width"]}` returns
+   and selects every match (keys: kind, net, layer, width, diameter, hole, size, footprint, comment, side on a
+   board; kind, lib_ref, value, footprint, text on a sheet), so `pcb.items.set` with no `items` then edits them all.
+   Read the parts list with `reports.bill_of_materials {"board": 0, "group": true}` and the placement file with
+   `reports.pick_place {"board": 0, "units": "mm"}`; both return `{columns, rows, warnings}` as data.
    A board that is not a rectangle: `pcb.outline.polygon {"board": 0, "points": [[0, 0], ["40mm", 0], ["40mm", "30mm"], [0, "30mm"]], "corner_radius": "2mm"}`.
    Mounting holes are board items, not parts: `pcb.place.hole {"board": 0, "at": ["3.5mm", "3.5mm"], "diameter": "3.2mm"}`
    (non-plated, in the NPTH drill file; `"plated": true, "net": "GND"` for a grounded one).
    Silkscreen text: `pcb.place.text {"board": 0, "at": [...], "text": "REV A", "height": "1mm"}` (`"layer": "bottom_silk"`
-   is mirrored and grows to the left of `at`; `"top"`/`"bottom"` put it in copper); `pcb.set_text {"board": 0, "id": .., "text": ..}`.
+   is mirrored so it reads from below, and `at` is still its lower left corner as seen from the top; `"top"`/`"bottom"` put it in copper); `pcb.set_text {"board": 0, "id": .., "text": ..}`.
    Move a designator off a pad or another label: `pcb.text.move {"board": 0, "designator": "J1", "at": ["11.5mm", "5mm"]}`.
+   Put a placed part on the bottom side (mirrored, pads on bottom copper, silk on the bottom overlay) with
+   `pcb.flip {"items": [{"in": "board", "board": 0, "id": 40}]}`; run it again to bring it back to the top.
    `pcb.place.fill` draws a copper rectangle; `pcb.place.keepout {"board": 0, "a": .., "b": ..}` marks an area copper must
-   stay out of (checked by design.check).
+   stay out of (pours flow around it; pcb.drc reports `keep_out` for anything else inside).
+   Every built-in footprint has a courtyard (pads and body plus 0.25 mm, on Mechanical 15, KiCad's CrtYd) and silk
+   that stops 0.2 mm short of its pads. Place connectors a cable plugs into (USB, barrel jack, RJ45, card edge) with the
+   front of the body on the outline: the HRO USB-C body front is 3.65 mm from its origin, away from its pads, so a
+   part at y = 3.65 mm, rotation 0 sits flush with a y = 0 edge; design.check warns (`edge_connectors`) when one is
+   more than 1 mm inside.
 9. **Route.** `pcb.route {"from": "J1.1", "to": "R1.1"}` routes pad to pad on one layer with 45 degree corners,
    going around other copper at the clearance rules, through any `through` points. `width` defaults to the Width
    rule's preferred width (give `"width": "0.4mm"` for power). `"mode": "shove"` pushes other nets' tracks and vias
@@ -63,12 +78,20 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    it goes to each point or pad in turn, and `"via"` drops a via and carries on one layer down (`"via:top"` for a
    given layer). `mode` is walkaround, shove, stop or ignore; `corner` is "45", "90", "arc45" or "any";
    `"partial": true` keeps the route up to where it got stuck (see `reached` and `blocked`). Every committed route
-   leaves no clearance violations, and corners that are not needed are removed.
+   leaves no clearance violations, and corners that are not needed are removed (your `through` and `to_points`
+   corners are kept). Keepouts and board cutouts are obstacles; pours are not: a route cuts through a pour and
+   the pours it crosses repour around it (listed in `repoured`).
+   Fan out an IC's ground pads to a plane or the other side with `pcb.fanout {"net": "GND", "component": "U1"}`:
+   a short stub and a via per SMD pad on the net, straight out from the part (`layer` picks where the via leads,
+   `gap` the pad-to-via spacing). Pads with no room come back in `skipped` with the reason.
    A track or via on the wrong net (or on none) moves with `pcb.set_net {"board": 0, "items": [{"in": "board", "board": 0, "id": 12}], "net": "GND"}`
    (`"net": null` for no net); footprint pads take their nets from the schematic instead.
    **Ground pour (optional).** `pcb.pour.add {"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]}`
    fills at once (thermal spokes to GND pads); after moving copper run `pcb.pour.repour {"board": 0}` (pcb.drc lists `stale_pours`).
-10. **Check.** `pcb.drc {"board": 0}` must return `count: 0`. Look at `screenshot {"doc": "board:0"}` and
+10. **Check.** `pcb.drc {"board": 0}` must return `count: 0`. Besides clearance and widths it reports
+    `component_clearance` (courtyards of two parts on the same side overlap; ComponentClearance rule, default gap 0),
+    `silk_to_solder_mask` (silkscreen on a pad's mask opening; SilkToSolderMaskClearance rule) and `keep_out`.
+    `export.gerbers` also clears silk off exposed copper the way a fab would and lists each spot in `warnings`. Look at `screenshot {"doc": "board:0"}` and
     `screenshot {"doc": "sheet:0"}`. Fix and re-run until clean. Before ordering run `design.check {"board": 0}`:
     `ready: true` means outline, ERC, DRC, routing, MPNs, annotation, schematic sync, placement and keepouts all pass;
     each failing check carries a `fix`. `examples/usb_led_board.json` is a complete USB-C, LDO, LED and button board
@@ -87,6 +110,10 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     `vcs.log`, `vcs.tag {"name": "sent-to-fab"}` and `vcs.discard` (back to the last revision) do the rest.
     Branches merge object by object: `coppercraft-cli merge-driver` is registered for .ccprj/.ccsch/.ccpcb, so
     edits to different objects merge cleanly and only the same object changed twice conflicts.
+    `project.save_as {"path": "copy/Copy.ccprj"}` copies the whole project folder (notes, datasheets, everything but
+    git history and outputs) and starts a fresh repository there; the session then works on the copy.
+    Undo is per step: `edit.history {}` lists the undo and redo titles, and `edit.undo {"steps": 3}` or
+    `edit.redo {"steps": 1}` move several at once (results list the titles undone or redone).
 13. **Recover after a crash.** The app autosaves to `.coppercraft/autosave/` (ignored by git). When `project.open`
     returns a `recovery` entry, `project.recover {}` restores the unsaved work, or `project.recover {"discard": true}`
     throws it away.

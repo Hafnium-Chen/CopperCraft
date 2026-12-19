@@ -3,7 +3,7 @@
 //! Every change is an engine command.
 
 use super::Shell;
-use super::tools::{BOARD_GRID, Click, Tool, len, snap, tidy, xy};
+use super::tools::{Click, Tool, len, snap, tidy, xy};
 use crate::view;
 use cf_engine::Sel;
 use cf_model::geom::Point;
@@ -49,7 +49,7 @@ impl Shell {
 
     /// Where a board tool puts a point: shapes and pours on the grid, the rest as other tools.
     pub(super) fn board_tool_point(&self, raw: Point) -> Option<Point> {
-        matches!(self.tool, Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole).then(|| snap(raw, BOARD_GRID))
+        matches!(self.tool, Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole).then(|| snap(raw, super::prefs::board_grid()))
     }
 
     /// A click with a board tool. False when the tool is not one of these.
@@ -221,6 +221,18 @@ impl Shell {
     /// Keys that act on what is being placed, dragged or routed, before their usual meaning.
     pub(super) fn tool_key(&mut self, command: &str) -> bool {
         let board = self.board_index();
+        if let Some(which) = command.strip_prefix("view.switch_layer.").filter(|_| board.is_some() && !self.layers.is_empty()) {
+            let (n, at) = (self.layers.len(), self.active_layer);
+            let to = match which {
+                "next_layer" => Some((at + 1) % n),
+                "previous_layer" | "previous_signal_layer" => Some((at + n - 1) % n),
+                _ => self.layers.iter().position(|l| l.name.to_lowercase().replace(' ', "_") == which),
+            };
+            if let Some(i) = to {
+                self.active_layer = i;
+            }
+            return to.is_some();
+        }
         match (command, &mut self.tool) {
             ("edit.rotate", Tool::Text) => self.opts.text_rotation = (self.opts.text_rotation + 90.0) % 360.0,
             ("pcb.layer.flip", Tool::PlacePart { .. }) if board.is_some() => self.opts.bottom = !self.opts.bottom,

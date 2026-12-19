@@ -27,13 +27,65 @@ pub struct World {
     pub rules: Vec<Rule>,
     /// Board outline and cutouts as segments.
     pub edges: Vec<(Point, Point)>,
+    /// Keepout regions and board cutout regions: no copper inside.
+    pub keepouts: Vec<KeepOut>,
+}
+
+/// An area copper must stay out of.
+#[derive(Debug, Clone)]
+pub struct KeepOut {
+    /// Copper layer positions it applies to.
+    pub layers: Vec<usize>,
+    pub shape: Shape,
+    pub key: ItemRef,
+    /// A board cutout region: keep the board edge clearance from it, not just out of it.
+    pub cutout: bool,
+}
+
+fn keepouts(board: &Board, layers: &[Layer]) -> Vec<KeepOut> {
+    let n = layers.len();
+    let mut out = vec![];
+    let mut add = |item: &Item, comp: Option<&Component>| {
+        let pcb::Kind::Region { layer, polygon, kind } = &item.kind else { return };
+        let cutout = match kind {
+            RegionKind::KeepOut => false,
+            RegionKind::BoardCutout => true,
+            _ => return,
+        };
+        let flip = comp.is_some_and(|c| c.bottom());
+        let on: Vec<usize> = match layer {
+            _ if cutout => (0..n).collect(),
+            Layer::KeepOut | Layer::MultiLayer => (0..n).collect(),
+            Layer::Copper(i) => {
+                let i = (*i as usize).min(n.saturating_sub(1));
+                vec![if flip { n - 1 - i } else { i }]
+            }
+            l => layers.iter().position(|x| x == l).into_iter().collect(),
+        };
+        if on.is_empty() || polygon.outline.len() < 3 {
+            return;
+        }
+        let ring: Vec<Point> = polygon.outline.iter().map(|p| comp.map_or(*p, |c| c.placement.apply(*p))).collect();
+        let key = comp.map_or(ItemRef::Item(item.id), |c| ItemRef::Part { designator: c.designator.clone(), id: item.id });
+        out.push(KeepOut { layers: on, shape: Shape::polygon(vec![ring]), key, cutout });
+    };
+    for item in &board.items {
+        add(item, None);
+    }
+    for c in &board.components {
+        for item in &c.footprint.items {
+            add(item, Some(c));
+        }
+    }
+    out
 }
 
 impl World {
     pub fn new(board: &Board) -> World {
         let cx = Ctx::flatten(board, &[]);
         let objs = cx.objs.into_iter().map(|o| Copper { layer: o.layer, net: o.net, key: o.key, is_pad: o.is_pad, info: o.info, shape: o.geo }).collect();
-        World { layers: cx.layers, objs, infos: cx.infos, rules: effective_rules(board), edges: edge_segs(board) }
+        let keepouts = keepouts(board, &cx.layers);
+        World { layers: cx.layers, objs, infos: cx.infos, rules: effective_rules(board), edges: edge_segs(board), keepouts }
     }
 
     /// Position of a copper layer in the stack (top is 0).

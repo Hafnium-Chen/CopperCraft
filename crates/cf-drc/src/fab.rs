@@ -10,8 +10,19 @@ const MASK_EXPANSION: Coord = 50_000;
 impl Ctx<'_> {
     pub(crate) fn fab(&mut self, board: &Board) {
         self.keepouts(board);
-        self.courtyards(board);
-        self.silk_to_mask(board);
+        if !self.switched_off(&RuleKind::ComponentClearance) {
+            self.courtyards(board);
+        }
+        if !self.switched_off(&RuleKind::SilkToSolderMaskClearance) {
+            self.silk_to_mask(board);
+        }
+    }
+
+    /// The board has rules of `kind` but all are disabled: the designer turned the check off,
+    /// so its default must not run either.
+    fn switched_off(&self, kind: &RuleKind) -> bool {
+        let mut of = self.rules.iter().filter(|r| r.kind() == *kind).peekable();
+        of.peek().is_some() && of.all(|r| !r.enabled())
     }
 
     /// Copper of any kind inside a keepout region of its layer (or of the all-layer KeepOut layer).
@@ -97,11 +108,11 @@ impl Ctx<'_> {
         }
     }
 
-    /// Silkscreen strokes closer to a solder mask opening than SilkToSolderMaskClearance (default
-    /// 0: touching or overlapping). Fabs clip such silk, so the marking is lost.
+    /// Silkscreen strokes closer to a solder mask opening than SilkToSolderMaskClearance's
+    /// MINSILKSCREENTOMASKGAP (0, touching, when no rule applies). Fabs clip such silk, so the marking is lost.
     fn silk_to_mask(&mut self, board: &Board) {
         let expansion = cf_model::rules::board_wide(&board.rules, &RuleKind::SolderMaskExpansion).and_then(|r| r.length("EXPANSION")).map_or(MASK_EXPANSION, |l| l.0);
-        let mut openings: [Vec<(Geo, ItemRef)>; 2] = [vec![], vec![]];
+        let mut openings: [Vec<(Geo, ItemRef, Info)>; 2] = [vec![], vec![]];
         let mut silk: [Vec<(Geo, ItemRef, Info)>; 2] = [vec![], vec![]];
         let n = self.n();
         let mut visit = |cx: &Self, item: &Item, xf: Xf, comp: Option<&Component>| {
@@ -123,8 +134,9 @@ impl Ctx<'_> {
                     };
                     let size = p.size + pt(2 * expansion, 2 * expansion);
                     if let Some(g) = pad_geo(xf.p(p.at), xf.angle(p.angle), p.shape, size) {
+                        let info = cx.info(item, xf, comp);
                         for s in sides {
-                            openings[s].push((g.clone(), key.clone()));
+                            openings[s].push((g.clone(), key.clone(), info.clone()));
                         }
                     }
                 }
@@ -155,9 +167,10 @@ impl Ctx<'_> {
         let mut seen: HashSet<(ItemRef, ItemRef)> = HashSet::new();
         for s in 0..2 {
             for (g, key, info) in &silk[s] {
-                let rule = applicable(self.rules, &RuleKind::SilkToSolderMaskClearance, info, None);
-                let gap = rule.and_then(|r| r.length("GAP")).map_or(0, |l| l.0);
-                for (o, pad) in &openings[s] {
+                for (o, pad, pad_info) in &openings[s] {
+                    // Altium's default rule scopes the pad first (IsPad) and the silk second.
+                    let rule = applicable(self.rules, &RuleKind::SilkToSolderMaskClearance, pad_info, Some(info));
+                    let gap = rule.and_then(|r| r.length("MINSILKSCREENTOMASKGAP")).map_or(0, |l| l.0);
                     if !g.bbox.inflate(gap).intersects(&o.bbox) {
                         continue;
                     }
@@ -166,7 +179,8 @@ impl Ctx<'_> {
                         continue;
                     }
                     let name = rule.map_or_else(|| format!("SilkToSolderMaskClearance {}", mm_str(gap)), |r| label(r, &mm_str(gap)));
-                    let message = format!("{name}: silkscreen {key} runs onto the mask opening of {pad}; fabs clip it, so move the silk off the pad");
+                    let what = if d <= 0.0 { "runs onto".to_string() } else { format!("is {:.3} mm from", to_mm(d.round() as Coord)) };
+                    let message = format!("{name}: silkscreen {key} {what} the mask opening of {pad}; fabs clip it, so move the silk away from the pad");
                     self.out.push(Violation { kind: Kind::SilkToSolderMask, message, at, items: vec![key.clone(), pad.clone()] });
                 }
             }
@@ -244,8 +258,7 @@ mod tests {
             let s = square(c, mm(1.0));
             (0..4).map(|i| Item { id: Id(9), origin: None, net: None, kind: pcb::Kind::Track { layer: Layer::COURTYARD, a: s[i], b: s[(i + 1) % 4], width: 50_000 } }).collect()
         };
-        let mut b = Board::default();
-        b.components = vec![part("U1", pt(0, 0), yard(pt(0, 0))), part("U2", pt(mm(1.5), 0), yard(pt(0, 0)))];
+        let mut b = Board { components: vec![part("U1", pt(0, 0), yard(pt(0, 0))), part("U2", pt(mm(1.5), 0), yard(pt(0, 0)))], ..Default::default() };
         assert_eq!(kinds(&b), vec![Kind::ComponentClearance]);
         b.components[1].placement.at = pt(mm(2.0), 0);
         assert!(kinds(&b).is_empty());
@@ -260,6 +273,16 @@ mod tests {
         let mut b = Board::default();
         b.components.push(part("R1", pt(0, 0), vec![pad("1", pt(0, 0)), silk(mm(0.6))]));
         assert_eq!(kinds(&b), vec![Kind::SilkToSolderMask]);
+        // A disabled rule of the kind turns the check off, and so does DRCCHECK=FALSE.
+        let mut r = Rule::new(RuleKind::SilkToSolderMaskClearance, "Silk", 1);
+        r.set_enabled(false);
+        b.rules.push(r);
+        assert!(kinds(&b).is_empty());
+        b.rules[0].set_enabled(true);
+        assert_eq!(kinds(&b), vec![Kind::SilkToSolderMask]);
+        b.rules[0].set("DRCCHECK", "FALSE");
+        assert!(kinds(&b).is_empty());
+        b.rules.clear();
         b.components[0].footprint.items[1] = silk(mm(0.7));
         assert!(kinds(&b).is_empty());
     }

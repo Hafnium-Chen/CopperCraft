@@ -323,13 +323,18 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
             checks.push(check("empty", false, vec![json!("the board has no components")], "pcb.update_from_schematic {}"));
         }
 
+        // Against the fab picked with pcb.fab.preset, if any.
+        let fab = super::fab::capability(b);
+        if let Some((_, fails)) = &fab {
+            checks.push(check("fab", true, fails.clone(), "fix each item, or pick another fab with pcb.fab.preset"));
+        }
         let ready = checks.iter().all(|c| c.ok || !c.blocking);
         let failing: Vec<&str> = checks.iter().filter(|c| !c.ok && c.blocking).map(|c| c.name).collect();
         let size = if b.outline.is_empty() { Value::Null } else {
             let r: cf_model::geom::Rect = b.outline.iter().flat_map(|e| match e { pcb::Edge::Line { a, b } => vec![*a, *b], pcb::Edge::Arc { arc } => { let r = arc.bbox(); vec![r.min, r.max] } }).collect();
             json!({"width_mm": to_mm(r.width()), "height_mm": to_mm(r.height())})
         };
-        Ok(json!({"ready": ready, "failing": failing, "board": {"name": b.name, "size": size, "components": b.components.len(), "copper_layers": b.stack.copper_count()}, "checks": checks}))
+        Ok(json!({"ready": ready, "failing": failing, "board": {"name": b.name, "size": size, "components": b.components.len(), "copper_layers": b.stack.copper_count()}, "fab": fab.map(|(v, _)| v), "checks": checks}))
     });
 
 #[cfg(test)]
@@ -395,6 +400,7 @@ mod tests {
         s.run_script(&serde_json::Value::Array(steps)).unwrap();
         let r = s.run("design.check", json!({"board": 0})).unwrap();
         assert_eq!(r["ready"], true, "{r:#}");
+        assert_eq!(r["fab"], "manufacturable at JLCPCB (JLCPCB 2-layer, standard)", "{r:#}");
         let dir = std::env::temp_dir().join(format!("cf-usb-led-{}", std::process::id()));
         s.run("outjob.run", json!({"board": 0, "dir": dir.to_string_lossy()})).unwrap();
         let files: Vec<std::path::PathBuf> = walk(&dir);

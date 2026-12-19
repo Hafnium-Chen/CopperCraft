@@ -110,5 +110,6 @@
   {"command": "sch.erc", "params": {}},
   {"command": "design.check", "params": {"board": 0}},
   {"command": "pcb.stackup", "params": {"board": 0, "thickness": "1.6mm", "copper": "1oz", "finish": "HASL lead-free", "mask": "green", "silk": "white"}},
+  {"command": "pcb.fab.preset", "params": {"board": 0, "preset": "jlcpcb-2layer"}},
   {"command": "outjob.run", "params": {"board": 0, "dir": "Project Outputs"}}
 ]

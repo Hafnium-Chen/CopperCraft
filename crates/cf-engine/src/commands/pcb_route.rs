@@ -4,14 +4,14 @@ use super::board::{LayerArg, layer};
 use super::design::board_pad;
 use super::{Len, P, board_mut};
 use crate::{Command, Error, Result, Session, params};
-use cf_model::geom::Point;
+use cf_model::geom::{Coord, Point, mm as nm_of_mm, pt};
 use cf_model::{Id, pcb};
 use cf_route::{Corner, InteractiveRoute, ItemRef, Mode, Options, Proposal, Start};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&PCB_ROUTE, &PCB_ROUTE_INTERACTIVE]
+    vec![&PCB_ROUTE, &PCB_ROUTE_INTERACTIVE, &PCB_FANOUT]
 }
 
 /// A stop: a point, a pad (`"R1.2"`), or `"via"` / `"via:bottom"` to change layer.
@@ -40,13 +40,18 @@ fn layer_name(b: &pcb::Board, l: pcb::Layer) -> String {
 fn name_of(b: &pcb::Board, r: &ItemRef) -> String {
     match r {
         ItemRef::Pad { designator, pad } => format!("{designator}.{pad}"),
-        ItemRef::Part { designator, .. } => format!("{designator}'s copper"),
+        ItemRef::Part { designator, id } => {
+            let keepout = b.components.iter().filter(|c| &c.designator == designator).flat_map(|c| &c.footprint.items).any(|i| i.id == *id && matches!(i.kind, pcb::Kind::Region { kind: pcb::RegionKind::KeepOut, .. }));
+            format!("{designator}'s {}", if keepout { "keepout" } else { "copper" })
+        }
         ItemRef::Item(id) => match b.items.iter().find(|i| i.id == *id) {
             Some(i) => {
                 let kind = match &i.kind {
                     pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } => "track",
                     pcb::Kind::Via(_) => "via",
                     pcb::Kind::Pad(_) => "pad",
+                    pcb::Kind::Region { kind: pcb::RegionKind::KeepOut, .. } => "keepout",
+                    pcb::Kind::Region { kind: pcb::RegionKind::BoardCutout, .. } => "board cutout",
                     _ => "copper",
                 };
                 let net = i.net.and_then(|n| b.net_name(n)).map(|n| format!(" ({n})")).unwrap_or_default();
@@ -78,8 +83,27 @@ fn finish(s: &mut Session, board: usize, r: InteractiveRoute) -> Result<Value> {
     let ch = r.commit();
     let ids: Vec<Id> = (0..ch.ids_needed()).map(|_| s.project.new_id()).collect();
     let b = board_mut(s, board)?;
+    // Tracks cut through pours; out-of-date pours the route crosses repour around it.
+    let mut area = cf_model::geom::Rect::EMPTY;
+    let moved = ch.moved.iter().flat_map(|m| if let cf_route::Moved::Line { path, .. } = m { path.clone() } else { vec![] });
+    for p in ch.tracks.iter().flat_map(|t| [t.a, t.b]).chain(ch.vias.iter().map(|v| v.at)).chain(moved) {
+        area.add(p);
+    }
     let new = ch.apply(b, &mut ids.into_iter());
+    let mut repoured = vec![];
+    let stale = cf_pour::stale(b);
+    if !stale.is_empty() {
+        let set = cf_pour::Settings::from_board(b);
+        let crossed = |b: &pcb::Board, id: Id| b.items.iter().any(|i| i.id == id && matches!(&i.kind, pcb::Kind::Pour(p) if p.outline.iter().fold(cf_model::geom::Rect::EMPTY, |mut r, q| { r.add(*q); r }).intersects(&area.inflate(nm_of_mm(1.0)))));
+        for id in cf_pour::pour_ids(b) {
+            if stale.contains(&id) && crossed(b, id) {
+                cf_pour::repour(b, id, &set).map_err(|e| Error::Refused(format!("could not repour pour {} around the route: {e}", id.0)))?;
+                repoured.push(id.0);
+            }
+        }
+    }
     Ok(json!({
+        "repoured": repoured,
         "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(),
         "tracks": ch.tracks.len() + ch.arcs.len(),
         "vias": ch.vias.len(),
@@ -89,7 +113,7 @@ fn finish(s: &mut Session, board: usize, r: InteractiveRoute) -> Result<Value> {
 }
 
 fn options(mode: Option<Mode>, corner: Option<Corner>, width: Option<Len>) -> Options {
-    Options { mode: mode.unwrap_or_default(), corner: corner.unwrap_or_default(), width: width.map(|w| w.0), ..Default::default() }
+    Options { mode: mode.unwrap_or_default(), corner: corner.unwrap_or_default(), width: width.map(|w| w.0), keep_points: true, ..Default::default() }
 }
 
 /// Check a destination pad: same net as the route, and on the route's layer (or through).
@@ -194,3 +218,136 @@ cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Rou
         out["blocked"] = json!(blocked);
         Ok(out)
     });
+
+/// One SMD pad to fan out: its reference, world centre, outward direction (degrees) and the
+/// half-extent function's inputs (size, world angle).
+struct FanPad {
+    name: String,
+    at: Point,
+    out: Option<f64>,
+    size: Point,
+    angle: f64,
+}
+
+/// Half the pad's extent along direction `deg` (a rectangle's support distance).
+fn half_extent(p: &FanPad, deg: f64) -> f64 {
+    let a = (deg - p.angle).to_radians();
+    (a.cos().abs() * p.size.x as f64 + a.sin().abs() * p.size.y as f64) / 2.0
+}
+
+cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for example GND) with a short track and a via each, so the net can drop to a plane or the other side. Limit it to a `component` (\"U1\") or a list of `pads`; `layer` is where the via leads (default: the other side). Each stub goes straight out from the part, at 45 degree steps, and keeps the clearance rules; pads with no room are listed in `skipped`.", edits: true,
+    example: json!({"board": 0, "net": "GND", "component": "U1", "layer": "bottom"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, net: String, component: Option<String>, #[serde(default)] pads: Vec<String>, layer: Option<LayerArg>, gap: Option<Len>, width: Option<Len> }
+        let a: A = params("pcb.fanout", v)?;
+        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let net = b.net(&a.net).ok_or_else(|| Error::Refused(format!("no net {} on the board (pcb.update_from_schematic, or check the name)", a.net)))?;
+        if let Some(c) = &a.component
+            && !b.components.iter().any(|x| &x.designator == c)
+        {
+            return Err(Error::Refused(format!("no component {c} on the board (update the PCB first)")));
+        }
+        let mut list = vec![];
+        for c in &b.components {
+            if a.component.as_ref().is_some_and(|d| d != &c.designator) {
+                continue;
+            }
+            let centre = c.placement.at;
+            for it in &c.footprint.items {
+                let pcb::Kind::Pad(pad) = &it.kind else { continue };
+                let name = format!("{}.{}", c.designator, pad.name);
+                if pad.net.or(it.net) != Some(net) || pad.hole.is_some() || !matches!(pad.layer, pcb::Layer::Copper(_)) || (!a.pads.is_empty() && !a.pads.contains(&name)) {
+                    continue;
+                }
+                let at = c.placement.apply(pad.at);
+                let d = at - centre;
+                let angle = if c.bottom() { c.placement.rotation - pad.angle } else { c.placement.rotation + pad.angle };
+                let mut out = (d.x != 0 || d.y != 0).then(|| (d.y as f64).atan2(d.x as f64).to_degrees());
+                // A long pad (a row of an IC) fans out along its length, away from the part.
+                if let Some(o) = out
+                    && pad.size.x != pad.size.y
+                {
+                    let long = if pad.size.x > pad.size.y { angle } else { angle + 90.0 };
+                    let along = (o - long).to_radians().cos();
+                    out = Some(if along >= 0.0 { long } else { long + 180.0 });
+                }
+                list.push(FanPad { name, at, out, size: pad.size, angle });
+            }
+        }
+        for want in &a.pads {
+            if !list.iter().any(|p| &p.name == want) {
+                board_pad(b, want)?;
+                return Err(Error::Refused(format!("{want} is not an SMD pad on {}", a.net)));
+            }
+        }
+        if list.is_empty() {
+            let whose = a.component.as_deref().map_or("any component".to_string(), |c| c.to_string());
+            return Err(Error::Refused(format!("{whose} has no SMD pads on {} to fan out", a.net)));
+        }
+        let gap: Coord = a.gap.map_or(nm_of_mm(0.25), |g| g.0);
+        let mut work = b.clone();
+        let mut ids = vec![];
+        let mut fanned = vec![];
+        let mut skipped = vec![];
+        for p in &list {
+            // Already connected: a track of the net ends on the pad centre.
+            if work.items.iter().any(|i| i.net == Some(net) && matches!(i.kind, pcb::Kind::Track { a, b, .. } if a == p.at || b == p.at)) {
+                skipped.push(json!({"pad": p.name, "why": "already has a track"}));
+                continue;
+            }
+            let mut done = None;
+            let mut why = String::from("no room for a stub and via in any direction");
+            let base = p.out.map_or(0.0, |o| (o / 45.0).round() * 45.0);
+            'dirs: for k in [0.0, 45.0, -45.0, 90.0, -90.0, 135.0, -135.0, 180.0] {
+                let dir = base + k;
+                let u = (dir.to_radians().cos(), dir.to_radians().sin());
+                for extra in [0.0, 0.25, 0.5, 1.0] {
+                    let mut r = InteractiveRoute::start(&work, Start::Pad(p.name.clone()), None, Options { mode: Mode::Stop, width: a.width.map(|w| w.0), ..Default::default() }).map_err(Error::Refused)?;
+                    let reach = half_extent(p, dir) + gap as f64 + nm_of_mm(extra) as f64;
+                    // Diagonal steps land on whole nanometres at 45 degrees.
+                    let step = |x: f64| (x / 1000.0).round() as i64 * 1000;
+                    let len = reach + r.via().0 as f64 / 2.0;
+                    let to = if (dir / 45.0).round() as i64 % 2 != 0 {
+                        let k = step(len / std::f64::consts::SQRT_2);
+                        p.at + pt(k * u.0.signum() as i64, k * u.1.signum() as i64)
+                    } else {
+                        p.at + pt(step(len * u.0), step(len * u.1))
+                    };
+                    let prop = r.move_to(to);
+                    if !prop.reached || prop.tracks.len() != 1 {
+                        why = format!("blocked by {}", blocked(&work, &prop).join(", "));
+                        continue;
+                    }
+                    r.fix();
+                    let target = match &a.layer {
+                        Some(l) => layer(&work, l)?,
+                        None => {
+                            let last = pcb::Layer::Copper(work.stack.copper_count().max(2) as u8 - 1);
+                            if r.layer() == pcb::Layer::Copper(0) { last } else { pcb::Layer::Copper(0) }
+                        }
+                    };
+                    if let Err(e) = r.switch_to(target) {
+                        why = e;
+                        continue;
+                    }
+                    done = Some(r.commit());
+                    break 'dirs;
+                }
+            }
+            match done {
+                Some(ch) => {
+                    let new: Vec<Id> = (0..ch.ids_needed()).map(|_| s.project.new_id()).collect();
+                    ids.extend(ch.apply(&mut work, &mut new.into_iter()).into_iter().map(|i| i.0));
+                    fanned.push(p.name.clone());
+                }
+                None => skipped.push(json!({"pad": p.name, "why": why})),
+            }
+        }
+        if fanned.is_empty() {
+            return Err(Error::Refused(format!("no pad on {} could be fanned out: {}. Move the part, or route these pads by hand", a.net, skipped.iter().map(|x| format!("{} ({})", x["pad"].as_str().unwrap_or(""), x["why"].as_str().unwrap_or(""))).collect::<Vec<_>>().join(", "))));
+        }
+        *board_mut(s, a.board)? = work;
+        Ok(json!({"ids": ids, "fanned": fanned, "skipped": skipped}))
+    });
+

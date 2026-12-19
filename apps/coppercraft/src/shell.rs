@@ -20,6 +20,7 @@ mod checks;
 mod eco;
 mod home;
 mod new_project;
+mod prefs;
 mod tools;
 
 use crate::view;
@@ -141,6 +142,8 @@ pub struct Shell {
     /// The Home page tab (shell/home.rs) and File > New > Project (shell/new_project.rs).
     home: home::State,
     np: new_project::Dialog,
+    /// Tools > Preferences (shell/prefs.rs).
+    prefs_ui: prefs::Dialog,
 }
 
 impl Shell {
@@ -159,7 +162,7 @@ impl Shell {
             messages: vec!["Coppercraft started".into()],
             layers: default_layers(),
             active_layer: 0,
-            units_mm: true,
+            units_mm: prefs::get().units_mm,
             cursor_mils: None,
             keys,
             dev: dev::Dev::from_env(),
@@ -187,6 +190,7 @@ impl Shell {
             fm: Default::default(),
             home: home::State::new(home::at_start(open.is_some())),
             np: Default::default(),
+            prefs_ui: Default::default(),
         };
         match open {
             Some(path) => shell.open(&path),
@@ -294,7 +298,7 @@ impl Shell {
         if self.tool_key(command) || self.clip_command(command) {
             return;
         }
-        if self.sch_tool_command(command) {
+        if self.sch_tool_command(command) || self.pn_command(command) {
             return;
         }
         if self.tool_command(command) {
@@ -316,6 +320,7 @@ impl Shell {
             "app.new.schematic" => return self.add_document(DocKind::Schematic),
             "app.new.pcb" => return self.add_document(DocKind::Pcb),
             "app.home" => return self.home_show(),
+            "app.preferences" => return self.prefs_show(),
             "help.about" => return crate::splash::request_about(),
             "app.open" | "app.open_project" => {
                 if let Some(path) = rfd::FileDialog::new().add_filter("Coppercraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("Command script", &["json"]).pick_file() {
@@ -432,7 +437,7 @@ impl Shell {
             ui.label(if self.units_mm { "mm" } else { "mils" });
             ui.end_row();
             ui.label("Snap Grid");
-            ui.label(if doc.kind == DocKind::Schematic { "100mil" } else { "0.25mm" });
+            ui.label(prefs::grid_label(if doc.kind == DocKind::Schematic { prefs::sheet_grid() } else { prefs::board_grid() }));
             ui.end_row();
             if doc.kind == DocKind::Pcb {
                 ui.label("Current Layer");
@@ -441,7 +446,7 @@ impl Shell {
             }
         });
         ui.add_space(8.0);
-        if !self.sch_tool_props(ui) {
+        if !self.sch_tool_props(ui) && !self.pn_object_props(ui) {
             self.pn_component_props(ui);
             self.tool_properties(ui);
         }
@@ -503,9 +508,9 @@ impl Shell {
                 None => ui.monospace("X:- Y:-"),
             };
             ui.separator();
-            ui.monospace(if self.kind() == DocKind::Schematic { "Grid:100mil" } else { "Grid:0.25mm" });
+            ui.monospace(format!("Grid:{}", prefs::grid_label(if self.kind() == DocKind::Schematic { prefs::sheet_grid() } else { prefs::board_grid() })));
             ui.separator();
-            ui.monospace(self.tool.name());
+            ui.monospace(self.sch_tool_name().unwrap_or(self.tool.name()));
             if self.kind() == DocKind::Pcb
                 && let Some((_, rats)) = &self.rats
             {
@@ -794,6 +799,7 @@ impl eframe::App for Shell {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.new_project_dialog(&ctx);
+        self.prefs_dialog(&ctx);
         if self.home_page(ui) {
             return;
         }
@@ -810,8 +816,15 @@ impl eframe::App for Shell {
         if self.kind() == DocKind::Pcb {
             egui::Panel::bottom("layer_tabs").show(ui, |ui| self.layer_tabs(ui));
         }
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.canvas(ui));
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+            let t = std::time::Instant::now();
+            self.canvas(ui);
+            if let Some(f) = self.dev.fps.as_mut().filter(|_| self.dev.frame > 5) {
+                f.canvas.push(t.elapsed().as_secs_f32() * 1000.0);
+            }
+        });
         self.rules_editor(&ctx);
+        self.pn_similar_window(&ctx);
         self.part_wizard(&ctx);
         self.eco_window(&ctx);
         self.file_menu_ui(&ctx);

@@ -77,6 +77,8 @@ fn cell(l: &[&Line], column: &str) -> String {
         "footprint" => first.footprint.clone(),
         "quantity" | "qty" => l.len().to_string(),
         "description" => first.description.clone(),
+        // JLCPCB's assembly BOM column; read from an `LCSC` (or `LCSC Part #`) parameter.
+        "lcsc part #" | "lcsc part" | "lcsc" | "jlcpcb part #" => if p("LCSC").is_empty() { p("LCSC Part #") } else { p("LCSC") },
         _ => p(column),
     }
 }
@@ -85,6 +87,13 @@ pub(crate) fn bom(project: &Project, board: &Board, variant: Option<&str>, s: &B
     if s.format == BomFormat::Xlsx {
         return Err(Error::Soon("bom (xlsx)".into()));
     }
+    let (columns, rows) = bom_table(project, board, variant, s, warnings);
+    Ok(std::iter::once(columns).chain(rows).map(|r| csv_line(&r)).collect())
+}
+
+/// The bill of materials as a table: the settings' columns, then one row per line (grouped by value
+/// and footprint when `s.group`). Problems such as missing MPNs go to `warnings`.
+pub fn bom_table(project: &Project, board: &Board, variant: Option<&str>, s: &BomSettings, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Vec<String>>) {
     let all = lines(project, board, variant, warnings);
     let mut groups: Vec<Vec<&Line>> = vec![];
     if s.group {
@@ -101,7 +110,8 @@ pub(crate) fn bom(project: &Project, board: &Board, variant: Option<&str>, s: &B
     } else {
         groups = all.iter().map(|l| vec![l]).collect();
     }
-    let mut out = csv_line(&s.columns);
+    let mut rows = vec![];
+    let mut no_lcsc = vec![];
     for g in &groups {
         let mpns: std::collections::BTreeSet<&str> = g.iter().map(|l| param(&l.params, "MPN").unwrap_or("")).collect();
         if g.iter().any(|l| param(&l.params, "MPN").unwrap_or("").is_empty()) {
@@ -111,24 +121,38 @@ pub(crate) fn bom(project: &Project, board: &Board, variant: Option<&str>, s: &B
         if mpns.len() > 1 && !mpns.contains("") || mpns.len() > 2 {
             warnings.push(format!("{} share a value and footprint but have different MPNs", cell(g, "Designator")));
         }
-        out.push_str(&csv_line(&s.columns.iter().map(|c| cell(g, c)).collect::<Vec<_>>()));
+        if s.columns.iter().any(|c| c.to_ascii_lowercase().starts_with("lcsc")) && cell(g, "LCSC").is_empty() {
+            no_lcsc.push(cell(g, "Designator"));
+        }
+        rows.push(s.columns.iter().map(|c| cell(g, c)).collect());
     }
-    Ok(out)
+    if !no_lcsc.is_empty() {
+        warnings.push(format!("no LCSC part number (JLCPCB will match by Comment and Footprint, or set an LCSC parameter): {}", no_lcsc.join("; ")));
+    }
+    (s.columns.clone(), rows)
 }
 
 pub(crate) fn pnp(project: &Project, board: &Board, variant: Option<&str>, s: &PnpSettings, warnings: &mut Vec<String>) -> String {
+    let (columns, rows) = pnp_table(project, board, variant, s, warnings);
+    std::iter::once(columns).chain(rows).map(|r| csv_line(&r)).collect()
+}
+
+/// The pick-and-place (centroid) table: designator, value, package, centre X/Y in `s.units`,
+/// rotation and side, one row per fitted component.
+pub fn pnp_table(project: &Project, board: &Board, variant: Option<&str>, s: &PnpSettings, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Vec<String>>) {
     let all = lines(project, board, variant, warnings);
     let unit = |c| match s.units {
         Units::Mm => to_mm(c),
         Units::Mil => to_mil(c),
     };
     // Column names JLCPCB's and PCBWay's assembly upload recognise.
-    let mut out = csv_line(&["Designator", "Val", "Package", "Mid X", "Mid Y", "Rotation", "Layer"].map(String::from));
+    let columns = ["Designator", "Val", "Package", "Mid X", "Mid Y", "Rotation", "Layer"].map(String::from).to_vec();
+    let mut rows = vec![];
     for l in &all {
         let Some(c) = board.components.iter().find(|c| c.designator == l.designator) else { continue };
         let rot = c.placement.rotation.rem_euclid(360.0);
         let rot = if rot.abs() < 1e-9 { 0.0 } else { rot };
-        out.push_str(&csv_line(&[
+        rows.push(vec![
             l.designator.clone(),
             param(&l.params, "Value").unwrap_or("").to_string(),
             l.footprint.clone(),
@@ -136,9 +160,9 @@ pub(crate) fn pnp(project: &Project, board: &Board, variant: Option<&str>, s: &P
             format!("{:.4}", unit(c.placement.at.y)),
             format!("{rot:.2}"),
             if c.bottom() { "Bottom" } else { "Top" }.to_string(),
-        ]));
+        ]);
     }
-    out
+    (columns, rows)
 }
 
 pub(crate) fn netlist(project: &Project, _s: &NetlistSettings, warnings: &mut Vec<String>) -> String {

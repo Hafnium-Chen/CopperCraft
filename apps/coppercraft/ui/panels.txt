@@ -8,6 +8,7 @@ Storage Manager  view.panel.storage_manager  dock=bottom  editors=sch,pcb
 Explorer  view.panel.explorer  dock=left  editors=sch,pcb
 Differences  view.panel.differences  dock=bottom  editors=sch,pcb
 Output Jobs  view.panel.output_jobs  dock=bottom  editors=sch,pcb
+Bill of Materials  view.panel.bill_of_materials  dock=bottom  editors=sch,pcb
 Snippets  view.panel.snippets  dock=right  editors=sch,pcb
 To-Do  view.panel.todo  dock=bottom  editors=sch,pcb
 SCH Filter  view.panel.sch_filter  dock=left  editors=sch

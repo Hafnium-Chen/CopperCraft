@@ -129,3 +129,50 @@ fn pads_on_other_nets_are_refused() {
     let err = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": ["U1.1"]})).unwrap_err().to_string();
     assert!(err.contains("R1.1 is on A but U1.1 is on B"), "{err}");
 }
+
+/// An SOIC-8-like U1 at (15, 10): pads 0.6 x 1.5 mm, 1.27 mm pitch, rows at y = -/+2.7 mm.
+/// Pads 2, 4 and 7 are on B (index 1), the rest on A.
+fn soic(s: &mut Session) {
+    let cid = s.project.new_id();
+    let mut items = vec![];
+    for n in 1..=8u32 {
+        let (x, y) = if n <= 4 { (-1.905 + 1.27 * (n - 1) as f64, -2.7) } else { (1.905 - 1.27 * (n - 5) as f64, 2.7) };
+        let net = if [2, 4, 7].contains(&n) { 1 } else { 0 };
+        let pad = Pad { name: n.to_string(), at: p(x, y), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: p(0.6, 1.5), bottom: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) };
+        items.push(Item { id: s.project.new_id(), origin: None, net: Some(NetId(net)), kind: Kind::Pad(pad) });
+    }
+    let footprint = Footprint { name: "SOIC".into(), description: String::new(), items, bodies: vec![] };
+    s.project.boards[0].components.push(Component { id: cid, origin: None, designator: "U1".into(), placement: Placement { at: p(15.0, 10.0), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false });
+}
+
+#[test]
+fn fanout_drops_a_via_from_each_pad_of_the_net() {
+    let mut s = session();
+    soic(&mut s);
+    let r = s.run("pcb.fanout", json!({"net": "B", "component": "U1"})).unwrap();
+    assert_eq!(r["fanned"], json!(["U1.2", "U1.4", "U1.7"]), "{r}");
+    let b = &s.project.boards[0];
+    let vias: Vec<Point> = b.items.iter().filter_map(|i| if let Kind::Via(v) = &i.kind { Some(v.at) } else { None }).collect();
+    assert_eq!(vias.len(), 3);
+    // Bottom-row vias go down, top-row up, clear of the pads.
+    assert!(vias.iter().filter(|v| v.y <= p(0.0, 6.0).y).count() == 2 && vias.iter().filter(|v| v.y >= p(0.0, 14.0).y).count() == 1, "{vias:?}");
+    let v = cf_drc::check(b);
+    assert!(v.iter().all(|v| v.kind == cf_drc::Kind::Unrouted), "{:#?}", v.iter().map(|v| &v.message).collect::<Vec<_>>());
+    // Again: every pad already has its stub.
+    let err = s.run("pcb.fanout", json!({"net": "B", "component": "U1"})).unwrap_err().to_string();
+    assert!(err.contains("already has a track"), "{err}");
+    let err = s.run("pcb.fanout", json!({"net": "GND"})).unwrap_err().to_string();
+    assert!(err.contains("no net GND"), "{err}");
+}
+
+#[test]
+fn routes_cut_through_pours_and_avoid_keepouts() {
+    let mut s = session();
+    s.run("pcb.pour.add", json!({"net": "B", "layer": "top", "points": [["8mm", "6mm"], ["22mm", "6mm"], ["22mm", "14mm"], ["8mm", "14mm"]], "settings": {"remove_islands": false}})).unwrap();
+    s.run("pcb.place.keepout", json!({"a": ["14mm", "9mm"], "b": ["16mm", "11mm"]})).unwrap();
+    let r = s.run("pcb.route", json!({"from": "R1.1", "to": "R2.1"})).unwrap();
+    assert!(r["tracks"].as_u64().unwrap() >= 3, "goes round the keepout: {r}");
+    assert_eq!(r["repoured"].as_array().unwrap().len(), 1, "{r}");
+    assert!(cf_pour::stale(&s.project.boards[0]).is_empty());
+    assert_clean(&s);
+}

@@ -5,9 +5,11 @@
 //! `@x,y` moves the cursor only (for previews), `k:Esc` presses a key, `drag:x,y>x,y` drags with
 //! the select tool and `hold:x,y>x,y` stops before the release (to show the live drag), `c:x,y`
 //! Ctrl+clicks (net highlight), `view:x,y,zoom` centres the view (zoom in px per mil) and
-//! `cmd:<id>` runs a menu command by id, `part:<id>` picks a part as the Components panel does, `doc:N` switches tab, `eco:validate` and `eco:execute` press the change order's buttons. `COPPERCRAFT_WIZARD=params.json` opens Design > Make Part
+//! `cmd:<id>` runs a menu command by id, `part:<id>` picks a part as the Components panel does, `doc:N` switches tab, `save:<path>` saves the project there, `eco:validate`, `eco:execute` and `eco:close` press the change order's buttons. `COPPERCRAFT_WIZARD=params.json` opens Design > Make Part
 //! filled from library.create_part params (an array makes them in turn) and the click
-//! `wizard:create` presses Create. The control channel replaces this later.
+//! `wizard:create` presses Create. `COPPERCRAFT_FPS=N` opens the first board, pans and zooms it
+//! for N frames, prints frame and canvas times (ms: mean, p50, p95, max) to stderr and exits.
+//! The control channel replaces this later.
 
 use super::Shell;
 use super::tools::Click;
@@ -21,13 +23,35 @@ pub struct Dev {
     /// A cursor the clicks set, used when the real pointer is not over the canvas.
     pub cursor: Option<Point>,
     pub frame: u32,
+    pub fps: Option<Fps>,
+}
+
+/// A COPPERCRAFT_FPS run: frames left, and per frame the time since the last frame and the time
+/// spent drawing the canvas.
+pub struct Fps {
+    left: u32,
+    total: u32,
+    last: Option<std::time::Instant>,
+    base: Option<(egui::Pos2, f32)>,
+    frames: Vec<f32>,
+    pub canvas: Vec<f32>,
+}
+
+fn stats(v: &mut [f32]) -> String {
+    if v.is_empty() {
+        return "none".into();
+    }
+    v.sort_by(f32::total_cmp);
+    let at = |q: f32| v[((v.len() - 1) as f32 * q) as usize];
+    format!("mean {:.2} p50 {:.2} p95 {:.2} max {:.2}", v.iter().sum::<f32>() / v.len() as f32, at(0.5), at(0.95), at(1.0))
 }
 
 impl Dev {
     pub fn from_env() -> Self {
         let keys = std::env::var("COPPERCRAFT_KEYS").map(|k| k.split(',').map(str::to_string).collect()).unwrap_or_default();
         let clicks = std::env::var("COPPERCRAFT_CLICKS").map(|k| k.split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
-        Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, clicks, cursor: None, frame: 0 }
+        let fps = std::env::var("COPPERCRAFT_FPS").ok().and_then(|n| n.parse().ok()).map(|n: u32| Fps { left: n, total: n, last: None, base: None, frames: vec![], canvas: vec![] });
+        Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, clicks, cursor: None, frame: 0, fps }
     }
 }
 
@@ -62,6 +86,10 @@ impl Shell {
                 self.eco_validate();
             } else if c == "eco:execute" {
                 self.eco_execute();
+            } else if c == "eco:close" {
+                self.eco.open = false;
+            } else if let Some(path) = c.strip_prefix("save:") {
+                self.engine("project.save", serde_json::json!({"path": path.trim()}));
             } else if let Some(id) = c.strip_prefix("part:") {
                 self.pick_part(id.trim().to_string());
             } else if let Some(n) = c.strip_prefix("doc:").and_then(|n| n.trim().parse::<usize>().ok()).filter(|n| *n < self.docs.len()) {
@@ -85,7 +113,42 @@ impl Shell {
         }
     }
 
+    /// One frame of a COPPERCRAFT_FPS run: from frame 5, pan in a circle while zooming in and out
+    /// about the fitted view.
+    fn fps_frame(&mut self, ctx: &egui::Context) {
+        let Some(f) = self.dev.fps.as_mut() else { return };
+        ctx.request_repaint();
+        self.dev.frame += 1;
+        if self.dev.frame == 2 {
+            if let Some(i) = self.docs.iter().position(|d| d.kind == super::DocKind::Pcb) {
+                self.active = i;
+            }
+            return;
+        }
+        if self.dev.frame < 5 {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if let Some(last) = f.last.replace(now) {
+            f.frames.push((now - last).as_secs_f32() * 1000.0);
+        }
+        let Some(doc) = self.docs.get_mut(self.active) else { return };
+        let (c, z) = *f.base.get_or_insert((doc.centre, doc.zoom));
+        // Pan a circle of 300 px about the fitted view while zooming between 1x and 8x of it.
+        let t = (f.total - f.left) as f32 / 60.0;
+        doc.zoom = z * 8f32.powf(0.5 - 0.5 * (t * 0.8).cos());
+        doc.centre = c + egui::vec2(t.cos(), t.sin()) * 300.0 / doc.zoom;
+        f.left -= 1;
+        if f.left == 0 {
+            eprintln!("fps frames {} frame ms {} canvas ms {}", f.frames.len(), stats(&mut f.frames), stats(&mut f.canvas));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
     pub(super) fn dev_frame(&mut self, ctx: &egui::Context) {
+        if self.dev.fps.is_some() {
+            return self.fps_frame(ctx);
+        }
         if self.dev.shot.is_none() {
             return;
         }

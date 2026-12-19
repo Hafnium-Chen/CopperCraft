@@ -1,0 +1,369 @@
+//! Object properties and sets of objects, as Altium's Properties panel, Find Similar Objects and
+//! the Bill of Materials / pick-and-place reports.
+
+use super::board::{LayerArg, layer};
+use super::{Len, Targets, board_mut, targets};
+use crate::{Command, Error, Sel, Session, params};
+use cf_model::{Id, param, pcb, sch};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&PCB_ITEMS_SET, &EDIT_FIND_SIMILAR, &REPORTS_BOM, &REPORTS_PICK_PLACE]
+}
+
+cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change board copper (`items`, or the selection): `width` and `layer` of tracks and arcs, `diameter` and `hole` of vias, `size` [x, y] of free pads, and `net` (a name, or null for no net) of any of them. Only the fields you give change; each one must apply to at least one item. Component pads come from the footprint: use pcb.component.set to change it.", edits: true,
+    example: json!({"items": [{"in": "board", "board": 0, "id": 40}], "width": "0.4mm", "layer": "bottom"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A {
+            #[serde(flatten)] t: Targets,
+            width: Option<Len>, layer: Option<LayerArg>, diameter: Option<Len>, hole: Option<Len>, size: Option<[Len; 2]>,
+            #[serde(default, deserialize_with = "some")] net: Option<Option<String>>,
+        }
+        let a: A = params("pcb.items.set", v)?;
+        let items = targets(s, a.t)?;
+        if a.width.is_none() && a.layer.is_none() && a.diameter.is_none() && a.hole.is_none() && a.size.is_none() && a.net.is_none() {
+            return Err(Error::Refused("give at least one of width, layer, diameter, hole, size or net".into()));
+        }
+        for (name, l) in [("width", &a.width), ("diameter", &a.diameter), ("hole", &a.hole)] {
+            if l.as_ref().is_some_and(|l| l.0 <= 0) {
+                return Err(Error::Refused(format!("{name} must be more than 0")));
+            }
+        }
+        // Which fields found an item they apply to.
+        let (mut width, mut lay, mut via, mut size, mut changed) = (false, false, false, false, 0);
+        for sel in items {
+            let Sel::Board { board, id } = sel else { return Err(Error::Refused("pcb.items.set works on board items; for schematic items use sch.set_property".into())) };
+            let b = board_mut(s, board)?;
+            let l = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
+            let net = a.net.clone().map(|n| n.map(|name| b.net(&name).unwrap_or_else(|| {
+                b.nets.push(pcb::Net { name });
+                pcb::NetId(b.nets.len() as u32 - 1)
+            })));
+            let Some(item) = b.items.iter_mut().find(|i| i.id == Id(id)) else {
+                let what = if b.components.iter().any(|c| c.id == Id(id)) { "is a component (use pcb.component.set)" } else { "is not on the board" };
+                return Err(Error::Refused(format!("item {id} {what}")));
+            };
+            match &mut item.kind {
+                pcb::Kind::Track { layer: il, width: w, .. } | pcb::Kind::Arc { layer: il, width: w, .. } => {
+                    if let Some(x) = &a.width {
+                        (*w, width) = (x.0, true);
+                    }
+                    if let Some(x) = l {
+                        (*il, lay) = (x, true);
+                    }
+                }
+                pcb::Kind::Via(v) => {
+                    let (d, h) = (a.diameter.as_ref().map_or(v.diameter, |x| x.0), a.hole.as_ref().map_or(v.hole, |x| x.0));
+                    if a.diameter.is_some() || a.hole.is_some() {
+                        if h >= d {
+                            return Err(Error::Refused(format!("via {id}: the hole ({h} nm) must be smaller than the diameter ({d} nm)")));
+                        }
+                        (v.diameter, v.hole, via) = (d, h, true);
+                    }
+                }
+                pcb::Kind::Pad(p) => {
+                    if let Some([x, y]) = &a.size {
+                        (p.size, size) = (cf_model::geom::Point { x: x.0, y: y.0 }, true);
+                    }
+                    if let Some(n) = net {
+                        p.net = n;
+                    }
+                }
+                pcb::Kind::Pour(p) => {
+                    if let Some(n) = net {
+                        p.net = n;
+                    }
+                }
+                _ => {}
+            }
+            if let Some(n) = net {
+                item.net = n;
+            }
+            item.origin = None;
+            changed += 1;
+        }
+        let missed = [(a.width.is_some() && !width, "width (tracks and arcs)"), (a.layer.is_some() && !lay, "layer (tracks and arcs)"), ((a.diameter.is_some() || a.hole.is_some()) && !via, "diameter and hole (vias)"), (a.size.is_some() && !size, "size (free pads)")];
+        if let Some((_, what)) = missed.iter().find(|m| m.0) {
+            return Err(Error::Refused(format!("none of the items takes {what}: select those first")));
+        }
+        Ok(json!({"changed": changed}))
+    });
+
+/// `"net": null` means no net; a missing `net` means unchanged.
+fn some<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
+}
+
+cmd!(EDIT_FIND_SIMILAR, "edit.find_similar", "Find Similar Objects", "Find the objects on the same sheet or board that match `item` (or the one selected object) in every property named in `same` (kind, net, layer, width, diameter, hole, size, footprint, value, comment, side, lib_ref, text). Returns the reference object's `props`, the matching `items`, and selects them unless `select` is false. Then apply one edit to the whole set, e.g. pcb.items.set with the returned items.", edits: false,
+    example: json!({"same": ["kind", "net", "width"], "select": true}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { item: Option<Sel>, #[serde(default = "kind_only")] same: Vec<String>, #[serde(default = "yes")] select: bool }
+        let a: A = params("edit.find_similar", v)?;
+        let item = match (a.item, s.selection.as_slice()) {
+            (Some(i), _) => i,
+            (None, [one]) => *one,
+            (None, []) => return Err(Error::Refused("select one object first, or give `item`".into())),
+            (None, many) => return Err(Error::Refused(format!("{} objects are selected: select one, or give `item`", many.len()))),
+        };
+        let all = objects(s, item);
+        let Some(props) = all.iter().find(|(sel, _)| *sel == item).map(|(_, p)| p.clone()) else { return Err(Error::Refused(format!("{item:?} is not in the design"))) };
+        for k in &a.same {
+            if !props.contains_key(k.as_str()) {
+                let has: Vec<&String> = props.keys().collect();
+                return Err(Error::Refused(format!("this object has no `{k}`; it has {has:?}")));
+            }
+        }
+        let items: Vec<Sel> = all.into_iter().filter(|(_, p)| a.same.iter().all(|k| p.get(k.as_str()) == props.get(k.as_str()))).map(|(sel, _)| sel).collect();
+        if a.select {
+            s.selection = items.clone();
+        }
+        Ok(json!({"props": props, "count": items.len(), "items": items}))
+    });
+
+fn kind_only() -> Vec<String> {
+    vec!["kind".into()]
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Every object in the same document as `item`, with the properties Find Similar compares.
+fn objects(s: &Session, item: Sel) -> Vec<(Sel, Map<String, Value>)> {
+    let mut out = vec![];
+    match item {
+        Sel::Board { board, .. } => {
+            let Some(b) = s.project.boards.get(board) else { return out };
+            let last = b.stack.copper_count().max(2) as u8 - 1;
+            let net = |n: Option<pcb::NetId>| n.and_then(|n| b.net_name(n)).unwrap_or("No Net").to_string();
+            for c in &b.components {
+                let mut m = Map::new();
+                m.insert("kind".into(), json!("Component"));
+                m.insert("footprint".into(), json!(c.footprint.name));
+                m.insert("comment".into(), json!(param(&c.params, "Comment").or_else(|| param(&c.params, "Value")).unwrap_or("")));
+                m.insert("side".into(), json!(if c.bottom() { "Bottom" } else { "Top" }));
+                out.push((Sel::Board { board, id: c.id.0 }, m));
+            }
+            for i in &b.items {
+                let mut m = Map::new();
+                let mut put = |k: &str, v: Value| {
+                    m.insert(k.into(), v);
+                };
+                let kind = match &i.kind {
+                    pcb::Kind::Track { layer, width, .. } => {
+                        put("layer", json!(layer_text(*layer, last)));
+                        put("width", json!(width));
+                        "Track"
+                    }
+                    pcb::Kind::Arc { layer, width, .. } => {
+                        put("layer", json!(layer_text(*layer, last)));
+                        put("width", json!(width));
+                        "Arc"
+                    }
+                    pcb::Kind::Via(v) => {
+                        put("diameter", json!(v.diameter));
+                        put("hole", json!(v.hole));
+                        "Via"
+                    }
+                    pcb::Kind::Pad(p) => {
+                        put("layer", json!(layer_text(p.layer, last)));
+                        put("size", json!([p.size.x, p.size.y]));
+                        put("hole", json!(p.hole.as_ref().map(|h| h.diameter)));
+                        "Pad"
+                    }
+                    pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => {
+                        put("layer", json!(layer_text(*layer, last)));
+                        if matches!(i.kind, pcb::Kind::Fill { .. }) { "Fill" } else { "Region" }
+                    }
+                    pcb::Kind::Text(t) => {
+                        put("text", json!(t.text));
+                        "Text"
+                    }
+                    pcb::Kind::Pour(p) => {
+                        put("layer", json!(layer_text(p.layer, last)));
+                        "Polygon"
+                    }
+                };
+                put("kind", json!(kind));
+                if !matches!(i.kind, pcb::Kind::Text(_)) {
+                    let n = match &i.kind {
+                        pcb::Kind::Pad(p) => p.net.or(i.net),
+                        pcb::Kind::Pour(p) => p.net.or(i.net),
+                        _ => i.net,
+                    };
+                    put("net", json!(net(n)));
+                }
+                out.push((Sel::Board { board, id: i.id.0 }, m));
+            }
+        }
+        Sel::Sheet { sheet, .. } => {
+            let Some(sh) = s.project.sheets.get(sheet) else { return out };
+            for i in &sh.items {
+                let mut m = Map::new();
+                let kind = match &i.kind {
+                    sch::Kind::Component(c) => {
+                        m.insert("lib_ref".into(), json!(c.lib_ref));
+                        m.insert("value".into(), json!(param(&c.params, "Value").unwrap_or("")));
+                        m.insert("footprint".into(), json!(c.footprints.first().cloned().unwrap_or_default()));
+                        "Component"
+                    }
+                    sch::Kind::Wire { .. } => "Wire",
+                    sch::Kind::Bus { .. } => "Bus",
+                    sch::Kind::BusEntry { .. } => "Bus Entry",
+                    sch::Kind::Junction { .. } => "Junction",
+                    sch::Kind::NetLabel(l) => {
+                        m.insert("text".into(), json!(l.text));
+                        "Net Label"
+                    }
+                    sch::Kind::PowerPort(p) => {
+                        m.insert("text".into(), json!(p.net));
+                        "Power Port"
+                    }
+                    sch::Kind::Port(p) => {
+                        m.insert("text".into(), json!(p.name));
+                        "Port"
+                    }
+                    sch::Kind::SheetSymbol(_) => "Sheet Symbol",
+                    sch::Kind::NoErc { .. } => "No ERC",
+                    sch::Kind::Text(t) => {
+                        m.insert("text".into(), json!(t.text));
+                        "Text"
+                    }
+                    sch::Kind::Shape(_) => "Shape",
+                };
+                m.insert("kind".into(), json!(kind));
+                out.push((Sel::Sheet { sheet, id: i.id.0 }, m));
+            }
+        }
+    }
+    out
+}
+
+/// A layer as the app names it.
+fn layer_text(l: pcb::Layer, last: u8) -> String {
+    match l {
+        pcb::Layer::Copper(0) => "Top Layer".into(),
+        pcb::Layer::Copper(n) if n == last => "Bottom Layer".into(),
+        pcb::Layer::Copper(n) => format!("Mid-Layer {n}"),
+        other => {
+            let d = format!("{other:?}");
+            let mut out = String::new();
+            for (i, c) in d.chars().enumerate() {
+                if i > 0 && c.is_ascii_uppercase() {
+                    out.push(' ');
+                }
+                out.push(c);
+            }
+            out.replace('(', " ").replace(')', "")
+        }
+    }
+}
+
+cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of materials of board `board` as a table: `columns` and `rows` (grouped by value and footprint unless `group` is false), for `variant` if given, with `warnings` such as parts that have no MPN. outjob.run writes the same table to a file.", edits: false,
+    example: json!({"board": 0, "group": true}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, variant: Option<String>, #[serde(default = "yes")] group: bool, columns: Option<Vec<String>> }
+        let a: A = params("reports.bill_of_materials", v)?;
+        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("there is no board {} (add one with pcb.board.add)", a.board)))?;
+        let mut set = cf_outjob::BomSettings { group: a.group, ..Default::default() };
+        if let Some(c) = a.columns {
+            set.columns = c;
+        }
+        let mut warnings = vec![];
+        let (columns, rows) = cf_outjob::bom_table(&s.project, b, a.variant.as_deref(), &set, &mut warnings);
+        Ok(json!({"columns": columns, "rows": rows, "warnings": warnings}))
+    });
+
+cmd!(REPORTS_PICK_PLACE, "reports.pick_place", "Pick and Place", "The pick-and-place (centroid) table of board `board`: each fitted component's designator, value, package, centre X and Y in `units` (mm or mil), rotation and side, as `columns` and `rows`.", edits: false,
+    example: json!({"board": 0, "units": "mm"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, variant: Option<String>, units: Option<cf_outjob::Units> }
+        let a: A = params("reports.pick_place", v)?;
+        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("there is no board {} (add one with pcb.board.add)", a.board)))?;
+        let set = cf_outjob::PnpSettings { units: a.units.unwrap_or(cf_outjob::Units::Mm), ..Default::default() };
+        let mut warnings = vec![];
+        let (columns, rows) = cf_outjob::pnp_table(&s.project, b, a.variant.as_deref(), &set, &mut warnings);
+        Ok(json!({"columns": columns, "rows": rows, "warnings": warnings}))
+    });
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use serde_json::{Value, json};
+
+    fn board() -> Session {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
+        s
+    }
+
+    fn sel(v: &Value) -> Value {
+        json!({"in": "board", "board": 0, "id": v})
+    }
+
+    #[test]
+    fn similar_tracks_are_found_and_widened_together() {
+        let mut s = board();
+        let t = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], ["2mm", 0], ["2mm", "2mm"]], "width": "0.25mm"})).unwrap();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, "5mm"], ["2mm", "5mm"]], "width": "0.5mm"})).unwrap();
+        s.run("pcb.place.via", json!({"board": 0, "at": [0, 0], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        let first = sel(&t["ids"][0]);
+        let r = s.run("edit.find_similar", json!({"item": first, "same": ["kind", "width"]})).unwrap();
+        assert_eq!(r["count"], 2, "{r}");
+        assert_eq!(r["props"]["layer"], "Top Layer");
+        assert_eq!(s.selection.len(), 2);
+        s.run("pcb.items.set", json!({"width": "0.4mm", "layer": "bottom"})).unwrap();
+        let r = s.run("edit.find_similar", json!({"item": first, "same": ["kind", "width", "layer"], "select": false})).unwrap();
+        assert_eq!(r["count"], 2);
+        assert_eq!(r["props"]["width"], 400_000);
+        assert_eq!(r["props"]["layer"], "Bottom Layer");
+        // A via field on tracks is refused, and nothing changed.
+        let e = s.run("pcb.items.set", json!({"hole": "0.2mm"})).unwrap_err().to_string();
+        assert!(e.contains("vias"), "{e}");
+        let r = s.run("edit.find_similar", json!({"item": first, "same": ["kind"], "select": false})).unwrap();
+        assert_eq!(r["count"], 3, "all three tracks");
+    }
+
+    #[test]
+    fn a_via_gets_a_new_size_and_net() {
+        let mut s = board();
+        let v = s.run("pcb.place.via", json!({"board": 0, "at": [0, 0], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        let it = json!([sel(&v["id"])]);
+        assert!(s.run("pcb.items.set", json!({"items": it, "hole": "0.7mm"})).is_err(), "a hole wider than the via is refused");
+        s.run("pcb.items.set", json!({"items": it, "diameter": "0.8mm", "hole": "0.4mm", "net": "GND"})).unwrap();
+        let r = s.run("edit.find_similar", json!({"item": sel(&v["id"]), "select": false})).unwrap();
+        assert_eq!(r["props"]["diameter"], 800_000);
+        assert_eq!(r["props"]["net"], "GND");
+        s.run("pcb.items.set", json!({"items": it, "net": null})).unwrap();
+        let r = s.run("edit.find_similar", json!({"item": sel(&v["id"]), "select": false})).unwrap();
+        assert_eq!(r["props"]["net"], "No Net");
+    }
+
+    #[test]
+    fn the_bom_and_pick_place_list_the_board_parts() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        for d in ["R1", "R2"] {
+            let r = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": d})).unwrap();
+            let id = r["id"].as_u64().unwrap();
+            s.run("sch.set_param", json!({"sheet": 0, "id": id, "name": "Value", "value": "10k"})).unwrap();
+        }
+        s.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        let b = s.run("reports.bill_of_materials", json!({})).unwrap();
+        assert_eq!(b["rows"].as_array().unwrap().len(), 1, "{b}");
+        assert_eq!(b["rows"][0][0], "R1, R2");
+        assert_eq!(b["rows"][0][3], "2");
+        let p = s.run("reports.pick_place", json!({"units": "mil"})).unwrap();
+        assert_eq!(p["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(p["columns"][0], "Designator");
+        let r = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "1000mil"], "designator": "R3"})).unwrap();
+        let f = s.run("edit.find_similar", json!({"item": {"in": "sheet", "sheet": 0, "id": r["id"]}, "same": ["kind", "lib_ref"], "select": false})).unwrap();
+        assert_eq!(f["count"], 3);
+    }
+}

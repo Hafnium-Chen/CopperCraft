@@ -11,6 +11,7 @@ mod run;
 mod tests;
 
 pub use altium::import_altium;
+pub use outputs::{bom_table, pnp_table};
 pub use run::{OutputReport, Report, run};
 
 use serde::{Deserialize, Serialize};
@@ -118,14 +119,21 @@ impl Default for GerberSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BomSettings {
-    /// Column names: Designator, Value, Footprint, Quantity, MPN, Manufacturer, Verified (yes, reference-checked, no), Description,
-    /// or any component parameter name.
+    /// Column names: Designator, Value (or Comment), Footprint, Quantity, MPN, Manufacturer, Verified (yes, reference-checked,
+    /// no), Description, LCSC Part # (from an `LCSC` parameter), or any component parameter name.
     pub columns: Vec<String>,
     /// One line per distinct value and footprint, with the designators joined.
     pub group: bool,
     pub format: BomFormat,
     /// File name template; empty means `{project}-BOM.csv`.
     pub file: String,
+}
+
+impl BomSettings {
+    /// JLCPCB's assembly BOM: Comment, Designator, Footprint, LCSC Part #.
+    pub fn jlcpcb() -> BomSettings {
+        BomSettings { columns: ["Comment", "Designator", "Footprint", "LCSC Part #"].map(String::from).to_vec(), file: "{project}-BOM-JLCPCB.csv".into(), ..Default::default() }
+    }
 }
 
 impl Default for BomSettings {
@@ -221,7 +229,8 @@ impl OutJob {
         OutJob { format: FORMAT.into(), name: name.into(), variant: None, containers: vec![], extra: Extra::new() }
     }
 
-    /// Fabrication (zipped Gerber, drill and job file) and assembly (BOM, pick and place).
+    /// Fabrication (zipped Gerber, drill, job file and readme) and assembly (a generic BOM, JLCPCB's BOM, and pick and
+    /// place in JLCPCB's column layout).
     pub fn default_fab(project_name: &str) -> OutJob {
         let mut job = OutJob::new(project_name);
         job.containers.push(Container {
@@ -242,6 +251,7 @@ impl OutJob {
             zip: false,
             outputs: vec![
                 Output::new("Bill of Materials", Kind::Bom(BomSettings::default())),
+                Output::new("BOM (JLCPCB)", Kind::Bom(BomSettings::jlcpcb())),
                 Output::new("Pick and Place", Kind::PickAndPlace(PnpSettings::default())),
             ],
             extra: Extra::new(),

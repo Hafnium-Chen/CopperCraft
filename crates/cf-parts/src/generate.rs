@@ -234,7 +234,7 @@ pub fn chip(prefix: &str, size_code: &str) -> Option<Part> {
 
 pub(crate) fn pin1_marker(it: &mut Items, outer_x: f64, y: f64) {
     let dir = if outer_x < 0.0 { -1.0 } else { 1.0 };
-    it.line((outer_x + dir * 0.1, y), (outer_x + dir * 0.6, y));
+    it.line((outer_x + dir * 0.3, y), (outer_x + dir * 0.8, y));
 }
 
 /// SOT-23-3, -5 or -6 (0.95 mm pitch). Pin 1 top left, counting down the left side then up the right.

@@ -32,6 +32,8 @@ pub(crate) struct Ob {
     /// Board item index of a free item.
     pub src: Option<usize>,
     pub movable: Option<Mov>,
+    /// A keepout (gap 0) or a board cutout region (edge gap), when `info` is None.
+    pub zone: Option<bool>,
 }
 
 /// Copper our own router adds or moves, which other tracks must keep clear of.
@@ -74,10 +76,15 @@ impl Index {
                 pcb::Kind::Via(_) => Some(Mov::Via),
                 _ => None,
             });
-            obs.push(Ob { layer: Some(o.layer), shape: o.shape.clone(), info: Some(o.info), net: o.net, key: Some(o.key.clone()), src, movable });
+            obs.push(Ob { layer: Some(o.layer), shape: o.shape.clone(), info: Some(o.info), net: o.net, key: Some(o.key.clone()), src, movable, zone: None });
         }
         for &(a, b) in &world.edges {
-            obs.push(Ob { layer: None, shape: Shape::capsule(a, b, 0), info: None, net: None, key: None, src: None, movable: None });
+            obs.push(Ob { layer: None, shape: Shape::capsule(a, b, 0), info: None, net: None, key: None, src: None, movable: None, zone: None });
+        }
+        for k in &world.keepouts {
+            for &l in &k.layers {
+                obs.push(Ob { layer: Some(l), shape: k.shape.clone(), info: None, net: None, key: Some(k.key.clone()), src: None, movable: None, zone: Some(k.cutout) });
+            }
         }
         let n = world.layers.len();
         let trees = (0..n)
@@ -110,7 +117,7 @@ pub(crate) struct Field<'a> {
     /// Board obstacles to look through (moved originals, things to be shoved).
     pub skip: &'a dyn Fn(&Ob) -> bool,
     pub walls: &'a [Wall],
-    clear: RefCell<HashMap<(bool, Option<usize>), Coord>>,
+    clear: RefCell<HashMap<(u8, Option<usize>), Coord>>,
     hulls: RefCell<HashMap<Key, std::rc::Rc<Vec<Point>>>>,
 }
 
@@ -130,14 +137,19 @@ impl<'a> Field<'a> {
     /// The clearance to keep from a key.
     pub fn gap(&self, k: Key) -> Coord {
         let ck = match k {
-            Key::Ob(i) => (false, self.ix.obs[i].info),
-            Key::Wall(i) => (true, Some(i)),
+            Key::Ob(i) => match (self.ix.obs[i].info, self.ix.obs[i].zone) {
+                (None, Some(false)) => (2, None),
+                (info, _) => (0, info),
+            },
+            Key::Wall(i) => (1, Some(i)),
         };
         if let Some(c) = self.clear.borrow().get(&ck) {
             return *c;
         }
         let w = &self.ix.world;
         let c = match (k, ck.1) {
+            // Copper may not touch a keepout (DRC flags within 1 nm).
+            (Key::Ob(_), None) if ck.0 == 2 => 2,
             (Key::Ob(_), Some(info)) => w.clearance(self.info, &w.infos[info]),
             (Key::Ob(_), None) => w.edge_clearance(self.info),
             (Key::Wall(i), _) => w.clearance(self.info, &self.walls[i].info),

@@ -36,7 +36,7 @@ fn default_fab_runs_on_led_board() {
     let root = scratch("fab");
     let job = OutJob::default_fab(&p.name);
     let rep = run(&job, &p, 0, &root, None).unwrap();
-    assert_eq!(rep.outputs.len(), 6);
+    assert_eq!(rep.outputs.len(), 7);
 
     let zip_path = rep.outputs[0].path.clone();
     assert!(zip_path.extension().is_some_and(|e| e == "zip"));
@@ -62,7 +62,12 @@ fn default_fab_runs_on_led_board() {
     }
     assert!(bom.starts_with("Designator,Value,Footprint,Quantity,MPN,Manufacturer,Verified\n"));
 
-    let pnp_rep = &rep.outputs[5];
+    let jlc_rep = &rep.outputs[5];
+    let jlc = std::fs::read_to_string(jlc_rep.path.join(&jlc_rep.files[0])).unwrap();
+    assert!(jlc_rep.files[0].ends_with("-BOM-JLCPCB.csv") && jlc.starts_with("Comment,Designator,Footprint,LCSC Part #\n"), "{jlc}");
+    assert_eq!(jlc.lines().count(), 5, "{jlc}");
+
+    let pnp_rep = &rep.outputs[6];
     let pnp = std::fs::read_to_string(pnp_rep.path.join(&pnp_rep.files[0])).unwrap();
     let row = |d: &str| -> Vec<String> { pnp.lines().find(|l| l.starts_with(&format!("{d},"))).unwrap().split(',').map(String::from).collect() };
     assert_eq!(pnp.lines().count(), 5);
@@ -85,7 +90,7 @@ fn only_filters_and_placeholders_fail() {
     let root = scratch("only");
     let mut job = OutJob::default_fab(&p.name);
     let rep = run(&job, &p, 0, &root, Some("Assembly")).unwrap();
-    assert_eq!(rep.outputs.len(), 2);
+    assert_eq!(rep.outputs.len(), 3);
     assert!(!root.join("Fab").exists());
     job.containers[1].outputs.push(Output::new("PDF", Kind::SchematicPdf));
     assert!(matches!(run(&job, &p, 0, &root, Some("Assembly")), Err(Error::Soon(k)) if k == "schematic_pdf"));

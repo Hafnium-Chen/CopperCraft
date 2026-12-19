@@ -248,18 +248,18 @@ impl Shell {
     /// A snapped board point and, when it lands on a pad, via or track end, that object's net
     /// (None for no net).
     fn board_snap(&self, raw: Point, tol: Coord) -> (Point, Option<Option<String>>) {
-        let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return (snap(raw, BOARD_GRID), None) };
+        let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return (snap(raw, super::prefs::board_grid()), None) };
         let near = view::anchors(b).into_iter().filter(|(c, half, _)| raw.distance(*c) <= (*half).max(tol) as f64).min_by_key(|(c, _, _)| raw.distance(*c) as i64);
         match near {
             Some((c, _, net)) => (c, Some(net.and_then(|n| b.net_name(n)).map(str::to_string))),
-            None => (snap(raw, BOARD_GRID), None),
+            None => (snap(raw, super::prefs::board_grid()), None),
         }
     }
 
     /// Where the active tool would put something for a raw cursor point.
     fn tool_point(&self, raw: Point, tol: Coord) -> Point {
         match self.kind() {
-            DocKind::Schematic => snap(raw, SHEET_GRID),
+            DocKind::Schematic => snap(raw, super::prefs::sheet_grid()),
             DocKind::Pcb => self.board_tool_point(raw).unwrap_or_else(|| self.board_snap(raw, tol).0),
         }
     }
@@ -422,7 +422,7 @@ impl Shell {
     }
 
     fn grid(&self) -> Coord {
-        if self.kind() == DocKind::Schematic { SHEET_GRID } else { BOARD_GRID }
+        if self.kind() == DocKind::Schematic { super::prefs::sheet_grid() } else { super::prefs::board_grid() }
     }
 
     /// What is under a raw point in the active document.

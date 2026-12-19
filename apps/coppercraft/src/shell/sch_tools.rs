@@ -43,6 +43,12 @@ impl Default for State {
     }
 }
 
+/// A port just long enough for its name (about 70 mil a character at the 100 mil text size, plus
+/// the ends), at least 400 mil, rounded up to 100 mil so its far end lands on the grid.
+fn port_width(name: &str) -> Coord {
+    ((name.chars().count() as Coord * 70 + 200).div_ceil(100) * 100).max(400) * MIL
+}
+
 /// "SIG1" -> "SIG2", "D" -> "D1": the next name after one is placed, as Altium increments them.
 fn next_name(s: &str) -> String {
     let base = s.trim_end_matches(|c: char| c.is_ascii_digit());
@@ -65,6 +71,11 @@ impl Tool {
 }
 
 impl Shell {
+    /// The status bar name of the active schematic tool, if one of these is running.
+    pub(super) fn sch_tool_name(&self) -> Option<&'static str> {
+        self.st.tool.as_ref().map(Tool::name)
+    }
+
     /// Menu and Active Bar commands for these tools. Esc and other tools end them.
     pub(super) fn sch_tool_command(&mut self, command: &str) -> bool {
         let sheet = self.docs.get(self.active).is_some_and(|d| d.kind == DocKind::Schematic);
@@ -126,7 +137,7 @@ impl Shell {
             self.st.tool = None;
             return false;
         };
-        let at = snap(raw, SHEET_GRID);
+        let at = snap(raw, super::prefs::sheet_grid());
         if click == Click::Right || click == Click::Double {
             match tool {
                 Tool::Bus { points } if !points.is_empty() => {
@@ -149,7 +160,7 @@ impl Shell {
         }
         match tool {
             Tool::Port => {
-                let p = json!({"sheet": sheet, "at": [at.x, at.y], "name": self.st.port, "io": IOS[self.st.port_io]});
+                let p = json!({"sheet": sheet, "at": [at.x, at.y], "name": self.st.port, "io": IOS[self.st.port_io], "width": port_width(&self.st.port)});
                 if self.engine("sch.place.port", p).is_some() {
                     self.st.port = next_name(&self.st.port);
                 }
@@ -232,7 +243,7 @@ impl Shell {
             }
         }
         if let (Some(raw), Some(tool)) = (raw, &self.st.tool) {
-            self.sch_tool_draw(p, &xf, tool, snap(raw, SHEET_GRID));
+            self.sch_tool_draw(p, &xf, tool, snap(raw, super::prefs::sheet_grid()));
         }
         true
     }
@@ -248,7 +259,7 @@ impl Shell {
         let font = FontId::proportional(xf.len(100 * MIL).max(9.0));
         match tool {
             Tool::Port => {
-                let (w, h) = (xf.len(600 * MIL), xf.len(100 * MIL));
+                let (w, h) = (xf.len(port_width(&self.st.port)), xf.len(100 * MIL));
                 let pts = vec![c + vec2(0.0, -h / 2.0), c + vec2(w - h / 2.0, -h / 2.0), c + vec2(w, 0.0), c + vec2(w - h / 2.0, h / 2.0), c + vec2(0.0, h / 2.0)];
                 p.add(Shape::convex_polygon(pts, Color32::from_rgb(0xFF, 0xFF, 0xB0), thin));
                 p.text(c + vec2(h / 2.0, 0.0), Align2::LEFT_CENTER, &self.st.port, font, navy);
@@ -367,6 +378,14 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ports_fit_their_names() {
+        use super::{MIL, port_width};
+        assert_eq!(port_width("A"), 400 * MIL);
+        assert_eq!(port_width("Port1"), 600 * MIL);
+        assert_eq!(port_width("SPI_CLOCK_OUT"), 1200 * MIL);
+    }
+
     #[test]
     fn names_count_up() {
         assert_eq!(super::next_name("SIG1"), "SIG2");

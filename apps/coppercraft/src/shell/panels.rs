@@ -4,6 +4,7 @@
 
 mod board;
 mod files;
+mod objects;
 mod project;
 mod tables;
 
@@ -69,6 +70,13 @@ pub struct State {
     renaming: Option<(DocKind, usize, String)>,
     /// File names, keyed by the save path and each document's id and name.
     names: Option<NamesKey>,
+    /// The Find Similar Objects window.
+    similar: Option<objects::Similar>,
+    /// The Bill of Materials panel shows pick and place; one line per part instead of grouped.
+    bom_pnp: bool,
+    bom_flat: bool,
+    /// Dev hook commands to run after the clicks.
+    later: Vec<String>,
 }
 
 type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), cf_model::file::DocNames);
@@ -129,6 +137,7 @@ impl Shell {
             "view.panel.explorer" => self.pn_explorer(ui),
             "view.panel.storage_manager" => self.pn_storage(ui),
             "view.panel.differences" => self.compare_panel(ui),
+            "view.panel.bill_of_materials" => self.pn_bom(ui),
             _ => {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -190,7 +199,8 @@ impl Shell {
     }
 
     /// Dev hook: `COPPERCRAFT_PANELS="view.panel.pcb,popup"` opens panels (and the Panels list);
-    /// `cmd:<id>` runs a menu command, such as `cmd:sch.place.port`.
+    /// `cmd:<id>` runs a menu command, such as `cmd:sch.place.port`; `after:<id>` runs one after
+    /// the COPPERCRAFT_CLICKS, such as `after:edit.find_similar` on the clicked object.
     pub(super) fn pn_dev(&mut self) {
         let Ok(list) = std::env::var("COPPERCRAFT_PANELS") else { return };
         for p in list.split(',').map(str::trim).filter(|p| !p.is_empty()) {
@@ -203,6 +213,7 @@ impl Shell {
                     }
                 }
                 p if p.starts_with("cmd:") => self.dispatch(&p[4..]),
+                p if p.starts_with("after:") => self.pn.later.push(p[6..].to_string()),
                 p => self.show_panel(p),
             }
         }

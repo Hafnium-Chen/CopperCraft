@@ -825,6 +825,7 @@ dependencies = [
  "cf-drc",
  "cf-geom",
  "cf-model",
+ "cf-pour",
  "rstar",
  "serde",
 ]

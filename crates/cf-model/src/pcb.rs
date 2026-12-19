@@ -335,11 +335,15 @@ pub struct FabSpec {
     pub finish: String,
     pub mask: String,
     pub silk: String,
+    /// The fab capability preset the rules were set from (`jlcpcb-2layer`), empty for none;
+    /// design.check measures the board against it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preset: String,
 }
 
 impl Default for FabSpec {
     fn default() -> Self {
-        FabSpec { finish: "HASL lead-free".into(), mask: "Green".into(), silk: "White".into() }
+        FabSpec { finish: "HASL lead-free".into(), mask: "Green".into(), silk: "White".into(), preset: String::new() }
     }
 }
 

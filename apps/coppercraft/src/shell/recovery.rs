@@ -81,6 +81,7 @@ impl Shell {
                 self.offer_recovery(None);
             }
         }
+        self.rec.timer.every = super::prefs::autosave_every();
         if let Some(Err(e)) = self.rec.timer.tick(&self.session) {
             self.messages.push(e);
         }

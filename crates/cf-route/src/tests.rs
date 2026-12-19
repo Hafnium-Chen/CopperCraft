@@ -249,3 +249,52 @@ fn move_to_is_fast_on_a_200_track_board() {
         assert!(cf_drc::check(&b).iter().all(|v| v.kind == cf_drc::Kind::Unrouted), "{mode:?}");
     }
 }
+
+fn square(c: Point, half: f64) -> Vec<Point> {
+    let h = mm(half);
+    vec![c + pt(-h, -h), c + pt(h, -h), c + pt(h, h), c + pt(-h, h)]
+}
+
+#[test]
+fn keepouts_are_obstacles() {
+    let mut b = board();
+    let id = Id(next_id(&b));
+    let polygon = cf_geom::Polygon { outline: square(p(15.0, 10.0), 1.5), holes: vec![] };
+    b.items.push(Item { id, origin: None, net: None, kind: Kind::Region { layer: Layer::KeepOut, polygon, kind: cf_model::pcb::RegionKind::KeepOut } });
+    let mut stop = route(&b, Mode::Stop);
+    let prop = stop.move_to(p(25.0, 10.0));
+    assert!(!prop.reached && prop.blocked == vec![ItemRef::Item(id)], "{prop:?}");
+    let mut r = route(&b, Mode::Walkaround);
+    assert!(r.move_to(p(25.0, 10.0)).reached);
+    let (b, c) = commit(&b, r);
+    assert!(c.tracks.len() >= 3);
+    assert_clean(&b);
+}
+
+#[test]
+fn board_cutouts_are_obstacles() {
+    let mut b = board();
+    let sq = square(p(15.0, 10.0), 1.5);
+    b.cutouts = vec![(0..4).map(|i| Edge::Line { a: sq[i], b: sq[(i + 1) % 4] }).collect()];
+    let mut r = route(&b, Mode::Walkaround);
+    assert!(r.move_to(p(25.0, 10.0)).reached);
+    let (b, c) = commit(&b, r);
+    assert!(c.tracks.len() >= 3);
+    assert_clean(&b);
+}
+
+#[test]
+fn tracks_cut_through_pours_which_repour_around_them() {
+    let mut b = board();
+    let id = Id(next_id(&b));
+    let pour = cf_model::pcb::Pour { name: "B".into(), layer: Layer::Copper(0), outline: square(p(15.0, 10.0), 4.0), net: Some(NetId(1)), order: 0, remove_islands: false, settings: Default::default(), fill: vec![] };
+    b.items.push(Item { id, origin: None, net: Some(NetId(1)), kind: Kind::Pour(pour) });
+    cf_pour::repour_all(&mut b).unwrap();
+    let mut r = route(&b, Mode::Walkaround);
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(prop.reached && prop.tracks.len() == 1, "a track cuts straight through a pour: {prop:?}");
+    let (mut b, _) = commit(&b, r);
+    assert_eq!(cf_pour::stale(&b), vec![id]);
+    cf_pour::repour_all(&mut b).unwrap();
+    assert_clean(&b);
+}

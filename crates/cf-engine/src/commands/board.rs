@@ -194,8 +194,9 @@ cmd!(PCB_PLACE_HOLE, "pcb.place.hole", "Mounting Hole", "Place a mounting hole. 
 
 // ---- text
 
+/// 15% of the height, and never under 0.15 mm (the thinnest line fabs promise to print).
 fn default_stroke(height: Coord) -> Coord {
-    (height / 7).max(mm(0.1))
+    (height * 3 / 20).max(mm(0.15))
 }
 
 cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on silkscreen (`top_silk`, `bottom_silk`) or copper (`top`, `bottom`). `at` is the text's lower left corner as seen from the top; bottom-side text is mirrored so it reads from below and still starts at `at`.", edits: true,

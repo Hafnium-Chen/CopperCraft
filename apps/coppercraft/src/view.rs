@@ -397,7 +397,13 @@ pub fn outline_points(b: &pcb::Board) -> Vec<Point> {
 pub fn board_extent(b: &pcb::Board) -> cf_model::geom::Rect {
     let mut r: cf_model::geom::Rect = outline_points(b).into_iter().collect();
     for c in &b.components {
-        r.add(c.placement.at);
+        let fb = footprint_box(c);
+        if fb.is_empty() {
+            r.add(c.placement.at);
+        } else {
+            r.add(fb.min);
+            r.add(fb.max);
+        }
     }
     for i in &b.items {
         if let pcb::Kind::Track { a, b, .. } = &i.kind {
@@ -733,8 +739,13 @@ pub fn anchors(b: &pcb::Board) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
 
 /// The copper under `q` (pads, vias, tracks, arcs): `Some(net)` when there is any, with `net`
 /// None for copper on no net.
-/// The component whose designator text on the silkscreen is under `q`, for dragging it alone.
+/// The component whose designator text on the silkscreen is under `q` (and not over a footprint),
+/// for dragging it alone.
 pub fn designator_at(b: &pcb::Board, q: Point, tol: Coord) -> Option<String> {
+    // A press on a footprint itself moves the part, even where its designator overlaps it.
+    if b.components.iter().map(footprint_box).any(|r| r.min.x <= q.x && q.x <= r.max.x && r.min.y <= q.y && q.y <= r.max.y) {
+        return None;
+    }
     b.components.iter().rev().find_map(|c| {
         c.footprint.items.iter().find_map(|i| match &i.kind {
             pcb::Kind::Text(t) if t.text == c.designator || t.text == ".Designator" => {

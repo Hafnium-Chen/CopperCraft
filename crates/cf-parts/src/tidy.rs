@@ -6,8 +6,9 @@ use cf_model::pcb::{self, Footprint, Item, Layer, Pad, PadShape};
 
 /// Solder mask opens this much around a pad by default.
 pub const MASK_EXPANSION: Coord = 50_000;
-/// Silk keeps this far from the mask opening.
-pub const SILK_TO_MASK: Coord = 150_000;
+/// Silk keeps this far from the mask opening: the 10 mil SilkToSolderMaskClearance every new
+/// board's rules carry (fabs need 0.15 mm), plus a little for rounding.
+pub const SILK_TO_MASK: Coord = 260_000;
 /// IPC-7351 nominal courtyard excess around body and pads.
 pub const COURTYARD_EXCESS: Coord = 250_000;
 /// Courtyard line width.
@@ -19,11 +20,10 @@ pub fn finish_footprint(fp: &mut Footprint) {
     let box_ = (!had_courtyard).then(|| courtyard_rect(fp));
     clip_silk(fp, MASK_EXPANSION + SILK_TO_MASK);
     if let Some(r) = box_.filter(|r| !r.is_empty()) {
-        let mut next = fp.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1;
+        let first = fp.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1;
         let c = [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)];
-        for k in 0..4 {
+        for (k, next) in (first..first + 4).enumerate() {
             fp.items.push(Item { id: cf_model::Id(next), origin: None, net: None, kind: pcb::Kind::Track { layer: Layer::COURTYARD, a: c[k], b: c[(k + 1) % 4], width: COURTYARD_LINE } });
-            next += 1;
         }
     }
 }
