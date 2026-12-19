@@ -17,12 +17,6 @@ pub struct Sheet {
     pub params: Vec<Param>,
 }
 
-impl Default for Id {
-    fn default() -> Id {
-        Id(0)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: Id,
@@ -73,6 +67,8 @@ pub struct Symbol {
     pub shapes: Vec<Shape>,
 }
 
+/// A symbol pin. As in Altium, `at` is where the pin meets the body and the electrical end is
+/// `length` further along `angle`: see [`Pin::hot`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pin {
     pub number: String,
@@ -86,6 +82,13 @@ pub struct Pin {
     pub hidden: bool,
     /// Which part of a multi-part symbol; 0 means every part.
     pub part: u32,
+}
+
+impl Pin {
+    /// The connection point, in the symbol frame.
+    pub fn hot(&self) -> Point {
+        Point::polar(self.at, self.length, self.angle)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

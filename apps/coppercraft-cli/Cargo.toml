@@ -1,0 +1,19 @@
+[package]
+name = "coppercraft-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Coppercraft without a window: run command scripts, netlists, fabrication output"
+
+[[bin]]
+name = "coppercraft-cli"
+path = "src/main.rs"
+
+[dependencies]
+cf-model = { path = "../../crates/cf-model" }
+cf-engine = { path = "../../crates/cf-engine" }
+cf-connect = { path = "../../crates/cf-connect" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

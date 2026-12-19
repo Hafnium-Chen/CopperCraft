@@ -590,11 +590,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "cf-connect"
+version = "0.1.0"
+dependencies = [
+ "cf-model",
+ "cf-parts",
+ "serde",
+]
+
+[[package]]
+name = "cf-engine"
+version = "0.1.0"
+dependencies = [
+ "cf-connect",
+ "cf-model",
+ "cf-parts",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "cf-geom"
 version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "cf-gerber"
+version = "0.1.0"
+dependencies = [
+ "cf-geom",
+ "cf-model",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -607,6 +638,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cf-kicad"
+version = "0.1.0"
+dependencies = [
+ "cf-model",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "cf-model"
 version = "0.1.0"
 dependencies = [
@@ -614,6 +655,16 @@ dependencies = [
  "serde",
  "serde_json",
  "solidcraft-format",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "cf-parts"
+version = "0.1.0"
+dependencies = [
+ "cf-model",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -698,6 +749,16 @@ dependencies = [
  "solidcraft-theme",
  "solidcraft-ui-kit",
  "solidcraft-ui-text",
+]
+
+[[package]]
+name = "coppercraft-cli"
+version = "0.1.0"
+dependencies = [
+ "cf-connect",
+ "cf-engine",
+ "cf-model",
+ "serde_json",
 ]
 
 [[package]]

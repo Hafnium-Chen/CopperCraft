@@ -1,0 +1,317 @@
+//! Building a design from scratch: place parts, wire them, push to the board, route, outline.
+
+use super::{Len, P, board_mut, push_sch};
+use crate::{Command, Error, Result, Session, params};
+use cf_model::geom::{Coord, Placement, Point, Rect, mm, pt};
+use cf_model::{Param, pcb, sch};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&SCH_PLACE_PART, &SCH_CONNECT, &INSPECT_PINS, &DESIGN_NETLIST, &PCB_UPDATE, &PCB_OUTLINE_RECT, &PCB_ROUTE, &LIB_SEARCH]
+}
+
+/// "R1.2" -> ("R1", "2").
+fn pin_ref(s: &str) -> Result<(&str, &str)> {
+    s.rsplit_once('.').ok_or_else(|| Error::Refused(format!("`{s}` is not a pin (write it as R1.2)")))
+}
+
+/// Where a schematic pin's wire end is, and the sheet it is on.
+fn sch_pin(s: &Session, r: &str) -> Result<(usize, Point)> {
+    let (des, num) = pin_ref(r)?;
+    for (si, sheet) in s.project.sheets.iter().enumerate() {
+        for item in &sheet.items {
+            if let sch::Kind::Component(c) = &item.kind
+                && c.designator == des
+                && let Some(p) = c.symbol.pins.iter().find(|p| p.number == num && (p.part == 0 || p.part == c.part))
+            {
+                return Ok((si, c.placement.apply(p.hot())));
+            }
+        }
+    }
+    Err(Error::Refused(format!("no schematic pin {r}")))
+}
+
+cmd!(LIB_SEARCH, "library.search", "Search Parts", "Search the parts library by words in the id, MPN, description or parameters.", edits: false,
+    example: json!({"query": "0603 res"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] query: String }
+        let a: A = params("library.search", v)?;
+        Ok(Value::Array(s.library.search(&a.query).map(|p| json!({"id": p.id, "description": p.description, "mpn": p.mpn, "prefix": p.prefix, "footprint": p.footprint.name, "pins": p.symbol.pins.iter().map(|p| json!({"number": p.number, "name": p.name})).collect::<Vec<_>>()})).collect()))
+    });
+
+cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. The designator defaults to the part's prefix and `?` (annotate later).", edits: true,
+    example: json!({"sheet": 0, "part": "RES-0603", "at": ["1500mil", "1200mil"], "rotation": 0, "designator": "R1", "value": "1k"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { sheet: usize, part: String, at: P, #[serde(default)] rotation: f64, #[serde(default)] mirror: bool, designator: Option<String>, value: Option<String>, #[serde(default)] params: Vec<Param> }
+        let a: A = params("sch.place.part", v)?;
+        let part = s.library.get(&a.part).cloned().ok_or_else(|| Error::Refused(format!("no part `{}` in the library (try library.search)", a.part)))?;
+        let mut ps = part.params.clone();
+        let mut set = |name: &str, value: String| match ps.iter_mut().find(|p| p.name.eq_ignore_ascii_case(name)) {
+            Some(p) => p.value = value,
+            None => ps.push(Param { name: name.into(), value }),
+        };
+        if let Some(v) = a.value { set("Value", v) }
+        for p in a.params { set(&p.name, p.value) }
+        if !part.mpn.is_empty() { set("MPN", part.mpn.clone()) }
+        let designator = a.designator.unwrap_or(format!("{}?", part.prefix));
+        let placement = Placement { at: a.at.pt(), rotation: a.rotation, mirror: a.mirror };
+        let pins: Vec<Value> = part.symbol.pins.iter().map(|p| json!({"pin": p.number, "name": p.name, "at": placement.apply(p.hot())})).collect();
+        let comp = sch::Component { designator: designator.clone(), part: 1, part_count: 1, placement, symbol: part.symbol, lib_ref: part.id, description: part.description, params: ps, footprints: vec![part.footprint.name], unique_id: String::new() };
+        let mut out = push_sch(s, a.sheet, sch::Kind::Component(comp))?;
+        out["designator"] = json!(designator);
+        out["pins"] = json!(pins);
+        Ok(out)
+    });
+
+cmd!(INSPECT_PINS, "inspect.pins", "Pins", "The wire-end points of a component's schematic pins.", edits: false,
+    example: json!({"designator": "R1"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { designator: String }
+        let a: A = params("inspect.pins", v)?;
+        for (si, sheet) in s.project.sheets.iter().enumerate() {
+            for item in &sheet.items {
+                if let sch::Kind::Component(c) = &item.kind && c.designator == a.designator {
+                    return Ok(json!({"sheet": si, "id": item.id.0, "pins": c.symbol.pins.iter().map(|p| json!({"pin": p.number, "name": p.name, "at": c.placement.apply(p.hot())})).collect::<Vec<_>>()}));
+                }
+            }
+        }
+        Err(Error::Refused(format!("no component {}", a.designator)))
+    });
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum End {
+    Pin(String),
+    At(P),
+}
+
+cmd!(SCH_CONNECT, "sch.connect", "Connect", "Wire one pin (\"R1.2\") to another pin or a point, horizontal first then vertical (or `vertical_first`).", edits: true,
+    example: json!({"from": "R1.2", "to": "D1.2"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { from: String, to: End, #[serde(default)] vertical_first: bool }
+        let a: A = params("sch.connect", v)?;
+        let (sheet, p) = sch_pin(s, &a.from)?;
+        let q = match a.to {
+            End::Pin(r) => {
+                let (sq, q) = sch_pin(s, &r)?;
+                if sq != sheet {
+                    return Err(Error::Refused(format!("{} and {r} are on different sheets: use net labels or ports", a.from)));
+                }
+                q
+            }
+            End::At(q) => q.pt(),
+        };
+        let corner = if a.vertical_first { pt(p.x, q.y) } else { pt(q.x, p.y) };
+        let mut points = vec![p];
+        if corner != p && corner != q { points.push(corner) }
+        if q != p { points.push(q) }
+        if points.len() < 2 {
+            return Err(Error::Refused("those ends are the same point".into()));
+        }
+        push_sch(s, sheet, sch::Kind::Wire { points })
+    });
+
+cmd!(DESIGN_NETLIST, "design.netlist", "Netlist", "The schematic's nets and the pins on each.", edits: false,
+    example: json!({}),
+    run: |s, _| Ok(serde_json::to_value(cf_connect::netlist(&s.project)).expect("netlists serialize")));
+
+fn footprint_bbox(f: &pcb::Footprint) -> Rect {
+    f.items.iter().flat_map(|i| match &i.kind {
+        pcb::Kind::Pad(p) => vec![p.at - pt(p.size.x / 2, p.size.y / 2), p.at + pt(p.size.x / 2, p.size.y / 2)],
+        pcb::Kind::Track { a, b, .. } => vec![*a, *b],
+        _ => vec![],
+    }).collect()
+}
+
+fn board_bbox(b: &pcb::Board) -> Rect {
+    b.outline.iter().flat_map(|e| match e {
+        pcb::Edge::Line { a, b } => vec![*a, *b],
+        pcb::Edge::Arc { arc } => { let r = arc.bbox(); vec![r.min, r.max] }
+    }).collect()
+}
+
+cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: add missing footprints (placed beside the board), remove ones no longer in the schematic, and set every pad's net.", edits: true,
+    example: json!({"board": 0}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize }
+        let a: A = params("pcb.update_from_schematic", v)?;
+        let unannotated: Vec<String> = s.project.sch_components().filter(|(_, c)| c.designator.ends_with('?')).map(|(_, c)| c.designator.clone()).collect();
+        if !unannotated.is_empty() {
+            return Err(Error::Refused(format!("annotate first: {} not numbered", unannotated.join(", "))));
+        }
+        let netlist = cf_connect::netlist(&s.project);
+        let mut wanted: Vec<sch::Component> = vec![];
+        for (_, c) in s.project.sch_components() {
+            if !wanted.iter().any(|w| w.designator == c.designator) { wanted.push(c.clone()) }
+        }
+        let mut footprints = vec![];
+        for c in &wanted {
+            let part = s.library.get(&c.lib_ref).ok_or_else(|| Error::Refused(format!("{}: part `{}` is not in the library", c.designator, c.lib_ref)))?;
+            footprints.push(part.footprint.clone());
+        }
+        let ids: Vec<cf_model::Id> = wanted.iter().map(|_| s.project.new_id()).collect();
+        let b = board_mut(s, a.board)?;
+        let mut removed = vec![];
+        b.components.retain(|c| {
+            let keep = wanted.iter().any(|w| w.designator == c.designator);
+            if !keep { removed.push(c.designator.clone()) }
+            keep
+        });
+        for n in &netlist.nets {
+            if b.net(&n.name).is_none() { b.nets.push(pcb::Net { name: n.name.clone() }) }
+        }
+        // New footprints go in a row just below the board (or the origin, with no board yet).
+        let area = board_bbox(b);
+        let (mut x, y) = if area.is_empty() { (0, -mm(5.0)) } else { (area.min.x, area.min.y - mm(5.0)) };
+        let mut added = vec![];
+        for ((c, mut fp), id) in wanted.iter().zip(footprints).zip(ids) {
+            if b.components.iter().any(|k| k.designator == c.designator) { continue }
+            for item in &mut fp.items {
+                if let pcb::Kind::Text(t) = &mut item.kind { t.text = t.text.replace(".Designator", &c.designator) }
+            }
+            let bb = footprint_bbox(&fp);
+            let at = pt(x - bb.min.x, y - bb.max.y);
+            x += bb.width() + mm(2.0);
+            let params = c.params.clone();
+            b.components.push(pcb::Component { id, origin: None, designator: c.designator.clone(), placement: Placement { at, rotation: 0.0, mirror: false }, footprint: fp, params, unique_id: String::new(), locked: false });
+            added.push(c.designator.clone());
+        }
+        let mut changed = 0;
+        for comp in &mut b.components {
+            for item in &mut comp.footprint.items {
+                let pcb::Kind::Pad(pad) = &mut item.kind else { continue };
+                let net = netlist.net_of(&comp.designator, &pad.name).and_then(|n| b.nets.iter().position(|x| x.name == n)).map(|i| pcb::NetId(i as u32));
+                if pad.net != net || item.net != net {
+                    pad.net = net;
+                    item.net = net;
+                    comp.origin = None;
+                    changed += 1;
+                }
+            }
+        }
+        Ok(json!({"added": added, "removed": removed, "pads_changed": changed, "nets": netlist.nets.len(), "warnings": netlist.warnings}))
+    });
+
+cmd!(PCB_OUTLINE_RECT, "pcb.outline.rect", "Board Shape: Rectangle", "Make the board outline a rectangle from corner `a` to corner `b`, with optional rounded corners.", edits: true,
+    example: json!({"board": 0, "a": [0, 0], "b": ["30mm", "20mm"], "corner_radius": "1mm"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, a: P, b: P, corner_radius: Option<Len> }
+        let a: A = params("pcb.outline.rect", v)?;
+        let r = Rect::new(a.a.pt(), a.b.pt());
+        let rad: Coord = a.corner_radius.map(|l| l.0).unwrap_or(0);
+        if r.width() <= 2 * rad || r.height() <= 2 * rad || r.width() == 0 {
+            return Err(Error::Refused("that rectangle is too small".into()));
+        }
+        let (x0, y0, x1, y1) = (r.min.x, r.min.y, r.max.x, r.max.y);
+        let mut e = vec![];
+        let corners = [(pt(x1 - rad, y0 + rad), 270.0), (pt(x1 - rad, y1 - rad), 0.0), (pt(x0 + rad, y1 - rad), 90.0), (pt(x0 + rad, y0 + rad), 180.0)];
+        let sides = [(pt(x0 + rad, y0), pt(x1 - rad, y0)), (pt(x1, y0 + rad), pt(x1, y1 - rad)), (pt(x1 - rad, y1), pt(x0 + rad, y1)), (pt(x0, y1 - rad), pt(x0, y0 + rad))];
+        for i in 0..4 {
+            e.push(pcb::Edge::Line { a: sides[i].0, b: sides[i].1 });
+            if rad > 0 {
+                let (c, start) = corners[i];
+                e.push(pcb::Edge::Arc { arc: cf_model::geom::Arc { centre: c, radius: rad, start, sweep: 90.0 } });
+            }
+        }
+        board_mut(s, a.board)?.outline = e;
+        Ok(json!({"edges": 4 + if rad > 0 { 4 } else { 0 }}))
+    });
+
+/// A pad's board position, layer and net, by "R1.2".
+fn board_pad(b: &pcb::Board, r: &str) -> Result<(Point, pcb::Layer, Option<pcb::NetId>)> {
+    let (des, num) = pin_ref(r)?;
+    let c = b.components.iter().find(|c| c.designator == des).ok_or_else(|| Error::Refused(format!("no component {des} on the board (update the PCB first)")))?;
+    let pad = c.footprint.items.iter().find_map(|i| match &i.kind { pcb::Kind::Pad(p) if p.name == num => Some(p), _ => None }).ok_or_else(|| Error::Refused(format!("{des} has no pad {num}")))?;
+    let last = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
+    let layer = match pad.layer {
+        pcb::Layer::Copper(0) if c.bottom() => last,
+        l => l,
+    };
+    Ok((c.placement.apply(pad.at), layer, pad.net))
+}
+
+cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\"), straight or with one 45 degree bend, through any `via` points. Both pads must be on the same net (or none).", edits: true,
+    example: json!({"board": 0, "from": "R1.2", "to": "D1.2", "width": "0.25mm", "layer": 0}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, from: String, to: String, width: Len, layer: Option<u8>, #[serde(default)] through: Vec<P> }
+        let a: A = params("pcb.route", v)?;
+        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let (p, pl, pn) = board_pad(b, &a.from)?;
+        let (q, ql, qn) = board_pad(b, &a.to)?;
+        if pn != qn {
+            let name = |n: Option<pcb::NetId>| n.and_then(|n| b.net_name(n)).unwrap_or("no net").to_string();
+            return Err(Error::Refused(format!("{} is on {} but {} is on {}", a.from, name(pn), a.to, name(qn))));
+        }
+        let layer = match (a.layer, pl, ql) {
+            (Some(l), _, _) => pcb::Layer::Copper(l),
+            (None, pcb::Layer::Copper(l), _) | (None, _, pcb::Layer::Copper(l)) => pcb::Layer::Copper(l),
+            _ => pcb::Layer::Copper(0),
+        };
+        for (end, l) in [(&a.from, pl), (&a.to, ql)] {
+            if l != pcb::Layer::MultiLayer && l != layer {
+                return Err(Error::Refused(format!("{end} is not on that layer")));
+            }
+        }
+        let mut stops = vec![p];
+        stops.extend(a.through.iter().map(|t| t.pt()));
+        stops.push(q);
+        let mut path = vec![p];
+        for w in stops.windows(2) {
+            let (u, t) = (w[0], w[1]);
+            let d = t - u;
+            if d.x != 0 && d.y != 0 && d.x.abs() != d.y.abs() {
+                // Diagonal first, then straight.
+                let k = d.x.abs().min(d.y.abs());
+                path.push(u + pt(k * d.x.signum(), k * d.y.signum()));
+            }
+            path.push(t);
+        }
+        path.dedup();
+        let ids: Vec<cf_model::Id> = (1..path.len()).map(|_| s.project.new_id()).collect();
+        let b = board_mut(s, a.board)?;
+        for (w, id) in path.windows(2).zip(&ids) {
+            b.items.push(pcb::Item { id: *id, origin: None, net: pn, kind: pcb::Kind::Track { layer, a: w[0], b: w[1], width: a.width.0 } });
+        }
+        Ok(json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
+    });
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use cf_model::pcb;
+
+    /// The example board builds from nothing, and every routed pad is on the right net.
+    #[test]
+    fn led_board_from_scratch() {
+        let script: serde_json::Value = serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap();
+        let mut s = Session::default();
+        s.run_script(&script).unwrap();
+        let n = cf_connect::netlist(&s.project);
+        let names: Vec<&str> = n.nets.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["GND", "NetD1_2", "VIN"], "{:#?}", n);
+        assert_eq!(n.get("VIN").unwrap().pins.len(), 3);
+        assert_eq!(n.get("GND").unwrap().pins.len(), 3);
+        let b = &s.project.boards[0];
+        assert_eq!(b.components.len(), 4);
+        for c in &b.components {
+            for i in &c.footprint.items {
+                if let pcb::Kind::Pad(p) = &i.kind {
+                    assert_eq!(p.net.and_then(|x| b.net_name(x)), n.net_of(&c.designator, &p.name), "{}.{}", c.designator, p.name);
+                }
+            }
+        }
+        // Routing a pad to one on another net is refused and changes nothing.
+        let before = s.project.clone();
+        let err = s.run("pcb.route", serde_json::json!({"from": "R1.1", "to": "D1.1", "width": "0.2mm"})).unwrap_err().to_string();
+        assert!(err.contains("VIN") && err.contains("GND"), "{err}");
+        assert_eq!(s.project, before);
+    }
+}

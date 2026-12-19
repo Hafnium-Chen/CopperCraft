@@ -1,0 +1,159 @@
+//! The session the GUI, the CLI and agents (MCP) all drive. Everything that changes a design is a
+//! command: an id, JSON params checked against the command's own types, and a JSON result. A
+//! command that changes the project is one undo step. Headless and windowed sessions are the same
+//! object, so a script that works in one works in the other.
+
+use cf_model::Project;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+pub mod commands;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("unknown command `{0}`")]
+    Unknown(String),
+    #[error("{command}: bad params: {msg}")]
+    Params { command: String, msg: String },
+    #[error("{0}")]
+    Refused(String),
+    #[error("{0} is coming soon")]
+    Soon(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// What a command is, for menus, help, scripts and MCP tool lists.
+pub struct Command {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub help: &'static str,
+    /// An example of its params, shown to agents as the shape to send.
+    pub example: fn() -> Value,
+    /// Whether it changes the project (and so makes an undo step).
+    pub edits: bool,
+    pub run: fn(&mut Session, Value) -> Result<Value>,
+}
+
+/// A selected object: a schematic item or board item / component, by id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "in", rename_all = "snake_case")]
+pub enum Sel {
+    Sheet { sheet: usize, id: u64 },
+    Board { board: usize, id: u64 },
+}
+
+pub struct Session {
+    pub project: Project,
+    pub path: Option<std::path::PathBuf>,
+    pub selection: Vec<Sel>,
+    undo: Vec<(String, Project)>,
+    redo: Vec<(String, Project)>,
+    /// Changes since the last save.
+    pub dirty: bool,
+    registry: Vec<&'static Command>,
+    /// Parts to place from: the built-ins plus loaded libraries.
+    pub library: cf_parts::Library,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Session::new(Project::new("Untitled"))
+    }
+}
+
+impl Session {
+    pub fn new(project: Project) -> Session {
+        Session { project, path: None, selection: vec![], undo: vec![], redo: vec![], dirty: false, registry: commands::all(), library: cf_parts::Library::default() }
+    }
+
+    /// Swap in another project, keeping the library; history and selection start over.
+    pub fn replace(&mut self, project: Project, path: Option<std::path::PathBuf>) {
+        self.project = project;
+        self.path = path;
+        self.selection.clear();
+        self.dirty = false;
+        self.reset_history();
+    }
+
+    pub fn commands(&self) -> &[&'static Command] {
+        &self.registry
+    }
+
+    pub fn command(&self, id: &str) -> Option<&'static Command> {
+        self.registry.iter().copied().find(|c| c.id == id)
+    }
+
+    /// Run one command. On error the project is left as it was.
+    pub fn run(&mut self, id: &str, params: Value) -> Result<Value> {
+        let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        if !cmd.edits {
+            return (cmd.run)(self, params);
+        }
+        let before = self.project.clone();
+        match (cmd.run)(self, params) {
+            Ok(v) => {
+                if self.project != before {
+                    self.undo.push((cmd.title.to_string(), before));
+                    self.redo.clear();
+                    self.dirty = true;
+                }
+                Ok(v)
+            }
+            Err(e) => {
+                self.project = before;
+                Err(e)
+            }
+        }
+    }
+
+    /// Run a script: a JSON array of `{"command": id, "params": {...}}`. Stops at the first
+    /// failure and says which step it was; earlier steps stay applied (undo them one by one).
+    pub fn run_script(&mut self, script: &Value) -> Result<Vec<Value>> {
+        let steps = script.as_array().ok_or_else(|| Error::Refused("a script is a JSON array of steps".into()))?;
+        let mut out = vec![];
+        for (i, step) in steps.iter().enumerate() {
+            let id = step.get("command").and_then(Value::as_str).ok_or_else(|| Error::Refused(format!("step {}: no `command`", i + 1)))?;
+            let params = step.get("params").cloned().unwrap_or(json!({}));
+            out.push(self.run(id, params).map_err(|e| Error::Refused(format!("step {} ({id}): {e}", i + 1)))?);
+        }
+        Ok(out)
+    }
+
+    pub fn undo(&mut self) -> Option<String> {
+        let (title, before) = self.undo.pop()?;
+        let now = std::mem::replace(&mut self.project, before);
+        self.redo.push((title.clone(), now));
+        self.dirty = true;
+        Some(title)
+    }
+
+    pub fn redo(&mut self) -> Option<String> {
+        let (title, after) = self.redo.pop()?;
+        let now = std::mem::replace(&mut self.project, after);
+        self.undo.push((title.clone(), now));
+        self.dirty = true;
+        Some(title)
+    }
+
+    pub fn can_undo(&self) -> Option<&str> {
+        self.undo.last().map(|(t, _)| t.as_str())
+    }
+
+    pub fn can_redo(&self) -> Option<&str> {
+        self.redo.last().map(|(t, _)| t.as_str())
+    }
+
+    /// Start a new history, as after opening a file.
+    pub fn reset_history(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.dirty = false;
+    }
+}
+
+/// Parse a command's params into its own type, with a message that names the command.
+pub fn params<T: DeserializeOwned>(command: &str, v: Value) -> Result<T> {
+    serde_json::from_value(v).map_err(|e| Error::Params { command: command.into(), msg: e.to_string() })
+}
