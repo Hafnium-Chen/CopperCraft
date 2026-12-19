@@ -83,7 +83,9 @@ impl Session {
     /// Fill in what title blocks show by themselves: the revision from version control and the
     /// date of the last save or commit. Opening, saving and committing call it.
     pub fn refresh_stamp(&mut self) {
-        self.project.stamp = commands::frame_stamp(self.path.as_deref(), self.dirty);
+        let mut stamp = commands::frame_stamp(self.path.as_deref(), self.dirty);
+        stamp.files = cf_model::file::doc_names(&self.project, self.path.as_deref()).sheets;
+        self.project.stamp = stamp;
     }
 
     /// Swap in another project, keeping the library; history and selection start over.

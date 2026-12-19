@@ -26,15 +26,21 @@ pub(crate) fn sheet_json(sh: &sch::Sheet) -> Value {
     })
 }
 
+/// The day of Unix time `secs` where this computer is.
+fn local_date(secs: i64) -> String {
+    let offset = jiff::Timestamp::from_second(secs).map_or(0, |t| jiff::tz::TimeZone::system().to_offset(t).seconds());
+    frame::date_of(secs + i64::from(offset))
+}
+
 /// What title blocks fill in by themselves for the project saved at `path`: the last commit's
 /// short id (with "+" when anything changed since) and its day, else the day of the last save,
 /// else today.
 pub(crate) fn stamp(path: Option<&Path>, unsaved: bool) -> Stamp {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    let mut st = Stamp { revision: String::new(), date: frame::date_of(now) };
+    let mut st = Stamp { revision: String::new(), date: local_date(now), files: vec![] };
     let Some(file) = path.and_then(|p| cf_model::file::locate(p).ok()) else { return st };
     if !unsaved && let Some(t) = std::fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) {
-        st.date = frame::date_of(t.as_secs() as i64);
+        st.date = local_date(t.as_secs() as i64);
     }
     if let Ok(repo) = cf_vcs::open(&file)
         && let Some(head) = repo.log(1).ok().and_then(|l| l.into_iter().next())
@@ -42,13 +48,13 @@ pub(crate) fn stamp(path: Option<&Path>, unsaved: bool) -> Stamp {
         let changed = unsaved || repo.status().is_ok_and(|c| !c.is_empty());
         st.revision = format!("{}{}", head.short, if changed { "+" } else { "" });
         if !changed {
-            st.date = frame::date_of(head.time);
+            st.date = local_date(head.time);
         }
     }
     st
 }
 
-cmd!(SCH_SHEET_TEMPLATE_APPLY, "sch.sheet.template.apply", "Apply Sheet Template", "Give every sheet the same `template` (border and title block), and optionally the same `size` (A4 A3 A2 A1 A0, ANSI A B C D E) and `orientation` (landscape or portrait). Title block parameters given here (`title`, `rev`, `drawn_by`, `company`, `params`) are set on the project, so every sheet shows them.", edits: true,
+cmd!(SCH_SHEET_TEMPLATE_APPLY, "sch.sheet.template.apply", "Apply Sheet Template", "Give every sheet the same `template` (border and title block), and optionally the same `size` (A4 A3 A2 A1 A0, ANSI A B C D E) and `orientation` (landscape or portrait). Title block parameters given here (`title`, `number`, `rev`, `drawn_by`, `checked_by`, `company`, `params`) are set on the project, so every sheet shows them.", edits: true,
     example: json!({"template": "Standard", "size": "A3", "orientation": "landscape", "company": "Acme Ltd"}),
     run: |s, v| {
         let f: SheetFields = params("sch.sheet.template.apply", v)?;
@@ -60,7 +66,7 @@ cmd!(SCH_SHEET_TEMPLATE_APPLY, "sch.sheet.template.apply", "Apply Sheet Template
             let one = SheetFields { size: f.size.clone(), orientation: f.orientation.clone(), template: f.template.clone(), width: f.width, height: f.height, ..SheetFields::default() };
             apply_sheet_fields(&templates, sh, one)?;
         }
-        for (name, value) in [("Title", f.title), ("Revision", f.rev), ("DrawnBy", f.drawn_by), ("Date", f.date), ("Company", f.company)] {
+        for (name, value) in [("Title", f.title), ("Revision", f.rev), ("DrawnBy", f.drawn_by), ("CheckedBy", f.checked_by), ("DocumentNumber", f.number), ("Date", f.date), ("Company", f.company)] {
             if let Some(v) = value {
                 super::sheets::set_param(&mut s.project.params, name, v);
             }

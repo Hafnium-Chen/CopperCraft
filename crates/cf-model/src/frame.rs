@@ -299,6 +299,8 @@ pub struct Stamp {
     pub revision: String,
     /// The day of the last save or commit, YYYY-MM-DD.
     pub date: String,
+    /// The file name each sheet is saved as, in sheet order.
+    pub files: Vec<String>,
 }
 
 impl PartialEq for Stamp {
@@ -307,7 +309,8 @@ impl PartialEq for Stamp {
     }
 }
 
-/// The calendar day (YYYY-MM-DD, UTC) of a Unix time in seconds.
+/// The calendar day (YYYY-MM-DD) of a Unix time in seconds, in UTC (add the zone's offset first
+/// for a local day).
 pub fn date_of(secs: i64) -> String {
     let z = secs.div_euclid(86400) + 719_468;
     let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
@@ -349,7 +352,8 @@ impl Fields {
         f.set("Title", &sheet.name);
         f.set("SheetNumber", &(index + 1).to_string());
         f.set("SheetTotal", &project.sheets.len().to_string());
-        f.set("DocumentName", &sheet.file);
+        let file = project.stamp.files.get(index).map(|f| f.rsplit('/').next().unwrap_or(f).to_string());
+        f.set("DocumentName", &file.unwrap_or_else(|| format!("{}.{}", sheet.name, crate::file::SHEET_EXT)));
         f.set("ProjectName", &project.name);
         f.set("Revision", &project.stamp.revision);
         f.set("Date", &project.stamp.date);
@@ -597,7 +601,7 @@ mod tests {
     #[test]
     fn fields_fill_and_override() {
         let mut p = Project::new("Lamp");
-        p.stamp = Stamp { revision: "abc1234".into(), date: "2026-12-20".into() };
+        p.stamp = Stamp { revision: "abc1234".into(), date: "2026-12-20".into(), ..Default::default() };
         p.params.push(crate::Param { name: "Company".into(), value: "Acme".into() });
         p.params.push(crate::Param { name: "Drawn By".into(), value: "TH".into() });
         for n in ["Main", "Power"] {

@@ -36,6 +36,9 @@ pub(crate) struct SheetFields {
     pub title: Option<String>,
     pub rev: Option<String>,
     pub drawn_by: Option<String>,
+    pub checked_by: Option<String>,
+    /// The document number.
+    pub number: Option<String>,
     pub date: Option<String>,
     pub company: Option<String>,
     /// Any other title block or sheet parameters.
@@ -70,7 +73,7 @@ pub(crate) fn apply_sheet_fields(templates: &[cf_model::frame::Template], sheet:
     if let Some(h) = f.height {
         sheet.size.y = h.0;
     }
-    for (name, value) in [("Title", f.title), ("Rev", f.rev), ("DrawnBy", f.drawn_by), ("Date", f.date), ("Company", f.company)] {
+    for (name, value) in [("Title", f.title), ("Rev", f.rev), ("DrawnBy", f.drawn_by), ("CheckedBy", f.checked_by), ("DocumentNumber", f.number), ("Date", f.date), ("Company", f.company)] {
         if let Some(v) = value {
             set_param(&mut sheet.params, name, v);
         }
@@ -81,7 +84,7 @@ pub(crate) fn apply_sheet_fields(templates: &[cf_model::frame::Template], sheet:
     Ok(())
 }
 
-cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper (`size`: A4 A3 A2 A1 A0 or ANSI A B C D E, also Letter and Tabloid; or `width` and `height`), `orientation` (landscape or portrait), `template` (the border and title block, see sch.sheet.template.list) and title block parameters (`title`, `rev`, `drawn_by`, `date`, `company`, or any `params` such as DocumentNumber or CheckedBy). A sheet parameter wins over the project parameter of the same name; leave Revision and Date unset to get them from version control and the last save.", edits: true,
+cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper (`size`: A4 A3 A2 A1 A0 or ANSI A B C D E, also Letter and Tabloid; or `width` and `height`), `orientation` (landscape or portrait), `template` (the border and title block, see sch.sheet.template.list) and title block parameters (`title`, `number`, `rev`, `drawn_by`, `checked_by`, `date`, `company`, or any `params`). A sheet parameter wins over the project parameter of the same name; leave Revision and Date unset to get them from version control and the last save.", edits: true,
     example: json!({"sheet": 0, "size": "A3", "orientation": "landscape", "template": "Standard", "title": "Power", "drawn_by": "TH"}),
     run: |s, v| {
         #[derive(Deserialize)]

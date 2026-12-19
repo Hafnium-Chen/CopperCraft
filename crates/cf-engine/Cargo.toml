@@ -20,6 +20,7 @@ cf-altium-import = { path = "../cf-altium-import" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+jiff = "1"
 
 [dev-dependencies]
 zip.workspace = true
