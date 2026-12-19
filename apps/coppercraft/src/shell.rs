@@ -14,15 +14,18 @@ mod compare;
 mod file_menu;
 mod control;
 mod guide;
+mod release;
 mod remote;
 mod rules_editor;
 mod sch_tools;
+mod sheet_frame;
 mod soon;
 mod boardtools;
 mod pair_tools;
 mod checks;
 mod smart_pdf;
 mod eco;
+mod findbox;
 mod cross;
 mod live_route;
 mod home;
@@ -170,6 +173,8 @@ pub struct Shell {
     /// Design > Make Part.
     wiz: part_wizard::Wizard,
     eco: eco::Eco,
+    /// Edit > Find Text and Replace Text.
+    findbox: findbox::FindBox,
     /// Cross-probing between the schematic and the board (shell/cross.rs).
     cross: cross::Cross,
     /// The interactive route in progress.
@@ -224,6 +229,7 @@ impl Shell {
             rules_ed: Default::default(),
             wiz: Default::default(),
             eco: Default::default(),
+            findbox: Default::default(),
             cross: Default::default(),
             live: None,
             rec: Default::default(),
@@ -656,12 +662,13 @@ impl Shell {
         match kind {
             DocKind::Schematic => {
                 p.rect_filled(rect, 0.0, Color32::from_gray(0xD8));
-                // An A4-ish sheet (11000 x 8500 mil) with its border, like a new SchDoc.
+                // The paper, then the grid, the frame and the drawing.
                 let size = project.sheets.get(doc.index).map(|s| s.size).unwrap_or_default();
                 let sheet = Rect::from_two_pos(to_screen(doc, pos2(0.0, 0.0)), to_screen(doc, pos2(size.x as f32 / view::NM_PER_MIL, size.y as f32 / view::NM_PER_MIL)));
                 p.rect_filled(sheet, 0.0, Color32::from_rgb(0xFF, 0xFC, 0xF8));
-                p.rect_stroke(sheet, 0.0, Stroke::new(1.0, Color32::from_rgb(0x80, 0x00, 0x00)), egui::StrokeKind::Inside);
                 grid(&p, rect, doc, 100.0, Color32::from_gray(0xE4), &to_screen);
+                // The border and title block from the sheet's template, as the PDF draws them.
+                sheet_frame::paint(&p, &xf, project, doc.index);
                 if let Some(sheet) = project.sheets.get(doc.index) {
                     view::sheet(&p, &view::Xf { screen: rect.center(), centre: doc.centre, zoom: doc.zoom }, sheet);
                 }
@@ -920,6 +927,7 @@ impl eframe::App for Shell {
         self.pn_similar_window(&ctx);
         self.part_wizard(&ctx);
         self.eco_window(&ctx);
+        self.find_window(&ctx);
         self.file_menu_ui(&ctx);
         self.recovery(&ctx);
     }

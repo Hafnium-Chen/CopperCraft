@@ -61,5 +61,13 @@ fn a_release_commits_its_outputs_and_tags_them() {
     assert_eq!(names, ["v2", "v1"]);
     let v1 = &list["releases"][1];
     assert_eq!((v1["notes"].as_str(), v1["exists"].as_bool()), (Some("First order"), Some(true)));
+
+    // A project opened by a relative path releases into its own folder too. (The only test in
+    // this file, so changing the working folder is safe.)
+    std::env::set_current_dir(dir.parent().unwrap()).unwrap();
+    let mut s = Session::default();
+    s.run("project.open", json!({"path": format!("{}/led.ccprj", dir.file_name().unwrap().to_string_lossy())})).unwrap();
+    s.run("vcs.release", json!({"name": "v3"})).unwrap();
+    assert!(dir.join("Project Outputs/v3").is_dir() && !dir.join(dir.file_name().unwrap()).exists());
     std::fs::remove_dir_all(&dir).ok();
 }

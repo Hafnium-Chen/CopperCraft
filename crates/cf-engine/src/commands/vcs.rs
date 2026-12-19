@@ -177,9 +177,10 @@ cmd!(VCS_PULL, "vcs.pull", "Pull", "Fetch the remote's new revisions and merge t
         Ok(serde_json::to_value(p).unwrap_or_default())
     });
 
-/// Where a release's outputs go: `Project Outputs/<name>` in the project's folder.
+/// Where a release's outputs go: `Project Outputs/<name>` in the project's folder, as an
+/// absolute path (outjob.run would join a relative one onto the project folder again).
 fn release_dir(s: &Session, name: &str) -> Result<PathBuf> {
-    Ok(super::design::project_dir(&project_file(s)?).join("Project Outputs").join(name))
+    std::path::absolute(super::design::project_dir(&project_file(s)?).join("Project Outputs").join(name)).map_err(refused)
 }
 
 /// The output job a release runs: `job` if given, else the project folder's only .ccoutjob or

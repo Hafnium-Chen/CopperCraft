@@ -1,5 +1,6 @@
 //! Storage Manager > Remote: where the shared copy lives, and Push / Pull. A pull that cannot
-//! merge lists each object that changed on both sides, with Keep Mine / Take Theirs.
+//! merge lists each object that changed on both sides, with Keep Mine / Take Theirs. Releases
+//! (shell/release.rs) sit below it.
 
 use super::Shell;
 use eframe::egui;
@@ -23,10 +24,11 @@ pub struct State {
 
 impl Shell {
     /// Project > Version Control: each item opens Storage Manager, where the revision box, the
-    /// history and the Remote row live; Push and Pull also press their buttons.
+    /// history, the Remote row and Releases live; Push and Pull also press their buttons.
+    /// Project > Release Project goes to Releases too.
     pub(super) fn vc_command(&mut self, command: &str) -> bool {
-        let Some(item) = command.strip_prefix("project.version_control.") else { return false };
-        if !matches!(item, "commit" | "show_history" | "push" | "pull" | "set_remote") {
+        let item = if command == "project.release_project" { "release" } else { command.strip_prefix("project.version_control.").unwrap_or("") };
+        if !matches!(item, "commit" | "show_history" | "push" | "pull" | "set_remote" | "release") {
             return false;
         }
         self.show_panel("view.panel.storage_manager");
@@ -37,6 +39,7 @@ impl Shell {
         match item {
             "push" | "pull" => self.fm.remote.press = Some(item.into()),
             "set_remote" => self.fm.remote.focus = true,
+            "release" => self.fm.release.focus = true,
             _ => {}
         }
         true
@@ -96,13 +99,14 @@ impl Shell {
             });
         }
         ui.add_space(4.0);
-        let Some((id, params)) = act else { return false };
-        let Some(v) = self.engine(id, params) else { return false };
+        let released = self.release_rows(ui, dir);
+        let Some((id, params)) = act else { return released };
+        let Some(v) = self.engine(id, params) else { return released };
         match id {
             "vcs.remote.set" => {
                 let url = v["url"].as_str().unwrap_or_default().to_string();
                 (self.fm.remote.url, self.fm.remote.typed) = (url.clone(), url);
-                false
+                released
             }
             "vcs.pull" => {
                 self.fm.remote.conflicts = v["conflicts"]

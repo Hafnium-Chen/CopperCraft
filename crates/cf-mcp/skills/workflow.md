@@ -114,7 +114,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    bend makes the outside track longer: the result gives both `lengths` and the `mismatch`. Add
    `rules.set {"name": "USB lengths", "kind": "MatchedLengths", "scope1": "InAnyDifferentialPair", "values": {"TOLERANCE": "0.15mm"}}`
    and design.check blocks (`matched_lengths`) when a pair is further apart than that; `diff_pairs` in its result
-   lists every routed pair. To fix a mismatch, `pcb.route.tune_length {"pair": "D"}` adds accordion bumps to the
+   lists every routed pair. A USB-C receptacle has D+ and D- twice (A6/B6, A7/B7): the command ties the extra pads
+   in under the connector (`join_duplicates`, default on), on the same layer where there is room, else through a via
+   pair on the other outer layer; `ties` in the result lists them and their length counts. To fix a mismatch, `pcb.route.tune_length {"pair": "D"}` adds accordion bumps to the
    shorter net until it matches the longer one (or `{"net": "D+", "target": "22mm"}`, or `"match_to": "CLK"`);
    `amplitude` (bump height, default 4x the width) and `spacing` (gap between bumps, default 3x the width) are
    optional. It only adds length, keeps every bump inside clearance and refuses when there is not enough straight
@@ -171,6 +173,11 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     `conflicts` lists each one (`"component 21 (R1) was changed differently on both sides"`); settle them with
     `vcs.pull {"prefer": "ours"}` (keep yours) or `{"prefer": "theirs"}` (take the remote's), then push.
     An Untitled project takes its name from the file or folder it is first saved to.
+    Releasing for the fab: `vcs.release {"name": "v1.0", "notes": "first order"}` once everything is committed and
+    `design.check` is ready (otherwise it refuses and says what to fix). It runs the project's output job (its only
+    .ccoutjob, `job`, or the default set) into `Project Outputs/v1.0/`, commits those files (later revisions keep
+    them) and tags the revision `release/v1.0`. `vcs.releases {}` lists them with their folders. In the app:
+    Project > Version Control > Release, or Storage Manager > Releases.
     `project.save_as {"path": "copy/Copy.ccprj"}` copies the whole project folder (notes, datasheets, everything but
     git history and outputs) and starts a fresh repository there; the session then works on the copy.
     Undo is per step: `edit.history {}` lists the undo and redo titles, and `edit.undo {"steps": 3}` or
@@ -285,3 +292,8 @@ A part with several units (library id `OPAMP-DUAL-SOIC8`, a dual op-amp) is plac
 - `sch.place.sheet_symbol` (with `child_sheet`, or `name`, `file` and `entries`), `sch.place.sheet_entry`, `sch.place.port`, `sch.place.bus` and `sch.place.bus_entry` (name a bus `D[0..7]`); connectivity follows entries to same-named ports and bus members across sheets.
 - `sch.design.create_sheet_from_symbol {sheet, id}` makes the sheet a symbol stands for, with a port per entry. `sch.design.create_symbol_from_sheet {sheet, at, child_sheet}` goes the other way.
 - ERC: `sheet_entry_no_port` (an entry with no port of that name below it) and `bus_width_mismatch` (entry `D[0..7]` against port `D[0..3]`, an error).
+
+## Find and replace text
+
+- `edit.find_text {text, in?, case_sensitive?, whole_word?}` selects every designator, value, net label, power-port net, port name and text note containing `text` on all sheets, and returns `{count, matches}`. `in` limits it to one of the kinds it names when you pass a wrong value.
+- `edit.replace_text {find, replace, dry_run?, case_sensitive?, whole_word?}` changes them in one undoable step. It refuses an empty `find`, a designator that would become empty, and a designator that would clash with another part. Use `dry_run: true` to list what would change first.
