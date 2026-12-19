@@ -15,6 +15,9 @@ const HELP: &str = "coppercraft-cli <command>
   netlist <project>          the schematic's nets
   convert <x.PrjPcb|x.SchDoc|x.PcbDoc> <out-dir>
         import an Altium design and write it as a .ccprj project in <out-dir>
+  lib import-kicad <symbols.kicad_sym> <footprints.pretty>... [--out <dir>] [--only <name>]... [--footprint <name>]
+        convert a KiCad symbol library and its footprint folders into unverified .ccpart files
+        (--out defaults to ./parts; --only picks symbols by name; --footprint forces one footprint)
   merge-driver <base> <ours> <theirs>
         git's merge driver for .ccprj/.ccsch/.ccpcb: merges objects by id, writes <ours>
   mcp [--project <project>] [--core] [--attach [--port <port>]]
@@ -132,6 +135,34 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             let n = |k: &str| r[k].as_u64().unwrap_or(0);
             eprintln!("{} sheets, {} boards, {} schematic components, {} board components, {} tracks, {} vias, {} pours, {} nets", n("sheets"), n("boards"), n("sheet_components"), n("board_components"), n("tracks"), n("vias"), n("pours"), n("nets"));
             println!("{}", written.display());
+            Ok(())
+        }
+        "lib" => {
+            if args.get(1).map(String::as_str) != Some("import-kicad") {
+                return Err("lib takes a subcommand: lib import-kicad <symbols.kicad_sym> <footprints.pretty>... [--out <dir>]".into());
+            }
+            let out = flag(&mut args, "--out").unwrap_or_else(|| "parts".into());
+            let footprint = flag(&mut args, "--footprint");
+            let mut only = Vec::new();
+            while let Some(o) = flag(&mut args, "--only") {
+                only.push(o);
+            }
+            let (Some(symbols), true) = (args.get(2), args.len() > 3) else { return Err("lib import-kicad needs a symbol file and at least one footprint folder: lib import-kicad Device.kicad_sym Resistor_SMD.pretty".into()) };
+            let footprints: Vec<&String> = args[3..].iter().collect();
+            let mut params = json!({"symbols": symbols, "footprints": footprints, "out": out, "only": only});
+            if let Some(f) = footprint {
+                params["footprint"] = json!(f);
+            }
+            let mut s = Session::default();
+            let r = s.run("library.import.kicad", params).map_err(|e| e.to_string())?;
+            for w in r["warnings"].as_array().into_iter().flatten() {
+                eprintln!("warning: {}", w);
+            }
+            eprintln!("{} parts imported, {} skipped", r["imported"], r["skipped_count"]);
+            for k in r["skipped"].as_array().into_iter().flatten() {
+                eprintln!("skipped: {k}");
+            }
+            println!("{}", r["out"].as_str().unwrap_or(&out));
             Ok(())
         }
         "merge-driver" => {
