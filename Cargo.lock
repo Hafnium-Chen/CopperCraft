@@ -658,6 +658,7 @@ name = "cf-engine"
 version = "0.1.0"
 dependencies = [
  "cf-connect",
+ "cf-drc",
  "cf-gerber",
  "cf-model",
  "cf-parts",

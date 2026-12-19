@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_PLACE_PART, &SCH_CONNECT, &INSPECT_PINS, &DESIGN_NETLIST, &PCB_UPDATE, &PCB_OUTLINE_RECT, &PCB_ROUTE, &LIB_SEARCH, &EXPORT_GERBERS]
+    vec![&SCH_PLACE_PART, &SCH_CONNECT, &INSPECT_PINS, &DESIGN_NETLIST, &PCB_UPDATE, &PCB_OUTLINE_RECT, &PCB_ROUTE, &LIB_SEARCH, &EXPORT_GERBERS, &PCB_DRC]
 }
 
 /// "R1.2" -> ("R1", "2").
@@ -300,6 +300,17 @@ cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, 
         let opts = cf_gerber::Options { stem: a.stem, ..Default::default() };
         let files = cf_gerber::export(b, &dir, &opts).map_err(|e| Error::Refused(format!("could not write Gerbers: {e}")))?;
         Ok(json!({"dir": dir, "files": files.iter().filter_map(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned()).collect::<Vec<_>>()}))
+    });
+
+cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shorts, width, hole, annular ring, board edge clearance and unrouted nets. Returns the violations.", edits: false,
+    example: json!({"board": 0}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize }
+        let a: A = params("pcb.drc", v)?;
+        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let found = cf_drc::check(b, &cf_drc::Rules::from_board(b));
+        Ok(json!({"count": found.len(), "violations": found}))
     });
 
 #[cfg(test)]
