@@ -100,12 +100,27 @@ fn solid_breps(d: &mut Data, name: &str, m: &cad_mesh::Mesh) -> Vec<usize> {
         let g = *slot.entry(r).or_insert_with(|| { groups.push((r, vec![])); groups.len() - 1 });
         groups[g].1.push(*t);
     }
+    // A piece with no thickness (a flat sheet, two triangles) is no solid.
+    let flat = |pts: &mut dyn Iterator<Item = &[f64; 3]>| {
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for p in pts {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        (0..3).any(|k| hi[k] - lo[k] < 1e-6)
+    };
     if groups.len() <= 1 {
         return solid_brep_of(d, name, m).into_iter().collect();
     }
     groups
         .into_iter()
         .filter_map(|(_, tris)| {
+            let corners: Vec<[f64; 3]> = tris.iter().flatten().map(|&i| { let p = m.positions[i as usize]; [p.x, p.y, p.z] }).collect();
+            if flat(&mut corners.iter()) {
+                return None;
+            }
             let mut sub = cad_mesh::Mesh::default();
             let mut map: HashMap<u32, u32> = HashMap::new();
             for t in tris {
