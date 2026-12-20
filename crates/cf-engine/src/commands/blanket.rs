@@ -95,6 +95,15 @@ pub fn nets_in(project: &Project, netlist: &cf_connect::Netlist, sheet: usize, i
 }
 
 /// `(base, true when it is the positive side)` for a net named like a pair side.
+/// True when `at` lies on the outline of a blanket on `sheet` (a Parameter Set there belongs to it).
+pub(super) fn on_blanket_edge(project: &Project, sheet: usize, at: Point) -> bool {
+    let Some(sh) = project.sheets.get(sheet) else { return false };
+    sh.items.iter().any(|i| match &i.kind {
+        sch::Kind::Blanket(bl) => (0..bl.points.len()).any(|k| cf_model::geom::distance_to_segment(at, bl.points[k], bl.points[(k + 1) % bl.points.len()]) < 1.0),
+        _ => false,
+    })
+}
+
 fn pair_side(net: &str) -> Option<(String, bool)> {
     let up = net.to_ascii_uppercase();
     for (p, n) in [("_P", "_N"), ("_DP", "_DN"), ("_POS", "_NEG"), ("+", "-")] {
@@ -122,7 +131,17 @@ pub fn plan_blankets(project: &Project, netlist: &cf_connect::Netlist) -> Vec<Pl
     for (si, sheet) in project.sheets.iter().enumerate() {
         for item in &sheet.items {
             let sch::Kind::Blanket(bl) = &item.kind else { continue };
-            let get = |n: &str| cf_model::param(&bl.params, n).map(str::trim).filter(|v| !v.is_empty());
+            // A Parameter Set whose tip sits on the blanket's edge adds its parameters (the inline ones win).
+            let n = bl.points.len();
+            let mut all = bl.params.clone();
+            for other in &sheet.items {
+                if let sch::Kind::ParameterSet(ps) = &other.kind
+                    && (0..n).any(|i| cf_model::geom::distance_to_segment(ps.at, bl.points[i], bl.points[(i + 1) % n]) < 1.0)
+                {
+                    all.extend(ps.params.iter().filter(|q| !bl.params.iter().any(|b| b.name.eq_ignore_ascii_case(&q.name))).cloned());
+                }
+            }
+            let get = |n: &str| cf_model::param(&all, n).map(str::trim).filter(|v| !v.is_empty());
             let impedance = get("Impedance").map(str::to_string);
             let diff_imp = impedance.as_deref().is_some_and(|i| i.to_ascii_lowercase().contains("diff"));
             out.push(Plan {
@@ -237,6 +256,26 @@ mod tests {
         let b = &s.project.boards[0];
         assert_eq!((b.classes.len(), b.pairs.len(), b.impedance.len()), (1, 2, 1));
         assert_eq!(b.rules.iter().filter(|r| r.name() == "HighSpeed width").count(), 1);
+    }
+
+    #[test]
+    fn a_parameter_set_on_the_blanket_edge_adds_its_settings() {
+        let mut s = Session::default();
+        s.run("project.new", json!({"name": "T"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        for (i, des) in ["R1", "R2"].iter().enumerate() {
+            s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{}mil", 1300 + 700 * i), "1000mil"], "designator": des})).unwrap();
+        }
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [["1500mil", "1000mil"], ["1800mil", "1000mil"]]})).unwrap();
+        s.run("sch.place.net_label", json!({"sheet": 0, "at": ["1500mil", "1000mil"], "text": "CLK"})).unwrap();
+        s.run("sch.place.directives.blanket", json!({"sheet": 0, "a": ["1000mil", "800mil"], "b": ["3000mil", "1500mil"], "name": "Fast", "params": {"Note": "x"}})).unwrap();
+        let r = s.run("sch.place.directives.parameter_set", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "params": {"ClassName": "Clocks"}})).unwrap();
+        assert!(r.get("warning").is_none(), "{r}");
+        assert!(cf_connect::netlist(&s.project).warnings.iter().all(|w| !w.contains("touches no net")));
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        let c = s.project.boards[0].classes.iter().find(|c| c.name == "Clocks").expect("class from the edge directive");
+        assert_eq!(c.nets, ["CLK"]);
     }
 
     #[test]

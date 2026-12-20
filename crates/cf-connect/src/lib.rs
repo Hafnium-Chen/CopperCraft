@@ -204,6 +204,8 @@ pub fn compiled(project: &Project) -> std::borrow::Cow<'_, Project> {
 pub fn netlist(project: &Project) -> Netlist {
     let project = &*compiled(project);
     let mut psets: Vec<(usize, Vec<cf_model::Param>)> = vec![];
+    // Parameter sets whose tip sits on a blanket edge belong to the blanket, not to a net.
+    let mut on_blanket: HashSet<usize> = HashSet::new();
     let hier = hierarchical(project);
     let hz = harness::analyse(project, hier);
     let mut harness_nodes: Vec<(usize, usize, String, usize)> = vec![]; // (sheet, item, entry, node)
@@ -324,6 +326,10 @@ pub fn netlist(project: &Project) -> Netlist {
                     let n = uf.add();
                     points.push((n, p.at));
                     psets.push((n, p.params.clone()));
+                    let on_edge = sheet.items.iter().any(|b| matches!(&b.kind, Kind::Blanket(bl) if (0..bl.points.len()).any(|i| cf_model::geom::distance_to_segment(p.at, bl.points[i], bl.points[(i + 1) % bl.points.len()]) < 1.0)));
+                    if on_edge {
+                        on_blanket.insert(n);
+                    }
                 }
                 _ => {}
             }
@@ -496,6 +502,7 @@ pub fn netlist(project: &Project) -> Netlist {
     for (n, ps) in psets {
         match root_name.get(&uf.find(n)) {
             Some(name) => params.entry(name.clone()).or_default().extend(ps),
+            None if on_blanket.contains(&n) => {}
             None => warnings.push(format!("a parameter set ({}) touches no net; put its tip on a wire", ps.iter().map(|p| format!("{}={}", p.name, p.value)).collect::<Vec<_>>().join(", "))),
         }
     }

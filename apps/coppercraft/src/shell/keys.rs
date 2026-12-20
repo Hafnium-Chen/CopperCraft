@@ -560,7 +560,7 @@ mod tests {
     #[test]
     fn every_chord_resolves_to_a_registered_command() {
         const NOT_BUILT_YET: &[&str] = &[
-            "edit.select.board", "help.altium_help", "help.shortcut_keys", "pcb.route.interactive_multi_routing", "sch.tools.net_color_override",
+            "edit.select.board", "help.altium_help", "help.shortcut_keys", "pcb.route.interactive_multi_routing",
             "view.view_configuration", "window.tile",
         ];
         let engine: std::collections::HashSet<&str> = cf_engine::commands::all().iter().map(|c| c.id).collect();

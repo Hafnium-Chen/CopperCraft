@@ -12,6 +12,32 @@ pub static SHOW_HIDDEN_PINS: std::sync::atomic::AtomicBool = std::sync::atomic::
 pub static SHOW_HIDDEN_FIELDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// View > Show Net Colors: draw each wired net in its own colour.
 pub static SHOW_NET_COLORS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Tools > Net Color Override (F5): wires of a named net take the colour given to that net.
+pub static NET_OVERRIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The colours given to nets by name, as RGB.
+pub static NET_COLOR_MAP: std::sync::Mutex<std::collections::BTreeMap<String, [u8; 3]>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Parse `#rrggbb`, `rrggbb` or a basic colour name.
+pub fn parse_colour(s: &str) -> Option<[u8; 3]> {
+    let t = s.trim().trim_start_matches('#');
+    let named = match t.to_ascii_lowercase().as_str() {
+        "red" => Some([220, 30, 30]),
+        "green" => Some([20, 150, 40]),
+        "blue" => Some([30, 70, 220]),
+        "yellow" => Some([210, 180, 0]),
+        "orange" => Some([240, 120, 0]),
+        "purple" => Some([140, 40, 190]),
+        "cyan" => Some([0, 170, 190]),
+        "magenta" => Some([200, 30, 150]),
+        "black" => Some([0, 0, 0]),
+        "grey" | "gray" => Some([120, 120, 120]),
+        _ => None,
+    };
+    if named.is_some() {
+        return named;
+    }
+    (t.len() == 6 && t.is_ascii()).then(|| u32::from_str_radix(t, 16).ok()).flatten().map(|v| [(v >> 16) as u8, (v >> 8) as u8, v as u8])
+}
 /// View > Show Pad Numbers: the pad number inside each pad on the board.
 pub static SHOW_PAD_NUMBERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 /// View > Show Net Names: net names inside pads and vias and along tracks on the board.
@@ -19,7 +45,7 @@ pub static SHOW_NET_NAMES: std::sync::atomic::AtomicBool = std::sync::atomic::At
 
 /// A colour per item index for wires, equal for wires that touch (joined by a vertex or by one wire's
 /// end lying on another) or that share a net label or power port name. Other items get `None`.
-fn net_colors(sheet: &sch::Sheet) -> Vec<Option<Color32>> {
+fn net_colors(sheet: &sch::Sheet, auto: bool, over: &std::collections::BTreeMap<String, [u8; 3]>) -> Vec<Option<Color32>> {
     let wires: Vec<(usize, &Vec<Point>)> = sheet.items.iter().enumerate().filter_map(|(i, it)| if let sch::Kind::Wire { points } = &it.kind { Some((i, points)) } else { None }).collect();
     let mut root: Vec<usize> = (0..wires.len()).collect();
     fn find(r: &mut [usize], mut i: usize) -> usize {
@@ -64,7 +90,15 @@ fn net_colors(sheet: &sch::Sheet) -> Vec<Option<Color32>> {
     let mut out = vec![None; sheet.items.len()];
     for (k, (i, _)) in wires.iter().enumerate() {
         let r = find(&mut root, k);
-        let key = (0..wires.len()).filter(|j| find(&mut root, *j) == r).find_map(|j| group_name[j].clone()).unwrap_or_else(|| format!("#{r}"));
+        let name = (0..wires.len()).filter(|j| find(&mut root, *j) == r).find_map(|j| group_name[j].clone());
+        if let Some([cr, cg, cb]) = name.as_ref().and_then(|n| over.get(n)) {
+            out[*i] = Some(Color32::from_rgb(*cr, *cg, *cb));
+            continue;
+        }
+        if !auto {
+            continue;
+        }
+        let key = name.unwrap_or_else(|| format!("#{r}"));
         let h = key.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
         let hue = (h % 360) as f32 / 360.0;
         out[*i] = Some(hsv(hue, 0.85, 0.65));
@@ -195,7 +229,8 @@ const DESIGNATOR: u32 = 0x000080;
 
 pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
     let w = xf.stroke(254_000, 1.0, rgb(WIRE));
-    let colors = SHOW_NET_COLORS.load(std::sync::atomic::Ordering::Relaxed).then(|| net_colors(sheet));
+    let (auto, over_on) = (SHOW_NET_COLORS.load(std::sync::atomic::Ordering::Relaxed), NET_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed));
+    let colors = (auto || over_on).then(|| net_colors(sheet, auto, &if over_on { NET_COLOR_MAP.lock().unwrap().clone() } else { Default::default() }));
     let room = sch::LabelRoom::new(sheet);
     for (idx, item) in sheet.items.iter().enumerate() {
         match &item.kind {
@@ -277,6 +312,19 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> cf_model::geom::Rect {
             }
             sch::Kind::NetLabel(l) => r.add(l.at),
             sch::Kind::PowerPort(p) => r.add(p.at),
+            sch::Kind::Blanket(bl) => {
+                p.add(Shape::convex_polygon(bl.points.iter().map(|q| xf.p(*q)).collect(), Color32::from_rgba_unmultiplied(0x7F, 0xB2, 0xE5, 70), Stroke::NONE));
+                for (a, b) in bl.dashes(2_540_000, 1_270_000) {
+                    p.line_segment([xf.p(a), xf.p(b)], Stroke::new(1.2, rgb(0x1F5FA8)));
+                }
+                if let Some(&at) = bl.points.first() {
+                    let mut at = at + cf_model::geom::pt(762_000, -762_000);
+                    for line in std::iter::once(bl.name.clone()).filter(|n| !n.is_empty()).chain(bl.params.iter().map(|q| format!("{}={}", q.name, q.value))) {
+                        text(p, xf, at, &line, 2_032_000, Align2::LEFT_TOP, 0.0, rgb(0x1F5FA8));
+                        at = at - cf_model::geom::pt(0, 3_048_000);
+                    }
+                }
+            }
             sch::Kind::Junction { at } | sch::Kind::NoErc { at } => r.add(*at),
             sch::Kind::Port(p) => r.add(p.at),
             sch::Kind::SheetSymbol(s) => r.add(s.at),
@@ -311,20 +359,8 @@ fn sheet_shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape) {
         sch::Shape::Bezier { points, width } => drop(p.add(Shape::line(sch::bezier(points).into_iter().map(|q| xf.p(q)).collect(), line(*width)))),
         sch::Shape::Arc { arc, width } => drop(p.add(Shape::line(arc.flatten(25_400).into_iter().map(|q| xf.p(q)).collect(), line(*width)))),
         sch::Shape::Polygon { points, width, filled } => ring(points.clone(), *width, *filled),
+            sch::Kind::Blanket(b) => r = r.union(b.bbox()),
         sch::Shape::Rect { a, b, width, filled } => ring(vec![*a, cf_model::geom::pt(b.x, a.y), *b, cf_model::geom::pt(a.x, b.y)], *width, *filled),
-            sch::Kind::Blanket(bl) => {
-                p.add(Shape::convex_polygon(bl.points.iter().map(|q| xf.p(*q)).collect(), Color32::from_rgba_unmultiplied(0x7F, 0xB2, 0xE5, 70), Stroke::NONE));
-                for (a, b) in bl.dashes(2_540_000, 1_270_000) {
-                    p.line_segment([xf.p(a), xf.p(b)], Stroke::new(1.2, rgb(0x1F5FA8)));
-                }
-                if let Some(&at) = bl.points.first() {
-                    let mut at = at + cf_model::geom::pt(762_000, -762_000);
-                    for line in std::iter::once(bl.name.clone()).filter(|n| !n.is_empty()).chain(bl.params.iter().map(|q| format!("{}={}", q.name, q.value))) {
-                        text(p, xf, at, &line, 2_032_000, Align2::LEFT_TOP, 0.0, rgb(0x1F5FA8));
-                        at = at - cf_model::geom::pt(0, 3_048_000);
-                    }
-                }
-            }
         sch::Shape::RoundRect { a, b, radius, width, filled } => ring(sch::round_rect(*a, *b, *radius), *width, *filled),
         sch::Shape::Ellipse { centre, radius, width, filled } => ring((0..48).map(|i| {
             let t = f64::from(i) / 48.0 * std::f64::consts::TAU;
@@ -359,7 +395,6 @@ fn text_frame(p: &egui::Painter, xf: &Xf, f: &sch::TextFrame) {
         text(p, xf, pt(lo.x + pad, y), &line, f.size, Align2::LEFT_TOP, 0.0, rgb(DESIGNATOR));
         y -= f.size * 3 / 2;
     }
-            sch::Kind::Blanket(b) => r = r.union(b.bbox()),
     if f.note && !f.author.is_empty() {
         text(p, xf, pt(lo.x + pad, lo.y + pad), &f.author, f.size * 3 / 4, Align2::LEFT_BOTTOM, 0.0, ink);
     }
@@ -1227,6 +1262,7 @@ pub fn pick_sheet(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<u64> {
         _ => 2,
     };
     let hit = |i: &sch::Item| match &i.kind {
+        sch::Kind::Blanket(b) => b.bbox(),
         sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points.windows(2).any(|w| seg_dist(q, w[0], w[1]) <= tol as f64),
         // Lines are picked on the line; closed shapes and masks on their edge, or inside when filled.
         sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => seg_dist(q, *a, *b) <= tol as f64,
@@ -1262,7 +1298,6 @@ pub fn pads(b: &pcb::Board) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
 /// Every place a track may start or end on copper: pads, vias and track ends, each with the
 /// distance from its centre that still counts as on it, and its net.
 pub fn anchors(b: &pcb::Board) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
-        sch::Kind::Blanket(b) => b.bbox(),
     let mut out = pads(b);
     for i in &b.items {
         match &i.kind {
@@ -1490,7 +1525,7 @@ mod tests {
             label(5, pt(0, 3000 * mil), "SIG"),
             label(6, pt(0, 6000 * mil), "SIG"), // same name, so wire 4 joins wire 3
         ]);
-        let c = net_colors(&sheet);
+        let c = net_colors(&sheet, true, &Default::default());
         assert_eq!(c[0], c[1]);
         assert!(c[0].is_some() && c[2].is_some());
         assert_ne!(c[0], c[2]);
@@ -1557,6 +1592,27 @@ mod tests {
         assert_eq!(rings.len(), 1);
         // Every outline point hugs the segment, so none sits at the box corners.
         assert!(rings[0].iter().all(|q| seg_dist(*q, a, b) <= (w / 2) as f64 + 2.0), "{:?}", rings[0]);
+    #[test]
+    fn net_color_override_colours_only_the_named_net() {
+        let mil = 25_400;
+        let label = |id: u64, at: Point, t: &str| sch::Item { id: cf_model::Id(id), origin: None, kind: sch::Kind::NetLabel(sch::Label { at, text: t.into(), angle: 0.0, size: 0 }) };
+        let sheet = sheet_of(vec![
+            wire(1, pt(0, 0), pt(1000 * mil, 0)),
+            wire(2, pt(0, 3000 * mil), pt(1000 * mil, 3000 * mil)),
+            label(3, pt(0, 3000 * mil), "SIG"),
+        ]);
+        let over: std::collections::BTreeMap<String, [u8; 3]> = [("SIG".to_string(), [255, 0, 0])].into();
+        let c = net_colors(&sheet, false, &over);
+        assert_eq!(c[0], None, "unnamed net keeps the sheet colour");
+        assert_eq!(c[1], Some(Color32::from_rgb(255, 0, 0)));
+        let both = net_colors(&sheet, true, &over);
+        assert!(both[0].is_some());
+        assert_eq!(both[1], c[1], "an override beats the automatic colour");
+        assert_eq!(parse_colour("#00ff80"), Some([0, 255, 128]));
+        assert_eq!(parse_colour("Red"), Some([220, 30, 30]));
+        assert_eq!(parse_colour("nope"), None);
+    }
+
         let bx: cf_model::geom::Rect = rings[0].iter().copied().collect();
         assert!(bx.max.x >= 10 * mm && bx.min.x <= 0);
         assert!(!rings[0].iter().any(|q| q.x > 9 * mm && q.y < mm), "no point near the lower right box corner");

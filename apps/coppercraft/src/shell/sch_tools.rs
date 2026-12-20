@@ -38,7 +38,7 @@ pub enum Tool {
 
 /// Drawing tools and directives: the command, the status bar name, and how many clicks make one
 /// (0: click points, right click to finish).
-const DRAWS: [(&str, &str, usize); 15] = [
+const DRAWS: [(&str, &str, usize); 16] = [
     ("sch.place.drawing_tools.line", "Line", 0),
     ("sch.place.drawing_tools.rectangle", "Rectangle", 2),
     ("sch.place.drawing_tools.rounded_rectangle", "Rounded Rectangle", 2),
@@ -54,6 +54,7 @@ const DRAWS: [(&str, &str, usize); 15] = [
     ("sch.place.drawing_tools.elliptical_arc", "Elliptical Arc", 3),
     ("sch.place.off_sheet_connector", "Off Sheet Connector", 1),
     ("sch.place.directives.differential_pair", "Differential Pair", 1),
+    ("sch.place.directives.blanket", "Blanket", 2),
 ];
 const PASTE_AS: [&str; 5] = ["automatic", "net_labels", "ports", "power_ports", "text"];
 
@@ -98,6 +99,9 @@ pub struct State {
     pset_class: String,
     /// The differential pair directive places the negative side.
     pair_neg: bool,
+    /// Blanket: pair the _P/_N nets inside, and the impedance target ("90R diff").
+    blanket_pairs: bool,
+    blanket_imp: String,
     /// Smart Paste: names typed or pasted (empty: the names in the last copy) and what they become.
     names: String,
     paste_as: usize,
@@ -109,7 +113,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, names: String::new(), paste_as: 0, count: 4, step: [0, -100], increment: 1 }
+        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, blanket_pairs: false, blanket_imp: String::new(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], increment: 1 }
     }
 }
 
@@ -775,6 +779,20 @@ impl Shell {
                         ui.end_row();
                     }
                     if id.ends_with("parameter_set") {
+                    if id.ends_with("blanket") {
+                        ui.label("Name");
+                        ui.text_edit_singleline(&mut st.pset_name);
+                        ui.end_row();
+                        ui.label("Net class");
+                        ui.text_edit_singleline(&mut st.pset_class);
+                        ui.end_row();
+                        ui.label("Diff pairs");
+                        ui.checkbox(&mut st.blanket_pairs, "Pair the _P/_N nets inside");
+                        ui.end_row();
+                        ui.label("Impedance");
+                        ui.add(egui::TextEdit::singleline(&mut st.blanket_imp).hint_text("90R diff, or 50R"));
+                        ui.end_row();
+                    }
                         ui.label("Name");
                         ui.text_edit_singleline(&mut st.pset_name);
                         ui.end_row();
@@ -791,6 +809,7 @@ impl Shell {
                         3 => "Click the centre, the start, then the end (counter-clockwise)",
                         _ if id.ends_with("circle") || id.ends_with("ellipse") => "Click the centre, then the edge",
                         _ if id.ends_with("compile_mask") => "Click two corners: parts wholly inside are left out of the netlist and PCB",
+                        _ if id.ends_with("blanket") => "Click two corners: every net with a wire or label inside gets the class, pairs and impedance",
                         _ => "Click two corners",
                     });
                 }
@@ -879,6 +898,16 @@ mod tests {
     #[test]
     fn ports_fit_their_names() {
         use super::{MIL, port_width};
+        ("blanket", [a, b]) => {
+            let mut p = json!({"a": xy1(*a), "b": xy1(*b), "name": st.pset_name.trim(), "differential_pairs": st.blanket_pairs});
+            if !st.pset_class.trim().is_empty() {
+                p["class"] = json!(st.pset_class.trim());
+            }
+            if !st.blanket_imp.trim().is_empty() {
+                p["impedance"] = json!(st.blanket_imp.trim());
+            }
+            p
+        }
         assert_eq!(port_width("A"), 400 * MIL);
         assert_eq!(port_width("Port1"), 600 * MIL);
         assert_eq!(port_width("SPI_CLOCK_OUT"), 1200 * MIL);

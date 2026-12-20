@@ -338,6 +338,7 @@ Tools
   Compare Components                            sch.tools.compare_components
   Net Identifier Scope                          sch.tools.net_identifier_scope
   Net Color Override                            sch.tools.net_color_override
+  Set Net Color...                              sch.tools.set_net_color
   Compile Mask                                  sch.tools.compile_mask
   Preferences...                                app.preferences
   Component Management                          sch.tools.component_management

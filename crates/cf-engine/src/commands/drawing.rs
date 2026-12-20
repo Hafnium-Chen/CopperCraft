@@ -185,6 +185,7 @@ cmd!(PARAMETER_SET, "sch.place.directives.parameter_set", "Parameter Set", "Give
         let on = touching_net(s, a.sheet, id, &netlist);
         match on {
             Some(n) => out["net"] = json!(n),
+            None if super::blanket::on_blanket_edge(&s.project, a.sheet, a.at.pt()) => out["blanket"] = json!(true),
             None => out["warning"] = json!("its tip touches no net yet; move it (edit.move) so the tip sits on a wire"),
         }
         Ok(out)

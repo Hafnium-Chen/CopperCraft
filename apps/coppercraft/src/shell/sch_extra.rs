@@ -13,6 +13,7 @@ enum Ask {
     Find,
     Swap,
     NetClass,
+    NetColor,
 }
 
 struct Sx {
@@ -39,6 +40,15 @@ impl Shell {
             "sch.tools.find_component" => self.sx_ask(Ask::Find, ""),
             "sch.tools.swap_parts" => self.sx_ask(Ask::Swap, ""),
             "sch.tools.set_net_class" => self.sx_ask(Ask::NetClass, ""),
+            "sch.tools.net_color_override" => {
+                use std::sync::atomic::Ordering::Relaxed;
+                let on = !view::NET_OVERRIDE.fetch_xor(true, Relaxed);
+                self.messages.push(format!("Net Color Override: {}", if on { "on" } else { "off" }));
+                if on && view::NET_COLOR_MAP.lock().unwrap().is_empty() {
+                    self.sx_ask(Ask::NetColor, "");
+                }
+            }
+            "sch.tools.set_net_color" => self.sx_ask(Ask::NetColor, ""),
             "sch.tools.footprint_manager" => {
                 self.sx_refresh_footprints();
                 SX.lock().unwrap().fp_open = true;
@@ -112,13 +122,14 @@ impl Shell {
                 Ask::Find => ("Find Component", "part of a designator, value, MPN or part name; * is a wildcard", "Find"),
                 Ask::Swap => ("Swap Parts", "library part id for the selected components (same pin numbers), such as RES-0805", "Swap"),
                 Ask::NetClass => ("Set Net Class", "net name, then the class", "Set"),
+                Ask::NetColor => ("Net Color Override", "net name, then a colour (#rrggbb or red, green, blue, yellow, orange, purple, cyan, magenta, grey, black); an empty colour clears the net", "Set"),
             };
             egui::Window::new(title).open(&mut open).collapsible(false).show(ctx, |ui| {
                 ui.weak(hint);
                 let r = ui.text_edit_singleline(&mut a);
                 r.request_focus();
                 let mut entered = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if kind == Ask::NetClass {
+                if matches!(kind, Ask::NetClass | Ask::NetColor) {
                     let r2 = ui.text_edit_singleline(&mut b);
                     entered = entered || (r2.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                 }
@@ -201,6 +212,20 @@ impl Shell {
             }
             Ask::NetClass => {
                 self.engine("sch.tools.set_net_class", json!({"net": a, "class": b}));
+            }
+            Ask::NetColor => {
+                if a.is_empty() {
+                    self.messages.push("Net Color Override: give the net name".into());
+                } else if b.is_empty() {
+                    view::NET_COLOR_MAP.lock().unwrap().remove(a);
+                    self.messages.push(format!("Net Color Override: cleared the colour of {a}"));
+                } else if let Some(c) = view::parse_colour(b) {
+                    view::NET_COLOR_MAP.lock().unwrap().insert(a.to_string(), c);
+                    view::NET_OVERRIDE.store(true, std::sync::atomic::Ordering::Relaxed);
+                    self.messages.push(format!("Net Color Override: {a} is #{:02x}{:02x}{:02x}", c[0], c[1], c[2]));
+                } else {
+                    self.messages.push(format!("Net Color Override: `{b}` is not a colour (#rrggbb or a basic name)"));
+                }
             }
         }
     }
