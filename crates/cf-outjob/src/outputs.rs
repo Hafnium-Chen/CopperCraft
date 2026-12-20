@@ -159,7 +159,7 @@ pub(crate) fn pnp(project: &Project, board: &Board, variant: Option<&str>, s: &P
         Units::Mil => "mil",
     };
     let mut out = String::new();
-    let _ = writeln!(out, "\"Coppercraft Pick and Place Locations\"\n\"{}\"\n\"{}\"\n\"File Design Information:\"\n", project.name, "=".repeat(121));
+    let _ = writeln!(out, "\"CopperCraft Pick and Place Locations\"\n\"{}\"\n\"{}\"\n\"File Design Information:\"\n", project.name, "=".repeat(121));
     let _ = writeln!(out, "\"Date:       {date}\"\n\"Time:       {time}\"\n\"Revision:   Not in VersionControl\"");
     let _ = writeln!(out, "\"Variant:    {}\"\n\"Units used: {unit}\"\n", variant.unwrap_or("No variations"));
     for r in std::iter::once(columns).chain(rows) {

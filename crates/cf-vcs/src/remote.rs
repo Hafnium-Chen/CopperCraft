@@ -154,7 +154,7 @@ impl Repo {
             return Ok(up_to_date(false));
         }
         let driver = format!("merge.coppercraft.driver={}", driver_command());
-        let mut args = vec!["-c", "merge.coppercraft.name=Coppercraft object merge", "-c", &driver];
+        let mut args = vec!["-c", "merge.coppercraft.name=CopperCraft object merge", "-c", &driver];
         let config = self.repo.config_snapshot();
         let (name, email) = (format!("user.name={DEFAULT_NAME}"), format!("user.email={DEFAULT_EMAIL}"));
         if config.string("user.name").is_none() {

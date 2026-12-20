@@ -70,7 +70,7 @@ impl Shell {
     pub(super) fn file_command(&mut self, command: &str) -> bool {
         match command {
             "app.open" => {
-                let picked = rfd::FileDialog::new().add_filter("Coppercraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("Altium project or document", &["PrjPcb", "SchDoc", "PcbDoc"]).add_filter("Coppercraft library", &["cclib"]).add_filter("Command script", &["json"]).pick_file();
+                let picked = rfd::FileDialog::new().add_filter("CopperCraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("Altium project or document", &["PrjPcb", "SchDoc", "PcbDoc"]).add_filter("CopperCraft library", &["cclib"]).add_filter("Command script", &["json"]).pick_file();
                 if let Some(path) = picked {
                     self.guard(After::Open(path));
                 }
@@ -105,7 +105,7 @@ impl Shell {
             }
             "app.save_as" | "app.save_project_as" => {
                 let name = self.session.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| format!("{}.ccprj", self.session.project.name));
-                if let Some(path) = rfd::FileDialog::new().set_title("Save the project as (its folder's other files are copied along)").add_filter("Coppercraft project", &["ccprj"]).set_file_name(name).save_file() {
+                if let Some(path) = rfd::FileDialog::new().set_title("Save the project as (its folder's other files are copied along)").add_filter("CopperCraft project", &["ccprj"]).set_file_name(name).save_file() {
                     self.save_as(path);
                 }
             }

@@ -148,7 +148,7 @@ fn file_list_and_headers() {
         assert!(f.contains_key(n), "missing {n} in {names:?}");
     }
     let cu = &f["demo-F_Cu.gbr"];
-    for h in ["%FSLAX46Y46*%", "%MOMM*%", "%TF.FileFunction,Copper,L1,Top*%", "%TF.FilePolarity,Positive*%", "%TF.GenerationSoftware,Coppercraft,", "M02*"] {
+    for h in ["%FSLAX46Y46*%", "%MOMM*%", "%TF.FileFunction,Copper,L1,Top*%", "%TF.FilePolarity,Positive*%", "%TF.GenerationSoftware,CopperCraft,", "M02*"] {
         assert!(cu.contains(h), "F_Cu lacks {h}");
     }
     assert!(f["demo-B_Cu.gbr"].contains("Copper,L2,Bot"));

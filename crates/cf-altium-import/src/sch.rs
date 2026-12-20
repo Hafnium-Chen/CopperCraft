@@ -330,7 +330,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
         }
     }
     if skipped > 0 {
-        warnings.push(format!("{file}: {skipped} objects of kinds Coppercraft does not draw yet (images) were left out"));
+        warnings.push(format!("{file}: {skipped} objects of kinds CopperCraft does not draw yet (images) were left out"));
     }
     sh
 }

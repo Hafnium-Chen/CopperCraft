@@ -233,7 +233,7 @@ impl Doc {
         objs.push(format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")));
         objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into());
         objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>".into());
-        objs.push(format!("<< /Title {} /Producer (Coppercraft) >>", pdf_string(&self.title)));
+        objs.push(format!("<< /Title {} /Producer (CopperCraft) >>", pdf_string(&self.title)));
         for (i, p) in self.pages.iter().enumerate() {
             let gs: String = p.alphas.iter().map(|a| format!("/A{a} << /CA {0:.3} /ca {0:.3} >> ", f32::from(*a) / 255.0)).collect();
             objs.push(format!(

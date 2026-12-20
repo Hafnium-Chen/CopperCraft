@@ -1,12 +1,12 @@
-# Coppercraft
+# CopperCraft
 
-Coppercraft is a schematic and PCB editor written in Rust, built so that people and AI agents can design circuit boards with the same tools.
+CopperCraft is a schematic and PCB editor written in Rust, built so that people and AI agents can design circuit boards with the same tools.
 
 - **For people:** a modern desktop editor that works the way Altium users expect: the same menus, panels and shortcut chords (`P,W` places a wire, `P,T` routes, `D,U` updates the PCB), with our own look.
 - **For agents:** every action in the app is a named command with JSON parameters. The CLI and the MCP server run the same commands headless, so an agent can build a board from a written spec, check it, and produce fab files without ever opening a window.
 - **For teams:** every design file is plain text with one object per line, so projects live in git, diff cleanly and merge. Every save can be a revision; the app compares any two and git merges them object by object.
 
-Coppercraft opens Altium Designer files (SchDoc, PcbDoc, SchLib), exports KiCad projects, and writes Gerber X2, Excellon drill, BOM and pick-and-place files.
+CopperCraft opens Altium Designer files (SchDoc, PcbDoc, SchLib), exports KiCad projects, and writes Gerber X2, Excellon drill, BOM and pick-and-place files.
 
 > Status: early and moving fast. Things marked **Soon** in the app are not built yet. See [Status](#status).
 
@@ -101,4 +101,4 @@ Next: push-and-shove routing, symbol and footprint editors, Altium write-back, 3
 
 ## License
 
-GPL-3.0-or-later. Altium and Altium Designer are trademarks of Altium Limited; Coppercraft is not affiliated with or endorsed by Altium. KiCad is a trademark of the KiCad project.
+GPL-3.0-or-later. Altium and Altium Designer are trademarks of Altium Limited; CopperCraft is not affiliated with or endorsed by Altium. KiCad is a trademark of the KiCad project.

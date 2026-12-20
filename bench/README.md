@@ -1,7 +1,7 @@
 # Spec-to-board benchmark
 
 Can an agent turn a one-paragraph description into a board that is ready to order? Each spec here
-is a plain-language paragraph. An agent builds the board through the Coppercraft MCP server, and
+is a plain-language paragraph. An agent builds the board through the CopperCraft MCP server, and
 `cf-bench` scores what it saved.
 
 ## Layout

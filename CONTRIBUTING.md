@@ -1,6 +1,6 @@
-# Contributing to Coppercraft
+# Contributing to CopperCraft
 
-Thanks for helping. Coppercraft is built by people and AI agents together, and it is built for both to use. Read [AGENTS.md](AGENTS.md) too: its rules apply to human contributors as much as to agents.
+Thanks for helping. CopperCraft is built by people and AI agents together, and it is built for both to use. Read [AGENTS.md](AGENTS.md) too: its rules apply to human contributors as much as to agents.
 
 ## Getting started
 

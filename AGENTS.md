@@ -1,11 +1,11 @@
 # AGENTS.md
 
-Guidance for AI agents working in this repository, and the rules that keep Coppercraft good for AI agents that use it. Coppercraft aims to be the default PCB tool for agents: someone who does not know how to design a board should be able to describe one and get fab files. Every change here should make that easier, or at least not harder.
+Guidance for AI agents working in this repository, and the rules that keep CopperCraft good for AI agents that use it. CopperCraft aims to be the default PCB tool for agents: someone who does not know how to design a board should be able to describe one and get fab files. Every change here should make that easier, or at least not harder.
 
 ## Two kinds of agent
 
-1. **Agents that develop Coppercraft** (you, editing this repo): read "Working in this repo".
-2. **Agents that design boards with Coppercraft** (through `coppercraft-cli` or the MCP server): their guides live in `crates/cf-mcp/skills/`. When you add or change a command, update those guides in the same change.
+1. **Agents that develop CopperCraft** (you, editing this repo): read "Working in this repo".
+2. **Agents that design boards with CopperCraft** (through `coppercraft-cli` or the MCP server): their guides live in `crates/cf-mcp/skills/`. When you add or change a command, update those guides in the same change.
 
 ## Working in this repo
 
@@ -23,7 +23,7 @@ cargo clippy --workspace --all-targets
 - Commit messages describe the change. Do not add AI attribution lines.
 - Customer design files used as a test corpus (`COPPERCRAFT_CORPUS`) never go into the repo, and tests print only counts and pass/fail, never their contents.
 
-## The rules that make Coppercraft agent-friendly
+## The rules that make CopperCraft agent-friendly
 
 ### 1. Everything is a command
 Every change to a design goes through `cf_engine::Session::run(id, params)`. The GUI, the CLI, scripts and the MCP server all call the same commands. Never mutate the project from the app directly: add a command instead.
@@ -69,5 +69,5 @@ Menus, panels, shortcut chords and command names follow Altium so its users feel
 - `crates/cf-parts`: components and the parametric starter library (`generate.rs`).
 - `apps/coppercraft/ui/*.txt`: menus, Active Bar and panels as data.
 - `apps/coppercraft/keymap/altium.toml`: shortcut chords to command ids.
-- `crates/cf-mcp/skills/*.md`: guides for agents that use Coppercraft.
+- `crates/cf-mcp/skills/*.md`: guides for agents that use CopperCraft.
 - `examples/`: scripts that build complete boards; each one is also a test.

@@ -43,7 +43,7 @@ impl Attached {
         let port = port
             .or_else(|| env("CONTROL_PORT").and_then(|p| p.to_str()?.trim().parse().ok()))
             .or_else(|| APP.read_current_port())
-            .ok_or("no Coppercraft window to attach to: start the app first (it listens for agents on 127.0.0.1), or leave out --attach to work without a window")?;
+            .ok_or("no CopperCraft window to attach to: start the app first (it listens for agents on 127.0.0.1), or leave out --attach to work without a window")?;
         Ok(Attached { conn: Connection::new(APP, &format!("127.0.0.1:{port}"), token) })
     }
 
@@ -59,6 +59,6 @@ impl Attached {
     /// The window's design as it is now.
     pub fn project(&mut self) -> Result<cf_model::Project, String> {
         let v = self.call("project.get", json!({}))?;
-        serde_json::from_value(v["project"].clone()).map_err(|e| format!("the window sent a design this build cannot read ({e}); use the same Coppercraft build for the app and the CLI"))
+        serde_json::from_value(v["project"].clone()).map_err(|e| format!("the window sent a design this build cannot read ({e}); use the same CopperCraft build for the app and the CLI"))
     }
 }

@@ -415,7 +415,7 @@ fn format_of(first: &str, path: &str) -> Result<String, Error> {
     struct Tag {
         format: String,
     }
-    let tag: Tag = serde_json::from_str(first).map_err(|e| format_err(format!("{path}: not a Coppercraft file ({e})")))?;
+    let tag: Tag = serde_json::from_str(first).map_err(|e| format_err(format!("{path}: not a CopperCraft file ({e})")))?;
     Ok(tag.format)
 }
 
@@ -426,7 +426,7 @@ fn check_format(found: &str, want: &str, path: &str) -> Result<(), Error> {
     let (want_kind, want_ver) = want.split_once(' ').expect("format tags are `kind N`");
     match found.split_once(' ') {
         Some((kind, ver)) if kind == want_kind && ver.parse::<u32>().unwrap_or(0) > want_ver.parse::<u32>().unwrap_or(0) => {
-            Err(format_err(format!("{path} was saved by a newer Coppercraft (format `{found}`, this build reads `{want}`)")))
+            Err(format_err(format!("{path} was saved by a newer CopperCraft (format `{found}`, this build reads `{want}`)")))
         }
         _ => Err(format_err(format!("{path}: format `{found}` is not `{want}`"))),
     }
@@ -671,7 +671,7 @@ pub fn locate(path: &Path) -> Result<PathBuf, Error> {
 pub fn open_with(file: &Path, read: Read) -> Result<Project, Error> {
     let bytes = read(file).map_err(|e| format_err(format!("{}: {e}", file.display())))?;
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let text = String::from_utf8(bytes).map_err(|_| format_err(format!("{} is not a Coppercraft file", file.display())))?;
+    let text = String::from_utf8(bytes).map_err(|_| format_err(format!("{} is not a CopperCraft file", file.display())))?;
     let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     let tag = format_of(first, &name)?;
     let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();

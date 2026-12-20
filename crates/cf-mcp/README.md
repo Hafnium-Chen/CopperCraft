@@ -1,6 +1,6 @@
 # cf-mcp
 
-Coppercraft's MCP server: every engine command as a tool, `find_commands` / `call_command` / `run_script`,
+CopperCraft's MCP server: every engine command as a tool, `find_commands` / `call_command` / `run_script`,
 headless `screenshot` (PNG of a sheet or board) and `skill_reference` (the guides in `skills/`).
 
 Claude Code (one line, from the project folder):

@@ -468,7 +468,7 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
     let rev = param(&project.params, "Revision").filter(|r| !r.trim().is_empty()).unwrap_or("1");
     let _ = writeln!(
         o,
-        "<HistoryRecord number=\"1\" origination=\"{when}\" software=\"Coppercraft\" lastChange=\"{when}\"><FileRevision fileRevisionId=\"{}\" comment=\"{}\"><SoftwarePackage name=\"Coppercraft\" vendor=\"Coppercraft\" revision=\"{}\"><Certification certificationStatus=\"SELFTEST\"/></SoftwarePackage></FileRevision></HistoryRecord>",
+        "<HistoryRecord number=\"1\" origination=\"{when}\" software=\"CopperCraft\" lastChange=\"{when}\"><FileRevision fileRevisionId=\"{}\" comment=\"{}\"><SoftwarePackage name=\"CopperCraft\" vendor=\"CopperCraft\" revision=\"{}\"><Certification certificationStatus=\"SELFTEST\"/></SoftwarePackage></FileRevision></HistoryRecord>",
         esc(rev),
         esc(&project.name),
         env!("CARGO_PKG_VERSION")
@@ -484,7 +484,7 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
             }
             let _ = write!(o, "<Characteristics category=\"{}\">", l.category);
             for (n, v) in &l.chars {
-                let _ = write!(o, "<Textual definitionSource=\"Coppercraft\" textualCharacteristicName=\"{}\" textualCharacteristicValue=\"{}\"/>", esc(n), esc(v));
+                let _ = write!(o, "<Textual definitionSource=\"CopperCraft\" textualCharacteristicName=\"{}\" textualCharacteristicValue=\"{}\"/>", esc(n), esc(v));
             }
             o.push_str("</Characteristics></BomItem>\n");
         }
@@ -670,7 +670,7 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
 
     // Approved vendor list: the manufacturer part number of each line.
     if !lines.is_empty() {
-        let _ = writeln!(o, "<Avl name=\"{step}_AVL\"><AvlHeader title=\"{step}\" source=\"Coppercraft\" author=\"Designer\" datetime=\"{when}\" version=\"1\"/>");
+        let _ = writeln!(o, "<Avl name=\"{step}_AVL\"><AvlHeader title=\"{step}\" source=\"CopperCraft\" author=\"Designer\" datetime=\"{when}\" version=\"1\"/>");
         for l in &lines {
             let _ = write!(o, "<AvlItem OEMDesignNumber=\"{}\">", esc(&l.oem));
             if !l.mpn.is_empty() {

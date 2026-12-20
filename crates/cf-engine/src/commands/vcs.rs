@@ -58,7 +58,7 @@ cmd!(VCS_STATUS, "vcs.status", "Changes", "List the files that differ from the l
         Ok(json!({"root": r.root(), "branch": r.branch(), "files": r.status().map_err(refused)?, "unsaved": s.dirty}))
     });
 
-cmd!(VCS_COMMIT, "vcs.commit", "Save Revision", "Save the project, then record every file in its folder as a new revision with `message` saying what changed. The author is git's user.name and user.email, or \"Coppercraft user\".", edits: false,
+cmd!(VCS_COMMIT, "vcs.commit", "Save Revision", "Save the project, then record every file in its folder as a new revision with `message` saying what changed. The author is git's user.name and user.email, or \"CopperCraft user\".", edits: false,
     example: json!({"message": "Move R1 next to the LED"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -138,7 +138,7 @@ cmd!(VCS_TAG, "vcs.tag", "Tag Revision", "Give the last revision (or `rev`) a na
         Ok(json!({"name": a.name, "id": id}))
     });
 
-cmd!(VCS_REMOTE_SET, "vcs.remote.set", "Set Remote", "Say where the shared copy of the project lives, so vcs.push and vcs.pull can exchange revisions with it: an SSH address (git@server:team/board.git), an https address, or a folder. An empty `url` removes it; no `url` just shows the current one. Logins come from your SSH agent or git's credential helper; Coppercraft never asks for a password.", edits: false,
+cmd!(VCS_REMOTE_SET, "vcs.remote.set", "Set Remote", "Say where the shared copy of the project lives, so vcs.push and vcs.pull can exchange revisions with it: an SSH address (git@server:team/board.git), an https address, or a folder. An empty `url` removes it; no `url` just shows the current one. Logins come from your SSH agent or git's credential helper; CopperCraft never asks for a password.", edits: false,
     example: json!({"url": "git@git.example.com:team/led-board.git"}),
     run: |s, v| {
         #[derive(Deserialize)]

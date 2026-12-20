@@ -95,7 +95,7 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
             return Err(Error::Refused("the parameter needs a `name` (e.g. Tolerance)".into()));
         }
         if name.starts_with('_') {
-            return Err(Error::Refused(format!("`{name}` is an internal name (names starting with _ are kept for Coppercraft)")));
+            return Err(Error::Refused(format!("`{name}` is an internal name (names starting with _ are kept for CopperCraft)")));
         }
         let (si, ii) = find(s, a.sheet, a.id, a.designator.as_deref())?;
         let id = s.project.sheets[si].items[ii].id;

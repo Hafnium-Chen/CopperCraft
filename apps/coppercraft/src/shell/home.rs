@@ -186,7 +186,7 @@ impl Shell {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.label(RichText::new("Copper").size(30.0).strong().color(t.text));
-                    ui.label(RichText::new("craft").size(30.0).strong().color(COPPER));
+                    ui.label(RichText::new("Craft").size(30.0).strong().color(COPPER));
                 });
                 ui.label(RichText::new(super::home_version_line()).color(t.file_dim));
             });

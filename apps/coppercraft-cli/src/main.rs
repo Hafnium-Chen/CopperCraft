@@ -25,7 +25,7 @@ const HELP: &str = "coppercraft-cli <command>
         git's merge driver for .ccprj/.ccsch/.ccpcb: merges objects by id, writes <ours>
   mcp [--project <project>] [--core] [--attach [--port <port>]]
         serve MCP over stdio for agents (--core lists only the five core tools). Without a
-        window by default; --attach drives the open Coppercraft window instead, so you watch
+        window by default; --attach drives the open CopperCraft window instead, so you watch
         each command land and can undo it there (--port picks the window, default the last one)
 
 A <project> is a .ccprj (its .ccsch/.ccpcb documents sit beside it); --save also takes a

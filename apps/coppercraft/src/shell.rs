@@ -241,7 +241,7 @@ impl Shell {
             session: Session::default(),
             docs: vec![],
             active: 0,
-            messages: vec!["Coppercraft started".into()],
+            messages: vec!["CopperCraft started".into()],
             layers: default_layers(),
             active_layer: 0,
             units_mm: prefs::get().units_mm,
@@ -437,14 +437,14 @@ impl Shell {
             "sch.tools.cross_select_mode" | "pcb.tools.cross_select_mode" => return self.prefs_toggle_cross_select(),
             "help.about" => return crate::splash::request_about(),
             "app.open" | "app.open_project" => {
-                if let Some(path) = rfd::FileDialog::new().add_filter("Coppercraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("Coppercraft library", &["cclib"]).add_filter("Command script", &["json"]).pick_file() {
+                if let Some(path) = rfd::FileDialog::new().add_filter("CopperCraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("CopperCraft library", &["cclib"]).add_filter("Command script", &["json"]).pick_file() {
                     self.open(&path);
                 }
                 return;
             }
             "app.save" | "app.save_project" | "app.save_all" | "app.save_as" | "app.save_project_as" => {
                 let ask = command.ends_with("_as") || self.session.path.is_none();
-                let path = if ask { rfd::FileDialog::new().add_filter("Coppercraft project", &["ccprj"]).set_file_name(format!("{}.ccprj", self.session.project.name)).save_file() } else { self.session.path.clone() };
+                let path = if ask { rfd::FileDialog::new().add_filter("CopperCraft project", &["ccprj"]).set_file_name(format!("{}.ccprj", self.session.project.name)).save_file() } else { self.session.path.clone() };
                 if let Some(path) = path {
                     if self.engine("project.save", json!({"path": path})).is_some() {
                         self.home.remember(&path);

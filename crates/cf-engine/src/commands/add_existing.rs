@@ -107,7 +107,7 @@ pub fn merge(p: &mut Project, mut inc: Project) -> usize {
     map.len()
 }
 
-cmd!(PROJECT_ADD_EXISTING, "project.add_existing_to_project", "Add Existing to Project", "Add the sheets and boards of another Coppercraft file (`path`: a .ccsch, .ccpcb or .ccprj) to this project. They are copied in and saved with this project; the file itself is left alone. Ids and names this project already uses are renumbered or renamed (Power becomes Power 2).", edits: true,
+cmd!(PROJECT_ADD_EXISTING, "project.add_existing_to_project", "Add Existing to Project", "Add the sheets and boards of another CopperCraft file (`path`: a .ccsch, .ccpcb or .ccprj) to this project. They are copied in and saved with this project; the file itself is left alone. Ids and names this project already uses are renumbered or renamed (Power becomes Power 2).", edits: true,
     example: json!({"path": "/path/to/other/Power.ccsch"}),
     run: |s, v| {
         #[derive(Deserialize)]

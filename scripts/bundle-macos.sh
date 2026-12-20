@@ -73,13 +73,13 @@ utitype() { # ext name uti icon
     </dict>
 EOF
 }
-types=("ccprj|Coppercraft Project|com.coppercraft.project|project"
-       "ccsch|Coppercraft Schematic|com.coppercraft.schematic|schematic"
-       "ccpcb|Coppercraft PCB|com.coppercraft.pcb|pcb"
-       "ccoutjob|Coppercraft Output Job|com.coppercraft.outjob|outjob"
-       "ccrules|Coppercraft Design Rules|com.coppercraft.rules|rules"
-       "ccsheet|Coppercraft Sheet Template|com.coppercraft.sheet-template|sheet"
-       "cclib|Coppercraft Library|com.coppercraft.library|library")
+types=("ccprj|CopperCraft Project|com.coppercraft.project|project"
+       "ccsch|CopperCraft Schematic|com.coppercraft.schematic|schematic"
+       "ccpcb|CopperCraft PCB|com.coppercraft.pcb|pcb"
+       "ccoutjob|CopperCraft Output Job|com.coppercraft.outjob|outjob"
+       "ccrules|CopperCraft Design Rules|com.coppercraft.rules|rules"
+       "ccsheet|CopperCraft Sheet Template|com.coppercraft.sheet-template|sheet"
+       "cclib|CopperCraft Library|com.coppercraft.library|library")
 docs=""; utis=""
 for t in "${types[@]}"; do
   IFS='|' read -r ext name uti icon <<<"$t"
@@ -92,8 +92,8 @@ cat >"$app/Contents/Info.plist" <<EOF
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Coppercraft</string>
-  <key>CFBundleDisplayName</key><string>Coppercraft</string>
+  <key>CFBundleName</key><string>CopperCraft</string>
+  <key>CFBundleDisplayName</key><string>CopperCraft</string>
   <key>CFBundleIdentifier</key><string>com.coppercraft.app</string>
   <key>CFBundleExecutable</key><string>coppercraft</string>
   <key>CFBundleIconFile</key><string>Coppercraft</string>
@@ -105,7 +105,7 @@ cat >"$app/Contents/Info.plist" <<EOF
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
-  <key>NSHumanReadableCopyright</key><string>Coppercraft contributors, GPL-3.0-or-later</string>
+  <key>NSHumanReadableCopyright</key><string>CopperCraft contributors, GPL-3.0-or-later</string>
   <key>CFBundleDocumentTypes</key>
   <array>
 $docs  </array>

@@ -409,7 +409,7 @@ impl Shell {
         };
         match self.prefs_ui.page {
             Page::General => {
-                title(ui, "General", "How Coppercraft looks and which units it starts in.");
+                title(ui, "General", "How CopperCraft looks and which units it starts in.");
                 egui::Grid::new("prefs-general").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
                     ui.label("Units");
                     ui.horizontal(|ui| {
@@ -432,7 +432,7 @@ impl Shell {
                 });
             }
             Page::Autosave => {
-                title(ui, "Autosave", "Unsaved work is copied aside so it can be recovered if Coppercraft closes unexpectedly. Your files change only when you save.");
+                title(ui, "Autosave", "Unsaved work is copied aside so it can be recovered if CopperCraft closes unexpectedly. Your files change only when you save.");
                 egui::Grid::new("prefs-autosave").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
                     ui.label("Autosave every");
                     let mut secs = p.autosave_secs as Coord;

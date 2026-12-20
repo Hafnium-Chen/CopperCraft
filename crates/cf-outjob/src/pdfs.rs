@@ -62,7 +62,7 @@ fn frame(info: &Info, document: &str, sheet: &str, n: usize, of: usize) -> (Page
     cell(&mut p, bx + col, by + row, "Revision", &info.revision, false);
     cell(&mut p, bx, by, "Date", info.date, false);
     cell(&mut p, bx + col, by, "Page", &format!("{n} of {of}"), false);
-    p.text((MARGIN + 3.0, MARGIN + 3.0), 5.0, "Coppercraft", RULE, false, 0.0);
+    p.text((MARGIN + 3.0, MARGIN + 3.0), 5.0, "CopperCraft", RULE, false, 0.0);
     let area = (MARGIN + 6.0, MARGIN + BLOCK_H + 6.0, w - 2.0 * MARGIN - 12.0, h - 2.0 * MARGIN - BLOCK_H - 12.0);
     (p, area)
 }

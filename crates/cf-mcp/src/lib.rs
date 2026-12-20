@@ -22,7 +22,7 @@ mod tests;
 /// The bundled guides, by topic.
 pub const SKILLS: &[(&str, &str)] = &[("workflow", include_str!("../skills/workflow.md")), ("units", include_str!("../skills/units.md"))];
 
-const INSTRUCTIONS: &str = "Coppercraft is a PCB design tool (schematic, board, fab output) that agents drive through commands. \
+const INSTRUCTIONS: &str = "CopperCraft is a PCB design tool (schematic, board, fab output) that agents drive through commands. \
 Start with `skill_reference {\"topic\": \"workflow\"}`: the order of steps and a complete worked board. Lengths are nanometres or \
 strings with units (\"0.25mm\", \"10mil\"), points are [x, y] with Y up, pins are \"R1.2\". Every engine command is a tool \
 (`pcb.route` is `pcb_route`); `find_commands {query}` finds commands and their example params and `call_command {id, params}` runs \
@@ -243,9 +243,9 @@ impl Tools for CoppercraftTools {
 
     fn list(&mut self) -> Vec<Value> {
         let mut tools = vec![
-            tool("find_commands", "Find Commands", "Find Coppercraft commands by words (id, title or help); each match has its id, help and example params to send to call_command.",
+            tool("find_commands", "Find Commands", "Find CopperCraft commands by words (id, title or help); each match has its id, help and example params to send to call_command.",
                 object(json!({"query": string("Words to look for, e.g. \"route\", \"power port\", \"gerber\""), "limit": {"type": "integer", "description": "Most matches (default 10)"}}), &["query"]), Effect::ReadOnly),
-            tool("call_command", "Call Command", "Run one Coppercraft command by id (\"pcb.route\") with its params object. A failed command changes nothing.",
+            tool("call_command", "Call Command", "Run one CopperCraft command by id (\"pcb.route\") with its params object. A failed command changes nothing.",
                 object(json!({"id": string("Command id, e.g. \"sch.place.part\""), "params": {"type": "object", "description": "The command's params (see find_commands for an example)"}}), &["id"]), Effect::Files),
             tool("run_script", "Run Script", "Run several commands in order: steps is an array of {command, params}. Stops at the first failure and names the step; earlier steps stay applied.",
                 object(json!({"steps": {"type": "array", "description": "[{\"command\": \"pcb.route\", \"params\": {...}}, ...]"}}), &["steps"]), Effect::Files),
@@ -304,7 +304,7 @@ pub fn server(project: Option<&Path>, core_only: bool) -> Result<Server<Coppercr
     }
     let mut tools = CoppercraftTools::new(session);
     tools.core_only = core_only;
-    let info = Info { name: "coppercraft", title: "Coppercraft", version: match option_env!("COPPERCRAFT_VERSION") { Some(v) => v, None => env!("CARGO_PKG_VERSION") }, max_line: 32 << 20 };
+    let info = Info { name: "coppercraft", title: "CopperCraft", version: match option_env!("COPPERCRAFT_VERSION") { Some(v) => v, None => env!("CARGO_PKG_VERSION") }, max_line: 32 << 20 };
     Ok(Server::new(info, tools))
 }
 
@@ -314,7 +314,7 @@ pub fn server_attached(port: Option<u16>, token: Option<&str>, core_only: bool) 
     let mut tools = CoppercraftTools::new(Session::default());
     tools.attached = Some(attach::Attached::new(port, token)?);
     tools.core_only = core_only;
-    let info = Info { name: "coppercraft", title: "Coppercraft", version: match option_env!("COPPERCRAFT_VERSION") { Some(v) => v, None => env!("CARGO_PKG_VERSION") }, max_line: 32 << 20 };
+    let info = Info { name: "coppercraft", title: "CopperCraft", version: match option_env!("COPPERCRAFT_VERSION") { Some(v) => v, None => env!("CARGO_PKG_VERSION") }, max_line: 32 << 20 };
     Ok(Server::new(info, tools))
 }
 

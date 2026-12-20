@@ -180,7 +180,7 @@ impl Shell {
             "project.add_new_to_project.pcb" => self.add_document(DocKind::Pcb),
             "project.remove_from_project" => self.vw_remove_document(),
             "project.add_existing_to_project" => {
-                let mut dlg = rfd::FileDialog::new().set_title("Sheet, board or project to add to this one").add_filter("Coppercraft document", &["ccsch", "ccpcb", "ccprj"]);
+                let mut dlg = rfd::FileDialog::new().set_title("Sheet, board or project to add to this one").add_filter("CopperCraft document", &["ccsch", "ccpcb", "ccprj"]);
                 if let Some(dir) = self.session.path.as_deref().and_then(|p| p.parent()) {
                     dlg = dlg.set_directory(dir);
                 }
@@ -205,7 +205,7 @@ impl Shell {
             }
             "app.save_copy_as" => {
                 let name = format!("{} copy.ccprj", self.session.project.name);
-                if let Some(path) = rfd::FileDialog::new().set_title("Save a copy of the project (you keep working on this one)").add_filter("Coppercraft project", &["ccprj"]).set_file_name(name).save_file() {
+                if let Some(path) = rfd::FileDialog::new().set_title("Save a copy of the project (you keep working on this one)").add_filter("CopperCraft project", &["ccprj"]).set_file_name(name).save_file() {
                     self.engine("project.save_copy", json!({"path": path}));
                 }
             }

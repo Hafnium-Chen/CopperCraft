@@ -82,7 +82,7 @@ pub fn headless() -> bool {
 pub fn native_options(splash: bool) -> eframe::NativeOptions {
     if headless() {
         let viewport = egui::ViewportBuilder::default()
-            .with_title("Coppercraft")
+            .with_title("CopperCraft")
             .with_inner_size(if splash { SPLASH } else { HEADLESS })
             .with_position([-20_000.0, -20_000.0])
             .with_decorations(false)
@@ -97,7 +97,7 @@ pub fn native_options(splash: bool) -> eframe::NativeOptions {
         let event_loop_builder = None;
         return eframe::NativeOptions { viewport, centered: false, persist_window: false, persistence_path: None, event_loop_builder, ..Default::default() };
     }
-    let viewport = egui::ViewportBuilder::default().with_title("Coppercraft").with_icon(icon());
+    let viewport = egui::ViewportBuilder::default().with_title("CopperCraft").with_icon(icon());
     let viewport = if splash {
         viewport.with_inner_size(SPLASH).with_decorations(false).with_resizable(false).with_window_level(egui::WindowLevel::AlwaysOnTop)
     } else {
@@ -171,7 +171,7 @@ fn paint_card(painter: &egui::Painter, rect: Rect, art: &Art, card: &Card<'_>, o
     let font = FontId::proportional(40.0 * s);
     let mut job = LayoutJob::default();
     job.append("Copper", 0.0, TextFormat::simple(font.clone(), Color32::from_rgb(0xEE, 0xF0, 0xF4)));
-    job.append("craft", 0.0, TextFormat::simple(font, COPPER));
+    job.append("Craft", 0.0, TextFormat::simple(font, COPPER));
     let word = p.layout_job(job);
     let word_at = pos2(logo.right() + 18.0 * s, logo.center().y - word.size().y / 2.0);
     p.galley(word_at, word, Color32::WHITE);
@@ -185,7 +185,7 @@ fn paint_card(painter: &egui::Painter, rect: Rect, art: &Art, card: &Card<'_>, o
     // Status and copyright along the bottom.
     let base = rect.bottom() - 30.0 * s;
     p.text(pos2(x, base), Align2::LEFT_BOTTOM, card.status, FontId::proportional(13.0 * s), Color32::from_rgb(0xD6, 0xDA, 0xE1));
-    p.text(pos2(rect.right() - pad, base), Align2::RIGHT_BOTTOM, "\u{a9} Coppercraft contributors", FontId::proportional(11.5 * s), dim.gamma_multiply(0.75));
+    p.text(pos2(rect.right() - pad, base), Align2::RIGHT_BOTTOM, "\u{a9} CopperCraft contributors", FontId::proportional(11.5 * s), dim.gamma_multiply(0.75));
     if let Some(f) = card.progress {
         let track = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 3.0 * s), rect.max);
         p.rect_filled(track, 0.0, Color32::from_white_alpha(14));

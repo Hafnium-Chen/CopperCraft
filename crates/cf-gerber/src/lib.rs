@@ -186,7 +186,7 @@ fn job_file(board: &Board, stem: &str, files: &[(String, String, String, String)
         list.push(serde_json::json!({"Path": format!("{stem}-{suffix}.drl"), "FileFunction": format!("{f},1,{},{suffix},Drill", copper.max(2))}));
     }
     let v = serde_json::json!({
-        "Header": {"GenerationSoftware": {"Vendor": "Coppercraft", "Application": "Coppercraft", "Version": "0.1.0"}},
+        "Header": {"GenerationSoftware": {"Vendor": "CopperCraft", "Application": "CopperCraft", "Version": "0.1.0"}},
         "GeneralSpecs": {
             "ProjectId": {"Name": stem},
             "Size": {"X": w, "Y": h},

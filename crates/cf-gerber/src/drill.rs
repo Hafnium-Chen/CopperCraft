@@ -23,7 +23,7 @@ fn file(drills: &[&Drill], function: &str) -> String {
     let mut dias: Vec<Coord> = drills.iter().map(|d| d.dia).collect();
     dias.sort_unstable();
     dias.dedup();
-    let mut s = String::from("M48\n; DRILL file {Coppercraft} date unknown\n; FORMAT={-:-/ absolute / metric / decimal}\n");
+    let mut s = String::from("M48\n; DRILL file {CopperCraft} date unknown\n; FORMAT={-:-/ absolute / metric / decimal}\n");
     let _ = writeln!(s, "; #@! TF.FileFunction,{function}");
     // Absolute coordinates are a header setting (gerbonara and CAM tools read G90 there).
     s.push_str("FMAT,2\nMETRIC\nG90\n");

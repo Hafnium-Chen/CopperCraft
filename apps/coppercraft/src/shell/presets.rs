@@ -56,7 +56,7 @@ pub fn read_user_from(path: &Path) -> Option<Keymap> {
 }
 
 pub fn write_user_to(path: &Path, map: &Keymap) -> Result<(), String> {
-    let text = format!("# Coppercraft User keyboard preset. Edited in Preferences > Keyboard Shortcuts.\n\n{}", map.to_toml());
+    let text = format!("# CopperCraft User keyboard preset. Edited in Preferences > Keyboard Shortcuts.\n\n{}", map.to_toml());
     std::fs::create_dir_all(path.parent().unwrap_or(Path::new("."))).and_then(|_| std::fs::write(path, text)).map_err(|e| format!("could not save the User keymap: {e}"))
 }
 

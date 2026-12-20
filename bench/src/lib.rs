@@ -58,7 +58,7 @@ impl Spec {
     /// What the agent is told: the paragraph, then where to save and how to finish.
     pub fn prompt(&self, project: &Path) -> String {
         format!(
-            "{}\n\nBuild this board with the Coppercraft MCP tools (start with skill_reference {{\"topic\": \"workflow\"}}). \
+            "{}\n\nBuild this board with the CopperCraft MCP tools (start with skill_reference {{\"topic\": \"workflow\"}}). \
              Save the project to {} (project_save {{\"path\": ...}}). When the board is routed, check it with pcb_drc and \
              design_check, then add the JLCPCB output job (project_add_template {{\"kind\": \"outjob\", \"name\": \"JLCPCB\"}}) \
              and run it (outjob_run {{\"board\": 0, \"dir\": \"Project Outputs\", \"job\": \"JLCPCB.ccoutjob\"}}). Save again at the end.",

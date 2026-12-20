@@ -112,7 +112,7 @@ pub(super) fn insert(s: &mut Session, clip: Clip, delta: Point, target: usize) -
                 board_mut(s, target)?.components.push(c);
             }
         }
-        k => return Err(Error::Refused(format!("this is not a Coppercraft clipboard (kind `{k}`); use the JSON edit.copy returned"))),
+        k => return Err(Error::Refused(format!("this is not a CopperCraft clipboard (kind `{k}`); use the JSON edit.copy returned"))),
     }
     for &sel in &out {
         match transform(s, sel, &|p| p + delta, 0.0) {

@@ -96,7 +96,7 @@ fn default_fab_runs_on_led_board() {
     let pnp_rep = &rep.outputs[6];
     let pnp = std::fs::read_to_string(pnp_rep.path.join(&pnp_rep.files[0])).unwrap();
     let row = |d: &str| -> Vec<String> { pnp.lines().find(|l| l.starts_with(&format!("\"{d}\","))).unwrap().split(',').map(|f| f.trim_matches('"').to_string()).collect() };
-    assert!(pnp.starts_with("\"Coppercraft Pick and Place Locations\"\n"), "{pnp}");
+    assert!(pnp.starts_with("\"CopperCraft Pick and Place Locations\"\n"), "{pnp}");
     assert!(pnp.contains("\"Units used: mm\"") && pnp.contains("\"Variant:    No variations\""), "{pnp}");
     assert!(pnp.contains("\"Designator\",\"Comment\",\"Layer\",\"Footprint\",\"Center-X(mm)\",\"Center-Y(mm)\",\"Rotation\",\"Description\"\n"), "{pnp}");
     assert_eq!(pnp.lines().filter(|l| l.starts_with("\"J1\",") || l.starts_with("\"C1\",") || l.starts_with("\"R1\",") || l.starts_with("\"D1\",")).count(), 4);

@@ -105,7 +105,7 @@ impl Shell {
             ask(ctx, "Save changes?", &format!("{name} has changes that are not saved. Save them before {doing}?"), &[("Save", Choice::Save), ("Don't Save", Choice::DontSave), ("Cancel", Choice::Cancel)])
         } else if let Some((path, p)) = &self.rec.offer {
             let name = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "A project that was never saved".into());
-            let text = format!("{name} has work from {} that was autosaved but never saved, probably because Coppercraft closed unexpectedly. Recover it, or discard it and keep the files as they are?", ago(p.saved_at));
+            let text = format!("{name} has work from {} that was autosaved but never saved, probably because CopperCraft closed unexpectedly. Recover it, or discard it and keep the files as they are?", ago(p.saved_at));
             ask(ctx, "Recover unsaved work?", &text, &[("Recover", Choice::Recover), ("Discard", Choice::Discard)])
         } else {
             None
@@ -154,7 +154,7 @@ impl Shell {
 
     /// "LED Board.ccprj* - Coppercraft": the star marks unsaved changes.
     fn title(&mut self, ctx: &egui::Context) {
-        let title = format!("{}{} - Coppercraft", self.display_name(), if self.session.dirty { "*" } else { "" });
+        let title = format!("{}{} - CopperCraft", self.display_name(), if self.session.dirty { "*" } else { "" });
         if title != self.rec.title {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.rec.title = title;

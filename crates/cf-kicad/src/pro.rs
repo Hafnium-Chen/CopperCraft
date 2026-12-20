@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 pub fn lib_table(kind: &str, nick: &str, uri: &str) -> String {
     format!(
-        "({kind}\n\t(version 7)\n\t(lib (name \"{nick}\")(type \"KiCad\")(uri \"${{KIPRJMOD}}/{uri}\")(options \"\")(descr \"Coppercraft export\"))\n)\n"
+        "({kind}\n\t(version 7)\n\t(lib (name \"{nick}\")(type \"KiCad\")(uri \"${{KIPRJMOD}}/{uri}\")(options \"\")(descr \"CopperCraft export\"))\n)\n"
     )
 }
 
