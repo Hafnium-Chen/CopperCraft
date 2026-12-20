@@ -258,10 +258,19 @@ impl Shell {
 
     /// Open a part for editing (`part.open` params) and show its symbol.
     pub(in crate::shell) fn pe_open(&mut self, params: Value) {
-        if let Some(v) = self.engine("part.open", params)
-            && let Some(id) = v["part"].as_str()
-        {
-            self.pe_show(id, DocKind::Schematic);
+        match self.session.run("part.open", params) {
+            Ok(v) => {
+                self.rebuild_docs();
+                let Some(id) = v["part"].as_str() else { return };
+                // Messages names the part and its tabs, not the command's raw result.
+                let m = self.messages.note(super::super::msgs::Sev::Info, super::super::msgs::Kind::General, "", format!("opened {id} (its Symbol and Footprint tabs)"));
+                m.source = "Edit Component".into();
+                self.pe_show(id, DocKind::Schematic);
+            }
+            Err(e) => {
+                let m = self.messages.note(super::super::msgs::Sev::Error, super::super::msgs::Kind::General, "", e.to_string());
+                m.source = "Edit Component".into();
+            }
         }
     }
 
@@ -533,14 +542,19 @@ impl Shell {
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let doc = &mut self.docs[self.active];
         if doc.fit.take().is_some() {
-            let ext = if symbol { symbol_extent(unit_symbol(&part, self.pn.pe.unit)) } else { footprint_extent(&part.footprint) };
+            let sym = unit_symbol(&part, self.pn.pe.unit);
+            let ext = if symbol { symbol_extent(sym) } else { footprint_extent(&part.footprint) };
             // An empty or tiny part still shows a useful area round the origin.
-            let (w, h) = if symbol { (600 * MIL, 400 * MIL) } else { (3_000_000, 2_000_000) };
+            let (w, h) = if symbol { (300 * MIL, 200 * MIL) } else { (3_000_000, 2_000_000) };
             let ext = ext.union(cf_model::geom::Rect::new(pt(-w, -h), pt(w, h)));
+            // A symbol's body fills about 60% of the free canvas, with its pins and text still in view.
+            let body = if symbol { symbol_extent(&sch::Symbol { pins: vec![], ..sym.clone() }) } else { ext };
+            let free = super::super::docking::uncovered().map(|f| f.intersect(rect)).filter(|f| f.width() > 100.0 && f.height() > 100.0).unwrap_or(rect);
             let mil = |c: i64| c as f32 / view::NM_PER_MIL;
-            let (w, h) = (mil(ext.width()) * 1.3, mil(ext.height()) * 1.3);
-            doc.zoom = (rect.width() / w).min(rect.height() / h);
-            doc.centre = pos2(mil(ext.centre().x), mil(ext.centre().y));
+            let fill = |r: cf_model::geom::Rect, part: f32| (free.width() * part / mil(r.width()).max(1.0)).min(free.height() * part / mil(r.height()).max(1.0));
+            doc.zoom = if symbol { fill(body, 0.6).min(fill(ext, 0.9)) } else { fill(ext, 1.0 / 1.3) };
+            let off = (free.center() - rect.center()) / doc.zoom;
+            doc.centre = pos2(mil(ext.centre().x) - off.x, mil(ext.centre().y) + off.y);
         }
         if resp.dragged_by(egui::PointerButton::Secondary) {
             doc.centre -= vec2(resp.drag_delta().x, -resp.drag_delta().y) / doc.zoom;
@@ -584,9 +598,9 @@ impl Shell {
                 }
                 // The number above the middle of the pin line, and a mark on the electrical end.
                 let mid = xf.p(Point { x: (pin.at.x + pin.hot().x) / 2, y: (pin.at.y + pin.hot().y) / 2 });
-                // Beside the line for top and bottom pins, above it for left and right ones.
-                let (off, align) = if (pin.angle - 90.0).abs() % 180.0 < 1.0 { (vec2(4.0, 0.0), Align2::LEFT_CENTER) } else { (vec2(0.0, -2.0), Align2::CENTER_BOTTOM) };
-                p.text(mid + off, align, &pin.number, FontId::proportional(xf.len(40 * MIL).max(9.0)), Color32::from_gray(0x20));
+                // The same size and place as on a sheet: 60 mil, above a horizontal pin, left of a vertical one.
+                let (off, align) = if (pin.angle - 90.0).abs() % 180.0 < 1.0 { (vec2(-xf.len(20 * MIL), 0.0), Align2::RIGHT_CENTER) } else { (vec2(0.0, 0.0), Align2::CENTER_BOTTOM) };
+                p.text(mid + off, align, &pin.number, FontId::proportional(xf.len(60 * MIL).max(6.0)), Color32::from_gray(0x20));
                 let h = xf.p(pin.hot());
                 p.circle_stroke(h, 3.0, Stroke::new(1.0, Color32::from_rgb(0x00, 0x60, 0xC0)));
                 if sel == Some(PeSel::Pin(pin.number.clone())) {
@@ -821,53 +835,65 @@ impl Shell {
     fn pe_toolbar(&mut self, ui: &mut Ui, canvas: egui::Rect, symbol: bool, part: &cf_parts::Part) {
         let tools: &[PeTool] = if symbol { &PeTool::SYMBOL } else { &PeTool::FOOTPRINT };
         let (mut chosen, mut switch) = (None, None);
-        egui::Area::new(egui::Id::unique("part_tools")).fixed_pos(canvas.left_top() + vec2(12.0, 8.0)).order(egui::Order::Foreground).fade_in(false).show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).inner_margin(4.0).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.strong(format!("{} {}", part.id, if symbol { "Symbol" } else { "Footprint" }));
-                    ui.separator();
-                    for &t in tools {
-                        if ui.selectable_label(self.pn.pe.tool == t, t.name()).clicked() {
-                            chosen = Some(t.command());
-                        }
-                    }
-                    ui.separator();
-                    if symbol && ui.button("From Pins").on_hover_text("Lay out a box symbol from a pasted pin table").clicked() {
-                        chosen = Some("part.pins");
-                    }
-                    if symbol {
-                        // Part A, Part B: the units of a multi-unit part, each drawn on its own.
-                        ui.separator();
-                        for n in 1..=part.unit_count() {
-                            if ui.selectable_label(self.pn.pe.unit.min(part.unit_count()) == n, format!("Part {}", unit_letter(n))).clicked() {
-                                switch = Some(n);
+        // The editor's Active Bar: floating, centred at the top of the canvas, as on a sheet or board.
+        egui::Area::new(egui::Id::unique("part_tools"))
+            .pivot(Align2::CENTER_TOP)
+            .fixed_pos(pos2(canvas.center().x, canvas.top() + 6.0))
+            .order(egui::Order::Foreground)
+            .fade_in(false)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).inner_margin(3.0).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for &t in tools {
+                            let keys = match t {
+                                PeTool::Pin => " (P, P)",
+                                PeTool::Line => " (P, L)",
+                                PeTool::Rect => " (P, R)",
+                                PeTool::Text => " (P, T)",
+                                _ => "",
+                            };
+                            if tool_button(ui, t, self.pn.pe.tool == t).on_hover_text(format!("{}{keys}", t.name())).clicked() {
+                                chosen = Some(t.command());
                             }
                         }
-                        if ui.button("+").on_hover_text("Add a part (unit) drawn on its own, as one gate of a dual op-amp, starting from this one's body (part.unit.add)").clicked() {
-                            chosen = Some("part.unit.add");
+                        ui.separator();
+                        if symbol && ui.button("From Pins").on_hover_text("Lay out a box symbol from a pasted pin table").clicked() {
+                            chosen = Some("part.pins");
                         }
-                        if part.unit_count() > 1 && ui.button("-").on_hover_text("Remove this part (unit) with its pins (part.unit.remove)").clicked() {
-                            chosen = Some("part.unit.remove");
+                        if symbol {
+                            // Part A, Part B: the units of a multi-unit part, each drawn on its own.
+                            ui.separator();
+                            for n in 1..=part.unit_count() {
+                                if ui.selectable_label(self.pn.pe.unit.min(part.unit_count()) == n, unit_letter(n).to_string()).on_hover_text(format!("Part {}", unit_letter(n))).clicked() {
+                                    switch = Some(n);
+                                }
+                            }
+                            if ui.button("+").on_hover_text("Add a part (unit) drawn on its own, as one gate of a dual op-amp, starting from this one's body (part.unit.add)").clicked() {
+                                chosen = Some("part.unit.add");
+                            }
+                            if part.unit_count() > 1 && ui.button("-").on_hover_text("Remove this part (unit) with its pins (part.unit.remove)").clicked() {
+                                chosen = Some("part.unit.remove");
+                            }
                         }
-                    }
-                    if !symbol && ui.button("Wizard").on_hover_text("Work the footprint out from the datasheet's package numbers (IPC-7351B)").clicked() {
-                        chosen = Some("part.wizard");
-                    }
-                    if !symbol && ui.button("Fit Courtyard").on_hover_text("A courtyard 0.25 mm around the pads and silk (part.courtyard.fit)").clicked() {
-                        chosen = Some("part.courtyard.fit");
-                    }
-                    if !symbol && !cf_parts::datasheet::recorded_pads(part).is_empty() {
-                        let on = self.pn.pe.land;
-                        if ui.selectable_label(on, "Datasheet").on_hover_text("Outline the manufacturer's recommended land pattern over the pads and list the differences in Messages (part.compare_land_pattern)").clicked() {
-                            if on { self.pn.pe.land = false } else { chosen = Some("part.compare_land_pattern") }
+                        if !symbol && ui.button("Wizard").on_hover_text("Work the footprint out from the datasheet's package numbers (IPC-7351B)").clicked() {
+                            chosen = Some("part.wizard");
                         }
-                    }
-                    if ui.button("Save").on_hover_text("Write the part into its .cclib library; placing the part then uses this version (Ctrl+S)").clicked() {
-                        chosen = Some("part.save");
-                    }
+                        if !symbol && ui.button("Fit Courtyard").on_hover_text("A courtyard 0.25 mm around the pads and silk (part.courtyard.fit)").clicked() {
+                            chosen = Some("part.courtyard.fit");
+                        }
+                        if !symbol && !cf_parts::datasheet::recorded_pads(part).is_empty() {
+                            let on = self.pn.pe.land;
+                            if ui.selectable_label(on, "Datasheet").on_hover_text("Outline the manufacturer's recommended land pattern over the pads and list the differences in Messages (part.compare_land_pattern)").clicked() {
+                                if on { self.pn.pe.land = false } else { chosen = Some("part.compare_land_pattern") }
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("Save").on_hover_text("Write the part into its .cclib library; placing the part then uses this version (Ctrl+S)").clicked() {
+                            chosen = Some("part.save");
+                        }
+                    });
                 });
             });
-        });
         if let Some(n) = switch {
             self.pe_command(&format!("part.unit:{n}"));
         }
@@ -1124,6 +1150,53 @@ impl Shell {
             }
         });
     }
+}
+
+/// A part editor tool as an Active Bar icon, lit while it is the current tool.
+fn tool_button(ui: &mut Ui, t: PeTool, on: bool) -> egui::Response {
+    let size = 26.0;
+    let (r, resp) = ui.allocate_exact_size(vec2(size, size), egui::Sense::click());
+    let v = ui.style().interact(&resp);
+    if on {
+        ui.painter().rect_filled(r, 3.0, ui.visuals().selection.bg_fill);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(r, 3.0, v.bg_fill);
+    }
+    let ink = if on { ui.visuals().selection.stroke.color } else { v.fg_stroke.color };
+    let b = r.shrink(size * 0.18);
+    let p = ui.painter();
+    // Points on a 16 by 16 grid across the icon, as in the shared icons.
+    let at = |x: f32, y: f32| b.min + vec2(x, y) * (b.width() / 16.0);
+    let thin = Stroke::new(1.3, ink);
+    match t {
+        PeTool::Select => super::super::icons::paint(p, b, "select", ink),
+        PeTool::Text => super::super::icons::paint(p, b, "text", ink),
+        PeTool::Pad => super::super::icons::paint(p, b, "pad", ink),
+        PeTool::Pin => {
+            // A body edge, the pin line and its electrical end.
+            p.line_segment([at(3.0, 3.0), at(3.0, 13.0)], thin);
+            p.line_segment([at(3.0, 8.0), at(12.0, 8.0)], Stroke::new(2.0, ink));
+            p.circle_stroke(at(13.5, 8.0), b.width() / 16.0 * 1.5, thin);
+        }
+        PeTool::Line | PeTool::Silk => drop(p.line_segment([at(2.0, 13.0), at(14.0, 3.0)], if t == PeTool::Silk { Stroke::new(2.0, ink) } else { thin })),
+        PeTool::Rect => drop(p.rect_stroke(egui::Rect::from_min_max(at(2.0, 4.0), at(14.0, 12.0)), 0.0, thin, egui::StrokeKind::Middle)),
+        PeTool::Arc => {
+            let pts = (0..=12).map(|i| {
+                let a = std::f32::consts::PI * i as f32 / 12.0;
+                at(8.0 - 6.0 * a.cos(), 12.0 - 7.0 * a.sin())
+            });
+            p.add(egui::Shape::line(pts.collect(), thin));
+        }
+        PeTool::ThPad => {
+            p.circle_filled(at(8.0, 8.0), b.width() / 16.0 * 6.0, ink);
+            p.circle_filled(at(8.0, 8.0), b.width() / 16.0 * 2.5, ui.visuals().window_fill);
+        }
+        PeTool::Courtyard => {
+            let dash = Stroke::new(1.0, ink);
+            p.extend(egui::Shape::dashed_line(&[at(2.0, 3.0), at(14.0, 3.0), at(14.0, 13.0), at(2.0, 13.0), at(2.0, 3.0)], dash, 2.0, 1.5));
+        }
+    }
+    resp
 }
 
 /// A symbol's text string, anchored by its justification and turned by its angle.
