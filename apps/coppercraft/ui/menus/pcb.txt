@@ -493,8 +493,6 @@ Route
     Fan Out Differential Pair                   pcb.route.fanout.fan_out_differential_pair
   Interactive Routing Settings...               pcb.route.interactive_routing_settings
   Cycle Conflict Mode                           pcb.route.cycle_conflict_mode
-  Smaller Corner Arc                            pcb.route.arc_smaller
-  Larger Corner Arc                             pcb.route.arc_larger
   Unroute
     All                                         pcb.route.unroute.all
     Net                                         pcb.route.unroute.net
