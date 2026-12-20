@@ -243,6 +243,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
 10. **Check.** (`pcb.drc.report {"board": 0}` writes the same result as an Altium-style HTML report, `Project Outputs/<project>-DRC.html`: a per-rule summary, then each violation with objects and location.) `pcb.drc {"board": 0}` must return `errors: 0` (each violation has a `severity`). Besides clearance and widths it reports
     `component_clearance` (courtyards of two parts on the same side overlap; ComponentClearance rule, default gap 0),
     `silk_to_solder_mask` (silkscreen, text included, on a mask opening; SilkToSolderMaskClearance rule), `keep_out`,
+   `pcb.table.list {"board": 0}` gives each table's `id`, `kind`, `at` and current `rows`; `pcb.table.move {"board": 0, "id": 120,
+   "at": ["50mm", "30mm"]}` (or `dx`/`dy`, or a non-copper `layer`) moves one and `pcb.table.delete {"board": 0, "id": 120}` removes it.
+   Tables on Mechanical 1 are drawn on the fab drawing PDF too.
     `silk_to_silk` (silk of two parts, or free text, too close; SilkToSilkClearance), `mask_sliver` (a mask web between
     openings thinner than MinimumSolderMaskSliver, starter 0.05 mm), `hole_to_hole` (drills closer than
     HoleToHoleClearance edge to edge), `net_antenna` (a track end that reaches nothing on its net: route it on or

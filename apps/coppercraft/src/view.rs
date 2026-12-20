@@ -773,10 +773,17 @@ pub fn board_extent(b: &pcb::Board) -> cf_model::geom::Rect {
             r.add(fb.max);
         }
     }
-    for i in &b.items {
-        if let pcb::Kind::Track { a, b, .. } = &i.kind {
-            r.add(*a);
-            r.add(*b);
+    // Free tracks and text (dimensions and notes reach past the board), and the drill and layer
+    // stack tables.
+    let tables = cf_gerber::table::board_kinds(b);
+    for k in b.items.iter().map(|i| &i.kind).chain(&tables) {
+        match k {
+            pcb::Kind::Track { a, b, .. } => {
+                r.add(*a);
+                r.add(*b);
+            }
+            pcb::Kind::Text(t) => text_corners(t).into_iter().for_each(|p| r.add(p)),
+            _ => {}
         }
     }
     r
@@ -809,6 +816,15 @@ impl Tess {
                 }
                 t.pts.extend_from_slice(ring);
                 flat.extend(ring.iter().flat_map(|q| [q.x as f64, q.y as f64]));
+/// The corners of a board text's box: each character advances one text height.
+fn text_corners(t: &pcb::Text) -> [Point; 4] {
+    let len = t.height as f64 * t.text.chars().count() as f64 * if t.mirror { -1.0 } else { 1.0 };
+    let (s, c) = t.angle.to_radians().sin_cos();
+    let along = cf_model::geom::pt((len * c).round() as i64, (len * s).round() as i64);
+    let up = cf_model::geom::pt((-(t.height as f64) * s).round() as i64, (t.height as f64 * c).round() as i64);
+    [t.at, t.at + along, t.at + up, t.at + along + up]
+}
+
             }
             t.tris.extend(earcutr::earcut(&flat, &starts, 2).unwrap_or_default().into_iter().map(|i| base + i as u32));
         }

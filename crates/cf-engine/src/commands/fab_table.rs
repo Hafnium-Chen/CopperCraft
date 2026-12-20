@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&PCB_PLACE_DRILL_TABLE, &PCB_PLACE_LAYER_STACK_TABLE]
+    vec![&PCB_PLACE_DRILL_TABLE, &PCB_PLACE_LAYER_STACK_TABLE, &PCB_TABLE_LIST, &PCB_TABLE_MOVE, &PCB_TABLE_DELETE]
 }
 
 #[derive(Deserialize)]
@@ -47,13 +47,19 @@ fn free_spot(b: &pcb::Board, height: Coord) -> Point {
     pt(x, below.unwrap_or(max.y).min(max.y) - height)
 }
 
-fn place(s: &mut Session, id_name: &str, kind: TableKind, v: Value) -> crate::Result<Value> {
-    let a: A = params(id_name, v)?;
-    let bd = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {} (the project has {})", a.board, s.project.boards.len())))?;
-    let l = layer(bd, a.layer.as_ref().unwrap_or(&LayerArg::S("mechanical1".into())))?;
+/// A layer a table may go on: anything but copper.
+fn on_layer(b: &pcb::Board, arg: &LayerArg) -> crate::Result<pcb::Layer> {
+    let l = layer(b, arg)?;
     if matches!(l, pcb::Layer::Copper(_) | pcb::Layer::Plane(_) | pcb::Layer::MultiLayer) {
         return Err(Error::Refused("a table on copper would be etched: put it on a mechanical layer (\"mechanical1\", the fab drawing's) or an overlay".into()));
     }
+    Ok(l)
+}
+
+fn place(s: &mut Session, id_name: &str, kind: TableKind, v: Value) -> crate::Result<Value> {
+    let a: A = params(id_name, v)?;
+    let bd = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {} (the project has {})", a.board, s.project.boards.len())))?;
+    let l = on_layer(bd, a.layer.as_ref().unwrap_or(&LayerArg::S("mechanical1".into())))?;
     let height = a.text_height.map_or(mm(1.0), |h| h.0);
     if height < mm(0.2) {
         return Err(Error::Refused("text_height must be at least 0.2mm so the fab can read it".into()));
@@ -74,6 +80,75 @@ cmd!(PCB_PLACE_DRILL_TABLE, "pcb.place.drill_table", "Drill Table", "Put a drill
 cmd!(PCB_PLACE_LAYER_STACK_TABLE, "pcb.place.layer_stack_table", "Layer Stack Table", "Put the layer stack on the fab drawing as a table: every layer top to bottom with its type, material, thickness and dielectric constant, and the total thickness. It reads the board's stack whenever it is drawn or plotted, so it follows later stack changes. On Mechanical 1 (the fab drawing layer) unless `layer` says otherwise; `at` is its top left corner (default: right of the board, under any other table). Returns its `id` and the `rows` it shows now.", edits: true,
     example: json!({"board": 0, "text_height": "0.8mm"}),
     run: |s, v| place(s, "pcb.place.layer_stack_table", TableKind::LayerStack, v));
+
+/// The index of table `id` on board `board`, or a refusal that says how to find one.
+fn find(s: &Session, board: usize, id: u64) -> crate::Result<usize> {
+    let b = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board} (the project has {})", s.project.boards.len())))?;
+    b.tables.iter().position(|t| t.id.0 == id).ok_or_else(|| {
+        let ids: Vec<String> = b.tables.iter().map(|t| t.id.0.to_string()).collect();
+        Error::Refused(if ids.is_empty() { format!("board {board} has no tables (place one with pcb.place.drill_table)") } else { format!("no table {id} on board {board} (its tables are {})", ids.join(", ")) })
+    })
+}
+
+fn kind_name(k: TableKind) -> &'static str {
+    match k {
+        TableKind::Drill => "drill",
+        TableKind::LayerStack => "layer_stack",
+    }
+}
+
+cmd!(PCB_TABLE_LIST, "pcb.table.list", "List Tables", "List the drill and layer stack tables on a board: each one's `id`, `kind`, `layer`, top left corner `at` and the `rows` it shows now.", edits: false,
+    example: json!({"board": 0}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct A { #[serde(default)] board: usize }
+        let a: A = params("pcb.table.list", v)?;
+        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {} (the project has {})", a.board, s.project.boards.len())))?;
+        let out: Vec<Value> = b.tables.iter().map(|t| json!({"id": t.id.0, "kind": kind_name(t.kind), "layer": t.layer, "at": [t.at.x, t.at.y], "rows": cf_gerber::table::rows(b, t)})).collect();
+        Ok(json!({"tables": out}))
+    });
+
+cmd!(PCB_TABLE_MOVE, "pcb.table.move", "Move Table", "Move a drill or layer stack table: `at` puts its top left corner there, or `dx` and `dy` shift it. `layer` moves it to another non-copper layer. Returns its new `at`.", edits: true,
+    example: json!({"board": 0, "id": 120, "at": ["50mm", "30mm"]}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct A { #[serde(default)] board: usize, id: u64, at: Option<P>, dx: Option<Len>, dy: Option<Len>, layer: Option<LayerArg> }
+        let a: A = params("pcb.table.move", v)?;
+        let i = find(s, a.board, a.id)?;
+        if a.at.is_none() && a.dx.is_none() && a.dy.is_none() && a.layer.is_none() {
+            return Err(Error::Refused("say where: `at` for the new top left corner, or `dx` and `dy`".into()));
+        }
+        if a.at.is_some() && (a.dx.is_some() || a.dy.is_some()) {
+            return Err(Error::Refused("give `at` or `dx`/`dy`, not both".into()));
+        }
+        let l = match &a.layer {
+            Some(arg) => Some(on_layer(&s.project.boards[a.board], arg)?),
+            None => None,
+        };
+        let t = &mut board_mut(s, a.board)?.tables[i];
+        t.at = match a.at {
+            Some(p) => p.pt(),
+            None => t.at + pt(a.dx.map_or(0, |d| d.0), a.dy.map_or(0, |d| d.0)),
+        };
+        if let Some(l) = l {
+            t.layer = l;
+        }
+        Ok(json!({"id": a.id, "at": [t.at.x, t.at.y]}))
+    });
+
+cmd!(PCB_TABLE_DELETE, "pcb.table.delete", "Delete Table", "Delete a drill or layer stack table by `id` (pcb.table.list shows them).", edits: true,
+    example: json!({"board": 0, "id": 120}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct A { #[serde(default)] board: usize, id: u64 }
+        let a: A = params("pcb.table.delete", v)?;
+        let i = find(s, a.board, a.id)?;
+        board_mut(s, a.board)?.tables.remove(i);
+        Ok(json!({"deleted": a.id}))
+    });
 
 #[cfg(test)]
 mod tests {
@@ -160,5 +235,25 @@ mod tests {
         assert_eq!(rows[1][0], stack[0].name.as_str());
         let e = s.run("pcb.place.layer_stack_table", json!({"board": 0, "layer": "top"})).unwrap_err().to_string();
         assert!(e.contains("mechanical"), "{e}");
+    }
+
+    #[test]
+    fn tables_list_move_and_delete_by_id() {
+        let mut s = usb_board();
+        let id = s.run("pcb.place.drill_table", json!({"board": 0, "at": ["60mm", "20mm"]})).unwrap()["id"].as_u64().unwrap();
+        let l = s.run("pcb.table.list", json!({"board": 0})).unwrap();
+        assert_eq!((l["tables"][0]["id"].as_u64(), l["tables"][0]["kind"].as_str()), (Some(id), Some("drill")), "{l}");
+        let r = s.run("pcb.table.move", json!({"board": 0, "id": id, "dx": "5mm", "dy": "-2mm"})).unwrap();
+        assert_eq!(r["at"], json!([cf_model::geom::mm(65.0), cf_model::geom::mm(18.0)]));
+        s.run("pcb.table.move", json!({"board": 0, "id": id, "at": [0, 0], "layer": "mechanical2"})).unwrap();
+        assert_eq!(s.project.boards[0].tables[0].layer, cf_model::pcb::Layer::Mechanical(2));
+        let e = s.run("pcb.table.move", json!({"board": 0, "id": id, "layer": "bottom"})).unwrap_err().to_string();
+        assert!(e.contains("mechanical"), "{e}");
+        let e = s.run("pcb.table.delete", json!({"board": 0, "id": id + 999})).unwrap_err().to_string();
+        assert!(e.contains(&id.to_string()), "names the tables there: {e}");
+        s.run("pcb.table.delete", json!({"board": 0, "id": id})).unwrap();
+        assert!(s.project.boards[0].tables.is_empty());
+        let e = s.run("pcb.table.delete", json!({"board": 0, "id": id})).unwrap_err().to_string();
+        assert!(e.contains("no tables"), "{e}");
     }
 }

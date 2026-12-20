@@ -507,8 +507,10 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
     let area = (x + 28.0, y + 28.0, w - panel - 40.0, h - 40.0);
     let (x0, y0, x1, y1) = {
         let cutouts = cf_render::cutout_points(b);
-        // Mechanical 1 (dimensions, notes) is drawn too, and may reach past the outline.
-        let mech: Vec<&pcb::Kind> = b.items.iter().map(|i| &i.kind).filter(|k| matches!(k, pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } if *layer == DRAWING_LAYER) || matches!(k, pcb::Kind::Text(t) if t.layer == DRAWING_LAYER)).collect();
+        // Mechanical 1 (dimensions, notes, placed drill and stack tables) is drawn too, and may
+        // reach past the outline.
+        let tables = cf_gerber::table::board_kinds(b);
+        let mech: Vec<&pcb::Kind> = b.items.iter().map(|i| &i.kind).chain(&tables).filter(|k| matches!(k, pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } if *layer == DRAWING_LAYER) || matches!(k, pcb::Kind::Text(t) if t.layer == DRAWING_LAYER)).collect();
         let fit = mech.iter().fold(bbox, |r, k| match k {
             pcb::Kind::Text(t) => r.union(Rect::new(t.at, t.at).inflate(t.height * t.text.chars().count() as i64)),
             k => r.union(kind_bbox(k)),
@@ -703,5 +705,20 @@ mod tests {
         if let Ok(out) = std::env::var("CF_FAB_PDF") {
             std::fs::write(out, &marked).unwrap();
         }
+    }
+
+    /// A drill table placed on Mechanical 1 is drawn on the fab drawing: its ruled lines and text.
+    #[test]
+    fn the_fab_drawing_shows_a_placed_drill_table() {
+        use cf_geom::{mm, pt};
+        use cf_model::pcb::{Edge, FabTable, TableKind};
+        let r = [pt(0, 0), pt(mm(40.0), 0), pt(mm(40.0), mm(25.0)), pt(0, mm(25.0))];
+        let outline = (0..4).map(|i| Edge::Line { a: r[i], b: r[(i + 1) % 4] }).collect();
+        let mut p = Project::new("T");
+        p.boards.push(Board { name: "T".into(), outline, ..Default::default() });
+        let plain = fab_drawing(&p, 0, "2026-12-20").unwrap();
+        p.boards[0].tables.push(FabTable { id: cf_model::Id(9), kind: TableKind::LayerStack, layer: DRAWING_LAYER, at: pt(mm(45.0), mm(25.0)), height: mm(1.0) });
+        let tabled = fab_drawing(&p, 0, "2026-12-20").unwrap();
+        assert!(tabled.len() > plain.len() + 500, "{} vs {}", tabled.len(), plain.len());
     }
 }
