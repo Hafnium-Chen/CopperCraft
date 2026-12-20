@@ -84,6 +84,10 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    CSV (also `pick_place` and `component_cross_reference`). `reports.component_cross_reference {}` lists every part
    with its sheet, footprint, whether it is on the board and whether it is fitted; `reports.report_project_hierarchy {}`
    returns the sheet tree; `reports.measure_distance {"a": [0, 0], "b": ["10mm", "5mm"]}` gives mm and mil.
+   `reports.board_information`, `reports.routing_status` (percent routed, nets still to route), `reports.net_status_list`
+   (per net pads, length, vias, unrouted) and `reports.measure_selected_objects` (box and distance of the selection) are
+   board facts; `reports.report_single_pin_nets`, `reports.report_duplicate_net_names` and `reports.report_project_statistics`
+   check the schematic netlist.
    A board that is not a rectangle: `pcb.outline.polygon {"board": 0, "points": [[0, 0], ["40mm", 0], ["40mm", "30mm"], [0, "30mm"]], "corner_radius": "2mm"}`.
    Edit one corner afterwards (Design > Board Shape > Edit Board Shape): `pcb.outline.vertex {"board": 0}` lists the
    corners, `{"index": 1, "to": ["52mm", "2mm"]}` (or `"at"`: a point near the corner) moves one, `"delete": true`

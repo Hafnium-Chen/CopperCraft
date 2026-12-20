@@ -84,6 +84,7 @@ mod net;
 mod objects;
 mod variants;
 mod paste;
+mod netreports;
 pub mod part;
 mod side;
 mod place;
@@ -152,6 +153,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(vcs::all());
     v.extend(recover::all());
     v.extend(history::all());
+    v.extend(netreports::all());
     v.extend(save_as::all());
     v.extend(sheets::all());
     v.extend(frames::all());

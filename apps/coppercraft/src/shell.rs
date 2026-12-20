@@ -18,6 +18,7 @@ mod guide;
 mod release;
 mod remote;
 mod reports;
+mod jump;
 mod rules_editor;
 mod sch_tools;
 mod sheet_frame;
@@ -398,7 +399,7 @@ impl Shell {
         if self.tool_key(command) || self.board_clip_command(command) || self.clip_command(command) {
             return;
         }
-        if self.reports_command(command) || self.sch_tool_command(command) || self.pn_command(command) {
+        if self.jump_command(command) || self.reports_command(command) || self.sch_tool_command(command) || self.pn_command(command) {
             return;
         }
         if self.tool_command(command) {
@@ -964,3 +965,4 @@ fn short(v: &serde_json::Value) -> String {
     let s = v.to_string();
     if s.len() > 160 { format!("{}...", &s[..160]) } else { s }
 }
+        self.jump_window(&ctx);
