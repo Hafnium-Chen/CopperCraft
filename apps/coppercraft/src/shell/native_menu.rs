@@ -1,0 +1,239 @@
+//! The macOS menu bar. On macOS the File, Edit, View... menus live in the system menu bar, built
+//! from the same `ui/menus/*.txt` data as the in-window bar (which is then hidden); Windows and
+//! Linux keep the in-window bar. The menus follow the active document type and are rebuilt when it
+//! changes. Choosing an entry runs the same command id as the in-window menu.
+//!
+//! Items not built yet are disabled and end in " (Soon)". A direct shortcut with Cmd (Ctrl in our
+//! keymap) or a function key becomes the item's key equivalent; chords and single keys (P, W) stay
+//! in our keymap and are written in the title ("Wire    P, W"). Dev: `COPPERCRAFT_NATIVE_MENU=out.json`
+//! writes the menu tree both document types would get (any OS), for the test and for checking.
+
+use super::outline::Node;
+use super::{DocKind, Shell, keys::Keys, soon};
+use cf_keymap::Context;
+use serde_json::{Value, json};
+use solidcraft_ui_kit::Item;
+use solidcraft_ui_kit::window_chrome::native_menu::MenuBar;
+
+/// Keys the system or a focused text field needs for itself.
+const RESERVED: &[&str] = &["C", "X", "V", "A", "Z", "Y", "Q", "H", "M", ","];
+
+fn built(command: &str) -> bool {
+    soon::is_built(command) || command.starts_with("view.panel.") || super::file_menu::is_recent_entry(command)
+}
+
+/// The key equivalent for a command's one-stroke shortcut, such as "Cmd+Shift+S" or "F5".
+fn accelerator(keys: &Keys, command: &str, ctx: Context, used: &mut Vec<String>) -> Option<String> {
+    let b = keys.map.bindings.iter().filter(|b| b.command == command && (b.context == ctx || b.context == Context::Any)).find(|b| b.keys.len() == 1)?;
+    let s = &b.keys[0];
+    let mut key = s.to_string();
+    for p in ["Ctrl+", "Shift+", "Alt+"] {
+        if let Some(rest) = key.strip_prefix(p) {
+            key = rest.to_string();
+        }
+    }
+    let key = key.to_ascii_uppercase();
+    let function = key.len() >= 2 && key.starts_with('F') && key[1..].parse::<u8>().is_ok_and(|n| (1..=12).contains(&n));
+    let plain = key.len() == 1 && key.chars().all(|c| c.is_ascii_alphanumeric());
+    if !(function || plain) || (!function && !s.ctrl) || (s.ctrl && RESERVED.contains(&key.as_str())) {
+        return None;
+    }
+    let mut out = String::new();
+    for (on, name) in [(s.ctrl, "Cmd+"), (s.shift, "Shift+"), (s.alt, "Alt+")] {
+        if on {
+            out.push_str(name);
+        }
+    }
+    out.push_str(&key);
+    if used.contains(&out) {
+        return None;
+    }
+    used.push(out.clone());
+    Some(out)
+}
+
+fn item(node: &Node, path: &str, keys: &Keys, ctx: Context, used: &mut Vec<String>) -> Item {
+    if node.separator {
+        return Item::sep();
+    }
+    let label = node.label.as_str();
+    if !node.children.is_empty() {
+        let mut m = Item::action(&format!("menu.{path}"), label, "");
+        m.children = node.children.iter().enumerate().map(|(i, c)| item(c, &format!("{path}.{i}"), keys, ctx, used)).collect();
+        return m;
+    }
+    let Some(c) = node.command.as_deref() else { return Item::heading(label) };
+    let ok = built(c);
+    let mut it = Item::action(c, &if ok { label.to_string() } else { format!("{label} (Soon)") }, "").on(ok);
+    if let Some(a) = accelerator(keys, c, ctx, used).filter(|_| ok) {
+        it.shortcut = a;
+    } else if let Some(k) = keys.shortcut(c, ctx) {
+        it.label = format!("{}    {}", it.label, k.replace(',', ", "));
+    }
+    it
+}
+
+/// The bar for one document type: the app menu, then each menu of `menus`.
+pub fn bar(menus: &[Node], keys: &Keys, ctx: Context) -> MenuBar {
+    let mut used = vec!["Cmd+,".to_string(), "Cmd+Q".to_string()];
+    MenuBar {
+        title: "CopperCraft".into(),
+        version: crate::version().into(),
+        app: vec![Item::action("app.preferences", "Preferences\u{2026}", "").key("Cmd+,")],
+        quit: Item::action("app.exit", "Quit CopperCraft", "").key("Cmd+Q"),
+        menus: menus.iter().enumerate().map(|(i, m)| item(m, &i.to_string(), keys, ctx, &mut used)).collect(),
+    }
+}
+
+fn dump_item(i: &Item) -> Value {
+    if i.is_sep() {
+        return json!("-");
+    }
+    let mut v = json!({"id": i.id, "label": i.label, "enabled": i.enabled});
+    if !i.shortcut.is_empty() {
+        v["shortcut"] = json!(i.shortcut);
+    }
+    if !i.children.is_empty() {
+        v["children"] = i.children.iter().map(dump_item).collect();
+    }
+    v
+}
+
+/// The bar as JSON: what a test (or a person) can check without seeing the system menu bar.
+pub fn dump(bar: &MenuBar) -> Value {
+    json!({
+        "title": bar.title,
+        "app": bar.app.iter().map(dump_item).collect::<Vec<_>>(),
+        "quit": dump_item(&bar.quit),
+        "menus": bar.menus.iter().map(dump_item).collect::<Vec<_>>(),
+    })
+}
+
+/// The system menu bar while it lives, and the document type it was built for.
+#[derive(Default)]
+pub struct Native {
+    #[cfg(target_os = "macos")]
+    menu: Option<(DocKind, solidcraft_ui_kit::window_chrome::native_menu::NativeMenu)>,
+    dumped: bool,
+}
+
+impl Shell {
+    /// Whether the system menu bar replaces the in-window one.
+    pub(super) fn native_menu_on() -> bool {
+        cfg!(target_os = "macos") && std::env::var_os("COPPERCRAFT_MENU").is_none()
+    }
+
+    fn native_bar(&self, kind: DocKind) -> MenuBar {
+        let (menus, ctx) = if kind == DocKind::Schematic { (&self.ui.sch_menus, Context::Schematic) } else { (&self.ui.pcb_menus, Context::Pcb) };
+        bar(menus, &self.keys, ctx)
+    }
+
+    /// Once a frame: dev dump, then (macOS) rebuild the menus when the document type changes and
+    /// run the entries chosen.
+    pub(super) fn native_menu_frame(&mut self, ctx: &egui::Context) {
+        if !self.native.dumped
+            && let Some(path) = std::env::var_os("COPPERCRAFT_NATIVE_MENU")
+        {
+            self.native.dumped = true;
+            let both = json!({"schematic": dump(&self.native_bar(DocKind::Schematic)), "pcb": dump(&self.native_bar(DocKind::Pcb))});
+            let _ = std::fs::write(path, serde_json::to_string_pretty(&both).unwrap_or_default());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use solidcraft_ui_kit::window_chrome::native_menu::NativeMenu;
+            if super::recovery::automated() || crate::splash::headless() {
+                return;
+            }
+            let kind = self.kind();
+            if self.native.menu.as_ref().is_none_or(|(k, _)| *k != kind) {
+                // The old bar goes first: only one may be installed.
+                self.native.menu = None;
+                match NativeMenu::new(&self.native_bar(kind), ctx) {
+                    Ok(m) => self.native.menu = Some((kind, m)),
+                    Err(e) => self.messages.push(format!("menu bar: {e}")),
+                }
+            }
+            let chosen: Vec<String> = self.native.menu.as_mut().map(|(_, m)| m.events().into_iter().map(|(id, _)| id).collect()).unwrap_or_default();
+            for id in chosen {
+                self.dispatch(&id);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = ctx;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::outline::Ui;
+
+    fn flat(items: &[Value], out: &mut Vec<(String, String, bool)>) {
+        for i in items {
+            if let Some(c) = i.get("children").and_then(Value::as_array) {
+                flat(c, out);
+            } else if *i != "-" {
+                out.push((i["id"].as_str().unwrap_or_default().into(), i["label"].as_str().unwrap_or_default().into(), i["enabled"].as_bool().unwrap_or(false)));
+            }
+        }
+    }
+
+    fn nodes(ns: &[Node], out: &mut Vec<(String, String)>) {
+        for n in ns {
+            if !n.children.is_empty() {
+                nodes(&n.children, out);
+            } else if let Some(c) = &n.command {
+                out.push((c.clone(), n.label.clone()));
+            }
+        }
+    }
+
+    #[test]
+    fn the_native_menu_matches_the_menu_data() {
+        let ui = Ui::load();
+        let keys = Keys::altium();
+        for (menus, ctx) in [(&ui.sch_menus, Context::Schematic), (&ui.pcb_menus, Context::Pcb)] {
+            let d = dump(&bar(menus, &keys, ctx));
+            let tops: Vec<&str> = d["menus"].as_array().unwrap().iter().map(|m| m["label"].as_str().unwrap()).collect();
+            assert_eq!(tops, menus.iter().map(|m| m.label.as_str()).collect::<Vec<_>>());
+            let (mut got, mut want) = (vec![], vec![]);
+            flat(d["menus"].as_array().unwrap(), &mut got);
+            nodes(menus, &mut want);
+            assert_eq!(got.len(), want.len());
+            for ((id, label, enabled), (cmd, text)) in got.iter().zip(&want) {
+                assert_eq!(id, cmd);
+                assert_eq!(*enabled, built(cmd), "{cmd}");
+                assert!(label.starts_with(text.as_str()), "{label} vs {text}");
+                assert_eq!(label.contains(" (Soon)"), !built(cmd), "{label}");
+            }
+            assert_eq!(d["app"][0]["shortcut"], "Cmd+,");
+            assert_eq!(d["quit"]["id"], "app.exit");
+        }
+    }
+
+    #[test]
+    fn chords_are_in_the_title_and_cmd_shortcuts_are_key_equivalents() {
+        let ui = Ui::load();
+        let keys = Keys::altium();
+        let d = dump(&bar(&ui.pcb_menus, &keys, Context::Pcb));
+        let mut all = vec![];
+        flat(d["menus"].as_array().unwrap(), &mut all);
+        assert!(all.iter().any(|(_, l, _)| l.contains("    P, ")), "a placing chord shows in its title");
+        // No two items share a key equivalent, and none takes a text field's own keys.
+        let mut seen = vec![];
+        fn walk(v: &[Value], seen: &mut Vec<String>) {
+            for i in v {
+                if let Some(s) = i.get("shortcut").and_then(Value::as_str) {
+                    assert!(!seen.contains(&s.to_string()), "{s} twice");
+                    assert!(!["Cmd+C", "Cmd+V", "Cmd+X", "Cmd+A", "Cmd+Z"].contains(&s), "{s}");
+                    seen.push(s.into());
+                }
+                if let Some(c) = i.get("children").and_then(Value::as_array) {
+                    walk(c, seen);
+                }
+            }
+        }
+        walk(d["menus"].as_array().unwrap(), &mut seen);
+        assert!(seen.iter().any(|s| s.starts_with("Cmd+")), "{seen:?}");
+    }
+}

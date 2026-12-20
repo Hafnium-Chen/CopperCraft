@@ -8,6 +8,7 @@ mod doc_tabs;
 mod docking;
 mod icons;
 mod keys;
+mod native_menu;
 mod outline;
 mod panels;
 mod part_wizard;
@@ -157,6 +158,7 @@ pub struct Shell {
     units_mm: bool,
     cursor_mils: Option<Pos2>,
     keys: keys::Keys,
+    native: native_menu::Native,
     dev: dev::Dev,
     exit: bool,
     ui: outline::Ui,
@@ -247,6 +249,7 @@ impl Shell {
             units_mm: prefs::get().units_mm,
             cursor_mils: None,
             keys,
+            native: Default::default(),
             dev: dev::Dev::from_env(),
             exit: false,
             ui,
@@ -933,7 +936,10 @@ impl eframe::App for Shell {
         if !self.home.active {
             self.handle_keys(&ctx);
         }
-        egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        self.native_menu_frame(&ctx);
+        if !Self::native_menu_on() {
+            egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        }
         if viewcmds::status_shown() {
             egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         }
