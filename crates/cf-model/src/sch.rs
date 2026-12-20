@@ -720,7 +720,8 @@ impl LabelRoom {
                 Kind::Component(o) => {
                     boxes.push((addr(o), component_extent(o)));
                     let (d, v) = component_labels(o);
-                    boxes.extend(std::iter::once(d).chain(v).filter(|l| !l.text.is_empty()).map(|l| (addr(o), label_rect(&l))));
+                    let shown = crate::params::component_params(o).into_iter().map(|x| x.1);
+                    boxes.extend(std::iter::once(d).chain(v).chain(shown).filter(|l| !l.text.is_empty()).map(|l| (addr(o), label_rect(&l))));
                 }
                 Kind::Wire { points } => segs.extend(points.windows(2).map(|w| (w[0], w[1]))),
                 Kind::NetLabel(l) => boxes.push((0, text_rect(&l.text, l.at, (0.0, 0.0), l.height(), l.angle))),
@@ -740,6 +741,13 @@ impl LabelRoom {
         LabelRoom { boxes, segs }
     }
 
+    /// Whether `r` (a text box of `c`) keeps clear of the wires, the other parts and their text,
+    /// and the labels and texts of the sheet.
+    pub fn clear(&self, c: &Component, r: cf_geom::Rect) -> bool {
+        let (me, m) = (addr(c), shrink(r, 100_000));
+        !self.boxes.iter().any(|(o, b)| *o != me && rects_meet(m, *b)) && !self.segs.iter().any(|(a, b)| seg_meets_rect(*a, *b, m))
+    }
+
     /// [`component_labels`] for a part of this sheet: automatic text (no `shown` list) that would
     /// land on a wire, another part or another text goes to the first clear side instead, as
     /// Altium's autoposition does: designator above and comment below, else both above, both
@@ -749,11 +757,7 @@ impl LabelRoom {
         if c.shown.is_some() {
             return base;
         }
-        let me = addr(c);
-        let clear = |l: &LabelPlace| {
-            let m = shrink(label_rect(l), 100_000);
-            l.text.is_empty() || (!self.boxes.iter().any(|(o, b)| *o != me && rects_meet(m, *b)) && !self.segs.iter().any(|(a, b)| seg_meets_rect(*a, *b, m)))
-        };
+        let clear = |l: &LabelPlace| l.text.is_empty() || self.clear(c, label_rect(l));
         // The side is chosen as if nothing was dragged, so dragging a label never makes it jump.
         let (d0, k0) = (label_offset(c, DESIGNATOR_OFFSET), label_offset(c, COMMENT_OFFSET));
         let undragged = |l: &LabelPlace, off: Point| LabelPlace { at: l.at - off, ..l.clone() };

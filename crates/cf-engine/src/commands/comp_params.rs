@@ -66,16 +66,25 @@ fn make_explicit(c: &mut sch::Component, drawn: (sch::LabelPlace, Option<sch::La
     c.shown = Some(list);
 }
 
-/// Where a newly shown parameter goes: under the part's lowest text, left aligned.
-fn next_place(c: &sch::Component, name: &str) -> ParamText {
+/// Where a newly shown parameter goes: under the part's lowest text, left aligned, or when that
+/// lands on a wire, another part or a text, above its highest text, then right, then left of it.
+fn next_place(room: &sch::LabelRoom, c: &sch::Component, name: &str) -> ParamText {
     let r = sch::component_extent(c);
-    let mut low = r.min.y - 600_000;
     let (d, v) = sch::component_labels(c);
-    for l in std::iter::once(d).chain(v).chain(cf_model::params::component_params(c).into_iter().map(|x| x.1)).filter(|l| !l.text.is_empty()) {
-        low = low.min(sch::label_rect(&l).min.y - 300_000);
-    }
-    let l = LabelPlace { text: String::new(), at: Point { x: r.min.x, y: low }, anchor: (0.0, 1.0), size: LABEL_H, angle: 0.0 };
-    to_param_text(c, name, &l)
+    let own: Vec<cf_model::geom::Rect> = std::iter::once(d).chain(v).chain(cf_model::params::component_params(c).into_iter().map(|x| x.1)).filter(|l| !l.text.is_empty()).map(|l| sch::label_rect(&l)).collect();
+    let low = own.iter().map(|b| b.min.y - 300_000).fold(r.min.y - 600_000, i64::min);
+    let high = own.iter().map(|b| b.max.y + 300_000).fold(r.max.y + 600_000, i64::max);
+    let right = own.iter().map(|b| b.max.x).fold(r.max.x, i64::max) + 600_000;
+    let left = own.iter().map(|b| b.min.x).fold(r.min.x, i64::min) - 600_000;
+    let text = cf_model::param(&c.params, name).filter(|v| !v.is_empty()).unwrap_or(name).to_string();
+    let at = |x, y, anchor| LabelPlace { text: text.clone(), at: Point { x, y }, anchor, size: LABEL_H, angle: 0.0 };
+    let tries = [at(r.min.x, low, (0.0, 1.0)), at(r.min.x, high, (0.0, 0.0)), at(right, r.max.y, (0.0, 1.0)), at(left, r.max.y, (1.0, 1.0))];
+    let fits = |l: &LabelPlace| {
+        let b = sch::label_rect(l);
+        room.clear(c, b) && !own.iter().any(|o| o.min.x < b.max.x && b.min.x < o.max.x && o.min.y < b.max.y && b.min.y < o.max.y)
+    };
+    let l = tries.iter().find(|l| fits(l)).unwrap_or(&tries[0]);
+    to_param_text(c, name, l)
 }
 
 const BUILT_IN_HELP: &str = "Designator, Comment, Description and LibReference";
@@ -108,7 +117,8 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
             (super::SCH_SET_PARAM.run)(s, json!({"sheet": si, "id": id.0, "name": "Designator", "value": value}))?;
         }
         // Where the automatic labels draw now, kept if the part gets an explicit list.
-        let drawn = match &s.project.sheets[si].items[ii].kind { sch::Kind::Component(c) => sch::component_labels_in(&s.project.sheets[si], c), _ => unreachable!() };
+        let room = sch::LabelRoom::new(&s.project.sheets[si]);
+        let drawn = match &s.project.sheets[si].items[ii].kind { sch::Kind::Component(c) => room.labels(c), _ => unreachable!() };
         let item = &mut s.project.sheets[si].items[ii];
         let sch::Kind::Component(c) = &mut item.kind else { unreachable!() };
         let has = |c: &sch::Component, n: &str| cf_model::param(&c.params, n).is_some();
@@ -147,7 +157,7 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
                 c.shown.as_mut().unwrap().retain(|t| !t.name.eq_ignore_ascii_case(&name));
             } else {
                 if !shown_now {
-                    let t = next_place(c, &name);
+                    let t = next_place(&room, c, &name);
                     c.shown.as_mut().unwrap().push(t);
                 }
                 let placement = c.placement;
@@ -271,6 +281,17 @@ mod tests {
         for t in texts.iter().filter(|t| t.label != 0 && ["R1", "R2", "U1"].iter().any(|d| t.what == *d || t.what.starts_with(&format!("{d} value")))) {
             let hits = cf_model::sch::text_hits(sheet, &texts, t);
             assert!(hits.is_empty(), "{} hits {hits:?}", t.what);
+        }
+        // A newly shown parameter finds a clear place too: R1's would land on R2, U1's on its
+        // ground wire.
+        s.run("sch.component.set_param", json!({"designator": "R1", "name": "Tolerance", "value": "1%", "visible": true})).unwrap();
+        s.run("sch.component.set_param", json!({"designator": "U1", "name": "MPN", "value": "AP2112K-3.3", "visible": true})).unwrap();
+        let sheet = &s.project.sheets[0];
+        let (texts, room) = (cf_model::sch::sheet_texts(sheet), cf_model::sch::LabelRoom::new(sheet));
+        for d in ["R1", "U1"] {
+            let (_, c) = s.project.sch_components().find(|(_, c)| c.designator == d).unwrap();
+            let t = texts.iter().find(|t| t.what.starts_with(&format!("{d} parameter"))).unwrap();
+            assert!(cf_model::sch::text_hits(sheet, &texts, t).is_empty() && room.clear(c, t.rect), "{} is not clear", t.what);
         }
         // A part with nothing around it keeps Altium's layout: designator above, comment below.
         let mut lone = Session::default();
