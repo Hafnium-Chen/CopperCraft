@@ -64,6 +64,7 @@ mod trackedit;
 mod selmore;
 mod boardshape;
 mod routeclean;
+mod libupdate;
 mod dimension;
 mod paste_special;
 mod backanno;
@@ -126,6 +127,7 @@ pub fn selection_extent(s: &Session) -> Option<cf_model::geom::Rect> {
 }
     v.extend(boardshape::all());
     v.extend(routeclean::all());
+    v.extend(libupdate::all());
 
 pub fn all() -> Vec<&'static Command> {
     let mut v = vec![
