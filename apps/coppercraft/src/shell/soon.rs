@@ -226,6 +226,8 @@ pub const BUILT: &[&str] = &[
     "pcb.design.board_shape.edit_board_shape",
     "pcb.design.differential_pair.differential_pairs_editor",
     "pcb.design.differential_pair.add_differential_pair",
+    "view.show_variants",
+    "edit.make_excluded_from_variants",
 ];
 
 pub fn is_built(command: &str) -> bool {

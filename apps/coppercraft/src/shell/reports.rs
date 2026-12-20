@@ -10,10 +10,9 @@ use serde_json::{Value, json};
 
 #[derive(Default)]
 pub(super) struct State {
-    bom: bool,
-    /// One BOM row per part instead of grouping by value and footprint.
-    flat: bool,
     xref: bool,
+    /// View > Show Variants off: the editors draw every part as fitted.
+    hide_variants: bool,
     hierarchy: Option<String>,
     variants: bool,
     /// The variant shown in the Variants dialog, and the name typed for Add and Rename.
@@ -56,7 +55,26 @@ impl Shell {
     /// Commands this file owns; false for anything else.
     pub(super) fn reports_command(&mut self, command: &str) -> bool {
         match command {
-            "reports.bill_of_materials" | "reports.simple_bom" => self.rep.bom = true,
+            "view.show_variants" => {
+                self.rep.hide_variants = !self.rep.hide_variants;
+                self.messages.push(format!("Show Variants {}", if self.rep.hide_variants { "off: every part is drawn as fitted" } else { "on: parts the active variant does not fit are crossed out" }));
+            }
+            "edit.make_excluded_from_variants" => {
+                let p = &self.session.project;
+                let mut ds: Vec<String> = self.session.selection.iter().filter_map(|s| match *s {
+                    cf_engine::Sel::Sheet { sheet, id } => p.sheets.get(sheet)?.items.iter().find(|i| i.id.0 == id).and_then(|i| match &i.kind {
+                        cf_model::sch::Kind::Component(c) => Some(c.designator.clone()),
+                        _ => None,
+                    }),
+                    cf_engine::Sel::Board { board, id } => p.boards.get(board)?.components.iter().find(|c| c.id.0 == id).map(|c| c.designator.clone()),
+                }).collect();
+                ds.dedup();
+                if ds.is_empty() {
+                    self.messages.push("Make Excluded From Variants: select the parts every variant fits first".into());
+                } else if let Some(r) = self.engine("project.variant.exclude", json!({"designators": ds})) {
+                    self.messages.push(format!("{} fitted in every variant", ds.join(", ")) + &r["changed"].as_array().filter(|c| !c.is_empty()).map_or(String::new(), |c| format!(" (changed {})", c.iter().map(text).collect::<Vec<_>>().join(", "))));
+                }
+            }
             "reports.component_cross_reference" => self.rep.xref = true,
             "reports.report_project_hierarchy" => match self.session.run("reports.report_project_hierarchy", json!({})) {
                 Ok(v) => self.rep.hierarchy = Some(text(&v["text"])),
@@ -75,6 +93,11 @@ impl Shell {
             _ => return false,
         }
         true
+    }
+
+    /// The status bar's name for a mode this file runs, which takes over from the tool's.
+    pub(super) fn mode_name(&self) -> Option<&'static str> {
+        self.rep.measure.map(|_| "Measure Distance")
     }
 
     /// A click while measuring: the first point, then the second (which reports the distance),
@@ -138,7 +161,7 @@ impl Shell {
     /// Not-fitted parts of the active variant: crossed out on the sheet, greyed on the board.
     pub(super) fn variant_marks(&self, p: &egui::Painter, xf: &view::Xf, kind: DocKind, index: usize) {
         let project = &self.session.project;
-        if project.active_variant().is_none_or(|v| v.not_fitted.is_empty()) {
+        if self.rep.hide_variants || project.active_variant().is_none_or(|v| v.not_fitted.is_empty()) {
             return;
         }
         let rect = |r: cf_model::geom::Rect| egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max));
@@ -203,7 +226,6 @@ impl Shell {
 
     /// The Reports and Variants windows.
     pub(super) fn reports_windows(&mut self, ctx: &egui::Context) {
-        self.bom_window(ctx);
         self.xref_window(ctx);
         if let Some(t) = self.rep.hierarchy.clone() {
             let mut open = true;
@@ -218,7 +240,7 @@ impl Shell {
         self.variants_window(ctx);
     }
 
-    fn export_csv(&mut self, report: &str, name: &str, extra: Value) {
+    pub(super) fn export_csv(&mut self, report: &str, name: &str, extra: Value) {
         if let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(name).save_file() {
             let mut params = json!({"report": report, "path": path});
             if let (Some(o), Some(x)) = (params.as_object_mut(), extra.as_object()) {
@@ -226,44 +248,6 @@ impl Shell {
             }
             self.engine("reports.export_csv", params);
         }
-    }
-
-    fn bom_window(&mut self, ctx: &egui::Context) {
-        if !self.rep.bom {
-            return;
-        }
-        let (mut open, mut export) = (true, false);
-        let board = self.report_board();
-        egui::Window::new("Bill of Materials").open(&mut open).default_size([640.0, 380.0]).show(ctx, |ui| {
-            let v = self.session.run("reports.bill_of_materials", json!({"board": board, "group": !self.rep.flat})).unwrap_or_default();
-            ui.horizontal(|ui| {
-                let variant = v["variant"].as_str().map_or("[No Variations] (every part fitted)".to_string(), |n| format!("variant {n}"));
-                ui.label(format!("{}: {variant}", self.session.project.boards.get(board).map_or("no board", |b| b.name.as_str())));
-                let mut group = !self.rep.flat;
-                if ui.checkbox(&mut group, "Group by value and footprint").changed() {
-                    self.rep.flat = !group;
-                }
-                export = ui.button("Export CSV...").on_hover_text("Write this table to a CSV file (reports.export_csv)").clicked();
-            });
-            let dnp: Vec<String> = v["not_fitted"].as_array().into_iter().flatten().map(text).collect();
-            if !dnp.is_empty() {
-                ui.colored_label(Color32::from_rgb(0xD0, 0x50, 0x40), format!("Not fitted (DNP) in this variant: {}", dnp.join(", ")));
-            }
-            for w in v["warnings"].as_array().into_iter().flatten() {
-                ui.weak(text(w));
-            }
-            ui.separator();
-            if self.session.project.boards.is_empty() {
-                ui.weak("The project has no board yet: the BOM lists the parts placed on a board (Design > Update PCB)");
-            } else {
-                table(ui, "bom_dialog", &v);
-            }
-        });
-        if export {
-            let name = format!("{}-BOM.csv", self.session.project.name);
-            self.export_csv("bill_of_materials", &name, json!({"board": board, "group": !self.rep.flat}));
-        }
-        self.rep.bom &= open;
     }
 
     fn xref_window(&mut self, ctx: &egui::Context) {

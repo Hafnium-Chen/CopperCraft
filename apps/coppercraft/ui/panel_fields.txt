@@ -229,10 +229,10 @@
 # Location
 + Net
 + Layer
-- Start X
-- Start Y
-- End X
-- End Y
++ Start X
++ Start Y
++ End X
++ End Y
 + Width
 # Properties
 - Locked
@@ -245,11 +245,11 @@
 # Location
 + Net
 + Layer
-- Center X
-- Center Y
-- Radius
-- Start Angle
-- End Angle
++ Center X
++ Center Y
++ Radius
++ Start Angle
++ End Angle
 + Width
 # Properties
 - Locked
@@ -260,15 +260,15 @@
 # Net
 + Net
 # Location
-- Location X
-- Location Y
++ Location X
++ Location Y
 # Via Template
 - Via Template
 # Properties
 + Diameter
 + Hole Size
-- Start Layer
-- End Layer
++ Start Layer
++ End Layer
 - Locked
 - Tenting Top
 - Tenting Bottom
@@ -289,20 +289,20 @@
 + Net
 - Electrical Type
 - Jumper ID
-- Plated
++ Plated
 - Locked
 - Template
 # Location
-- Location X
-- Location Y
-- Rotation
++ Location X
++ Location Y
++ Rotation
 # Hole Information
 + Hole Size
 - Hole Shape
 - Hole Tolerance
 - Hole Rotation
 # Size and Shape
-- Simple Shape
++ Simple Shape
 - Top-Middle-Bottom Shape
 - Full Stack Shape
 + Size X

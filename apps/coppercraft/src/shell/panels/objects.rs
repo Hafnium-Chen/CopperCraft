@@ -59,18 +59,71 @@ impl Shell {
         let nets: Vec<String> = b.nets.iter().map(|n| n.name.clone()).collect();
         let copper: Vec<(pcb::Layer, &str)> = self.layers.iter().filter(|l| matches!(l.id, pcb::Layer::Copper(_))).map(|l| (l.id, l.name)).collect();
         let layer_name = |l: pcb::Layer| self.layers.iter().find(|x| x.id == l).map_or(format!("{l:?}"), |x| x.name.to_string());
-        // (title, editable length fields, the layer when it can change, read-only rows)
-        type Rows<'a> = (&'a str, Vec<(&'a str, &'a str, String)>, Option<pcb::Layer>, Vec<(&'a str, String)>);
-        let (title, fields, layer, info): Rows = match &item.kind {
-            pcb::Kind::Track { layer, a, b: e, width } => ("Track", vec![("Width", "width", len(*width))], Some(*layer), vec![("Length", len(a.distance(*e) as Coord))]),
-            pcb::Kind::Arc { layer, width, .. } => ("Arc", vec![("Width", "width", len(*width))], Some(*layer), vec![]),
-            pcb::Kind::Via(v) => ("Via", vec![("Diameter", "diameter", len(v.diameter)), ("Hole Size", "hole", len(v.hole))], None, vec![("Layers", format!("{} to {}", layer_name(v.from), layer_name(v.to)))]),
-            pcb::Kind::Pad(p) => (
-                "Pad",
-                vec![("Size X", "size_x", len(p.size.x)), ("Size Y", "size_y", len(p.size.y))],
-                None,
-                vec![("Designator", p.name.clone()), ("Layer", layer_name(p.layer)), ("Hole Size", p.hole.as_ref().map_or("None".into(), |h| len(h.diameter)))],
-            ),
+        let deg = |a: f64| format!("{}", (a * 1000.0).round() / 1000.0);
+        let xy = |k: &'static str, p: cf_model::geom::Point| [(k, "x", len(p.x)), (k, "y", len(p.y))];
+        // Editable rows: (label, key, now). Keys ending _x/_y are halves of a point; `name` is text; the
+        // angle keys are degrees; the rest are lengths.
+        let mut fields: Vec<(String, String, String)> = vec![];
+        type Fields = Vec<(String, String, String)>;
+        fn add(f: &mut Fields, label: &str, key: &str, now: String) {
+            f.push((label.into(), key.into(), now));
+        }
+        fn point(f: &mut Fields, label: &str, rows: [(&str, &str, String); 2]) {
+            for (k, axis, now) in rows {
+                f.push((format!("{label} {}", axis.to_uppercase()), format!("{k}_{axis}"), now));
+            }
+        }
+        let mut pts: Vec<(&str, cf_model::geom::Point)> = vec![];
+        // (the copper layer when it can change, via layers, pad shape and plating, read-only rows)
+        let mut layer = None;
+        let mut via = None;
+        let mut pad_shape = None;
+        let mut plated = None;
+        let mut info: Vec<(&str, String)> = vec![];
+        let title = match &item.kind {
+            pcb::Kind::Track { layer: l, a, b: e, width } => {
+                point(&mut fields, "Start", xy("start", *a));
+                point(&mut fields, "End", xy("end", *e));
+                pts.extend([("start", *a), ("end", *e)]);
+                add(&mut fields, "Width", "width", len(*width));
+                (layer, info) = (Some(*l), vec![("Length", len(a.distance(*e) as Coord))]);
+                "Track"
+            }
+            pcb::Kind::Arc { layer: l, width, arc } => {
+                point(&mut fields, "Center", xy("centre", arc.centre));
+                pts.push(("centre", arc.centre));
+                add(&mut fields, "Radius", "radius", len(arc.radius));
+                add(&mut fields, "Start Angle", "start_angle", deg(arc.start));
+                add(&mut fields, "End Angle", "end_angle", deg((arc.start + arc.sweep).rem_euclid(360.0)));
+                add(&mut fields, "Width", "width", len(*width));
+                layer = Some(*l);
+                "Arc"
+            }
+            pcb::Kind::Via(v) => {
+                point(&mut fields, "Location", xy("at", v.at));
+                pts.push(("at", v.at));
+                add(&mut fields, "Diameter", "diameter", len(v.diameter));
+                add(&mut fields, "Hole Size", "hole", len(v.hole));
+                via = Some((v.from, v.to));
+                "Via"
+            }
+            pcb::Kind::Pad(p) => {
+                add(&mut fields, "Designator", "name", p.name.clone());
+                point(&mut fields, "Location", xy("at", p.at));
+                pts.push(("at", p.at));
+                add(&mut fields, "Rotation", "angle", deg(p.angle));
+                add(&mut fields, "Size X", "size_x", len(p.size.x));
+                add(&mut fields, "Size Y", "size_y", len(p.size.y));
+                pad_shape = Some(p.shape);
+                match &p.hole {
+                    Some(h) => {
+                        add(&mut fields, "Hole Size", "hole", len(h.diameter));
+                        plated = Some(h.plated);
+                    }
+                    None => layer = Some(p.layer),
+                }
+                "Pad"
+            }
             _ => return false,
         };
         let pad_size = match &item.kind {
@@ -80,6 +133,20 @@ impl Shell {
         let mut set: Option<Value> = None;
         ui.strong(title);
         let cells = &mut self.pn.cells;
+        let copper_combo = |ui: &mut Ui, salt: &str, label: &str, now: pcb::Layer, key: &str, set: &mut Option<Value>| {
+            ui.label(label);
+            egui::ComboBox::from_id_salt(salt).selected_text(layer_name(now)).show_ui(ui, |ui| {
+                for (id, name) in &copper {
+                    if ui.selectable_label(*id == now, *name).clicked()
+                        && *id != now
+                        && let pcb::Layer::Copper(n) = id
+                    {
+                        *set = Some(json!({ key: n }));
+                    }
+                }
+            });
+            ui.end_row();
+        };
         egui::Grid::new("pn_object").num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
             ui.label("Net");
             egui::ComboBox::from_id_salt("pn_object_net").selected_text(now_net.as_deref().unwrap_or("No Net")).show_ui(ui, |ui| {
@@ -94,23 +161,37 @@ impl Shell {
             });
             ui.end_row();
             if let Some(l) = layer {
-                ui.label("Layer");
-                egui::ComboBox::from_id_salt("pn_object_layer").selected_text(layer_name(l)).show_ui(ui, |ui| {
-                    for (id, name) in &copper {
-                        if ui.selectable_label(*id == l, *name).clicked()
-                            && *id != l
-                            && let pcb::Layer::Copper(n) = id
-                        {
-                            set = Some(json!({"layer": n}));
+                copper_combo(ui, "pn_object_layer", "Layer", l, "layer", &mut set);
+            }
+            if let Some((from, to)) = via {
+                copper_combo(ui, "pn_object_from", "Start Layer", from, "from", &mut set);
+                copper_combo(ui, "pn_object_to", "End Layer", to, "to", &mut set);
+            }
+            for (label, key, now) in &fields {
+                ui.label(label);
+                if let Some(t) = cell(ui, cells, format!("obj:{id}:{key}"), now, 150.0) {
+                    set = Some(json!({ key.as_str(): t }));
+                }
+                ui.end_row();
+            }
+            if let Some(now) = pad_shape {
+                ui.label("Shape");
+                let names = [(pcb::PadShape::Round, "round", "Round"), (pcb::PadShape::Rect, "rect", "Rectangular"), (pcb::PadShape::Octagon, "octagon", "Octagonal"), (pcb::PadShape::RoundRect(25), "roundrect", "Rounded Rectangle")];
+                let is = |s: pcb::PadShape| std::mem::discriminant(&s) == std::mem::discriminant(&now);
+                let shown = names.iter().find(|n| is(n.0)).map_or("", |n| n.2);
+                egui::ComboBox::from_id_salt("pn_object_shape").selected_text(shown).show_ui(ui, |ui| {
+                    for (s, key, label) in names {
+                        if ui.selectable_label(is(s), label).clicked() && !is(s) {
+                            set = Some(json!({"shape": key}));
                         }
                     }
                 });
                 ui.end_row();
             }
-            for (label, key, now) in &fields {
-                ui.label(*label);
-                if let Some(t) = cell(ui, cells, format!("obj:{id}:{key}"), now, 150.0) {
-                    set = Some(json!({ *key: t }));
+            if let Some(mut p) = plated {
+                ui.label("Plated");
+                if ui.checkbox(&mut p, "").changed() {
+                    set = Some(json!({"plated": p}));
                 }
                 ui.end_row();
             }
@@ -125,19 +206,40 @@ impl Shell {
         }
         ui.add_space(8.0);
         let Some(mut p) = set else { return true };
-        // Typed lengths: a bare number is in the current units.
-        for key in ["width", "diameter", "hole", "size_x", "size_y"] {
-            if let Some(t) = p.get(key).and_then(Value::as_str).map(str::to_string) {
-                match self.pn_parse(&t) {
-                    Some(nm) => p[key] = json!(nm),
-                    None => {
-                        self.messages.push(format!("`{t}` is not a length (try 0.3 or \"12mil\")"));
+        let Some(m) = p.as_object_mut() else { return true };
+        // Typed values: a bare length is in the current units, angles in degrees.
+        let keys: Vec<String> = m.keys().cloned().collect();
+        for key in keys {
+            let Some(t) = m[&key].as_str().map(str::to_string) else { continue };
+            if key == "name" || key == "net" {
+                continue;
+            }
+            if key.ends_with("angle") {
+                match t.trim().trim_end_matches('°').parse::<f64>() {
+                    Ok(a) => m[&key] = json!(a),
+                    Err(_) => {
+                        self.messages.push(format!("`{t}` is not an angle (try 45)"));
                         return true;
                     }
                 }
+                continue;
+            }
+            match self.pn_parse(&t) {
+                Some(nm) => m[&key] = json!(nm),
+                None => {
+                    self.messages.push(format!("`{t}` is not a length (try 0.3 or \"12mil\")"));
+                    return true;
+                }
             }
         }
-        if let (Some((x, y)), Some(m)) = (pad_size, p.as_object_mut())
+        // One half of a point or a pad size: the other half stays as it is.
+        for (k, now) in &pts {
+            let (x, y) = (m.remove(&format!("{k}_x")), m.remove(&format!("{k}_y")));
+            if x.is_some() || y.is_some() {
+                m.insert(k.to_string(), json!([x.unwrap_or(json!(now.x)), y.unwrap_or(json!(now.y))]));
+            }
+        }
+        if let Some((x, y)) = pad_size
             && (m.contains_key("size_x") || m.contains_key("size_y"))
         {
             let x = m.remove("size_x").unwrap_or(json!(x));
@@ -289,14 +391,17 @@ impl Shell {
         }
     }
 
-    /// The Bill of Materials panel: the BOM, or the pick-and-place table, of the open (or first) board.
+    /// The Bill of Materials panel: the BOM, or the pick-and-place table, of the open (or first)
+    /// board for the active variant, with its not-fitted parts and CSV export. Reports > Bill of
+    /// Materials opens it too, so there is one BOM view.
     pub(in crate::shell) fn pn_bom(&mut self, ui: &mut Ui) {
         let board = self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index).or_else(|| (!self.session.project.boards.is_empty()).then_some(0));
         let Some(board) = board else {
             ui.weak("The project has no board yet: the BOM lists the parts placed on a board (Design > Update PCB)");
             return;
         };
-        ui.horizontal(|ui| {
+        let mut export = false;
+        ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.pn.bom_pnp, false, "Bill of Materials");
             ui.selectable_value(&mut self.pn.bom_pnp, true, "Pick and Place");
             if !self.pn.bom_pnp {
@@ -305,7 +410,10 @@ impl Shell {
                     self.pn.bom_flat = !group;
                 }
             }
+            export = ui.button("Export CSV...").on_hover_text("Write this table to a CSV file (reports.export_csv)").clicked();
         });
+        let variant = self.session.project.active_variant().map_or("[No Variations]: every part fitted".to_string(), |v| format!("Variant {}", v.name));
+        ui.weak(format!("{}, {variant}", self.session.project.boards[board].name));
         ui.separator();
         let r = if self.pn.bom_pnp {
             self.session.run("reports.pick_place", json!({"board": board, "units": if self.units_mm { "mm" } else { "mil" }}))
@@ -323,6 +431,15 @@ impl Shell {
         let columns: Vec<String> = v["columns"].as_array().into_iter().flatten().map(text).collect();
         let rows: Vec<Vec<String>> = v["rows"].as_array().into_iter().flatten().map(|r| r.as_array().into_iter().flatten().map(text).collect()).collect();
         let warnings: Vec<String> = v["warnings"].as_array().into_iter().flatten().map(text).collect();
+        let dnp: Vec<String> = v["not_fitted"].as_array().into_iter().flatten().map(text).collect();
+        if !dnp.is_empty() {
+            ui.colored_label(egui::Color32::from_rgb(0xD0, 0x50, 0x40), format!("Not fitted (DNP) in this variant: {}", dnp.join(", ")));
+        }
+        if export {
+            let (report, extra) = if self.pn.bom_pnp { ("pick_place", json!({"board": board, "units": if self.units_mm { "mm" } else { "mil" }})) } else { ("bill_of_materials", json!({"board": board, "group": !self.pn.bom_flat})) };
+            let name = format!("{}-{}.csv", self.session.project.name, if self.pn.bom_pnp { "Pick-Place" } else { "BOM" });
+            self.export_csv(report, &name, extra);
+        }
         let mut pick: Option<Vec<String>> = None;
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
             ui.weak(if self.pn.bom_pnp { format!("{} placements, as Output Jobs writes them for assembly", rows.len()) } else { format!("{} lines; click one to select its parts", rows.len()) });

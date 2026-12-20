@@ -628,7 +628,7 @@ impl Shell {
             ui.separator();
             ui.monospace(format!("Grid:{}", prefs::grid_label(if self.kind() == DocKind::Schematic { prefs::sheet_grid() } else { prefs::board_grid() })));
             ui.separator();
-            ui.monospace(self.sch_tool_name().unwrap_or(self.tool.name()));
+            ui.monospace(self.mode_name().or_else(|| self.sch_tool_name()).unwrap_or(self.tool.name()));
             if let Some(mode) = self.route_mode_name() {
                 ui.separator();
                 ui.monospace(format!("Mode: {mode} (Shift+R)"));
