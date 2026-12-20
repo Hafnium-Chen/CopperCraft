@@ -14,3 +14,7 @@
 # 4. cycles.py composites the backdrop, bloom, vignette and grain. Output is 1920x1080, the card's 2x size.
 # Other looks: cobalt (same blue, low angle), classic (green) and onyx (black).
 nice python3 cycles.py ../splash_render.png cobalt34 --samples 512
+
+# The brand mark (logo3.py, pair-c-tuned) and every icon, wordmark and .icns made from it; U1's laser
+# marking in the render above uses the same mark. logo2.py and logo3.py also draw the concept sheets.
+python3 brand.py

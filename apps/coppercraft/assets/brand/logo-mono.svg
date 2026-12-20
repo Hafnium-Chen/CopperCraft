@@ -1,8 +1,55 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <!-- Monochrome Coppercraft mark (no tile): pad, 45 degree trace and via in one colour. -->
-  <g fill="#000000" stroke="#000000">
-    <path d="M15 42 H27 L40 29" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
-    <rect x="8" y="35" width="14" height="14" rx="3" stroke="none"/>
-    <circle cx="45" cy="24" r="6.75" fill="none" stroke-width="5.5"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="64" height="64">
+  <!-- Monochrome CopperCraft mark (no tile). The via holes are cut out with a mask. -->
+  <defs>
+    <mask id="holes"><rect width="1000" height="1000" fill="#fff"/>
+    <circle cx="870.0" cy="270.0" r="27.0" fill="#000"/>
+    <circle cx="870.0" cy="130.0" r="27.0" fill="#000"/>
+    </mask>
+  </defs>
+  <g mask="url(#holes)">
+    <line x1="860.0" y1="270.0" x2="838.4" y2="270.0" stroke="#000000" stroke-width="65" stroke-linecap="round"/>
+    <line x1="838.4" y1="270.0" x2="788.4" y2="320.0" stroke="#000000" stroke-width="65" stroke-linecap="round"/>
+    <line x1="788.4" y1="320.0" x2="741.5" y2="320.0" stroke="#000000" stroke-width="65" stroke-linecap="round"/>
+    <line x1="741.5" y1="320.0" x2="691.5" y2="270.0" stroke="#000000" stroke-width="65" stroke-linecap="round"/>
+    <line x1="691.5" y1="270.0" x2="644.5" y2="270.0" stroke="#000000" stroke-width="65" stroke-linecap="round"/>
+    <line x1="644.5" y1="270.0" x2="594.5" y2="320.0" stroke="#000000" stroke-width="65" stroke-linecap="round"/>
+    <line x1="594.5" y1="320.0" x2="547.5" y2="320.0" stroke="#000000" stroke-width="65" stroke-linecap="round"/>
+    <line x1="547.5" y1="320.0" x2="497.5" y2="270.0" stroke="#000000" stroke-width="65" stroke-linecap="round"/>
+    <line x1="497.5" y1="270.0" x2="429.0" y2="270.0" stroke="#000000" stroke-width="65" stroke-linecap="round"/>
+    <line x1="429.0" y1="270.0" x2="270.0" y2="429.0" stroke="#000000" stroke-width="65" stroke-linecap="round"/>
+    <line x1="270.0" y1="429.0" x2="270.0" y2="571.0" stroke="#000000" stroke-width="65" stroke-linecap="round"/>
+    <line x1="270.0" y1="571.0" x2="429.0" y2="730.0" stroke="#000000" stroke-width="65" stroke-linecap="round"/>
+    <line x1="429.0" y1="730.0" x2="860.0" y2="730.0" stroke="#000000" stroke-width="65" stroke-linecap="round"/>
+    <circle cx="860.0" cy="270.0" r="32.5" fill="#000000"/>
+    <circle cx="838.4" cy="270.0" r="32.5" fill="#000000"/>
+    <circle cx="788.4" cy="320.0" r="32.5" fill="#000000"/>
+    <circle cx="741.5" cy="320.0" r="32.5" fill="#000000"/>
+    <circle cx="691.5" cy="270.0" r="32.5" fill="#000000"/>
+    <circle cx="644.5" cy="270.0" r="32.5" fill="#000000"/>
+    <circle cx="594.5" cy="320.0" r="32.5" fill="#000000"/>
+    <circle cx="547.5" cy="320.0" r="32.5" fill="#000000"/>
+    <circle cx="497.5" cy="270.0" r="32.5" fill="#000000"/>
+    <circle cx="429.0" cy="270.0" r="32.5" fill="#000000"/>
+    <circle cx="270.0" cy="429.0" r="32.5" fill="#000000"/>
+    <circle cx="270.0" cy="571.0" r="32.5" fill="#000000"/>
+    <circle cx="429.0" cy="730.0" r="32.5" fill="#000000"/>
+    <circle cx="860.0" cy="730.0" r="32.5" fill="#000000"/>
+    <line x1="860.0" y1="130.0" x2="371.0" y2="130.0" stroke="#000000" stroke-width="65" stroke-linecap="round"/>
+    <line x1="371.0" y1="130.0" x2="130.0" y2="371.0" stroke="#000000" stroke-width="65" stroke-linecap="round"/>
+    <line x1="130.0" y1="371.0" x2="130.0" y2="629.0" stroke="#000000" stroke-width="65" stroke-linecap="round"/>
+    <line x1="130.0" y1="629.0" x2="371.0" y2="870.0" stroke="#000000" stroke-width="65" stroke-linecap="round"/>
+    <line x1="371.0" y1="870.0" x2="860.0" y2="870.0" stroke="#000000" stroke-width="65" stroke-linecap="round"/>
+    <circle cx="860.0" cy="130.0" r="32.5" fill="#000000"/>
+    <circle cx="371.0" cy="130.0" r="32.5" fill="#000000"/>
+    <circle cx="130.0" cy="371.0" r="32.5" fill="#000000"/>
+    <circle cx="130.0" cy="629.0" r="32.5" fill="#000000"/>
+    <circle cx="371.0" cy="870.0" r="32.5" fill="#000000"/>
+    <circle cx="860.0" cy="870.0" r="32.5" fill="#000000"/>
+    <circle cx="870.0" cy="270.0" r="64.0" fill="#000000"/>
+    <circle cx="870.0" cy="270.0" r="27.0" fill="#000000"/>
+    <circle cx="870.0" cy="130.0" r="64.0" fill="#000000"/>
+    <circle cx="870.0" cy="130.0" r="27.0" fill="#000000"/>
+    <rect x="815.0" y="680.0" width="110.0" height="100.0" fill="#000000"/>
+    <rect x="815.0" y="820.0" width="110.0" height="100.0" fill="#000000"/>
   </g>
 </svg>

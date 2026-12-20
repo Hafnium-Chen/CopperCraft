@@ -223,7 +223,8 @@ def build():
     B = Board(); B.outline(3.0)
     gnd = "GND"
     cx, cy = 46.0, 33.0  # U1, BGA-256 at 1.0 mm pitch
-    mark = None  # the chip carries text only until a logo is chosen
+    from logo3 import mask
+    mark = mask(1024)  # the CopperCraft mark, lasered above the part number
     u1 = B.place("Package_BGA", "BGA-256_17.0x17.0mm_Layout16x16_P1.0mm_Ball0.5mm_Pad0.4mm_NSMD", "U1", cx, cy, 0,
                  ref_size=1.2, ref_at=(-7.0, -9.6, 0),
                  mark=(17, 17, 1.503, [("CopperCraft", 1.6, True), ("CX7-H256  1.2GHz", 0.8, False), ("2651  A3  E4Q1B", 0.8, False)], mark))

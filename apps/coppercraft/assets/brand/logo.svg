@@ -1,22 +1,57 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <!-- Coppercraft mark: a pad, a trace with one 45 degree bend, and a via, on a dark tile. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="64" height="64">
+  <!-- CopperCraft mark: a differential pair sweeping a C with 45 degree corners, vias to pads, with a
+       length-tuning serpentine on the inner run; gold on a black tile. Made by render/brand.py. -->
   <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#252b35"/>
-      <stop offset="1" stop-color="#11141a"/>
-    </linearGradient>
-    <linearGradient id="copper" x1="0" y1="1" x2="1" y2="0">
-      <stop offset="0" stop-color="#c0622f"/>
-      <stop offset="0.55" stop-color="#e88d55"/>
-      <stop offset="1" stop-color="#ffc08a"/>
+    <linearGradient id="gold" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="1000" y2="1000">
+      <stop offset="0" stop-color="#ffdb7a"/><stop offset="0.5" stop-color="#d9a441"/><stop offset="1" stop-color="#7a4510"/>
     </linearGradient>
   </defs>
-  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#tile)"/>
-  <rect x="2.5" y="2.5" width="59" height="59" rx="13.5" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
-  <g fill="url(#copper)" stroke="url(#copper)">
-    <path d="M15 42 H27 L45 24" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
-    <rect x="8" y="35" width="14" height="14" rx="3" stroke="none"/>
-    <circle cx="45" cy="24" r="9.5" stroke="none"/>
+  <rect x="0" y="0" width="1000" height="1000" rx="225" fill="#050505"/>
+  <rect x="2" y="2" width="996" height="996" rx="223" fill="none" stroke="#ffffff" stroke-opacity="0.06" stroke-width="4"/>
+  <g transform="translate(160 160) scale(0.68)">
+    <line x1="860.0" y1="270.0" x2="838.4" y2="270.0" stroke="url(#gold)" stroke-width="65" stroke-linecap="round"/>
+    <line x1="838.4" y1="270.0" x2="788.4" y2="320.0" stroke="url(#gold)" stroke-width="65" stroke-linecap="round"/>
+    <line x1="788.4" y1="320.0" x2="741.5" y2="320.0" stroke="url(#gold)" stroke-width="65" stroke-linecap="round"/>
+    <line x1="741.5" y1="320.0" x2="691.5" y2="270.0" stroke="url(#gold)" stroke-width="65" stroke-linecap="round"/>
+    <line x1="691.5" y1="270.0" x2="644.5" y2="270.0" stroke="url(#gold)" stroke-width="65" stroke-linecap="round"/>
+    <line x1="644.5" y1="270.0" x2="594.5" y2="320.0" stroke="url(#gold)" stroke-width="65" stroke-linecap="round"/>
+    <line x1="594.5" y1="320.0" x2="547.5" y2="320.0" stroke="url(#gold)" stroke-width="65" stroke-linecap="round"/>
+    <line x1="547.5" y1="320.0" x2="497.5" y2="270.0" stroke="url(#gold)" stroke-width="65" stroke-linecap="round"/>
+    <line x1="497.5" y1="270.0" x2="429.0" y2="270.0" stroke="url(#gold)" stroke-width="65" stroke-linecap="round"/>
+    <line x1="429.0" y1="270.0" x2="270.0" y2="429.0" stroke="url(#gold)" stroke-width="65" stroke-linecap="round"/>
+    <line x1="270.0" y1="429.0" x2="270.0" y2="571.0" stroke="url(#gold)" stroke-width="65" stroke-linecap="round"/>
+    <line x1="270.0" y1="571.0" x2="429.0" y2="730.0" stroke="url(#gold)" stroke-width="65" stroke-linecap="round"/>
+    <line x1="429.0" y1="730.0" x2="860.0" y2="730.0" stroke="url(#gold)" stroke-width="65" stroke-linecap="round"/>
+    <circle cx="860.0" cy="270.0" r="32.5" fill="url(#gold)"/>
+    <circle cx="838.4" cy="270.0" r="32.5" fill="url(#gold)"/>
+    <circle cx="788.4" cy="320.0" r="32.5" fill="url(#gold)"/>
+    <circle cx="741.5" cy="320.0" r="32.5" fill="url(#gold)"/>
+    <circle cx="691.5" cy="270.0" r="32.5" fill="url(#gold)"/>
+    <circle cx="644.5" cy="270.0" r="32.5" fill="url(#gold)"/>
+    <circle cx="594.5" cy="320.0" r="32.5" fill="url(#gold)"/>
+    <circle cx="547.5" cy="320.0" r="32.5" fill="url(#gold)"/>
+    <circle cx="497.5" cy="270.0" r="32.5" fill="url(#gold)"/>
+    <circle cx="429.0" cy="270.0" r="32.5" fill="url(#gold)"/>
+    <circle cx="270.0" cy="429.0" r="32.5" fill="url(#gold)"/>
+    <circle cx="270.0" cy="571.0" r="32.5" fill="url(#gold)"/>
+    <circle cx="429.0" cy="730.0" r="32.5" fill="url(#gold)"/>
+    <circle cx="860.0" cy="730.0" r="32.5" fill="url(#gold)"/>
+    <line x1="860.0" y1="130.0" x2="371.0" y2="130.0" stroke="url(#gold)" stroke-width="65" stroke-linecap="round"/>
+    <line x1="371.0" y1="130.0" x2="130.0" y2="371.0" stroke="url(#gold)" stroke-width="65" stroke-linecap="round"/>
+    <line x1="130.0" y1="371.0" x2="130.0" y2="629.0" stroke="url(#gold)" stroke-width="65" stroke-linecap="round"/>
+    <line x1="130.0" y1="629.0" x2="371.0" y2="870.0" stroke="url(#gold)" stroke-width="65" stroke-linecap="round"/>
+    <line x1="371.0" y1="870.0" x2="860.0" y2="870.0" stroke="url(#gold)" stroke-width="65" stroke-linecap="round"/>
+    <circle cx="860.0" cy="130.0" r="32.5" fill="url(#gold)"/>
+    <circle cx="371.0" cy="130.0" r="32.5" fill="url(#gold)"/>
+    <circle cx="130.0" cy="371.0" r="32.5" fill="url(#gold)"/>
+    <circle cx="130.0" cy="629.0" r="32.5" fill="url(#gold)"/>
+    <circle cx="371.0" cy="870.0" r="32.5" fill="url(#gold)"/>
+    <circle cx="860.0" cy="870.0" r="32.5" fill="url(#gold)"/>
+    <circle cx="870.0" cy="270.0" r="64.0" fill="url(#gold)"/>
+    <circle cx="870.0" cy="270.0" r="27.0" fill="#050505"/>
+    <circle cx="870.0" cy="130.0" r="64.0" fill="url(#gold)"/>
+    <circle cx="870.0" cy="130.0" r="27.0" fill="#050505"/>
+    <rect x="815.0" y="680.0" width="110.0" height="100.0" fill="url(#gold)"/>
+    <rect x="815.0" y="820.0" width="110.0" height="100.0" fill="url(#gold)"/>
   </g>
-  <circle cx="45" cy="24" r="4" fill="#11141a"/>
 </svg>
