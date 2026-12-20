@@ -16,6 +16,7 @@ mod control;
 mod guide;
 mod release;
 mod remote;
+mod reports;
 mod rules_editor;
 mod sch_tools;
 mod sheet_frame;
@@ -194,6 +195,8 @@ pub struct Shell {
     np: new_project::Dialog,
     /// Tools > Preferences (shell/prefs.rs).
     prefs_ui: prefs::Dialog,
+    /// The Reports menu dialogs, Project > Variants and Measure Distance (shell/reports.rs).
+    rep: reports::State,
 }
 
 impl Shell {
@@ -243,6 +246,7 @@ impl Shell {
             home: home::State::new(home::at_start(open.is_some())),
             np: Default::default(),
             prefs_ui: Default::default(),
+            rep: Default::default(),
         };
         match open {
             Some(path) => shell.open(&path),
@@ -365,7 +369,7 @@ impl Shell {
         if self.tool_key(command) || self.clip_command(command) {
             return;
         }
-        if self.sch_tool_command(command) || self.pn_command(command) {
+        if self.reports_command(command) || self.sch_tool_command(command) || self.pn_command(command) {
             return;
         }
         if self.tool_command(command) {
@@ -502,6 +506,7 @@ impl Shell {
                     self.tool = tools::Tool::Select;
                 }
             }
+            self.variant_combo(ui);
         });
     }
 
@@ -724,11 +729,14 @@ impl Shell {
             let si = self.docs.get(self.active).map_or(0, |d| d.index);
             self.cross_draw_sheet(&p, &xf, si);
         }
+        if let Some(d) = self.docs.get(self.active) {
+            self.variant_marks(&p, &xf, kind, d.index);
+        }
         self.compare_draw(&p, xf);
         if layer_wheel {
             self.tool_key("pcb.layer.next_signal");
         }
-        if !self.sch_tool_frame(&resp, &p, xf) {
+        if !self.measure_frame(&resp, &p, xf) && !self.sch_tool_frame(&resp, &p, xf) {
             self.tool_frame(&resp, &p, xf);
         }
         self.active_bar_overlay(ui, rect);
@@ -953,6 +961,7 @@ impl eframe::App for Shell {
         self.find_window(&ctx);
         self.file_menu_ui(&ctx);
         self.recovery(&ctx);
+        self.reports_windows(&ctx);
     }
 }
 

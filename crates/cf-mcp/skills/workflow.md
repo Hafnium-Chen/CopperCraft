@@ -74,6 +74,14 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    board; kind, lib_ref, value, footprint, text on a sheet), so `pcb.items.set` with no `items` then edits them all.
    Read the parts list with `reports.bill_of_materials {"board": 0, "group": true}` and the placement file with
    `reports.pick_place {"board": 0, "units": "mm"}`; both return `{columns, rows, warnings}` as data.
+   Variants (builds with some parts left off): `project.variant.add {"name": "Lite", "active": true}`, then
+   `project.variant.fit {"variant": "Lite", "designators": ["D1", "R5"], "fitted": false}`. `project.variant.set_active
+   {"variant": "Lite"}` (null for the base design) picks the one the BOM, pick and place and output jobs build when
+   none is named; the BOM then lists the variant's `not_fitted` parts apart. `project.variant.list`, `.rename` and
+   `.remove` manage them. `reports.export_csv {"report": "bill_of_materials", "path": "bom.csv"}` writes a table to
+   CSV (also `pick_place` and `component_cross_reference`). `reports.component_cross_reference {}` lists every part
+   with its sheet, footprint, whether it is on the board and whether it is fitted; `reports.report_project_hierarchy {}`
+   returns the sheet tree; `reports.measure_distance {"a": [0, 0], "b": ["10mm", "5mm"]}` gives mm and mil.
    A board that is not a rectangle: `pcb.outline.polygon {"board": 0, "points": [[0, 0], ["40mm", 0], ["40mm", "30mm"], [0, "30mm"]], "corner_radius": "2mm"}`.
    Edit one corner afterwards (Design > Board Shape > Edit Board Shape): `pcb.outline.vertex {"board": 0}` lists the
    corners, `{"index": 1, "to": ["52mm", "2mm"]}` (or `"at"`: a point near the corner) moves one, `"delete": true`

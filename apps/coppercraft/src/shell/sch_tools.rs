@@ -711,6 +711,9 @@ impl Shell {
 
     /// A canvas click from anywhere (the canvas or the dev hook): these tools first, then the rest.
     pub(super) fn any_click(&mut self, raw: Point, click: Click, tol: Coord) {
+        if click == Click::Left && self.measure_click(raw) {
+            return;
+        }
         if matches!(click, Click::Left | Click::Right) && self.pe_click(raw, click == Click::Left, tol) {
             return;
         }
