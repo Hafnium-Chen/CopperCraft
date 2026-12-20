@@ -1,4 +1,4 @@
-//! Import an Altium project or document into a new native project.
+//! Import an Altium project or document into a new native project, and write it back.
 
 use crate::{Command, Error, params};
 use cf_model::{pcb::Kind, sch};
@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&PROJECT_IMPORT_ALTIUM]
+    vec![&PROJECT_IMPORT_ALTIUM, &EXPORT_ALTIUM]
 }
 
 cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "Replace the open project with an Altium design: a .PrjPcb (all its schematics and boards, parameters and variants) or a single .SchDoc or .PcbDoc. Components, footprints, pads, copper, polygons (kept as pours with their stored fill), text, nets, classes and rules come across; every object records the Altium file, stream and record it came from. Save it with project.save. `warnings` lists anything that was not imported.", edits: false,
@@ -31,8 +31,26 @@ cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "R
             "warnings": imp.warnings,
         });
         s.replace(imp.project, None);
+        s.altium_source = Some(a.path);
         s.dirty = true;
         Ok(out)
+    });
+
+cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as Altium files into the folder `dir`, starting from the Altium originals it was imported from (`source`, default the file given to project.import_altium). Only what was edited changes: an untouched board comes back byte for byte, a moved track changes only that track's record. Written back: tracks, arcs, vias and fills (position, size, layer, net), pad and text positions, component moves and rotations, and new free tracks, arcs and vias; schematics and the project file are copied unchanged. `warnings` lists edits that could not be written back. A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false,
+    example: json!({"dir": "altium-out"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { dir: std::path::PathBuf, #[serde(default)] source: Option<std::path::PathBuf> }
+        let a: A = params("export.altium", v)?;
+        let Some(source) = a.source.or_else(|| s.altium_source.clone()) else {
+            return Err(Error::Refused("this project was not imported from Altium in this session; give `source`, the original .PrjPcb or .PcbDoc, so only your edits are written into it".into()));
+        };
+        let dir = match (&s.path, a.dir.is_relative()) {
+            (Some(p), true) => (if p.is_dir() { p.clone() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() }).join(&a.dir),
+            _ => a.dir.clone(),
+        };
+        let r = cf_altium_import::writeback::export(&s.project, &source, &dir).map_err(|e| Error::Refused(format!("could not write the Altium files: {e}")))?;
+        Ok(json!({ "dir": dir, "files": r.files, "changed": r.changed, "added": r.added, "warnings": r.warnings }))
     });
 
 #[cfg(test)]
@@ -45,6 +63,15 @@ mod tests {
         let mut s = Session::default();
         let e = s.run("project.import_altium", json!({"path": "/nonexistent/x.PrjPcb"})).unwrap_err().to_string();
         assert!(e.contains("x.PrjPcb"), "{e}");
+    }
+
+    #[test]
+    fn export_without_an_altium_source_says_how_to_fix_it() {
+        let mut s = Session::default();
+        let e = s.run("export.altium", json!({"dir": std::env::temp_dir()})).unwrap_err().to_string();
+        assert!(e.contains("source"), "{e}");
+        let e = s.run("export.altium", json!({"dir": std::env::temp_dir(), "source": "/nonexistent/x.PcbDoc"})).unwrap_err().to_string();
+        assert!(e.contains("x.PcbDoc"), "{e}");
     }
 
     #[test]

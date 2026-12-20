@@ -73,6 +73,9 @@ pub struct Session {
     pub supplier_cache: std::path::PathBuf,
     /// A recorded supplier response read instead of the network (tests); a missing file means offline.
     pub supplier_fixture: Option<std::path::PathBuf>,
+    /// The Altium file the open project was imported from (`project.import_altium`), the default
+    /// source for `export.altium`.
+    pub altium_source: Option<std::path::PathBuf>,
 }
 
 /// Where pinned libraries are checked out, shared by every project: `COPPERCRAFT_LIBRARIES`, else
@@ -93,7 +96,7 @@ impl Default for Session {
 
 impl Session {
     pub fn new(project: Project) -> Session {
-        let mut s = Session { project, path: None, selection: vec![], undo: vec![], redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: cf_parts::Library::default(), project_parts: vec![], editing: vec![], part_files: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None };
+        let mut s = Session { project, path: None, selection: vec![], undo: vec![], redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: cf_parts::Library::default(), project_parts: vec![], editing: vec![], part_files: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None };
         s.refresh_stamp();
         s
     }
@@ -110,6 +113,7 @@ impl Session {
     pub fn replace(&mut self, project: Project, path: Option<std::path::PathBuf>) {
         self.project = project;
         self.path = path;
+        self.altium_source = None;
         self.load_project_parts();
         self.selection.clear();
         self.dirty = false;

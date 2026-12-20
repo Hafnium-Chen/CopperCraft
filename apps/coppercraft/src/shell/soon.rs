@@ -6,6 +6,7 @@ use solidcraft_theme::Tokens;
 
 /// Commands the shell carries out today. Add an id here when its handler lands in `dispatch`.
 pub const BUILT: &[&str] = &[
+    "app.export.altium",
     "help.about",
     "app.smart_pdf",
     "template.outjob.jlcpcb",

@@ -464,6 +464,18 @@ impl Shell {
                 }
                 return;
             }
+            "app.export.altium" => {
+                let source = match self.session.altium_source.clone() {
+                    Some(p) => Some(p),
+                    None => rfd::FileDialog::new().set_title("The Altium project this design was imported from").add_filter("Altium design", &["PrjPcb", "PcbDoc", "SchDoc"]).pick_file(),
+                };
+                if let Some(source) = source
+                    && let Some(dir) = rfd::FileDialog::new().set_title("Folder for the Altium files (not the originals' folder)").pick_folder()
+                {
+                    self.engine("export.altium", json!({"dir": dir, "source": source}));
+                }
+                return;
+            }
             _ => {}
         }
         if !soon::is_built(command) {
