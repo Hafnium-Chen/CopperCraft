@@ -29,7 +29,7 @@ pub fn assign(menus: &mut [Node], map: &Keymap, ctx: Context) -> Vec<Binding> {
         })
     });
     out.into_iter()
-        .map(|(path, command)| Binding { keys: path.iter().map(|c| c.to_string().parse::<Stroke>().expect("a letter parses")).collect(), command, context: ctx })
+        .map(|(path, command)| Binding { keys: path.iter().map(|c| c.to_string().parse::<Stroke>().expect("a letter parses")).collect(), command, context: ctx, when: Default::default() })
         .collect()
 }
 

@@ -4,7 +4,9 @@
 #   https://www.altium.com/documentation/altium-designer/shortcut-keys/pcb-editors
 # Menu chords (P,W and so on) follow the menu structure in ui/menus. Bindings for commands
 # Altium does not list as shortcuts were removed (Ctrl+Q, schematic Ctrl+D).
-# Not bound because they clash with a single-key binding: X,A (X mirrors) and PCB G,G (G opens the grid menu).
+# `when = "active"` bindings apply only while an object is dragged or placed, `when = "idle"` ones only
+# when nothing is, so bare X (mirror) and the X,A chord can both exist. PCB G is a chord prefix (G,G sets the
+# snap grid), so the grid menu has no bare G here.
 
 
 [[bind]]
@@ -116,6 +118,7 @@ context = "pcb"
 keys = "L"
 command = "pcb.layer.flip"
 context = "pcb"
+when = "active"
 
 [[bind]]
 keys = "*"
@@ -139,10 +142,12 @@ command = "edit.rotate"
 [[bind]]
 keys = "X"
 command = "edit.mirror_x"
+when = "active"
 
 [[bind]]
 keys = "Y"
 command = "edit.mirror_y"
+when = "active"
 
 [[bind]]
 keys = "Shift+Space"
@@ -186,8 +191,8 @@ keys = "PageDown"
 command = "view.zoom_out"
 
 [[bind]]
-keys = "G"
-command = "view.grid_menu"
+keys = "G,G"
+command = "view.grids.set_snap_grid"
 context = "pcb"
 
 [[bind]]
@@ -563,3 +568,25 @@ context = "pcb"
 keys = "T,G,M"
 command = "pcb.tools.polygon_pours.polygon_manager"
 context = "pcb"
+
+# Altium applies bare X, Y and L only while an object is being dragged or placed (when = "active").
+# With nothing in hand X starts the X chords, so X,A works.
+[[bind]]
+keys = "X,A"
+command = "edit.deselect.all"
+when = "idle"
+
+[[bind]]
+keys = "T,M"
+command = "pcb.tools.reset_error_markers"
+context = "pcb"
+
+[[bind]]
+keys = "T,A,E"
+command = "sch.tools.annotation.reset_schematic_designators"
+context = "schematic"
+
+[[bind]]
+keys = "T,A,I"
+command = "sch.tools.annotation.reset_duplicate_schematic_designators"
+context = "schematic"

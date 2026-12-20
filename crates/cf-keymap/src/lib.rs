@@ -25,6 +25,41 @@ pub enum Context {
     Pcb,
 }
 
+/// Whether a binding needs a tool running: `Active` bindings apply only while an object is being
+/// dragged or placed (X mirrors, Space rotates), `Idle` ones only when nothing is, `Always` ones
+/// at any time. Two bindings clash only if they can be live together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum When {
+    #[default]
+    Always,
+    Idle,
+    Active,
+}
+
+impl When {
+    pub fn name(self) -> &'static str {
+        match self {
+            When::Always => "always",
+            When::Idle => "idle",
+            When::Active => "active",
+        }
+    }
+
+    /// Whether a binding of this kind is live while a tool is `active`.
+    pub fn live(self, active: bool) -> bool {
+        match self {
+            When::Always => true,
+            When::Idle => !active,
+            When::Active => active,
+        }
+    }
+
+    pub fn overlaps(self, other: When) -> bool {
+        self == other || self == When::Always || other == When::Always
+    }
+}
+
 /// A key name normalised to uppercase with whitespace removed ("Page Up" -> "PAGEUP").
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Key(String);
@@ -117,6 +152,7 @@ pub struct Binding {
     pub keys: Vec<Stroke>,
     pub command: String,
     pub context: Context,
+    pub when: When,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -136,6 +172,8 @@ struct RawBind {
     command: String,
     #[serde(default)]
     context: Context,
+    #[serde(default)]
+    when: When,
 }
 
 impl Context {
@@ -164,6 +202,9 @@ impl Keymap {
             if b.context != Context::Any {
                 out.push_str(&format!("context = \"{}\"\n", b.context.name()));
             }
+            if b.when != When::Always {
+                out.push_str(&format!("when = \"{}\"\n", b.when.name()));
+            }
             out.push('\n');
         }
         out
@@ -171,10 +212,10 @@ impl Keymap {
 
     /// Bindings that would clash with `keys` in `ctx`: the same chord, or one chord a prefix of the
     /// other (the shorter one would fire before the longer could be typed). `skip` is an index to ignore.
-    pub fn conflicts(&self, keys: &[Stroke], ctx: Context, skip: Option<usize>) -> Vec<usize> {
+    pub fn conflicts(&self, keys: &[Stroke], ctx: Context, when: When, skip: Option<usize>) -> Vec<usize> {
         let mut out = Vec::new();
         for (i, b) in self.bindings.iter().enumerate() {
-            if Some(i) != skip && b.context.overlaps(ctx) && (b.keys.starts_with(keys) || keys.starts_with(&b.keys)) {
+            if Some(i) != skip && b.context.overlaps(ctx) && b.when.overlaps(when) && (b.keys.starts_with(keys) || keys.starts_with(&b.keys)) {
                 out.push(i);
             }
         }
@@ -191,7 +232,7 @@ impl Keymap {
                 if keys.is_empty() {
                     return Err(Error::EmptyChord);
                 }
-                Ok(Binding { keys, command: b.command, context: b.context })
+                Ok(Binding { keys, command: b.command, context: b.context, when: b.when })
             })
             .collect::<Result<_, Error>>()?;
         Ok(Keymap { bindings })
@@ -216,7 +257,13 @@ impl ChordState {
         !self.pending.is_empty()
     }
 
+    /// Feed a stroke while no tool is active (see `press_in`).
     pub fn press(&mut self, keymap: &Keymap, stroke: Stroke, ctx: Context) -> Outcome {
+        self.press_in(keymap, stroke, ctx, false)
+    }
+
+    /// Feed a stroke; `active` is true while an object is being dragged or placed.
+    pub fn press_in(&mut self, keymap: &Keymap, stroke: Stroke, ctx: Context, active: bool) -> Outcome {
         if self.is_pending() && stroke == Stroke::new("Esc") {
             self.pending.clear();
             return Outcome::NoMatch;
@@ -227,7 +274,7 @@ impl ChordState {
             keymap
                 .bindings
                 .iter()
-                .filter(|b| (b.context == Context::Any || b.context == ctx) && b.keys.starts_with(&self.pending))
+                .filter(|b| (b.context == Context::Any || b.context == ctx) && b.when.live(active) && b.keys.starts_with(&self.pending))
         };
         let exact = cands()
             .filter(|b| b.keys.len() == n)
@@ -340,12 +387,12 @@ mod tests {
     #[test]
     fn conflicts_see_same_chords_prefixes_and_overlapping_contexts() {
         let km = Keymap::from_toml("[[bind]]\nkeys=\"P,W\"\ncommand=\"a\"\ncontext=\"schematic\"\n[[bind]]\nkeys=\"Q\"\ncommand=\"b\"\n[[bind]]\nkeys=\"Z\"\ncommand=\"c\"\ncontext=\"pcb\"").unwrap();
-        assert_eq!(km.conflicts(&[s("P"), s("W")], Context::Schematic, None), vec![0]);
-        assert_eq!(km.conflicts(&[s("P")], Context::Schematic, None), vec![0]);
-        assert!(km.conflicts(&[s("P")], Context::Pcb, None).is_empty());
-        assert_eq!(km.conflicts(&[s("Q")], Context::Pcb, None), vec![1]);
-        assert!(km.conflicts(&[s("Q")], Context::Pcb, Some(1)).is_empty());
-        assert!(km.conflicts(&[s("Z")], Context::Schematic, None).is_empty());
+        assert_eq!(km.conflicts(&[s("P"), s("W")], Context::Schematic, When::Always, None), vec![0]);
+        assert_eq!(km.conflicts(&[s("P")], Context::Schematic, When::Always, None), vec![0]);
+        assert!(km.conflicts(&[s("P")], Context::Pcb, When::Always, None).is_empty());
+        assert_eq!(km.conflicts(&[s("Q")], Context::Pcb, When::Always, None), vec![1]);
+        assert!(km.conflicts(&[s("Q")], Context::Pcb, When::Always, Some(1)).is_empty());
+        assert!(km.conflicts(&[s("Z")], Context::Schematic, When::Always, None).is_empty());
     }
 
     #[test]
@@ -354,12 +401,33 @@ mod tests {
         let b = &km.bindings;
         for (i, x) in b.iter().enumerate() {
             for y in &b[i + 1..] {
-                if x.context != y.context {
+                if x.context != y.context || !x.when.overlaps(y.when) {
                     continue;
                 }
                 assert!(x.keys != y.keys, "duplicate {:?} in {:?}", x.keys, x.context);
                 assert!(!y.keys.starts_with(&x.keys) && !x.keys.starts_with(&y.keys), "prefix clash {:?} / {:?}", x.keys, y.keys);
             }
         }
+    }
+
+    #[test]
+    fn active_bindings_only_apply_while_a_tool_runs() {
+        let km = Keymap::from_toml(
+            "[[bind]]\nkeys=\"X\"\ncommand=\"mirror\"\nwhen=\"active\"\n[[bind]]\nkeys=\"X,A\"\ncommand=\"deselect\"\nwhen=\"idle\"\n[[bind]]\nkeys=\"Q\"\ncommand=\"q\"\n",
+        )
+        .unwrap();
+        let mut cs = ChordState::default();
+        assert_eq!(cs.press_in(&km, s("X"), Context::Pcb, true), Outcome::Command("mirror".into()));
+        assert_eq!(cs.press_in(&km, s("X"), Context::Pcb, false), Outcome::Pending(vec!["A".into()]));
+        assert_eq!(cs.press_in(&km, s("A"), Context::Pcb, false), Outcome::Command("deselect".into()));
+        assert_eq!(cs.press_in(&km, s("Q"), Context::Pcb, true), Outcome::Command("q".into()));
+        // The same keys only clash where both can be live.
+        let x = [s("X")];
+        assert_eq!(km.conflicts(&x, Context::Pcb, When::Active, None), vec![0]);
+        assert_eq!(km.conflicts(&x, Context::Pcb, When::Idle, None), vec![1]);
+        assert_eq!(km.conflicts(&[s("X"), s("A")], Context::Pcb, When::Idle, None), vec![1]);
+        assert_eq!(km.conflicts(&x, Context::Pcb, When::Always, None), vec![0, 1]);
+        let back = Keymap::from_toml(&km.to_toml()).unwrap();
+        assert_eq!(back.bindings, km.bindings);
     }
 }

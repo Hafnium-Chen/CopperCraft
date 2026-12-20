@@ -36,10 +36,10 @@ impl Keys {
     }
 
     /// Feed one stroke given as text (dev hook and tests); returns a resolved command.
-    pub fn press_text(&mut self, stroke: &str, ctx: Context) -> Option<String> {
+    pub fn press_text(&mut self, stroke: &str, ctx: Context, active: bool) -> Option<String> {
         let s: Stroke = stroke.parse().ok()?;
         let label = s.to_string();
-        match self.chord.press(&self.map, s, ctx) {
+        match self.chord.press_in(&self.map, s, ctx, active) {
             Outcome::Command(c) => {
                 self.typed.clear();
                 self.pending = None;
@@ -168,6 +168,17 @@ impl Shell {
         }
     }
 
+    /// An object is being dragged or placed, so X, Y, Space and L act on it instead of starting chords.
+    pub(super) fn tool_active(&self) -> bool {
+        self.tool != super::tools::Tool::Select || self.drag.is_some() || self.opts.carry != 0
+    }
+
+    /// One stroke typed as text (the dev hook): a resolved command, if any.
+    pub(super) fn press_text(&mut self, stroke: &str) -> Option<String> {
+        let (ctx, active) = (self.context(), self.tool_active());
+        self.keys.press_text(stroke, ctx, active)
+    }
+
     pub(super) fn handle_keys(&mut self, ctx: &egui::Context) {
         if let Some(text) = self.keys.to_system.take() {
             ctx.copy_text(text);
@@ -202,10 +213,10 @@ impl Shell {
         if pasted.is_some() {
             self.keys.clip = pasted;
         }
-        let context = self.context();
+        let (context, active) = (self.context(), self.tool_active());
         for s in strokes {
             let label = s.to_string();
-            match self.keys.chord.press(&self.keys.map, s, context) {
+            match self.keys.chord.press_in(&self.keys.map, s, context, active) {
                 Outcome::Command(c) => {
                     self.keys.typed.clear();
                     self.keys.pending = None;
@@ -279,6 +290,13 @@ impl Shell {
                     Some(c) => { self.engine("sch.design.create_symbol_from_sheet", json!({"sheet": here, "at": ["1000mil", "3000mil"], "child_sheet": c})); }
                     None => self.messages.push("Create Sheet Symbol From Sheet: every other sheet already has a sheet symbol".into()),
                 }
+            }
+            "edit.deselect.all" => {
+                let _ = self.session.run("edit.select", json!({"items": []}));
+            }
+            "pcb.tools.reset_error_markers" => {
+                let n = self.drc.take().map_or(0, |d| d.1.len());
+                self.messages.push(format!("Reset Error Markers: {n} marker{} cleared", if n == 1 { "" } else { "s" }));
             }
             "edit.select.connected_copper" => {
                 self.engine("pcb.select_connected", json!({}));
@@ -358,7 +376,7 @@ mod tests {
     use super::*;
 
     fn resolves(k: &mut Keys, stroke: &str, ctx: Context) -> Option<String> {
-        k.press_text(stroke, ctx)
+        k.press_text(stroke, ctx, false)
     }
 
     #[test]
@@ -367,5 +385,25 @@ mod tests {
         assert_eq!(resolves(&mut k, "Ctrl+W", Context::Schematic).as_deref(), Some("sch.place.wire"));
         assert_eq!(resolves(&mut k, "Ctrl+W", Context::Pcb).as_deref(), Some("pcb.route.interactive"));
         assert_eq!(resolves(&mut k, "Ctrl+Shift+L", Context::Pcb).as_deref(), Some("edit.align.align_left"));
+    }
+
+    #[test]
+    fn x_and_g_depend_on_whether_a_tool_is_active() {
+        let mut k = Keys::altium();
+        // Dragging or placing: X mirrors.
+        assert_eq!(k.press_text("X", Context::Pcb, true).as_deref(), Some("edit.mirror_x"));
+        // Idle: X starts a chord, X,A deselects everything.
+        assert_eq!(k.press_text("X", Context::Pcb, false), None);
+        assert_eq!(k.press_text("A", Context::Pcb, false).as_deref(), Some("edit.deselect.all"));
+        assert_eq!(k.press_text("X", Context::Schematic, false), None);
+        assert_eq!(k.press_text("A", Context::Schematic, false).as_deref(), Some("edit.deselect.all"));
+        // PCB: G,G sets the grid; T,M clears the error markers.
+        assert_eq!(k.press_text("G", Context::Pcb, false), None);
+        assert_eq!(k.press_text("G", Context::Pcb, false).as_deref(), Some("view.grids.set_snap_grid"));
+        assert_eq!(k.press_text("T", Context::Pcb, false), None);
+        assert_eq!(k.press_text("M", Context::Pcb, false).as_deref(), Some("pcb.tools.reset_error_markers"));
+        // L flips the layer only while a part is in hand.
+        assert_eq!(k.press_text("L", Context::Pcb, true).as_deref(), Some("pcb.layer.flip"));
+        assert_ne!(k.press_text("L", Context::Pcb, false).as_deref(), Some("pcb.layer.flip"));
     }
 }

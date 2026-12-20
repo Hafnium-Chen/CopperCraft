@@ -72,7 +72,7 @@ impl Shell {
             } else if c == "wizard:create" {
                 self.wizard_create();
             } else if let Some(k) = c.strip_prefix("k:") {
-                if let Some(cmd) = self.keys.press_text(k, self.context()) {
+                if let Some(cmd) = self.press_text(k) {
                     self.dispatch(&cmd);
                 }
             } else if let Some((how, rest)) = c.split_once(':').filter(|(h, _)| *h == "drag" || *h == "hold") {
@@ -181,7 +181,7 @@ impl Shell {
         ctx.request_repaint();
         if self.dev.frame == 5 {
             for k in std::mem::take(&mut self.dev.keys) {
-                if let Some(c) = self.keys.press_text(&k, self.context()) {
+                if let Some(c) = self.press_text(&k) {
                     self.dispatch(&c);
                 }
             }

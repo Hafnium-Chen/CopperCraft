@@ -73,6 +73,8 @@ pub const BUILT: &[&str] = &[
     "edit.mirror_x",
     "edit.mirror_y",
     "edit.select.connected_copper",
+    "edit.deselect.all",
+    "pcb.tools.reset_error_markers",
     "edit.align.align_left",
     "edit.align.align_right",
     "edit.align.align_top",

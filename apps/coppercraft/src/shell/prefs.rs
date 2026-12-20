@@ -6,7 +6,7 @@
 
 use super::presets::{self, Preset};
 use super::Shell;
-use cf_keymap::{Binding, Context, Keymap, Stroke};
+use cf_keymap::{Binding, Context, Keymap, Stroke, When};
 use cf_model::geom::Coord;
 use egui::{Color32, RichText};
 use serde_json::json;
@@ -462,7 +462,9 @@ impl Shell {
         let t = solidcraft_theme::Tokens::get();
         let map = &self.prefs_ui.map.as_ref().expect("loaded").1;
         let title = self.label_of(&cap.command).unwrap_or_else(|| super::keys::humanize(&cap.command));
-        let conflicts = if cap.strokes.is_empty() { vec![] } else { map.conflicts(&cap.strokes, cap.ctx, cap.index) };
+        // A replaced binding keeps its `when` (X while dragging stays X while dragging).
+        let when = cap.index.and_then(|i| map.bindings.get(i)).map_or(When::Always, |b| b.when);
+        let conflicts = if cap.strokes.is_empty() { vec![] } else { map.conflicts(&cap.strokes, cap.ctx, when, cap.index) };
         let typed = cf_keymap::chord_text(&cap.strokes).replace(',', ", ");
         let (mut set, mut clear, mut cancel) = (false, false, false);
         egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -497,7 +499,7 @@ impl Shell {
                 !drop.contains(&(i - 1))
             });
             if set {
-                km.bindings.push(Binding { keys: cap.strokes.clone(), command: cap.command.clone(), context: cap.ctx });
+                km.bindings.push(Binding { keys: cap.strokes.clone(), command: cap.command.clone(), context: cap.ctx, when });
             }
             self.prefs_ui.map.as_mut().expect("loaded").0 = Preset::User;
             self.prefs_ui.map_dirty = true;

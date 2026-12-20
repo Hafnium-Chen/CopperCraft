@@ -116,9 +116,9 @@ mod tests {
             let b = builtin(p).bindings;
             for (i, x) in b.iter().enumerate() {
                 for y in &b[i + 1..] {
-                    assert!(x.context != y.context || x.keys != y.keys, "{}: {:?} bound twice in {:?}", p.id(), cf_keymap::chord_text(&x.keys), x.context);
+                    assert!(x.context != y.context || !x.when.overlaps(y.when) || x.keys != y.keys, "{}: {:?} bound twice in {:?}", p.id(), cf_keymap::chord_text(&x.keys), x.context);
                     // A chord that starts another in an overlapping context would swallow it.
-                    if x.context.overlaps(y.context) && x.keys != y.keys {
+                    if x.context.overlaps(y.context) && x.when.overlaps(y.when) && x.keys != y.keys {
                         assert!(!y.keys.starts_with(&x.keys) && !x.keys.starts_with(&y.keys), "{}: {:?} / {:?} clash", p.id(), cf_keymap::chord_text(&x.keys), cf_keymap::chord_text(&y.keys));
                     }
                     // The same keys in Any and a specific context: the specific one wins, but say so is not needed.
@@ -135,7 +135,7 @@ mod tests {
         let mut map = builtin(Preset::KiCad);
         // An edit: rebind one command, drop another, add a chord.
         map.bindings.retain(|b| b.command != "edit.undo");
-        map.bindings.push(cf_keymap::Binding { keys: cf_keymap::parse_chord("Ctrl+Alt+K,Ctrl+,").unwrap(), command: "edit.undo".into(), context: Context::Pcb });
+        map.bindings.push(cf_keymap::Binding { keys: cf_keymap::parse_chord("Ctrl+Alt+K,Ctrl+,").unwrap(), command: "edit.undo".into(), context: Context::Pcb, when: Default::default() });
         write_user_to(&file, &map).unwrap();
         let back = read_user_from(&file).unwrap();
         assert_eq!(back.bindings, map.bindings);
