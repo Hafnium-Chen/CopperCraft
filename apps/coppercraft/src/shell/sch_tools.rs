@@ -22,7 +22,29 @@ pub enum Tool {
     SignalHarness { points: Vec<Point> },
     HarnessConnector,
     HarnessEntry,
+    /// A drawing tool or a directive from `DRAWS`, with the points clicked so far.
+    Draw { kind: usize, points: Vec<Point> },
+    SmartPaste,
+    PasteArray,
 }
+
+/// Drawing tools and directives: the command, the status bar name, and how many clicks make one
+/// (0: click points, right click to finish).
+const DRAWS: [(&str, &str, usize); 12] = [
+    ("sch.place.drawing_tools.line", "Line", 0),
+    ("sch.place.drawing_tools.rectangle", "Rectangle", 2),
+    ("sch.place.drawing_tools.rounded_rectangle", "Rounded Rectangle", 2),
+    ("sch.place.drawing_tools.arc", "Arc", 3),
+    ("sch.place.drawing_tools.full_circle", "Full Circle", 2),
+    ("sch.place.drawing_tools.ellipse", "Ellipse", 2),
+    ("sch.place.drawing_tools.polygon", "Polygon", 0),
+    ("sch.place.drawing_tools.bezier", "Bezier", 0),
+    ("sch.place.drawing_tools.text_frame", "Text Frame", 2),
+    ("sch.place.drawing_tools.note", "Note", 2),
+    ("sch.place.directives.parameter_set", "Parameter Set", 1),
+    ("sch.place.directives.compile_mask", "Compile Mask", 2),
+];
+const PASTE_AS: [&str; 5] = ["automatic", "net_labels", "ports", "power_ports", "text"];
 
 const DIRS: [&str; 4] = ["down_right", "up_right", "up_left", "down_left"];
 const IOS: [&str; 4] = ["unspecified", "input", "output", "bidirectional"];
@@ -44,11 +66,21 @@ pub struct State {
     harness_side: usize,
     harness_entry: String,
     harness_name: String,
+    frame_text: String,
+    pset_name: String,
+    pset_class: String,
+    /// Smart Paste: names typed or pasted (empty: the names in the last copy) and what they become.
+    names: String,
+    paste_as: usize,
+    /// Paste Array: copies, the step between them in mil, and how much trailing numbers count up.
+    count: u32,
+    step: [i64; 2],
+    increment: i64,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new() }
+        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], increment: 1 }
     }
 }
 
@@ -78,6 +110,9 @@ impl Tool {
             Tool::SignalHarness { .. } => "Signal Harness",
             Tool::HarnessConnector => "Harness Connector",
             Tool::HarnessEntry => "Harness Entry",
+            Tool::Draw { kind, .. } => DRAWS[*kind].1,
+            Tool::SmartPaste => "Smart Paste",
+            Tool::PasteArray => "Paste Array",
         }
     }
 }
@@ -102,6 +137,13 @@ impl Shell {
             "sch.place.harness_connector" => Tool::HarnessConnector,
             "sch.place.harness_entry" => Tool::HarnessEntry,
             "sch.place.directives.no_erc" | "sch.place.directives.generic_no_erc" | "sch.place.no_erc" => Tool::NoErc,
+            c if DRAWS.iter().any(|d| d.0 == c) => Tool::Draw { kind: DRAWS.iter().position(|d| d.0 == c).unwrap_or(0), points: vec![] },
+            "edit.smart_paste" => Tool::SmartPaste,
+            "edit.paste_array" if self.keys.clip.as_ref().is_some_and(|c| c["kind"] == "sheet") => Tool::PasteArray,
+            "edit.paste_array" if sheet => {
+                self.messages.push("Paste Array: copy something on a sheet first (select it and press Ctrl+C)".into());
+                return true;
+            }
             "edit.rotate" if self.st.tool == Some(Tool::BusEntry) => {
                 self.st.dir = (self.st.dir + 1) % DIRS.len();
                 return true;
@@ -110,6 +152,13 @@ impl Shell {
                 match &self.st.tool {
                     Some(Tool::Bus { points }) if !points.is_empty() => self.sch_finish_bus(),
                     Some(Tool::SignalHarness { points }) if !points.is_empty() => self.sch_finish_harness(),
+                    Some(Tool::Draw { kind, points }) if !points.is_empty() => {
+                        if DRAWS[*kind].2 == 0 {
+                            self.sch_finish_draw();
+                        } else {
+                            self.st.tool = Some(Tool::Draw { kind: *kind, points: vec![] });
+                        }
+                    }
                     _ => self.st.tool = None,
                 }
                 return true;
@@ -156,6 +205,18 @@ impl Shell {
                 }
                 self.engine("sch.place.signal_harness", p);
             }
+        }
+    }
+
+    /// Run the drawing tool's command with the points clicked so far, and start the next one.
+    fn sch_finish_draw(&mut self) {
+        let Some(Tool::Draw { kind, points }) = self.st.tool.replace(Tool::Draw { kind: 0, points: vec![] }) else { return };
+        self.st.tool = Some(Tool::Draw { kind, points: vec![] });
+        let Some(sheet) = self.sheet_index() else { return };
+        if let Some(p) = draw_params(kind, &points, &self.st) {
+            let mut p = p;
+            p["sheet"] = json!(sheet);
+            self.engine(DRAWS[kind].0, p);
         }
     }
 
@@ -212,14 +273,23 @@ impl Shell {
                     let at = self.harness_snap(sheet, at);
                     if click == Click::Double
                         && let Some(Tool::SignalHarness { points }) = &mut self.st.tool
+                        && points.last() != Some(&at)
                     {
-                        if points.last() != Some(&at) {
-                            let last = *points.last().unwrap_or(&at);
-                            points.extend(l_path(last, at));
-                        }
+                        let last = *points.last().unwrap_or(&at);
+                        points.extend(l_path(last, at));
                     }
                     self.sch_finish_harness();
                 }
+                Tool::Draw { kind, points } if DRAWS[kind].2 == 0 && !points.is_empty() => {
+                    if click == Click::Double
+                        && let Some(Tool::Draw { points, .. }) = &mut self.st.tool
+                        && points.last() != Some(&at)
+                    {
+                        points.push(at);
+                    }
+                    self.sch_finish_draw();
+                }
+                Tool::Draw { kind, points } if !points.is_empty() && click == Click::Right => self.st.tool = Some(Tool::Draw { kind, points: vec![] }),
                 _ if click == Click::Right => self.st.tool = None,
                 _ => {}
             }
@@ -292,6 +362,38 @@ impl Shell {
             Tool::NoErc => {
                 self.engine("sch.place.no_erc", json!({"sheet": sheet, "at": [at.x, at.y]}));
             }
+            Tool::Draw { kind, mut points } => {
+                points.push(at);
+                let done = DRAWS[kind].2 == points.len();
+                self.st.tool = Some(Tool::Draw { kind, points });
+                if done {
+                    self.sch_finish_draw();
+                }
+            }
+            Tool::SmartPaste => {
+                let mut p = json!({"sheet": sheet, "at": [at.x, at.y]});
+                if !self.st.names.trim().is_empty() {
+                    p["text"] = json!(self.st.names);
+                } else if let Some(clip) = &self.keys.clip {
+                    p["clipboard"] = clip.clone();
+                } else {
+                    self.messages.push("Smart Paste: type or paste names in Properties, or copy labels, ports or a part first".into());
+                    return true;
+                }
+                if self.st.paste_as > 0 {
+                    p["as"] = json!(PASTE_AS[self.st.paste_as]);
+                }
+                self.engine("edit.smart_paste", p);
+            }
+            Tool::PasteArray => match self.keys.clip.clone() {
+                Some(clip) => {
+                    let p = json!({"sheet": sheet, "clipboard": clip, "at": [at.x, at.y], "count": self.st.count, "step": [format!("{}mil", self.st.step[0]), format!("{}mil", self.st.step[1])], "increment": self.st.increment});
+                    if self.engine("edit.paste_array", p).is_some() {
+                        self.st.tool = None;
+                    }
+                }
+                None => self.st.tool = None,
+            },
         }
         true
     }
@@ -435,6 +537,37 @@ impl Shell {
                 p.line_segment([c - vec2(s, s), c + vec2(s, s)], red);
                 p.line_segment([c - vec2(s, -s), c + vec2(s, -s)], red);
             }
+            Tool::Draw { kind, points } => {
+                cross();
+                let blue = Stroke::new(1.5, Color32::from_rgb(0x00, 0x00, 0xFF));
+                let mut all = points.clone();
+                all.push(at);
+                let q: Vec<egui::Pos2> = all.iter().map(|x| xf.p(*x)).collect();
+                match (DRAWS[*kind].0.rsplit('.').next().unwrap_or(""), q.as_slice()) {
+                    ("full_circle" | "arc", [o, r, ..]) => {
+                        p.circle_stroke(*o, o.distance(*r), blue);
+                    }
+                    ("ellipse", [o, r]) => {
+                        let (rx, ry) = ((r.x - o.x).abs(), (r.y - o.y).abs());
+                        p.add(Shape::closed_line((0..48).map(|i| { let t = i as f32 / 48.0 * std::f32::consts::TAU; *o + vec2(rx * t.cos(), ry * t.sin()) }).collect(), blue));
+                    }
+                    ("parameter_set", _) => {
+                        p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, format!("ClassName = {}", self.st.pset_class), font, Color32::from_rgb(0xC0, 0, 0));
+                    }
+                    (_, [a, b]) if DRAWS[*kind].2 == 2 => {
+                        p.rect_stroke(egui::Rect::from_two_pos(*a, *b), 0.0, blue, StrokeKind::Middle);
+                    }
+                    (_, q) if q.len() >= 2 => {
+                        p.add(Shape::line(q.to_vec(), blue));
+                    }
+                    _ => {}
+                }
+            }
+            Tool::SmartPaste | Tool::PasteArray => {
+                cross();
+                let what = if matches!(tool, Tool::PasteArray) { format!("{} copies", self.st.count) } else if self.st.names.trim().is_empty() { "names from the last copy".into() } else { self.st.names.split(['\n', ',', '\t']).filter(|n| !n.trim().is_empty()).map(str::trim).collect::<Vec<_>>().join(", ") };
+                p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, what, font, navy);
+            }
         }
     }
 
@@ -517,6 +650,58 @@ impl Shell {
                 Tool::NoErc => {
                     ui.weak("Click a pin end so ERC does not report it");
                 }
+                Tool::Draw { kind, .. } => {
+                    let id = DRAWS[kind].0;
+                    if id.ends_with("text_frame") || id.ends_with("note") {
+                        ui.label("Text");
+                        ui.text_edit_multiline(&mut st.frame_text);
+                        ui.end_row();
+                    }
+                    if id.ends_with("parameter_set") {
+                        ui.label("Name");
+                        ui.text_edit_singleline(&mut st.pset_name);
+                        ui.end_row();
+                        ui.label("Net class");
+                        ui.text_edit_singleline(&mut st.pset_class);
+                        ui.end_row();
+                    }
+                    ui.weak(match DRAWS[kind].2 {
+                        0 => "Click points, right click to finish (a Bezier takes 4, 7, 10... points)",
+                        1 => "Click a wire: its net goes in this net class on the PCB",
+                        3 => "Click the centre, the start, then the end (counter-clockwise)",
+                        _ if id.ends_with("circle") || id.ends_with("ellipse") => "Click the centre, then the edge",
+                        _ if id.ends_with("compile_mask") => "Click two corners: parts wholly inside are left out of the netlist and PCB",
+                        _ => "Click two corners",
+                    });
+                }
+                Tool::SmartPaste => {
+                    ui.label("Names");
+                    ui.add(egui::TextEdit::multiline(&mut st.names).hint_text("one per line, or empty for the last copy").desired_rows(3));
+                    ui.end_row();
+                    ui.label("Paste as");
+                    egui::ComboBox::from_id_salt("smart_paste_as").selected_text(PASTE_AS[st.paste_as].replace('_', " ")).show_ui(ui, |ui| {
+                        for (i, name) in PASTE_AS.iter().enumerate() {
+                            ui.selectable_value(&mut st.paste_as, i, name.replace('_', " "));
+                        }
+                    });
+                    ui.end_row();
+                    ui.weak("Click where the first one goes; the rest follow down");
+                }
+                Tool::PasteArray => {
+                    ui.label("Count");
+                    ui.add(egui::DragValue::new(&mut st.count).range(1..=500));
+                    ui.end_row();
+                    ui.label("Step (mil)");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut st.step[0]).speed(10).prefix("x "));
+                        ui.add(egui::DragValue::new(&mut st.step[1]).speed(10).prefix("y "));
+                    });
+                    ui.end_row();
+                    ui.label("Text increment");
+                    ui.add(egui::DragValue::new(&mut st.increment));
+                    ui.end_row();
+                    ui.weak("Click where the first copy goes");
+                }
             }
             ui.end_row();
         });
@@ -534,6 +719,29 @@ impl Shell {
         }
         self.tool_click(raw, click, tol);
     }
+}
+
+/// The command params for a drawing tool from its clicked points, or None when there are too few.
+fn draw_params(kind: usize, pts: &[Point], st: &State) -> Option<serde_json::Value> {
+    let id = DRAWS[kind].0.rsplit('.').next().unwrap_or("");
+    let xy1 = |q: Point| json!([q.x, q.y]);
+    let deg = |o: Point, q: Point| ((q.y - o.y) as f64).atan2((q.x - o.x) as f64).to_degrees().rem_euclid(360.0).round();
+    Some(match (id, pts) {
+        ("line" | "polygon" | "bezier", pts) if pts.len() >= 2 => json!({"points": xy(pts)}),
+        ("full_circle", [o, r]) => json!({"centre": xy1(*o), "radius": o.distance(*r).round() as Coord}),
+        ("ellipse", [o, r]) => json!({"centre": xy1(*o), "radius": [(r.x - o.x).abs(), (r.y - o.y).abs()]}),
+        ("arc", [o, a, b]) => json!({"centre": xy1(*o), "radius": o.distance(*a).round() as Coord, "start": deg(*o, *a), "end": deg(*o, *b)}),
+        ("parameter_set", [at]) => {
+            let mut p = json!({"at": xy1(*at), "params": {"ClassName": st.pset_class.trim()}});
+            if !st.pset_name.trim().is_empty() {
+                p["name"] = json!(st.pset_name.trim());
+            }
+            p
+        }
+        ("text_frame" | "note", [a, b]) => json!({"a": xy1(*a), "b": xy1(*b), "text": st.frame_text}),
+        (_, [a, b]) => json!({"a": xy1(*a), "b": xy1(*b)}),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
