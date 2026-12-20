@@ -557,12 +557,12 @@ mod tests {
                 let rel = p.model3d.strip_prefix("${KICAD10_3DMODEL_DIR}/").unwrap_or_else(|| panic!("{} model3d {}", p.id, p.model3d));
                 assert!(!kicad.exists() || kicad.join(rel).exists(), "{}: {} is not in the installed KiCad", p.id, p.model3d);
             }
-            // Only generic chip passives count as verified; nothing else is claimed.
-            assert_eq!(p.verified.is_some(), (p.id.starts_with("RES-") || p.id.starts_with("CAP-")) && p.footprint.name.contains("Metric"), "{}", p.id);
+            // Nothing built in is claimed Verified: that needs a person (AGENTS.md rule 6).
+            assert!(p.verified.is_none(), "{}", p.id);
             assert_eq!(cclib::parse(&cclib::to_text(std::slice::from_ref(p))).unwrap()[0], *p);
         }
         assert!(with_model > 60, "{with_model} parts have a 3D model");
-        assert_eq!(lib.get("RES-0603").unwrap().trust(), Trust::Verified);
+        assert_eq!(lib.get("RES-0603").unwrap().trust(), Trust::ReferenceChecked);
         assert_eq!(lib.get("RP2040").unwrap().trust(), Trust::ReferenceChecked);
         assert_eq!(lib.get("IND-4x4").unwrap().trust(), Trust::Unverified);
         assert!(lib.get("RP2040").unwrap().datasheet.starts_with("https://datasheets.raspberrypi.com"));

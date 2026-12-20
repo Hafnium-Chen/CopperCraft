@@ -112,13 +112,13 @@ pub fn annotate(mut p: Part) -> Part {
     if let Some(m) = model_for(&p.footprint.name) {
         p.model3d = format!("{MODEL_DIR}/{}.3dshapes/{}.step", m.split_once('/').map_or("", |x| x.0), m.split_once('/').map_or("", |x| x.1));
     }
-    let chip_rc = (p.id.starts_with("RES-") || p.id.starts_with("CAP-")) && p.footprint.name.contains("Metric");
-    if chip_rc {
-        p.verified = Some(Verification { by: "Coppercraft built-in".into(), date: "2026-12-19".into(), against: "IPC-7351B standard chip footprint".into(), notes: "Generic passive; the land pattern follows the standard, not one manufacturer's part.".into() });
-    }
     // Footprints of everything but the generic inductors were compared with KiCad's stock library.
     if !p.id.starts_with("IND-") {
         p.checked_against = format!("KiCad 10 stock footprint library (pad positions and sizes), footprint {}", p.footprint.name);
+        // Generic chip passives follow the IPC-7351B standard, not one manufacturer's part, so they are never Verified.
+        if (p.id.starts_with("RES-") || p.id.starts_with("CAP-")) && p.footprint.name.contains("Metric") {
+            p.checked_against.push_str("; land pattern follows the IPC-7351B standard chip footprint (generic, no manufacturer datasheet)");
+        }
     }
     // Straight 2.54 mm headers: Samtec TSW gives the pitch and a recommended hole of 1.02 +/- 0.03 mm.
     if p.id.starts_with("HDR-") && !p.id.contains("-RA-") {
