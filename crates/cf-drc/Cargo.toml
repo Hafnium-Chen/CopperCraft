@@ -7,6 +7,7 @@ description = "Design rule checks for a Coppercraft board"
 
 [dependencies]
 cf-geom = { path = "../cf-geom" }
+cf-gerber = { path = "../cf-gerber" }
 cf-model = { path = "../cf-model" }
 serde.workspace = true
 

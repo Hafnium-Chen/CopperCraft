@@ -167,6 +167,11 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    use the net's via rule. `pcb.via_shield` fences a net with vias, `pcb.via_stitch.remove` takes stitching vias out again.
    `pcb.teardrops {"board": 0}` adds teardrops at vias and pads (`"action": "remove"` takes them away). In the app these are
    Tools > Via Stitching/Shielding and Tools > Teardrops.
+   Teardrop options: `"objects": ["vias", "tht", "smd"]`, `"nets": [...]`, `"scope": "selected"` (selected vias, parts and
+   tracks), `"length"`/`"width"` as fractions of the pad width (1 = 100%); running it again replaces the teardrops in scope.
+   `pcb.via_shield {"board": 0, "net": "GND", "nets": ["CLK"], "pitch": "1.5mm"}` puts a row each side of the tracks
+   (`"distance"` sets the offset). Every via and teardrop is checked before it is kept and pours are repoured, so DRC
+   stays clean; a via goes only inside the net's pour, so pour the net first.
    **Dimensions for the fab drawing (optional).** `pcb.place.dimension {"board": 0, "a": [0, 0], "b": ["25mm", 0], "offset": "-3mm"}`
    measures a to b and draws it on Mechanical 1 (`layer` for another non-copper layer): extension lines, arrows and the value.
    `direction` is horizontal, vertical or aligned (default: by how a and b line up), `unit` mm, mil or in. The pieces are plain
@@ -177,7 +182,11 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    [[0, 0], ["4mm", "3mm"]], "text": "NO COPPER"}` points a note at the first point.
 10. **Check.** `pcb.drc {"board": 0}` must return `errors: 0` (each violation has a `severity`). Besides clearance and widths it reports
     `component_clearance` (courtyards of two parts on the same side overlap; ComponentClearance rule, default gap 0),
-    `silk_to_solder_mask` (silkscreen on a pad's mask opening; SilkToSolderMaskClearance rule), `keep_out` and
+    `silk_to_solder_mask` (silkscreen, text included, on a mask opening; SilkToSolderMaskClearance rule), `keep_out`,
+    `silk_to_silk` (silk of two parts, or free text, too close; SilkToSilkClearance), `mask_sliver` (a mask web between
+    openings thinner than MinimumSolderMaskSliver, starter 0.05 mm), `hole_to_hole` (drills closer than
+    HoleToHoleClearance edge to edge), `net_antenna` (a track end that reaches nothing on its net: route it on or
+    `edit.delete` the stub), `height` (a part's tallest 3D body outside its Height rule) and
     `component_off_board` (a warning, not an error: a courtyard outside or overhanging the outline; edge connectors
     whose footprint marks the board edge with a Mechanical 14 line, like the starter USB-C, are not reported;
     design.check lists the rest under the non-blocking `courtyards_on_board`).

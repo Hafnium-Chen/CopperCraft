@@ -89,8 +89,22 @@ fn fields(k: &RuleKind) -> Option<Vec<F>> {
         K::SolderMaskExpansion => vec![Len("EXPANSION", "Solder mask expansion")],
         K::PasteMaskExpansion => vec![Len("EXPANSION", "Paste mask expansion")],
         K::PlaneClearance => vec![Len("CLEARANCE", "Plane clearance")],
+        K::SilkToSolderMaskClearance => vec![Len("MINSILKSCREENTOMASKGAP", "Silkscreen to mask opening clearance")],
+        K::SilkToSilkClearance => vec![Len("SILKTOSILKCLEARANCE", "Silk to silk clearance")],
+        K::MinimumSolderMaskSliver => vec![Len("MINSOLDERMASKWIDTH", "Minimum solder mask sliver")],
+        K::HoleToHoleClearance => vec![Len("GAP", "Hole to hole clearance")],
+        K::NetAntennae => vec![Len("NETANTENNAETOLERANCE", "Net antennae tolerance")],
+        K::ComponentClearance => vec![Len("GAP", "Minimum horizontal clearance")],
+        K::Height => vec![Len("MINHEIGHT", "Min height"), Len("PREFHEIGHT", "Preferred height"), Len("MAXHEIGHT", "Max height")],
         _ => return None,
     })
+}
+
+/// Whether anything reads rules of `kind`: DRC, or the router, pours and Gerbers. The rest are
+/// kept and written back to Altium but show a Soon pill.
+fn built(k: &RuleKind) -> bool {
+    use RuleKind as K;
+    cf_drc::checks(k) || matches!(k, K::SolderMaskExpansion | K::PasteMaskExpansion | K::PolygonConnect | K::DiffPairsRouting | K::MatchedLengths)
 }
 
 fn kinds_of(cat: Category, draft: &[Rule]) -> Vec<RuleKind> {
@@ -261,6 +275,11 @@ impl RulesEditor {
                             let text = if rules.is_empty() { RichText::new(k.name()).weak() } else { RichText::new(format!("{} ({})", k.name(), rules.len())) };
                             if ui.selectable_label(self.sel == Sel::Kind(k.clone()), text).clicked() {
                                 self.select(Sel::Kind(k.clone()));
+                            }
+                            if !built(&k) {
+                                let (r, resp) = ui.allocate_exact_size(vec2(40.0, 16.0), egui::Sense::hover());
+                                super::soon::pill(ui, r.right(), r.center().y);
+                                resp.on_hover_text("Coming soon: kept and exported, but not checked or used yet");
                             }
                         })
                         .body(|ui| {

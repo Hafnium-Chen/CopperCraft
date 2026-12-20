@@ -118,8 +118,9 @@ fn interactive_partial_keeps_what_fits() {
     let r: Value = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": ["R2.1"], "mode": "stop", "partial": true})).unwrap();
     assert_eq!(r["reached"], json!(false), "{r}");
     assert!(r["blocked"].as_array().unwrap().iter().any(|b| b == "U1.1"), "{r}");
+    // The partial route stops short: the net is unrouted and its last track end dangles.
     let v = cf_drc::check(&s.project.boards[0]);
-    assert!(v.iter().all(|v| v.message.to_lowercase().contains("unrouted")), "{:#?}", v.iter().map(|v| &v.message).collect::<Vec<_>>());
+    assert!(v.iter().all(|v| matches!(v.kind, cf_drc::Kind::Unrouted | cf_drc::Kind::NetAntenna)), "{:#?}", v.iter().map(|v| &v.message).collect::<Vec<_>>());
 }
 
 #[test]

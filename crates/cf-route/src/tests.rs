@@ -103,7 +103,7 @@ fn stop_mode_stops_short_and_highlights() {
     assert!(prop.end.x < mm(14.0) && prop.end.x > mm(13.0), "end {:?}", prop.end);
     let (b, _) = commit(&b, r);
     let v = cf_drc::check(&b);
-    assert!(v.iter().all(|v| v.kind == cf_drc::Kind::Unrouted), "{v:?}");
+    assert!(v.iter().all(|v| unfinished(v)), "{v:?}");
 }
 
 #[test]
@@ -162,7 +162,7 @@ fn board_edge_keeps_its_clearance() {
     assert!(!prop.reached);
     assert!(prop.end.y <= mm(20.0 - 0.3 - 0.125) + 2, "end {:?}", prop.end);
     let (b, _) = commit(&b, r);
-    assert!(cf_drc::check(&b).iter().all(|v| v.kind == cf_drc::Kind::Unrouted));
+    assert!(cf_drc::check(&b).iter().all(|v| unfinished(v)));
 }
 
 #[test]
@@ -246,8 +246,13 @@ fn move_to_is_fast_on_a_200_track_board() {
         eprintln!("{mode:?} move_to on 200 tracks: {each:?}");
         assert!(each.as_millis() < limit, "{mode:?} move_to took {each:?}");
         let (b, _) = commit(&b, r);
-        assert!(cf_drc::check(&b).iter().all(|v| v.kind == cf_drc::Kind::Unrouted), "{mode:?}");
+        assert!(cf_drc::check(&b).iter().all(|v| unfinished(v)), "{mode:?}");
     }
+}
+
+/// What an unfinished route leaves: an unrouted net and track ends that reach nothing.
+fn unfinished(v: &cf_drc::Violation) -> bool {
+    matches!(v.kind, cf_drc::Kind::Unrouted | cf_drc::Kind::NetAntenna)
 }
 
 fn square(c: Point, half: f64) -> Vec<Point> {

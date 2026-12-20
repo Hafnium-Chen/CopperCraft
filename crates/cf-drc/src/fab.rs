@@ -1,20 +1,13 @@
 //! Placement and fabrication checks: copper inside keepout regions, overlapping component
-//! courtyards (Altium's ComponentClearance) and silkscreen on exposed copper
-//! (SilkToSolderMaskClearance).
+//! courtyards (Altium's ComponentClearance) and parts off the board.
 
 use super::*;
-
-/// Solder mask opening growth when the board has no SolderMaskExpansion rule (matches cf-gerber).
-const MASK_EXPANSION: Coord = 50_000;
 
 impl Ctx<'_> {
     pub(crate) fn fab(&mut self, board: &Board) {
         self.keepouts(board);
         if !self.switched_off(&RuleKind::ComponentClearance) {
             self.courtyards(board);
-        }
-        if !self.switched_off(&RuleKind::SilkToSolderMaskClearance) {
-            self.silk_to_mask(board);
         }
         self.off_board(board);
     }
@@ -59,7 +52,7 @@ impl Ctx<'_> {
 
     /// The board has rules of `kind` but all are disabled: the designer turned the check off,
     /// so its default must not run either.
-    fn switched_off(&self, kind: &RuleKind) -> bool {
+    pub(crate) fn switched_off(&self, kind: &RuleKind) -> bool {
         let mut of = self.rules.iter().filter(|r| r.kind() == *kind).peekable();
         of.peek().is_some() && of.all(|r| !r.enabled())
     }
@@ -100,7 +93,7 @@ impl Ctx<'_> {
         }
     }
 
-    fn layer_label(&self, p: usize) -> String {
+    pub(crate) fn layer_label(&self, p: usize) -> String {
         if p == 0 {
             "Top Layer".into()
         } else if p + 1 == self.n() {
@@ -143,85 +136,6 @@ impl Ctx<'_> {
                 let message = format!("{name}: {da} and {db} {what}: move one of them (pcb.component.place)");
                 let items = vec![ItemRef::Part { designator: da, id: Id(0) }, ItemRef::Part { designator: db, id: Id(0) }];
                 self.out.push(Violation { kind: Kind::ComponentClearance, message, at, items });
-            }
-        }
-    }
-
-    /// Silkscreen strokes closer to a solder mask opening than SilkToSolderMaskClearance's
-    /// MINSILKSCREENTOMASKGAP (0, touching, when no rule applies). Fabs clip such silk, so the marking is lost.
-    fn silk_to_mask(&mut self, board: &Board) {
-        let expansion = cf_model::rules::board_wide(&board.rules, &RuleKind::SolderMaskExpansion).and_then(|r| r.length("EXPANSION")).map_or(MASK_EXPANSION, |l| l.0);
-        let mut openings: [Vec<(Geo, ItemRef, Info)>; 2] = [vec![], vec![]];
-        let mut silk: [Vec<(Geo, ItemRef, Info)>; 2] = [vec![], vec![]];
-        let n = self.n();
-        let mut visit = |cx: &Self, item: &Item, xf: Xf, comp: Option<&Component>| {
-            let key = match (&item.kind, comp) {
-                (pcb::Kind::Pad(p), Some(c)) => ItemRef::Pad { designator: c.designator.clone(), pad: p.name.clone() },
-                (_, Some(c)) => ItemRef::Part { designator: c.designator.clone(), id: item.id },
-                (_, None) => ItemRef::Item(item.id),
-            };
-            let side = |l: Layer| match l {
-                Layer::TopOverlay => Some(usize::from(xf.mirror())),
-                Layer::BottomOverlay => Some(usize::from(!xf.mirror())),
-                _ => None,
-            };
-            match &item.kind {
-                pcb::Kind::Pad(p) => {
-                    let sides: Vec<usize> = match p.layer {
-                        Layer::MultiLayer => vec![0, 1],
-                        l => cx.cu_pos(l).map(|q| if xf.mirror() { n - 1 - q } else { q }).filter(|q| *q == 0 || *q + 1 == n).map(|q| usize::from(q != 0)).into_iter().collect(),
-                    };
-                    let size = p.size + pt(2 * expansion, 2 * expansion);
-                    if let Some(g) = pad_geo(xf.p(p.at), xf.angle(p.angle), p.shape, size) {
-                        let info = cx.info(item, xf, comp);
-                        for s in sides {
-                            openings[s].push((g.clone(), key.clone(), info.clone()));
-                        }
-                    }
-                }
-                pcb::Kind::Track { layer, a, b, width } => {
-                    if let Some(s) = side(*layer) {
-                        silk[s].push((Geo::capsule(xf.p(*a), xf.p(*b), *width), key, cx.info(item, xf, comp)));
-                    }
-                }
-                pcb::Kind::Arc { layer, arc, width } => {
-                    if let Some(s) = side(*layer) {
-                        let info = cx.info(item, xf, comp);
-                        for w in xf.arc(arc).flatten(2000).windows(2) {
-                            silk[s].push((Geo::capsule(w[0], w[1], *width), key.clone(), info.clone()));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        };
-        for item in &board.items {
-            visit(self, item, Xf(None), None);
-        }
-        for comp in &board.components {
-            for item in &comp.footprint.items {
-                visit(self, item, Xf(Some(comp.placement)), Some(comp));
-            }
-        }
-        let mut seen: HashSet<(ItemRef, ItemRef)> = HashSet::new();
-        for s in 0..2 {
-            for (g, key, info) in &silk[s] {
-                for (o, pad, pad_info) in &openings[s] {
-                    // Altium's default rule scopes the pad first (IsPad) and the silk second.
-                    let rule = applicable(self.rules, &RuleKind::SilkToSolderMaskClearance, pad_info, Some(info));
-                    let gap = rule.and_then(|r| r.length("MINSILKSCREENTOMASKGAP")).map_or(0, |l| l.0);
-                    if !g.bbox.inflate(gap).intersects(&o.bbox) {
-                        continue;
-                    }
-                    let (d, at) = distance(g, o);
-                    if (d > 0.0 && d + SLACK >= gap as f64) || !seen.insert((key.clone(), pad.clone())) {
-                        continue;
-                    }
-                    let name = rule.map_or_else(|| format!("SilkToSolderMaskClearance {}", mm_str(gap)), |r| label(r, &mm_str(gap)));
-                    let what = if d <= 0.0 { "runs onto".to_string() } else { format!("is {:.3} mm from", to_mm(d.round() as Coord)) };
-                    let message = format!("{name}: silkscreen {key} {what} the mask opening of {pad}; fabs clip it, so move the silk away from the pad");
-                    self.out.push(Violation { kind: Kind::SilkToSolderMask, message, at, items: vec![key.clone(), pad.clone()] });
-                }
             }
         }
     }

@@ -709,6 +709,7 @@ version = "0.1.0"
 dependencies = [
  "cf-engine",
  "cf-geom",
+ "cf-gerber",
  "cf-model",
  "serde",
  "serde_json",

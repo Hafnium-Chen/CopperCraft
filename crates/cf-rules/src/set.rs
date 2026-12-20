@@ -343,6 +343,9 @@ impl RuleSet {
                     v.gap = Some(mm(0.15));
                     RuleValues::SilkToSolderMaskClearance(v)
                 }
+                // Fabs gang-relieve the thinner dams between fine pitch pads (0.5 mm pitch MSOP and
+                // SSOP leave 0.05 mm); thinner webs left elsewhere flake off.
+                RuleValues::MinimumSolderMaskSliver(_) => RuleValues::MinimumSolderMaskSliver(MinimumSolderMaskSliver { minimum: Some(mm(0.05)) }),
                 _ => continue,
             };
             r.set_values(&v);

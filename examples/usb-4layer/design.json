@@ -83,7 +83,7 @@
   {"command": "pcb.pour.add", "params": {"board": 0, "layer": 1, "net": "GND", "points": [[0, 0], ["40mm", 0], ["40mm", "30mm"], [0, "30mm"]]}},
   {"command": "pcb.pour.add", "params": {"board": 0, "layer": 2, "net": "VBUS", "points": [[0, 0], ["40mm", 0], ["40mm", "30mm"], [0, "30mm"]]}},
 
-  {"command": "pcb.place.text", "params": {"board": 0, "at": ["4mm", "14mm"], "text": "USB 4L", "height": "1.5mm"}},
+  {"command": "pcb.place.text", "params": {"board": 0, "at": ["8mm", "25mm"], "text": "USB 4L", "height": "1.5mm"}},
   {"command": "pcb.designators.tidy", "params": {"board": 0}},
   {"command": "pcb.drc", "params": {"board": 0}},
   {"command": "design.check", "params": {"board": 0}},

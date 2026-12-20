@@ -1,8 +1,9 @@
 //! Design rule checks for a board: clearance, shorts, widths, holes, annular rings, board edge
-//! distance and unrouted connections. Units are integer nanometres, Y up.
+//! distance, unrouted connections, placement (fab.rs) and silk, mask and drill rules (mfg.rs). Units are integer nanometres, Y up.
 
 mod fab;
 mod geom;
+mod mfg;
 mod rats;
 mod select;
 pub mod world;
@@ -78,6 +79,17 @@ const CHECKED: &[RuleKind] = &[
     RuleKind::MinimumAnnularRing,
     RuleKind::BoardOutlineClearance,
 ];
+
+/// Whether [`check`] reads rules of `kind`: those in [`CHECKED`], which fall back to
+/// [`Rules::default`], and those checked only where a board has such a rule.
+pub fn checks(kind: &RuleKind) -> bool {
+    use RuleKind as K;
+    CHECKED.contains(kind)
+        || matches!(
+            kind,
+            K::RoutingVias | K::ComponentClearance | K::SilkToSolderMaskClearance | K::SilkToSilkClearance | K::MinimumSolderMaskSliver | K::HoleToHoleClearance | K::NetAntennae | K::Height
+        )
+}
 
 /// The rules [`check`] uses: the board's own, plus a [`Rules::default`] rule for each checked
 /// kind the board has no rule of.
@@ -172,6 +184,16 @@ pub enum Kind {
     ComponentClearance,
     /// Silkscreen on a solder mask opening.
     SilkToSolderMask,
+    /// Silkscreen of two objects running into each other.
+    SilkToSilk,
+    /// A solder mask web between two openings too thin to make.
+    MaskSliver,
+    /// Two drilled holes too close together.
+    HoleToHole,
+    /// A track end that connects to nothing (NetAntennae).
+    NetAntenna,
+    /// A component taller (or shorter) than its Height rule allows.
+    Height,
     /// A component's courtyard outside or overhanging the board outline. A warning: Altium has
     /// no such rule, and edge connectors often overhang on purpose.
     ComponentOffBoard,
@@ -275,6 +297,7 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     cx.pairs(board);
     cx.edges(board);
     cx.fab(board);
+    cx.mfg(board);
     cx.out
 }
 
