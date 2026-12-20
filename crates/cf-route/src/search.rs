@@ -14,7 +14,7 @@ pub(crate) fn corner_paths(a: Point, b: Point, corner: Corner) -> Vec<Vec<Point>
         return vec![vec![a, b]];
     }
     match corner {
-        Corner::D90 => vec![vec![a, pt(b.x, a.y), b], vec![a, pt(a.x, b.y), b]],
+        Corner::D90 | Corner::Arc90 => vec![vec![a, pt(b.x, a.y), b], vec![a, pt(a.x, b.y), b]],
         _ => {
             if d.x.abs() == d.y.abs() {
                 return vec![vec![a, b]];
@@ -31,7 +31,7 @@ pub(crate) fn cost(a: Point, b: Point, corner: Corner) -> i64 {
     let (dx, dy) = ((b.x - a.x).abs() as f64, (b.y - a.y).abs() as f64);
     (match corner {
         Corner::Any => dx.hypot(dy),
-        Corner::D90 => dx + dy,
+        Corner::D90 | Corner::Arc90 => dx + dy,
         _ => dx.max(dy) + (std::f64::consts::SQRT_2 - 1.0) * dx.min(dy),
     }) as i64
 }
@@ -251,6 +251,18 @@ pub(crate) fn stop(f: &Field, s: Point, e: Point, corner: Corner, flip: bool) ->
     Found { path: dedup(out), reached, blockers }
 }
 
+/// Walk around from `a` to `b` with as few corners as the obstacles allow; with `flip`, the
+/// other posture of a one-bend path (bend at the start instead of the end) when it is clear.
+pub(crate) fn walk(f: &Field, a: Point, b: Point, corner: Corner, flip: bool) -> Found {
+    let cs = corner_paths(a, b, corner);
+    if flip && cs.len() == 2 && path_clear(f, &cs[1], &mut vec![]) {
+        return Found { path: dedup(cs[1].clone()), reached: true, blockers: vec![] };
+    }
+    let mut r = walkaround(f, a, b, corner);
+    r.path = gloss(f, &r.path, corner);
+    r
+}
+
 /// The path with as few corners as the obstacles allow (ends kept).
 pub(crate) fn gloss(f: &Field, p: &[Point], corner: Corner) -> Vec<Point> {
     if p.len() <= 2 {
@@ -266,7 +278,10 @@ pub(crate) fn gloss(f: &Field, p: &[Point], corner: Corner) -> Vec<Point> {
                 out.push(p[j]);
                 break;
             }
-            if let Some(c) = corner_paths(p[i], p[j], corner).into_iter().find(|c| path_clear(f, c, &mut junk)) {
+            // Prefer the posture the path already has (a flipped bend stays flipped).
+            let mut cs = corner_paths(p[i], p[j], corner);
+            cs.sort_by_key(|c| c.len() == 3 && !p[i + 1..j].contains(&c[1]));
+            if let Some(c) = cs.into_iter().find(|c| path_clear(f, c, &mut junk)) {
                 out.extend(c.into_iter().skip(1));
                 break;
             }

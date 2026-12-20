@@ -238,6 +238,32 @@ fn dragging_a_track_in_push_mode_pushes_its_neighbour_and_undoes_in_one_step() {
 }
 
 #[test]
+fn dragging_a_track_onto_its_neighbour_pushes_it_ahead_with_clearance() {
+    // The shot's case: a track dropped right on another net's track. Altium pushes that one ahead
+    // of the drag (here up), never back across the ground the dragged track came over.
+    let mut s = session();
+    b_line(&mut s);
+    let a = track(&mut s, 0, &[p(12.0, 8.0), p(18.0, 8.0)]);
+    let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": a[0]}], "dx": 0, "dy": "2.3mm", "mode": "shove"})).unwrap();
+    assert_eq!(r["pushed"], json!(1), "{r}");
+    let b = &s.project.boards[0];
+    let y = |net: u32| b.items.iter().filter(|i| i.net == Some(NetId(net))).find_map(|i| match i.kind {
+        Kind::Track { a, b, .. } if a.y == b.y && a.x.min(b.x) <= mm(12.0) && a.x.max(b.x) >= mm(18.0) => Some(a.y),
+        _ => None,
+    });
+    let (ya, yb) = (y(0).unwrap(), y(1).expect("a B run beside the dragged track"));
+    assert_eq!(ya, mm(10.3), "the dragged track stays where it was dropped");
+    assert!(yb > ya, "B was pushed ahead of the drag (up), not behind it");
+    // Edge to edge, both 0.25 mm wide: at least the starter rules' 0.15 mm clearance.
+    let gap = yb - ya - mm(0.25);
+    assert!(gap >= mm(0.15), "gap {} nm", gap);
+    let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
+    let clash: Vec<&Value> = drc["violations"].as_array().unwrap().iter().filter(|v| v.to_string().to_lowercase().contains("clearance") || v.to_string().to_lowercase().contains("short")).collect();
+    assert!(clash.is_empty(), "{clash:#?}");
+    only_unfinished(&s);
+}
+
+#[test]
 fn dragging_a_via_in_push_mode_pushes_its_neighbour() {
     let mut s = session();
     b_line(&mut s);
@@ -259,4 +285,72 @@ fn dragging_into_a_pad_in_push_mode_is_refused_and_changes_nothing() {
     assert_eq!(s.project, before);
     // Without Push Obstacles the drag goes through as before (DRC shows the clash).
     s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": a[0]}], "dx": 0, "dy": "2mm"})).unwrap();
+}
+
+/// pcb.route to a pad on the other side drops a via next to it by itself.
+#[test]
+fn route_to_a_bottom_pad_drops_a_via_by_itself() {
+    let mut s = session();
+    part(&mut s, "R3", p(20.0, 4.0), 0, 1.0, false);
+    let bottom = Layer::Copper(s.project.boards[0].stack.copper_count() as u8 - 1);
+    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "R3").unwrap();
+    if let Kind::Pad(pad) = &mut c.footprint.items[0].kind {
+        pad.layer = bottom;
+    }
+    let r = s.run("pcb.route", json!({"from": "R1.1", "to": "R3.1"})).unwrap();
+    assert_eq!(r["vias"], json!(1), "{r}");
+    let b = &s.project.boards[0];
+    assert!(b.items.iter().any(|i| matches!(i.kind, Kind::Track { layer, .. } if layer == bottom)), "nothing on the bottom");
+    only_unfinished(&s);
+}
+
+/// A "via" in `through` changes layer on the way, as in pcb.route.interactive.
+#[test]
+fn route_through_a_via_stop() {
+    let mut s = session();
+    let r = s.run("pcb.route", json!({"from": "R1.1", "to": "R2.1", "through": [["12mm", "10mm"], "via"]})).unwrap();
+    assert_eq!(r["vias"], json!(1), "{r}");
+    let b = &s.project.boards[0];
+    let bottom = Layer::Copper(b.stack.copper_count() as u8 - 1);
+    assert!(b.items.iter().any(|i| matches!(i.kind, Kind::Track { layer, .. } if layer == bottom)), "nothing on the bottom");
+    assert_clean(&s);
+    let err = s.run("pcb.route", json!({"from": "R1.1", "to": "R2.1", "through": ["R2.1"]})).unwrap_err().to_string();
+    assert!(err.contains("`through` takes points"), "{err}");
+}
+
+/// A footprint whose origin is on pin 1 (as many Altium ones are) still fans out away from the
+/// middle of its pads, never in under the part.
+#[test]
+fn fanout_goes_out_from_the_middle_of_the_pads_not_the_origin() {
+    let mut s = session();
+    soic(&mut s);
+    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "U1").unwrap();
+    let pin1 = p(-1.905, -2.7);
+    for it in &mut c.footprint.items {
+        if let Kind::Pad(pad) = &mut it.kind {
+            pad.at = pad.at - pin1;
+        }
+    }
+    c.placement.at = c.placement.at + pin1;
+    let r = s.run("pcb.fanout", json!({"net": "B", "component": "U1"})).unwrap();
+    assert_eq!(r["fanned"], json!(["U1.2", "U1.4", "U1.7"]), "{r}");
+    let b = &s.project.boards[0];
+    let vias: Vec<Point> = b.items.iter().filter_map(|i| if let Kind::Via(v) = &i.kind { Some(v.at) } else { None }).collect();
+    assert!(vias.iter().filter(|v| v.y <= p(0.0, 6.0).y).count() == 2 && vias.iter().filter(|v| v.y >= p(0.0, 14.0).y).count() == 1, "{vias:?}");
+}
+
+/// `via_in_pad` puts the via in the middle of each pad, with no stub.
+#[test]
+fn fanout_via_in_pad() {
+    let mut s = session();
+    soic(&mut s);
+    let r = s.run("pcb.fanout", json!({"net": "B", "component": "U1", "via_in_pad": true, "gap": "0mm"})).unwrap();
+    assert_eq!(r["fanned"], json!(["U1.2", "U1.4", "U1.7"]), "{r}");
+    let b = &s.project.boards[0];
+    let mut vias: Vec<Point> = b.items.iter().filter_map(|i| if let Kind::Via(v) = &i.kind { Some(v.at) } else { None }).collect();
+    vias.sort_by_key(|v| (v.x, v.y));
+    let mut want = vec![p(15.0 - 0.635, 7.3), p(15.0 + 0.635, 7.3), p(15.0 - 0.635, 12.7)];
+    want.sort_by_key(|v| (v.x, v.y));
+    assert_eq!(vias, want);
+    assert!(!b.items.iter().any(|i| matches!(i.kind, Kind::Track { .. })), "a stub was drawn");
 }

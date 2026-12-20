@@ -145,7 +145,7 @@ impl Shell {
         };
         let (mut go, mut open, mut esc) = (false, true, false);
         let hint = if kind == "location" { "x, y such as 10mm, 5mm (units: mm, mil, in)" } else { "net name, such as GND" };
-        egui::Window::new(if kind == "location" { "Jump to Location" } else { "Jump to Net" }).open(&mut open).collapsible(false).show(ctx, |ui| {
+        super::dialog::window(ctx, if kind == "location" { "Jump to Location" } else { "Jump to Net" }, super::dialog::Size::Small).open(&mut open).show(ctx, |ui| {
             ui.weak(hint);
             let r = ui.text_edit_singleline(&mut text);
             // Read Enter before asking for focus again: the request would hide that it was lost.

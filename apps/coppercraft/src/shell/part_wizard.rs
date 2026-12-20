@@ -279,7 +279,7 @@ impl Shell {
         let built = cf_engine::commands::library::build_part(&self.session, &params);
         let mut open = true;
         let (mut create, mut cancel) = (false, false);
-        egui::Window::new("Make Part").open(&mut open).collapsible(false).default_size([940.0, 580.0]).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        super::dialog::window(ctx, "Make Part", super::dialog::Size::Large).open(&mut open).show(ctx, |ui| {
             let w = &mut self.wiz;
             ui.columns(3, |cols| {
                 let ui = &mut cols[0];

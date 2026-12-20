@@ -284,7 +284,7 @@ impl Shell {
         let mm = self.units_mm;
         let (mut open, mut changed, mut select, mut apply) = (true, false, false, None::<(String, String)>);
         let cells = &mut self.pn.cells;
-        egui::Window::new("Find Similar Objects").id(egui::Id::unique("pn_find_similar")).default_pos([360.0, 120.0]).open(&mut open).collapsible(false).resizable(false).default_width(360.0).show(ctx, |ui| {
+        crate::shell::dialog::window(ctx, "Find Similar Objects", crate::shell::dialog::Size::Medium).id(egui::Id::unique("pn_find_similar")).open(&mut open).show(ctx, |ui| {
             ui.weak("Tick the properties the other objects must share.");
             egui::Grid::new("pn_similar").num_columns(4).spacing(vec2(10.0, 3.0)).striped(true).show(ui, |ui| {
                 ui.strong("Same");

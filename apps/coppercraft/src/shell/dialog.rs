@@ -174,3 +174,91 @@ pub fn launch(path: &Path) -> std::io::Result<()> {
     };
     std::process::Command::new(program).arg(path).spawn().map(drop)
 }
+
+/// Standard dialog sizes. A dialog opens at its class's size, centred on the main window, and
+/// never shrinks to its content: a short list leaves space rather than a tiny window. It stays
+/// resizable, and egui keeps the size the user gives it per dialog for the session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Size {
+    /// Confirmations and one-line prompts.
+    Small,
+    /// Properties and forms.
+    Medium,
+    /// Tables and lists: ECO, Footprint Manager, Rules, and the like.
+    Large,
+}
+
+impl Size {
+    /// The opening size, capped at 90% of the window.
+    pub fn of(self, ctx: &egui::Context) -> egui::Vec2 {
+        let (w, h): (f32, f32) = match self {
+            Size::Small => (420.0, 200.0),
+            Size::Medium => (640.0, 480.0),
+            Size::Large => (1000.0, 680.0),
+        };
+        let r = ctx.content_rect();
+        egui::vec2(w.min(r.width() * 0.9), h.min(r.height() * 0.9))
+    }
+}
+
+/// A dialog window of a standard size class. Every dialog is built with this (a test checks), so
+/// size, centring and resizing are the same everywhere.
+pub fn window<'a>(ctx: &egui::Context, title: impl Into<egui::WidgetText>, size: Size) -> egui::Window<'a> {
+    let s = size.of(ctx);
+    egui::Window::new(title)
+        .collapsible(false)
+        .resizable(true)
+        .default_size(s)
+        .min_size(s * 0.5)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.content_rect().center())
+}
+
+#[cfg(test)]
+mod size_tests {
+    /// Every dialog in the app declares a size class: none builds an egui::Window by hand.
+    #[test]
+    fn every_dialog_declares_a_size_class() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = vec![];
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        let needle = ["Window", "::new("].concat();
+        let (mut bare, mut sized) = (vec![], 0);
+        for f in &files {
+            let text = std::fs::read_to_string(f).unwrap();
+            sized += text.matches("dialog::window(").count();
+            if f.ends_with("shell/dialog.rs") {
+                continue;
+            }
+            for (i, line) in text.lines().enumerate() {
+                if line.contains(&needle) && !line.trim_start().starts_with("//") {
+                    bare.push(format!("{}:{}", f.display(), i + 1));
+                }
+            }
+        }
+        assert!(bare.is_empty(), "dialogs without a size class (use dialog::window): {bare:#?}");
+        assert!(sized >= 30, "only {sized} dialogs found; the walk missed the sources");
+    }
+
+    #[test]
+    fn sizes_are_standard_and_capped_by_the_window() {
+        use super::Size;
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2000.0, 1400.0))), ..Default::default() }, |_| {});
+        out.textures_delta.clear();
+        assert_eq!(Size::Small.of(&ctx), egui::vec2(420.0, 200.0));
+        assert_eq!(Size::Large.of(&ctx), egui::vec2(1000.0, 680.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() }, |_| {});
+        out.textures_delta.clear();
+        assert_eq!(Size::Large.of(&ctx), egui::vec2(720.0, 540.0));
+    }
+}

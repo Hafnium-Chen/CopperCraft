@@ -383,6 +383,14 @@ impl Shell {
             "edit.align.align_vertical_centers" => { self.engine("edit.align", align("vcenter")); }
             "edit.align.distribute_horizontally" => { self.engine("edit.align", align("distribute_h")); }
             "edit.align.distribute_vertically" => { self.engine("edit.align", align("distribute_v")); }
+            "edit.align.increase_horizontal_spacing" | "edit.align.decrease_horizontal_spacing" | "edit.align.increase_vertical_spacing" | "edit.align.decrease_vertical_spacing" => {
+                let (mode, axis) = command.trim_start_matches("edit.align.").split_once('_').map_or(("increase", "h"), |(m, rest)| (m, if rest.starts_with("horizontal") { "h" } else { "v" }));
+                // One grid step, as Altium does; a board with no grid on falls back to 0.25 mm.
+                let step = if self.board_index().is_some() { super::board_props::step() } else { super::viewcmds::sheet_step() };
+                let step = if step < 10_000 { cf_model::geom::mm(0.25) } else { step };
+                self.engine("edit.spacing", json!({"axis": axis, "mode": mode, "step": step}));
+            }
+            "pcb.tools.component_placement.arrange_within_room" => { self.engine("pcb.arrange.by_sheet", json!({})); }
             "pcb.tools.component_placement.lock" => { self.engine("pcb.lock", json!({})); }
             "pcb.tools.component_placement.unlock" => { self.engine("pcb.unlock", json!({})); }
             _ => return false,
@@ -530,6 +538,7 @@ pub(super) fn chord_menu<'a>(menus: &'a [super::outline::Node], typed: &str) -> 
         let (letter, None) = (c.next()?, c.next()) else { return None };
         rows = &rows.iter().find(|n| !n.children.is_empty() && n.accel.and_then(|a| n.label.chars().nth(a)).is_some_and(|l| l.eq_ignore_ascii_case(&letter)))?.children;
     }
+    Some(rows)
 }
 
 /// "sch.place.net_label" -> "Net Label".
@@ -615,9 +624,9 @@ mod tests {
         assert_eq!(k.press_text("J", Context::Pcb, false), None);
         assert_eq!(k.press_text("C", Context::Pcb, false).as_deref(), Some("edit.jump.jump_to_component"));
         assert_eq!(k.press_text("J", Context::Schematic, false), None);
-        assert_eq!(k.press_text("N", Context::Schematic, false).as_deref(), Some("edit.jump.jump_to_net"));
         assert_eq!(k.press_text("C", Context::Schematic, false).as_deref(), Some("edit.jump.jump_to_component"));
         assert_eq!(k.press_text("J", Context::Schematic, false), None);
+        assert_eq!(k.press_text("N", Context::Schematic, false).as_deref(), Some("edit.jump.jump_to_net"));
     }
 
     /// Every chord in the Altium keymap runs something: a built command (soon::BUILT), an engine

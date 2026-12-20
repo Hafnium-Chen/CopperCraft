@@ -214,7 +214,7 @@ impl Shell {
         let (mut open, mut go) = (true, None);
         let b = &mut self.bpaste;
         let title = if win == Win::Special { "Paste Special" } else { "Paste Array" };
-        egui::Window::new(title).id(egui::Id::unique("board_paste")).open(&mut open).collapsible(false).resizable(false).fade_in(false).show(ctx, |ui| match win {
+        super::dialog::window(ctx, title, super::dialog::Size::Small).id(egui::Id::unique("board_paste")).open(&mut open).fade_in(false).show(ctx, |ui| match win {
             Win::Special => {
                 ui.checkbox(&mut b.on_layer, format!("Paste on the current layer ({})", layer.map_or("none", |l| l.0)));
                 ui.checkbox(&mut b.keep_nets, "Keep net names");

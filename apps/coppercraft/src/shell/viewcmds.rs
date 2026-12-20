@@ -408,7 +408,7 @@ impl Shell {
         let now = if sheet { prefs::sheet_grid() } else { prefs::board_grid() };
         let (mut open, mut text) = (true, vw().grid_text.clone());
         let mut chosen = None;
-        egui::Window::new("Snap Grid").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+        super::dialog::window(ctx, "Snap Grid", super::dialog::Size::Small).open(&mut open).show(ctx, |ui| {
             ui.label(format!("{} snap grid: {}", if sheet { "Schematic" } else { "Board" }, prefs::grid_label(now)));
             ui.horizontal_wrapped(|ui| {
                 for &(nm, label) in prefs::grid_steps(sheet) {
@@ -448,7 +448,7 @@ impl Shell {
         let mut open = true;
         let s = &self.session;
         let p = &s.project;
-        egui::Window::new("Project Options").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+        super::dialog::window(ctx, "Project Options", super::dialog::Size::Medium).open(&mut open).show(ctx, |ui| {
             egui::Grid::new("vw_options").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
                 let mut row = |k: &str, v: String| {
                     ui.label(k);

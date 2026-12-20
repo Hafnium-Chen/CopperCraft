@@ -45,6 +45,21 @@ pub static SHOW_PAD_NUMBERS: std::sync::atomic::AtomicBool = std::sync::atomic::
 pub static SHOW_PAD_NETS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub static SHOW_VIA_NETS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub static SHOW_TRACK_NETS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// View Configuration > 3D Bodies: each footprint body's outline on its mechanical layer.
+pub static SHOW_BODIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// View Configuration > Special Strings: footprint strings such as `.Designator` and `.Comment`
+/// drawn as their values; off shows the strings as typed.
+pub static SHOW_SPECIAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// A footprint string as Altium converts it on screen: `.Designator`, `.Comment` and any
+/// `.Name` the part has a parameter for. Anything else is kept as typed.
+pub fn special_text(text: &str, c: &pcb::Component) -> String {
+    let Some(name) = text.strip_prefix('.') else { return text.to_string() };
+    if name.eq_ignore_ascii_case("Designator") {
+        return c.designator.clone();
+    }
+    c.params.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map_or_else(|| text.to_string(), |p| p.value.clone())
+}
 
 /// The object kinds of View Configuration's Object Visibility, in its order.
 pub const OBJECT_KINDS: [&str; 8] = ["Pads", "Vias", "Tracks", "Arcs", "Polygons", "Regions", "Fills", "Texts"];
@@ -752,7 +767,12 @@ fn primitives(b: &pcb::Board) -> Vec<(pcb::Layer, pcb::Kind, Option<pcb::NetId>)
                     pad.angle = pl.angle(pad.angle);
                 }
                 pcb::Kind::Via(v) => v.at = pl.apply(v.at),
-                pcb::Kind::Text(t) => *t = pcb::Text { layer: side(t.layer), ..cf_gerber::font::placed_text(t, &pl) },
+                pcb::Kind::Text(t) => {
+                    *t = pcb::Text { layer: side(t.layer), ..cf_gerber::font::placed_text(t, &pl) };
+                    if SHOW_SPECIAL.load(std::sync::atomic::Ordering::Relaxed) {
+                        t.text = special_text(&t.text, c);
+                    }
+                }
                 pcb::Kind::Region { layer, polygon, .. } => {
                     *layer = side(*layer);
                     polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|q| *q = pl.apply(*q));
@@ -1022,6 +1042,19 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
             let a = opacity(k);
             if a > 0.0 {
                 prim(p, xf, k, cache.tess[i].as_ref(), c, fade(hl, *net) * a);
+            }
+        }
+    }
+    // 3D bodies as Altium draws them in 2D: each body's outline on its mechanical layer.
+    if SHOW_BODIES.load(std::sync::atomic::Ordering::Relaxed) {
+        let copper = b.stack.copper_count();
+        for c in &b.components {
+            let pl = c.placement.xf();
+            for body in c.footprint.bodies.iter().filter(|x| x.outline.len() > 2) {
+                let l = if pl.mirror { swap_side(body.layer, copper) } else { body.layer };
+                if visible(l) {
+                    p.add(Shape::closed_line(body.outline.iter().map(|q| xf.p(pl.apply(*q))).collect(), Stroke::new(1.0, color(l))));
+                }
             }
         }
     }
@@ -1635,6 +1668,47 @@ mod tests {
         assert_eq!(colours(false), vec![rgb(WIRE)], "off: every wire is navy");
         let on = colours(true);
         assert_eq!(on.len(), 2, "on: two nets, two colours");
+    }
+
+    /// A part with one 3D body, a 2 mm square on Mechanical 13, and a Comment of 10k.
+    fn bodied() -> pcb::Board {
+        let body = pcb::Body { model: None, layer: pcb::Layer::Mechanical(13), outline: vec![pt(0, 0), pt(2_000_000, 0), pt(2_000_000, 2_000_000), pt(0, 2_000_000)], standoff: 0, height: 1_000_000, params: vec![], placement: None, origin: None };
+        let c = pcb::Component {
+            id: cf_model::Id(1),
+            origin: None,
+            designator: "R1".into(),
+            placement: cf_model::geom::BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror: false },
+            footprint: pcb::Footprint { bodies: vec![body], ..Default::default() },
+            params: vec![cf_model::Param { name: "Comment".into(), value: "10k".into() }],
+            unique_id: String::new(),
+            locked: false,
+        };
+        pcb::Board { components: vec![c], ..Default::default() }
+    }
+
+    #[test]
+    fn special_strings_show_the_parts_values() {
+        let b = bodied();
+        let c = &b.components[0];
+        assert_eq!(special_text(".Designator", c), "R1");
+        assert_eq!(special_text(".comment", c), "10k");
+        // No such parameter, or not a special string: drawn as typed.
+        assert_eq!(special_text(".Mfr", c), ".Mfr");
+        assert_eq!(special_text("TOP", c), "TOP");
+    }
+
+    #[test]
+    fn three_d_bodies_draw_their_outline_and_hide_with_the_view_option() {
+        let b = bodied();
+        let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(0.0, 0.0), zoom: 1.0 };
+        let mech = |visible: bool| [LayerLook { layer: pcb::Layer::Mechanical(13), color: rgb(0xFF00FF), visible }];
+        let paths = |looks: &[LayerLook]| scene(|p| board(p, &xf, &b, looks, pcb::Layer::Copper(0), None)).iter().filter(|s| matches!(s, Shape::Path(_))).count();
+        assert_eq!(paths(&mech(true)), 1, "the body's outline");
+        assert_eq!(paths(&mech(false)), 0, "hidden with its layer");
+        SHOW_BODIES.store(false, std::sync::atomic::Ordering::Relaxed);
+        let off = paths(&mech(true));
+        SHOW_BODIES.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(off, 0, "3D Bodies off");
     }
 
     #[test]

@@ -24,6 +24,9 @@ pub enum ModelRef {
 /// not built in), and the body is generated instead.
 pub trait Models {
     fn mesh(&self, model: &ModelRef) -> Option<Arc<Mesh>>;
+    /// Called before a build with every model it will ask for, so slow ones can be read
+    /// together (STEP files in parallel) instead of one at a time.
+    fn prefetch(&self, _models: &[ModelRef]) {}
 }
 
 /// No models at all: every body is generated.
@@ -366,6 +369,12 @@ fn generate(c: &Component, h: f64, through: f64) -> (Local, &'static str) {
             let half = (ih / 2.0 - 0.35).max(0.4);
             (x0, x1, y0, y1) = (cx - w / 2.0 + 0.05, cx + w / 2.0 - 0.05, cy - half, cy + half);
         }
+        if no_leads && let Some((w, d)) = named_size(&name) {
+            // The package size in the name (KiCad's `QFN-36-1EP_6x6mm_P0.5mm`) beats the
+            // courtyard, which sits beyond the pad toes.
+            let (cx, cy) = (mm(pe.min.x + pe.max.x) / 2.0, mm(pe.min.y + pe.max.y) / 2.0);
+            (x0, y0, x1, y1) = (cx - w / 2.0, cy - d / 2.0, cx + w / 2.0, cy + d / 2.0);
+        }
         if no_leads {
             // QFN and friends: a flat body with its pads showing as metal at the edges; an
             // exposed pad underneath stays hidden.
@@ -662,4 +671,13 @@ pub fn body(c: &Component, frame: &Frame, models: &dyn Models) -> Body3d {
 
 fn model_colour(b: Option<&pcb::Body>) -> Option<Rgb> {
     b.and_then(|b| cf_model::param(&b.params, "BODYCOLOR3D")).and_then(altium_colour)
+}
+
+/// The package body size a footprint name gives, as `6x6mm` or `3x3MM` between underscores.
+fn named_size(name: &str) -> Option<(f64, f64)> {
+    name.split('_').find_map(|t| {
+        let (w, d) = t.strip_suffix("mm").or_else(|| t.strip_suffix("MM"))?.split_once(['x', 'X'])?;
+        let (w, d) = (w.parse::<f64>().ok()?, d.parse::<f64>().ok()?);
+        (w > 0.0 && d > 0.0 && w < 100.0 && d < 100.0).then_some((w, d))
+    })
 }

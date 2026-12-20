@@ -63,8 +63,7 @@ impl InteractiveRoute {
         for _ in 0..ATTEMPTS {
             let skip = |o: &Ob| o.src.is_some_and(|s| moved.contains(&s) || (o.movable.is_some() && !stuck.contains(&s)));
             let f = Field::new(&self.ix, self.layer, self.width, &self.infos[self.layer], self.net, &skip, &walls);
-            let mut found = search::walkaround(&f, self.anchor, p, corner);
-            found.path = search::gloss(&f, &found.path, corner);
+            let found = search::walk(&f, self.anchor, p, corner, self.flip);
             let victims = self.movables_hit(self.layer, self.width, &self.infos[self.layer], self.net, &found.path, &HashSet::new(), &walls);
             if victims.is_empty() {
                 return self.head_from(&f, found, Pushed::default());
@@ -97,8 +96,7 @@ impl InteractiveRoute {
         // Too crowded to push: walk around everything.
         let skip = |o: &Ob| o.src.is_some_and(|s| moved.contains(&s));
         let f = Field::new(&self.ix, self.layer, self.width, &self.infos[self.layer], self.net, &skip, &walls);
-        let mut found = search::walkaround(&f, self.anchor, p, corner);
-        found.path = search::gloss(&f, &found.path, corner);
+        let found = search::walk(&f, self.anchor, p, corner, self.flip);
         self.head_from(&f, found, Pushed::default())
     }
 
@@ -278,8 +276,8 @@ impl InteractiveRoute {
         if conns.iter().any(|(items, _)| items.iter().any(|i| done.items.contains(i))) {
             return Err(it);
         }
-        // Away from our nearest copper first.
-        let away = walls.iter().filter(|w| w.net == self.net).flat_map(|w| w.shape.segs.iter()).map(|&(a, b)| closest(v.at, a, b)).min_by_key(|q| (v.at - *q).length() as i64).map_or(pt(1, 0), |q| v.at - q);
+        // Ahead of a drag, else away from our nearest copper first.
+        let away = if let Some(d) = self.push_dir { d } else { walls.iter().filter(|w| w.net == self.net).flat_map(|w| w.shape.segs.iter()).map(|&(a, b)| closest(v.at, a, b)).min_by_key(|q| (v.at - *q).length() as i64).map_or(pt(1, 0), |q| v.at - q) };
         let mut dirs = [pt(1, 0), pt(1, 1), pt(0, 1), pt(-1, 1), pt(-1, 0), pt(-1, -1), pt(0, -1), pt(1, -1)];
         dirs.sort_by(|p, q| {
             let s = |d: Point| -(d.x as f64 * away.x as f64 + d.y as f64 * away.y as f64) / d.length();

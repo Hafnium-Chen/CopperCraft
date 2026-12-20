@@ -99,14 +99,16 @@ mod blanket;
 mod sch_audit;
 mod sch_design;
 mod sch_more;
+mod edit2;
+mod kicad;
 mod find;
 mod labels;
 pub mod libs;
 pub mod supplier;
+mod bom;
 pub mod library;
 mod net;
 mod objects;
-mod bom;
 mod netreports;
 mod variants;
 mod paste;
@@ -115,12 +117,14 @@ pub mod part_fp;
 mod side;
 mod place;
 mod pour;
+pub mod pour_manage;
 mod recover;
 mod history;
 mod save_as;
 mod add_existing;
 mod pcb_route;
 mod ipc2581;
+mod step;
 mod fab_outputs;
 mod panelize;
 mod pdf;
@@ -129,18 +133,17 @@ mod rules;
 mod harness;
 mod sheets;
 mod select;
-mod step;
 mod frames;
 pub(crate) use frames::stamp as frame_stamp;
 pub(crate) use pour::follow as follow_pours;
-mod stackup;
+pub mod stackup;
 mod stitch;
 mod stack_layer;
 mod board_edit;
+pub mod pad_array;
 mod vcs;
 
 /// The box the selection fills (each object's extent, as Align uses), for View > Selected Objects;
-pub mod pad_array;
 /// None when nothing is selected.
 pub fn selection_extent(s: &Session) -> Option<cf_model::geom::Rect> {
     s.selection.iter().filter_map(|&sel| edit2::extent(s, sel)).reduce(|a, b| a.union(b))
@@ -161,21 +164,21 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(planning::all());
     v.extend(routeclean::all());
     v.extend(libupdate::all());
+    v.extend(stdlib::all());
     v.extend(fanout_more::all());
     v.extend(nettools::all());
     v.extend(convert::all());
     v.extend(padvia::all());
-    v.extend(stdlib::all());
     v.extend(netedit::all());
     v.extend(reroute::all());
     v.extend(dimension::all());
     v.extend(dimension_more::all());
     v.extend(fab_table::all());
+    v.extend(impedance::all());
     v.extend(paste_special::all());
     v.extend(backanno::all());
     v.extend(design::all());
     v.extend(docs::all());
-    v.extend(impedance::all());
     v.extend(board::all());
     v.extend(check::all());
     v.extend(classes::all());
@@ -187,22 +190,22 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(place_more::all());
     v.extend(drag::all());
     v.extend(drawing::all());
+    v.extend(sch_more::all());
+    v.extend(blanket::all());
+    v.extend(sch_audit::all());
+    v.extend(sch_design::all());
     v.extend(edit2::all());
     v.extend(kicad::all());
     v.extend(library::all());
-    v.extend(sch_more::all());
-    v.extend(sch_audit::all());
-    v.extend(sch_design::all());
     v.extend(libs::all());
-    v.extend(blanket::all());
     v.extend(supplier::all());
+    v.extend(bom::all());
     v.extend(labels::all());
     v.extend(find::all());
     v.extend(place::all());
     v.extend(net::all());
     v.extend(objects::all());
     v.extend(paste::all());
-    v.extend(bom::all());
     v.extend(netreports::all());
     v.extend(variants::all());
     v.extend(part::all());
@@ -212,10 +215,12 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(pcb_route::all());
     v.extend(stitch::all());
     v.extend(pdf::all());
-    v.extend(ipc2581::all());
-    v.extend(panelize::all());
     v.extend(drc_report::all());
+    v.extend(ipc2581::all());
+    v.extend(step::all());
+    v.extend(panelize::all());
     v.extend(pour::all());
+    v.extend(pour_manage::all());
     v.extend(vcs::all());
     v.extend(recover::all());
     v.extend(history::all());
@@ -228,12 +233,11 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(stackup::all());
     v.extend(stack_layer::all());
     v.extend(board_edit::all());
+    v.extend(pad_array::all());
     v
 }
-    v.extend(step::all());
 
 // ---- project
-    v.extend(pad_array::all());
 
 cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the current one is closed without saving).", edits: false,
     example: json!({"name": "Demo"}),
@@ -448,13 +452,13 @@ fn anchor(s: &Session, sel: Sel) -> Option<Point> {
             sch::Kind::TextFrame(f) => f.a,
             sch::Kind::ParameterSet(p) => p.at,
             sch::Kind::CompileMask { a, .. } => *a,
+            sch::Kind::Blanket(b) => b.points.first().copied().unwrap_or_default(),
         }),
         Sel::Board { board, id } => {
             let b = s.project.boards.get(board)?;
             b.components.iter().find(|c| c.id == Id(id)).map(|c| c.placement.at).or_else(|| b.items.iter().find(|i| i.id == Id(id)).map(|i| match &i.kind {
                 pcb::Kind::Track { a, .. } => *a,
                 pcb::Kind::Arc { arc, .. } => arc.centre,
-            sch::Kind::Blanket(b) => b.points.first().copied().unwrap_or_default(),
                 pcb::Kind::Via(v) => v.at,
                 pcb::Kind::Pad(p) => p.at,
                 pcb::Kind::Fill { a, .. } => *a,
@@ -490,13 +494,13 @@ fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, turn: f64) -
                 sch::Kind::Shape(sh) => sh.map(f, turn),
                 sch::Kind::ParameterSet(p) => (p.at, p.angle) = (f(p.at), (p.angle + turn).rem_euclid(360.0)),
                 sch::Kind::TextFrame(sch::TextFrame { a, b, .. }) | sch::Kind::CompileMask { a, b } => (*a, *b) = (f(*a), f(*b)),
+                sch::Kind::Blanket(b) => b.points.iter_mut().for_each(|q| *q = f(*q)),
             }
         }
         Sel::Board { board, id } => {
             let b = board_mut(s, board)?;
             if let Some(c) = b.components.iter_mut().find(|c| c.id == Id(id)) {
                 if c.locked {
-                sch::Kind::Blanket(b) => b.points.iter_mut().for_each(|q| *q = f(*q)),
                     return Err(Error::Refused(format!("{0} is locked; unlock it first with pcb.unlock {{\"designators\": [\"{0}\"]}}", c.designator)));
                 }
                 c.placement.at = f(c.placement.at);
@@ -564,8 +568,8 @@ cmd!(SCH_WIRE, "sch.place.wire", "Wire", "Place a wire through `points`.", edits
         push_sch(s, a.sheet, sch::Kind::Wire { points: a.points.into_iter().map(P::pt).collect() })
     });
 
-cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label.", edits: true,
-    example: json!({"sheet": 0, "at": ["1200mil", "1000mil"], "text": "SDA"}),
+cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label: `text` names the net of the wire or pin end at `at`. `angle` (0, 90, 180 or 270, counter-clockwise) points the label away from that end: 0 reads to the right, 180 suits a pin on a part's left side and still reads left to right, ending at `at`.", edits: true,
+    example: json!({"sheet": 0, "at": ["1200mil", "1000mil"], "text": "SDA", "angle": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { sheet: usize, at: P, text: String, #[serde(default)] angle: f64 }
@@ -591,13 +595,30 @@ cmd!(SCH_JUNCTION, "sch.place.manual_junction", "Manual Junction", "Place a junc
         push_sch(s, a.sheet, sch::Kind::Junction { at: a.at.pt() })
     });
 
-cmd!(SCH_SET_PARAM, "sch.set_param", "Set Parameter", "Set a component's designator (name \"Designator\") or a parameter, adding it if new.", edits: true,
-    example: json!({"sheet": 0, "id": 12, "name": "Value", "value": "10k"}),
+cmd!(SCH_SET_PARAM, "sch.set_param", "Set Parameter", "Set a component's designator (name \"Designator\") or a parameter such as Value or MPN, adding it if new. Name the component by `designator` (\"R1\", any sheet) or by `sheet` and item `id`.", edits: true,
+    example: json!({"designator": "R1", "name": "MPN", "value": "RC0603FR-0710KL"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, id: u64, name: String, value: String }
+        struct A { #[serde(default)] sheet: usize, id: Option<u64>, designator: Option<String>, name: String, value: String }
         let a: A = params("sch.set_param", v)?;
-        let item = sheet_mut(s, a.sheet)?.items.iter_mut().find(|i| i.id == Id(a.id)).ok_or_else(|| Error::Refused(format!("no item {}", a.id)))?;
+        let (sheet, id) = match (a.id, &a.designator) {
+            (Some(id), _) => (a.sheet, id),
+            (None, Some(d)) => {
+                // Every unit of a multi-unit part takes a parameter, so set it on each one.
+                let hits: Vec<(usize, u64)> = s.project.sheets.iter().enumerate().flat_map(|(si, sh)| sh.items.iter().filter(|i| matches!(&i.kind, sch::Kind::Component(c) if c.designator == *d)).map(move |i| (si, i.id.0))).collect();
+                let Some(&first) = hits.first() else { return Err(Error::Refused(format!("no component {d} on any sheet (sch.tools.find_component lists them)"))) };
+                if !a.name.eq_ignore_ascii_case("designator") {
+                    for &(si, id) in &hits[1..] {
+                        if let Some(sch::Kind::Component(c)) = s.project.sheets[si].items.iter_mut().find(|i| i.id == Id(id)).map(|i| &mut i.kind) {
+                            sheets::set_param(&mut c.params, &sheets::canonical(&a.name), a.value.clone());
+                        }
+                    }
+                }
+                first
+            }
+            (None, None) => return Err(Error::Refused("say which component: `designator` (\"R1\") or `sheet` and `id`".into())),
+        };
+        let item = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
         let sch::Kind::Component(c) = &mut item.kind else { return Err(Error::Refused("not a component".into())) };
         if a.name.eq_ignore_ascii_case("designator") {
             // Renaming one unit of a multi-unit part renames them all.

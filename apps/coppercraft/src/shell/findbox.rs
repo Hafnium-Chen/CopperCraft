@@ -52,7 +52,7 @@ impl Shell {
         let (mut open, mut find, mut replace) = (true, false, false);
         let title = if self.findbox.replace { "Find and Replace Text" } else { "Find Text" };
         let f = &mut self.findbox;
-        egui::Window::new(title).id(egui::Id::new("findbox")).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_TOP, [0.0, 120.0]).show(ctx, |ui| {
+        super::dialog::window(ctx, title, super::dialog::Size::Small).id(egui::Id::new("findbox")).open(&mut open).show(ctx, |ui| {
             egui::Grid::new("findbox_grid").num_columns(2).show(ui, |ui| {
                 ui.label("Text to find");
                 let r = ui.add(egui::TextEdit::singleline(&mut f.text).desired_width(260.0));

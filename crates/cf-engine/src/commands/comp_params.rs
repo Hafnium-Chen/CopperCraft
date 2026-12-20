@@ -80,8 +80,9 @@ fn next_place(room: &sch::LabelRoom, c: &sch::Component, name: &str) -> ParamTex
     let at = |x, y, anchor| LabelPlace { text: text.clone(), at: Point { x, y }, anchor, size: LABEL_H, angle: 0.0 };
     let tries = [at(r.min.x, low, (0.0, 1.0)), at(r.min.x, high, (0.0, 0.0)), at(right, r.max.y, (0.0, 1.0)), at(left, r.max.y, (1.0, 1.0))];
     let fits = |l: &LabelPlace| {
+        // With a margin: the drawn font runs a little wider than the estimate.
         let b = sch::label_rect(l);
-        room.clear(c, b) && !own.iter().any(|o| o.min.x < b.max.x && b.min.x < o.max.x && o.min.y < b.max.y && b.min.y < o.max.y)
+        room.clear(c, b.inflate(250_000)) && !own.iter().any(|o| o.min.x < b.max.x && b.min.x < o.max.x && o.min.y < b.max.y && b.min.y < o.max.y)
     };
     let l = tries.iter().find(|l| fits(l)).unwrap_or(&tries[0]);
     to_param_text(c, name, l)

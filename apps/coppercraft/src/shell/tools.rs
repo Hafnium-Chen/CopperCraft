@@ -79,12 +79,12 @@ pub struct Opts {
     pub width_set: bool,
     /// Routing corner style, an index into boardtools::CORNERS.
     pub corner: u8,
-    /// The part being placed goes on the bottom side (L) / is mirrored in x, y (X, Y).
-    pub bottom: bool,
     /// Space while routing: the other leg of each corner comes first.
     pub route_flip: bool,
     /// Routing arc radius (comma and period); None is four track widths.
     pub arc_radius: Option<cf_model::geom::Coord>,
+    /// The part being placed goes on the bottom side (L) / is mirrored in x, y (X, Y).
+    pub bottom: bool,
     pub mirror: (bool, bool),
     pub corner_radius: String,
     pub pour_net: Option<String>,
@@ -364,6 +364,11 @@ impl Shell {
             self.cancel();
             return;
         }
+        // A pour with no net chosen takes the net of the copper under its first click (Altium's
+        // default); after that the last-used net stays.
+        if click == Click::Left && self.opts.pour_net.is_none() && matches!(&self.tool, Tool::Pour { points } if points.is_empty()) {
+            self.opts.pour_net = self.board_index().and_then(|i| self.session.project.boards.get(i)).and_then(|b| view::copper_at(b, raw, tol).flatten().and_then(|n| b.net_name(n)).map(str::to_string));
+        }
         if self.edit_tool_click(raw, self.tool_point(raw, tol), click, tol) {
             return;
         }
@@ -461,11 +466,11 @@ impl Shell {
         if let Some(raw) = raw {
             let ctrl = resp.ctx.input(|i| i.modifiers.command || i.modifiers.ctrl);
             self.opts.shift = resp.ctx.input(|i| i.modifiers.shift) || self.dev.shift;
+            self.opts.ctrl = ctrl || self.dev.ctrl;
             if resp.double_clicked() {
                 self.tool_click(raw, Click::Double, tol);
             } else if resp.clicked() {
                 self.tool_click(raw, if ctrl && self.tool == Tool::Select { Click::Ctrl } else { Click::Left }, tol);
-            self.opts.ctrl = ctrl || self.dev.ctrl;
             } else if resp.secondary_clicked() {
                 self.tool_click(raw, Click::Right, tol);
             }
@@ -497,12 +502,12 @@ impl Shell {
         if let Some(cur) = raw.filter(|_| self.opts.boxsel.is_some()) {
             self.box_frame(p, &xf, cur);
         }
+        self.draw_selection(p, &xf);
         self.edit_overlay(p, &xf);
         self.via_pick_popup(&resp.ctx, p, &xf);
         self.pair_offer_popup(&resp.ctx, p, &xf);
         if let (Some(raw), Tool::Route { .. }) = (raw, &self.tool) {
             self.live_move(self.tool_point(raw, tol));
-        self.draw_selection(p, &xf);
         }
         if let Some(raw) = raw {
             self.draw_tool(p, &xf, self.tool_point(raw, tol));
@@ -668,6 +673,10 @@ impl Shell {
                 }
                 continue;
             }
+            let r = match *sel {
+                Sel::Sheet { sheet: s, id } if Some(s) == sheet => project.sheets.get(s).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).map(view::sheet_item_box),
+                Sel::Board { board: b, id } if Some(b) == board => project.boards.get(b).and_then(|bd| view::board_item_box(bd, id)),
+                _ => None,
             };
             if let Some(r) = r.filter(|r| !r.is_empty()) {
                 let r = r.inflate((3.0 / xf.zoom * view::NM_PER_MIL) as Coord);
@@ -679,10 +688,6 @@ impl Shell {
 
     /// The live preview of the item under construction, at the snapped cursor.
     fn draw_tool(&self, p: &egui::Painter, xf: &view::Xf, at: Point) {
-            let r = match *sel {
-                Sel::Sheet { sheet: s, id } if Some(s) == sheet => project.sheets.get(s).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).map(view::sheet_item_box),
-                Sel::Board { board: b, id } if Some(b) == board => project.boards.get(b).and_then(|bd| view::board_item_box(bd, id)),
-                _ => None,
         let c = xf.p(at);
         let navy = Color32::from_rgb(0x00, 0x00, 0x80);
         let cross = |col: Color32| {
@@ -712,13 +717,13 @@ impl Shell {
             Tool::Reference { .. } | Tool::Array { .. } => {
                 self.bpaste_draw(p, xf, at);
             }
+            Tool::PadArray => {
+                self.pad_array_draw(p, xf, at);
+            }
             Tool::StitchArea { .. } => {
                 self.stitch_draw(p, xf, at);
             }
             Tool::Dimension { .. } => {
-            Tool::PadArray => {
-                self.pad_array_draw(p, xf, at);
-            }
                 self.dim_draw(p, xf, at);
             }
             Tool::Track { .. } => self.track_draw(p, xf, at),
@@ -800,6 +805,7 @@ impl Shell {
         if self.tool != Tool::Select {
             ui.strong(self.tool.name());
             let mut restyle = false;
+            let posture = self.route_posture();
             egui::Grid::new("tool_props").num_columns(2).show(ui, |ui| {
                 match &mut self.tool {
                     Tool::Power { net } => {
@@ -829,7 +835,7 @@ impl Shell {
                         }
                         ui.end_row();
                         ui.label("Corners");
-                        ui.label(format!("{} (Shift+Space)", super::boardtools::CORNERS[self.opts.corner as usize]));
+                        ui.label(format!("{posture} (Shift+Space, Space)"));
                         ui.end_row();
                         ui.label("Mode");
                         ui.label(format!("{} (Shift+R)", super::live_route::MODES[self.opts.route_mode as usize].2));
@@ -846,6 +852,12 @@ impl Shell {
                         ui.end_row();
                         ui.label("Hole");
                         ui.text_edit_singleline(&mut self.opts.via_hole);
+                    }
+                    Tool::Track { op, from } => {
+                        ui.weak(op.prompt(from.is_some()));
+                    }
+                    Tool::Lasso { points } => {
+                        ui.weak(if points.len() < 3 { "Click around the objects" } else { "Click to add a corner, right-click to close the lasso" });
                     }
                     _ => {
                         ui.weak("Click to place, Esc to finish");
@@ -904,12 +916,6 @@ impl Shell {
         }
         self.pn_sch_params(ui, sheet, id);
     }
-                    Tool::Track { op, from } => {
-                        ui.weak(op.prompt(from.is_some()));
-                    }
-                    Tool::Lasso { points } => {
-                        ui.weak(if points.len() < 3 { "Click around the objects" } else { "Click to add a corner, right-click to close the lasso" });
-                    }
 
     /// Properties of one board object: the net (editable for tracks, vias and free pads) and its
     /// sizes; for a footprint, each pad and its net.
@@ -1062,13 +1068,13 @@ fn net_name(ui: &mut egui::Ui, name: &mut String, focus: bool) -> bool {
                 if ui.selectable_label(name == n, *n).clicked() {
                     *name = n.to_string();
                     changed = true;
+                }
+            }
+        });
         if let Some(n) = super::net_pick::button(ui, "sch_net_name") {
             *name = n;
             changed = true;
         }
-                }
-            }
-        });
         changed
     })
     .inner

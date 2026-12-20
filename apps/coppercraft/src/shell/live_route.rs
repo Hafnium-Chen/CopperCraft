@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 pub const MODES: [(Mode, &str, &str); 4] = [(Mode::Walkaround, "walkaround", "Walkaround"), (Mode::Shove, "shove", "Push Obstacles"), (Mode::Stop, "stop", "Stop At First Obstacle"), (Mode::Ignore, "ignore", "Ignore Obstacles")];
 
 /// Corner styles in boardtools::CORNERS order, with their command values.
-const CORNER_IDS: [(Corner, &str); 4] = [(Corner::D45, "45"), (Corner::D90, "90"), (Corner::Arc45, "arc45"), (Corner::Any, "any")];
+const CORNER_IDS: [(Corner, &str); 5] = [(Corner::D45, "45"), (Corner::Arc45, "arc45"), (Corner::D90, "90"), (Corner::Arc90, "arc90"), (Corner::Any, "any")];
 
 /// A route in progress.
 pub struct Live {
@@ -25,6 +25,8 @@ pub struct Live {
     from: Point,
     /// The copper layer it started on.
     layer: u8,
+    /// It started with the corner flipped (Space before the first click).
+    flip0: bool,
     /// Each kept click ([x, y]) or layer change ("via:<n>"), replayed by the engine on finish.
     stops: Vec<Value>,
     prop: Proposal,
@@ -34,13 +36,18 @@ pub struct Live {
 impl Shell {
     fn route_options(&self) -> Options {
         let width = if self.opts.width_set { len(&self.opts.width) } else { None };
-        Options { mode: MODES[self.opts.route_mode as usize].0, corner: CORNER_IDS[self.opts.corner as usize % 4].0, width, ..Default::default() }
+        Options { mode: MODES[self.opts.route_mode as usize].0, corner: CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].0, width, arc_radius: self.opts.arc_radius, ..Default::default() }
     }
 
     fn live_begin(&mut self, board: usize, from: Point, layer: u8) -> Option<Live> {
         let b = self.session.project.boards.get(board)?;
         match InteractiveRoute::start(b, Start::Point(from), Some(pcb::Layer::Copper(layer)), self.route_options()) {
-            Ok(r) => Some(Live { prop: r.proposal(), r, board, from, layer, stops: vec![], cursor: None }),
+            Ok(mut r) => {
+                if self.opts.route_flip {
+                    r.flip_corner();
+                }
+                Some(Live { prop: r.proposal(), r, board, from, layer, flip0: self.opts.route_flip, stops: vec![], cursor: None })
+            }
             Err(e) => {
                 self.messages.push(e);
                 None
@@ -97,10 +104,16 @@ impl Shell {
 
     /// Commit what was kept as one engine command and wait for the next start.
     pub(super) fn live_finish(&mut self) {
-        if let Some(l) = self.live.take() && !l.stops.is_empty() {
-            let mut p = json!({"board": l.board, "from": [l.from.x, l.from.y], "layer": l.layer, "to_points": l.stops, "mode": MODES[self.opts.route_mode as usize].1, "corner": CORNER_IDS[self.opts.corner as usize % 4].1, "partial": true});
+        if let Some(l) = self.live.take() && l.stops.iter().any(|s| s != "flip") {
+            let mut p = json!({"board": l.board, "from": [l.from.x, l.from.y], "layer": l.layer, "to_points": l.stops, "mode": MODES[self.opts.route_mode as usize].1, "corner": CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].1, "partial": true});
+            if l.flip0 {
+                p["to_points"].as_array_mut().expect("stops").insert(0, json!("flip"));
+            }
             if self.opts.width_set {
                 p["width"] = json!(self.opts.width);
+            }
+            if let Some(r) = self.opts.arc_radius {
+                p["arc_radius"] = json!(r);
             }
             self.engine("pcb.route.interactive", p);
         }
@@ -110,6 +123,17 @@ impl Shell {
     /// `*` or Ctrl+Shift+wheel: keep the track to the cursor, drop a via and carry on one layer down.
     pub(super) fn route_layer_switch(&mut self) {
         let n = self.copper_count() as u8;
+        self.route_layer_to(|now| (now + 1) % n);
+    }
+
+    /// L while routing: as `*`, but straight to the other side (top to bottom, any inner layer to top).
+    pub(super) fn route_layer_flip(&mut self) {
+        let last = (self.copper_count() as u8).saturating_sub(1);
+        self.route_layer_to(|now| if now == 0 { last } else { 0 });
+    }
+
+    /// Keep the track to the cursor, drop a via and carry on on copper layer `to(now)`.
+    fn route_layer_to(&mut self, to: impl Fn(u8) -> u8) {
         let Some(l) = &mut self.live else { return };
         let (end, anchor) = (l.prop.end, l.r.anchor());
         if end != anchor {
@@ -117,7 +141,7 @@ impl Shell {
             l.stops.push(json!([end.x, end.y]));
         }
         let pcb::Layer::Copper(now) = l.r.layer() else { return };
-        let next = (now + 1) % n;
+        let next = to(now);
         match l.r.switch_to(pcb::Layer::Copper(next)) {
             Ok(_) => l.stops.push(json!(format!("via:{next}"))),
             Err(e) => {
@@ -136,8 +160,13 @@ impl Shell {
     fn live_replay(&mut self, stops: Vec<Value>) {
         let Some(old) = self.live.take() else { return };
         let Some(mut l) = self.live_begin(old.board, old.from, old.layer) else { return };
+        if l.flip0 != old.flip0 {
+            l.r.flip_corner();
+            l.flip0 = old.flip0;
+        }
         for s in stops {
             match s.as_str().and_then(|v| v.strip_prefix("via:")).and_then(|n| n.parse::<u8>().ok()) {
+                _ if s == "flip" => l.r.flip_corner(),
                 Some(n) => {
                     if l.r.switch_to(pcb::Layer::Copper(n)).is_err() {
                         break;
@@ -151,10 +180,18 @@ impl Shell {
             }
             l.stops.push(s);
         }
-        l.prop = l.r.proposal();
+        // Redraw the head to where the cursor was, in the new style.
+        l.prop = match old.cursor {
+            Some(at) => {
+                l.cursor = Some(at);
+                l.r.move_to(at)
+            }
+            None => l.r.proposal(),
+        };
         if let Some(i) = self.layers.iter().position(|x| x.id == l.r.layer()) {
             self.active_layer = i;
         }
+        self.opts.route_flip = l.r.flipped();
         self.live = Some(l);
     }
 
@@ -168,6 +205,55 @@ impl Shell {
             return;
         }
         self.live_replay(stops);
+    }
+
+    /// Space while routing: the other leg of each corner first (the bend moves to the other end).
+    /// Kept for the next track too, as in Altium.
+    pub(super) fn route_flip(&mut self) {
+        self.opts.route_flip = !self.opts.route_flip;
+        if let Some(l) = &mut self.live {
+            l.r.flip_corner();
+            // Two presses between clicks cancel out.
+            if l.stops.last().is_some_and(|s| s == "flip") {
+                l.stops.pop();
+            } else {
+                l.stops.push(json!("flip"));
+            }
+            if let Some(at) = l.cursor {
+                l.prop = l.r.move_to(at);
+            }
+        }
+        self.messages.push(format!("Corner: {}", self.route_posture()));
+    }
+
+    /// Comma and period while routing: a smaller or larger corner arc.
+    pub(super) fn route_arc(&mut self, by: f64) {
+        let width = self.live.as_ref().map(|l| l.r.width()).or_else(|| len(&self.opts.width)).unwrap_or(250_000);
+        let now = self.opts.arc_radius.unwrap_or(width * 4);
+        self.opts.arc_radius = Some(((now as f64 * by) as i64).max(width / 2));
+        if !CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].0.arcs() {
+            self.messages.push("Arc radius applies to the arc corner styles: press Shift+Space for 45 or 90 degree with arc".into());
+        }
+        self.live_restyle();
+        self.messages.push(format!("Corner: {}", self.route_posture()));
+    }
+
+    /// The corner style and which leg comes first, for the status bar and Properties.
+    pub(super) fn route_posture(&self) -> String {
+        let (corner, _) = CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()];
+        let name = super::boardtools::CORNERS[self.opts.corner as usize % CORNER_IDS.len()];
+        let lead = match (corner, self.opts.route_flip) {
+            (Corner::Any, _) => return name.into(),
+            (Corner::D90 | Corner::Arc90, false) => "across first",
+            (Corner::D90 | Corner::Arc90, true) => "up/down first",
+            (_, false) => "diagonal first",
+            (_, true) => "straight first",
+        };
+        let arc = match (corner.arcs(), self.opts.arc_radius) {
+            (true, Some(r)) => format!(", radius {}mm", (r as f64 / 1e3).round() / 1e3),
+            _ => String::new(),
+        };
+        format!("{name}, {lead}{arc}")
     }
 
     /// Shift+R: walkaround, push obstacles, stop at the first obstacle, ignore obstacles.
@@ -219,11 +305,120 @@ impl Shell {
                 }
             }
         }
+        // The posture beside the head, as Altium's heads-up display shows it.
+        p.text(xf.p(l.prop.end) + egui::vec2(14.0, -14.0), egui::Align2::LEFT_BOTTOM, self.route_posture(), egui::FontId::proportional(11.0), Color32::from_gray(220));
         if !l.prop.reached {
             let c = xf.p(l.prop.end);
             let red = Stroke::new(2.0, Color32::from_rgb(0xFF, 0x40, 0x40));
             p.line_segment([c + egui::vec2(-6.0, -6.0), c + egui::vec2(6.0, 6.0)], red);
             p.line_segment([c + egui::vec2(-6.0, 6.0), c + egui::vec2(6.0, -6.0)], red);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{DocKind, Shell, tools::Tool};
+    use cf_model::geom::{Point, pt};
+    use cf_model::pcb;
+
+    fn p(x: f64, y: f64) -> Point {
+        pt((x * 1e6) as i64, (y * 1e6) as i64)
+    }
+
+    fn shell() -> Shell {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        s.dispatch("pcb.route.interactive");
+        assert!(matches!(s.tool, Tool::Route { .. }));
+        s
+    }
+
+    fn items(s: &Shell) -> Vec<pcb::Kind> {
+        s.session.project.boards[0].items.iter().map(|i| i.kind.clone()).collect()
+    }
+
+    #[test]
+    fn l_and_star_change_layer_with_a_via_while_routing() {
+        let mut s = shell();
+        s.live_click(p(20.0, 20.0), None);
+        s.live_move(p(30.0, 20.0));
+        // L: straight to the other side, with a via where the cursor was.
+        assert!(s.tool_key("pcb.layer.flip"));
+        let last = s.copper_count() as u8 - 1;
+        assert_eq!(s.live.as_ref().map(|l| l.r.layer()), Some(pcb::Layer::Copper(last)));
+        s.live_move(p(30.0, 30.0));
+        // `*`: the next layer down, wrapping back to the top on a two-layer board.
+        assert!(s.tool_key("pcb.layer.next_signal"));
+        assert_eq!(s.live.as_ref().map(|l| l.r.layer()), Some(pcb::Layer::Copper((last + 1) % (last + 1))));
+        s.live_move(p(40.0, 30.0));
+        s.live_click(p(40.0, 30.0), None);
+        s.live_finish();
+        let k = items(&s);
+        assert_eq!(k.iter().filter(|k| matches!(k, pcb::Kind::Via(_))).count(), 2, "{k:?}");
+        assert!(k.iter().any(|k| matches!(k, pcb::Kind::Track { layer, .. } if *layer == pcb::Layer::Copper(last))), "a track on the bottom");
+    }
+
+    #[test]
+    fn shift_space_cycles_the_corner_style_while_routing() {
+        let mut s = shell();
+        s.live_click(p(20.0, 20.0), None);
+        s.live_move(p(30.0, 25.0));
+        let before = s.opts.corner;
+        assert!(s.tool_key("edit.cycle_corner_mode"));
+        assert_eq!(s.opts.corner, (before + 1) % super::super::boardtools::CORNERS.len() as u8);
+        // The route in hand was redrawn in the new style, still from its start.
+        assert!(s.live.is_some());
+    }
+
+    /// Space while routing moves the bend of an off-diagonal track to its other end, the hint
+    /// says which, and the committed track keeps the posture shown.
+    #[test]
+    fn space_flips_the_bend_while_routing_and_the_track_keeps_it() {
+        let mut s = shell();
+        s.live_click(p(20.0, 20.0), None);
+        s.live_move(p(30.0, 25.0));
+        let bends = |s: &Shell| s.live.as_ref().map(|l| l.prop.tracks.iter().skip(1).map(|t| t.a).collect::<Vec<_>>());
+        assert_eq!(bends(&s), Some(vec![p(25.0, 25.0)]));
+        assert!(s.route_posture().ends_with("diagonal first"), "{}", s.route_posture());
+        assert!(s.tool_key("edit.rotate"));
+        assert_eq!(bends(&s), Some(vec![p(25.0, 20.0)]));
+        assert!(s.route_posture().ends_with("straight first"), "{}", s.route_posture());
+        s.live_click(p(30.0, 25.0), None);
+        s.live_finish();
+        let mut ends: Vec<Point> = items(&s).into_iter().filter_map(|k| if let pcb::Kind::Track { a, b, .. } = k { Some(vec![a, b]) } else { None }).flatten().collect();
+        ends.sort_by_key(|q| (q.x, q.y));
+        ends.dedup();
+        assert_eq!(ends, vec![p(20.0, 20.0), p(25.0, 20.0), p(30.0, 25.0)]);
+    }
+
+    #[test]
+    fn shift_space_reaches_the_arc_styles_and_comma_period_size_the_arc() {
+        let mut s = shell();
+        s.live_click(p(20.0, 20.0), None);
+        s.live_move(p(30.0, 25.0));
+        assert!(s.tool_key("edit.cycle_corner_mode"));
+        assert!(s.route_posture().starts_with("45 degree with arc"), "{}", s.route_posture());
+        assert_eq!(s.live.as_ref().map(|l| l.prop.arcs.len()), Some(1));
+        assert!(s.tool_key("pcb.route.arc_larger"));
+        let big = s.opts.arc_radius.expect("a radius");
+        assert!(s.tool_key("pcb.route.arc_smaller"));
+        assert!(s.opts.arc_radius.expect("a radius") < big);
+        s.tool_key("edit.cycle_corner_mode");
+        s.tool_key("edit.cycle_corner_mode");
+        assert!(s.route_posture().starts_with("90 degree with arc"), "{}", s.route_posture());
+    }
+
+    #[test]
+    fn committing_a_route_glosses_clicks_in_a_straight_line_into_one_track() {
+        let mut s = shell();
+        s.live_click(p(20.0, 20.0), None);
+        for x in [24.0, 27.0, 30.0] {
+            s.live_move(p(x, 20.0));
+            s.live_click(p(x, 20.0), None);
+        }
+        s.live_finish();
+        let tracks: Vec<_> = items(&s).into_iter().filter(|k| matches!(k, pcb::Kind::Track { .. })).collect();
+        assert_eq!(tracks.len(), 1, "{tracks:?}");
     }
 }

@@ -47,6 +47,12 @@ fn usb_hub_example_is_ready_matched_and_fabbed() {
     names.sort();
     assert_eq!(names, ["DN1_D", "DN2_D", "DN3_D", "DN4_D", "UP_D"], "{r:#}");
     assert!(pairs.iter().all(|p| p["matched"] == true), "{r:#}");
+    // Skew-tuning bumps are uncoupled length within the rule, and the USB-C ties make no acid traps.
+    let check = |name: &str| r["checks"].as_array().unwrap().iter().find(|c| c["name"] == name).cloned().unwrap();
+    for name in ["diff_pair_geometry", "acute_angles"] {
+        let c = check(name);
+        assert_eq!(c["details"].as_array().map(|d| d.len()), Some(0), "{c:#}");
+    }
 
     s.run_script(&Value::Array(steps[at..].to_vec())).unwrap();
     let zip = walk(&dir.join("Project Outputs")).into_iter().find(|f| f.extension().is_some_and(|e| e == "zip")).unwrap();
@@ -56,6 +62,31 @@ fn usb_hub_example_is_ready_matched_and_fabbed() {
     assert_eq!(copper, 4, "{names:?}");
     assert!(names.iter().any(|n| n.ends_with("-PTH.drl")), "{names:?}");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The same board with the pairs handed to pcb.route.diff_pairs_all port by port (J1 first), not
+/// in the corner-first order the script uses: the command finds an order that fits them all.
+#[test]
+fn usb_hub_pairs_route_in_any_given_order() {
+    let script: Value = serde_json::from_str(include_str!("../../../examples/usb-hub/design.json")).unwrap();
+    let steps: Vec<Value> = script.as_array().unwrap().clone();
+    let first = steps.iter().position(|c| c["command"] == "pcb.route.diff_pair").unwrap();
+    let last = steps.iter().rposition(|c| c["command"] == "pcb.route.diff_pair").unwrap();
+    let end = steps.iter().rposition(|c| c["command"] == "project.save").unwrap();
+    let mut legs: Vec<Value> = steps[first..=last].chunks(2).map(|c| json!([c[0]["params"], c[1]["params"]])).collect();
+    legs.sort_by_key(|l| l[0]["from"].as_str().unwrap_or("").to_string());
+    let routes: Vec<Value> = legs.iter().flat_map(|l| l.as_array().unwrap().clone()).collect();
+    let mut s = Session::default();
+    s.run_script(&Value::Array(steps[..first].to_vec())).unwrap();
+    let r = s.run("pcb.route.diff_pairs_all", json!({"board": 0, "routes": routes})).unwrap();
+    eprintln!("order: {}", r["order"]);
+    assert_eq!(r["routes"].as_array().unwrap().len(), 10, "{r:#}");
+    let tail: Vec<Value> = steps[last + 1..end].iter().filter(|c| c["command"] != "project.save").cloned().collect();
+    s.run_script(&Value::Array(tail)).unwrap();
+    let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
+    assert_eq!(drc["violations"].as_array().map(|v| v.len()), Some(0), "{drc:#}");
+    let c = s.run("design.check", json!({"board": 0})).unwrap();
+    assert_eq!(c["ready"], true, "{c:#}");
 }
 
 fn walk(d: &std::path::Path) -> Vec<std::path::PathBuf> {

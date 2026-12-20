@@ -13,8 +13,8 @@ use serde_json::json;
 
 const SHAPE: Color32 = Color32::from_rgb(0xFF, 0xD0, 0x40);
 
-/// Routing corner styles, cycled with Shift+Space.
-pub const CORNERS: [&str; 4] = ["45 degree", "90 degree", "45 degree with arc", "Any angle"];
+/// Routing corner styles, cycled with Shift+Space in Altium's order.
+pub const CORNERS: [&str; 5] = ["45 degree", "45 degree with arc", "90 degree", "90 degree with arc", "Any angle"];
 
 impl Shell {
     /// Start a board tool from a menu or key. False for any other command.
@@ -286,6 +286,11 @@ impl Shell {
             ("pcb.route.cycle_conflict_mode", _) if board.is_some() => self.cycle_route_mode(),
             ("place.backspace", Tool::Route { points, .. }) if !points.is_empty() => self.live_back(),
             ("pcb.layer.next_signal", Tool::Route { points, .. }) if !points.is_empty() => self.route_layer_switch(),
+            ("pcb.layer.flip", Tool::Route { points, .. }) if !points.is_empty() => self.route_layer_flip(),
+            ("edit.rotate", Tool::Route { .. }) => self.route_flip(),
+            // While routing, or for the next track.
+            ("pcb.route.arc_smaller", _) if board.is_some() => self.route_arc(0.8),
+            ("pcb.route.arc_larger", _) if board.is_some() => self.route_arc(1.25),
             ("edit.properties", tool) if *tool != Tool::Select => {
                 self.opts.focus = true;
                 self.show_panel("view.panel.properties");

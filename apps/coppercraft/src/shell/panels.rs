@@ -97,11 +97,11 @@ pub struct State {
     /// The Find Similar Objects window.
     similar: Option<objects::Similar>,
     /// The Bill of Materials panel shows pick and place; one line per part instead of grouped.
+    bom_pnp: bool,
+    bom_flat: bool,
     /// The BOM columns shown, in order, and the columns that make two parts one line.
     bom_cols: Vec<String>,
     bom_group_by: Vec<String>,
-    bom_pnp: bool,
-    bom_flat: bool,
     /// Dev hook commands to run after the clicks.
     later: Vec<String>,
     /// The panel at the front of the bottom dock last frame, to size the dock when it changes.

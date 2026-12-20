@@ -8,8 +8,163 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&PCB_STACKUP]
+    vec![&PCB_STACKUP, &PCB_STACKUP_PRESETS]
 }
+
+/// One row of a preset, top to bottom: copper of a thickness, or a dielectric ply.
+enum Row {
+    Cu(Coord),
+    /// Name, material, thickness and Dk.
+    D(&'static str, &'static str, Coord, f64),
+}
+use Row::{Cu, D};
+
+/// A fab's published stackup, ply by ply.
+struct Preset {
+    name: &'static str,
+    note: &'static str,
+    source: &'static str,
+    /// The solder mask's Dk, as the fab states it.
+    mask_dk: Option<f64>,
+    rows: &'static [Row],
+}
+
+const JLC: &str = "https://jlcpcb.com/impedance";
+const OZ1: Coord = 35_000;
+const OZ_HALF: Coord = 15_200;
+
+/// Fab stackups for `pcb.stackup {"preset"}` and the Layer Stack Manager's Preset menu. The JLCPCB
+/// ones are read from the source page (checked 2026-12-21); fabs change their stackups, so check
+/// the page before ordering controlled impedance.
+const PRESETS: &[Preset] = &[
+    Preset {
+        name: "JLC 2-layer 1.6mm",
+        note: "Typical: JLCPCB publishes no 2-layer ply table, so this is a 1.6 mm FR-4 core at the Dk JLCPCB gives its cores (4.6) with 1 oz copper.",
+        source: JLC,
+        mask_dk: Some(3.8),
+        rows: &[Cu(OZ1), D("Core", "FR-4 core", 1_530_000, 4.6), Cu(OZ1)],
+    },
+    Preset {
+        name: "JLC04161H-7628",
+        note: "JLCPCB 4-layer 1.6 mm, 7628 prepreg (Dk 4.4) outside a 1.065 mm core (Dk 4.6); 1 oz outer, 0.5 oz inner copper.",
+        source: JLC,
+        mask_dk: Some(3.8),
+        rows: &[Cu(OZ1), D("Prepreg 1", "7628 prepreg", 210_400, 4.4), Cu(OZ_HALF), D("Core", "FR-4 core", 1_065_000, 4.6), Cu(OZ_HALF), D("Prepreg 2", "7628 prepreg", 210_400, 4.4), Cu(OZ1)],
+    },
+    Preset {
+        name: "JLC04161H-3313",
+        note: "JLCPCB 4-layer 1.6 mm, thin 3313 prepreg (Dk 4.1) outside a 1.265 mm core (Dk 4.6), for narrower outer-layer impedance tracks; 1 oz outer, 0.5 oz inner copper.",
+        source: JLC,
+        mask_dk: Some(3.8),
+        rows: &[Cu(OZ1), D("Prepreg 1", "3313 prepreg", 99_400, 4.1), Cu(OZ_HALF), D("Core", "FR-4 core", 1_265_000, 4.6), Cu(OZ_HALF), D("Prepreg 2", "3313 prepreg", 99_400, 4.1), Cu(OZ1)],
+    },
+    Preset {
+        name: "JLC06161H-2116",
+        note: "JLCPCB 6-layer, about 1.59 mm: 2116 + 2313 prepreg outside, two 0.3 mm cores, 2 x 7628 prepreg in the middle. JLCPCB gives no Dk for 2313; it is taken as 4.1, as for 3313. 1 oz outer, 0.5 oz inner copper.",
+        source: JLC,
+        mask_dk: Some(3.8),
+        rows: &[
+            Cu(OZ1),
+            D("Prepreg 1a", "2116 prepreg", 127_000, 4.16),
+            D("Prepreg 1b", "2313 prepreg", 96_400, 4.1),
+            Cu(OZ_HALF),
+            D("Core 1", "FR-4 core", 300_000, 4.6),
+            Cu(OZ_HALF),
+            D("Prepreg 2a", "7628 prepreg", 208_400, 4.4),
+            D("Prepreg 2b", "7628 prepreg", 208_400, 4.4),
+            Cu(OZ_HALF),
+            D("Core 2", "FR-4 core", 300_000, 4.6),
+            Cu(OZ_HALF),
+            D("Prepreg 3a", "2313 prepreg", 96_400, 4.1),
+            D("Prepreg 3b", "2116 prepreg", 127_000, 4.16),
+            Cu(OZ1),
+        ],
+    },
+    Preset {
+        name: "Generic 4-layer 1.6mm",
+        note: "Typical, not one fab's: 0.2 mm prepreg (Dk 4.4) outside a 1.06 mm core (Dk 4.6), 1 oz copper on every layer. Ask the fab for its stackup before ordering controlled impedance.",
+        source: "",
+        mask_dk: None,
+        rows: &[Cu(OZ1), D("Prepreg 1", "FR-4 prepreg", 200_000, 4.4), Cu(OZ1), D("Core", "FR-4 core", 1_060_000, 4.6), Cu(OZ1), D("Prepreg 2", "FR-4 prepreg", 200_000, 4.4), Cu(OZ1)],
+    },
+];
+
+fn key(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase()
+}
+
+/// The preset called `name` (case and punctuation ignored; a unique prefix is enough).
+fn preset(name: &str) -> Result<&'static Preset> {
+    let k = key(name);
+    let hits: Vec<&Preset> = PRESETS.iter().filter(|p| !k.is_empty() && key(p.name).starts_with(&k)).collect();
+    match hits.as_slice() {
+        [p] => Ok(p),
+        _ => match PRESETS.iter().find(|p| key(p.name) == k) {
+            Some(p) => Ok(p),
+            None => Err(Error::Refused(format!(
+                "{} stackup preset `{name}`: use one of {} (pcb.stackup.presets lists them)",
+                if hits.is_empty() { "no" } else { "more than one" },
+                PRESETS.iter().map(|p| p.name).collect::<Vec<_>>().join(", ")
+            ))),
+        },
+    }
+}
+
+/// Put preset `p` on the board: its copper count (moving bottom copper as `layers` does), then
+/// its copper weights and dielectric plies. Copper layer names and kinds (plane or signal) stay.
+fn apply(b: &mut pcb::Board, p: &Preset) -> Result<()> {
+    let m = p.rows.iter().filter(|r| matches!(r, Cu(_))).count();
+    if b.stack.copper_count() != m {
+        set_layers(b, LayersArg::Count(m))?;
+    }
+    let is_cu = |l: &pcb::StackLayer| matches!(l.kind, StackKind::Signal | StackKind::Plane);
+    let mut cu = b.stack.layers.iter().filter(|l| is_cu(l)).cloned();
+    let first = b.stack.layers.iter().position(is_cu).unwrap_or(0);
+    let last = b.stack.layers.iter().rposition(is_cu).unwrap_or(0);
+    let mut mid = vec![];
+    for r in p.rows {
+        match r {
+            Cu(t) => {
+                let mut l = cu.next().ok_or_else(|| Error::Refused("the stack lost a copper layer".into()))?;
+                l.thickness = *t;
+                mid.push(l);
+            }
+            D(name, material, t, dk) => mid.push(pcb::StackLayer { layer: None, name: (*name).into(), kind: StackKind::Dielectric, thickness: *t, material: (*material).into(), dielectric_constant: Some(*dk) }),
+        }
+    }
+    let mut layers: Vec<pcb::StackLayer> = b.stack.layers[..first].to_vec();
+    layers.extend(mid);
+    layers.extend(b.stack.layers[last + 1..].iter().cloned());
+    if let Some(dk) = p.mask_dk {
+        for l in layers.iter_mut().filter(|l| l.kind == StackKind::SolderMask) {
+            l.dielectric_constant = Some(dk);
+        }
+    }
+    b.stack.layers = layers;
+    Ok(())
+}
+
+fn preset_json(p: &Preset) -> Value {
+    let rows: Vec<Value> = p
+        .rows
+        .iter()
+        .map(|r| match r {
+            Cu(t) => json!({"kind": "copper", "thickness_mm": to_mm(*t), "copper": oz(*t)}),
+            D(n, m, t, dk) => json!({"kind": "dielectric", "name": n, "material": m, "thickness_mm": to_mm(*t), "dk": dk}),
+        })
+        .collect();
+    let total: Coord = p.rows.iter().map(|r| match r { Cu(t) | D(_, _, t, _) => *t }).sum();
+    json!({"name": p.name, "copper_layers": p.rows.iter().filter(|r| matches!(r, Cu(_))).count(), "thickness_mm": (to_mm(total) * 1000.0).round() / 1000.0, "note": p.note, "source": p.source, "mask_dk": p.mask_dk, "rows": rows})
+}
+
+/// Each preset's name and note, for the Layer Stack Manager's Preset menu.
+pub fn presets() -> Vec<(&'static str, &'static str)> {
+    PRESETS.iter().map(|p| (p.name, p.note)).collect()
+}
+
+cmd!(PCB_STACKUP_PRESETS, "pcb.stackup.presets", "Stackup Presets", "List the fab stackups `pcb.stackup {\"preset\"}` can put on a board: each one's copper layers, plies (thickness, material, Dk), finished thickness, the page its numbers come from and a note. Fabs change their stackups: check the source before ordering controlled impedance.", edits: false,
+    example: json!({}),
+    run: |_s, _v| Ok(json!({"presets": PRESETS.iter().map(preset_json).collect::<Vec<_>>()})));
 
 const FINISHES: &[(&str, &[&str])] = &[
     ("HASL lead-free", &["hasl lead-free", "hasl lead free", "lead-free hasl", "lead free hasl", "lf-hasl", "lf hasl", "hasl-lf", "hasl lf", "hal lead-free"]),
@@ -166,14 +321,26 @@ fn set_layers(b: &mut pcb::Board, arg: LayersArg) -> Result<()> {
         return Err(Error::Refused(format!("{:.2} mm is too thin for {m} copper layers; make the board thicker first", to_mm(total))));
     }
     let gaps = m as Coord - 1;
+    // Outer prepregs 0.2 mm (a typical 7628 ply, so outer-layer 50 ohm tracks come out near
+    // 0.35 mm), the rest shared by the inner dielectrics; an even split when that leaves them thin.
+    let pp = mm(0.2);
+    let thick: Vec<Coord> = if m >= 4 && diel - 2 * pp >= mm(0.1) * (gaps - 2) {
+        let inner = gaps - 2;
+        let rest = diel - 2 * pp;
+        (1..m).map(|k| if k == 1 || k == m - 1 { pp } else if k == m - 2 { rest - rest / inner * (inner - 1) } else { rest / inner }).collect()
+    } else {
+        (1..m).map(|k| if k == m - 1 { diel - diel / gaps * (gaps - 1) } else { diel / gaps }).collect()
+    };
     let mut layers = vec![];
-    let mut left = diel;
     for (k, (name, kind)) in list.into_iter().enumerate() {
         if k > 0 {
-            let t = if k as Coord == gaps { left } else { diel / gaps };
-            left -= t;
-            let (dn, mat) = if k % 2 == 1 { ("Core", "FR-4") } else { ("Prepreg", "FR-4 prepreg") };
-            layers.push(pcb::StackLayer { layer: None, name: if m == 2 { "Core".into() } else { format!("{dn} {}", k.div_ceil(2)) }, kind: StackKind::Dielectric, thickness: t, material: mat.into(), dielectric_constant: Some(4.5) });
+            let t = thick[k - 1];
+            // Prepreg on the outside and between cores, a core in the middle, as fabs press them.
+            let core = m == 2 || k % 2 == 0;
+            let (mat, dk) = if core { ("FR-4 core", 4.6) } else { ("FR-4 prepreg", 4.4) };
+            // The names stay as they always were (Core 1, Prepreg 1, Core 2...), which scripts and saved files refer to.
+            let n = if m == 2 { "Core".into() } else if k % 2 == 1 { format!("Core {}", k.div_ceil(2)) } else { format!("Prepreg {}", k / 2) };
+            layers.push(pcb::StackLayer { layer: None, name: n, kind: StackKind::Dielectric, thickness: t, material: mat.into(), dielectric_constant: Some(dk) });
         }
         let t = if k == 0 || k + 1 == m { outer } else { inner };
         layers.push(pcb::StackLayer { layer: Some(pcb::Layer::Copper(k as u8)), name, kind, thickness: t, material: "Copper".into(), dielectric_constant: None });
@@ -185,13 +352,19 @@ fn set_layers(b: &mut pcb::Board, arg: LayersArg) -> Result<()> {
     Ok(())
 }
 
-cmd!(PCB_STACKUP, "pcb.stackup", "Layer Stack", "Set what the fab builds: `layers`, the copper layers top to bottom (a count like 4, or names such as [\"Top Layer\", {\"name\": \"GND\", \"kind\": \"plane\"}, {\"name\": \"PWR\", \"kind\": \"plane\"}, \"Bottom Layer\"]; copper on the old bottom layer moves to the new one), finished `thickness` (\"1.6mm\"), `copper` weight of the outer layers (\"1oz\", \"2oz\", \"35um\") and of `inner_copper`, surface `finish` (HASL, HASL lead-free, ENIG, OSP...), solder `mask` and `silk` colours. With only `board` it returns the current stackup. It goes into the Gerber job file and the fab readme.", edits: true,
+cmd!(PCB_STACKUP, "pcb.stackup", "Layer Stack", "Set what the fab builds: `layers`, the copper layers top to bottom (a count like 4, or names such as [\"Top Layer\", {\"name\": \"GND\", \"kind\": \"plane\"}, {\"name\": \"PWR\", \"kind\": \"plane\"}, \"Bottom Layer\"]; copper on the old bottom layer moves to the new one), finished `thickness` (\"1.6mm\"), `copper` weight of the outer layers (\"1oz\", \"2oz\", \"35um\") and of `inner_copper`, surface `finish` (HASL, HASL lead-free, ENIG, OSP...), solder `mask` and `silk` colours. With only `board` it returns the current stackup. `preset` puts a fab's published stackup on the board (\"JLC04161H-7628\"; pcb.stackup.presets lists them), copper layer names kept, before the other settings. It goes into the Gerber job file and the fab readme.", edits: true,
     example: json!({"board": 0, "thickness": "1.6mm", "copper": "1oz", "finish": "ENIG", "mask": "green", "silk": "white"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, layers: Option<LayersArg>, thickness: Option<Len>, copper: Option<Value>, inner_copper: Option<Value>, finish: Option<String>, mask: Option<String>, silk: Option<String> }
+        struct A { #[serde(default)] board: usize, preset: Option<String>, layers: Option<LayersArg>, thickness: Option<Len>, copper: Option<Value>, inner_copper: Option<Value>, finish: Option<String>, mask: Option<String>, silk: Option<String> }
         let a: A = params("pcb.stackup", v)?;
         let b = board_mut(s, a.board)?;
+        if let Some(p) = &a.preset {
+            if a.layers.is_some() {
+                return Err(Error::Refused("a preset sets the copper layers itself: give `preset` or `layers`, not both".into()));
+            }
+            apply(b, preset(p)?)?;
+        }
         if let Some(l) = a.layers {
             set_layers(b, l)?;
         }
@@ -237,7 +410,11 @@ cmd!(PCB_STACKUP, "pcb.stackup", "Layer Stack", "Set what the fab builds: `layer
             if let Some(x) = &a.silk { f.silk = pick("silk", x, SILKS)? }
             b.fab = Some(f);
         }
-        Ok(describe(b))
+        let mut r = describe(b);
+        if let Some(p) = &a.preset {
+            r["preset"] = json!(preset(p)?.name);
+        }
+        Ok(r)
     });
 
 #[cfg(test)]
@@ -281,5 +458,60 @@ mod tests {
         assert_eq!(s.project.boards[0].stack.copper_count(), 4);
         s.run("pcb.stackup", json!({"board": 0, "layers": 6})).unwrap();
         assert!(s.project.boards[0].items.iter().any(|i| matches!(i.kind, cf_model::pcb::Kind::Track { layer: cf_model::pcb::Layer::Copper(5), .. })));
+    }
+
+    fn dielectrics(s: &Session) -> Vec<(i64, f64)> {
+        s.project.boards[0].stack.layers.iter().filter(|l| l.kind == cf_model::pcb::StackKind::Dielectric).map(|l| (l.thickness, l.dielectric_constant.unwrap())).collect()
+    }
+
+    #[test]
+    fn a_default_four_layer_stack_is_thin_prepreg_outside_a_core() {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let r = s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        assert_eq!(r["thickness_mm"].as_f64(), Some(1.6), "{r}");
+        let d = dielectrics(&s);
+        assert_eq!((d[0], d[2]), ((200_000, 4.4), (200_000, 4.4)), "{d:?}");
+        // The rows keep their old names, which scripts refer to.
+        let names: Vec<&str> = s.project.boards[0].stack.layers.iter().filter(|l| l.kind == cf_model::pcb::StackKind::Dielectric).map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["Core 1", "Prepreg 1", "Core 2"]);
+        assert!(d[1].0 > 1_000_000 && d[1].1 == 4.6, "{d:?}");
+        // So a 50 ohm outer track is a realistic width, not a millimetre.
+        let r = s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "target": 50})).unwrap();
+        let w = r["layers"][0]["width"].as_i64().unwrap();
+        assert!((300_000..400_000).contains(&w), "{r}");
+    }
+
+    #[test]
+    fn presets_put_the_fabs_published_stackup_on_the_board() {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 1, "width": "0.2mm", "points": [["1mm", "1mm"], ["5mm", "1mm"]]})).unwrap();
+        let list = s.run("pcb.stackup.presets", json!({})).unwrap();
+        let names: Vec<&str> = list["presets"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
+        assert!(names.contains(&"JLC04161H-7628") && names.contains(&"JLC06161H-2116") && names.contains(&"Generic 4-layer 1.6mm"), "{names:?}");
+        for p in list["presets"].as_array().unwrap() {
+            let t = p["thickness_mm"].as_f64().unwrap();
+            assert!((1.55..=1.65).contains(&t), "{p}");
+            assert!(p["name"].as_str().unwrap().starts_with("Generic") || p["source"].as_str().unwrap().starts_with("https://jlcpcb.com/"), "{p}");
+        }
+        let r = s.run("pcb.stackup", json!({"board": 0, "preset": "jlc04161h 7628"})).unwrap();
+        assert_eq!((r["preset"].as_str(), r["copper_layers"].as_u64(), r["outer_copper"].as_str()), (Some("JLC04161H-7628"), Some(4), Some("1oz")), "{r}");
+        assert_eq!(dielectrics(&s), [(210_400, 4.4), (1_065_000, 4.6), (210_400, 4.4)]);
+        // The old bottom copper moved to the new bottom layer.
+        assert!(s.project.boards[0].items.iter().any(|i| matches!(i.kind, cf_model::pcb::Kind::Track { layer: cf_model::pcb::Layer::Copper(3), .. })));
+        // Layer names stay; a 6-layer preset grows the stack.
+        s.run("pcb.stackup", json!({"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, {"name": "PWR", "kind": "plane"}, "Bottom Layer"]})).unwrap();
+        s.run("pcb.stackup", json!({"board": 0, "preset": "JLC04161H-3313"})).unwrap();
+        assert!(s.project.boards[0].stack.layers.iter().any(|l| l.name == "GND" && l.kind == cf_model::pcb::StackKind::Plane));
+        assert_eq!(dielectrics(&s)[0], (99_400, 4.1));
+        let r = s.run("pcb.stackup", json!({"board": 0, "preset": "JLC06"})).unwrap();
+        assert_eq!(r["copper_layers"].as_u64(), Some(6), "{r}");
+        assert_eq!(dielectrics(&s).len(), 8, "two plies in each outer prepreg and the middle one");
+        // Ambiguous or unknown names, and preset with layers, are refused with the list.
+        let e = s.run("pcb.stackup", json!({"board": 0, "preset": "JLC04"})).unwrap_err().to_string();
+        assert!(e.contains("more than one") && e.contains("JLC04161H-3313"), "{e}");
+        assert!(s.run("pcb.stackup", json!({"board": 0, "preset": "acme"})).unwrap_err().to_string().contains("JLC04161H-7628"));
+        assert!(s.run("pcb.stackup", json!({"board": 0, "preset": "JLC06", "layers": 4})).is_err());
     }
 }

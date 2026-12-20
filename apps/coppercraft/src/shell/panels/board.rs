@@ -443,17 +443,22 @@ impl Shell {
             row(ui, &mut s.kinds[i], name, Some(i));
         }
         row(ui, &mut s.rats, "Connection Lines", None);
-        for name in ["Dimensions", "Rooms", "3D Bodies", "Coordinates", "Points"] {
+        let mut bodies = view::SHOW_BODIES.load(Relaxed);
+        row(ui, &mut bodies, "3D Bodies", None);
+        view::SHOW_BODIES.store(bodies, Relaxed);
+        // Dimensions are drawn as plain tracks and text on a mechanical layer, so there is no
+        // dimension object yet to show or hide on its own.
+        for name in ["Dimensions", "Rooms", "Coordinates", "Points"] {
             crate::shell::soon::field_row(ui, name);
         }
         crate::shell::soon::section(ui, "Additional Options");
-        for (flag, label) in [(&view::SHOW_PAD_NETS, "Show Pad Nets"), (&view::SHOW_PAD_NUMBERS, "Show Pad Numbers"), (&view::SHOW_VIA_NETS, "Show Via Nets"), (&view::SHOW_TRACK_NETS, "Net Names on Tracks")] {
+        for (flag, label) in [(&view::SHOW_PAD_NETS, "Show Pad Nets"), (&view::SHOW_PAD_NUMBERS, "Show Pad Numbers"), (&view::SHOW_VIA_NETS, "Show Via Nets"), (&view::SHOW_TRACK_NETS, "Net Names on Tracks"), (&view::SHOW_SPECIAL, "Special Strings")] {
             let mut on = flag.load(Relaxed);
             if ui.checkbox(&mut on, label).changed() {
                 flag.store(on, Relaxed);
             }
         }
-        for name in ["Special Strings", "Test Point Markers", "Status Info"] {
+        for name in ["Test Point Markers", "Status Info"] {
             crate::shell::soon::field_row(ui, name);
         }
     }
@@ -466,6 +471,18 @@ impl Shell {
             ui.weak("Open a PCB document");
             return;
         };
+        // Altium's two tabs: the stack itself, and impedance profiles solved from it.
+        let tab = egui::Id::unique("layer_stack_tab");
+        let mut impedance: bool = ui.data(|d| d.get_temp(tab)).unwrap_or(false);
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut impedance, false, "Stackup");
+            ui.selectable_value(&mut impedance, true, "Impedance");
+        });
+        ui.data_mut(|d| d.insert_temp(tab, impedance));
+        ui.separator();
+        if impedance {
+            return self.pn_impedance(ui, bi);
+        }
         let Some(b) = self.session.project.boards.get(bi) else { return };
         let mm = self.units_mm;
         // A bare number typed into a length cell is in the current units.
@@ -484,6 +501,15 @@ impl Shell {
                     ops.push(("pcb.stackup", json!({"board": bi, "layers": n})));
                 }
             }
+            // A fab's published stackup, ply by ply (pcb.stackup.presets).
+            ui.menu_button("Preset", |ui| {
+                for (name, note) in cf_engine::commands::stackup::presets() {
+                    if ui.button(name).on_hover_text(note).clicked() {
+                        ops.push(("pcb.stackup", json!({"board": bi, "preset": name})));
+                        ui.close();
+                    }
+                }
+            });
             ui.separator();
             ui.weak("Finished");
             if let Some(t) = super::cell(ui, cells, "stack:total".into(), &super::len_text(b.thickness(), mm), 70.0) {
@@ -561,18 +587,6 @@ impl Shell {
                 }
             });
         });
-        // Altium's two tabs: the stack itself, and impedance profiles solved from it.
-        let tab = egui::Id::unique("layer_stack_tab");
-        let mut impedance: bool = ui.data(|d| d.get_temp(tab)).unwrap_or(false);
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut impedance, false, "Stackup");
-            ui.selectable_value(&mut impedance, true, "Impedance");
-        });
-        ui.data_mut(|d| d.insert_temp(tab, impedance));
-        ui.separator();
-        if impedance {
-            return self.pn_impedance(ui, bi);
-        }
         for (c, p) in ops {
             self.engine(c, p);
         }
@@ -594,6 +608,9 @@ impl Shell {
             if ui.button("Apply").on_hover_text("Select the matches (Ctrl+Enter)").clicked() {
                 apply = true;
             }
+            if let Some(n) = crate::shell::net_pick::button(ui, "pn_filter_net") {
+                crate::shell::net_pick::add_in_net(&mut self.pn.query, &n);
+            }
             if ui.button("Clear").clicked() {
                 self.pn.query.clear();
                 self.pn.query_out = None;
@@ -611,9 +628,6 @@ impl Shell {
         });
         if apply {
             self.pn.query_out = Some(self.session.run("pcb.select.query", json!({"board": bi, "query": self.pn.query})).map_err(|e| e.to_string()));
-            if let Some(n) = crate::shell::net_pick::button(ui, "pn_filter_net") {
-                crate::shell::net_pick::add_in_net(&mut self.pn.query, &n);
-            }
             if let (Some(Ok(_)), Some(b)) = (&self.pn.query_out, self.session.project.boards.get(bi)) {
                 let mut r: Option<GRect> = None;
                 for s in &self.session.selection {
@@ -876,8 +890,6 @@ mod tests {
         let looks = super::layer_looks(&layers, top, &show);
         assert_eq!(get(&looks, bottom), (colour(bottom), false));
         assert!(get(&looks, MultiLayer).1 && get(&looks, Copper(0)).1 && !get(&looks, TopOverlay).1);
-    }
-}
         // Gray scale and monochrome keep the other layers, in grey.
         show.single_style = super::super::SingleStyle::GrayScale;
         let (c, on) = get(&super::layer_looks(&layers, top, &show), TopOverlay);
@@ -918,3 +930,5 @@ mod tests {
         s.show.kinds[crate::view::object_kind(&b.items[0].kind)] = false;
         assert_eq!(crate::view::OBJECT_KINDS[crate::view::object_kind(&b.items[0].kind)], "Fills");
         assert!(s.board_view(&b).items.is_empty());
+    }
+}

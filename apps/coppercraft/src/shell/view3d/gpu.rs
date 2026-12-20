@@ -1,6 +1,7 @@
-//! The 3D view on the GPU: the board's meshes go up once per board change, and each new camera
-//! only rewrites a small uniform and draws them again into a texture egui shows. The lighting
-//! matches the CPU rasterizer (cf_3d::png) used for headless pictures and MCP screenshots.
+//! The 3D view on the GPU: the board's meshes go up once per board change, all of them in one
+//! vertex buffer and one draw call. A new camera only rewrites a small uniform, and a new
+//! selection only a small buffer of lit parts. The lighting matches the CPU rasterizer
+//! (cf_3d::png) used for headless pictures and MCP screenshots.
 
 use cf_3d::{Board3d, Camera};
 use eframe::egui_wgpu::RenderState;
@@ -9,18 +10,27 @@ use eframe::wgpu::{self, util::DeviceExt};
 const SAMPLES: u32 = 4;
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// Position, normal, colour: nine f32 per vertex.
-const STRIDE: u64 = 36;
+/// Position, normal, colour and part (its component index plus one, 0 for the board): ten f32
+/// per vertex.
+const STRIDE: u64 = 40;
+const FLOATS: usize = 10;
 
 const SHADER: &str = r"
 struct U { vp: mat4x4<f32>, view: vec4<f32>, key: vec4<f32>, half: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
+// One word per part: non-zero when it is selected.
+@group(0) @binding(1) var<storage, read> lit: array<u32>;
 struct V { @builtin(position) pos: vec4<f32>, @location(0) n: vec3<f32>, @location(1) c: vec3<f32> };
-@vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec3<f32>) -> V {
+@vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec3<f32>, @location(3) part: f32) -> V {
     var o: V;
     o.pos = u.vp * vec4<f32>(p, 1.0);
     o.n = n;
     o.c = c;
+    // Selected parts in the selection colour, as cf_3d::highlighted mixes it.
+    let k = u32(part + 0.5);
+    if (k > 0u && k < arrayLength(&lit) && lit[k] != 0u) {
+        o.c = c * 0.45 + vec3<f32>(120.0, 200.0, 255.0) / 255.0 * 0.55;
+    }
     return o;
 }
 fn lin(x: vec3<f32>) -> vec3<f32> {
@@ -43,12 +53,16 @@ pub(super) struct Gpu {
     rs: RenderState,
     pipeline: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
+    layout: wgpu::BindGroupLayout,
     bind: wgpu::BindGroup,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
-    /// The edit count of the board the buffers hold.
-    scene: u64,
+    /// One word per part, non-zero when selected, and the selection it holds.
+    lit: wgpu::Buffer,
+    shown: Vec<usize>,
+    /// The build the buffers hold.
+    pub(super) scene: u64,
     target: Option<Target>,
 }
 
@@ -66,15 +80,23 @@ impl Gpu {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("board-3d"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("board-3d"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
-                count: None,
-            }],
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+            ],
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("board-3d"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3];
+        let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("board-3d"),
             layout: Some(&pl),
@@ -104,16 +126,34 @@ impl Gpu {
             cache: None,
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor { label: Some("board-3d"), size: 112, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("board-3d"), layout: &layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }] });
         let (vertices, indices, count) = upload(device, b3);
-        Gpu { rs: rs.clone(), pipeline, uniform, bind, vertices, indices, count, scene: edits, target: None }
+        let (lit, bind) = lit_buffer(device, &layout, &uniform, b3);
+        Gpu { rs: rs.clone(), pipeline, uniform, layout, bind, vertices, indices, count, lit, shown: vec![], scene: edits, target: None }
     }
 
     /// Puts a rebuilt board on the GPU; the same board costs nothing.
     pub(super) fn set_scene(&mut self, b3: &Board3d, edits: u64) {
         if self.scene != edits {
-            (self.vertices, self.indices, self.count) = upload(&self.rs.device, b3);
+            let device = &self.rs.device;
+            (self.vertices, self.indices, self.count) = upload(device, b3);
+            (self.lit, self.bind) = lit_buffer(device, &self.layout, &self.uniform, b3);
+            self.shown.clear();
             self.scene = edits;
+        }
+    }
+
+    /// Lights the parts in `sel` (component indices) in the selection colour: a few bytes.
+    pub(super) fn set_lit(&mut self, sel: &[usize]) {
+        if self.shown != sel {
+            let words = (self.lit.size() / 4) as usize;
+            let mut flags = vec![0u32; words];
+            for &i in sel {
+                if let Some(w) = flags.get_mut(i + 1) {
+                    *w = 1;
+                }
+            }
+            self.rs.queue.write_buffer(&self.lit, 0, bytemuck::cast_slice(&flags));
+            self.shown = sel.to_vec();
         }
     }
 
@@ -197,34 +237,47 @@ impl Drop for Gpu {
     }
 }
 
-/// Every piece in one vertex and one index buffer, its colour in each vertex.
+/// Every piece in one vertex and one index buffer, its colour and part in each vertex.
 fn upload(device: &wgpu::Device, b3: &Board3d) -> (wgpu::Buffer, wgpu::Buffer, u32) {
-    let (mut v, mut ix) = (Vec::<u8>::new(), Vec::<u8>::new());
+    let verts: usize = b3.pieces.iter().map(|p| p.mesh.positions.len()).sum();
+    let tris: usize = b3.pieces.iter().map(|p| p.mesh.triangles.len()).sum();
+    let (mut v, mut ix) = (Vec::<f32>::with_capacity(verts * FLOATS), Vec::<u32>::with_capacity(tris * 3));
     let mut base = 0u32;
-    let mut count = 0u32;
     for p in &b3.pieces {
         let c = p.color.f();
+        let part = match p.what {
+            cf_3d::What::Body(i) => (i + 1) as f32,
+            cf_3d::What::Board(_) => 0.0,
+        };
+        let normals = &p.mesh.normals;
         for (i, q) in p.mesh.positions.iter().enumerate() {
-            let n = p.mesh.normals.get(i).copied().unwrap_or(cf_3d::Vec3::Z);
-            for x in [q.x, q.y, q.z, n.x, n.y, n.z, c[0], c[1], c[2]] {
-                v.extend_from_slice(&(x as f32).to_le_bytes());
-            }
+            let n = normals.get(i).copied().unwrap_or(cf_3d::Vec3::Z);
+            v.extend_from_slice(&[q.x as f32, q.y as f32, q.z as f32, n.x as f32, n.y as f32, n.z as f32, c[0] as f32, c[1] as f32, c[2] as f32, part]);
         }
-        for t in &p.mesh.triangles {
-            for k in t {
-                ix.extend_from_slice(&(base + *k).to_le_bytes());
-            }
-            count += 3;
-        }
+        ix.extend(p.mesh.triangles.iter().flatten().map(|k| base + k));
         base += p.mesh.positions.len() as u32;
     }
+    let count = ix.len() as u32;
     // wgpu refuses empty buffers.
     if count == 0 {
-        v.resize(STRIDE as usize, 0);
-        ix.resize(12, 0);
+        v.resize(FLOATS, 0.0);
+        ix.resize(3, 0);
     }
     let buf = |label, contents: &[u8], usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage });
-    (buf("board-3d vertices", &v, wgpu::BufferUsages::VERTEX), buf("board-3d indices", &ix, wgpu::BufferUsages::INDEX), count)
+    (buf("board-3d vertices", bytemuck::cast_slice(&v), wgpu::BufferUsages::VERTEX), buf("board-3d indices", bytemuck::cast_slice(&ix), wgpu::BufferUsages::INDEX), count)
+}
+
+/// The buffer of lit parts, one word per part plus one for the board, all clear, and the bind
+/// group that holds it with the camera.
+fn lit_buffer(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, uniform: &wgpu::Buffer, b3: &Board3d) -> (wgpu::Buffer, wgpu::BindGroup) {
+    let words = b3.bodies.len() + 1;
+    let lit = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("board-3d lit"), contents: bytemuck::cast_slice(&vec![0u32; words]), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST });
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("board-3d"),
+        layout,
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: lit.as_entire_binding() }],
+    });
+    (lit, bind)
 }
 
 /// The camera and its lights, as the shader's uniform block.

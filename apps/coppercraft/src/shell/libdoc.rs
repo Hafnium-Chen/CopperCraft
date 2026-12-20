@@ -286,7 +286,7 @@ impl Shell {
         }
         let Some((fp, placed)) = state(|s| s.prompt.clone()) else { return };
         let mut choice = None;
-        egui::Window::new("Update From Library").collapsible(false).resizable(false).default_pos(canvas.center() - vec2(170.0, 60.0)).show(ui.ctx(), |ui| {
+        super::dialog::window(ui.ctx(), "Update From Library", super::dialog::Size::Small).show(ui.ctx(), |ui| {
             ui.label(format!("{} component{} on the board use{} footprint {fp}:", placed.len(), if placed.len() == 1 { "" } else { "s" }, if placed.len() == 1 { "s" } else { "" }));
             ui.strong(placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", "));
             ui.label("Bring them up to date with the saved footprint? Their pads keep their nets.");

@@ -170,10 +170,10 @@ impl Shell {
         };
         let mut open = true;
         let mut go: Option<(&str, usize)> = None;
-        egui::Window::new("Undo History").open(&mut open).default_pos(egui::pos2(ctx.content_rect().right() - 620.0, 90.0)).frame(egui::Frame::window(&ctx.global_style()).fill(ctx.global_style().visuals.panel_fill)).default_width(280.0).resizable(true).fade_in(false).show(ctx, |ui| {
+        super::dialog::window(ctx, "Undo History", super::dialog::Size::Medium).open(&mut open).frame(egui::Frame::window(&ctx.global_style()).fill(ctx.global_style().visuals.panel_fill)).fade_in(false).show(ctx, |ui| {
             ui.weak("Click a step to go back to just after it. Ctrl+Z undoes one, Ctrl+Y redoes one.");
             ui.separator();
-            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height((ui.available_height() - 40.0).max(80.0)).auto_shrink([false, false]).show(ui, |ui| {
                 if ui.selectable_label(undo.is_empty(), "Opened").on_hover_text("Undo everything").clicked() && !undo.is_empty() {
                     go = Some(("edit.undo", undo.len()));
                 }

@@ -77,8 +77,10 @@ pub struct PairRules {
     pub gap: Coord,
     /// The most the two lengths may differ (MatchedLengths); `None` when no rule applies.
     pub tolerance: Option<Coord>,
-    /// The impedance target (ohms) when the width and gap come from the rule's impedance profile.
+    /// The impedance target (ohms) of the profile the DiffPairsRouting rule names.
     pub target: Option<f64>,
+    /// Whether that profile solved on this layer (else the width and gap are the rule's own).
+    pub solved: bool,
 }
 
 fn round10(c: Coord) -> Coord {
@@ -97,7 +99,7 @@ fn rules_with(w: &World, board: &Board, pair: &Pair, l: usize) -> PairRules {
     let inn = w.info(board, ObjectKind::Track, Some(pair.neg), Some(l), None);
     let q = InPair { info: &ip, pair: &pair.name };
     let lname: String = ip.layer().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    let (mut width, mut gap, mut target) = (None, None, None);
+    let (mut width, mut gap, mut target, mut solved) = (None, None, None, false);
     if let Some(r) = applicable(&w.rules, &RuleKind::DiffPairsRouting, &q, None)
         && let RuleValues::DiffPairsRouting(d) = r.values()
     {
@@ -105,22 +107,25 @@ fn rules_with(w: &World, board: &Board, pair: &Pair, l: usize) -> PairRules {
         gap = d.gaps.preferred_gap.or(d.gaps.min_gap).map(|x| x.0);
         // A rule that names an impedance profile routes at the width and gap the profile solves
         // to on this layer; an unknown or unsolvable profile falls back to the rule's own values.
-        if let Some(name) = r.get("IMPEDANCEPROFILE")
-            && let Some(&layer) = w.layers.get(l)
-            && let Some((pw, pg)) = cf_model::impedance::resolve(&board.stack, &board.impedance, name, layer)
-        {
-            width = Some(pw);
-            gap = pg.or(gap);
+        if let Some(name) = r.get("IMPEDANCEPROFILE") {
             target = board.impedance.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| p.target);
+            if let Some(&layer) = w.layers.get(l)
+                && let Some((pw, pg)) = cf_model::impedance::resolve(&board.stack, &board.impedance, name, layer)
+            {
+                (width, gap, solved) = (Some(pw), pg.or(gap), true);
+            }
         }
     }
     let width = round10(width.or_else(|| w.preferred_width(&ip)).unwrap_or(mm(0.25)));
     let gap = round10(gap.unwrap_or(0)).max(w.clearance(&ip, &inn));
-    let tolerance = applicable(&w.rules, &RuleKind::MatchedLengths, &q, None).and_then(|r| match r.values() {
+    // A "within each pair" MatchedLengths rule is the pair's skew limit; else the group rule's.
+    let ml = cf_model::rules::of_kind(&w.rules, &RuleKind::MatchedLengths);
+    let rule = ml.iter().find(|r| cf_drc::within_pair(r) && r.applies(&q, None)).or_else(|| ml.iter().find(|r| r.applies(&q, None)));
+    let tolerance = rule.and_then(|r| match r.values() {
         RuleValues::MatchedLengths(m) => m.tolerance.map(|t| t.0),
         _ => None,
     });
-    PairRules { width, gap, tolerance, target }
+    PairRules { width, gap, tolerance, target, solved }
 }
 
 /// The width and gap ranges DiffPairsRouting allows on layer position `l`: (min, max) each,
@@ -140,6 +145,17 @@ pub(crate) fn limits(w: &World, board: &Board, pair: &Pair, l: usize) -> ((Coord
         gr = (d.gaps.min_gap.map(|v| v.0).unwrap_or(gr.0).min(pr.gap), d.gaps.max_gap.map(|v| v.0).unwrap_or(gr.1).max(pr.gap));
     }
     (wr, gr)
+}
+
+/// The DiffPairsRouting rule's MaxUncoupledLength for the pair on copper layer `l`: how far the
+/// two may run wider than the gap (tuning bumps, fan-outs) before the pair counts as split.
+pub(crate) fn max_uncoupled(w: &World, board: &Board, pair: &Pair, l: usize) -> Option<Coord> {
+    let ip = w.info(board, ObjectKind::Track, Some(pair.pos), Some(l), None);
+    let q = InPair { info: &ip, pair: &pair.name };
+    match applicable(&w.rules, &RuleKind::DiffPairsRouting, &q, None).map(|r| r.values()) {
+        Some(RuleValues::DiffPairsRouting(d)) => d.gaps.max_uncoupled_length.map(|v| v.0),
+        _ => None,
+    }
 }
 
 /// Routed length of a net: its free tracks and arcs.
@@ -471,6 +487,17 @@ pub fn route_pair(board: &Board, pair: &Pair, a: &PairEnd, b: &PairEnd, opts: &P
         let f = Field::new(&ix, l, width, info, Some(n), &none, &other);
         for w in path.windows(2) {
             if let Some(k) = f.hits(w[0], w[1]).first() {
+                if matches!(k, Key::Wall(_)) {
+                    return Err(format!(
+                        "the {} and {} tracks would touch near ({:.3}, {:.3}) mm: {} and {} are too close for both tracks to leave their pads (move a part further away, or give through points)",
+                        net(pair.pos),
+                        net(pair.neg),
+                        w[0].x as f64 / 1e6,
+                        w[0].y as f64 / 1e6,
+                        a.pos.split('.').next().unwrap_or(""),
+                        b.pos.split('.').next().unwrap_or("")
+                    ));
+                }
                 return Err(format!(
                     "the {} track would come too close to {} near ({:.3}, {:.3}) mm (give the pair more room, a narrower width or gap, or through points)",
                     net(n),

@@ -165,9 +165,9 @@ impl CoppercraftTools {
                 };
                 let comps: Vec<String> = b.components.iter().map(|c| format!("{} at ({:.3}, {:.3}) mm{}", c.designator, mm(c.placement.at.x), mm(c.placement.at.y), if c.bottom() { " bottom" } else { "" })).collect();
                 if let Some(view) = a["view3d"].as_str() {
-                    // The 3D board: mask, finish, silk and a body per component, from any angle.
+                    // The 3D board: mask, finish, silk and a body per component (its STEP model where it has one), from any angle.
                     let s = size as usize;
-                    return match cf_3d::png(&cf_3d::build(b, &cf_3d::NoModels), view, s, s * 2 / 3) {
+                    return match cf_3d::png(&cf_3d::build(b, &cf_models::StepModels::new(p)), view, s, s * 2 / 3) {
                         Ok(png) => image_result(&png, "image/png", format!("Board {index} `{}` in 3D, view `{view}` (Z up from the top side). Components: {}", b.name, comps.join("; "))),
                         Err(e) => text_result(e, true),
                     };

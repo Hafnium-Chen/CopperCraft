@@ -3,7 +3,8 @@
 //!
 //! Each model is read once per process and kept by the hash of its content (a file on disk by
 //! its resolved path), so the 3D view, which rebuilds on every edit, does not read it again.
-//! A model that cannot be read is remembered too and the part keeps its generated body.
+//! A model that cannot be read is remembered too and the part keeps its generated body. A build
+//! asks for all its models first, and those not yet read are read in parallel.
 
 use cad_mesh::Mesh;
 use cf_3d::{ModelRef, Models};
@@ -86,18 +87,69 @@ fn cached(key: u64, read: impl FnOnce() -> Option<Mesh>) -> Option<Arc<Mesh>> {
     m
 }
 
-impl Models for StepModels<'_> {
-    fn mesh(&self, r: &ModelRef) -> Option<Arc<Mesh>> {
+/// A model's cache key and how to read it: the file of an embedded model is its bytes, of a
+/// path its resolved name.
+enum Source<'p> {
+    Bytes(&'p [u8]),
+    File(PathBuf),
+}
+
+impl StepModels<'_> {
+    fn source(&self, r: &ModelRef) -> Option<(u64, Source<'_>)> {
         match r {
             ModelRef::Embedded(id) => {
                 let m = self.project.models.iter().find(|m| m.id == *id).filter(|m| !m.step.is_empty())?;
-                cached(hash_of("embedded", &m.step), || mesh_of_step(&m.step))
+                Some((hash_of("embedded", &m.step), Source::Bytes(&m.step)))
             }
             ModelRef::Path(p) => {
                 let path = expand(p)?;
-                cached(hash_of("path", path.to_string_lossy().as_bytes()), || mesh_of_step(&std::fs::read(&path).ok()?))
+                Some((hash_of("path", path.to_string_lossy().as_bytes()), Source::File(path)))
             }
         }
+    }
+}
+
+fn read(s: &Source) -> Option<Mesh> {
+    match s {
+        Source::Bytes(b) => mesh_of_step(b),
+        Source::File(p) => mesh_of_step(&std::fs::read(p).ok()?),
+    }
+}
+
+impl Models for StepModels<'_> {
+    fn mesh(&self, r: &ModelRef) -> Option<Arc<Mesh>> {
+        let (key, src) = self.source(r)?;
+        cached(key, || read(&src))
+    }
+
+    /// Reads every model not yet cached, spread over the machine's cores.
+    fn prefetch(&self, models: &[ModelRef]) {
+        let mut todo: Vec<(u64, Source)> = vec![];
+        {
+            let Ok(have) = cache().lock() else { return };
+            for r in models {
+                if let Some((k, s)) = self.source(r)
+                    && !have.contains_key(&k)
+                    && !todo.iter().any(|(t, _)| *t == k)
+                {
+                    todo.push((k, s));
+                }
+            }
+        }
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(todo.len());
+        if threads < 2 {
+            return;
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|sc| {
+            for _ in 0..threads {
+                sc.spawn(|| {
+                    while let Some((k, s)) = todo.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        cached(*k, || read(s));
+                    }
+                });
+            }
+        });
     }
 }
 

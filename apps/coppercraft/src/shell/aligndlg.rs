@@ -33,11 +33,13 @@ pub struct AlignDlg {
     pub(super) nets: super::netdlg::NetDlg,
     /// Place > Via on two or more nets: the via waiting for its net (via_pick.rs).
     pub(super) via: Option<super::via_pick::ViaPick>,
+    /// Tools > Polygon Pours > Polygon Manager (pour_mgr.rs).
+    pub(super) pours: super::pour_mgr::PourMgr,
 }
 
 impl Default for AlignDlg {
     fn default() -> Self {
-        Self { win: None, h: Axis::Keep, v: Axis::Keep, designator: Some((0, 1)), comment: None, ok: false, nets: Default::default(), via: None }
+        Self { win: None, h: Axis::Keep, v: Axis::Keep, designator: Some((0, 1)), comment: None, ok: false, nets: Default::default(), via: None, pours: Default::default() }
     }
 }
 
@@ -59,6 +61,10 @@ impl Shell {
             "edit.align.move_all_components_origin_to_grid" => {
                 let Some(b) = board else { return false };
                 self.engine("edit.align.move_all_components_origin_to_grid", json!({"board": b, "grid": super::prefs::board_grid()}));
+            }
+            "pcb.designators.tidy" => {
+                let Some(b) = board else { return false };
+                self.engine("pcb.designators.tidy", json!({"board": b}));
             }
             "edit.align.align" | "pcb.tools.component_placement.align_components" => self.align.win = Some(Win::Align),
             "edit.align.position_component_text" => {
@@ -83,7 +89,7 @@ impl Shell {
         let (mut open, mut go) = (true, false);
         let a = &mut self.align;
         let title = if win == Win::Align { "Align Objects" } else { "Position Component Text" };
-        egui::Window::new(title).id(egui::Id::unique("align_dlg")).open(&mut open).collapsible(false).resizable(false).fade_in(false).show(ctx, |ui| {
+        super::dialog::window(ctx, title, super::dialog::Size::Medium).id(egui::Id::unique("align_dlg")).open(&mut open).fade_in(false).show(ctx, |ui| {
             match win {
                 Win::Align => {
                     ui.columns(2, |cols| {

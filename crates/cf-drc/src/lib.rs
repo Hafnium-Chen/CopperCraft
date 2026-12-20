@@ -15,7 +15,7 @@ mod select;
 pub mod world;
 
 pub use bodies::{BodyShape, body_clearance};
-pub use hispeed::{LengthGroup, Pair, diff_pairs, length_groups};
+pub use hispeed::{LengthGroup, Pair, diff_pairs, length_groups, within_pair};
 pub use routing::acute_angles;
 pub use rats::{Rat, ratsnest};
 pub use select::query;

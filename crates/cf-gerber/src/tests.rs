@@ -301,6 +301,10 @@ fn edge_cuts_and_drill() {
     let (head, body) = pth.split_once("\n%\n").unwrap();
     assert!(head.contains("\nG90\n") && !body.contains("G90") && body.starts_with("G05\n"), "{pth}");
     assert!(pth.contains("TF.FileFunction,Plated,1,2,PTH"), "{pth}");
+    // The header carries the local date it was written, not "date unknown".
+    let today = drill::local_stamp()[..10].to_string();
+    assert!(today.len() == 10 && today.as_bytes()[4] == b'-' && today.as_bytes()[7] == b'-', "{today}");
+    assert!(head.lines().nth(1).is_some_and(|l| l.starts_with(&format!("; DRILL file {{CopperCraft}} date {today}T"))), "{pth}");
     assert!(pth.contains("X25.0Y15.0") && pth.contains("X5.0Y15.0") && pth.trim_end().ends_with("M30"));
     assert!(!f["demo-NPTH.drl"].contains("\nX"));
 }
@@ -452,7 +456,10 @@ fn mechanical_layers_in_use_are_plotted_unless_left_out() {
     b.items.push(item(Kind::Text(Text { layer: Layer::Mechanical(1), at: pt(0, mm(2.0)), text: "25.00 MM".into(), height: mm(1.0), stroke: mm(0.1), angle: 0.0, mirror: false })));
     b.items.push(track(Layer::VSCORE, 3.0));
     b.items.push(track(Layer::OUTLINE_MARKS, 4.0));
-    // Altium's "Used On": every mechanical layer with something on it gets its own file.
+    b.items.push(track(Layer::COURTYARD, 5.0));
+    b.items.push(track(Layer::Mechanical(13), 6.0));
+    // Altium's "Used On": every mechanical layer with something on it gets its own file, but for
+    // the courtyards and the assembly drawing, which a fab does not build.
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
     let m1 = &f["demo-Mechanical_1.gbr"];
     assert!(m1.contains("%TF.FileFunction,Other,Mechanical 1*%"), "{m1}");
@@ -460,9 +467,10 @@ fn mechanical_layers_in_use_are_plotted_unless_left_out() {
     assert!(f.contains_key("demo-V_Score.gbr") && f["demo-job.gbrjob"].contains("demo-Mechanical_1.gbr"));
     // Mechanical 10 (outline marks) stays in the profile; unused layers get no file.
     assert!(!f.contains_key("demo-Mechanical_10.gbr") && !f.contains_key("demo-Mechanical_2.gbr"));
-    // A list plots only those layers.
-    let f: HashMap<_, _> = render(&b, &Options { mechanical: Some(vec![9]), ..Options::default() }).into_iter().collect();
-    assert!(!f.contains_key("demo-Mechanical_1.gbr") && f.contains_key("demo-V_Score.gbr"));
+    assert!(!f.contains_key("demo-Mechanical_15.gbr") && !f.contains_key("demo-Mechanical_13.gbr") && !f["demo-job.gbrjob"].contains("Mechanical_15"));
+    // A list plots only those layers, courtyards too when asked for.
+    let f: HashMap<_, _> = render(&b, &Options { mechanical: Some(vec![9, 15]), ..Options::default() }).into_iter().collect();
+    assert!(!f.contains_key("demo-Mechanical_1.gbr") && f.contains_key("demo-V_Score.gbr") && f.contains_key("demo-Mechanical_15.gbr"));
 }
 
 #[test]

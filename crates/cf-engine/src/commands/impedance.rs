@@ -69,7 +69,7 @@ pub(crate) fn report(stack: &pcb::LayerStack, p: &ImpedanceProfile) -> Value {
             Err(e) => serde_json::to_value(e).unwrap_or_default(),
         })
         .collect();
-    json!({"name": p.name, "differential": p.differential, "target": p.target, "gap": p.gap, "solder_mask": p.solder_mask, "layers": layers})
+    json!({"name": p.name, "differential": p.differential, "target": p.target, "gap": p.gap, "gap_ratio": p.gap_ratio, "solder_mask": p.solder_mask, "layers": layers})
 }
 
 cmd!(PCB_IMPEDANCE, "pcb.impedance", "Impedance Profiles", "List the board's impedance profiles, each solved on every signal layer: the track `width` (and `gap` for a differential pair) that hits the target, the impedance `z` that width really gives, the structure (microstrip on an outer layer, stripline between two planes), the reference layers and the dielectric height and Dk used. Widths follow the stack: change a dielectric and the numbers change. `profile` picks one. Lengths are in nm.", edits: false,
@@ -87,7 +87,7 @@ cmd!(PCB_IMPEDANCE, "pcb.impedance", "Impedance Profiles", "List the board's imp
         Ok(json!({"profiles": list}))
     });
 
-cmd!(PCB_IMPEDANCE_PROFILE, "pcb.impedance.profile", "Impedance Profile", "Make or change a named impedance profile, as on the Layer Stack Manager's Impedance tab. `target` is the impedance in ohms (50, \"90R\"); `differential` true makes it an edge-coupled pair whose target is the pair's differential impedance, solved with the gap equal to the width unless `gap` fixes it (\"0.15mm\", or null to solve it again). `solder_mask` true counts the stack's solder mask over outer-layer tracks (IPC-2251's coated microstrip correction); by default they are bare copper. Each signal layer uses its nearest copper layers above and below as references; `layer` with `top_ref` / `bottom_ref` (a layer name, number, or \"none\") changes that for one layer, and `off` true leaves the layer out. `rename` gives it a new name. Returns the profile solved on every layer, as pcb.impedance.", edits: true,
+cmd!(PCB_IMPEDANCE_PROFILE, "pcb.impedance.profile", "Impedance Profile", "Make or change a named impedance profile, as on the Layer Stack Manager's Impedance tab. `target` is the impedance in ohms (50, \"90R\"); `differential` true makes it an edge-coupled pair whose target is the pair's differential impedance, solved with a 0.15 mm gap unless `gap` fixes another (\"0.2mm\") or `gap_ratio` makes it a multiple of the solved width (2 for gap = 2 x width); null goes back to the 0.15 mm default. `solder_mask` true counts the stack's solder mask over outer-layer tracks (IPC-2251's coated microstrip correction); by default they are bare copper. Each signal layer uses its nearest copper layers above and below as references; `layer` with `top_ref` / `bottom_ref` (a layer name, number, or \"none\") changes that for one layer, and `off` true leaves the layer out. `rename` gives it a new name. Returns the profile solved on every layer, as pcb.impedance.", edits: true,
     example: json!({"board": 0, "name": "90R USB", "target": "90R", "differential": true}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -99,6 +99,7 @@ cmd!(PCB_IMPEDANCE_PROFILE, "pcb.impedance.profile", "Impedance Profile", "Make 
             differential: Option<bool>,
             solder_mask: Option<bool>,
             #[serde(default, deserialize_with = "some")] gap: Option<Option<Len>>,
+            #[serde(default, deserialize_with = "some_f")] gap_ratio: Option<Option<f64>>,
             layer: Option<LayerArg>,
             top_ref: Option<LayerArg>,
             bottom_ref: Option<LayerArg>,
@@ -107,6 +108,9 @@ cmd!(PCB_IMPEDANCE_PROFILE, "pcb.impedance.profile", "Impedance Profile", "Make 
         }
         fn some<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<Len>>, D::Error> {
             Option::<Len>::deserialize(d).map(Some)
+        }
+        fn some_f<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<f64>>, D::Error> {
+            Option::<f64>::deserialize(d).map(Some)
         }
         let a: A = params("pcb.impedance.profile", v)?;
         let name = a.name.trim().to_string();
@@ -136,13 +140,25 @@ cmd!(PCB_IMPEDANCE_PROFILE, "pcb.impedance.profile", "Impedance Profile", "Make 
         if let Some(m) = a.solder_mask {
             p.solder_mask = m;
         }
+        if matches!((&a.gap, &a.gap_ratio), (Some(Some(_)), Some(Some(_)))) {
+            return Err(Error::Refused("give either `gap` or `gap_ratio`, not both".into()));
+        }
+        // A fixed gap and a ratio replace each other; null on either goes back to the default.
         if let Some(g) = a.gap {
             if g.is_some_and(|g| g.0 <= 0) {
-                return Err(Error::Refused("gap must be more than 0 (or null to solve it)".into()));
+                return Err(Error::Refused("gap must be more than 0 (or null for the 0.15 mm default)".into()));
             }
             p.gap = g.map(|g| g.0);
+            p.gap_ratio = None;
         }
-        if p.gap.is_some() && !p.differential {
+        if let Some(r) = a.gap_ratio {
+            if r.is_some_and(|r| !(r > 0.0 && r <= 20.0)) {
+                return Err(Error::Refused("gap_ratio is the gap over the width, more than 0 and at most 20 (2 for gap = 2 x width)".into()));
+            }
+            p.gap_ratio = r;
+            p.gap = None;
+        }
+        if (p.gap.is_some() || p.gap_ratio.is_some()) && !p.differential {
             return Err(Error::Refused("only a differential profile has a gap: add \"differential\": true".into()));
         }
         if let Some(r) = a.rename {
@@ -234,6 +250,14 @@ mod tests {
         assert_eq!(d["layers"][0]["gap"], 200_000);
         assert!((d["layers"][0]["z"].as_f64().unwrap() - 90.0).abs() < 0.5, "{d}");
         assert!(s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "gap": "0.2mm"})).unwrap_err().to_string().contains("differential"));
+        // A ratio replaces the fixed gap; null goes back to the 0.15 mm default.
+        let d = s.run("pcb.impedance.profile", json!({"board": 0, "name": "90R USB", "gap_ratio": 1.0})).unwrap();
+        assert_eq!(d["layers"][0]["gap"], d["layers"][0]["width"], "{d}");
+        assert_eq!((d["gap"].clone(), d["gap_ratio"].clone()), (json!(null), json!(1.0)), "{d}");
+        let d = s.run("pcb.impedance.profile", json!({"board": 0, "name": "90R USB", "gap_ratio": null})).unwrap();
+        assert_eq!(d["layers"][0]["gap"], 150_000, "{d}");
+        assert!(s.run("pcb.impedance.profile", json!({"board": 0, "name": "90R USB", "gap": "0.2mm", "gap_ratio": 2})).unwrap_err().to_string().contains("either"));
+        assert!(s.run("pcb.impedance.profile", json!({"board": 0, "name": "90R USB", "gap_ratio": 0})).is_err());
 
         // Bottom layer referenced to nothing cannot be solved, and says so; "off" drops it.
         let r = s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "layer": "bottom", "top_ref": "none"})).unwrap();

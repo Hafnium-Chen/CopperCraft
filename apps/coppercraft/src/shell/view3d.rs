@@ -19,6 +19,10 @@ struct Board {
     cam: Option<Camera>,
     /// The scene and the edit count it was built at.
     built: Option<(u64, Arc<Board3d>)>,
+    /// Counts the builds, so a scene built again draws again.
+    rev: u64,
+    /// The bodies of the last build: an edit builds only the parts it changed.
+    cache: cf_3d::BodyCache,
     /// The scene as drawn, with the selection lit, and the edits and selection it shows.
     shown: Option<(u64, Arc<Board3d>)>,
     tex: Option<TextureHandle>,
@@ -76,6 +80,13 @@ impl Shell {
         if s.rs.is_none() && std::env::var_os("COPPERCRAFT_3D_CPU").is_none() {
             s.rs = gpu::render_state(frame);
         }
+        // COPPERCRAFT_FPS with COPPERCRAFT_3D_TIMING: time the 3D view instead of the 2D board.
+        if timing() && self.dev.fps.is_some() && self.dev.frame >= 3
+            && let Some(b) = self.v3_board()
+            && s.timed == 0
+        {
+            s.on.entry(b).or_default();
+        }
     }
 
     /// The 3D view's commands; false when `command` is not one of them.
@@ -116,29 +127,46 @@ impl Shell {
     pub(super) fn v3_canvas(&mut self, ui: &mut Ui) -> bool {
         let Some(bi) = self.v3_board() else { return false };
         let mut s = st();
-        let Some(v) = s.on.get_mut(&bi) else { return false };
+        if !s.on.contains_key(&bi) {
+            return false;
+        }
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.cursor_mils = None;
+        let timing = timing();
+        // Timing runs: rebuild every 30th frame as an edit would, and select another part and
+        // pick at the centre every 10th, as a click does.
+        let (rebuild, reselect) = (timing && s.timed % 30 == 29, timing && s.timed % 10 == 9);
+        let fake_sel = s.timed / 10;
+        // Every other timed rebuild starts from an empty cache, as every build did before it.
+        let cold = rebuild && (s.timed / 30) % 2 == 0;
+        let Some(v) = s.on.get_mut(&bi) else { return false };
         let edits = self.session.edits;
-        if v.built.as_ref().is_none_or(|(e, _)| *e != edits) {
+        if rebuild || v.built.as_ref().is_none_or(|(e, _)| *e != edits) {
             let Some(board) = self.session.project.boards.get(bi) else { return false };
+            if cold {
+                v.cache = cf_3d::BodyCache::default();
+            }
+            let t = std::time::Instant::now();
             // Parts with a STEP model (embedded or a library path) show it; the rest get generated bodies.
-            v.built = Some((edits, Arc::new(cf_3d::build(board, &cf_models::StepModels::new(&self.session.project)))));
+            v.built = Some((edits, Arc::new(cf_3d::build_cached(board, &cf_models::StepModels::new(&self.session.project), &mut v.cache))));
+            v.rev += 1;
+            if timing {
+                eprintln!("3d-timing build{} {:.2} ms", if cold { " (all parts)" } else if rebuild { " (cached parts)" } else { "" }, t.elapsed().as_secs_f64() * 1000.0);
+            }
         }
-        let Some((_, built)) = v.built.clone() else { return false };
-        // The selected parts lit, keyed by the edit count and the selection.
+        let Some((_, b3)) = v.built.clone() else { return false };
+        // The selected parts lit, keyed by the build and the selection.
         let comps = &self.session.project.boards[bi].components;
-        let lit: Vec<usize> = comps.iter().enumerate().filter(|(_, c)| self.session.selection.contains(&Sel::Board { board: bi, id: c.id.0 })).map(|(i, _)| i).collect();
+        let mut lit: Vec<usize> = comps.iter().enumerate().filter(|(_, c)| self.session.selection.contains(&Sel::Board { board: bi, id: c.id.0 })).map(|(i, _)| i).collect();
+        if timing && !comps.is_empty() {
+            lit = vec![fake_sel % comps.len()];
+        }
         let scene = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (edits, &lit).hash(&mut h);
+            (v.rev, &lit).hash(&mut h);
             h.finish()
         };
-        if v.shown.as_ref().is_none_or(|(k, _)| *k != scene) {
-            v.shown = Some((scene, if lit.is_empty() { built.clone() } else { Arc::new(cf_3d::highlighted(&built, &lit)) }));
-        }
-        let Some((_, b3)) = v.shown.clone() else { return false };
         // Fit to the part of the canvas no panel covers, centred there.
         let free = super::docking::uncovered().map(|f| f.intersect(rect)).filter(|f| f.width() > 80.0 && f.height() > 80.0).unwrap_or(rect);
         set_aspect(free.width() / free.height().max(1.0));
@@ -196,6 +224,12 @@ impl Shell {
             }
             select = Some(sel);
         }
+        if reselect {
+            let t = std::time::Instant::now();
+            let (o, d) = cam.ray(f64::from(rect.width() / 2.0), f64::from(rect.height() / 2.0), f64::from(rect.width()), h);
+            let hit = cf_3d::pick(&b3, o, d);
+            eprintln!("3d-timing pick {:.2} ms ({})", t.elapsed().as_secs_f64() * 1000.0, if hit.is_some() { "hit" } else { "miss" });
+        }
         if let Some(hover) = resp.hover_pos() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
@@ -204,7 +238,6 @@ impl Shell {
             }
         }
         // COPPERCRAFT_3D_TIMING: turn the board a little every frame and log what drawing costs.
-        let timing = std::env::var_os("COPPERCRAFT_3D_TIMING").is_some();
         if timing {
             cam.orbit(6.0, 0.0);
             ui.ctx().request_repaint();
@@ -217,9 +250,19 @@ impl Shell {
         let Some(v) = s.on.get_mut(&bi) else { return false };
         let Some(cam) = v.cam.as_ref() else { return false };
         let path = if let Some(rs) = rs {
-            // On the GPU: the meshes go up once per board change, a new camera only redraws.
-            let g = v.gpu.get_or_insert_with(|| gpu::Gpu::new(&rs, &b3, scene));
-            g.set_scene(&b3, scene);
+            // On the GPU: the meshes go up once per build; a new camera or selection only redraws.
+            let t = std::time::Instant::now();
+            let fresh = v.gpu.as_ref().is_none_or(|g| g.scene != v.rev);
+            let g = v.gpu.get_or_insert_with(|| gpu::Gpu::new(&rs, &b3, v.rev));
+            g.set_scene(&b3, v.rev);
+            if timing && fresh {
+                eprintln!("3d-timing upload {:.2} ms", t.elapsed().as_secs_f64() * 1000.0);
+            }
+            let t = std::time::Instant::now();
+            g.set_lit(&lit);
+            if timing && reselect {
+                eprintln!("3d-timing highlight {:.3} ms", t.elapsed().as_secs_f64() * 1000.0);
+            }
             let (w, hh) = ((rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32);
             backdrop(&p, rect);
             // Drawn every frame: the texture is the GPU's own and a redraw costs microseconds.
@@ -232,7 +275,11 @@ impl Shell {
             let scale = if rough { 0.5 } else { ppp.min(2.0) };
             let (w, hh) = ((rect.width() * scale).round().max(1.0) as usize, (rect.height() * scale).round().max(1.0) as usize);
             if v.drawn.as_ref().is_none_or(|(k, r)| *k != key || (*r && !rough)) || v.tex.is_none() {
-                let canvas = cf_3d::render(&b3, cam, w, hh);
+                if v.shown.as_ref().is_none_or(|(k, _)| *k != scene) {
+                    v.shown = Some((scene, if lit.is_empty() { b3.clone() } else { Arc::new(cf_3d::highlighted(&b3, &lit)) }));
+                }
+                let Some((_, shown)) = &v.shown else { return false };
+                let canvas = cf_3d::render(shown, cam, w, hh);
                 let img = egui::ColorImage::from_rgba_unmultiplied([canvas.w, canvas.h], &canvas.rgba);
                 match v.tex.as_mut() {
                     Some(t) => t.set(img, TextureOptions::LINEAR),
@@ -277,6 +324,12 @@ fn backdrop(p: &egui::Painter, rect: Rect) {
     m.add_triangle(0, 1, 2);
     m.add_triangle(0, 2, 3);
     p.add(m);
+}
+
+/// COPPERCRAFT_3D_TIMING: log what each stage of the 3D view costs (with COPPERCRAFT_FPS, the
+/// FPS run times the 3D view of its board).
+fn timing() -> bool {
+    std::env::var_os("COPPERCRAFT_3D_TIMING").is_some()
 }
 
 static ASPECT: Mutex<f32> = Mutex::new(1.5);

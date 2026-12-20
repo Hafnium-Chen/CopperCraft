@@ -45,14 +45,14 @@ pub struct Prefs {
     pub cross_select: bool,
     /// A net highlighted with Ctrl+click lights up on the sheets and the board alike.
     pub cross_net: bool,
-}
-
-impl Default for Prefs {
     /// A command run from a shortcut shows a brief pill on the canvas with its title and keys.
     pub key_feedback: bool,
     /// Interactive Routing started on a differential pair asks once per session (Route as pair or
     /// Single track) and keeps the answer; off asks every time.
     pub pair_remember: bool,
+}
+
+impl Default for Prefs {
     fn default() -> Self {
         Self {
             units_mm: true,
@@ -71,13 +71,13 @@ impl Default for Prefs {
             layer_colors: BTreeMap::new(),
             cross_select: true,
             cross_net: true,
+            key_feedback: true,
+            pair_remember: true,
         }
     }
 }
 
 /// The default output folder, beside the project.
-            key_feedback: true,
-            pair_remember: true,
 pub const OUTPUTS: &str = "Project Outputs";
 
 /// How far the electrical grid reaches.
@@ -252,6 +252,8 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         layer_colors: v["layer_colors"].as_object().map(|m| m.iter().filter_map(|(k, c)| Some((k.clone(), u32::from_str_radix(c.as_str()?.trim_start_matches('#'), 16).ok()?))).collect()).unwrap_or_default(),
         cross_select: flag("cross_select", d.cross_select),
         cross_net: flag("cross_highlight_nets", d.cross_net),
+        key_feedback: flag("shortcut_feedback", d.key_feedback),
+        pair_remember: flag("remember_pair_route_choice", d.pair_remember),
     }
 }
 
@@ -262,10 +264,10 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "sheet_grid_nm": p.sheet_grid,
         "board_grid_nm": p.board_grid,
         "sheet_grid_visible": p.sheet_grid_visible,
-        "autosave_seconds": p.autosave_secs,
-        "keymap": p.keymap.id(),
         "electrical_grid": p.elec_grid,
         "electrical_grid_range_nm": p.elec_range,
+        "autosave_seconds": p.autosave_secs,
+        "keymap": p.keymap.id(),
         "theme": if p.dark { "dark" } else { "light" },
         "sheet_size": p.sheet_size,
         "sheet_orientation": if p.sheet_portrait { "portrait" } else { "landscape" },
@@ -274,6 +276,8 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "layer_colors": colors,
         "cross_select": p.cross_select,
         "cross_highlight_nets": p.cross_net,
+        "shortcut_feedback": p.key_feedback,
+        "remember_pair_route_choice": p.pair_remember,
     })
 }
 
@@ -283,12 +287,10 @@ fn save_to(f: &std::path::Path, p: &Prefs) -> Result<(), String> {
 
 /// Use `p` from now on and write it to app data.
 fn store(p: &Prefs) -> Result<(), String> {
-    if let Ok(mut g) = PREFS.write() {
-        key_feedback: flag("shortcut_feedback", d.key_feedback),
-        pair_remember: flag("remember_pair_route_choice", d.pair_remember),
-        *g = Some(p.clone());
     #[cfg(test)]
     TEST_PREFS.with(|t| *t.borrow_mut() = Some(p.clone()));
+    if let Ok(mut g) = PREFS.write() {
+        *g = Some(p.clone());
     }
     // Tests that dispatch commands (grid toggles and cycles) must not rewrite the real preferences.
     if cfg!(test) || std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("COPPERCRAFT_SHOT")) {
@@ -310,8 +312,6 @@ enum Page {
     Pcb,
     Colors,
 }
-        "shortcut_feedback": p.key_feedback,
-        "remember_pair_route_choice": p.pair_remember,
 
 impl Page {
     fn named(name: &str) -> Self {
@@ -415,8 +415,8 @@ impl Shell {
         let Some(mut p) = self.prefs_ui.draft.take() else { return };
         let t = solidcraft_theme::Tokens::get();
         let (mut ok, mut cancel, mut apply, mut open) = (false, false, false, true);
-        let size = egui::vec2(820.0, 540.0);
-        egui::Window::new("Preferences").open(&mut open).collapsible(false).resizable(false).fixed_size(size).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+        let size = super::dialog::Size::Large.of(ctx) - egui::vec2(24.0, 24.0);
+        super::dialog::window(ctx, "Preferences", super::dialog::Size::Large).open(&mut open).show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 // The category tree.
                 ui.allocate_ui_with_layout(egui::vec2(200.0, size.y - 50.0), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -570,6 +570,10 @@ impl Shell {
                     choose(ui, "prefs-board-grid", &mut p.board_grid, &BOARD_GRIDS);
                     ui.end_row();
                 });
+                ui.add_space(12.0);
+                title(ui, "Differential Pairs", "Interactive Routing (P,T) started on a net of a pair offers Route as pair (P,I) or Single track.");
+                ui.checkbox(&mut p.pair_remember, "Remember the choice until CopperCraft closes");
+                ui.label(RichText::new("Off asks every time a route starts on a pair.").color(t.form_dim).small());
             }
             Page::Keys => self.keys_page(ui, p),
             Page::Navigation => {
@@ -700,6 +704,7 @@ impl Shell {
         if let (Preset::User, Some(n)) = (p.keymap, user_note) {
             ui.label(RichText::new(n).color(t.form_dim).small());
         }
+        ui.checkbox(&mut p.key_feedback, "Show shortcut feedback").on_hover_text("A command run from the keyboard shows its name and keys at the bottom of the canvas for a moment, and a chord shows its keys as you type them");
         self.draft_map(p);
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -744,7 +749,6 @@ impl Shell {
             Context::Schematic => "Schematic",
             Context::Pcb => "PCB",
         };
-        ui.checkbox(&mut p.key_feedback, "Show shortcut feedback").on_hover_text("A command run from the keyboard shows its name and keys at the bottom of the canvas for a moment, and a chord shows its keys as you type them");
         rows.sort_by(|a, b| editor(a.ctx).cmp(editor(b.ctx)).then(a.title.cmp(&b.title)).then(a.keys.cmp(&b.keys)));
         let mut start: Option<Capture> = None;
         egui::ScrollArea::vertical().max_height(ui.available_height() - 8.0).auto_shrink([false, false]).show(ui, |ui| {
@@ -853,18 +857,20 @@ mod tests {
             sheet_grid: 1_270_000,
             board_grid: 127_000,
             sheet_grid_visible: true,
+            elec_grid: false,
+            elec_range: 1_524_000,
             autosave_secs: 300,
             keymap: Preset::KiCad,
             dark: false,
             sheet_size: "B",
-            elec_grid: false,
-            elec_range: 1_524_000,
             sheet_portrait: true,
             sheet_template: "Compact".into(),
             output_dir: "/tmp/fab".into(),
             layer_colors: BTreeMap::from([("Top Layer".to_string(), 0x12AB34), ("Mid-Layer 1".to_string(), 0xFFFFFF)]),
             cross_select: false,
             cross_net: false,
+            key_feedback: false,
+            pair_remember: false,
         };
         save_to(&f, &p).unwrap();
         let back = load_from(&f);
@@ -882,5 +888,3 @@ mod tests {
         assert!(from_json(&json!({"sheet_grid_visible": true})).sheet_grid_visible, "turning it on is remembered");
     }
 }
-            key_feedback: false,
-            pair_remember: false,

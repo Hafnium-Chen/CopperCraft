@@ -1,5 +1,5 @@
 //! Panels that come forward by themselves, from ui/panel_triggers.txt: Properties when a tool
-//! starts or something is selected, Messages when a check or output job reports errors. Each
+//! starts or changes, a part is picked to place, or something is selected, Messages when a check or output job reports errors. Each
 //! fires on the change, not every frame, so a tab the user picks afterwards stays picked.
 
 use super::Shell;
@@ -46,7 +46,8 @@ fn rules() -> Vec<(When, String)> {
 /// What the last frame saw, to fire on changes only.
 #[derive(Default)]
 pub struct Auto {
-    tool: bool,
+    /// The running tool's name, so switching straight from one tool to another fires too.
+    tool: Option<&'static str>,
     selected: bool,
     errors: usize,
 }
@@ -54,13 +55,13 @@ pub struct Auto {
 impl Shell {
     /// Once a frame: bring forward the panels whose trigger changed since the last frame.
     pub(super) fn auto_panels(&mut self) {
-        let tool = self.tool != Tool::Select || self.st.tool.is_some();
+        let tool = (self.tool != Tool::Select || self.st.tool.is_some()).then(|| self.mode_name().or_else(|| self.sch_tool_name()).unwrap_or(self.tool.name()));
         let selected = !self.session.selection.is_empty();
         let mut show = vec![];
         for (when, panel) in rules() {
             let fire = match &when {
-                When::Tool { except } => tool && !self.auto.tool && !except.iter().any(|e| e == self.tool.name()),
-                When::Select => selected && !self.auto.selected && !tool,
+                When::Tool { except } => tool.is_some_and(|t| self.auto.tool != Some(t) && !except.iter().any(|e| e == t)),
+                When::Select => selected && !self.auto.selected && tool.is_none(),
                 When::Errors { kinds } => self.messages.items.iter().filter(|m| m.sev == Sev::Error && kinds.contains(&m.kind)).count() > self.auto.errors,
             };
             if fire && !show.contains(&panel) {
@@ -96,11 +97,24 @@ mod tests {
         s.tool = Tool::Route { points: vec![], net: None, layer: 0 };
         assert_eq!(shown(&mut s), vec!["view.panel.properties".to_string()]);
         assert!(shown(&mut s).is_empty());
+        // Straight from routing to placing vias: Properties comes forward again for the via's fields.
+        s.tool = Tool::Via;
+        assert_eq!(shown(&mut s), vec!["view.panel.properties".to_string()]);
         // Place Part is left to P,P (Components).
         s.tool = Tool::Select;
         shown(&mut s);
         s.tool = Tool::PlacePart { part: "RES-0603".into(), rotation: 0.0 };
         assert!(shown(&mut s).is_empty());
+        s.tool = Tool::Select;
+        shown(&mut s);
+        // P,P on the board opens Components; picking a part there puts it in hand and brings
+        // Properties forward with its placement fields.
+        s.dispatch("pcb.place.component");
+        assert!(matches!(s.tool, Tool::PlacePart { .. }));
+        assert_eq!(shown(&mut s), vec!["view.panel.components".to_string()]);
+        let part = s.session.library.parts.first().expect("the standard library has parts").id.clone();
+        s.pn_place(part);
+        assert_eq!(shown(&mut s), vec!["view.panel.properties".to_string()]);
         s.tool = Tool::Select;
         shown(&mut s);
         // New DRC errors open Messages.

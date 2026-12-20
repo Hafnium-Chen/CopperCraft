@@ -164,7 +164,7 @@ impl Shell {
         };
         let (mut open, mut go) = (true, false);
         let d = &mut self.panel_dlg;
-        egui::Window::new(title).id(egui::Id::unique("panelize")).open(&mut open).collapsible(false).resizable(false).fade_in(false).show(ctx, |ui| {
+        super::dialog::window(ctx, title, super::dialog::Size::Medium).id(egui::Id::unique("panelize")).open(&mut open).fade_in(false).show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(250.0);

@@ -143,8 +143,8 @@ pub fn crowded(b: &Board) -> Vec<Value> {
     out
 }
 
-/// Move every silkscreen designator to the first clear spot beside its part: above, then right,
-/// below, left, a step further out each round. Returns what moved and what found no spot.
+/// Move every silkscreen designator to the nearest clear spot beside its part: above, right,
+/// below, left, the corners and along the sides, a step further out each round. Returns what moved and what found no spot.
 fn tidy(b: &mut Board, only: Option<&[String]>) -> (Vec<Value>, Vec<String>) {
     let ps = parts(b);
     let cu = copper(b);
@@ -171,11 +171,15 @@ fn tidy(b: &mut Board, only: Option<&[String]>) -> (Vec<Value>, Vec<String>) {
         let pl = c.placement.xf();
         let pcb::Kind::Text(t0) = &c.footprint.items[k].kind else { continue };
         let top = (t0.layer == Layer::TopOverlay) != pl.mirror;
-        // Read left to right on the board: world angle 0 (see pcb.text.move).
-        let mut t = t0.clone();
-        t.angle = (if pl.mirror { 180.0 + pl.rotation } else { -pl.rotation }).rem_euclid(360.0);
-        let tb = text_box(&pl, &t, &c.designator);
-        let (w, h) = (tb.width(), tb.height());
+        // Read left to right on the board: world angle 0 (see pcb.text.move); where that does not
+        // fit, world 90 (reading upwards, as a part's side is read).
+        let base = (if pl.mirror { 180.0 + pl.rotation } else { -pl.rotation }).rem_euclid(360.0);
+        let turned = |extra: f64| {
+            let mut t = t0.clone();
+            t.angle = (base + if pl.mirror { -extra } else { extra }).rem_euclid(360.0);
+            let tb = text_box(&pl, &t, &c.designator);
+            (t, tb)
+        };
         let cy = ps[ci].courtyard;
         let clear = |r: &Rect| {
             inside(&r.inflate(EDGE_GAP))
@@ -185,30 +189,39 @@ fn tidy(b: &mut Board, only: Option<&[String]>) -> (Vec<Value>, Vec<String>) {
                 && placed.iter().all(|(o, side)| *side != top || !overlaps(r, &o.inflate(GAP)))
                 && cu.iter().all(|(a, b, hw, t_, b_)| !(if top { *t_ } else { *b_ }) || !seg_hits(&r.inflate(hw + 50_000), *a, *b))
         };
+        let variants = [turned(0.0), turned(90.0)];
         let mut found = None;
-        'search: for step in 0..4 {
-            let g = GAP + step * 500_000;
+        // Nearest first: each step out tries the four sides' middles, then the corners, then
+        // sliding along each side, upright before turned.
+        'search: for step in 0..12 {
+            let g = GAP + step * 250_000;
             let (cx, cyy) = (cy.centre().x, cy.centre().y);
-            for target in [
-                Rect::new(pt(cx - w / 2, cy.max.y + g), pt(cx + w - w / 2, cy.max.y + g + h)),
-                Rect::new(pt(cy.max.x + g, cyy - h / 2), pt(cy.max.x + g + w, cyy + h - h / 2)),
-                Rect::new(pt(cx - w / 2, cy.min.y - g - h), pt(cx + w - w / 2, cy.min.y - g)),
-                Rect::new(pt(cy.min.x - g - w, cyy - h / 2), pt(cy.min.x - g, cyy + h - h / 2)),
-            ] {
-                if clear(&target) {
-                    found = Some(target);
+            for (vi, (_, tb)) in variants.iter().enumerate() {
+                let (w, h) = (tb.width(), tb.height());
+                let at = |x0: Coord, y0: Coord| Rect::new(pt(x0, y0), pt(x0 + w, y0 + h));
+                let (above, below, right, left) = (cy.max.y + g, cy.min.y - g - h, cy.max.x + g, cy.min.x - g - w);
+                let mut targets = vec![at(cx - w / 2, above), at(right, cyy - h / 2), at(cx - w / 2, below), at(left, cyy - h / 2), at(right, above), at(left, above), at(right, below), at(left, below)];
+                for n in 1..=4 {
+                    let dx = n * w / 4;
+                    let dy = n * h / 2;
+                    targets.extend([at(cx - w / 2 + dx, above), at(cx - w / 2 - dx, above), at(cx - w / 2 + dx, below), at(cx - w / 2 - dx, below)]);
+                    targets.extend([at(right, cyy - h / 2 + dy), at(right, cyy - h / 2 - dy), at(left, cyy - h / 2 + dy), at(left, cyy - h / 2 - dy)]);
+                }
+                if let Some(target) = targets.into_iter().find(|r| clear(r)) {
+                    found = Some((vi, target));
                     break 'search;
                 }
             }
         }
         let c = &mut b.components[ci];
-        let Some(target) = found else {
+        let Some((vi, target)) = found else {
             stuck.push(c.designator.clone());
             if let pcb::Kind::Text(t) = &c.footprint.items[k].kind {
                 placed.push((text_box(&pl, t, &c.designator), top));
             }
             continue;
         };
+        let (mut t, tb) = variants[vi].clone();
         let d = target.min - tb.min;
         t.at = pl.unapply(pl.apply(t.at) + d);
         placed.push((target, top));
@@ -218,7 +231,7 @@ fn tidy(b: &mut Board, only: Option<&[String]>) -> (Vec<Value>, Vec<String>) {
     (moved, stuck)
 }
 
-cmd!(PCB_DESIGNATORS_TIDY, "pcb.designators.tidy", "Tidy Designators", "Move each component's designator to the first clear spot beside its part (above, then right, below, left), reading left to right, off other parts' courtyards and pads, other designators and the board edge. `designators` limits it to some parts. Parts with no clear spot are listed and left where they are.", edits: true,
+cmd!(PCB_DESIGNATORS_TIDY, "pcb.designators.tidy", "Tidy Designators", "Move each component's designator to the nearest clear spot outside its courtyard (above, right, below, left, then the corners and along each side, up to 3 mm out), reading left to right, or reading upwards where only that fits; off other parts' courtyards and pads, routing, other designators and the board edge. `designators` limits it to some parts. Parts with no clear spot are listed and left where they are.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -284,6 +297,27 @@ mod tests {
         s.run("pcb.designators.tidy", json!({})).unwrap();
         let after = at(&s);
         assert!(after.min.y > y + 100_000 || after.max.y < y - 100_000, "{first:?} {after:?}");
+    }
+
+    /// A part boxed in on all four sides (as the passives round a QFN are): its designator goes
+    /// to a corner, along a side or turned, not left on a neighbour.
+    #[test]
+    fn a_boxed_in_part_still_gets_a_clear_designator() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        let at = [("R1", 10.0, 10.0), ("R2", 10.0, 11.5), ("R3", 10.0, 8.5), ("R4", 12.3, 10.0), ("R5", 7.7, 10.0)];
+        for (i, (d, _, _)) in at.iter().enumerate() {
+            s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{}mil", 600 + 400 * i), "2100mil"], "designator": d})).unwrap();
+        }
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        for (d, x, y) in at {
+            s.run("pcb.component.place", json!({"board": 0, "designator": d, "at": [format!("{x}mm"), format!("{y}mm")]})).unwrap();
+        }
+        let r = s.run("pcb.designators.tidy", json!({})).unwrap();
+        assert_eq!(r["no_room"], json!([]), "{r}");
+        assert_eq!(r["still_crowded"], json!([]), "{r}");
     }
 
     fn to_mm_str(v: i64) -> String {

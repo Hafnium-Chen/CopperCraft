@@ -208,7 +208,7 @@ fn drag_track(s: &mut Session, board: usize, id: u64, d: Point) -> Result<serde_
     Ok(json!({"moved": 1, "tracks_added": added}))
 }
 
-cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy keeping connections: track ends on moved pads, vias and tracks follow. One track alone slides square to itself, keeping its corners' angles. With `mode` \"shove\" (Push Obstacles) other nets' tracks and vias in the way are pushed aside, keeping the clearance rules; the drag is refused, naming it, when a pad, a part or the board edge is in the way.", edits: true,
+cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy keeping connections: track ends on moved pads, vias and tracks follow. One track alone slides square to itself, keeping its corners' angles. With `mode` \"shove\" (Push Obstacles) other nets' tracks and vias in the way are pushed aside ahead of the drag, keeping the clearance rules; the drag is refused, naming it, when a pad, a part or the board edge is in the way.", edits: true,
     example: json!({"dx": "0.5mm", "dy": 0}),
     run: |s, v| {
         let a: DragArgs = params("pcb.drag", v)?;
@@ -219,7 +219,7 @@ cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy ke
         let mut out = drag_board(s, &items, d)?;
         let mut pushed = 0;
         for (b, snap) in &before {
-            pushed += super::drag_push::push_changed(s, *b, snap)?;
+            pushed += super::drag_push::push_changed(s, *b, snap, d)?;
         }
         if !before.is_empty() {
             out["pushed"] = json!(pushed);

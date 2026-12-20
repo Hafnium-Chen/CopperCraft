@@ -238,7 +238,9 @@ mod tests {
             assert!(path.ends_with(".zip"), "{r}");
             (String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned(), path)
         };
-        assert!(zip(&mut s, "default", None).0.contains("Mechanical_15"), "the LED board's courtyards plot in the default job");
+        // Courtyards are off by default, as in Altium's fab outputs.
+        let (z, _) = zip(&mut s, "default", None);
+        assert!(z.contains("Edge_Cuts.gbr") && !z.contains("Mechanical_15"), "the default job plots the LED board's courtyards");
         for job in ["JLCPCB", "PCBWay"] {
             let (z, path) = zip(&mut s, job, Some(job));
             assert!(z.contains("Edge_Cuts.gbr") && !z.contains("Mechanical_"), "{job} zip has a mechanical layer");

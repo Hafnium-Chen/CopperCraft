@@ -39,11 +39,6 @@ pub fn draw_marks(p: &egui::Painter, xf: &view::Xf, marks: &[Point]) {
 impl Shell {
     /// Tools > Design Rule Check: every violation goes to Messages (click one to go there) and
     /// stays marked on the board until the next run.
-    /// The name of the open document of `board`, for a message the board's checks post.
-    fn board_doc(&self, board: usize) -> String {
-        self.docs.iter().find(|d| d.kind == DocKind::Pcb && d.index == board).map(|d| d.name.clone()).unwrap_or_default()
-    }
-
     pub(super) fn run_drc(&mut self, board: usize) {
         let from = self.messages.len();
         let Some(v) = self.engine("pcb.drc", json!({"board": board})) else { return };
@@ -78,6 +73,10 @@ impl Shell {
         let params = if self.session.path.is_some() { json!({"board": board}) } else { json!({"board": board, "path": std::env::temp_dir()}) };
         self.engine("pcb.drc.report", params);
     }
+
+    /// The name of the document that shows board `board`.
+    fn board_doc(&self, board: usize) -> String {
+        self.docs.iter().find(|d| d.kind == DocKind::Pcb && d.index == board).map(|d| d.name.clone()).unwrap_or_default()
     }
 
     /// Fix text from the engine with command ids turned into menu paths (or titles).
@@ -145,6 +144,7 @@ impl Shell {
         if list.is_empty() {
             self.messages.note(Sev::Info, Kind::Erc, "", "No electrical rule violations".into()).source = "Electrical Rules Check".into();
         }
+        // ERC covers the whole project, so its rows name no one document.
         self.messages.set_doc_from(from, "");
         self.er_open(&v);
     }

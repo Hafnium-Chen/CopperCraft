@@ -39,6 +39,8 @@ pub fn diff_pairs(board: &Board) -> Vec<Pair> {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LengthGroup {
     pub rule: String,
+    /// A "within each pair" rule's pair: its group is that pair's two nets.
+    pub pair: Option<String>,
     pub tolerance: Option<Coord>,
     /// Each net with its routed length (tracks and arcs).
     pub nets: Vec<(NetId, Coord)>,
@@ -52,7 +54,9 @@ impl LengthGroup {
 }
 
 /// Every enabled MatchedLengths rule with the routed nets it covers (a net counts under the
-/// first rule by priority that matches it, as in DRC).
+/// first rule by priority that matches it, as in DRC). A "within each pair" rule gives one group
+/// per pair; a net may be under one of those and one group rule at once, and both are checked.
+/// Group rules come first.
 pub fn length_groups(board: &Board) -> Vec<LengthGroup> {
     let rules: Vec<Rule> = effective_rules(board);
     if of_kind(&rules, &RuleKind::MatchedLengths).is_empty() {
@@ -60,16 +64,25 @@ pub fn length_groups(board: &Board) -> Vec<LengthGroup> {
     }
     let cx = Ctx::flatten(board, &rules);
     let pairs = diff_pairs(board);
-    cx.length_groups(board, &pairs)
+    let mut out = cx
+        .length_groups(board, &pairs)
         .into_iter()
-        .map(|(rule, list)| {
+        .map(|(rule, pair, list)| {
             let tolerance = match rule.values() {
                 RuleValues::MatchedLengths(m) => m.tolerance.map(|t| t.0),
                 _ => None,
             };
-            LengthGroup { rule: rule.name().to_string(), tolerance, nets: list.iter().map(|e| (e.0, e.1.round() as Coord)).collect() }
+            LengthGroup { rule: rule.name().to_string(), pair: pair.map(str::to_string), tolerance, nets: list.iter().map(|e| (e.0, e.1.round() as Coord)).collect() }
         })
-        .collect()
+        .collect::<Vec<_>>();
+    // Group rules first: a net's length target is its group's longest, not its partner's.
+    out.sort_by_key(|g| g.pair.is_some());
+    out
+}
+
+/// Whether a MatchedLengths rule checks each differential pair's two nets against each other.
+pub fn within_pair(rule: &Rule) -> bool {
+    matches!(rule.values(), RuleValues::MatchedLengths(m) if m.within_pair == Some(true))
 }
 
 /// What the rules see of a track in a pair: the track, plus the pair's name.
@@ -282,20 +295,31 @@ impl<'a> Ctx<'a> {
         self.out.extend(found);
     }
 
-    /// The routed nets under each MatchedLengths rule: (net, length, middle of its longest run, that run).
-    fn length_groups(&self, board: &Board, pairs: &[Pair]) -> Vec<(&'a Rule, Vec<(NetId, f64, Point, Id)>)> {
-        let mut groups: Vec<(&Rule, Vec<(NetId, f64, Point, Id)>)> = vec![];
+    /// The routed nets under each MatchedLengths rule: (net, length, middle of its longest run,
+    /// that run). A within-pair rule's groups are per pair (the second field names it).
+    #[allow(clippy::type_complexity)]
+    fn length_groups<'p>(&self, board: &Board, pairs: &'p [Pair]) -> Vec<(&'a Rule, Option<&'p str>, Vec<(NetId, f64, Point, Id)>)> {
+        let mut groups: Vec<(&Rule, Option<&str>, Vec<(NetId, f64, Point, Id)>)> = vec![];
+        let rules = of_kind(self.rules, &RuleKind::MatchedLengths);
         for n in 0..board.nets.len() {
             let net = NetId(n as u32);
             let rs = runs(board, net);
             let Some(longest) = rs.iter().max_by(|a, b| a.len.total_cmp(&b.len)) else { continue };
             let info = self.run_info(board, longest);
             let pair = pairs.iter().find(|p| p.pos == net || p.neg == net).map(|p| p.name.as_str());
-            let Some(rule) = applicable(self.rules, &RuleKind::MatchedLengths, &InPair { info: &info, pair }, None) else { continue };
+            let q = InPair { info: &info, pair };
             let entry = (net, rs.iter().map(|r| r.len).sum(), longest.mid(), longest.id);
-            match groups.iter_mut().find(|(r, _)| std::ptr::eq(*r, rule)) {
-                Some((_, list)) => list.push(entry),
-                None => groups.push((rule, vec![entry])),
+            // The best within-pair rule (for a net in a pair) and the best group rule, each.
+            for within in [true, false] {
+                let key = if within { pair } else { None };
+                if within && key.is_none() {
+                    continue;
+                }
+                let Some(&rule) = rules.iter().find(|r| within_pair(r) == within && r.applies(&q, None)) else { continue };
+                match groups.iter_mut().find(|(r, p, _)| std::ptr::eq(*r, rule) && *p == key) {
+                    Some((_, _, list)) => list.push(entry),
+                    None => groups.push((rule, key, vec![entry])),
+                }
             }
         }
         groups
@@ -303,7 +327,7 @@ impl<'a> Ctx<'a> {
 
     /// Nets under one MatchedLengths rule must be within its tolerance of the longest of them.
     fn matched_lengths(&mut self, board: &Board, pairs: &[Pair]) {
-        for (rule, list) in self.length_groups(board, pairs) {
+        for (rule, pair, list) in self.length_groups(board, pairs) {
             let RuleValues::MatchedLengths(m) = rule.values() else { continue };
             let Some(tol) = m.tolerance.map(|t| t.0 as f64) else { continue };
             let Some(&(top, top_len, _, _)) = list.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else { continue };
@@ -311,7 +335,8 @@ impl<'a> Ctx<'a> {
             let name = |n: NetId| board.net_name(n).unwrap_or("?").to_string();
             for &(net, len, at, id) in &list {
                 if top_len - len > tol + SLACK {
-                    let message = format!("{tag}: net {} is {} long, {} shorter than {} ({}); lengthen it to within the tolerance", name(net), mm3(len), mm3(top_len - len), name(top), mm3(top_len));
+                    let within = pair.map(|p| format!("pair {p}: ")).unwrap_or_default();
+                    let message = format!("{tag}: {within}net {} is {} long, {} shorter than {} ({}); lengthen it to within the tolerance", name(net), mm3(len), mm3(top_len - len), name(top), mm3(top_len));
                     self.out.push(Violation { kind: Kind::MatchedLength, message, at, items: vec![ItemRef::Item(id)] });
                 }
             }
@@ -374,7 +399,7 @@ mod tests {
     fn nets_under_a_matched_lengths_rule_stay_within_its_tolerance() {
         let mut r = Rule::new(RuleKind::MatchedLengths, "MatchedLengths", 1);
         r.set_scope1("InDifferentialPair('USB')");
-        r.set_values(&RuleValues::MatchedLengths(MatchedLengths { tolerance: Some(Length(mm(0.5))) }));
+        r.set_values(&RuleValues::MatchedLengths(MatchedLengths { tolerance: Some(Length(mm(0.5))), within_pair: None }));
         let mut b = board(r);
         track(&mut b, 0, pt(mm(5.0), mm(10.0)), pt(mm(25.0), mm(10.0)), mm(0.2));
         track(&mut b, 1, pt(mm(5.0), mm(11.0)), pt(mm(24.7), mm(11.0)), mm(0.2));
@@ -386,5 +411,35 @@ mod tests {
         let v: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::MatchedLength).collect();
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].message.contains("USB_N") && v[0].message.contains("1.000 mm shorter"), "{}", v[0].message);
+    }
+
+    #[test]
+    fn one_within_pair_rule_checks_every_pairs_skew_beside_a_group_rule() {
+        let ml = |name: &str, priority, tol: f64, within| {
+            let mut r = Rule::new(RuleKind::MatchedLengths, name, priority);
+            r.set_scope1("All");
+            r.set_values(&RuleValues::MatchedLengths(MatchedLengths { tolerance: Some(Length(mm(tol))), within_pair: Some(within) }));
+            r
+        };
+        let mut b = board(ml("Skew", 1, 0.1, true));
+        b.rules.push(ml("Bus", 2, 6.0, false));
+        b.nets = ["USB_P", "USB_N", "ETH_P", "ETH_N"].iter().map(|n| Net { name: n.to_string() }).collect();
+        // USB is 0.5 mm out within its pair; ETH is 0.05 mm out, inside the skew tolerance.
+        track(&mut b, 0, pt(mm(5.0), mm(2.0)), pt(mm(25.0), mm(2.0)), mm(0.2));
+        track(&mut b, 1, pt(mm(5.0), mm(3.0)), pt(mm(24.5), mm(3.0)), mm(0.2));
+        track(&mut b, 2, pt(mm(5.0), mm(8.0)), pt(mm(20.0), mm(8.0)), mm(0.2));
+        track(&mut b, 3, pt(mm(5.0), mm(9.0)), pt(mm(19.95), mm(9.0)), mm(0.2));
+        let v: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::MatchedLength).collect();
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].message.contains("pair USB: net USB_N") && v[0].message.contains("0.500 mm shorter"), "{}", v[0].message);
+        // The same nets also answer to the group rule: tighten it and ETH falls short of USB_P too.
+        b.rules[1] = ml("Bus", 2, 4.0, false);
+        let v: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::MatchedLength).map(|v| v.message).collect();
+        assert_eq!(v.len(), 3, "{v:?}");
+        assert!(v.iter().any(|m| m.contains("pair USB: net USB_N")), "{v:?}");
+        assert!(v.iter().filter(|m| !m.contains("pair ") && m.contains("than USB_P")).count() == 2, "{v:?}");
+        let groups = length_groups(&b);
+        assert_eq!(groups.iter().filter(|g| g.pair.is_some()).count(), 2, "one skew group per pair");
+        assert_eq!(groups.iter().filter(|g| g.pair.is_none()).map(|g| g.nets.len()).sum::<usize>(), 4);
     }
 }

@@ -38,17 +38,14 @@ impl Shell {
     pub(super) fn getting_started(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let style = ctx.global_style();
-        egui::Window::new("Getting Started")
+        super::dialog::window(ctx, "Getting Started", super::dialog::Size::Medium)
             .open(&mut open)
-            .default_pos(egui::pos2(ctx.content_rect().center().x - 330.0, 120.0))
-            .default_height(ctx.content_rect().height() - 200.0)
-            .default_width(660.0)
             .frame(egui::Frame::window(&style).fill(style.visuals.panel_fill))
             .fade_in(false)
             .show(ctx, |ui| {
                 ui.label("From an empty project to files a board house can make. Keys are pressed one after another, not together.");
                 ui.separator();
-                egui::ScrollArea::vertical().max_height(ctx.content_rect().height() - 240.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(ui.available_height()).show(ui, |ui| {
                     for (i, (title, command, editor, what)) in STEPS.iter().enumerate() {
                         ui.add_space(4.0);
                         ui.label(egui::RichText::new(format!("{}. {title}", i + 1)).strong());

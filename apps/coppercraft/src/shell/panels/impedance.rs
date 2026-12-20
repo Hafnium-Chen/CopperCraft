@@ -69,7 +69,7 @@ impl Shell {
             });
             if diff != p.differential {
                 // A single-ended profile has no gap.
-                ops.push(("pcb.impedance.profile", json!({"board": bi, "name": p.name, "differential": diff, "gap": null})));
+                ops.push(("pcb.impedance.profile", json!({"board": bi, "name": p.name, "differential": diff, "gap": null, "gap_ratio": null})));
             }
             ui.weak("Target");
             if let Some(t) = cell(ui, cells, format!("imp:{sel}:z"), &format!("{}", p.target), 50.0) {
@@ -82,10 +82,22 @@ impl Shell {
             }
             if p.differential {
                 ui.weak("Gap");
-                let now = p.gap.map_or("auto".into(), |g| len_text(g, mm));
-                if let Some(t) = cell(ui, cells, format!("imp:{sel}:gap"), &now, 70.0) {
+                // A length fixes the gap, "1.5w" makes it a multiple of the width, empty is the default.
+                let now = match (p.gap, p.gap_ratio) {
+                    (Some(g), _) => len_text(g, mm),
+                    (None, Some(r)) => format!("{r}w"),
+                    _ => "default".into(),
+                };
+                let edited = cell(ui, cells, format!("imp:{sel}:gap"), &now, 70.0);
+                ui.weak("(a length, 1.5w for a multiple of the width, or empty for 0.15 mm)");
+                if let Some(t) = edited {
                     let t = t.trim().to_string();
-                    ops.push(set("gap", if t.is_empty() || t.eq_ignore_ascii_case("auto") { Value::Null } else { len(t).into() }));
+                    let ratio = t.strip_suffix(['w', 'W']).and_then(|r| r.trim().parse::<f64>().ok());
+                    ops.push(match ratio {
+                        Some(r) => set("gap_ratio", r.into()),
+                        None if t.is_empty() || t.eq_ignore_ascii_case("default") || t.eq_ignore_ascii_case("auto") => set("gap", Value::Null),
+                        None => set("gap", len(t).into()),
+                    });
                 }
             }
         });

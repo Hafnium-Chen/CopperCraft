@@ -150,9 +150,14 @@ Edit
     Align Bottom                                edit.align.align_bottom
     Align Vertical Centers                      edit.align.align_vertical_centers
     Distribute Vertically                       edit.align.distribute_vertically
+    Increase Horizontal Spacing                 edit.align.increase_horizontal_spacing
+    Decrease Horizontal Spacing                 edit.align.decrease_horizontal_spacing
+    Increase Vertical Spacing                   edit.align.increase_vertical_spacing
+    Decrease Vertical Spacing                   edit.align.decrease_vertical_spacing
     Align To Grid                               edit.align.align_to_grid
     Move All Components Origin To Grid          edit.align.move_all_components_origin_to_grid
     Position Component Text...                  edit.align.position_component_text
+    Tidy Designators                            pcb.designators.tidy
     Align...                                    edit.align.align
   Origin
     Set                                         edit.origin.set
@@ -488,6 +493,8 @@ Route
     Fan Out Differential Pair                   pcb.route.fanout.fan_out_differential_pair
   Interactive Routing Settings...               pcb.route.interactive_routing_settings
   Cycle Conflict Mode                           pcb.route.cycle_conflict_mode
+  Smaller Corner Arc                            pcb.route.arc_smaller
+  Larger Corner Arc                             pcb.route.arc_larger
   Unroute
     All                                         pcb.route.unroute.all
     Net                                         pcb.route.unroute.net

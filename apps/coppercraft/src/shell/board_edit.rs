@@ -639,7 +639,7 @@ impl Shell {
         let (mut open, mut go) = (true, false);
         let n = self.session.selection.len();
         let s = &mut self.be;
-        egui::Window::new("Move Selection by X, Y").open(&mut open).collapsible(false).resizable(false).anchor(Align2::CENTER_TOP, [0.0, 120.0]).show(ctx, |ui| {
+        super::dialog::window(ctx, "Move Selection by X, Y", super::dialog::Size::Small).open(&mut open).show(ctx, |ui| {
             ui.weak(format!("{n} selected object{}; a bare number is in the current units", if n == 1 { "" } else { "s" }));
             egui::Grid::new("be_move_grid").num_columns(2).show(ui, |ui| {
                 ui.label("X offset");
@@ -702,16 +702,16 @@ impl Shell {
         }
         let (mut open, mut go, mut esc) = (true, false, false);
         let s = &mut self.be;
-        egui::Window::new("Jump to Component").open(&mut open).collapsible(false).resizable(false).anchor(Align2::CENTER_TOP, [0.0, 120.0]).show(ctx, |ui| {
+        super::dialog::window(ctx, "Jump to Component", super::dialog::Size::Small).open(&mut open).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Designator");
+                let r = ui.add(egui::TextEdit::singleline(&mut s.jump).desired_width(140.0).hint_text("U1"));
+                // Read Enter before asking for focus again: the request would hide that it was lost.
+                go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if !go {
                     r.request_focus();
                 }
                 esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                let r = ui.add(egui::TextEdit::singleline(&mut s.jump).desired_width(140.0).hint_text("U1"));
-                // Read Enter before asking for focus again: the request would hide that it was lost.
-                go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             });
             go |= ui.button("Jump").clicked();
             if !s.msg.is_empty() {
@@ -732,7 +732,7 @@ impl Shell {
         let (mut open, mut apply, mut reset) = (true, false, false);
         let mut mm = self.units_mm;
         let s = &mut self.be;
-        egui::Window::new("Board Options").open(&mut open).collapsible(false).resizable(false).anchor(Align2::CENTER_TOP, [0.0, 120.0]).show(ctx, |ui| {
+        super::dialog::window(ctx, "Board Options", super::dialog::Size::Medium).open(&mut open).show(ctx, |ui| {
             egui::Grid::new("be_opts_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                 ui.label("Units");
                 ui.horizontal(|ui| {
@@ -795,7 +795,7 @@ impl Shell {
         let mut open = true;
         let mut run: Option<(&str, Value)> = None;
         let s = &mut self.be;
-        egui::Window::new("Differential Pairs Editor").open(&mut open).collapsible(false).resizable(true).default_width(460.0).anchor(Align2::CENTER_TOP, [0.0, 100.0]).show(ctx, |ui| {
+        super::dialog::window(ctx, "Differential Pairs Editor", super::dialog::Size::Large).open(&mut open).show(ctx, |ui| {
             egui::Grid::new("be_pairs_grid").num_columns(5).striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
                 for h in ["Name", "Positive", "Negative", "Source", ""] {
                     ui.strong(h);
@@ -828,12 +828,12 @@ impl Shell {
                 for (k, salt) in [(1usize, "be_pos"), (2, "be_neg")] {
                     egui::ComboBox::from_id_salt(salt).width(110.0).selected_text(if s.pair[k].is_empty() { if k == 1 { "Positive net" } else { "Negative net" } } else { s.pair[k].as_str() }).show_ui(ui, |ui| {
                         for n in &nets {
-                    if let Some(n) = super::net_pick::button(ui, salt) {
-                        s.pair[k] = n;
-                    }
                             ui.selectable_value(&mut s.pair[k], n.clone(), n);
                         }
                     });
+                    if let Some(n) = super::net_pick::button(ui, salt) {
+                        s.pair[k] = n;
+                    }
                 }
                 if ui.add_enabled(!s.pair[1].is_empty() && !s.pair[2].is_empty(), egui::Button::new("Add Pair")).clicked() {
                     run = Some(("pcb.diff_pair.set", json!({"board": bi, "name": s.pair[0], "positive": s.pair[1], "negative": s.pair[2]})));
@@ -882,8 +882,10 @@ mod tests {
     #[test]
     fn jump_to_component_selects_the_part_on_a_sheet_and_on_the_board() {
         use super::super::{DocKind, Shell};
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/led-board/design.json");
-        let mut s = Shell::new(&egui::Context::default(), Some(path));
+        let mut s = Shell::new(&egui::Context::default(), None);
+        for c in [("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "3000mil"], "designator": "R1"})), ("pcb.update_from_schematic", json!({}))] {
+            let _ = s.session.run(c.0, c.1);
+        }
         for kind in [DocKind::Schematic, DocKind::Pcb] {
             s.active = s.docs.iter().position(|d| d.kind == kind).expect("a document of each kind");
             s.dispatch("edit.jump.jump_to_component");

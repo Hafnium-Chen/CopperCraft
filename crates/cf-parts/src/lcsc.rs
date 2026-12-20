@@ -1,13 +1,16 @@
 //! JLCPCB / LCSC part numbers for the starter parts, looked up by MPN. Every entry was read from
-//! JLCPCB's parts library (jlcpcb.com/parts, 2026-12-20) by exact manufacturer part number and
-//! manufacturer. A number is only listed when the library entry matched both. Stock changes, so a
-//! listed part can still be out of stock on the day. Anything not here has no LCSC parameter and
+//! JLCPCB's parts library (jlcpcb.com/parts, 2026-12-20; the USB hub's parts 2026-12-21) by exact
+//! manufacturer part number and manufacturer. A number is only listed when the library entry
+//! matched both. Stock changes, so a listed part can still be out of stock on the day. Anything not here has no LCSC parameter and
 //! design.check warns.
 
 /// (MPN, LCSC part number), sorted by MPN.
 const TABLE: &[(&str, &str)] = &[
+    ("0603WAF1202T5E", "C22790"),
+    ("0603WAF5602T5E", "C23206"),
     ("1N4148W", "C2099"),
     ("2N7002LT1G", "C16338"),
+    ("ABM8-24.000MHZ-B2-T", "C596897"),
     ("AMS1117-3.3", "C6186"),
     ("AO3400A", "C20917"),
     ("AO3401A", "C15127"),
@@ -19,15 +22,19 @@ const TABLE: &[(&str, &str)] = &[
     ("B3F-1000", "C93157"),
     ("B5819W", "C64885"),
     ("BSS138", "C52895"),
+    ("CL10C180JB8NNNC", "C1647"),
+    ("CL21A475KAQNNNE", "C1779"),
     ("GRM155R61A105KE15D", "C76999"),
     ("GRM155R71C104KA88D", "C71629"),
     ("GRM155R71H103KA88D", "C77019"),
+    ("GRM1885C1H180JA01D", "C77027"),
     ("GRM188R61A106KE69D", "C77044"),
     ("GRM188R61A475KE15D", "C71633"),
     ("GRM188R71E105KA12D", "C86020"),
     ("GRM188R71H103KA01D", "C77053"),
     ("GRM188R71H104KA93D", "C77055"),
     ("GRM21BR61E106KA73L", "C84416"),
+    ("GRM21BR61E475KA12L", "C77077"),
     ("GRM21BR71H104KA01L", "C77082"),
     ("GRM21BR71H105KA12L", "C77083"),
     ("GRM31CR71E106KA12L", "C77093"),
@@ -83,6 +90,7 @@ const TABLE: &[(&str, &str)] = &[
     ("RC0603FR-07100RL", "C105588"),
     ("RC0603FR-0710KL", "C98220"),
     ("RC0603FR-0710RL", "C109318"),
+    ("RC0603FR-0712KL", "C114659"),
     ("RC0603FR-0715KL", "C114661"),
     ("RC0603FR-071K5L", "C114668"),
     ("RC0603FR-071KL", "C22548"),
@@ -102,6 +110,7 @@ const TABLE: &[(&str, &str)] = &[
     ("RC0603FR-0747KL", "C105579"),
     ("RC0603FR-0747RL", "C114623"),
     ("RC0603FR-074K7L", "C99782"),
+    ("RC0603FR-0756KL", "C114630"),
     ("RC0603FR-075K1L", "C105580"),
     ("RC0603FR-0768KL", "C114633"),
     ("RC0603JR-070RL", "C95177"),
@@ -163,6 +172,9 @@ const TABLE: &[(&str, &str)] = &[
     ("TSW-104-07-G-S", "C3335156"),
     ("TSW-105-07-G-D", "C7074471"),
     ("TYPE-C-31-M-12", "C165948"),
+    ("USB2514B-I/M2", "C220679"),
+    ("USBLC6-2SC6", "C7519"),
+    ("X322524MOB4SI", "C70590"),
 ];
 
 /// The LCSC number for this manufacturer part number, if it is a confirmed one.
@@ -176,6 +188,7 @@ mod tests {
     fn table_is_sorted_and_finds_known_parts() {
         assert!(super::TABLE.windows(2).all(|w| w[0].0 < w[1].0));
         assert_eq!(super::lcsc_for("RC0603FR-0710KL"), Some("C98220"));
+        assert_eq!(super::lcsc_for("CL10C180JB8NNNC"), Some("C1647"));
         assert_eq!(super::lcsc_for("nope"), None);
     }
 }

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 /// The commands whose sentence needs their params; the others are described from the result alone.
 pub(crate) fn wants_params(id: &str) -> bool {
-    matches!(id, "edit.rotate" | "edit.mirror" | "edit.align" | "pcb.board.options" | "sch.set_param" | "pcb.place.region" | "pcb.component.set" | "pcb.route.unroute")
+    matches!(id, "edit.rotate" | "edit.mirror" | "edit.align" | "edit.spacing" | "pcb.board.options" | "sch.set_param" | "pcb.place.region" | "pcb.component.set" | "pcb.route.unroute")
 }
 
 /// Add `message` to `v` unless it has one. `picked` is how many items the command acted on
@@ -84,6 +84,14 @@ fn describe(id: &str, p: &Value, picked: usize, v: &Value) -> Option<String> {
                 "hcenter" | "vcenter" => format!("Centred {k}"),
                 "distribute_h" | "distribute_v" => format!("Spaced {k} evenly"),
                 _ => format!("Aligned {k}"),
+            }
+        }
+        "edit.spacing" => {
+            let k = items(num(&v["moved"]) + 1);
+            match p["mode"].as_str().unwrap_or("") {
+                "increase" => format!("Widened the gaps between {k}"),
+                "decrease" => format!("Narrowed the gaps between {k}"),
+                _ => format!("Spaced {k} evenly"),
             }
         }
         "edit.paste_array" => format!("Pasted {} ({})", n(num(&v["copies"]), "copy", "copies"), items(num(&v["pasted"]))),

@@ -22,6 +22,10 @@ use cf_geom::Coord;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{E, PI};
 
+/// A differential pair's gap when the profile gives neither a gap nor a ratio: 0.15 mm, a
+/// common fab's comfortable minimum spacing for outer layers.
+pub const DEFAULT_GAP: Coord = 150_000;
+
 /// The impedance of free space, ohms.
 const ETA0: f64 = 376.730_313;
 
@@ -34,10 +38,13 @@ pub struct ImpedanceProfile {
     pub differential: bool,
     /// Target impedance, ohms.
     pub target: f64,
-    /// A differential profile's fixed edge-to-edge gap; none solves the width with the gap equal
-    /// to the width.
+    /// A differential profile's fixed edge-to-edge gap. Without one (and without `gap_ratio`) the
+    /// pair is solved at [`DEFAULT_GAP`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gap: Option<Coord>,
+    /// The gap as a multiple of the solved width (2.0 for gap = 2 w), used when `gap` is unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_ratio: Option<f64>,
     /// Surface microstrip covered by the stack's solder mask (the IPC-2251 correction).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub solder_mask: bool,
@@ -217,6 +224,17 @@ impl Geo {
     }
 }
 
+impl ImpedanceProfile {
+    /// The pair's gap for width `w` (mm), in mm: the fixed gap, else the ratio, else [`DEFAULT_GAP`].
+    fn gap_mm(&self, w: f64) -> f64 {
+        match (self.gap, self.gap_ratio) {
+            (Some(g), _) => g as f64 / 1e6,
+            (None, Some(r)) if r > 0.0 => r * w,
+            _ => DEFAULT_GAP as f64 / 1e6,
+        }
+    }
+}
+
 fn row_of(stack: &LayerStack, l: Layer) -> Option<usize> {
     stack.layers.iter().position(|x| x.layer == Some(l))
 }
@@ -269,12 +287,12 @@ pub fn solve(stack: &LayerStack, p: &ImpedanceProfile) -> Vec<Result<Solved, Uns
                 continue;
             }
         };
-        let gap = p.gap.map(|g| g as f64 / 1e6);
         // Impedance falls as the width grows: bisect between 1 um and 20 mm.
-        let f = |w: f64| g.z(w, gap, p.differential) - p.target;
+        let zw = |w: f64| g.z(w, Some(p.gap_mm(w)), p.differential);
+        let f = |w: f64| zw(w) - p.target;
         let (mut lo, mut hi) = (0.001, 20.0);
         if f(lo) < 0.0 || f(hi) > 0.0 {
-            let (zmax, zmin) = (g.z(lo, gap, p.differential), g.z(hi, gap, p.differential));
+            let (zmax, zmin) = (zw(lo), zw(hi));
             out.push(fail(format!("{:.0} ohm is out of reach on this layer ({zmin:.0} to {zmax:.0} ohm): change the target or the dielectric", p.target)));
             continue;
         }
@@ -284,7 +302,7 @@ pub fn solve(stack: &LayerStack, p: &ImpedanceProfile) -> Vec<Result<Solved, Uns
         }
         let width = ((lo + hi) / 2.0 * 1e6 / STEP as f64).round() as Coord * STEP;
         let wmm = width as f64 / 1e6;
-        let gap_nm = p.differential.then(|| p.gap.unwrap_or(width));
+        let gap_nm = p.differential.then(|| p.gap.unwrap_or_else(|| ((p.gap_mm(wmm) * 1e6 / STEP as f64).round() as Coord * STEP)));
         let nm = |x: f64| (x * 1e6).round() as Coord;
         out.push(Ok(Solved {
             layer,
@@ -397,19 +415,26 @@ mod tests {
 
     #[test]
     fn ninety_ohm_differential_microstrip() {
+        // No gap given: the pair is solved at the 0.15 mm default, not gap = width.
         let r = solve(&four_layer(), &profile(90.0, true));
         let top = r[0].as_ref().unwrap();
-        let (w, s) = (top.width as f64 / 1e6, top.gap.unwrap() as f64 / 1e6);
-        assert_eq!(top.gap, Some(top.width));
+        let w = top.width as f64 / 1e6;
+        assert_eq!(top.gap, Some(DEFAULT_GAP));
         assert!((top.z - 90.0).abs() < 0.3, "z {}", top.z);
         // Coupling lowers the pair below twice a single track.
-        assert!(top.z_single > 45.0 && top.z_single < 55.0, "z single {}", top.z_single);
-        assert!((0.33..0.40).contains(&w), "width {w} gap {s}");
-        // A fixed tighter gap needs narrower tracks.
+        assert!(top.z_single > 50.0 && top.z_single < 65.0, "z single {}", top.z_single);
+        assert!((0.24..0.29).contains(&w), "width {w}");
+        // A wider fixed gap couples less, so the tracks must be wider for the same target.
         let mut p = profile(90.0, true);
-        p.gap = Some(150_000);
-        let tight = solve(&four_layer(), &p)[0].clone().unwrap();
-        assert!(tight.width < top.width && tight.gap == Some(150_000));
+        p.gap = Some(300_000);
+        let loose = solve(&four_layer(), &p)[0].clone().unwrap();
+        assert!(loose.width > top.width && loose.gap == Some(300_000));
+        // A ratio sets the gap from the solved width (gap = width at 1.0, as the old default).
+        p.gap = None;
+        p.gap_ratio = Some(1.0);
+        let even = solve(&four_layer(), &p)[0].clone().unwrap();
+        assert!((0.33..0.40).contains(&(even.width as f64 / 1e6)) && even.gap == Some(even.width), "{even:?}");
+        assert!((even.z - 90.0).abs() < 0.3, "z {}", even.z);
     }
 
     /// Cohn's exact zero-thickness stripline, `30 pi / sqrt(er) K(k) / K(k')`, `k = sech(pi w / 2b)`.

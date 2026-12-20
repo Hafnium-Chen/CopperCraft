@@ -6,7 +6,7 @@
 use crate::index::{Field, Index, Ob};
 use crate::pair::Pair;
 use crate::{Corner, search};
-use cf_geom::{Coord, Point, mm, pt};
+use cf_geom::{Coord, Point, distance_to_segment, mm, pt};
 use cf_model::Id;
 use cf_model::pcb::{self, Board, Layer, NetId};
 use cf_model::rules::ObjectKind;
@@ -120,7 +120,7 @@ pub fn join_duplicates(board: &Board, pair: &Pair, des: &str, layer: Layer, widt
         let pads = pads_on(board, &layers, des, net, layer);
         let (main, dups): (Vec<PadOn>, Vec<PadOn>) = pads.into_iter().partition(|p| joined(board, net, layer, p));
         let Some(m) = main.first() else { continue };
-        jobs.extend(dups.into_iter().map(|d| (net, d, m.at)));
+        jobs.extend(dups.into_iter().map(|d| (net, d, m.at, m.reach)));
     }
     let lp = ix.world.layer_pos(layer).ok_or_else(|| format!("{layer:?} is not a copper layer of this board"))?;
     let probe = ix.world.info(board, ObjectKind::Via, Some(pair.pos), None, Some(mm(0.3)));
@@ -140,8 +140,8 @@ pub fn join_duplicates(board: &Board, pair: &Pair, des: &str, layer: Layer, widt
         let mut cost = 0.0;
         let mut failed = None;
         for &k in &order {
-            let (net, d, m) = &jobs[k];
-            match tie_one(&b, *net, d, *m, lp, width, via, des) {
+            let (net, d, m, reach) = &jobs[k];
+            match tie_one(&b, *net, d, *m, *reach, lp, width, via, des) {
                 Ok((t, c)) => {
                     cost += c;
                     let one = Ties { ties: vec![t.clone()], width, via, span };
@@ -171,19 +171,62 @@ pub fn join_duplicates(board: &Board, pair: &Pair, des: &str, layer: Layer, widt
     }
 }
 
+/// The tracks of `net` on `layer`.
+fn tracks(b: &Board, net: NetId, layer: Layer) -> Vec<(Point, Point)> {
+    b.items.iter().filter_map(|i| match i.kind { pcb::Kind::Track { layer: l, a, b, .. } if l == layer && i.net == Some(net) && a != b => Some((a, b)), _ => None }).collect()
+}
+
+/// True when the path's last corner, coming from `from`, meets a track ending there at under 90 degrees.
+fn acute_at(tracks: &[(Point, Point)], at: Point, from: Point) -> bool {
+    let u = from - at;
+    tracks.iter().any(|&(a, c)| {
+        let v = if a == at { c - a } else if c == at { a - c } else { return false };
+        (u.dot(v) as f64) / (u.length() * v.length()) > 0.0087
+    })
+}
+
+/// A tie that ends on the pad the pair leaves from must not meet the pair's track there at an acute
+/// angle (an acid trap): drop the part that runs on top of the track already, and if it still
+/// arrives acute, stop it inside the pad short of the track's end.
+fn arrive(mut path: Vec<Point>, tracks: &[(Point, Point)], m: Point, reach: f64) -> Vec<Point> {
+    if path.len() < 2 || path.last() != Some(&m) || !acute_at(tracks, m, path[path.len() - 2]) {
+        return path;
+    }
+    let on = |a: Point, c: Point| tracks.iter().any(|&(p, q)| distance_to_segment(a, p, q) < 2000.0 && distance_to_segment(c, p, q) < 2000.0);
+    let mut cut = path.clone();
+    while cut.len() > 2 && on(cut[cut.len() - 2], cut[cut.len() - 1]) {
+        cut.pop();
+    }
+    let end = cut[cut.len() - 1];
+    if end != m && !tracks.iter().any(|&(a, c)| a == end || c == end) {
+        return cut;
+    }
+    // Still on the track's end: stop where the path enters the middle half of the pad.
+    let r = reach / 2.0;
+    let n = path.len();
+    let (a, c) = (path[n - 2], path[n - 1]);
+    let l = a.distance(c);
+    if l > r + 1000.0 {
+        let t = (l - r) / l;
+        path[n - 1] = pt(a.x + ((c.x - a.x) as f64 * t).round() as Coord, a.y + ((c.y - a.y) as f64 * t).round() as Coord);
+    }
+    path
+}
+
 /// Tie pad `d` to `m` (copper of the same net): the cheaper of a same-layer link and a via pair.
 #[allow(clippy::too_many_arguments)]
-fn tie_one(b: &Board, net: NetId, d: &PadOn, m: Point, lp: usize, width: Coord, via: (Coord, Coord), des: &str) -> Result<(Tie, f64), String> {
+fn tie_one(b: &Board, net: NetId, d: &PadOn, m: Point, reach: f64, lp: usize, width: Coord, via: (Coord, Coord), des: &str) -> Result<(Tie, f64), String> {
     let ix = Index::new(b);
     let layers = &ix.world.layers;
     let info = ix.world.info(b, ObjectKind::Track, Some(net), Some(lp), None);
     let none = |_: &Ob| false;
     let f = Field::new(&ix, lp, width, &info, Some(net), &none, &[]);
     let name = format!("{des}.{}", d.name);
+    let mine = tracks(b, net, layers[lp]);
     let mut best: Option<(Tie, f64)> = None;
     let found = search::walkaround(&f, d.at, m, Corner::D45);
     if found.reached {
-        let path = search::dedup(search::gloss(&f, &found.path, Corner::D45));
+        let path = arrive(search::dedup(search::gloss(&f, &found.path, Corner::D45)), &mine, m, reach);
         let len = length(&path);
         best = Some((Tie { pad: name.clone(), at: d.at, net, paths: vec![(layers[lp], path)], vias: vec![], length: len.round() as Coord }, len));
     }
@@ -243,7 +286,8 @@ fn tie_one(b: &Board, net: NetId, d: &PadOn, m: Point, lp: usize, width: Coord, 
             let len = l1 + l3 + length(&link);
             let cost = len + 2.0 * VIA_COST;
             if best.as_ref().is_none_or(|(_, bc)| cost < *bc) {
-                let back: Vec<Point> = p3.iter().rev().copied().collect();
+                let back: Vec<Point> = arrive(p3.iter().rev().copied().collect(), &mine, m, reach);
+                let len = l1 + length(&link) + length(&back);
                 let paths = vec![(layers[lp], p1.clone()), (layers[l2], link), (layers[lp], back)];
                 best = Some((Tie { pad: name.clone(), at: d.at, net, paths, vias: vec![*a, *c], length: len.round() as Coord }, cost));
             }

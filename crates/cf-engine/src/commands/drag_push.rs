@@ -14,14 +14,14 @@ pub(super) fn snapshot(s: &Session, board: usize) -> HashMap<Id, pcb::Kind> {
 }
 
 /// Push other nets' copper clear of every track and via that changed since `before`; returns how
-/// many lines and vias moved.
-pub(super) fn push_changed(s: &mut Session, board: usize, before: &HashMap<Id, pcb::Kind>) -> Result<usize> {
+/// many lines and vias moved. What is pushed goes ahead of the drag `d`, as in Altium.
+pub(super) fn push_changed(s: &mut Session, board: usize, before: &HashMap<Id, pcb::Kind>, d: Point) -> Result<usize> {
     let b = board_mut(s, board)?;
     let keep: Vec<Id> = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Track { .. } | pcb::Kind::Via(_)) && before.get(&i.id) != Some(&i.kind)).map(|i| i.id).collect();
     if keep.is_empty() {
         return Ok(0);
     }
-    let moved = cf_route::push_aside(b, &keep).map_err(|r| {
+    let moved = cf_route::push_aside(b, &keep, d).map_err(|r| {
         let what = r.map_or_else(|| "the board edge or a keepout".to_string(), |r| super::pcb_route::name_of(b, &r));
         Error::Refused(format!("{what} is in the way and cannot be pushed (pads, parts and the board edge never move): drag less far, or turn Push Obstacles off with Shift+R"))
     })?;

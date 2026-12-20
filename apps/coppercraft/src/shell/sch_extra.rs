@@ -124,7 +124,7 @@ impl Shell {
                 Ask::NetClass => ("Set Net Class", "net name, then the class", "Set"),
                 Ask::NetColor => ("Net Color Override", "net name, then a colour (#rrggbb or red, green, blue, yellow, orange, purple, cyan, magenta, grey, black); an empty colour clears the net", "Set"),
             };
-            egui::Window::new(title).open(&mut open).collapsible(false).show(ctx, |ui| {
+            super::dialog::window(ctx, title, super::dialog::Size::Small).open(&mut open).show(ctx, |ui| {
                 ui.weak(hint);
                 let r = ui.text_edit_singleline(&mut a);
                 r.request_focus();
@@ -151,9 +151,9 @@ impl Shell {
             let mut open = true;
             let mut rows = SX.lock().unwrap().fp_rows.clone();
             let mut set: Option<(String, String)> = None;
-            egui::Window::new("Footprint Manager").open(&mut open).default_width(560.0).show(ctx, |ui| {
+            super::dialog::window(ctx, "Footprint Manager", super::dialog::Size::Large).open(&mut open).show(ctx, |ui| {
                 ui.weak("Type a footprint name from a library and press Set; parts already on a board take it there too.");
-                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height((ui.available_height() - 40.0).max(80.0)).auto_shrink([false, false]).show(ui, |ui| {
                     egui::Grid::new("footprint_manager").striped(true).show(ui, |ui| {
                         for h in ["Designator", "Part", "Value", "Footprint", ""] {
                             ui.strong(h);

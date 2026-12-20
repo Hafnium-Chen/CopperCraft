@@ -48,6 +48,9 @@ fn with_mpn(mut p: Part, mpn: &str, manufacturer: &str) -> Part {
     if !mpn.is_empty() {
         p.id = crate::make::id_from(mpn);
         p.mpn = mpn.into();
+        if let Some(c) = crate::lcsc::lcsc_for(mpn) {
+            p.params.push(Param { name: "LCSC".into(), value: c.into() });
+        }
     }
     p.manufacturer = manufacturer.into();
     p
@@ -473,6 +476,10 @@ mod tests {
         assert!(crystals().iter().any(|p| p.id == "ABM8-24.000MHZ-B2-T" && p.manufacturer == "Abracon"));
         assert!(capacitors().iter().any(|p| p.mpn == "GRM1555C1H180JA01D" && p.param("Dielectric") == Some("C0G")));
         assert!(capacitors().iter().any(|p| p.mpn == "GRM21BR61E475KA12L" && p.param("Voltage") == Some("25V")));
+        // A part whose MPN has a confirmed JLC number carries it as LCSC; the rest carry none.
+        assert!(resistors().iter().any(|p| p.mpn == "RC0603FR-0756KL" && p.param("LCSC") == Some("C114630")));
+        assert!(crystals().iter().all(|p| p.param("LCSC") == Some("C596897")));
+        assert!(families().into_iter().flat_map(|f| f.parts).all(|p| p.param("LCSC").map_or(true, |c| crate::lcsc::lcsc_for(&p.mpn) == Some(c))));
         assert!(headers().iter().any(|p| p.id == "HDR-2x20-1.27" && p.mpn.is_empty()));
         assert!(capacitors().iter().any(|p| p.mpn == "GRM188R71H104KA93D" && p.param("Voltage") == Some("50V") && p.param("Dielectric") == Some("X7R")));
     }

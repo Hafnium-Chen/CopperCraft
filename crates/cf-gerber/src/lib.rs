@@ -27,6 +27,11 @@ pub enum Error {
     Io(#[from] std::io::Error),
 }
 
+/// Mechanical layers left out of the default plot, as Altium's fab outputs leave them off: the
+/// assembly drawing (13, where KiCad's F.Fab imports to), the board-edge marks in edge-connector
+/// footprints (14) and the courtyards (15).
+pub const NOT_FAB: [u8; 3] = [13, 14, 15];
+
 #[derive(Debug, Clone)]
 pub struct Options {
     /// File name stem; empty means the board name.
@@ -38,7 +43,8 @@ pub struct Options {
     /// Line width of the board profile.
     pub profile_width: Coord,
     /// Mechanical layers to plot, by number. None plots every mechanical layer that has objects on
-    /// it (Altium's "Used On"). Mechanical 9 (V-score) is written as `V_Score`, the rest as
+    /// it (Altium's "Used On") except the assembly drawing (13), board-edge marks (14) and
+    /// courtyards (15), which a fab does not build; list them to plot them. Mechanical 9 (V-score) is written as `V_Score`, the rest as
     /// `Mechanical_<n>`; Mechanical 10 (outline marks) always goes in the profile.
     pub mechanical: Option<Vec<u8>>,
 }
@@ -114,7 +120,11 @@ pub fn render(board: &Board, opts: &Options) -> Vec<(String, String)> {
     // Mechanical layers in use, or the ones asked for. A panel's V-score lines (Mechanical 9)
     // get the name the fab's scoring machine looks for.
     for (n, prims) in &c.mech {
-        if prims.is_empty() || opts.mechanical.as_ref().is_some_and(|l| !l.contains(n)) {
+        let wanted = match &opts.mechanical {
+            Some(l) => l.contains(n),
+            None => !NOT_FAB.contains(n),
+        };
+        if prims.is_empty() || !wanted {
             continue;
         }
         let (name, function) = if *n == 9 { ("V_Score".to_string(), "Other,V-Score".to_string()) } else { (format!("Mechanical_{n}"), format!("Other,Mechanical {n}")) };

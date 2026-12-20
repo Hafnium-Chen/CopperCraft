@@ -304,6 +304,18 @@ fn tracks_cut_through_pours_which_repour_around_them() {
     assert_clean(&b);
 }
 
+#[test]
+fn pairs_come_from_net_names() {
+    let mut b = board();
+    b.nets.extend(["D+", "D-", "USB_P", "USB_N", "TXP", "TXN", "VBUS"].iter().map(|n| Net { name: n.to_string() }));
+    let found: Vec<(String, String, String)> = pairs(&b).into_iter().map(|p| (p.name, b.net_name(p.pos).unwrap().into(), b.net_name(p.neg).unwrap().into())).collect();
+    let want = [("D", "D+", "D-"), ("USB", "USB_P", "USB_N"), ("TX", "TXP", "TXN")].map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string()));
+    assert_eq!(found, want);
+    // Starter rules: 10 mil tracks, 10 mil gap, no MatchedLengths.
+    let r = pair_rules(&b, &pairs(&b)[0], None);
+    assert_eq!((r.width, r.gap, r.tolerance), (mil(10.0), mil(10.0), None));
+}
+
 fn moved_only(moved: Vec<Moved>) -> Proposal {
     Proposal { net: None, tracks: vec![], arcs: vec![], vias: vec![], moved, blocked: vec![], reached: true, end: p(0.0, 0.0), layer: Layer::Copper(0) }
 }
@@ -316,7 +328,7 @@ fn push_aside_moves_what_a_dragged_track_now_hits() {
     let line = track(&mut b, 1, &[p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)]);
     // An A track just dragged to y = 10, too close to the B line.
     let dragged = track(&mut b, 0, &[p(12.0, 10.0), p(18.0, 10.0)]);
-    let moved = push_aside(&b, &dragged).expect("the B line has room to move");
+    let moved = push_aside(&b, &dragged, p(0.0, 1.0)).expect("the B line has room to move");
     assert_eq!(moved.len(), 1, "{moved:?}");
     assert_eq!(moved[0].ids(), line);
     let mut out = b.clone();
@@ -328,22 +340,65 @@ fn push_aside_moves_what_a_dragged_track_now_hits() {
     assert!(v.iter().all(unfinished), "{:#?}", v.iter().map(|v| &v.message).collect::<Vec<_>>());
 }
 
+/// The B line's long run after a track dropped right on it (y = 10.3) by a drag along `dir`.
+fn overtaken(dir: Point) -> Coord {
+    let mut b = board();
+    pad(&mut b, 1, p(10.0, 13.0), 1.0);
+    pad(&mut b, 1, p(20.0, 13.0), 1.0);
+    track(&mut b, 1, &[p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)]);
+    let dragged = track(&mut b, 0, &[p(12.0, 10.3), p(18.0, 10.3)]);
+    let moved = push_aside(&b, &dragged, dir).expect("the B line has room to move");
+    let mut out = b.clone();
+    moved_only(moved).apply(&mut out, &mut (next_id(&b)..).map(Id));
+    let v = cf_drc::check(&out);
+    assert!(v.iter().all(unfinished), "{:#?}", v.iter().map(|v| &v.message).collect::<Vec<_>>());
+    // The B segment beside the dragged track (x 12 to 18): its y.
+    let beside = out.items.iter().filter(|i| i.net == Some(NetId(1))).find_map(|i| match i.kind {
+        Kind::Track { a, b, .. } if a.y == b.y && a.x.min(b.x) <= p(12.0, 0.0).x && a.x.max(b.x) >= p(18.0, 0.0).x => Some(a.y),
+        _ => None,
+    });
+    beside.expect("a B segment runs beside the dragged track")
+}
+
+#[test]
+fn push_aside_pushes_ahead_of_the_drag() {
+    // Dragged up past the B line: it goes above, not back below where the track came from.
+    assert!(overtaken(p(0.0, 2.3)) > p(0.0, 10.3).y);
+    // Dragged down onto it: it goes below.
+    assert!(overtaken(p(0.0, -1.7)) < p(0.0, 10.3).y);
+}
+
 #[test]
 fn push_aside_refuses_a_pad_in_the_way() {
     let mut b = board();
     let blocker = pad(&mut b, 1, p(15.0, 12.0), 1.0);
     let dragged = track(&mut b, 0, &[p(12.0, 12.0), p(18.0, 12.0)]);
-    assert_eq!(push_aside(&b, &dragged), Err(Some(ItemRef::Item(blocker))));
+    assert_eq!(push_aside(&b, &dragged, p(0.0, 1.0)), Err(Some(ItemRef::Item(blocker))));
+}
+
+/// Space while routing: the bend of an off-diagonal head moves to the other end, in every mode,
+/// and the committed route keeps it.
+#[test]
+fn flip_corner_mirrors_the_bend_and_commit_keeps_it() {
+    let b = board();
+    for mode in [Mode::Walkaround, Mode::Shove, Mode::Stop, Mode::Ignore] {
+        let mut r = route(&b, mode);
+        let bends = |prop: &Proposal| prop.tracks.iter().skip(1).map(|t| t.a).collect::<Vec<_>>();
+        assert_eq!(bends(&r.move_to(p(15.0, 14.0))), vec![p(9.0, 14.0)], "{mode:?}");
+        r.flip_corner();
+        assert_eq!(bends(&r.move_to(p(15.0, 14.0))), vec![p(11.0, 10.0)], "{mode:?} flipped");
+        let (out, c) = commit(&b, r);
+        assert_eq!(c.tracks.iter().skip(1).map(|t| t.a).collect::<Vec<_>>(), vec![p(11.0, 10.0)], "{mode:?} committed");
+        // It ends in open board: only the unfinished-route checks may complain.
+        assert!(cf_drc::check(&out).iter().all(unfinished), "{mode:?}");
+    }
 }
 
 #[test]
-fn pairs_come_from_net_names() {
-    let mut b = board();
-    b.nets.extend(["D+", "D-", "USB_P", "USB_N", "TXP", "TXN", "VBUS"].iter().map(|n| Net { name: n.to_string() }));
-    let found: Vec<(String, String, String)> = pairs(&b).into_iter().map(|p| (p.name, b.net_name(p.pos).unwrap().into(), b.net_name(p.neg).unwrap().into())).collect();
-    let want = [("D", "D+", "D-"), ("USB", "USB_P", "USB_N"), ("TX", "TXP", "TXN")].map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string()));
-    assert_eq!(found, want);
-    // Starter rules: 10 mil tracks, 10 mil gap, no MatchedLengths.
-    let r = pair_rules(&b, &pairs(&b)[0], None);
-    assert_eq!((r.width, r.gap, r.tolerance), (mil(10.0), mil(10.0), None));
+fn arc90_rounds_square_corners() {
+    let b = board();
+    let mut r = InteractiveRoute::start(&b, Start::Point(p(5.0, 10.0)), None, Options { corner: Corner::Arc90, ..Default::default() }).unwrap();
+    let prop = r.move_to(p(15.0, 14.0));
+    assert_eq!(prop.arcs.len(), 1, "{prop:?}");
+    assert!(prop.tracks.iter().all(|t| t.a.x == t.b.x || t.a.y == t.b.y), "{:?}", prop.tracks);
 }

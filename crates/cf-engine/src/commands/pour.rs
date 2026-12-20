@@ -2,7 +2,7 @@
 //! `Session::follow_pours` so pours near an edit refill at once. `pcb.drc` lists pours whose fill
 //! no longer matches the copper around them.
 
-use super::{Len, P, board_mut, net_of};
+use super::{Len, P, board_mut};
 use crate::{Command, Error, Result, Session, params};
 use cf_model::{Id, pcb};
 use cf_pour::{Connect, Settings};
@@ -89,11 +89,46 @@ fn fill(b: &mut pcb::Board, id: Id) -> Result<Value> {
 fn summary(b: &pcb::Board, id: Id) -> Value {
     let Some(pcb::Kind::Pour(p)) = b.items.iter().find(|i| i.id == id).map(|i| &i.kind) else { return json!({"id": id.0}) };
     let area: f64 = p.fill.iter().map(|g| g.area()).sum::<f64>() / 1e12;
-    let mut v = json!({"id": id.0, "name": p.name, "area_mm2": (area * 1000.0).round() / 1000.0, "islands": p.fill.len()});
+    // `+ 0.0` turns the -0.0 of an empty fill into 0.
+    let mut v = json!({"id": id.0, "name": p.name, "area_mm2": (area * 1000.0).round() / 1000.0 + 0.0, "islands": p.fill.len()});
     if p.fill.is_empty() {
-        v["warning"] = json!(format!("pour {} came out empty: check its outline is inside the board and not fully covered by other nets' copper", p.name));
+        v["warning"] = json!(empty_reason(b, id, p));
     }
     v
+}
+
+/// Why pour `id` came out empty: islands all removed for want of copper on its net, or no room at all.
+fn empty_reason(b: &pcb::Board, id: Id, p: &pcb::Pour) -> String {
+    let net = p.net.and_then(|n| b.nets.get(n.0 as usize)).map(|n| n.name.as_str());
+    if let (Some(net), true) = (net, p.remove_islands) {
+        let mut keep = b.clone();
+        if let Some(pcb::Kind::Pour(q)) = keep.items.iter_mut().find(|i| i.id == id).map(|i| &mut i.kind) {
+            q.remove_islands = false;
+        }
+        let kept = cf_pour::repour(&mut keep, id, &Settings::from_board(&keep)).is_ok()
+            && keep.items.iter().any(|i| i.id == id && matches!(&i.kind, pcb::Kind::Pour(q) if !q.fill.is_empty()));
+        if kept {
+            return format!("pour {} on {net}: no {net} copper inside, every island removed. Place or route {net} copper inside the outline and repour, pick another net, or set remove_islands false to keep the islands", p.name);
+        }
+    }
+    format!("pour {} came out empty: its outline is outside the board, or other nets' copper and keepouts cover all of it", p.name)
+}
+
+/// The board's net `name`. A pour that removes islands never makes a net: with no copper on it,
+/// every island goes and nothing is poured. One that keeps its islands may start a new net (a plane).
+fn pour_net(b: &mut pcb::Board, name: Option<String>, islands: bool) -> Result<Option<pcb::NetId>> {
+    let Some(name) = name else { return Ok(None) };
+    if let Some(n) = b.net(&name) {
+        return Ok(Some(n));
+    }
+    if !islands {
+        b.nets.push(pcb::Net { name });
+        return Ok(Some(pcb::NetId(b.nets.len() as u32 - 1)));
+    }
+    let mut nets: Vec<&str> = b.nets.iter().map(|n| n.name.as_str()).filter(|n| !n.is_empty()).collect();
+    nets.sort_unstable();
+    let list = if nets.is_empty() { "it has no nets yet".to_string() } else { format!("its nets are {}", nets.join(", ")) };
+    Err(Error::Refused(format!("no net {name} on the board ({list}): a pour only joins copper already on its net. Pick one of those, place {name} copper first, set remove_islands false to pour it as a plane, or leave out net for a No Net pour")))
 }
 
 fn pour_mut(b: &mut pcb::Board, id: u64) -> Result<&mut pcb::Pour> {
@@ -121,7 +156,7 @@ cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled 
         let b = board_mut(s, a.board)?;
         let layer = layer(b, &a.layer)?;
         let settings = apply(b, &pcb::PourSettings::default(), &a.settings)?;
-        let net = net_of(b, a.net);
+        let net = pour_net(b, a.net, a.settings.remove_islands.unwrap_or(true))?;
         let order = a.order.unwrap_or_else(|| b.items.iter().filter_map(|i| match &i.kind { pcb::Kind::Pour(p) => Some(p.order + 1), _ => None }).max().unwrap_or(0));
         let count = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pour(_))).count();
         let name = a.name.unwrap_or_else(|| format!("Polygon {}", count + 1));
@@ -130,15 +165,26 @@ cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled 
         fill(b, id)
     });
 
-cmd!(PCB_POUR_REPOUR, "pcb.pour.repour", "Repour", "Recompute the fill of pour `id`, or of every pour on the board (in pour order) when `id` is left out. Run it after moving or routing copper near a pour; pcb.drc lists stale pours.", edits: true,
+cmd!(PCB_POUR_REPOUR, "pcb.pour.repour", "Repour", "Recompute the fill of pour `id`, of the pours in `ids` (in pour order), or of every pour on the board (in pour order) when both are left out. Run it after moving or routing copper near a pour; pcb.drc lists stale pours.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, id: Option<u64> }
+        struct A { #[serde(default)] board: usize, id: Option<u64>, ids: Option<Vec<u64>> }
         let a: A = params("pcb.pour.repour", v)?;
         let b = board_mut(s, a.board)?;
         let set = Settings::from_board(b);
         let ids = match a.id {
+            None if a.ids.is_some() => {
+                let want = a.ids.unwrap_or_default();
+                for id in &want {
+                    pour_mut(b, *id)?;
+                }
+                let ordered: Vec<Id> = cf_pour::pour_ids(b).into_iter().filter(|i| want.contains(&i.0)).collect();
+                for id in &ordered {
+                    cf_pour::repour(b, *id, &set).map_err(|e| Error::Refused(e.to_string()))?;
+                }
+                ordered
+            }
             Some(id) => {
                 pour_mut(b, id)?;
                 cf_pour::repour(b, Id(id), &set).map_err(|e| Error::Refused(e.to_string()))?;
@@ -161,9 +207,9 @@ cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`: its `na
         struct A { #[serde(default)] board: usize, id: u64, name: Option<String>, net: Option<String>, layer: Option<LayerArg>, points: Option<Vec<P>>, order: Option<u32>, remove_islands: Option<bool>, #[serde(default)] settings: SettingsArg }
         let a: A = params("pcb.pour.set", v)?;
         let b = board_mut(s, a.board)?;
-        pour_mut(b, a.id)?;
+        let islands = a.remove_islands.or(a.settings.remove_islands).unwrap_or(pour_mut(b, a.id)?.remove_islands);
         let layer = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
-        let net = a.net.map(|n| net_of(b, Some(n)));
+        let net = match a.net { Some(n) => Some(pour_net(b, Some(n), islands)?), None => None };
         let outline = a.points.map(outline).transpose()?;
         let cur = pour_mut(b, a.id)?.settings;
         let settings = apply(b, &cur, &a.settings)?;
@@ -338,6 +384,26 @@ mod tests {
         let mut s = Session::default();
         s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
         s
+    }
+
+    #[test]
+    fn a_pour_never_makes_a_net_it_cannot_fill_and_says_why_it_is_empty() {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "30mm"]})).unwrap();
+        let area = json!([["2mm", "2mm"], ["20mm", "2mm"], ["20mm", "20mm"], ["2mm", "20mm"]]);
+        // No GND on the board: refused, and no net appears.
+        let e = s.run("pcb.pour.add", json!({"net": "GND", "layer": "top", "points": area})).unwrap_err().to_string();
+        assert!(e.contains("no net GND on the board") && e.contains("No Net"), "{e}");
+        assert!(s.project.boards[0].nets.iter().all(|n| n.name != "GND"));
+        // GND exists but none of its copper is inside: every island goes, and the warning says so.
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["30mm", "25mm"], ["38mm", "25mm"]], "width": "0.3mm", "net": "GND"})).unwrap();
+        let r = s.run("pcb.pour.add", json!({"net": "GND", "layer": "top", "points": area})).unwrap();
+        assert_eq!((r["islands"].as_u64(), r["area_mm2"].to_string().as_str()), (Some(0), "0.0"), "{r}");
+        assert!(r["warning"].as_str().unwrap().contains("no GND copper inside, every island removed"), "{r}");
+        // A No Net pour keeps its copper.
+        let r = s.run("pcb.pour.add", json!({"layer": "bottom", "points": area})).unwrap();
+        assert!(r["area_mm2"].as_f64().unwrap() > 250.0 && r.get("warning").is_none(), "{r}");
     }
 
     #[test]

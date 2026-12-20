@@ -263,6 +263,14 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                 sh.params.push(Param { name: text(r, "NAME"), value: text(r, "TEXT") });
                 continue;
             }
+            // Record 43 is the Parameter Set directive, its parameters are children.
+            Some(T::WarningSign) => Kind::ParameterSet(ParameterSet {
+                at: at(r),
+                angle: int(r, "ORIENTATION") as f64 * 90.0,
+                name: text(r, "NAME"),
+                params: children[i].iter().map(|&k| &objs[k]).filter(|k| k.kind() == Some(T::Parameter)).map(|k| Param { name: text(k, "NAME"), value: text(k, "TEXT") }).collect(),
+            }),
+            Some(T::Blanket) => Kind::Blanket(Blanket { points: vertices(r), name: String::new(), params: vec![] }),
             Some(T::Template) => {
                 templates.push(i);
                 continue;
@@ -293,6 +301,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
             sh.items.push(Item { id: id(project), origin: origin(file, "FileHeader", k), kind });
         }
     }
+    attach_to_blankets(&mut sh.items);
     // Special strings (=Title) show their parameter's value.
     for it in &mut sh.items {
         match &mut it.kind {
@@ -333,6 +342,38 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
         warnings.push(format!("{file}: {skipped} objects of kinds CopperCraft does not draw yet (images) were left out"));
     }
     sh
+}
+
+/// Altium gives a blanket its parameters through a Parameter Set directive touching its edge:
+/// the first such directive becomes the blanket's name and parameters.
+fn attach_to_blankets(items: &mut Vec<Item>) {
+    let on_edge = |pts: &[Point], p: Point| {
+        let n = pts.len();
+        (0..n).any(|k| {
+            let (a, b) = (pts[k], pts[(k + 1) % n]);
+            let cross = (b.x - a.x) as i128 * (p.y - a.y) as i128 - (b.y - a.y) as i128 * (p.x - a.x) as i128;
+            let len = (((b.x - a.x) as f64).powi(2) + ((b.y - a.y) as f64).powi(2)).sqrt().max(1.0);
+            // Within 1 mil of the edge, to absorb Altium's unit rounding.
+            (cross as f64 / len).abs() <= 25_400.0 && p.x >= a.x.min(b.x) - 25_400 && p.x <= a.x.max(b.x) + 25_400 && p.y >= a.y.min(b.y) - 25_400 && p.y <= a.y.max(b.y) + 25_400
+        })
+    };
+    let mut taken = vec![];
+    for bi in 0..items.len() {
+        let Kind::Blanket(b) = &items[bi].kind else { continue };
+        let pts = b.points.clone();
+        let Some(si) = (0..items.len()).find(|&k| !taken.contains(&k) && matches!(&items[k].kind, Kind::ParameterSet(p) if on_edge(&pts, p.at))) else { continue };
+        let Kind::ParameterSet(p) = items[si].kind.clone() else { continue };
+        if let Kind::Blanket(b) = &mut items[bi].kind {
+            b.name = p.name;
+            b.params = p.params;
+        }
+        taken.push(si);
+    }
+    let mut k = 0;
+    items.retain(|_| {
+        k += 1;
+        !taken.contains(&(k - 1))
+    });
 }
 
 /// The harness connectors (215, with entries 216 and a type name 217 below them) and signal

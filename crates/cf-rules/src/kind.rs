@@ -106,7 +106,7 @@ kinds! {
     // SMT
     SmdToCorner = "SMDToCorner", Smt, false, None, "Distance from SMD pad to first track corner.";
     SmdToPlane = "SMDToPlane", Smt, false, None, "Distance from SMD pad to plane connection.";
-    SmdNeckDown = "SMDNeckDown", Smt, false, None, "Track neck-down at SMD pads.";
+    SmdNeckDown = "SMDNeckDown", Smt, false, Some(47), "Track neck-down at SMD pads.";
     SmdEntry = "SMDEntry", Smt, false, None, "Allowed SMD pad entry sides.";
     // Mask
     SolderMaskExpansion = "SolderMaskExpansion", Mask, false, Some(13), "Solder mask opening expansion.";
@@ -121,7 +121,7 @@ kinds! {
     AssemblyTestpoint = "AssemblyTestpoint", Testpoint, false, Some(57), "Assembly testpoint style.";
     AssemblyTestPointUsage = "AssemblyTestPointUsage", Testpoint, false, Some(58), "Assembly testpoint usage.";
     // Manufacturing
-    MinimumAnnularRing = "MinimumAnnularRing", Manufacturing, false, None, "Minimum annular ring.";
+    MinimumAnnularRing = "MinimumAnnularRing", Manufacturing, false, Some(19), "Minimum annular ring.";
     AcuteAngle = "AcuteAngle", Manufacturing, false, None, "Minimum track angle.";
     HoleSize = "HoleSize", Manufacturing, false, Some(42), "Hole size limits.";
     LayerPairs = "LayerPairs", Manufacturing, false, Some(48), "Enforce drill layer pairs.";
@@ -131,18 +131,18 @@ kinds! {
     SilkToSilkClearance = "SilkToSilkClearance", Manufacturing, true, Some(55), "Silk to silk clearance.";
     NetAntennae = "NetAntennae", Manufacturing, false, Some(56), "Net antennae tolerance.";
     SilkToBoardRegionClearance = "SilkToBoardRegionClearance", Manufacturing, false, Some(59), "Silk to board region clearance.";
-    BoardOutlineClearance = "BoardOutlineClearance", Manufacturing, false, None, "Board outline clearance.";
+    BoardOutlineClearance = "BoardOutlineClearance", Manufacturing, false, Some(63), "Board outline clearance.";
     // High speed
     ParallelSegment = "ParallelSegment", HighSpeed, true, None, "Parallel segment limits.";
     Length = "Length", HighSpeed, false, None, "Net length limits.";
-    MatchedLengths = "MatchedLengths", HighSpeed, false, None, "Matched net lengths.";
+    MatchedLengths = "MatchedLengths", HighSpeed, false, Some(4), "Matched net lengths.";
     DaisyChainStubLength = "DaisyChainStubLength", HighSpeed, false, None, "Daisy chain stub length.";
     ViasUnderSmd = "ViasUnderSMD", HighSpeed, false, None, "Vias under SMD pads.";
     MaximumViaCount = "MaximumViaCount", HighSpeed, false, None, "Maximum via count.";
     MaxViaStubLength = "MaxViaStubLength", HighSpeed, false, None, "Maximum via stub length (back drilling).";
     ReturnPath = "ReturnPath", HighSpeed, false, None, "Return path reference plane.";
     // Placement
-    RoomDefinition = "RoomDefinition", Placement, false, None, "Room definition.";
+    RoomDefinition = "RoomDefinition", Placement, false, Some(22), "Room definition.";
     ComponentClearance = "ComponentClearance", Placement, true, Some(24), "Component to component clearance.";
     ComponentOrientations = "ComponentOrientations", Placement, false, None, "Permitted component orientations.";
     PermittedLayers = "PermittedLayers", Placement, false, None, "Permitted placement layers.";

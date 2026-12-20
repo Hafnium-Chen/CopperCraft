@@ -96,6 +96,7 @@ fn fields(k: &RuleKind) -> Option<Vec<F>> {
         K::HoleToHoleClearance => vec![Len("GAP", "Hole to hole clearance")],
         K::NetAntennae => vec![Len("NETANTENNAETOLERANCE", "Net antennae tolerance")],
         K::ComponentClearance => vec![Len("GAP", "Minimum horizontal clearance")],
+        K::MatchedLengths => vec![Len("TOLERANCE", "Tolerance"), Bool("WITHINDIFFPAIR", "Within each differential pair (intra-pair skew)")],
         K::Height => vec![Len("MINHEIGHT", "Min height"), Len("PREFHEIGHT", "Preferred height"), Len("MAXHEIGHT", "Max height")],
         _ => return None,
     })
@@ -583,13 +584,9 @@ impl Shell {
         let mm = self.units_mm;
         let mut open = true;
         let title = format!("PCB Rules and Constraints Editor [{}]", if mm { "mm" } else { "mil" });
-        let act = egui::Window::new(title)
+        let act = super::dialog::window(ctx, title, super::dialog::Size::Large)
             .id(egui::Id::unique("pcb_rules_editor"))
             .open(&mut open)
-            .default_size([940.0, 620.0])
-            .min_size([700.0, 420.0])
-            .resizable(true)
-            .collapsible(false)
             .show(ctx, |ui| self.rules_ed.body(ui, mm))
             .and_then(|r| r.inner.flatten());
         if !open {

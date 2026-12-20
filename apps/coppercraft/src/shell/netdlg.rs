@@ -34,7 +34,7 @@ impl Shell {
         let nets: Vec<(String, usize)> = b.nets.iter().map(|n| n.name.clone()).zip(count).collect();
         let (mut open, mut act): (bool, Option<Value>) = (true, None);
         let d = &mut self.align.nets;
-        egui::Window::new("Netlist Manager").id(egui::Id::unique("net_dlg")).open(&mut open).collapsible(false).default_width(280.0).fade_in(false).show(ctx, |ui| {
+        super::dialog::window(ctx, "Netlist Manager", super::dialog::Size::Medium).id(egui::Id::unique("net_dlg")).open(&mut open).fade_in(false).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Filter");
                 ui.text_edit_singleline(&mut d.filter);

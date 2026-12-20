@@ -50,7 +50,11 @@ impl Shell {
         let pair = cf_route::pairs(b).into_iter().find(|p| p.name == name)?;
         let layer = self.layers.get(self.active_layer).map(|l| l.id).filter(|l| matches!(l, cf_model::pcb::Layer::Copper(_)));
         let r = cf_route::pair_rules(b, &pair, layer);
-        let target = r.target.map(|z| format!(", {} ohm differential", (z * 10.0).round() / 10.0)).unwrap_or_default();
+        let target = match r.target.map(|z| (z * 10.0).round() / 10.0) {
+            Some(z) if r.solved => format!(", {z} ohm differential"),
+            Some(z) => format!(", {z} ohm differential (the profile does not solve on this layer: check the stackup in Layer Stack Manager)"),
+            None => String::new(),
+        };
         Some(format!("{name}: {} tracks, {} gap{target}", mm(r.width), mm(r.gap)))
     }
 
@@ -173,8 +177,8 @@ mod tests {
     fn blanket_shell() -> Shell {
         let mut s = Shell::new(&egui::Context::default(), None);
         let r = |s: &mut Shell, id: &str, v: serde_json::Value| s.session.run(id, v).unwrap_or_else(|e| panic!("{id}: {e}"));
-        let sheet = s.session.project.sheets.len();
-        r(&mut s, "sch.sheet.add", json!({"name": "Fast"}));
+        // The new project's one empty sheet, as in parts' blanket test.
+        let sheet = 0;
         for (i, name) in ["USB_D_P", "USB_D_N", "ETH_TX_P", "ETH_TX_N", "SLOW"].iter().enumerate() {
             let y = format!("{}mil", 1000 + 500 * i);
             let (x0, x1) = if i < 4 { ("1500mil", "2500mil") } else { ("6000mil", "7000mil") };
@@ -183,6 +187,9 @@ mod tests {
         }
         r(&mut s, "sch.place.directives.blanket", json!({"sheet": sheet, "a": ["1000mil", "800mil"], "b": ["3000mil", "2700mil"], "name": "HighSpeed 90R", "class": "HighSpeed", "differential_pairs": true, "impedance": "90R diff"}));
         r(&mut s, "pcb.update_from_schematic", json!({"board": 0}));
+        let b = &s.session.project.boards[0];
+        assert!(b.classes.iter().any(|c| c.name == "HighSpeed" && c.nets.len() == 4), "the blanket's class reaches the board");
+        assert!(b.impedance.iter().any(|p| p.name == "90R diff"), "and its impedance profile");
         // Copper on USB_D_P, USB_D_N and SLOW to start routes from, below the board where nothing else is.
         r(&mut s, "pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, "-50mm"], ["10mm", "-50mm"]], "width": "0.2mm", "net": "USB_D_P"}));
         r(&mut s, "pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, "-60mm"], ["10mm", "-60mm"]], "width": "0.2mm", "net": "SLOW"}));

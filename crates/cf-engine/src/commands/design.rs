@@ -41,11 +41,11 @@ cmd!(LIB_SEARCH, "library.search", "Search Parts", "Search the parts library by 
         Ok(Value::Array(s.library.search(&a.query).map(|p| json!({"id": p.id, "description": p.description, "mpn": p.mpn, "prefix": p.prefix, "footprint": p.footprint.name, "pins": p.symbol.pins.iter().map(|p| json!({"number": p.number, "name": p.name})).collect::<Vec<_>>()})).collect()))
     });
 
-cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. The designator defaults to the part's prefix and `?` (annotate later).", edits: true,
-    example: json!({"sheet": 0, "part": "RES-0603", "at": ["1500mil", "1200mil"], "rotation": 0, "designator": "R1", "value": "1k"}),
+cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. The designator defaults to the part's prefix and `?` (annotate later). `mpn` (and `manufacturer`) give the orderable part number when the library has none for this value; `params` ([{\"name\", \"value\"}]) sets any other parameter. Both win over the library's own.", edits: true,
+    example: json!({"sheet": 0, "part": "RES-0603", "at": ["1500mil", "1200mil"], "rotation": 0, "designator": "R1", "value": "12k 1%", "mpn": "RC0603FR-0712KL", "manufacturer": "Yageo"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, part: String, at: P, #[serde(default)] rotation: f64, #[serde(default)] mirror: bool, designator: Option<String>, value: Option<String>, #[serde(default)] params: Vec<Param>, unit: Option<u32> }
+        struct A { sheet: usize, part: String, at: P, #[serde(default)] rotation: f64, #[serde(default)] mirror: bool, designator: Option<String>, value: Option<String>, #[serde(default)] params: Vec<Param>, mpn: Option<String>, manufacturer: Option<String>, unit: Option<u32> }
         let a: A = params("sch.place.part", v)?;
         let part = s.library.get(&a.part).cloned().ok_or_else(|| Error::Refused(format!("no part `{}` in the library (try library.search)", a.part)))?;
         let mut ps = part.params.clone();
@@ -55,8 +55,11 @@ cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. T
             None => ps.push(Param { name: name.into(), value }),
         };
         if let Some(v) = a.value { set("Value", v) } else if !has_value && !part.default_value().is_empty() { set("Value", part.default_value()) }
-        for p in a.params { set(&p.name, p.value) }
         if !part.mpn.is_empty() { set("MPN", part.mpn.clone()) }
+        // What the caller gives wins over the library part's own.
+        for p in a.params { set(&p.name, p.value) }
+        if let Some(m) = a.mpn { set("MPN", m) }
+        if let Some(m) = a.manufacturer { set("Manufacturer", m) }
         set("Verified", part.trust().label().into());
         if !part.datasheet.is_empty() && !a_has_datasheet(&part) { set("Datasheet", part.datasheet.clone()) }
         let value = ps.iter().find(|p| p.name.eq_ignore_ascii_case("Value")).map(|p| p.value.clone()).unwrap_or_default();
@@ -332,7 +335,7 @@ pub(crate) fn board_pad(b: &pcb::Board, r: &str) -> Result<(Point, pcb::Layer, O
     Ok((c.placement.apply(pad.at), layer, pad.net))
 }
 
-cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, Excellon drill files and a job file for a board into `dir`. A relative `dir` is taken from the project's folder (or the working folder when unsaved). Every mechanical layer with objects on it gets its own file (Altium's \"Used On\"); `mechanical` lists the layer numbers to plot instead (`[]` for none).", edits: false,
+cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, Excellon drill files and a job file for a board into `dir`. A relative `dir` is taken from the project's folder (or the working folder when unsaved). Every mechanical layer with objects on it gets its own file (Altium's \"Used On\"), but for the assembly (13), board-edge (14) and courtyard (15) layers a fab does not build; `mechanical` lists the layer numbers to plot instead (`[]` for none).", edits: false,
     example: json!({"board": 0, "dir": "gerbers"}),
     run: |s, v| {
         #[derive(Deserialize)]

@@ -7,6 +7,7 @@ pub mod board;
 pub mod clearance;
 pub mod geo;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use cad_mesh::Mesh;
@@ -31,6 +32,27 @@ pub struct Piece {
     pub what: What,
     pub color: Rgb,
     pub mesh: Arc<Mesh>,
+    /// The box around the mesh, so picking skips the pieces a ray misses.
+    pub bounds: Bounds,
+}
+
+impl Piece {
+    fn new(what: What, color: Rgb, mesh: Arc<Mesh>) -> Piece {
+        let mut bounds = Bounds::EMPTY;
+        mesh.positions.iter().for_each(|v| bounds.add(*v));
+        Piece { what, color, mesh, bounds }
+    }
+}
+
+/// Meshes kept from one build to the next: an unchanged board keeps its copper and core, and a
+/// part that has not changed (same component, same board thickness) keeps its meshes instead of
+/// being built, or its model placed, again.
+#[derive(Default)]
+pub struct BodyCache {
+    /// The board as last built (pads and footprint silk come from its components), with its
+    /// copper, mask, silk and core pieces.
+    board: Option<(pcb::Board, Vec<Piece>)>,
+    parts: HashMap<cf_model::Id, (pcb::Component, f64, BodyInfo, Vec<(Rgb, Arc<Mesh>)>)>,
 }
 
 /// A board ready to draw in 3D.
@@ -55,22 +77,44 @@ pub struct BodyInfo {
 
 /// The board in 3D: the bare board and a body for every component.
 pub fn build(b: &pcb::Board, models: &dyn Models) -> Board3d {
+    build_cached(b, models, &mut BodyCache::default())
+}
+
+/// [`build`], taking the bodies of unchanged parts from `cache` and leaving this build's there.
+pub fn build_cached(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache) -> Board3d {
     let t = board::thickness(b);
     let look = Look::of(b);
-    let flat = board::Flat::of(b);
-    let mut pieces: Vec<Piece> = board::meshes(&flat, t).into_iter().map(|(m, mesh)| Piece { what: What::Board(m), color: look.colour(m), mesh: Arc::new(mesh) }).collect();
+    let mut pieces: Vec<Piece> = match cache.board.take() {
+        Some((was, pieces)) if was == *b => pieces,
+        _ => board::meshes(&board::Flat::of(b), t).into_iter().map(|(m, mesh)| Piece::new(What::Board(m), look.colour(m), Arc::new(mesh))).collect(),
+    };
+    cache.board = Some((b.clone(), pieces.clone()));
+    let fresh = |c: &pcb::Component| !cache.parts.get(&c.id).is_some_and(|e| e.0 == *c && e.1 == t);
+    let wanted: Vec<ModelRef> = b.components.iter().filter(|c| fresh(c)).filter_map(|c| bodies::model_of(c).map(|(r, _)| r)).collect();
+    models.prefetch(&wanted);
     let mut infos = vec![];
+    let mut kept = HashMap::new();
     for (i, c) in b.components.iter().enumerate() {
-        let frame = bodies::Frame::new(c, t + board::COPPER, -board::COPPER);
-        let body = bodies::body(c, &frame, models);
-        infos.push(BodyInfo { designator: body.designator, source: body.source, height: body.height, bottom: body.bottom });
-        for (col, mesh) in body.pieces {
-            pieces.push(Piece { what: What::Body(i), color: col, mesh: Arc::new(mesh) });
-        }
+        let entry = match cache.parts.remove(&c.id) {
+            Some(e) if e.0 == *c && e.1 == t => e,
+            _ => {
+                let frame = bodies::Frame::new(c, t + board::COPPER, -board::COPPER);
+                let body = bodies::body(c, &frame, models);
+                let info = BodyInfo { designator: body.designator, source: body.source, height: body.height, bottom: body.bottom };
+                (c.clone(), t, info, body.pieces.into_iter().map(|(col, m)| (col, Arc::new(m))).collect())
+            }
+        };
+        infos.push(entry.2.clone());
+        pieces.extend(entry.3.iter().map(|(col, m)| Piece::new(What::Body(i), *col, m.clone())));
+        kept.insert(c.id, entry);
     }
+    cache.parts = kept;
     let mut bounds = Bounds::EMPTY;
     for p in &pieces {
-        p.mesh.positions.iter().for_each(|v| bounds.add(*v));
+        if !p.bounds.is_empty() {
+            bounds.add(p.bounds.min);
+            bounds.add(p.bounds.max);
+        }
     }
     Board3d { pieces, bodies: infos, bounds, thickness: t }
 }
@@ -171,6 +215,9 @@ pub fn pick(b: &Board3d, o: Vec3, d: Vec3) -> Option<usize> {
     let mut best: Option<(f64, usize)> = None;
     for p in &b.pieces {
         let What::Body(i) = p.what else { continue };
+        if enters(o, d, &p.bounds).is_none_or(|t| best.is_some_and(|(bt, _)| t > bt)) {
+            continue;
+        }
         for t in &p.mesh.triangles {
             let [a, b1, c] = t.map(|k| p.mesh.positions[k as usize]);
             if let Some(t) = hit(o, d, a, b1, c)
@@ -181,6 +228,26 @@ pub fn pick(b: &Board3d, o: Vec3, d: Vec3) -> Option<usize> {
         }
     }
     best.map(|(_, i)| i)
+}
+
+/// Where along the ray it enters the box (the slab test), if it meets it ahead.
+fn enters(o: Vec3, d: Vec3, b: &Bounds) -> Option<f64> {
+    if b.is_empty() {
+        return None;
+    }
+    let (mut near, mut far) = (f64::MIN, f64::MAX);
+    for (o, d, lo, hi) in [(o.x, d.x, b.min.x, b.max.x), (o.y, d.y, b.min.y, b.max.y), (o.z, d.z, b.min.z, b.max.z)] {
+        if d.abs() < 1e-12 {
+            if o < lo - 1e-9 || o > hi + 1e-9 {
+                return None;
+            }
+            continue;
+        }
+        let (a, c) = ((lo - o) / d, (hi - o) / d);
+        near = near.max(a.min(c));
+        far = far.min(a.max(c));
+    }
+    (near <= far + 1e-9 && far >= 0.0).then_some(near.max(0.0))
 }
 
 /// Where along the ray it meets the triangle (Moller and Trumbore), either side facing.

@@ -45,14 +45,18 @@ mod findbox;
 mod areas;
 mod board_edit;
 mod board_props;
+mod boxsel;
 mod boardpaste;
 mod stitching;
-mod boxsel;
 mod dimtool;
 mod trackedit;
+mod pad_array;
 mod selmore;
 mod aligndlg;
-mod pad_array;
+mod netdlg;
+mod via_pick;
+mod pour_mgr;
+mod pair_offer;
 mod panelize;
 mod outputs;
 mod cross;
@@ -64,15 +68,12 @@ mod presets;
 mod tools;
 mod summary;
 mod outjob_doc;
+mod drc_doc;
 mod gerber_doc;
 mod libdoc;
 mod viewcmds;
 mod view3d;
 mod planning;
-mod drc_doc;
-mod netdlg;
-mod via_pick;
-mod pair_offer;
 
 use crate::view;
 use cf_engine::Session;
@@ -80,13 +81,13 @@ use cf_model::pcb;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::json;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocKind {
     Schematic,
     Pcb,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Fit {
     /// The whole sheet or board.
     Document,
@@ -210,9 +211,9 @@ pub struct Shell {
     pn: panels::State,
     /// Schematic placing tools beyond the basic ones (ports, sheet symbols, buses, text).
     st: sch_tools::State,
+    ssnap: sch_snap::State,
     /// The net highlighted with Ctrl+click: (board, net), until Esc or a click on nothing.
     net_hl: Option<(usize, pcb::NetId)>,
-    ssnap: sch_snap::State,
     /// The net of the copper under the cursor ("No Net" for copper on none).
     hover_net: Option<String>,
     /// Design > Rules, the PCB Rules and Constraints Editor.
@@ -230,11 +231,11 @@ pub struct Shell {
     bpaste: boardpaste::BoardPaste,
     /// Teardrops and via stitching dialogs (shell/stitching.rs).
     stitch: stitching::Stitching,
+    pad_array: pad_array::PadArray,
     /// Linear Dimension settings (shell/dimtool.rs).
     dimtool: dimtool::DimTool,
     /// Align... and Position Component Text dialogs (shell/aligndlg.rs).
     align: aligndlg::AlignDlg,
-    pad_array: pad_array::PadArray,
     /// Place > Embedded Board Array/Panelize (shell/panelize.rs).
     panel_dlg: panelize::PanelDlg,
     /// The interactive route in progress.
@@ -293,9 +294,9 @@ impl Shell {
             drc: None,
             pn: Default::default(),
             st: Default::default(),
+            ssnap: Default::default(),
             net_hl: None,
             hover_net: None,
-            ssnap: Default::default(),
             rules_ed: Default::default(),
             wiz: Default::default(),
             eco: Default::default(),
@@ -304,12 +305,12 @@ impl Shell {
             areas: Default::default(),
             bpaste: Default::default(),
             stitch: Default::default(),
+            pad_array: Default::default(),
             dimtool: Default::default(),
             align: Default::default(),
             panel_dlg: Default::default(),
             live: None,
             rec: Default::default(),
-            pad_array: Default::default(),
             cmp: Default::default(),
             fm: Default::default(),
             home: home::State::new(home::at_start(open.is_some())),
@@ -378,12 +379,12 @@ impl Shell {
         match result {
             Ok(s) => {
                 self.session = s;
+                self.session.follow_pours = true;
                 // The document name, as the tab shows it: the .ccprj file, or the project a script builds.
                 let name = self.session.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| self.session.project.name.clone());
                 // A script that leaves parts open in the part editor names them too.
                 let parts: Vec<&str> = self.session.editing.iter().map(|p| p.id.as_str()).collect();
                 self.messages.push(if parts.is_empty() { format!("opened {name}") } else { format!("opened {name} with {} in the part editor", parts.join(", ")) });
-                self.session.follow_pours = true;
                 self.pn_opened();
                 self.offer_recovery(Some(path));
                 // A folder opens its .ccprj; Recent lists the file.
@@ -440,12 +441,12 @@ impl Shell {
     pub fn dispatch(&mut self, command: &str) {
         self.messages.source = self.label_of(command).unwrap_or_else(|| keys::humanize(command));
         self.messages.doc = self.docs.get(self.active).map(|d| d.name.clone()).unwrap_or_default();
-        if command.starts_with("view.panel.") {
-            return self.dock_toggle(command);
         // Esc while a Net box's eyedropper waits stops the picker and nothing else.
         if command == "app.cancel" && net_pick::active() {
             return net_pick::cancel();
         }
+        if command.starts_with("view.panel.") {
+            return self.dock_toggle(command);
         }
         if command == "view.workspace_panels.reset_panel_layout" {
             return self.dock_reset();
@@ -506,6 +507,7 @@ impl Shell {
             "sch.tools.erc" | "project.compile_pcb_project" => return self.run_erc(),
             "design.check" => return self.run_check(board),
             "design.make_part" => return self.open_part_wizard(),
+            "app.new.output_job_file" | "project.add_new_to_project.output_job_file" => return self.new_outjob(),
             "pcb.rules" if self.kind() == DocKind::Pcb => return self.open_rules_editor(board),
             "pcb.layer_stack" if self.kind() == DocKind::Pcb => return self.show_panel("view.panel.layer_stack_manager"),
             "pcb.design.classes" if self.kind() == DocKind::Pcb => return self.show_panel("view.panel.net_classes"),
@@ -515,7 +517,6 @@ impl Shell {
                     && let Some(v) = self.engine("project.add_template", json!({"kind": kind, "name": name, "board": board}))
                     && kind == "outjob"
                 {
-            "app.new.output_job_file" | "project.add_new_to_project.output_job_file" => return self.new_outjob(),
                     self.opened_template(&v);
                 }
                 return;
@@ -631,6 +632,9 @@ impl Shell {
             self.oj_props(ui);
             return;
         }
+        if self.opts.paused {
+            ui.colored_label(ui.visuals().warn_fg_color, "Paused: Enter or a click on the canvas carries on");
+        }
         let doc = &self.docs[self.active];
         ui.label(if doc.kind == DocKind::Schematic { "Document Options" } else { "Board" });
         egui::Grid::new("props").num_columns(2).show(ui, |ui| {
@@ -640,26 +644,6 @@ impl Shell {
             ui.label("Snap Grid");
             ui.label(prefs::grid_label(if doc.kind == DocKind::Schematic { prefs::sheet_grid() } else { prefs::board_grid() }));
             ui.end_row();
-            if doc.kind == DocKind::Pcb {
-                ui.label("Current Layer");
-                ui.label(self.layers[self.active_layer].name);
-                ui.end_row();
-            }
-        });
-        ui.add_space(8.0);
-        if self.docs[self.active].kind == DocKind::Schematic && self.session.selection.is_empty() {
-            self.sheet_props(ui);
-            ui.add_space(8.0);
-        }
-        if self.opts.paused {
-            ui.colored_label(ui.visuals().warn_fg_color, "Paused: Enter or a click on the canvas carries on");
-        }
-        if !self.sch_tool_props(ui) && !self.pn_object_props(ui) {
-            self.pn_component_props(ui);
-            self.tool_properties(ui);
-        }
-    }
-
             if doc.kind == DocKind::Schematic {
                 ui.label("Visible Grid");
                 let mut on = prefs::sheet_grid_visible();
@@ -668,6 +652,24 @@ impl Shell {
                 }
                 ui.end_row();
             }
+            if doc.kind == DocKind::Pcb {
+                ui.label("Current Layer");
+                ui.label(self.layers[self.active_layer].name);
+                ui.end_row();
+            }
+        });
+        ui.add_space(8.0);
+        // The sheet's options only with no tool in hand: they would push the tool's fields out of sight.
+        if self.docs[self.active].kind == DocKind::Schematic && self.session.selection.is_empty() && !self.tool_active() && self.st.tool.is_none() {
+            self.sheet_props(ui);
+            ui.add_space(8.0);
+        }
+        if !self.sch_tool_props(ui) && !self.pn_object_props(ui) {
+            self.pn_component_props(ui);
+            self.tool_properties(ui);
+        }
+    }
+
     fn layer_tabs(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| ui.horizontal(|ui| {
             for (i, l) in self.layers.iter().enumerate() {
@@ -704,6 +706,8 @@ impl Shell {
             if let Some(mode) = self.route_mode_name() {
                 ui.separator();
                 ui.monospace(format!("Mode: {mode} (Shift+R)"));
+                ui.separator();
+                ui.monospace(format!("Corner: {} (Shift+Space, Space)", self.route_posture()));
             }
             if self.kind() == DocKind::Pcb
                 && !self.dr_is(self.active)
@@ -718,6 +722,7 @@ impl Shell {
                 ui.separator();
                 ui.monospace(if net == "No Net" { net.clone() } else { format!("Net: {net}") });
             }
+            self.dr_badges(ui);
             self.panels_button(ui);
         });
     }
@@ -735,7 +740,6 @@ impl Shell {
         if free.is_none() && doc.fit.is_some() {
             ui.ctx().request_repaint();
         }
-            self.dr_badges(ui);
         if let (Some(how), Some(free)) = (doc.fit, free) {
             let mil = |c: i64| c as f32 / view::NM_PER_MIL;
             let (min, max) = match kind {
@@ -761,6 +765,8 @@ impl Shell {
                     }
                 }
             };
+            // Fit into the part of the canvas no panel covers, and centre it there.
+            let free = Some(free).filter(|f| f.width() > 100.0 && f.height() > 100.0).unwrap_or(rect);
             let extent = max - min;
             doc.zoom = (free.width() / extent.x).min(free.height() / extent.y) * 0.94;
             let off = (free.center() - rect.center()) / doc.zoom;
@@ -775,8 +781,6 @@ impl Shell {
         let to_world = |doc: &Doc, s: Pos2| doc.centre + vec2(s.x - rect.center().x, rect.center().y - s.y) / doc.zoom;
         // Ctrl+Shift+wheel while routing changes layer (and drops a via) instead of zooming.
         let layer_wheel = matches!(self.tool, tools::Tool::Route { .. })
-            // Fit into the part of the canvas no panel covers, and centre it there.
-            let free = Some(free).filter(|f| f.width() > 100.0 && f.height() > 100.0).unwrap_or(rect);
             && ui.input(|i| i.modifiers.shift && (i.modifiers.ctrl || i.modifiers.command) && i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. })));
         if let Some(hover) = resp.hover_pos() {
             let scroll = if layer_wheel { 0.0 } else { ui.input(|i| i.smooth_scroll_delta.y) };
@@ -829,7 +833,7 @@ impl Shell {
                         let mut h = std::collections::hash_map::DefaultHasher::new();
                         let s = &self.pn.show;
                         (self.session.edits, doc.index, board.id.0, board.items.len(), board.components.len()).hash(&mut h);
-                        (self.drag_view.as_ref().map(|v| (v.0.x, v.0.y)), s.kinds).hash(&mut h);
+                        (self.drag_view.as_ref().map(|v| (v.0.x, v.0.y)), s.kinds, view::SHOW_SPECIAL.load(std::sync::atomic::Ordering::Relaxed)).hash(&mut h);
                         h.finish()
                     };
                     if self.board_cache.update(key, &shown) {
@@ -862,6 +866,7 @@ impl Shell {
         }
         self.active_bar_overlay(ui, rect);
         self.chord_hint(ui.ctx(), rect.min + vec2(12.0, 44.0));
+        self.key_toast(ui.ctx(), rect);
     }
 
     fn active_bar_overlay(&mut self, ui: &mut egui::Ui, canvas: Rect) {
@@ -873,7 +878,6 @@ impl Shell {
             .fixed_pos(pos2(canvas.center().x - width / 2.0, canvas.top() + 6.0))
             .fade_in(false)
             .order(egui::Order::Foreground)
-        self.key_toast(ui.ctx(), rect);
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).inner_margin(3.0).show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -976,6 +980,7 @@ fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Optio
 
 impl eframe::App for Shell {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        native_menu::note_cmd_w(&raw.events);
         self.dock_raw_input(raw);
         self.dev_raw_input(raw);
     }
@@ -987,11 +992,11 @@ impl eframe::App for Shell {
             if self.dev.frame == 0 && i < self.docs.len() {
                 self.active = i;
             }
-        native_menu::note_cmd_w(&raw.events);
         }
         // Messages pushed outside a command belong to the active document.
         self.messages.source.clear();
         self.messages.doc = self.docs.get(self.active).map(|d| d.name.clone()).unwrap_or_default();
+        self.cmd_w_guard(&ctx);
         self.dev_frame(&ctx);
         self.control_frame(&ctx);
         self.cross_frame();
@@ -1003,7 +1008,6 @@ impl eframe::App for Shell {
         if !Self::native_menu_on() {
             egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         }
-        self.cmd_w_guard(&ctx);
         if viewcmds::status_shown() {
             egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         }
@@ -1043,6 +1047,7 @@ impl eframe::App for Shell {
         self.pour_manager(&ctx);
         self.bpaste_window(&ctx);
         self.stitch_window(&ctx);
+        self.pad_array_window(&ctx);
         self.align_window(&ctx);
         self.panelize_window(&ctx);
         self.find_window(&ctx);
@@ -1051,11 +1056,11 @@ impl eframe::App for Shell {
         self.edit_windows(&ctx);
         self.reports_windows(&ctx);
         self.jump_window(&ctx);
+        self.sx_windows(&ctx);
         self.view_windows(&ctx);
     }
 }
 
-        self.pad_array_window(&ctx);
 /// The line under the name on the Home page.
 pub(crate) fn home_version_line() -> String {
     format!("Schematic capture and PCB design  ·  Version {}", crate::version())
@@ -1065,4 +1070,3 @@ pub(crate) fn home_version_line() -> String {
 fn short(v: &serde_json::Value) -> String {
     summary::line(v)
 }
-        self.sx_windows(&ctx);

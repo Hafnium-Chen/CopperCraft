@@ -293,12 +293,15 @@ impl Shell {
         }
     }
 
-    /// Start placing `id`; a passive opens Properties with its Value ready to type (Tab does too).
+    /// Start placing `id`. The part is in hand, so Properties comes forward with its placement
+    /// fields, as in Altium; a passive on a sheet gets its Value ready to type (Tab does too).
     pub(in crate::shell) fn pn_place(&mut self, id: String) {
         self.pn.lib_pick = Some(id.clone());
         self.pick_part(id);
         if self.pn_place_sync() && self.sheet_index().is_some() {
             self.opts.focus = true;
+        }
+        if matches!(self.tool, Tool::PlacePart { .. }) {
             self.show_panel("view.panel.properties");
         }
     }

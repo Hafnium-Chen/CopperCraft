@@ -31,11 +31,14 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    A power port names a net everywhere it touches a wire.
 5. **Connect.** `sch.connect {"from": "R1.2", "to": "D1.2"}` wires pin to pin, or pin to a point `["800mil", "1000mil"]`.
    `sch.place.wire` draws a polyline; put a `sch.place.manual_junction` where a wire tees into another.
+   A net label names the net at a wire or pin end: `sch.place.net_label {"sheet": 0, "at": [...], "text": "SDA", "angle": 180}`;
+   `angle` points it away from that end (0 for a pin on a part's right side, 180 for the left; it still reads left to right).
    Check with `design.netlist {}`. A pin left open on purpose (USB D+/D-, SBU, an NC pin) gets
    `sch.place.no_erc {"pin": "J1.SBU1"}`; then `sch.erc {}` must return `count: 0` (it reports unnumbered or
    repeated designators, open pins, single-pin nets and undriven power, each with a `fix`).
    Starter parts get an orderable MPN and Manufacturer from their value when placed (resistors `"5.1k"`,
-   capacitors `"1u"`, LEDs `"Red"`, LDOs `"3.3V"`); set `MPN` with `sch.set_param` for anything else.
+   capacitors `"1u"`, LEDs `"Red"`, LDOs `"3.3V"`); for anything else give `mpn` (and `manufacturer`) to
+   `sch.place.part`, or set it later by designator: `sch.set_param {"designator": "C1", "name": "MPN", "value": "CL10C180JB8NNNC"}`.
    USB-C power input (a 5 V sink): the receptacle's CC1 and CC2 pins are real signals, so leave neither open. Hang a 5.1k
    resistor from each to ground and the source will supply 5 V; ERC flags an unwired CC pin as `unconnected_pin`.
    Place `RES-0402` twice with value `5.1k`, then (R1 on CC1, R2 on CC2, each pin 1 to a GND port):
@@ -131,9 +134,10 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    (non-plated, in the NPTH drill file; `"plated": true, "net": "GND"` for a grounded one).
    Silkscreen text: `pcb.place.text {"board": 0, "at": [...], "text": "REV A", "height": "1mm"}` (`"layer": "bottom_silk"`
    is mirrored so it reads from below, and `at` is still its lower left corner as seen from the top; the stroke defaults to 15% of the height and at least 0.15 mm, which fabs print; `"top"`/`"bottom"` put it in copper); `pcb.set_text {"board": 0, "id": .., "text": ..}`.
-   After placing, `pcb.designators.tidy {"board": 0}` moves every designator to the first clear spot beside its part (above,
-   then right, below, left), off other parts' courtyards and pads, other designators and the edge; `no_room` lists any it
-   could not place. design.check warns (`designators`) when one overlaps another part's courtyard or pads.
+   After placing, `pcb.designators.tidy {"board": 0}` moves every designator to the nearest clear spot outside its courtyard
+   (above, right, below, left, then the corners and along each side, up to 3 mm out, reading upwards where only that fits),
+   off other parts' courtyards and pads, routing, other designators and the edge; `no_room` lists any it could not place
+   (Edit > Align > Tidy Designators in the app). design.check warns (`designators`) when one overlaps another part's courtyard or pads.
    Move one by hand: `pcb.text.move {"board": 0, "designator": "J1", "at": ["11.5mm", "5mm"]}`.
    Or put them all in the same spot: `edit.align.position_component_text {"board": 0, "designator": "top", "comment": "bottom"}`
    (any of the nine spots around the courtyard; `designators` limits it to some parts). `edit.align.move_all_components_origin_to_grid
@@ -157,10 +161,14 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    going around other copper at the clearance rules, through any `through` points. `width` defaults to the Width
    rule's preferred width (give `"width": "0.4mm"` for power). `"mode": "shove"` pushes other nets' tracks and vias
    aside instead (pads and the board edge never move; the result lists them in `moved`). If it cannot get there it
-   refuses, naming what is in the way: add a `through` point, try another `layer`, or shove.
+   refuses, naming what is in the way: add a `through` point, try another `layer`, or shove. A `through` entry
+   may be `"via"` (or `"via:bottom"`) to change layer on the way, and when the `to` pad is on the other side the
+   route drops a via next to it by itself.
    To change layer, use `pcb.route.interactive {"from": "J1.1", "to_points": [["12mm", "8mm"], "via", "R1.1"]}`:
    it goes to each point or pad in turn, and `"via"` drops a via and carries on one layer down (`"via:top"` for a
-   given layer). `mode` is walkaround, shove, stop or ignore; `corner` is "45", "90", "arc45" or "any";
+   given layer). `mode` is walkaround, shove, stop or ignore; `corner` is "45", "arc45", "90", "arc90" or "any"
+   (`arc_radius` sizes the arcs, default four track widths); a `"flip"` stop swaps the two legs of each later
+   corner so the bend sits at the other end (as Space does while routing);
    `"partial": true` keeps the route up to where it got stuck (see `reached` and `blocked`). Every committed route
    leaves no clearance violations, and corners that are not needed are removed (your `through` and `to_points`
    corners are kept). Keepouts and board cutouts are obstacles; pours are not: a route cuts through a pour and
@@ -173,18 +181,25 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    short stubs into the pads. A rule with an `IMPEDANCEPROFILE` property (a blanket's "90R diff") routes at the
    width and gap that profile solves to on the layer instead. Pairs are found from net names (D+/D-, USB_P/USB_N, DP/DN); name one with `pair`
    ("D") or `nets` (["D+", "D-"]), or give the pads, positive first (`"from": ["J1.A6", "J1.A7"]`). Route the pair
-   first, before other tracks crowd it; `through` points steer it. Pairs whose nets are not named that way go in
+   first, before other tracks crowd it; `through` points steer it. Several pairs (a hub's ports) go in one
+   `pcb.route.diff_pairs_all {"routes": [{"from": "J1", "to": "U1"}, {"from": "J2", "to": "U1"}]}`: each entry takes
+   diff_pair's params, and a pair blocked by one routed before it is moved to the front and the lot routed again
+   (`order` in the result). When two parts are too close for both tracks to leave their pads, the refusal says so:
+   move a part further away. Pairs whose nets are not named that way go in
    the Differential Pairs Editor: `pcb.diff_pair.set {"board": 0, "name": "CLK", "positive": "CLK_A", "negative": "CLK_B"}`
    (`{"auto": true}` adds every named pair, `{}` lists them, `pcb.diff_pair.delete {"name": "CLK"}` removes one). The pair stays on one layer, and is refused
    if it would have to cross (D+ left of D- at one end, right at the other): flip or rotate a part. Fine pitch
    parts (USB-C at 0.5 mm) need a smaller Clearance rule than the starter 10 mil, for example
    `rules.set {"name": "Clearance", "values": {"GAP": "0.15mm"}}` and a matching DiffPairsRouting gap. Each
    bend makes the outside track longer: the result gives both `lengths` and the `mismatch`. Add
-   `rules.set {"name": "USB lengths", "kind": "MatchedLengths", "scope1": "InAnyDifferentialPair", "values": {"TOLERANCE": "0.15mm"}}`
-   and design.check blocks (`matched_lengths`) when a pair is further apart than that (a MatchedLengths rule on a net
-   class works the same way: every net in it must be within the tolerance of the longest); `diff_pairs` in its result
+   `rules.set {"name": "Pair skew", "kind": "MatchedLengths", "scope1": "InAnyDifferentialPair", "values": {"TOLERANCE": "0.15mm", "WITHINDIFFPAIR": "true"}}`
+   and design.check blocks (`matched_lengths`, message "pair USB: ...") when a pair's two nets are further apart than
+   that: one such rule checks each pair on its own. Without `WITHINDIFFPAIR` a MatchedLengths rule is a group (on a net
+   class or a bus): every net under it must be within the tolerance of the longest. A net can fall under both a skew
+   rule and a group rule; both are checked, as in Altium; `diff_pairs` in its result
    lists every routed pair. It also warns (`diff_pair_geometry`, not blocking) when a pair's tracks are off the
-   DiffPairsRouting width, its side-by-side runs off the rule's gap (both set the impedance), or one net changes layer
+   DiffPairsRouting width, its side-by-side runs off the rule's gap (both set the impedance; runs wider than the gap,
+   such as tuning bumps, are uncoupled length and only warned about past the rule's `MAXUNCOUPLEDLENGTH`), or one net changes layer
    through a via with no partner via beside it. A USB-C receptacle has D+ and D- twice (A6/B6, A7/B7): the command ties the extra pads
    in under the connector (`join_duplicates`, default on), on the same layer where there is room, else through a via
    pair on the other outer layer; `ties` in the result lists them and their length counts. To fix a mismatch, `pcb.route.tune_length {"pair": "D"}` adds accordion bumps to the
@@ -210,9 +225,14 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    refuses ("the via at (5.00mm, 0.20mm) touches VIN and GND; pass \"net\" ..."), so give `"net": "GND"`, or
    `"net": ""` for a via on no net.
    **Ground pour (optional).** `pcb.pour.add {"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]}`
-   fills at once (thermal spokes to GND pads); after moving copper run `pcb.pour.repour {"board": 0}` (pcb.drc never repours: it lists `stale_pours` and reports each as a violation, found by a hash of what the pour was poured from, so a check stays fast).
+   fills at once (thermal spokes to GND pads). The net must already be on the board (a pour removes islands touching no copper of
+   its net, so a new net would pour nothing); a fill that comes out empty has a `warning` saying why. Leave out `net` for a No Net pour,
+   or set `"settings": {"remove_islands": false}` for a plane on a net with no copper yet. After moving copper run `pcb.pour.repour {"board": 0}` (pcb.drc never repours: it lists `stale_pours` and reports each as a violation, found by a hash of what the pour was poured from, so a check stays fast).
    `pcb.tools.polygon_pours.repour_modified {"board": 0}` repours only the stale pours; `shelve_selected` / `shelve_all_polygons` put pours aside
    (no copper, outline and settings kept) and `restore_selected {"ids": [..]}` / `restore_all_polygons` bring them back and refill them.
+   `pcb.pour.list {"board": 0}` gives the pours in pour order with `id`, `net`, `layer` and `state` ("poured", "out of date", "empty",
+   "shelved"); where pours overlap the earlier one takes the copper, so `pcb.pour.reorder {"board": 0, "ids": [51, 50]}` (every pour once,
+   first poured first) changes who wins and repours. `pcb.pour.repour {"board": 0, "ids": [..]}` repours just those.
    **Arcs, slots, frames, rooms (optional).** `pcb.place.arc.arc_edge {"start": [..], "end": [..], "layer": "top_silk"}` is a quarter arc through two points
    (`"flip": true` for the other side); `pcb.place.arc.arc_any_angle {"centre", "start", "end"}` and `pcb.place.arc.full_circle {"centre", "radius"}`;
    `pcb.place.keepout.arc` / `pcb.place.keepout.full_circle` make keepout bands; `pcb.place.slot {"at", "length", "width", "plated"}` is a routed slot;
@@ -282,21 +302,26 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
 11. **Save and output.** `project.save {"path": "led.ccprj"}`, then `export.gerbers {"board": 0, "dir": "gerbers"}` or
     `outjob.run {"board": 0}` (Gerbers, drill, BOM and pick-and-place zipped; `dir` defaults to the saved project's Project Outputs folder).
     Every mechanical layer with something on it gets its own Gerber (`Mechanical_1` for dimensions, `V_Score` for
-    Mechanical 9), as Altium's "Used On"; `export.gerbers {"mechanical": [1]}` plots only those, and an outjob's Gerber
-    settings take `layers` (file suffixes to keep), `exclude` (suffixes to drop, such as `Mechanical_15`) and `mechanical`.
+    Mechanical 9), as Altium's "Used On", except the assembly drawing (13), board-edge marks (14) and courtyards (15),
+    which a fab does not build; `export.gerbers {"mechanical": [1, 15]}` plots only those (courtyards included), and an
+    outjob's Gerber settings take `layers` (file suffixes to keep), `exclude` (suffixes to drop) and `mechanical`.
+    Drill files carry the local date and time they were written.
     Say what the fab builds first: `pcb.stackup {"board": 0, "thickness": "1.6mm", "copper": "1oz", "finish": "ENIG", "mask": "green", "silk": "white"}`
     (`pcb.stackup {"board": 0}` alone shows it; the default is 1.6 mm, 1 oz, lead-free HASL, green, white).
     More copper layers: `pcb.stackup {"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, {"name": "PWR", "kind": "plane"}, "Bottom Layer"]}`
-    (or `"layers": 4`) rebuilds the stack top to bottom with FR-4 between, keeping the finished thickness; tracks and vias
-    on the old bottom move to the new bottom layer (number 3 on 4 layers). Pour the inner planes with `pcb.pour.add {"layer": 1, ...}`
+    (or `"layers": 4`) rebuilds the stack top to bottom with FR-4 between (0.2 mm prepreg, Dk 4.4, outside the cores, Dk 4.6),
+    keeping the finished thickness; tracks and vias on the old bottom move to the new bottom layer (number 3 on 4 layers).
+    For the fab's real stackup use a preset: `pcb.stackup {"board": 0, "preset": "JLC04161H-7628"}` (also JLC04161H-3313,
+    JLC06161H-2116, "JLC 2-layer 1.6mm", "Generic 4-layer 1.6mm"; `pcb.stackup.presets` lists each one's plies, Dk and
+    source page). It sets the copper count, weights and every dielectric ply, keeping layer names and plane kinds. Pour the inner planes with `pcb.pour.add {"layer": 1, ...}`
     and drop pads to them with vias (`pcb.fanout {"net": "GND"}`). `examples/usb-4layer/design.json` is a complete 4-layer
     USB-C board: Sig/GND/PWR/Sig, the USB pair routed with `pcb.route.diff_pair` and tuned, ready for design.check.
     One layer at a time (the Layer Stack Manager panel): `pcb.stackup.layer {"board": 0}` lists the rows, then
     `pcb.stackup.layer {"board": 0, "layer": "Core", "thickness": "1.4mm", "dk": 4.6, "material": "FR-4"}` sets a
     dielectric (by name or row number; `dk` is for impedance), and `{"layer": 0, "thickness": "2oz", "kind": "plane"}` a
     copper layer. Controlled impedance (the panel's Impedance tab): `pcb.impedance.profile {"board": 0, "name": "50R", "target": 50}`
-    or `{"name": "90R USB", "target": "90R", "differential": true}` (add `"gap": "0.15mm"` to fix the gap; by default the gap
-    equals the width) solves the track width, and gap, on every signal layer from the stack's dielectric heights, Dk and copper:
+    or `{"name": "90R USB", "target": "90R", "differential": true}` (the pair is solved at a 0.15 mm gap; `"gap": "0.2mm"`
+    fixes another, `"gap_ratio": 2` makes it twice the solved width, null goes back to the default) solves the track width, and gap, on every signal layer from the stack's dielectric heights, Dk and copper:
     microstrip on outer layers (bare copper; `"solder_mask": true` applies IPC-2251's coated-microstrip correction from the stack's mask), stripline between two planes. References default to the nearest copper
     above and below; `{"layer": "Bottom Layer", "top_ref": "GND", "bottom_ref": "none"}` changes them and `"off": true` drops a layer.
     `pcb.impedance {"board": 0}` lists every profile with each layer's `width`, `gap` and achieved `z` (nm and ohms), or the
@@ -538,7 +563,7 @@ A part with several units (library id `OPAMP-DUAL-SOIC8`, a dual op-amp) is plac
 
 - `sch.labels.tidy {sheet?, designators?}` resets designator and value text to the clearest spot (clear of other text, part bodies and wires). New and moved parts tidy their own text automatically. Power-port and net-label text is not moved by it; the ERC warning `overlapping_text` reports every text that sits on another text, a part body or a wire, with the fix.
 - A multi-unit part is one BOM line per package (U1A and U1B count once).
-- PCB: `edit.align` (left, right, top, bottom, hcenter, vcenter, distribute_h, distribute_v), `pcb.lock` / `pcb.unlock` (locked parts refuse move, drag, align and rotate with the fix), and `pcb.arrange.within_rectangle {designators?, x, y, width, height, gap?}` (Tools > Component Placement > Arrange Within Rectangle; locked parts are skipped).
+- PCB: `edit.align` (left, right, top, bottom, hcenter, vcenter, distribute_h, distribute_v; distribute gives equal gaps between edges, ends stay put), `edit.spacing {axis: "h"|"v", mode: "increase"|"decrease"|"equal", step?}` (Align > Increase/Decrease Horizontal/Vertical Spacing; the first object stays, each gap grows or shrinks by `step`), `pcb.lock` / `pcb.unlock` (locked parts refuse move, drag, align and rotate with the fix), and `pcb.arrange.within_rectangle {designators?, x, y, width, height, gap?}` (Tools > Component Placement > Arrange Within Rectangle; locked parts are skipped), `pcb.arrange.by_sheet {board?, gap?}` (Arrange Within Room: one room per schematic sheet, named after it, parts packed inside; an existing room of that name is reused).
 - Track edits: `edit.move.break_track {board, item, at, to?}` splits a track at `at` into two joined tracks (`to` moves the new corner; refuses at an end), `edit.move.drag_track_end {board, at, to, tolerance?}` moves every same-layer track end at `at` to `to` so corners stay joined, and `edit.slice_tracks {board, a, b, layer?, gap?}` cuts every track the line a-b crosses (refuses when it crosses none). `pcb.drag {items, dx, dy, mode?}` slides a track square to itself (its neighbours stretch to keep their corners) or moves vias and parts with their tracks following; `"mode": "shove"` also pushes other nets' tracks and vias aside at the clearance rules, ahead of the drag as Altium does (the nearer side only when there is no room ahead; `pushed` counts them) and refuses, naming it, when a pad, part or the board edge is in the way. `edit.align` on the board aligns parts by their footprint box without designator and comment, as Altium does.
 - More board selection (Select adds, Deselect removes, `replace: true` starts afresh): `edit.select.lasso_select {board, points}` (objects wholly inside the shape), `edit.select.all_on_layer {board, layer}` / `edit.deselect.all_on_layer`, `edit.select.free_objects` / `edit.deselect.free_objects` (everything that is not a part), `edit.select.all_locked` / `edit.deselect.all_locked`, `edit.select.physical_connection {board, at | item}` (the run of touching tracks, arcs and vias, stopping at pads; pcb.select_connected goes by net instead), `edit.select.component_connections {board, designators?}` (the routing out of those parts' pads) and `edit.select.component_nets {board, designators?}` (everything on their nets). Without `designators` the last two use the selected parts.
 - Board shape from drawn lines: draw the edge as tracks and arcs on any layer (usually mechanical), select them, then `pcb.design.board_shape.define_from_selected_objects {board, items?}` chains them end to end into the outline (or takes one selected fill, region or circle); it refuses with the gap when the ends do not meet. `pcb.design.board_shape.create_primitives_from_board_shape {board, layer?, width?}` goes the other way: it draws the outline as lines and arcs (default Mechanical 1, 0.1 mm) and returns their `ids`.

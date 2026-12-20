@@ -7,7 +7,7 @@ use crate::Error;
 use cf_altium::pcb::build::{self, CopperLayer, Dielectric};
 use cf_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, PropRecord, RuleRecord, nm_to_units};
 use cf_altium::sch::{Record, RecordType as T};
-use cf_model::Project;
+use cf_model::{Param, Project};
 use cf_model::geom::{Placement, Point};
 use cf_model::pcb::{Board, Edge, StackKind};
 use cf_model::sch::{Component, Justify, Kind, LabelRoom, PinType, PortIo, PowerStyle, Shape, Sheet, Side};
@@ -148,7 +148,9 @@ fn outline(edges: &[Edge]) -> Vec<OutlineVertex> {
 }
 
 fn board_doc(b: &Board, models: &[cf_model::Model], file: &str, links: &BTreeMap<String, String>, report: &mut Report) -> Result<Vec<u8>, String> {
-    let mut doc = PcbDoc::blank(build::board_record(&copper(b)?, &outline(&b.outline)));
+    let mut record = build::board_record(&copper(b)?, &outline(&b.outline));
+    crate::impedance::write_profiles(&mut record, &b.impedance);
+    let mut doc = PcbDoc::blank(record);
     cutouts(b, &mut doc, report);
     classes(b, &mut doc, file);
     rules(b, &mut doc, file, report);
@@ -519,6 +521,18 @@ impl W {
         self.recs.push(r);
         self.recs.len() - 1
     }
+    /// A Parameter Set directive (record 43) at `at` with its parameters as children, stacked
+    /// below it.
+    fn param_set(&mut self, at: Point, angle: f64, name: &str, params: &[Param], seed: &str) {
+        let me = self.recs.len() - 1;
+        let unique = self.unique("", seed);
+        let font = self.font(1_016_000);
+        self.push(R::new(T::WarningSign).s("OWNERPARTID", -1).s("COLOR", LINE).at(at).int("ORIENTATION", quarter(angle)).text("NAME", name).s("UNIQUEID", unique).done());
+        for (k, p) in params.iter().enumerate() {
+            let below = Point { x: at.x, y: at.y - 2_540_000 * (k as i64 + 1) };
+            self.push(R::new(T::Parameter).s("OWNERINDEX", me).s("OWNERPARTID", -1).s("COLOR", LINE).s("FONTID", font).at(below).text("NAME", &p.name).text("TEXT", &p.value).done());
+        }
+    }
     fn unique(&mut self, native: &str, seed: &str) -> String {
         let want = if native.is_empty() { letters(seed, 0) } else { altium_id(native) };
         let id = std::iter::once(want).chain((1..).map(|k| letters(seed, k))).find(|id| !self.ids.contains(id)).unwrap_or_default();
@@ -718,6 +732,17 @@ fn sheet_doc(sheet: &Sheet, file: &str, renamed: &BTreeMap<String, String>, link
                 }
                 continue;
             }
+            // A blanket is a dashed polygon; its parameters ride on a Parameter Set directive
+            // touching its first corner, as Altium attaches them.
+            Kind::Blanket(b) => {
+                w.push(R::new(T::Blanket).s("OWNERPARTID", -1).s("LINEWIDTH", 1).s("LINESTYLE", 1).s("COLOR", LINE).s("AREACOLOR", BODY).flag("ISSOLID", true).flag("TRANSPARENT", true).points(&b.points).done());
+                w.param_set(b.points.first().copied().unwrap_or_default(), 0.0, &b.name, &b.params, &seed);
+                continue;
+            }
+            Kind::ParameterSet(p) => {
+                w.param_set(p.at, p.angle, &p.name, &p.params, &seed);
+                continue;
+            }
             other => {
                 *w.skipped.entry(kind_name(other)).or_default() += 1;
                 continue;
@@ -775,9 +800,7 @@ fn kind_name(k: &Kind) -> &'static str {
         Kind::HarnessConnector(_) => "harness connectors",
         Kind::SignalHarness { .. } => "signal harnesses",
         Kind::TextFrame(_) => "text frames",
-        Kind::ParameterSet(_) => "parameter sets",
         Kind::CompileMask { .. } => "compile masks",
-        Kind::Blanket(_) => "blankets",
         _ => "objects of other kinds",
     }
 }

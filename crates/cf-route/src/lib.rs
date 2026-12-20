@@ -23,10 +23,10 @@ mod tests;
 pub use cf_drc::ItemRef;
 pub use join::{Tie, Ties, join_duplicates};
 pub use pairck::pair_geometry;
+pub use push::push_aside;
 pub use pair::{Pair, PairEnd, PairOptions, PairRoute, PairRules, net_length, pair_end, pair_rules, pairs, route_pair};
 pub use stitch::{Anchor, Teardrop, TeardropOptions, Teardrops, ViaSpec, preferred_via, shield, stitch, stitching_vias, teardrops};
 pub use tune::{Along, Style, TuneOptions, Tuned, tune_length, tune_pair};
-pub use push::push_aside;
 
 use cf_drc::Info;
 use cf_drc::world::Shape;
@@ -65,8 +65,18 @@ pub enum Corner {
     /// 45 degree lines with arcs in the corners.
     #[serde(rename = "arc45")]
     Arc45,
+    /// 90 degree lines with arcs in the corners.
+    #[serde(rename = "arc90")]
+    Arc90,
     #[serde(rename = "any")]
     Any,
+}
+
+impl Corner {
+    /// Corners rounded with arcs.
+    pub fn arcs(self) -> bool {
+        matches!(self, Corner::Arc45 | Corner::Arc90)
+    }
 }
 
 /// Where a route starts.
@@ -90,7 +100,7 @@ pub struct Options {
     pub width: Option<Coord>,
     /// Via (diameter, hole); default: the RoutingVias rule's preferred sizes.
     pub via: Option<(Coord, Coord)>,
-    /// Corner arc radius in `arc45` mode; default four track widths.
+    /// Corner arc radius in `arc45` and `arc90` modes; default four track widths.
     pub arc_radius: Option<Coord>,
     /// Keep every fixed point (click or waypoint) as a corner when glossing on commit; by default
     /// commit may cut corners across them.
@@ -267,6 +277,8 @@ pub struct InteractiveRoute {
     /// Free tracks by (layer, end point), and free vias by position, for finding lines.
     ends: HashMap<(Layer, Point), Vec<usize>>,
     vias_at: HashMap<Point, Vec<usize>>,
+    /// Which way pushed copper goes (a drag's direction), when it is known.
+    push_dir: Option<Point>,
 }
 
 impl InteractiveRoute {
@@ -340,7 +352,7 @@ impl InteractiveRoute {
                 _ => {}
             }
         }
-        Ok(InteractiveRoute { board: board.clone(), ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], moved: Pushed::default(), head, flip: false, points: HashSet::new(), ends, vias_at })
+        Ok(InteractiveRoute { board: board.clone(), ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], moved: Pushed::default(), head, flip: false, points: HashSet::new(), ends, vias_at, push_dir: None })
     }
 
     pub fn net(&self) -> Option<NetId> {
@@ -377,9 +389,13 @@ impl InteractiveRoute {
         self.width = w.max(1);
         self.opts.width = Some(self.width);
     }
-    /// Swap which end of a two-segment head gets the diagonal (stop and ignore modes).
+    /// Swap which end of a one-bend head gets the bend (Space while routing), in every mode.
     pub fn flip_corner(&mut self) {
         self.flip = !self.flip;
+    }
+    /// The corner is flipped (see [`InteractiveRoute::flip_corner`]).
+    pub fn flipped(&self) -> bool {
+        self.flip
     }
 
     /// Propose the route from the anchor to `p`. Call on every mouse move.
@@ -453,7 +469,7 @@ impl InteractiveRoute {
     /// Finish: keep the head, remove corners that are not needed, and return the changes.
     pub fn commit(mut self) -> Changes {
         self.fix();
-        if self.opts.corner != Corner::Arc45 && self.opts.mode != Mode::Ignore {
+        if !self.opts.corner.arcs() && self.opts.mode != Mode::Ignore {
             self.gloss_fixed();
         }
         let mut p = self.proposal();
@@ -547,18 +563,14 @@ impl InteractiveRoute {
                 search::Found { path: search::dedup(path), reached: true, blockers }
             }
             Mode::Stop => search::stop(&f, self.anchor, p, corner, self.flip),
-            _ => {
-                let mut r = search::walkaround(&f, self.anchor, p, corner);
-                r.path = search::gloss(&f, &r.path, corner);
-                r
-            }
+            _ => search::walk(&f, self.anchor, p, corner, self.flip),
         };
         self.head_from(&f, found, Pushed::default())
     }
 
     fn head_from(&self, f: &Field, found: search::Found, moved: Pushed) -> Head {
         let end = *found.path.last().unwrap_or(&self.anchor);
-        let pieces = if self.opts.corner == Corner::Arc45 && self.opts.mode != Mode::Ignore {
+        let pieces = if self.opts.corner.arcs() && self.opts.mode != Mode::Ignore {
             search::fillet(f, &found.path, self.opts.arc_radius.unwrap_or(self.width * 4))
         } else {
             found.path.windows(2).map(|w| Piece::Line(w[0], w[1])).collect()

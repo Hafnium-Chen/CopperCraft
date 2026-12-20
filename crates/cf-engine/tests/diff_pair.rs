@@ -116,10 +116,14 @@ fn design_check_warns_about_pair_width_gap_and_lone_vias() {
     s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U1", "pair": "D"})).unwrap();
     assert_eq!(geometry(&mut s), Vec::<String>::new());
     s.run("edit.undo", json!({})).unwrap();
+    s.run("rules.set", json!({"name": "DiffPairsRouting", "values": {"MAXUNCOUPLEDLENGTH": "1mm"}})).unwrap();
     s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U1", "pair": "D", "width": "0.3mm", "gap": "0.25mm"})).unwrap();
     let g = geometry(&mut s);
     assert!(g.iter().any(|x| x.starts_with("D+ has") && x.contains("0.300 mm track") && x.contains("asks")), "{g:?}");
     assert!(g.iter().any(|x| x.contains("D+/D- run") && x.contains("0.250 mm gap") && x.contains("asks 0.150 mm")), "{g:?}");
+    // Wider than the gap is uncoupled length, as in Altium: within MaxUncoupledLength it passes.
+    s.run("rules.set", json!({"name": "DiffPairsRouting", "values": {"MAXUNCOUPLEDLENGTH": "100mm"}})).unwrap();
+    assert!(!geometry(&mut s).iter().any(|x| x.contains("gap")), "{:?}", geometry(&mut s));
     s.run("pcb.place.via", json!({"board": 0, "at": ["12mm", "2mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "D+"})).unwrap();
     let g = geometry(&mut s);
     assert!(g.iter().any(|x| x.starts_with("D+ changes layer at (12.00, 2.00) mm") && x.contains("no D- via")), "{g:?}");
@@ -211,6 +215,8 @@ fn tuning_the_shorter_side_matches_the_pair() {
     assert_eq!(t["pair"]["matched"], true, "{t}");
     assert!(t["tuned"][0]["bumps"].as_u64().unwrap() >= 1, "{t}");
     assert_clean(&s);
+    // The bumps are uncoupled length within the rule's allowance, not a run at the wrong gap.
+    assert_eq!(geometry(&mut s), Vec::<String>::new());
     let c = s.run("design.check", json!({})).unwrap();
     let ml = c["checks"].as_array().unwrap().iter().find(|x| x["name"] == "matched_lengths").unwrap();
     assert_eq!(ml["ok"], true, "{ml}");
@@ -284,6 +290,9 @@ fn usb_c_pair_keeps_clear_of_the_duplicate_pads() {
     let ties = r["ties"].as_array().unwrap();
     assert_eq!(ties.len(), 2, "{r}");
     assert!(routed(&s, "D+") && routed(&s, "D-"), "{r}");
+    // A tie never doubles back along the pair's track into the pad (an acid trap).
+    let acute: Vec<String> = cf_drc::acute_angles(&s.project.boards[0]).into_iter().map(|v| v.message).collect();
+    assert!(acute.is_empty(), "{acute:#?}");
     s.run("pcb.route.tune_length", json!({"pair": "D", "amplitude": "0.6mm"})).unwrap();
     assert_clean(&s);
     let c = s.run("design.check", json!({})).unwrap();
@@ -310,4 +319,48 @@ fn usb_c_duplicates_go_through_vias_when_the_back_is_blocked() {
     assert_clean(&s);
     // Tie vias under the connector are not layer changes of the pair.
     assert_eq!(geometry(&mut s), Vec::<String>::new());
+}
+
+/// Parts so close that the two tracks cannot both leave their pads: the refusal says to move a part.
+#[test]
+fn parts_too_close_for_both_escapes_say_move_a_part() {
+    let mut seen = vec![];
+    for dx in [1.5, 2.0, 2.5] {
+        for dy in [2.0, 2.5, 3.0, 3.5] {
+            let mut s = session();
+            s.project.boards[0].components.retain(|c| c.designator != "U1");
+            let row: Vec<(&str, Point, &str)> = ["1", "2", "3", "4"].iter().zip(["GND", "D+", "D-", "GND"]).enumerate().map(|(i, (n, net))| (*n, p(-2.0, -0.75 + 0.5 * i as f64), net)).collect();
+            part(&mut s, "U1", p(4.0 + dx + 2.0, 10.0 + dy), (1.0, 0.3), &row);
+            if let Err(e) = s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U1"})) {
+                let e = e.to_string();
+                assert!(!e.contains("other track of the pair"), "{e}");
+                if e.contains("would touch") {
+                    assert!(e.contains("move a part") && e.contains("J1") && e.contains("U1"), "{e}");
+                }
+                seen.push(e);
+            }
+        }
+    }
+    eprintln!("too-close errors: {seen:#?}");
+    assert!(seen.iter().any(|e| e.contains("move a part")), "{seen:#?}");
+}
+
+/// Several pairs in one go: the order is found, and a pair that fits nowhere is named.
+#[test]
+fn diff_pairs_all_routes_each_pair_and_names_the_one_that_cannot_fit() {
+    let mut s = session();
+    let r = s.run("pcb.route.diff_pairs_all", json!({"routes": [{"from": "J1", "to": "U1"}]})).unwrap();
+    assert_eq!(r["order"], json!([0]), "{r}");
+    assert_eq!(r["routes"][0]["pair"], "D", "{r}");
+    assert!(!r["ids"].as_array().unwrap().is_empty(), "{r}");
+    assert!(routed(&s, "D+") && routed(&s, "D-"));
+    assert_clean(&s);
+    let mut s = session();
+    part(&mut s, "W1", p(14.0, 10.0), (1.0, 19.6), &[("1", p(0.0, 0.0), "GND")]);
+    let before = s.project.clone();
+    let e = s.run("pcb.route.diff_pairs_all", json!({"routes": [{"from": "J1", "to": "U1", "pair": "D"}]})).unwrap_err().to_string();
+    assert!(e.contains("pair D from J1 to U1") && e.contains("W1.1"), "{e}");
+    assert_eq!(s.project, before);
+    let e = s.run("pcb.route.diff_pairs_all", json!({"routes": []})).unwrap_err().to_string();
+    assert!(e.contains("routes"), "{e}");
 }

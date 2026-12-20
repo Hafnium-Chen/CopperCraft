@@ -793,8 +793,8 @@ impl Shell {
                         ui.add(egui::TextEdit::singleline(&mut st.blanket_imp).hint_text("90R diff, or 50R"));
                         ui.end_row();
                     }
-                        ui.label("Name");
                     if id.ends_with("parameter_set") {
+                        ui.label("Name");
                         ui.text_edit_singleline(&mut st.pset_name);
                         ui.end_row();
                         ui.label("Net class");
@@ -810,8 +810,8 @@ impl Shell {
                         3 => "Click the centre, the start, then the end (counter-clockwise)",
                         _ if id.ends_with("circle") || id.ends_with("ellipse") => "Click the centre, then the edge",
                         _ if id.ends_with("blanket") => "Click two corners: every net with a wire or label inside gets the class, pairs and impedance",
-                        _ => "Click two corners",
                         _ if id.ends_with("compile_mask") => "Click two corners: parts wholly inside are left out of the netlist and PCB",
+                        _ => "Click two corners",
                     });
                 }
                 Tool::SmartPaste => {
@@ -897,6 +897,7 @@ fn draw_params(kind: usize, pts: &[Point], st: &State) -> Option<serde_json::Val
                 p["name"] = json!(st.pset_name.trim());
             }
             p
+        }
         ("blanket", [a, b]) => {
             let mut p = json!({"a": xy1(*a), "b": xy1(*b), "name": st.pset_name.trim(), "differential_pairs": st.blanket_pairs});
             if !st.pset_class.trim().is_empty() {
@@ -906,7 +907,6 @@ fn draw_params(kind: usize, pts: &[Point], st: &State) -> Option<serde_json::Val
                 p["impedance"] = json!(st.blanket_imp.trim());
             }
             p
-        }
         }
         ("text_frame" | "note", [a, b]) => json!({"a": xy1(*a), "b": xy1(*b), "text": st.frame_text}),
         (_, [a, b]) => json!({"a": xy1(*a), "b": xy1(*b)}),

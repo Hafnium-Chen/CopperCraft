@@ -170,6 +170,17 @@ keys = "Shift+R"
 command = "pcb.route.cycle_conflict_mode"
 context = "pcb"
 
+# While routing with an arc corner style: a smaller or larger arc.
+[[bind]]
+keys = "Comma"
+command = "pcb.route.arc_smaller"
+context = "pcb"
+
+[[bind]]
+keys = "Period"
+command = "pcb.route.arc_larger"
+context = "pcb"
+
 [[bind]]
 keys = "Ctrl+S"
 command = "app.save"
@@ -213,6 +224,11 @@ command = "view.grids.cycle_snap_grid"
 context = "schematic"
 
 [[bind]]
+keys = "Shift+E"
+command = "view.grids.toggle_electrical_grid"
+context = "schematic"
+
+[[bind]]
 keys = "Tab"
 command = "edit.properties"
 
@@ -223,11 +239,6 @@ command = "edit.find"
 # Added with the shell's menus (Altium defaults).
 
 [[bind]]
-[[bind]]
-keys = "Shift+E"
-command = "view.grids.toggle_electrical_grid"
-context = "schematic"
-
 keys = "P,R"
 command = "sch.place.port"
 context = "schematic"
@@ -347,6 +358,11 @@ command = "edit.jump.jump_to_component"
 context = "pcb"
 
 [[bind]]
+keys = "J,C"
+command = "edit.jump.jump_to_component"
+context = "schematic"
+
+[[bind]]
 keys = "J,N"
 command = "edit.jump.jump_to_net"
 context = "pcb"
@@ -358,11 +374,6 @@ context = "pcb"
 
 [[bind]]
 keys = "J,L"
-[[bind]]
-keys = "J,C"
-command = "edit.jump.jump_to_component"
-context = "schematic"
-
 command = "edit.jump.jump_to_location"
 context = "schematic"
 
@@ -543,6 +554,11 @@ command = "edit.move.move"
 context = "schematic"
 
 [[bind]]
+keys = "M,D"
+command = "edit.move.drag"
+context = "schematic"
+
+[[bind]]
 keys = "Ctrl+Shift+G"
 command = "view.grids.toggle_visible_grid"
 context = "schematic"
@@ -553,11 +569,6 @@ command = "view.view_configuration"
 context = "pcb"
 
 [[bind]]
-[[bind]]
-keys = "M,D"
-command = "edit.move.drag"
-context = "schematic"
-
 keys = "Ctrl+F"
 command = "view.flip_board"
 context = "pcb"
@@ -607,6 +618,17 @@ keys = "3"
 command = "view.3d_layout_mode"
 context = "pcb"
 
+# In the 3D view: the top view, and View > Flip Board.
+[[bind]]
+keys = "0"
+command = "view.3d_top_view"
+context = "pcb"
+
+[[bind]]
+keys = "V,B"
+command = "view.flip_board"
+context = "pcb"
+
 [[bind]]
 keys = "Ctrl+PageUp"
 command = "view.400"
@@ -621,17 +643,6 @@ context = "pcb"
 keys = "V,G,S"
 command = "view.grids.set_snap_grid"
 context = "schematic"
-
-# In the 3D view: the top view, and View > Flip Board.
-[[bind]]
-keys = "0"
-command = "view.3d_top_view"
-context = "pcb"
-
-[[bind]]
-keys = "V,B"
-command = "view.flip_board"
-context = "pcb"
 
 [[bind]]
 keys = "S,Y"

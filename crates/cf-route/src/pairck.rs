@@ -1,7 +1,7 @@
 //! Impedance basics of a routed differential pair, for design.check: tracks at the
 //! DiffPairsRouting width, coupled runs at its gap, and layer changes through a via pair.
 
-use crate::pair::{Pair, limits};
+use crate::pair::{Pair, limits, max_uncoupled};
 use cf_drc::world::World;
 use cf_geom::{Coord, Point, mm, to_mm};
 use cf_model::pcb::{self, Board, Layer, NetId};
@@ -94,10 +94,20 @@ pub fn pair_geometry(board: &Board, pair: &Pair) -> Vec<String> {
     // Coupled runs: each straight piece of the positive net against the nearest parallel piece
     // of the negative net on its layer, where the two overlap.
     let mut off_gap: BTreeMap<(Layer, Coord), f64> = BTreeMap::new();
+    // Runs wider than the rule's gap (length-tuning bumps) are uncoupled length, as in Altium:
+    // they count against MaxUncoupledLength, not as a coupled run at the wrong gap.
+    let mut wide: BTreeMap<(Layer, Coord), f64> = BTreeMap::new();
+    let mut uncoupled = 0.0;
+    let mut limit: Option<Coord> = None;
     for (&(_, layer), ps) in segs.iter().filter(|((k, _), _)| *k == 0) {
         let Some(ns) = segs.get(&(1, layer)) else { continue };
         let l = w.layer_pos(layer).unwrap_or(0);
         let (_, (glo, ghi)) = limits(&w, board, pair, l);
+        let cap = max_uncoupled(&w, board, pair, l);
+        limit = match (limit, cap) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         for &(a, b, wa) in ps {
             if at_pad(pair.pos, a) || at_pad(pair.pos, b) {
                 continue;
@@ -130,10 +140,16 @@ pub fn pair_geometry(board: &Board, pair: &Pair) -> Vec<String> {
                 continue;
             }
             let g = gap.round() as Coord;
-            if g < glo - SLACK || g > ghi + SLACK {
+            if g > ghi + SLACK && cap.is_some() {
+                uncoupled += overlap;
+                *wide.entry((layer, (g + 5_000) / 10_000 * 10_000)).or_default() += overlap;
+            } else if g < glo - SLACK || g > ghi + SLACK {
                 *off_gap.entry((layer, (g + 5_000) / 10_000 * 10_000)).or_default() += overlap;
             }
         }
+    }
+    if limit.is_some_and(|m| uncoupled > (m + SLACK) as f64) {
+        off_gap.extend(wide);
     }
     for ((layer, g), len) in off_gap {
         let (_, (glo, ghi)) = limits(&w, board, pair, w.layer_pos(layer).unwrap_or(0));

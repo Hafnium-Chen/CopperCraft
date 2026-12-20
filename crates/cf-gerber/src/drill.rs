@@ -19,11 +19,23 @@ fn mm(nm: Coord) -> String {
     if t.ends_with('.') { format!("{t}0") } else { t.to_string() }
 }
 
+/// Now, on this computer's clock and in its time zone: `2026-12-21T03:40:00+09:00`.
+pub(crate) fn local_stamp() -> String {
+    let ts = jiff::Timestamp::now();
+    let off = i64::from(jiff::tz::TimeZone::system().to_offset(ts).seconds());
+    let t = ts.as_second() + off;
+    let (sign, a) = if off < 0 { ('-', -off) } else { ('+', off) };
+    let day = t.rem_euclid(86400);
+    format!("{}T{:02}:{:02}:{:02}{sign}{:02}:{:02}", cf_model::frame::date_of(t), day / 3600, day % 3600 / 60, day % 60, a / 3600, a % 3600 / 60)
+}
+
 fn file(drills: &[&Drill], function: &str) -> String {
     let mut dias: Vec<Coord> = drills.iter().map(|d| d.dia).collect();
     dias.sort_unstable();
     dias.dedup();
-    let mut s = String::from("M48\n; DRILL file {CopperCraft} date unknown\n; FORMAT={-:-/ absolute / metric / decimal}\n");
+    // The local date and time the file was written, with its UTC offset, as KiCad and Altium stamp theirs.
+    let date = local_stamp();
+    let mut s = format!("M48\n; DRILL file {{CopperCraft}} date {date}\n; FORMAT={{-:-/ absolute / metric / decimal}}\n");
     let _ = writeln!(s, "; #@! TF.FileFunction,{function}");
     // Absolute coordinates are a header setting (gerbonara and CAM tools read G90 there).
     s.push_str("FMAT,2\nMETRIC\nG90\n");

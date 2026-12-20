@@ -106,7 +106,8 @@ impl Shell {
         super::dialog::window(ctx, "Engineering Change Order", super::dialog::Size::Large).id(egui::Id::unique("eco")).open(&mut open).fade_in(false).show(ctx, |ui| {
             ui.label(RichText::new("Modifications").strong());
             // The table fills the dialog down to the buttons, however few rows it has.
-            let rows = (ui.available_height() - 48.0).max(80.0);
+            // The error line and its Annotate button sit under the table too.
+            let rows = (ui.available_height() - 48.0 - if e.error.is_some() { 64.0 } else { 0.0 }).max(80.0);
             egui::ScrollArea::vertical().max_height(rows).min_scrolled_height(rows).auto_shrink([false, false]).show(ui, |ui| {
                 egui::Grid::new("eco_grid").striped(true).num_columns(5).min_col_width(60.0).show(ui, |ui| {
                     for h in ["Action", "Affected Object", "Detail", "Check", "Done"] {

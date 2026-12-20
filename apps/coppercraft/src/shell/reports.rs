@@ -246,7 +246,7 @@ impl Shell {
         self.xref_window(ctx);
         if let Some(t) = self.rep.hierarchy.clone() {
             let mut open = true;
-            egui::Window::new("Project Hierarchy").open(&mut open).default_size([320.0, 240.0]).show(ctx, |ui| {
+            super::dialog::window(ctx, "Project Hierarchy", super::dialog::Size::Medium).open(&mut open).show(ctx, |ui| {
                 ui.weak("Each sheet under the sheet whose sheet symbol places it");
                 egui::ScrollArea::both().show(ui, |ui| ui.monospace(t));
             });
@@ -267,7 +267,7 @@ impl Shell {
         let list = self.session.run("sch.sheet.template.list", json!({})).unwrap_or_default();
         let si = self.sheet_index();
         let current = si.and_then(|i| self.session.project.sheets.get(i)).map(|s| if s.template.is_empty() { cf_model::frame::DEFAULT.to_string() } else { s.template.clone() });
-        egui::Window::new("Sheet Templates").open(&mut open).default_size([420.0, 260.0]).show(ctx, |ui| {
+        super::dialog::window(ctx, "Sheet Templates", super::dialog::Size::Medium).open(&mut open).show(ctx, |ui| {
             ui.weak("The border and title block a sheet is drawn with. A project's own templates/*.ccsheet come first.");
             ui.separator();
             egui::Grid::new("sheet-templates").striped(true).num_columns(4).show(ui, |ui| {
@@ -307,7 +307,7 @@ impl Shell {
         }
         let (mut open, mut export) = (true, false);
         let v = self.session.run("reports.component_cross_reference", json!({})).unwrap_or_default();
-        egui::Window::new("Component Cross Reference").open(&mut open).default_size([640.0, 380.0]).show(ctx, |ui| {
+        super::dialog::window(ctx, "Component Cross Reference", super::dialog::Size::Large).open(&mut open).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(format!("{} components, by sheet; Fitted follows the active variant", v["rows"].as_array().map_or(0, Vec::len)));
                 export = ui.button("Export CSV...").clicked();
@@ -334,7 +334,7 @@ impl Shell {
         let project = &self.session.project;
         let r = &mut self.rep;
         r.sel = r.sel.min(project.variants.len().saturating_sub(1));
-        egui::Window::new("Variant Management").open(&mut open).default_size([760.0, 520.0]).show(ctx, |ui| {
+        super::dialog::window(ctx, "Variant Management", super::dialog::Size::Large).open(&mut open).show(ctx, |ui| {
             ui.weak("Each column is a variant: one build of the design. Set each part Fitted, Not Fitted (DNP) or Alternate (other parameters or another part). The BOM, pick and place and assembly drawing build the active variant unless an output job names another.");
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut r.name).hint_text("variant name").desired_width(160.0));

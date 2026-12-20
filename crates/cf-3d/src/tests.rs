@@ -163,3 +163,57 @@ fn hub_packages_get_their_own_bodies_at_their_heights() {
     let (lo, hi) = xs.fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)));
     assert!(lo > -2.2 && hi < 2.2 && hi - lo > 3.0, "SOT-223 body from {lo:.2} to {hi:.2} mm");
 }
+
+/// A second build keeps the meshes of the parts that did not change and builds the moved one
+/// again, and the result matches a build from scratch.
+#[test]
+fn a_rebuild_reuses_the_bodies_of_unchanged_parts() {
+    let mut board = usb_board();
+    let mut cache = BodyCache::default();
+    let first = build_cached(&board, &NoModels, &mut cache);
+    board.components[0].placement.at.x += 2_000_000;
+    let second = build_cached(&board, &NoModels, &mut cache);
+    let meshes = |b: &Board3d, i: usize| b.pieces.iter().filter(|p| p.what == What::Body(i)).map(|p| p.mesh.clone()).collect::<Vec<_>>();
+    assert!(meshes(&first, 0).iter().zip(meshes(&second, 0)).all(|(a, b)| !Arc::ptr_eq(a, &b)), "the moved part is built again");
+    for i in 1..board.components.len() {
+        let (a, b) = (meshes(&first, i), meshes(&second, i));
+        assert!(!a.is_empty() && a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| Arc::ptr_eq(a, b)), "{} was rebuilt", board.components[i].designator);
+    }
+    let fresh = build(&board, &NoModels);
+    assert_eq!(fresh.pieces.len(), second.pieces.len());
+    for (a, b) in fresh.pieces.iter().zip(&second.pieces) {
+        assert!(a.what == b.what && a.mesh.positions.len() == b.mesh.positions.len() && a.mesh.positions.iter().zip(&b.mesh.positions).all(|(p, q)| p.x == q.x && p.y == q.y && p.z == q.z));
+    }
+    let same = |a: Vec3, b: Vec3| (a.x - b.x).abs() + (a.y - b.y).abs() + (a.z - b.z).abs() < 1e-9;
+    assert!(same(fresh.bounds.min, second.bounds.min) && same(fresh.bounds.max, second.bounds.max));
+    let board_meshes = |b: &Board3d| b.pieces.iter().filter(|p| matches!(p.what, What::Board(_))).map(|p| p.mesh.clone()).collect::<Vec<_>>();
+    assert!(board_meshes(&first).iter().zip(board_meshes(&second)).all(|(a, b)| !Arc::ptr_eq(a, &b)), "moving a part moves its pads, so the copper is built again");
+    let third = build_cached(&board, &NoModels, &mut cache);
+    let (a, b) = (board_meshes(&second), board_meshes(&third));
+    assert!(!a.is_empty() && a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| Arc::ptr_eq(a, b)), "an unchanged board keeps its copper and core");
+}
+
+/// A QFN's body is the 6 x 6 mm package its footprint name gives, not its courtyard, so the
+/// pad toes show beyond it on all four sides.
+#[test]
+fn a_qfn_body_takes_the_package_size_from_its_name() {
+    let mut board = hub_parts();
+    let dims = serde_json::json!({"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [3.6, 3.8]});
+    let (fp, _) = cf_parts::ipc::generate("qfn", &dims).unwrap();
+    assert!(fp.name.contains("6x6mm"), "{}", fp.name);
+    board.components[0].footprint = fp;
+    let b = build(&board, &NoModels);
+    let at = &board.components[0].placement.at;
+    let (cx, cy) = (at.x as f64 / 1e6, at.y as f64 / 1e6);
+    let plastic = b.pieces.iter().filter(|p| p.what == What::Body(0) && p.color == bodies::PLASTIC).flat_map(|p| p.mesh.positions.iter());
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for v in plastic {
+        for (k, x) in [v.x - cx, v.y - cy].into_iter().enumerate() {
+            lo[k] = lo[k].min(x);
+            hi[k] = hi[k].max(x);
+        }
+    }
+    for k in 0..2 {
+        assert!((lo[k] + 3.0).abs() < 0.01 && (hi[k] - 3.0).abs() < 0.01, "QFN body from {:.2} to {:.2} mm", lo[k], hi[k]);
+    }
+}

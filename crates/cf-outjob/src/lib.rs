@@ -140,11 +140,11 @@ pub struct GerberSettings {
     pub stem: String,
     /// Layers to write, by file suffix (`F_Cu`, `Edge_Cuts`, `Mechanical_1`); empty means all.
     pub layers: Vec<String>,
-    /// Layers to leave out, by file suffix, after `layers` (`Mechanical_15` drops the courtyards).
+    /// Layers to leave out, by file suffix, after `layers` (`Mechanical_1` drops the dimensions).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
     /// Mechanical layers to plot, by number; None (the default) plots every one in use, as
-    /// Altium's "Used On".
+    /// Altium's "Used On", but for the assembly (13), board-edge (14) and courtyard (15) layers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mechanical: Option<Vec<u8>>,
     pub mask_expansion_mm: f64,
