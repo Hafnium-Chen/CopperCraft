@@ -29,6 +29,7 @@ mod smart_pdf;
 mod eco;
 mod findbox;
 mod areas;
+mod board_edit;
 mod cross;
 mod live_route;
 mod home;
@@ -195,6 +196,8 @@ pub struct Shell {
     np: new_project::Dialog,
     /// Tools > Preferences (shell/prefs.rs).
     prefs_ui: prefs::Dialog,
+    /// Board editing tools and dialogs (shell/board_edit.rs).
+    be: board_edit::State,
     /// The Reports menu dialogs, Project > Variants and Measure Distance (shell/reports.rs).
     rep: reports::State,
 }
@@ -246,6 +249,7 @@ impl Shell {
             home: home::State::new(home::at_start(open.is_some())),
             np: Default::default(),
             prefs_ui: Default::default(),
+            be: Default::default(),
             rep: Default::default(),
         };
         match open {
@@ -594,7 +598,8 @@ impl Shell {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            match self.cursor_mils {
+            let o = self.be_origin();
+            match self.cursor_mils.map(|p| p - egui::vec2(o.x as f32, o.y as f32) / view::NM_PER_MIL) {
                 Some(p) if self.units_mm => ui.monospace(format!("X:{:.3}mm Y:{:.3}mm", p.x * 0.0254, p.y * 0.0254)),
                 Some(p) => ui.monospace(format!("X:{:.0}mil Y:{:.0}mil", p.x, p.y)),
                 None => ui.monospace("X:- Y:-"),
@@ -702,9 +707,6 @@ impl Shell {
                 p.rect_filled(rect, 0.0, Color32::from_gray(0x1C));
                 grid(&p, rect, doc, 100.0, Color32::from_gray(0x30), &to_screen);
                 if let Some(board) = project.boards.get(doc.index) {
-                    // A panel shows every copy of its Embedded Board Arrays, drawn from the child board.
-                    let flat = (!board.arrays.is_empty()).then(|| cf_model::panel::flatten(project, doc.index).ok()).flatten();
-                    let board = flat.as_ref().unwrap_or(board);
                     let shown = self.pn.board_view(board);
                     let key = {
                         use std::hash::{Hash, Hasher};
@@ -964,6 +966,7 @@ impl eframe::App for Shell {
         self.find_window(&ctx);
         self.file_menu_ui(&ctx);
         self.recovery(&ctx);
+        self.edit_windows(&ctx);
         self.reports_windows(&ctx);
     }
 }

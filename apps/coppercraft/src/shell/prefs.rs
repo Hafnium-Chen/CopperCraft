@@ -70,7 +70,7 @@ pub fn new_sheet(name: &str) -> serde_json::Value {
 }
 
 pub fn board_grid() -> Coord {
-    get().board_grid
+    super::board_edit::grid().unwrap_or_else(|| get().board_grid)
 }
 
 pub fn autosave_every() -> Duration {

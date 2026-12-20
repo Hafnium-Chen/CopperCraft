@@ -44,6 +44,8 @@ pub enum Tool {
     Arrange { corner: Option<Point> },
     /// Fill, Solid Region, cutouts and keepouts (shell/areas.rs): the corners so far.
     Area { kind: super::areas::Area, points: Vec<Point> },
+    /// Pads, arcs, origin, Select Net, Unroute and Edit Board Shape (shell/board_edit.rs).
+    Edit(super::board_edit::Edit),
 }
 
 /// Tool options the Properties panel edits, kept between uses.
@@ -160,6 +162,7 @@ impl Tool {
             Tool::DiffPair { .. } => "Interactive Differential Pair Routing",
             Tool::Arrange { .. } => "Arrange Within Rectangle",
             Tool::Area { kind, .. } => kind.name(),
+            Tool::Edit(e) => e.name(),
         }
     }
 }
@@ -175,6 +178,9 @@ impl Shell {
 
     /// Commands the tools own. Returns false for anything else (and for a tool in the wrong editor).
     pub(super) fn tool_command(&mut self, command: &str) -> bool {
+        if self.edit_tool(command) {
+            return true;
+        }
         if self.tool_key(command) || self.board_tool(command) || self.pair_tool(command) || self.area_tool(command) {
             return true;
         }
@@ -291,6 +297,9 @@ impl Shell {
             self.set_net_hl(name);
             return;
         }
+        if self.edit_tool_click(raw, self.tool_point(raw, tol), click, tol) {
+            return;
+        }
         if self.board_tool_click(self.tool_point(raw, tol), click) || self.pair_tool_click(self.tool_point(raw, tol), click, tol) || self.area_tool_click(self.tool_point(raw, tol), click) {
             return;
         }
@@ -308,6 +317,7 @@ impl Shell {
         let at = self.tool_point(raw, tol);
         let (sheet, board) = (self.sheet_index().unwrap_or(0), self.board_index().unwrap_or(0));
         match self.tool.clone() {
+            Tool::Edit(_) => {}
             Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } => {}
             Tool::Select => {
                 let hit = self.pick_at(raw, tol);
@@ -421,6 +431,7 @@ impl Shell {
             self.drag_preview(now);
         }
         self.draw_selection(p, &xf);
+        self.edit_overlay(p, &xf);
         if let (Some(raw), Tool::Route { .. }) = (raw, &self.tool) {
             self.live_move(self.tool_point(raw, tol));
         }
@@ -578,6 +589,7 @@ impl Shell {
             Tool::Area { .. } => {
                 self.area_tool_draw(p, xf, at);
             }
+            Tool::Edit(_) => self.edit_tool_draw(p, xf, at),
             Tool::Route { .. } => {
                 self.live_draw(p, xf);
                 cross(Color32::WHITE);
@@ -640,6 +652,9 @@ impl Shell {
 
     /// Properties for the active tool, or for one selected schematic part.
     pub(super) fn tool_properties(&mut self, ui: &mut egui::Ui) {
+        if self.edit_tool_props(ui) {
+            return;
+        }
         if self.board_tool_props(ui) || self.pair_tool_props(ui) || self.area_tool_props(ui) {
             return;
         }

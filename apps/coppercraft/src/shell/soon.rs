@@ -195,6 +195,24 @@ pub const BUILT: &[&str] = &[
     "view.switch_layer.previous_layer",
     "view.switch_layer.previous_signal_layer",
     "edit.properties",
+    // Board editing (shell/board_edit.rs).
+    "edit.select.all",
+    "edit.select.net",
+    "edit.move.move_selection_by_x_y",
+    "edit.origin.set",
+    "edit.origin.reset",
+    "edit.jump.jump_to_component",
+    "pcb.route.unroute.all",
+    "pcb.route.unroute.net",
+    "pcb.route.unroute.connection",
+    "pcb.route.unroute.component",
+    "pcb.place.pad",
+    "pcb.place.arc",
+    "pcb.design.board_options",
+    "pcb.design.move_origin",
+    "pcb.design.board_shape.edit_board_shape",
+    "pcb.design.differential_pair.differential_pairs_editor",
+    "pcb.design.differential_pair.add_differential_pair",
 ];
 
 pub fn is_built(command: &str) -> bool {

@@ -234,7 +234,8 @@ impl Shell {
     /// Dev hook: `COPPERCRAFT_PANELS="view.panel.pcb,popup"` opens panels (and the Panels list);
     /// `cmd:<id>` runs a menu command, such as `cmd:sch.place.port`; `after:<id>` runs one after
     /// the COPPERCRAFT_CLICKS, such as `after:edit.find_similar` on the clicked object; `query:<q>`
-    /// applies a PCB Filter query (`+` for spaces) and `hl:<net>` highlights a net.
+    /// applies a PCB Filter query (`+` for spaces), `hl:<net>` highlights a net and `be:` drives
+    /// the board editing dialogs (shell/board_edit.rs).
     pub(super) fn pn_dev(&mut self) {
         let Ok(list) = std::env::var("COPPERCRAFT_PANELS") else { return };
         for p in list.split(',').map(str::trim).filter(|p| !p.is_empty()) {
@@ -247,6 +248,7 @@ impl Shell {
                     self.pn.query_go = true;
                 }
                 p if p.starts_with("hl:") => self.set_net_hl(Some(p[3..].to_string())),
+                p if p.starts_with("be:") => self.be_dev(&p[3..]),
                 "drc" => {
                     if let Some(b) = self.pn_board() {
                         self.pn_run_drc(b);
@@ -319,7 +321,7 @@ impl Shell {
     }
 
     /// Centre the view on `r` and zoom so it fills a good part of the canvas.
-    fn pn_zoom_to(&mut self, r: GRect) {
+    pub(super) fn pn_zoom_to(&mut self, r: GRect) {
         let Some(doc) = self.docs.get_mut(self.active) else { return };
         let mil = |c: Coord| c as f32 / view::NM_PER_MIL;
         let c = r.centre();

@@ -1,0 +1,663 @@
+//! Board editing from the Edit, Place, Route and Design menus: Select All and Select Net, Move
+//! Selection by X, Y, Jump to Component, Origin Set and Reset, Unroute, free pads and arcs,
+//! Board Options, Edit Board Shape and the Differential Pairs Editor. Every change is an engine
+//! command (`pcb.select.*`, `pcb.route.unroute`, `pcb.place.pad`/`arc`, `pcb.board.options`,
+//! `pcb.outline.vertex`, `pcb.diff_pair.*`, `edit.move`).
+//! Dev (COPPERCRAFT_PANELS): `be:jump=U1` jumps, `be:dx=1mm` / `be:dy=2mm` fill Move by X, Y.
+
+use super::Shell;
+use super::tools::{Click, Tool, len};
+use crate::view;
+use cf_engine::Sel;
+use cf_model::geom::{Coord, Point, pt};
+use cf_model::{pcb, sch};
+use egui::{Align2, Color32, Stroke};
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicI64, Ordering};
+
+/// The active board's own snap grid (Board Options), 0 for none: read by `prefs::board_grid`.
+static GRID: AtomicI64 = AtomicI64::new(0);
+
+/// The board grid Board Options set for the board being edited, if any.
+pub fn grid() -> Option<Coord> {
+    Some(GRID.load(Ordering::Relaxed)).filter(|g| *g > 0)
+}
+
+const HANDLE: Color32 = Color32::from_rgb(0xFF, 0xD0, 0x40);
+const ORIGIN: Color32 = Color32::from_rgb(0xFF, 0x60, 0x60);
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    Pad,
+    /// Arc (Center): the centre, then the start point (radius and start angle), then the end.
+    Arc { centre: Option<Point>, start: Option<Point> },
+    Origin,
+    SelectNet,
+    UnrouteNet,
+    UnrouteConnection,
+    UnrouteComponent,
+    /// Edit Board Shape: the corner picked up (or the edge to split, `true`), until the next click.
+    Shape { held: Option<(usize, bool)> },
+}
+
+impl Edit {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Edit::Pad => "Pad",
+            Edit::Arc { .. } => "Arc (Center)",
+            Edit::Origin => "Set Origin",
+            Edit::SelectNet => "Select Net",
+            Edit::UnrouteNet => "Unroute Net",
+            Edit::UnrouteConnection => "Unroute Connection",
+            Edit::UnrouteComponent => "Unroute Component",
+            Edit::Shape { .. } => "Edit Board Shape",
+        }
+    }
+
+    fn hint(&self) -> &'static str {
+        match self {
+            Edit::Pad => "Click to place a pad",
+            Edit::Arc { centre: None, .. } => "Click the centre",
+            Edit::Arc { start: None, .. } => "Click the start (sets the radius)",
+            Edit::Arc { .. } => "Click the end; the arc runs counter-clockwise",
+            Edit::Origin => "Click where the origin goes",
+            Edit::SelectNet => "Click copper on the net",
+            Edit::UnrouteNet => "Click copper on the net to unroute",
+            Edit::UnrouteConnection => "Click a track or via: its connection, pad to pad, is removed",
+            Edit::UnrouteComponent => "Click a component: tracks joined to its pads are removed",
+            Edit::Shape { held: None } => "Click a corner to move it, or an edge's middle to add a corner; right click ends",
+            Edit::Shape { .. } => "Click where it goes (Delete removes a held corner)",
+        }
+    }
+}
+
+pub struct State {
+    pub pad_size: String,
+    pub pad_hole: String,
+    pub pad_shape: &'static str,
+    pub pad_net: Option<String>,
+    pub arc_width: String,
+    pub move_open: bool,
+    pub dx: String,
+    pub dy: String,
+    pub jump_open: bool,
+    pub jump: String,
+    pub jump_go: bool,
+    pub opts_open: bool,
+    pub grid: String,
+    pub ox: String,
+    pub oy: String,
+    pub pairs_open: bool,
+    pub pair: [String; 3],
+    pub msg: String,
+    /// The board (and its units option) last seen, to follow a board's units when it is opened.
+    seen: Option<(usize, Option<bool>)>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self { pad_size: "1.6mm".into(), pad_hole: "0.8mm".into(), pad_shape: "round", pad_net: None, arc_width: "0.25mm".into(), move_open: false, dx: "0".into(), dy: "0".into(), jump_open: false, jump: String::new(), jump_go: false, opts_open: false, grid: String::new(), ox: String::new(), oy: String::new(), pairs_open: false, pair: Default::default(), msg: String::new(), seen: None }
+    }
+}
+
+const SHAPES: [(&str, &str); 4] = [("round", "Round"), ("rect", "Rectangle"), ("octagon", "Octagon"), ("roundrect", "Rounded Rectangle")];
+
+fn angle(c: Point, p: Point) -> f64 {
+    ((p.y - c.y) as f64).atan2((p.x - c.x) as f64).to_degrees().rem_euclid(360.0)
+}
+
+impl Shell {
+    fn be_board(&self) -> Option<&pcb::Board> {
+        self.board_index().and_then(|i| self.session.project.boards.get(i))
+    }
+
+    /// The active board's user origin.
+    pub(super) fn be_origin(&self) -> Point {
+        self.be_board().and_then(|b| b.options.as_ref()).map_or(Point::default(), |o| o.origin)
+    }
+
+    fn be_set_tool(&mut self, e: Edit) {
+        self.show_panel("view.panel.properties");
+        self.tool = Tool::Edit(e);
+    }
+
+    /// Menu commands this module owns. False for anything else.
+    pub(super) fn edit_tool(&mut self, command: &str) -> bool {
+        let board = self.board_index();
+        let b = board.unwrap_or(0);
+        match command {
+            "edit.delete" if self.edit_tool_delete() => {}
+            "edit.select.all" => match (board, self.sheet_index()) {
+                (Some(_), _) => {
+                    let _ = self.engine("pcb.select.all", json!({"board": b}));
+                }
+                (_, Some(si)) => {
+                    let items: Vec<Sel> = self.session.project.sheets.get(si).map(|s| s.items.iter().map(|i| Sel::Sheet { sheet: si, id: i.id.0 }).collect()).unwrap_or_default();
+                    let _ = self.session.run("edit.select", json!({"items": items}));
+                }
+                _ => {}
+            },
+            "edit.move.move_selection_by_x_y" => self.be.move_open = true,
+            "edit.jump.jump_to_component" => self.be.jump_open = true,
+            _ if board.is_none() => return false,
+            "edit.select.net" => match self.net_hl.filter(|h| h.0 == b).and_then(|h| self.be_board()?.net_name(h.1).map(str::to_string)) {
+                Some(net) => {
+                    self.engine("pcb.select.net", json!({"board": b, "net": net}));
+                }
+                None => self.be_set_tool(Edit::SelectNet),
+            },
+            "edit.origin.set" | "pcb.design.move_origin" => self.be_set_tool(Edit::Origin),
+            "edit.origin.reset" => {
+                self.engine("pcb.board.options", json!({"board": b, "origin": null}));
+            }
+            "pcb.route.unroute.all" => {
+                self.engine("pcb.route.unroute", json!({"board": b}));
+            }
+            "pcb.route.unroute.net" => self.be_set_tool(Edit::UnrouteNet),
+            "pcb.route.unroute.connection" => self.be_set_tool(Edit::UnrouteConnection),
+            "pcb.route.unroute.component" => self.be_set_tool(Edit::UnrouteComponent),
+            "pcb.place.pad" => self.be_set_tool(Edit::Pad),
+            "pcb.place.arc" => self.be_set_tool(Edit::Arc { centre: None, start: None }),
+            "pcb.design.board_options" => {
+                let o = self.be_board().and_then(|x| x.options.clone()).unwrap_or_default();
+                let mm = o.mm.unwrap_or(self.units_mm);
+                let f = |c: Coord| super::panels::len_text(c, mm);
+                (self.be.ox, self.be.oy) = (f(o.origin.x), f(o.origin.y));
+                self.be.grid = f(o.grid.unwrap_or_else(super::prefs::board_grid));
+                self.be.opts_open = true;
+            }
+            "pcb.design.board_shape.edit_board_shape" => self.be_set_tool(Edit::Shape { held: None }),
+            "pcb.design.differential_pair.differential_pairs_editor" | "pcb.design.differential_pair.add_differential_pair" => self.be.pairs_open = true,
+            _ => return false,
+        }
+        true
+    }
+
+    /// The net name of copper under `raw`.
+    fn be_net_at(&self, raw: Point, tol: Coord) -> Option<String> {
+        let b = self.be_board()?;
+        view::copper_at(b, raw, tol).flatten().and_then(|n| b.net_name(n)).map(str::to_string)
+    }
+
+    /// A click with one of these tools. False when the tool is not one.
+    pub(super) fn edit_tool_click(&mut self, raw: Point, at: Point, click: Click, tol: Coord) -> bool {
+        let Tool::Edit(e) = self.tool.clone() else { return false };
+        let Some(b) = self.board_index() else { return false };
+        if click == Click::Right {
+            self.tool = Tool::Select;
+            return true;
+        }
+        if click != Click::Left {
+            return true;
+        }
+        let layer = self.layers.get(self.active_layer).map_or(pcb::Layer::Copper(0), |l| l.id);
+        match e {
+            Edit::Pad => {
+                let net = self.be.pad_net.clone().or_else(|| self.be_net_at(raw, tol));
+                let hole = len(&self.be.pad_hole).filter(|h| *h > 0);
+                let mut p = json!({"board": b, "at": [at.x, at.y], "size": [self.be.pad_size, self.be.pad_size], "shape": self.be.pad_shape, "net": net});
+                match hole {
+                    Some(h) => p["hole"] = json!(h),
+                    None => p["layer"] = super::areas::layer_arg(if layer.is_copper() { layer } else { pcb::Layer::Copper(0) }),
+                }
+                self.engine("pcb.place.pad", p);
+            }
+            Edit::Arc { centre: None, .. } => self.tool = Tool::Edit(Edit::Arc { centre: Some(at), start: None }),
+            Edit::Arc { centre: Some(c), start: None } if at != c => self.tool = Tool::Edit(Edit::Arc { centre: Some(c), start: Some(at) }),
+            Edit::Arc { centre: Some(c), start: Some(s) } => {
+                let r = s.distance(c).round() as Coord;
+                let net = if layer.is_copper() { self.be_net_at(s, tol) } else { None };
+                let p = json!({"board": b, "layer": super::areas::layer_arg(layer), "centre": [c.x, c.y], "radius": r, "start": angle(c, s), "end": angle(c, at), "width": self.be.arc_width, "net": net});
+                self.engine("pcb.place.arc", p);
+                self.tool = Tool::Edit(Edit::Arc { centre: None, start: None });
+            }
+            Edit::Arc { .. } => {}
+            Edit::Origin => {
+                self.engine("pcb.board.options", json!({"board": b, "origin": [at.x, at.y]}));
+                self.tool = Tool::Select;
+            }
+            Edit::SelectNet | Edit::UnrouteNet => match self.be_net_at(raw, tol) {
+                Some(net) if e == Edit::SelectNet => {
+                    self.engine("pcb.select.net", json!({"board": b, "net": net}));
+                    self.tool = Tool::Select;
+                }
+                Some(net) => {
+                    self.engine("pcb.route.unroute", json!({"board": b, "net": net}));
+                }
+                None => self.messages.push(format!("{}: no copper on a net here", e.name())),
+            },
+            Edit::UnrouteConnection => {
+                let hit = self.be_board().and_then(|x| view::pick_board(x, raw, tol));
+                match hit {
+                    Some(id) => {
+                        self.engine("pcb.route.unroute", json!({"board": b, "item": id}));
+                    }
+                    None => self.messages.push("Unroute Connection: click a track or via".into()),
+                }
+            }
+            Edit::UnrouteComponent => {
+                let des = self.be_board().and_then(|x| {
+                    let id = view::pick_board(x, raw, tol)?;
+                    x.components.iter().find(|c| c.id.0 == id).map(|c| c.designator.clone())
+                });
+                match des {
+                    Some(d) => {
+                        self.engine("pcb.route.unroute", json!({"board": b, "component": d}));
+                    }
+                    None => self.messages.push("Unroute Component: click a component".into()),
+                }
+            }
+            Edit::Shape { held: None } => {
+                let near = |q: Point| q.distance(raw) <= (tol * 2) as f64;
+                let outline = self.be_board().map(|x| x.outline.clone()).unwrap_or_default();
+                let corner = outline.iter().position(|e| matches!(e, pcb::Edge::Line { a, .. } if near(*a)));
+                let edge = outline.iter().position(|e| matches!(e, pcb::Edge::Line { a, b } if near(pt((a.x + b.x) / 2, (a.y + b.y) / 2))));
+                match (corner, edge) {
+                    (Some(i), _) => self.tool = Tool::Edit(Edit::Shape { held: Some((i, false)) }),
+                    (None, Some(i)) => self.tool = Tool::Edit(Edit::Shape { held: Some((i, true)) }),
+                    _ => {}
+                }
+            }
+            Edit::Shape { held: Some((i, split)) } => {
+                self.engine("pcb.outline.vertex", json!({"board": b, "index": i, "to": [at.x, at.y], "split": split}));
+                self.tool = Tool::Edit(Edit::Shape { held: None });
+            }
+        }
+        true
+    }
+
+    /// Delete while holding a board-shape corner removes it. False when not holding one.
+    pub(super) fn edit_tool_delete(&mut self) -> bool {
+        let (Tool::Edit(Edit::Shape { held: Some((i, false)) }), Some(b)) = (&self.tool, self.board_index()) else { return false };
+        let i = *i;
+        self.engine("pcb.outline.vertex", json!({"board": b, "index": i, "delete": true}));
+        self.tool = Tool::Edit(Edit::Shape { held: None });
+        true
+    }
+
+    /// The live preview at the snapped cursor.
+    pub(super) fn edit_tool_draw(&self, p: &egui::Painter, xf: &view::Xf, at: Point) {
+        let Tool::Edit(e) = &self.tool else { return };
+        let c = xf.p(at);
+        let col = self.layers.get(self.active_layer).map_or(Color32::WHITE, |l| l.color);
+        let cross = |col: Color32| {
+            p.line_segment([c - egui::vec2(6.0, 0.0), c + egui::vec2(6.0, 0.0)], Stroke::new(1.0, col));
+            p.line_segment([c - egui::vec2(0.0, 6.0), c + egui::vec2(0.0, 6.0)], Stroke::new(1.0, col));
+        };
+        match e {
+            Edit::Pad => {
+                let s = len(&self.be.pad_size).unwrap_or(1_600_000);
+                let r = xf.len(s / 2).max(2.0);
+                if self.be.pad_shape == "round" {
+                    p.circle_filled(c, r, Color32::from_rgb(0xC0, 0xA0, 0x40));
+                } else {
+                    p.rect_filled(egui::Rect::from_center_size(c, egui::vec2(2.0 * r, 2.0 * r)), 0.0, Color32::from_rgb(0xC0, 0xA0, 0x40));
+                }
+                if let Some(h) = len(&self.be.pad_hole).filter(|h| *h > 0) {
+                    p.circle_filled(c, xf.len(h / 2).max(1.0), Color32::from_gray(0x30));
+                }
+            }
+            Edit::Arc { centre, start } => {
+                cross(col);
+                let w = xf.len(len(&self.be.arc_width).unwrap_or(250_000)).max(1.0);
+                match (centre, start) {
+                    (Some(ce), None) => {
+                        p.line_segment([xf.p(*ce), c], Stroke::new(1.0, col));
+                        p.circle_stroke(xf.p(*ce), xf.len(at.distance(*ce) as Coord), Stroke::new(1.0, col.gamma_multiply(0.5)));
+                    }
+                    (Some(ce), Some(s)) => {
+                        let r = s.distance(*ce) as Coord;
+                        let arc = cf_model::geom::Arc::from_angles(*ce, r, angle(*ce, *s), angle(*ce, at));
+                        let pts: Vec<egui::Pos2> = arc.flatten(r / 200 + 1).into_iter().map(|q| xf.p(q)).collect();
+                        p.add(egui::Shape::line(pts, Stroke::new(w, col)));
+                    }
+                    _ => {}
+                }
+            }
+            Edit::Origin => {
+                cross(ORIGIN);
+                p.circle_stroke(c, 7.0, Stroke::new(1.5, ORIGIN));
+            }
+            Edit::Shape { held: Some((i, split)) } => {
+                if let Some(b) = self.be_board() {
+                    let n = b.outline.len();
+                    let (before, after) = match (b.outline.get(*i), split) {
+                        (Some(pcb::Edge::Line { a, b: q }), true) => (*a, *q),
+                        (Some(pcb::Edge::Line { b: q, .. }), false) => match b.outline.get((i + n - 1) % n) {
+                            Some(pcb::Edge::Line { a, .. }) => (*a, *q),
+                            _ => (at, at),
+                        },
+                        _ => (at, at),
+                    };
+                    p.add(egui::Shape::line(vec![xf.p(before), c, xf.p(after)], Stroke::new(1.5, HANDLE)));
+                }
+                cross(HANDLE);
+            }
+            _ => cross(Color32::WHITE),
+        }
+    }
+
+    /// Always on a board: the user origin marker, and the outline's handles while editing it.
+    pub(super) fn edit_overlay(&self, p: &egui::Painter, xf: &view::Xf) {
+        let Some(b) = self.be_board() else { return };
+        if let Some(o) = b.options.as_ref().filter(|o| o.origin != Point::default()) {
+            let c = xf.p(o.origin);
+            p.circle_stroke(c, 7.0, Stroke::new(1.5, ORIGIN));
+            p.line_segment([c - egui::vec2(11.0, 0.0), c + egui::vec2(11.0, 0.0)], Stroke::new(1.5, ORIGIN));
+            p.line_segment([c - egui::vec2(0.0, 11.0), c + egui::vec2(0.0, 11.0)], Stroke::new(1.5, ORIGIN));
+        }
+        if let Tool::Edit(Edit::Shape { held }) = &self.tool {
+            for (i, e) in b.outline.iter().enumerate() {
+                if let pcb::Edge::Line { a, b: q } = e {
+                    let lit = held.is_some_and(|h| h.0 == i && !h.1);
+                    let r = egui::Rect::from_center_size(xf.p(*a), egui::vec2(9.0, 9.0));
+                    p.rect_filled(r, 0.0, if lit { Color32::WHITE } else { HANDLE });
+                    p.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::BLACK), egui::StrokeKind::Outside);
+                    p.circle_filled(xf.p(pt((a.x + q.x) / 2, (a.y + q.y) / 2)), 4.0, HANDLE.gamma_multiply(0.6));
+                }
+            }
+        }
+    }
+
+    /// Properties for these tools. False when the tool is not one.
+    pub(super) fn edit_tool_props(&mut self, ui: &mut egui::Ui) -> bool {
+        let Tool::Edit(e) = self.tool.clone() else { return false };
+        ui.strong(e.name());
+        ui.weak(e.hint());
+        let nets: Vec<String> = self.be_board().map(|b| b.nets.iter().map(|n| n.name.clone()).collect()).unwrap_or_default();
+        let s = &mut self.be;
+        egui::Grid::new("edit_tool_props").num_columns(2).show(ui, |ui| match e {
+            Edit::Pad => {
+                ui.label("Size");
+                ui.text_edit_singleline(&mut s.pad_size);
+                ui.end_row();
+                ui.label("Hole");
+                ui.text_edit_singleline(&mut s.pad_hole).on_hover_text("0 or empty for an SMD pad on the active layer");
+                ui.end_row();
+                ui.label("Shape");
+                egui::ComboBox::from_id_salt("be_pad_shape").selected_text(SHAPES.iter().find(|x| x.0 == s.pad_shape).map_or("Round", |x| x.1)).show_ui(ui, |ui| {
+                    for (k, label) in SHAPES {
+                        ui.selectable_value(&mut s.pad_shape, k, label);
+                    }
+                });
+                ui.end_row();
+                ui.label("Net");
+                egui::ComboBox::from_id_salt("be_pad_net").selected_text(s.pad_net.as_deref().unwrap_or("From copper under it")).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut s.pad_net, None, "From copper under it");
+                    for n in nets {
+                        ui.selectable_value(&mut s.pad_net, Some(n.clone()), n);
+                    }
+                });
+                ui.end_row();
+            }
+            Edit::Arc { .. } => {
+                ui.label("Width");
+                ui.text_edit_singleline(&mut s.arc_width);
+                ui.end_row();
+            }
+            _ => {}
+        });
+        true
+    }
+
+    /// The dialogs, and the board's grid and units, once a frame.
+    pub(super) fn edit_windows(&mut self, ctx: &egui::Context) {
+        let bi = self.board_index();
+        let opts = self.be_board().and_then(|b| b.options.clone());
+        GRID.store(opts.as_ref().and_then(|o| o.grid).unwrap_or(0), Ordering::Relaxed);
+        let now = bi.map(|i| (i, opts.as_ref().and_then(|o| o.mm)));
+        if now != self.be.seen {
+            if let Some((_, Some(mm))) = now {
+                self.units_mm = mm;
+            }
+            self.be.seen = now;
+        }
+        if self.be.jump_go {
+            self.be.jump_go = false;
+            self.be_jump();
+        }
+        self.be_move_window(ctx);
+        self.be_jump_window(ctx);
+        self.be_options_window(ctx);
+        self.be_pairs_window(ctx);
+    }
+
+    fn be_move_window(&mut self, ctx: &egui::Context) {
+        if !self.be.move_open {
+            return;
+        }
+        let (mut open, mut go) = (true, false);
+        let n = self.session.selection.len();
+        let s = &mut self.be;
+        egui::Window::new("Move Selection by X, Y").open(&mut open).collapsible(false).resizable(false).anchor(Align2::CENTER_TOP, [0.0, 120.0]).show(ctx, |ui| {
+            ui.weak(format!("{n} selected object{}; a bare number is in the current units", if n == 1 { "" } else { "s" }));
+            egui::Grid::new("be_move_grid").num_columns(2).show(ui, |ui| {
+                ui.label("X offset");
+                ui.add(egui::TextEdit::singleline(&mut s.dx).desired_width(120.0));
+                ui.end_row();
+                ui.label("Y offset");
+                ui.add(egui::TextEdit::singleline(&mut s.dy).desired_width(120.0));
+                ui.end_row();
+            });
+            go = ui.add_enabled(n > 0, egui::Button::new("Move")).clicked();
+        });
+        self.be.move_open = open;
+        if go {
+            let unit = |t: &str| if t.trim().parse::<f64>().is_ok() { format!("{}{}", t.trim(), if self.units_mm { "mm" } else { "mil" }) } else { t.trim().to_string() };
+            let (dx, dy) = (unit(&self.be.dx), unit(&self.be.dy));
+            if self.engine("edit.move", json!({"dx": dx, "dy": dy})).is_some() {
+                self.be.move_open = false;
+            }
+        }
+    }
+
+    /// Find the designator in the jump field on the board (or a sheet), select it and go there.
+    fn be_jump(&mut self) {
+        let want = self.be.jump.trim().to_string();
+        if let Some(b) = self.board_index() {
+            match self.session.run("pcb.jump.component", json!({"board": b, "designator": want})) {
+                Ok(v) => {
+                    let r = self.session.project.boards.get(b).and_then(|x| x.components.iter().find(|c| Some(c.id.0) == v["id"].as_u64())).map(view::footprint_box);
+                    if let Some(r) = r {
+                        self.pn_zoom_to(r.inflate(2_000_000));
+                    }
+                    (self.be.msg, self.be.jump_open) = (String::new(), false);
+                }
+                Err(e) => self.be.msg = e.to_string(),
+            }
+            return;
+        }
+        let hit = self.session.project.sheets.iter().enumerate().find_map(|(si, s)| {
+            s.items.iter().find_map(|i| match &i.kind {
+                sch::Kind::Component(c) if c.designator.eq_ignore_ascii_case(&want) => Some((si, i.id.0, view::component_box(c))),
+                _ => None,
+            })
+        });
+        match hit {
+            Some((si, id, r)) => {
+                if let Some(d) = self.docs.iter().position(|d| d.kind == super::DocKind::Schematic && d.index == si) {
+                    self.active = d;
+                }
+                let _ = self.session.run("edit.select", json!({"items": [Sel::Sheet { sheet: si, id }]}));
+                self.pn_zoom_to(r.inflate(5_000_000));
+                (self.be.msg, self.be.jump_open) = (String::new(), false);
+            }
+            None => self.be.msg = format!("no component {want} on any sheet"),
+        }
+    }
+
+    fn be_jump_window(&mut self, ctx: &egui::Context) {
+        if !self.be.jump_open {
+            return;
+        }
+        let (mut open, mut go) = (true, false);
+        let s = &mut self.be;
+        egui::Window::new("Jump to Component").open(&mut open).collapsible(false).resizable(false).anchor(Align2::CENTER_TOP, [0.0, 120.0]).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Designator");
+                let r = ui.add(egui::TextEdit::singleline(&mut s.jump).desired_width(140.0).hint_text("U1"));
+                r.request_focus();
+                go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            });
+            go |= ui.button("Jump").clicked();
+            if !s.msg.is_empty() {
+                ui.colored_label(Color32::from_rgb(0xE0, 0x80, 0x60), &s.msg);
+            }
+        });
+        self.be.jump_open &= open;
+        if go {
+            self.be_jump();
+        }
+    }
+
+    fn be_options_window(&mut self, ctx: &egui::Context) {
+        if !self.be.opts_open {
+            return;
+        }
+        let Some(b) = self.board_index() else { return };
+        let (mut open, mut apply, mut reset) = (true, false, false);
+        let mut mm = self.units_mm;
+        let s = &mut self.be;
+        egui::Window::new("Board Options").open(&mut open).collapsible(false).resizable(false).anchor(Align2::CENTER_TOP, [0.0, 120.0]).show(ctx, |ui| {
+            egui::Grid::new("be_opts_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                ui.label("Units");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut mm, true, "Metric (mm)");
+                    ui.radio_value(&mut mm, false, "Imperial (mil)");
+                });
+                ui.end_row();
+                ui.label("Snap grid");
+                ui.add(egui::TextEdit::singleline(&mut s.grid).desired_width(120.0));
+                ui.end_row();
+                ui.label("Origin X");
+                ui.add(egui::TextEdit::singleline(&mut s.ox).desired_width(120.0));
+                ui.end_row();
+                ui.label("Origin Y");
+                ui.add(egui::TextEdit::singleline(&mut s.oy).desired_width(120.0));
+                ui.end_row();
+            });
+            ui.weak("Coordinates in the status bar are measured from the origin (Edit > Origin > Set).");
+            ui.horizontal(|ui| {
+                apply = ui.button("OK").clicked();
+                reset = ui.button("Reset Origin").clicked();
+            });
+            if !s.msg.is_empty() {
+                ui.colored_label(Color32::from_rgb(0xE0, 0x80, 0x60), &s.msg);
+            }
+        });
+        if mm != self.units_mm {
+            // Re-show the fields in the new units.
+            let f = |t: &str, from: bool| super::panels::len_text(len(&if t.trim().parse::<f64>().is_ok() { format!("{}{}", t.trim(), if from { "mm" } else { "mil" }) } else { t.to_string() }).unwrap_or(0), mm);
+            let old = self.units_mm;
+            (self.be.grid, self.be.ox, self.be.oy) = (f(&self.be.grid, old), f(&self.be.ox, old), f(&self.be.oy, old));
+            self.units_mm = mm;
+        }
+        self.be.opts_open = open;
+        if reset {
+            self.engine("pcb.board.options", json!({"board": b, "origin": null}));
+            (self.be.ox, self.be.oy) = ("0".into(), "0".into());
+        }
+        if apply {
+            let unit = |t: &str| if t.trim().parse::<f64>().is_ok() { format!("{}{}", t.trim(), if mm { "mm" } else { "mil" }) } else { t.trim().to_string() };
+            let p = json!({"board": b, "units": if mm { "mm" } else { "mil" }, "grid": unit(&self.be.grid), "origin": [unit(&self.be.ox), unit(&self.be.oy)]});
+            match self.session.run("pcb.board.options", p) {
+                Ok(_) => {
+                    self.rebuild_docs();
+                    self.messages.push("Board Options saved".into());
+                    (self.be.msg, self.be.opts_open) = (String::new(), false);
+                }
+                Err(e) => self.be.msg = e.to_string(),
+            }
+        }
+    }
+
+    fn be_pairs_window(&mut self, ctx: &egui::Context) {
+        if !self.be.pairs_open {
+            return;
+        }
+        let Some(bi) = self.board_index() else { return };
+        let list = self.session.run("pcb.diff_pair.set", json!({"board": bi})).ok().and_then(|v| v["pairs"].as_array().cloned()).unwrap_or_default();
+        let nets: Vec<String> = self.be_board().map(|b| b.nets.iter().map(|n| n.name.clone()).collect()).unwrap_or_default();
+        let mut open = true;
+        let mut run: Option<(&str, Value)> = None;
+        let s = &mut self.be;
+        egui::Window::new("Differential Pairs Editor").open(&mut open).collapsible(false).resizable(true).default_width(460.0).anchor(Align2::CENTER_TOP, [0.0, 100.0]).show(ctx, |ui| {
+            egui::Grid::new("be_pairs_grid").num_columns(5).striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
+                for h in ["Name", "Positive", "Negative", "Source", ""] {
+                    ui.strong(h);
+                }
+                ui.end_row();
+                for p in &list {
+                    let name = p["name"].as_str().unwrap_or("").to_string();
+                    ui.label(&name);
+                    ui.label(p["positive"].as_str().unwrap_or(""));
+                    ui.label(p["negative"].as_str().unwrap_or(""));
+                    let defined = p["defined"].as_bool().unwrap_or(false);
+                    ui.weak(if defined { "Editor" } else { "Net names" });
+                    if defined {
+                        if ui.small_button("Delete").clicked() {
+                            run = Some(("pcb.diff_pair.delete", json!({"board": bi, "name": name})));
+                        }
+                    } else if ui.small_button("Add").clicked() {
+                        run = Some(("pcb.diff_pair.set", json!({"board": bi, "name": name, "positive": p["positive"], "negative": p["negative"]})));
+                    }
+                    ui.end_row();
+                }
+            });
+            if list.is_empty() {
+                ui.weak("No pairs yet. Nets named D+/D-, USB_P/USB_N or DP/DN are found by name.");
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label("Name");
+                ui.add(egui::TextEdit::singleline(&mut s.pair[0]).desired_width(80.0));
+                for (k, salt) in [(1usize, "be_pos"), (2, "be_neg")] {
+                    egui::ComboBox::from_id_salt(salt).width(110.0).selected_text(if s.pair[k].is_empty() { if k == 1 { "Positive net" } else { "Negative net" } } else { s.pair[k].as_str() }).show_ui(ui, |ui| {
+                        for n in &nets {
+                            ui.selectable_value(&mut s.pair[k], n.clone(), n);
+                        }
+                    });
+                }
+                if ui.add_enabled(!s.pair[1].is_empty() && !s.pair[2].is_empty(), egui::Button::new("Add Pair")).clicked() {
+                    run = Some(("pcb.diff_pair.set", json!({"board": bi, "name": s.pair[0], "positive": s.pair[1], "negative": s.pair[2]})));
+                }
+            });
+            if ui.button("Create From Net Names").on_hover_text("Adds every pair whose nets are named like one").clicked() {
+                run = Some(("pcb.diff_pair.set", json!({"board": bi, "auto": true})));
+            }
+            if !s.msg.is_empty() {
+                ui.colored_label(Color32::from_rgb(0xE0, 0x80, 0x60), &s.msg);
+            }
+        });
+        self.be.pairs_open = open;
+        if let Some((id, p)) = run {
+            match self.engine(id, p) {
+                Some(_) => (self.be.msg, self.be.pair) = (String::new(), Default::default()),
+                None => self.be.msg = self.messages.last().cloned().unwrap_or_default(),
+            }
+        }
+    }
+
+    /// Dev hook from COPPERCRAFT_PANELS: `be:jump=U1`, `be:dx=1mm`, `be:dy=2mm`.
+    pub(super) fn be_dev(&mut self, arg: &str) {
+        match arg.split_once('=') {
+            Some(("jump", d)) => {
+                (self.be.jump, self.be.jump_open, self.be.jump_go) = (d.to_string(), true, true);
+            }
+            Some(("dx", v)) => self.be.dx = v.to_string(),
+            Some(("dy", v)) => self.be.dy = v.to_string(),
+            _ => self.messages.push(format!("be: unknown dev hook {arg}")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn angles_run_counter_clockwise_from_x() {
+        use cf_model::geom::pt;
+        assert_eq!(super::angle(pt(0, 0), pt(10, 0)), 0.0);
+        assert_eq!(super::angle(pt(0, 0), pt(0, 10)), 90.0);
+        assert_eq!(super::angle(pt(0, 0), pt(0, -10)), 270.0);
+    }
+}
