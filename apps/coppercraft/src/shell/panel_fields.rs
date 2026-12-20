@@ -85,15 +85,39 @@ fn is_toolbar(title: &str) -> bool {
     matches!(title, "Toolbar" | "Search" | "View" | "Find Items Matching" | "Stackup")
 }
 
-/// One unbuilt toolbar control: a disabled button with a small Soon badge, as Altium lays it out.
+/// One unbuilt toolbar control, Altium style: a disabled icon button with a tiny Soon dot and the
+/// name as its tooltip. A search control is drawn as a greyed search field.
 fn soon_button(ui: &mut egui::Ui, label: &str) {
     let t = solidcraft_theme::Tokens::get();
-    let font = egui::FontId::proportional(t.font_label);
-    let galley = ui.painter().layout_no_wrap(label.into(), font, t.form_dim);
-    let (r, resp) = ui.allocate_exact_size(egui::vec2(galley.size().x + 58.0, 22.0), egui::Sense::hover());
-    ui.painter().rect_stroke(r, t.radius_sm, egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color), egui::StrokeKind::Inside);
-    ui.painter().galley(egui::pos2(r.left() + 6.0, r.center().y - galley.size().y / 2.0), galley, t.form_dim);
-    soon::pill(ui, r.right() - 4.0, r.center().y);
+    let lower = label.to_lowercase();
+    let search = lower == "search";
+    let w = if search { 96.0 } else { 22.0 };
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(w, 22.0), egui::Sense::hover());
+    let stroke = egui::Stroke::new(1.2, t.form_dim);
+    let line = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    let p = ui.painter();
+    let glyph = |c: egui::Pos2, p: &egui::Painter| {
+        if lower.contains("search") {
+            p.circle_stroke(c + egui::vec2(-1.5, -1.5), 4.0, stroke);
+            p.line_segment([c + egui::vec2(1.5, 1.5), c + egui::vec2(5.0, 5.0)], stroke);
+        } else if lower.contains("filter") {
+            let pts = vec![c + egui::vec2(-5.5, -4.5), c + egui::vec2(5.5, -4.5), c + egui::vec2(1.0, 0.5), c + egui::vec2(1.0, 5.0), c + egui::vec2(-1.0, 3.5), c + egui::vec2(-1.0, 0.5)];
+            p.add(egui::Shape::closed_line(pts, stroke));
+        } else if lower.contains("workspace") {
+            p.circle_stroke(c + egui::vec2(0.0, -2.5), 2.8, stroke);
+            p.add(egui::Shape::closed_line(vec![c + egui::vec2(-5.0, 5.0), c + egui::vec2(-4.0, 1.0), c + egui::vec2(4.0, 1.0), c + egui::vec2(5.0, 5.0)], stroke));
+        } else {
+            p.rect_stroke(egui::Rect::from_center_size(c, egui::vec2(10.0, 10.0)), 2.0, stroke, egui::StrokeKind::Inside);
+        }
+    };
+    if search {
+        p.rect_stroke(r, t.radius_sm, egui::Stroke::new(1.0, line), egui::StrokeKind::Inside);
+        glyph(egui::pos2(r.left() + 12.0, r.center().y), p);
+        p.text(egui::pos2(r.left() + 24.0, r.center().y), egui::Align2::LEFT_CENTER, "Search", egui::FontId::proportional(t.font_label), t.form_dim);
+    } else {
+        glyph(r.center(), p);
+    }
+    p.circle_filled(egui::pos2(r.right() - 3.0, r.top() + 3.5), 2.2, t.accent);
     resp.on_hover_text(format!("{label}: coming soon"));
 }
 

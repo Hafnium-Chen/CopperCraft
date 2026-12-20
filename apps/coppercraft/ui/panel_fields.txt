@@ -397,10 +397,6 @@
 [panel.messages]
 # Toolbar
 + Clear All
-- Filter By Source
-- Filter By Class
-- Filter By Document
-- Filter By Text
 # Columns
 - Class
 - Document
