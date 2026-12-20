@@ -79,16 +79,16 @@ fn snap(v: &mut serde_json::Value, coord: bool) {
     }
 }
 
-/// Two footprints the same within rounding: same structure and text, lengths within 0.1 um and
-/// angles within a thousandth of a degree. Regions Altium recomputed for a rotated placement
-/// differ from the library's by a few nanometres even after [`snap`].
+/// Two footprints the same within rounding: same structure and text, lengths within 1 um (well below
+/// any fab tolerance) and angles within a thousandth of a degree. Altium stores placed copies
+/// rotated and moved, so they differ from the library by a fraction of a micron.
 pub fn close(a: &Footprint, b: &Footprint) -> bool {
     use serde_json::Value;
     fn same(a: &Value, b: &Value) -> bool {
         match (a, b) {
             (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w))),
             (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(v, w)| same(v, w)),
-            (Value::Number(x), Value::Number(y)) if x.is_i64() && y.is_i64() => x.as_i64().unwrap_or(0).abs_diff(y.as_i64().unwrap_or(0)) <= 100,
+            (Value::Number(x), Value::Number(y)) if x.is_i64() && y.is_i64() => x.as_i64().unwrap_or(0).abs_diff(y.as_i64().unwrap_or(0)) <= 1000,
             (Value::Number(x), Value::Number(y)) => (x.as_f64().unwrap_or(0.0) - y.as_f64().unwrap_or(0.0)).abs() <= 1e-3,
             _ => a == b,
         }
@@ -130,7 +130,16 @@ pub fn canonical(f: Footprint, designator: &str, comment: Option<&str>, dropped:
             _ => {}
         }
     }
-    let key = |it: &cf_model::pcb::Item| serde_json::to_string(&it.kind).unwrap_or_default();
+    // Sort on lengths rounded to 0.1 mm so a copy a fraction of a micron off sorts the same way.
+    fn coarse(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(o) => o.values_mut().for_each(coarse),
+            serde_json::Value::Array(a) => a.iter_mut().for_each(coarse),
+            serde_json::Value::Number(n) if n.is_i64() => *v = (n.as_i64().unwrap_or(0) as f64 / 1e5).round().into(),
+            _ => {}
+        }
+    }
+    let key = |it: &cf_model::pcb::Item| serde_json::to_value(&it.kind).map(|mut v| { coarse(&mut v); v.to_string() }).unwrap_or_default();
     f.items.sort_by_cached_key(key);
     // One designator above the pads (or the origin), 1 mm high on the top silk.
     let top = f.items.iter().filter_map(|it| if let Kind::Pad(p) = &it.kind { Some(p.at.y + p.size.x.max(p.size.y) / 2) } else { None }).max().unwrap_or(0);
