@@ -65,6 +65,20 @@ pub struct Session {
     pub editing: Vec<cf_parts::Part>,
     /// The .cclib file each part opened by path came from (part.save writes it back there).
     pub part_files: std::collections::HashMap<String, std::path::PathBuf>,
+    /// Parts that came from a pinned library: part id -> (library name, its .cclib file in the checkout).
+    pub pinned: std::collections::HashMap<String, (String, std::path::PathBuf)>,
+    /// Where pinned libraries are checked out (`library_cache()`; tests point it elsewhere).
+    pub cache: std::path::PathBuf,
+}
+
+/// Where pinned libraries are checked out, shared by every project: `COPPERCRAFT_LIBRARIES`, else
+/// `~/Library/Application Support/Coppercraft/libraries` (macOS) or `~/.local/share/Coppercraft/libraries`.
+pub fn library_cache() -> std::path::PathBuf {
+    if let Some(d) = std::env::var_os("COPPERCRAFT_LIBRARIES") {
+        return d.into();
+    }
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    if cfg!(target_os = "macos") { home.join("Library/Application Support/Coppercraft/libraries") } else { home.join(".local/share/Coppercraft/libraries") }
 }
 
 impl Default for Session {
@@ -75,7 +89,7 @@ impl Default for Session {
 
 impl Session {
     pub fn new(project: Project) -> Session {
-        let mut s = Session { project, path: None, selection: vec![], undo: vec![], redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: cf_parts::Library::default(), project_parts: vec![], editing: vec![], part_files: Default::default() };
+        let mut s = Session { project, path: None, selection: vec![], undo: vec![], redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: cf_parts::Library::default(), project_parts: vec![], editing: vec![], part_files: Default::default(), pinned: Default::default(), cache: library_cache() };
         s.refresh_stamp();
         s
     }
@@ -120,6 +134,17 @@ impl Session {
         self.library.parts.push(part);
     }
 
+    /// Where a library part comes from, for the Components panel: "Project", a pinned library's name, or "Built-in".
+    pub fn part_source(&self, id: &str) -> String {
+        if self.project_parts.iter().any(|p| p == id) {
+            "Project".into()
+        } else if let Some((lib, _)) = self.pinned.get(id) {
+            lib.clone()
+        } else {
+            "Built-in".into()
+        }
+    }
+
     /// Reload the libraries a project lists and its own: pinned `.cclib` files first, then
     /// `<project>.cclib`, so the project's own parts win. Forget the previous project's.
     pub fn load_project_parts(&mut self) {
@@ -129,21 +154,28 @@ impl Session {
         let dir = file.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
         let own = self.project_lib_path();
         let builtin = cf_parts::builtin();
-        // A library entry names a file in the project folder, or (with a url) in the checkout at libraries/<name>/.
+        // A library entry names a file in the project folder, or (with a url) in the shared checkout.
+        self.pinned.clear();
         for pin in self.project.libraries.clone().iter().filter(|l| !l.path.is_empty()) {
-            let at = if pin.url.is_empty() { dir.join(&pin.path) } else { dir.join("libraries").join(&pin.name).join(&pin.path) };
+            let at = if pin.url.is_empty() { dir.join(&pin.path) } else { self.cache.join(&pin.name).join(&pin.path) };
             if Some(&at) == own.as_ref() || !at.is_file() {
                 continue;
             }
             if let Ok(parts) = cf_parts::cclib::load(&at) {
-                self.library.parts.extend(parts.into_iter().filter(|p| !builtin.contains(p)));
+                for p in parts.into_iter().filter(|p| !builtin.contains(p)) {
+                    self.pinned.insert(p.id.clone(), (pin.name.clone(), at.clone()));
+                    self.library.parts.push(p);
+                }
             }
         }
         if let Some(own) = own.filter(|f| f.is_file())
             && let Ok(parts) = cf_parts::cclib::load(&own)
         {
             // A part identical to a built-in stays the built-in (its trust is fixed in the program).
-            for p in parts.into_iter().filter(|p| !builtin.contains(p)) {
+            // A part of the same id in a pinned library that is checked out wins: the project's copy is only a record of what it used.
+            let pinned = &self.pinned;
+            let keep: Vec<_> = parts.into_iter().filter(|p| !builtin.contains(p) && !pinned.contains_key(&p.id)).collect();
+            for p in keep {
                 self.add_project_part(p);
             }
         }

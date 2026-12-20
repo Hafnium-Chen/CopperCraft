@@ -96,6 +96,8 @@ impl Shell {
                         ui.painter().circle_filled(dot.center(), 4.0, colour);
                         resp.on_hover_text(format!("{badge}: {why}"));
                         ui.weak(&part.footprint.name);
+                        let src = self.session.part_source(&part.id);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(src).small().weak()));
                         r
                     })
                     .inner
@@ -124,11 +126,59 @@ impl Shell {
             self.pn_place(id);
         }
         ui.separator();
+        self.pn_libraries(ui);
         let Some(part) = self.pn.lib_pick.as_ref().and_then(|id| self.session.library.get(id)).cloned() else {
             ui.weak("No part matches. Try fewer words, or a value such as 10k.");
             return;
         };
         self.pn_part_details(ui, &part);
+    }
+
+    /// The Libraries section: pinned git libraries, with Add, Update (shows the change first, then Apply) and Remove.
+    fn pn_libraries(&mut self, ui: &mut Ui) {
+        let pins: Vec<cf_model::LibraryPin> = self.session.project.libraries.iter().filter(|l| !l.url.is_empty()).cloned().collect();
+        let head = format!("Libraries ({})", pins.len());
+        let mut run: Option<(&str, serde_json::Value)> = None;
+        egui::CollapsingHeader::new(head).id_salt("lib_libs").default_open(self.pn.lib_open).show(ui, |ui| {
+            for l in &pins {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&l.name).strong());
+                    ui.weak(&l.rev[..l.rev.len().min(8)]);
+                    if ui.small_button("Update").on_hover_text("Fetch and show what changed; nothing moves until you Apply").clicked() {
+                        run = Some(("library.update", serde_json::json!({"name": l.name})));
+                    }
+                    if ui.small_button("Apply").on_hover_text("Move the pin to the latest commit").clicked() {
+                        run = Some(("library.update", serde_json::json!({"name": l.name, "apply": true})));
+                    }
+                    if ui.small_button("Remove").on_hover_text("Unpin; the parts the design uses stay in the project").clicked() {
+                        run = Some(("library.remove", serde_json::json!({"name": l.name})));
+                    }
+                });
+            }
+            if pins.is_empty() {
+                ui.weak("None. Add a git repository that holds a .cclib file.");
+            }
+            for (i, hint) in ["Name", "Git url or path", "File in repo (parts.cclib)"].into_iter().enumerate() {
+                ui.add(egui::TextEdit::singleline(&mut self.pn.lib_form[i]).hint_text(hint).desired_width(f32::INFINITY));
+            }
+            if ui.button("Add Library").clicked() {
+                let f = &self.pn.lib_form;
+                run = Some(("library.add", serde_json::json!({"name": f[0], "url": f[1], "path": f[2]})));
+            }
+            match &self.pn.lib_out {
+                Some(Ok(t)) => drop(ui.weak(t)),
+                Some(Err(e)) => drop(ui.colored_label(Color32::LIGHT_RED, e)),
+                None => {}
+            }
+        });
+        if let Some((id, params)) = run {
+            self.pn.lib_open = true;
+            let r = self.session.run(id, params).map(|v| v.to_string()).map_err(|e| e.to_string());
+            if r.is_ok() && id != "library.update" {
+                self.pn.lib_form = Default::default();
+            }
+            self.pn.lib_out = Some(r);
+        }
     }
 
     /// The highlighted part: its fields, trust, datasheet and symbol and footprint previews.

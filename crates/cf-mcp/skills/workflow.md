@@ -150,6 +150,11 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     `outjob.run {"board": 0, "dir": "Project Outputs"}` (Gerbers, drill, BOM and pick-and-place zipped).
     Say what the fab builds first: `pcb.stackup {"board": 0, "thickness": "1.6mm", "copper": "1oz", "finish": "ENIG", "mask": "green", "silk": "white"}`
     (`pcb.stackup {"board": 0}` alone shows it; the default is 1.6 mm, 1 oz, lead-free HASL, green, white).
+    More copper layers: `pcb.stackup {"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, {"name": "PWR", "kind": "plane"}, "Bottom Layer"]}`
+    (or `"layers": 4`) rebuilds the stack top to bottom with FR-4 between, keeping the finished thickness; tracks and vias
+    on the old bottom move to the new bottom layer (number 3 on 4 layers). Pour the inner planes with `pcb.pour.add {"layer": 1, ...}`
+    and drop pads to them with vias (`pcb.fanout {"net": "GND"}`). `examples/usb-4layer/design.json` is a complete 4-layer
+    USB-C board: Sig/GND/PWR/Sig, the USB pair routed with `pcb.route.diff_pair` and tuned, ready for design.check.
     One layer at a time (the Layer Stack Manager panel): `pcb.stackup.layer {"board": 0}` lists the rows, then
     `pcb.stackup.layer {"board": 0, "layer": "Core", "thickness": "1.4mm", "dk": 4.6, "material": "FR-4"}` sets a
     dielectric (by name or row number; `dk` is for impedance), and `{"layer": 0, "thickness": "2oz", "kind": "plane"}` a
@@ -333,3 +338,6 @@ A part with several units (library id `OPAMP-DUAL-SOIC8`, a dual op-amp) is plac
 - `library.search` lists the project's own parts first, then pinned libraries, then the built-ins. A project part with the same id as a built-in wins.
 - `library.import.kicad {symbols, footprints, out}`: `out` is one .cclib (default: the project's library). `coppercraft-cli lib import-kicad` writes `<symbol library name>.cclib`.
 - `library.update_from {library}` compares the project's parts with another .cclib (a path, or the name of a library listed in the project) and lists what is `changed` (and whether symbol, footprint, fields or verification differ), `new` and `same`. Nothing is copied until you send `apply: true` (and `add: true` to take the new parts too).
+- Team libraries live in git. `library.add {name, url, path, rev?}` clones (or fetches) the repository with system git into a cache shared by all projects (`~/Library/Application Support/Coppercraft/libraries/<name>` on macOS, `~/.local/share/Coppercraft/libraries/<name>` elsewhere; `COPPERCRAFT_LIBRARIES` overrides), checks out `rev` (default the latest) and pins the full commit in the .ccprj. `path` is the .cclib inside the repo. A bad url, a missing revision or a wrong path is refused with the fix (the error lists the .cclib files the repo does have). Its parts then show in `library.search`.
+- `library.update {name, rev?}` fetches and shows what would change (`changed`, `new`, `removed`, `used_by_design`) without moving anything; `apply: true` moves the pin and the checkout. `library.remove {name}` unpins (the cache stays). The cache is only for searching and placing new parts: the project's own .cclib holds every part the design uses, so a project opens without it.
+- Editing a library part in place: `part.open` on a part of a pinned library edits it where it is (no -EDIT copy) and `part.save` writes the checkout's .cclib. Review and share the change with git in that folder (`git -C <checkout> diff`, commit, push); the reply of `part.save` names it. The Components panel tags each part with its source (Project, the library name, Built-in) and has a Libraries section for add, update and remove.

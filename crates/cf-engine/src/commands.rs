@@ -59,6 +59,7 @@ macro_rules! cmd {
 
 mod altium;
 mod areas;
+mod paste_special;
 mod backanno;
 mod board;
 mod check;
@@ -74,6 +75,7 @@ mod edit2;
 mod kicad;
 mod find;
 mod labels;
+pub mod libs;
 pub mod library;
 mod net;
 mod objects;
@@ -105,6 +107,7 @@ pub fn all() -> Vec<&'static Command> {
     ];
     v.extend(altium::all());
     v.extend(areas::all());
+    v.extend(paste_special::all());
     v.extend(backanno::all());
     v.extend(design::all());
     v.extend(docs::all());
@@ -113,12 +116,13 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(classes::all());
     v.extend(templates::all());
     v.extend(designators::all());
-    v.extend(drag::all());
     v.extend(reset_designators::all());
+    v.extend(drag::all());
     v.extend(drawing::all());
     v.extend(edit2::all());
     v.extend(kicad::all());
     v.extend(library::all());
+    v.extend(libs::all());
     v.extend(labels::all());
     v.extend(find::all());
     v.extend(place::all());
@@ -429,8 +433,13 @@ fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, turn: f64) -
                     p.outline.iter_mut().for_each(|q| *q = f(*q));
                     p.fill.clear();
                 }
-                pcb::Kind::Fill { a, b, .. } if turn == 0.0 => (*a, *b) = (f(*a), f(*b)),
-                pcb::Kind::Fill { .. } => return Err(Error::Soon("Rotating fills".into())),
+                pcb::Kind::Fill { a, b, angle, .. } => {
+                    // A fill is a rectangle turned by `angle` about its middle: move the middle, turn the angle.
+                    let mid = pt((a.x + b.x) / 2, (a.y + b.y) / 2);
+                    let d = f(mid) - mid;
+                    (*a, *b) = (*a + d, *b + d);
+                    spin(angle);
+                }
             }
         }
     }

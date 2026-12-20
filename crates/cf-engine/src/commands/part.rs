@@ -160,7 +160,11 @@ cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and fo
             (Some(id), None) => s.library.get(id).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` in the library (try library.search)")))?,
             (None, None) => return Err(Error::Refused("give `part` (a library id) or `path` (a .cclib file)".into())),
         };
-        let builtin = a.path.is_none() && !s.project_parts.contains(&part.id);
+        let pinned = (a.path.is_none() && !s.project_parts.contains(&part.id)).then(|| s.pinned.get(&part.id).cloned()).flatten();
+        if let Some((_, file)) = &pinned {
+            s.part_files.insert(part.id.clone(), file.clone());
+        }
+        let builtin = a.path.is_none() && !s.project_parts.contains(&part.id) && pinned.is_none();
         if let Some(id) = a.new_id.clone().or_else(|| builtin.then(|| format!("{}-EDIT", part.id))) {
             if s.library.get(&id).is_some() && a.new_id.is_some() {
                 return Err(Error::Refused(format!("the library already has `{id}`; pick another `as`")));
@@ -248,10 +252,20 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
             return Err(Error::Refused(format!("`path` is a library file ending in .cclib, not {}", path.display())));
         }
         cf_parts::cclib::merge_into(&path, [part.clone()]).map_err(|e| Error::Refused(format!("cannot write {}: {e}", path.display())))?;
-        s.add_project_part(part.clone());
+        let pinned = s.pinned.get(&part.id).filter(|(_, f)| *f == path).map(|(n, _)| n.clone());
+        if pinned.is_some() {
+            // Edited in place in a pinned library's checkout: reload it, and commit there to review the change.
+            s.load_project_parts();
+        } else {
+            s.add_project_part(part.clone());
+        }
         s.part_files.insert(part.id.clone(), path.clone());
         let mut out = summary(&part);
         out["path"] = json!(path);
+        if let Some(lib) = pinned {
+            out["library"] = json!(lib);
+            out["review"] = json!(format!("git -C {} diff, then commit and push to share the change", path.parent().map(|d| d.display().to_string()).unwrap_or_default()));
+        }
         if !missing.is_empty() {
             out["warning"] = json!(format!("pins without a pad of the same name: {} (add pads, or the board will have nothing to route them to)", missing.join(", ")));
         }

@@ -260,7 +260,7 @@ cmd!(LIB_UNVERIFY, "library.unverify", "Unverify Part", "Remove the verification
     });
 
 /// How a part differs between two libraries, in words a reviewer can act on.
-fn part_diff(old: &cf_parts::Part, new: &cf_parts::Part) -> Vec<&'static str> {
+pub(super) fn part_diff(old: &cf_parts::Part, new: &cf_parts::Part) -> Vec<&'static str> {
     let mut d = vec![];
     if old.symbol != new.symbol || old.units != new.units {
         d.push("symbol");
