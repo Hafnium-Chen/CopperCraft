@@ -53,6 +53,7 @@ impl Shell {
         // The editor always has a document to show.
         let mut docs = if open.is_empty() { all.into_iter().take(1).map(|d| (d.0, d.1, d.2)).collect() } else { open };
         docs.extend(self.pe_docs());
+        docs.extend(crate::shell::gerber_doc::docs());
         docs.extend(crate::shell::outjob_doc::docs(crate::shell::outjob_doc::project_dir(self.session.path.as_deref()).as_deref()));
         docs
     }

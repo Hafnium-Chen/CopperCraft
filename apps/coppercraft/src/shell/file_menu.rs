@@ -70,8 +70,12 @@ impl Shell {
     pub(super) fn file_command(&mut self, command: &str) -> bool {
         match command {
             "app.open" => {
-                let picked = rfd::FileDialog::new().add_filter("CopperCraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("Altium project or document", &["PrjPcb", "SchDoc", "PcbDoc"]).add_filter("CopperCraft library", &["cclib"]).add_filter("Command script", &["json"]).pick_file();
+                let picked = rfd::FileDialog::new().add_filter("CopperCraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("Altium project or document", &["PrjPcb", "SchDoc", "PcbDoc"]).add_filter("CopperCraft library", &["cclib"]).add_filter("Command script", &["json"]).add_filter("Gerber preview (fab zip, Gerber or drill file)", &super::gerber_doc::EXTENSIONS).pick_file();
                 if let Some(path) = picked {
+                    if super::gerber_doc::is_fab(&path) {
+                        self.gv_open(path);
+                        return true;
+                    }
                     self.guard(After::Open(path));
                 }
             }

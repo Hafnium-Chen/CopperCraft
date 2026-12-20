@@ -7,7 +7,7 @@ use super::{DocKind, Shell, icons, panels::PART_DOC, tools};
 use egui::{Color32, Sense, Ui, Vec2};
 
 /// The document types, by icon name (see [`icons::doc`]), with their grouped tab label.
-const TYPES: [(&str, &str); 6] = [("schematic", "Schematic"), ("pcb", "PCB"), ("panel", "Panel"), ("symbol", "Symbol"), ("footprint", "Footprint"), ("outjob", "Output Job")];
+const TYPES: [(&str, &str); 7] = [("schematic", "Schematic"), ("pcb", "PCB"), ("panel", "Panel"), ("symbol", "Symbol"), ("footprint", "Footprint"), ("outjob", "Output Job"), ("gerber", "Gerber")];
 
 /// What a click on the tabs asked for, done after they are drawn.
 enum Act {
@@ -35,6 +35,9 @@ impl Shell {
         let d = &self.docs[i];
         if self.oj_is(i) {
             return "outjob";
+        }
+        if self.gv_is(i) {
+            return "gerber";
         }
         match (d.kind, d.index >= PART_DOC) {
             (DocKind::Schematic, true) => "symbol",
@@ -122,6 +125,8 @@ impl Shell {
         let (kind, index) = (d.kind, d.index);
         if self.oj_is(i) {
             self.oj_close(i);
+        } else if self.gv_is(i) {
+            self.gv_close(i);
         } else if index >= PART_DOC {
             self.active = i;
             self.dispatch("part.close");
@@ -140,6 +145,7 @@ impl Shell {
             }
             "window.close_all_documents" => {
                 super::outjob_doc::close_all();
+                super::gerber_doc::close_all();
                 self.pn_close_all();
             }
             _ => return false,

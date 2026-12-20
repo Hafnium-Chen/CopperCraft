@@ -52,6 +52,7 @@ mod presets;
 mod tools;
 mod summary;
 mod outjob_doc;
+mod gerber_doc;
 mod viewcmds;
 
 use crate::view;
@@ -316,6 +317,9 @@ impl Shell {
 
     /// Open a .ccprj (or a lone .ccsch or .ccpcb), or run a .json command script into a new project.
     fn open(&mut self, path: &std::path::Path) {
+        if gerber_doc::is_fab(path) {
+            return self.gv_open(path.to_path_buf());
+        }
         if path.extension().is_some_and(|e| e == cf_parts::cclib::EXT) {
             // A library opens its first part in the part editor; the others open with Edit Part.
             let parts = match cf_parts::cclib::load(path) {
@@ -678,7 +682,7 @@ impl Shell {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
-        if self.pe_canvas(ui) || self.oj_canvas(ui) {
+        if self.gv_canvas(ui) || self.pe_canvas(ui) || self.oj_canvas(ui) {
             return;
         }
         let kind = self.kind();
