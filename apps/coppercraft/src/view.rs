@@ -4,6 +4,8 @@
 use cf_model::geom::{Coord, Point};
 use cf_model::{pcb, sch};
 use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, vec2};
+/// View > Show Hidden Pins: also draw the pins a symbol hides (power pins joined by name).
+pub static SHOW_HIDDEN_PINS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub const NM_PER_MIL: f32 = 25_400.0;
 
@@ -375,7 +377,8 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component) {
             shape(p, xf, s, &f, c.placement.rotation, &c.designator);
         }
     }
-    for pin in c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)) {
+    let hidden_too = SHOW_HIDDEN_PINS.load(std::sync::atomic::Ordering::Relaxed);
+    for pin in c.symbol.pins.iter().filter(|pin| (!pin.hidden || hidden_too) && (pin.part == 0 || pin.part == c.part)) {
         let (a, b) = (f(pin.at), f(pin.hot()));
         p.line_segment([xf.p(a), xf.p(b)], xf.stroke(254_000, 1.0, rgb(PIN)));
         // Pin number beside the pin line, halfway along: above a horizontal pin, left of a vertical one.

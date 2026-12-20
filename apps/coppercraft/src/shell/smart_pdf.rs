@@ -33,4 +33,35 @@ impl Shell {
             }
         }
     }
+
+    /// File > Print and Print Preview: the open document as a PDF (every sheet, or the board's
+    /// assembly drawing), opened in the system's PDF viewer to look at and print from there.
+    pub(super) fn print_pdf(&mut self) {
+        let dir = std::env::temp_dir().join("coppercraft-print");
+        let (id, params) = match self.board_index() {
+            Some(b) => ("export.pdf.assembly", json!({"board": b, "path": dir})),
+            None if self.session.project.sheets.is_empty() => {
+                self.messages.push("Print: nothing to print yet (add a schematic sheet or a board first)".into());
+                return;
+            }
+            None => ("export.pdf.schematic", json!({"path": dir})),
+        };
+        let Some(v) = self.engine(id, params) else { return };
+        let Some(path) = v["path"].as_str().map(std::path::PathBuf::from) else { return };
+        self.messages.push(format!("Print: {} written; print it from the PDF viewer", path.display()));
+        // Automated runs (screenshots, scripts) write the PDF but open nothing.
+        if std::env::var_os("COPPERCRAFT_NO_PROMPT").is_some() || std::env::var_os("COPPERCRAFT_SHOT").is_some() {
+            return;
+        }
+        let program = if cfg!(target_os = "macos") {
+            "open"
+        } else if cfg!(windows) {
+            "explorer"
+        } else {
+            "xdg-open"
+        };
+        if let Err(e) = std::process::Command::new(program).arg(&path).spawn() {
+            self.messages.push(format!("Print: could not open the PDF viewer ({e}); open {} yourself", path.display()));
+        }
+    }
 }

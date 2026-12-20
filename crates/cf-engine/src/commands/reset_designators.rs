@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_RESET_DESIGNATORS, &SCH_RESET_DUPLICATES]
+    vec![&SCH_RESET_DESIGNATORS, &SCH_RESET_DUPLICATES, &SCH_FORCE_ANNOTATE]
 }
 
 /// "R12" -> "R?"; designators that are already unnumbered stay as they are.
@@ -38,6 +38,14 @@ fn reset(s: &mut Session, mut pick: impl FnMut(usize, usize, &sch::Component) ->
 cmd!(SCH_RESET_DESIGNATORS, "sch.tools.annotation.reset_schematic_designators", "Reset Schematic Designators", "Take every numbered designator back to its prefix and `?` (R12 -> R?), on every sheet. Run sch.tools.annotate afterwards to number them again from 1.", edits: true,
     example: json!({}),
     run: |s, _| Ok(reset(s, |_, _, _| true)));
+
+cmd!(SCH_FORCE_ANNOTATE, "sch.tools.annotation.force_annotate_all_schematics", "Force Annotate All Schematics", "Number every part again from 1, ignoring the designators they have now: reset them all to prefix and `?`, then annotate sheet by sheet, top to bottom then left to right. One undo step. The board follows on the next Update PCB.", edits: true,
+    example: json!({}),
+    run: |s, v| {
+        let r = reset(s, |_, _, _| true);
+        let a = (super::SCH_ANNOTATE.run)(s, v)?;
+        Ok(json!({"reset": r["reset"], "annotated": a["annotated"]}))
+    });
 
 cmd!(SCH_RESET_DUPLICATES, "sch.tools.annotation.reset_duplicate_schematic_designators", "Reset Duplicate Schematic Designators", "Where two parts share a designator, keep it on the first (top sheet, then top to bottom, left to right) and take the others back to prefix and `?`. Units of one multi-unit part sharing a designator are not duplicates. Run sch.tools.annotate afterwards.", edits: true,
     example: json!({}),
@@ -108,6 +116,18 @@ mod tests {
         assert_eq!(names(&s), ["R?", "R?", "U?", "U?", "C?", "R?"]);
         s.undo();
         assert_eq!(names(&s), ["R1", "R1", "U1", "U1", "C4", "R?"]);
+    }
+
+    #[test]
+    fn force_annotate_numbers_from_one() {
+        let mut s = setup();
+        let r = s.run("sch.tools.annotation.force_annotate_all_schematics", json!({})).unwrap();
+        assert_eq!(r["reset"], 5, "{r}");
+        let n = names(&s);
+        assert!(n.iter().all(|d| !d.contains('?')), "{n:?}");
+        assert!(n.contains(&"R1".to_string()) && n.contains(&"R2".to_string()) && n.contains(&"R3".to_string()) && n.contains(&"C1".to_string()), "{n:?}");
+        s.undo();
+        assert_eq!(names(&s), ["R1", "R1", "U1", "U1", "C4", "R?"], "one undo step");
     }
 
     #[test]

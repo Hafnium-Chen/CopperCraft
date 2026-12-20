@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_SHEET_SET, &SCH_PORT, &SCH_SHEET_SYMBOL, &SCH_SHEET_FROM_SYMBOL, &SCH_SYMBOL_FROM_SHEET, &SCH_SHEET_ENTRY, &SCH_BUS, &SCH_BUS_ENTRY, &SCH_TEXT, &SCH_SET_PROPERTY, &SCH_NET_SCOPE]
+    vec![&SCH_SHEET_SET, &SCH_PORT, &SCH_SHEET_SYMBOL, &SCH_SHEET_FROM_SYMBOL, &SCH_SYMBOL_FROM_SHEET, &SCH_SHEET_ENTRY, &SCH_SYNC_ENTRIES, &EDIT_BREAK_WIRE, &EDIT_TO_FRONT, &EDIT_TO_BACK, &SCH_BUS, &SCH_BUS_ENTRY, &SCH_TEXT, &SCH_SET_PROPERTY, &SCH_NET_SCOPE]
 }
 
 // ---- sheet size and title block
@@ -243,6 +243,177 @@ cmd!(SCH_SHEET_ENTRY, "sch.place.sheet_entry", "Sheet Entry", "Add an entry to t
         item.origin = None;
         Ok(json!({}))
     });
+
+cmd!(SCH_SYNC_ENTRIES, "sch.design.synchronize_sheet_entries_and_ports", "Synchronize Sheet Entries and Ports", "Make sheet symbols and their sheets agree: a port on a child sheet with no entry of that name on its symbol gets a new entry, and an entry with no port of that name on the child sheet gets a new port. `direction` is both (default), entries (only add entries) or ports (only add ports). Limit it to one symbol with `sheet` and `id`. With `report_only` nothing changes and the result lists what does not match.", edits: true,
+    example: json!({"direction": "both"}),
+    run: |s, v| {
+        #[derive(Deserialize, Default)]
+        struct A { sheet: Option<usize>, id: Option<u64>, #[serde(default)] direction: Option<String>, #[serde(default)] report_only: bool }
+        let a: A = params("sch.design.synchronize_sheet_entries_and_ports", v)?;
+        let dir = a.direction.as_deref().unwrap_or("both").to_lowercase();
+        let (want_entries, want_ports) = match dir.as_str() {
+            "both" => (true, true),
+            "entries" => (true, false),
+            "ports" => (false, true),
+            d => return Err(Error::Refused(format!("direction `{d}` is not one of both, entries, ports"))),
+        };
+        // (sheet, id, child) for every sheet symbol in scope.
+        let mut symbols = vec![];
+        let mut unmatched = vec![];
+        for (si, sh) in s.project.sheets.iter().enumerate() {
+            if a.sheet.is_some_and(|x| x != si) {
+                continue;
+            }
+            for it in &sh.items {
+                let sch::Kind::SheetSymbol(ss) = &it.kind else { continue };
+                if a.id.is_some_and(|x| x != it.id.0) {
+                    continue;
+                }
+                match cf_connect::child_sheet(&s.project, ss) {
+                    Some(c) => symbols.push((si, it.id, c)),
+                    None => unmatched.push(json!({"sheet": si, "id": it.id.0, "symbol": ss.name, "problem": "no sheet for this symbol (sch.design.create_sheet_from_symbol makes one)"})),
+                }
+            }
+        }
+        if a.id.is_some() && symbols.is_empty() && unmatched.is_empty() {
+            return Err(Error::Refused(format!("no sheet symbol {} (give `sheet` and the symbol's `id`)", a.id.unwrap_or(0))));
+        }
+        let (mut entries_added, mut ports_added) = (vec![], vec![]);
+        for (si, id, ci) in symbols {
+            let ports: Vec<(String, sch::PortIo)> = {
+                let mut seen: Vec<(String, sch::PortIo)> = vec![];
+                for it in &s.project.sheets[ci].items {
+                    if let sch::Kind::Port(p) = &it.kind
+                        && !seen.iter().any(|(n, _)| *n == p.name)
+                    {
+                        seen.push((p.name.clone(), p.io));
+                    }
+                }
+                seen
+            };
+            let Some(sch::Kind::SheetSymbol(ss)) = s.project.sheets[si].items.iter().find(|i| i.id == id).map(|i| i.kind.clone()) else { continue };
+            let missing_entries: Vec<_> = ports.iter().filter(|(n, _)| !ss.entries.iter().any(|e| e.name == *n)).cloned().collect();
+            let missing_ports: Vec<_> = ss.entries.iter().filter(|e| !ports.iter().any(|(n, _)| *n == e.name)).cloned().collect();
+            for (n, _) in missing_entries.iter().filter(|_| a.report_only || !want_entries) {
+                unmatched.push(json!({"sheet": si, "id": id.0, "symbol": ss.name, "name": n, "problem": "port with no sheet entry"}));
+            }
+            for e in missing_ports.iter().filter(|_| a.report_only || !want_ports) {
+                unmatched.push(json!({"sheet": si, "id": id.0, "symbol": ss.name, "name": e.name, "problem": "sheet entry with no port"}));
+            }
+            if a.report_only {
+                continue;
+            }
+            if want_entries && !missing_entries.is_empty() {
+                let item = s.project.sheets[si].items.iter_mut().find(|i| i.id == id).expect("found above");
+                let sch::Kind::SheetSymbol(ss) = &mut item.kind else { unreachable!() };
+                for (n, io) in missing_entries {
+                    let side = if io == sch::PortIo::Output { sch::Side::Right } else { sch::Side::Left };
+                    let last = ss.entries.iter().filter(|e| e.side == side).map(|e| e.offset).max().unwrap_or(0);
+                    let offset = last + mil(200.0);
+                    ss.size.y = ss.size.y.max(offset + mil(200.0));
+                    ss.entries.push(sch::SheetEntry { name: n.clone(), side, offset, io });
+                    entries_added.push(json!({"sheet": si, "id": id.0, "name": n}));
+                }
+                item.origin = None;
+            }
+            if want_ports && !missing_ports.is_empty() {
+                // New ports go in a column at the left, below the ports already there.
+                let low = s.project.sheets[ci].items.iter().filter_map(|i| if let sch::Kind::Port(p) = &i.kind { Some(p.at.y) } else { None }).min().unwrap_or(mil(4200.0));
+                for (k, e) in missing_ports.iter().enumerate() {
+                    let at = pt(mil(1000.0), (low - mil(200.0) * (k as i64 + 1)).max(mil(200.0)));
+                    let r = push_sch(s, ci, sch::Kind::Port(sch::Port { at, name: e.name.clone(), io: e.io, width: mil(600.0), height: mil(100.0), vertical: false }))?;
+                    ports_added.push(json!({"sheet": ci, "id": r["id"], "name": e.name}));
+                }
+            }
+        }
+        if a.report_only {
+            return Ok(json!({"unmatched": unmatched}));
+        }
+        Ok(json!({"entries_added": entries_added, "ports_added": ports_added, "unmatched": unmatched}))
+    });
+
+cmd!(EDIT_BREAK_WIRE, "edit.break_wire", "Break Wire", "Cut the wire (or bus) under `at` on `sheet` in two. With `gap` (a length) a piece that long centred on `at` is taken out, leaving two separate wires; without it the wire is just split there, so each half can be moved or deleted on its own. The result has the ids of the two wires.", edits: true,
+    example: json!({"sheet": 0, "at": ["1250mil", "1000mil"], "gap": "100mil"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { sheet: usize, at: P, gap: Option<Len> }
+        let a: A = params("edit.break_wire", v)?;
+        let at = a.at.pt();
+        let gap = a.gap.map_or(0, |l| l.0).max(0) as f64;
+        let sh = sheet_mut(s, a.sheet)?;
+        // The wire and segment nearest `at`, within 10 mil.
+        let mut best: Option<(f64, usize, usize)> = None;
+        for (ii, it) in sh.items.iter().enumerate() {
+            let (sch::Kind::Wire { points } | sch::Kind::Bus { points }) = &it.kind else { continue };
+            for k in 1..points.len() {
+                let d = cf_model::geom::distance_to_segment(at, points[k - 1], points[k]);
+                if d <= mil(10.0) as f64 && best.is_none_or(|b| d < b.0) {
+                    best = Some((d, ii, k));
+                }
+            }
+        }
+        let Some((_, ii, k)) = best else { return Err(Error::Refused(format!("no wire at ({:.0} mil, {:.0} mil) on sheet {}; give `at` a point on a wire", at.x as f64 / 25400.0, at.y as f64 / 25400.0, a.sheet))) };
+        let item = sh.items[ii].clone();
+        let (sch::Kind::Wire { points } | sch::Kind::Bus { points }) = &item.kind else { unreachable!() };
+        let (p, q) = (points[k - 1], points[k]);
+        let (dx, dy) = ((q.x - p.x) as f64, (q.y - p.y) as f64);
+        let len = dx.hypot(dy);
+        // Project `at` onto the segment, then step half the gap each way.
+        let t = (((at.x - p.x) as f64 * dx + (at.y - p.y) as f64 * dy) / len.max(1.0)).clamp(0.0, len);
+        let (t0, t1) = ((t - gap / 2.0).max(0.0), (t + gap / 2.0).min(len));
+        let along = |t: f64| pt(p.x + (dx * t / len.max(1.0)).round() as i64, p.y + (dy * t / len.max(1.0)).round() as i64);
+        let mut first: Vec<Point> = points[..k].to_vec();
+        let mut second: Vec<Point> = points[k..].to_vec();
+        if t0 > 0.0 { first.push(along(t0)) }
+        if t1 < len { second.insert(0, along(t1)) }
+        let keep = |v: &Vec<Point>| v.len() >= 2 && v.windows(2).any(|w| w[0] != w[1]);
+        if !keep(&first) && !keep(&second) {
+            return Err(Error::Refused("the gap is longer than the wire; delete the wire instead".into()));
+        }
+        let make = |pts: Vec<Point>| match item.kind { sch::Kind::Bus { .. } => sch::Kind::Bus { points: pts }, _ => sch::Kind::Wire { points: pts } };
+        let mut ids = vec![];
+        let sh = sheet_mut(s, a.sheet)?;
+        let old = sh.items.remove(ii);
+        let mut at_i = ii;
+        for part in [first, second] {
+            if keep(&part) {
+                let id = if ids.is_empty() { old.id } else { s.project.new_id() };
+                s.project.sheets[a.sheet].items.insert(at_i, sch::Item { id, origin: None, kind: make(part) });
+                at_i += 1;
+                ids.push(id.0);
+            }
+        }
+        Ok(json!({"ids": ids}))
+    });
+
+/// Move the schematic `items` (or the selection) to the end of their sheet's list (drawn last,
+/// on top) or to the start (drawn first, underneath).
+fn restack(s: &mut Session, v: Value, id: &str, front: bool) -> Result<Value> {
+    let t: super::Targets = params(id, v)?;
+    let sel = super::targets(s, t)?;
+    let mut moved = 0;
+    for (si, sh) in s.project.sheets.iter_mut().enumerate() {
+        let ids: Vec<u64> = sel.iter().filter_map(|x| match *x { crate::Sel::Sheet { sheet, id } if sheet == si => Some(id), _ => None }).collect();
+        if ids.is_empty() {
+            continue;
+        }
+        let (mut picked, rest): (Vec<sch::Item>, Vec<sch::Item>) = std::mem::take(&mut sh.items).into_iter().partition(|i| ids.contains(&i.id.0));
+        moved += picked.len();
+        sh.items = if front { rest.into_iter().chain(picked.drain(..)).collect() } else { picked.into_iter().chain(rest).collect() };
+    }
+    if moved == 0 {
+        return Err(Error::Refused("select schematic objects first; board objects have no drawing order".into()));
+    }
+    Ok(json!({"moved": moved}))
+}
+
+cmd!(EDIT_TO_FRONT, "edit.move.bring_to_front", "Bring To Front", "Draw the schematic `items` (or the selection) on top of everything else on their sheet, for example a part over a filled rectangle.", edits: true,
+    example: json!({"items": [{"in": "sheet", "sheet": 0, "id": 12}]}),
+    run: |s, v| restack(s, v, "edit.move.bring_to_front", true));
+
+cmd!(EDIT_TO_BACK, "edit.move.send_to_back", "Send To Back", "Draw the schematic `items` (or the selection) underneath everything else on their sheet, for example a filled rectangle behind the parts in it.", edits: true,
+    example: json!({"items": [{"in": "sheet", "sheet": 0, "id": 12}]}),
+    run: |s, v| restack(s, v, "edit.move.send_to_back", false));
 
 // ---- buses
 

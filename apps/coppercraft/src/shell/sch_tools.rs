@@ -10,6 +10,8 @@ use cf_model::sch;
 use egui::{Align2, Color32, FontId, Shape, Stroke, StrokeKind, Ui, vec2};
 use serde_json::json;
 
+mod nav;
+
 #[derive(Clone, PartialEq)]
 pub enum Tool {
     Port,
@@ -19,6 +21,8 @@ pub enum Tool {
     BusEntry,
     Text,
     NoErc,
+    /// Edit > Break Wire: each click cuts a gap in the wire under it.
+    BreakWire,
     SignalHarness { points: Vec<Point> },
     HarnessConnector,
     HarnessEntry,
@@ -107,6 +111,7 @@ impl Tool {
             Tool::BusEntry => "Bus Entry",
             Tool::Text => "Text String",
             Tool::NoErc => "No ERC",
+            Tool::BreakWire => "Break Wire",
             Tool::SignalHarness { .. } => "Signal Harness",
             Tool::HarnessConnector => "Harness Connector",
             Tool::HarnessEntry => "Harness Entry",
@@ -125,6 +130,9 @@ impl Shell {
 
     /// Menu and Active Bar commands for these tools. Esc and other tools end them.
     pub(super) fn sch_tool_command(&mut self, command: &str) -> bool {
+        if self.sch_nav_command(command) {
+            return true;
+        }
         let sheet = self.docs.get(self.active).is_some_and(|d| d.kind == DocKind::Schematic);
         let tool = match command {
             "sch.place.port" => Tool::Port,
@@ -137,7 +145,10 @@ impl Shell {
             "sch.place.harness_connector" => Tool::HarnessConnector,
             "sch.place.harness_entry" => Tool::HarnessEntry,
             "sch.place.directives.no_erc" | "sch.place.directives.generic_no_erc" | "sch.place.no_erc" => Tool::NoErc,
+            // A Net Class directive is a parameter set whose parameter is ClassName.
+            "sch.place.directives.net_class" => Tool::Draw { kind: DRAWS.iter().position(|d| d.0.ends_with("parameter_set")).unwrap_or(0), points: vec![] },
             c if DRAWS.iter().any(|d| d.0 == c) => Tool::Draw { kind: DRAWS.iter().position(|d| d.0 == c).unwrap_or(0), points: vec![] },
+            "edit.break_wire" => Tool::BreakWire,
             "edit.smart_paste" => Tool::SmartPaste,
             "edit.paste_array" if self.keys.clip.as_ref().is_some_and(|c| c["kind"] == "sheet") => Tool::PasteArray,
             "edit.paste_array" if sheet => {
@@ -362,6 +373,9 @@ impl Shell {
             Tool::NoErc => {
                 self.engine("sch.place.no_erc", json!({"sheet": sheet, "at": [at.x, at.y]}));
             }
+            Tool::BreakWire => {
+                self.engine("edit.break_wire", json!({"sheet": sheet, "at": [raw.x, raw.y], "gap": "100mil"}));
+            }
             Tool::Draw { kind, mut points } => {
                 points.push(at);
                 let done = DRAWS[kind].2 == points.len();
@@ -537,6 +551,13 @@ impl Shell {
                 p.line_segment([c - vec2(s, s), c + vec2(s, s)], red);
                 p.line_segment([c - vec2(s, -s), c + vec2(s, -s)], red);
             }
+            Tool::BreakWire => {
+                let s = xf.len(50 * MIL).max(5.0);
+                let red = Stroke::new(1.5, Color32::RED);
+                p.line_segment([c - vec2(s, s), c + vec2(s, s)], red);
+                p.line_segment([c - vec2(s, -s), c + vec2(s, -s)], red);
+                p.circle_stroke(c, s * 1.2, thin);
+            }
             Tool::Draw { kind, points } => {
                 cross();
                 let blue = Stroke::new(1.5, Color32::from_rgb(0x00, 0x00, 0xFF));
@@ -649,6 +670,9 @@ impl Shell {
                 }
                 Tool::NoErc => {
                     ui.weak("Click a pin end so ERC does not report it");
+                }
+                Tool::BreakWire => {
+                    ui.weak("Click a wire to cut a 100 mil gap in it");
                 }
                 Tool::Draw { kind, .. } => {
                     let id = DRAWS[kind].0;

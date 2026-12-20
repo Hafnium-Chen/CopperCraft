@@ -259,7 +259,7 @@ impl Shell {
                     Err(e) => self.messages.push(format!("edit.copy: {e}")),
                 }
             }
-            "edit.move.move_selection" | "edit.move.move" => {
+            "edit.move.move_selection" | "edit.move.move" | "edit.move.drag" => {
                 let plain = command == "edit.move.move_selection";
                 (self.opts.plain_move, self.opts.carry) = (plain, 1);
                 self.messages.push(if plain { "Move Selection: click the object, move, click to put it down; wires stay where they are (Esc cancels)" } else { "Move: click the object, move, click to put it down; wires follow (Esc cancels)" }.into());
@@ -267,6 +267,16 @@ impl Shell {
             "edit.paste" => self.paste_tool(),
             "edit.duplicate" => {
                 self.engine("edit.duplicate", json!({}));
+            }
+            "edit.move.rotate_selection_clockwise" => {
+                if self.session.selection.is_empty() {
+                    self.messages.push("Rotate Selection Clockwise: select something first".into());
+                } else {
+                    self.engine("edit.rotate", json!({"angle": 270}));
+                }
+            }
+            "edit.move.bring_to_front" | "edit.move.send_to_back" => {
+                self.engine(command, json!({}));
             }
             "edit.mirror_x" | "edit.mirror_y" => {
                 self.engine("edit.mirror", json!({"axis": &command[command.len() - 1..]}));
@@ -291,8 +301,17 @@ impl Shell {
                     None => self.messages.push("Create Sheet Symbol From Sheet: every other sheet already has a sheet symbol".into()),
                 }
             }
-            "sch.tools.annotation.reset_schematic_designators" | "sch.tools.annotation.reset_duplicate_schematic_designators" => {
+            "sch.tools.annotation.reset_schematic_designators" | "sch.tools.annotation.reset_duplicate_schematic_designators" | "sch.tools.annotation.force_annotate_all_schematics" => {
                 self.engine(command, json!({}));
+            }
+            "sch.tools.reset_schematic_designators" => {
+                self.engine("sch.tools.annotation.reset_schematic_designators", json!({}));
+            }
+            "app.print" | "app.print_preview" => self.print_pdf(),
+            "view.show_hidden_pins" => {
+                use std::sync::atomic::Ordering::Relaxed;
+                let on = !crate::view::SHOW_HIDDEN_PINS.fetch_xor(true, Relaxed);
+                self.messages.push(format!("Show Hidden Pins: {}", if on { "on" } else { "off" }));
             }
             "edit.deselect.all" => {
                 let _ = self.session.run("edit.select", json!({"items": []}));
