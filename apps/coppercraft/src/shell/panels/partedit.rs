@@ -290,9 +290,6 @@ impl Shell {
             self.pe_open(json!({"part": id}));
             return true;
         }
-        // Datasheet land pattern review: `part.compare_land_pattern` (the open part) or `:ID`.
-        if command == "part.compare_land_pattern" || command.starts_with("part.compare_land_pattern:") {
-            let Some(id) = command.split_once(':').map(|x| x.1.to_string()).or_else(|| self.pe_active().map(|a| a.0.id)) else { return false };
         // File > New > Library > Schematic Library: a new part in the project's .cclib, shown as
         // its symbol, named Component_1 (then _2...) as Altium names a new library component.
         if matches!(command, "app.new.library.schematic_library" | "project.add_new_to_project.schematic_library") {
@@ -305,6 +302,9 @@ impl Shell {
             }
             return true;
         }
+        // Datasheet land pattern review: `part.compare_land_pattern` (the open part) or `:ID`.
+        if command == "part.compare_land_pattern" || command.starts_with("part.compare_land_pattern:") {
+            let Some(id) = command.split_once(':').map(|x| x.1.to_string()).or_else(|| self.pe_active().map(|a| a.0.id)) else { return false };
             if let Some(v) = self.engine("part.compare_land_pattern", json!({"part": id})) {
                 let id = v["part"].as_str().unwrap_or(&id).to_string();
                 self.pe_show(&id, DocKind::Pcb);
@@ -352,16 +352,13 @@ impl Shell {
             st.points.clear();
             return true;
         }
-        match command {
-            "app.cancel" => {
-                if self.pn.pe.points.is_empty() {
         // Part A, Part B: `part.unit:2` shows unit 2 of the symbol.
         if let Some(n) = command.strip_prefix("part.unit:").and_then(|n| n.parse::<u32>().ok()) {
             self.pn.pe.unit = n.clamp(1, part.unit_count());
             self.pn.pe.sel = None;
             return true;
         }
-                    self.pn.pe.tool = PeTool::Select;
+        match command {
             "part.unit.add" => {
                 if let Some(v) = self.pe_run("part.unit.add", json!({"copy": self.pn.pe.unit.min(part.unit_count())})) {
                     self.pn.pe.unit = v["unit"].as_u64().unwrap_or(1) as u32;
@@ -374,6 +371,9 @@ impl Shell {
                     self.pn.pe.sel = None;
                 }
             }
+            "app.cancel" => {
+                if self.pn.pe.points.is_empty() {
+                    self.pn.pe.tool = PeTool::Select;
                     self.pn.pe.sel = None;
                 }
                 self.pn.pe.points.clear();
@@ -445,13 +445,13 @@ impl Shell {
             PeTool::Select => st.sel = pick(&part, symbol, raw, tol, st.unit),
             PeTool::Pin => {
                 let p = json!({"at": [mils(at.x), mils(at.y)], "angle": st.pin_angle, "type": st.pin_type});
+                let p = self.pe_unit(&part, p);
                 if let Some(v) = self.pe_run("part.pin.add", p) {
                     self.pn.pe.sel = v["pin"].as_str().map(|n| PeSel::Pin(n.into()));
                 }
             }
             PeTool::Line | PeTool::Rect | PeTool::Silk | PeTool::Courtyard => {
                 st.points.push(at);
-                let p = self.pe_unit(&part, p);
                 if st.points.len() == 2 {
                     let (a, b) = (st.points[0], st.points[1]);
                     st.points.clear();
@@ -463,13 +463,13 @@ impl Shell {
                             p["layer"] = json!(if st.tool == PeTool::Courtyard { "courtyard" } else { "silk" });
                         }
                         let line = st.tool == PeTool::Line || !symbol;
+                        let p = if symbol { self.pe_unit(&part, p) } else { p };
                         self.pe_run(cmd, p);
                         // Lines chain on from where the last one ended, as Altium's do.
                         if line {
                             self.pn.pe.points.push(b);
                         }
                     }
-                        let p = if symbol { self.pe_unit(&part, p) } else { p };
                 }
             }
             PeTool::Arc => {
@@ -486,6 +486,14 @@ impl Shell {
                     }
                 }
             }
+            PeTool::Text => {
+                // Space turns text between across and up the page.
+                let p = json!({"shape": "text", "at": [mils(at.x), mils(at.y)], "text": st.text, "angle": (st.pin_angle + 180.0) % 180.0});
+                let p = self.pe_unit(&part, p);
+                if let Some(v) = self.pe_run("part.shape.add", p) {
+                    self.pn.pe.sel = v["index"].as_u64().map(|i| PeSel::Shape(i as usize));
+                }
+            }
             PeTool::Pad | PeTool::ThPad => {
                 let num = |s: &str| s.trim().parse::<f64>().ok().filter(|v| *v > 0.0);
                 let (Some(w), Some(h)) = (num(&st.pad_w), num(&st.pad_h)) else {
@@ -497,14 +505,6 @@ impl Shell {
                 if st.tool == PeTool::ThPad {
                     p["hole"] = json!(format!("{}mm", num(&st.hole).unwrap_or(1.0)));
                 }
-            PeTool::Text => {
-                // Space turns text between across and up the page.
-                let p = json!({"shape": "text", "at": [mils(at.x), mils(at.y)], "text": st.text, "angle": (st.pin_angle + 180.0) % 180.0});
-                let p = self.pe_unit(&part, p);
-                if let Some(v) = self.pe_run("part.shape.add", p) {
-                    self.pn.pe.sel = v["index"].as_u64().map(|i| PeSel::Shape(i as usize));
-                }
-            }
                 if count > 1 {
                     p["count"] = json!(count);
                     p["pitch"] = json!([format!("{}mm", num(&st.pitch).unwrap_or(2.54)), "0mm"]);
@@ -587,6 +587,7 @@ impl Shell {
                 && let Some(s) = sym.shapes.get(*i)
             {
                 match s {
+                    sch::Shape::Text(t) => drop(p.circle_stroke(xf.p(t.at), 4.0, hl)),
                     sch::Shape::Line { a, b, .. } => drop(p.line_segment([xf.p(*a), xf.p(*b)], hl)),
                     sch::Shape::Rect { a, b, .. } | sch::Shape::RoundRect { a, b, .. } => drop(p.rect_stroke(egui::Rect::from_two_pos(xf.p(*a), xf.p(*b)), 0.0, hl, egui::StrokeKind::Middle)),
                     sch::Shape::Arc { arc, .. } => drop(p.circle_stroke(xf.p(arc.centre), xf.len(arc.radius), hl)),
@@ -598,7 +599,6 @@ impl Shell {
             let b = pcb::Board { components: vec![c], ..Default::default() };
             // Drawn in this order: mask and paste, copper, then silk and courtyard on top.
             let layers = [pcb::Layer::TopSolder, pcb::Layer::TopPaste, pcb::Layer::Mechanical(13), pcb::Layer::KeepOut, pcb::Layer::Copper(0), pcb::Layer::MultiLayer, pcb::Layer::TopOverlay, pcb::Layer::COURTYARD];
-                    sch::Shape::Text(t) => drop(p.circle_stroke(xf.p(t.at), 4.0, hl)),
             let looks: Vec<view::LayerLook> = layers.iter().map(|l| view::LayerLook { layer: *l, color: view::layer_color(*l, 2), visible: !matches!(l, pcb::Layer::TopSolder | pcb::Layer::TopPaste) }).collect();
             view::board(&p, &xf, &b, &looks, pcb::Layer::Copper(0), None);
             // The datasheet's recommended pads as outlines over ours, to see the difference.
@@ -786,6 +786,10 @@ impl Shell {
                 }
                 _ => {}
             },
+            PeTool::Text => {
+                let t = sch::Text { at, text: st.text.clone(), size: 50 * MIL, angle: (st.pin_angle + 180.0) % 180.0, justify: sch::Justify::BottomLeft };
+                sym_text(p, xf, &t, ink);
+            }
             PeTool::Pad | PeTool::ThPad => {
                 let num = |v: &str| v.trim().parse::<f64>().unwrap_or(1.0);
                 let (w, h) = ((num(&st.pad_w) * 1e6) as Coord, (num(&st.pad_h) * 1e6) as Coord);
@@ -798,10 +802,6 @@ impl Shell {
                         p.circle_stroke(xf.p(c), xf.len((num(&st.hole) * 5e5) as Coord), s);
                     }
                 }
-            PeTool::Text => {
-                let t = sch::Text { at, text: st.text.clone(), size: 50 * MIL, angle: (st.pin_angle + 180.0) % 180.0, justify: sch::Justify::BottomLeft };
-                sym_text(p, xf, &t, ink);
-            }
             }
         }
     }
@@ -824,18 +824,6 @@ impl Shell {
                     if symbol && ui.button("From Pins").on_hover_text("Lay out a box symbol from a pasted pin table").clicked() {
                         chosen = Some("part.pins");
                     }
-                    if !symbol && ui.button("Wizard").on_hover_text("Work the footprint out from the datasheet's package numbers (IPC-7351B)").clicked() {
-                        chosen = Some("part.wizard");
-                    }
-                    if !symbol && ui.button("Fit Courtyard").on_hover_text("A courtyard 0.25 mm around the pads and silk (part.courtyard.fit)").clicked() {
-                        chosen = Some("part.courtyard.fit");
-                    }
-                    if !symbol && !cf_parts::datasheet::recorded_pads(part).is_empty() {
-                        let on = self.pn.pe.land;
-                        if ui.selectable_label(on, "Datasheet").on_hover_text("Outline the manufacturer's recommended land pattern over the pads and list the differences in Messages (part.compare_land_pattern)").clicked() {
-                            if on { self.pn.pe.land = false } else { chosen = Some("part.compare_land_pattern") }
-                        }
-                    }
                     if symbol {
                         // Part A, Part B: the units of a multi-unit part, each drawn on its own.
                         ui.separator();
@@ -851,12 +839,27 @@ impl Shell {
                             chosen = Some("part.unit.remove");
                         }
                     }
+                    if !symbol && ui.button("Wizard").on_hover_text("Work the footprint out from the datasheet's package numbers (IPC-7351B)").clicked() {
+                        chosen = Some("part.wizard");
+                    }
+                    if !symbol && ui.button("Fit Courtyard").on_hover_text("A courtyard 0.25 mm around the pads and silk (part.courtyard.fit)").clicked() {
+                        chosen = Some("part.courtyard.fit");
+                    }
+                    if !symbol && !cf_parts::datasheet::recorded_pads(part).is_empty() {
+                        let on = self.pn.pe.land;
+                        if ui.selectable_label(on, "Datasheet").on_hover_text("Outline the manufacturer's recommended land pattern over the pads and list the differences in Messages (part.compare_land_pattern)").clicked() {
+                            if on { self.pn.pe.land = false } else { chosen = Some("part.compare_land_pattern") }
+                        }
+                    }
                     if ui.button("Save").on_hover_text("Write the part into its .cclib library; placing the part then uses this version (Ctrl+S)").clicked() {
                         chosen = Some("part.save");
                     }
                 });
             });
         });
+        if let Some(n) = switch {
+            self.pe_command(&format!("part.unit:{n}"));
+        }
         if let Some(c) = chosen {
             self.pe_command(c);
         }
@@ -869,9 +872,6 @@ impl Shell {
         if r.lost_focus() {
             let v = self.pn.pe.cells.remove(key).unwrap_or_default();
             return (v != now).then_some(v);
-        if let Some(n) = switch {
-            self.pe_command(&format!("part.unit:{n}"));
-        }
         }
         if !r.has_focus() {
             *self.pn.pe.cells.get_mut(key).expect("just added") = now.to_string();
@@ -1092,6 +1092,13 @@ impl Shell {
                 ui.weak("Click the centre, the start, then the end.");
                 ui.end_row();
             }
+            PeTool::Text => {
+                ui.label("Text");
+                ui.add(egui::TextEdit::singleline(&mut st.text).desired_width(110.0));
+                ui.end_row();
+                ui.weak("Click to place it; Space turns it.");
+                ui.end_row();
+            }
             _ => {
                 ui.weak("Click the start, then the end. Right click stops.");
                 ui.end_row();
@@ -1100,33 +1107,6 @@ impl Shell {
     }
 }
 
-fn side(angle: f64) -> &'static str {
-    match angle.rem_euclid(360.0) as i64 {
-        0 => "Right",
-        90 => "Up",
-        180 => "Left",
-        _ => "Down",
-    }
-}
-
-fn pad<'a>(part: &'a cf_parts::Part, name: &str) -> Option<&'a pcb::Pad> {
-    part.footprint.items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { (p.name == name).then_some(p) } else { None })
-}
-            PeTool::Text => {
-                ui.label("Text");
-                ui.add(egui::TextEdit::singleline(&mut st.text).desired_width(110.0));
-                ui.end_row();
-                ui.weak("Click to place it; Space turns it.");
-                ui.end_row();
-            }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn picking_finds_pins_shapes_and_pads() {
-        let lib = cf_parts::Library::default();
 /// A symbol's text string, anchored by its justification and turned by its angle.
 fn sym_text(p: &egui::Painter, xf: &view::Xf, t: &sch::Text, colour: Color32) {
     use sch::Justify::*;
@@ -1150,6 +1130,26 @@ fn sym_text(p: &egui::Painter, xf: &view::Xf, t: &sch::Text, colour: Color32) {
     p.add(egui::epaint::TextShape::new(pos, galley, colour).with_angle(a));
 }
 
+fn side(angle: f64) -> &'static str {
+    match angle.rem_euclid(360.0) as i64 {
+        0 => "Right",
+        90 => "Up",
+        180 => "Left",
+        _ => "Down",
+    }
+}
+
+fn pad<'a>(part: &'a cf_parts::Part, name: &str) -> Option<&'a pcb::Pad> {
+    part.footprint.items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { (p.name == name).then_some(p) } else { None })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picking_finds_pins_shapes_and_pads() {
+        let lib = cf_parts::Library::default();
         let r = lib.get("RES-0603").unwrap();
         let pin = &r.symbol.pins[0];
         assert_eq!(pick(r, true, pin.hot(), 10 * MIL, 1), Some(PeSel::Pin(pin.number.clone())));

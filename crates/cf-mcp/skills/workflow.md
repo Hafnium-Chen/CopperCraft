@@ -188,7 +188,7 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    A track or via on the wrong net (or on none) moves with `pcb.set_net {"board": 0, "items": [{"in": "board", "board": 0, "id": 12}], "net": "GND"}`
    (`"net": null` for no net); footprint pads take their nets from the schematic instead.
    **Ground pour (optional).** `pcb.pour.add {"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]}`
-   fills at once (thermal spokes to GND pads); after moving copper run `pcb.pour.repour {"board": 0}` (pcb.drc lists `stale_pours`).
+   fills at once (thermal spokes to GND pads); after moving copper run `pcb.pour.repour {"board": 0}` (pcb.drc never repours: it lists `stale_pours` and reports each as a violation, found by a hash of what the pour was poured from, so a check stays fast).
    `pcb.tools.polygon_pours.repour_modified {"board": 0}` repours only the stale pours; `shelve_selected` / `shelve_all_polygons` put pours aside
    (no copper, outline and settings kept) and `restore_selected {"ids": [..]}` / `restore_all_polygons` bring them back and refill them.
    **Arcs, slots, frames, rooms (optional).** `pcb.place.arc.arc_edge {"start": [..], "end": [..], "layer": "top_silk"}` is a quarter arc through two points

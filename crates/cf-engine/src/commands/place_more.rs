@@ -414,7 +414,7 @@ cmd!(CONVERT_POLYGON, "pcb.tools.convert.create_polygon_from_selected_primitives
         }
         let order = b.items.iter().filter_map(|i| match &i.kind { pcb::Kind::Pour(p) => Some(p.order + 1), _ => None }).max().unwrap_or(0);
         let count = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pour(_))).count() + b.shelved.len();
-        let pour = pcb::Pour { name: format!("Polygon {}", count + 1), layer: l, outline: ring, net, order, remove_islands: true, settings: Default::default(), fill: vec![] };
+        let pour = pcb::Pour { name: format!("Polygon {}", count + 1), layer: l, outline: ring, net, order, remove_islands: true, settings: Default::default(), fill: vec![], poured: 0 };
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pour(pour) });
         let set = cf_pour::Settings::from_board(b);
         cf_pour::repour(b, id, &set).map_err(|e| Error::Refused(e.to_string()))?;

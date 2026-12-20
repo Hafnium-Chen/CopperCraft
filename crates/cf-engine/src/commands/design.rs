@@ -351,7 +351,7 @@ cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, 
         Ok(json!({"dir": dir, "files": files.iter().filter_map(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned()).collect::<Vec<_>>(), "warnings": warnings}))
     });
 
-cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shorts, width, hole, annular ring, board edge clearance and unrouted nets. Returns the violations, and in `stale_pours` any pour needing pcb.pour.repour.", edits: false,
+cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shorts, width, hole, annular ring, board edge clearance and unrouted nets. Returns the violations, among them one `pour_out_of_date` warning per pour whose fill no longer matches the copper around it (DRC never repours; `stale_pours` lists their ids for pcb.pour.repour).", edits: false,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -359,19 +359,22 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         let a: A = params("pcb.drc", v)?;
         s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         // On a panel: every copy, against its neighbours and the rails.
-        let flat = cf_model::panel::flatten(&s.project, a.board).map_err(Error::Refused)?;
+        let flat = super::pour::flat_for_checks(&s.project, a.board).map_err(Error::Refused)?;
         let b = &flat;
         let found = cf_drc::check(b);
-        // Pours are repoured only on request; flag fills the copper around them has outgrown.
-        let stale = super::pour::stale(s, a.board);
-        let warnings: Vec<String> = stale.iter().map(|id| format!("pour {id} is out of date with the copper around it (run pcb.pour.repour)")).collect();
         let errors = found.iter().filter(|x| x.kind.severity() == "error").count();
-        let violations: Vec<Value> = found.iter().map(|x| {
+        let mut violations: Vec<Value> = found.iter().map(|x| {
             let mut j = json!(x);
             j["severity"] = json!(x.kind.severity());
             j
         }).collect();
-        Ok(json!({"count": found.len(), "errors": errors, "violations": violations, "stale_pours": stale, "warnings": warnings}))
+        // DRC never pours: a pour whose stored input hash no longer matches is one violation,
+        // from the board's UnpouredPolygon rule when it has one (which may allow it), else here.
+        let stale = super::pour::stale(s, a.board);
+        if !s.project.boards[a.board].rules.iter().any(|r| r.kind() == cf_model::pcb::RuleKind::ModifiedPolygon) {
+            violations.extend(super::pour::stale_violations(s, a.board, &stale));
+        }
+        Ok(json!({"count": violations.len(), "errors": errors, "violations": violations, "stale_pours": stale}))
     });
 
 cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .ccoutjob or Altium .OutJob file; default: Gerbers, drill, job file, readme and fab drawing PDF zipped; BOM, pick-and-place and assembly drawing PDF; schematic PDF) for a board into `dir` (default: the project's Project Outputs folder, as Altium does). `only` runs one container or output by name. A relative path is taken from the project's folder.", edits: false,

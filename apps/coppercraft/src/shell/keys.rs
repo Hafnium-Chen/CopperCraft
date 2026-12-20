@@ -234,6 +234,7 @@ impl Shell {
             self.keys.clip = pasted;
         }
         let (context, active) = (self.context(), self.tool_active());
+        let symbol = self.pe_symbol_active();
         for s in strokes {
             let label = s.to_string();
             let map = if symbol { &self.keys.symbol } else { &self.keys.map };
@@ -241,7 +242,6 @@ impl Shell {
                 Outcome::Command(c) => {
                     self.keys.typed.clear();
                     self.keys.pending = None;
-        let symbol = self.pe_symbol_active();
                     if c == "place.backspace" {
                         self.place_backspace();
                     } else if c == "place.enter" {
@@ -445,6 +445,23 @@ mod tests {
     }
 
     #[test]
+    fn a_symbol_tab_takes_the_altium_library_chords() {
+        let mut k = Keys::altium();
+        let chord = |k: &mut Keys, a: &str, b: &str| {
+            resolves(k, a, Context::Schematic);
+            resolves(k, b, Context::Schematic)
+        };
+        assert_eq!(chord(&mut k, "P", "P").as_deref(), Some("sch.place.part"));
+        k.in_symbol = true;
+        for (keys, command) in SYMBOL_CHORDS {
+            let (a, b) = keys.split_once(',').unwrap();
+            assert_eq!(chord(&mut k, a, b).as_deref(), Some(command), "{keys}");
+        }
+        // Other schematic chords still work in the symbol editor.
+        assert_eq!(chord(&mut k, "P", "W").as_deref(), Some("sch.place.wire"));
+    }
+
+    #[test]
     fn ctrl_w_closes_the_document_everywhere() {
         let mut k = Keys::altium();
         assert_eq!(resolves(&mut k, "Ctrl+W", Context::Schematic).as_deref(), Some("window.close_document"));
@@ -486,23 +503,6 @@ mod tests {
     /// command, or one of the keyboard-only ids the key handler itself takes. The only exceptions are
     /// shortcuts of features not built yet; they show a Soon badge and are listed here on purpose,
     /// so a typo in the keymap (or a feature that gets built) shows up as a failure.
-    #[test]
-    fn a_symbol_tab_takes_the_altium_library_chords() {
-        let mut k = Keys::altium();
-        let chord = |k: &mut Keys, a: &str, b: &str| {
-            resolves(k, a, Context::Schematic);
-            resolves(k, b, Context::Schematic)
-        };
-        assert_eq!(chord(&mut k, "P", "P").as_deref(), Some("sch.place.part"));
-        k.in_symbol = true;
-        for (keys, command) in SYMBOL_CHORDS {
-            let (a, b) = keys.split_once(',').unwrap();
-            assert_eq!(chord(&mut k, a, b).as_deref(), Some(command), "{keys}");
-        }
-        // Other schematic chords still work in the symbol editor.
-        assert_eq!(chord(&mut k, "P", "W").as_deref(), Some("sch.place.wire"));
-    }
-
     #[test]
     fn every_chord_resolves_to_a_registered_command() {
         const NOT_BUILT_YET: &[&str] = &[
