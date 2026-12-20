@@ -70,7 +70,7 @@ impl Piece {
         multi(self.layer) || multi(o.layer) || self.layer == o.layer
     }
 
-    fn touches(&self, o: &Piece) -> bool {
+    pub(super) fn touches(&self, o: &Piece) -> bool {
         if !self.shares_layer(o) {
             return false;
         }

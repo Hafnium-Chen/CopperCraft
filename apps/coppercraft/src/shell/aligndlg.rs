@@ -29,11 +29,13 @@ pub struct AlignDlg {
     comment: Option<(i8, i8)>,
     /// Set by the `align:ok` screenshot hook: press OK on the next frame.
     ok: bool,
+    /// Design > Netlist > Netlist Manager (netdlg.rs).
+    pub(super) nets: super::netdlg::NetDlg,
 }
 
 impl Default for AlignDlg {
     fn default() -> Self {
-        Self { win: None, h: Axis::Keep, v: Axis::Keep, designator: Some((0, 1)), comment: None, ok: false }
+        Self { win: None, h: Axis::Keep, v: Axis::Keep, designator: Some((0, 1)), comment: None, ok: false, nets: Default::default() }
     }
 }
 
@@ -69,6 +71,7 @@ impl Shell {
     }
 
     pub(super) fn align_window(&mut self, ctx: &egui::Context) {
+        self.nets_window(ctx);
         let Some(win) = self.align.win else { return };
         let board = self.board_index();
         if win == Win::Text && board.is_none() {
@@ -103,7 +106,11 @@ impl Shell {
                                 for row in [1i8, 0, -1] {
                                     for col in [-1i8, 0, 1] {
                                         let on = *slot == Some((col, row));
-                                        if ui.selectable_label(on, if on { "●" } else { "○" }).on_hover_text(cell_name((col, row))).clicked() {
+                                        let (rect, r) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+                                        let v = ui.style().interact_selectable(&r, on);
+                                        let c = if on { ui.visuals().selection.stroke.color } else { v.fg_stroke.color };
+                                        if on { ui.painter().circle_filled(rect.center(), 6.0, c); } else { ui.painter().circle_stroke(rect.center(), 6.0, egui::Stroke::new(1.5, c)); }
+                                        if r.on_hover_text(cell_name((col, row))).clicked() {
                                             *slot = Some((col, row));
                                         }
                                     }
@@ -170,6 +177,9 @@ impl Shell {
     /// Screenshot hooks: `align:h=left|centre|right|spread`, `align:v=...`, `align:ok`,
     /// `pct:designator=top-left|...|none`, `pct:comment=...`.
     pub(super) fn align_dev(&mut self, c: &str) -> bool {
+        if self.nets_dev(c) {
+            return true;
+        }
         let axis = |v: &str| match v {
             "left" | "bottom" => Axis::Low,
             "centre" | "center" => Axis::Centre,

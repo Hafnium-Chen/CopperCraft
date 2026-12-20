@@ -24,6 +24,10 @@ pub enum Op {
     Component,
     /// Click a track, arc or via: the run of copper it is part of is selected.
     Physical,
+    /// Click a track: its connection is ripped up and routed again.
+    ReRoute,
+    /// Each selected part in turn follows the cursor; click to put it down.
+    Reposition,
 }
 
 impl Op {
@@ -34,10 +38,12 @@ impl Op {
             Op::Slice => "Slice Tracks",
             Op::Component => "Move Component",
             Op::Physical => "Select Physical Connection",
+            Op::ReRoute => "Re-Route",
+            Op::Reposition => "Reposition Selected Components",
         }
     }
 
-    fn prompt(self, started: bool) -> &'static str {
+    pub(super) fn prompt(self, started: bool) -> &'static str {
         match (self, started) {
             (Op::Break, false) => "click a track where it should bend",
             (Op::Break, true) => "click where the new corner goes",
@@ -47,6 +53,9 @@ impl Op {
             (Op::Slice, true) => "click the end of the slice line; tracks it crosses are cut",
             (Op::Component, _) => "click a part, move it, click to put it down",
             (Op::Physical, _) => "click a track, arc or via; right-click to stop",
+            (Op::ReRoute, _) => "click a track of the connection to route again; right-click to stop",
+            (Op::Reposition, true) => "click where the part goes; right-click to stop",
+            (Op::Reposition, false) => "right-click again to leave",
         }
     }
 }
@@ -60,6 +69,28 @@ impl Shell {
             "edit.slice_tracks" => Op::Slice,
             "edit.move.component" => Op::Component,
             "edit.select.physical_connection" => Op::Physical,
+            "edit.move.re_route" | "pcb.route.re_route" => {
+                let Some(board) = self.board_index() else { return false };
+                let b = &self.session.project.boards[board];
+                let picked = self.session.selection.iter().any(|s| matches!(s, Sel::Board { board: i, id } if *i == board && b.items.iter().any(|x| x.id.0 == *id && matches!(x.kind, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. }))));
+                if picked {
+                    self.engine("pcb.route.re_route", json!({"board": board}));
+                    return true;
+                }
+                Op::ReRoute
+            }
+            "pcb.tools.component_placement.reposition_selected_components" => {
+                let Some(first) = self.reposition_next(None) else {
+                    if self.board_index().is_some() {
+                        self.messages.push("Reposition Selected Components: select the parts to place again first".into());
+                        return true;
+                    }
+                    return false;
+                };
+                self.tool = Tool::Track { op: Op::Reposition, from: Some((Point::ZERO, first)) };
+                self.reposition_prompt(first);
+                return true;
+            }
             "edit.move.flip_selection" | "edit.snap_selection_to_grid" if self.board_index().is_some() => {
                 let parts: Vec<Sel> = self.session.selection.iter().copied().filter(|s| matches!(s, Sel::Board { board, id } if self.session.project.boards.get(*board).is_some_and(|b| b.components.iter().any(|c| c.id.0 == *id)))).collect();
                 if command == "edit.move.flip_selection" {
@@ -76,6 +107,62 @@ impl Shell {
                 }
                 return true;
             }
+            "pcb.design.board_shape.define_from_selected_objects" | "pcb.design.board_shape.from_selected" | "pcb.design.board_shape.create_primitives_from_board_shape" => {
+                let Some(board) = self.board_index() else { return false };
+                let id = if command.ends_with("from_board_shape") { command } else { "pcb.design.board_shape.define_from_selected_objects" };
+                self.engine(id, json!({"board": board}));
+                return true;
+            }
+            "pcb.route.glossing.gloss_selected" | "pcb.route.glossing.gloss_all" | "pcb.route.retrace_selected" | "pcb.route.remove_loops" | "pcb.tools.update_footprint_from_library" | "pcb.tools.update_from_pcb_libraries" | "pcb.tools.reannotate.re_annotate" | "pcb.route.fanout.fan_out_selected_components" | "pcb.design.netlist.create_netlist_from_connected_copper" => {
+                let Some(board) = self.board_index() else { return false };
+                self.engine(command, json!({"board": board}));
+                return true;
+            }
+            "pcb.route.fanout.fan_out_component" | "pcb.route.fanout.component" => {
+                let Some(board) = self.board_index() else { return false };
+                let b = &self.session.project.boards[board];
+                let part = self.session.selection.iter().find_map(|s| match s {
+                    Sel::Board { board: i, id } if *i == board => b.components.iter().find(|c| c.id.0 == *id).map(|c| c.designator.clone()),
+                    _ => None,
+                });
+                match part {
+                    Some(d) => {
+                        self.engine("pcb.route.fanout.fan_out_component", json!({"board": board, "component": d}));
+                    }
+                    None => self.messages.push("Fan Out Component: select the part to fan out first".into()),
+                }
+                return true;
+            }
+            "pcb.tools.cross_probe" => {
+                if self.board_index().is_none() {
+                    return false;
+                }
+                self.cross_probe_to_sheet();
+                return true;
+            }
+            "pcb.design.netlist.edit_nets" | "pcb.design.netlist.netlist_manager" => {
+                if self.board_index().is_none() {
+                    return false;
+                }
+                self.align.nets.open = true;
+                return true;
+            }
+            "pcb.route.glossing.gloss_net" | "pcb.route.fanout.fan_out_net" => {
+                let Some(board) = self.board_index() else { return false };
+                // The net of the first selected object that has one.
+                let b = &self.session.project.boards[board];
+                let net = self.session.selection.iter().find_map(|s| match s {
+                    Sel::Board { board: i, id } if *i == board => b.items.iter().find(|x| x.id.0 == *id).and_then(|x| x.net).map(|n| b.nets[n.0 as usize].name.clone()),
+                    _ => None,
+                });
+                match net {
+                    Some(net) => {
+                        self.engine(command, json!({"board": board, "net": net}));
+                    }
+                    None => self.messages.push(if command.ends_with("gloss_net") { "Gloss Net: select a track of the net to gloss first" } else { "Fan Out Net: select a track or via of the net first" }.into()),
+                }
+                return true;
+            }
             _ => return false,
         };
         if self.board_index().is_none() {
@@ -84,6 +171,42 @@ impl Shell {
         self.tool = Tool::Track { op, from: None };
         self.messages.push(format!("{}: {}", op.name(), op.prompt(false)));
         true
+    }
+
+    /// Tools > Cross Probe on the board: select the schematic parts of the selected footprints and
+    /// show the first on its sheet.
+    fn cross_probe_to_sheet(&mut self) {
+        let parts: Vec<Sel> = super::cross::counterparts(&self.session.project, &self.session.selection).into_iter().filter(|s| matches!(s, Sel::Sheet { .. })).collect();
+        let Some(&Sel::Sheet { sheet, id }) = parts.first() else {
+            self.messages.push("Cross Probe: select footprints on the board first; their parts are found on the schematic by designator".into());
+            return;
+        };
+        self.engine("edit.select", json!({"items": parts}));
+        let Some(d) = self.docs.iter().position(|d| d.kind == super::DocKind::Schematic && d.index == sheet) else {
+            self.messages.push(format!("Cross Probe: {} is closed; open it from the Projects panel", self.session.project.sheets[sheet].name));
+            return;
+        };
+        self.active = d;
+        if let Some(cf_model::sch::Kind::Component(c)) = self.session.project.sheets[sheet].items.iter().find(|i| i.id.0 == id).map(|i| &i.kind) {
+            let at = c.placement.at;
+            let doc = &mut self.docs[d];
+            doc.centre = egui::pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL);
+            doc.fit = None;
+        }
+        self.messages.push(format!("Cross Probe: {} part{} selected on the schematic", parts.len(), if parts.len() == 1 { "" } else { "s" }));
+    }
+
+    /// The selected part after `after` in board order (the first with None).
+    fn reposition_next(&self, after: Option<u64>) -> Option<u64> {
+        let board = self.board_index()?;
+        let b = self.session.project.boards.get(board)?;
+        let start = after.and_then(|a| b.components.iter().position(|c| c.id.0 == a)).map_or(0, |i| i + 1);
+        b.components[start.min(b.components.len())..].iter().find(|c| self.session.selection.contains(&Sel::Board { board, id: c.id.0 })).map(|c| c.id.0)
+    }
+
+    fn reposition_prompt(&mut self, id: u64) {
+        let d = self.board_index().and_then(|i| self.session.project.boards.get(i)).and_then(|b| b.components.iter().find(|c| c.id.0 == id)).map_or("?".to_string(), |c| c.designator.clone());
+        self.messages.push(format!("Reposition Selected Components: {d} follows the cursor; click where it goes, right-click to stop"));
     }
 
     /// The track under `raw`, if any: its id and ends.
@@ -115,6 +238,30 @@ impl Shell {
             }
             (Op::Physical, _) => {
                 self.engine("edit.select.physical_connection", json!({"board": board, "at": pt2(raw), "replace": true}));
+            }
+            (Op::ReRoute, _) => match self.track_at(raw, tol) {
+                Some((id, ..)) => {
+                    self.engine("pcb.route.re_route", json!({"board": board, "item": id}));
+                }
+                None => self.messages.push("Re-Route: click on a track of the connection".into()),
+            },
+            (Op::Reposition, None) => self.tool = Tool::Select,
+            (Op::Reposition, Some((_, id))) => {
+                let d = self.session.project.boards[board].components.iter().find(|c| c.id.0 == id).map(|c| c.designator.clone());
+                if let Some(d) = d {
+                    self.engine("pcb.component.set", json!({"board": board, "designator": d, "x": at.x, "y": at.y}));
+                }
+                match self.reposition_next(Some(id)) {
+                    Some(next) => {
+                        self.tool = Tool::Track { op, from: Some((Point::ZERO, next)) };
+                        self.reposition_prompt(next);
+                    }
+                    None => {
+                        self.tool = Tool::Select;
+                        self.messages.push("Reposition Selected Components: done".into());
+                    }
+                }
+                return true;
             }
             (Op::Break, None) => match self.track_at(raw, tol) {
                 Some((id, ..)) => self.tool = Tool::Track { op, from: Some((raw, id)) },
@@ -181,7 +328,20 @@ impl Shell {
             Op::Slice => {
                 p.line_segment([xf.p(q), xf.p(at)], Stroke::new(1.5, Color32::from_rgb(0xFF, 0x60, 0x60)));
             }
-            Op::Component | Op::Physical => {}
+            Op::Reposition => {
+                // The part's pads, moved so its origin sits on the cursor.
+                if let Some(c) = b.and_then(|b| b.components.iter().find(|c| c.id.0 == id)) {
+                    let (xfm, o) = (c.placement.xf(), c.placement.at);
+                    for i in &c.footprint.items {
+                        if let pcb::Kind::Pad(pd) = &i.kind {
+                            let w = xfm.apply(pd.at);
+                            p.circle_stroke(xf.p(Point { x: w.x - o.x + at.x, y: w.y - o.y + at.y }), 3.0, st);
+                        }
+                    }
+                    p.text(xf.p(at) + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM, &c.designator, egui::FontId::proportional(13.0), Color32::WHITE);
+                }
+            }
+            Op::Component | Op::Physical | Op::ReRoute => {}
         }
         p.circle_stroke(xf.p(at), 4.0, st);
     }

@@ -55,6 +55,7 @@ mod summary;
 mod outjob_doc;
 mod gerber_doc;
 mod viewcmds;
+mod netdlg;
 
 use crate::view;
 use cf_engine::Session;

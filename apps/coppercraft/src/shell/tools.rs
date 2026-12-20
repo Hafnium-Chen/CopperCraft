@@ -844,6 +844,12 @@ impl Shell {
         }
         self.pn_sch_params(ui, sheet, id);
     }
+                    Tool::Track { op, from } => {
+                        ui.weak(op.prompt(from.is_some()));
+                    }
+                    Tool::Lasso { points } => {
+                        ui.weak(if points.len() < 3 { "Click around the objects" } else { "Click to add a corner, right-click to close the lasso" });
+                    }
 
     /// Properties of one board object: the net (editable for tracks, vias and free pads) and its
     /// sizes; for a footprint, each pad and its net.
