@@ -720,6 +720,7 @@ dependencies = [
 name = "cf-engine"
 version = "0.1.0"
 dependencies = [
+ "cf-altium",
  "cf-altium-import",
  "cf-connect",
  "cf-drc",

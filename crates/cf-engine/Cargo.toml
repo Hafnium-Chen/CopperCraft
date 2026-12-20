@@ -24,6 +24,7 @@ jiff = "1"
 i_overlay = "9.3"
 
 [dev-dependencies]
+cf-altium = { path = "../cf-altium" }
 zip.workspace = true
 
 [lints]

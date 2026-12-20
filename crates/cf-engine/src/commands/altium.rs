@@ -83,4 +83,74 @@ mod tests {
         assert!(r["boards"].as_u64().unwrap() >= 1);
         s.run("pcb.drc", json!({})).unwrap();
     }
+
+    /// Every board item of `board`, by id.
+    fn snapshot(s: &Session, board: usize) -> std::collections::BTreeMap<u64, cf_model::pcb::Item> {
+        s.project.boards[board].items.iter().map(|i| (i.id.0, i.clone())).collect()
+    }
+
+    /// Export the session and check every file is the original byte for byte, except the board,
+    /// where only the Tracks6 records of `moved` tracks differ. Prints counts only.
+    fn only_tracks_changed(s: &mut Session, src: &std::path::Path, board: usize, moved: &std::collections::BTreeSet<usize>) {
+        use cf_altium::pcb::PcbDoc;
+        let out = std::env::temp_dir().join(format!("cf-ultimate-{}-{}", std::process::id(), moved.len()));
+        std::fs::remove_dir_all(&out).ok();
+        let r = s.run("export.altium", json!({"dir": out})).unwrap();
+        assert!(r["warnings"].as_array().unwrap().is_empty(), "{} warnings", r["warnings"].as_array().unwrap().len());
+        assert_eq!(r["changed"], json!({"Tracks6": moved.len()}));
+        assert_eq!((r["added"].clone(), r["deleted"].clone()), (json!({}), json!({})));
+        let file = s.project.boards[board].file.clone();
+        let mut boards = 0;
+        for f in r["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()) {
+            let (a, b) = (std::fs::read(src.join(f)).unwrap(), std::fs::read(out.join(f)).unwrap());
+            if f.rsplit('/').next() != Some(file.as_str()) {
+                assert!(a == b, "a file that was not edited changed");
+                continue;
+            }
+            boards += 1;
+            assert_eq!(a.len(), b.len(), "the board file keeps its length");
+            let (x, y) = (PcbDoc::from_bytes(&a).unwrap(), PcbDoc::from_bytes(&b).unwrap());
+            assert_eq!(x.compound.streams.len(), y.compound.streams.len());
+            for (p, q) in x.compound.streams.iter().zip(&y.compound.streams) {
+                assert!(p.path == q.path && (p.path == "/Tracks6/Data" || p.data == q.data), "a stream other than Tracks6 changed");
+            }
+            let differ: std::collections::BTreeSet<usize> = (0..x.tracks().len()).filter(|&i| x.tracks()[i] != y.tracks()[i]).collect();
+            assert_eq!(&differ, moved, "exactly the moved tracks' records differ");
+        }
+        assert_eq!(boards, 1);
+        std::fs::remove_dir_all(&out).ok();
+        println!("export.altium: {} Tracks6 records changed, {} files otherwise byte-identical", moved.len(), r["files"].as_array().unwrap().len());
+    }
+
+    /// The whole way, as the app does it: import the Altium project, move a track with the command
+    /// the PCB editor runs (Move and Drag), export.altium, and only that track's bytes change.
+    #[test]
+    #[ignore = "edit.move and pcb.drag clear item.origin, so a moved track loses its Altium record"]
+    fn a_track_moved_in_the_app_changes_only_its_altium_record() {
+        use cf_model::pcb::Kind;
+        let Some(prj) = cf_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+        let src = prj.parent().unwrap().to_path_buf();
+        for cmd in ["edit.move", "pcb.drag"] {
+            let mut s = Session::default();
+            s.run("project.import_altium", json!({"path": prj})).unwrap();
+            let board = s.project.boards.iter().position(|b| b.items.iter().any(|i| matches!(i.kind, Kind::Track { .. }))).expect("a board with tracks");
+            let free = |i: &cf_model::pcb::Item| matches!(i.kind, Kind::Track { .. }) && i.origin.as_ref().is_some_and(|o| o.stream == "Tracks6");
+            let id = s.project.boards[board].items.iter().find(|i| free(i)).unwrap().id.0;
+            let before = snapshot(&s, board);
+            s.run(cmd, json!({"items": [{"in": "board", "board": board, "id": id}], "dx": "10mil", "dy": "10mil"})).unwrap();
+            let after = snapshot(&s, board);
+            assert_eq!(before.len(), after.len(), "{cmd} adds or removes nothing");
+            let moved: std::collections::BTreeSet<usize> = after
+                .iter()
+                .filter(|(k, i)| before[*k] != **i)
+                .map(|(_, i)| {
+                    let variant = format!("{:?}", i.kind).split([' ', '{', '(']).next().unwrap_or("").to_string();
+                    assert!(free(i), "{cmd} changes only tracks, not a {variant} from {:?}", i.origin.as_ref().map(|o| o.stream.as_str()));
+                    i.origin.as_ref().unwrap().index as usize
+                })
+                .collect();
+            assert!(!moved.is_empty() && (cmd != "edit.move" || moved.len() == 1));
+            only_tracks_changed(&mut s, &src, board, &moved);
+        }
+    }
 }
