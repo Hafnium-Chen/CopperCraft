@@ -206,9 +206,7 @@ impl Shell {
                     ui.close();
                 }
             });
-            // Keyed on having parts, so a library that fills after the first frame (a project opened
-            // from the command line) still opens with its parts showing.
-            egui::CollapsingHeader::new("Libraries").id_salt(("libraries", lib_parts.is_empty())).default_open(!lib_parts.is_empty()).show(ui, |ui| {
+            egui::CollapsingHeader::new("Libraries").default_open(!lib_parts.is_empty()).show(ui, |ui| {
                 // The project's own .cclib, as a schematic library: a double click opens a part's symbol.
                 if let Some(file) = &lib_file {
                     egui::CollapsingHeader::new(file).id_salt("pn_cclib").default_open(true).show(ui, |ui| {
