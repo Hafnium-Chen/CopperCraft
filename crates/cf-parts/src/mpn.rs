@@ -40,6 +40,8 @@ pub fn mpn_for(part_id: &str, value: &str) -> Option<(&'static str, String)> {
         "SOT23-NMOS" => ("onsemi", "2N7002LT1G".into()),
         "SW-TACT-6MM" => ("Omron", "B3F-1000".into()),
         "USB-C-16P" => ("HRO", "TYPE-C-31-M-12".into()),
+        // Abracon ABM8, 3.2 x 2.5 mm, 18 pF load, 20 ppm.
+        "XTAL-3225" if (parse_value(v.trim_end_matches(['z', 'Z']), 'h')? - 24e6).abs() < 1.0 => ("Abracon", "ABM8-24.000MHZ-B2-T".into()),
         id => {
             if let Some(rest) = id.strip_prefix("HDR-") {
                 // HDR-1x04-2.54 -> TSW-104-07-G-S, HDR-2x05-2.54 -> TSW-105-07-G-D.
@@ -117,14 +119,17 @@ fn capacitor(size: &str, v: &str) -> Option<&'static str> {
         ("0402", 100_000) => "GRM155R71C104KA88D",
         ("0402", 1_000_000) => "GRM155R61A105KE15D",
         ("0402", 10_000) => "GRM155R71H103KA88D",
+        ("0402", 18) => "GRM1555C1H180JA01D",
         ("0603", 100_000) => "GRM188R71H104KA93D",
         ("0603", 1_000_000) => "GRM188R71E105KA12D",
         ("0603", 4_700_000) => "GRM188R61A475KE15D",
         ("0603", 10_000_000) => "GRM188R61A106KE69D",
         ("0603", 10_000) => "GRM188R71H103KA01D",
         ("0603", 22) => "GRM1885C1H220JA01D",
+        ("0603", 18) => "GRM1885C1H180JA01D",
         ("0805", 100_000) => "GRM21BR71H104KA01L",
         ("0805", 1_000_000) => "GRM21BR71H105KA12L",
+        ("0805", 4_700_000) => "GRM21BR61E475KA12L",
         ("0805", 10_000_000) => "GRM21BR61E106KA73L",
         ("1206", 10_000_000) => "GRM31CR71E106KA12L",
         ("1206", 22_000_000) => "GRM31CR61C226ME15L",
@@ -171,6 +176,11 @@ mod tests {
         assert_eq!(m("CAP-0603", "1uF").as_deref(), Some("GRM188R71E105KA12D"));
         assert_eq!(m("CAP-0603", "0.1u").as_deref(), Some("GRM188R71H104KA93D"));
         assert_eq!(m("CAP-0603", "3.3n"), None);
+        assert_eq!(m("CAP-0402", "18p").as_deref(), Some("GRM1555C1H180JA01D"));
+        assert_eq!(m("CAP-0805", "4.7u").as_deref(), Some("GRM21BR61E475KA12L"));
+        assert_eq!(m("RES-0603", "12k").as_deref(), Some("RC0603FR-0712KL"));
+        assert_eq!(m("XTAL-3225", "24M").as_deref(), Some("ABM8-24.000MHZ-B2-T"));
+        assert_eq!(m("XTAL-3225", "24MHz").as_deref(), Some("ABM8-24.000MHZ-B2-T"));
         assert_eq!(m("LED-0603", "Red").as_deref(), Some("LTST-C191KRKT"));
         assert_eq!(m("LDO-SOT23-5", "3.3V").as_deref(), Some("AP2112K-3.3TRG1"));
         assert_eq!(m("LDO-SOT23-3", "3.3").as_deref(), Some("MCP1700T-3302E/TT"));

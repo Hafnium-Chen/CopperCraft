@@ -108,8 +108,8 @@ pub fn resistors() -> Vec<Part> {
 }
 
 /// Capacitor values in pF with their text.
-const CAPS: [(u64, &str); 21] = [
-    (10, "10p"), (22, "22p"), (33, "33p"), (47, "47p"), (100, "100p"), (220, "220p"), (470, "470p"),
+const CAPS: [(u64, &str); 22] = [
+    (10, "10p"), (18, "18p"), (22, "22p"), (33, "33p"), (47, "47p"), (100, "100p"), (220, "220p"), (470, "470p"),
     (1_000, "1n"), (2_200, "2.2n"), (4_700, "4.7n"), (10_000, "10n"), (22_000, "22n"), (47_000, "47n"), (100_000, "100n"),
     (220_000, "220n"), (470_000, "470n"), (1_000_000, "1u"), (2_200_000, "2.2u"), (4_700_000, "4.7u"), (10_000_000, "10u"), (22_000_000, "22u"),
 ];
@@ -280,6 +280,20 @@ pub fn usb() -> Vec<Part> {
     vec![with_mpn(c, &m, &maker), a]
 }
 
+/// A 24 MHz crystal in the 3.2 x 2.5 mm four-pad package (1 and 3 the crystal, 2 and 4 the lid).
+pub fn crystals() -> Vec<Part> {
+    let mut p = generate::crystal_3225();
+    p.footprint_source = Some(generator("crystal_3225", json!({})));
+    p.footprint.name = "Crystal_SMD_3225_4Pad".into();
+    p.description = "Crystal, 24 MHz, 18 pF load, 3.2 x 2.5 mm, 4 pad SMD: 1 and 3 crystal, 2 and 4 lid".into();
+    p.params = vec![Param { name: "Value".into(), value: "24M".into() }, Param { name: "Load".into(), value: "18pF".into() }, Param { name: "Package".into(), value: "3225".into() }];
+    p.id = "XTAL-3225-24M".into();
+    vec![match mpn::mpn_for("XTAL-3225", "24M") {
+        Some((m, n)) => with_mpn(p, &n, m),
+        None => p,
+    }]
+}
+
 // ---- the library
 
 /// Every family, in the order the README lists them.
@@ -287,6 +301,7 @@ pub fn families() -> Vec<Family> {
     vec![
         Family { path: "passives/resistors.cclib", title: "Chip resistors, 1 %, E24 10 R to 1 M, 0402 to 0805", parts: resistors() },
         Family { path: "passives/capacitors.cclib", title: "Ceramic chip capacitors, 10 pF to 22 uF, 0402 to 0805", parts: capacitors() },
+        Family { path: "passives/crystals.cclib", title: "Crystals, 3.2 x 2.5 mm", parts: crystals() },
         Family { path: "discretes/leds.cclib", title: "Chip LEDs, 0402 to 0805", parts: leds() },
         Family { path: "connectors/headers.cclib", title: "Pin headers 1xN and 2xN, 2.54 and 1.27 mm", parts: headers() },
         Family { path: "connectors/usb.cclib", title: "USB-C 2.0 and USB-A receptacles", parts: usb() },
@@ -455,6 +470,9 @@ mod tests {
         assert_eq!(n(resistors), 3 * 121);
         assert_eq!(n(headers), 2 * 2 * 40);
         assert!(resistors().iter().any(|p| p.mpn == "RC0603FR-0710KL" && p.id == "RC0603FR-0710KL"));
+        assert!(crystals().iter().any(|p| p.id == "ABM8-24.000MHZ-B2-T" && p.manufacturer == "Abracon"));
+        assert!(capacitors().iter().any(|p| p.mpn == "GRM1555C1H180JA01D" && p.param("Dielectric") == Some("C0G")));
+        assert!(capacitors().iter().any(|p| p.mpn == "GRM21BR61E475KA12L" && p.param("Voltage") == Some("25V")));
         assert!(headers().iter().any(|p| p.id == "HDR-2x20-1.27" && p.mpn.is_empty()));
         assert!(capacitors().iter().any(|p| p.mpn == "GRM188R71H104KA93D" && p.param("Voltage") == Some("50V") && p.param("Dielectric") == Some("X7R")));
     }
