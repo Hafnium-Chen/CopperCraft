@@ -9,8 +9,9 @@
 //!
 //! Text may hold fields in braces, filled in when the frame is drawn ([`Fields`]):
 //! `{Title}`, `{DocumentNumber}`, `{Revision}`, `{DrawnBy}`, `{CheckedBy}`, `{Company}`, `{Date}`,
-//! `{SheetNumber}`, `{SheetTotal}`, `{DocumentName}` (the sheet's file) and `{ProjectName}`, or
-//! any other parameter name. A sheet parameter wins over a project parameter of the same name,
+//! `{SheetNumber}`, `{SheetTotal}`, `{DocumentName}` (the sheet's file), `{ProjectName}` and
+//! `{Size}` (the paper), or any other parameter name, such as the revision history rows
+//! `{Rev1}`, `{Rev1Date}`, `{Rev1Note}` and `{Rev1By}` the CopperCraft template shows. A sheet parameter wins over a project parameter of the same name,
 //! which wins over the automatic value (the revision from version control, the date of the last
 //! save or commit, the sheet's own name for the title).
 //!
@@ -26,9 +27,12 @@ use serde::{Deserialize, Serialize};
 pub const FORMAT: &str = "ccsheet 1";
 pub const EXT: &str = "ccsheet";
 /// The template a sheet without one uses.
-pub const DEFAULT: &str = "Standard";
+pub const DEFAULT: &str = "CopperCraft";
 /// Templates every project has; a project's own `templates/*.ccsheet` of the same name win.
-pub const BUILT_IN: [&str; 5] = [include_str!("../../../templates/sheets/Standard.ccsheet"), include_str!("../../../templates/sheets/Compact.ccsheet"), include_str!("../../../templates/sheets/Border.ccsheet"), include_str!("../../../templates/sheets/AltiumBorder.ccsheet"), include_str!("../../../templates/sheets/None.ccsheet")];
+pub const BUILT_IN: [&str; 6] = [
+    include_str!("../../../templates/sheets/CopperCraft.ccsheet"),
+    include_str!("../../../templates/sheets/Standard.ccsheet"), include_str!("../../../templates/sheets/Compact.ccsheet"), include_str!("../../../templates/sheets/Border.ccsheet"), include_str!("../../../templates/sheets/AltiumBorder.ccsheet"), include_str!("../../../templates/sheets/None.ccsheet"),
+];
 
 // ---- paper sizes
 
@@ -131,6 +135,10 @@ pub struct Template {
     pub frame_width: Coord,
     /// Every other line.
     pub line_width: Coord,
+    /// The outer frame line on the paper side of the zone strip; 0 draws it as `frame_width`.
+    pub outer_width: Coord,
+    /// How far zone dividers reach into the strip from the outer line; 0 for all the way across.
+    pub zone_ticks: Coord,
     pub objects: Vec<Object>,
 }
 
@@ -145,14 +153,20 @@ struct Header {
     zone: Coord,
     frame_width: Coord,
     line_width: Coord,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    outer_width: Coord,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    zone_ticks: Coord,
 }
 
 /// How a template text is set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Style {
-    /// A small grey caption naming a cell.
+    /// A small grey capitalised caption naming a cell.
     Label,
+    /// A caption in the value's ink, as written (Altium's "Title", "Size", "Drawn By:").
+    Caption,
     /// A filled-in value.
     #[default]
     Value,
@@ -210,14 +224,14 @@ impl Template {
             return Err(format_err(format!("{path}: the template has no name")));
         }
         objects.sort_by_key(Object::id);
-        Ok(Template { name: h.name, description: h.description, margin: h.margin, strip: h.strip, zone: h.zone, frame_width: h.frame_width, line_width: h.line_width, objects })
+        Ok(Template { name: h.name, description: h.description, margin: h.margin, strip: h.strip, zone: h.zone, frame_width: h.frame_width, line_width: h.line_width, outer_width: h.outer_width, zone_ticks: h.zone_ticks, objects })
     }
 
     /// The template as its canonical text.
     pub fn to_text(&self) -> Result<String, Error> {
         let mut doc = Doc::default();
         let t = self.clone();
-        doc.header(&Header { format: FORMAT.into(), name: t.name, description: t.description, margin: t.margin, strip: t.strip, zone: t.zone, frame_width: t.frame_width, line_width: t.line_width })?;
+        doc.header(&Header { format: FORMAT.into(), name: t.name, description: t.description, margin: t.margin, strip: t.strip, zone: t.zone, frame_width: t.frame_width, line_width: t.line_width, outer_width: t.outer_width, zone_ticks: t.zone_ticks })?;
         let mut objects = self.objects.clone();
         objects.sort_by_key(Object::id);
         for o in &objects {
@@ -328,7 +342,7 @@ pub struct Fields(Vec<(String, String)>);
 
 /// A field or parameter name as it is matched: case, spaces, `_` and `-` do not count, and
 /// common short names mean the long ones.
-fn key(name: &str) -> String {
+pub fn key(name: &str) -> String {
     let k: String = name.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_ascii_lowercase();
     match k.as_str() {
         "rev" => "revision".into(),
@@ -355,6 +369,7 @@ impl Fields {
         let file = project.stamp.files.get(index).map(|f| f.rsplit('/').next().unwrap_or(f).to_string());
         f.set("DocumentName", &file.unwrap_or_else(|| format!("{}.{}", sheet.name, crate::file::SHEET_EXT)));
         f.set("ProjectName", &project.name);
+        f.set("Size", &paper_of(sheet.size).map_or_else(|| "Custom".to_string(), |p| if p.name.len() == 1 { format!("ANSI {}", p.name) } else { p.name.to_string() }));
         f.set("Revision", &project.stamp.revision);
         f.set("Date", &project.stamp.date);
         for p in project.params.iter().chain(&sheet.params).filter(|p| !p.value.trim().is_empty()) {
@@ -468,6 +483,7 @@ pub fn item_box(item: &crate::sch::Item) -> Rect {
         Kind::TextFrame(f) => Rect::new(f.a, f.b),
         Kind::ParameterSet(p) => at(p.at, 2_540_000),
         Kind::CompileMask { .. } => Rect::EMPTY,
+        Kind::Blanket(b) => b.bbox(),
     }
 }
 
@@ -483,7 +499,6 @@ pub fn item_name(item: &crate::sch::Item) -> String {
         Kind::Text(t) => format!("text \"{}\"", t.text),
         Kind::Wire { .. } => "a wire".into(),
         Kind::Bus { .. } => "a bus".into(),
-        Kind::Blanket(b) => b.bbox(),
         Kind::BusEntry { .. } => "a bus entry".into(),
         Kind::Junction { .. } => "a junction".into(),
         Kind::NoErc { .. } => "a No ERC mark".into(),
@@ -494,6 +509,7 @@ pub fn item_name(item: &crate::sch::Item) -> String {
         Kind::TextFrame(_) => "a text frame".into(),
         Kind::ParameterSet(p) => format!("parameter set {}", p.name),
         Kind::CompileMask { .. } => "a compile mask".into(),
+        Kind::Blanket(b) => format!("blanket {}", b.name),
     }
 }
 
@@ -509,7 +525,6 @@ pub fn draw(project: &Project, index: usize) -> Vec<Prim> {
     let Some(t) = template(project, &sheet.template).or_else(|| template(project, DEFAULT)) else { return vec![] };
     draw_with(sheet, &t, &Fields::of(project, index))
 }
-        Kind::Blanket(b) => format!("blanket {}", b.name),
 
 /// A sheet's frame from template `t` with fields `f`.
 pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
@@ -517,11 +532,14 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
     let mut out = vec![];
     let rect = |min: Point, max: Point, width: Coord| Prim::Rect { min, max, width, rgb: INK, fill: None };
     if t.frame_width > 0 {
-        out.push(rect(outer.min, outer.max, t.frame_width));
         if t.strip > 0 {
-            out.push(rect(inner.min, inner.max, t.frame_width));
+            let w = if t.outer_width > 0 { t.outer_width } else { t.frame_width };
+            out.push(Prim::Rect { min: outer.min, max: outer.max, width: w, rgb: if t.outer_width > 0 { RULE } else { INK }, fill: None });
         }
+        out.push(rect(inner.min, inner.max, t.frame_width));
     }
+    // A zone divider: from the outer line towards the border, the whole strip or a tick.
+    let tick = if t.zone_ticks > 0 { t.zone_ticks.min(t.strip) } else { t.strip };
     if t.strip > 0 && t.zone > 0 {
         let count = |len: Coord| ((len as f64 / t.zone as f64).round() as usize).max(2);
         let (nx, ny) = (count(inner.width()), count(inner.height()));
@@ -531,7 +549,7 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
         for i in 0..nx {
             let (x0, x1) = (inner.min.x + inner.width() * i as Coord / nx as Coord, inner.min.x + inner.width() * (i + 1) as Coord / nx as Coord);
             if i > 0 {
-                for (a, b) in [(outer.max.y, inner.max.y), (inner.min.y, outer.min.y)] {
+                for (a, b) in [(outer.max.y, outer.max.y - tick), (outer.min.y, outer.min.y + tick)] {
                     out.push(Prim::Line { a: pt(x0, a), b: pt(x0, b), width: t.line_width, rgb: RULE });
                 }
             }
@@ -542,7 +560,7 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
             // Letters run from the top down.
             let (y1, y0) = (inner.max.y - inner.height() * j as Coord / ny as Coord, inner.max.y - inner.height() * (j + 1) as Coord / ny as Coord);
             if j > 0 {
-                for (a, b) in [(outer.min.x, inner.min.x), (inner.max.x, outer.max.x)] {
+                for (a, b) in [(outer.min.x, outer.min.x + tick), (outer.max.x, outer.max.x - tick)] {
                     out.push(Prim::Line { a: pt(a, y1), b: pt(b, y1), width: t.line_width, rgb: RULE });
                 }
             }
@@ -569,7 +587,8 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
                     continue;
                 }
                 let (bold, rgb) = match style {
-                    Style::Label => (false, LABEL),
+                    Style::Label => (true, LABEL),
+                    Style::Caption => (false, INK),
                     Style::Value => (false, INK),
                     Style::Strong => (true, INK),
                 };
@@ -623,9 +642,11 @@ mod tests {
         assert_eq!(Fields::of(&p, 0).get("Revision"), Some("abc1234"));
         let prims = draw(&p, 0);
         let texts: Vec<&str> = prims.iter().filter_map(|q| if let Prim::Text { text, .. } = q { Some(text.as_str()) } else { None }).collect();
-        for want in ["Main", "abc1234", "Acme", "Main.ccsch", "1 of 2", "TITLE", "1", "D"] {
+        for want in ["Main", "abc1234", "Main.ccsch", "1 of 2", "TITLE", "1", "D"] {
             assert!(texts.contains(&want), "{want} missing from {texts:?}");
         }
+        // With no logo the company name fills the logo slot.
+        assert!(prims.iter().any(|q| matches!(q, Prim::Logo { fallback, .. } if fallback == "Acme")));
         // A4 landscape: 5 zones across, 4 down, each labelled twice.
         assert_eq!(texts.iter().filter(|t| **t == "5").count(), 2);
         assert!(!texts.contains(&"6") && !texts.contains(&"E"));
@@ -636,6 +657,55 @@ mod tests {
                     assert!(Rect::new(Point::ZERO, p.sheets[0].size).contains(*c));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn every_template_frames_every_paper() {
+        for t in built_in() {
+            for paper in &PAPERS {
+                for o in [Orientation::Landscape, Orientation::Portrait] {
+                    let sheet = Sheet { name: "S".into(), size: paper_size(paper, o), template: t.name.clone(), ..Default::default() };
+                    let prims = draw_with(&sheet, &t, &Fields::default());
+                    let what = format!("{} on {} {}", t.name, paper.name, o.name());
+                    let paper_r = Rect::new(Point::ZERO, sheet.size);
+                    let (_, _, inner) = areas(&sheet, &t).expect("has a drawing area");
+                    let b = t.block();
+                    if t.name != "None" {
+                        assert!(prims.iter().any(|q| matches!(q, Prim::Rect { min, max, width, .. } if *width > 0 && *min == inner.min && *max == inner.max)), "{what}: no border");
+                    }
+                    // The title block fits inside the border with room left to draw in.
+                    assert!(b.is_empty() || (b.width() < inner.width() && b.height() < inner.height() / 2), "{what}: the title block does not fit");
+                    for q in &prims {
+                        let pts: Vec<Point> = match q {
+                            Prim::Line { a, b, .. } => vec![*a, *b],
+                            Prim::Rect { min, max, .. } | Prim::Logo { min, max, .. } => vec![*min, *max],
+                            Prim::Text { at, .. } => vec![*at],
+                        };
+                        assert!(pts.iter().all(|c| paper_r.contains(*c)), "{what}: {q:?} is off the paper");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn coppercraft_is_the_default_and_fills_every_field() {
+        let mut p = Project::new("Lamp");
+        p.stamp = Stamp { revision: "abc1234".into(), date: "2026-12-20".into(), ..Default::default() };
+        p.params.extend([("Company", "Acme"), ("Rev1", "A"), ("Rev1 Date", "2026-11-01"), ("Rev1 Note", "First issue"), ("Rev1 By", "AD")].map(|(n, v)| crate::Param { name: n.into(), value: v.into() }));
+        p.sheets.push(Sheet { name: "Power".into(), file: "Power.ccsch".into(), size: pt(mm(420.0), mm(297.0)), ..Default::default() });
+        p.sheets[0].params.extend([("Title", "Power supply"), ("Number", "DOC-7"), ("Drawn By", "AD"), ("Checked By", "JS")].map(|(n, v)| crate::Param { name: n.into(), value: v.into() }));
+        let texts: Vec<String> = draw(&p, 0).into_iter().filter_map(|q| if let Prim::Text { text, .. } = q { Some(text) } else { None }).collect();
+        for want in ["Power supply", "DOC-7", "abc1234", "A3", "1 of 1", "AD", "JS", "2026-12-20", "Power.ccsch", "Lamp", "First issue", "2026-11-01", "TITLE", "DRAWN BY", "DESCRIPTION"] {
+            assert!(texts.iter().any(|t| t == want), "{want} missing from {texts:?}");
+        }
+        assert!(draw(&p, 0).iter().any(|q| matches!(q, Prim::Logo { fallback, .. } if fallback == "Acme")));
+        // Standard is Altium's title block, captions as written.
+        p.sheets[0].template = "Standard".into();
+        let texts: Vec<String> = draw(&p, 0).into_iter().filter_map(|q| if let Prim::Text { text, .. } = q { Some(text) } else { None }).collect();
+        for want in ["Title", "Size", "Number", "Revision", "Drawn By:", "Power supply", "A3", "DOC-7"] {
+            assert!(texts.iter().any(|t| t == want), "{want} missing from {texts:?}");
         }
     }
 

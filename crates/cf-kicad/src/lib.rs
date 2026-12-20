@@ -16,6 +16,7 @@ mod pro;
 mod sch;
 mod symbols;
 mod util;
+pub mod wks;
 
 use cf_model::Project;
 use cf_model::pcb::{Footprint, Kind};
@@ -48,12 +49,15 @@ pub struct Files {
     pub rules: Option<PathBuf>,
     /// Design rules with no KiCad equivalent, each with the reason. Not exported.
     pub unmapped_rules: Vec<String>,
+    /// The `.kicad_wks` drawing sheet made from the first sheet's template.
+    pub worksheet: Option<PathBuf>,
 }
 
 impl Files {
     pub fn all(&self) -> Vec<&Path> {
         let mut v: Vec<&Path> = vec![&self.project, &self.symbol_lib, &self.sym_lib_table, &self.fp_lib_table];
         v.extend(self.rules.as_deref());
+        v.extend(self.worksheet.as_deref());
         v.extend(self.schematics.iter().map(PathBuf::as_path));
         v.extend(self.boards.iter().map(PathBuf::as_path));
         v.extend(self.footprints.iter().map(PathBuf::as_path));
@@ -183,8 +187,24 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
         }
     }
 
+    // The sheet template as KiCad's drawing sheet (one per project: the first sheet's).
+    let wks_name = format!("{stem}.kicad_wks");
+    let mut vars = serde_json::Map::new();
+    if let Some(sh) = project.sheets.first() {
+        let t = cf_model::frame::template(project, &sh.template).or_else(|| cf_model::frame::template(project, cf_model::frame::DEFAULT)).expect("the default template is built in");
+        let size = if sh.size.x > 0 && sh.size.y > 0 { sh.size } else { cf_model::geom::pt(cf_model::geom::mm(297.0), cf_model::geom::mm(210.0)) };
+        let p = dir.join(&wks_name);
+        write(&p, &wks::worksheet(&t, size, &project.logo))?;
+        files.worksheet = Some(p);
+        vars = wks::text_variables(project, &t, &cf_model::frame::Fields::of(project, 0));
+    }
+
     files.project = dir.join(format!("{stem}.kicad_pro"));
-    let json = pro::project_json(project, &format!("{stem}.kicad_pro"));
+    let mut json = pro::project_json(project, &format!("{stem}.kicad_pro"));
+    if files.worksheet.is_some() {
+        json["schematic"] = serde_json::json!({"page_layout_descr_file": wks_name});
+        json["text_variables"] = serde_json::Value::Object(vars);
+    }
     write(&files.project, &(serde_json::to_string_pretty(&json)? + "\n"))?;
     Ok(files)
 }

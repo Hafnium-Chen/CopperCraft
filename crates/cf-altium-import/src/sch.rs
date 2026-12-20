@@ -148,14 +148,14 @@ const SHEETS: [(i64, i64); 18] = [
     (4200, 3200), (1100, 850), (1400, 850), (1700, 1100), (990, 790), (1540, 990), (2060, 1560), (3260, 2060), (4280, 3280),
 ];
 
-/// The sheet template: Altium's standard title block is our Standard (empty); without it (Altium
+/// The sheet template: Altium's standard title block is our Standard; without it (Altium
 /// leaves out a flag that is off) just Altium's border, or plain paper when BORDERON is off too, as
 /// the sheet's own template graphics are imported as items.
 fn template(head: Option<&Record>) -> String {
     let Some(h) = head else { return "Altium Border".into() };
     let on = |k| h.get_bool(k) == Some(true);
     if on("TITLEBLOCKON") {
-        String::new()
+        "Standard".into()
     } else if on("BORDERON") {
         "Altium Border".into()
     } else {
@@ -406,7 +406,7 @@ mod tests {
         assert_eq!(sheet_size(Some(&rec("|RECORD=31|SHEETSTYLE=0|WORKSPACEORIENTATION=1|"))), pt(mil(7_600.0), mil(11_500.0)));
         assert_eq!(sheet_size(Some(&rec("|RECORD=31|SHEETSTYLE=11|"))), pt(mil(14_000.0), mil(8_500.0)));
         assert_eq!(sheet_size(Some(&rec("|RECORD=31|USECUSTOMSHEET=T|CUSTOMX=1000|CUSTOMY=800|"))), pt(mil(10_000.0), mil(8_000.0)));
-        assert_eq!(template(Some(&rec("|RECORD=31|TITLEBLOCKON=T|"))), "");
+        assert_eq!(template(Some(&rec("|RECORD=31|TITLEBLOCKON=T|"))), "Standard");
         // Altium leaves out a false TITLEBLOCKON.
         assert_eq!(template(Some(&rec("|RECORD=31|BORDERON=T|"))), "Altium Border");
         assert_eq!(template(Some(&rec("|RECORD=31|"))), "None");

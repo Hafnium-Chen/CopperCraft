@@ -1,5 +1,5 @@
-//! A small vector PDF writer: pages of stroked and filled paths, circles and Helvetica text
-//! (one of the fonts every PDF reader has, so nothing is embedded). Coordinates are points
+//! A small vector PDF writer: pages of stroked and filled paths, circles, Helvetica text (one of
+//! the fonts every PDF reader has, so nothing is embedded) and PNG pictures. Coordinates are points
 //! (1/72 inch), Y up from the bottom left of the page.
 
 use std::collections::BTreeSet;
@@ -22,6 +22,28 @@ pub struct Page {
     content: String,
     /// Opacities used, each a graphics state in the page's resources.
     alphas: BTreeSet<u8>,
+    /// Pictures, each an image XObject `/Im<n>` with its opacity as a soft mask.
+    images: Vec<Image>,
+}
+
+#[derive(Debug, Clone)]
+struct Image {
+    w: u32,
+    h: u32,
+    rgb: Vec<u8>,
+    alpha: Vec<u8>,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut o = String::with_capacity(bytes.len() * 2 + bytes.len() / 40 + 2);
+    for (i, b) in bytes.iter().enumerate() {
+        let _ = write!(o, "{b:02X}");
+        if i % 40 == 39 {
+            o.push('\n');
+        }
+    }
+    o.push('>');
+    o
 }
 
 fn rgb(c: u32) -> (f32, f32, f32) {
@@ -203,6 +225,29 @@ impl Page {
         let _ = writeln!(self.content, "BT {r:.3} {g:.3} {b:.3} rg /F1 {size:.2} Tf {cs:.4} {sn:.4} {:.4} {cs:.4} {x:.2} {y:.2} Tm {} Tj ET", -sn, pdf_string(s));
     }
 
+    /// A PNG fitted into the box at `at` (bottom left) of size `size`, centred and keeping its
+    /// shape; false when it does not decode. Pictures over 1000 pixels are sampled down.
+    pub fn png(&mut self, png: &[u8], at: Xy, size: Xy) -> bool {
+        let Ok(pm) = tiny_skia::Pixmap::decode_png(png) else { return false };
+        let (pw, ph) = (pm.width(), pm.height());
+        let step = pw.max(ph).div_ceil(1000).max(1);
+        let (w, h) = (pw.div_ceil(step), ph.div_ceil(step));
+        let (mut rgb, mut alpha) = (Vec::with_capacity((w * h * 3) as usize), Vec::with_capacity((w * h) as usize));
+        for y in 0..h {
+            for x in 0..w {
+                let c = pm.pixel(x * step, y * step).expect("inside the picture").demultiply();
+                rgb.extend([c.red(), c.green(), c.blue()]);
+                alpha.push(c.alpha());
+            }
+        }
+        let k = (size.0 / pw as f32).min(size.1 / ph as f32);
+        let (dw, dh) = (pw as f32 * k, ph as f32 * k);
+        let (x, y) = (at.0 + (size.0 - dw) / 2.0, at.1 + (size.1 - dh) / 2.0);
+        let _ = writeln!(self.content, "q {dw:.3} 0 0 {dh:.3} {x:.2} {y:.2} cm /Im{} Do Q", self.images.len());
+        self.images.push(Image { w, h, rgb, alpha });
+        true
+    }
+
     /// Text turned 90 degrees anticlockwise, reading up the page.
     pub fn text_up(&mut self, at: Xy, size: f32, s: &str, colour: u32, align: f32) {
         let y = at.1 - align * text_width(s, size, false);
@@ -225,7 +270,8 @@ impl Doc {
 
     /// The file's bytes: PDF 1.4, uncompressed, with a cross-reference table.
     pub fn to_bytes(&self) -> Vec<u8> {
-        // Objects: 1 catalog, 2 page tree, 3 and 4 fonts, 5 info, then a page and its content each.
+        // Objects: 1 catalog, 2 page tree, 3 and 4 fonts, 5 info, then a page and its content each,
+        // then each picture and its soft mask.
         let n = self.pages.len();
         let mut objs: Vec<String> = vec![];
         let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 6 + 2 * i)).collect();
@@ -234,16 +280,26 @@ impl Doc {
         objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into());
         objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>".into());
         objs.push(format!("<< /Title {} /Producer (CopperCraft) >>", pdf_string(&self.title)));
+        let mut next_image = 6 + 2 * n;
+        let mut images = vec![];
         for (i, p) in self.pages.iter().enumerate() {
+            let mut xobjects = String::new();
+            for (k, im) in p.images.iter().enumerate() {
+                let _ = write!(xobjects, "/Im{k} {next_image} 0 R ");
+                images.push(format!("<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask {} 0 R /Filter /ASCIIHexDecode /Length {} >>\nstream\n{}\nendstream", im.w, im.h, next_image + 1, im.rgb.len() * 2 + im.rgb.len() / 40 + 2, hex(&im.rgb)));
+                images.push(format!("<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length {} >>\nstream\n{}\nendstream", im.w, im.h, im.alpha.len() * 2 + im.alpha.len() / 40 + 2, hex(&im.alpha)));
+                next_image += 2;
+            }
             let gs: String = p.alphas.iter().map(|a| format!("/A{a} << /CA {0:.3} /ca {0:.3} >> ", f32::from(*a) / 255.0)).collect();
             objs.push(format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /ExtGState << {gs}>> >> /Contents {} 0 R >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /ExtGState << {gs}>> /XObject << {xobjects}>> >> /Contents {} 0 R >>",
                 p.width,
                 p.height,
                 7 + 2 * i
             ));
             objs.push(format!("<< /Length {} >>\nstream\n{}\nendstream", p.content.len() + 1, p.content));
         }
+        objs.extend(images);
         let mut out = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
         let mut offsets = vec![];
         for (i, o) in objs.iter().enumerate() {
@@ -274,6 +330,23 @@ mod tests {
         let w = text_width("AB", 10.0, false);
         let want = format!("0.0000 1.0000 -1.0000 0.0000 {:.2} {:.2} Tm", 100.0 + 3.59, 100.0 - w / 2.0);
         assert!(p.content.contains(&want), "{}", p.content);
+    }
+
+    #[test]
+    fn pictures_are_image_objects_with_soft_masks() {
+        let mut pm = tiny_skia::Pixmap::new(3, 2).unwrap();
+        pm.fill(tiny_skia::Color::from_rgba8(255, 0, 0, 255));
+        let png = pm.encode_png().unwrap();
+        let mut p = Page::new(A4_PORTRAIT);
+        assert!(!p.png(b"not a png", (0.0, 0.0), (10.0, 10.0)));
+        // 3 x 2 into a 30 x 30 box: 30 wide, 20 high, centred.
+        assert!(p.png(&png, (10.0, 10.0), (30.0, 30.0)));
+        assert!(p.content.contains("q 30.000 0 0 20.000 10.00 15.00 cm /Im0 Do Q"), "{}", p.content);
+        let mut d = Doc::new("Logo");
+        d.pages.push(p);
+        let s = String::from_utf8_lossy(&d.to_bytes()).to_string();
+        assert!(s.contains("/XObject << /Im0 8 0 R >>") && s.contains("/Width 3 /Height 2") && s.contains("/SMask 9 0 R"), "{s}");
+        assert!(s.contains("FF0000FF0000FF0000"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 [
   {"command": "project.new", "params": {"name": "RP2040 minimal"}},
-  {"command": "sch.sheet.add", "params": {"name": "Main", "title": "RP2040 minimal board", "rev": "A", "size": "A4"}},
+  {"command": "sch.sheet.add", "params": {"name": "Main", "title": "RP2040 minimal board", "rev": "A", "size": "A3"}},
   {"command": "sch.place.part", "params": {"sheet": 0, "part": "RP2040", "at": ["5400mil", "3900mil"], "designator": "U1", "value": "RP2040"}},
   {"command": "sch.place.no_erc", "params": {"pin": "U1.2"}},
   {"command": "sch.place.no_erc", "params": {"pin": "U1.3"}},

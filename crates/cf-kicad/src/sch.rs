@@ -587,6 +587,7 @@ pub fn render_sheet(ctx: &mut Ctx, si: usize) -> Rendered {
         }
     }
     let _ = justify_str;
-    let node_ = finish(body, &used, ctx.nick, header(&file_uuid, &pg));
+    let head = header(&file_uuid, &pg).child(crate::wks::title_block(&cf_model::frame::Fields::of(ctx.project, si)));
+    let node_ = finish(body, &used, ctx.nick, head);
     Rendered { text: node_.to_text() }
 }

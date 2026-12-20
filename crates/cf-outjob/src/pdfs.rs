@@ -209,13 +209,25 @@ fn framed_sheet(project: &Project, i: usize, prims: &[cf_model::frame::Prim]) ->
     cf_render::frame::draw_prims(&mut v, prims, true);
     cf_render::draw_sheet(&mut v, sheet);
     let at = |q: Point| v.xy(q);
-    let texts: Vec<_> = prims
+    let mut logos = vec![];
+    let mut texts: Vec<_> = prims
         .iter()
         .filter_map(|pr| match pr {
             cf_model::frame::Prim::Text { text, at: q, height, anchor, bold, rgb, fit } => Some((text.clone(), at(*q), pts(*height), *anchor, *bold, *rgb, pts(*fit))),
+            cf_model::frame::Prim::Logo { min, max, fallback } => {
+                logos.push((at(*min), at(*max), fallback.clone(), pts(((max.y - min.y) / 5).min(3_000_000)), pts(max.x - min.x)));
+                None
+            }
             _ => None,
         })
         .collect();
+    // The project's logo in its slot, or the company name when there is none.
+    for (a, b, fallback, cap, width) in logos {
+        let (lo, hi) = ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)));
+        if !p.png(&project.logo, lo, (hi.0 - lo.0, hi.1 - lo.1)) {
+            texts.push((fallback, ((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0), cap, (0.5, 0.5), true, cf_model::frame::INK, width));
+        }
+    }
     for (text, (x, y), cap, anchor, bold, rgb, fit) in texts {
         // Helvetica's capitals are 0.718 of its size.
         let mut size = cap / 0.718;

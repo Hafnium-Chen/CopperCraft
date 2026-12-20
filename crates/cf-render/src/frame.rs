@@ -7,8 +7,9 @@ use cf_model::frame::{self, Prim};
 use cf_model::geom::{Coord, Point, Rect, pt};
 
 /// The sheet's border and title block, from its template, with the fields filled in.
-/// `native_text`: the caller draws [`Prim::Text`] itself (the PDF, in a real font); otherwise
-/// text is drawn in the stroke font, shrunk to fit its cell.
+/// `native_text`: the caller draws [`Prim::Text`] and [`Prim::Logo`] itself (the PDF, in a real
+/// font and with the logo picture); otherwise text is drawn in the stroke font, shrunk to fit its
+/// cell, and the logo slot shows the company name.
 pub fn draw_frame(v: &mut View, project: &Project, sheet: usize, native_text: bool) {
     draw_prims(v, &frame::draw(project, sheet), native_text);
 }
@@ -35,7 +36,7 @@ pub fn draw_prims(v: &mut View, prims: &[Prim], native_text: bool) {
                     v.polyline(&ring, w, *rgb, 255, true);
                 }
             }
-            Prim::Text { .. } if native_text => {}
+            Prim::Text { .. } | Prim::Logo { .. } if native_text => {}
             Prim::Text { text, at, height, anchor, bold, rgb, fit } => label(v, text, *at, *height, *anchor, *bold, *rgb, *fit),
             Prim::Logo { min, max, fallback } => {
                 let h = ((max.y - min.y) / 5).min(3_000_000);

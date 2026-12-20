@@ -156,7 +156,7 @@ mod tests {
         assert!(e.contains("Standard") && e.contains("Compact"), "{e}");
         assert!(s.run("sch.sheet.set", json!({"sheet": 0, "size": "A5"})).unwrap_err().to_string().contains("Letter"));
         s.run("sch.sheet.template.apply", json!({"template": "Standard", "size": "Tabloid", "company": "Acme", "params": [{"name": "Checked By", "value": "JS"}]})).unwrap();
-        assert!(s.project.sheets.iter().all(|x| x.template.is_empty() && x.size.x == 431_800_000));
+        assert!(s.project.sheets.iter().all(|x| x.template == "Standard" && x.size.x == 431_800_000));
         let f = s.run("sch.sheet.frame", json!({"sheet": 1})).unwrap();
         assert_eq!(f["fields"]["Company"], "Acme");
         assert_eq!(f["fields"]["CheckedBy"], "JS");
