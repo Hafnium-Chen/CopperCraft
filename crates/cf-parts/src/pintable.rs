@@ -58,7 +58,8 @@ pub fn parse_table(text: &str) -> Result<Vec<PinRow>, String> {
             continue;
         }
         let sep = if line.contains('\t') { '\t' } else if line.contains(',') { ',' } else { ';' };
-        let cells: Vec<&str> = line.split(sep).map(str::trim).collect();
+        // Spreadsheets quote cells that hold the separator or a sign: "IN+".
+        let cells: Vec<&str> = line.split(sep).map(|c| c.trim().trim_matches('"').trim()).collect();
         let lower = cells[0].to_ascii_lowercase();
         if rows.is_empty() && ["pin", "number", "no", "no.", "#", "pin no", "pin number"].contains(&lower.as_str()) {
             continue;
@@ -134,5 +135,20 @@ mod tests {
         assert_eq!(symbol(&rows).unwrap().pins.iter().find(|p| p.number == "1").unwrap().angle, 0.0);
         assert!(parse_table("1,A\n1,B").unwrap_err().contains("twice"));
         assert!(parse_table("1,A,sideways").unwrap_err().contains("line 1"));
+    }
+
+    /// The CSV the Footprint Wizard and part editor show (`number, name, type, side`), as a
+    /// spreadsheet exports it, for TI's TLV9001 in DBV (SOT-23-5): 1 OUT, 2 V-, 3 IN+, 4 IN-,
+    /// 5 V+. The side column puts both inputs on the left in table order.
+    #[test]
+    fn a_csv_pin_table_with_sides() {
+        let t = "number, name, type, side\n1,OUT,out,right\n2,V-,power,bottom\n3,\"IN+\",in,left\n4,\"IN-\",in,left\n5,V+,power,top\n";
+        let rows = parse_table(t).unwrap();
+        assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["OUT", "V-", "IN+", "IN-", "V+"]);
+        let s = symbol(&rows).unwrap();
+        let pin = |n: &str| s.pins.iter().find(|p| p.number == n).unwrap();
+        assert_eq!((pin("1").angle, pin("2").angle, pin("3").angle, pin("5").angle), (0.0, 270.0, 180.0, 90.0));
+        assert!(pin("3").at.y > pin("4").at.y, "IN+ above IN- as the table lists them");
+        assert_eq!(pin("2").electrical, PinType::Power);
     }
 }

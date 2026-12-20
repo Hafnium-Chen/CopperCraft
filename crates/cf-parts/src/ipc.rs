@@ -1,4 +1,5 @@
-//! Land patterns from datasheet numbers, by the IPC-7351B equations at nominal density.
+//! Land patterns from datasheet numbers, by the IPC-7351B equations at density level A (most),
+//! B (nominal, the default) or C (least).
 //!
 //! Every dimension comes from the package drawing, in mm, as `[min, max]` (or one number when
 //! the drawing gives a basic size). [`generate`] returns the footprint and the numbers it used,
@@ -10,7 +11,10 @@
 //! The pad maths (IPC-7351B section 3): `Z = Lmin + 2 Jt + rss(CL)`, `G = Smax - 2 Jh - rss(CS)`,
 //! `X = Wmin + 2 Js + rss(CW)`, where `rss(c) = sqrt(c² + F² + P²)` with fabrication tolerance
 //! F = 0.1 mm and placement tolerance P = 0.05 mm, and S (heel to heel) is the span less two
-//! lead lengths with its tolerance taken root-sum-square. Z, G and X round to 0.01 mm.
+//! lead lengths with its tolerance taken root-sum-square. Z, G and X round to 0.01 mm. The
+//! fillet goals and the courtyard excess come from the density level's column of the
+//! IPC-7351B tables; the courtyard is the larger of the body and the lands, plus that excess,
+//! rounded outward to 0.05 mm.
 
 use crate::generate::{Items, pin1_marker};
 use crate::{mms, smd, tht};
@@ -22,6 +26,55 @@ use serde_json::{Map, Value, json};
 pub const FAB: f64 = 0.1;
 pub const PLACE: f64 = 0.05;
 pub const STANDARD: &str = "IPC-7351B nominal density, fabrication tolerance 0.1 mm, placement tolerance 0.05 mm";
+/// The courtyard round-off grid, mm.
+pub const COURTYARD_GRID: f64 = 0.05;
+
+/// IPC-7351B density level: A (most land, for hand soldering and wave), B (nominal, reflow on
+/// most boards) or C (least, for dense boards).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Density {
+    Most,
+    #[default]
+    Nominal,
+    Least,
+}
+
+impl Density {
+    /// From "A", "B", "C" or most, nominal, least (any case).
+    pub fn parse(s: &str) -> Result<Density, String> {
+        Ok(match s.trim().to_ascii_lowercase().as_str() {
+            "a" | "most" | "m" => Density::Most,
+            "b" | "nominal" | "n" | "" => Density::Nominal,
+            "c" | "least" | "l" => Density::Least,
+            o => return Err(format!("density `{o}` is not A (most), B (nominal) or C (least)")),
+        })
+    }
+    pub fn letter(self) -> &'static str {
+        match self {
+            Density::Most => "A",
+            Density::Nominal => "B",
+            Density::Least => "C",
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Density::Most => "most",
+            Density::Nominal => "nominal",
+            Density::Least => "least",
+        }
+    }
+    fn pick(self, a: f64, b: f64, c: f64) -> f64 {
+        match self {
+            Density::Most => a,
+            Density::Nominal => b,
+            Density::Least => c,
+        }
+    }
+    /// The standard line recorded in the part.
+    pub fn standard(self) -> String {
+        format!("IPC-7351B density {} ({}), fabrication tolerance {FAB} mm, placement tolerance {PLACE} mm", self.letter(), self.name())
+    }
+}
 /// The least copper gap between neighbouring pads; wider pads are trimmed to keep it.
 pub const PAD_GAP: f64 = 0.2;
 
@@ -44,24 +97,61 @@ impl Dim {
     }
 }
 
-/// Solder fillet goals (toe, heel, side), mm, IPC-7351B nominal density.
+/// Solder fillet goals (toe, heel, side) and courtyard excess, mm.
 #[derive(Clone, Copy, Debug)]
 pub struct Fillet {
     pub toe: f64,
     pub heel: f64,
     pub side: f64,
+    pub courtyard: f64,
 }
 
-/// Gull-wing leads at more than 0.625 mm pitch (SOIC, SOT-23, SOT-223, 0.8 mm QFP).
-pub const GULL_WING: Fillet = Fillet { toe: 0.35, heel: 0.35, side: 0.03 };
-/// Gull-wing leads at 0.625 mm pitch or less (TSSOP, MSOP, 0.5 mm QFP).
-pub const GULL_WING_FINE: Fillet = Fillet { toe: 0.35, heel: 0.35, side: -0.02 };
-/// Chip resistors and capacitors 1608 (0603) and larger.
-pub const CHIP: Fillet = Fillet { toe: 0.35, heel: 0.0, side: 0.0 };
-/// Chip parts smaller than 1608.
-pub const CHIP_SMALL: Fillet = Fillet { toe: 0.2, heel: 0.0, side: 0.0 };
-/// Flat no-lead packages (QFN, DFN, SON).
-pub const NO_LEAD: Fillet = Fillet { toe: 0.3, heel: 0.0, side: -0.04 };
+/// Gull-wing leads at more than 0.625 mm pitch (SOIC, SOT-23, SOT-223, 0.8 mm QFP), nominal.
+pub const GULL_WING: Fillet = Fillet { toe: 0.35, heel: 0.35, side: 0.03, courtyard: 0.25 };
+/// Gull-wing leads at 0.625 mm pitch or less (TSSOP, MSOP, 0.5 mm QFP), nominal.
+pub const GULL_WING_FINE: Fillet = Fillet { toe: 0.35, heel: 0.35, side: -0.02, courtyard: 0.25 };
+/// Chip resistors and capacitors 1608 (0603) and larger, nominal.
+pub const CHIP: Fillet = Fillet { toe: 0.35, heel: 0.0, side: 0.0, courtyard: 0.25 };
+/// Chip parts smaller than 1608, nominal.
+pub const CHIP_SMALL: Fillet = Fillet { toe: 0.2, heel: 0.0, side: 0.0, courtyard: 0.15 };
+/// Flat no-lead packages (QFN, DFN, SON), nominal.
+pub const NO_LEAD: Fillet = Fillet { toe: 0.3, heel: 0.0, side: -0.04, courtyard: 0.25 };
+
+/// The lead families of the IPC-7351B fillet tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leads {
+    /// Gull wing, pitch over 0.625 mm (table 3-2).
+    GullWing,
+    /// Gull wing, pitch 0.625 mm or less (table 3-2).
+    GullWingFine,
+    /// Rectangular end-cap chips, 1608 (0603) and larger (table 3-5).
+    Chip,
+    /// Chips smaller than 1608 (table 3-6).
+    ChipSmall,
+    /// Flat no-lead, QFN, DFN, SON (table 3-15).
+    NoLead,
+}
+
+/// The fillet goals and courtyard excess for a lead family at a density level.
+pub fn fillet(leads: Leads, d: Density) -> Fillet {
+    let f = |toe: (f64, f64, f64), heel: (f64, f64, f64), side: (f64, f64, f64), cy: (f64, f64, f64)| Fillet {
+        toe: d.pick(toe.0, toe.1, toe.2),
+        heel: d.pick(heel.0, heel.1, heel.2),
+        side: d.pick(side.0, side.1, side.2),
+        courtyard: d.pick(cy.0, cy.1, cy.2),
+    };
+    match leads {
+        Leads::GullWing => f((0.55, 0.35, 0.15), (0.45, 0.35, 0.25), (0.05, 0.03, 0.01), (0.5, 0.25, 0.1)),
+        Leads::GullWingFine => f((0.55, 0.35, 0.15), (0.45, 0.35, 0.25), (0.01, -0.02, -0.04), (0.5, 0.25, 0.1)),
+        Leads::Chip => f((0.55, 0.35, 0.15), (0.0, 0.0, 0.0), (0.05, 0.0, -0.05), (0.5, 0.25, 0.1)),
+        Leads::ChipSmall => f((0.3, 0.2, 0.1), (0.0, 0.0, 0.0), (0.05, 0.0, -0.05), (0.2, 0.15, 0.1)),
+        Leads::NoLead => f((0.4, 0.3, 0.2), (0.0, 0.0, 0.0), (-0.04, -0.04, -0.04), (0.5, 0.25, 0.1)),
+    }
+}
+
+fn gull(pitch: f64, d: Density) -> Fillet {
+    fillet(if pitch > 0.625 { Leads::GullWing } else { Leads::GullWingFine }, d)
+}
 
 fn round(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
@@ -87,6 +177,9 @@ struct Dims<'a> {
     kind: &'a str,
     given: &'a Value,
     used: Map<String, Value>,
+    density: Density,
+    /// The body outline `(x0, y0, x1, y1)` in mm and the courtyard excess, for the courtyard.
+    body: Option<((f64, f64, f64, f64), f64)>,
 }
 
 impl<'a> Dims<'a> {
@@ -153,6 +246,7 @@ pub fn describe(key: &str) -> &'static str {
         "pad" => "pad diameter",
         "ball" => "ball diameter",
         "size" => "imperial size code, such as 0603",
+        "density" => "IPC-7351B density level: A most, B nominal, C least",
         _ => "see part.footprint.generate",
     }
 }
@@ -187,16 +281,21 @@ pub fn fields(kind: &str) -> &'static [&'static str] {
     }
 }
 
-/// A footprint of `kind` from datasheet `dims` (mm), and the numbers it used.
+/// A footprint of `kind` from datasheet `dims` (mm) at nominal density, and the numbers it used.
 pub fn generate(kind: &str, dims: &Value) -> Result<(Footprint, Value), String> {
+    generate_at(kind, dims, Density::Nominal)
+}
+
+/// A footprint of `kind` from datasheet `dims` (mm) at a density level, and the numbers it used.
+pub fn generate_at(kind: &str, dims: &Value, density: Density) -> Result<(Footprint, Value), String> {
     let kind = kind.to_ascii_lowercase().replace(['-', '_'], "");
     let empty = json!({});
     let given = if dims.is_null() { &empty } else { dims };
     if !given.is_object() {
         return Err("`dims` is an object of datasheet numbers in mm, such as {\"pins\": 8, \"span\": [5.8, 6.2]}".into());
     }
-    let mut d = Dims { kind: &kind, given, used: Map::new() };
-    let fp = match kind.as_str() {
+    let mut d = Dims { kind: &kind, given, used: Map::new(), density, body: None };
+    let mut fp = match kind.as_str() {
         "chip" => chip(&mut d)?,
         "soic" | "tssop" | "msop" | "ssop" | "sop" => dual_gull(&mut d)?,
         "sot23" => sot23(&mut d)?,
@@ -207,8 +306,33 @@ pub fn generate(kind: &str, dims: &Value) -> Result<(Footprint, Value), String> 
         "bga" => bga(&mut d)?,
         other => return Err(format!("no footprint kind `{other}`; use one of: {}", KINDS.iter().map(|k| k.0).collect::<Vec<_>>().join(", "))),
     };
-    let record = json!({"kind": kind, "dims": Value::Object(d.used), "standard": STANDARD});
+    if let Some((body, excess)) = d.body {
+        courtyard(&mut fp, body, excess);
+    }
+    let record = json!({"kind": kind, "density": density.letter(), "dims": Value::Object(d.used), "standard": density.standard()});
     Ok((fp, record))
+}
+
+/// Replace the courtyard with the IPC one: the larger of the body and the lands, plus `excess`,
+/// rounded outward to [`COURTYARD_GRID`].
+fn courtyard(fp: &mut Footprint, body: (f64, f64, f64, f64), excess: f64) {
+    use cf_model::geom::pt;
+    fp.items.retain(|i| !matches!(&i.kind, pcb::Kind::Track { layer, .. } if *layer == Layer::COURTYARD));
+    let (mut x0, mut y0, mut x1, mut y1) = (body.0.min(body.2), body.1.min(body.3), body.0.max(body.2), body.1.max(body.3));
+    for i in &fp.items {
+        if let pcb::Kind::Pad(p) = &i.kind {
+            let r = crate::tidy::pad_rect(p);
+            let f = |c: i64| c as f64 / 1e6;
+            (x0, y0, x1, y1) = (x0.min(f(r.min.x)), y0.min(f(r.min.y)), x1.max(f(r.max.x)), y1.max(f(r.max.y)));
+        }
+    }
+    let g = COURTYARD_GRID;
+    let (lo, hi) = (|v: f64| ((v - excess) / g + 1e-6).floor() * g, |v: f64| ((v + excess) / g - 1e-6).ceil() * g);
+    let c = [pt(nm(lo(x0)), nm(lo(y0))), pt(nm(hi(x1)), nm(lo(y0))), pt(nm(hi(x1)), nm(hi(y1))), pt(nm(lo(x0)), nm(hi(y1)))];
+    let first = fp.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1;
+    for k in 0..4 {
+        fp.items.push(pcb::Item { id: cf_model::Id(first + k as u64), origin: None, net: None, kind: pcb::Kind::Track { layer: Layer::COURTYARD, a: c[k], b: c[(k + 1) % 4], width: crate::tidy::COURTYARD_LINE } });
+    }
 }
 
 /// Typical thick-film chip resistor sizes `(L, W, terminal)` as (nominal, tolerance), from
@@ -244,7 +368,9 @@ fn chip(d: &mut Dims) -> Result<Footprint, String> {
             d.note("defaults", json!("typical chip resistor sizes; replace with the part's datasheet numbers"));
         }
     }
-    let (c, len, x) = lands(l, term, w, if l.nom() < 1.5 { CHIP_SMALL } else { CHIP });
+    let f = fillet(if l.nom() < 1.5 { Leads::ChipSmall } else { Leads::Chip }, d.density);
+    let (c, len, x) = lands(l, term, w, f);
+    d.body = Some(((-l.max / 2.0, -w.max / 2.0, l.max / 2.0, w.max / 2.0), f.courtyard));
     let mut it = Items::default();
     it.add(smd("1", mms(-c, 0.0), mms(len, x)));
     it.add(smd("2", mms(c, 0.0), mms(len, x)));
@@ -256,7 +382,7 @@ fn chip(d: &mut Dims) -> Result<Footprint, String> {
         (Some(s), Some(x)) => format!("Chip_{s}_{}", x.3),
         _ => format!("Chip_{}x{}mm", l.nom(), w.nom()),
     };
-    Ok(it.finish(&name, &format!("Chip, {} x {} mm body, {STANDARD}", l.nom(), w.nom()), by + 0.9))
+    Ok(it.finish(&name, &format!("Chip, {} x {} mm body, {}", l.nom(), w.nom(), d.density.standard()), by + 0.9))
 }
 
 /// Pad width for a lead pitch, trimmed so neighbours keep [`PAD_GAP`].
@@ -299,8 +425,10 @@ fn dual_gull(d: &mut Dims) -> Result<Footprint, String> {
     if let Some(j) = jedec {
         d.note("defaults", json!(format!("{} where not given", j.6)));
     }
-    let (c, len, x) = lands(span, lead, lead_w, if pitch > 0.625 { GULL_WING } else { GULL_WING_FINE });
+    let f = gull(pitch, d.density);
+    let (c, len, x) = lands(span, lead, lead_w, f);
     let x = fit_width(x, pitch);
+    d.body = Some(((-body_w.max / 2.0, -body_l.max / 2.0, body_w.max / 2.0, body_l.max / 2.0), f.courtyard));
     let per = pins / 2;
     let y0 = (per as f64 - 1.0) * pitch / 2.0;
     let mut it = Items::default();
@@ -315,7 +443,7 @@ fn dual_gull(d: &mut Dims) -> Result<Footprint, String> {
     it.line((-body_w.nom() / 2.0, -ty), (body_w.nom() / 2.0, -ty));
     pin1_marker(&mut it, -c - len / 2.0, y0);
     let up = kind.to_uppercase();
-    Ok(it.finish(&format!("{up}-{pins}_{}x{}mm_P{pitch}mm", body_w.nom(), body_l.nom()), &format!("{up}, {pins} pins, {pitch} mm pitch, {STANDARD}"), ty + 0.9))
+    Ok(it.finish(&format!("{up}-{pins}_{}x{}mm_P{pitch}mm", body_w.nom(), body_l.nom()), &format!("{up}, {pins} pins, {pitch} mm pitch, {}", d.density.standard()), ty + 0.9))
 }
 
 fn sot23(d: &mut Dims) -> Result<Footprint, String> {
@@ -332,8 +460,10 @@ fn sot23(d: &mut Dims) -> Result<Footprint, String> {
     let body_w = d.dim_or("body_w", Some(if three { Dim::new(1.2, 1.4) } else { Dim::new(1.5, 1.75) }))?;
     let body_l = d.dim_or("body_l", Some(Dim::new(2.8, 3.04)))?;
     d.note("defaults", json!(if three { "JEDEC TO-236 where not given" } else { "JEDEC MO-178 where not given" }));
-    let (c, len, x) = lands(span, lead, lead_w, GULL_WING);
+    let f = gull(pitch, d.density);
+    let (c, len, x) = lands(span, lead, lead_w, f);
     let x = fit_width(x, pitch);
+    d.body = Some(((-body_w.max / 2.0, -body_l.max / 2.0, body_w.max / 2.0, body_l.max / 2.0), f.courtyard));
     let p = pitch;
     let pads: Vec<(&str, f64, f64)> = match pins {
         3 => vec![("1", -c, p), ("2", -c, -p), ("3", c, 0.0)],
@@ -349,7 +479,7 @@ fn sot23(d: &mut Dims) -> Result<Footprint, String> {
     it.line((-bx, ty), (bx, ty));
     it.line((-bx, -ty), (bx, -ty));
     pin1_marker(&mut it, -c - len / 2.0, p);
-    Ok(it.finish(&format!("SOT-23-{pins}_P{pitch}mm"), &format!("SOT-23, {pins} pins, {STANDARD}"), ty + 0.9))
+    Ok(it.finish(&format!("SOT-23-{pins}_P{pitch}mm"), &format!("SOT-23, {pins} pins, {}", d.density.standard()), ty + 0.9))
 }
 
 fn sot223(d: &mut Dims) -> Result<Footprint, String> {
@@ -362,9 +492,11 @@ fn sot223(d: &mut Dims) -> Result<Footprint, String> {
     let body_w = d.dim_or("body_w", Some(Dim::new(3.3, 3.7)))?;
     let body_l = d.dim_or("body_l", Some(Dim::new(6.3, 6.7)))?;
     d.note("defaults", json!("JEDEC TO-261 where not given"));
-    let (c, len, x) = lands(span, lead, lead_w, GULL_WING);
+    let f = gull(pitch, d.density);
+    let (c, len, x) = lands(span, lead, lead_w, f);
     let x = fit_width(x, pitch);
-    let (_, _, tx) = lands(span, lead, tab_w, GULL_WING);
+    let (_, _, tx) = lands(span, lead, tab_w, f);
+    d.body = Some(((-body_w.max / 2.0, -body_l.max / 2.0, body_w.max / 2.0, body_l.max / 2.0), f.courtyard));
     let mut it = Items::default();
     for (i, y) in [pitch, 0.0, -pitch].into_iter().enumerate() {
         it.add(smd(&(i + 1).to_string(), mms(-c, y), mms(len, x)));
@@ -375,7 +507,7 @@ fn sot223(d: &mut Dims) -> Result<Footprint, String> {
     it.line((-bx, ty), (bx, ty));
     it.line((-bx, -ty), (bx, -ty));
     pin1_marker(&mut it, -c - len / 2.0, pitch);
-    Ok(it.finish("SOT-223-3_TabPin4", &format!("SOT-223, 3 leads and tab (pad 4), {STANDARD}"), ty + 0.9))
+    Ok(it.finish("SOT-223-3_TabPin4", &format!("SOT-223, 3 leads and tab (pad 4), {}", d.density.standard()), ty + 0.9))
 }
 
 /// Pads on four sides, pin 1 at the top of the left side, counter-clockwise.
@@ -461,7 +593,9 @@ fn no_lead(d: &mut Dims) -> Result<Footprint, String> {
     if !(0.3..=1.0).contains(&coverage) {
         return Err(format!("`paste` is the share of the exposed pad that gets paste, 0.3 to 1.0 (0.5 to 0.8 is usual), not {coverage}"));
     }
-    let (mut c, mut len, x) = lands(body_w, lead, lead_w, NO_LEAD);
+    let f = fillet(Leads::NoLead, d.density);
+    let (mut c, mut len, x) = lands(body_w, lead, lead_w, f);
+    d.body = Some(((-body_w.max / 2.0, -body_l.max / 2.0, body_w.max / 2.0, body_l.max / 2.0), f.courtyard));
     let x = fit_width(x, pitch);
     // Keep the inner pad ends clear of the exposed pad.
     if let Some(e) = ep {
@@ -498,7 +632,7 @@ fn no_lead(d: &mut Dims) -> Result<Footprint, String> {
     let up = d.kind.to_uppercase();
     let ep_name = ep.map(|e| format!("-1EP_EP{}x{}mm", e.0, e.1)).unwrap_or_default();
     let name = format!("{up}-{pins}{ep_name}_{}x{}mm_P{pitch}mm", body_w.nom(), body_l.nom());
-    Ok(it.finish(&name, &format!("{up}, {pins} pins, {pitch} mm pitch, {STANDARD}"), body_l.max / 2.0 + 1.0))
+    Ok(it.finish(&name, &format!("{up}, {pins} pins, {pitch} mm pitch, {}", d.density.standard()), body_l.max / 2.0 + 1.0))
 }
 
 fn qfp(d: &mut Dims) -> Result<Footprint, String> {
@@ -511,15 +645,17 @@ fn qfp(d: &mut Dims) -> Result<Footprint, String> {
     let lead = d.dim("lead_len")?;
     let lead_w = d.dim("lead_w")?;
     let body = d.dim("body")?;
-    let (c, len, x) = lands(span, lead, lead_w, if pitch > 0.625 { GULL_WING } else { GULL_WING_FINE });
+    let f = gull(pitch, d.density);
+    let (c, len, x) = lands(span, lead, lead_w, f);
     let x = fit_width(x, pitch);
+    d.body = Some(((-body.max / 2.0, -body.max / 2.0, body.max / 2.0, body.max / 2.0), f.courtyard));
     let n = pins / 4;
     let mut it = Items::default();
     quad_pads(&mut it, n, pitch, c, len, x);
     let h = body.max / 2.0 + 0.1;
     corners(&mut it, h, h);
     pin1_marker(&mut it, -c - len / 2.0, (n - 1) as f64 * pitch / 2.0);
-    Ok(it.finish(&format!("QFP-{pins}_{0}x{0}mm_P{pitch}mm", body.nom()), &format!("QFP, {pins} pins, {pitch} mm pitch, {STANDARD}"), c + len / 2.0 + 0.9))
+    Ok(it.finish(&format!("QFP-{pins}_{0}x{0}mm_P{pitch}mm", body.nom()), &format!("QFP, {pins} pins, {pitch} mm pitch, {}", d.density.standard()), c + len / 2.0 + 0.9))
 }
 
 fn header(d: &mut Dims) -> Result<Footprint, String> {
@@ -553,6 +689,7 @@ fn header(d: &mut Dims) -> Result<Footprint, String> {
     let e = pitch / 2.0 + 0.06;
     let (x0, x1, top, bottom) = (-e, (rows as f64 - 1.0) * pitch + e, e, -((cols - 1) as f64) * pitch - e);
     it.rect(x0, top, x1, bottom);
+    d.body = Some(((x0, bottom, x1, top), d.density.pick(0.5, 0.25, 0.1)));
     Ok(it.finish(&format!("PinHeader_{rows}x{cols:02}_P{pitch}mm"), &format!("Pin header, {rows} x {cols}, {pitch} mm pitch"), top + 0.9))
 }
 
@@ -568,8 +705,10 @@ fn bga(d: &mut Dims) -> Result<Footprint, String> {
     let pitch = d.num_or("pitch", None)?;
     let ball = d.dim("ball")?;
     let body = d.dim("body")?;
-    // Non-solder-mask-defined lands 20 % smaller than the nominal ball (IPC-7351B).
-    let land = round(ball.nom() * 0.8);
+    // Non-solder-mask-defined lands smaller than the nominal ball (IPC-7351B table 3-17):
+    // 25 % for balls of 0.55 mm and more, 20 % for 0.4 to 0.55 mm, 15 % below.
+    let b = ball.nom();
+    let land = round(b * if b >= 0.55 { 0.75 } else if b >= 0.4 { 0.8 } else { 0.85 });
     if land > pitch - PAD_GAP {
         return Err(format!("{land} mm lands at {pitch} mm pitch are too close; check `ball` and `pitch`"));
     }
@@ -583,9 +722,10 @@ fn bga(d: &mut Dims) -> Result<Footprint, String> {
     }
     let h = body.max / 2.0 + 0.1;
     it.rect(-h, h, h, -h);
+    d.body = Some(((-body.max / 2.0, -body.max / 2.0, body.max / 2.0, body.max / 2.0), d.density.pick(2.0, 1.0, 0.5)));
     // A1 corner mark.
     it.line((-h - 0.4, h), (-h - 0.4, h - 1.0));
-    Ok(it.finish(&format!("BGA-{}_{rows}x{cols}_{1}x{1}mm_P{pitch}mm", rows * cols, body.nom()), &format!("BGA, {rows} x {cols} balls, {pitch} mm pitch, {STANDARD}"), h + 0.9))
+    Ok(it.finish(&format!("BGA-{}_{rows}x{cols}_{1}x{1}mm_P{pitch}mm", rows * cols, body.nom()), &format!("BGA, {rows} x {cols} balls, {pitch} mm pitch, {}", d.density.standard()), h + 0.9))
 }
 
 fn pad_of(k: pcb::Kind) -> Pad {
@@ -703,5 +843,107 @@ mod against_kicad {
             }
         }
         assert!(out.is_empty(), "far from KiCad: {out:?}");
+    }
+}
+
+/// Pad positions from real package drawings, worked by hand from the IPC-7351B equations at
+/// each density level, and the pinout the drawing shows (pin 1 top left, counter-clockwise).
+#[cfg(test)]
+mod against_datasheets {
+    use super::*;
+
+    fn pads(fp: &Footprint) -> Vec<(String, f64, f64, f64, f64)> {
+        fp.items.iter().filter_map(|i| match &i.kind {
+            pcb::Kind::Pad(p) => Some((p.name.clone(), p.at.x as f64 / 1e6, p.at.y as f64 / 1e6, p.size.x as f64 / 1e6, p.size.y as f64 / 1e6)),
+            _ => None,
+        }).collect()
+    }
+
+    fn courtyard(fp: &Footprint) -> (f64, f64, f64, f64) {
+        let mut r = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for i in &fp.items {
+            if let pcb::Kind::Track { layer, a, b, .. } = &i.kind
+                && *layer == Layer::COURTYARD
+            {
+                for p in [a, b] {
+                    let (x, y) = (p.x as f64 / 1e6, p.y as f64 / 1e6);
+                    r = (r.0.min(x), r.1.min(y), r.2.max(x), r.3.max(y));
+                }
+            }
+        }
+        r
+    }
+
+    /// Every `(pad, x, y, w, h)` expected is found within 1 um.
+    fn check(what: &str, fp: &Footprint, want: &[(&str, f64, f64, f64, f64)]) {
+        let got = pads(fp);
+        for w in want {
+            let p = got.iter().find(|p| p.0 == w.0).unwrap_or_else(|| panic!("{what}: no pad {}", w.0));
+            let d = [(p.1 - w.1).abs(), (p.2 - w.2).abs(), (p.3 - w.3).abs(), (p.4 - w.4).abs()];
+            assert!(d.iter().all(|d| *d < 1e-3), "{what} pad {}: got ({:.4}, {:.4}) {:.3} x {:.3}, want ({}, {}) {} x {}", w.0, p.1, p.2, p.3, p.4, w.1, w.2, w.3, w.4);
+        }
+    }
+
+    /// TI D0008A (SOIC-8): E 5.80 to 6.20, L 0.40 to 1.27, b 0.31 to 0.51, e 1.27,
+    /// E1 3.80 to 4.00, D 4.80 to 5.00.
+    #[test]
+    fn soic8_ti_d0008a_at_each_density() {
+        let dims = json!({"pins": 8, "pitch": 1.27, "span": [5.8, 6.2], "lead_len": [0.4, 1.27], "lead_w": [0.31, 0.51], "body_w": [3.8, 4.0], "body_l": [4.8, 5.0]});
+        // (density, pad centre x, pad length, pad width, courtyard half width, half height)
+        for (dn, c, len, w, cx, cy) in [(Density::Most, 2.525, 2.27, 0.64, 4.2, 3.0), (Density::Nominal, 2.475, 1.97, 0.6, 3.75, 2.75), (Density::Least, 2.425, 1.67, 0.56, 3.4, 2.6)] {
+            let (fp, rec) = generate_at("soic", &dims, dn).unwrap();
+            let y = 1.905;
+            check(&format!("SOIC-8 {}", dn.letter()), &fp, &[("1", -c, y, len, w), ("4", -c, -y, len, w), ("5", c, -y, len, w), ("8", c, y, len, w)]);
+            let r = courtyard(&fp);
+            assert!((r.0 + cx).abs() < 1e-4 && (r.2 - cx).abs() < 1e-4 && (r.1 + cy).abs() < 1e-4 && (r.3 - cy).abs() < 1e-4, "{}: courtyard {r:?}, want {cx} x {cy}", dn.letter());
+            assert_eq!(rec["density"], dn.letter());
+        }
+    }
+
+    /// TI DBV0005A (SOT-23-5): E 2.60 to 3.00, L 0.30 to 0.60, b 0.30 to 0.50, e 0.95.
+    /// Pin 1 top left, 2 and 3 below it, 4 bottom right, 5 top right.
+    #[test]
+    fn sot23_5_ti_dbv0005a() {
+        let dims = json!({"pins": 5, "pitch": 0.95, "span": [2.6, 3.0], "lead_len": [0.3, 0.6], "lead_w": [0.3, 0.5], "body_w": [1.45, 1.75], "body_l": [2.75, 3.05]});
+        let (fp, _) = generate("sot23", &dims).unwrap();
+        let (c, len, w) = (1.155, 1.41, 0.59);
+        check("SOT-23-5", &fp, &[("1", -c, 0.95, len, w), ("2", -c, 0.0, len, w), ("3", -c, -0.95, len, w), ("4", c, -0.95, len, w), ("5", c, 0.95, len, w)]);
+    }
+
+    /// TI RGT0016C (VQFN-16, 3 x 3 mm): D = E 2.90 to 3.10, e 0.5, L 0.30 to 0.50,
+    /// b 0.18 to 0.30, thermal pad 1.68 x 1.68. The inner pad ends keep 0.2 mm from the
+    /// thermal pad, so the lands are 0.825 long, centred 1.4525 out.
+    #[test]
+    fn qfn16_ti_rgt0016c_with_its_thermal_pad() {
+        let dims = json!({"pins": 16, "pitch": 0.5, "body": [2.9, 3.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [1.68, 1.68]});
+        let (fp, _) = generate("qfn", &dims).unwrap();
+        let (c, len, w) = (1.4525, 0.825, 0.26);
+        check("QFN-16", &fp, &[("1", -c, 0.75, len, w), ("4", -c, -0.75, len, w), ("5", -0.75, -c, w, len), ("9", c, -0.75, len, w), ("13", 0.75, c, w, len), ("16", -0.75, c, w, len), ("EP", 0.0, 0.0, 1.68, 1.68)]);
+    }
+
+    /// A 0603 thick-film chip resistor drawing: L 1.60 +/- 0.10, W 0.80 +/- 0.10,
+    /// terminal 0.30 +/- 0.20.
+    #[test]
+    fn chip_0603_at_each_density() {
+        let dims = json!({"body_l": [1.5, 1.7], "body_w": [0.7, 0.9], "terminal": [0.1, 0.5]});
+        for (dn, c, len, w) in [(Density::Most, 0.88, 1.07, 1.03), (Density::Nominal, 0.78, 0.87, 0.93), (Density::Least, 0.68, 0.67, 0.83)] {
+            let (fp, _) = generate_at("chip", &dims, dn).unwrap();
+            check(&format!("0603 {}", dn.letter()), &fp, &[("1", -c, 0.0, len, w), ("2", c, 0.0, len, w)]);
+        }
+    }
+
+    #[test]
+    fn density_names_and_courtyards_shrink_from_a_to_c() {
+        assert_eq!(Density::parse("a").unwrap(), Density::Most);
+        assert_eq!(Density::parse("Nominal").unwrap(), Density::Nominal);
+        assert_eq!(Density::parse("C").unwrap(), Density::Least);
+        assert!(Density::parse("D").unwrap_err().contains("A (most)"));
+        for (kind, ex) in KINDS.iter().map(|k| (k.0, serde_json::from_str::<Value>(k.2).unwrap())) {
+            let w: Vec<f64> = [Density::Most, Density::Nominal, Density::Least].iter().map(|d| {
+                let r = courtyard(&generate_at(kind, &ex, *d).unwrap().0);
+                r.2 - r.0
+            }).collect();
+            assert!(w[0] > w[1] && w[1] > w[2], "{kind}: courtyard widths {w:?}");
+        }
     }
 }

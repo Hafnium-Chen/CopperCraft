@@ -720,13 +720,14 @@ cmd!(PART_COURTYARD_FIT, "part.courtyard.fit", "Fit Courtyard", "Replace an open
         Ok(json!({"courtyard": [[r.min.x, r.min.y], [r.max.x, r.max.y]]}))
     });
 
-cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Replace an open part's footprint with one worked out from the datasheet's package numbers by the IPC-7351B equations (nominal density): pads, silk, pin 1 mark and courtyard. `kind` is chip, soic, tssop, msop, sot23, sot223, qfn, dfn, qfp, header or bga. `dims` holds the drawing's numbers in mm as [min, max] (or one number): pins, pitch, span (lead tip to tip), lead_len, lead_w, body, body_l, body_w, ep (exposed pad [w, h]), paste (exposed pad paste share, default 0.6); chip takes `size` like \"0603\". Missing numbers fall back to the JEDEC outline and are listed in the result. The numbers used are kept in the part for review, and the part stays Unverified until checked against the datasheet.", edits: true,
-    example: json!({"part": "RES-0603-WIDE", "kind": "soic", "dims": {"pins": 8, "pitch": 1.27, "span": [5.8, 6.2], "lead_len": [0.4, 1.27], "lead_w": [0.31, 0.51]}}),
+cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Replace an open part's footprint with one worked out from the datasheet's package numbers by the IPC-7351B equations: pads, silk clear of the pads, pin 1 mark and the IPC courtyard. `density` is the IPC level: A (most copper, for hand soldering or wave), B (nominal, the default) or C (least, for dense boards); it sets the solder fillets and the courtyard excess. `kind` is chip, soic, tssop, msop, sot23, sot223, qfn, dfn, qfp, header or bga. `dims` holds the drawing's numbers in mm as [min, max] (or one number): pins, pitch, span (lead tip to tip), lead_len, lead_w, body, body_l, body_w, ep (exposed pad [w, h]), paste (exposed pad paste share, default 0.6); chip takes `size` like \"0603\". Missing numbers fall back to the JEDEC outline and are listed in the result. The numbers used are kept in the part for review, and the part stays Unverified until checked against the datasheet.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "kind": "soic", "density": "B", "dims": {"pins": 8, "pitch": 1.27, "span": [5.8, 6.2], "lead_len": [0.4, 1.27], "lead_w": [0.31, 0.51]}}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, kind: String, #[serde(default)] dims: Value }
+        struct A { part: String, kind: String, #[serde(default)] dims: Value, #[serde(default)] density: String }
         let a: A = params("part.footprint.generate", v)?;
-        let (fp, record) = cf_parts::ipc::generate(&a.kind, &a.dims).map_err(Error::Refused)?;
+        let density = cf_parts::ipc::Density::parse(&a.density).map_err(Error::Refused)?;
+        let (fp, record) = cf_parts::ipc::generate_at(&a.kind, &a.dims, density).map_err(Error::Refused)?;
         let p = edit(s, &a.part)?;
         let pins = all_pins(p).map(|x| x.number.clone()).collect::<std::collections::BTreeSet<_>>();
         let pads = fp.items.iter().filter_map(|i| match &i.kind { pcb::Kind::Pad(x) => Some(x.name.as_str()), _ => None }).collect::<std::collections::BTreeSet<_>>();
@@ -818,6 +819,23 @@ mod tests {
         let e = s.run("part.footprint.generate", json!({"part": "OPA", "kind": "qfp", "dims": {"pins": 32}})).unwrap_err().to_string();
         assert!(e.contains("pitch"), "{e}");
         assert_eq!(open_part(&mut s, "OPA").unwrap().footprint.name, "SOIC-8_3.9x4.9mm_P1.27mm", "a refused generate changes nothing");
+    }
+
+    #[test]
+    fn the_footprint_wizard_takes_a_density_level() {
+        let mut s = Session::default();
+        s.run("part.new", json!({"id": "OPA", "prefix": "U"})).unwrap();
+        let dims = json!({"pins": 8, "span": [5.8, 6.2], "lead_len": [0.4, 1.27], "lead_w": [0.31, 0.51]});
+        let pad1 = |s: &mut Session| open_part(s, "OPA").unwrap().footprint.items.iter().find_map(|i| match &i.kind { pcb::Kind::Pad(p) if p.name == "1" => Some(p.size.x), _ => None }).unwrap();
+        let r = s.run("part.footprint.generate", json!({"part": "OPA", "kind": "soic", "density": "A", "dims": dims})).unwrap();
+        assert_eq!(r["source"]["density"], "A");
+        assert!(r["source"]["standard"].as_str().unwrap().contains("density A (most)"));
+        let most = pad1(&mut s);
+        s.run("part.footprint.generate", json!({"part": "OPA", "kind": "soic", "density": "least", "dims": dims})).unwrap();
+        assert!(pad1(&mut s) < most, "density C lands are shorter than A");
+        let e = s.run("part.footprint.generate", json!({"part": "OPA", "kind": "soic", "density": "X", "dims": dims})).unwrap_err().to_string();
+        assert!(e.contains("A (most)"), "{e}");
+        assert!(open_part(&mut s, "OPA").unwrap().verified.is_none(), "a wizard part is unverified");
     }
 
     #[test]
