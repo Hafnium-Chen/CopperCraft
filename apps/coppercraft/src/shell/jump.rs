@@ -12,7 +12,7 @@ use std::sync::Mutex;
 
 #[derive(Default)]
 struct Jumps {
-    /// Where the view was before each jump, newest last, and the positions undone by Previous.
+    /// Where the view (document index and centre) was before each jump, newest last, and the positions undone by Previous.
     back: Vec<(usize, Point)>,
     forward: Vec<(usize, Point)>,
     /// Open prompt: "location" or "net", with its text.
@@ -75,22 +75,23 @@ impl Shell {
             return true;
         }
         let Some(kind) = command.strip_prefix("edit.jump.") else { return false };
-        let Some(board) = self.board_index() else {
-            if matches!(kind, "jump_to_origin" | "jump_to_location" | "jump_to_net" | "jump_to_previous_position" | "jump_to_next_position") {
-                self.messages.push("Jump: open a PCB document first (these jumps move the board view)".into());
-                return true;
-            }
+        if !matches!(kind, "jump_to_origin" | "jump_to_location" | "jump_to_net" | "jump_to_previous_position" | "jump_to_next_position") {
             return false;
-        };
+        }
+        let doc = self.active;
+        if self.board_index().is_none() && self.sheet_index().is_none() {
+            self.messages.push("Jump: open a schematic sheet or a PCB document first (these jumps move the view)".into());
+            return true;
+        }
         let here = self.view_point();
         let mut j = JUMPS.lock().unwrap();
         match kind {
             "jump_to_origin" => {
-                let at = self.session.project.boards.get(board).and_then(|b| b.options.as_ref()).map_or(Point { x: 0, y: 0 }, |o| o.origin);
-                j.back.push((board, here));
+                let at = self.board_index().and_then(|b| self.session.project.boards.get(b)).and_then(|b| b.options.as_ref()).map_or(Point { x: 0, y: 0 }, |o| o.origin);
+                j.back.push((doc, here));
                 j.forward.clear();
                 drop(j);
-                self.go_to(board, at);
+                self.jump_to(doc, at);
             }
             "jump_to_location" => {
                 j.ask = Some("location");
@@ -101,24 +102,32 @@ impl Shell {
                 j.text.clear();
             }
             "jump_to_previous_position" => match j.back.pop() {
-                Some((b, p)) => {
-                    j.forward.push((board, here));
+                Some((d, p)) => {
+                    j.forward.push((doc, here));
                     drop(j);
-                    self.go_to(b, p);
+                    self.jump_to(d, p);
                 }
                 None => self.messages.push("Jump to Previous Position: there is no earlier position yet".into()),
             },
-            "jump_to_next_position" => match j.forward.pop() {
-                Some((b, p)) => {
-                    j.back.push((board, here));
+            _ => match j.forward.pop() {
+                Some((d, p)) => {
+                    j.back.push((doc, here));
                     drop(j);
-                    self.go_to(b, p);
+                    self.jump_to(d, p);
                 }
                 None => self.messages.push("Jump to Next Position: there is no later position (use Jump to Previous Position first)".into()),
             },
-            _ => return false,
         }
         true
+    }
+
+    /// Centre document `doc` on `at` and show it.
+    fn jump_to(&mut self, doc: usize, at: Point) {
+        let Some(d) = self.docs.get_mut(doc) else { return };
+        d.centre = pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL);
+        d.zoom = d.zoom.max(3.0);
+        d.fit = None;
+        self.active = doc;
     }
 
     /// Where the active view is centred, in nanometres.
@@ -152,16 +161,16 @@ impl Shell {
         }
         j.ask = None;
         drop(j);
-        let Some(board) = self.board_index() else { return };
-        let target = if kind == "location" { self.parse_location(&text) } else { self.net_point(board, text.trim()) };
+        let doc = self.active;
+        let target = if kind == "location" { self.parse_location(&text) } else { self.net_point(text.trim()) };
         match target {
             Ok(p) => {
                 let here = self.view_point();
                 let mut j = JUMPS.lock().unwrap();
-                j.back.push((board, here));
+                j.back.push((doc, here));
                 j.forward.clear();
                 drop(j);
-                self.go_to(board, p);
+                self.jump_to(doc, p);
             }
             Err(e) => self.messages.push(format!("Jump: {e}")),
         }
@@ -174,13 +183,23 @@ impl Shell {
         Ok(Point { x: len(x)?, y: len(y)? })
     }
 
-    /// The first pad of net `name`.
-    fn net_point(&self, board: usize, name: &str) -> Result<Point, String> {
-        let b = self.session.project.boards.get(board).ok_or("no such board")?;
-        let ix = b.nets.iter().position(|n| n.name.eq_ignore_ascii_case(name)).ok_or_else(|| format!("no net `{name}` on this board (try the Navigator for the net names)"))?;
-        b.components.iter().flat_map(|c| &c.footprint.items).chain(&b.items).find_map(|i| match &i.kind {
-            cf_model::pcb::Kind::Pad(p) if p.net.or(i.net).is_some_and(|n| n.0 as usize == ix) => Some(p.at),
+    /// A spot on net `name`: its first pad on a board, its first label, power port or port on a sheet.
+    fn net_point(&self, name: &str) -> Result<Point, String> {
+        let p = &self.session.project;
+        if let Some(board) = self.board_index() {
+            let b = p.boards.get(board).ok_or("no such board")?;
+            let ix = b.nets.iter().position(|n| n.name.eq_ignore_ascii_case(name)).ok_or_else(|| format!("no net `{name}` on this board (try the Navigator for the net names)"))?;
+            return b.components.iter().flat_map(|c| &c.footprint.items).chain(&b.items).find_map(|i| match &i.kind {
+                cf_model::pcb::Kind::Pad(p) if p.net.or(i.net).is_some_and(|n| n.0 as usize == ix) => Some(p.at),
+                _ => None,
+            }).ok_or_else(|| format!("net `{name}` has no pads to jump to"));
+        }
+        let sheet = self.sheet_index().and_then(|i| p.sheets.get(i)).ok_or("no sheet is open")?;
+        sheet.items.iter().find_map(|i| match &i.kind {
+            cf_model::sch::Kind::NetLabel(l) if l.text.eq_ignore_ascii_case(name) => Some(l.at),
+            cf_model::sch::Kind::PowerPort(q) if q.net.eq_ignore_ascii_case(name) => Some(q.at),
+            cf_model::sch::Kind::Port(q) if q.name.eq_ignore_ascii_case(name) => Some(q.at),
             _ => None,
-        }).ok_or_else(|| format!("net `{name}` has no pads to jump to"))
+        }).ok_or_else(|| format!("no net label, power port or port named `{name}` on this sheet"))
     }
 }
