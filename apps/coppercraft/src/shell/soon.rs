@@ -393,6 +393,8 @@ pub const BUILT: &[&str] = &[
     "project.compile_document",
     "project.add_new_to_project.schematic",
     "project.add_new_to_project.pcb",
+    "project.add_new_to_project.schematic_library",
+    "app.new.library.schematic_library",
     "project.add_existing_to_project",
     "project.remove_from_project",
     "project.project_options",

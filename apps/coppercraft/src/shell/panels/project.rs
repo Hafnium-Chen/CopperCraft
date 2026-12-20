@@ -20,6 +20,8 @@ enum Do {
     Command(&'static str),
     /// Make a variant active (None: the base design, every part fitted).
     Variant(Option<String>),
+    /// Open a project library part in the symbol editor.
+    EditPart(String),
 }
 
 impl Shell {
@@ -118,6 +120,9 @@ impl Shell {
         let jobs = crate::shell::outjob_doc::list(crate::shell::outjob_doc::project_dir(self.session.path.as_deref()).as_deref());
         let title = format!("{}{}", names.project, if self.session.dirty { " *" } else { "" });
         let variants: Vec<(String, bool, usize)> = p.variants.iter().map(|v| (v.name.clone(), v.active, v.not_fitted.len())).collect();
+        let lib_file = self.session.project_lib_path().and_then(|l| l.file_name().map(|n| n.to_string_lossy().to_string()));
+        let mut lib_parts = self.session.project_parts.clone();
+        lib_parts.sort();
         let rename = &mut self.pn.renaming;
         let head = egui::CollapsingHeader::new(title).id_salt("pn_project").default_open(true).show(ui, |ui| {
             egui::CollapsingHeader::new("Source Documents").default_open(true).show(ui, |ui| {
@@ -200,13 +205,35 @@ impl Shell {
                     ui.close();
                 }
             });
-            egui::CollapsingHeader::new("Libraries").show(ui, |ui| {
+            egui::CollapsingHeader::new("Libraries").default_open(!lib_parts.is_empty()).show(ui, |ui| {
+                // The project's own .cclib, as a schematic library: a double click opens a part's symbol.
+                if let Some(file) = &lib_file {
+                    egui::CollapsingHeader::new(file).id_salt("pn_cclib").default_open(true).show(ui, |ui| {
+                        if lib_parts.is_empty() {
+                            ui.weak("No parts yet (File > New > Library > Schematic Library)");
+                        }
+                        for id in &lib_parts {
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                                icons::doc(ui.painter(), r, "schematic");
+                                let r = ui.selectable_label(false, id).on_hover_text("Double-click to edit its symbol and footprint");
+                                if r.double_clicked() {
+                                    todo = Some(Do::EditPart(id.clone()));
+                                }
+                                r.context_menu(|ui| {
+                                    if ui.button("Edit Symbol").clicked() {
+                                        todo = Some(Do::EditPart(id.clone()));
+                                        ui.close();
+                                    }
+                                });
+                            });
+                        }
+                    });
+                }
                 ui.weak("Pinned part libraries (git)");
             });
         });
         head.header_response.context_menu(|ui| {
-            ui.menu_button("Add New to Project", |ui| {
-                if ui.button("Schematic").clicked() {
             let soon = crate::shell::panel_fields::soon_entries("panel.projects", "Project Tree");
             let w = soon.iter().map(|l| crate::shell::soon::row_width(ui, l, None, false)).fold(180.0, f32::max);
             for l in &soon {
@@ -215,11 +242,17 @@ impl Shell {
             if !soon.is_empty() {
                 ui.separator();
             }
+            ui.menu_button("Add New to Project", |ui| {
+                if ui.button("Schematic").clicked() {
                     todo = Some(Do::Add(DocKind::Schematic));
                     ui.close();
                 }
                 if ui.button("PCB").clicked() {
                     todo = Some(Do::Add(DocKind::Pcb));
+                    ui.close();
+                }
+                if ui.button("Schematic Library").on_hover_text("A new part in the project's library, opened in the symbol editor").clicked() {
+                    todo = Some(Do::Command("project.add_new_to_project.schematic_library"));
                     ui.close();
                 }
                 ui.menu_button("Output Job File", |ui| {
@@ -259,6 +292,7 @@ impl Shell {
             Some(Do::Variant(v)) => {
                 self.engine("project.variant.set_active", json!({"variant": v}));
             }
+            Some(Do::EditPart(id)) => self.pe_open(json!({"part": id})),
         }
     }
 

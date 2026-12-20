@@ -13,6 +13,10 @@ pub struct Keys {
     pub map: Keymap,
     /// The active preset alone.
     pub base: Keymap,
+    /// `map` with the symbol editor's own chords in place of the schematic's (see [`SYMBOL_CHORDS`]).
+    pub symbol: Keymap,
+    /// A part's symbol tab is active, so `symbol` resolves the chords.
+    pub in_symbol: bool,
     chord: ChordState,
     /// The typed prefix and the keys that may follow it.
     pub pending: Option<(String, Vec<String>)>,
@@ -32,14 +36,14 @@ impl Keys {
     }
 
     pub fn new(base: Keymap) -> Self {
-        Self { map: base.clone(), base, chord: ChordState::default(), pending: None, typed: Vec::new(), clip: None, to_system: None, labels: Vec::new() }
+        Self { map: base.clone(), symbol: with_symbol_chords(&base), in_symbol: false, base, chord: ChordState::default(), pending: None, typed: Vec::new(), clip: None, to_system: None, labels: Vec::new() }
     }
 
     /// Feed one stroke given as text (dev hook and tests); returns a resolved command.
     pub fn press_text(&mut self, stroke: &str, ctx: Context, active: bool) -> Option<String> {
         let s: Stroke = stroke.parse().ok()?;
         let label = s.to_string();
-        match self.chord.press_in(&self.map, s, ctx, active) {
+        match self.chord.press_in(if self.in_symbol { &self.symbol } else { &self.map }, s, ctx, active) {
             Outcome::Command(c) => {
                 self.typed.clear();
                 self.pending = None;
@@ -138,6 +142,20 @@ fn key_name(key: egui::Key) -> &'static str {
     }
 }
 
+/// The symbol editor's chords, as in Altium's schematic library editor: P,P places a pin, P,R a
+/// rectangle, P,L a line and P,T text. They replace the schematic's own while a symbol tab is active.
+pub const SYMBOL_CHORDS: [(&str, &str); 4] = [("P,P", "part.tool.pin"), ("P,R", "part.tool.rect"), ("P,L", "part.tool.line"), ("P,T", "part.tool.text")];
+
+/// `map` with [`SYMBOL_CHORDS`] taking over those keys in the schematic.
+fn with_symbol_chords(map: &Keymap) -> Keymap {
+    let toml: String = SYMBOL_CHORDS.iter().map(|(k, c)| format!("[[bind]]\nkeys = \"{k}\"\ncommand = \"{c}\"\ncontext = \"schematic\"\n")).collect();
+    let extra = Keymap::from_toml(&toml).expect("the symbol chords parse");
+    let mut out = map.clone();
+    out.bindings.retain(|b| !extra.bindings.iter().any(|x| x.keys == b.keys && b.context.overlaps(Context::Schematic)));
+    out.bindings.extend(extra.bindings);
+    out
+}
+
 /// Give the menus their underlined letters and menu-path chords from `keys.base`, and rebuild `keys.map`.
 pub(super) fn bind_menus(ui: &mut super::outline::Ui, keys: &mut Keys) {
     use cf_keymap::Context::{Pcb, Schematic};
@@ -146,6 +164,7 @@ pub(super) fn bind_menus(ui: &mut super::outline::Ui, keys: &mut Keys) {
     keys.map = keys.base.clone();
     let made = [super::accel::assign(&mut ui.sch_menus, &keys.base, Schematic), super::accel::assign(&mut ui.pcb_menus, &keys.base, Pcb)];
     keys.map.bindings.extend(made.into_iter().flatten());
+    keys.symbol = with_symbol_chords(&keys.map);
     keys.labels.clear();
     super::accel::labels(&ui.sch_menus, Schematic, &mut keys.labels);
     super::accel::labels(&ui.pcb_menus, Pcb, &mut keys.labels);
@@ -176,6 +195,7 @@ impl Shell {
     /// One stroke typed as text (the dev hook): a resolved command, if any.
     pub(super) fn press_text(&mut self, stroke: &str) -> Option<String> {
         let (ctx, active) = (self.context(), self.tool_active());
+        self.keys.in_symbol = self.pe_symbol_active();
         self.keys.press_text(stroke, ctx, active)
     }
 
@@ -216,10 +236,12 @@ impl Shell {
         let (context, active) = (self.context(), self.tool_active());
         for s in strokes {
             let label = s.to_string();
-            match self.keys.chord.press_in(&self.keys.map, s, context, active) {
+            let map = if symbol { &self.keys.symbol } else { &self.keys.map };
+            match self.keys.chord.press_in(map, s, context, active) {
                 Outcome::Command(c) => {
                     self.keys.typed.clear();
                     self.keys.pending = None;
+        let symbol = self.pe_symbol_active();
                     if c == "place.backspace" {
                         self.place_backspace();
                     } else if c == "place.enter" {
@@ -464,6 +486,23 @@ mod tests {
     /// command, or one of the keyboard-only ids the key handler itself takes. The only exceptions are
     /// shortcuts of features not built yet; they show a Soon badge and are listed here on purpose,
     /// so a typo in the keymap (or a feature that gets built) shows up as a failure.
+    #[test]
+    fn a_symbol_tab_takes_the_altium_library_chords() {
+        let mut k = Keys::altium();
+        let chord = |k: &mut Keys, a: &str, b: &str| {
+            resolves(k, a, Context::Schematic);
+            resolves(k, b, Context::Schematic)
+        };
+        assert_eq!(chord(&mut k, "P", "P").as_deref(), Some("sch.place.part"));
+        k.in_symbol = true;
+        for (keys, command) in SYMBOL_CHORDS {
+            let (a, b) = keys.split_once(',').unwrap();
+            assert_eq!(chord(&mut k, a, b).as_deref(), Some(command), "{keys}");
+        }
+        // Other schematic chords still work in the symbol editor.
+        assert_eq!(chord(&mut k, "P", "W").as_deref(), Some("sch.place.wire"));
+    }
+
     #[test]
     fn every_chord_resolves_to_a_registered_command() {
         const NOT_BUILT_YET: &[&str] = &[
