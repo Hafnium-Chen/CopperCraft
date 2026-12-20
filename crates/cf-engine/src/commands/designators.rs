@@ -15,8 +15,11 @@ pub fn all() -> Vec<&'static Command> {
 /// Silk keeps this far from a pad's copper: the 0.05 mm mask expansion plus the 0.15 mm starter
 /// SilkToSolderMaskClearance.
 const PAD_GAP: Coord = 200_000;
-/// Gap between a designator and its own part's courtyard, and between two designators.
+/// Gap between a designator and its own part's courtyard.
 const GAP: Coord = 150_000;
+/// Gap between a designator and other silkscreen (designators, part outlines): the 0.254 mm
+/// starter SilkToSilkClearance and a little over.
+const SILK_GAP: Coord = 260_000;
 /// Silk stays this far inside the board outline.
 const EDGE_GAP: Coord = 300_000;
 
@@ -114,6 +117,22 @@ fn copper(b: &Board) -> Vec<(cf_model::geom::Point, cf_model::geom::Point, Coord
         .collect()
 }
 
+/// Each part's silkscreen strokes (outlines, marks) as (part index, a, b, half width, on top).
+fn silk(b: &Board) -> Vec<(usize, cf_model::geom::Point, cf_model::geom::Point, Coord, bool)> {
+    let mut out = vec![];
+    for (ci, c) in b.components.iter().enumerate() {
+        let pl = c.placement.xf();
+        for i in &c.footprint.items {
+            if let pcb::Kind::Track { layer, a, b, width } = &i.kind
+                && matches!(*layer, Layer::TopOverlay | Layer::BottomOverlay)
+            {
+                out.push((ci, pl.apply(*a), pl.apply(*b), width / 2, (*layer == Layer::TopOverlay) != pl.mirror));
+            }
+        }
+    }
+    out
+}
+
 fn overlaps(a: &Rect, b: &Rect) -> bool {
     a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y
 }
@@ -148,6 +167,7 @@ pub fn crowded(b: &Board) -> Vec<Value> {
 fn tidy(b: &mut Board, only: Option<&[String]>) -> (Vec<Value>, Vec<String>) {
     let ps = parts(b);
     let cu = copper(b);
+    let sk = silk(b);
     let ring = super::check::outline_ring(b);
     let inside = |r: &Rect| ring.len() < 3 || [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)].iter().all(|p| ring_contains(&ring, *p));
     // Boxes of designators already settled, per side; the ones left alone count too.
@@ -186,7 +206,8 @@ fn tidy(b: &mut Board, only: Option<&[String]>) -> (Vec<Value>, Vec<String>) {
                 && ps.iter().enumerate().all(|(pi, p)| {
                     (pi == ci || p.top != top || !overlaps(r, &p.courtyard)) && p.pads.iter().all(|(pr, t_, b_)| !(if top { *t_ } else { *b_ }) || !overlaps(r, &pr.inflate(PAD_GAP)))
                 })
-                && placed.iter().all(|(o, side)| *side != top || !overlaps(r, &o.inflate(GAP)))
+                && placed.iter().all(|(o, side)| *side != top || !overlaps(r, &o.inflate(SILK_GAP)))
+                && sk.iter().all(|(pi, a, b, hw, t_)| *pi == ci || *t_ != top || !seg_hits(&r.inflate(hw + SILK_GAP), *a, *b))
                 && cu.iter().all(|(a, b, hw, t_, b_)| !(if top { *t_ } else { *b_ }) || !seg_hits(&r.inflate(hw + 50_000), *a, *b))
         };
         let variants = [turned(0.0), turned(90.0)];
@@ -231,7 +252,7 @@ fn tidy(b: &mut Board, only: Option<&[String]>) -> (Vec<Value>, Vec<String>) {
     (moved, stuck)
 }
 
-cmd!(PCB_DESIGNATORS_TIDY, "pcb.designators.tidy", "Tidy Designators", "Move each component's designator to the nearest clear spot outside its courtyard (above, right, below, left, then the corners and along each side, up to 3 mm out), reading left to right, or reading upwards where only that fits; off other parts' courtyards and pads, routing, other designators and the board edge. `designators` limits it to some parts. Parts with no clear spot are listed and left where they are.", edits: true,
+cmd!(PCB_DESIGNATORS_TIDY, "pcb.designators.tidy", "Tidy Designators", "Move each component's designator to the nearest clear spot outside its courtyard (above, right, below, left, then the corners and along each side, up to 3 mm out), reading left to right, or reading upwards where only that fits; off other parts' courtyards, pads and silkscreen outlines, routing, other designators (0.26 mm apart, over the silk-to-silk rule) and the board edge. `designators` limits it to some parts. Parts with no clear spot are listed and left where they are.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -318,6 +339,10 @@ mod tests {
         let r = s.run("pcb.designators.tidy", json!({})).unwrap();
         assert_eq!(r["no_room"], json!([]), "{r}");
         assert_eq!(r["still_crowded"], json!([]), "{r}");
+        // And no designator ends up too near another, or near a neighbour's outline.
+        let drc = s.run("pcb.drc", json!({})).unwrap();
+        let silk: Vec<_> = drc["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "silk_to_silk" && v["message"].as_str().unwrap_or("").contains("Text")).collect();
+        assert!(silk.is_empty(), "{silk:?}");
     }
 
     fn to_mm_str(v: i64) -> String {
