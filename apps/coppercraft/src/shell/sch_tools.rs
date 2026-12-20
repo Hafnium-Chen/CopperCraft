@@ -38,7 +38,7 @@ pub enum Tool {
 
 /// Drawing tools and directives: the command, the status bar name, and how many clicks make one
 /// (0: click points, right click to finish).
-const DRAWS: [(&str, &str, usize); 12] = [
+const DRAWS: [(&str, &str, usize); 15] = [
     ("sch.place.drawing_tools.line", "Line", 0),
     ("sch.place.drawing_tools.rectangle", "Rectangle", 2),
     ("sch.place.drawing_tools.rounded_rectangle", "Rounded Rectangle", 2),
@@ -51,6 +51,9 @@ const DRAWS: [(&str, &str, usize); 12] = [
     ("sch.place.drawing_tools.note", "Note", 2),
     ("sch.place.directives.parameter_set", "Parameter Set", 1),
     ("sch.place.directives.compile_mask", "Compile Mask", 2),
+    ("sch.place.drawing_tools.elliptical_arc", "Elliptical Arc", 3),
+    ("sch.place.off_sheet_connector", "Off Sheet Connector", 1),
+    ("sch.place.directives.differential_pair", "Differential Pair", 1),
 ];
 const PASTE_AS: [&str; 5] = ["automatic", "net_labels", "ports", "power_ports", "text"];
 
@@ -93,6 +96,8 @@ pub struct State {
     frame_text: String,
     pset_name: String,
     pset_class: String,
+    /// The differential pair directive places the negative side.
+    pair_neg: bool,
     /// Smart Paste: names typed or pasted (empty: the names in the last copy) and what they become.
     names: String,
     paste_as: usize,
@@ -104,7 +109,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], increment: 1 }
+        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, names: String::new(), paste_as: 0, count: 4, step: [0, -100], increment: 1 }
     }
 }
 
@@ -756,6 +761,19 @@ impl Shell {
                         ui.text_edit_multiline(&mut st.frame_text);
                         ui.end_row();
                     }
+                    if id.ends_with("off_sheet_connector") {
+                        ui.label("Name");
+                        ui.text_edit_singleline(&mut st.port);
+                        ui.end_row();
+                    }
+                    if id.ends_with("differential_pair") {
+                        ui.label("Pair");
+                        ui.text_edit_singleline(&mut st.pset_name);
+                        ui.end_row();
+                        ui.label("Side");
+                        ui.checkbox(&mut st.pair_neg, "Negative (off: positive)");
+                        ui.end_row();
+                    }
                     if id.ends_with("parameter_set") {
                         ui.label("Name");
                         ui.text_edit_singleline(&mut st.pset_name);
@@ -766,7 +784,10 @@ impl Shell {
                     }
                     ui.weak(match DRAWS[kind].2 {
                         0 => "Click points, right click to finish (a Bezier takes 4, 7, 10... points)",
+                        1 if id.ends_with("off_sheet_connector") => "Click where the connector goes: same-named connectors on any sheet are one net",
+                        1 if id.ends_with("differential_pair") => "Click a wire of the net: it becomes this side of the pair on the PCB",
                         1 => "Click a wire: its net goes in this net class on the PCB",
+                        3 if id.ends_with("elliptical_arc") => "Click the centre, the corner of the radii box, then the end of the arc (counter-clockwise from the right)",
                         3 => "Click the centre, the start, then the end (counter-clockwise)",
                         _ if id.ends_with("circle") || id.ends_with("ellipse") => "Click the centre, then the edge",
                         _ if id.ends_with("compile_mask") => "Click two corners: parts wholly inside are left out of the netlist and PCB",
@@ -832,6 +853,13 @@ fn draw_params(kind: usize, pts: &[Point], st: &State) -> Option<serde_json::Val
         ("line" | "polygon" | "bezier", pts) if pts.len() >= 2 => json!({"points": xy(pts)}),
         ("full_circle", [o, r]) => json!({"centre": xy1(*o), "radius": o.distance(*r).round() as Coord}),
         ("ellipse", [o, r]) => json!({"centre": xy1(*o), "radius": [(r.x - o.x).abs(), (r.y - o.y).abs()]}),
+        ("elliptical_arc", [o, r, a]) => {
+            let (rx, ry) = (((r.x - o.x).abs()).max(1) as f64, ((r.y - o.y).abs()).max(1) as f64);
+            let end = (((a.y - o.y) as f64) / ry).atan2(((a.x - o.x) as f64) / rx).to_degrees().rem_euclid(360.0).round();
+            json!({"centre": xy1(*o), "radius": [rx as Coord, ry as Coord], "start": 0, "end": end})
+        }
+        ("off_sheet_connector", [at]) => json!({"at": xy1(*at), "name": st.port.trim()}),
+        ("differential_pair", [at]) => json!({"at": xy1(*at), "name": st.pset_name.trim(), "polarity": if st.pair_neg { "negative" } else { "positive" }}),
         ("arc", [o, a, b]) => json!({"centre": xy1(*o), "radius": o.distance(*a).round() as Coord, "start": deg(*o, *a), "end": deg(*o, *b)}),
         ("parameter_set", [at]) => {
             let mut p = json!({"at": xy1(*at), "params": {"ClassName": st.pset_class.trim()}});

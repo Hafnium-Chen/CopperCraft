@@ -368,6 +368,8 @@ pub enum PortIo {
     Output,
     Input,
     Bidirectional,
+    /// An off sheet connector: joins the same-named connector on every other sheet, even in a hierarchical design.
+    OffSheet,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

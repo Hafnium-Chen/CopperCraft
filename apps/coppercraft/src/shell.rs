@@ -22,6 +22,7 @@ mod guide;
 mod release;
 mod remote;
 mod jump;
+mod sch_extra;
 mod reports;
 mod rules_editor;
 mod sch_tools;
@@ -77,7 +78,7 @@ pub enum DocKind {
     Pcb,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fit {
     /// The whole sheet or board.
     Document,
@@ -439,7 +440,7 @@ impl Shell {
         if self.tool_key(command) || self.board_clip_command(command) || self.clip_command(command) {
             return;
         }
-        if self.jump_command(command) || self.reports_command(command) || self.sch_tool_command(command) || self.pn_command(command) {
+        if self.jump_command(command) || self.reports_command(command) || self.sch_tool_command(command) || self.sx_command(command) || self.pn_command(command) {
             return;
         }
         if self.tool_command(command) || self.view_cmd(command) || self.v3_command(command) {
@@ -1037,3 +1038,4 @@ pub(crate) fn home_version_line() -> String {
 fn short(v: &serde_json::Value) -> String {
     summary::line(v)
 }
+        self.sx_windows(&ctx);

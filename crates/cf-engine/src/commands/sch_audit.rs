@@ -1,0 +1,358 @@
+//! Schematic Tools menu: find a component, number sheets, the footprint table, the component rule
+//! check, swapping a part for another and resetting unique identifiers.
+
+use crate::{Command, Error, Sel, Session, params};
+use cf_model::{Param, sch};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&FIND_COMPONENT, &NUMBER_SHEETS, &FOOTPRINT_MANAGER, &FOOTPRINT_SET, &RULE_CHECK, &SWAP_PARTS, &RESET_UNIQUE_IDS]
+}
+
+/// Every schematic component with where it is: (sheet index, item id, component).
+fn comps(s: &Session) -> Vec<(usize, u64, &sch::Component)> {
+    s.project.sheets.iter().enumerate().flat_map(|(si, sh)| sh.items.iter().filter_map(move |i| match &i.kind {
+        sch::Kind::Component(c) => Some((si, i.id.0, c)),
+        _ => None,
+    })).collect()
+}
+
+fn set_param(ps: &mut Vec<Param>, name: &str, value: &str) {
+    match ps.iter_mut().find(|p| p.name.eq_ignore_ascii_case(name)) {
+        Some(p) => p.value = value.into(),
+        None => ps.push(Param { name: name.into(), value: value.into() }),
+    }
+}
+
+/// Case-insensitive match with `*` as a wildcard; without one, a substring match.
+fn matches(pattern: &str, text: &str) -> bool {
+    fn glob(p: &[char], t: &[char]) -> bool {
+        match p.split_first() {
+            None => t.is_empty(),
+            Some(('*', rest)) => (0..=t.len()).any(|k| glob(rest, &t[k..])),
+            Some((c, rest)) => t.first() == Some(c) && glob(rest, &t[1..]),
+        }
+    }
+    let (p, t) = (pattern.to_lowercase(), text.to_lowercase());
+    if !p.contains('*') { return t.contains(&p) }
+    glob(&p.chars().collect::<Vec<_>>(), &t.chars().collect::<Vec<_>>())
+}
+
+cmd!(FIND_COMPONENT, "sch.tools.find_component", "Find Component", "Find components whose designator, library part, value, MPN or description matches `query` (case does not matter; `*` is a wildcard, otherwise any part of the text matches). The matches become the selection (unless `select` is false). Returns each one's sheet and position, and `focus`, the first match's sheet and point, for a view to jump to.", edits: false,
+    example: json!({"query": "R1*"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { query: String, #[serde(default = "yes")] select: bool }
+        fn yes() -> bool { true }
+        let a: A = params("sch.tools.find_component", v)?;
+        if a.query.trim().is_empty() {
+            return Err(Error::Refused("give a `query`: part of a designator, value, MPN or library part".into()));
+        }
+        let q = a.query.trim();
+        let found: Vec<(usize, u64, Value)> = comps(s).into_iter().filter(|(_, _, c)| {
+            let texts = [c.designator.as_str(), c.lib_ref.as_str(), c.description.as_str(), cf_model::param(&c.params, "Value").unwrap_or(""), cf_model::param(&c.params, "MPN").unwrap_or("")];
+            texts.iter().any(|t| !t.is_empty() && matches(q, t))
+        }).map(|(si, id, c)| (si, id, json!({"sheet": si, "sheet_name": s.project.sheets[si].name, "id": id, "designator": c.designator, "part": c.lib_ref, "at": [c.placement.at.x, c.placement.at.y]}))).collect();
+        if a.select {
+            s.selection = found.iter().map(|(sheet, id, _)| Sel::Sheet { sheet: *sheet, id: *id }).collect();
+        }
+        let list: Vec<Value> = found.into_iter().map(|f| f.2).collect();
+        let focus = list.first().map(|f| json!({"sheet": f["sheet"], "at": f["at"]}));
+        Ok(json!({"count": list.len(), "matches": list, "focus": focus}))
+    });
+
+cmd!(NUMBER_SHEETS, "sch.tools.annotation.number_schematic_sheets", "Number Schematic Sheets", "Give every sheet its number: the sheet parameters `SheetNumber` and `SheetTotal` that title blocks show. `order` is project (the order of the sheet tabs, the default) or name; `start` is the first number (default 1).", edits: true,
+    example: json!({"order": "project", "start": 1}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { order: Option<String>, start: Option<u32> }
+        let a: A = params("sch.tools.annotation.number_schematic_sheets", v)?;
+        let mut order: Vec<usize> = (0..s.project.sheets.len()).collect();
+        match a.order.as_deref().unwrap_or("project") {
+            "project" => {}
+            "name" => order.sort_by_key(|&i| s.project.sheets[i].name.to_lowercase()),
+            other => return Err(Error::Refused(format!("`order` is project or name, not `{other}`"))),
+        }
+        let start = a.start.unwrap_or(1).max(1);
+        let total = start as usize - 1 + order.len();
+        let mut numbered = vec![];
+        for (k, &i) in order.iter().enumerate() {
+            let sh = &mut s.project.sheets[i];
+            let n = (start as usize + k).to_string();
+            set_param(&mut sh.params, "SheetNumber", &n);
+            set_param(&mut sh.params, "SheetTotal", &total.to_string());
+            numbered.push(json!({"sheet": i, "name": sh.name, "number": n}));
+        }
+        Ok(json!({"total": total, "sheets": numbered}))
+    });
+
+/// The footprint a component uses now, blank when none.
+fn footprint_of(c: &sch::Component) -> &str {
+    c.footprints.first().map_or("", String::as_str)
+}
+
+cmd!(FOOTPRINT_MANAGER, "sch.tools.footprint_manager", "Footprint Manager", "The table of every schematic component and its footprint: designator, library part, value, footprint, sheet, whether the part is on a board yet and whether the footprint is a known one (`in_library`). Change one with sch.tools.footprint_manager.set. Returns `rows` and the count with no footprint.", edits: false,
+    example: json!({}),
+    run: |s, _| {
+        let known: Vec<String> = s.library.parts.iter().map(|p| p.footprint.name.to_lowercase()).collect();
+        let on_board = |d: &str| s.project.boards.iter().any(|b| b.components.iter().any(|c| c.designator == d));
+        let mut rows: Vec<Value> = comps(s).into_iter().map(|(si, id, c)| json!({
+            "sheet": si, "id": id, "designator": c.designator, "part": c.lib_ref,
+            "value": cf_model::param(&c.params, "Value").unwrap_or(""), "footprint": footprint_of(c),
+            "in_library": !footprint_of(c).is_empty() && known.contains(&footprint_of(c).to_lowercase()), "on_board": on_board(&c.designator),
+        })).collect();
+        rows.sort_by(|a, b| a["designator"].as_str().cmp(&b["designator"].as_str()));
+        let missing = rows.iter().filter(|r| r["footprint"] == "").count();
+        Ok(json!({"count": rows.len(), "missing": missing, "rows": rows}))
+    });
+
+cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give components a footprint from the library: `footprint` is a footprint name some library part uses (library.search finds them), for the parts named in `designators` (every unit of each). Parts already on a board take the new footprint there too. Refuses a footprint no library has.", edits: true,
+    example: json!({"designators": ["R1"], "footprint": "RES-0603"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { designators: Vec<String>, footprint: String }
+        let a: A = params("sch.tools.footprint_manager.set", v)?;
+        let name = s.library.parts.iter().map(|p| p.footprint.name.clone()).find(|n| n.eq_ignore_ascii_case(a.footprint.trim()))
+            .ok_or_else(|| Error::Refused(format!("no library has a footprint `{}`; find one with library.search or make it with library.create_part", a.footprint)))?;
+        if a.designators.is_empty() {
+            return Err(Error::Refused("give `designators`, the components to change".into()));
+        }
+        let mut changed = vec![];
+        for sh in &mut s.project.sheets {
+            for it in &mut sh.items {
+                if let sch::Kind::Component(c) = &mut it.kind && a.designators.contains(&c.designator) {
+                    c.footprints.retain(|f| *f != name);
+                    c.footprints.insert(0, name.clone());
+                    if !changed.contains(&c.designator) { changed.push(c.designator.clone()) }
+                }
+            }
+        }
+        if let Some(d) = a.designators.iter().find(|d| !changed.contains(d)) {
+            return Err(Error::Refused(format!("no component {d} in the schematic")));
+        }
+        let mut on_board = vec![];
+        for bi in 0..s.project.boards.len() {
+            for d in &changed {
+                if s.project.boards[bi].components.iter().any(|c| c.designator == *d) {
+                    s.run("pcb.component.set", json!({"board": bi, "designator": d, "footprint": name}))?;
+                    on_board.push(d.clone());
+                }
+            }
+        }
+        Ok(json!({"footprint": name, "changed": changed, "on_board": on_board}))
+    });
+
+cmd!(RULE_CHECK, "sch.tools.component_rule_check", "Component Rule Check", "Check every schematic component for what a build needs: no footprint, no footprint in any library, no MPN (a part number to order), and a library part nobody checked against its datasheet (`unverified`). Each finding names the component and the fix. Nothing changes; `ok` is true when there are no findings.", edits: false,
+    example: json!({}),
+    run: |s, _| {
+        let known: Vec<String> = s.library.parts.iter().map(|p| p.footprint.name.to_lowercase()).collect();
+        let mut findings: Vec<Value> = vec![];
+        for (si, id, c) in comps(s) {
+            let mut add = |rule: &str, msg: String, fix: &str| findings.push(json!({"rule": rule, "sheet": si, "id": id, "designator": c.designator, "message": msg, "fix": fix}));
+            let fp = footprint_of(c);
+            let part = s.library.get(&c.lib_ref);
+            if fp.is_empty() {
+                add("missing_footprint", format!("{} has no footprint", c.designator), "sch.tools.footprint_manager.set {designators, footprint}");
+            } else if !known.contains(&fp.to_lowercase()) {
+                add("unknown_footprint", format!("{} uses footprint {fp}, which no library has", c.designator), "sch.tools.footprint_manager.set to a library footprint, or add the footprint to the project library");
+            }
+            let mpn = cf_model::param(&c.params, "MPN").filter(|m| !m.is_empty()).or_else(|| part.map(|p| p.mpn.as_str()).filter(|m| !m.is_empty()));
+            if mpn.is_none() {
+                add("missing_mpn", format!("{} has no MPN", c.designator), "sch.component.set_param {designator, name: \"MPN\", value} with a number from the datasheet or distributor page");
+            }
+            if part.is_none_or(|p| p.trust() != cf_parts::Trust::Verified) {
+                add("unverified", format!("{} is part {}, which no one has verified against its datasheet", c.designator, c.lib_ref), "check its symbol and footprint against the datasheet, then library.verify");
+            }
+        }
+        let count = findings.len();
+        Ok(json!({"ok": count == 0, "count": count, "findings": findings}))
+    });
+
+cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part of components with another that has the same pins: `designators` become library part `part` (same pin numbers, so the wires stay). Position, designator and unit stay; the symbol, description, footprint and part parameters follow the new part, and a board's footprint changes with it. Refuses when the pin numbers differ and lists them.", edits: true,
+    example: json!({"designators": ["R1"], "part": "RES-0805"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { designators: Vec<String>, part: String }
+        let a: A = params("sch.tools.swap_parts", v)?;
+        let part = s.library.get(&a.part).cloned().ok_or_else(|| Error::Refused(format!("no part `{}` in the library (try library.search)", a.part)))?;
+        let mut swapped = vec![];
+        let mut refuse = None;
+        for sh in &mut s.project.sheets {
+            for it in &mut sh.items {
+                let sch::Kind::Component(c) = &mut it.kind else { continue };
+                if !a.designators.contains(&c.designator) { continue }
+                let symbol = part.unit(c.part.max(1));
+                let nums = |sy: &sch::Symbol| { let mut n: Vec<String> = sy.pins.iter().map(|p| p.number.clone()).collect(); n.sort(); n.dedup(); n };
+                let (old, new) = (nums(&c.symbol), nums(&symbol));
+                if old != new {
+                    refuse = Some(format!("{} has pins {} but {} has {}: pick a part with the same pin numbers", c.designator, old.join(","), part.id, new.join(",")));
+                    break;
+                }
+                c.symbol = symbol;
+                c.lib_ref = part.id.clone();
+                c.description = part.description.clone();
+                c.footprints = vec![part.footprint.name.clone()];
+                c.part_count = part.unit_count();
+                for name in ["Value", "MPN", "Manufacturer"] {
+                    match (name, part.param(name)) {
+                        (_, Some(val)) if !val.is_empty() => set_param(&mut c.params, name, val),
+                        ("MPN", _) if !part.mpn.is_empty() => set_param(&mut c.params, name, &part.mpn),
+                        ("Manufacturer", _) if !part.manufacturer.is_empty() => set_param(&mut c.params, name, &part.manufacturer),
+                        ("MPN", _) => c.params.retain(|p| !p.name.eq_ignore_ascii_case("MPN")),
+                        _ => {}
+                    }
+                }
+                set_param(&mut c.params, "Verified", part.trust().label());
+                if !swapped.contains(&c.designator) { swapped.push(c.designator.clone()) }
+            }
+        }
+        if let Some(m) = refuse { return Err(Error::Refused(m)) }
+        if let Some(d) = a.designators.iter().find(|d| !swapped.contains(d)) {
+            return Err(Error::Refused(format!("no component {d} in the schematic")));
+        }
+        for bi in 0..s.project.boards.len() {
+            for d in &swapped {
+                if s.project.boards[bi].components.iter().any(|c| c.designator == *d) {
+                    s.run("pcb.component.set", json!({"board": bi, "designator": d, "footprint": part.footprint.name}))?;
+                }
+            }
+        }
+        Ok(json!({"part": part.id, "swapped": swapped, "status": part.trust().label()}))
+    });
+
+/// Eight letters from a counter, in the style of Altium unique ids.
+fn unique_letters(mut n: u64) -> String {
+    n = n.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA5A5_5A5A;
+    (0..8).map(|_| { let c = (b'A' + (n % 26) as u8) as char; n /= 26; c }).collect()
+}
+
+cmd!(RESET_UNIQUE_IDS, "sch.tools.reset_unique_identifiers", "Reset Unique Identifiers", "Give every schematic component a fresh unique id (the link between a schematic part and its board part). Board parts linked by the old id, or by designator, take the new one, so nothing comes unlinked. Use it after copying a project, so the copy does not share ids with the original. Parts of one multi-part component keep sharing one id.", edits: true,
+    example: json!({}),
+    run: |s, _| {
+        let mut by_designator: std::collections::BTreeMap<String, (String, String)> = Default::default();
+        let mut count = 0;
+        let ids: Vec<cf_model::Id> = (0..s.project.sheets.iter().map(|sh| sh.items.len()).sum::<usize>()).map(|_| s.project.new_id()).collect();
+        let mut next = ids.into_iter();
+        for sh in &mut s.project.sheets {
+            for it in &mut sh.items {
+                let sch::Kind::Component(c) = &mut it.kind else { continue };
+                let new = match by_designator.get(&c.designator) {
+                    Some((_, n)) if !c.designator.ends_with('?') => n.clone(),
+                    _ => unique_letters(next.next().map_or(0, |i| i.0)),
+                };
+                by_designator.entry(c.designator.clone()).or_insert((c.unique_id.clone(), new.clone()));
+                c.unique_id = new;
+                count += 1;
+            }
+        }
+        for b in &mut s.project.boards {
+            for c in &mut b.components {
+                let hit = by_designator.values().find(|(old, _)| !old.is_empty() && *old == c.unique_id).map(|(_, n)| n.clone()).or_else(|| by_designator.get(&c.designator).map(|(_, n)| n.clone()));
+                if let Some(n) = hit { c.unique_id = n }
+            }
+        }
+        Ok(json!({"reset": count}))
+    });
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use serde_json::json;
+
+    fn two_resistors() -> Session {
+        let mut s = Session::default();
+        s.run("project.new", json!({"name": "T"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Alpha"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 1, "part": "CAP-0603", "at": ["1000mil", "1000mil"], "designator": "C1"})).unwrap();
+        s
+    }
+
+    #[test]
+    fn find_component_selects_and_says_where() {
+        let mut s = two_resistors();
+        let r = s.run("sch.tools.find_component", json!({"query": "c*"})).unwrap();
+        assert_eq!(r["count"], 1, "{r}");
+        assert_eq!(r["matches"][0]["designator"], "C1");
+        assert_eq!(r["focus"]["sheet"], 1);
+        assert_eq!(s.selection.len(), 1);
+        assert_eq!(s.run("sch.tools.find_component", json!({"query": "res-0603", "select": false})).unwrap()["count"], 1);
+        assert_eq!(s.run("sch.tools.find_component", json!({"query": "zzz"})).unwrap()["count"], 0);
+        assert!(s.run("sch.tools.find_component", json!({"query": " "})).is_err());
+    }
+
+    #[test]
+    fn sheets_get_numbers() {
+        let mut s = two_resistors();
+        let r = s.run("sch.tools.annotation.number_schematic_sheets", json!({"order": "name"})).unwrap();
+        assert_eq!(r["total"], 2);
+        fn n(s: &Session, i: usize, k: &str) -> String { cf_model::param(&s.project.sheets[i].params, k).unwrap().to_string() }
+        assert_eq!((n(&s, 1, "SheetNumber"), n(&s, 0, "SheetNumber"), n(&s, 0, "SheetTotal")), ("1".into(), "2".into(), "2".into()));
+        s.run("sch.tools.annotation.number_schematic_sheets", json!({"start": 5})).unwrap();
+        assert_eq!(n(&s, 0, "SheetNumber"), "5");
+        assert_eq!(n(&s, 1, "SheetTotal"), "6");
+        assert!(s.run("sch.tools.annotation.number_schematic_sheets", json!({"order": "x"})).is_err());
+    }
+
+    #[test]
+    fn footprint_table_set_and_rule_check() {
+        let mut s = two_resistors();
+        let t = s.run("sch.tools.footprint_manager", json!({})).unwrap();
+        assert_eq!(t["count"], 2);
+        assert_eq!(t["missing"], 0);
+        let fp = t["rows"][0]["footprint"].as_str().unwrap().to_string();
+        assert!(!fp.is_empty());
+        // The footprint of RES-0805 goes on R1.
+        let wide = s.library.get("RES-0805").unwrap().footprint.name.clone();
+        s.run("sch.tools.footprint_manager.set", json!({"designators": ["R1"], "footprint": wide})).unwrap();
+        let t = s.run("sch.tools.footprint_manager", json!({})).unwrap();
+        let r1 = t["rows"].as_array().unwrap().iter().find(|r| r["designator"] == "R1").unwrap();
+        assert_eq!(r1["footprint"], wide.as_str());
+        assert!(s.run("sch.tools.footprint_manager.set", json!({"designators": ["R1"], "footprint": "NOPE-9"})).is_err());
+        assert!(s.run("sch.tools.footprint_manager.set", json!({"designators": ["R99"], "footprint": wide})).is_err());
+        // Rule check: clear one footprint and the MPN of C1.
+        for it in &mut s.project.sheets[1].items {
+            if let cf_model::sch::Kind::Component(c) = &mut it.kind {
+                c.footprints.clear();
+                c.params.retain(|p| !p.name.eq_ignore_ascii_case("MPN"));
+            }
+        }
+        let r = s.run("sch.tools.component_rule_check", json!({})).unwrap();
+        let rules: Vec<String> = r["findings"].as_array().unwrap().iter().filter(|f| f["designator"] == "C1").map(|f| f["rule"].as_str().unwrap().to_string()).collect();
+        assert!(rules.contains(&"missing_footprint".to_string()), "{r}");
+        assert!(rules.contains(&"unverified".to_string()), "starter parts are unverified: {r}");
+        assert_eq!(r["ok"], false);
+    }
+
+    #[test]
+    fn swap_parts_keeps_the_place_and_checks_the_pins() {
+        let mut s = two_resistors();
+        s.run("sch.tools.swap_parts", json!({"designators": ["R1"], "part": "RES-0805"})).unwrap();
+        let c = s.project.sch_components().map(|(_, c)| c).find(|c| c.designator == "R1").unwrap();
+        assert_eq!(c.lib_ref, "RES-0805");
+        assert_eq!(c.footprints[0], s.library.get("RES-0805").unwrap().footprint.name);
+        let err = s.run("sch.tools.swap_parts", json!({"designators": ["R1"], "part": "SOIC-8"})).unwrap_err().to_string();
+        assert!(err.contains("same pin numbers"), "{err}");
+        assert!(s.run("sch.tools.swap_parts", json!({"designators": ["R1"], "part": "NOPE"})).is_err());
+        assert!(s.run("sch.tools.swap_parts", json!({"designators": ["R9"], "part": "RES-0805"})).is_err());
+    }
+
+    #[test]
+    fn reset_unique_ids_keeps_the_board_linked() {
+        let mut s = two_resistors();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        let before: Vec<String> = s.project.sch_components().map(|(_, c)| c.unique_id.clone()).collect();
+        s.run("sch.tools.reset_unique_identifiers", json!({})).unwrap();
+        let after: Vec<(String, String)> = s.project.sch_components().map(|(_, c)| (c.designator.clone(), c.unique_id.clone())).collect();
+        assert!(after.iter().all(|(_, u)| u.len() == 8 && u.chars().all(|c| c.is_ascii_uppercase())), "{after:?}");
+        assert!(after.iter().zip(&before).all(|((_, a), b)| a != b));
+        assert_ne!(after[0].1, after[1].1);
+        for (d, u) in &after {
+            let bc = s.project.boards[0].components.iter().find(|c| c.designator == *d).unwrap();
+            assert_eq!(&bc.unique_id, u, "{d} stays linked");
+        }
+    }
+}

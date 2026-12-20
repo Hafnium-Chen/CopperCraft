@@ -198,7 +198,7 @@ fn io_shape(io: PortIo) -> &'static str {
         PortIo::Output => "output",
         PortIo::Input => "input",
         PortIo::Bidirectional => "bidirectional",
-        PortIo::Unspecified => "passive",
+        PortIo::Unspecified | PortIo::OffSheet => "passive",
     }
 }
 

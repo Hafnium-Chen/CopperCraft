@@ -299,7 +299,7 @@ pub fn netlist(project: &Project) -> Netlist {
                     let n = uf.add();
                     item_nodes.push((si, item.id, n));
                     names.push((n, Strength::Port, p.name.clone(), si));
-                    if !hier {
+                    if !hier || p.io == cf_model::sch::PortIo::OffSheet {
                         let g = group(&mut uf, &mut global, (Strength::Port, p.name.clone()));
                         uf.join(n, g);
                     }
@@ -664,6 +664,32 @@ mod tests {
         assert_eq!(n.net_of("R2", "1"), Some("SIG"));
         assert_ne!(n.net_of("R1", "1"), Some("SIG"));
         assert!(n.warnings.is_empty(), "{:?}", n.warnings);
+    }
+
+    #[test]
+    fn off_sheet_connectors_join_by_name_even_when_hierarchical() {
+        let mut p = two_sheets();
+        // Two unrelated sheets under a hierarchical project: plain ports stay apart, off sheet connectors join.
+        let mut a = named("A");
+        place(&mut a, "RES-0603", "R5", (1000.0, 1000.0), 0.0);
+        wire(&mut a, &[(800.0, 1000.0), (600.0, 1000.0)]);
+        port(&mut a, "FAR", (600.0, 1000.0));
+        let mut b = named("B");
+        place(&mut b, "RES-0603", "R6", (1000.0, 1000.0), 0.0);
+        wire(&mut b, &[(800.0, 1000.0), (600.0, 1000.0)]);
+        port(&mut b, "FAR", (600.0, 1000.0));
+        p.sheets.push(a);
+        p.sheets.push(b);
+        let n = netlist(&p);
+        assert_ne!(n.net_of("R5", "1"), n.net_of("R6", "1"), "plain ports in a hierarchy stay apart");
+        for sh in p.sheets.iter_mut().skip(2) {
+            for it in &mut sh.items {
+                if let Kind::Port(x) = &mut it.kind { x.io = sch::PortIo::OffSheet }
+            }
+        }
+        let n = netlist(&p);
+        assert_eq!(n.net_of("R5", "1"), n.net_of("R6", "1"));
+        assert!(n.net_of("R5", "1").is_some());
     }
 
     #[test]
