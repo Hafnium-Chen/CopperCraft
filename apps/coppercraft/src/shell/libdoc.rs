@@ -165,7 +165,7 @@ impl Shell {
                 self.messages.push("Set Reference moves a footprint's origin: open the footprint first (right-click a component > Edit Footprint, or File > New > Library > PCB Library)".into());
                 return true;
             }
-            if command == "pcb.place.pad_array" {
+            if command == "pcb.place.pad_array" && self.board_index().is_none() {
                 self.messages.push("Pad Array places a row of pads in a footprint: open one first (right-click a component > Edit Footprint, or File > New > Library > PCB Library)".into());
                 return true;
             }

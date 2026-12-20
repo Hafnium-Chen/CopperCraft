@@ -50,6 +50,7 @@ mod dimtool;
 mod trackedit;
 mod selmore;
 mod aligndlg;
+mod pad_array;
 mod panelize;
 mod outputs;
 mod cross;
@@ -230,6 +231,7 @@ pub struct Shell {
     dimtool: dimtool::DimTool,
     /// Align... and Position Component Text dialogs (shell/aligndlg.rs).
     align: aligndlg::AlignDlg,
+    pad_array: pad_array::PadArray,
     /// Place > Embedded Board Array/Panelize (shell/panelize.rs).
     panel_dlg: panelize::PanelDlg,
     /// The interactive route in progress.
@@ -303,6 +305,7 @@ impl Shell {
             panel_dlg: Default::default(),
             live: None,
             rec: Default::default(),
+            pad_array: Default::default(),
             cmp: Default::default(),
             fm: Default::default(),
             home: home::State::new(home::at_start(open.is_some())),
@@ -1044,6 +1047,7 @@ impl eframe::App for Shell {
     }
 }
 
+        self.pad_array_window(&ctx);
 /// The line under the name on the Home page.
 pub(crate) fn home_version_line() -> String {
     format!("Schematic capture and PCB design  ·  Version {}", crate::version())

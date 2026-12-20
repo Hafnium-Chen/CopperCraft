@@ -140,6 +140,7 @@ mod board_edit;
 mod vcs;
 
 /// The box the selection fills (each object's extent, as Align uses), for View > Selected Objects;
+pub mod pad_array;
 /// None when nothing is selected.
 pub fn selection_extent(s: &Session) -> Option<cf_model::geom::Rect> {
     s.selection.iter().filter_map(|&sel| edit2::extent(s, sel)).reduce(|a, b| a.union(b))
@@ -232,6 +233,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(step::all());
 
 // ---- project
+    v.extend(pad_array::all());
 
 cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the current one is closed without saving).", edits: false,
     example: json!({"name": "Demo"}),

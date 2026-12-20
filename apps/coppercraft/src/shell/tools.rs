@@ -50,6 +50,8 @@ pub enum Tool {
     Array { clip: Value, center: Option<Point> },
     /// Via stitching's area: the first corner once clicked (shell/stitching.rs).
     StitchArea { first: Option<Point> },
+    /// Place > Pad Array on a board: the click puts the array down (shell/pad_array.rs).
+    PadArray,
     /// Place > Dimension: the points clicked so far (shell/dimtool.rs).
     Dimension { points: Vec<Point> },
     /// Pads, arcs, origin, Select Net, Unroute and Edit Board Shape (shell/board_edit.rs).
@@ -196,6 +198,7 @@ impl Tool {
             Tool::Reference { .. } => "Copy Reference",
             Tool::Array { .. } => "Paste Array",
             Tool::StitchArea { .. } => "Stitching Area",
+            Tool::PadArray => "Pad Array",
             Tool::Dimension { .. } => "Dimension",
             Tool::Track { op, .. } => op.name(),
             Tool::Lasso { .. } => "Lasso Select",
@@ -219,7 +222,7 @@ impl Shell {
         if self.edit_tool(command) {
             return true;
         }
-        if self.tool_key(command) || self.board_tool(command) || self.pair_tool(command) || self.tune_tool(command) || self.area_tool(command) || self.stitch_command(command) || self.dim_tool(command) || self.align_command(command) || self.panelize_command(command) || self.outputs_command(command) || self.track_command(command) || self.selmore_command(command) {
+        if self.tool_key(command) || self.board_tool(command) || self.pair_tool(command) || self.tune_tool(command) || self.area_tool(command) || self.stitch_command(command) || self.pad_array_command(command) || self.dim_tool(command) || self.align_command(command) || self.panelize_command(command) || self.outputs_command(command) || self.track_command(command) || self.selmore_command(command) {
             return true;
         }
         let (sheet, board) = (self.sheet_index().is_some(), self.board_index().is_some());
@@ -357,14 +360,14 @@ impl Shell {
         }
         // A right click is Esc in every tool but the select tool (where it is the context menu),
         // and the array and stitching tools, which go back to their dialogs.
-        if click == Click::Right && (self.tool != Tool::Select || self.opts.carry != 0) && !matches!(self.tool, Tool::Array { .. } | Tool::StitchArea { first: None }) {
+        if click == Click::Right && (self.tool != Tool::Select || self.opts.carry != 0) && !matches!(self.tool, Tool::Array { .. } | Tool::StitchArea { first: None } | Tool::PadArray) {
             self.cancel();
             return;
         }
         if self.edit_tool_click(raw, self.tool_point(raw, tol), click, tol) {
             return;
         }
-        if self.plan_click(raw, self.tool_point(raw, tol), click) || self.board_tool_click(self.tool_point(raw, tol), click) || self.pair_tool_click(self.tool_point(raw, tol), click, tol) || self.tune_click(self.tool_point(raw, tol), click, tol) || self.area_tool_click(self.tool_point(raw, tol), click) || self.bpaste_click(self.tool_point(raw, tol), click) || self.stitch_click(self.tool_point(raw, tol), click) || self.dim_click(self.tool_point(raw, tol), click) || self.track_click(raw, self.tool_point(raw, tol), click, tol) || self.lasso_click(raw, click) {
+        if self.plan_click(raw, self.tool_point(raw, tol), click) || self.board_tool_click(self.tool_point(raw, tol), click) || self.pair_tool_click(self.tool_point(raw, tol), click, tol) || self.tune_click(self.tool_point(raw, tol), click, tol) || self.area_tool_click(self.tool_point(raw, tol), click) || self.bpaste_click(self.tool_point(raw, tol), click) || self.stitch_click(self.tool_point(raw, tol), click) || self.pad_array_click(self.tool_point(raw, tol), click) || self.dim_click(self.tool_point(raw, tol), click) || self.track_click(raw, self.tool_point(raw, tol), click, tol) || self.lasso_click(raw, click) {
             return;
         }
         if click != Click::Left {
@@ -380,7 +383,7 @@ impl Shell {
         let (sheet, board) = (self.sheet_index().unwrap_or(0), self.board_index().unwrap_or(0));
         match self.tool.clone() {
             Tool::Edit(_) => {}
-            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::Dimension { .. } | Tool::Track { .. } | Tool::Lasso { .. } | Tool::Tune(_) | Tool::Plan(_) => {}
+            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::PadArray | Tool::Dimension { .. } | Tool::Track { .. } | Tool::Lasso { .. } | Tool::Tune(_) | Tool::Plan(_) => {}
             Tool::Select => {
                 let hit = self.pick_at(raw, tol);
                 if hit.is_none() {
@@ -709,6 +712,9 @@ impl Shell {
                 self.stitch_draw(p, xf, at);
             }
             Tool::Dimension { .. } => {
+            Tool::PadArray => {
+                self.pad_array_draw(p, xf, at);
+            }
                 self.dim_draw(p, xf, at);
             }
             Tool::Track { .. } => self.track_draw(p, xf, at),
