@@ -155,13 +155,17 @@ mod tests {
 mod coverage {
     use super::Ui;
 
+    /// Keys that act on what is being placed or dragged and have no menu item in Altium either
+    /// (L flips the part's side while it is on the cursor).
+    const KEY_ONLY: &[&str] = &["pcb.layer.flip"];
+
     /// Every shortcut in the Altium keymap reaches something in the menus or the Active Bar.
     #[test]
     fn every_keymap_command_is_in_the_ui() {
         let ui = Ui::load();
         let cmds = ui.commands();
         let map = cf_keymap::Keymap::from_toml(super::super::keys::ALTIUM).unwrap();
-        let missing: Vec<_> = map.bindings.iter().map(|b| b.command.as_str()).filter(|c| !matches!(*c, "app.cancel" | "place.backspace" | "place.enter") && !cmds.contains(c)).collect();
+        let missing: Vec<_> = map.bindings.iter().map(|b| b.command.as_str()).filter(|c| !matches!(*c, "app.cancel" | "place.backspace" | "place.enter") && !KEY_ONLY.contains(c) && !cmds.contains(c)).collect();
         assert!(missing.is_empty(), "keymap commands with no menu or tool: {missing:?}");
     }
 
@@ -170,7 +174,7 @@ mod coverage {
     fn every_built_command_is_in_the_ui() {
         let ui = Ui::load();
         let cmds = ui.commands();
-        let stale: Vec<_> = super::super::soon::BUILT.iter().filter(|c| **c != "app.cancel" && !cmds.contains(c)).collect();
+        let stale: Vec<_> = super::super::soon::BUILT.iter().filter(|c| **c != "app.cancel" && !KEY_ONLY.contains(*c) && !cmds.contains(c)).collect();
         assert!(stale.is_empty(), "BUILT ids not in the UI data: {stale:?}");
     }
 
