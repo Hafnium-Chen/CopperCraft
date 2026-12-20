@@ -1,5 +1,5 @@
 //! Reading KiCad libraries: a `.kicad_sym` file and `.pretty` footprint folders become
-//! `.ccpart` parts. Parts are paired through each symbol's Footprint property, come out
+//! `.cclib` library parts. Parts are paired through each symbol's Footprint property, come out
 //! unverified, and say where they came from.
 
 use crate::sexpr::{self, Node};
@@ -263,6 +263,16 @@ fn convert_symbol(name: &str, defs: &HashMap<&str, Def>, lib: &str) -> Result<(I
         if let Some(own) = units.get(&u) {
             s.pins.extend(own.pins.iter().cloned());
             s.shapes.extend(own.shapes.iter().cloned());
+        }
+        // A unit with pins and no drawing (the power unit of an op-amp or gate) gets a box round its pins.
+        if s.shapes.is_empty() && !s.pins.is_empty() {
+            let (x0, x1) = (s.pins.iter().map(|p| p.at.x).min().unwrap_or(0), s.pins.iter().map(|p| p.at.x).max().unwrap_or(0));
+            let (y0, y1) = (s.pins.iter().map(|p| p.at.y).min().unwrap_or(0), s.pins.iter().map(|p| p.at.y).max().unwrap_or(0));
+            // Pins end on the box edge; a box with no extent along one axis is widened to 200 mil.
+            let pad = 2_540_000;
+            let (x0, x1) = if x1 - x0 < pad { (x0 - pad, x1 + pad) } else { (x0, x1) };
+            let (y0, y1) = if y1 - y0 < pad { (y0 - pad, y1 + pad) } else { (y0, y1) };
+            s.shapes.push(Shape::Rect { a: Point { x: x0, y: y1 }, b: Point { x: x1, y: y0 }, width: 254_000, filled: false });
         }
         built.push(s);
     }

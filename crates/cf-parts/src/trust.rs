@@ -119,5 +119,22 @@ pub fn annotate(mut p: Part) -> Part {
     if !p.id.starts_with("IND-") {
         p.checked_against = format!("KiCad 10 stock footprint library (pad positions and sizes), footprint {}", p.footprint.name);
     }
+    // The manufacturer's recommended land pattern, where one has been read: kept with the part
+    // and compared with the footprint. A footprint more than 0.05 mm from it is not claimed to match.
+    if let Some(land) = crate::datasheet::lands().into_iter().find(|l| l.part_id == p.id) {
+        let d = crate::datasheet::compare(&p.footprint, &land);
+        let r = |x: f64| (x * 1000.0).round() / 1000.0;
+        p.footprint_source = Some(serde_json::json!({
+            "kind": "datasheet_land_pattern", "document": land.datasheet, "revision": land.rev, "dims": land.dims,
+            "max_pad_centre_delta_mm": r(d.centre), "max_pad_size_delta_mm": r(d.size),
+            "footprint_matches_within_0.05mm": d.within(0.05),
+        }));
+        if p.datasheet.is_empty() {
+            p.datasheet = land.datasheet.into();
+        }
+        if d.within(0.05) {
+            p.checked_against = format!("{} and the {} recommended land pattern ({}), pad positions and sizes within 0.05 mm", p.checked_against, land.manufacturer, land.rev);
+        }
+    }
     p
 }

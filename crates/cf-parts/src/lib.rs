@@ -22,6 +22,7 @@ pub mod packages;
 pub mod devices;
 pub mod extra;
 pub mod trust;
+pub mod datasheet;
 
 pub const FORMAT: &str = "ccpart 1";
 
