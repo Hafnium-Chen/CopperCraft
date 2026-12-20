@@ -45,6 +45,7 @@ mod board_edit;
 mod board_props;
 mod boardpaste;
 mod stitching;
+mod boxsel;
 mod dimtool;
 mod trackedit;
 mod selmore;

@@ -5,7 +5,7 @@
 
 use super::{Shell, panel_fields, soon};
 use crate::view;
-use cf_model::geom::{Coord, Point, Rect};
+use cf_model::geom::{Coord, Point};
 use cf_model::pcb;
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU32, Ordering::Relaxed};
@@ -53,22 +53,6 @@ pub fn pick(b: &pcb::Board, q: Point, tol: Coord, f: u16) -> Option<u64> {
         c.components.clear();
     }
     view::pick_board(&c, q, tol)
-}
-
-/// The items and components wholly inside `r` that the filter `f` lets through (box selection).
-pub fn inside(b: &pcb::Board, r: Rect, f: u16) -> Vec<u64> {
-    let within = |bb: Rect| !bb.is_empty() && r.contains(bb.min) && r.contains(bb.max);
-    let items = b.items.iter().filter(|i| on(f, object_of(&i.kind))).map(|i| i.id.0).filter(|id| view::board_item_box(b, *id).is_some_and(within));
-    let parts = b.components.iter().filter(|_| on(f, 0)).filter(|c| within(view::footprint_box(c))).map(|c| c.id.0);
-    items.chain(parts).collect()
-}
-
-/// The box being dragged out on the board, from `a` to the cursor `b`.
-pub fn draw_box(p: &egui::Painter, xf: &view::Xf, a: Point, b: Point) {
-    let r = egui::Rect::from_two_pos(xf.p(a), xf.p(b));
-    let blue = egui::Color32::from_rgb(0x00, 0xB4, 0xFF);
-    p.rect_filled(r, 0.0, blue.gamma_multiply(0.12));
-    p.rect_stroke(r, 0.0, egui::Stroke::new(1.0, blue), egui::StrokeKind::Inside);
 }
 
 /// Snap Options and Snapping Distance.
@@ -221,14 +205,6 @@ impl Shell {
             None if arg == "nogrids" => GRIDS.store(false, Relaxed),
             _ => self.messages.push(format!("bp: unknown dev hook {arg}")),
         }
-    }
-
-    /// Box selection: what lies wholly inside the box and passes the Selection Filter.
-    pub(super) fn bp_box_select(&mut self, a: Point, b: Point) {
-        let Some(board) = self.board_index() else { return };
-        let Some(bd) = self.session.project.boards.get(board) else { return };
-        let items: Vec<cf_engine::Sel> = inside(bd, Rect::new(a, b), filter()).into_iter().map(|id| cf_engine::Sel::Board { board, id }).collect();
-        let _ = self.session.run("edit.select", json!({"items": items}));
     }
 
     /// The board's own Properties fields: a PCB with nothing selected and the Select tool.
@@ -388,15 +364,11 @@ mod tests {
     }
 
     #[test]
-    fn the_filter_gates_clicks_and_boxes() {
+    fn the_filter_gates_clicks() {
         let b = board();
         let vias = 1 << 6;
         assert_eq!(pick(&b, pt(1_000_000, 2_000_000), 10_000, ALL), Some(1));
         assert_eq!(pick(&b, pt(1_000_000, 2_000_000), 10_000, ALL & !vias), None);
-        let r = Rect::new(pt(-10_000_000, -10_000_000), pt(10_000_000, 10_000_000));
-        assert_eq!(inside(&b, r, ALL), vec![1, 2]);
-        assert_eq!(inside(&b, r, vias), vec![1]);
-        assert_eq!(inside(&b, Rect::new(pt(0, 0), pt(6_000_000, 6_000_000)), ALL), vec![1], "the track is only partly inside");
     }
 
     #[test]

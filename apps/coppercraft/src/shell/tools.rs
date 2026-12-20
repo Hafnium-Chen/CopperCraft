@@ -79,6 +79,10 @@ pub struct Opts {
     pub corner: u8,
     /// The part being placed goes on the bottom side (L) / is mirrored in x, y (X, Y).
     pub bottom: bool,
+    /// Space while routing: the other leg of each corner comes first.
+    pub route_flip: bool,
+    /// Routing arc radius (comma and period); None is four track widths.
+    pub arc_radius: Option<cf_model::geom::Coord>,
     pub mirror: (bool, bool),
     pub corner_radius: String,
     pub pour_net: Option<String>,
@@ -107,12 +111,14 @@ pub struct Opts {
     /// Shift is held over the canvas.
     pub shift: bool,
     /// Where a box selection on the board started (a drag that began on nothing).
-    pub boxsel: Option<Point>,
+    pub boxsel: Option<super::boxsel::BoxSel>,
+    /// Ctrl (Cmd on a Mac) held, set each frame: a box toggles what it takes.
+    pub ctrl: bool,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), last_part: None, width_set: false, corner: 0, bottom: false, mirror: (false, false), corner_radius: "1mm".into(), pour_net: Some("GND".into()), text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, focus: false, search_focus: false, paused: false, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None }
+        Self { power_net: "GND".into(), label: "NET1".into(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), last_part: None, width_set: false, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, focus: false, search_focus: false, paused: false, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None, ctrl: false }
     }
 }
 
@@ -455,6 +461,7 @@ impl Shell {
                 self.tool_click(raw, Click::Double, tol);
             } else if resp.clicked() {
                 self.tool_click(raw, if ctrl && self.tool == Tool::Select { Click::Ctrl } else { Click::Left }, tol);
+            self.opts.ctrl = ctrl || self.dev.ctrl;
             } else if resp.secondary_clicked() {
                 self.tool_click(raw, Click::Right, tol);
             }
@@ -483,14 +490,14 @@ impl Shell {
         if let (Some(_), Some(now)) = (self.drag, raw) {
             self.drag_preview(now);
         }
-        self.draw_selection(p, &xf);
-        if let (Some(a), Some(b)) = (self.opts.boxsel, raw) {
-            super::board_props::draw_box(p, &xf, a, b);
+        if let Some(cur) = raw.filter(|_| self.opts.boxsel.is_some()) {
+            self.box_frame(p, &xf, cur);
         }
         self.edit_overlay(p, &xf);
         self.via_pick_popup(&resp.ctx, p, &xf);
         if let (Some(raw), Tool::Route { .. }) = (raw, &self.tool) {
             self.live_move(self.tool_point(raw, tol));
+        self.draw_selection(p, &xf);
         }
         if let Some(raw) = raw {
             self.draw_tool(p, &xf, self.tool_point(raw, tol));
@@ -547,9 +554,14 @@ impl Shell {
             return;
         }
         self.opts.drag_refused = None;
-        let hit = self.pick_at(start, tol);
-        if hit.is_none() && self.board_index().is_some() {
-            self.opts.boxsel = Some(start);
+        let mut hit = self.pick_at(start, tol);
+        // Inside a pour, away from its edge, is open canvas for a box (as for a click on empty space).
+        if let Some(Sel::Board { board, id }) = hit && self.session.project.boards.get(board).is_some_and(|b| super::boxsel::pour_inside(b, id, start, tol)) {
+            hit = None;
+        }
+        if hit.is_none() {
+            self.box_begin(start);
+            return;
         }
         if hit.is_none_or(|h| !self.session.selection.contains(&h)) {
             let _ = self.session.run("edit.select", json!({"items": hit.into_iter().collect::<Vec<_>>()}));
@@ -581,8 +593,8 @@ impl Shell {
     /// Release: one undoable drag that keeps wires and tracks connected.
     pub(super) fn drag_end(&mut self, end: Point) {
         let good = self.drag_view.take().map(|v| v.0);
-        if let Some(start) = self.opts.boxsel.take() {
-            self.bp_box_select(start, end);
+        if let Some(b) = self.opts.boxsel.take() {
+            self.box_end(b, end);
             return;
         }
         let Some(start) = self.drag.take() else { return };
@@ -626,11 +638,7 @@ impl Shell {
         let (sheet, board) = (self.sheet_index(), self.board_index());
         let project = self.drag_view.as_ref().map_or(&self.session.project, |v| &v.1);
         let stroke = Stroke::new(1.5, Color32::from_rgb(0x00, 0xB4, 0xFF));
-        for sel in &self.session.selection {
-            let r = match *sel {
-                Sel::Sheet { sheet: s, id } if Some(s) == sheet => project.sheets.get(s).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).map(view::sheet_item_box),
-                Sel::Board { board: b, id } if Some(b) == board => project.boards.get(b).and_then(|bd| view::board_item_box(bd, id)),
-                _ => None,
+        for sel in self.box_live().unwrap_or(&self.session.selection) {
             let min_r = (2.0 / xf.zoom * view::NM_PER_MIL) as Coord;
             let rings = match *sel {
                 Sel::Sheet { sheet: s, id } if Some(s) == sheet => project.sheets.get(s).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).and_then(|i| view::sheet_item_outline(i, min_r)),
@@ -660,6 +668,10 @@ impl Shell {
 
     /// The live preview of the item under construction, at the snapped cursor.
     fn draw_tool(&self, p: &egui::Painter, xf: &view::Xf, at: Point) {
+            let r = match *sel {
+                Sel::Sheet { sheet: s, id } if Some(s) == sheet => project.sheets.get(s).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).map(view::sheet_item_box),
+                Sel::Board { board: b, id } if Some(b) == board => project.boards.get(b).and_then(|bd| view::board_item_box(bd, id)),
+                _ => None,
         let c = xf.p(at);
         let navy = Color32::from_rgb(0x00, 0x00, 0x80);
         let cross = |col: Color32| {
