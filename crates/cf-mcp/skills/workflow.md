@@ -350,9 +350,10 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     `ipc2581`. It refuses a board with no outline or one whose outline is not a closed loop.
     STEP: `export.step {"board": 0}` writes the assembled board as one STEP file (AP214, mm, Z up, bottom face at z = 0): the
     laminate with its holes and slots plus a coloured solid per fitted component, named by designator, for
-    checking fit in a mechanical CAD tool. Bodies match the 3D view (built from the footprint), so a part's own 3D
-    model is not exported yet. Optional `path` (a .step file or folder) and `variant`; default
-    `Project Outputs/<project>-3D.step`. Output jobs have it as kind `step`, under Documentation.
+    checking fit in a mechanical CAD tool. A part with a STEP model (embedded in the project, or a KiCad stock model
+    for a standard chip footprint) is placed from it, as a mesh of planar faces; other parts are built from the
+    footprint, and `warnings` counts them. Files with models run to megabytes. Optional `path` (a .step file or folder) and `variant`; default
+    `Project Outputs/<project>-3D.step`. Output jobs have it as kind `step`, in the Export group.
     One output at a time (the app's File > Fabrication Outputs, Assembly Outputs and Export buttons), each with the
     Output Job's own generator and an optional `dir` (relative to the project; default `Project Outputs`), returning
     `files`: `export.nc_drill {"board": 0}` (Excellon drill files), `export.pick_and_place {"board": 0, "units": "mm"}`
