@@ -436,3 +436,33 @@ mod tests {
         assert_ne!(k.press_text("L", Context::Pcb, false).as_deref(), Some("pcb.layer.flip"));
     }
 }
+
+    #[test]
+    fn j_is_the_jump_chord() {
+        let mut k = Keys::altium();
+        assert_eq!(k.press_text("J", Context::Pcb, false), None);
+        assert_eq!(k.press_text("C", Context::Pcb, false).as_deref(), Some("edit.jump.jump_to_component"));
+        assert_eq!(k.press_text("J", Context::Schematic, false), None);
+        assert_eq!(k.press_text("N", Context::Schematic, false).as_deref(), Some("edit.jump.jump_to_net"));
+    }
+
+    /// Every chord in the Altium keymap runs something: a built command (soon::BUILT), an engine
+    /// command, or one of the keyboard-only ids the key handler itself takes. The only exceptions are
+    /// shortcuts of features not built yet; they show a Soon badge and are listed here on purpose,
+    /// so a typo in the keymap (or a feature that gets built) shows up as a failure.
+    #[test]
+    fn every_chord_resolves_to_a_registered_command() {
+        const NOT_BUILT_YET: &[&str] = &[
+            "edit.select.board", "help.altium_help", "help.shortcut_keys", "pcb.route.interactive_multi_routing", "sch.tools.net_color_override",
+            "view.2d_layout_mode", "view.3d_layout_mode", "view.board_planning_mode", "view.view_configuration", "window.tile",
+        ];
+        let engine: std::collections::HashSet<&str> = cf_engine::commands::all().iter().map(|c| c.id).collect();
+        let map = Keymap::from_toml(ALTIUM).unwrap();
+        let known = |c: &str| matches!(c, "app.cancel" | "place.backspace" | "place.enter") || super::soon::is_built(c) || engine.contains(c);
+        let mut bad: Vec<String> = map.bindings.iter().filter(|b| !known(&b.command) && !NOT_BUILT_YET.contains(&b.command.as_str())).map(|b| format!("{} -> {}", b.keys.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(","), b.command)).collect();
+        bad.sort();
+        bad.dedup();
+        assert!(bad.is_empty(), "chords whose command is neither built nor an engine command ({}):\n{}", bad.len(), bad.join("\n"));
+        let stale: Vec<_> = NOT_BUILT_YET.iter().filter(|c| known(c)).collect();
+        assert!(stale.is_empty(), "built now, remove from NOT_BUILT_YET: {stale:?}");
+    }

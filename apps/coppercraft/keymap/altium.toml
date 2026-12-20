@@ -330,6 +330,41 @@ keys = "Ctrl+Home"
 command = "edit.jump.jump_to_origin"
 
 [[bind]]
+keys = "J,C"
+command = "edit.jump.jump_to_component"
+context = "pcb"
+
+[[bind]]
+keys = "J,N"
+command = "edit.jump.jump_to_net"
+context = "pcb"
+
+[[bind]]
+keys = "J,L"
+command = "edit.jump.jump_to_location"
+context = "pcb"
+
+[[bind]]
+keys = "J,L"
+command = "edit.jump.jump_to_location"
+context = "schematic"
+
+[[bind]]
+keys = "J,N"
+command = "edit.jump.jump_to_net"
+context = "schematic"
+
+[[bind]]
+keys = "J,P"
+command = "edit.jump.jump_to_previous_position"
+context = "pcb"
+
+[[bind]]
+keys = "J,X"
+command = "edit.jump.jump_to_next_position"
+context = "pcb"
+
+[[bind]]
 keys = "Home"
 command = "view.pan"
 
