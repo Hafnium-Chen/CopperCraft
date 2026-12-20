@@ -89,6 +89,8 @@ pub(in crate::shell) struct PeState {
     pub wizard: Option<Wizard>,
     /// The pasted pin table of Symbol From Pins, while its window is open.
     pub pin_table: Option<String>,
+    /// Draw the datasheet land pattern over the footprint (part.compare_land_pattern).
+    pub land: bool,
 }
 
 /// The Footprint Wizard's form: a package kind and its datasheet numbers as typed.
@@ -146,6 +148,7 @@ impl Default for PeState {
             cells: Default::default(),
             wizard: None,
             pin_table: None,
+            land: false,
         }
     }
 }
@@ -251,6 +254,20 @@ impl Shell {
     pub(in crate::shell) fn pe_command(&mut self, command: &str) -> bool {
         if let Some(id) = command.strip_prefix("part.edit:") {
             self.pe_open(json!({"part": id}));
+            return true;
+        }
+        // Datasheet land pattern review: `part.compare_land_pattern` (the open part) or `:ID`.
+        if command == "part.compare_land_pattern" || command.starts_with("part.compare_land_pattern:") {
+            let Some(id) = command.split_once(':').map(|x| x.1.to_string()).or_else(|| self.pe_active().map(|a| a.0.id)) else { return false };
+            if let Some(v) = self.engine("part.compare_land_pattern", json!({"part": id})) {
+                let id = v["part"].as_str().unwrap_or(&id).to_string();
+                self.pe_show(&id, DocKind::Pcb);
+                self.pn.pe.land = true;
+                self.messages.push(format!("{id} against {} ({}); worst difference {} mm, ours minus the datasheet's", v["document"].as_str().unwrap_or(""), v["revision"].as_str().unwrap_or(""), v["worst_delta_mm"]));
+                for l in v["table"].as_str().unwrap_or("").lines() {
+                    self.messages.push(l.to_string());
+                }
+            }
             return true;
         }
         let Some((part, symbol)) = self.pe_active() else { return false };
@@ -498,6 +515,16 @@ impl Shell {
             let layers = [pcb::Layer::TopSolder, pcb::Layer::TopPaste, pcb::Layer::Mechanical(13), pcb::Layer::KeepOut, pcb::Layer::Copper(0), pcb::Layer::MultiLayer, pcb::Layer::TopOverlay, pcb::Layer::COURTYARD];
             let looks: Vec<view::LayerLook> = layers.iter().map(|l| view::LayerLook { layer: *l, color: view::layer_color(*l, 2), visible: !matches!(l, pcb::Layer::TopSolder | pcb::Layer::TopPaste) }).collect();
             view::board(&p, &xf, &b, &looks, pcb::Layer::Copper(0), None);
+            // The datasheet's recommended pads as outlines over ours, to see the difference.
+            if self.pn.pe.land {
+                let ds = Color32::from_rgb(0xFF, 0xB0, 0x20);
+                for q in cf_parts::datasheet::recorded_pads(&part) {
+                    let nm = |v: f64| (v * 1e6) as Coord;
+                    let r = egui::Rect::from_two_pos(xf.p(pt(nm(q.x - q.w / 2.0), nm(q.y - q.h / 2.0))), xf.p(pt(nm(q.x + q.w / 2.0), nm(q.y + q.h / 2.0))));
+                    p.rect_stroke(r, 0.0, Stroke::new(1.5, ds), egui::StrokeKind::Middle);
+                    p.text(r.center_top() - vec2(0.0, 2.0), Align2::CENTER_BOTTOM, format!("DS {}", q.name), FontId::proportional(11.0), ds);
+                }
+            }
             for i in &part.footprint.items {
                 let on = match (&sel, &i.kind) {
                     (Some(PeSel::Pad(n)), pcb::Kind::Pad(q)) => q.name == *n,
@@ -712,6 +739,12 @@ impl Shell {
                     }
                     if !symbol && ui.button("Fit Courtyard").on_hover_text("A courtyard 0.25 mm around the pads and silk (part.courtyard.fit)").clicked() {
                         chosen = Some("part.courtyard.fit");
+                    }
+                    if !symbol && !cf_parts::datasheet::recorded_pads(part).is_empty() {
+                        let on = self.pn.pe.land;
+                        if ui.selectable_label(on, "Datasheet").on_hover_text("Outline the manufacturer's recommended land pattern over the pads and list the differences in Messages (part.compare_land_pattern)").clicked() {
+                            if on { self.pn.pe.land = false } else { chosen = Some("part.compare_land_pattern") }
+                        }
                     }
                     if ui.button("Save").on_hover_text("Write the part into its .cclib library; placing the part then uses this version (Ctrl+S)").clicked() {
                         chosen = Some("part.save");

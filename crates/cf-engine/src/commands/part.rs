@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 pub fn all() -> Vec<&'static Command> {
     vec![
         &PART_NEW, &PART_OPEN, &PART_CLOSE, &PART_GET, &PART_SET, &PART_SAVE, &PART_PIN_ADD, &PART_PIN_SET, &PART_PIN_REMOVE, &PART_SHAPE_ADD, &PART_SHAPE_REMOVE,
-        &PART_PAD_ADD, &PART_PAD_ARRAY, &PART_PAD_SET, &PART_PAD_REMOVE, &PART_GRAPHIC_ADD, &PART_ITEM_REMOVE, &PART_COURTYARD_FIT, &PART_FOOTPRINT_GENERATE, &PART_SYMBOL_FROM_PINS,
+        &PART_PAD_ADD, &PART_PAD_ARRAY, &PART_PAD_SET, &PART_PAD_REMOVE, &PART_GRAPHIC_ADD, &PART_ITEM_REMOVE, &PART_COURTYARD_FIT, &PART_FOOTPRINT_GENERATE, &PART_SYMBOL_FROM_PINS, &PART_COMPARE_LAND_PATTERN,
     ]
 }
 
@@ -705,3 +705,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+cmd!(PART_COMPARE_LAND_PATTERN, "part.compare_land_pattern", "Compare Land Pattern", "Check a part's pads against the manufacturer's recommended land pattern recorded with it: opens the part in the footprint editor (a built-in opens as an editable copy), which draws the datasheet pads as outlines over ours, and returns a table of each pad's difference in position and size in mm (ours minus the datasheet's). A person can then judge the footprint against the datasheet page named in `document`. Edit the pads and run it again to see the table change. Nothing is marked verified.", edits: true,
+    example: json!({"part": "LM358DR"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String }
+        let a: A = params("part.compare_land_pattern", v)?;
+        let id = match s.editing.iter().find(|p| p.id.eq_ignore_ascii_case(&a.part)) {
+            Some(p) => p.id.clone(),
+            None => (PART_OPEN.run)(s, json!({"part": a.part}))?["part"].as_str().unwrap_or_default().to_string(),
+        };
+        let part = open_part(s, &id)?;
+        let land = cf_parts::datasheet::recorded_pads(part);
+        if land.is_empty() {
+            return Err(Error::Refused(format!("`{id}` has no datasheet land pattern recorded (only parts read from a datasheet by the library work have one); draw the pads from the datasheet's land pattern page instead")));
+        }
+        let src = part.footprint_source.clone().unwrap_or_default();
+        let rows = cf_parts::datasheet::rows(&part.footprint, &land);
+        let r = |x: f64| (x * 1000.0).round() / 1000.0;
+        let worst = rows.iter().map(|x| x.worst()).fold(0.0, f64::max);
+        let table: Vec<Value> = rows.iter().map(|x| json!({"pad": x.pad, "dx": r(x.dx), "dy": r(x.dy), "dw": r(x.dw), "dh": r(x.dh), "missing": x.missing})).collect();
+        let lines: Vec<String> = rows.iter().map(|x| if x.missing { format!("pad {}: missing from our footprint", x.pad) } else { format!("pad {}: dx {:+.3}  dy {:+.3}  dw {:+.3}  dh {:+.3}", x.pad, x.dx, x.dy, x.dw, x.dh) }).collect();
+        Ok(json!({"part": id, "document": src["document"], "revision": src["revision"], "datasheet_dims": src["dims"], "pads": table, "worst_delta_mm": r(worst),
+            "within_0.05mm": rows.iter().all(|x| !x.missing && x.worst() <= 0.05 + 1e-9), "table": lines.join("\n")}))
+    });

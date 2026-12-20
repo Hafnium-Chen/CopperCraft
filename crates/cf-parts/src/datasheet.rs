@@ -70,7 +70,7 @@ pub fn lands() -> Vec<Land> {
         // TI D0008A: 8X 1.55 x 0.6, pitch 1.27, 5.4 between pad centre lines.
         Land { part_id: "LM358DR", mpn: "LM358DR", manufacturer: "Texas Instruments", datasheet: "https://www.ti.com/lit/ds/symlink/lm358.pdf", rev: "SLOS068AB (October 2024), D0008A Example Board Layout", dims: "8X 1.55 x 0.6, 6X 1.27 pitch, 5.4 centre to centre", pads: dual(4, 1.27, 2.7, 1.55, 0.6) },
         Land { part_id: "USBLC6-2SC6", mpn: "USBLC6-2SC6", manufacturer: "STMicroelectronics", datasheet: "https://www.st.com/resource/en/datasheet/usblc6-2.pdf", rev: "DS4260 Rev 7 (December 2021), figure 19 Footprint recommendations, page 13", dims: "pads 0.60 x 1.20, pitch 0.95, rows 2.30 apart, 3.50 overall", pads: sot23_6 },
-        Land { part_id: "XTAL-HC49-SMD", mpn: "ABLS-8.000MHZ-B4-T", manufacturer: "Abracon", datasheet: "https://abracon.com/Resonators/ABLS.pdf", rev: "Abracon drawing 450669 revision AD (7 Sept 2022), Recommended land pattern, page 3", dims: "pads 5.6 x 2.1, 9.5 centre to centre", pads: vec![p("1", -4.75, 0.0, 5.6, 2.1), p("2", 4.75, 0.0, 5.6, 2.1)] },
+        Land { part_id: "XTAL-HC49-SMD", mpn: "ABLS-8.000MHZ-B4-T", manufacturer: "Abracon", datasheet: "https://abracon.com/Resonators/ABLS.pdf", rev: "Abracon drawing 450669 revision AD (7 Sept 2022), Recommended land pattern, page 3", dims: "pads 5.6 x 2.1, 9.5 centre to centre (HC49/US 11.4 x 4.7 body, the same body as KiCad Crystal_SMD_HC49-SD)", pads: vec![p("1", -4.75, 0.0, 5.6, 2.1), p("2", 4.75, 0.0, 5.6, 2.1)] },
     ]
 }
 
@@ -108,6 +108,53 @@ pub fn compare(fp: &Footprint, land: &Land) -> Delta {
     d
 }
 
+/// One pad of a recorded datasheet pattern, as kept inside a part's `footprint_source`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LandPad {
+    pub name: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// The datasheet pads recorded with a part (`footprint_source.land_pads`), empty when none.
+pub fn recorded_pads(part: &crate::Part) -> Vec<LandPad> {
+    let Some(v) = part.footprint_source.as_ref().and_then(|v| v["land_pads"].as_array()) else { return vec![] };
+    v.iter().filter_map(|p| Some(LandPad { name: p["name"].as_str()?.into(), x: p["x"].as_f64()?, y: p["y"].as_f64()?, w: p["w"].as_f64()?, h: p["h"].as_f64()? })).collect()
+}
+
+/// One row of the comparison table: our pad against the datasheet's, millimetres (ours minus theirs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    pub pad: String,
+    pub dx: f64,
+    pub dy: f64,
+    pub dw: f64,
+    pub dh: f64,
+    /// The footprint has no pad with this name.
+    pub missing: bool,
+}
+
+impl Row {
+    pub fn worst(&self) -> f64 {
+        self.dx.abs().max(self.dy.abs()).max(self.dw.abs()).max(self.dh.abs())
+    }
+}
+
+/// Pad by pad differences between a footprint and recorded datasheet pads.
+pub fn rows(fp: &Footprint, land: &[LandPad]) -> Vec<Row> {
+    let mm = |v: i64| v as f64 / 1e6;
+    let pads: Vec<_> = fp.items.iter().filter_map(|i| if let cf_model::pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).collect();
+    land.iter().map(|want| match pads.iter().find(|p| p.name == want.name) {
+        None => Row { pad: want.name.clone(), dx: 0.0, dy: 0.0, dw: 0.0, dh: 0.0, missing: true },
+        Some(have) => {
+            let (w, h) = if (have.angle.rem_euclid(180.0) - 90.0).abs() < 1.0 { (mm(have.size.y), mm(have.size.x)) } else { (mm(have.size.x), mm(have.size.y)) };
+            Row { pad: want.name.clone(), dx: mm(have.at.x) - want.x, dy: mm(have.at.y) - want.y, dw: w - want.w, dh: h - want.h, missing: false }
+        }
+    }).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,6 +172,11 @@ mod tests {
             assert_eq!(part.checked_against.contains("recommended land pattern"), d.within(0.05), "{}", land.part_id);
             assert_eq!(part.trust(), crate::Trust::ReferenceChecked);
             assert!(part.datasheet.starts_with("https://"));
+            // The pads kept for the review overlay give the same worst delta.
+            let rows = rows(&part.footprint, &recorded_pads(part));
+            assert_eq!(rows.len(), land.pads.len());
+            let worst = rows.iter().map(|r| r.dx.abs().max(r.dy.abs())).fold(0.0, f64::max);
+            assert!((worst - d.centre).abs() < 1e-9, "{}", land.part_id);
         }
     }
 }

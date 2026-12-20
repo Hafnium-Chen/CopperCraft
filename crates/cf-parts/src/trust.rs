@@ -1,7 +1,7 @@
 //! Part trust: datasheet links, verification, the reference a footprint was checked against and
 //! the KiCad 3D model that matches it. Built-in parts are annotated here, in one place.
 
-use crate::{Part, Verification};
+use crate::Part;
 
 /// The environment variable KiCad 10 itself uses for its stock 3D models.
 pub const MODEL_DIR: &str = "${KICAD10_3DMODEL_DIR}";
@@ -145,6 +145,7 @@ pub fn annotate(mut p: Part) -> Part {
             "kind": "datasheet_land_pattern", "document": land.datasheet, "revision": land.rev, "dims": land.dims,
             "max_pad_centre_delta_mm": r(d.centre), "max_pad_size_delta_mm": r(d.size),
             "footprint_matches_within_0.05mm": d.within(0.05),
+            "land_pads": land.pads.iter().map(|q| serde_json::json!({"name": q.number, "x": q.x, "y": q.y, "w": q.w, "h": q.h})).collect::<Vec<_>>(),
         }));
         if p.datasheet.is_empty() {
             p.datasheet = land.datasheet.into();
