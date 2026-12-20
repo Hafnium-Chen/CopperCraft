@@ -844,6 +844,51 @@ mod tests {
         }
         assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.iter().take(30).cloned().collect::<Vec<_>>().join("\n"));
     }
+
+    /// IPC-7351B zero orientation (level A), the one KiCad's library uses and the JLCPCB CPL
+    /// offsets in cf-outjob's jlc.rs are measured against: pin 1 at the top of the left side for
+    /// dual and quad packages, numbered counter-clockwise; pad 1 on the left for chips; pin 1 or A1
+    /// top left for headers and BGAs. Y is up.
+    #[test]
+    fn pin_1_sits_where_ipc_7351b_zero_orientation_puts_it() {
+        let pads = |fp: &Footprint| fp.items.iter().filter_map(|i| match &i.kind { pcb::Kind::Pad(p) => Some((p.name.clone(), p.at.x, p.at.y)), _ => None }).collect::<Vec<_>>();
+        let usb2514b = json!({"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [3.6, 3.8]});
+        let son = json!({"pins": 8, "pitch": 0.65, "body_w": [2.9, 3.1], "body_l": [2.9, 3.1], "lead_len": [0.3, 0.5], "lead_w": [0.25, 0.35]});
+        let extra = [("qfn 36", generate("qfn", &usb2514b).unwrap().0), ("son 8", generate("son", &son).unwrap().0)];
+        let mut checked = std::collections::BTreeSet::new();
+        for (what, fp) in examples().into_iter().chain(extra.map(|(w, f)| (w.to_string(), f))) {
+            let kind = what.split(' ').next().unwrap().to_string();
+            let all = pads(&fp);
+            let at = |n: &str| all.iter().find(|p| p.0 == n).map(|p| (p.1, p.2)).unwrap_or_else(|| panic!("{what}: no pad {n}"));
+            let (left, top) = (all.iter().map(|p| p.1).min().unwrap(), all.iter().map(|p| p.2).max().unwrap());
+            match kind.as_str() {
+                "chip" => {
+                    let (p1, p2) = (at("1"), at("2"));
+                    assert!(p1.0 < 0 && p1.1 == 0 && p2.0 > 0, "{what}: pad 1 at {p1:?} is not on the left");
+                }
+                "header" | "bga" => {
+                    let p1 = at(if kind == "bga" { "A1" } else { "1" });
+                    assert_eq!(p1, (left, top), "{what}: pin 1 is not top left");
+                }
+                _ => {
+                    // Leads only: an exposed pad sits at the origin.
+                    let leads: Vec<_> = all.iter().filter(|p| p.1 != 0 || p.2 != 0).collect();
+                    let (p1, p2) = (at("1"), at("2"));
+                    assert!(p1.0 < 0 && p1.1 > 0 && p1.0 == left, "{what}: pin 1 at {p1:?} is not on the left side, above the middle");
+                    assert!(leads.iter().filter(|p| p.1 == p1.0).all(|p| p.2 <= p1.1), "{what}: pin 1 is not the top of the left side");
+                    assert!(p2.0 == p1.0 && p2.1 < p1.1, "{what}: pin 2 at {p2:?} is not below pin 1 (counter-clockwise)");
+                    if kind == "qfn" || kind == "qfp" {
+                        let last = leads.iter().filter_map(|p| p.0.parse::<usize>().ok()).max().unwrap();
+                        assert_eq!(at(&last.to_string()).1, top, "{what}: pin {last} is not on the top side (counter-clockwise)");
+                    }
+                }
+            }
+            checked.insert(kind);
+        }
+        for (kind, _, _) in KINDS {
+            assert!(checked.contains(*kind), "no orientation check for `{kind}`");
+        }
+    }
 }
 
 #[cfg(test)]

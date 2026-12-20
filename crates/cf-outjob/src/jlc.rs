@@ -12,6 +12,13 @@
 //! this library draws are included. A package with no rule is not turned; check the assembly
 //! preview in JLCPCB's order page, which shows every part's orientation, for anything custom.
 //!
+//! Footprints from cf-parts' IPC generator (`QFN-36-1EP_EP3.6x3.8mm_6x6mm_P0.5mm`, `QFP-32_...`,
+//! `MSOP-8_...`, `SON-8_...`) have names no measured rule matches, but the same zero orientation
+//! as the KiCad families that were measured (cf-parts' `pin_1_sits_where_ipc_7351b_zero_orientation_puts_it`
+//! proves pin 1 top left, counter-clockwise). Every measured family of that shape is 270 (SOIC,
+//! TSSOP, DFN, VSON, LQFP, TQFP, QFN-16 to 40, RP2040's QFN-56), so they take 270 too. BGA has
+//! no measured rule and is not turned.
+//!
 //! Bottom side: JLCPCB wants `offset - rotation + 180` there (JLCKicadTools applies
 //! `(-(r_kicad - offset) + 180)` to KiCad's bottom orientation, which is our rotation, Altium's).
 
@@ -28,6 +35,8 @@ pub fn rotation_offset(name: &str) -> f64 {
         let after = name[i + 4 + n.len()..].chars().next();
         before_ok && ["16", "20", "24", "28", "40"].contains(&n.as_str()) && after.is_none_or(|c| c == '-' || c == '_')
     });
+    // cf-parts' generator: `QFN-<n>-1EP_EP<w>x<h>mm_...` (KiCad puts `_EP` last) or no exposed pad.
+    let generated_qfn = has("QFN-") && (name.contains("-1EP_EP") || !name.contains("EP"));
     let deg = if has("TSOT-23") || has("SOT-223") || has("SOT-89") || has("SOT-353") || has("SOT-363") || has("SOT-143") || has("SC-74-6") {
         180
     } else if has("SOT-23") {
@@ -38,7 +47,7 @@ pub fn rotation_offset(name: &str) -> f64 {
         270
     } else if has("VSSOP-8_") {
         180
-    } else if ["LQFP-", "TQFP-", "SOP-", "SOIC-", "SSOP-", "TSSOP-", "HTSSOP-", "DFN-", "TSOP-6", "VSON-8_", "UDFN-10", "USON-10"].iter().any(|p| has(p)) || qfn {
+    } else if ["LQFP-", "TQFP-", "SOP-", "SOIC-", "SSOP-", "TSSOP-", "HTSSOP-", "DFN-", "TSOP-6", "VSON-8_", "UDFN-10", "USON-10", "QFP-", "MSOP-", "SON-"].iter().any(|p| has(p)) || qfn || generated_qfn {
         270
     } else if has("SO-14") {
         270
@@ -92,6 +101,10 @@ mod tests {
             ("SOIC-8_3.9mm_P1.27mm", 270.0), ("TSSOP-16_4.4mm_P0.65mm", 270.0), ("LQFP-48_7x7mm_P0.5mm", 270.0), ("TQFP-32_7x7mm_P0.8mm", 270.0),
             ("QFN-20-1EP_4x4mm_P0.5mm", 270.0), ("QFN-56-1EP_7x7mm_P0.4mm", 0.0), ("USB_C_Receptacle_HRO_TYPE-C-31-M-12", 180.0),
             ("JST_PH_S2B-PH-K_1x02_P2.00mm_Horizontal", 180.0), ("R_0603_1608Metric", 0.0), ("D_SOD-123", 0.0), ("CP_Elec_8x10", 180.0), ("CP_Elec_8x10.5", 180.0), ("CP_Elec_5x5.4", 0.0),
+            // cf-parts' IPC generator names.
+            ("QFN-36-1EP_EP3.6x3.8mm_6x6mm_P0.5mm", 270.0), ("QFN-16-1EP_EP1.7x1.7mm_3x3mm_P0.5mm", 270.0), ("QFP-32_7x7mm_P0.8mm", 270.0),
+            ("MSOP-8_3x3mm_P0.65mm", 270.0), ("SON-8_3x3mm_P0.65mm", 270.0), ("DFN-8-1EP_EP0.9x1.6mm_2x2mm_P0.5mm", 270.0), ("SOIC-8_3.9x4.9mm_P1.27mm", 270.0),
+            ("TSSOP-14_4.4x5mm_P0.65mm", 270.0), ("SOT-23-3_P0.95mm", 270.0), ("SOT-223-3_TabPin4", 180.0), ("Chip_0603_1608Metric", 0.0), ("BGA-64_8x8_7x7mm_P0.8mm", 0.0),
         ] {
             assert_eq!(rotation_offset(name), deg, "{name}");
         }
