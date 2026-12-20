@@ -36,6 +36,7 @@ File
     Import Wizard...                            app.import.import_wizard
     KiCad Project...                            app.import.kicad_project
     KiCad Library...                            app.import.kicad_library
+    KiCad Library Folders...                    app.import.kicad_folders
     Eagle Project...                            app.import.eagle_project
     OrCAD Project...                            app.import.orcad_project
     PADS Project...                             app.import.pads_project
