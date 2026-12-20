@@ -60,7 +60,7 @@ impl PeTool {
         }
     }
     const SYMBOL: [PeTool; 6] = [PeTool::Select, PeTool::Pin, PeTool::Line, PeTool::Rect, PeTool::Arc, PeTool::Text];
-    const FOOTPRINT: [PeTool; 5] = [PeTool::Select, PeTool::Pad, PeTool::ThPad, PeTool::Silk, PeTool::Courtyard];
+    const FOOTPRINT: [PeTool; 6] = [PeTool::Select, PeTool::Pad, PeTool::ThPad, PeTool::Silk, PeTool::Courtyard, PeTool::Arc];
 }
 
 /// What is selected in the part editor.
@@ -286,6 +286,9 @@ impl Shell {
 
     /// Commands while a part document is active: its tools, Esc, Delete, Space and Save.
     pub(in crate::shell) fn pe_command(&mut self, command: &str) -> bool {
+        if self.lib_command(command) {
+            return true;
+        }
         if let Some(id) = command.strip_prefix("part.edit:") {
             self.pe_open(json!({"part": id}));
             return true;
@@ -430,6 +433,9 @@ impl Shell {
 
     /// A click on a part canvas at `raw` (document nm). False when no part document is active.
     pub(in crate::shell) fn pe_click(&mut self, raw: Point, left: bool, tol: Coord) -> bool {
+        if self.lib_click(raw, left) {
+            return true;
+        }
         let Some((part, symbol)) = self.pe_active() else { return false };
         if !left {
             // Right click ends the shape being drawn, then the tool.
@@ -481,8 +487,12 @@ impl Shell {
                     let ang = |q: Point| ((q.y - c.y) as f64).atan2((q.x - c.x) as f64).to_degrees().rem_euclid(360.0).round();
                     if r > 0 {
                         let end = if s == e { ang(s) + 360.0 } else { ang(e) };
-                        let p = self.pe_unit(&part, json!({"shape": "arc", "centre": [mils(c.x), mils(c.y)], "radius": mils(r), "start": ang(s), "end": end}));
-                        self.pe_run("part.shape.add", p);
+                        if !symbol {
+                            self.pe_run("part.graphic.add", json!({"shape": "arc", "centre": [mms(c.x), mms(c.y)], "radius": mms(r), "start": ang(s), "end": end, "layer": "silk"}));
+                        } else {
+                            let p = self.pe_unit(&part, json!({"shape": "arc", "centre": [mils(c.x), mils(c.y)], "radius": mils(r), "start": ang(s), "end": end}));
+                            self.pe_run("part.shape.add", p);
+                        }
                     }
                 }
             }
@@ -651,6 +661,7 @@ impl Shell {
         } else {
             self.pe_wizard(ui.ctx(), rect);
         }
+        self.lib_overlay(ui, rect, &part, symbol);
         true
     }
 
@@ -1050,7 +1061,12 @@ impl Shell {
                 self.pe_command("part.close");
             }
         });
+        if !symbol {
+            self.lib_fp_info(ui, part);
+        }
         ui.add_space(8.0);
+        // Tab while placing puts the keyboard in the tool's first field.
+        let focus = self.lib_take_focus();
         let st = &mut self.pn.pe;
         ui.strong(format!("Tool: {}", st.tool.name()));
         egui::Grid::new("pe_tool").num_columns(2).show(ui, |ui| match st.tool {
@@ -1069,7 +1085,10 @@ impl Shell {
             PeTool::Pad | PeTool::ThPad => {
                 for (label, v) in [("Width (mm)", &mut st.pad_w), ("Height (mm)", &mut st.pad_h)] {
                     ui.label(label);
-                    ui.add(egui::TextEdit::singleline(v).desired_width(80.0));
+                    let r = ui.add(egui::TextEdit::singleline(v).desired_width(80.0));
+                    if focus && label.starts_with("Width") {
+                        r.request_focus();
+                    }
                     ui.end_row();
                 }
                 if st.tool == PeTool::ThPad {

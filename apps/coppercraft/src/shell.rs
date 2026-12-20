@@ -57,6 +57,7 @@ mod tools;
 mod summary;
 mod outjob_doc;
 mod gerber_doc;
+mod libdoc;
 mod viewcmds;
 mod view3d;
 mod netdlg;

@@ -114,7 +114,7 @@ impl Shell {
         if self.pn.lib_pick.as_ref().is_none_or(|id| !found.iter().any(|p| &p.id == id)) {
             self.pn.lib_pick = found.first().map(|p| p.id.clone());
         }
-        let (mut place, mut dragging) = (None, None);
+        let (mut place, mut dragging, mut edit_fp) = (None, None, None);
         let list_h = (ui.available_height() - 330.0).max(140.0);
         egui::ScrollArea::vertical().id_salt("lib_list").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
             for part in &found {
@@ -126,7 +126,9 @@ impl Shell {
                         let (dot, resp) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
                         ui.painter().circle_filled(dot.center(), 4.0, colour);
                         resp.on_hover_text(format!("{badge}: {why}"));
-                        ui.weak(&part.footprint.name);
+                        if ui.add(egui::Label::new(RichText::new(&part.footprint.name).weak()).sense(Sense::click())).on_hover_text("Double-click to edit this footprint").double_clicked() {
+                            edit_fp = Some(part.id.clone());
+                        }
                         let src = self.session.part_source(&part.id);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(src).small().weak()));
                         r
@@ -153,7 +155,9 @@ impl Shell {
             let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("part_drag")));
             p.text(at + vec2(12.0, 12.0), egui::Align2::LEFT_TOP, format!("Place {id}"), egui::FontId::proportional(12.0), ui.visuals().strong_text_color());
         }
-        if let Some(id) = place {
+        if let Some(id) = edit_fp {
+            self.lib_edit_footprint(&id);
+        } else if let Some(id) = place {
             self.pn_place(id);
         }
         if self.pn.sup_job.is_some() || self.pn.sup_result.is_some() {
@@ -261,11 +265,15 @@ impl Shell {
         ui.add_space(4.0);
         let w = ui.available_width();
         let size = vec2(((w - 8.0) / 2.0).max(60.0), 120.0);
+        let mut open = None;
         ui.horizontal(|ui| {
             for symbol in [true, false] {
                 ui.vertical(|ui| {
                     ui.weak(if symbol { "Symbol" } else { "Footprint" });
-                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+                    if r.on_hover_text(if symbol { "Double-click to edit the symbol" } else { "Double-click to edit the footprint" }).double_clicked() {
+                        open = Some(symbol);
+                    }
                     let p = ui.painter_at(rect);
                     let pl = Placement::default();
                     if symbol {
@@ -278,6 +286,11 @@ impl Shell {
                 });
             }
         });
+        match open {
+            Some(true) => self.pe_open(serde_json::json!({"part": part.id})),
+            Some(false) => self.lib_edit_footprint(&part.id),
+            None => {}
+        }
     }
 
     /// Start placing `id`; a passive opens Properties with its Value ready to type (Tab does too).

@@ -10,7 +10,7 @@ pub(super) use library::PartDrag;
 mod objects;
 mod params;
 mod partedit;
-pub(super) use partedit::PART_DOC;
+pub(super) use partedit::{PART_DOC, PeTool};
 mod project;
 mod supplier;
 mod tables;
@@ -113,7 +113,7 @@ pub struct State {
     /// The part being placed and the value it is placed with.
     place_value: (String, String),
     /// The symbol and footprint editor.
-    pe: partedit::PeState,
+    pub(in crate::shell) pe: partedit::PeState,
     /// PCB Filter: the query and what the last Apply found (or why it failed).
     query: String,
     query_out: Option<Result<serde_json::Value, String>>,

@@ -463,6 +463,7 @@ impl Shell {
             }
         }
         // The net under the cursor, for the status bar.
+        self.lib_board_menu(resp, raw, tol);
         self.hover_net = raw.and_then(|q| {
             let b = self.session.project.boards.get(self.board_index()?)?;
             Some(view::copper_at(b, q, tol)?.and_then(|n| b.net_name(n)).unwrap_or("No Net").to_string())

@@ -480,6 +480,21 @@ command = "edit.origin.set"
 context = "pcb"
 
 [[bind]]
+keys = "E,F,1"
+command = "edit.set_reference.pin1"
+context = "pcb"
+
+[[bind]]
+keys = "E,F,C"
+command = "edit.set_reference.center"
+context = "pcb"
+
+[[bind]]
+keys = "E,F,L"
+command = "edit.set_reference.location"
+context = "pcb"
+
+[[bind]]
 keys = "D,O"
 command = "pcb.design.board_options"
 context = "pcb"

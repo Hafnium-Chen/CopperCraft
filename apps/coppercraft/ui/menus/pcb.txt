@@ -157,6 +157,10 @@ Edit
   Origin
     Set                                         edit.origin.set
     Reset                                       edit.origin.reset
+  Set Reference
+    Pin 1                                       edit.set_reference.pin1
+    Center                                      edit.set_reference.center
+    Location                                    edit.set_reference.location
   Slice Tracks                                  edit.slice_tracks
   Change                                        edit.change
   Snap Selection To Grid                        edit.snap_selection_to_grid
@@ -291,6 +295,7 @@ Place
     Arc (Any Angle)                             pcb.place.arc.arc_any_angle
     Full Circle                                 pcb.place.arc.full_circle
   Pad                                           pcb.place.pad
+  Pad Array...                                  pcb.place.pad_array
   Hole                                          pcb.place.hole
   Via                                           pcb.place.via
   Interactive Routing                           pcb.place.interactive_routing
@@ -437,6 +442,8 @@ Tools
   Convert Via Style                             pcb.tools.convert_via_style
   Update From PCB Libraries...                  pcb.tools.update_from_pcb_libraries
   Update Footprint From Library                 pcb.tools.update_footprint_from_library
+  Edit Footprint                                pcb.edit_footprint
+  Footprint Wizard...                           part.wizard
   Component Footprint Mismatch                  pcb.tools.component_footprint_mismatch
   Place Hidden Origin                           pcb.tools.place_hidden_origin
   Select Net By Layer                           pcb.tools.select_net_by_layer

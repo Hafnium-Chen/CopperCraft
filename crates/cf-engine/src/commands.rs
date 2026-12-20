@@ -99,6 +99,7 @@ mod netreports;
 mod variants;
 mod paste;
 pub mod part;
+pub mod part_fp;
 mod side;
 mod place;
 mod pour;
@@ -179,6 +180,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(netreports::all());
     v.extend(variants::all());
     v.extend(part::all());
+    v.extend(part_fp::all());
     v.extend(side::all());
     v.extend(rules::all());
     v.extend(pcb_route::all());

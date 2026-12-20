@@ -107,7 +107,9 @@ fn fp_layer(l: &str) -> Result<pcb::Layer> {
         "assembly" | "mechanical13" | "mech13" => pcb::Layer::Mechanical(13),
         "top" | "toplayer" | "copper" => pcb::Layer::Copper(0),
         "keepout" => pcb::Layer::KeepOut,
-        l => return Err(Error::Refused(format!("`{l}` is not a footprint layer (use silk, courtyard, assembly, top or keepout)"))),
+        "bottomoverlay" | "bottomsilk" => pcb::Layer::BottomOverlay,
+        l if let Some(n) = l.strip_prefix("mechanical").or_else(|| l.strip_prefix("mech")).and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=32).contains(n)) => pcb::Layer::Mechanical(n),
+        l => return Err(Error::Refused(format!("`{l}` is not a footprint layer (use silk, courtyard, assembly, mechanical1 to mechanical32, top or keepout)"))),
     })
 }
 
@@ -274,7 +276,7 @@ cmd!(PART_SET, "part.set", "Component Properties", "Change an open part's fields
         Ok(summary(p))
     });
 
-cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib library: the file it was opened from, `path` if given, or the project's own library (<project>.cclib). The library then holds the saved version, so the next sch.place.part uses it. Edited parts are saved Unverified.", edits: false,
+cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib library: the file it was opened from, `path` if given, or the project's own library (<project>.cclib). The library then holds the saved version, so the next sch.place.part uses it. Edited parts are saved Unverified. Other parts in that library naming the same footprint share it, so they take the saved footprint too and turn Unverified (`shared_updated`; part.footprint.users lists them first, and renaming the footprint with part.set keeps the change to this part). Components already placed keep their copy until pcb.tools.update_footprint_from_library.", edits: false,
     example: json!({"part": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -295,13 +297,24 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
         if path.extension().is_none_or(|e| e != cf_parts::cclib::EXT) {
             return Err(Error::Refused(format!("`path` is a library file ending in .cclib, not {}", path.display())));
         }
-        cf_parts::cclib::merge_into(&path, [part.clone()]).map_err(|e| Error::Refused(format!("cannot write {}: {e}", path.display())))?;
+        // Parts in the file that name the same footprint share it: they take this copy too.
+        let shared: Vec<Part> = super::part_fp::sharing(&path, &part.id, &part.footprint.name).into_iter().filter(|q| q.footprint != part.footprint).map(|mut q| {
+            q.footprint = part.footprint.clone();
+            q.verified = None;
+            q.checked_against.clear();
+            q
+        }).collect();
+        cf_parts::cclib::merge_into(&path, std::iter::once(part.clone()).chain(shared.iter().cloned())).map_err(|e| Error::Refused(format!("cannot write {}: {e}", path.display())))?;
         let pinned = s.pinned.get(&part.id).filter(|(_, f)| *f == path).map(|(n, _)| n.clone());
         if pinned.is_some() {
             // Edited in place in a pinned library's checkout: reload it, and commit there to review the change.
             s.load_project_parts();
         } else {
             s.add_project_part(part.clone());
+            let listed: Vec<_> = shared.iter().filter(|q| s.project_parts.contains(&q.id)).cloned().collect();
+            for q in listed {
+                s.add_project_part(q);
+            }
         }
         s.part_files.insert(part.id.clone(), path.clone());
         let mut out = summary(&part);
@@ -309,6 +322,9 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
         if let Some(lib) = pinned {
             out["library"] = json!(lib);
             out["review"] = json!(format!("git -C {} diff, then commit and push to share the change", path.parent().map(|d| d.display().to_string()).unwrap_or_default()));
+        }
+        if !shared.is_empty() {
+            out["shared_updated"] = json!(shared.iter().map(|q| &q.id).collect::<Vec<_>>());
         }
         if !missing.is_empty() {
             out["warning"] = json!(format!("pins without a pad of the same name: {} (add pads, or the board will have nothing to route them to)", missing.join(", ")));
@@ -623,7 +639,7 @@ cmd!(PART_PAD_REMOVE, "part.pad.remove", "Delete Pad", "Remove a pad, by name, f
         Ok(json!({"pads": pads(&p.footprint).count()}))
     });
 
-cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on an open part's footprint: `shape` line (a to b), rect (four lines, corners a and b) or arc (`centre`, `radius`, `start`, `end`), on `layer` silk (default), courtyard, assembly or keepout. Width defaults to 0.15 mm on silk and 0.05 mm on the courtyard. Returns the new item `ids`.", edits: true,
+cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on an open part's footprint: `shape` line (a to b), rect (four lines, corners a and b) or arc (`centre`, `radius`, `start`, `end`), on `layer` silk (default), bottom silk, courtyard, assembly, mechanical1 to mechanical32 or keepout. Width defaults to 0.15 mm on silk and 0.05 mm on the courtyard. Returns the new item `ids`.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "shape": "line", "a": ["-0.3mm", "0.7mm"], "b": ["0.3mm", "0.7mm"], "layer": "silk"}),
     run: |s, v| {
         #[derive(Deserialize)]

@@ -1,0 +1,438 @@
+//! Library editing around the part editor's document tabs (panels/partedit.rs), shared by its
+//! symbol and footprint sides: opening a part at the right tab, and what happens after a save.
+//! A part is the unit of a library (its symbol and footprint live in the project's .cclib), so a
+//! library "document" here is always a part open in `Session::editing`.
+//!
+//! The footprint side, as Altium's PCB library editor: File > New > Library > PCB Library, Edit
+//! Footprint on a board component or a footprint double-clicked in Components, the PCB chords in
+//! a footprint tab (P,P pad, P,L line, P,A arc, E,F,C / E,F,1 / E,F,L Set Reference), Tab while
+//! placing, the shared-footprint warning and Update From Library for placed copies after a save.
+
+use super::{DocKind, Fit, Shell, panels::PART_DOC, tools::Tool};
+use cf_engine::commands::part_fp;
+use cf_model::geom::{Coord, Point, pt};
+use egui::{Color32, RichText, Ui, vec2};
+use serde_json::json;
+use std::sync::Mutex;
+
+#[derive(Default)]
+struct State {
+    /// Set Reference > Location: the next click on the footprint becomes its origin.
+    origin_pick: bool,
+    /// After a save: the footprint and its placed copies (board, designator) to bring up to date.
+    prompt: Option<(String, Vec<(usize, String)>)>,
+    /// Parts sharing a footprint in its library, by (part, footprint, library file time).
+    shared: Option<((String, String, Option<std::time::SystemTime>), Vec<String>)>,
+    /// The board component the canvas menu opened on: (board, designator).
+    menu: Option<(usize, String)>,
+    /// Tab while placing: Properties puts the keyboard in its first field.
+    focus: bool,
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    f(STATE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(State::default))
+}
+
+fn mm(c: Coord) -> String {
+    format!("{}mm", (c as f64 / 1e3).round() / 1e3)
+}
+
+/// Set Reference's menu commands (E,F,1 / E,F,C / E,F,L).
+const SET_REFERENCE: [&str; 3] = ["edit.set_reference.pin1", "edit.set_reference.center", "edit.set_reference.location"];
+
+impl Shell {
+    /// Show the open part `id` at its symbol (Schematic) or footprint (Pcb) tab.
+    pub(super) fn lib_show(&mut self, id: &str, kind: DocKind) {
+        self.rebuild_docs();
+        let Some(i) = self.session.editing.iter().position(|p| p.id.eq_ignore_ascii_case(id)) else { return };
+        let Some(d) = self.docs.iter().position(|d| d.index == PART_DOC + i && d.kind == kind) else { return };
+        self.active = d;
+        self.home.active = false;
+        self.tool = Tool::Select;
+        self.pn.pe = Default::default();
+        self.docs[d].fit = Some(Fit::Objects);
+        state(|s| s.origin_pick = false);
+        self.show_panel("view.panel.properties");
+    }
+
+    /// Open library part `id` in the editor at its footprint (a built-in opens as an editable copy).
+    pub(super) fn lib_edit_footprint(&mut self, id: &str) {
+        if let Some(v) = self.engine("part.open", json!({"part": id}))
+            && let Some(open) = v["part"].as_str()
+        {
+            let open = open.to_string();
+            self.lib_show(&open, DocKind::Pcb);
+            if v["copy"] == true {
+                self.messages.push(format!("{id} is a built-in part, so its footprint opens as the copy {open}; Save puts it in the project's library"));
+            }
+        }
+    }
+
+    /// The library part behind a board component: the newest part with its footprint's name.
+    pub(super) fn lib_component_part(&self, board: usize, designator: &str) -> Option<String> {
+        let c = self.session.project.boards.get(board)?.components.iter().find(|c| c.designator == designator)?;
+        self.session.library.parts.iter().rev().find(|p| p.footprint.name.eq_ignore_ascii_case(&c.footprint.name)).map(|p| p.id.clone())
+    }
+
+    /// Edit Footprint on a board component (the canvas menu's, else the one selected).
+    fn lib_edit_component(&mut self) {
+        let picked = state(|s| s.menu.take()).or_else(|| {
+            self.session.selection.iter().find_map(|s| match *s {
+                cf_engine::Sel::Board { board, id } => self.session.project.boards.get(board)?.components.iter().find(|c| c.id.0 == id).map(|c| (board, c.designator.clone())),
+                _ => None,
+            })
+        });
+        let Some((board, d)) = picked else {
+            self.messages.push("Edit Footprint: select a component on the board first (or right-click it)".into());
+            return;
+        };
+        match self.lib_component_part(board, &d) {
+            Some(id) => self.lib_edit_footprint(&id),
+            None => {
+                let name = self.session.project.boards[board].components.iter().find(|c| c.designator == d).map(|c| c.footprint.name.clone()).unwrap_or_default();
+                self.messages.push(format!("{d}'s footprint {name} is in no library part (it came from an import); make a part for it with File > New > Library > PCB Library"));
+            }
+        }
+    }
+
+    /// Save the open part, then offer to bring its placed copies up to date.
+    fn lib_save(&mut self, id: &str) {
+        let Some(v) = self.engine("part.save", json!({"part": id})) else { return };
+        let fp = v["footprint"].as_str().unwrap_or_default().to_string();
+        if let Some(shared) = v["shared_updated"].as_array().filter(|a| !a.is_empty()) {
+            let ids: Vec<&str> = shared.iter().filter_map(|x| x.as_str()).collect();
+            self.messages.push(format!("Footprint {fp} is shared, so {} took the saved copy too; they are unverified until checked against their datasheets", ids.join(", ")));
+        }
+        let placed = part_fp::placed(&self.session, &fp);
+        if !placed.is_empty() {
+            self.messages.push(format!("{} placed with footprint {fp}: Update From Library brings them up to date", placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", ")));
+            state(|s| s.prompt = Some((fp, placed)));
+        }
+    }
+
+    /// Update From Library for the placed copies the last save offered.
+    fn lib_update_placed(&mut self) {
+        let Some((fp, placed)) = state(|s| s.prompt.take()) else { return };
+        let mut boards: Vec<usize> = placed.iter().map(|p| p.0).collect();
+        boards.dedup();
+        let mut done = vec![];
+        for b in boards {
+            let des: Vec<&str> = placed.iter().filter(|p| p.0 == b).map(|p| p.1.as_str()).collect();
+            if let Some(v) = self.engine("pcb.tools.update_footprint_from_library", json!({"board": b, "designators": des})) {
+                done.extend(v["updated"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)));
+            }
+        }
+        self.messages.push(if done.is_empty() { format!("Placed {fp} footprints were already up to date") } else { format!("Updated {} from the library; their pads keep their nets", done.join(", ")) });
+    }
+
+    /// The library editor's commands, run before the part editor's own (pe_command). True when handled.
+    pub(super) fn lib_command(&mut self, command: &str) -> bool {
+        match command {
+            // File > New > Library > PCB Library: a new part in the project's .cclib, shown at its
+            // footprint, named PCBComponent_1 (then _2...) as Altium names a new library footprint.
+            "app.new.library.pcb_library" | "project.add_new_to_project.pcb_library" => {
+                let taken = |id: &str| self.session.library.get(id).is_some() || self.session.editing.iter().any(|p| p.id.eq_ignore_ascii_case(id));
+                let id = (1..).map(|n| format!("PCBComponent_{n}")).find(|id| !taken(id)).expect("a free name");
+                if self.engine("part.new", json!({"id": id, "prefix": "U"})).is_some() {
+                    self.lib_show(&id, DocKind::Pcb);
+                    self.pe_command("part.tool.pad");
+                    self.messages.push(format!("New footprint {id}: place pads (P,P), overlay lines (P,L) and arcs (P,A), set the reference (E,F,C), then Save to the project library; its symbol is the other tab"));
+                }
+                return true;
+            }
+            "pcb.edit_footprint" => {
+                self.lib_edit_component();
+                return true;
+            }
+            "part.update_placed" => {
+                self.lib_update_placed();
+                return true;
+            }
+            "part.update_placed.skip" => {
+                state(|s| s.prompt = None);
+                return true;
+            }
+            c if c.starts_with("part.edit_footprint:") => {
+                self.lib_edit_footprint(&c["part.edit_footprint:".len()..]);
+                return true;
+            }
+            _ => {}
+        }
+        let Some((part, symbol)) = self.pe_active() else {
+            if SET_REFERENCE.contains(&command) {
+                self.messages.push("Set Reference moves a footprint's origin: open the footprint first (right-click a component > Edit Footprint, or File > New > Library > PCB Library)".into());
+                return true;
+            }
+            if command == "pcb.place.pad_array" {
+                self.messages.push("Pad Array places a row of pads in a footprint: open one first (right-click a component > Edit Footprint, or File > New > Library > PCB Library)".into());
+                return true;
+            }
+            if command == "part.wizard" {
+                self.messages.push("The Footprint Wizard works in a footprint tab: open one first (right-click a component > Edit Footprint, or File > New > Library > PCB Library)".into());
+                return true;
+            }
+            return false;
+        };
+        if command.starts_with("part.tool.") {
+            state(|s| s.origin_pick = false);
+            return false;
+        }
+        if matches!(command, "app.save" | "app.save_as" | "part.save") {
+            self.lib_save(&part.id);
+            return true;
+        }
+        if symbol {
+            return false;
+        }
+        match command {
+            // Altium's PCB chords in a footprint tab: P,P pad, P,L line, P,A arc.
+            "pcb.place.pad" => drop(self.pe_command("part.tool.pad")),
+            "pcb.place.line" => drop(self.pe_command("part.tool.silk")),
+            "pcb.place.arc" | "pcb.place.arc.arc_edge" | "pcb.place.arc.arc_any_angle" | "pcb.place.arc.full_circle" => drop(self.pe_command("part.tool.arc")),
+            "pcb.place.pad_array" => {
+                self.pe_command("part.tool.pad");
+                self.pe_command("part.tool.count:4");
+                self.pe_command("edit.properties.tool");
+                self.messages.push("Pad Array: set Pads per click and the pitch in Properties, then click where pad 1 goes".into());
+            }
+            "edit.set_reference.pin1" | "edit.set_reference.center" => {
+                let to = if command.ends_with("pin1") { "pin1" } else { "centre" };
+                if self.engine("part.footprint.origin", json!({"part": part.id, "to": to})).is_some() {
+                    self.docs[self.active].fit = Some(Fit::Objects);
+                }
+            }
+            "edit.set_reference.location" | "edit.origin.set" => {
+                self.pe_command("part.tool.select");
+                state(|s| s.origin_pick = true);
+                self.messages.push("Set Reference: click the point that becomes the footprint's origin".into());
+            }
+            "app.cancel" if state(|s| std::mem::take(&mut s.origin_pick)) => {}
+            "edit.properties.tool" => {
+                state(|s| s.focus = true);
+                self.show_panel("view.panel.properties");
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Tab in a part tab while a placing tool is in hand: pause it and give Properties the
+    /// keyboard for what is being placed, as Altium does. False when it is not ours.
+    pub(super) fn lib_tab(&mut self) -> bool {
+        if self.pe_active().is_none() || self.pn.pe.tool == super::panels::PeTool::Select {
+            return false;
+        }
+        self.opts.paused = true;
+        state(|s| s.focus = true);
+        self.show_panel("view.panel.properties");
+        true
+    }
+
+    /// Properties asks whether to put the keyboard in its first field (once, after Tab).
+    pub(super) fn lib_take_focus(&self) -> bool {
+        state(|s| std::mem::take(&mut s.focus))
+    }
+
+    /// A click on a part canvas, before the part editor's tools: Tab's pause ends, and Set
+    /// Reference takes its point. False to let the part editor have it.
+    pub(super) fn lib_click(&mut self, raw: Point, left: bool) -> bool {
+        if left && std::mem::take(&mut self.opts.paused) {
+            return true;
+        }
+        if !state(|s| s.origin_pick) {
+            return false;
+        }
+        state(|s| s.origin_pick = false);
+        let Some((part, false)) = self.pe_active() else { return true };
+        if left {
+            let at = pt((raw.x as f64 / 50_000.0).round() as Coord * 50_000, (raw.y as f64 / 50_000.0).round() as Coord * 50_000);
+            if self.engine("part.footprint.origin", json!({"part": part.id, "at": [mm(at.x), mm(at.y)]})).is_some() {
+                self.docs[self.active].fit = Some(Fit::Objects);
+            }
+        }
+        true
+    }
+
+    /// The other parts sharing `part`'s footprint in the library it saves to (cached by file time).
+    pub(super) fn lib_shared(&self, part: &cf_parts::Part) -> Vec<String> {
+        let Some(path) = part_fp::save_path(&self.session, &part.id) else { return vec![] };
+        let key = (part.id.clone(), part.footprint.name.clone(), std::fs::metadata(&path).and_then(|m| m.modified()).ok());
+        if let Some(v) = state(|s| s.shared.as_ref().filter(|(k, _)| *k == key).map(|(_, v)| v.clone())) {
+            return v;
+        }
+        let v: Vec<String> = part_fp::sharing(&path, &part.id, &part.footprint.name).into_iter().map(|p| p.id).collect();
+        state(|s| s.shared = Some((key, v.clone())));
+        v
+    }
+
+    /// Over a part canvas: in a footprint tab, the shared-footprint warning and Set Reference's
+    /// hint; in either, the Update From Library offer after a save.
+    pub(super) fn lib_overlay(&mut self, ui: &mut Ui, canvas: egui::Rect, part: &cf_parts::Part, symbol: bool) {
+        let shared = if symbol { vec![] } else { self.lib_shared(part) };
+        let pick = !symbol && state(|s| s.origin_pick);
+        if !shared.is_empty() || pick {
+            egui::Area::new(egui::Id::unique("lib_fp_note")).fixed_pos(canvas.left_bottom() + vec2(12.0, -40.0)).order(egui::Order::Foreground).fade_in(false).show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).inner_margin(6.0).show(ui, |ui| {
+                    if pick {
+                        ui.label("Set Reference: click the point that becomes the origin (Esc cancels)");
+                    }
+                    if !shared.is_empty() {
+                        ui.label(RichText::new(format!("Footprint {} is shared with {}: saving changes all of them (rename it in Properties to change this part only)", part.footprint.name, shared.join(", "))).color(Color32::from_rgb(0xE8, 0xA0, 0x30)));
+                    }
+                });
+            });
+        }
+        let Some((fp, placed)) = state(|s| s.prompt.clone()) else { return };
+        let mut choice = None;
+        egui::Window::new("Update From Library").collapsible(false).resizable(false).default_pos(canvas.center() - vec2(170.0, 60.0)).show(ui.ctx(), |ui| {
+            ui.label(format!("{} component{} on the board use{} footprint {fp}:", placed.len(), if placed.len() == 1 { "" } else { "s" }, if placed.len() == 1 { "s" } else { "" }));
+            ui.strong(placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", "));
+            ui.label("Bring them up to date with the saved footprint? Their pads keep their nets.");
+            ui.horizontal(|ui| {
+                if ui.button("Update").on_hover_text("pcb.tools.update_footprint_from_library").clicked() {
+                    choice = Some("part.update_placed");
+                }
+                if ui.button("Not Now").clicked() {
+                    choice = Some("part.update_placed.skip");
+                }
+            });
+        });
+        if let Some(c) = choice {
+            self.lib_command(c);
+        }
+    }
+
+    /// The footprint's place in the library for Properties: who shares it and where it is placed.
+    pub(super) fn lib_fp_info(&mut self, ui: &mut Ui, part: &cf_parts::Part) {
+        let shared = self.lib_shared(part);
+        let placed = part_fp::placed(&self.session, &part.footprint.name);
+        egui::Grid::new("lib_fp_info").num_columns(2).show(ui, |ui| {
+            ui.label("Shared with");
+            if shared.is_empty() {
+                ui.weak("no other part");
+            } else {
+                ui.label(RichText::new(shared.join(", ")).color(Color32::from_rgb(0xE8, 0xA0, 0x30))).on_hover_text("Parts in the same library naming this footprint: saving changes them too. Rename the footprint to change this part only.");
+            }
+            ui.end_row();
+            ui.label("Placed");
+            ui.label(if placed.is_empty() { "on no board".to_string() } else { placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", ") });
+            ui.end_row();
+        });
+        ui.horizontal(|ui| {
+            ui.label("Set Reference");
+            for (label, c) in [("Pin 1", SET_REFERENCE[0]), ("Center", SET_REFERENCE[1]), ("Location", SET_REFERENCE[2])] {
+                if ui.small_button(label).clicked() {
+                    self.lib_command(c);
+                }
+            }
+        });
+    }
+
+    /// Right-click on a board component with the select tool: Edit Footprint, as Altium's
+    /// component menu. Runs after the canvas has handled the click.
+    pub(super) fn lib_board_menu(&mut self, resp: &egui::Response, raw: Option<Point>, tol: Coord) {
+        if self.tool != Tool::Select || self.pe_active().is_some() {
+            return;
+        }
+        let Some(board) = self.board_index() else { return };
+        if resp.secondary_clicked() {
+            let hit = raw.and_then(|q| {
+                let b = self.session.project.boards.get(board)?;
+                b.components.iter().filter(|c| crate::view::footprint_box(c).inflate(tol).contains(q)).min_by_key(|c| {
+                    let r = crate::view::footprint_box(c);
+                    r.width().saturating_mul(r.height())
+                }).map(|c| c.designator.clone())
+            });
+            state(|s| s.menu = hit.map(|d| (board, d)));
+        }
+        let Some((_, d)) = state(|s| s.menu.clone()) else { return };
+        let mut chosen = None;
+        resp.context_menu(|ui| {
+            ui.label(RichText::new(&d).small().weak());
+            if ui.button("Edit Footprint").on_hover_text("Open its part at the footprint tab; Save, then Update From Library").clicked() {
+                chosen = Some("pcb.edit_footprint");
+                ui.close();
+            }
+        });
+        if let Some(c) = chosen {
+            self.lib_command(c);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shell() -> Shell {
+        Shell::new(&egui::Context::default(), None)
+    }
+
+    fn fp_tab(s: &Shell) -> bool {
+        s.pe_active().is_some_and(|(_, symbol)| !symbol)
+    }
+
+    fn pads(s: &Shell) -> Vec<(String, i64, i64)> {
+        let (p, _) = s.pe_active().unwrap();
+        p.footprint.items.iter().filter_map(|i| if let cf_model::pcb::Kind::Pad(q) = &i.kind { Some((q.name.clone(), q.at.x, q.at.y)) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_pcb_library_opens_a_new_part_at_its_footprint_and_the_chords_draw() {
+        let mut s = shell();
+        s.dispatch("app.new.library.pcb_library");
+        assert!(fp_tab(&s), "File > New > Library > PCB Library shows the footprint tab");
+        assert_eq!(s.pe_active().unwrap().0.id, "PCBComponent_1");
+        // P,P, then two clicks: two pads, numbered 1 and 2.
+        s.dispatch("pcb.place.pad");
+        assert_eq!(s.pn.pe.tool, super::super::panels::PeTool::Pad);
+        s.pe_click(pt(0, 0), true, 10_000);
+        s.pe_click(pt(2_000_000, 0), true, 10_000);
+        assert_eq!(pads(&s).iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["1", "2"]);
+        // Tab pauses placing for Properties; a click carries on without placing.
+        assert!(s.lib_tab());
+        assert!(s.opts.paused);
+        s.pe_click(pt(4_000_000, 0), true, 10_000);
+        assert_eq!(pads(&s).len(), 2);
+        assert!(!s.opts.paused);
+        // P,L draws an overlay line; P,A an arc by centre, start and end.
+        s.dispatch("pcb.place.line");
+        s.pe_click(pt(-1_000_000, 1_000_000), true, 10_000);
+        s.pe_click(pt(3_000_000, 1_000_000), true, 10_000);
+        s.pe_click(pt(0, 0), false, 10_000);
+        s.dispatch("pcb.place.arc");
+        assert_eq!(s.pn.pe.tool, super::super::panels::PeTool::Arc);
+        for q in [pt(1_000_000, -1_000_000), pt(1_500_000, -1_000_000), pt(500_000, -1_000_000)] {
+            s.pe_click(q, true, 10_000);
+        }
+        let (p, _) = s.pe_active().unwrap();
+        assert!(p.footprint.items.iter().any(|i| matches!(i.kind, cf_model::pcb::Kind::Track { layer: cf_model::pcb::Layer::TopOverlay, .. })));
+        assert!(p.footprint.items.iter().any(|i| matches!(i.kind, cf_model::pcb::Kind::Arc { layer: cf_model::pcb::Layer::TopOverlay, .. })));
+        // E,F,C centres the origin on the pads; E,F,L takes a clicked point.
+        s.dispatch("edit.set_reference.center");
+        assert_eq!(pads(&s)[0], ("1".into(), -1_000_000, 0));
+        s.dispatch("edit.set_reference.location");
+        s.pe_click(pt(-1_000_000, 0), true, 10_000);
+        assert_eq!(pads(&s)[0], ("1".into(), 0, 0));
+        assert_eq!(s.pe_active().unwrap().0.trust().label(), "no");
+        // In a board, the same chords are the board's own again.
+        s.dispatch("part.close");
+        assert!(s.pe_active().is_none());
+    }
+
+    #[test]
+    fn edit_footprint_on_a_board_component_opens_its_part() {
+        let mut s = shell();
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        s.session.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R7"})).unwrap();
+        assert_eq!(s.lib_component_part(0, "R7").as_deref(), Some("RES-0603"));
+        let id = s.session.project.boards[0].components.iter().find(|c| c.designator == "R7").unwrap().id.0;
+        s.session.run("edit.select", json!({"items": [{"in": "board", "board": 0, "id": id}]})).unwrap();
+        s.dispatch("pcb.edit_footprint");
+        let (p, symbol) = s.pe_active().expect("a part tab");
+        assert!(!symbol);
+        assert_eq!(p.id, "RES-0603-EDIT");
+    }
+}
