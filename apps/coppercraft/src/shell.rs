@@ -323,8 +323,10 @@ impl Shell {
                 Ok(s)
             })
         } else {
+            // An Altium project or document is imported; File > Save Project As keeps it.
+            let altium = path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["prjpcb", "schdoc", "pcbdoc"].contains(&e.to_ascii_lowercase().as_str()));
             let mut s = Session::default();
-            s.run("project.open", json!({"path": path})).map(|_| s).map_err(|e| e.to_string())
+            s.run(if altium { "project.import_altium" } else { "project.open" }, json!({"path": path})).map(|_| s).map_err(|e| e.to_string())
         };
         match result {
             Ok(s) => {
