@@ -41,6 +41,13 @@ pub enum Edit {
     UnrouteComponent,
     /// Edit Board Shape: the corner picked up (or the edge to split, `true`), until the next click.
     Shape { held: Option<(usize, bool)> },
+    /// Tools > Place Hidden Origin.
+    HiddenOrigin,
+    /// Tools > Select Net By Layer: the net clicked, on the current layer.
+    SelectNetByLayer,
+    /// Route > Fanout > Pad and Connection.
+    FanPad,
+    FanConnection,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -120,6 +127,10 @@ impl Edit {
             Edit::UnrouteConnection => "Unroute Connection",
             Edit::UnrouteComponent => "Unroute Component",
             Edit::Shape { .. } => "Edit Board Shape",
+            Edit::HiddenOrigin => "Place Hidden Origin",
+            Edit::SelectNetByLayer => "Select Net By Layer",
+            Edit::FanPad => "Fanout Pad",
+            Edit::FanConnection => "Fanout Connection",
         }
     }
 
@@ -137,6 +148,10 @@ impl Edit {
             Edit::UnrouteComponent => "Click a component: tracks joined to its pads are removed",
             Edit::Shape { held: None } => "Click a corner to move it, or an edge's middle to add a corner; right click ends",
             Edit::Shape { .. } => "Click where it goes (Delete removes a held corner)",
+            Edit::HiddenOrigin => "Click where the origin goes (no marker is drawn)",
+            Edit::SelectNetByLayer => "Click copper on the net: its objects on the current layer are selected",
+            Edit::FanPad => "Click an SMD pad: a via and a short track fan it out",
+            Edit::FanConnection => "Click a connection line: the SMD pads at its ends are fanned out",
         }
     }
 }
@@ -217,6 +232,40 @@ impl Shell {
                 None => self.be_set_tool(Edit::SelectNet),
             },
             "edit.origin.set" | "pcb.design.move_origin" => self.be_set_tool(Edit::Origin),
+            "pcb.tools.place_hidden_origin" => self.be_set_tool(Edit::HiddenOrigin),
+            "pcb.tools.select_net_by_layer" => self.be_set_tool(Edit::SelectNetByLayer),
+            "pcb.route.fanout.fan_out_pad" => self.be_set_tool(Edit::FanPad),
+            "pcb.route.fanout.fan_out_connection" => self.be_set_tool(Edit::FanConnection),
+            "pcb.tools.convert.convert_selected_lines_to_tracks" | "pcb.tools.convert.convert_selected_tracks_to_lines" => {
+                let l = self.layers.get(self.active_layer).map(|l| l.id);
+                let to_tracks = command.ends_with("to_tracks");
+                let mut p = json!({"board": b});
+                if let Some(l) = l.filter(|l| matches!(l, pcb::Layer::Copper(_)) == to_tracks) {
+                    p["layer"] = json!(l);
+                }
+                self.engine(command, p);
+            }
+            "pcb.tools.convert.convert_selected_arcs_to_tracks" | "pcb.tools.convert.explode_component_to_free_primitives" | "pcb.tools.convert.create_union_from_selected_objects" | "pcb.tools.convert.break_union" => {
+                self.engine(command, json!({"board": b}));
+            }
+            "pcb.tools.outline_selected_objects" => {
+                let l = self.layers.get(self.active_layer).map_or(pcb::Layer::Mechanical(1), |l| l.id);
+                self.engine(command, json!({"board": b, "layer": l}));
+            }
+            "pcb.tools.remove_unused_pad_shapes" => {
+                let none = !self.session.selection.iter().any(|x| matches!(x, Sel::Board { board: sb, .. } if *sb == b));
+                self.engine(command, json!({"board": b, "all": none}));
+            }
+            "pcb.tools.convert_via_style" => {
+                self.engine(command, json!({"board": b, "diameter": self.opts.via_diameter, "hole": self.opts.via_hole}));
+            }
+            "pcb.tools.legacy_tools.convert_to_standard_via" => {
+                let none = !self.session.selection.iter().any(|x| matches!(x, Sel::Board { board: sb, .. } if *sb == b));
+                self.engine(command, json!({"board": b, "all": none}));
+            }
+            "pcb.tools.equalize_net_lengths" => {
+                self.engine("pcb.tools.equalize_net_lengths", json!({"board": b}));
+            }
             "edit.origin.reset" => {
                 self.engine("pcb.board.options", json!({"board": b, "origin": null}));
             }
@@ -248,6 +297,18 @@ impl Shell {
     fn be_net_at(&self, raw: Point, tol: Coord) -> Option<String> {
         let b = self.be_board()?;
         view::copper_at(b, raw, tol).flatten().and_then(|n| b.net_name(n)).map(str::to_string)
+    }
+
+    /// The SMD pad under `raw`, as "R1.2".
+    fn be_pad_at(&self, raw: Point, tol: Coord) -> Option<String> {
+        let b = self.be_board()?;
+        b.components.iter().flat_map(|c| c.footprint.items.iter().map(move |i| (c, i))).filter_map(|(c, i)| match &i.kind {
+            pcb::Kind::Pad(p) if p.hole.is_none() => {
+                let d = c.placement.apply(p.at).distance(raw);
+                (d <= (tol + p.size.x.max(p.size.y) / 2) as f64).then(|| (d, format!("{}.{}", c.designator, p.name)))
+            }
+            _ => None,
+        }).min_by(|x, y| x.0.total_cmp(&y.0)).map(|x| x.1)
     }
 
     /// The last click of a Draw tool: run its engine command.
@@ -318,6 +379,27 @@ impl Shell {
             Edit::Origin => {
                 self.engine("pcb.board.options", json!({"board": b, "origin": [at.x, at.y]}));
                 self.tool = Tool::Select;
+            }
+            Edit::HiddenOrigin => {
+                self.engine("pcb.tools.place_hidden_origin", json!({"board": b, "at": [at.x, at.y]}));
+                self.tool = Tool::Select;
+            }
+            Edit::SelectNetByLayer => match self.be_net_at(raw, tol) {
+                Some(net) => {
+                    let l = if layer.is_copper() { layer } else { pcb::Layer::Copper(0) };
+                    self.engine("pcb.tools.select_net_by_layer", json!({"board": b, "net": net, "layer": l}));
+                    self.tool = Tool::Select;
+                }
+                None => self.messages.push(format!("{}: no copper on a net here", e.name())),
+            },
+            Edit::FanPad => match self.be_pad_at(raw, tol) {
+                Some(pad) => {
+                    self.engine("pcb.route.fanout.fan_out_pad", json!({"board": b, "pad": pad}));
+                }
+                None => self.messages.push("Fanout Pad: click an SMD pad".into()),
+            },
+            Edit::FanConnection => {
+                self.engine("pcb.route.fanout.fan_out_connection", json!({"board": b, "at": [raw.x, raw.y]}));
             }
             Edit::SelectNet | Edit::UnrouteNet => match self.be_net_at(raw, tol) {
                 Some(net) if e == Edit::SelectNet => {
@@ -471,7 +553,7 @@ impl Shell {
     /// Always on a board: the user origin marker, and the outline's handles while editing it.
     pub(super) fn edit_overlay(&self, p: &egui::Painter, xf: &view::Xf) {
         let Some(b) = self.be_board() else { return };
-        if let Some(o) = b.options.as_ref().filter(|o| o.origin != Point::default() && super::viewcmds::ORIGIN_MARKER.load(std::sync::atomic::Ordering::Relaxed)) {
+        if let Some(o) = b.options.as_ref().filter(|o| o.origin != Point::default() && !o.hidden && super::viewcmds::ORIGIN_MARKER.load(std::sync::atomic::Ordering::Relaxed)) {
             let c = xf.p(o.origin);
             p.circle_stroke(c, 7.0, Stroke::new(1.5, ORIGIN));
             p.line_segment([c - egui::vec2(11.0, 0.0), c + egui::vec2(11.0, 0.0)], Stroke::new(1.5, ORIGIN));

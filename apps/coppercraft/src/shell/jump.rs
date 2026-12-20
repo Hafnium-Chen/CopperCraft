@@ -61,7 +61,7 @@ fn lines(v: &Value, indent: usize, out: &mut Vec<String>) {
 impl Shell {
     /// Commands this file owns; false for anything else.
     pub(super) fn jump_command(&mut self, command: &str) -> bool {
-        if let Some(r) = command.strip_prefix("reports.").filter(|r| REPORTS.contains(r)) {
+        if let Some(r) = command.strip_prefix("reports.").filter(|r| REPORTS.contains(r)).or((command == "pcb.tools.net_length_report").then_some("net_length_report")) {
             let board = self.board_index().unwrap_or(0);
             match self.session.run(command, json!({"board": board})) {
                 Ok(v) => {
