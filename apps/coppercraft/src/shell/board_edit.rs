@@ -340,7 +340,7 @@ impl Shell {
     /// Always on a board: the user origin marker, and the outline's handles while editing it.
     pub(super) fn edit_overlay(&self, p: &egui::Painter, xf: &view::Xf) {
         let Some(b) = self.be_board() else { return };
-        if let Some(o) = b.options.as_ref().filter(|o| o.origin != Point::default()) {
+        if let Some(o) = b.options.as_ref().filter(|o| o.origin != Point::default() && super::viewcmds::ORIGIN_MARKER.load(std::sync::atomic::Ordering::Relaxed)) {
             let c = xf.p(o.origin);
             p.circle_stroke(c, 7.0, Stroke::new(1.5, ORIGIN));
             p.line_segment([c - egui::vec2(11.0, 0.0), c + egui::vec2(11.0, 0.0)], Stroke::new(1.5, ORIGIN));

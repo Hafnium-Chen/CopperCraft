@@ -171,7 +171,7 @@ cmd!(EDIT_DUPLICATE, "edit.duplicate", "Duplicate", "Copy `items` (or the select
     });
 
 /// The box an object fills, for aligning. Parts and text count as their anchor point.
-fn extent(s: &Session, sel: Sel) -> Option<Rect> {
+pub(super) fn extent(s: &Session, sel: Sel) -> Option<Rect> {
     let at = anchor(s, sel)?;
     let pts = |v: &[Point]| v.iter().copied().collect::<Rect>();
     match sel {

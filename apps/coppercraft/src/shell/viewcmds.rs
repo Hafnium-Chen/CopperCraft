@@ -1,0 +1,451 @@
+//! The View menu's zooms, picks and toggles (50% to 400%, Area, Around Point, Selected Objects,
+//! Pan, Refresh, Full Screen, Status Bar, Grids, Connections, Highlight Nets, Show Pad Numbers,
+//! Net Names and Origin Marker), the Project menu's document items (Compile Document, Add New,
+//! Remove from Project, Project Options, Version Control Diff and Revert) and the File menu's
+//! Save Copy As, Close All Documents, Clear Recent Documents, Import Altium and Export KiCad.
+//! Views never change the design; the project items go through engine commands.
+
+use super::recovery::After;
+use super::{DocKind, Shell, prefs};
+use crate::view;
+use cf_model::geom::{Coord, Point};
+use egui::{Color32, Pos2, Stroke, pos2, vec2};
+use serde_json::json;
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{LazyLock, Mutex, MutexGuard};
+
+/// View > Grids > Toggle Visible Grid on a schematic.
+pub(super) static SHEET_GRID: AtomicBool = AtomicBool::new(true);
+/// View > Show Origin Marker: the board's user origin cross.
+pub(super) static ORIGIN_MARKER: AtomicBool = AtomicBool::new(true);
+
+/// A view command waiting for clicks on the canvas.
+#[derive(Clone, Copy, PartialEq)]
+enum Pick {
+    /// Two corners.
+    Area,
+    /// The centre, then a corner.
+    AroundPoint,
+    /// The point to centre on.
+    Pan,
+    /// Nets to highlight, until right-click.
+    Highlight,
+    /// Nets whose connection lines show (true) or hide, until right-click.
+    Net(bool),
+    /// Components whose nets' connection lines show (true) or hide, until right-click.
+    Component(bool),
+}
+
+#[derive(Default)]
+struct View {
+    pick: Option<Pick>,
+    first: Option<Point>,
+    /// The canvas rectangle of the last frame, for zooms worked out away from it.
+    canvas: Option<egui::Rect>,
+    no_status: bool,
+    full_screen: bool,
+    /// Connection lines: all hidden (`conn_off`) or all shown, except the nets in `conn_except`.
+    conn_off: bool,
+    conn_except: BTreeSet<String>,
+    grid_win: bool,
+    grid_text: String,
+    options: bool,
+}
+
+static VIEW: LazyLock<Mutex<View>> = LazyLock::new(Default::default);
+
+fn vw() -> MutexGuard<'static, View> {
+    VIEW.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn mils(p: Point) -> Pos2 {
+    pos2(p.x as f32 / view::NM_PER_MIL, p.y as f32 / view::NM_PER_MIL)
+}
+
+/// Whether the connection lines of net `name` show (View > Connections).
+fn conn_shown(v: &View, name: Option<&str>) -> bool {
+    v.conn_off != name.is_some_and(|n| v.conn_except.contains(n))
+}
+
+/// The status bar shows (View > Status Bar).
+pub(super) fn status_shown() -> bool {
+    !vw().no_status
+}
+
+/// Draw the ratsnest of `b`, leaving out the nets View > Connections hid.
+pub(super) fn draw_rats(p: &egui::Painter, xf: &view::Xf, b: &cf_model::pcb::Board, rats: &[cf_drc::Rat]) {
+    let v = vw();
+    if !v.conn_off && v.conn_except.is_empty() {
+        return super::checks::draw_rats(p, xf, rats);
+    }
+    let shown: Vec<cf_drc::Rat> = rats.iter().filter(|r| conn_shown(&v, b.net_name(r.net))).copied().collect();
+    drop(v);
+    super::checks::draw_rats(p, xf, &shown);
+}
+
+impl Shell {
+    /// Commands this file owns; false for anything else.
+    pub(super) fn view_cmd(&mut self, command: &str) -> bool {
+        let pcb = self.kind() == DocKind::Pcb;
+        let start = |pick: Pick, msgs: &mut Vec<String>, hint: &str| {
+            let mut v = vw();
+            (v.pick, v.first) = (Some(pick), None);
+            msgs.push(format!("{hint} (right-click to stop)"));
+        };
+        match command {
+            "view.50" | "view.100" | "view.200" | "view.400" => {
+                let pct: f32 = command["view.".len()..].parse().unwrap_or(100.0);
+                if let Some(d) = self.docs.get_mut(self.active) {
+                    // 100% is true size on a 96 dpi screen: a mil is 0.096 points.
+                    (d.zoom, d.fit) = (0.096 * pct / 100.0, None);
+                }
+            }
+            "view.area" => start(Pick::Area, &mut self.messages, "Zoom Area: click two corners"),
+            "view.around_point" => start(Pick::AroundPoint, &mut self.messages, "Zoom Around Point: click the centre, then a corner"),
+            "view.pan" => match self.cursor_mils {
+                // From a shortcut over the canvas, centre on the cursor at once, as Altium does.
+                Some(at) => self.vw_centre(at),
+                None => start(Pick::Pan, &mut self.messages, "Pan: click the point to centre"),
+            },
+            "view.selected_objects" => match cf_engine::commands::selection_extent(&self.session) {
+                Some(r) => {
+                    let r = r.inflate(1_270_000);
+                    self.vw_zoom_to(mils(r.min), mils(r.max));
+                }
+                None => self.messages.push("Zoom Selected: select something first".into()),
+            },
+            "view.refresh" => {
+                self.board_cache = Default::default();
+                self.rats = None;
+            }
+            "view.full_screen" => vw().full_screen = true,
+            "view.status_bar" => {
+                let mut v = vw();
+                v.no_status = !v.no_status;
+            }
+            "view.grids.cycle_snap_grid" => {
+                let sheet = !pcb;
+                let steps = prefs::grid_steps(sheet);
+                let now = if sheet { prefs::sheet_grid() } else { prefs::board_grid() };
+                let next = steps.iter().position(|g| g.0 == now).map_or(steps[0].0, |i| steps[(i + 1) % steps.len()].0);
+                self.vw_set_grid(next);
+            }
+            "view.grids.toggle_visible_grid" => {
+                let on = if pcb { super::board_props::toggle_visible() } else { !SHEET_GRID.fetch_xor(true, Relaxed) };
+                self.messages.push(format!("Visible grid {}", if on { "on" } else { "off" }));
+            }
+            "view.grids.toggle_snap_grid" if pcb => {
+                let on = super::board_props::toggle_snap_grids();
+                self.messages.push(format!("Snap to grid {}", if on { "on" } else { "off" }));
+            }
+            "view.grids.toggle_snap_grid" => self.messages.push("Toggle Snap Grid: schematic objects always snap to the sheet grid; choose a finer one with Set Snap Grid".into()),
+            "view.grid_menu" | "view.grids.set_snap_grid" | "view.grids.set_global_snap_grid" => {
+                let mut v = vw();
+                v.grid_win = true;
+                v.grid_text.clear();
+            }
+            "view.grids.grid_manager" => self.show_panel("view.panel.properties"),
+            "view.highlight_nets" => start(Pick::Highlight, &mut self.messages, "Highlight Nets: click copper or a wire of the net"),
+            "view.clear_highlights" => self.set_net_hl(None),
+            "view.show_pad_numbers" | "view.show_net_names" | "view.show_origin_marker" => {
+                let (flag, what) = match command {
+                    "view.show_pad_numbers" => (&view::SHOW_PAD_NUMBERS, "Pad numbers"),
+                    "view.show_net_names" => (&view::SHOW_NET_NAMES, "Net names"),
+                    _ => (&ORIGIN_MARKER, "Origin marker"),
+                };
+                let on = !flag.fetch_xor(true, Relaxed);
+                self.messages.push(format!("{what} {}", if on { "shown" } else { "hidden" }));
+            }
+            "view.connections.show_all" | "view.connections.hide_all" => {
+                let mut v = vw();
+                (v.conn_off, v.conn_except) = (command.ends_with("hide_all"), BTreeSet::new());
+            }
+            "view.connections.show_net" | "view.connections.hide_net" => {
+                let show = command.ends_with("show_net");
+                start(Pick::Net(show), &mut self.messages, if show { "Show Net: click copper of the net" } else { "Hide Net: click copper of the net" });
+            }
+            "view.connections.show_component_nets" | "view.connections.hide_component_nets" => {
+                let show = command.contains("show");
+                start(Pick::Component(show), &mut self.messages, if show { "Show Component Nets: click a component" } else { "Hide Component Nets: click a component" });
+            }
+            "project.compile_document" => self.run_erc(),
+            "project.add_new_to_project.schematic" => self.add_document(DocKind::Schematic),
+            "project.add_new_to_project.pcb" => self.add_document(DocKind::Pcb),
+            "project.remove_from_project" => self.vw_remove_document(),
+            "project.project_options" => vw().options = true,
+            "project.version_control.diff" => self.compare_start("HEAD"),
+            "project.version_control.revert" => {
+                if self.session.path.is_none() {
+                    self.messages.push("Revert: save the project first; an unsaved project has no revision to go back to".into());
+                } else if rfd::MessageDialog::new()
+                    .set_title("Revert")
+                    .set_description("Throw away every change since the last saved revision? Changed and deleted files are put back. This cannot be undone.")
+                    .set_buttons(rfd::MessageButtons::YesNo)
+                    .show()
+                    == rfd::MessageDialogResult::Yes
+                {
+                    self.engine("vcs.discard", json!({}));
+                }
+            }
+            "app.save_copy_as" => {
+                let name = format!("{} copy.ccprj", self.session.project.name);
+                if let Some(path) = rfd::FileDialog::new().set_title("Save a copy of the project (you keep working on this one)").add_filter("Coppercraft project", &["ccprj"]).set_file_name(name).save_file() {
+                    self.engine("project.save_copy", json!({"path": path}));
+                }
+            }
+            "app.close_all_documents" => self.pn_close_all(),
+            "app.recent_documents.clear_recent_documents" => self.home.clear_recent(),
+            "app.import.altium" => {
+                if let Some(path) = rfd::FileDialog::new().set_title("Altium project or document to import").add_filter("Altium design", &["PrjPcb", "SchDoc", "PcbDoc"]).pick_file() {
+                    self.guard(After::Open(path));
+                }
+            }
+            "app.export.kicad" => {
+                if let Some(dir) = rfd::FileDialog::new().set_title("Folder for the KiCad project").pick_folder() {
+                    self.engine("export.kicad", json!({"dir": dir}));
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn vw_centre(&mut self, at: Pos2) {
+        if let Some(d) = self.docs.get_mut(self.active) {
+            (d.centre, d.fit) = (at, None);
+        }
+    }
+
+    /// Zoom so the box from `min` to `max` (mils) fills the canvas.
+    fn vw_zoom_to(&mut self, min: Pos2, max: Pos2) {
+        let size = vw().canvas.map_or(vec2(1200.0, 800.0), |r| r.size());
+        let Some(d) = self.docs.get_mut(self.active) else { return };
+        let e = vec2((max.x - min.x).abs().max(1.0), (max.y - min.y).abs().max(1.0));
+        d.zoom = ((size.x / e.x).min(size.y / e.y) * 0.96).clamp(0.005, 50.0);
+        (d.centre, d.fit) = (pos2((min.x + max.x) / 2.0, (min.y + max.y) / 2.0), None);
+    }
+
+    /// The snap grid of the active editor: a board with its own grid (Board Options) keeps it
+    /// there, otherwise the preferences hold it.
+    fn vw_set_grid(&mut self, nm: Coord) {
+        let pcb = self.kind() == DocKind::Pcb;
+        match self.board_index().filter(|_| pcb && super::board_edit::grid().is_some()) {
+            Some(b) => {
+                self.engine("pcb.board.options", json!({"board": b, "grid": nm}));
+            }
+            None => {
+                if let Err(e) = prefs::set_grid(!pcb, nm) {
+                    self.messages.push(e);
+                }
+            }
+        }
+        self.messages.push(format!("Snap grid {}", prefs::grid_label(nm)));
+    }
+
+    fn vw_remove_document(&mut self) {
+        let Some((kind, i, name)) = self.docs.get(self.active).filter(|d| d.index < super::panels::PART_DOC).map(|d| (d.kind, d.index, d.name.clone())) else {
+            return self.messages.push("Remove from Project: open the sheet or board to remove".into());
+        };
+        let p = &self.session.project;
+        if p.sheets.len() + p.boards.len() <= 1 {
+            return self.messages.push(format!("Remove from Project: {name} is the project's only document"));
+        }
+        let yes = rfd::MessageDialog::new()
+            .set_title("Remove from Project")
+            .set_description(format!("Remove {name} and everything on it from the project? Its file is deleted at the next save."))
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show()
+            == rfd::MessageDialogResult::Yes;
+        if yes {
+            match kind {
+                DocKind::Schematic => self.engine("sch.sheet.remove", json!({"sheet": i})),
+                DocKind::Pcb => self.engine("pcb.board.remove", json!({"board": i})),
+            };
+        }
+    }
+
+    /// The net under `q` on the active sheet or board.
+    fn vw_net_at(&mut self, q: Point, tol: Coord) -> Option<String> {
+        let (kind, index) = self.docs.get(self.active).map(|d| (d.kind, d.index))?;
+        match kind {
+            DocKind::Schematic => self.sheet_net_at(index, q, tol),
+            DocKind::Pcb => {
+                let b = self.session.project.boards.get(index)?;
+                view::copper_at(b, q, tol)?.and_then(|n| b.net_name(n)).map(str::to_string)
+            }
+        }
+    }
+
+    /// While a view pick is running, it takes the canvas clicks. False when none is.
+    pub(super) fn view_frame(&mut self, resp: &egui::Response, p: &egui::Painter, xf: view::Xf) -> bool {
+        let (pick, first) = {
+            let mut v = vw();
+            v.canvas = Some(resp.rect);
+            (v.pick, v.first)
+        };
+        let Some(pick) = pick else { return false };
+        if resp.secondary_clicked() {
+            let mut v = vw();
+            (v.pick, v.first) = (None, None);
+            return true;
+        }
+        let raw = self.dev.cursor.or_else(|| resp.hover_pos().map(|s| xf.world(s)));
+        let ink = Color32::from_rgb(0xFF, 0xE0, 0x40);
+        if let (Some(a), Some(b)) = (first, raw) {
+            let (lo, hi) = match pick {
+                Pick::AroundPoint => {
+                    let (dx, dy) = ((b.x - a.x).abs(), (b.y - a.y).abs());
+                    (Point { x: a.x - dx, y: a.y - dy }, Point { x: a.x + dx, y: a.y + dy })
+                }
+                _ => (a, b),
+            };
+            p.rect_stroke(egui::Rect::from_two_pos(xf.p(lo), xf.p(hi)), 0.0, Stroke::new(1.0, ink), egui::StrokeKind::Middle);
+        }
+        if let Some(q) = raw {
+            let c = xf.p(q);
+            p.line_segment([c - vec2(8.0, 0.0), c + vec2(8.0, 0.0)], Stroke::new(1.0, ink));
+            p.line_segment([c - vec2(0.0, 8.0), c + vec2(0.0, 8.0)], Stroke::new(1.0, ink));
+        }
+        let Some(q) = raw.filter(|_| resp.clicked()) else { return true };
+        let tol = (6.0 / xf.zoom * view::NM_PER_MIL) as Coord;
+        let done = |first: Option<Point>| {
+            let mut v = vw();
+            (v.pick, v.first) = (None, first);
+        };
+        match (pick, first) {
+            (Pick::Area | Pick::AroundPoint, None) => vw().first = Some(q),
+            (Pick::Area, Some(a)) => {
+                done(None);
+                self.vw_zoom_to(mils(a), mils(q));
+            }
+            (Pick::AroundPoint, Some(a)) => {
+                done(None);
+                let (dx, dy) = ((q.x - a.x).abs().max(1), (q.y - a.y).abs().max(1));
+                self.vw_zoom_to(mils(Point { x: a.x - dx, y: a.y - dy }), mils(Point { x: a.x + dx, y: a.y + dy }));
+            }
+            (Pick::Pan, _) => {
+                done(None);
+                self.vw_centre(mils(q));
+            }
+            (Pick::Highlight, _) => match self.vw_net_at(q, tol) {
+                Some(net) => self.set_net_hl(Some(net)),
+                None => self.messages.push("Highlight Nets: no net there".into()),
+            },
+            (Pick::Net(show), _) => match self.vw_net_at(q, tol) {
+                Some(net) => self.vw_show_nets([net], show),
+                None => self.messages.push("no net there".into()),
+            },
+            (Pick::Component(show), _) => {
+                let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return true };
+                match b.components.iter().rev().find(|c| view::footprint_box(c).inflate(tol).contains(q)) {
+                    Some(c) => {
+                        let nets: BTreeSet<String> = c.footprint.items.iter().filter_map(|i| i.net.and_then(|n| b.net_name(n))).map(str::to_string).collect();
+                        self.vw_show_nets(nets, show);
+                    }
+                    None => self.messages.push("no component there".into()),
+                }
+            }
+        }
+        true
+    }
+
+    fn vw_show_nets(&mut self, nets: impl IntoIterator<Item = String>, show: bool) {
+        let mut v = vw();
+        let mut names = vec![];
+        for n in nets {
+            // A net is listed as an exception when its state differs from the default.
+            if show == v.conn_off {
+                v.conn_except.insert(n.clone());
+            } else {
+                v.conn_except.remove(&n);
+            }
+            names.push(n);
+        }
+        drop(v);
+        self.messages.push(format!("Connections {}: {}", if show { "shown" } else { "hidden" }, if names.is_empty() { "no nets".into() } else { names.join(", ") }));
+    }
+
+    /// Full Screen, the snap grid dialog and Project Options, once a frame.
+    pub(super) fn view_windows(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut vw().full_screen) {
+            let on = ctx.input(|i| i.viewport().fullscreen).unwrap_or(false);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!on));
+        }
+        let (grid_win, options) = {
+            let v = vw();
+            (v.grid_win, v.options)
+        };
+        if grid_win {
+            self.vw_grid_window(ctx);
+        }
+        if options {
+            self.vw_options_window(ctx);
+        }
+    }
+
+    fn vw_grid_window(&mut self, ctx: &egui::Context) {
+        let sheet = self.kind() == DocKind::Schematic;
+        let now = if sheet { prefs::sheet_grid() } else { prefs::board_grid() };
+        let (mut open, mut text) = (true, vw().grid_text.clone());
+        let mut chosen = None;
+        egui::Window::new("Snap Grid").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.label(format!("{} snap grid: {}", if sheet { "Schematic" } else { "Board" }, prefs::grid_label(now)));
+            ui.horizontal_wrapped(|ui| {
+                for &(nm, label) in prefs::grid_steps(sheet) {
+                    if ui.selectable_label(nm == now, label).clicked() {
+                        chosen = Some(nm);
+                    }
+                }
+            });
+            if !sheet {
+                ui.horizontal(|ui| {
+                    ui.label("Other");
+                    let r = ui.add(egui::TextEdit::singleline(&mut text).hint_text("0.2mm or 4mil").desired_width(90.0));
+                    if ui.button("Set").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                        match serde_json::from_value::<cf_engine::commands::Len>(json!(text.trim())).ok().map(|l| l.0).filter(|g| *g > 0) {
+                            Some(g) => chosen = Some(g),
+                            None => self.messages.push(format!("Snap grid: {:?} is not a length (try 0.2mm or 4mil)", text.trim())),
+                        }
+                    }
+                });
+                ui.label(egui::RichText::new("Grid Manager in Properties has the visible grids and snapping options.").small());
+            }
+        });
+        if let Some(nm) = chosen {
+            // A size off the list is kept with the board, as Board Options keeps it.
+            match self.board_index().filter(|_| !sheet && !prefs::grid_steps(false).iter().any(|g| g.0 == nm)) {
+                Some(b) => {
+                    self.engine("pcb.board.options", json!({"board": b, "grid": nm}));
+                }
+                None => self.vw_set_grid(nm),
+            }
+        }
+        let mut v = vw();
+        (v.grid_win, v.grid_text) = (open, text);
+    }
+
+    fn vw_options_window(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let s = &self.session;
+        let p = &s.project;
+        egui::Window::new("Project Options").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+            egui::Grid::new("vw_options").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+                let mut row = |k: &str, v: String| {
+                    ui.label(k);
+                    ui.label(v);
+                    ui.end_row();
+                };
+                row("Name", p.name.clone());
+                row("File", s.path.as_ref().map_or("not saved yet".into(), |f| f.display().to_string()));
+                row("Schematic sheets", p.sheets.len().to_string());
+                row("Boards", p.boards.len().to_string());
+                row("Variants", p.variants.len().to_string());
+                row("Output folder", s.path.as_ref().map_or("-".into(), |f| prefs::output_dir(f).display().to_string()));
+                row("Unsaved changes", if s.dirty { "yes" } else { "no" }.into());
+            });
+            ui.label(egui::RichText::new("Parameters, variants and outputs are edited in Properties, Project > Variants and Output Jobs.").small());
+        });
+        vw().options = open;
+    }
+}

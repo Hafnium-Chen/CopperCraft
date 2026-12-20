@@ -109,6 +109,12 @@ mod stack_layer;
 mod vcs;
 mod board_edit;
 
+/// The box the selection fills (each object's extent, as Align uses), for View > Selected Objects;
+/// None when nothing is selected.
+pub fn selection_extent(s: &Session) -> Option<cf_model::geom::Rect> {
+    s.selection.iter().filter_map(|&sel| edit2::extent(s, sel)).reduce(|a, b| a.union(b))
+}
+
 pub fn all() -> Vec<&'static Command> {
     let mut v = vec![
         &PROJECT_NEW, &PROJECT_OPEN, &PROJECT_SAVE, &PROJECT_SUMMARY, &EDIT_UNDO, &EDIT_REDO, &EDIT_SELECT, &EDIT_DELETE, &EDIT_MOVE, &EDIT_ROTATE,

@@ -6,6 +6,10 @@ use cf_model::{pcb, sch};
 use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, vec2};
 /// View > Show Hidden Pins: also draw the pins a symbol hides (power pins joined by name).
 pub static SHOW_HIDDEN_PINS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// View > Show Pad Numbers: the pad number inside each pad on the board.
+pub static SHOW_PAD_NUMBERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// View > Show Net Names: net names inside pads and vias and along tracks on the board.
+pub static SHOW_NET_NAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 pub const NM_PER_MIL: f32 = 25_400.0;
 
@@ -843,7 +847,8 @@ fn fade(hl: Option<pcb::NetId>, net: Option<pcb::NetId>) -> f32 {
 /// Net names on copper, Altium style: pad number and net inside pads, the net along tracks and
 /// inside vias, each only when it is big enough on screen to read.
 fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterator<Item = &'a Prim>, visible: &dyn Fn(pcb::Layer) -> bool, hl: Option<pcb::NetId>) {
-    let name = |n: Option<pcb::NetId>| n.and_then(|n| b.net_name(n));
+    let (numbers, nets) = (SHOW_PAD_NUMBERS.load(std::sync::atomic::Ordering::Relaxed), SHOW_NET_NAMES.load(std::sync::atomic::Ordering::Relaxed));
+    let name = |n: Option<pcb::NetId>| n.and_then(|n| b.net_name(n)).filter(|_| nets);
     // Characters of the proportional font are about 0.6 of their height wide.
     let fit = |s: &str, room: f64| room / (s.chars().count().max(1) as f64 * 0.6);
     for (l, k, net) in prims {
@@ -858,7 +863,7 @@ fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterat
                     continue;
                 }
                 let angle = upright(pad.angle + if pad.size.y > pad.size.x { 90.0 } else { 0.0 });
-                let lines: Vec<&str> = [Some(pad.name.as_str()).filter(|s| !s.is_empty()), name(*net)].into_iter().flatten().collect();
+                let lines: Vec<&str> = [Some(pad.name.as_str()).filter(|s| numbers && !s.is_empty()), name(*net)].into_iter().flatten().collect();
                 let n = lines.len() as f64;
                 // A round pad holds its text in the square inside the circle.
                 let room = if matches!(pad.shape, pcb::PadShape::Round) { 0.6 } else { 0.85 };

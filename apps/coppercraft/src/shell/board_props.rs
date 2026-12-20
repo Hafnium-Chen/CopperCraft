@@ -146,6 +146,19 @@ pub fn visible() -> (Option<f32>, Option<f32>) {
     (FINE.load(Relaxed).then_some(g), COARSE.load(Relaxed).then_some(g * MULT.load(Relaxed) as f32))
 }
 
+/// View > Grids > Toggle Visible Grid: hide both grids, or show both again. Returns whether they show.
+pub fn toggle_visible() -> bool {
+    let on = !(FINE.load(Relaxed) || COARSE.load(Relaxed));
+    FINE.store(on, Relaxed);
+    COARSE.store(on, Relaxed);
+    on
+}
+
+/// View > Grids > Toggle Snap Grid: Snap To Grids on or off. Returns whether it is on.
+pub fn toggle_snap_grids() -> bool {
+    !GRIDS.fetch_xor(true, Relaxed)
+}
+
 /// The Properties Search box text.
 static SEARCH: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 

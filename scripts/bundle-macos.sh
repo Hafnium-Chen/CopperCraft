@@ -31,38 +31,44 @@ cp "$target/release/coppercraft" "$target/release/coppercraft-cli" "$app/Content
 cp "$brand/Coppercraft.icns" "$app/Contents/Resources/"
 cp "$brand"/*.svg "$brand/splash_render.png" "$app/Contents/Resources/brand/"
 cp "$brand"/png/*.png "$app/Contents/Resources/brand/png/"
+# One Finder icon per document type, made by scripts/doctype_icons.py.
+cp "$root"/apps/coppercraft/assets/doctypes/icns/*.icns "$app/Contents/Resources/"
 
-doctype() { # ext name uti
+doctype() { # ext name uti icon
   cat <<EOF
     <dict>
       <key>CFBundleTypeName</key><string>$2</string>
       <key>CFBundleTypeRole</key><string>Editor</string>
-      <key>CFBundleTypeIconFile</key><string>Coppercraft</string>
+      <key>CFBundleTypeIconFile</key><string>$4</string>
       <key>LSHandlerRank</key><string>Owner</string>
       <key>LSItemContentTypes</key><array><string>$3</string></array>
       <key>CFBundleTypeExtensions</key><array><string>$1</string></array>
     </dict>
 EOF
 }
-utitype() { # ext name uti
+utitype() { # ext name uti icon
   cat <<EOF
     <dict>
       <key>UTTypeIdentifier</key><string>$3</string>
       <key>UTTypeDescription</key><string>$2</string>
-      <key>UTTypeIconFile</key><string>Coppercraft</string>
+      <key>UTTypeIconFile</key><string>$4</string>
       <key>UTTypeConformsTo</key><array><string>public.text</string><string>public.data</string></array>
       <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>$1</string></array></dict>
     </dict>
 EOF
 }
-types=("ccprj|Coppercraft Project|com.coppercraft.project"
-       "ccsch|Coppercraft Schematic|com.coppercraft.schematic"
-       "ccpcb|Coppercraft PCB|com.coppercraft.pcb")
+types=("ccprj|Coppercraft Project|com.coppercraft.project|project"
+       "ccsch|Coppercraft Schematic|com.coppercraft.schematic|schematic"
+       "ccpcb|Coppercraft PCB|com.coppercraft.pcb|pcb"
+       "ccoutjob|Coppercraft Output Job|com.coppercraft.outjob|outjob"
+       "ccrules|Coppercraft Design Rules|com.coppercraft.rules|rules"
+       "ccsheet|Coppercraft Sheet Template|com.coppercraft.sheet-template|sheet"
+       "cclib|Coppercraft Library|com.coppercraft.library|library")
 docs=""; utis=""
 for t in "${types[@]}"; do
-  IFS='|' read -r ext name uti <<<"$t"
-  docs+="$(doctype "$ext" "$name" "$uti")"$'\n'
-  utis+="$(utitype "$ext" "$name" "$uti")"$'\n'
+  IFS='|' read -r ext name uti icon <<<"$t"
+  docs+="$(doctype "$ext" "$name" "$uti" "$icon")"$'\n'
+  utis+="$(utitype "$ext" "$name" "$uti" "$icon")"$'\n'
 done
 
 cat >"$app/Contents/Info.plist" <<EOF

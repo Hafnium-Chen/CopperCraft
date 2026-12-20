@@ -5,7 +5,7 @@ use super::cell;
 use crate::shell::{DocKind, Shell, icons};
 use cf_engine::Sel;
 use cf_model::file::{DocNames, doc_names};
-use egui::{Rect, Sense, Ui, Vec2, vec2};
+use egui::{Sense, Ui, Vec2, vec2};
 use serde_json::{Value, json};
 
 /// What a right-click asked the tree to do, run after the tree is drawn.
@@ -67,8 +67,8 @@ impl Shell {
             .sheets
             .iter()
             .enumerate()
-            .map(|(i, s)| (names.sheets.get(i).cloned().unwrap_or_default(), DocKind::Schematic, i, s.name.clone()))
-            .chain(p.boards.iter().enumerate().map(|(i, b)| (names.boards.get(i).cloned().unwrap_or_default(), DocKind::Pcb, i, b.name.clone())))
+            .map(|(i, s)| (names.sheets.get(i).cloned().unwrap_or_default(), DocKind::Schematic, i, s.name.clone(), "schematic"))
+            .chain(p.boards.iter().enumerate().map(|(i, b)| (names.boards.get(i).cloned().unwrap_or_default(), DocKind::Pcb, i, b.name.clone(), if b.arrays.is_empty() { "pcb" } else { "panel" })))
             .collect();
         let open = |kind, i| self.docs.iter().position(|d| d.kind == kind && d.index == i);
         let open_count = self.docs.len();
@@ -77,12 +77,12 @@ impl Shell {
         let rename = &mut self.pn.renaming;
         let head = egui::CollapsingHeader::new(title).id_salt("pn_project").default_open(true).show(ui, |ui| {
             egui::CollapsingHeader::new("Source Documents").default_open(true).show(ui, |ui| {
-                for (file, kind, i, name) in &docs {
+                for (file, kind, i, name, icon) in &docs {
                     let (kind, i) = (*kind, *i);
                     let at = open(kind, i);
                     ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                        icons::paint(ui.painter(), Rect::from_min_size(r.min, r.size()), if kind == DocKind::Schematic { "sheet" } else { "board" }, ui.visuals().text_color());
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        icons::doc(ui.painter(), r, icon);
                         if let Some((k, j, buf)) = rename.as_mut().filter(|(k, j, _)| *k == kind && *j == i) {
                             let _ = (k, j);
                             let r = ui.add(egui::TextEdit::singleline(buf).desired_width(160.0));

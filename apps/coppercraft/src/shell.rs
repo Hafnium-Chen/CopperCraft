@@ -47,6 +47,7 @@ pub(crate) mod prefs;
 mod presets;
 mod tools;
 mod summary;
+mod viewcmds;
 
 use crate::view;
 use cf_engine::Session;
@@ -405,7 +406,7 @@ impl Shell {
         if self.jump_command(command) || self.reports_command(command) || self.sch_tool_command(command) || self.pn_command(command) {
             return;
         }
-        if self.tool_command(command) {
+        if self.tool_command(command) || self.view_cmd(command) {
             return;
         }
         let board = self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index).unwrap_or(0);
@@ -744,7 +745,9 @@ impl Shell {
                 let size = project.sheets.get(doc.index).map(|s| s.size).unwrap_or_default();
                 let sheet = Rect::from_two_pos(to_screen(doc, pos2(0.0, 0.0)), to_screen(doc, pos2(size.x as f32 / view::NM_PER_MIL, size.y as f32 / view::NM_PER_MIL)));
                 p.rect_filled(sheet, 0.0, Color32::from_rgb(0xFF, 0xFC, 0xF8));
-                grid(&p, rect, doc, 100.0, Color32::from_gray(0xE4), &to_screen);
+                if viewcmds::SHEET_GRID.load(std::sync::atomic::Ordering::Relaxed) {
+                    grid(&p, rect, doc, 100.0, Color32::from_gray(0xE4), &to_screen);
+                }
                 // The border and title block from the sheet's template, as the PDF draws them.
                 sheet_frame::paint(&p, &xf, project, doc.index);
                 if let Some(sheet) = project.sheets.get(doc.index) {
@@ -776,7 +779,7 @@ impl Shell {
                     let looks = panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
                     view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, self.net_hl.filter(|h| h.0 == doc.index).map(|h| h.1));
                     if self.pn.show.rats {
-                        checks::draw_rats(&p, &xf, checks::rats(&mut self.rats, board));
+                        viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board));
                     }
                     if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == doc.index) {
                         checks::draw_marks(&p, &xf, marks);
@@ -795,7 +798,7 @@ impl Shell {
         if layer_wheel {
             self.tool_key("pcb.layer.next_signal");
         }
-        if !self.measure_frame(&resp, &p, xf) && !self.sch_tool_frame(&resp, &p, xf) {
+        if !self.view_frame(&resp, &p, xf) && !self.measure_frame(&resp, &p, xf) && !self.sch_tool_frame(&resp, &p, xf) {
             self.tool_frame(&resp, &p, xf);
         }
         self.active_bar_overlay(ui, rect);
@@ -932,7 +935,9 @@ impl eframe::App for Shell {
             self.handle_keys(&ctx);
         }
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        if viewcmds::status_shown() {
+            egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        }
         if self.exit {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -980,3 +985,4 @@ fn short(v: &serde_json::Value) -> String {
     summary::line(v)
 }
         self.jump_window(&ctx);
+        self.view_windows(&ctx);

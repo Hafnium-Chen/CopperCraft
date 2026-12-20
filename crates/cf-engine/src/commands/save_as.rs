@@ -7,7 +7,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&PROJECT_SAVE_AS]
+    vec![&PROJECT_SAVE_AS, &PROJECT_SAVE_COPY]
 }
 
 /// Folders and files of a project folder that Save As does not copy: git's own data, autosaves,
@@ -77,3 +77,35 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
         let repo = vcs::ensure_repo(&path)?;
         Ok(json!({"path": path, "copied": copied, "new_repository": repo}))
     });
+
+cmd!(PROJECT_SAVE_COPY, "project.save_copy", "Save Copy As", "Write a copy of the project to `path` (a .ccprj, or a folder for <name>.ccprj), with the other files of its folder as project.save_as copies them, and keep working on the original: the open project, where it saves and its unsaved changes stay as they were. Use it for a snapshot to send or to try something in.", edits: false,
+    example: json!({"path": "/path/to/snapshot/design.ccprj"}),
+    run: |s, v| {
+        let (project, path, dirty) = (s.project.clone(), s.path.clone(), s.dirty);
+        let copy = (PROJECT_SAVE_AS.run)(s, v);
+        (s.project, s.path, s.dirty) = (project, path, dirty);
+        s.load_project_parts();
+        copy
+    });
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use serde_json::json;
+
+    /// Save Copy As writes the copy and leaves the open project where it was, unsaved changes included.
+    #[test]
+    fn save_copy_keeps_the_original_open() {
+        let dir = std::env::temp_dir().join(format!("cf-save-copy-{}", std::process::id()));
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+        s.run("project.save", json!({"path": dir.join("a/orig.ccprj")})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "10mm"]})).unwrap();
+        assert!(s.dirty);
+        let r = s.run("project.save_copy", json!({"path": dir.join("b/snap.ccprj")})).unwrap();
+        assert!(dir.join("b/snap.ccprj").exists(), "{r}");
+        assert!(s.path.as_ref().unwrap().ends_with("a/orig.ccprj"), "{:?}", s.path);
+        assert!(s.dirty);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

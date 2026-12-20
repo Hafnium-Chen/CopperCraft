@@ -317,6 +317,7 @@ afterwards `pcb.drc`, `sch.erc` and `design.check` all pass. From a shell, save 
   {"command": "sch.place.part", "params": {"sheet": 0, "part": "CAP-0603", "at": ["1300mil", "800mil"], "rotation": 90, "value": "100n"}},
   {"command": "sch.place.part", "params": {"sheet": 0, "part": "RES-0603", "at": ["1700mil", "1200mil"], "value": "1k"}},
   {"command": "sch.place.part", "params": {"sheet": 0, "part": "LED-0603", "at": ["2300mil", "1200mil"], "value": "Green"}},
+    `project.save_copy {"path": "snapshot/Snap.ccprj"}` writes the same copy but keeps the session on the original.
   {"command": "sch.tools.annotate", "params": {}},
   {"command": "sch.place.power_port", "params": {"sheet": 0, "at": ["800mil", "1200mil"], "net": "VIN", "angle": 90}},
   {"command": "sch.place.power_port", "params": {"sheet": 0, "at": ["800mil", "500mil"], "net": "GND", "style": "power_ground", "angle": 270}},

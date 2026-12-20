@@ -127,6 +127,22 @@ pub fn layer_colors_changed() -> bool {
     PREFS.read().ok().and_then(|p| p.as_ref().map(|p| !p.layer_colors.is_empty())).unwrap_or(false)
 }
 
+/// The grid steps the schematic (`sheet`) or the board offers, as (nm, label).
+pub fn grid_steps(sheet: bool) -> &'static [(Coord, &'static str)] {
+    if sheet { &SHEET_GRIDS } else { &BOARD_GRIDS }
+}
+
+/// Make `nm` the schematic (`sheet`) or board snap grid in the preferences, and save them.
+pub fn set_grid(sheet: bool, nm: Coord) -> Result<(), String> {
+    let mut p = get();
+    if sheet {
+        p.sheet_grid = nm;
+    } else {
+        p.board_grid = nm;
+    }
+    store(&p)
+}
+
 /// A grid as the status bar shows it.
 pub fn grid_label(nm: Coord) -> String {
     SHEET_GRIDS.iter().chain(&BOARD_GRIDS).find(|g| g.0 == nm).map(|g| g.1.replace(' ', "")).unwrap_or_else(|| format!("{}mm", nm as f64 / 1e6))

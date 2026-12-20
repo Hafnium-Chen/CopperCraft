@@ -102,6 +102,56 @@ pub fn paint(p: &Painter, r: Rect, name: &str, ink: Color32) {
     let _ = pos2;
 }
 
+/// Document type icons, in colour, from `assets/doctypes` (made by `scripts/doctype_icons.py`, which
+/// also makes the Finder `.icns` of each). Names: project, schematic, pcb, panel, outjob, rules,
+/// sheet, library and import (an Altium or KiCad document).
+const DOC_PNGS: [(&str, &[u8]); 9] = [
+    ("project", include_bytes!("../../assets/doctypes/png/project.png")),
+    ("schematic", include_bytes!("../../assets/doctypes/png/schematic.png")),
+    ("pcb", include_bytes!("../../assets/doctypes/png/pcb.png")),
+    ("panel", include_bytes!("../../assets/doctypes/png/panel.png")),
+    ("outjob", include_bytes!("../../assets/doctypes/png/outjob.png")),
+    ("rules", include_bytes!("../../assets/doctypes/png/rules.png")),
+    ("sheet", include_bytes!("../../assets/doctypes/png/sheet.png")),
+    ("library", include_bytes!("../../assets/doctypes/png/library.png")),
+    ("import", include_bytes!("../../assets/doctypes/png/import.png")),
+];
+
+/// The document icon for a file name or bare extension: `USB.ccpcb` or `ccpcb` gives "pcb".
+/// A board that is a panel (it has embedded board arrays) should use "panel" instead.
+pub fn doc_type(file: &str) -> &'static str {
+    let ext = file.rsplit('.').next().unwrap_or(file).to_ascii_lowercase();
+    match ext.as_str() {
+        "ccprj" => "project",
+        "ccsch" => "schematic",
+        "ccpcb" => "pcb",
+        "ccpanel" => "panel",
+        "ccoutjob" | "outjob" => "outjob",
+        "ccrules" => "rules",
+        "ccsheet" => "sheet",
+        "cclib" => "library",
+        _ => "import",
+    }
+}
+
+/// Paints document icon `name` (see [`doc_type`]) filling `r`; 16 x 16 points is the usual size.
+pub fn doc(p: &Painter, r: Rect, name: &str) {
+    use std::{cell::RefCell, collections::HashMap};
+    thread_local!(static TEX: RefCell<HashMap<&'static str, egui::TextureHandle>> = RefCell::new(HashMap::new()));
+    let Some(&(key, png)) = DOC_PNGS.iter().find(|(n, _)| *n == name).or(DOC_PNGS.last()) else { return };
+    let id = TEX.with(|t| {
+        t.borrow_mut()
+            .entry(key)
+            .or_insert_with(|| {
+                let img = image::load_from_memory(png).map(|i| i.to_rgba8()).unwrap_or_default();
+                let size = [img.width() as usize, img.height() as usize];
+                p.ctx().load_texture(format!("doc-{key}"), egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR)
+            })
+            .id()
+    });
+    p.image(id, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+}
+
 /// A square tool button with a painted icon.
 pub fn button(ui: &mut egui::Ui, name: &str, size: f32) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::click());
