@@ -41,7 +41,7 @@ impl Shell {
 
     /// Where a board tool puts a point: shapes and pours on the grid, the rest as other tools.
     pub(super) fn board_tool_point(&self, raw: Point) -> Option<Point> {
-        matches!(self.tool, Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::Arrange { .. }).then(|| snap(raw, super::prefs::board_grid()))
+        matches!(self.tool, Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::Arrange { .. } | Tool::Area { .. }).then(|| snap(raw, super::prefs::board_grid()))
     }
 
     /// A click with a board tool. False when the tool is not one of these.
@@ -107,7 +107,7 @@ impl Shell {
                 self.engine("pcb.outline.polygon", json!({"board": board, "points": xy(&points), "corner_radius": self.opts.corner_radius}));
             }
             Tool::Pour { points } if points.len() >= 3 => {
-                self.engine("pcb.pour.add", json!({"board": board, "layer": layer, "net": self.opts.pour_net, "points": xy(&points)}));
+                self.engine("pcb.pour.add", json!({"board": board, "layer": layer, "net": self.opts.pour_net, "points": xy(&points), "settings": self.areas.pour_settings()}));
                 self.tool = Tool::Pour { points: vec![] };
             }
             Tool::Pour { .. } => self.tool = Tool::Pour { points: vec![] },
@@ -222,6 +222,9 @@ impl Shell {
             }
             ui.end_row();
         });
+        if matches!(self.tool, Tool::Pour { .. }) {
+            self.pour_props(ui);
+        }
         ui.add_space(8.0);
         true
     }
@@ -265,7 +268,7 @@ impl Shell {
                 self.opts.focus = true;
                 self.show_panel("view.panel.properties");
             }
-            ("place.backspace", Tool::Shape { points, .. } | Tool::Pour { points }) => {
+            ("place.backspace", Tool::Shape { points, .. } | Tool::Pour { points } | Tool::Area { points, .. }) => {
                 points.pop();
             }
             _ if (self.drag.is_some() && self.opts.drag_text.is_none()) || (board.is_some() && command == "pcb.layer.flip") => {

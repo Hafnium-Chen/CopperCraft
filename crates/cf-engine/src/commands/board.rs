@@ -32,14 +32,24 @@ pub(crate) fn layer(b: &pcb::Board, l: &LayerArg) -> Result<pcb::Layer> {
         "topsilk" | "topoverlay" | "silk" | "fsilks" | "topsilkscreen" | "toplegend" => pcb::Layer::TopOverlay,
         "bottomsilk" | "bottomoverlay" | "bsilks" | "bottomsilkscreen" | "bottomlegend" => pcb::Layer::BottomOverlay,
         "keepout" | "all" => pcb::Layer::KeepOut,
+        "toppaste" => pcb::Layer::TopPaste,
+        "bottompaste" => pcb::Layer::BottomPaste,
+        "topsolder" | "topmask" | "topsoldermask" => pcb::Layer::TopSolder,
+        "bottomsolder" | "bottommask" | "bottomsoldermask" => pcb::Layer::BottomSolder,
+        "drillguide" => pcb::Layer::DrillGuide,
+        "drilldrawing" => pcb::Layer::DrillDrawing,
+        "multilayer" => pcb::Layer::MultiLayer,
+        n if n.strip_prefix("mechanical").or_else(|| n.strip_prefix("mech")).is_some_and(|k| k.parse::<u8>().is_ok_and(|k| (1..=32).contains(&k))) => {
+            pcb::Layer::Mechanical(n.trim_start_matches(|c: char| c.is_ascii_alphabetic()).parse().unwrap_or(1))
+        }
         n => match n.parse::<u8>() {
             Ok(k) => return layer(b, &LayerArg::N(k)),
-            Err(_) => return Err(Error::Refused(format!("`{n}` is not a layer (use top, bottom, top_silk, bottom_silk or a copper number)"))),
+            Err(_) => return Err(Error::Refused(format!("`{n}` is not a layer (use top, bottom, a copper number, top_silk, bottom_silk, top_paste, bottom_paste, top_solder, bottom_solder, mechanical1 to mechanical32, keepout or multilayer)"))),
         },
     })
 }
 
-fn net_id(b: &mut pcb::Board, name: Option<String>) -> Option<pcb::NetId> {
+pub(crate) fn net_id(b: &mut pcb::Board, name: Option<String>) -> Option<pcb::NetId> {
     let name = name?;
     Some(b.net(&name).unwrap_or_else(|| {
         b.nets.push(pcb::Net { name });
@@ -47,7 +57,7 @@ fn net_id(b: &mut pcb::Board, name: Option<String>) -> Option<pcb::NetId> {
     }))
 }
 
-fn push(s: &mut Session, board: usize, net: Option<String>, kind: pcb::Kind) -> Result<Value> {
+pub(crate) fn push(s: &mut Session, board: usize, net: Option<String>, kind: pcb::Kind) -> Result<Value> {
     let id = s.project.new_id();
     let b = board_mut(s, board)?;
     let net = net_id(b, net);
@@ -69,7 +79,7 @@ fn segments_meet(a: Point, b: Point, c: Point, d: Point) -> bool {
 }
 
 /// The first pair of non-neighbouring sides that cross, as side indices.
-fn self_intersection(pts: &[Point]) -> Option<(usize, usize)> {
+pub(crate) fn self_intersection(pts: &[Point]) -> Option<(usize, usize)> {
     let n = pts.len();
     for i in 0..n {
         for j in i + 1..n {
@@ -282,7 +292,7 @@ cmd!(PCB_TEXT_MOVE, "pcb.text.move", "Move Designator", "Move a component's desi
 
 // ---- fills and keepouts
 
-cmd!(PCB_PLACE_FILL, "pcb.place.fill", "Fill", "Place a solid rectangle of copper from corner `a` to corner `b` on a copper layer, optionally on a `net` (a heat-sink pad, a shield area).", edits: true,
+cmd!(PCB_PLACE_FILL, "pcb.place.fill", "Fill", "Place a solid rectangle from corner `a` to corner `b` on any layer (copper by default), optionally on a `net` when it is copper (a heat-sink pad, a shield area). On a mask or paste layer it opens the mask or adds paste; on a mechanical layer it is drawing.", edits: true,
     example: json!({"board": 0, "layer": "top", "a": ["5mm", "5mm"], "b": ["10mm", "8mm"], "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -290,8 +300,8 @@ cmd!(PCB_PLACE_FILL, "pcb.place.fill", "Fill", "Place a solid rectangle of coppe
         let a: A = params("pcb.place.fill", v)?;
         let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let l = layer(b, a.layer.as_ref().unwrap_or(&LayerArg::N(0)))?;
-        if !matches!(l, pcb::Layer::Copper(_)) {
-            return Err(Error::Refused("a fill goes on a copper layer (top, bottom or a number)".into()));
+        if a.net.is_some() && !matches!(l, pcb::Layer::Copper(_)) {
+            return Err(Error::Refused("only copper carries a net: leave `net` out, or put the fill on a copper layer".into()));
         }
         let r = Rect::new(a.a.pt(), a.b.pt());
         if r.width() == 0 || r.height() == 0 {

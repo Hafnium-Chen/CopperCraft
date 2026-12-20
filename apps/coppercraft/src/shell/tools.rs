@@ -42,6 +42,8 @@ pub enum Tool {
     DiffPair { from: Option<(String, String, Point)> },
     /// Arrange Within Rectangle: the first corner once clicked.
     Arrange { corner: Option<Point> },
+    /// Fill, Solid Region, cutouts and keepouts (shell/areas.rs): the corners so far.
+    Area { kind: super::areas::Area, points: Vec<Point> },
 }
 
 /// Tool options the Properties panel edits, kept between uses.
@@ -157,6 +159,7 @@ impl Tool {
             Tool::Hole => "Hole",
             Tool::DiffPair { .. } => "Interactive Differential Pair Routing",
             Tool::Arrange { .. } => "Arrange Within Rectangle",
+            Tool::Area { kind, .. } => kind.name(),
         }
     }
 }
@@ -172,7 +175,7 @@ impl Shell {
 
     /// Commands the tools own. Returns false for anything else (and for a tool in the wrong editor).
     pub(super) fn tool_command(&mut self, command: &str) -> bool {
-        if self.tool_key(command) || self.board_tool(command) || self.pair_tool(command) {
+        if self.tool_key(command) || self.board_tool(command) || self.pair_tool(command) || self.area_tool(command) {
             return true;
         }
         let (sheet, board) = (self.sheet_index().is_some(), self.board_index().is_some());
@@ -236,6 +239,7 @@ impl Shell {
         match &self.tool {
             Tool::Wire { points } | Tool::Route { points, .. } if !points.is_empty() => self.finish(),
             Tool::Shape { points, rect: false } | Tool::Pour { points } if !points.is_empty() => self.board_finish(),
+            Tool::Area { points, .. } if !points.is_empty() => self.area_finish(),
             Tool::Select => {
                 self.set_net_hl(None);
                 let _ = self.session.run("edit.select", json!({"items": []}));
@@ -287,7 +291,7 @@ impl Shell {
             self.set_net_hl(name);
             return;
         }
-        if self.board_tool_click(self.tool_point(raw, tol), click) || self.pair_tool_click(self.tool_point(raw, tol), click, tol) {
+        if self.board_tool_click(self.tool_point(raw, tol), click) || self.pair_tool_click(self.tool_point(raw, tol), click, tol) || self.area_tool_click(self.tool_point(raw, tol), click) {
             return;
         }
         if click != Click::Left {
@@ -304,7 +308,7 @@ impl Shell {
         let at = self.tool_point(raw, tol);
         let (sheet, board) = (self.sheet_index().unwrap_or(0), self.board_index().unwrap_or(0));
         match self.tool.clone() {
-            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } => {}
+            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } => {}
             Tool::Select => {
                 let hit = self.pick_at(raw, tol);
                 if hit.is_none() {
@@ -571,6 +575,9 @@ impl Shell {
             Tool::DiffPair { .. } => {
                 self.pair_tool_draw(p, xf, at);
             }
+            Tool::Area { .. } => {
+                self.area_tool_draw(p, xf, at);
+            }
             Tool::Route { .. } => {
                 self.live_draw(p, xf);
                 cross(Color32::WHITE);
@@ -633,7 +640,7 @@ impl Shell {
 
     /// Properties for the active tool, or for one selected schematic part.
     pub(super) fn tool_properties(&mut self, ui: &mut egui::Ui) {
-        if self.board_tool_props(ui) || self.pair_tool_props(ui) {
+        if self.board_tool_props(ui) || self.pair_tool_props(ui) || self.area_tool_props(ui) {
             return;
         }
         if self.tool != Tool::Select {

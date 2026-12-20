@@ -293,6 +293,13 @@ fn edge_segs(board: &Board) -> Vec<(Point, Point)> {
             Edge::Arc { arc } => segs.extend(arc.flatten(2000).windows(2).map(|w| (w[0], w[1]))),
         }
     }
+    // Board cutout regions placed in the editor are edges too.
+    for i in &board.items {
+        if let pcb::Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } = &i.kind {
+            let o = &polygon.outline;
+            segs.extend((0..o.len()).map(|k| (o[k], o[(k + 1) % o.len()])));
+        }
+    }
     segs
 }
 
