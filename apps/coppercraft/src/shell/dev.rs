@@ -11,7 +11,7 @@
 //! `wizard:create` presses Create. `COPPERCRAFT_FPS=N` opens the first board, pans and zooms it
 //! for N frames, prints frame and canvas times (ms: mean, p50, p95, max) to stderr and exits.
 //! `ui:x,y` clicks the window at screen point x,y (logical points from the top left, so a
-//! button in a dialog) with real pointer events, `type:text` types into the focused field and
+//! button in a dialog) with real pointer events, `dbl:x,y` double-clicks there, `type:text` types into the focused field and
 //! `press:Enter` presses a key the same way; the steps after one wait until it has landed.
 //! The control channel replaces this later.
 
@@ -34,10 +34,13 @@ pub struct Dev {
     raw: Option<(Raw, u8)>,
     /// The frame the last step finished on; the shot waits a few frames after it.
     quiet: u32,
+    /// When the last raw click was released: the next waits so egui does not count them together.
+    clicked: Option<std::time::Instant>,
 }
 
 enum Raw {
-    Click(egui::Pos2),
+    /// A point and whether to double-click it.
+    Click(egui::Pos2, bool),
     Text(String),
     Key(String),
 }
@@ -67,7 +70,7 @@ impl Dev {
         let keys = std::env::var("COPPERCRAFT_KEYS").map(|k| k.split(',').map(str::to_string).collect()).unwrap_or_default();
         let clicks = std::env::var("COPPERCRAFT_CLICKS").map(|k| k.split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
         let fps = std::env::var("COPPERCRAFT_FPS").ok().and_then(|n| n.parse().ok()).map(|n: u32| Fps { left: n, total: n, last: None, base: None, frames: vec![], canvas: vec![] });
-        Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, clicks, cursor: None, shift: false, frame: 0, fps, raw: None, quiet: 0 }
+        Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, clicks, cursor: None, shift: false, frame: 0, fps, raw: None, quiet: 0, clicked: None }
     }
 }
 
@@ -82,8 +85,8 @@ impl Shell {
         let mut steps = std::mem::take(&mut self.dev.clicks).into_iter();
         while let Some(c) = steps.next() {
             let at = self.dev.cursor.unwrap_or_default();
-            let raw = if let Some(q) = c.strip_prefix("ui:") {
-                q.split_once(',').and_then(|(x, y)| Some(Raw::Click(egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?))))
+            let raw = if let Some((how, q)) = c.split_once(':').filter(|(h, _)| *h == "ui" || *h == "dbl") {
+                q.split_once(',').and_then(|(x, y)| Some(Raw::Click(egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?), how == "dbl")))
             } else if let Some(t) = c.strip_prefix("type:") {
                 Some(Raw::Text(t.to_string()))
             } else {
@@ -254,10 +257,23 @@ impl Shell {
     /// frames for a click, one frame for text or a key, then a frame for the UI to answer.
     pub(super) fn dev_raw_input(&mut self, raw: &mut egui::RawInput) {
         let Some((step, n)) = self.dev.raw.as_mut() else { return };
+        if matches!(step, Raw::Click(..)) && *n == 0 && self.dev.clicked.is_some_and(|t| t.elapsed().as_secs_f32() < 0.5) {
+            return;
+        }
+        if matches!(step, Raw::Click(..)) && *n == 2 {
+            self.dev.clicked = Some(std::time::Instant::now());
+        }
         let ev = &mut raw.events;
         match (&*step, *n) {
-            (Raw::Click(p), 0) => ev.push(egui::Event::PointerMoved(*p)),
-            (Raw::Click(p), 1 | 2) => ev.push(egui::Event::PointerButton { pos: *p, button: egui::PointerButton::Primary, pressed: *n == 1, modifiers: egui::Modifiers::NONE }),
+            (Raw::Click(p, _), 0) => ev.push(egui::Event::PointerMoved(*p)),
+            (Raw::Click(p, double), 1 | 2) => {
+                // A double-click sends its second click in the same frame as the first release:
+                // headless frames are slower than egui's double-click window.
+                let presses: &[bool] = if *n == 1 { &[true] } else if *double { &[false, true, false] } else { &[false] };
+                for &pressed in presses {
+                    ev.push(egui::Event::PointerButton { pos: *p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+                }
+            }
             (Raw::Text(t), 0) => ev.push(egui::Event::Text(t.clone())),
             (Raw::Key(k), 0) => {
                 let (mods, name) = k.rsplit_once('+').unwrap_or(("", k));
@@ -272,7 +288,7 @@ impl Shell {
             }
             _ => {}
         }
-        let last = if matches!(step, Raw::Click(_)) { 3 } else { 1 };
+        let last = if matches!(step, Raw::Click(..)) { 3 } else { 1 };
         *n += 1;
         if *n > last {
             self.dev.raw = None;
