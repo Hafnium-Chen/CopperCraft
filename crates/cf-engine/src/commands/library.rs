@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&LIB_CREATE_PART, &LIB_IMPORT_KICAD, &PART_CREATE, &LIB_IMPORT_PINS, &LIB_FOOTPRINTS, &LIB_VERIFY, &LIB_UNVERIFY, &LIB_UPDATE_FROM]
+    vec![&LIB_CREATE_PART, &LIB_IMPORT_KICAD, &LIB_IMPORT_ALTIUM, &PART_CREATE, &LIB_IMPORT_PINS, &LIB_FOOTPRINTS, &LIB_VERIFY, &LIB_UNVERIFY, &LIB_UPDATE_FROM]
 }
 
 #[derive(Deserialize)]
@@ -212,6 +212,30 @@ cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn KiC
         }
         let file = store_import(s, a.out.as_deref(), parts)?;
         Ok(json!({"imported": ids.len(), "ids": ids, "out": file, "libraries": files.len(), "skipped": skipped, "skipped_count": skipped_count, "warnings": warned,
+            "next": "library.search {\"query\": ...} finds them; sch.place.part {\"part\": id}. They are Unverified until library.verify."}))
+    });
+
+cmd!(LIB_IMPORT_ALTIUM, "library.import.altium", "Import Altium Library", "Turn Altium libraries and designs into parts, added to the library file `out` (a .cclib; default: the project's own library, where library.search finds them). `files` is a .SchLib, .PcbLib, .IntLib, .SchDoc, .PcbDoc or .PrjPcb, or a list of them: a project brings in every part placed in its sheets and board. Each symbol is paired with the footprint it names, found in the PcbLibs or boards given; a footprint used many times is stored once. `only` limits it to named symbols (library references). 3D models are left out (body outlines and heights are kept). Parts come in Unverified with their source recorded; check them against the datasheet before library.verify. Title blocks and symbols whose footprint is in none of the files are listed in `skipped` with the reason.", edits: false,
+    example: json!({"files": ["/path/to/Parts.SchLib", "/path/to/Parts.PcbLib"], "out": "Altium-Parts.cclib"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A {
+            files: OneOrMany,
+            #[serde(default)]
+            out: Option<String>,
+            #[serde(default)]
+            only: Vec<String>,
+        }
+        let a: A = params("library.import.altium", v)?;
+        let files = a.files.list();
+        if let Some(f) = files.iter().find(|f| !f.is_file()) {
+            return Err(Error::Refused(format!("no file at {} (give the path of a .SchLib, .PcbLib, .IntLib, .SchDoc, .PcbDoc or .PrjPcb)", f.display())));
+        }
+        let h = cf_altium_import::library::harvest(&files, &a.only).map_err(|e| Error::Refused(e.to_string()))?;
+        let ids: Vec<String> = h.parts.iter().map(|p| p.id.clone()).collect();
+        let skipped: Vec<_> = h.skipped.iter().take(100).map(|(n, why)| json!({"symbol": n, "reason": why})).collect();
+        let file = store_import(s, a.out.as_deref(), h.parts)?;
+        Ok(json!({"imported": ids.len(), "ids": ids, "out": file, "files": files.len(), "footprints": h.footprint_names, "skipped": skipped, "skipped_count": h.skipped.len(), "warnings": h.warnings,
             "next": "library.search {\"query\": ...} finds them; sch.place.part {\"part\": id}. They are Unverified until library.verify."}))
     });
 
@@ -663,6 +687,19 @@ mod tests {
         // Nothing clean to do: refuse with a hint.
         let e = s.run("sch.connect", json!({"from": "U1.1", "to": "U1.1"})).unwrap_err().to_string();
         assert!(e.contains("same point"), "{e}");
+    }
+
+    /// A missing or non-Altium file is refused, naming it.
+    #[test]
+    fn library_import_altium_refuses_with_the_fix() {
+        let mut s = Session::default();
+        let e = s.run("library.import.altium", json!({"files": "/no/such/Parts.SchLib", "out": "x.cclib"})).unwrap_err().to_string();
+        assert!(e.contains("no file at /no/such/Parts.SchLib"), "{e}");
+        let f = std::env::temp_dir().join(format!("cf-import-altium-{}.txt", std::process::id()));
+        std::fs::write(&f, "not altium").unwrap();
+        let e = s.run("library.import.altium", json!({"files": f, "out": "x.cclib"})).unwrap_err().to_string();
+        assert!(e.contains("not an Altium library"), "{e}");
+        std::fs::remove_file(f).ok();
     }
 
     /// A tiny hand-written KiCad library becomes parts in the folder asked for, unverified, with the reasons for skips.

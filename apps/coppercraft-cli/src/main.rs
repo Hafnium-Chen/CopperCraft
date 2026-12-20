@@ -18,6 +18,9 @@ const HELP: &str = "coppercraft-cli <command>
   lib import-kicad <symbols.kicad_sym> <footprints.pretty>... [--out <library.cclib>] [--only <name>]... [--footprint <name>]
         convert a KiCad symbol library and its footprint folders into one unverified .cclib file
         (--out defaults to ./<symbol library name>.cclib; --only picks symbols by name; --footprint forces one footprint)
+  lib import-altium <x.SchLib|x.PcbLib|x.IntLib|x.SchDoc|x.PcbDoc|x.PrjPcb>... [--out <library.cclib>] [--only <name>]...
+        convert Altium libraries, or the parts placed in a design, into one unverified .cclib file
+        (each footprint stored once; --out defaults to ./<first file name>.cclib; --only picks symbols)
   merge-driver <base> <ours> <theirs>
         git's merge driver for .ccprj/.ccsch/.ccpcb: merges objects by id, writes <ours>
   mcp [--project <project>] [--core] [--attach [--port <port>]]
@@ -138,14 +141,31 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             Ok(())
         }
         "lib" => {
-            if args.get(1).map(String::as_str) != Some("import-kicad") {
-                return Err("lib takes a subcommand: lib import-kicad <symbols.kicad_sym> <footprints.pretty>... [--out <library.cclib>]".into());
+            let sub = args.get(1).cloned().unwrap_or_default();
+            if sub != "import-kicad" && sub != "import-altium" {
+                return Err("lib takes a subcommand: lib import-kicad <symbols.kicad_sym> <footprints.pretty>... or lib import-altium <x.SchLib|x.PcbLib|x.IntLib|x.PrjPcb>... [--out <library.cclib>]".into());
             }
             let out = flag(&mut args, "--out");
             let footprint = flag(&mut args, "--footprint");
             let mut only = Vec::new();
             while let Some(o) = flag(&mut args, "--only") {
                 only.push(o);
+            }
+            if sub == "import-altium" {
+                let files: Vec<&String> = args[2..].iter().collect();
+                let Some(first) = files.first() else { return Err("lib import-altium needs at least one file: lib import-altium Parts.SchLib Parts.PcbLib (or a .IntLib, or a .PrjPcb to harvest a design's parts)".into()) };
+                let out = out.unwrap_or_else(|| format!("{}.cclib", std::path::Path::new(first).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "library".into())));
+                let mut s = Session::default();
+                let r = s.run("library.import.altium", json!({"files": files, "out": out, "only": only})).map_err(|e| e.to_string())?;
+                for w in r["warnings"].as_array().into_iter().flatten() {
+                    eprintln!("warning: {}", w.as_str().unwrap_or_default());
+                }
+                eprintln!("{} parts imported ({} footprints), {} skipped", r["imported"], r["footprints"], r["skipped_count"]);
+                for k in r["skipped"].as_array().into_iter().flatten() {
+                    eprintln!("skipped: {}: {}", k["symbol"].as_str().unwrap_or_default(), k["reason"].as_str().unwrap_or_default());
+                }
+                println!("{}", r["out"].as_str().unwrap_or(&out));
+                return Ok(());
             }
             let (Some(symbols), true) = (args.get(2), args.len() > 3) else { return Err("lib import-kicad needs a symbol file and at least one footprint folder: lib import-kicad Device.kicad_sym Resistor_SMD.pretty".into()) };
             let footprints: Vec<&String> = args[3..].iter().collect();
