@@ -145,7 +145,19 @@ impl Part {
     /// name and parameter values (such as the Value). A word of one or two letters ("R", "C",
     /// "TI") must match the prefix or a whole word, so "R" finds resistors, not every part with an r.
     pub fn matches(&self, query: &str) -> bool {
-        let hay = format!("{} {} {} {} {} {}", self.id, self.mpn, self.manufacturer, self.description, self.footprint.name, self.params.iter().map(|p| p.value.as_str()).collect::<Vec<_>>().join(" ")).to_lowercase();
+        // What a newcomer types for the kind of part: "button" finds the tactile switch.
+        let kind = match self.prefix.as_str() {
+            "SW" => "switch button push",
+            "J" | "P" | "CN" => "connector socket plug",
+            "R" => "resistor",
+            "C" => "capacitor cap",
+            "L" => "inductor",
+            "D" => "diode",
+            "Y" | "X" => "crystal oscillator",
+            "U" => "ic chip",
+            _ => "",
+        };
+        let hay = format!("{} {} {} {} {} {} {kind}", self.id, self.mpn, self.manufacturer, self.description, self.footprint.name, self.params.iter().map(|p| p.value.as_str()).collect::<Vec<_>>().join(" ")).to_lowercase();
         let words: Vec<&str> = hay.split(|c: char| !c.is_alphanumeric()).collect();
         query.to_lowercase().split_whitespace().all(|w| {
             if w.len() <= 2 && w.chars().all(|c| c.is_ascii_alphabetic()) {
@@ -282,6 +294,13 @@ pub fn builtin() -> Vec<Part> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_finds_kind_words() {
+        let lib = Library::default();
+        assert!(lib.search("button").any(|p| p.id == "SW-TACT-6MM"));
+        assert!(lib.search("usb connector").any(|p| p.id == "USB-C-16P"));
+    }
 
     #[test]
     fn search_covers_prefix_footprint_and_value() {
