@@ -367,6 +367,7 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         let mut violations: Vec<Value> = found.iter().map(|x| {
             let mut j = json!(x);
             j["severity"] = json!(x.kind.severity());
+            j["objects"] = json!(x.items.iter().map(|r| cf_drc::names::describe(b, r)).collect::<Vec<_>>());
             j
         }).collect();
         // DRC never pours: a pour whose stored input hash no longer matches is one violation,

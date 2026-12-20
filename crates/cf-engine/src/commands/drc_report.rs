@@ -76,7 +76,10 @@ pub fn rows(drc: &Value) -> Vec<Row> {
             rule: rule_class(x["kind"].as_str().unwrap_or("?")),
             warning: x["severity"] == "warning",
             message: x["message"].as_str().unwrap_or("").to_string(),
-            objects: words.join(", "),
+            objects: match x["objects"].as_array() {
+                Some(o) if !o.is_empty() => o.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "),
+                _ => words.join(", "),
+            },
             objs,
             x: x["at"]["x"].as_i64().unwrap_or(0),
             y: x["at"]["y"].as_i64().unwrap_or(0),

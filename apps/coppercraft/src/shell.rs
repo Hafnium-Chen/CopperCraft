@@ -685,6 +685,7 @@ impl Shell {
                 ui.monospace(format!("Mode: {mode} (Shift+R)"));
             }
             if self.kind() == DocKind::Pcb
+                && !self.dr_is(self.active)
                 && let Some((_, rats)) = &self.rats
             {
                 ui.separator();
@@ -991,7 +992,7 @@ impl eframe::App for Shell {
         // over the canvas between them.
         self.doc_tab_strip(ui);
         let none = self.pn_none_open();
-        if self.kind() == DocKind::Pcb && !none {
+        if self.kind() == DocKind::Pcb && !none && !self.dr_is(self.active) {
             egui::Panel::bottom("layer_tabs").show(ui, |ui| self.layer_tabs(ui));
         }
         self.docks(ui, |this, ui, documents| {

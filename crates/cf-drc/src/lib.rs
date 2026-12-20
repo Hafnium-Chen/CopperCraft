@@ -7,6 +7,7 @@ mod fab;
 mod geom;
 mod hispeed;
 mod mfg;
+pub mod names;
 mod rats;
 mod routing;
 mod select;
@@ -320,6 +321,7 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     cx.mfg(board);
     cx.routing(board);
     cx.hispeed(board);
+    names::rewrite(board, &mut cx.out);
     cx.out
 }
 

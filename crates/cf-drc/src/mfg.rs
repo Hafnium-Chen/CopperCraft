@@ -483,7 +483,7 @@ mod tests {
         b.rules.push(rule(RuleKind::MinimumSolderMaskSliver, "MINSOLDERMASKWIDTH", mm(0.254)));
         let v = check(&b);
         assert_eq!(v.iter().map(|v| v.kind).collect::<Vec<_>>(), vec![Kind::MaskSliver]);
-        assert!(v[0].message.contains("U1.1 and U1.2 is 0.100 mm wide"), "{}", v[0].message);
+        assert!(v[0].message.contains("Pad U1-1 and Pad U1-2 is 0.100 mm wide"), "{}", v[0].message);
         b.rules[0] = rule(RuleKind::MinimumSolderMaskSliver, "MINSOLDERMASKWIDTH", mm(0.1));
         assert!(kinds(&b).is_empty());
         b.rules[0] = rule(RuleKind::MinimumSolderMaskSliver, "MINSOLDERMASKWIDTH", mm(0.254));

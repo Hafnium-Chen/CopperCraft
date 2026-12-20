@@ -160,3 +160,16 @@ fn marker_sits_on_the_object_inside_a_copper_area_not_its_corner() {
     assert_eq!(v.len(), 1);
     assert!(v[0].at.x > mm(7.0), "{:?}", v[0].at);
 }
+
+#[test]
+fn violations_name_objects_in_words_not_ids() {
+    use cf_model::pcb::{Item, Kind as K, Layer, Net, NetId};
+    let mut b = Board::default();
+    b.nets = vec![Net { name: "VIN".into() }, Net { name: "GND".into() }];
+    let t = |id, y, n| Item { id: Id(id), origin: None, net: Some(NetId(n)), kind: K::Track { layer: Layer::Copper(0), a: pt(0, y), b: pt(mm(5.0), y), width: mm(0.2) } };
+    b.items = vec![t(95, 0, 0), t(7, mm(0.3), 1)];
+    let v = check(&b);
+    let m = &v.iter().find(|x| x.kind == Kind::Clearance).expect("a clearance violation").message;
+    assert!(m.contains("Track (0mm,0mm)-(5mm,0mm) on Top Layer, net VIN"), "{m}");
+    assert!(!m.contains("item "), "{m}");
+}
