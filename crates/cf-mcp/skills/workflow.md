@@ -215,7 +215,7 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    `pcb.place.dimension.radial_dimension {"board": 0, "center": [0, 0], "point": ["2mm", 0], "at": ["5mm", "3mm"]}` labels a
    radius (`"diameter": true` for a diameter) on a leader to `at`; `pcb.place.dimension.leader_dimension {"board": 0, "points":
    [[0, 0], ["4mm", "3mm"]], "text": "NO COPPER"}` points a note at the first point.
-10. **Check.** `pcb.drc {"board": 0}` must return `errors: 0` (each violation has a `severity`). Besides clearance and widths it reports
+10. **Check.** (`pcb.drc.report {"board": 0}` writes the same result as an Altium-style HTML report, `Project Outputs/<project>-DRC.html`: a per-rule summary, then each violation with objects and location.) `pcb.drc {"board": 0}` must return `errors: 0` (each violation has a `severity`). Besides clearance and widths it reports
     `component_clearance` (courtyards of two parts on the same side overlap; ComponentClearance rule, default gap 0),
     `silk_to_solder_mask` (silkscreen, text included, on a mask opening; SilkToSolderMaskClearance rule), `keep_out`,
     `silk_to_silk` (silk of two parts, or free text, too close; SilkToSilkClearance), `mask_sliver` (a mask web between

@@ -62,6 +62,18 @@ impl Shell {
         self.drc = Some((board, marks));
     }
 
+    /// Reports > Design Rule Check: run the check, then write the HTML report to Project Outputs
+    /// (the temp folder for a project not saved yet) and open it.
+    pub(super) fn run_drc_report(&mut self, board: usize) {
+        self.run_drc(board);
+        let params = if self.session.path.is_some() { json!({"board": board}) } else { json!({"board": board, "path": std::env::temp_dir()}) };
+        let Some(v) = self.engine("pcb.drc.report", params) else { return };
+        if let Some(p) = v["path"].as_str() {
+            let program = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
+            let _ = std::process::Command::new(program).arg(p).spawn();
+        }
+    }
+
     /// Fix text from the engine with command ids turned into menu paths (or titles).
     fn for_people(&self, text: &str) -> String {
         super::summary::for_people(text, |id| {

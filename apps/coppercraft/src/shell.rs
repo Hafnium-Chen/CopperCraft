@@ -468,7 +468,8 @@ impl Shell {
                 }
                 return;
             }
-            "pcb.drc.run" | "reports.design_rule_check" if self.kind() == DocKind::Pcb => return self.run_drc(board),
+            "pcb.drc.run" if self.kind() == DocKind::Pcb => return self.run_drc(board),
+            "reports.design_rule_check" if self.kind() == DocKind::Pcb => return self.run_drc_report(board),
             "sch.tools.erc" | "project.compile_pcb_project" => return self.run_erc(),
             "design.check" => return self.run_check(board),
             "design.make_part" => return self.open_part_wizard(),

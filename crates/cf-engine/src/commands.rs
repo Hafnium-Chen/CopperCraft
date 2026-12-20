@@ -76,6 +76,7 @@ mod check;
 mod classes;
 mod comp_params;
 mod design;
+mod drc_report;
 mod templates;
 mod outjob_edit;
 mod designators;
@@ -185,6 +186,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(pdf::all());
     v.extend(ipc2581::all());
     v.extend(panelize::all());
+    v.extend(drc_report::all());
     v.extend(pour::all());
     v.extend(vcs::all());
     v.extend(recover::all());

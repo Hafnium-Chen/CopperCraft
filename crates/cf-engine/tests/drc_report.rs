@@ -1,0 +1,53 @@
+//! The DRC report agrees with pcb.drc: same total, same per-rule counts, every violation listed.
+
+use cf_engine::Session;
+use cf_model::geom::{mm, pt};
+use cf_model::pcb::{self, Item, Layer, Net, NetId};
+use serde_json::json;
+
+/// Three parallel tracks 0.1 mm apart (edge to edge) on three nets: clearance violations.
+fn session() -> Session {
+    let mut s = Session::default();
+    s.run("pcb.board.add", json!({"name": "T"})).unwrap();
+    let ids: Vec<_> = (0..3).map(|_| s.project.new_id()).collect();
+    let b = &mut s.project.boards[0];
+    b.nets = ["A", "B", "C"].iter().map(|n| Net { name: (*n).into() }).collect();
+    b.items = ids.iter().enumerate().map(|(i, id)| {
+        let y = mm(0.3) * i as i64;
+        Item { id: *id, origin: None, net: Some(NetId(i as u32)), kind: pcb::Kind::Track { layer: Layer::Copper(0), a: pt(0, y), b: pt(mm(5.0), y), width: mm(0.2) } }
+    }).collect();
+    s
+}
+
+#[test]
+fn the_report_counts_match_pcb_drc() {
+    let mut s = session();
+    let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
+    let n = drc["count"].as_u64().unwrap();
+    assert!(n > 0, "the fixture must have violations");
+    let dir = std::env::temp_dir().join(format!("cc-drc-report-{}", std::process::id()));
+    let r = s.run("pcb.drc.report", json!({"board": 0, "path": dir})).unwrap();
+    assert_eq!(r["count"].as_u64().unwrap(), n);
+    let per_rule: u64 = r["rules"].as_array().unwrap().iter().map(|x| x["count"].as_u64().unwrap()).sum();
+    assert_eq!(per_rule, n, "the rule rows add up to the total");
+    let html = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
+    assert!(html.contains("Design Rule Verification Report"));
+    assert!(html.contains(&format!("<td><b>Total</b></td><td class=\"n\"><b>{n}</b></td>")));
+    assert_eq!(html.matches("<tr class=\"bad\"><td class=\"n\">").count(), n as usize, "every violation has a row");
+    for v in drc["violations"].as_array().unwrap() {
+        assert!(html.contains(&v["message"].as_str().unwrap().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")), "{v}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_clean_board_says_it_passed() {
+    let mut s = Session::default();
+    s.run("pcb.board.add", json!({"name": "T"})).unwrap();
+    let dir = std::env::temp_dir().join(format!("cc-drc-report-ok-{}", std::process::id()));
+    let r = s.run("pcb.drc.report", json!({"board": 0, "path": dir})).unwrap();
+    assert_eq!(r["count"], 0);
+    let html = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
+    assert!(html.contains("DRC passed: 0 violations"));
+    let _ = std::fs::remove_dir_all(dir);
+}
