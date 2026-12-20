@@ -87,8 +87,8 @@ fn parse(raw: &str) -> std::result::Result<Vec<Hit>, String> {
 }
 
 /// Ask the parts library (system curl, nothing but the query in the request), or read the recorded answer.
-fn download(s: &Session, query: &str, limit: usize) -> std::result::Result<String, String> {
-    if let Some(f) = &s.supplier_fixture {
+fn download(fixture: Option<&std::path::Path>, query: &str, limit: usize) -> std::result::Result<String, String> {
+    if let Some(f) = fixture {
         return std::fs::read_to_string(f).map_err(|_| "offline (no recorded answer)".to_string());
     }
     let body = json!({"keyword": query, "currentPage": 1, "pageSize": limit}).to_string();
@@ -109,28 +109,40 @@ fn cache_file(dir: &std::path::Path, query: &str, limit: usize) -> PathBuf {
 
 /// The hits for `query`, from the cache when it is under a day old, else from the parts library;
 /// an older cached answer stands in when the library cannot be reached. Returns the source too.
-fn lookup(s: &Session, query: &str, limit: usize, refresh: bool) -> Result<(Vec<Hit>, &'static str, u64)> {
-    let file = cache_file(&s.supplier_cache, query, limit);
+fn lookup(s: &Session, query: &str, limit: usize, refresh: bool, cache_only: bool) -> Result<(Vec<Hit>, &'static str, u64)> {
+    lookup_in(&s.supplier_cache, s.supplier_fixture.as_deref(), query, limit, refresh, cache_only)
+}
+
+fn lookup_in(dir: &std::path::Path, fixture: Option<&std::path::Path>, query: &str, limit: usize, refresh: bool, cache_only: bool) -> Result<(Vec<Hit>, &'static str, u64)> {
+    let file = cache_file(dir, query, limit);
     let cached: Option<CacheFile> = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok());
     if let Some(c) = &cached
-        && !refresh
-        && now().saturating_sub(c.fetched) < FRESH_SECS
+        && (cache_only || (!refresh && now().saturating_sub(c.fetched) < FRESH_SECS))
     {
-        return Ok((c.hits.clone(), "cache", c.fetched));
+        return Ok((c.hits.clone(), if cache_only && now().saturating_sub(c.fetched) >= FRESH_SECS { "stale cache" } else { "cache" }, c.fetched));
     }
-    match download(s, query, limit).and_then(|raw| parse(&raw)) {
+    if cache_only {
+        return Err(Error::Refused(format!("no saved answer for \"{query}\"; search again with the network on")));
+    }
+    match download(fixture, query, limit).and_then(|raw| parse(&raw)) {
         Ok(hits) => {
             let c = CacheFile { fetched: now(), query: query.into(), hits };
-            if std::fs::create_dir_all(&s.supplier_cache).is_ok() {
+            if std::fs::create_dir_all(dir).is_ok() {
                 let _ = std::fs::write(&file, serde_json::to_string(&c).unwrap_or_default());
             }
-            Ok((c.hits, if s.supplier_fixture.is_some() { "fixture" } else { "network" }, c.fetched))
+            Ok((c.hits, if fixture.is_some() { "fixture" } else { "network" }, c.fetched))
         }
         Err(e) => match cached {
             Some(c) => Ok((c.hits, "stale cache", c.fetched)),
             None => Err(Error::Refused(format!("{e}, and no earlier answer for \"{query}\" is saved; connect to the internet and search again, or enter the MPN and LCSC number by hand with sch.set_param"))),
         },
     }
+}
+
+/// Download (or read the cache of) a search without a session, so the app can do it on a background
+/// thread and then ask `part.search.supplier` with `cache_only: true`. Errors are the refusal text.
+pub fn warm(dir: PathBuf, fixture: Option<PathBuf>, query: &str, limit: usize) -> std::result::Result<(), String> {
+    lookup_in(&dir, fixture.as_deref(), query.trim(), limit.clamp(1, 100), false, false).map(|_| ()).map_err(|e| e.to_string())
 }
 
 cmd!(PART_SEARCH_SUPPLIER, "part.search.supplier", "Manufacturer Part Search", "Search the JLCPCB / LCSC parts library by manufacturer part number or keywords (`AMS1117`, `RC0603FR-0710KL`, `10k 0603`). Each result has MPN, manufacturer, description, package, LCSC number, stock, basic or extended library, datasheet, price breaks in USD, `in_library` (the id of a library part with that MPN, else null) and `can_create` (a footprint generator fits the package). Only the query text is sent. Answers are saved on disk for a day; without a network an older saved answer is used, and with none the command refuses.", edits: false,
@@ -143,6 +155,9 @@ cmd!(PART_SEARCH_SUPPLIER, "part.search.supplier", "Manufacturer Part Search", "
             limit: Option<usize>,
             #[serde(default)]
             refresh: bool,
+            /// Use only what is saved on disk, however old (the app downloads on a background thread first).
+            #[serde(default)]
+            cache_only: bool,
         }
         let a: A = params("part.search.supplier", v)?;
         let q = a.query.trim();
@@ -150,7 +165,7 @@ cmd!(PART_SEARCH_SUPPLIER, "part.search.supplier", "Manufacturer Part Search", "
             return Err(Error::Refused("`query` is empty; give a manufacturer part number or keywords such as \"AMS1117\"".into()));
         }
         let limit = a.limit.unwrap_or(20).clamp(1, 100);
-        let (hits, source, fetched) = lookup(s, q, limit, a.refresh)?;
+        let (hits, source, fetched) = lookup(s, q, limit, a.refresh, a.cache_only)?;
         let results: Vec<Value> = hits
             .iter()
             .map(|h| {
@@ -268,6 +283,15 @@ mod tests {
         assert!(e.contains("offline") && e.contains("connect to the internet"), "{e}");
         let r = s.run("part.search.supplier", json!({"query": "AMS1117", "refresh": true})).unwrap();
         assert_eq!(r["source"], "stale cache");
+        // The app downloads on a thread (`warm`), then reads only the disk.
+        let e = s.run("part.search.supplier", json!({"query": "TL431", "cache_only": true})).unwrap_err().to_string();
+        assert!(e.contains("no saved answer"), "{e}");
+        assert!(warm(s.supplier_cache.clone(), Some(PathBuf::from("/nonexistent/none.json")), "NE555", 10).unwrap_err().contains("offline"));
+        let fix = s.supplier_cache.parent().unwrap().join("fixture.json");
+        std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/jlc_ams1117.json"), &fix).unwrap();
+        warm(s.supplier_cache.clone(), Some(fix), "AMS1117-X", 25).unwrap();
+        let r = s.run("part.search.supplier", json!({"query": "AMS1117-X", "limit": 25, "cache_only": true})).unwrap();
+        assert_eq!(r["count"], 6);
     }
 
     #[test]

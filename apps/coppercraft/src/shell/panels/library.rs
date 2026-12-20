@@ -73,7 +73,19 @@ fn fit(rect: egui::Rect, ext: GRect) -> view::Xf {
 impl Shell {
     /// The Components panel.
     pub(in crate::shell) fn pn_components(&mut self, ui: &mut Ui) {
-        ui.add(egui::TextEdit::singleline(&mut self.opts.search).hint_text("Search: prefix, value, MPN, footprint, description").desired_width(f32::INFINITY));
+        let mut ask_supplier = false;
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut self.opts.search).hint_text("Search library; Enter also searches suppliers").desired_width(ui.available_width() - 70.0));
+            ask_supplier = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.add_enabled(self.pn.sup_job.is_none(), egui::Button::new("Supplier")).on_hover_text("Also search the JLC/LCSC catalogue for this text (only the text is sent)").clicked() {
+                ask_supplier = true;
+            }
+        });
+        if ask_supplier && !self.opts.search.trim().is_empty() {
+            let q = self.opts.search.clone();
+            self.pn.sup_query = q.clone();
+            self.supplier_start(ui.ctx(), &q);
+        }
         let placing = match &self.tool {
             Tool::PlacePart { part, .. } => Some(part.clone()),
             _ => None,
@@ -135,6 +147,10 @@ impl Shell {
         }
         if let Some(id) = place {
             self.pn_place(id);
+        }
+        if self.pn.sup_job.is_some() || self.pn.sup_result.is_some() {
+            ui.separator();
+            egui::CollapsingHeader::new("From supplier").id_salt("lib_supplier").default_open(true).show(ui, |ui| self.supplier_results(ui, 220.0));
         }
         ui.separator();
         self.pn_libraries(ui);

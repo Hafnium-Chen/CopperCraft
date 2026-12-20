@@ -1,10 +1,14 @@
-//! The Manufacturer Part Search panel: look a part up at the JLC/LCSC catalogue, then put its
-//! MPN and LCSC number on the selected component or make a part from the result.
+//! Manufacturer Part Search: look a part up at the JLC/LCSC catalogue, then put its MPN and LCSC
+//! number on the selected component or make a part from the result. The download runs on a
+//! background thread so a slow network never freezes the app; the Manufacturer Part Search panel
+//! and the "From supplier" section of the Components panel share this code and state.
 
 use super::super::Shell;
 use cf_engine::Sel;
 use egui::{Color32, RichText, Ui};
 use serde_json::{Value, json};
+
+const LIMIT: usize = 25;
 
 impl Shell {
     /// The placed component picked in the schematic, as (sheet, id).
@@ -15,19 +19,50 @@ impl Shell {
         })
     }
 
-    pub(in crate::shell) fn pn_supplier(&mut self, ui: &mut Ui) {
-        let mut search = false;
-        ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.pn.sup_query).hint_text("MPN or keyword (AMS1117)").desired_width(ui.available_width() - 64.0));
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if ui.button("Search").on_hover_text("Search the JLC/LCSC catalogue. Only the search text is sent.").clicked() || enter {
-                search = true;
-            }
+    /// Start a search on a background thread; [`Shell::supplier_poll`] picks up the answer.
+    pub(in crate::shell) fn supplier_start(&mut self, ctx: &egui::Context, query: &str) {
+        let q = query.trim().to_string();
+        if q.is_empty() || self.pn.sup_job.is_some() {
+            return;
+        }
+        let (dir, fixture) = (self.session.supplier_cache.clone(), self.session.supplier_fixture.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        self.pn.sup_pick = None;
+        self.pn.sup_out = None;
+        self.pn.sup_asked = q.clone();
+        self.pn.sup_job = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(cf_engine::commands::supplier::warm(dir, fixture, &q, LIMIT));
+            ctx.request_repaint();
         });
-        if search && !self.pn.sup_query.trim().is_empty() {
-            let q = self.pn.sup_query.trim().to_string();
-            self.pn.sup_pick = None;
-            self.pn.sup_result = Some(self.session.run("part.search.supplier", json!({"query": q, "limit": 25})).map_err(|e| e.to_string()));
+    }
+
+    /// Collect a finished background search (cheap; call every frame the panels draw).
+    pub(in crate::shell) fn supplier_poll(&mut self) {
+        let Some(rx) = &self.pn.sup_job else { return };
+        let done = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err("the search stopped unexpectedly; try again".to_string()),
+        };
+        self.pn.sup_job = None;
+        let q = self.pn.sup_asked.clone();
+        self.pn.sup_result = Some(match done {
+            Ok(()) => self.session.run("part.search.supplier", json!({"query": q, "limit": LIMIT, "cache_only": true})).map_err(|e| e.to_string()),
+            Err(e) => Err(e),
+        });
+    }
+
+    /// Spinner while searching, else the results with their actions. `height` limits the list.
+    pub(in crate::shell) fn supplier_results(&mut self, ui: &mut Ui, height: f32) {
+        self.supplier_poll();
+        if self.pn.sup_job.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.weak(format!("Searching for {}...", self.pn.sup_asked));
+            });
+            return;
         }
         let comp = self.selected_component();
         let mut run: Option<(&str, Value)> = None;
@@ -38,7 +73,7 @@ impl Shell {
             Some(Ok(v)) => {
                 let rows = v["results"].as_array().cloned().unwrap_or_default();
                 ui.weak(format!("{} result(s), {}", rows.len(), v["source"].as_str().unwrap_or("")));
-                egui::ScrollArea::vertical().id_salt("sup_rows").max_height(ui.available_height() - 90.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("sup_rows").max_height(height).show(ui, |ui| {
                     for (i, r) in rows.iter().enumerate() {
                         let s = |k: &str| r[k].as_str().unwrap_or("").to_string();
                         let price = r["prices"][0]["usd"].as_f64().map(|p| format!("  ${p:.4}")).unwrap_or_default();
@@ -89,5 +124,22 @@ impl Shell {
             Some(Err(e)) => drop(ui.colored_label(Color32::LIGHT_RED, e)),
             None => {}
         }
+    }
+
+    pub(in crate::shell) fn pn_supplier(&mut self, ui: &mut Ui) {
+        let mut search = false;
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut self.pn.sup_query).hint_text("MPN or keyword (AMS1117)").desired_width(ui.available_width() - 64.0));
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.add_enabled(self.pn.sup_job.is_none(), egui::Button::new("Search")).on_hover_text("Search the JLC/LCSC catalogue. Only the search text is sent.").clicked() || enter {
+                search = true;
+            }
+        });
+        if search {
+            let q = self.pn.sup_query.clone();
+            self.supplier_start(ui.ctx(), &q);
+        }
+        let h = ui.available_height() - 90.0;
+        self.supplier_results(ui, h);
     }
 }
