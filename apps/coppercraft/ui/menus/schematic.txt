@@ -372,6 +372,7 @@ Window
   Cascade                                       window.cascade
   Arrange All Windows Horizontally              window.arrange_all_windows_horizontally
   Arrange All Windows Vertically                window.arrange_all_windows_vertically
+  Close Document                                window.close_document
   Close Documents                               window.close_documents
   Close All Documents                           window.close_all_documents
   Next Document                                 window.next_document
