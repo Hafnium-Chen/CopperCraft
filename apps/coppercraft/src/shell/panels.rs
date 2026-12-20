@@ -3,6 +3,7 @@
 //! project; anything that changes the design runs an engine command.
 
 mod board;
+mod dimprops;
 pub(super) use board::layer_looks;
 mod files;
 mod impedance;
@@ -28,7 +29,7 @@ use std::collections::HashMap;
 /// What View Configuration shows: object kinds (by [`view::OBJECT_KINDS`]), the ratsnest, and
 /// how layers other than the current one are drawn.
 pub struct Show {
-    pub kinds: [bool; 8],
+    pub kinds: [bool; 9],
     pub rats: bool,
     /// Draw layers other than the current one at [`DIM`] strength.
     pub dim: bool,
@@ -56,7 +57,7 @@ pub const DIM: f32 = 0.4;
 
 impl Default for Show {
     fn default() -> Self {
-        Self { kinds: [true; 8], rats: true, dim: true, single: false, single_style: SingleStyle::Hide, tab: 0, used_only: false }
+        Self { kinds: [true; 9], rats: true, dim: true, single: false, single_style: SingleStyle::Hide, tab: 0, used_only: false }
     }
 }
 

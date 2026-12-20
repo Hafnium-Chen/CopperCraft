@@ -310,6 +310,12 @@ impl Ctx {
                     self.put(p.layer, xf, Prim::Region(xf.polygon(g)));
                 }
             }
+            // A dimension plots the lines, arcs and text it draws.
+            Kind::Dimension(d) => {
+                for kind in d.shapes() {
+                    self.item(&Item { id: item.id, origin: None, net: None, kind }, xf);
+                }
+            }
         }
     }
 

@@ -35,6 +35,7 @@ pub fn object_of(k: &pcb::Kind) -> usize {
         Pour(_) => 8,
         Fill { .. } => 9,
         Text(_) => 10,
+        Dimension(_) => 12,
     }
 }
 

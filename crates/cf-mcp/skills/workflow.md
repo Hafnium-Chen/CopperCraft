@@ -251,15 +251,20 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    stays clean; a via goes only inside the net's pour, so pour the net first.
    **Dimensions for the fab drawing (optional).** `pcb.place.dimension {"board": 0, "a": [0, 0], "b": ["25mm", 0], "offset": "-3mm"}`
    measures a to b and draws it on Mechanical 1 (`layer` for another non-copper layer): extension lines, arrows and the value.
-   `direction` is horizontal, vertical or aligned (default: by how a and b line up), `unit` mm, mil or in. The pieces are plain
-   lines and text; the returned `ids` delete them together. `pcb.place.dimension.angular_dimension {"board": 0, "center": [0, 0],
+   `direction` is horizontal, vertical or aligned (default: by how a and b line up), `unit` mm, mil or in, `precision`
+   decimals, `format` plain, unit or brackets, plus `prefix`, `suffix` and `text`. Each one is a single dimension object
+   (returned `id`) that keeps its points and redraws its value when they move: `pcb.dimension.set {"board": 0, "id": 7,
+   "point": [1, ["30mm", 0]]}` moves one point (or `points`, `offset`, `angle`, `unit`, `precision`, `format`, `layer`...) and
+   returns the new `value`; edit.move and edit.rotate move it whole. `pcb.place.dimension.aligned_dimension` and
+   `pcb.place.dimension.diameter_dimension` (`center`, `point`) are the Aligned and Diameter kinds; `pcb.objects` lists them
+   as kind `Dimension`. `pcb.place.dimension.angular_dimension {"board": 0, "center": [0, 0],
    "a": ["10mm", 0], "b": ["7mm", "7mm"], "radius": "8mm"}` measures counter-clockwise from the a leg to the b leg as an arc;
    `pcb.place.dimension.radial_dimension {"board": 0, "center": [0, 0], "point": ["2mm", 0], "at": ["5mm", "3mm"]}` labels a
    radius (`"diameter": true` for a diameter) on a leader to `at`; `pcb.place.dimension.leader_dimension {"board": 0, "points":
    [[0, 0], ["4mm", "3mm"]], "text": "NO COPPER"}` points a note at the first point.
    `pcb.place.dimension.baseline_dimension {"board": 0, "base": [0, 0], "points": [["10mm", 0], ["25mm", 0]], "offset": "-3mm"}`
    measures each point from the base on its own stacked line (`step` apart); `pcb.place.dimension.datum_dimension` (same
-   params, `datum` for the reference) puts them on one line with arrows; `pcb.place.dimension.ordinate_dimension {"board": 0,
+   params, `datum` for the reference; plain lines and text, returned as `ids`) puts them on one line with arrows; `pcb.place.dimension.ordinate_dimension {"board": 0,
    "origin": [0, 0], "points": [...], "direction": "vertical"}` writes each distance at the end of a leader, no arrows;
    `pcb.place.dimension.center_dimension {"board": 0, "center": [...], "radius": "1.6mm"}` crosses a hole's center;
    `pcb.place.coordinate {"board": 0, "at": ["12mm", "5mm"]}` writes `12.00, 5.00 mm` beside a cross.

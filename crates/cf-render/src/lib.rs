@@ -305,6 +305,7 @@ pub fn layer_of(k: &pcb::Kind) -> pcb::Layer {
         pcb::Kind::Pad(p) => p.layer,
         pcb::Kind::Text(t) => t.layer,
         pcb::Kind::Pour(p) => p.layer,
+        pcb::Kind::Dimension(d) => d.layer,
     }
 }
 
@@ -338,6 +339,10 @@ pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
                 polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|q| *q = pl.apply(*q));
             }
             pcb::Kind::Pour(_) => {}
+            pcb::Kind::Dimension(d) => {
+                d.layer = side(d.layer);
+                d.transform(&pl);
+            }
         }
         out.push(k);
     }
@@ -347,7 +352,8 @@ pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
 /// Every primitive on the board in board space, footprints included.
 pub fn primitives(b: &pcb::Board) -> Vec<pcb::Kind> {
     let copper = b.stack.copper_count();
-    let mut out: Vec<pcb::Kind> = b.items.iter().map(|i| i.kind.clone()).collect();
+    // Dimensions as the lines and text they draw.
+    let mut out: Vec<pcb::Kind> = b.items.iter().flat_map(|i| if let pcb::Kind::Dimension(d) = &i.kind { d.shapes() } else { vec![i.kind.clone()] }).collect();
     out.extend(cf_gerber::table::board_kinds(b));
     for c in &b.components {
         out.extend(placed(c, copper));
@@ -526,6 +532,7 @@ pub fn draw_board_prim(v: &mut View, k: &pcb::Kind, col: u32, alpha: u8) {
             let w = v.len(t.stroke);
             v.segments(&cf_gerber::font::board_text(t), w, col);
         }
+        pcb::Kind::Dimension(d) => d.shapes().iter().for_each(|s| draw_board_prim(v, s, col, alpha)),
     }
 }
 

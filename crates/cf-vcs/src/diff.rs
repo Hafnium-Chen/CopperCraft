@@ -441,6 +441,7 @@ fn pcb_object(k: &pcb::Kind) -> &'static str {
         Region { .. } => "region",
         Text(_) => "text",
         Pour(_) => "pour",
+        Dimension(_) => "dimension",
     }
 }
 
@@ -456,6 +457,7 @@ fn pcb_label(board: &Board, it: &pcb::Item) -> String {
         Region { layer, .. } => format!("region on {}", layer_name(board, *layer)),
         Text(t) => format!("text \"{}\" on {}", t.text, layer_name(board, t.layer)),
         Pour(p) => format!("pour {} on {}", if p.name.is_empty() { net(board, p.net.or(it.net)) } else { p.name.clone() }, layer_name(board, p.layer)),
+        Dimension(_) => format!("{n}dimension"),
     }
 }
 

@@ -128,6 +128,7 @@ pub(super) fn body_box(c: &pcb::Component) -> Rect {
             pcb::Kind::Region { polygon, .. } => world_rect(pl, polygon.bbox()),
             pcb::Kind::Pour(p) => world_rect(pl, p.outline.iter().copied().collect()),
             pcb::Kind::Text(_) => Rect::EMPTY,
+            pcb::Kind::Dimension(d) => world_rect(pl, d.bbox()),
         });
     }
     if r.is_empty() { Rect::new(pl.at, pl.at) } else { r }

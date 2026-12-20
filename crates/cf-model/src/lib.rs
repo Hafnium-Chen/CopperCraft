@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod dimension;
 pub mod file;
 pub mod frame;
 pub mod impedance;

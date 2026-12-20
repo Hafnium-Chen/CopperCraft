@@ -77,6 +77,7 @@ mod padvia;
 mod netedit;
 mod reroute;
 pub mod via_net;
+mod dim_object;
 mod dimension;
 mod paste_special;
 mod backanno;
@@ -171,7 +172,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(padvia::all());
     v.extend(netedit::all());
     v.extend(reroute::all());
-    v.extend(dimension::all());
+    v.extend(dim_object::all());
     v.extend(dimension_more::all());
     v.extend(fab_table::all());
     v.extend(impedance::all());
@@ -465,6 +466,7 @@ fn anchor(s: &Session, sel: Sel) -> Option<Point> {
                 pcb::Kind::Text(t) => t.at,
                 pcb::Kind::Region { polygon, .. } => polygon.bbox().centre(),
                 pcb::Kind::Pour(p) => p.outline.first().copied().unwrap_or_default(),
+                pcb::Kind::Dimension(d) => d.anchor(),
             }))
         }
     }
@@ -529,6 +531,7 @@ fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, turn: f64) -
                     (*a, *b) = (*a + d, *b + d);
                     spin(angle);
                 }
+                pcb::Kind::Dimension(d) => d.map(f, turn),
             }
         }
     }

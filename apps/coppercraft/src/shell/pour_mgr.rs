@@ -143,9 +143,14 @@ impl Shell {
                 ui.end_row();
                 for (i, r) in rows.iter().enumerate() {
                     let mut on = st.checked.contains(&r.id);
-                    if ui.checkbox(&mut on, "").changed() {
+                    let tick = ui.checkbox(&mut on, "");
+                    if tick.changed() {
                         if on { st.checked.insert(r.id) } else { st.checked.remove(&r.id) };
                     }
+                    // The theme's box matches the row stripes: outline it so it shows on every row.
+                    let w = ui.spacing().icon_width;
+                    let bx = egui::Rect::from_center_size(egui::pos2(tick.rect.left() + w / 2.0, tick.rect.center().y), vec2(w, w));
+                    ui.painter().rect_stroke(bx, 2.0, Stroke::new(1.0, ui.visuals().weak_text_color()), egui::StrokeKind::Inside);
                     if i < poured {
                         let (rect, h) = ui.allocate_exact_size(vec2(14.0, 16.0), Sense::drag());
                         let c = if h.hovered() || st.drag.is_some_and(|d| d.0 == i) { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };

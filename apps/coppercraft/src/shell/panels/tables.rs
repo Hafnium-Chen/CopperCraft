@@ -72,6 +72,7 @@ impl Shell {
                 pcb::Kind::Region { layer, .. } => ("Region", layer_name(*layer), None, String::new()),
                 pcb::Kind::Text(t) => ("Text", layer_name(t.layer), Some(t.at), t.text.clone()),
                 pcb::Kind::Pour(p) => ("Polygon", layer_name(p.layer), None, p.name.clone()),
+                pcb::Kind::Dimension(d) => ("Dimension", layer_name(d.layer), Some(d.anchor()), d.label()),
             };
             rows.push(Row { sel, kind, name: net(i.net), layer, at, size, value: None });
         }

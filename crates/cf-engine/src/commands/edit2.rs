@@ -199,6 +199,7 @@ pub(super) fn extent(s: &Session, sel: Sel) -> Option<Rect> {
                 pcb::Kind::Region { polygon, .. } => polygon.bbox(),
                 pcb::Kind::Pour(p) => pts(&p.outline),
                 pcb::Kind::Text(t) => super::align::board_text_box(t),
+                pcb::Kind::Dimension(d) => d.bbox(),
             })
         }
     }

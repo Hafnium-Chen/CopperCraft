@@ -51,6 +51,7 @@ fn shift(fp: &mut pcb::Footprint, o: Point) {
             pcb::Kind::Text(t) => t.at = f(t.at),
             pcb::Kind::Region { polygon, .. } => polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|p| *p = f(*p)),
             pcb::Kind::Pour(p) => p.outline.iter_mut().for_each(|q| *q = f(*q)),
+            pcb::Kind::Dimension(d) => d.map(&f, 0.0),
         }
     }
     for b in &mut fp.bodies {

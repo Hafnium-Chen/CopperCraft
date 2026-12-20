@@ -88,6 +88,7 @@ fn layers(k: &pcb::Kind) -> Vec<pcb::Layer> {
         pcb::Kind::Pad(p) => vec![p.layer],
         pcb::Kind::Text(t) => vec![t.layer],
         pcb::Kind::Pour(p) => vec![p.layer],
+        pcb::Kind::Dimension(d) => vec![d.layer],
     }
 }
 

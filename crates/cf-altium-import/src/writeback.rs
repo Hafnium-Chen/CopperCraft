@@ -1159,6 +1159,8 @@ fn kind_name(k: &Kind) -> &'static str {
         Kind::Fill { .. } => "fill",
         Kind::Text(_) => "text",
         Kind::Pour(_) => "pour",
+        // Dimensions6 is not read or written yet.
+        Kind::Dimension(_) => "dimension",
         _ => "region",
     }
 }

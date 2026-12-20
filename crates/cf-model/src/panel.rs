@@ -99,6 +99,7 @@ fn kind(k: &Kind, xf: &Placement, net: &impl Fn(NetId) -> NetId) -> Kind {
             p.fill = p.fill.iter().map(|f| polygon(f, xf)).collect();
             p.net = p.net.map(net);
         }
+        Kind::Dimension(d) => d.transform(xf),
     }
     k
 }

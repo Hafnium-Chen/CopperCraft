@@ -62,9 +62,9 @@ pub fn special_text(text: &str, c: &pcb::Component) -> String {
 }
 
 /// The object kinds of View Configuration's Object Visibility, in its order.
-pub const OBJECT_KINDS: [&str; 8] = ["Pads", "Vias", "Tracks", "Arcs", "Polygons", "Regions", "Fills", "Texts"];
+pub const OBJECT_KINDS: [&str; 9] = ["Pads", "Vias", "Tracks", "Arcs", "Polygons", "Regions", "Fills", "Texts", "Dimensions"];
 /// How opaque each of [`OBJECT_KINDS`] is drawn on the board, in percent.
-pub static OPACITY: [std::sync::atomic::AtomicU8; 8] = [const { std::sync::atomic::AtomicU8::new(100) }; 8];
+pub static OPACITY: [std::sync::atomic::AtomicU8; 9] = [const { std::sync::atomic::AtomicU8::new(100) }; 9];
 
 /// The slot of a primitive's kind in [`OBJECT_KINDS`].
 pub fn object_kind(k: &pcb::Kind) -> usize {
@@ -77,6 +77,7 @@ pub fn object_kind(k: &pcb::Kind) -> usize {
         pcb::Kind::Region { .. } => 5,
         pcb::Kind::Fill { .. } => 6,
         pcb::Kind::Text(_) => 7,
+        pcb::Kind::Dimension(_) => 8,
     }
 }
 
@@ -779,6 +780,10 @@ fn primitives(b: &pcb::Board) -> Vec<(pcb::Layer, pcb::Kind, Option<pcb::NetId>)
                 }
                 pcb::Kind::Fill { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
                 pcb::Kind::Pour(_) => {}
+                pcb::Kind::Dimension(d) => {
+                    d.layer = side(d.layer);
+                    d.transform(&pl);
+                }
             }
             let net = match &k {
                 pcb::Kind::Pad(pad) => pad.net.or(i.net),
@@ -797,6 +802,7 @@ fn layer_of(k: &pcb::Kind) -> pcb::Layer {
         pcb::Kind::Pad(p) => p.layer,
         pcb::Kind::Text(t) => t.layer,
         pcb::Kind::Pour(p) => p.layer,
+        pcb::Kind::Dimension(d) => d.layer,
     }
 }
 
@@ -919,6 +925,7 @@ fn bounds(k: &pcb::Kind, t: Option<&Tess>) -> cf_model::geom::Rect {
         pcb::Kind::Region { polygon, .. } => of(&polygon.outline),
         pcb::Kind::Text(t) => text_box(t),
         pcb::Kind::Pour(p) => of(&p.outline).union(t.map_or(Rect::EMPTY, |t| of(&t.pts))),
+        pcb::Kind::Dimension(d) => d.bbox(),
     }
 }
 
@@ -1249,6 +1256,8 @@ fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color
                 p.extend(Shape::dashed_line(&pts, Stroke::new(1.0, c), 6.0, 4.0));
             }
         }
+        // Faded already: draw its lines, arrows and text at full strength of that colour.
+        pcb::Kind::Dimension(d) => d.shapes().iter().for_each(|s| prim(p, xf, s, None, c, 1.0)),
     }
 }
 
@@ -1504,6 +1513,7 @@ pub fn board_item_box(b: &pcb::Board, id: u64) -> Option<cf_model::geom::Rect> {
         pcb::Kind::Text(t) => text_box(t),
         pcb::Kind::Region { polygon, .. } => polygon.bbox(),
         pcb::Kind::Pour(p) => p.outline.iter().copied().collect(),
+        pcb::Kind::Dimension(d) => d.bbox(),
     })
 }
 

@@ -26,6 +26,7 @@ fn on_layer(k: &mut pcb::Kind) -> Option<&mut pcb::Layer> {
         pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => Some(layer),
         pcb::Kind::Text(t) => Some(&mut t.layer),
         pcb::Kind::Pour(p) => Some(&mut p.layer),
+        pcb::Kind::Dimension(d) => Some(&mut d.layer),
         pcb::Kind::Via(_) | pcb::Kind::Pad(_) => None,
     }
 }

@@ -1,9 +1,9 @@
-//! Place > Dimension: Baseline, Datum, Ordinate and Center dimensions, and Place > Coordinate.
-//! Like the other dimensions they are plain lines and text on a mechanical layer (Mechanical 1,
+//! Place > Dimension: Datum and Ordinate dimensions, and Place > Coordinate. Unlike the dimension
+//! objects (dim_object.rs) they are still plain lines and text on a mechanical layer (Mechanical 1,
 //! the fab drawing's, unless `layer` says otherwise), returned by id.
 
 use super::board::{LayerArg, push};
-use super::dimension::{Style, arrow, at, draw, emit, label, style, text_width};
+use super::dimension::{Style, arrow, at, label, style, text_width};
 use super::{Len, P};
 use crate::{Command, Error, Session, params};
 use cf_model::geom::{Coord, Point, mm, pt};
@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&PCB_PLACE_BASELINE, &PCB_PLACE_DATUM, &PCB_PLACE_ORDINATE, &PCB_PLACE_CENTER, &PCB_PLACE_COORDINATE]
+    vec![&PCB_PLACE_DATUM, &PCB_PLACE_ORDINATE, &PCB_PLACE_COORDINATE]
 }
 
 /// Measuring direction: along x (the default) or along y.
@@ -67,7 +67,6 @@ struct Many {
     points: Vec<P>,
     direction: Option<String>,
     offset: Option<Len>,
-    step: Option<Len>,
     layer: Option<LayerArg>,
     unit: Option<String>,
     precision: Option<usize>,
@@ -92,30 +91,6 @@ fn measured(a: &Many, u: (f64, f64), base: Point, what: &str) -> crate::Result<V
     out.sort_by(|x, y| x.1.abs().total_cmp(&y.1.abs()));
     Ok(out)
 }
-
-cmd!(PCB_PLACE_BASELINE, "pcb.place.dimension.baseline_dimension", "Baseline Dimension", "Measure several `points` from one `base` point, each as its own linear dimension, stacked so they do not overlap: the nearest point's line `offset` from the base (default 3 mm; up for horizontal, left for vertical, negative for the other side), each further one `step` further out (default 2.5 text heights). `direction` is horizontal (the default) or vertical. Returns the `values` and the `ids` of every piece.", edits: true,
-    example: json!({"board": 0, "base": [0, 0], "points": [["10mm", 0], ["25mm", 0], ["40mm", 0]], "offset": "-3mm"}),
-    run: |s, v| {
-        let a: Many = params("pcb.place.dimension.baseline_dimension", v)?;
-        let st = style(s, a.board, a.layer.as_ref(), a.text_height, a.line_width)?;
-        let (u, un) = (axis(a.direction.as_deref())?, unit(a.unit.as_deref())?);
-        let base = a.base.as_ref().map_or(pt(0, 0), |p| p.pt());
-        let pts = measured(&a, u, base, "base")?;
-        let n = (-u.1, u.0);
-        let offset = a.offset.map_or(mm(3.0), |o| o.0);
-        // Each further line steps away from the base, on the offset's side.
-        let step = a.step.map_or(st.height * 5 / 2, |o| o.0) * if offset < 0 { -1 } else { 1 };
-        let (mut ids, mut values) = (vec![], vec![]);
-        for (i, (p, along)) in pts.into_iter().enumerate() {
-            let (from, to) = if along < 0.0 { (p, base) } else { (base, p) };
-            let off = dot(base - from, n).round() as Coord + offset + step * i as Coord;
-            let text = label(along.abs().round() as Coord, &un, a.precision.unwrap_or(2));
-            let dr = draw(from, to, u, off, mm(1.0).min(st.height), text_width(&text, st.height));
-            ids.extend(emit(s, a.board, &st, dr.lines, vec![], dr.label, &text)?);
-            values.push(text);
-        }
-        Ok(json!({"values": values, "ids": ids}))
-    });
 
 cmd!(PCB_PLACE_DATUM, "pcb.place.dimension.datum_dimension", "Datum Dimension", "Measure several `points` from one `datum` point along a single dimension line: an extension line from each point, an arrowhead where it meets the line, and its distance from the datum written along the extension line (the datum reads 0). The line is `offset` from the datum (default 3 mm; up for horizontal, left for vertical, negative for the other side). `direction` is horizontal (the default) or vertical. Returns the `values` and the `ids` of every piece.", edits: true,
     example: json!({"board": 0, "datum": [0, 0], "points": [["5mm", "2mm"], ["12mm", "4mm"], ["30mm", 0]]}),
@@ -194,30 +169,6 @@ cmd!(PCB_PLACE_ORDINATE, "pcb.place.dimension.ordinate_dimension", "Ordinate Dim
         Ok(json!({"values": values, "ids": ids}))
     });
 
-cmd!(PCB_PLACE_CENTER, "pcb.place.dimension.center_dimension", "Center Dimension", "Mark the center of a hole, round edge or arc for the fab drawing: a cross at `center` with its arms reaching `size` past the edge, given by `radius` or by a `point` on it (default arms 1 mm; with no radius just the small cross). Returns the `ids` of its lines.", edits: true,
-    example: json!({"board": 0, "center": ["10mm", "10mm"], "radius": "1.6mm"}),
-    run: |s, v| {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct A { #[serde(default)] board: usize, center: P, radius: Option<Len>, point: Option<P>, size: Option<Len>, layer: Option<LayerArg>, line_width: Option<Len> }
-        let a: A = params("pcb.place.dimension.center_dimension", v)?;
-        let st = style(s, a.board, a.layer.as_ref(), None, a.line_width)?;
-        let c = a.center.pt();
-        let r = match (a.radius, &a.point) {
-            (Some(r), _) => r.0,
-            (None, Some(p)) => ((p.pt() - c).x as f64).hypot((p.pt() - c).y as f64).round() as Coord,
-            (None, None) => 0,
-        };
-        let size = a.size.map_or(mm(1.0), |x| x.0);
-        if size <= 0 || r < 0 {
-            return Err(Error::Refused("size and radius must be more than 0".into()));
-        }
-        let arm = r + size;
-        let lines = vec![(c + pt(-arm, 0), c + pt(arm, 0)), (c + pt(0, -arm), c + pt(0, arm))];
-        let ids = emit_all(s, a.board, &st, lines, vec![])?;
-        Ok(json!({"radius_mm": cf_model::geom::to_mm(r), "ids": ids}))
-    });
-
 cmd!(PCB_PLACE_COORDINATE, "pcb.place.coordinate", "Coordinate", "Mark a point with its x, y position from `origin` (default the board origin, 0,0): a small cross and the coordinates beside it, in `unit` (mm, mil or in). On Mechanical 1 unless `layer` says otherwise. Returns the `value` and the `ids` of its pieces.", edits: true,
     example: json!({"board": 0, "at": ["12mm", "5mm"]}),
     run: |s, v| {
@@ -242,7 +193,6 @@ cmd!(PCB_PLACE_COORDINATE, "pcb.place.coordinate", "Coordinate", "Mark a point w
 #[cfg(test)]
 mod tests {
     use crate::Session;
-    use cf_model::geom::{mm, pt};
     use cf_model::pcb::{Kind, Layer};
     use serde_json::json;
 
@@ -258,22 +208,6 @@ mod tests {
     }
 
     #[test]
-    fn baseline_measures_each_point_from_the_base_on_its_own_line() {
-        let mut s = board();
-        let r = s.run("pcb.place.dimension.baseline_dimension", json!({"board": 0, "base": [0, 0], "points": [["25mm", 0], ["10mm", 0]], "offset": "-3mm"})).unwrap();
-        assert_eq!(r["values"], json!(["10.00 mm", "25.00 mm"]));
-        // The two dimension lines sit at different heights, both below the base.
-        let ys: Vec<i64> = s.project.boards[0].items.iter().filter_map(|i| match &i.kind {
-            Kind::Track { a, b, .. } if a.y == b.y && (b.x - a.x).abs() >= mm(10.0) => Some(a.y),
-            _ => None,
-        }).collect();
-        assert_eq!(ys.len(), 2, "{ys:?}");
-        assert!(ys[0] != ys[1] && ys.iter().all(|y| *y < 0), "{ys:?}");
-        let e = s.run("pcb.place.dimension.baseline_dimension", json!({"board": 0, "base": [0, 0], "points": [[0, "5mm"]]})).unwrap_err().to_string();
-        assert!(e.contains("level with the base"), "{e}");
-    }
-
-    #[test]
     fn datum_and_ordinate_write_each_distance_and_zero_at_the_reference() {
         let mut s = board();
         let r = s.run("pcb.place.dimension.datum_dimension", json!({"board": 0, "datum": [0, 0], "points": [["12mm", "4mm"], ["5mm", "2mm"]]})).unwrap();
@@ -286,12 +220,8 @@ mod tests {
     }
 
     #[test]
-    fn center_marks_a_cross_and_coordinate_writes_the_position() {
+    fn coordinate_writes_the_position() {
         let mut s = board();
-        let r = s.run("pcb.place.dimension.center_dimension", json!({"board": 0, "center": ["10mm", "10mm"], "point": ["11.6mm", "10mm"]})).unwrap();
-        assert_eq!(r["radius_mm"], json!(1.6));
-        let c = pt(mm(10.0), mm(10.0));
-        assert!(s.project.boards[0].items.iter().any(|i| matches!(&i.kind, Kind::Track { a, b, .. } if *a == c + pt(-mm(2.6), 0) && *b == c + pt(mm(2.6), 0))));
         let r = s.run("pcb.place.coordinate", json!({"board": 0, "at": ["12mm", "5.5mm"]})).unwrap();
         assert_eq!(r["value"], "12.00, 5.50 mm");
         assert_eq!(texts(&s, &r["ids"]), ["12.00, 5.50 mm"]);

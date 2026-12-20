@@ -344,7 +344,7 @@ pub(crate) fn follow(before: &cf_model::Project, project: &mut cf_model::Project
                 pcb::Kind::Pad(p) => Rect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2),
                 pcb::Kind::Fill { a, b, .. } => pts(&[*a, *b]),
                 pcb::Kind::Region { polygon, .. } => polygon.bbox(),
-                pcb::Kind::Pour(_) | pcb::Kind::Text(_) => Rect::EMPTY,
+                pcb::Kind::Pour(_) | pcb::Kind::Text(_) | pcb::Kind::Dimension(_) => Rect::EMPTY,
             }
         };
         for (id, i) in &now {

@@ -181,9 +181,15 @@ mod tests {
         let sheet = 0;
         for (i, name) in ["USB_D_P", "USB_D_N", "ETH_TX_P", "ETH_TX_N", "SLOW"].iter().enumerate() {
             let y = format!("{}mil", 1000 + 500 * i);
-            let (x0, x1) = if i < 4 { ("1500mil", "2500mil") } else { ("6000mil", "7000mil") };
-            r(&mut s, "sch.place.wire", json!({"sheet": sheet, "points": [[x0, y], [x1, y]]}));
-            r(&mut s, "sch.place.net_label", json!({"sheet": sheet, "at": [x0, y], "text": name}));
+            // Two resistors, their facing pins joined by a wire that carries the net label (Update PCB
+            // brings only nets with pins).
+            let base = if i < 4 { 1300 } else { 5800 };
+            for (k, x) in [base, base + 700].into_iter().enumerate() {
+                r(&mut s, "sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": [format!("{x}mil"), y.as_str()], "designator": format!("R{}", 2 * i + k + 1)}));
+            }
+            let (w0, w1) = (format!("{}mil", base + 200), format!("{}mil", base + 500));
+            r(&mut s, "sch.place.wire", json!({"sheet": sheet, "points": [[w0.as_str(), y.as_str()], [w1.as_str(), y.as_str()]]}));
+            r(&mut s, "sch.place.net_label", json!({"sheet": sheet, "at": [w0, y], "text": name}));
         }
         r(&mut s, "sch.place.directives.blanket", json!({"sheet": sheet, "a": ["1000mil", "800mil"], "b": ["3000mil", "2700mil"], "name": "HighSpeed 90R", "class": "HighSpeed", "differential_pairs": true, "impedance": "90R diff"}));
         r(&mut s, "pcb.update_from_schematic", json!({"board": 0}));
@@ -216,6 +222,10 @@ mod tests {
         // The pair's rules name the 90R diff profile: the hint carries the target.
         let b = &s.session.project.boards[0];
         let pair = cf_route::pairs(b).into_iter().find(|p| p.name == "USB_D").expect("USB_D pair");
+        let class = b.classes.iter().find(|c| c.name == "HighSpeed").expect("class");
+        assert!(class.nets.iter().any(|n| n == "USB_D_P"), "class nets {:?}, pair {pair:?}", class.nets);
+        let rule = b.rules.iter().find(|r| r.name() == "HighSpeed diff pair").unwrap_or_else(|| panic!("rules {:?}", b.rules.iter().map(|r| r.name()).collect::<Vec<_>>()));
+        assert_eq!((rule.scope1(), rule.get("IMPEDANCEPROFILE"), rule.enabled()), ("InNetClass('HighSpeed')", Some("90R diff"), true));
         let rules = cf_route::pair_rules(b, &pair, None);
         assert_eq!(rules.target, Some(90.0), "{rules:?}");
         // Starting on SLOW routes at once; starting on USB_D_P asks.

@@ -131,9 +131,25 @@ fn along(dir: Dir, a: Point, b: Point) -> (f64, f64) {
 impl Shell {
     pub(super) fn dim_tool(&mut self, command: &str) -> bool {
         let kind = match command {
-            "pcb.place.dimension" | "pcb.place.dimension.linear_dimension_quick" => Kind::Linear,
+            "pcb.place.dimension" | "pcb.place.dimension.linear_dimension_quick" => {
+                if self.dimtool.dir == Dir::Aligned {
+                    self.dimtool.dir = Dir::Auto;
+                }
+                Kind::Linear
+            }
             "pcb.place.dimension.angular_dimension" | "pcb.place.dimension.angular" => Kind::Angular,
-            "pcb.place.dimension.radial_dimension" | "pcb.place.dimension.radial" => Kind::Radial,
+            "pcb.place.dimension.radial_dimension" | "pcb.place.dimension.radial" => {
+                self.dimtool.diameter = false;
+                Kind::Radial
+            }
+            "pcb.place.dimension.aligned_dimension" | "pcb.place.dimension.aligned" => {
+                self.dimtool.dir = Dir::Aligned;
+                Kind::Linear
+            }
+            "pcb.place.dimension.diameter_dimension" | "pcb.place.dimension.diameter" => {
+                self.dimtool.diameter = true;
+                Kind::Radial
+            }
             "pcb.place.dimension.leader_dimension" | "pcb.place.dimension.leader" => Kind::Leader,
             "pcb.place.dimension.baseline_dimension" | "pcb.place.dimension.baseline" => Kind::Baseline,
             "pcb.place.dimension.datum_dimension" | "pcb.place.dimension.datum" => Kind::Datum,

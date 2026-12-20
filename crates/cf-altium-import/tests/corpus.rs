@@ -26,6 +26,7 @@ fn counts(b: &Board) -> BTreeMap<&'static str, usize> {
             }
             Kind::Region { .. } => "fill_regions",
             Kind::Text(_) => "texts",
+            Kind::Dimension(_) => "dimensions",
         };
         *m.entry(k).or_default() += 1;
     }

@@ -446,9 +446,7 @@ impl Shell {
         let mut bodies = view::SHOW_BODIES.load(Relaxed);
         row(ui, &mut bodies, "3D Bodies", None);
         view::SHOW_BODIES.store(bodies, Relaxed);
-        // Dimensions are drawn as plain tracks and text on a mechanical layer, so there is no
-        // dimension object yet to show or hide on its own.
-        for name in ["Dimensions", "Rooms", "Coordinates", "Points"] {
+        for name in ["Rooms", "Coordinates", "Points"] {
             crate::shell::soon::field_row(ui, name);
         }
         crate::shell::soon::section(ui, "Additional Options");

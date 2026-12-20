@@ -162,6 +162,8 @@ pub const BUILT: &[&str] = &[
     "pcb.place.dimension.linear_dimension_quick",
     "pcb.place.dimension.angular_dimension",
     "pcb.place.dimension.radial_dimension",
+    "pcb.place.dimension.aligned_dimension",
+    "pcb.place.dimension.diameter_dimension",
     "pcb.place.dimension.leader_dimension",
     "pcb.place.dimension.baseline_dimension",
     "pcb.place.dimension.datum_dimension",

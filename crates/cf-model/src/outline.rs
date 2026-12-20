@@ -74,6 +74,7 @@ fn kind_rings(k: &Kind, min_r: Coord, map: &dyn Fn(Point) -> Point) -> Option<Ve
         }
         Kind::Region { polygon, .. } => vec![m(polygon.outline.clone())],
         Kind::Pour(p) => vec![m(p.outline.clone())],
+        Kind::Dimension(d) => d.shapes().iter().filter_map(|s| kind_rings(s, min_r, map)).flatten().collect(),
         Kind::Text(_) => return None,
     })
 }

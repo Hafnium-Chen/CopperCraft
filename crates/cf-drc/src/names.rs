@@ -52,6 +52,7 @@ fn item(board: &Board, i: &pcb::Item, owner: Option<&str>) -> String {
         pcb::Kind::Region { layer: l, polygon, .. } => format!("{who}Region{} on {}{n}", at(polygon.outline.first().copied().unwrap_or(Point { x: 0, y: 0 })), layer(board, *l)),
         pcb::Kind::Text(t) => format!("{who}Text \"{}\" on {}", t.text, layer(board, t.layer)),
         pcb::Kind::Pour(p) => format!("Polygon \"{}\" on {}{n}", p.name, layer(board, p.layer)),
+        pcb::Kind::Dimension(d) => format!("{who}{} \"{}\" on {}", d.kind.title(), d.label(), layer(board, d.layer)),
     }
 }
 

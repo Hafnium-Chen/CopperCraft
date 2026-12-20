@@ -98,7 +98,7 @@ cmd!(SELECT_NET_BY_LAYER, "pcb.tools.select_net_by_layer", "Select Net By Layer"
                 pcb::Kind::Pour(p) => p.layer == l,
                 pcb::Kind::Pad(p) => p.layer == l || p.layer == pcb::Layer::MultiLayer,
                 pcb::Kind::Via(v) => via_spans(v, l),
-                pcb::Kind::Text(_) => false,
+                pcb::Kind::Text(_) | pcb::Kind::Dimension(_) => false,
             };
             on && (i.net == Some(net) || matches!(&i.kind, pcb::Kind::Pad(p) if p.net == Some(net)) || matches!(&i.kind, pcb::Kind::Pour(p) if p.net == Some(net)))
         }).map(|i| i.id.0).collect();

@@ -200,6 +200,7 @@ impl Shell {
                     pcb::Kind::Pour(_) => Some("pcb.polygon"),
                     pcb::Kind::Region { .. } | pcb::Kind::Fill { .. } => Some("pcb.region"),
                     pcb::Kind::Text(_) => Some("pcb.text"),
+                    pcb::Kind::Dimension(_) => None,
                 })
             }
             _ => None,

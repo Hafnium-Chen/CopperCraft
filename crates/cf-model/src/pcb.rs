@@ -334,6 +334,9 @@ pub enum Kind {
     Region { layer: Layer, polygon: Polygon, kind: RegionKind },
     Text(Text),
     Pour(Pour),
+    /// A dimension (Place > Dimension): the points it measures and how it writes the value; it
+    /// draws itself from them ([`crate::dimension::Dimension::shapes`]).
+    Dimension(crate::dimension::Dimension),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

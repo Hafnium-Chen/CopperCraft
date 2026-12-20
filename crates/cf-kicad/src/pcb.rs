@@ -158,6 +158,17 @@ fn text_effects(height: Coord, stroke_w: Coord, mirror: bool) -> Node {
     e
 }
 
+/// Items with each dimension replaced by the lines and text it draws (KiCad gets them as graphics).
+fn dimensions_drawn(items: &[Item]) -> Vec<Item> {
+    items
+        .iter()
+        .flat_map(|it| match &it.kind {
+            Kind::Dimension(d) => d.shapes().into_iter().map(|kind| Item { id: it.id, origin: None, net: None, kind }).collect(),
+            _ => vec![it.clone()],
+        })
+        .collect()
+}
+
 /// Footprint graphics and pads, in `frame`.
 pub fn footprint_items(
     lm: &LayerMap,
@@ -168,6 +179,7 @@ pub fn footprint_items(
 ) -> (Vec<Node>, bool) {
     let mut out = vec![];
     let mut has_hole = false;
+    let items = dimensions_drawn(items);
     for (i, it) in items.iter().enumerate() {
         let s = format!("{seed}/{i}");
         let fl = frame.flip;
@@ -236,7 +248,7 @@ pub fn footprint_items(
                         .child(node("uuid").str(&uuid(&s))),
                 );
             }
-            Kind::Via(_) | Kind::Pour(_) => {}
+            Kind::Via(_) | Kind::Pour(_) | Kind::Dimension(_) => {}
         }
     }
     (out, has_hole)
@@ -529,7 +541,7 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
     for (k, cut) in b.cutouts.iter().enumerate() {
         n = n.children(edge_nodes(cut, &format!("pcb/{bi}/cut/{k}")));
     }
-    for (i, it) in b.items.iter().enumerate() {
+    for (i, it) in dimensions_drawn(&b.items).iter().enumerate() {
         let s = format!("pcb/{bi}/i/{i}");
         let net = nets.id(it.net).map(|(id, _)| id).unwrap_or(0);
         match &it.kind {
@@ -627,6 +639,7 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
                 }
                 n = n.child(zone_node(&lm, &nets, &p, &pour_settings, &s));
             }
+            Kind::Dimension(_) => {}
         }
     }
     n.child(node("embedded_fonts").atom("no"))

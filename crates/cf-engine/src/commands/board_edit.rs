@@ -32,6 +32,7 @@ fn item_layer(k: &pcb::Kind) -> Option<pcb::Layer> {
         pcb::Kind::Pad(p) => Some(p.layer),
         pcb::Kind::Text(t) => Some(t.layer),
         pcb::Kind::Pour(p) => Some(p.layer),
+        pcb::Kind::Dimension(d) => Some(d.layer),
         pcb::Kind::Via(_) => None,
     }
 }

@@ -124,6 +124,7 @@ impl Shell {
                 }
                 "Pad"
             }
+            pcb::Kind::Dimension(_) => return self.pn_dimension_props(ui, board, id),
             _ => return false,
         };
         let pad_size = match &item.kind {

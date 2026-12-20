@@ -285,6 +285,7 @@ fn kind_bbox(k: &pcb::Kind) -> Rect {
         pcb::Kind::Region { polygon, .. } => polygon.outline.iter().copied().collect(),
         pcb::Kind::Via(v) => Rect::new(v.at, v.at).inflate(v.diameter / 2),
         pcb::Kind::Text(_) | pcb::Kind::Pour(_) => Rect::EMPTY,
+        pcb::Kind::Dimension(d) => d.bbox(),
     }
 }
 
@@ -522,7 +523,9 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
         let cutouts = cf_render::cutout_points(b);
         // Mechanical 1 (dimensions, notes, placed drill and stack tables) is drawn too, and may
         // reach past the outline.
-        let tables = cf_gerber::table::board_kinds(b);
+        let mut tables = cf_gerber::table::board_kinds(b);
+        // Dimensions as the lines and text they draw.
+        tables.extend(b.items.iter().flat_map(|i| if let pcb::Kind::Dimension(d) = &i.kind { d.shapes() } else { vec![] }));
         let mech: Vec<&pcb::Kind> = b.items.iter().map(|i| &i.kind).chain(&tables).filter(|k| matches!(k, pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } if *layer == DRAWING_LAYER) || matches!(k, pcb::Kind::Text(t) if t.layer == DRAWING_LAYER)).collect();
         let fit = mech.iter().fold(bbox, |r, k| match k {
             pcb::Kind::Text(t) => r.union(Rect::new(t.at, t.at).inflate(t.height * t.text.chars().count() as i64)),
@@ -718,6 +721,24 @@ mod tests {
         if let Ok(out) = std::env::var("CF_FAB_PDF") {
             std::fs::write(out, &marked).unwrap();
         }
+    }
+
+    /// A dimension object on Mechanical 1 is drawn on the fab drawing as its lines and value.
+    #[test]
+    fn the_fab_drawing_shows_dimension_objects() {
+        use cf_geom::{mm, pt};
+        use cf_model::dimension::{DimKind, Dimension};
+        use cf_model::pcb::{Edge, Item, Kind};
+        let r = [pt(0, 0), pt(mm(40.0), 0), pt(mm(40.0), mm(25.0)), pt(0, mm(25.0))];
+        let outline = (0..4).map(|i| Edge::Line { a: r[i], b: r[(i + 1) % 4] }).collect();
+        let mut p = Project::new("D");
+        p.boards.push(Board { name: "D".into(), outline, ..Default::default() });
+        let plain = fab_drawing(&p, 0, "2026-12-21").unwrap();
+        let mut d = Dimension::new(DimKind::Linear, DRAWING_LAYER, vec![pt(0, 0), pt(mm(40.0), 0)]);
+        d.offset = mm(-5.0);
+        p.boards[0].items.push(Item { id: cf_model::Id(0), origin: None, net: None, kind: Kind::Dimension(d) });
+        let marked = fab_drawing(&p, 0, "2026-12-21").unwrap();
+        assert!(marked.len() > plain.len() + 100, "{} vs {}", marked.len(), plain.len());
     }
 
     /// A drill table placed on Mechanical 1 is drawn on the fab drawing: its ruled lines and text.

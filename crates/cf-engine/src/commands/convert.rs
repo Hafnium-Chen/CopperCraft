@@ -162,6 +162,10 @@ pub(super) fn placed(k: &pcb::Kind, pl: &Placement, last: u8, designator: &str) 
             p.outline.iter_mut().for_each(|q| *q = pl.apply(*q));
             p.fill.clear();
         }
+        pcb::Kind::Dimension(d) => {
+            d.layer = side(d.layer);
+            d.transform(pl);
+        }
     }
     k
 }

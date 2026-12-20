@@ -254,6 +254,7 @@ fn layers_of(k: &mut pcb::Kind) -> Vec<&mut pcb::Layer> {
         K::Pad(p) => vec![&mut p.layer],
         K::Text(t) => vec![&mut t.layer],
         K::Pour(p) => vec![&mut p.layer],
+        K::Dimension(d) => vec![&mut d.layer],
     }
 }
 

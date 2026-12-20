@@ -138,6 +138,7 @@ fn contours(k: &Kind, bottom_pad: bool, grow: Coord, out: &mut Vec<Contour>) {
                 geo::capsule(a, b, t.stroke as f64 / 2.0 + g, out);
             }
         }
+        Kind::Dimension(d) => d.shapes().iter().for_each(|s| contours(s, bottom_pad, grow, out)),
     }
 }
 

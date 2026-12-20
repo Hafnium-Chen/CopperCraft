@@ -244,6 +244,11 @@ fn objects(s: &Session, item: Sel) -> Vec<(Sel, Map<String, Value>)> {
                         put("layer", json!(layer_text(p.layer, last)));
                         "Polygon"
                     }
+                    pcb::Kind::Dimension(d) => {
+                        put("layer", json!(layer_text(d.layer, last)));
+                        put("text", json!(d.label()));
+                        "Dimension"
+                    }
                 };
                 put("kind", json!(kind));
                 if !matches!(i.kind, pcb::Kind::Text(_)) {

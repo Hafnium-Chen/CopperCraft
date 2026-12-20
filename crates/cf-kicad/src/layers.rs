@@ -58,6 +58,7 @@ fn item_layers(k: &Kind, f: &mut impl FnMut(Layer)) {
         Kind::Pad(p) => f(p.layer),
         Kind::Text(t) => f(t.layer),
         Kind::Pour(p) => f(p.layer),
+        Kind::Dimension(d) => f(d.layer),
     }
 }
 

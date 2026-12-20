@@ -324,8 +324,10 @@ Place
   Slot                                          pcb.place.slot
   Dimension
     Linear Dimension                            pcb.place.dimension
+    Aligned Dimension                           pcb.place.dimension.aligned_dimension
     Angular Dimension                           pcb.place.dimension.angular_dimension
     Radial Dimension                            pcb.place.dimension.radial_dimension
+    Diameter Dimension                          pcb.place.dimension.diameter_dimension
     Leader Dimension                            pcb.place.dimension.leader_dimension
     Datum Dimension                             pcb.place.dimension.datum_dimension
     Baseline Dimension                          pcb.place.dimension.baseline_dimension
