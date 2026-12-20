@@ -258,8 +258,10 @@ mod tests {
     fn running_the_check_opens_the_report_tab_with_pcb_drc_counts_and_a_click_selects_the_objects() {
         close_all();
         let mut s = Shell::new(&egui::Context::default(), None);
-        let script: Value = serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/usb_led_board.json")).unwrap()).unwrap();
-        s.session.run_script(&script).unwrap();
+        let script: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/usb_led_board.json")).unwrap()).unwrap();
+        // Up to the save: the rest writes the project and its outputs into the working folder.
+        let end = script.iter().position(|c| c["command"] == "project.save").unwrap_or(script.len());
+        s.session.run_script(&Value::Array(script[..end].to_vec())).unwrap();
         // Two tracks of different nets 0.1 mm apart: violations to list.
         s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["30mm", "30mm"], ["35mm", "30mm"]], "width": "0.25mm", "net": "GND"})).unwrap();
         s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["30mm", "30.35mm"], ["35mm", "30.35mm"]], "width": "0.25mm", "net": "VBUS"})).unwrap();

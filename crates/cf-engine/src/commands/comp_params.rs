@@ -275,7 +275,10 @@ mod tests {
     #[test]
     fn automatic_labels_keep_clear_of_wires_and_neighbours() {
         let mut s = Session::default();
-        s.run_script(&serde_json::from_str(include_str!("../../../../examples/usb_led_board.json")).unwrap()).unwrap();
+        // Up to the save: the rest writes the project and its outputs into the working folder.
+        let script: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../../examples/usb_led_board.json")).unwrap();
+        let end = script.iter().position(|c| c["command"] == "project.save").unwrap_or(script.len());
+        s.run_script(&serde_json::Value::Array(script[..end].to_vec())).unwrap();
         let sheet = &s.project.sheets[0];
         let texts = cf_model::sch::sheet_texts(sheet);
         // R1 and R2 sit one grid apart, and U1 has wires under it from its bottom pins.
