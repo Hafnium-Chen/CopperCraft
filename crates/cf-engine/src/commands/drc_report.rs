@@ -31,32 +31,76 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-fn mm(v: &Value) -> String {
-    format!("{:.3}", v.as_f64().unwrap_or(0.0) / 1e6)
+/// What a violation points at, for finding it on the board.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Obj {
+    /// A free board item, by id.
+    Item(u64),
+    /// A component, by designator (a pad or another primitive of it).
+    Part(String),
 }
 
-/// "R1.2", "item 17", for the objects a violation points at.
-fn objects(v: &Value) -> String {
-    let one = |o: &Value| -> String {
-        if let Some(p) = o.get("pad") { format!("{}.{}", p["designator"].as_str().unwrap_or("?"), p["pad"].as_str().unwrap_or("?")) }
-        else if let Some(p) = o.get("part") { format!("{} item {}", p["designator"].as_str().unwrap_or("?"), p["id"]) }
-        else if let Some(i) = o.get("item") { format!("item {i}") }
-        else { o.to_string() }
-    };
-    v.as_array().map(|a| a.iter().map(one).collect::<Vec<_>>().join(", ")).unwrap_or_default()
+/// One violation as the report lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    pub rule: String,
+    pub warning: bool,
+    pub message: String,
+    /// "R1.2, item 17": the objects in words.
+    pub objects: String,
+    pub objs: Vec<Obj>,
+    pub x: i64,
+    pub y: i64,
+}
+
+/// The rows of a `pcb.drc` result, in its order.
+pub fn rows(drc: &Value) -> Vec<Row> {
+    let mut out = vec![];
+    for x in drc["violations"].as_array().into_iter().flatten() {
+        let (mut words, mut objs) = (vec![], vec![]);
+        for o in x["items"].as_array().into_iter().flatten() {
+            if let Some(p) = o.get("pad") {
+                let d = p["designator"].as_str().unwrap_or("?");
+                words.push(format!("{d}.{}", p["pad"].as_str().unwrap_or("?")));
+                objs.push(Obj::Part(d.to_string()));
+            } else if let Some(p) = o.get("part") {
+                let d = p["designator"].as_str().unwrap_or("?");
+                words.push(format!("{d} item {}", p["id"]));
+                objs.push(Obj::Part(d.to_string()));
+            } else if let Some(i) = o.get("item") {
+                words.push(format!("item {i}"));
+                if let Some(id) = i.as_u64() { objs.push(Obj::Item(id)); }
+            }
+        }
+        out.push(Row {
+            rule: rule_class(x["kind"].as_str().unwrap_or("?")),
+            warning: x["severity"] == "warning",
+            message: x["message"].as_str().unwrap_or("").to_string(),
+            objects: words.join(", "),
+            objs,
+            x: x["at"]["x"].as_i64().unwrap_or(0),
+            y: x["at"]["y"].as_i64().unwrap_or(0),
+        });
+    }
+    out
+}
+
+/// Violations per rule, in the order the rules first appear.
+pub fn summary(rows: &[Row]) -> Vec<(String, usize)> {
+    let mut rules: Vec<(String, usize)> = vec![];
+    for r in rows {
+        match rules.iter_mut().find(|q| q.0 == r.rule) {
+            Some(q) => q.1 += 1,
+            None => rules.push((r.rule.clone(), 1)),
+        }
+    }
+    rules
 }
 
 /// The report for a `pcb.drc` result: (html, rules as (class, count) in first-seen order).
 pub fn html(title: &str, board: &str, date: &str, drc: &Value) -> (String, Vec<(String, usize)>) {
-    let list = drc["violations"].as_array().cloned().unwrap_or_default();
-    let mut rules: Vec<(String, usize)> = vec![];
-    for x in &list {
-        let c = rule_class(x["kind"].as_str().unwrap_or("?"));
-        match rules.iter_mut().find(|r| r.0 == c) {
-            Some(r) => r.1 += 1,
-            None => rules.push((c, 1)),
-        }
-    }
+    let list = rows(drc);
+    let rules = summary(&list);
     let total = list.len();
     let mut h = String::new();
     h.push_str("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>Design Rule Verification Report</title>\n<style>\nbody{font-family:Segoe UI,Helvetica,Arial,sans-serif;margin:24px;color:#222}\nh1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:22px 0 6px}\ntable{border-collapse:collapse;min-width:520px}th,td{border:1px solid #bbb;padding:4px 10px;text-align:left;font-size:13px}\nth{background:#e8edf3}td.n{text-align:right}tr.bad td{background:#fdecea}tr.ok td{background:#eaf6ea}tr.warn td{background:#fff6dd}\n.meta{color:#555;font-size:13px}.pass{font-weight:600;color:#1a7f37}.fail{font-weight:600;color:#b42318}\n</style></head><body>\n");
@@ -69,10 +113,9 @@ pub fn html(title: &str, board: &str, date: &str, drc: &Value) -> (String, Vec<(
     if total > 0 {
         h.push_str("<h2>Violations</h2>\n<table>\n<tr><th>No.</th><th>Rule</th><th>Severity</th><th>Message</th><th>Objects</th><th>Location (mm)</th></tr>\n");
         for (i, x) in list.iter().enumerate() {
-            let warn = x["severity"] == "warning";
-            h.push_str(&format!("<tr class=\"{}\"><td class=\"n\">{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}, {}</td></tr>\n",
-                if warn { "warn" } else { "bad" }, i + 1, esc(&rule_class(x["kind"].as_str().unwrap_or("?"))), if warn { "Warning" } else { "Error" },
-                esc(x["message"].as_str().unwrap_or("")), esc(&objects(&x["items"])), mm(&x["at"]["x"]), mm(&x["at"]["y"])));
+            h.push_str(&format!("<tr class=\"{}\"><td class=\"n\">{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{:.3}, {:.3}</td></tr>\n",
+                if x.warning { "warn" } else { "bad" }, i + 1, esc(&x.rule), if x.warning { "Warning" } else { "Error" },
+                esc(&x.message), esc(&x.objects), x.x as f64 / 1e6, x.y as f64 / 1e6));
         }
         h.push_str("</table>\n");
     }

@@ -76,7 +76,7 @@ mod check;
 mod classes;
 mod comp_params;
 mod design;
-mod drc_report;
+pub mod drc_report;
 mod templates;
 mod outjob_edit;
 mod designators;

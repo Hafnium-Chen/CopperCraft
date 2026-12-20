@@ -7,7 +7,7 @@ use super::{DocKind, Shell, icons, panels::PART_DOC, tools};
 use egui::{Color32, Sense, Ui, Vec2};
 
 /// The document types, by icon name (see [`icons::doc`]), with their grouped tab label.
-const TYPES: [(&str, &str); 7] = [("schematic", "Schematic"), ("pcb", "PCB"), ("panel", "Panel"), ("symbol", "Symbol"), ("footprint", "Footprint"), ("outjob", "Output Job"), ("gerber", "Gerber")];
+const TYPES: [(&str, &str); 8] = [("schematic", "Schematic"), ("pcb", "PCB"), ("panel", "Panel"), ("symbol", "Symbol"), ("footprint", "Footprint"), ("outjob", "Output Job"), ("gerber", "Gerber"), ("drc", "DRC Report")];
 
 /// What a click on the tabs asked for, done after they are drawn.
 enum Act {
@@ -73,7 +73,11 @@ const TAB_HEIGHT: f32 = 28.0;
 
 /// The icon file for a document type; part editor documents use the library icon.
 fn icon_of(ty: &str) -> &str {
-    if matches!(ty, "symbol" | "footprint") { "library" } else { ty }
+    match ty {
+        "symbol" | "footprint" => "library",
+        "drc" => "rules",
+        _ => ty,
+    }
 }
 
 impl Shell {
@@ -82,6 +86,9 @@ impl Shell {
         let d = &self.docs[i];
         if self.oj_is(i) {
             return "outjob";
+        }
+        if self.dr_is(i) {
+            return "drc";
         }
         if self.gv_is(i) {
             return "gerber";
@@ -108,7 +115,7 @@ impl Shell {
 
     /// The colour of the active document's editor, which its tab takes.
     fn dt_fill(&self) -> Color32 {
-        match (self.docs.get(self.active).map(|d| d.kind), self.oj_is(self.active) || self.gv_is(self.active)) {
+        match (self.docs.get(self.active).map(|d| d.kind), self.oj_is(self.active) || self.gv_is(self.active) || self.dr_is(self.active)) {
             (Some(DocKind::Schematic), false) => Color32::from_gray(0xD8),
             (Some(DocKind::Pcb), false) => Color32::from_gray(0x1C),
             _ => solidcraft_theme::Tokens::get().file_background,
@@ -188,6 +195,8 @@ impl Shell {
             self.oj_close(i);
         } else if self.gv_is(i) {
             self.gv_close(i);
+        } else if self.dr_is(i) {
+            self.dr_close(i);
         } else if index >= PART_DOC {
             self.active = i;
             self.dispatch("part.close");
@@ -207,6 +216,7 @@ impl Shell {
             "window.close_all_documents" => {
                 super::outjob_doc::close_all();
                 super::gerber_doc::close_all();
+                super::drc_doc::close_all();
                 self.pn_close_all();
             }
             _ => return false,

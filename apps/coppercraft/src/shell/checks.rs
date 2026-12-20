@@ -66,19 +66,17 @@ impl Shell {
             self.messages.note(Sev::Info, Kind::Drc, class, format!("{class}: {n} violation(s)")).source = "Design Rule Check".into();
         }
         self.drc = Some((board, marks));
+        self.dr_open(board, &v);
         self.messages.set_doc_from(from, &self.board_doc(board));
     }
 
-    /// Reports > Design Rule Check: run the check, then write the HTML report to Project Outputs
-    /// (the temp folder for a project not saved yet) and open it.
+    /// Reports > Design Rule Check: the check and its report tab, and the HTML report written to
+    /// Project Outputs (the temp folder for a project not saved yet) as a file for others.
     pub(super) fn run_drc_report(&mut self, board: usize) {
         self.run_drc(board);
         let params = if self.session.path.is_some() { json!({"board": board}) } else { json!({"board": board, "path": std::env::temp_dir()}) };
-        let Some(v) = self.engine("pcb.drc.report", params) else { return };
-        if let Some(p) = v["path"].as_str() {
-            let program = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
-            let _ = std::process::Command::new(program).arg(p).spawn();
-        }
+        self.engine("pcb.drc.report", params);
+    }
     }
 
     /// Fix text from the engine with command ids turned into menu paths (or titles).
