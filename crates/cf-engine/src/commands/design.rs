@@ -271,7 +271,6 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
                     Some(q) => q.value = p.value.clone(),
                     None => comp.params.push(p.clone()),
                 }
-                comp.origin = None;
                 params_changed += 1;
             }
         }
@@ -283,7 +282,6 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
                 if pad.net != net || item.net != net {
                     pad.net = net;
                     item.net = net;
-                    comp.origin = None;
                     changed += 1;
                 }
             }

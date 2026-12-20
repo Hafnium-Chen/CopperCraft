@@ -152,4 +152,35 @@ mod tests {
             only_tracks_changed(&mut s, &src, board, &moved);
         }
     }
+
+    /// Rename and move a component in the app (pcb.component.set), export.altium, and the Altium
+    /// board has it under the new designator at the new place, with no write-back warnings.
+    #[test]
+    fn a_component_renamed_and_moved_in_the_app_round_trips() {
+        use cf_model::pcb::Kind;
+        let Some(prj) = cf_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+        let mut s = Session::default();
+        s.run("project.import_altium", json!({"path": prj})).unwrap();
+        let board = s.project.boards.iter().position(|b| b.components.iter().any(|c| c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_))))).expect("a board with components");
+        let c = s.project.boards[board].components.iter().find(|c| c.origin.is_some() && c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_)))).unwrap();
+        let (old, at) = (c.designator.clone(), c.placement.at);
+        let new = format!("{old}WB");
+        s.run("pcb.component.set", json!({"board": board, "designator": old, "new_designator": new, "x": at.x + 254_000, "y": at.y - 254_000, "locked": false})).unwrap();
+        assert!(s.project.boards[board].components.iter().any(|c| c.designator == new && c.origin.is_some()), "an edit in place keeps the Altium origin");
+        let out = std::env::temp_dir().join(format!("cf-rename-{}", std::process::id()));
+        std::fs::remove_dir_all(&out).ok();
+        let r = s.run("export.altium", json!({"dir": out})).unwrap();
+        assert!(r["warnings"].as_array().unwrap().is_empty(), "{} warnings", r["warnings"].as_array().unwrap().len());
+        assert_eq!(r["changed"]["Components6"], json!(1));
+        assert_eq!((r["added"].clone(), r["deleted"].clone()), (json!({}), json!({})));
+        let file = s.project.boards[board].file.clone();
+        let mut back = Session::default();
+        back.run("project.import_altium", json!({"path": out.join(prj.file_name().unwrap())})).unwrap();
+        let b = back.project.boards.iter().find(|b| b.file == file).expect("the board comes back");
+        let c = b.components.iter().find(|c| c.designator == new).expect("the renamed component is in the exported board");
+        assert_eq!(c.placement.at, at + cf_model::geom::pt(254_000, -254_000), "at its new place");
+        assert!(!b.components.iter().any(|c| c.designator == old), "the old designator is gone");
+        std::fs::remove_dir_all(&out).ok();
+        println!("pcb.component.set rename and move: {} records changed", r["changed"].as_object().unwrap().values().filter_map(|v| v.as_u64()).sum::<u64>());
+    }
 }

@@ -558,7 +558,6 @@ cmd!(SCH_SET_PARAM, "sch.set_param", "Set Parameter", "Set a component's designa
         let a: A = params("sch.set_param", v)?;
         let item = sheet_mut(s, a.sheet)?.items.iter_mut().find(|i| i.id == Id(a.id)).ok_or_else(|| Error::Refused(format!("no item {}", a.id)))?;
         let sch::Kind::Component(c) = &mut item.kind else { return Err(Error::Refused("not a component".into())) };
-        item.origin = None;
         if a.name.eq_ignore_ascii_case("designator") {
             // Renaming one unit of a multi-unit part renames them all.
             let (old, lib) = (c.designator.clone(), c.lib_ref.clone());
@@ -612,7 +611,6 @@ cmd!(SCH_ANNOTATE, "sch.tools.annotate", "Annotate Schematics", "Number every de
                 }
             };
             c.designator = name;
-            item.origin = None;
             n += 1;
         }
         Ok(json!({"annotated": n}))
@@ -688,7 +686,6 @@ cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a compo
         let a: A = params("pcb.component.place", v)?;
         let b = board_mut(s, a.board)?;
         let c = b.components.iter_mut().find(|c| c.designator == a.designator).ok_or_else(|| Error::Refused(format!("no component {}", a.designator)))?;
-        c.origin = None;
         c.placement = BoardPlacement { at: a.at.pt(), rotation: a.rotation.unwrap_or(c.placement.rotation), mirror: a.bottom.unwrap_or(c.placement.mirror) };
         Ok(json!({"id": c.id.0}))
     });

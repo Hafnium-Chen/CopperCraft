@@ -116,7 +116,6 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
             let names: Vec<&str> = c.params.iter().map(|p| p.name.as_str()).filter(|n| !n.starts_with('_')).collect();
             return Err(Error::Refused(format!("{} has no parameter `{name}`; give `value` to add it (it has {})", c.designator, if names.is_empty() { "none".into() } else { names.join(", ") })));
         }
-        item.origin = None;
         if let Some(value) = a.value.filter(|_| !is_des) {
             match name.to_ascii_lowercase().as_str() {
                 "description" => c.description = value,
@@ -204,7 +203,6 @@ cmd!(SCH_COMPONENT_REMOVE_PARAM, "sch.component.remove_param", "Remove Component
         if let Some(l) = &mut c.shown {
             l.retain(|t| !t.name.eq_ignore_ascii_case(&a.name));
         }
-        item.origin = None;
         Ok(json!({"removed": a.name}))
     });
 
@@ -249,7 +247,6 @@ cmd!(SCH_PARAMS_ADD_COLUMN, "sch.parameters.add_column", "Add Parameter Column",
                     continue;
                 }
                 c.params.push(cf_model::Param { name: name.clone(), value: a.value.clone() });
-                it.origin = None;
                 added += 1;
             }
         }
