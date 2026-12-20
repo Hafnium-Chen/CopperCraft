@@ -691,7 +691,7 @@ mod tests {
         s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
         let o = s.run("part.open", json!({"part": "RES-0603"})).unwrap();
         assert_eq!((o["part"].as_str(), o["copy"].as_bool()), (Some("RES-0603-EDIT"), Some(true)));
-        assert_eq!(s.library.get("RES-0603").unwrap().trust().label(), "yes");
+        assert_eq!(s.library.get("RES-0603").unwrap().trust().label(), "reference-checked");
         s.run("part.pad.set", json!({"part": "RES-0603-EDIT", "pad": "1", "size": ["1.2mm", "1mm"]})).unwrap();
         assert!(open_part(&mut s, "RES-0603-EDIT").unwrap().verified.is_none());
         s.run("part.save", json!({"part": "RES-0603-EDIT"})).unwrap();
