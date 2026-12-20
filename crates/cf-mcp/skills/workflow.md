@@ -202,6 +202,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    **Ground pour (optional).** `pcb.pour.add {"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]}`
    fills at once (thermal spokes to GND pads); after moving copper run `pcb.pour.repour {"board": 0}` (pcb.drc never repours: it lists `stale_pours` and reports each as a violation, found by a hash of what the pour was poured from, so a check stays fast).
    `pcb.tools.polygon_pours.repour_modified {"board": 0}` repours only the stale pours; `shelve_selected` / `shelve_all_polygons` put pours aside
+   `pcb.place.via` without `net` takes the net of the copper it lands on; where it touches two or more nets it
+   refuses ("the via at (5.00mm, 0.20mm) touches VIN and GND; pass \"net\" ..."), so give `"net": "GND"`, or
+   `"net": ""` for a via on no net.
    (no copper, outline and settings kept) and `restore_selected {"ids": [..]}` / `restore_all_polygons` bring them back and refill them.
    **Arcs, slots, frames, rooms (optional).** `pcb.place.arc.arc_edge {"start": [..], "end": [..], "layer": "top_silk"}` is a quarter arc through two points
    (`"flip": true` for the other side); `pcb.place.arc.arc_any_angle {"centre", "start", "end"}` and `pcb.place.arc.full_circle {"centre", "radius"}`;

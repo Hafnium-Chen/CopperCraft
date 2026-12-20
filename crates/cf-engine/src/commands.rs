@@ -74,6 +74,7 @@ mod convert;
 mod padvia;
 mod netedit;
 mod reroute;
+pub mod via_net;
 mod dimension;
 mod paste_special;
 mod backanno;
@@ -689,7 +690,7 @@ cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a cop
         Ok(json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });
 
-cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it takes the net of the poured copper it lands on (a stitching via), and the pours around it are repoured.", edits: true,
+cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it takes the net of the copper it lands on (a track, pad, via or pour, on any layer), and the pours around it are repoured. Where it touches two or more nets it refuses until `net` names one; `\"net\": \"\"` places it on no net.", edits: true,
     example: json!({"board": 0, "at": ["1500mil", "1000mil"], "diameter": "24mil", "hole": "12mil", "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -699,8 +700,19 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it tak
         let b = board_mut(s, a.board)?;
         let bottom = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
         let at = a.at.pt();
-        let poured = || b.items.iter().find_map(|i| match &i.kind { pcb::Kind::Pour(p) if p.fill.iter().any(|f| f.contains(at)) => Some(p.net), _ => None }).flatten();
-        let net = if a.net.is_some() { net_of(b, a.net) } else { poured() };
+        let net = match a.net {
+            Some(n) if n.is_empty() => None,
+            Some(n) => net_of(b, Some(n)),
+            None => match via_net::touching_nets(b, at, a.diameter.0)[..] {
+                [] => None,
+                [one] => Some(one),
+                ref many => {
+                    let names: Vec<&str> = many.iter().filter_map(|n| b.net_name(*n)).collect();
+                    let mm = |c: cf_model::geom::Coord| c as f64 / 1e6;
+                    return Err(Error::Refused(format!("the via at ({:.2}mm, {:.2}mm) touches {}; pass \"net\" to say which (or \"net\": \"\" for no net)", mm(at.x), mm(at.y), via_net::and_list(&names))));
+                }
+            },
+        };
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter: a.diameter.0, hole: a.hole.0, from: pcb::Layer::Copper(0), to: bottom }) });
         let set = cf_pour::Settings::from_board(b);
         let stale = cf_pour::stale(b);
