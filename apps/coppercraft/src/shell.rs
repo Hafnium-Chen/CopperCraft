@@ -26,6 +26,8 @@ mod rules_editor;
 mod sch_tools;
 mod sheet_frame;
 mod soon;
+#[cfg(test)]
+mod dead_buttons;
 mod panel_fields;
 mod boardtools;
 mod pair_tools;
@@ -521,9 +523,18 @@ impl Shell {
             "window.next_document" => self.active = (self.active + 1) % self.docs.len(),
             "window.previous_document" => self.active = (self.active + self.docs.len() - 1) % self.docs.len(),
             "app.exit" => self.exit = true,
-            _ => {}
+            // Outside a tool, Properties shows the selection's properties.
+            "edit.properties" => self.show_panel("view.panel.properties"),
+            // Outside routing, the corner mode is set for the next track.
+            "edit.cycle_corner_mode" if self.kind() == DocKind::Pcb => {
+                self.opts.corner = (self.opts.corner + 1) % boardtools::CORNERS.len() as u8;
+                self.messages.push(format!("Corner mode for the next track: {}", boardtools::CORNERS[self.opts.corner as usize]));
+            }
+            "edit.cycle_corner_mode" => self.messages.push("Schematic wires keep 90 degree corners; corner modes are for PCB tracks".into()),
+            "pcb.layer.flip" if self.kind() == DocKind::Pcb => self.messages.push("Select parts and press L to move them to the other side, or press L while placing a part".into()),
+            // A built command that reaches here has no handler: a dead button (see dead_buttons.rs).
+            _ => self.messages.push(format!("command: {command}")),
         }
-        self.messages.push(format!("command: {command}"));
     }
 
     fn label_of(&self, command: &str) -> Option<String> {
