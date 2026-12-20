@@ -101,6 +101,9 @@ fn class_list(ui: &mut Ui, b: &pcb::Board, bi: usize, lit: Option<(usize, pcb::N
                             }
                         }
                     });
+                    if let Some(n) = crate::shell::net_pick::button(ui, ("class_add", c.name.as_str())).filter(|n| !c.nets.contains(n)) {
+                        pick = Some(n);
+                    }
                     if let Some(n) = pick {
                         ops.push(("pcb.class.set", json!({"board": bi, "name": c.name, "add": [n]})));
                     }
@@ -608,6 +611,9 @@ impl Shell {
         });
         if apply {
             self.pn.query_out = Some(self.session.run("pcb.select.query", json!({"board": bi, "query": self.pn.query})).map_err(|e| e.to_string()));
+            if let Some(n) = crate::shell::net_pick::button(ui, "pn_filter_net") {
+                crate::shell::net_pick::add_in_net(&mut self.pn.query, &n);
+            }
             if let (Some(Ok(_)), Some(b)) = (&self.pn.query_out, self.session.project.boards.get(bi)) {
                 let mut r: Option<GRect> = None;
                 for s in &self.session.selection {

@@ -159,11 +159,9 @@ impl Shell {
             Win::Remove => "Remove Stitching Vias",
         };
         let net_combo = |ui: &mut egui::Ui, id: &str, net: &mut String| {
-            egui::ComboBox::from_id_salt(id).selected_text(net.as_str()).height(300.0).show_ui(ui, |ui| {
-                for n in &nets {
-                    ui.selectable_value(net, n.clone(), n);
-                }
-            });
+            if let Some(Some(n)) = super::net_pick::combo(ui, id, Some(net.as_str()).filter(|n| !n.is_empty()), &nets, None) {
+                *net = n;
+            }
         };
         egui::Window::new(title).id(egui::Id::unique("stitching")).open(&mut open).collapsible(false).resizable(false).fade_in(false).show(ctx, |ui| {
             match win {
@@ -231,9 +229,14 @@ impl Shell {
                         ui.vertical(|ui| {
                             s.shielded.retain(|n| nets.contains(n));
                             let mut add = String::new();
-                            egui::ComboBox::from_id_salt("shield_add").selected_text("Add a net...").height(300.0).show_ui(ui, |ui| {
-                                for n in nets.iter().filter(|n| **n != s.net && !s.shielded.contains(n)) {
-                                    ui.selectable_value(&mut add, n.clone(), n);
+                            ui.horizontal(|ui| {
+                                egui::ComboBox::from_id_salt("shield_add").selected_text("Add a net...").height(300.0).show_ui(ui, |ui| {
+                                    for n in nets.iter().filter(|n| **n != s.net && !s.shielded.contains(n)) {
+                                        ui.selectable_value(&mut add, n.clone(), n);
+                                    }
+                                });
+                                if let Some(n) = super::net_pick::button(ui, "shield_add").filter(|n| *n != s.net && !s.shielded.contains(n)) {
+                                    add = n;
                                 }
                             });
                             if !add.is_empty() {
@@ -266,12 +269,9 @@ impl Shell {
                 }
                 Win::Remove => {
                     ui.label("Removes vias that no track or arc ends on.");
-                    egui::ComboBox::from_id_salt("unstitch_net").selected_text(s.remove_net.as_deref().unwrap_or("Every net")).height(300.0).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut s.remove_net, None, "Every net");
-                        for n in &nets {
-                            ui.selectable_value(&mut s.remove_net, Some(n.clone()), n);
-                        }
-                    });
+                    if let Some(n) = super::net_pick::combo(ui, "unstitch_net", s.remove_net.as_deref(), &nets, Some("Every net")) {
+                        s.remove_net = n;
+                    }
                 }
             }
             ui.separator();

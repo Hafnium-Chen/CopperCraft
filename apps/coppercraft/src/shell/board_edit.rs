@@ -595,12 +595,9 @@ impl Shell {
                 });
                 ui.end_row();
                 ui.label("Net");
-                egui::ComboBox::from_id_salt("be_pad_net").selected_text(s.pad_net.as_deref().unwrap_or("From copper under it")).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut s.pad_net, None, "From copper under it");
-                    for n in nets {
-                        ui.selectable_value(&mut s.pad_net, Some(n.clone()), n);
-                    }
-                });
+                if let Some(n) = super::net_pick::combo(ui, "be_pad_net", s.pad_net.as_deref(), &nets, Some("From copper under it")) {
+                    s.pad_net = n;
+                }
                 ui.end_row();
             }
             Edit::Draw { .. } | Edit::Arc { .. } => {
@@ -831,6 +828,9 @@ impl Shell {
                 for (k, salt) in [(1usize, "be_pos"), (2, "be_neg")] {
                     egui::ComboBox::from_id_salt(salt).width(110.0).selected_text(if s.pair[k].is_empty() { if k == 1 { "Positive net" } else { "Negative net" } } else { s.pair[k].as_str() }).show_ui(ui, |ui| {
                         for n in &nets {
+                    if let Some(n) = super::net_pick::button(ui, salt) {
+                        s.pair[k] = n;
+                    }
                             ui.selectable_value(&mut s.pair[k], n.clone(), n);
                         }
                     });

@@ -213,12 +213,9 @@ impl Shell {
                 }
                 Tool::Pour { .. } => {
                     ui.label("Net");
-                    egui::ComboBox::from_id_salt("pour_net").selected_text(opts.pour_net.as_deref().unwrap_or("No Net")).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut opts.pour_net, None, "No Net");
-                        for n in nets {
-                            ui.selectable_value(&mut opts.pour_net, Some(n.clone()), n);
-                        }
-                    });
+                    if let Some(n) = super::net_pick::combo(ui, "pour_net", opts.pour_net.as_deref(), &nets, Some("No Net")) {
+                        opts.pour_net = n;
+                    }
                     ui.end_row();
                     ui.label("Layer");
                     let shown = coppers.iter().find(|c| c.0 == active).or(coppers.first()).map_or(layer, |c| c.1);

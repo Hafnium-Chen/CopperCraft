@@ -149,16 +149,9 @@ impl Shell {
         };
         egui::Grid::new("pn_object").num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
             ui.label("Net");
-            egui::ComboBox::from_id_salt("pn_object_net").selected_text(now_net.as_deref().unwrap_or("No Net")).show_ui(ui, |ui| {
-                if ui.selectable_label(now_net.is_none(), "No Net").clicked() {
-                    set = Some(json!({"net": null}));
-                }
-                for n in &nets {
-                    if ui.selectable_label(now_net.as_ref() == Some(n), n).clicked() {
-                        set = Some(json!({"net": n}));
-                    }
-                }
-            });
+            if let Some(n) = crate::shell::net_pick::combo(ui, "pn_object_net", now_net.as_deref(), &nets, Some("No Net")) {
+                set = Some(json!({ "net": n }));
+            }
             ui.end_row();
             if let Some(l) = layer {
                 copper_combo(ui, "pn_object_layer", "Layer", l, "layer", &mut set);

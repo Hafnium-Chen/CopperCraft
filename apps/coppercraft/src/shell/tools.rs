@@ -913,7 +913,7 @@ impl Shell {
 
     /// Properties of one board object: the net (editable for tracks, vias and free pads) and its
     /// sizes; for a footprint, each pad and its net.
-    fn board_properties(&mut self, ui: &mut egui::Ui, board: usize, id: u64) {
+    pub(super) fn board_properties(&mut self, ui: &mut egui::Ui, board: usize, id: u64) {
         let Some(b) = self.session.project.boards.get(board) else { return };
         let mm = |v: Coord| super::panels::len_text(v, self.units_mm);
         let layer = |l: pcb::Layer| self.layers.iter().find(|x| x.id == l).map_or(format!("{l:?}"), |x| x.name.to_string());
@@ -957,16 +957,7 @@ impl Shell {
         ui.strong(title);
         egui::Grid::new("board_props").num_columns(2).show(ui, |ui| {
             ui.label("Net");
-            egui::ComboBox::from_id_salt("board_prop_net").selected_text(now.as_deref().unwrap_or("No Net")).show_ui(ui, |ui| {
-                if ui.selectable_label(now.is_none(), "No Net").clicked() {
-                    pick = Some(None);
-                }
-                for n in &names {
-                    if ui.selectable_label(now.as_ref() == Some(n), n).clicked() {
-                        pick = Some(Some(n.clone()));
-                    }
-                }
-            });
+            pick = super::net_pick::combo(ui, "board_prop_net", now.as_deref(), &names, Some("No Net"));
             ui.end_row();
             for (name, v) in rows {
                 ui.label(name);
@@ -1071,6 +1062,10 @@ fn net_name(ui: &mut egui::Ui, name: &mut String, focus: bool) -> bool {
                 if ui.selectable_label(name == n, *n).clicked() {
                     *name = n.to_string();
                     changed = true;
+        if let Some(n) = super::net_pick::button(ui, "sch_net_name") {
+            *name = n;
+            changed = true;
+        }
                 }
             }
         });

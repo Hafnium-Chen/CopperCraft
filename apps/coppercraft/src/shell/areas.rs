@@ -283,12 +283,9 @@ impl Shell {
             match kind {
                 Area::Fill | Area::Region if active.1 => {
                     ui.label("Net");
-                    egui::ComboBox::from_id_salt("area_net").selected_text(a.net.as_deref().unwrap_or("No Net")).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut a.net, None, "No Net");
-                        for n in nets {
-                            ui.selectable_value(&mut a.net, Some(n.clone()), n);
-                        }
-                    });
+                    if let Some(n) = super::net_pick::combo(ui, "area_net", a.net.as_deref(), &nets, Some("No Net")) {
+                        a.net = n;
+                    }
                     ui.end_row();
                 }
                 Area::KeepoutTrack => {

@@ -168,7 +168,14 @@ fn free_name(rules: &[Rule], base: &str) -> String {
 
 /// A scope query field, checked as you type: the error and where it is, or what it matches.
 fn query_field(ui: &mut Ui, id: &str, text: &mut String) -> bool {
-    let changed = ui.add(egui::TextEdit::multiline(text).id_salt(id).desired_rows(2).desired_width(f32::INFINITY).code_editor().hint_text("All, InNet('GND'), InNetClass('Power'), OnLayer('Top Layer') ...")).changed();
+    let mut changed = ui.add(egui::TextEdit::multiline(text).id_salt(id).desired_rows(2).desired_width(f32::INFINITY).code_editor().hint_text("All, InNet('GND'), InNetClass('Power'), OnLayer('Top Layer') ...")).changed();
+    ui.horizontal(|ui| {
+        if let Some(n) = super::net_pick::button(ui, ("rule_scope", id)) {
+            super::net_pick::add_in_net(text, &n);
+            changed = true;
+        }
+        ui.weak("Pick a net from the board to add InNet(...)");
+    });
     match Query::parse(text) {
         Ok(q) if q.warnings.is_empty() => {
             ui.label(RichText::new(if q.is_all() { "Matches every object" } else { "Query OK" }).small().color(Color32::from_rgb(0x6c, 0xc0, 0x6c)));

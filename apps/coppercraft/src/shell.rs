@@ -33,6 +33,7 @@ mod soon;
 #[cfg(test)]
 mod dead_buttons;
 mod dialog;
+mod net_pick;
 mod panel_fields;
 mod boardtools;
 mod pair_tools;
@@ -441,6 +442,10 @@ impl Shell {
         self.messages.doc = self.docs.get(self.active).map(|d| d.name.clone()).unwrap_or_default();
         if command.starts_with("view.panel.") {
             return self.dock_toggle(command);
+        // Esc while a Net box's eyedropper waits stops the picker and nothing else.
+        if command == "app.cancel" && net_pick::active() {
+            return net_pick::cancel();
+        }
         }
         if command == "view.workspace_panels.reset_panel_layout" {
             return self.dock_reset();
@@ -831,7 +836,7 @@ impl Shell {
                         sync_layers(&mut self.layers, &mut self.active_layer, view::board_layers(board, &self.board_cache.used_layers()), board.stack.copper_count());
                     }
                     let looks = panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
-                    view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, self.net_hl.filter(|h| h.0 == doc.index).map(|h| h.1));
+                    view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, net_pick::hover_net(doc.index, board).or(self.net_hl.filter(|h| h.0 == doc.index).map(|h| h.1)));
                     if self.pn.show.rats {
                         viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board));
                     }
@@ -852,7 +857,7 @@ impl Shell {
         if layer_wheel {
             self.tool_key("pcb.layer.next_signal");
         }
-        if !self.view_frame(&resp, &p, xf) && !self.measure_frame(&resp, &p, xf) && !self.sch_tool_frame(&resp, &p, xf) {
+        if !self.net_pick_frame(&resp, &p, xf) && !self.view_frame(&resp, &p, xf) && !self.measure_frame(&resp, &p, xf) && !self.sch_tool_frame(&resp, &p, xf) {
             self.tool_frame(&resp, &p, xf);
         }
         self.active_bar_overlay(ui, rect);

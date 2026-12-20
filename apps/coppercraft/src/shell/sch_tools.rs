@@ -851,6 +851,16 @@ impl Shell {
 
     /// A canvas click from anywhere (the canvas or the dev hook): these tools first, then the rest.
     pub(super) fn any_click(&mut self, raw: Point, click: Click, tol: Coord) {
+        // A Net box's eyedropper takes the click first; a right click stops it.
+        if super::net_pick::active() {
+            match click {
+                Click::Left => {
+                    self.net_pick_click(raw, tol);
+                }
+                _ => super::net_pick::cancel(),
+            }
+            return;
+        }
         if click == Click::Left && self.measure_click(raw) {
             return;
         }
