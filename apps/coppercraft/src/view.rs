@@ -646,7 +646,7 @@ fn primitives(b: &pcb::Board) -> Vec<(pcb::Layer, pcb::Kind, Option<pcb::NetId>)
         out.push((layer_of(&i.kind), i.kind.clone(), i.net));
     }
     for c in &b.components {
-        let pl = c.placement;
+        let pl = c.placement.xf();
         for i in &c.footprint.items {
             let mut k = i.kind.clone();
             let side = |l: pcb::Layer| if pl.mirror { swap_side(l, copper) } else { l };
@@ -1357,7 +1357,7 @@ pub fn symbol_ghost(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pl: &cf_mo
 
 /// A footprint at `pl`, drawn faintly, for the place tool.
 pub fn footprint_ghost(p: &egui::Painter, xf: &Xf, fp: &pcb::Footprint, pl: &cf_model::geom::Placement, designator: &str) {
-    let c = pcb::Component { id: cf_model::Id(0), origin: None, designator: String::new(), placement: *pl, footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false };
+    let c = pcb::Component { id: cf_model::Id(0), origin: None, designator: String::new(), placement: cf_model::geom::BoardPlacement { at: pl.at, rotation: pl.rotation, mirror: pl.mirror }, footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false };
     let b = pcb::Board { components: vec![c], ..Default::default() };
     for (l, mut k, _) in primitives(&b) {
         if let pcb::Kind::Text(t) = &mut k {

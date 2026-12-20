@@ -110,7 +110,7 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
         cx.comp = Some(comp.designator.clone());
         for item in &comp.footprint.items {
             cx.net = net_name(item);
-            cx.item(item, Xf(Some(comp.placement)));
+            cx.item(item, Xf(Some(comp.placement.xf())));
         }
     }
     let w = opts.profile_width;

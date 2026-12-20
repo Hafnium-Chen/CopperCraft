@@ -649,7 +649,7 @@ mod tests {
 
     #[test]
     fn generated_footprints_have_courtyards_and_pass_drc_alone() {
-        use cf_model::geom::{Placement, pt};
+        use cf_model::geom::{BoardPlacement, pt};
         let mut failures = vec![];
         for (what, fp) in examples() {
             if !fp.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Track { layer, .. } if *layer == Layer::COURTYARD)) {
@@ -659,7 +659,7 @@ mod tests {
             let (lo, hi) = (pt(nm(0.0), nm(0.0)), pt(nm(100.0), nm(100.0)));
             let c = [lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)];
             b.outline = (0..4).map(|i| pcb::Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
-            b.components.push(pcb::Component { id: cf_model::Id(1), origin: None, designator: "U1".into(), placement: Placement { at: pt(nm(50.0), nm(50.0)), rotation: 0.0, mirror: false }, footprint: fp, params: vec![], unique_id: String::new(), locked: false });
+            b.components.push(pcb::Component { id: cf_model::Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(nm(50.0), nm(50.0)), rotation: 0.0, mirror: false }, footprint: fp, params: vec![], unique_id: String::new(), locked: false });
             for v in cf_drc::check(&b) {
                 failures.push(format!("{what}: {}", v.message));
             }

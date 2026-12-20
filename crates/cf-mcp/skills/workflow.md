@@ -69,6 +69,8 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    "footprint": "RES-0805", "layer": "bottom", "rotation": 90, "x": "13mm", "y": "10mm", "locked": true}`;
    only the fields you give change. A new designator is also given to the schematic part, and a new
    footprint keeps the nets of pads with the same name.
+   Rotation is Altium's number on both sides: a bottom part is flipped top to bottom in its own
+   frame, then turned by `rotation`, and `pcb.flip` keeps the number.
    Swap two equal pins of a part on the board (gate inputs, GPIOs) to untangle routing with
    `pcb.swap_pins {"board": 0, "pins": ["U1.3", "U1.4"]}`, then carry board changes back to the schematic
    with `sch.update_from_pcb {"board": 0}`: renamed designators, swapped footprints and swapped pins
@@ -257,7 +259,7 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     non-blocking, on a board with JLCPCB rules). Look numbers up at jlcpcb.com/parts by MPN. The JLCPCB job's CPL
     has `"jlcpcb": true`: Mid X/Y are the middle of each part's pads, rotations carry per-package offsets for
     SOT-23, SOIC/TSSOP, QFN, QFP, USB-C, JST and the like (rules in `cf-outjob/src/jlc.rs`, sourced from the
-    JLCKicadTools community table because JLCPCB publishes none) and bottom parts are written `offset - rotation`.
+    JLCKicadTools community table because JLCPCB publishes none) and bottom parts are written `offset - rotation + 180`. The generic PnP prints each part's rotation as stored, Altium's number.
     Check orientations in JLCPCB's placement preview before paying. The `.ccoutjob` is plain JSON: edit
     its columns and file names to suit another assembler. The JLCPCB and PCBWay Gerbers carry the outline and V-score
     only (`"mechanical": [9]`), so courtyards and assembly layers never reach the fab.

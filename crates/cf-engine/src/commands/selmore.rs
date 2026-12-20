@@ -121,7 +121,7 @@ fn pieces(b: &pcb::Board, board: usize) -> Vec<(Piece, String)> {
                     pcb::Layer::Copper(0) if c.bottom() => last,
                     l => l,
                 };
-                out.push((Piece { sel: None, layer: Some(layer), segs: vec![], half: 0, pad: Some(world_rect(&c.placement, cf_parts::tidy::pad_rect(p))) }, c.designator.clone()));
+                out.push((Piece { sel: None, layer: Some(layer), segs: vec![], half: 0, pad: Some(world_rect(&c.placement.xf(), cf_parts::tidy::pad_rect(p))) }, c.designator.clone()));
             }
         }
     }

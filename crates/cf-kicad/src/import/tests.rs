@@ -1,5 +1,5 @@
 use super::*;
-use cf_model::geom::{Placement, mm};
+use cf_model::geom::{BoardPlacement, mm};
 use cf_model::pcb::Board;
 use cf_parts::Trust;
 
@@ -114,7 +114,7 @@ fn drc_alone(p: &Part) -> Vec<String> {
     let (lo, hi) = (pt(0, 0), pt(mm(400.0), mm(400.0)));
     let c = [lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)];
     b.outline = (0..4).map(|i| pcb::Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
-    b.components.push(pcb::Component { id: Id(1), origin: None, designator: "U1".into(), placement: Placement { at: pt(mm(200.0), mm(200.0)), rotation: 0.0, mirror: false }, footprint: p.footprint.clone(), params: vec![], unique_id: String::new(), locked: false });
+    b.components.push(pcb::Component { id: Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(mm(200.0), mm(200.0)), rotation: 0.0, mirror: false }, footprint: p.footprint.clone(), params: vec![], unique_id: String::new(), locked: false });
     cf_drc::check(&b).into_iter().map(|v| format!("{}: {}", p.id, v.message)).collect()
 }
 

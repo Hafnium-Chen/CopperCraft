@@ -143,7 +143,7 @@ fn spots(board: &Board, w: &World) -> Vec<Spot> {
     for c in &board.components {
         for i in &c.footprint.items {
             if let pcb::Kind::Pad(p) = &i.kind {
-                pad(p, i.net, Some(c.placement), c.id);
+                pad(p, i.net, Some(c.placement.xf()), c.id);
             }
         }
     }

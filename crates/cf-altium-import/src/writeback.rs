@@ -15,7 +15,7 @@
 use crate::pcb::Ctx;
 use crate::{Error, file_name};
 use cf_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRecord};
-use cf_model::geom::{Arc, Placement, Point, pt};
+use cf_model::geom::{Arc, BoardPlacement, Placement, Point, pt};
 use cf_model::pcb::{Board, Item, Kind, Layer, NetId, PadShape};
 use cf_model::{Origin, Project};
 use std::collections::BTreeMap;
@@ -126,7 +126,7 @@ fn by_origin<'a>(b: &'a Board, file: &str) -> BTreeMap<(String, u32), (&'a Item,
     };
     b.items.iter().for_each(|it| add(it, None));
     for c in &b.components {
-        c.footprint.items.iter().for_each(|it| add(it, Some(c.placement)));
+        c.footprint.items.iter().for_each(|it| add(it, Some(c.placement.xf())));
     }
     out
 }
@@ -415,7 +415,7 @@ fn fmt_mil(units: i32) -> String {
 }
 
 /// Move a Components6 record to `pl`; false (and nothing changed) for a side change.
-fn put_component(rec: &mut PropRecord, old: Placement, pl: Placement) -> bool {
+fn put_component(rec: &mut PropRecord, old: BoardPlacement, pl: BoardPlacement) -> bool {
     if old.mirror != pl.mirror {
         return false;
     }
@@ -427,7 +427,7 @@ fn put_component(rec: &mut PropRecord, old: Placement, pl: Placement) -> bool {
     }
     if old.rotation != pl.rotation {
         let like = rec.get("ROTATION").unwrap_or_default();
-        rec.set("ROTATION", &fmt_float(norm(pl.rotation - if pl.mirror { 180.0 } else { 0.0 }), &like));
+        rec.set("ROTATION", &fmt_float(norm(pl.rotation), &like));
     }
     true
 }
@@ -534,7 +534,7 @@ fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report)
 
     // Components first: their records, then their primitives follow through the comparison below
     // (or move rigidly in [`carry`] when they have no native twin).
-    let refs: BTreeMap<u32, Placement> = reference.components.iter().filter_map(|c| Some((c.origin.as_ref()?.index, c.placement))).collect();
+    let refs: BTreeMap<u32, BoardPlacement> = reference.components.iter().filter_map(|c| Some((c.origin.as_ref()?.index, c.placement))).collect();
     for c in &board.components {
         let Some(o) = c.origin.as_ref().filter(|o| o.file == file && o.stream == "Components6") else { continue };
         let Some(&was) = refs.get(&o.index) else { continue };
@@ -545,7 +545,7 @@ fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report)
         match doc.components_mut().get_mut(i).map(|rec| put_component(rec, was, c.placement)) {
             Some(true) => {
                 *report.changed.entry("Components6".into()).or_default() += 1;
-                carry(doc, o.index as u16, Move { old: was, new: c.placement }, &seen, report);
+                carry(doc, o.index as u16, Move { old: was.xf(), new: c.placement.xf() }, &seen, report);
             }
             Some(false) => warn(report, format!("{} moved to the other side; flipping a component is not written back yet", c.designator)),
             None => {}

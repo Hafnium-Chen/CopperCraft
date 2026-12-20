@@ -1,7 +1,7 @@
 //! Boards. Coordinates are nanometres in board space, Y up.
 
 use crate::{Id, Origin, Param};
-use cf_geom::{Arc, Coord, Placement, Point, Polygon};
+use cf_geom::{Arc, BoardPlacement, Coord, Point, Polygon};
 use serde::{Deserialize, Serialize};
 
 /// A board layer. Copper layers are numbered from the top: `Copper(0)` is the top layer and
@@ -326,8 +326,8 @@ pub struct Component {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
     pub designator: String,
-    /// Mirror means the bottom side.
-    pub placement: Placement,
+    /// Altium's: mirror means the bottom side, flipped top to bottom before it turns.
+    pub placement: BoardPlacement,
     pub footprint: Footprint,
     pub params: Vec<Param>,
     pub unique_id: String,

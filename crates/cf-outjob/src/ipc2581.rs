@@ -542,7 +542,8 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
     }
     for comp in &board.components {
         let th = comp.footprint.items.iter().any(|i| matches!(&i.kind, Kind::Pad(p) if p.hole.is_some()));
-        let pl = comp.placement;
+        // IPC-2581 mirrors about the Y axis before it rotates.
+        let pl = comp.placement.xf();
         let _ = write!(
             o,
             "<Component refDes=\"{}\" packageRef=\"{}\" part=\"{}\" layerRef=\"{}\" mountType=\"{}\">",

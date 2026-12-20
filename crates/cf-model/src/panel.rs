@@ -210,7 +210,7 @@ mod tests {
         let outline = (0..4).map(|i| Edge::Line { a: r[i], b: r[(i + 1) % 4] }).collect();
         let pad = Pad { name: "1".into(), at: Point::ZERO, angle: 0.0, layer: crate::pcb::Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
         let fp = Footprint { name: "R0603".into(), items: vec![Item { id: Id(3), origin: None, net: Some(NetId(0)), kind: Kind::Pad(pad) }], ..Default::default() };
-        let r1 = Component { id: Id(2), origin: None, designator: "R1".into(), placement: Placement { at: pt(mm(2.0), mm(1.0)), rotation: 90.0, mirror: false }, footprint: fp, params: vec![], unique_id: "u".into(), locked: false };
+        let r1 = Component { id: Id(2), origin: None, designator: "R1".into(), placement: cf_geom::BoardPlacement { at: pt(mm(2.0), mm(1.0)), rotation: 90.0, mirror: false }, footprint: fp, params: vec![], unique_id: "u".into(), locked: false };
         Board { id: Id(1), name: "Child".into(), file: "Child.ccpcb".into(), outline, nets: vec![Net { name: "GND".into() }], components: vec![r1], ..Default::default() }
     }
 

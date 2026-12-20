@@ -72,7 +72,7 @@ impl Ctx<'_> {
         }
         for comp in &board.components {
             for item in &comp.footprint.items {
-                add(self, item, Xf(Some(comp.placement)), Some(comp));
+                add(self, item, Xf(Some(comp.placement.xf())), Some(comp));
             }
         }
         let mut seen: HashSet<(ItemRef, ItemRef)> = HashSet::new();
@@ -183,7 +183,7 @@ mod tests {
 
     fn part(designator: &str, at: Point, items: Vec<Item>) -> Component {
         let footprint = Footprint { name: "X".into(), description: String::new(), items, bodies: vec![] };
-        Component { id: Id(0), origin: None, designator: designator.into(), placement: Placement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }
+        Component { id: Id(0), origin: None, designator: designator.into(), placement: cf_model::geom::BoardPlacement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }
     }
 
     fn square(c: Point, half: Coord) -> Vec<Point> {
@@ -216,7 +216,7 @@ mod tests {
         b.components[1].placement.at = pt(mm(2.0), 0);
         assert!(kinds(&b).is_empty());
         // Bottom-side parts do not collide with top-side ones.
-        b.components[1].placement = Placement { at: pt(mm(1.0), 0), rotation: 0.0, mirror: true };
+        b.components[1].placement = cf_model::geom::BoardPlacement { at: pt(mm(1.0), 0), rotation: 180.0, mirror: true };
         assert!(kinds(&b).is_empty());
     }
 

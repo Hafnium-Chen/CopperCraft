@@ -147,7 +147,7 @@ impl Ctx<'_> {
         // A footprint's strokes are one object, numbered down from the top so they never meet the per-item ones.
         for (k, comp) in board.components.iter().enumerate() {
             for item in &comp.footprint.items {
-                visit(self, item, Xf(Some(comp.placement)), Some(comp), usize::MAX - k);
+                visit(self, item, Xf(Some(comp.placement.xf())), Some(comp), usize::MAX - k);
             }
         }
         out
@@ -287,7 +287,7 @@ impl Ctx<'_> {
         }
         for comp in &board.components {
             for item in &comp.footprint.items {
-                visit(self, item, Xf(Some(comp.placement)), Some(comp));
+                visit(self, item, Xf(Some(comp.placement.xf())), Some(comp));
             }
         }
         let margin = widest(self.rules, &RuleKind::HoleToHoleClearance, "GAP");
@@ -437,7 +437,7 @@ mod tests {
 
     fn part(designator: &str, at: Point, items: Vec<Item>) -> Component {
         let footprint = Footprint { name: "X".into(), description: String::new(), items, bodies: vec![] };
-        Component { id: Id(0), origin: None, designator: designator.into(), placement: Placement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }
+        Component { id: Id(0), origin: None, designator: designator.into(), placement: cf_model::geom::BoardPlacement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }
     }
 
     fn kinds(b: &Board) -> Vec<Kind> {

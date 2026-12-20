@@ -110,13 +110,13 @@ fn part_box(c: &pcb::Component) -> Rect {
             }
         }
     }
-    if r.is_empty() { Rect::new(Point::ZERO, Point::ZERO) } else { world_rect(&c.placement, r) }
+    if r.is_empty() { Rect::new(Point::ZERO, Point::ZERO) } else { world_rect(&c.placement.xf(), r) }
 }
 
 /// A part's box for Align and Distribute, as Altium uses: every primitive of its footprint
 /// (pads, silk, courtyard, body outlines) but not its designator or comment text, on the board.
 pub(super) fn body_box(c: &pcb::Component) -> Rect {
-    let pl = &c.placement;
+    let pl = &c.placement.xf();
     let mut r = Rect::EMPTY;
     for i in &c.footprint.items {
         r = r.union(match &i.kind {
@@ -150,7 +150,7 @@ fn text_box(pl: &Placement, t: &pcb::Text, shown: &str) -> Rect {
 fn place_text(c: &mut pcb::Component, comment: bool, cell: (i8, i8), gap: Coord) -> bool {
     let value = cf_model::param(&c.params, "Value").or_else(|| cf_model::param(&c.params, "Comment")).unwrap_or("").to_string();
     let shown = if comment { value.clone() } else { c.designator.clone() };
-    let (pl, bx, designator) = (c.placement, part_box(c), c.designator.clone());
+    let (pl, bx, designator) = (c.placement.xf(), part_box(c), c.designator.clone());
     let Some(item) = c.footprint.items.iter_mut().find(|i| match &i.kind {
         pcb::Kind::Text(t) if matches!(t.layer, Layer::TopOverlay | Layer::BottomOverlay) => {
             if comment { (!value.is_empty() && t.text == value) || t.text == ".Comment" } else { t.text == designator || t.text == ".Designator" }
@@ -268,7 +268,7 @@ mod tests {
         for c in &b.components {
             let bx = super::part_box(c);
             let t = c.footprint.items.iter().find_map(|i| if let cf_model::pcb::Kind::Text(t) = &i.kind { (t.text == c.designator || t.text == ".Designator").then(|| t.clone()) } else { None }).unwrap();
-            let tb = super::text_box(&c.placement, &t, &c.designator);
+            let tb = super::text_box(&c.placement.xf(), &t, &c.designator);
             // Above the courtyard by the gap, centred over it, and wider than tall (upright).
             assert!((tb.min.y - (bx.max.y + 150_000)).abs() <= 2, "{} at {:?} over {:?}", c.designator, tb, bx);
             assert!(((tb.min.x + tb.max.x) / 2 - (bx.min.x + bx.max.x) / 2).abs() <= 2, "{}", c.designator);

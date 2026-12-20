@@ -649,14 +649,14 @@ mod tests {
     /// Each part alone on a board with an outline round it must pass DRC: pads, silk, courtyard and mask all clear.
     #[test]
     fn every_part_passes_drc_alone() {
-        use cf_model::geom::{Placement, mm};
+        use cf_model::geom::{BoardPlacement, mm};
         let mut failures = vec![];
         for p in &Library::default().parts {
             let mut b = pcb::Board::default();
             let (lo, hi) = (pt(mm(0.0), mm(0.0)), pt(mm(100.0), mm(100.0)));
             let c = [lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)];
             b.outline = (0..4).map(|i| pcb::Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
-            b.components.push(pcb::Component { id: cf_model::Id(1), origin: None, designator: "U1".into(), placement: Placement { at: pt(mm(50.0), mm(50.0)), rotation: 0.0, mirror: false }, footprint: p.footprint.clone(), params: vec![], unique_id: String::new(), locked: false });
+            b.components.push(pcb::Component { id: cf_model::Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(mm(50.0), mm(50.0)), rotation: 0.0, mirror: false }, footprint: p.footprint.clone(), params: vec![], unique_id: String::new(), locked: false });
             for v in cf_drc::check(&b) {
                 failures.push(format!("{}: {}", p.id, v.message));
             }

@@ -617,13 +617,13 @@ mod tests {
     #[test]
     fn every_builtin_footprint_alone_passes_drc() {
         use cf_model::geom::{mm, pt};
-        use cf_model::geom::Placement;
+        use cf_model::geom::BoardPlacement;
         use cf_model::pcb::{Board, Component, Edge};
         let c = [pt(0, 0), pt(mm(60.0), 0), pt(mm(60.0), mm(60.0)), pt(0, mm(60.0))];
         let outline: Vec<Edge> = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
         let mut bad = vec![];
         for part in cf_parts::builtin() {
-            let comp = Component { id: cf_model::Id(1), origin: None, designator: "U1".into(), placement: Placement { at: pt(mm(30.0), mm(30.0)), rotation: 0.0, mirror: false }, footprint: part.footprint.clone(), params: vec![], unique_id: String::new(), locked: false };
+            let comp = Component { id: cf_model::Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(mm(30.0), mm(30.0)), rotation: 0.0, mirror: false }, footprint: part.footprint.clone(), params: vec![], unique_id: String::new(), locked: false };
             let b = Board { outline: outline.clone(), components: vec![comp], rules: cf_model::rules::RuleSet::starter().rules, ..Default::default() };
             for v in cf_drc::check_rules(&b, &b.rules) {
                 bad.push(format!("{}: {:?} {}", part.id, v.kind, v.message));

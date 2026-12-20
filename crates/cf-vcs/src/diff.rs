@@ -149,6 +149,11 @@ fn params(a: &[Param], b: &[Param]) -> Vec<String> {
         .collect()
 }
 
+/// A board placement's numbers as shown (Altium's rotation on either side).
+fn numbers(p: cf_model::geom::BoardPlacement) -> Placement {
+    Placement { at: p.at, rotation: p.rotation, mirror: p.mirror }
+}
+
 fn placement(a: &Placement, b: &Placement, flip: (&str, &str), parts: &mut Vec<String>) {
     if a.at != b.at {
         parts.push(format!("moved {} mm", mm(dist(a.at, b.at))));
@@ -386,7 +391,7 @@ fn board(a: &Board, b: &Board, out: &mut Vec<Change>) {
                 if x.designator != y.designator {
                     parts.push(format!("renamed from {}", x.designator));
                 }
-                placement(&x.placement, &y.placement, ("flipped to the bottom", "flipped to the top"), &mut parts);
+                placement(&numbers(x.placement), &numbers(y.placement), ("flipped to the bottom", "flipped to the top"), &mut parts);
                 if x.footprint.name != y.footprint.name {
                     parts.push(format!("footprint {} to {}", x.footprint.name, y.footprint.name));
                 } else if x.footprint != y.footprint {

@@ -3,7 +3,7 @@
 
 use crate::{id, origin};
 use cf_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRecord};
-use cf_model::geom::{Arc, Coord, Placement, Point, Polygon, pt};
+use cf_model::geom::{Arc, BoardPlacement, Coord, Placement, Point, Polygon, pt};
 use cf_model::pcb::*;
 use cf_model::{Id, Param, Project};
 
@@ -279,7 +279,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
     let mut frames = vec![];
     for (i, c) in comps.iter().enumerate() {
         let pl = placement(c);
-        frames.push(Frame { pl });
+        frames.push(Frame { pl: pl.xf() });
         let mut params = vec![];
         if let Some(v) = c.get("SOURCEDESCRIPTION").filter(|v| !v.is_empty()) {
             params.push(Param { name: "Description".into(), value: v });
@@ -598,12 +598,11 @@ fn fill_planes(b: &mut Board, made: &[Id], file: &str, warnings: &mut Vec<String
     }
 }
 
-/// Where a component sits. Altium mirrors a bottom footprint top to bottom (y) and then rotates
-/// it; ours mirror left to right (x), which is the same as y turned half a turn.
-fn placement(c: &PropRecord) -> Placement {
+/// Where a component sits, with Altium's numbers: a bottom footprint flips top to bottom (y) and
+/// then turns by ROTATION.
+fn placement(c: &PropRecord) -> BoardPlacement {
     let mirror = c.get("LAYER").is_some_and(|l| l.eq_ignore_ascii_case("BOTTOM"));
-    let rotation = num(c.get("ROTATION")) + if mirror { 180.0 } else { 0.0 };
-    Placement { at: pt(len(c.get("X")).unwrap_or(0), len(c.get("Y")).unwrap_or(0)), rotation: norm(rotation), mirror }
+    BoardPlacement { at: pt(len(c.get("X")).unwrap_or(0), len(c.get("Y")).unwrap_or(0)), rotation: norm(num(c.get("ROTATION"))), mirror }
 }
 
 #[cfg(test)]
@@ -647,7 +646,8 @@ mod tests {
     fn a_bottom_part_lands_where_altium_puts_it() {
         let c = PropRecord::from_pairs(&[("X", "100mil"), ("Y", "200mil"), ("ROTATION", "90"), ("LAYER", "BOTTOM")]);
         let pl = placement(&c);
-        assert_eq!((pl.rotation, pl.mirror), (270.0, true));
+        // The model keeps Altium's numbers: rotation 90 on the bottom side.
+        assert_eq!((pl.rotation, pl.mirror), (90.0, true));
         // Altium: pad 1 at (10, 5) mil in the footprint is flipped to (10, -5) and turned 90 degrees.
         let at = pl.apply(pt(254_000, 127_000));
         let want = pt(2_540_000 + 127_000, 5_080_000 + 254_000);

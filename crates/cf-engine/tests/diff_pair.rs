@@ -2,7 +2,7 @@
 //! clean, with the length mismatch in the result and in design.check.
 
 use cf_engine::Session;
-use cf_model::geom::{Placement, Point, mm, pt};
+use cf_model::geom::{BoardPlacement, Point, mm, pt};
 use cf_model::pcb::{Component, Edge, Footprint, Item, Kind, Layer, Net, NetId, Pad, PadShape};
 use cf_model::rules::RuleSet;
 use serde_json::{Value, json};
@@ -28,7 +28,7 @@ fn part(s: &mut Session, des: &str, at: Point, size: (f64, f64), pads: &[(&str, 
         })
         .collect();
     let footprint = Footprint { name: des.into(), description: String::new(), items, bodies: vec![] };
-    s.project.boards[0].components.push(Component { id: cid, origin: None, designator: des.into(), placement: Placement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false });
+    s.project.boards[0].components.push(Component { id: cid, origin: None, designator: des.into(), placement: BoardPlacement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false });
 }
 
 /// A 30 x 20 mm board: a USB-C-like J1 on the left (CC, D+, D-, GND at 0.5 mm pitch facing right)

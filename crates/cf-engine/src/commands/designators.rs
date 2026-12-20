@@ -36,7 +36,7 @@ fn parts(b: &Board) -> Vec<Part> {
     b.components
         .iter()
         .map(|c| {
-            let pl = &c.placement;
+            let pl = &c.placement.xf();
             let mut cy = Rect::EMPTY;
             for i in &c.footprint.items {
                 if let pcb::Kind::Track { layer, a, b, .. } = &i.kind
@@ -126,7 +126,7 @@ pub fn crowded(b: &Board) -> Vec<Value> {
         let Some(k) = designator_item(c) else { continue };
         let pcb::Kind::Text(t) = &c.footprint.items[k].kind else { continue };
         let top = (t.layer == Layer::TopOverlay) != c.placement.mirror;
-        let tb = text_box(&c.placement, t, &c.designator);
+        let tb = text_box(&c.placement.xf(), t, &c.designator);
         let mut on = vec![];
         for (pi, p) in ps.iter().enumerate() {
             let other = &b.components[pi].designator;
@@ -158,7 +158,7 @@ fn tidy(b: &mut Board, only: Option<&[String]>) -> (Vec<Value>, Vec<String>) {
             && !wanted(&c.designator)
             && let pcb::Kind::Text(t) = &c.footprint.items[k].kind
         {
-            placed.push((text_box(&c.placement, t, &c.designator), (t.layer == Layer::TopOverlay) != c.placement.mirror));
+            placed.push((text_box(&c.placement.xf(), t, &c.designator), (t.layer == Layer::TopOverlay) != c.placement.mirror));
         }
     }
     let (mut moved, mut stuck) = (vec![], vec![]);
@@ -168,7 +168,7 @@ fn tidy(b: &mut Board, only: Option<&[String]>) -> (Vec<Value>, Vec<String>) {
             continue;
         }
         let Some(k) = designator_item(c) else { continue };
-        let pl = c.placement;
+        let pl = c.placement.xf();
         let pcb::Kind::Text(t0) = &c.footprint.items[k].kind else { continue };
         let top = (t0.layer == Layer::TopOverlay) != pl.mirror;
         // Read left to right on the board: world angle 0 (see pcb.text.move).

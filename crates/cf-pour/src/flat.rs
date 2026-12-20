@@ -115,7 +115,7 @@ pub fn flatten(board: &Board, tol: Coord) -> Vec<Cu> {
     }
     for comp in &board.components {
         for item in &comp.footprint.items {
-            f.item(item, Xf(Some(comp.placement)), None);
+            f.item(item, Xf(Some(comp.placement.xf())), None);
         }
     }
     f.out

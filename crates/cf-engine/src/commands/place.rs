@@ -3,7 +3,7 @@
 
 use super::{P, board_mut};
 use crate::{Command, Error, Result, Session, params};
-use cf_model::geom::Placement;
+use cf_model::geom::BoardPlacement;
 use cf_model::pcb;
 use serde::Deserialize;
 use serde_json::json;
@@ -18,10 +18,10 @@ cmd!(PCB_PLACE_FOOTPRINT, "pcb.place.footprint", "Footprint", "Put a library par
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, part: String, at: P, #[serde(default)] rotation: f64, #[serde(default)] bottom: bool, designator: Option<String> }
         let a: A = params("pcb.place.footprint", v)?;
-        place(s, a.board, &a.part, Placement { at: a.at.pt(), rotation: a.rotation, mirror: a.bottom }, a.designator)
+        place(s, a.board, &a.part, BoardPlacement { at: a.at.pt(), rotation: a.rotation, mirror: a.bottom }, a.designator)
     });
 
-fn place(s: &mut Session, board: usize, part: &str, placement: Placement, designator: Option<String>) -> Result<serde_json::Value> {
+fn place(s: &mut Session, board: usize, part: &str, placement: BoardPlacement, designator: Option<String>) -> Result<serde_json::Value> {
     let part = s.library.get(part).cloned().ok_or_else(|| Error::Refused(format!("no part `{part}` in the library (try library.search)")))?;
     let designator = designator.unwrap_or_else(|| format!("{}?", part.prefix));
     let id = s.project.new_id();

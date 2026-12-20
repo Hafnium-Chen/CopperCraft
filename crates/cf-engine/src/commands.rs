@@ -2,7 +2,7 @@
 //! ("100mil", "2.54mm", "0.1in"); points are `[x, y]` pairs of lengths.
 
 use crate::{Command, Error, Result, Sel, Session, params};
-use cf_model::geom::{Coord, Placement, Point, pt};
+use cf_model::geom::{BoardPlacement, Coord, Point, pt};
 use cf_model::{Id, pcb, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -674,7 +674,7 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it tak
         Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": stale.iter().map(|p| p.0).collect::<Vec<_>>()}))
     });
 
-cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a component by designator to `at`, with optional rotation and side.", edits: true,
+cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a component by designator to `at`, with optional rotation and side. Rotation is Altium's number on either side: a bottom part (`bottom: true`) is flipped top to bottom in its own frame, then turned by `rotation`.", edits: true,
     example: json!({"board": 0, "designator": "R1", "at": ["2000mil", "1500mil"], "rotation": 90, "bottom": false}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -683,7 +683,7 @@ cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a compo
         let b = board_mut(s, a.board)?;
         let c = b.components.iter_mut().find(|c| c.designator == a.designator).ok_or_else(|| Error::Refused(format!("no component {}", a.designator)))?;
         c.origin = None;
-        c.placement = Placement { at: a.at.pt(), rotation: a.rotation.unwrap_or(c.placement.rotation), mirror: a.bottom.unwrap_or(c.placement.mirror) };
+        c.placement = BoardPlacement { at: a.at.pt(), rotation: a.rotation.unwrap_or(c.placement.rotation), mirror: a.bottom.unwrap_or(c.placement.mirror) };
         Ok(json!({"id": c.id.0}))
     });
 
@@ -752,7 +752,7 @@ mod tests {
         let mut s = Session::default();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         let comp = |d: &str, y: i64| sch::Kind::Component(sch::Component {
-            designator: d.into(), part: 1, part_count: 1, placement: Placement { at: pt(0, y), ..Default::default() }, symbol: Default::default(),
+            designator: d.into(), part: 1, part_count: 1, placement: cf_model::geom::Placement { at: pt(0, y), ..Default::default() }, symbol: Default::default(),
             lib_ref: "RES".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None,
         });
         for (d, y) in [("R1", 0), ("R?", 10), ("R?", 20), ("C?", 0)] {

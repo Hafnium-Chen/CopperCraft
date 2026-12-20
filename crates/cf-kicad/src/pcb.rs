@@ -282,7 +282,7 @@ fn component_node(
     path: Option<&str>,
     seed: &str,
 ) -> Node {
-    let frame = Frame::placed(c.placement);
+    let frame = Frame::placed(c.placement.xf());
     let (items, has_hole) = footprint_items(lm, &frame, Some(nets), &c.footprint.items, seed);
     let bottom = c.placement.mirror;
     let side = if c.placement.mirror { "B.Cu" } else { "F.Cu" };

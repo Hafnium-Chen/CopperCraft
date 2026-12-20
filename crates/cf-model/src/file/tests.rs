@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Id, Model, Param, pcb, sch};
-use cf_geom::{Placement, mil, pt};
+use cf_geom::{BoardPlacement, mil, pt};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// A fresh empty folder under the system temp dir.
@@ -17,7 +17,7 @@ fn component(id: u64, designator: &str, x: i64) -> pcb::Component {
         id: Id(id),
         origin: None,
         designator: designator.into(),
-        placement: Placement { at: pt(x, 2), rotation: 90.0, mirror: true },
+        placement: BoardPlacement { at: pt(x, 2), rotation: 90.0, mirror: true },
         footprint: pcb::Footprint {
             name: "R0603".into(),
             description: "0603 \"chip\"\nresistor".into(),

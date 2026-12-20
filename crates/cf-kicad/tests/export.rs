@@ -84,7 +84,7 @@ fn board() -> Board {
         id: Id(id),
         origin: None,
         designator: d.into(),
-        placement: Placement { at, rotation: rot, mirror: bottom },
+        placement: cf_model::geom::BoardPlacement::from_xf(Placement { at, rotation: rot, mirror: bottom }),
         footprint: footprint(),
         params: vec![cf_model::Param { name: "Value".into(), value: "10k".into() }],
         unique_id: format!("uid-{d}"),

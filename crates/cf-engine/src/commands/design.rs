@@ -258,7 +258,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
             x += bb.width() + mm(2.0);
             row_h = row_h.max(bb.height());
             let params = c.params.clone();
-            b.components.push(pcb::Component { id, origin: None, designator: c.designator.clone(), placement: Placement { at, rotation: 0.0, mirror: false }, footprint: fp, params, unique_id: String::new(), locked: false });
+            b.components.push(pcb::Component { id, origin: None, designator: c.designator.clone(), placement: cf_model::geom::BoardPlacement { at, rotation: 0.0, mirror: false }, footprint: fp, params, unique_id: String::new(), locked: false });
             added.push(c.designator.clone());
         }
         // Parameters follow the schematic part (as Altium's ECO does); ones set only on the PCB stay.

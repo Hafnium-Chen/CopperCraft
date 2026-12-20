@@ -17,7 +17,7 @@ fn comp(des: &str, placement: Placement, items: Vec<Item>) -> Component {
         id: Id(0),
         origin: None,
         designator: des.into(),
-        placement,
+        placement: cf_geom::BoardPlacement::from_xf(placement),
         footprint: Footprint { name: des.into(), items, ..Default::default() },
         params: vec![],
         unique_id: String::new(),

@@ -12,8 +12,8 @@
 //! this library draws are included. A package with no rule is not turned; check the assembly
 //! preview in JLCPCB's order page, which shows every part's orientation, for anything custom.
 //!
-//! Bottom side: JLCPCB wants `offset - rotation` there (JLCKicadTools applies
-//! `(-(r_kicad - offset) + 180)` to KiCad's bottom orientation, which is our rotation plus 180).
+//! Bottom side: JLCPCB wants `offset - rotation + 180` there (JLCKicadTools applies
+//! `(-(r_kicad - offset) + 180)` to KiCad's bottom orientation, which is our rotation, Altium's).
 
 use cf_geom::{Point, pt};
 use cf_model::pcb::{Component, Kind};
@@ -57,7 +57,7 @@ pub fn rotation_offset(name: &str) -> f64 {
 /// The rotation JLCPCB's CPL wants for a placed part.
 pub fn cpl_rotation(c: &Component) -> f64 {
     let off = rotation_offset(&c.footprint.name);
-    let r = if c.bottom() { off - c.placement.rotation } else { c.placement.rotation + off };
+    let r = if c.bottom() { off - (c.placement.rotation + 180.0) } else { c.placement.rotation + off };
     let r = r.rem_euclid(360.0);
     if r.abs() < 1e-9 || (360.0 - r).abs() < 1e-9 { 0.0 } else { r }
 }
@@ -100,7 +100,7 @@ mod tests {
     fn part(footprint: &str, rotation: f64, mirror: bool) -> Component {
         Component {
             id: cf_model::Id(1), origin: None, designator: "U1".into(),
-            placement: cf_geom::Placement { at: pt(0, 0), rotation, mirror },
+            placement: cf_geom::BoardPlacement::from_xf(cf_geom::Placement { at: pt(0, 0), rotation, mirror }),
             footprint: cf_model::pcb::Footprint { name: footprint.into(), ..Default::default() },
             params: vec![], unique_id: String::new(), locked: false,
         }

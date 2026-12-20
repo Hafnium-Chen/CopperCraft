@@ -310,7 +310,7 @@ pub fn layer_of(k: &pcb::Kind) -> pcb::Layer {
 
 /// A footprint's primitives placed in board space (bottom-side parts on the swapped layers).
 pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
-    let pl = c.placement;
+    let pl = c.placement.xf();
     let side = |l: pcb::Layer| if pl.mirror { swap_side(l, copper) } else { l };
     let mut out = vec![];
     for i in &c.footprint.items {

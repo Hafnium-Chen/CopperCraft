@@ -187,6 +187,42 @@ impl Placement {
     }
 }
 
+/// A footprint on a board, placed as Altium places it: on the bottom side (`mirror`) flipped top
+/// to bottom in its own frame, then turned by `rotation` and moved to `at`. `rotation` is the
+/// number Altium shows on either side.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct BoardPlacement {
+    pub at: Point,
+    /// Degrees, counter-clockwise, as Altium's rotation.
+    pub rotation: f64,
+    /// On the bottom side.
+    pub mirror: bool,
+}
+
+impl BoardPlacement {
+    /// The same transform as a [`Placement`] (mirror left to right, then rotate): a bottom part
+    /// turns half round more.
+    pub fn xf(&self) -> Placement {
+        let rotation = if self.mirror { (self.rotation + 180.0).rem_euclid(360.0) } else { self.rotation };
+        Placement { at: self.at, rotation, mirror: self.mirror }
+    }
+    /// The placement whose [`xf`](Self::xf) is `p`.
+    pub fn from_xf(p: Placement) -> BoardPlacement {
+        let rotation = if p.mirror { (p.rotation - 180.0).rem_euclid(360.0) } else { p.rotation };
+        BoardPlacement { at: p.at, rotation, mirror: p.mirror }
+    }
+    pub fn apply(&self, p: Point) -> Point {
+        self.xf().apply(p)
+    }
+    pub fn unapply(&self, p: Point) -> Point {
+        self.xf().unapply(p)
+    }
+    /// An angle in the footprint's frame, as seen on the board.
+    pub fn angle(&self, deg: f64) -> f64 {
+        self.xf().angle(deg)
+    }
+}
+
 /// A circular arc: centre, radius, start angle and a signed sweep (positive counter-clockwise).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Arc {
@@ -329,6 +365,19 @@ fn segments_cross(a: Point, b: Point, c: Point, d: Point) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A bottom part flips top to bottom and then turns by Altium's rotation.
+    #[test]
+    fn bottom_parts_flip_then_turn() {
+        let b = BoardPlacement { at: pt(10, 20), rotation: 90.0, mirror: true };
+        // (3, 1) flips to (3, -1), turns a quarter to (1, 3).
+        assert_eq!(b.apply(pt(3, 1)), pt(11, 23));
+        assert_eq!(b.unapply(pt(11, 23)), pt(3, 1));
+        assert_eq!(b.angle(30.0), 60.0);
+        assert_eq!(BoardPlacement::from_xf(b.xf()), b);
+        let top = BoardPlacement { at: pt(0, 0), rotation: 90.0, mirror: false };
+        assert_eq!(top.apply(pt(3, 1)), pt(-1, 3));
+    }
 
     #[test]
     fn units_convert_exactly() {

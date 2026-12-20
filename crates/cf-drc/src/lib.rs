@@ -393,7 +393,7 @@ impl<'a> Ctx<'a> {
         }
         for comp in &board.components {
             for item in &comp.footprint.items {
-                cx.item(item, Xf(Some(comp.placement)), Some(comp));
+                cx.item(item, Xf(Some(comp.placement.xf())), Some(comp));
             }
         }
         cx

@@ -23,7 +23,7 @@ pub fn ratsnest(board: &Board) -> Vec<Rat> {
     }
     for comp in &board.components {
         for item in &comp.footprint.items {
-            cx.item(item, Xf(Some(comp.placement)), Some(comp));
+            cx.item(item, Xf(Some(comp.placement.xf())), Some(comp));
         }
     }
     let objs = &cx.objs;
