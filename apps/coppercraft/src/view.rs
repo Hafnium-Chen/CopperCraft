@@ -40,8 +40,35 @@ pub fn parse_colour(s: &str) -> Option<[u8; 3]> {
 }
 /// View > Show Pad Numbers: the pad number inside each pad on the board.
 pub static SHOW_PAD_NUMBERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-/// View > Show Net Names: net names inside pads and vias and along tracks on the board.
-pub static SHOW_NET_NAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// View Configuration > View Options: net names inside pads, inside vias and along tracks.
+/// View > Show Net Names turns all three on or off together.
+pub static SHOW_PAD_NETS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+pub static SHOW_VIA_NETS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+pub static SHOW_TRACK_NETS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// The object kinds of View Configuration's Object Visibility, in its order.
+pub const OBJECT_KINDS: [&str; 8] = ["Pads", "Vias", "Tracks", "Arcs", "Polygons", "Regions", "Fills", "Texts"];
+/// How opaque each of [`OBJECT_KINDS`] is drawn on the board, in percent.
+pub static OPACITY: [std::sync::atomic::AtomicU8; 8] = [const { std::sync::atomic::AtomicU8::new(100) }; 8];
+
+/// The slot of a primitive's kind in [`OBJECT_KINDS`].
+pub fn object_kind(k: &pcb::Kind) -> usize {
+    match k {
+        pcb::Kind::Pad(_) => 0,
+        pcb::Kind::Via(_) => 1,
+        pcb::Kind::Track { .. } => 2,
+        pcb::Kind::Arc { .. } => 3,
+        pcb::Kind::Pour(_) => 4,
+        pcb::Kind::Region { .. } => 5,
+        pcb::Kind::Fill { .. } => 6,
+        pcb::Kind::Text(_) => 7,
+    }
+}
+
+/// How opaque a primitive of kind `k` is drawn, 0 to 1.
+pub fn opacity(k: &pcb::Kind) -> f32 {
+    f32::from(OPACITY[object_kind(k)].load(std::sync::atomic::Ordering::Relaxed).min(100)) / 100.0
+}
 
 /// A colour per item index for wires, equal for wires that touch (joined by a vertex or by one wire's
 /// end lying on another) or that share a net label or power port name. Other items get `None`.
@@ -795,6 +822,15 @@ pub fn board_extent(b: &pcb::Board) -> cf_model::geom::Rect {
 
 type Prim = (pcb::Layer, pcb::Kind, Option<pcb::NetId>);
 type Entry = rstar::primitives::GeomWithData<rstar::primitives::Rectangle<[i64; 2]>, usize>;
+/// The corners of a board text's box: each character advances one text height.
+fn text_corners(t: &pcb::Text) -> [Point; 4] {
+    let len = t.height as f64 * t.text.chars().count() as f64 * if t.mirror { -1.0 } else { 1.0 };
+    let (s, c) = t.angle.to_radians().sin_cos();
+    let along = cf_model::geom::pt((len * c).round() as i64, (len * s).round() as i64);
+    let up = cf_model::geom::pt((-(t.height as f64) * s).round() as i64, (t.height as f64 * c).round() as i64);
+    [t.at, t.at + along, t.at + up, t.at + along + up]
+}
+
 
 /// Board-space geometry tessellated once: a polygon's points with its triangles (pours, regions,
 /// the board shape), or with no triangles a polyline (an arc).
@@ -820,15 +856,6 @@ impl Tess {
                 }
                 t.pts.extend_from_slice(ring);
                 flat.extend(ring.iter().flat_map(|q| [q.x as f64, q.y as f64]));
-/// The corners of a board text's box: each character advances one text height.
-fn text_corners(t: &pcb::Text) -> [Point; 4] {
-    let len = t.height as f64 * t.text.chars().count() as f64 * if t.mirror { -1.0 } else { 1.0 };
-    let (s, c) = t.angle.to_radians().sin_cos();
-    let along = cf_model::geom::pt((len * c).round() as i64, (len * s).round() as i64);
-    let up = cf_model::geom::pt((-(t.height as f64) * s).round() as i64, (t.height as f64 * c).round() as i64);
-    [t.at, t.at + along, t.at + up, t.at + along + up]
-}
-
             }
             t.tris.extend(earcutr::earcut(&flat, &starts, 2).unwrap_or_default().into_iter().map(|i| base + i as u32));
         }
@@ -979,13 +1006,21 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
     });
     for l in order {
         if !visible(l) {
+    let bottom = |l: pcb::Layer| matches!(l, pcb::Layer::BottomOverlay | pcb::Layer::BottomPaste | pcb::Layer::BottomSolder);
+    let last_copper = layers.iter().filter_map(|l| if let pcb::Layer::Copper(n) = l.layer { Some(n) } else { None }).max();
+    let from_below = bottom(active) || matches!(active, pcb::Layer::Copper(n) if n > 0 && Some(n) == last_copper);
             continue;
         }
-        let c = color(l);
+        // Bottom overlay, paste and mask read dimmed through the board while working from the
+        // top, as in Altium, so the far side's silk does not mix with top copper into a red ghost.
+        let c = if bottom(l) && !from_below { color(l).gamma_multiply(0.35) } else { color(l) };
         let Some((_, idx)) = cache.layers.iter().find(|x| x.0 == l) else { continue };
         for &i in idx.iter().filter(|&&i| cache.shown[i]) {
             let (_, k, net) = &cache.prims[i];
-            prim(p, xf, k, cache.tess[i].as_ref(), c, fade(hl, *net));
+            let a = opacity(k);
+            if a > 0.0 {
+                prim(p, xf, k, cache.tess[i].as_ref(), c, fade(hl, *net) * a);
+            }
         }
     }
     // Holes last, so they read through everything.
@@ -1016,8 +1051,16 @@ const PAD_TEXT_MAX: f64 = 500_000.0;
 /// Net names on copper, Altium style: pad number and net inside pads, the net along tracks and
 /// inside vias, each only when it is big enough on screen to read.
 fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterator<Item = &'a Prim>, visible: &dyn Fn(pcb::Layer) -> bool, hl: Option<pcb::NetId>) {
-    let (numbers, nets) = (SHOW_PAD_NUMBERS.load(std::sync::atomic::Ordering::Relaxed), SHOW_NET_NAMES.load(std::sync::atomic::Ordering::Relaxed));
-    let name = |n: Option<pcb::NetId>| n.and_then(|n| b.net_name(n)).filter(|_| nets);
+    let on = |f: &std::sync::atomic::AtomicBool| f.load(std::sync::atomic::Ordering::Relaxed);
+    let numbers = on(&SHOW_PAD_NUMBERS);
+    let name = |n: Option<pcb::NetId>, k: &pcb::Kind| {
+        let flag = match k {
+            pcb::Kind::Pad(_) => &SHOW_PAD_NETS,
+            pcb::Kind::Via(_) => &SHOW_VIA_NETS,
+            _ => &SHOW_TRACK_NETS,
+        };
+        n.and_then(|n| b.net_name(n)).filter(|_| on(flag))
+    };
     // Characters of the proportional font are about 0.6 of their height wide.
     let fit = |s: &str, room: f64| room / (s.chars().count().max(1) as f64 * 0.6);
     for (l, k, net) in prims {
@@ -1032,7 +1075,7 @@ fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterat
                     continue;
                 }
                 let angle = upright(pad.angle + if pad.size.y > pad.size.x { 90.0 } else { 0.0 });
-                let lines: Vec<&str> = [Some(pad.name.as_str()).filter(|s| numbers && !s.is_empty()), name(*net)].into_iter().flatten().collect();
+                let lines: Vec<&str> = [Some(pad.name.as_str()).filter(|s| numbers && !s.is_empty()), name(*net, k)].into_iter().flatten().collect();
                 let n = lines.len() as f64;
                 // A round pad holds its text in the square inside the circle.
                 let room = if matches!(pad.shape, pcb::PadShape::Round) { 0.6 } else { 0.85 };
@@ -1045,13 +1088,13 @@ fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterat
                 }
             }
             pcb::Kind::Via(v) if xf.len(v.diameter) >= 16.0 => {
-                if let Some(s) = name(*net) {
+                if let Some(s) = name(*net, k) {
                     let size = fit(s, v.diameter as f64 * 0.7).min(v.diameter as f64 * 0.4);
                     text(p, xf, v.at, s, size as Coord, Align2::CENTER_CENTER, 0.0, col);
                 }
             }
             pcb::Kind::Track { a, b: e, width, .. } if xf.len(*width) >= 9.0 => {
-                let Some(s) = name(*net) else { continue };
+                let Some(s) = name(*net, k) else { continue };
                 let size = *width as f64 * 0.7;
                 let (label, length) = (s.chars().count() as f64 * 0.6 * size, a.distance(*e));
                 if length < label * 1.3 {

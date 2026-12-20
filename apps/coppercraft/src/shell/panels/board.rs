@@ -318,48 +318,141 @@ impl Shell {
         self.pn_go(bi, act, hl);
     }
 
-    /// Layers (visibility, colour, current layer) and, in View Configuration, object kinds.
+    /// View Configuration as in Altium: a Layers & Colors tab (layer sets, layers by group with an
+    /// eye and a colour each, system colours) and a View Options tab (single layer mode, object
+    /// visibility and transparency, net names). The Layers panel is the first tab alone.
     pub(super) fn pn_view_config(&mut self, ui: &mut Ui, objects: bool) {
         if self.kind() != DocKind::Pcb {
             ui.weak("Open a PCB document");
             return;
         }
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        if objects {
             ui.horizontal(|ui| {
-                ui.strong("Layers");
-                if ui.small_button("All On").clicked() {
-                    self.layers.iter_mut().for_each(|l| l.visible = true);
-                }
-                if ui.small_button("All Off").clicked() {
-                    self.layers.iter_mut().for_each(|l| l.visible = false);
-                }
+                ui.selectable_value(&mut self.pn.show.tab, 0, "Layers & Colors");
+                ui.selectable_value(&mut self.pn.show.tab, 1, "View Options");
             });
-            egui::Grid::new("vc_layers").num_columns(3).spacing(vec2(8.0, 2.0)).show(ui, |ui| {
-                for (i, l) in self.layers.iter_mut().enumerate() {
-                    ui.checkbox(&mut l.visible, "");
-                    egui::color_picker::color_edit_button_srgba(ui, &mut l.color, egui::color_picker::Alpha::Opaque);
-                    let name = if i == self.active_layer { RichText::new(l.name).strong() } else { RichText::new(l.name) };
-                    if ui.add(egui::Label::new(name).sense(Sense::click())).on_hover_text("Make current").clicked() {
-                        self.active_layer = i;
+            ui.separator();
+        }
+        let options = objects && self.pn.show.tab == 1;
+        egui::ScrollArea::vertical().id_salt(("view_config", objects, options)).show(ui, |ui| if options { self.vc_options(ui) } else { self.vc_layers(ui) });
+    }
+
+    fn vc_layers(&mut self, ui: &mut Ui) {
+        let used = self.board_cache.used_layers();
+        let current = (0..LAYER_SETS.len()).find(|&i| self.layers.iter().all(|l| l.visible == in_set(i, l.id)));
+        let mut pick = None;
+        ui.horizontal(|ui| {
+            ui.label("Layer Sets");
+            egui::ComboBox::from_id_salt("vc_layer_set").selected_text(current.map_or("Custom", |i| LAYER_SETS[i])).show_ui(ui, |ui| {
+                for (i, name) in LAYER_SETS.iter().enumerate() {
+                    if ui.selectable_label(current == Some(i), *name).clicked() {
+                        pick = Some(i);
                     }
-                    ui.end_row();
                 }
             });
-            if !objects {
-                return;
-            }
-            ui.separator();
-            ui.strong("Objects");
-            let s = &mut self.pn.show;
-            for (on, label) in [(&mut s.tracks, "Tracks and arcs"), (&mut s.vias, "Vias"), (&mut s.pads, "Pads"), (&mut s.text, "Text"), (&mut s.pours, "Polygons and regions"), (&mut s.fills, "Fills")] {
-                ui.checkbox(on, label);
-            }
-            ui.checkbox(&mut s.rats, "Ratsnest");
-            ui.separator();
-            ui.strong("Current layer");
-            ui.checkbox(&mut s.dim, format!("Dim inactive layers ({:.0}%)", super::DIM * 100.0)).on_hover_text("Draw every other copper, mask and paste layer faintly so the current one stands out");
-            ui.checkbox(&mut s.single, "Single layer mode (Shift+S)").on_hover_text("Show only the current layer and through-hole pads");
         });
+        if let Some(i) = pick {
+            self.layers.iter_mut().for_each(|l| l.visible = in_set(i, l.id));
+        }
+        ui.checkbox(&mut self.pn.show.used_only, "Used layers only").on_hover_text("List only the layers that have objects on them, and the current layer");
+        let (used_only, active) = (self.pn.show.used_only, self.active_layer);
+        let mut make_current = None;
+        for (g, title) in LAYER_GROUPS.iter().enumerate() {
+            let rows: Vec<usize> = (0..self.layers.len())
+                .filter(|&i| layer_group(self.layers[i].id) == g && (!used_only || i == active || self.layers[i].id == pcb::Layer::MultiLayer || used.contains(&self.layers[i].id)))
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            let all_on = rows.iter().all(|&i| self.layers[i].visible);
+            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), ui.make_persistent_id(("vc_group", g)), true)
+                .show_header(ui, |ui| {
+                    if super::params::eye(ui, all_on, "Show or hide every layer in the group") {
+                        rows.iter().for_each(|&i| self.layers[i].visible = !all_on);
+                    }
+                    ui.strong(*title);
+                })
+                .body(|ui| {
+                    for &i in &rows {
+                        let l = &mut self.layers[i];
+                        ui.horizontal(|ui| {
+                            if super::params::eye(ui, l.visible, "Show or hide the layer") {
+                                l.visible = !l.visible;
+                            }
+                            egui::color_picker::color_edit_button_srgba(ui, &mut l.color, egui::color_picker::Alpha::Opaque);
+                            let name = if i == active { RichText::new(l.name).strong() } else { RichText::new(l.name) };
+                            if ui.add(egui::Label::new(name).sense(Sense::click())).on_hover_text("Make current").clicked() {
+                                make_current = Some(i);
+                            }
+                        });
+                    }
+                });
+        }
+        if let Some(i) = make_current {
+            self.active_layer = i;
+        }
+        crate::shell::soon::section(ui, "System Colors");
+        for name in ["Connection Lines", "Selections", "Default Grid Color", "Board Line Color", "Board Area Color", "Workspace Color"] {
+            crate::shell::soon::field_row(ui, name);
+        }
+    }
+
+    fn vc_options(&mut self, ui: &mut Ui) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let s = &mut self.pn.show;
+        crate::shell::soon::section(ui, "General Settings");
+        let modes = ["Off", "Hide Other Layers", "Gray Scale Other Layers", "Monochrome Other Layers"];
+        let styles = [super::SingleStyle::Hide, super::SingleStyle::GrayScale, super::SingleStyle::Monochrome];
+        let now = if s.single { 1 + styles.iter().position(|x| *x == s.single_style).unwrap_or(0) } else { 0 };
+        ui.horizontal(|ui| {
+            ui.label("Single Layer Mode");
+            egui::ComboBox::from_id_salt("vc_single").selected_text(modes[now]).show_ui(ui, |ui| {
+                for (i, name) in modes.iter().enumerate() {
+                    if ui.selectable_label(now == i, *name).clicked() {
+                        s.single = i > 0;
+                        s.single_style = styles[i.max(1) - 1];
+                    }
+                }
+            });
+        })
+        .response
+        .on_hover_text("Shift+S turns it on and off");
+        ui.checkbox(&mut s.dim, format!("Dim inactive layers ({:.0}%)", super::DIM * 100.0)).on_hover_text("Draw every other copper, mask and paste layer faintly so the current one stands out");
+        crate::shell::soon::section(ui, "Object Visibility");
+        // Eye, name, then the transparency slider over the rest of the panel's width.
+        let row = |ui: &mut Ui, on: &mut bool, name: &str, slot: Option<usize>| {
+            ui.horizontal(|ui| {
+                if super::params::eye(ui, *on, "Show or hide them") {
+                    *on = !*on;
+                }
+                let r = ui.label(name);
+                ui.add_space((84.0 - r.rect.width()).max(4.0));
+                if let Some(i) = slot {
+                    ui.spacing_mut().slider_width = (ui.available_width() - 64.0).max(40.0);
+                    let mut v = view::OPACITY[i].load(Relaxed);
+                    if ui.add(egui::Slider::new(&mut v, 0..=100).suffix("%")).on_hover_text("Transparency: how strongly they are drawn").changed() {
+                        view::OPACITY[i].store(v, Relaxed);
+                    }
+                }
+            });
+        };
+        for (i, name) in view::OBJECT_KINDS.iter().enumerate() {
+            row(ui, &mut s.kinds[i], name, Some(i));
+        }
+        row(ui, &mut s.rats, "Connection Lines", None);
+        for name in ["Dimensions", "Rooms", "3D Bodies", "Coordinates", "Points"] {
+            crate::shell::soon::field_row(ui, name);
+        }
+        crate::shell::soon::section(ui, "Additional Options");
+        for (flag, label) in [(&view::SHOW_PAD_NETS, "Show Pad Nets"), (&view::SHOW_PAD_NUMBERS, "Show Pad Numbers"), (&view::SHOW_VIA_NETS, "Show Via Nets"), (&view::SHOW_TRACK_NETS, "Net Names on Tracks")] {
+            let mut on = flag.load(Relaxed);
+            if ui.checkbox(&mut on, label).changed() {
+                flag.store(on, Relaxed);
+            }
+        }
+        for name in ["Special Strings", "Test Point Markers", "Status Info"] {
+            crate::shell::soon::field_row(ui, name);
+        }
     }
 
 
@@ -697,9 +790,42 @@ fn own_values(r: &pcb::Rule) -> impl Iterator<Item = (&str, &str)> {
     r.props().iter().filter(|(k, _)| !cf_model::rules::rule::COMMON_KEYS.contains(&k.as_str())).map(|(k, v)| (k.as_str(), v.as_str()))
 }
 
-/// The colour and visibility of each layer as the board is drawn: the current layer as set,
-/// others hidden in single layer mode or faded while dimming is on. Overlays, mechanical layers
-/// and multi-layer pads keep their colour so outlines and labels stay readable.
+/// View Configuration's layer groups, in Altium's order.
+const LAYER_GROUPS: [&str; 6] = ["Signal Layers", "Plane Layers", "Mechanical Layers", "Overlay Layers", "Mask and Paste Layers", "Other Layers"];
+
+/// The slot of layer `l` in [`LAYER_GROUPS`].
+fn layer_group(l: pcb::Layer) -> usize {
+    use pcb::Layer::*;
+    match l {
+        Copper(_) => 0,
+        Plane(_) => 1,
+        Mechanical(_) => 2,
+        TopOverlay | BottomOverlay => 3,
+        TopPaste | BottomPaste | TopSolder | BottomSolder => 4,
+        KeepOut | DrillGuide | DrillDrawing | MultiLayer => 5,
+    }
+}
+
+/// Altium's built-in layer sets.
+const LAYER_SETS: [&str; 5] = ["All Layers", "Signal Layers", "Plane Layers", "Non-Signal Layers", "Mechanical Layers"];
+
+/// Whether layer set `set` (by [`LAYER_SETS`]) shows layer `l`. Copper sets keep the
+/// multi-layer pads and vias.
+fn in_set(set: usize, l: pcb::Layer) -> bool {
+    use pcb::Layer::*;
+    match set {
+        0 => true,
+        1 => matches!(l, Copper(_) | MultiLayer),
+        2 => matches!(l, Plane(_) | MultiLayer),
+        3 => !matches!(l, Copper(_) | Plane(_)),
+        _ => matches!(l, Mechanical(_)),
+    }
+}
+
+/// The colour and visibility of each layer as the board is drawn: the current layer as set;
+/// in single layer mode the others hidden, in grey by brightness or all in one grey; else faded
+/// while dimming is on. Overlays, mechanical layers and multi-layer pads keep their colour when
+/// dimming, so outlines and labels stay readable.
 pub(in crate::shell) fn layer_looks(layers: &[crate::shell::Layer], active: usize, s: &super::Show) -> Vec<view::LayerLook> {
     let active = layers.get(active).map(|l| l.id);
     layers
@@ -707,8 +833,17 @@ pub(in crate::shell) fn layer_looks(layers: &[crate::shell::Layer], active: usiz
         .map(|l| {
             let current = Some(l.id) == active || l.id == pcb::Layer::MultiLayer;
             let faded = matches!(l.id, pcb::Layer::Copper(_) | pcb::Layer::TopSolder | pcb::Layer::BottomSolder | pcb::Layer::TopPaste | pcb::Layer::BottomPaste);
-            let color = if s.dim && !current && faded { l.color.gamma_multiply(super::DIM) } else { l.color };
-            view::LayerLook { layer: l.id, color, visible: l.visible && (current || !s.single) }
+            let (color, shown) = match (s.single && !current, s.single_style) {
+                (true, super::SingleStyle::Hide) => (l.color, false),
+                (true, super::SingleStyle::GrayScale) => {
+                    let [r, g, b, _] = l.color.to_array().map(f32::from);
+                    (egui::Color32::from_gray(((0.3 * r + 0.59 * g + 0.11 * b) * 0.5) as u8), true)
+                }
+                (true, super::SingleStyle::Monochrome) => (egui::Color32::from_gray(0x48), true),
+                _ if s.dim && !current && faded => (l.color.gamma_multiply(super::DIM), true),
+                _ => (l.color, true),
+            };
+            view::LayerLook { layer: l.id, color, visible: l.visible && shown }
         })
         .collect()
 }
@@ -737,3 +872,43 @@ mod tests {
         assert!(get(&looks, MultiLayer).1 && get(&looks, Copper(0)).1 && !get(&looks, TopOverlay).1);
     }
 }
+        // Gray scale and monochrome keep the other layers, in grey.
+        show.single_style = super::super::SingleStyle::GrayScale;
+        let (c, on) = get(&super::layer_looks(&layers, top, &show), TopOverlay);
+        assert!(on && c.r() == c.g() && c.g() == c.b() && c != colour(TopOverlay), "{c:?}");
+        show.single_style = super::super::SingleStyle::Monochrome;
+        let looks = super::layer_looks(&layers, top, &show);
+        assert_eq!(get(&looks, bottom).0, get(&looks, TopOverlay).0);
+        assert_eq!(get(&looks, Copper(0)), (colour(Copper(0)), true));
+    }
+
+    /// Every layer sits in one of View Configuration's groups, and the layer sets pick the
+    /// layers Altium's do.
+    #[test]
+    fn layers_group_and_sets_choose_like_altium() {
+        use super::{LAYER_GROUPS, in_set, layer_group};
+        let layers = crate::shell::default_layers();
+        assert!(layers.iter().all(|l| layer_group(l.id) < LAYER_GROUPS.len()));
+        assert_eq!(LAYER_GROUPS[layer_group(Copper(1))], "Signal Layers");
+        assert_eq!(LAYER_GROUPS[layer_group(Plane(1))], "Plane Layers");
+        assert_eq!(LAYER_GROUPS[layer_group(BottomOverlay)], "Overlay Layers");
+        assert_eq!(LAYER_GROUPS[layer_group(TopSolder)], "Mask and Paste Layers");
+        assert_eq!(LAYER_GROUPS[layer_group(KeepOut)], "Other Layers");
+        assert!(layers.iter().all(|l| in_set(0, l.id)));
+        assert!(in_set(1, Copper(0)) && in_set(1, MultiLayer) && !in_set(1, TopOverlay));
+        assert!(in_set(3, TopOverlay) && !in_set(3, Copper(1)));
+        assert!(in_set(4, Mechanical(1)) && !in_set(4, KeepOut));
+    }
+
+    /// Object visibility hides a kind from the drawn board.
+    #[test]
+    fn object_visibility_filters_kinds() {
+        use cf_model::pcb;
+        let mut s = super::super::State::default();
+        let mut b = pcb::Board::default();
+        let o = cf_model::geom::Point { x: 0, y: 0 };
+        b.items.push(pcb::Item { id: cf_model::Id(1), origin: None, net: None, kind: pcb::Kind::Fill { layer: Copper(0), a: o, b: cf_model::geom::Point { x: 1_000_000, y: 1_000_000 }, angle: 0.0 } });
+        assert_eq!(s.board_view(&b).items.len(), 1);
+        s.show.kinds[crate::view::object_kind(&b.items[0].kind)] = false;
+        assert_eq!(crate::view::OBJECT_KINDS[crate::view::object_kind(&b.items[0].kind)], "Fills");
+        assert!(s.board_view(&b).items.is_empty());

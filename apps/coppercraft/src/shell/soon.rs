@@ -273,6 +273,7 @@ pub const BUILT: &[&str] = &[
     "view.panel.view_configuration",
     "view.panel.layers",
     "view.panel.layer_stack_manager",
+    "view.view_configuration",
     "view.panel.net_classes",
     "view.panel.pcb_filter",
     "pcb.layer_stack",

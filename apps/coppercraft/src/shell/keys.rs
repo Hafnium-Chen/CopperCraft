@@ -590,7 +590,7 @@ mod tests {
         assert_eq!(k.press_text("G", Context::Pcb, false).as_deref(), Some("view.grids.set_snap_grid"));
         assert_eq!(k.press_text("T", Context::Pcb, false), None);
         assert_eq!(k.press_text("M", Context::Pcb, false).as_deref(), Some("pcb.tools.reset_error_markers"));
-        // L flips the layer only while a part is in hand.
+        // L flips the layer while a part is in hand and otherwise opens View Configuration.
         assert_eq!(k.press_text("L", Context::Pcb, true).as_deref(), Some("pcb.layer.flip"));
         assert_eq!(k.press_text("L", Context::Pcb, false).as_deref(), Some("view.view_configuration"));
     }
@@ -628,7 +628,7 @@ mod tests {
     fn every_chord_resolves_to_a_registered_command() {
         const NOT_BUILT_YET: &[&str] = &[
             "edit.select.board", "help.altium_help", "help.shortcut_keys", "pcb.route.interactive_multi_routing",
-            "view.view_configuration", "window.tile",
+            "window.tile",
         ];
         let engine: std::collections::HashSet<&str> = cf_engine::commands::all().iter().map(|c| c.id).collect();
         let map = Keymap::from_toml(ALTIUM).unwrap();

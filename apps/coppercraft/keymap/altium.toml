@@ -125,6 +125,13 @@ command = "pcb.layer.flip"
 context = "pcb"
 when = "active"
 
+# L with nothing in hand opens View Configuration, as in Altium.
+[[bind]]
+keys = "L"
+command = "view.view_configuration"
+context = "pcb"
+when = "idle"
+
 [[bind]]
 keys = "*"
 command = "pcb.layer.next_signal"

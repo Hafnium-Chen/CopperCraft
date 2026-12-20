@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 const FILTERS: [(&str, bool); 5] = [("All", true), ("Footprints", true), ("Models", false), ("Parameters", true), ("Links", true)];
 
 /// An eye: open when the parameter shows on the sheet, struck through when hidden. Click toggles.
-fn eye(ui: &mut Ui, on: bool, tip: &str) -> bool {
+pub(super) fn eye(ui: &mut Ui, on: bool, tip: &str) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(18.0, 16.0), Sense::click());
     let ink = if resp.hovered() { ui.visuals().strong_text_color() } else if on { ui.visuals().text_color() } else { ui.visuals().weak_text_color() };
     let p = ui.painter();

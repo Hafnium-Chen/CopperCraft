@@ -821,7 +821,7 @@ impl Shell {
                         let mut h = std::collections::hash_map::DefaultHasher::new();
                         let s = &self.pn.show;
                         (self.session.edits, doc.index, board.id.0, board.items.len(), board.components.len()).hash(&mut h);
-                        (self.drag_view.as_ref().map(|v| (v.0.x, v.0.y)), [s.tracks, s.vias, s.pads, s.text, s.pours, s.fills]).hash(&mut h);
+                        (self.drag_view.as_ref().map(|v| (v.0.x, v.0.y)), s.kinds).hash(&mut h);
                         h.finish()
                     };
                     if self.board_cache.update(key, &shown) {

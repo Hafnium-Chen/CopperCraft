@@ -25,19 +25,30 @@ use egui::{Align2, Color32, Rect, Sense, Stroke, Ui, pos2, vec2};
 use serde_json::json;
 use std::collections::HashMap;
 
-/// Object kinds the View Configuration panel can hide.
+/// What View Configuration shows: object kinds (by [`view::OBJECT_KINDS`]), the ratsnest, and
+/// how layers other than the current one are drawn.
 pub struct Show {
-    pub tracks: bool,
-    pub vias: bool,
-    pub pads: bool,
-    pub text: bool,
-    pub pours: bool,
-    pub fills: bool,
+    pub kinds: [bool; 8],
     pub rats: bool,
     /// Draw layers other than the current one at [`DIM`] strength.
     pub dim: bool,
-    /// Single layer mode (Shift+S): only the current layer and the multi-layer pads.
+    /// Single layer mode (Shift+S): the current layer and the multi-layer pads stand alone.
     pub single: bool,
+    /// How single layer mode treats the other layers.
+    pub single_style: SingleStyle,
+    /// View Configuration's tab: Layers & Colors or View Options.
+    pub tab: u8,
+    /// List only the layers that have something on them.
+    pub used_only: bool,
+}
+
+/// Altium's single layer modes: other layers hidden, drawn in grey by brightness, or all in one grey.
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SingleStyle {
+    #[default]
+    Hide,
+    GrayScale,
+    Monochrome,
 }
 
 /// How strongly inactive layers are drawn while "Dim inactive layers" is on.
@@ -45,7 +56,7 @@ pub const DIM: f32 = 0.4;
 
 impl Default for Show {
     fn default() -> Self {
-        Self { tracks: true, vias: true, pads: true, text: true, pours: true, fills: true, rats: true, dim: true, single: false }
+        Self { kinds: [true; 8], rats: true, dim: true, single: false, single_style: SingleStyle::Hide, tab: 0, used_only: false }
     }
 }
 
@@ -132,17 +143,10 @@ impl State {
     /// The board as the canvas should draw it, without the object kinds hidden in View Configuration.
     pub fn board_view<'a>(&self, b: &'a pcb::Board) -> std::borrow::Cow<'a, pcb::Board> {
         let s = &self.show;
-        if s.tracks && s.vias && s.pads && s.text && s.pours && s.fills {
+        if s.kinds.iter().all(|on| *on) {
             return std::borrow::Cow::Borrowed(b);
         }
-        let keep = |k: &pcb::Kind| match k {
-            pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } => s.tracks,
-            pcb::Kind::Via(_) => s.vias,
-            pcb::Kind::Pad(_) => s.pads,
-            pcb::Kind::Text(_) => s.text,
-            pcb::Kind::Pour(_) | pcb::Kind::Region { .. } => s.pours,
-            pcb::Kind::Fill { .. } => s.fills,
-        };
+        let keep = |k: &pcb::Kind| s.kinds[crate::view::object_kind(k)];
         let mut b = b.clone();
         b.items.retain(|i| keep(&i.kind));
         for c in &mut b.components {

@@ -150,12 +150,18 @@ impl Shell {
                 v.grid_text.clear();
             }
             "view.grids.grid_manager" => self.show_panel("view.panel.properties"),
+            "view.view_configuration" => self.show_panel("view.panel.view_configuration"),
             "view.highlight_nets" => start(Pick::Highlight, &mut self.messages, "Highlight Nets: click copper or a wire of the net"),
             "view.clear_highlights" => self.set_net_hl(None),
-            "view.show_pad_numbers" | "view.show_net_names" | "view.show_origin_marker" => {
+            "view.show_net_names" => {
+                let flags = [&view::SHOW_PAD_NETS, &view::SHOW_VIA_NETS, &view::SHOW_TRACK_NETS];
+                let on = !flags.iter().any(|f| f.load(Relaxed));
+                flags.iter().for_each(|f| f.store(on, Relaxed));
+                self.messages.push(format!("Net names {}", if on { "shown" } else { "hidden" }));
+            }
+            "view.show_pad_numbers" | "view.show_origin_marker" => {
                 let (flag, what) = match command {
                     "view.show_pad_numbers" => (&view::SHOW_PAD_NUMBERS, "Pad numbers"),
-                    "view.show_net_names" => (&view::SHOW_NET_NAMES, "Net names"),
                     _ => (&ORIGIN_MARKER, "Origin marker"),
                 };
                 let on = !flag.fetch_xor(true, Relaxed);
