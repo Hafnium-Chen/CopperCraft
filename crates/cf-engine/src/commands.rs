@@ -77,6 +77,7 @@ mod kicad;
 mod find;
 mod labels;
 pub mod libs;
+pub mod supplier;
 pub mod library;
 mod net;
 mod objects;
@@ -129,6 +130,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(kicad::all());
     v.extend(library::all());
     v.extend(libs::all());
+    v.extend(supplier::all());
     v.extend(labels::all());
     v.extend(find::all());
     v.extend(place::all());

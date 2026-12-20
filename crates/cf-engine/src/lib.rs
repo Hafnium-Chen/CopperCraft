@@ -69,6 +69,10 @@ pub struct Session {
     pub pinned: std::collections::HashMap<String, (String, std::path::PathBuf)>,
     /// Where pinned libraries are checked out (`library_cache()`; tests point it elsewhere).
     pub cache: std::path::PathBuf,
+    /// Supplier search answers kept on disk (`part.search.supplier`); tests point it at a scratch folder.
+    pub supplier_cache: std::path::PathBuf,
+    /// A recorded supplier response read instead of the network (tests); a missing file means offline.
+    pub supplier_fixture: Option<std::path::PathBuf>,
 }
 
 /// Where pinned libraries are checked out, shared by every project: `COPPERCRAFT_LIBRARIES`, else
@@ -89,7 +93,7 @@ impl Default for Session {
 
 impl Session {
     pub fn new(project: Project) -> Session {
-        let mut s = Session { project, path: None, selection: vec![], undo: vec![], redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: cf_parts::Library::default(), project_parts: vec![], editing: vec![], part_files: Default::default(), pinned: Default::default(), cache: library_cache() };
+        let mut s = Session { project, path: None, selection: vec![], undo: vec![], redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: cf_parts::Library::default(), project_parts: vec![], editing: vec![], part_files: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None };
         s.refresh_stamp();
         s
     }

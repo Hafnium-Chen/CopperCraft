@@ -1,0 +1,190 @@
+{
+ "code": 200,
+ "data": {
+  "componentPageInfo": {
+   "total": 6,
+   "list": [
+    {
+     "componentCode": "C6185",
+     "componentModelEn": "AMS1117-1.8",
+     "componentBrandEn": "Advanced Monolithic Systems",
+     "componentSpecificationEn": "SOT-223",
+     "componentTypeEn": "Voltage Regulators - Linear, Low Drop Out (LDO) Regulators",
+     "erpComponentName": "1.8V 1A",
+     "describe": "Sample text: 1.8V 1A linear regulator, SOT-223",
+     "stockCount": 1200,
+     "componentLibraryType": "expand",
+     "componentPrices": [
+      {
+       "startNumber": 1,
+       "endNumber": 99,
+       "productPrice": 0.3
+      },
+      {
+       "startNumber": 100,
+       "endNumber": 999,
+       "productPrice": 0.2
+      },
+      {
+       "startNumber": 1000,
+       "endNumber": -1,
+       "productPrice": 0.1
+      }
+     ],
+     "dataManualUrl": "https://example.com/datasheets/ams1117-1.8.pdf",
+     "lcscGoodsUrl": "https://example.com/parts/C6185.html"
+    },
+    {
+     "componentCode": "C6186",
+     "componentModelEn": "AMS1117-3.3",
+     "componentBrandEn": "Advanced Monolithic Systems",
+     "componentSpecificationEn": "SOT-223",
+     "componentTypeEn": "Voltage Regulators - Linear, Low Drop Out (LDO) Regulators",
+     "erpComponentName": "3.3V 1A",
+     "describe": "Sample text: 3.3V 1A linear regulator, SOT-223",
+     "stockCount": 50000,
+     "componentLibraryType": "base",
+     "componentPrices": [
+      {
+       "startNumber": 1,
+       "endNumber": 99,
+       "productPrice": 0.31
+      },
+      {
+       "startNumber": 100,
+       "endNumber": 999,
+       "productPrice": 0.21
+      },
+      {
+       "startNumber": 1000,
+       "endNumber": -1,
+       "productPrice": 0.11
+      }
+     ],
+     "dataManualUrl": "https://example.com/datasheets/ams1117-3.3.pdf",
+     "lcscGoodsUrl": "https://example.com/parts/C6186.html"
+    },
+    {
+     "componentCode": "C6187",
+     "componentModelEn": "AMS1117-5.0",
+     "componentBrandEn": "Advanced Monolithic Systems",
+     "componentSpecificationEn": "SOT-223",
+     "componentTypeEn": "Voltage Regulators - Linear, Low Drop Out (LDO) Regulators",
+     "erpComponentName": "5.0V 1A",
+     "describe": "Sample text: 5.0V 1A linear regulator, SOT-223",
+     "stockCount": 20000,
+     "componentLibraryType": "base",
+     "componentPrices": [
+      {
+       "startNumber": 1,
+       "endNumber": 99,
+       "productPrice": 0.32
+      },
+      {
+       "startNumber": 100,
+       "endNumber": 999,
+       "productPrice": 0.22
+      },
+      {
+       "startNumber": 1000,
+       "endNumber": -1,
+       "productPrice": 0.12
+      }
+     ],
+     "dataManualUrl": "https://example.com/datasheets/ams1117-5.0.pdf",
+     "lcscGoodsUrl": "https://example.com/parts/C6187.html"
+    },
+    {
+     "componentCode": "C6188",
+     "componentModelEn": "AMS1117-ADJ",
+     "componentBrandEn": "Advanced Monolithic Systems",
+     "componentSpecificationEn": "SOT-223",
+     "componentTypeEn": "Voltage Regulators - Linear, Low Drop Out (LDO) Regulators",
+     "erpComponentName": "adjustable 1A",
+     "describe": "Sample text: adjustable 1A linear regulator, SOT-223",
+     "stockCount": 3000,
+     "componentLibraryType": "expand",
+     "componentPrices": [
+      {
+       "startNumber": 1,
+       "endNumber": 99,
+       "productPrice": 0.33
+      },
+      {
+       "startNumber": 100,
+       "endNumber": 999,
+       "productPrice": 0.23
+      },
+      {
+       "startNumber": 1000,
+       "endNumber": -1,
+       "productPrice": 0.13
+      }
+     ],
+     "dataManualUrl": "https://example.com/datasheets/ams1117-adj.pdf",
+     "lcscGoodsUrl": "https://example.com/parts/C6188.html"
+    },
+    {
+     "componentCode": "C12087",
+     "componentModelEn": "AMS1117-2.5",
+     "componentBrandEn": "Advanced Monolithic Systems",
+     "componentSpecificationEn": "SOT-223",
+     "componentTypeEn": "Voltage Regulators - Linear, Low Drop Out (LDO) Regulators",
+     "erpComponentName": "2.5V 1A",
+     "describe": "Sample text: 2.5V 1A linear regulator, SOT-223",
+     "stockCount": 900,
+     "componentLibraryType": "expand",
+     "componentPrices": [
+      {
+       "startNumber": 1,
+       "endNumber": 99,
+       "productPrice": 0.34
+      },
+      {
+       "startNumber": 100,
+       "endNumber": 999,
+       "productPrice": 0.24
+      },
+      {
+       "startNumber": 1000,
+       "endNumber": -1,
+       "productPrice": 0.14
+      }
+     ],
+     "dataManualUrl": "https://example.com/datasheets/ams1117-2.5.pdf",
+     "lcscGoodsUrl": "https://example.com/parts/C12087.html"
+    },
+    {
+     "componentCode": "C14529",
+     "componentModelEn": "AMS1117-1.2",
+     "componentBrandEn": "Advanced Monolithic Systems",
+     "componentSpecificationEn": "SOT-223",
+     "componentTypeEn": "Voltage Regulators - Linear, Low Drop Out (LDO) Regulators",
+     "erpComponentName": "1.2V 1A",
+     "describe": "Sample text: 1.2V 1A linear regulator, SOT-223",
+     "stockCount": 600,
+     "componentLibraryType": "expand",
+     "componentPrices": [
+      {
+       "startNumber": 1,
+       "endNumber": 99,
+       "productPrice": 0.35
+      },
+      {
+       "startNumber": 100,
+       "endNumber": 999,
+       "productPrice": 0.25
+      },
+      {
+       "startNumber": 1000,
+       "endNumber": -1,
+       "productPrice": 0.15
+      }
+     ],
+     "dataManualUrl": "https://example.com/datasheets/ams1117-1.2.pdf",
+     "lcscGoodsUrl": "https://example.com/parts/C14529.html"
+    }
+   ]
+  }
+ }
+}

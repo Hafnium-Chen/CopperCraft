@@ -11,6 +11,7 @@ mod objects;
 mod partedit;
 pub(super) use partedit::PART_DOC;
 mod project;
+mod supplier;
 mod tables;
 
 use super::{DocKind, Shell, soon};
@@ -97,6 +98,11 @@ pub struct State {
     lib_form: [String; 3],
     lib_out: Option<Result<String, String>>,
     lib_open: bool,
+    /// The Manufacturer Part Search panel: query, last answer, picked row and last action result.
+    sup_query: String,
+    sup_result: Option<Result<serde_json::Value, String>>,
+    sup_pick: Option<usize>,
+    sup_out: Option<Result<String, String>>,
     /// The last Components search: (query, library size, indices into `library.parts` in display order).
     lib_hits: Option<(String, usize, Vec<usize>)>,
     /// The part being placed and the value it is placed with.
@@ -246,6 +252,13 @@ impl Shell {
                 p if p.starts_with("query:") => {
                     self.pn.query = p[6..].replace('+', " ");
                     self.pn.query_go = true;
+                }
+                p if p.starts_with("supplier:") => {
+                    self.pn.sup_query = p[9..].replace('+', " ");
+                    let q = self.pn.sup_query.clone();
+                    self.pn.sup_result = Some(self.session.run("part.search.supplier", serde_json::json!({"query": q, "limit": 25})).map_err(|e| e.to_string()));
+                    self.pn.sup_pick = Some(1);
+                    self.show_panel("view.panel.manufacturer_part_search");
                 }
                 p if p.starts_with("hl:") => self.set_net_hl(Some(p[3..].to_string())),
                 p if p.starts_with("be:") => self.be_dev(&p[3..]),

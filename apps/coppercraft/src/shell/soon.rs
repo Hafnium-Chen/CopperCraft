@@ -117,6 +117,7 @@ pub const BUILT: &[&str] = &[
     "sch.tools.annotation.reset_schematic_designators",
     "sch.tools.annotation.reset_duplicate_schematic_designators",
     "view.panel.components",
+    "view.panel.manufacturer_part_search",
     "view.panel.navigator",
     "view.panel.pcb",
     "view.panel.pcb_list",

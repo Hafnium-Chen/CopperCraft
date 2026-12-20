@@ -441,6 +441,7 @@ impl Shell {
             "view.panel.properties" => self.properties(ui),
             "view.panel.messages" => self.messages_panel(ui),
             "view.panel.components" => self.pn_components(ui),
+            "view.panel.manufacturer_part_search" => self.pn_supplier(ui),
             other => {
                 let label = self.ui.panels.iter().find(|p| p.command.as_deref() == Some(other)).map(|p| p.label.clone()).unwrap_or_default();
                 self.panel_body(ui, other, &label);
