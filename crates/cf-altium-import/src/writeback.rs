@@ -5,9 +5,10 @@
 //! its [`Origin`]). Only fields that differ are written into the original record, so an untouched
 //! file comes back byte for byte and a moved track changes only that track's bytes.
 //!
-//! Written back: tracks, arcs, vias, pads, fills and texts (position, size, layer, net), component
-//! moves and rotations (Components6 plus every record the component owns, 3D bodies and regions
-//! included), deleted primitives, and new free tracks, arcs and vias with fresh unique ids.
+//! Written back: tracks, arcs, vias, pads, fills and texts (position, size, layer, net, text
+//! string), component designators, comments, descriptions and locks, component moves, rotations
+//! and flips (Components6 plus every record the component owns, 3D bodies and regions included),
+//! deleted primitives, and new free tracks, arcs and vias with fresh unique ids.
 //! In a SchDoc: moved components with everything they own, designators and parameter values,
 //! wires, buses, junctions, net labels, power ports, ports and free texts (see `sch`).
 //! Everything else that was edited is listed in [`Report::warnings`], never dropped silently.
@@ -257,8 +258,7 @@ fn corner(s: PadShape) -> f64 {
 fn other_fields_differ(k: &Kind, like: &Kind) -> bool {
     match (k, like) {
         (Kind::Pad(a), Kind::Pad(b)) => a.hole.as_ref().and_then(|h| h.slot) != b.hole.as_ref().and_then(|h| h.slot),
-        (Kind::Text(a), Kind::Text(b)) => a.text != b.text,
-        (Kind::Track { .. }, Kind::Track { .. }) | (Kind::Arc { .. }, Kind::Arc { .. }) | (Kind::Via(_), Kind::Via(_)) | (Kind::Fill { .. }, Kind::Fill { .. }) => false,
+        (Kind::Text(_), Kind::Text(_)) | (Kind::Track { .. }, Kind::Track { .. }) | (Kind::Arc { .. }, Kind::Arc { .. }) | (Kind::Via(_), Kind::Via(_)) | (Kind::Fill { .. }, Kind::Fill { .. }) => false,
         _ => true,
     }
 }
@@ -414,6 +414,85 @@ fn fmt_float(v: f64, like: &str) -> String {
 fn fmt_mil(units: i32) -> String {
     let s = format!("{:.4}", f64::from(units) / 10_000.0);
     format!("{}mil", s.trim_end_matches('0').trim_end_matches('.'))
+}
+
+/// Set the string of Texts6 record `i`: the narrow copy and its WideStrings6 twin.
+fn set_text_string(doc: &mut PcbDoc, i: usize, s: &str) {
+    let narrow: String = s.chars().map(|c| if c.is_ascii() { c } else { '?' }).collect();
+    let t = &mut doc.texts_mut()[i];
+    t.set_text(&narrow);
+    if let Some(w) = t.wide_index()
+        && let Some(w) = doc.wide_strings_mut().iter_mut().find(|x| x.index() == w)
+    {
+        w.set_text(s);
+    }
+}
+
+/// Whether Texts6 record `i` is a component's designator (`Some(true)`) or comment
+/// (`Some(false)`) string, which follow the component rather than the text item.
+fn special_text(doc: &PcbDoc, i: usize) -> Option<bool> {
+    let t = doc.texts().get(i)?;
+    t.component()?;
+    let m = t.prim().sub(0);
+    if m.get(41) == Some(&1) {
+        Some(true)
+    } else if m.get(40) == Some(&1) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// A boolean property in the case style the record already uses (`TRUE`, `True`).
+fn set_bool(rec: &mut PropRecord, key: &str, v: bool) {
+    let lower = rec.get(key).is_some_and(|l| l.chars().any(|c| c.is_ascii_lowercase()));
+    let s = if v { "TRUE" } else { "FALSE" };
+    rec.set(key, &if lower { s[..1].to_string() + &s[1..].to_ascii_lowercase() } else { s.to_string() });
+}
+
+fn param<'a>(c: &'a cf_model::pcb::Component, name: &str) -> Option<&'a str> {
+    c.params.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| p.value.as_str())
+}
+
+/// Write the properties of a kept component that are not its placement: designator (with its
+/// designator texts), comment (with its comment texts), description and lock.
+fn put_component_props(doc: &mut PcbDoc, i: usize, c: &cf_model::pcb::Component, was: &cf_model::pcb::Component, file: &str, report: &mut Report) -> bool {
+    let mut any = false;
+    let texts = |doc: &PcbDoc, designator: bool, old: &str| -> Vec<usize> {
+        (0..doc.texts().len()).filter(|&t| doc.texts()[t].component() == Some(i as u16) && special_text(doc, t) == Some(designator) && doc.text_string(&doc.texts()[t]) == old).collect()
+    };
+    if c.designator != was.designator {
+        doc.components_mut()[i].set("SOURCEDESIGNATOR", &c.designator);
+        for t in texts(doc, true, &was.designator) {
+            set_text_string(doc, t, &c.designator);
+            *report.changed.entry("Texts6".into()).or_default() += 1;
+        }
+        any = true;
+    }
+    if let (Some(new), Some(old)) = (param(c, "Comment"), param(was, "Comment"))
+        && new != old
+    {
+        for t in texts(doc, false, old) {
+            set_text_string(doc, t, new);
+            *report.changed.entry("Texts6".into()).or_default() += 1;
+        }
+    }
+    if param(c, "Description") != param(was, "Description") {
+        doc.components_mut()[i].set("SOURCEDESCRIPTION", param(c, "Description").unwrap_or_default());
+        any = true;
+    }
+    if c.locked != was.locked {
+        set_bool(&mut doc.components_mut()[i], "LOCKED", c.locked);
+        any = true;
+    }
+    let other = |c: &cf_model::pcb::Component| c.params.iter().filter(|p| !["Comment", "Description"].iter().any(|n| p.name.eq_ignore_ascii_case(n))).map(|p| (p.name.clone(), p.value.clone())).collect::<Vec<_>>();
+    if other(c) != other(was) || (param(c, "Comment").is_none() && param(was, "Comment").is_some()) {
+        report.warnings.push(format!("{file}: parameters of {} other than Comment and Description are not written back to the PcbDoc yet (they live on the schematic: change them there)", c.designator));
+    }
+    if c.footprint.name != was.footprint.name {
+        report.warnings.push(format!("{file}: {} has a new footprint name, which is not written back yet (swapping a footprint means replacing its pads)", c.designator));
+    }
+    any
 }
 
 /// Move a Components6 record to `pl`, flipping it to the other side when its mirror changed.
@@ -584,17 +663,25 @@ fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report)
     // Components first: their records, then their primitives follow through the comparison below
     // (or move rigidly in [`carry`] when they have no native twin).
     let refs: BTreeMap<u32, BoardPlacement> = reference.components.iter().filter_map(|c| Some((c.origin.as_ref()?.index, c.placement))).collect();
+    let ref_comps: BTreeMap<u32, &cf_model::pcb::Component> = reference.components.iter().filter_map(|c| Some((c.origin.as_ref()?.index, c))).collect();
+    let mut owners: BTreeMap<u16, &cf_model::pcb::Component> = BTreeMap::new();
     for c in &board.components {
         let Some(o) = c.origin.as_ref().filter(|o| o.file == file && o.stream == "Components6") else { continue };
-        let Some(&was) = refs.get(&o.index) else { continue };
-        if was == c.placement {
+        let Some(&wc) = ref_comps.get(&o.index) else { continue };
+        let i = o.index as usize;
+        if i >= doc.components().len() {
             continue;
         }
-        let i = o.index as usize;
-        if let Some(rec) = doc.components_mut().get_mut(i) {
-            put_component(rec, was, c.placement);
-            *report.changed.entry("Components6".into()).or_default() += 1;
+        owners.insert(o.index as u16, c);
+        let mut any = put_component_props(doc, i, c, wc, file, report);
+        let was = wc.placement;
+        if was != c.placement {
+            put_component(&mut doc.components_mut()[i], was, c.placement);
             carry(doc, &cv, o.index as u16, Move { old: was.xf(), new: c.placement.xf() }, &seen, report);
+            any = true;
+        }
+        if any {
+            *report.changed.entry("Components6".into()).or_default() += 1;
         }
     }
 
@@ -632,6 +719,21 @@ fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report)
             doc.pads_mut()[i].set_name(&a.name);
             any = true;
         }
+        if let (Kind::Text(a), Kind::Text(b)) = (&it.kind, &was.kind)
+            && a.text != b.text
+        {
+            // Designator and comment strings follow their component (written above).
+            let owner = owner_of(doc, stream, i).and_then(|c| owners.get(&c).copied());
+            match (special_text(doc, i), owner) {
+                (Some(true), Some(c)) if c.designator == a.text => {}
+                (Some(false), Some(c)) if param(c, "Comment") == Some(a.text.as_str()) => {}
+                (Some(d), _) => warn(report, format!("Texts6 record {i} was not written back: a {} text shows its component's {0}, so change the component instead", if d { "designator" } else { "comment" })),
+                (None, _) => {
+                    set_text_string(doc, i, &a.text);
+                    any = true;
+                }
+            }
+        }
         for (k, (a, b)) in now.iter().zip(&then).enumerate() {
             if a != b {
                 put(doc, stream, i, k, *a);
@@ -643,7 +745,7 @@ fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report)
         }
     }
     for (stream, n) in skipped {
-        warn(report, format!("{n} edited {stream} objects are not written back yet (pad slots, text strings, and regions and pours are not)"));
+        warn(report, format!("{n} edited {stream} objects are not written back yet (pad slots, and regions and pours are not)"));
     }
     // Deletions. A deleted component's records stay (removing it would renumber every primitive's
     // component), and so do designator and comment texts, regions and pours.

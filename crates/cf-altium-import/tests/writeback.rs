@@ -551,6 +551,78 @@ fn corpus_pad_and_text_edits_round_trip() {
     println!("pad and text edits: {} records changed", r.changed.values().sum::<usize>());
 }
 
+/// Rename and lock one component and change the string of one free text: Components6 gets the
+/// new SOURCEDESIGNATOR and LOCKED, the component's designator texts (narrow and wide strings)
+/// follow, the free text changes, and nothing else does.
+#[test]
+fn corpus_designator_rename_and_text_string_round_trip() {
+    use cf_altium::pcb::Primitive;
+    let Some(prj) = cf_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let mut imp = cf_altium_import::import(&prj).unwrap();
+    let bi = imp.project.boards.iter().position(|b| b.components.iter().any(|c| c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_))))).expect("a board with components");
+    let file = imp.project.boards[bi].file.clone();
+    let orig = PcbDoc::read(&prj.parent().unwrap().join(&file)).unwrap();
+    let b = &mut imp.project.boards[bi];
+    let is_des = |t: &cf_altium::pcb::Text| t.prim().sub(0).get(41) == Some(&1);
+    // The component with the most designator texts that hold its designator.
+    let des_texts = |c: usize, d: &str| (0..orig.texts().len()).filter(|&t| orig.texts()[t].component() == Some(c as u16) && is_des(&orig.texts()[t]) && orig.text_string(&orig.texts()[t]) == d).collect::<Vec<_>>();
+    let ci = (0..b.components.len()).filter(|&c| b.components[c].origin.as_ref().is_some_and(|o| o.index as usize == c)).max_by_key(|&c| des_texts(c, &b.components[c].designator).len()).unwrap();
+    let old = b.components[ci].designator.clone();
+    let want_texts = des_texts(ci, &old);
+    let new = format!("{old}WB");
+    let c = &mut b.components[ci];
+    for i in &mut c.footprint.items {
+        if let Kind::Text(t) = &mut i.kind
+            && t.text == c.designator
+        {
+            t.text = new.clone();
+        }
+    }
+    c.designator = new.clone();
+    c.locked = !c.locked;
+    let locked = c.locked;
+    // A free text (no component, not a designator or comment).
+    let free = b.items.iter().position(|i| matches!(i.kind, Kind::Text(_)) && i.origin.as_ref().is_some_and(|o| o.stream == "Texts6" && orig.texts()[o.index as usize].component().is_none()));
+    let mut want_free = None;
+    if let Some(fi) = free
+        && let idx = b.items[fi].origin.as_ref().unwrap().index as usize
+        && let Kind::Text(t) = &mut b.items[fi].kind
+    {
+        t.text = format!("{} WB", t.text);
+        want_free = Some((idx, t.text.clone()));
+    }
+    let (files, r) = cf_altium_import::writeback::render(&imp.project, &prj).unwrap();
+    // Name the kind of each warning only: their text carries designators.
+    let kinds: Vec<&str> = r.warnings.iter().map(|w| ["parameters of", "new footprint name", "designator text", "comment text", "not written back yet", "deleted"].into_iter().find(|k| w.contains(k)).unwrap_or("other")).collect();
+    assert!(r.warnings.is_empty(), "warnings: {kinds:?}");
+    assert_eq!(r.changed.get("Components6"), Some(&1));
+    assert_eq!(r.changed.get("Texts6").copied().unwrap_or(0), want_texts.len() + usize::from(want_free.is_some()));
+    let doc = PcbDoc::from_bytes(&files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap().1).unwrap();
+    assert_eq!(doc.designator(ci).as_deref(), Some(new.as_str()), "SOURCEDESIGNATOR is the new name");
+    let differ: Vec<usize> = (0..orig.components().len()).filter(|&i| orig.components()[i] != doc.components()[i]).collect();
+    assert_eq!(differ, vec![ci], "only the renamed Components6 record changes");
+    for ((s, a), (_, bb)) in owned(&orig).into_iter().zip(owned(&doc)) {
+        let differ: Vec<usize> = (0..a.len()).filter(|&i| a[i].1 != bb[i].1).collect();
+        let mut want = if s == "Texts6" { want_texts.clone() } else { vec![] };
+        if s == "Texts6" {
+            want.extend(want_free.iter().map(|(i, _)| *i));
+            want.sort_unstable();
+        }
+        assert_eq!(differ, want, "{s}: only the renamed texts change");
+    }
+    for &t in &want_texts {
+        assert_eq!(doc.text_string(&doc.texts()[t]), new, "a designator text shows the new name");
+        assert_eq!(doc.texts()[t].text(), new, "the narrow copy follows");
+    }
+    let back = cf_altium_import::board(&mut cf_model::Project::new("back"), &doc, &file, &mut vec![]);
+    assert_eq!(back.components[ci].designator, new);
+    assert_eq!(back.components[ci].locked, locked);
+    if let Some((i, want)) = &want_free {
+        assert_eq!(&doc.text_string(&doc.texts()[*i]), want, "the free text has its new string");
+    }
+    println!("designator rename: {} designator texts, free text {}", want_texts.len(), want_free.is_some());
+}
+
 #[test]
 fn corpus_sheet_edits_round_trip() {
     use cf_altium::sch::SchDoc;
