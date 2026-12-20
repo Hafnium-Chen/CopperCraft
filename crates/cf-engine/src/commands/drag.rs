@@ -110,7 +110,6 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                 } else {
                     continue;
                 }
-                item.origin = None;
                 stretched += 1;
             }
         }
@@ -180,7 +179,6 @@ fn drag_track(s: &mut Session, board: usize, id: u64, d: Point) -> Result<serde_
                 if let pcb::Kind::Track { a: p, b: q, .. } = &mut b.items[j].kind {
                     if *p == end { *p = x } else { *q = x }
                 }
-                b.items[j].origin = None;
                 new_ends[slot] = x;
             }
             None => {
@@ -194,7 +192,6 @@ fn drag_track(s: &mut Session, board: usize, id: u64, d: Point) -> Result<serde_
     if let pcb::Kind::Track { a: p, b: q, .. } = &mut b.items[i].kind {
         (*p, *q) = (new_ends[0], new_ends[1]);
     }
-    b.items[i].origin = None;
     let added = joins.len();
     for (p, q) in joins {
         let id = s.project.new_id();
@@ -250,7 +247,6 @@ cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy ke
                         }
                     }
                     if hit {
-                        item.origin = None;
                         followed += 1;
                     }
                 }

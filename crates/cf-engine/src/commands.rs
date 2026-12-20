@@ -431,7 +431,6 @@ fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, turn: f64) -
     match sel {
         Sel::Sheet { sheet, id } => {
             let item = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id}")))?;
-            item.origin = None;
             match &mut item.kind {
                 sch::Kind::Component(c) => {
                     c.placement.at = f(c.placement.at);
@@ -458,13 +457,11 @@ fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, turn: f64) -
                 if c.locked {
                     return Err(Error::Refused(format!("{0} is locked; unlock it first with pcb.unlock {{\"designators\": [\"{0}\"]}}", c.designator)));
                 }
-                c.origin = None;
                 c.placement.at = f(c.placement.at);
                 spin(&mut c.placement.rotation);
                 return Ok(());
             }
             let item = b.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no board item {id}")))?;
-            item.origin = None;
             match &mut item.kind {
                 pcb::Kind::Track { a, b, .. } => (*a, *b) = (f(*a), f(*b)),
                 pcb::Kind::Arc { arc, .. } => {
