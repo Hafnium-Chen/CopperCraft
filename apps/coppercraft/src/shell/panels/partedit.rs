@@ -104,6 +104,7 @@ pub(in crate::shell) struct PeState {
 pub(in crate::shell) struct Wizard {
     kind: String,
     cells: Vec<(&'static str, String)>,
+    density: cf_parts::ipc::Density,
 }
 
 impl Wizard {
@@ -115,7 +116,7 @@ impl Wizard {
             Value::String(s) => s.clone(),
             v => v.to_string(),
         };
-        Wizard { kind: kind.into(), cells: cf_parts::ipc::fields(kind).iter().map(|f| (*f, ex.get(*f).map(text).unwrap_or_default())).collect() }
+        Wizard { kind: kind.into(), cells: cf_parts::ipc::fields(kind).iter().map(|f| (*f, ex.get(*f).map(text).unwrap_or_default())).collect(), density: Default::default() }
     }
 
     /// The typed numbers as `dims`: "0.4, 1.27" is a range, one number a basic size, blank left out.
@@ -347,7 +348,9 @@ impl Shell {
         if let Some(kv) = command.strip_prefix("part.wizard.set:")
             && let (Some((k, v)), Some(w)) = (kv.split_once('='), self.pn.pe.wizard.as_mut())
         {
-            if let Some(c) = w.cells.iter_mut().find(|c| c.0 == k) {
+            if k == "density" {
+                w.density = cf_parts::ipc::Density::parse(v).unwrap_or_default();
+            } else if let Some(c) = w.cells.iter_mut().find(|c| c.0 == k) {
                 c.1 = v.into();
             }
             return true;
@@ -414,7 +417,7 @@ impl Shell {
             }
             "part.wizard.generate" => {
                 if let Some(w) = &self.pn.pe.wizard {
-                    let params = json!({"kind": w.kind, "dims": w.dims()});
+                    let params = json!({"kind": w.kind, "density": w.density.letter(), "dims": w.dims()});
                     if self.pe_run("part.footprint.generate", params).is_some() {
                         self.pn.pe.wizard = None;
                         if let Some(d) = self.docs.get_mut(self.active) {
@@ -719,7 +722,7 @@ impl Shell {
         let Some(w) = self.pn.pe.wizard.as_mut() else { return };
         let (mut open, mut generate, mut kind) = (true, false, None);
         let dims = w.dims();
-        let made = cf_parts::ipc::generate(&w.kind, &dims);
+        let made = cf_parts::ipc::generate_at(&w.kind, &dims, w.density);
         egui::Window::new("Footprint Wizard").open(&mut open).collapsible(false).resizable(false).default_pos(canvas.right_top() + vec2(-380.0, 60.0)).show(ctx, |ui| {
             ui.label("Numbers from the datasheet's package drawing, in mm.\nA range is min, max. Blank uses the JEDEC outline.");
             egui::ComboBox::from_label("Package").selected_text(w.kind.to_uppercase()).show_ui(ui, |ui| {
@@ -759,7 +762,7 @@ impl Shell {
                     let pads = fp.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count();
                     ui.strong(format!("{} ({pads} pads)", fp.name));
                     ui.small(format!("Used: {}", rec["dims"]));
-                    ui.small(cf_parts::ipc::STANDARD);
+                    ui.small(rec["standard"].as_str().unwrap_or_default());
                 }
                 Err(e) => drop(ui.colored_label(solidcraft_theme::Tokens::get().error, e)),
             }
@@ -770,7 +773,15 @@ impl Shell {
             });
         });
         if let Some(k) = kind {
-            *w = Wizard::new(k);
+            let density = w.density;
+            *w = Wizard { density, ..Wizard::new(k) };
+            use cf_parts::ipc::Density;
+            ui.horizontal(|ui| {
+                ui.label("Density").on_hover_text(cf_parts::ipc::describe("density"));
+                for (d, tip) in [(Density::Most, "Most copper: hand soldering, wave, rework"), (Density::Nominal, "Nominal: reflow on most boards"), (Density::Least, "Least copper: dense boards")] {
+                    ui.selectable_value(&mut w.density, d, format!("{} {}", d.letter(), d.name())).on_hover_text(tip);
+                }
+            });
         }
         if !open {
             self.pn.pe.wizard = None;
