@@ -439,6 +439,7 @@ impl Shell {
             }
             "pcb.drc.run" | "reports.design_rule_check" if self.kind() == DocKind::Pcb => return self.run_drc(board),
             "sch.tools.erc" | "project.compile_pcb_project" => return self.run_erc(),
+            "design.check" => return self.run_check(board),
             "design.make_part" => return self.open_part_wizard(),
             "pcb.rules" if self.kind() == DocKind::Pcb => return self.open_rules_editor(board),
             "pcb.layer_stack" if self.kind() == DocKind::Pcb => return self.show_panel("view.panel.layer_stack_manager"),

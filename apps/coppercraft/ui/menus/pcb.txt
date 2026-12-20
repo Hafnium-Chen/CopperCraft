@@ -373,6 +373,7 @@ Design
   Variants                                      pcb.design.variants
 Tools
   Design Rule Check...                          pcb.drc.run
+  Check Design for Fabrication...               design.check
   Reset Error Markers                           pcb.tools.reset_error_markers
   Component Placement
     Arrange Within Room                         pcb.tools.component_placement.arrange_within_room

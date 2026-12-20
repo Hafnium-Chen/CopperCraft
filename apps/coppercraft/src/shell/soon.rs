@@ -169,6 +169,7 @@ pub const BUILT: &[&str] = &[
     "pcb.place.component",
     "pcb.place.interactive_routing",
     "pcb.drc.run",
+    "design.check",
     "sch.tools.erc",
     "project.compile_pcb_project",
     "pcb.rules",

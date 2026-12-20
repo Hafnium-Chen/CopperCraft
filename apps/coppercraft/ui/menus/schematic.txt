@@ -344,6 +344,7 @@ Tools
   Generate Footprint Report                     sch.tools.generate_footprint_report
   Supplier Links                                sch.tools.supplier_links
   ERC...                                        sch.tools.erc
+  Check Design for Fabrication...               design.check
   Swap Parts                                    sch.tools.swap_parts
   Reset Unique Identifiers                      sch.tools.reset_unique_identifiers
   Mark Differential Pair Nets                   sch.tools.mark_differential_pair_nets

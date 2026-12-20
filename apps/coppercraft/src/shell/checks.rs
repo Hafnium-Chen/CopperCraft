@@ -54,6 +54,30 @@ impl Shell {
         self.drc = Some((board, marks));
     }
 
+    /// Tools > Check Design for Fabrication: the verdict, then each failing check with its
+    /// problems (click one with a location to jump there) and how to fix it.
+    pub(super) fn run_check(&mut self, board: usize) {
+        let Some(v) = self.engine("design.check", json!({"board": board})) else { return };
+        let checks: Vec<&serde_json::Value> = v["checks"].as_array().into_iter().flatten().collect();
+        let failing: Vec<&&serde_json::Value> = checks.iter().filter(|c| c["ok"] != true).collect();
+        let blocking = failing.iter().filter(|c| c["blocking"] == true).count();
+        self.messages.push(if v["ready"] == true { "  ready to order: every blocking check passes".into() } else { format!("  not ready to order: {blocking} blocking check(s) fail") });
+        for c in failing {
+            let warn = if c["blocking"] == true { "" } else { " (warning)" };
+            self.messages.push(format!("  {}{warn}: {} problem(s); fix: {}", c["name"].as_str().unwrap_or("?"), c["count"], c["fix"].as_str().unwrap_or("")));
+            let details: Vec<&serde_json::Value> = c["details"].as_array().into_iter().flatten().collect();
+            for d in details.iter().take(10) {
+                if let Some(x) = d["at"]["x"].as_i64() {
+                    self.msg_at.push((self.messages.len(), board, Point { x, y: d["at"]["y"].as_i64().unwrap_or(0) }));
+                }
+                self.messages.push(format!("    {}", d["message"].as_str().unwrap_or("")));
+            }
+            if details.len() > 10 {
+                self.messages.push(format!("    and {} more", details.len() - 10));
+            }
+        }
+    }
+
     /// Tools > ERC: every schematic violation goes to Messages, errors first.
     pub(super) fn run_erc(&mut self) {
         let Some(v) = self.engine("sch.erc", json!({})) else { return };
