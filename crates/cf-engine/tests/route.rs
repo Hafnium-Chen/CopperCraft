@@ -354,3 +354,24 @@ fn fanout_via_in_pad() {
     assert_eq!(vias, want);
     assert!(!b.items.iter().any(|i| matches!(i.kind, Kind::Track { .. })), "a stub was drawn");
 }
+
+/// Dragged right past another net's track, the dragged track takes it along ahead of it: it
+/// never jumps over it, even where it lands clear of it.
+#[test]
+fn dragging_a_track_past_its_neighbour_takes_it_along() {
+    let mut s = session();
+    b_line(&mut s);
+    let a = track(&mut s, 0, &[p(12.0, 8.0), p(18.0, 8.0)]);
+    let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": a[0]}], "dx": 0, "dy": "3.3mm", "mode": "shove"})).unwrap();
+    assert_eq!(r["pushed"], json!(1), "{r}");
+    let b = &s.project.boards[0];
+    let y = |net: u32| b.items.iter().filter(|i| i.net == Some(NetId(net))).find_map(|i| match i.kind {
+        Kind::Track { a, b, .. } if a.y == b.y && a.x.min(b.x) <= mm(12.0) && a.x.max(b.x) >= mm(18.0) => Some(a.y),
+        _ => None,
+    });
+    let (ya, yb) = (y(0).unwrap(), y(1).expect("a B run beside the dragged track"));
+    assert_eq!(ya, mm(11.3), "the dragged track stays where it was dropped");
+    assert!(yb > ya, "B went ahead of the drag (up), not left behind it");
+    assert!(yb - ya - mm(0.25) >= mm(0.15), "gap {} nm", yb - ya - mm(0.25));
+    only_unfinished(&s);
+}

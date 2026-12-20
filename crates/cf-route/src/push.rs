@@ -62,6 +62,15 @@ pub fn push_aside(board: &Board, keep: &[Id], dir: Point) -> Result<Vec<Moved>, 
                 return Err(r.ix.obs[o].key.clone());
             }
             hits.extend(r.movables_hit(lp, w, &info, net, &[a, b], &none, &walls));
+            // And what it swept over on the way: a drag right past a track pushes it ahead too,
+            // it never jumps over it.
+            let len = dir.length();
+            let step = (w / 2).max(1) as f64;
+            for k in 1..=(len / step).ceil() as usize {
+                let t = (k as f64 * step).min(len);
+                let o = pt(-(dir.x as f64 * t / len).round() as Coord, -(dir.y as f64 * t / len).round() as Coord);
+                hits.extend(r.movables_hit(lp, w, &info, net, &[a + o, b + o], &none, &walls));
+            }
         }
         for h in hits {
             if !victims.contains(&h) {
