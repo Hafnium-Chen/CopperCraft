@@ -1,6 +1,8 @@
 //! Place > Dimension: Linear (two points, then where the line goes), Angular (the corner, a
 //! point on each leg, then the arc radius), Radial (the center, a point on the edge, then where
-//! the label goes) and Leader (the arrow tip, any bends, right click to finish). One engine
+//! the label goes) and Leader (the arrow tip, any bends, right click to finish); Baseline, Datum
+//! and Ordinate (the reference, each point, then where the line goes, right click to finish), Center (the
+//! center, then the edge), Coordinate, Drill Table and Layer Stack Table (one click). One engine
 //! command per dimension; it lands on the active layer when that is a mechanical layer, else
 //! Mechanical 1.
 
@@ -26,6 +28,13 @@ pub enum Kind {
     Angular,
     Radial,
     Leader,
+    Baseline,
+    Datum,
+    Ordinate,
+    Center,
+    Coordinate,
+    DrillTable,
+    StackTable,
 }
 
 impl Kind {
@@ -35,6 +44,13 @@ impl Kind {
             Kind::Angular => "Angular Dimension",
             Kind::Radial => "Radial Dimension",
             Kind::Leader => "Leader Dimension",
+            Kind::Baseline => "Baseline Dimension",
+            Kind::Datum => "Datum Dimension",
+            Kind::Ordinate => "Ordinate Dimension",
+            Kind::Center => "Center Dimension",
+            Kind::Coordinate => "Coordinate",
+            Kind::DrillTable => "Drill Table",
+            Kind::StackTable => "Layer Stack Table",
         }
     }
 
@@ -44,6 +60,13 @@ impl Kind {
             Kind::Angular => "Click the corner, a point on each leg (counter-clockwise), then where the arc goes. Right click starts over.",
             Kind::Radial => "Click the center, a point on the edge, then where the label goes. Right click starts over.",
             Kind::Leader => "Click the arrow tip, then each bend; right click places the text at the last point.",
+            Kind::Baseline => "Click the base point, each point to measure from it, then where the first dimension line goes; right click to finish.",
+            Kind::Datum => "Click the datum, each point to measure from it, then where the dimension line goes; right click to finish.",
+            Kind::Ordinate => "Click the origin, each point to mark, then where the values go; right click to finish.",
+            Kind::Center => "Click the center of the hole or arc, then a point on its edge.",
+            Kind::Coordinate => "Click a point to mark it with its x, y position.",
+            Kind::DrillTable => "Click where the table's top left corner goes. It counts the board's holes and keeps counting as they change.",
+            Kind::StackTable => "Click where the table's top left corner goes. It lists the layer stack and follows changes to it.",
         }
     }
 
@@ -62,6 +85,15 @@ impl Kind {
             (Kind::Radial, _) => "click where the label goes",
             (Kind::Leader, 0) => "click the arrow tip",
             (Kind::Leader, _) => "click the next bend, or right click to place the text here",
+            (Kind::Baseline, 0) => "click the base point",
+            (Kind::Datum, 0) => "click the datum",
+            (Kind::Ordinate, 0) => "click the origin",
+            (Kind::Baseline | Kind::Datum | Kind::Ordinate, 1) => "click a point to measure",
+            (Kind::Baseline | Kind::Datum | Kind::Ordinate, _) => "click the next point, or where the line goes and then right click",
+            (Kind::Center, 0) => "click the center",
+            (Kind::Center, _) => "click a point on the edge",
+            (Kind::Coordinate, _) => "click the point to mark",
+            (Kind::DrillTable | Kind::StackTable, _) => "click where the top left corner goes",
         }
     }
 }
@@ -100,9 +132,16 @@ impl Shell {
     pub(super) fn dim_tool(&mut self, command: &str) -> bool {
         let kind = match command {
             "pcb.place.dimension" | "pcb.place.dimension.linear_dimension_quick" => Kind::Linear,
-            "pcb.place.dimension.angular_dimension" => Kind::Angular,
-            "pcb.place.dimension.radial_dimension" => Kind::Radial,
-            "pcb.place.dimension.leader_dimension" => Kind::Leader,
+            "pcb.place.dimension.angular_dimension" | "pcb.place.dimension.angular" => Kind::Angular,
+            "pcb.place.dimension.radial_dimension" | "pcb.place.dimension.radial" => Kind::Radial,
+            "pcb.place.dimension.leader_dimension" | "pcb.place.dimension.leader" => Kind::Leader,
+            "pcb.place.dimension.baseline_dimension" | "pcb.place.dimension.baseline" => Kind::Baseline,
+            "pcb.place.dimension.datum_dimension" | "pcb.place.dimension.datum" => Kind::Datum,
+            "pcb.place.dimension.ordinate_dimension" | "pcb.place.dimension.ordinate" => Kind::Ordinate,
+            "pcb.place.dimension.center_dimension" | "pcb.place.dimension.center" => Kind::Center,
+            "pcb.place.coordinate" => Kind::Coordinate,
+            "pcb.place.drill_table" => Kind::DrillTable,
+            "pcb.place.layer_stack_table" => Kind::StackTable,
             _ => return false,
         };
         if self.board_index().is_none() {
@@ -140,6 +179,20 @@ impl Shell {
                 let pts: Vec<_> = points.iter().map(p).collect();
                 self.engine("pcb.place.dimension.leader_dimension", json!({"board": board, "points": pts, "text": self.dimtool.note, "layer": self.dim_layer()}));
             }
+            if let (Kind::Baseline | Kind::Datum | Kind::Ordinate, [base, rest @ .., at]) = (kind, points.as_slice())
+                && !rest.is_empty()
+            {
+                // The line goes through the last click: its distance from the reference across the measuring direction.
+                let vertical = self.dimtool.dir == Dir::Vertical;
+                let offset = if vertical { base.x - at.x } else { at.y - base.y };
+                let id = match kind {
+                    Kind::Baseline => "pcb.place.dimension.baseline_dimension",
+                    Kind::Datum => "pcb.place.dimension.datum_dimension",
+                    _ => "pcb.place.dimension.ordinate_dimension",
+                };
+                let pts: Vec<_> = rest.iter().map(p).collect();
+                self.engine(id, json!({"board": board, "base": p(base), "points": pts, "direction": if vertical { "vertical" } else { "horizontal" }, "offset": offset, "layer": self.dim_layer(), "unit": self.dimtool.unit, "precision": self.dimtool.precision}));
+            }
             self.tool = if points.is_empty() { Tool::Select } else { Tool::Dimension { points: vec![] } };
             return true;
         }
@@ -165,6 +218,17 @@ impl Shell {
                 self.engine("pcb.place.dimension.angular_dimension", json!({"board": board, "center": p(c), "a": p(a), "b": p(b), "radius": radius, "layer": layer, "precision": precision.min(2)}));
                 self.tool = Tool::Dimension { points: vec![] };
             }
+            (Kind::Center, [c]) => {
+                self.engine("pcb.place.dimension.center_dimension", json!({"board": board, "center": p(c), "point": p(&at), "layer": layer}));
+                self.tool = Tool::Dimension { points: vec![] };
+            }
+            (Kind::Coordinate, []) => {
+                self.engine("pcb.place.coordinate", json!({"board": board, "at": p(&at), "layer": layer, "unit": unit, "precision": precision}));
+            }
+            (Kind::DrillTable | Kind::StackTable, []) => {
+                let id = if kind == Kind::DrillTable { "pcb.place.drill_table" } else { "pcb.place.layer_stack_table" };
+                self.engine(id, json!({"board": board, "at": p(&at), "layer": layer}));
+            }
             (Kind::Radial, [c, e]) => {
                 self.engine("pcb.place.dimension.radial_dimension", json!({"board": board, "center": p(c), "point": p(e), "at": p(&at), "diameter": self.dimtool.diameter, "layer": layer, "unit": unit, "precision": precision}));
                 self.tool = Tool::Dimension { points: vec![] };
@@ -188,6 +252,27 @@ impl Shell {
         match (self.dimtool.kind, points.as_slice()) {
             (_, []) => {
                 p.circle_stroke(xf.p(at), 4.0, st);
+                return true;
+            }
+            (Kind::Baseline | Kind::Datum | Kind::Ordinate, pts) => {
+                // The points so far, and the line through the cursor they will be measured onto.
+                let vertical = self.dimtool.dir == Dir::Vertical;
+                for q in pts {
+                    p.circle_stroke(xf.p(*q), 3.0, st);
+                }
+                let (lo, hi) = pts.iter().chain([&at]).fold((i64::MAX, i64::MIN), |(lo, hi), q| {
+                    let v = if vertical { q.y } else { q.x };
+                    (lo.min(v), hi.max(v))
+                });
+                let ends = if vertical { [cf_model::geom::pt(at.x, lo), cf_model::geom::pt(at.x, hi)] } else { [cf_model::geom::pt(lo, at.y), cf_model::geom::pt(hi, at.y)] };
+                p.line_segment(ends.map(|q| xf.p(q)), Stroke::new(1.0, col.gamma_multiply(0.6)));
+                return true;
+            }
+            (Kind::Center, [c]) => {
+                p.circle_stroke(xf.p(*c), xf.len(dist(*c, at) as i64), Stroke::new(1.0, col.gamma_multiply(0.5)));
+                let r = dist(*c, at) as i64 + 1_000_000;
+                p.line_segment([xf.p(*c + cf_model::geom::pt(-r, 0)), xf.p(*c + cf_model::geom::pt(r, 0))], st);
+                p.line_segment([xf.p(*c + cf_model::geom::pt(0, -r)), xf.p(*c + cf_model::geom::pt(0, r))], st);
                 return true;
             }
             (Kind::Angular, [c, rest @ ..]) => {
@@ -277,6 +362,16 @@ impl Shell {
         ui.strong(d.kind.title());
         ui.weak(d.kind.help());
         egui::Grid::new("dim_props").num_columns(2).show(ui, |ui| {
+            if matches!(d.kind, Kind::Baseline | Kind::Datum | Kind::Ordinate) {
+                ui.label("Direction");
+                ui.horizontal(|ui| {
+                    if ui.radio(d.dir != Dir::Vertical, "Horizontal").clicked() {
+                        d.dir = Dir::Horizontal;
+                    }
+                    ui.radio_value(&mut d.dir, Dir::Vertical, "Vertical");
+                });
+                ui.end_row();
+            }
             if d.kind == Kind::Linear {
                 ui.label("Direction");
                 egui::ComboBox::from_id_salt("dim_dir").selected_text(format!("{:?}", d.dir)).show_ui(ui, |ui| {
@@ -299,7 +394,7 @@ impl Shell {
                 ui.text_edit_singleline(&mut d.note);
                 ui.end_row();
             }
-            if matches!(d.kind, Kind::Linear | Kind::Radial) {
+            if matches!(d.kind, Kind::Linear | Kind::Radial | Kind::Baseline | Kind::Datum | Kind::Ordinate | Kind::Coordinate) {
                 ui.label("Unit");
                 ui.horizontal(|ui| {
                     for u in ["mm", "mil", "in"] {
@@ -308,7 +403,7 @@ impl Shell {
                 });
                 ui.end_row();
             }
-            if d.kind != Kind::Leader {
+            if !matches!(d.kind, Kind::Leader | Kind::Center | Kind::DrillTable | Kind::StackTable) {
                 ui.label("Decimals");
                 ui.add(egui::DragValue::new(&mut d.precision).range(0..=4));
                 ui.end_row();

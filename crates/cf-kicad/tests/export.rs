@@ -115,6 +115,7 @@ fn board() -> Board {
         arrays: vec![],
         rooms: vec![],
         shelved: vec![],
+        tables: vec![],
         pairs: vec![],
         options: None,
         nets: vec![Net { name: "GND".into() }, Net { name: "SIG".into() }],

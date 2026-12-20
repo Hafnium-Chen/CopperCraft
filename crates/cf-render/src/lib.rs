@@ -348,6 +348,7 @@ pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
 pub fn primitives(b: &pcb::Board) -> Vec<pcb::Kind> {
     let copper = b.stack.copper_count();
     let mut out: Vec<pcb::Kind> = b.items.iter().map(|i| i.kind.clone()).collect();
+    out.extend(cf_gerber::table::board_kinds(b));
     for c in &b.components {
         out.extend(placed(c, copper));
     }

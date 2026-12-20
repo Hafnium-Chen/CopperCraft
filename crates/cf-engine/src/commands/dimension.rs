@@ -24,7 +24,7 @@ pub struct Drawing {
     pub length: Coord,
 }
 
-fn at(p: Point, d: (f64, f64), k: f64) -> Point {
+pub(super) fn at(p: Point, d: (f64, f64), k: f64) -> Point {
     p + pt((d.0 * k).round() as Coord, (d.1 * k).round() as Coord)
 }
 
@@ -75,7 +75,7 @@ pub fn draw(a: Point, b: Point, u: (f64, f64), offset: Coord, arrow: Coord, text
     Drawing { lines, label: (corner, ang), length: along.abs().round() as Coord }
 }
 
-fn label(length: Coord, unit: &str, precision: usize) -> String {
+pub(super) fn label(length: Coord, unit: &str, precision: usize) -> String {
     match unit {
         "mil" => format!("{:.*} mil", precision, length as f64 / 25_400.0),
         "in" => format!("{:.*} in", precision.max(3), length as f64 / 25_400_000.0),
@@ -131,13 +131,13 @@ cmd!(PCB_PLACE_DIMENSION, "pcb.place.dimension", "Linear Dimension", "Measure fr
     });
 
 /// Layer, text height and line width shared by every dimension kind.
-struct Style {
-    layer: pcb::Layer,
-    height: Coord,
-    width: Coord,
+pub(super) struct Style {
+    pub(super) layer: pcb::Layer,
+    pub(super) height: Coord,
+    pub(super) width: Coord,
 }
 
-fn style(s: &crate::Session, board: usize, layer_arg: Option<&LayerArg>, text_height: Option<Len>, line_width: Option<Len>) -> crate::Result<Style> {
+pub(super) fn style(s: &crate::Session, board: usize, layer_arg: Option<&LayerArg>, text_height: Option<Len>, line_width: Option<Len>) -> crate::Result<Style> {
     let bd = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
     let l = layer(bd, layer_arg.unwrap_or(&LayerArg::S("mechanical1".into())))?;
     if matches!(l, pcb::Layer::Copper(_) | pcb::Layer::Plane(_) | pcb::Layer::MultiLayer) {
@@ -150,12 +150,12 @@ fn style(s: &crate::Session, board: usize, layer_arg: Option<&LayerArg>, text_he
     Ok(Style { layer: l, height, width })
 }
 
-fn text_width(text: &str, height: Coord) -> Coord {
+pub(super) fn text_width(text: &str, height: Coord) -> Coord {
     cf_gerber::font::strokes(text, height, false).iter().flat_map(|(p, q)| [p.x, q.x]).max().unwrap_or(0)
 }
 
 /// Push the lines, arcs and label of one dimension; returns their ids.
-fn emit(s: &mut crate::Session, board: usize, st: &Style, lines: Vec<(Point, Point)>, arcs: Vec<Arc>, label: (Point, f64), text: &str) -> crate::Result<Vec<Value>> {
+pub(super) fn emit(s: &mut crate::Session, board: usize, st: &Style, lines: Vec<(Point, Point)>, arcs: Vec<Arc>, label: (Point, f64), text: &str) -> crate::Result<Vec<Value>> {
     let mut ids = vec![];
     for (x, y) in lines {
         ids.push(push(s, board, None, pcb::Kind::Track { layer: st.layer, a: x, b: y, width: st.width })?["id"].clone());
@@ -176,7 +176,7 @@ fn unit_vec(a: Point, b: Point) -> Option<(f64, f64)> {
 }
 
 /// Two strokes of an arrowhead with its point at `tip`, opening back along `back` (a unit vector).
-fn arrow(tip: Point, back: (f64, f64), len: f64) -> [(Point, Point); 2] {
+pub(super) fn arrow(tip: Point, back: (f64, f64), len: f64) -> [(Point, Point); 2] {
     let n = (-back.1, back.0);
     [0.35, -0.35].map(|t| (tip, at(tip, (back.0 + n.0 * t, back.1 + n.1 * t), len)))
 }

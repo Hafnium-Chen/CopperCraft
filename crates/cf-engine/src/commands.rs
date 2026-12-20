@@ -58,6 +58,8 @@ macro_rules! cmd {
 }
 
 mod altium;
+mod dimension_more;
+mod fab_table;
 mod areas;
 mod align;
 mod trackedit;
@@ -152,6 +154,8 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(trackedit::all());
     v.extend(selmore::all());
     v.extend(dimension::all());
+    v.extend(dimension_more::all());
+    v.extend(fab_table::all());
     v.extend(paste_special::all());
     v.extend(backanno::all());
     v.extend(design::all());

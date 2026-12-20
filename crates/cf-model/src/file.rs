@@ -145,6 +145,7 @@ enum BoardLine {
     Array(pcb::EmbeddedBoard),
     Room(pcb::Room),
     Shelved(pcb::Item),
+    Table(pcb::FabTable),
 }
 
 // ---- writing
@@ -241,6 +242,11 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     shelved.sort_by_key(|i| i.id);
     for i in shelved {
         doc.line("shelved", i)?;
+    }
+    let mut tables: Vec<&pcb::FabTable> = board.tables.iter().collect();
+    tables.sort_by_key(|t| t.id);
+    for t in tables {
+        doc.line("table", t)?;
     }
     Ok(doc.0)
 }
@@ -479,6 +485,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             BoardLine::Array(v) => b.arrays.push(v),
             BoardLine::Room(v) => b.rooms.push(v),
             BoardLine::Shelved(v) => b.shelved.push(v),
+            BoardLine::Table(v) => b.tables.push(v),
         }
     }
     Ok(b)

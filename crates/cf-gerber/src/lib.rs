@@ -7,6 +7,7 @@ pub mod font;
 mod gbr;
 pub mod read;
 mod silkclip;
+pub mod table;
 #[cfg(test)]
 mod tests;
 

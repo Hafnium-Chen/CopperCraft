@@ -384,6 +384,31 @@ pub struct Board {
     /// until restored. They keep their outline, net and settings but no fill.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shelved: Vec<Item>,
+    /// Fab drawing tables (Place > Drill Table, Layer Stack Table): drawn from the board's holes
+    /// or stack whenever it is shown or plotted, so they never go stale.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<FabTable>,
+}
+
+/// A table on a fab drawing layer that fills itself from the board.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FabTable {
+    pub id: Id,
+    pub kind: TableKind,
+    pub layer: Layer,
+    /// The table's top left corner.
+    pub at: Point,
+    /// Text height; rows and columns size from it.
+    pub height: Coord,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TableKind {
+    /// Each hole size: plated or not, slot or round, and how many.
+    Drill,
+    /// The stack top to bottom: layer, kind, material, thickness and Dk.
+    LayerStack,
 }
 
 /// A placement room: an area, on the top or the bottom side, that parts can be grouped into.

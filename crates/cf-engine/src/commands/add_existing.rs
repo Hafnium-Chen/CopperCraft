@@ -27,6 +27,7 @@ fn each_id(p: &mut Project, f: &mut impl FnMut(&mut Id)) {
         b.items.iter_mut().chain(b.shelved.iter_mut()).for_each(|i| f(&mut i.id));
         b.rooms.iter_mut().for_each(|r| f(&mut r.id));
         b.arrays.iter_mut().for_each(|a| f(&mut a.id));
+        b.tables.iter_mut().for_each(|t| f(&mut t.id));
     }
     p.models.iter_mut().for_each(|m| f(&mut m.id));
 }

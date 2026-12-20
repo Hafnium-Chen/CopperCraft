@@ -227,6 +227,16 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    `pcb.place.dimension.radial_dimension {"board": 0, "center": [0, 0], "point": ["2mm", 0], "at": ["5mm", "3mm"]}` labels a
    radius (`"diameter": true` for a diameter) on a leader to `at`; `pcb.place.dimension.leader_dimension {"board": 0, "points":
    [[0, 0], ["4mm", "3mm"]], "text": "NO COPPER"}` points a note at the first point.
+   `pcb.place.dimension.baseline_dimension {"board": 0, "base": [0, 0], "points": [["10mm", 0], ["25mm", 0]], "offset": "-3mm"}`
+   measures each point from the base on its own stacked line (`step` apart); `pcb.place.dimension.datum_dimension` (same
+   params, `datum` for the reference) puts them on one line with arrows; `pcb.place.dimension.ordinate_dimension {"board": 0,
+   "origin": [0, 0], "points": [...], "direction": "vertical"}` writes each distance at the end of a leader, no arrows;
+   `pcb.place.dimension.center_dimension {"board": 0, "center": [...], "radius": "1.6mm"}` crosses a hole's center;
+   `pcb.place.coordinate {"board": 0, "at": ["12mm", "5mm"]}` writes `12.00, 5.00 mm` beside a cross.
+   **Drill and stack tables.** `pcb.place.drill_table {"board": 0}` and `pcb.place.layer_stack_table {"board": 0}` put live
+   tables on Mechanical 1 (default right of the board; `at` is the top left corner). They are board objects, not lines: they
+   recount the holes and reread the stack every time the board is drawn or plotted, and the Mechanical 1 Gerber carries them.
+   The result's `rows` show what the table says now (header first, `Total` last); the drill counts are the drill files' counts.
 10. **Check.** (`pcb.drc.report {"board": 0}` writes the same result as an Altium-style HTML report, `Project Outputs/<project>-DRC.html`: a per-rule summary, then each violation with objects and location.) `pcb.drc {"board": 0}` must return `errors: 0` (each violation has a `severity`). Besides clearance and widths it reports
     `component_clearance` (courtyards of two parts on the same side overlap; ComponentClearance rule, default gap 0),
     `silk_to_solder_mask` (silkscreen, text included, on a mask opening; SilkToSolderMaskClearance rule), `keep_out`,

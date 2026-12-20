@@ -646,6 +646,8 @@ fn primitives(b: &pcb::Board) -> Vec<(pcb::Layer, pcb::Kind, Option<pcb::NetId>)
     for i in &b.items {
         out.push((layer_of(&i.kind), i.kind.clone(), i.net));
     }
+    // Drill and layer stack tables, drawn from the board as the Gerber plots them.
+    out.extend(cf_gerber::table::board_kinds(b).into_iter().map(|k| (layer_of(&k), k, None)));
     for c in &b.components {
         let pl = c.placement.xf();
         for i in &c.footprint.items {

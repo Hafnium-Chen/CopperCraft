@@ -113,6 +113,14 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
             cx.item(item, Xf(Some(comp.placement.xf())));
         }
     }
+    // Fab drawing tables, counting the holes collected above.
+    let drills = cx.out.drills.clone();
+    (cx.net, cx.comp) = (None, None);
+    for t in &board.tables {
+        for kind in crate::table::kinds(board, t, &drills) {
+            cx.item(&Item { id: t.id, origin: None, net: None, kind }, Xf(None));
+        }
+    }
     let w = opts.profile_width;
     for e in board.outline.iter().chain(board.cutouts.iter().flatten()) {
         cx.out.edge.push(match e {
