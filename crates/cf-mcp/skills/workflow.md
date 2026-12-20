@@ -228,20 +228,26 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     unfitted parts `populate="false"`). Some fabs and assemblers take it in place of Gerbers + BOM + pick and place.
     Optional `path` as for the PDFs; default `Project Outputs/<project>-IPC-2581C.xml`. Output jobs have it as kind
     `ipc2581`. It refuses a board with no outline or one whose outline is not a closed loop.
-    Panels (many boards on one sheet for the fab and the assembler): `pcb.panelize {"board": 0, "rows": 2, "cols": 3}`
-    adds a new board `<name> Panel` holding an Embedded Board Array of board 0 (the copies are drawn live from it, so
-    edit the single board, never the panel), rails (`rails: {width, sides: "top_bottom" | "left_right" | "all" | "none"}`),
-    3 fiducials and tooling holes on the rails, and the breakaway: `separation` "mousebite" (default: routed gap, tabs
-    with rows of 0.6 mm holes, slid along each side clear of edge silkscreen), "tab" (plain tabs) or "vscore" (score
-    lines on Mechanical 9, no gap, rectangular boards only; with the JLCPCB preset `vcut_marks` also draws them on the
-    outline layer with a "V-CUT" label in the rails, as JLCPCB asks; `vcut_marks: false` leaves that out). Every number not given comes from `preset` ("JLCPCB",
-    templates/panels/JLCPCB.ccpanel, each with its source page); `warnings` lists what breaks a fab limit (V-score panels
-    70 to 475 mm, routed panels up to 250 mm a side). The result has `board` (the panel's index), `size_mm`, `tabs`,
+    Panels (many boards on one sheet for the fab and the assembler), as in Altium: the panel is its own board document
+    (`<name>.ccpcb`, listed in the project) holding Embedded Board Arrays of a board, drawn live from it, so edit the
+    single board, never the copies. `pcb.panel.new {"board": 0, "rows": 2, "cols": 3, "preset": "JLCPCB"}` makes
+    `<board> Panel` (`name` to choose) and lays it out as `pcb.panel.auto` does; `"auto": false` gives one copy and no
+    outline to arrange by hand. `pcb.panel.auto {"board": <panel>, rows, cols, ...}` lays a panel out (again): one array
+    of its board (`child` if it has none), the outline, rails (`rails: {width, sides: "top_bottom" | "left_right" |
+    "all" | "none"}`), 3 fiducials and tooling holes on the rails, and the breakaway: `separation` "mousebite" (default:
+    routed gap, tabs with rows of 0.6 mm holes, slid along each side clear of edge silkscreen), "tab" (plain tabs) or
+    "vscore" (score lines on Mechanical 9, no gap, rectangular boards only; with the JLCPCB preset `vcut_marks` also
+    draws them on the outline layer with a "V-CUT" label in the rails, as JLCPCB asks; `vcut_marks: false` leaves that
+    out). Running it again replaces the arrays, outline and what it made before; objects you added stay. Every number
+    not given comes from `preset` ("JLCPCB" or "PCBWay": templates/panels/*.ccpanel, each with its source page and a
+    `note` where the fab's pages disagree); `warnings` lists what breaks a fab limit (JLCPCB: V-score panels 70 to 475
+    mm, routed panels up to 250 mm a side). The result has `board` (the panel's index), `size_mm`, `tabs`,
     `mouse_bites`, `vscores`. Then run every output on the panel's board: Gerbers (plus a `V_Score` Gerber), drill, PnP
     with designators `R1_1`, `R1_2`..., BOM quantities times the copies, the fab drawing with the array and dashed
     V-scores. `pcb.drc` and `design.check` on the panel check every copy against its neighbours and the rails, and
-    design.check's `panel` gives the copies and size. `pcb.place.embedded_board_array_panelize {board, child, at, rows,
-    cols, spacing?, rotation?}` adds an array to a board you laid out yourself. Bottom-side (mirrored) copies are not built.
+    design.check's `panel` gives the copies and size. By hand: `pcb.place.embedded_board {board, child, at, rows, cols,
+    spacing?, rotation?}` adds an array to a panel; with `id` (from its result) it edits that array, changing only the
+    fields given. Bottom-side (mirrored) copies are not built.
     For KiCad users: `export.kicad {"dir": "kicad"}` writes a KiCad 10 project (schematics, board with filled pours, `.kicad_dru` rules,
     stock 3D models). Its `unmapped_rules` lists Altium-style rules KiCad has no equivalent for.
     Copy, paste and align: `edit.copy`, `edit.paste`, `edit.duplicate`, `edit.align`, `edit.mirror`, `pcb.select_connected`.

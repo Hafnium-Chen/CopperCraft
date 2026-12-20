@@ -1,6 +1,8 @@
-//! Place > Embedded Board Array/Panelize: a dialog over pcb.panelize with a live preview. The
-//! preview runs the command on a scratch copy of the project, so what it shows is what OK makes,
-//! and a refusal shows in the dialog before anything changes.
+//! The Panelize dialog, with a live preview. From a board (File > New > Panel..., or Place >
+//! Embedded Board Array/Panelize on a plain board) it makes a new panel document with
+//! pcb.panel.new; on a panel it lays that panel out again with pcb.panel.auto. The preview runs
+//! the command on a scratch copy of the project, so what it shows is what OK makes, and a refusal
+//! shows in the dialog before anything changes.
 
 use super::{DocKind, Shell};
 use cf_model::geom::{Point, Rect};
@@ -14,7 +16,10 @@ const SEPS: &[(&str, &str)] = &[("mousebite", "Mouse bites (routed, perforated t
 /// The dialog's settings (kept between uses) and the last preview.
 pub struct PanelDlg {
     pub open: bool,
+    /// The board the panel holds copies of.
     board: usize,
+    /// The panel being laid out again; none to make a new one.
+    panel: Option<usize>,
     name: String,
     rows: String,
     cols: String,
@@ -25,36 +30,41 @@ pub struct PanelDlg {
     preset: String,
     fiducials: bool,
     tooling: bool,
-    vcut_marks: bool,
-    /// The params the preview was made from, and what pcb.panelize made of them on a scratch copy.
+    /// None: the preset's own choice (JLCPCB asks for the marks).
+    vcut_marks: Option<bool>,
+    /// The params the preview was made from, and what the command made of them on a scratch copy.
     preview: Option<(Value, Result<(Board, Board, Value), String>)>,
 }
 
 impl Default for PanelDlg {
     fn default() -> Self {
         let s = String::new;
-        Self { open: false, board: 0, name: s(), rows: "2".into(), cols: "3".into(), gap: s(), rail: s(), sides: "top_bottom".into(), separation: "mousebite".into(), preset: "JLCPCB".into(), fiducials: true, tooling: true, vcut_marks: true, preview: None }
+        Self { open: false, board: 0, panel: None, name: s(), rows: "2".into(), cols: "3".into(), gap: s(), rail: s(), sides: "top_bottom".into(), separation: "mousebite".into(), preset: "JLCPCB".into(), fiducials: true, tooling: true, vcut_marks: None, preview: None }
     }
 }
 
 impl PanelDlg {
-    /// The pcb.panelize params; blank fields take the preset's numbers.
+    fn command(&self) -> &'static str {
+        if self.panel.is_some() { "pcb.panel.auto" } else { "pcb.panel.new" }
+    }
+
+    /// The command's params; blank fields take the preset's numbers.
     fn params(&self) -> Value {
         let n = |s: &str| s.trim().parse::<u32>().unwrap_or(0);
         let mut rails = json!({"sides": self.sides});
         if !self.rail.trim().is_empty() {
             rails["width"] = json!(self.rail.trim());
         }
-        let mut p = json!({"board": self.board, "rows": n(&self.rows), "cols": n(&self.cols), "rails": rails, "separation": self.separation, "preset": self.preset,
+        let mut p = json!({"board": self.panel.unwrap_or(self.board), "rows": n(&self.rows), "cols": n(&self.cols), "rails": rails, "separation": self.separation, "preset": self.preset,
             "fiducials": self.fiducials, "tooling_holes": self.tooling});
-        if !self.name.trim().is_empty() {
+        if self.panel.is_none() && !self.name.trim().is_empty() {
             p["name"] = json!(self.name.trim());
         }
         if !self.gap.trim().is_empty() {
             p["gap"] = json!(self.gap.trim());
         }
-        if self.separation == "vscore" {
-            p["vcut_marks"] = json!(self.vcut_marks);
+        if let (Some(m), "vscore") = (self.vcut_marks, self.separation.as_str()) {
+            p["vcut_marks"] = json!(m);
         }
         p
     }
@@ -73,15 +83,29 @@ fn ring(edges: &[Edge]) -> Vec<Point> {
 }
 
 impl Shell {
-    /// The menu entry; false for anything else or outside a board.
+    /// Place > Embedded Board Array/Panelize (lays out the open panel, or panels the open board)
+    /// and File > New > Panel... (always a new panel); false for anything else.
     pub(super) fn panelize_command(&mut self, command: &str) -> bool {
-        if command != "pcb.place.embedded_board_array_panelize" || self.kind() != DocKind::Pcb {
+        let new = command == "app.new.panel";
+        if !new && (command != "pcb.place.embedded_board_array_panelize" || self.kind() != DocKind::Pcb) {
             return false;
         }
-        let Some(b) = self.board_index() else { return false };
-        self.panel_dlg.board = b;
-        // A name no board has yet: "<board> Panel", then "<board> Panel 2"...
         let boards = &self.session.project.boards;
+        let open = if self.kind() == DocKind::Pcb { self.board_index() } else { None };
+        // The open panel's board, the open board, else the project's first plain board.
+        let panel = open.filter(|b| !boards[*b].arrays.is_empty());
+        let child = |p: usize| boards[p].arrays.first().and_then(|a| cf_model::panel::child(&self.session.project, a).ok()).map(|x| x.0);
+        let Some(b) = panel.and_then(child).or(open.filter(|_| panel.is_none())).or_else(|| boards.iter().position(|b| b.arrays.is_empty() && !b.outline.is_empty())) else {
+            self.messages.push("Panelize: the project has no board with an outline to panel (Design > Board Shape first)".into());
+            return true;
+        };
+        let d = &mut self.panel_dlg;
+        d.board = b;
+        d.panel = if new { None } else { panel };
+        if let Some(a) = d.panel.and_then(|p| boards[p].arrays.first()) {
+            (d.rows, d.cols) = (a.rows.to_string(), a.cols.to_string());
+        }
+        // A name no board has yet: "<board> Panel", then "<board> Panel 2"...
         let base = format!("{} Panel", boards[b].name);
         let taken = |n: &str| boards.iter().any(|x| x.name.eq_ignore_ascii_case(n));
         self.panel_dlg.name = (1..).map(|i| if i == 1 { base.clone() } else { format!("{base} {i}") }).find(|n| !taken(n)).unwrap_or(base);
@@ -91,7 +115,7 @@ impl Shell {
     }
 
     /// Screenshot hooks: `panel:rows=N`, `panel:cols=N`, `panel:sep=vscore`, `panel:sides=all`,
-    /// `panel:gap=LEN`, `panel:ok`.
+    /// `panel:gap=LEN`, `panel:preset=PCBWay`, `panel:ok`.
     pub(super) fn panelize_dev(&mut self, c: &str) -> bool {
         let Some(c) = c.strip_prefix("panel:") else { return false };
         let d = &mut self.panel_dlg;
@@ -101,6 +125,7 @@ impl Shell {
             Some(("sep", v)) => d.separation = v.into(),
             Some(("sides", v)) => d.sides = v.into(),
             Some(("gap", v)) => d.gap = v.into(),
+            Some(("preset", v)) => d.preset = v.into(),
             _ if c == "ok" => self.panelize_go(),
             _ => return false,
         }
@@ -114,7 +139,7 @@ impl Shell {
         }
         let mut s = cf_engine::Session::default();
         s.project = self.session.project.clone();
-        let made = s.run("pcb.panelize", p.clone()).map_err(|e| e.to_string()).and_then(|r| {
+        let made = s.run(self.panel_dlg.command(), p.clone()).map_err(|e| e.to_string()).and_then(|r| {
             let pi = r["board"].as_u64().unwrap_or(0) as usize;
             let panel = s.project.boards.get(pi).cloned().ok_or("no panel made")?;
             let child = s.project.boards.get(self.panel_dlg.board).cloned().ok_or("no board")?;
@@ -132,10 +157,14 @@ impl Shell {
             return;
         }
         self.panelize_preview();
-        let name = self.session.project.boards[self.panel_dlg.board].name.clone();
+        let boards = &self.session.project.boards;
+        let title = match self.panel_dlg.panel.and_then(|p| boards.get(p)) {
+            Some(p) => format!("Lay out {}", p.name),
+            None => format!("Panelize {}", boards[self.panel_dlg.board].name),
+        };
         let (mut open, mut go) = (true, false);
         let d = &mut self.panel_dlg;
-        egui::Window::new(format!("Panelize {name}")).id(egui::Id::unique("panelize")).open(&mut open).collapsible(false).resizable(false).fade_in(false).show(ctx, |ui| {
+        egui::Window::new(title).id(egui::Id::unique("panelize")).open(&mut open).collapsible(false).resizable(false).fade_in(false).show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(250.0);
@@ -148,9 +177,11 @@ impl Shell {
                         });
                     };
                     egui::Grid::new("panelize_grid").num_columns(2).spacing(vec2(8.0, 6.0)).show(ui, |ui| {
-                        ui.label("Name");
-                        ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(150.0));
-                        ui.end_row();
+                        if d.panel.is_none() {
+                            ui.label("Name");
+                            ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(150.0));
+                            ui.end_row();
+                        }
                         ui.label("Rows");
                         ui.add(egui::TextEdit::singleline(&mut d.rows).desired_width(50.0));
                         ui.end_row();
@@ -170,15 +201,21 @@ impl Shell {
                         ui.add_enabled(d.sides != "none", egui::TextEdit::singleline(&mut d.rail).hint_text("preset").desired_width(80.0));
                         ui.end_row();
                         ui.label("Preset");
-                        combo(ui, "panel_preset", &mut d.preset, &[("JLCPCB", "JLCPCB")]);
+                        combo(ui, "panel_preset", &mut d.preset, &[("JLCPCB", "JLCPCB"), ("PCBWay", "PCBWay")]);
                         ui.end_row();
                     });
                     ui.checkbox(&mut d.fiducials, "Fiducials on the rails");
                     ui.checkbox(&mut d.tooling, "Tooling holes on the rails");
                     if d.separation == "vscore" {
-                        ui.checkbox(&mut d.vcut_marks, "Mark V-CUT on the outline layer");
+                        let mut on = d.vcut_marks.unwrap_or(d.preset == "JLCPCB");
+                        if ui.checkbox(&mut on, "Mark V-CUT on the outline layer").changed() {
+                            d.vcut_marks = Some(on);
+                        }
                     }
                     ui.weak("Blank fields take the preset's numbers (templates/panels, each with its source page).");
+                    if d.panel.is_some() {
+                        ui.weak("Laying out again replaces the arrays, outline and what the last layout made; your own objects stay.");
+                    }
                 });
                 ui.add_space(12.0);
                 ui.vertical(|ui| {
@@ -221,7 +258,7 @@ impl Shell {
     /// Make the panel and show it. The dialog stays open if the engine refuses.
     fn panelize_go(&mut self) {
         let p = self.panel_dlg.params();
-        let Some(r) = self.engine("pcb.panelize", p) else { return };
+        let Some(r) = self.engine(self.panel_dlg.command(), p) else { return };
         self.panel_dlg.open = false;
         let pi = r["board"].as_u64().unwrap_or(0) as usize;
         if let Some(i) = self.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == pi) {

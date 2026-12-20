@@ -1,15 +1,18 @@
-//! Panels, Altium's way: a panel is an ordinary board holding Embedded Board Arrays (copies of
-//! another board of the project, drawn from it live) plus its own rails, fiducials, tooling holes
-//! and breakaway features. Outputs and checks flatten it ([`cf_model::panel::flatten`]).
-//! Fab numbers come from `templates/panels/*.ccpanel`, each with the page it was read from.
+//! Panels, Altium's way: a panel is its own board document (`<name>.ccpcb` in the project)
+//! holding Embedded Board Arrays (copies of another board of the project, drawn from it live) plus
+//! its own outline, rails, fiducials, tooling holes and breakaway features. `pcb.panel.new` makes
+//! one, `pcb.place.embedded_board` places or edits an array by hand, and `pcb.panel.auto` lays the
+//! whole panel out from a fab preset (again whenever asked, replacing only what it made before).
+//! Outputs and checks flatten it ([`cf_model::panel::flatten`]). Fab numbers come from
+//! `templates/panels/*.ccpanel`, each with the page it was read from.
 
 use super::check::outline_ring;
 use super::{Len, P, parse_len};
-use crate::{Command, Error, params};
+use crate::{Command, Error, Session, params};
 use cf_model::geom::{Coord, Point, Rect, mm, pt, ring_contains, to_mm};
 use cf_model::panel;
 use cf_model::pcb::{self, Board, Edge, EmbeddedBoard, Hole, Item, Kind, Layer, Pad, PadShape};
-use cf_model::{Id, Project};
+use cf_model::{Id, Origin, Project};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay::{Overlay, ShapeType};
 use i_overlay::core::overlay_rule::OverlayRule;
@@ -19,11 +22,14 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&PCB_PANELIZE, &PCB_PLACE_ARRAY]
+    vec![&PCB_PANEL_NEW, &PCB_PANEL_AUTO, &PCB_PLACE_EMBEDDED]
 }
 
 /// Built-in panel presets: the fab's published panel rules.
-const PRESETS: &[(&str, &str)] = &[("JLCPCB", include_str!("../../../../templates/panels/JLCPCB.ccpanel"))];
+const PRESETS: &[(&str, &str)] = &[
+    ("JLCPCB", include_str!("../../../../templates/panels/JLCPCB.ccpanel")),
+    ("PCBWay", include_str!("../../../../templates/panels/PCBWay.ccpanel")),
+];
 
 /// A fab's panel rules, read from its `.ccpanel` preset.
 #[derive(Debug, Clone)]
@@ -61,8 +67,19 @@ pub(crate) fn preset(name: &str) -> crate::Result<Rules> {
     })
 }
 
-/// The preset a panel is checked against: the one whose fab its design rules came from, else JLCPCB.
+/// What `pcb.panel.auto` made carries this origin (with the preset's name), so running it again
+/// replaces exactly those objects and leaves what was added by hand.
+const AUTO: &str = "pcb.panel.auto";
+
+fn is_auto(i: &Item) -> bool {
+    i.origin.as_ref().is_some_and(|o| o.file == AUTO)
+}
+
+/// The preset a panel is checked against: the one `pcb.panel.auto` used, else the one whose fab its design rules came from, else JLCPCB.
 pub(crate) fn preset_for(b: &Board) -> Rules {
+    if let Some(r) = b.items.iter().find_map(|i| i.origin.as_ref().filter(|o| o.file == AUTO)).and_then(|o| preset(&o.stream).ok()) {
+        return r;
+    }
     let fab = b.fab.as_ref().and_then(|f| f.rules.as_ref()).map(|r| r.name.clone()).unwrap_or_default();
     PRESETS.iter().find(|(n, _)| fab.to_ascii_lowercase().starts_with(&n.to_ascii_lowercase())).map(|(_, t)| parse_preset(t)).unwrap_or_else(|| parse_preset(PRESETS[0].1))
 }
@@ -181,9 +198,14 @@ struct A {
     preset: Option<String>,
     name: Option<String>,
     vcut_marks: Option<bool>,
+    /// pcb.panel.auto: the board to panelize when the panel holds none yet.
+    child: Option<String>,
+    /// pcb.panel.new: lay the panel out from the preset (false: one copy, no outline, place by hand).
+    #[serde(default = "yes")]
+    auto: bool,
 }
 
-/// What `pcb.panelize` made, for its reply.
+/// What `pcb.panel.auto` made, for its reply.
 #[derive(Default)]
 struct Made {
     items: Vec<Kind>,
@@ -195,18 +217,67 @@ struct Made {
     tooling: usize,
 }
 
-cmd!(PCB_PANELIZE, "pcb.panelize", "Panelize", "Make a panel of board `board` for the fab to build and assemble many at once: a new board holding a `rows` x `cols` Embedded Board Array of it (copies drawn live from the board), the rails (`rails`: {width, sides: \"top_bottom\" | \"left_right\" | \"all\" | \"none\"}), fiducials and tooling holes on the rails, and the breakaway features: `separation` \"vscore\" (straight score lines on Mechanical 9, no gap; rectangular boards only; with `vcut_marks` (the JLCPCB default) the lines are also drawn on the outline layer with a \"V-CUT\" label in the rails, as the fab asks), \"mousebite\" (routed gaps with tabs perforated by rows of small non-plated holes; the default) or \"tab\" (plain tabs). Every number not given comes from `preset` (default \"JLCPCB\": templates/panels/JLCPCB.ccpanel lists each with its source page). Outputs, pcb.drc and design.check on the panel see every copy; designators get the copy number (R1_1, R1_2...).", edits: true,
-    example: json!({"board": 0, "rows": 2, "cols": 3, "separation": "mousebite", "rails": {"width": "5mm", "sides": "top_bottom"}, "fiducials": true, "tooling_holes": true}),
+cmd!(PCB_PANEL_NEW, "pcb.panel.new", "New Panel", "Make a panel of board `board` for the fab to build and assemble many at once: a new board document (`name`, default \"<board> Panel\") in the project holding copies of the board, drawn from it live. It is laid out as pcb.panel.auto does (same parameters: rows, cols, separation, rails, preset...) unless `auto` is false, which gives one copy and no outline to arrange by hand with pcb.place.embedded_board. Everything on the panel can be moved or edited afterwards.", edits: true,
+    example: json!({"board": 0, "rows": 2, "cols": 3, "separation": "mousebite", "rails": {"width": "5mm", "sides": "top_bottom"}, "preset": "JLCPCB"}),
     run: |s, v| {
-        let a: A = params("pcb.panelize", v)?;
-        let r = preset(a.preset.as_deref().unwrap_or("JLCPCB"))?;
-        let sep = sep(a.separation.as_deref())?;
+        let a: A = params("pcb.panel.new", v)?;
         let child = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {} (the project has {})", a.board, s.project.boards.len())))?;
         if child.outline.is_empty() {
             return Err(Error::Refused(format!("board `{}` has no outline (Design > Board Shape first)", child.name)));
         }
         if !child.arrays.is_empty() {
-            return Err(Error::Refused(format!("board `{}` is already a panel: panelize the single board", child.name)));
+            return Err(Error::Refused(format!("board `{}` is already a panel: make the panel from the single board", child.name)));
+        }
+        let name = a.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("{} Panel", child.name));
+        if s.project.boards.iter().any(|x| x.name.eq_ignore_ascii_case(&name)) {
+            return Err(Error::Refused(format!("there is already a board called `{name}`: give the panel another `name`")));
+        }
+        let bb = panel::outline_box(child);
+        let (child_name, stack, classes, rules, fab) = (child.name.clone(), child.stack.clone(), child.classes.clone(), child.rules.clone(), child.fab.clone());
+        let child_ref = if child.file.is_empty() { child_name.clone() } else { child.file.clone() };
+        let id = s.project.new_id();
+        let array = EmbeddedBoard { id: s.project.new_id(), child: child_ref, at: Point::ZERO - bb.min, rows: 1, cols: 1, spacing: pt(bb.width(), bb.height()), rotation: 0.0, mirror: false };
+        s.project.boards.push(Board { id, name: name.clone(), file: format!("{name}.ccpcb"), stack, classes, rules, fab, arrays: vec![array], ..Default::default() });
+        let pi = s.project.boards.len() - 1;
+        if !a.auto {
+            return Ok(json!({"board": pi, "name": name, "child": child_name, "copies": 1}));
+        }
+        auto_panel(s, pi, a.board, &a)
+    });
+
+cmd!(PCB_PANEL_AUTO, "pcb.panel.auto", "Auto Panel", "Lay out panel `board` from a fab preset: a `rows` x `cols` Embedded Board Array of its board (`child`, by file or name; default the board it already embeds), the outline, rails (`rails`: {width, sides: \"top_bottom\" | \"left_right\" | \"all\" | \"none\"}), fiducials and tooling holes on the rails, and the breakaway features: `separation` \"vscore\" (straight score lines on Mechanical 9, no gap; rectangular boards only; with `vcut_marks` (the JLCPCB default) the lines are also drawn on the outline layer with a \"V-CUT\" label in the rails, as the fab asks), \"mousebite\" (routed gaps with tabs perforated by rows of small non-plated holes; the default) or \"tab\" (plain tabs). Every number not given comes from `preset` (\"JLCPCB\", the default, or \"PCBWay\": templates/panels lists each with its source page). Running it again replaces the arrays, outline and everything it made before; objects added by hand stay. Outputs, pcb.drc and design.check on the panel see every copy; designators get the copy number (R1_1, R1_2...).", edits: true,
+    example: json!({"board": 1, "rows": 2, "cols": 3, "separation": "vscore", "rails": {"sides": "all"}, "preset": "JLCPCB"}),
+    run: |s, v| {
+        let a: A = params("pcb.panel.auto", v)?;
+        let p = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {} (the project has {})", a.board, s.project.boards.len())))?;
+        let child = match (&a.child, p.arrays.first()) {
+            (Some(c), _) => c.clone(),
+            (None, Some(x)) => x.child.clone(),
+            (None, None) => return Err(Error::Refused(format!("`{}` embeds no board yet: give `child` (the board to panelize), or start from the board with pcb.panel.new", p.name))),
+        };
+        let ci = child_index(&s.project, &child)?;
+        if ci == a.board {
+            return Err(Error::Refused(format!("`{}` cannot embed itself: run pcb.panel.new on it to make a separate panel", p.name)));
+        }
+        auto_panel(s, a.board, ci, &a)
+    });
+
+fn child_index(p: &Project, child: &str) -> crate::Result<usize> {
+    let probe = EmbeddedBoard { id: Id(0), child: child.into(), at: Point::ZERO, rows: 1, cols: 1, spacing: Point::ZERO, rotation: 0.0, mirror: false };
+    panel::child(p, &probe).map(|(i, _)| i).map_err(Error::Refused)
+}
+
+/// Lay out panel `pi` as `ci`'s panel from `a` (pcb.panel.new and pcb.panel.auto).
+fn auto_panel(s: &mut Session, pi: usize, ci: usize, a: &A) -> crate::Result<Value> {
+        let r = preset(a.preset.as_deref().unwrap_or("JLCPCB"))?;
+        let sep = sep(a.separation.as_deref())?;
+        let child = s.project.boards[ci].clone();
+        let child = &child;
+        if child.outline.is_empty() {
+            return Err(Error::Refused(format!("board `{}` has no outline (Design > Board Shape first)", child.name)));
+        }
+        if !child.arrays.is_empty() {
+            return Err(Error::Refused(format!("board `{}` is itself a panel: embed the single board", child.name)));
         }
         if !(1..=50).contains(&a.rows) || !(1..=50).contains(&a.cols) || a.rows * a.cols < 2 {
             return Err(Error::Refused(format!("a panel needs at least 2 copies and at most 50 a side ({} rows x {} cols asked)", a.rows, a.cols)));
@@ -229,7 +300,7 @@ cmd!(PCB_PANELIZE, "pcb.panelize", "Panelize", "Make a panel of board `board` fo
         if sep != Sep::VScore && gap < r.len("route_min_gap") {
             return Err(Error::Refused(format!("a {:.2} mm gap is under {}'s {:.2} mm minimum for routed panels: use `gap` \"{}mm\" or more", to_mm(gap), r.name, to_mm(r.len("route_min_gap")), to_mm(r.len("route_min_gap")))));
         }
-        let rails = a.rails.unwrap_or(Rails { width: None, sides: None });
+        let rails = a.rails.as_ref().map_or(Rails { width: None, sides: None }, |x| Rails { width: x.width, sides: x.sides.clone() });
         let [l, rr, b, t] = sides(rails.sides.as_deref().unwrap_or("top_bottom"))?;
         let rw = rails.width.map_or(r.len("rail_width"), |w| w.0);
         if (l || rr || b || t) && rw < r.len("rail_min_width") {
@@ -244,10 +315,6 @@ cmd!(PCB_PANELIZE, "pcb.panelize", "Panelize", "Make a panel of board `board` fo
         let pw = x0 + cols * w + (cols - 1) * gap + if rr { fg + rw } else { 0 };
         let ph = y0 + rows * h + (rows - 1) * gap + if t { fg + rw } else { 0 };
         let cell = |r: i64, c: i64| rect(x0 + c * (w + gap), y0 + r * (h + gap), x0 + c * (w + gap) + w, y0 + r * (h + gap) + h);
-        let name = a.name.clone().unwrap_or_else(|| format!("{} Panel", child.name));
-        if s.project.boards.iter().any(|x| x.name.eq_ignore_ascii_case(&name)) {
-            return Err(Error::Refused(format!("there is already a board called `{name}`: give the panel another `name`")));
-        }
         let ring: Vec<Point> = outline_ring(child).into_iter().map(|p| p - bb.min).collect();
         let mut m = Made::default();
         let outer = rect(0, 0, pw, ph);
@@ -481,38 +548,66 @@ cmd!(PCB_PANELIZE, "pcb.panelize", "Panelize", "Make a panel of board `board` fo
             warnings.push(format!("the panel's longest side is {:.1} mm; {} asks for under {:.0} mm", wmm.max(hmm), r.name, to_mm(r.len("route_max_side"))));
         }
 
-        let (child_name, child_file, stack, classes, rules, fab) = (child.name.clone(), child.file.clone(), child.stack.clone(), child.classes.clone(), child.rules.clone(), child.fab.clone());
-        let id = s.project.new_id();
-        let array = EmbeddedBoard { id: s.project.new_id(), child: if child_file.is_empty() { child_name.clone() } else { child_file }, at: pt(x0, y0) - bb.min, rows: a.rows, cols: a.cols, spacing: pt(w + gap, h + gap), rotation: 0.0, mirror: false };
-        let items: Vec<Item> = m.items.drain(..).map(|k| Item { id: s.project.new_id(), origin: None, net: None, kind: k }).collect();
-        let pb = Board { id, name: name.clone(), file: format!("{name}.PcbDoc"), stack, outline, cutouts, classes, rules, fab, items, arrays: vec![array], ..Default::default() };
-        s.project.boards.push(pb);
-        let index = s.project.boards.len() - 1;
-        Ok(json!({"board": index, "name": name, "child": child_name, "copies": a.rows * a.cols, "size_mm": [wmm, hmm], "separation": format!("{sep:?}").to_ascii_lowercase(), "gap": gap, "rail_width": if any_rail { rw } else { 0 },
+        let child_ref = if child.file.is_empty() { child.name.clone() } else { child.file.clone() };
+        let array = EmbeddedBoard { id: s.project.new_id(), child: child_ref, at: pt(x0, y0) - bb.min, rows: a.rows, cols: a.cols, spacing: pt(w + gap, h + gap), rotation: 0.0, mirror: false };
+        let origin = Origin { file: AUTO.into(), stream: r.name.clone(), index: 0 };
+        let items: Vec<Item> = m.items.drain(..).map(|k| Item { id: s.project.new_id(), origin: Some(origin.clone()), net: None, kind: k }).collect();
+        let pb = &mut s.project.boards[pi];
+        pb.items.retain(|i| !is_auto(i));
+        pb.items.extend(items);
+        (pb.outline, pb.cutouts, pb.arrays) = (outline, cutouts, vec![array]);
+        Ok(json!({"board": pi, "name": pb.name, "child": child.name, "copies": a.rows * a.cols, "size_mm": [wmm, hmm], "separation": format!("{sep:?}").to_ascii_lowercase(), "gap": gap, "rail_width": if any_rail { rw } else { 0 },
             "vscores": m.vscores, "vcut_labels": m.vcut_labels, "tabs": m.tabs, "mouse_bites": m.bites, "fiducials": m.fiducials, "tooling_holes": m.tooling, "preset": r.name, "warnings": warnings}))
-    });
+}
 
-cmd!(PCB_PLACE_ARRAY, "pcb.place.embedded_board_array_panelize", "Embedded Board Array/Panelize", "Place an Embedded Board Array on board `board`: `rows` x `cols` copies of the board `child` (by file or name), the first copy's origin at `at`, `spacing` origin to origin (default: the child's size, copies touching). The copies follow the child as it changes. pcb.panelize builds a whole panel (rails, fiducials, breakaway) in one step.", edits: true,
+cmd!(PCB_PLACE_EMBEDDED, "pcb.place.embedded_board", "Embedded Board Array", "Place an Embedded Board Array on panel `board`: `rows` x `cols` copies of the board `child` (by file or name), the first copy's origin at `at`, `spacing` origin to origin (default: the child's size, copies touching), turned `rotation` degrees. With `id` it edits that array instead, changing only the fields given. The copies follow the child as it changes. pcb.panel.auto lays out a whole panel (rails, fiducials, breakaway) in one step.", edits: true,
     example: json!({"board": 1, "child": "Main", "at": ["5mm", "5mm"], "rows": 2, "cols": 2}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct B { board: usize, child: String, #[serde(default)] at: Option<P>, #[serde(default = "one")] rows: u32, #[serde(default = "one")] cols: u32, spacing: Option<P>, #[serde(default)] rotation: f64 }
-        let a: B = params("pcb.place.embedded_board_array_panelize", v)?;
-        let mut arr = EmbeddedBoard { id: Id(0), child: a.child, at: a.at.map_or(Point::ZERO, |p| p.pt()), rows: a.rows.max(1), cols: a.cols.max(1), spacing: Point::ZERO, rotation: a.rotation, mirror: false };
-        let (ci, child) = panel::child(&s.project, &arr).map_err(Error::Refused)?;
+        struct B { board: usize, id: Option<u64>, child: Option<String>, at: Option<P>, rows: Option<u32>, cols: Option<u32>, spacing: Option<P>, rotation: Option<f64>, #[serde(default)] mirror: bool }
+        let a: B = params("pcb.place.embedded_board", v)?;
+        if a.mirror {
+            return Err(Error::Refused("bottom-side (mirrored) copies are not built yet: leave `mirror` out and place the copies top side up".into()));
+        }
+        let pb = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {} (the project has {})", a.board, s.project.boards.len())))?;
+        let mut arr = match a.id {
+            Some(id) => pb.arrays.iter().find(|x| x.id.0 == id).cloned().ok_or_else(|| {
+                let ids: Vec<String> = pb.arrays.iter().map(|x| x.id.0.to_string()).collect();
+                Error::Refused(format!("`{}` has no embedded board array {id} (it has [{}]): leave `id` out to place a new one", pb.name, ids.join(", ")))
+            })?,
+            None => EmbeddedBoard { id: Id(0), child: a.child.clone().ok_or_else(|| Error::Refused("give `child`, the board to embed (its file or name)".into()))?, at: Point::ZERO, rows: 1, cols: 1, spacing: Point::ZERO, rotation: 0.0, mirror: false },
+        };
+        if let Some(c) = a.child { arr.child = c; }
+        let ci = child_index(&s.project, &arr.child)?;
         if ci == a.board {
             return Err(Error::Refused("a board cannot embed itself: choose another `child`".into()));
         }
+        let child = &s.project.boards[ci];
         if !child.arrays.is_empty() {
             return Err(Error::Refused(format!("`{}` is itself a panel: embed the single board", child.name)));
         }
         let bb = panel::outline_box(child);
-        arr.spacing = a.spacing.map_or(pt(bb.width(), bb.height()), |p| p.pt());
-        arr.id = s.project.new_id();
-        let id = arr.id;
+        if let Some(p) = a.at { arr.at = p.pt(); }
+        if let Some(n) = a.rows { arr.rows = n.clamp(1, 50); }
+        if let Some(n) = a.cols { arr.cols = n.clamp(1, 50); }
+        if let Some(r) = a.rotation { arr.rotation = r.rem_euclid(360.0); }
+        arr.spacing = match a.spacing { Some(p) => p.pt(), None if a.id.is_none() => pt(bb.width(), bb.height()), None => arr.spacing };
+        let copies = arr.rows * arr.cols;
         let board = super::board_mut(s, a.board)?;
-        board.arrays.push(arr);
-        Ok(json!({"id": id.0, "copies": a.rows.max(1) * a.cols.max(1)}))
+        let id = match a.id {
+            Some(_) => {
+                let id = arr.id;
+                *board.arrays.iter_mut().find(|x| x.id == id).expect("found above") = arr;
+                id
+            }
+            None => {
+                let id = s.project.new_id();
+                arr.id = id;
+                super::board_mut(s, a.board)?.arrays.push(arr);
+                id
+            }
+        };
+        Ok(json!({"id": id.0, "copies": copies}))
     });
 
 /// Panel checks for design.check: the panel's size against its preset, V-score copper clearance,
@@ -577,18 +672,75 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn the_jlcpcb_preset_has_every_number_with_a_source() {
-        let r = super::preset("jlc").unwrap();
+    fn every_preset_has_every_number_with_a_source() {
+        for (name, text) in super::PRESETS {
+        let r = super::preset(name).unwrap();
+        let site = format!("https://{}", if *name == "PCBWay" { "www.pcbway.com/" } else { "jlcpcb.com/" });
         for k in ["rail_width", "rail_min_width", "tooling_hole", "tooling_hole_from_end", "fiducial", "fiducial_mask", "fiducial_inset", "fiducial_from_end", "vscore_gap", "vscore_copper_clearance", "vscore_min_panel", "vscore_max_panel", "vscore_min_thickness", "vscore_min_spacing", "route_gap", "route_min_gap", "mousebite_hole", "mousebite_hole_gap", "mousebite_tab_width", "tab_width", "tab_every", "route_max_side"] {
             r.len(k);
         }
         r.count("mousebite_min_holes");
-        for l in super::PRESETS[0].1.lines().skip(1) {
+        for k in ["vcut_mark_height"] {
+            r.len(k);
+        }
+        for l in text.lines().skip(1) {
             let v: serde_json::Value = serde_json::from_str(l).unwrap();
             let src = v["source"].as_str().unwrap();
-            assert!(src == "coppercraft" || src.starts_with("https://jlcpcb.com/"), "{l}");
+            assert!(src == "coppercraft" || src.starts_with(&site), "{l}");
             assert!(!v["says"].as_str().unwrap().is_empty());
         }
+        }
+    }
+
+    /// Altium's way: the panel is its own document embedding the board, laid out by preset, and
+    /// laid out again without losing what was added by hand.
+    #[test]
+    fn a_panel_document_embeds_the_board_and_regenerates() {
+        let mut s = led();
+        let n = s.project.boards[0].components.len();
+        let r = s.run("pcb.panel.new", json!({"board": 0, "auto": false})).unwrap();
+        let pi = r["board"].as_u64().unwrap() as usize;
+        assert_eq!(s.project.boards[pi].arrays.len(), 1);
+        assert!(s.project.boards[pi].outline.is_empty());
+        let r = s.run("pcb.panel.auto", json!({"board": pi, "rows": 2, "cols": 2, "preset": "pcbway"})).unwrap();
+        assert_eq!((r["copies"].as_u64(), r["preset"].as_str()), (Some(4), Some("PCBWay")), "{r}");
+        // A hand-placed text stays when the panel is laid out again; the old rails' holes do not pile up.
+        s.run("pcb.place.text", json!({"board": pi, "text": "LOT", "at": ["3mm", "3mm"], "layer": "Top Overlay"})).unwrap();
+        let holes = |s: &Session| s.project.boards[pi].items.iter().filter(|i| matches!(&i.kind, cf_model::pcb::Kind::Pad(p) if p.name == "Tooling")).count();
+        let before = holes(&s);
+        let r = s.run("pcb.panel.auto", json!({"board": pi, "rows": 2, "cols": 3, "preset": "pcbway"})).unwrap();
+        assert_eq!(r["copies"], 6);
+        assert_eq!(holes(&s), before);
+        assert!(s.project.boards[pi].items.iter().any(|i| matches!(&i.kind, cf_model::pcb::Kind::Text(t) if t.text == "LOT")));
+        // Edit the array by id: one row, moved.
+        let id = s.project.boards[pi].arrays[0].id.0;
+        s.run("pcb.place.embedded_board", json!({"board": pi, "id": id, "rows": 1})).unwrap();
+        assert_eq!(cf_model::panel::flatten(&s.project, pi).unwrap().components.len(), 3 * n);
+        let e = s.run("pcb.place.embedded_board", json!({"board": pi, "id": 999999})).unwrap_err().to_string();
+        assert!(e.contains("leave `id` out"), "{e}");
+        // The copies are drawn from the board: a part added to it shows up on every copy.
+        s.run("pcb.place.embedded_board", json!({"board": pi, "id": id, "rows": 2})).unwrap();
+        let des = s.project.boards[0].components[0].designator.clone();
+        let mut c = s.project.boards[0].components[0].clone();
+        c.designator = "X9".into();
+        c.id = s.project.new_id();
+        s.project.boards[0].components.push(c);
+        let flat = cf_model::panel::flatten(&s.project, pi).unwrap();
+        assert_eq!(flat.components.len(), 6 * (n + 1));
+        assert!(flat.components.iter().any(|c| c.designator == format!("{des}_6")));
+        // Saved as its own .ccpcb in the project, and Gerbers come from the flattened panel.
+        let dir = std::env::temp_dir().join(format!("cf-paneldoc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        s.run("project.save", json!({"path": dir.join("p.ccprj")})).unwrap();
+        let name = s.project.boards[pi].name.clone();
+        let doc = std::fs::read_to_string(dir.join(format!("{name}.ccpcb"))).unwrap();
+        assert!(doc.contains(&format!("\"child\":\"{}", s.project.boards[0].file)) || doc.contains(&s.project.boards[0].name), "{doc}");
+        assert!(std::fs::read_to_string(dir.join("p.ccprj")).unwrap().contains(&format!("{name}.ccpcb")));
+        let g = s.run("export.gerbers", json!({"board": pi, "dir": dir.join("g")})).unwrap();
+        let top = g["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).find(|f| f.contains("F_Cu") || f.contains("Top")).unwrap_or_else(|| panic!("{g}"));
+        let t = std::fs::read_to_string(dir.join("g").join(top)).unwrap();
+        assert!(t.contains("_6"), "copy nets in the Gerber's netlist attributes");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn led() -> Session {
@@ -601,7 +753,7 @@ mod tests {
     fn a_mousebite_panel_flattens_for_outputs_and_checks() {
         let mut s = led();
         let n = s.project.boards[0].components.len();
-        let r = s.run("pcb.panelize", json!({"board": 0, "rows": 2, "cols": 3})).unwrap();
+        let r = s.run("pcb.panel.new", json!({"board": 0, "rows": 2, "cols": 3})).unwrap();
         assert_eq!(r["copies"], 6, "{r}");
         assert!(r["mouse_bites"].as_u64().unwrap() >= 5 * 4, "{r}");
         assert_eq!(r["fiducials"], 3);
@@ -637,16 +789,16 @@ mod tests {
     #[test]
     fn panelize_refuses_with_the_fix() {
         let mut s = led();
-        let e = s.run("pcb.panelize", json!({"board": 0, "rows": 1, "cols": 1})).unwrap_err().to_string();
+        let e = s.run("pcb.panel.new", json!({"board": 0, "rows": 1, "cols": 1})).unwrap_err().to_string();
         assert!(e.contains("at least 2 copies"), "{e}");
-        let e = s.run("pcb.panelize", json!({"board": 0, "cols": 2, "gap": "0.5mm"})).unwrap_err().to_string();
+        let e = s.run("pcb.panel.new", json!({"board": 0, "cols": 2, "gap": "0.5mm"})).unwrap_err().to_string();
         assert!(e.contains("1.2"), "{e}");
-        let e = s.run("pcb.panelize", json!({"board": 0, "cols": 2, "separation": "vscore"})).unwrap_err().to_string();
+        let e = s.run("pcb.panel.new", json!({"board": 0, "cols": 2, "separation": "vscore"})).unwrap_err().to_string();
         assert!(e.contains("straight lines only") && e.contains("\"mousebite\""), "{e}");
         let mut r = rect_board();
-        let e = r.run("pcb.panelize", json!({"board": 0, "cols": 2, "separation": "vscore", "gap": "2mm"})).unwrap_err().to_string();
+        let e = r.run("pcb.panel.new", json!({"board": 0, "cols": 2, "separation": "vscore", "gap": "2mm"})).unwrap_err().to_string();
         assert!(e.contains("leave `gap` out"), "{e}");
-        let e = s.run("pcb.panelize", json!({"board": 0, "cols": 2, "separation": "laser"})).unwrap_err().to_string();
+        let e = s.run("pcb.panel.new", json!({"board": 0, "cols": 2, "separation": "laser"})).unwrap_err().to_string();
         assert!(e.contains("\"vscore\""), "{e}");
     }
 
@@ -662,7 +814,7 @@ mod tests {
     #[test]
     fn a_vscore_panel_scores_every_boundary() {
         let mut s = rect_board();
-        let r = s.run("pcb.panelize", json!({"board": 0, "rows": 2, "cols": 2, "separation": "vscore"})).unwrap();
+        let r = s.run("pcb.panel.new", json!({"board": 0, "rows": 2, "cols": 2, "separation": "vscore"})).unwrap();
         // One line between the columns and one between the rows, plus one at each rail.
         assert_eq!(r["vscores"], 1 + 1 + 2, "{r}");
         assert_eq!(r["size_mm"], json!([60.0, 50.0]), "{r}");
@@ -684,7 +836,7 @@ mod tests {
         // The outline Gerber holds the 4-sided profile plus 4 lines and the label's strokes.
         assert!(edge.matches("D01*").count() > 4 + 4 + 5, "{edge}");
         let _ = std::fs::remove_dir_all(&dir);
-        let r = s.run("pcb.panelize", json!({"board": 0, "rows": 2, "cols": 2, "separation": "vscore", "vcut_marks": false, "name": "Plain"})).unwrap();
+        let r = s.run("pcb.panel.new", json!({"board": 0, "rows": 2, "cols": 2, "separation": "vscore", "vcut_marks": false, "name": "Plain"})).unwrap();
         assert_eq!(r["vcut_labels"], 0, "{r}");
     }
 }

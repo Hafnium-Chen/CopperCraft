@@ -443,7 +443,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
             checks.push(check("fab", true, fails.clone(), "fix each item, or import another fab's rules with project.add_template"));
         }
         if !panel.is_null() {
-            checks.push(check("panel", true, panel_fails, "change rows, cols or rails (pcb.panelize again), or move the listed copper in from the V-scores"));
+            checks.push(check("panel", true, panel_fails, "change rows, cols or rails (pcb.panel.auto again), or move the listed copper in from the V-scores"));
         }
         let ready = checks.iter().all(|c| c.ok || !c.blocking);
         let failing: Vec<&str> = checks.iter().filter(|c| !c.ok && c.blocking).map(|c| c.name).collect();

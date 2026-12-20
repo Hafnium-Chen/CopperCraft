@@ -4,6 +4,7 @@ File
     Project...                                  app.new.project
     Schematic                                   app.new.schematic
     PCB                                         app.new.pcb
+    Panel...                                    app.new.panel
     Library
       Schematic Library                         app.new.library.schematic_library
       PCB Library                               app.new.library.pcb_library

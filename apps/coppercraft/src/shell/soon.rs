@@ -181,6 +181,7 @@ pub const BUILT: &[&str] = &[
     "pcb.place.polygon_pour",
     "pcb.place.fill",
     "pcb.place.embedded_board_array_panelize",
+    "app.new.panel",
     "pcb.place.solid_region",
     "pcb.place.solid_region_board_cutout",
     "pcb.place.polygon_pour_cutout",
