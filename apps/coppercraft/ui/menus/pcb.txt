@@ -470,6 +470,8 @@ Route
     Setup...                                    pcb.route.auto_route.setup
   Interactive Routing                           pcb.route.interactive
   Interactive Multi-Routing                     pcb.route.interactive_multi_routing
+  Smaller Arc While Routing                     pcb.route.arc_smaller
+  Larger Arc While Routing                      pcb.route.arc_larger
   Interactive Differential Pair Routing         pcb.route.diff_pair
   Interactive Length Tuning                     pcb.route.tune_length
   Interactive Diff Pair Length Tuning           pcb.route.interactive_diff_pair_length_tuning
