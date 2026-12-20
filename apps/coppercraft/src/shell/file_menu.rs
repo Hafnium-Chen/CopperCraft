@@ -83,14 +83,24 @@ impl Shell {
                     }
                 }
             }
-            "app.import.kicad_library" => {
-                let symbols = rfd::FileDialog::new().set_title("KiCad symbol library (.kicad_sym)").add_filter("KiCad symbol library", &["kicad_sym"]).pick_file();
-                let folders = symbols.as_ref().and_then(|_| rfd::FileDialog::new().set_title("KiCad footprint folders (.pretty), pick one or more").pick_folders());
-                if let (Some(symbols), Some(folders)) = (symbols, folders)
-                    && let Some(v) = self.engine("library.import.kicad", json!({"symbols": symbols, "footprints": folders}))
-                {
-                    let n = |k: &str| v[k].as_u64().unwrap_or(0);
-                    self.messages.push(format!("imported {} KiCad parts as Unverified ({} skipped); find them in the Components panel", n("imported"), n("skipped_count")));
+            "app.import.kicad_library" | "app.import.kicad_folders" => {
+                let folders_mode = command.ends_with("folders");
+                let (symbols, fps) = if folders_mode {
+                    let sy = rfd::FileDialog::new().set_title("KiCad symbols folder (holds .kicad_sym files, e.g. SharedSupport/symbols)").pick_folder();
+                    let fp = sy.as_ref().and_then(|_| rfd::FileDialog::new().set_title("KiCad footprints folder (holds .pretty folders, e.g. SharedSupport/footprints)").pick_folder());
+                    (sy, fp.map(|f| vec![f]))
+                } else {
+                    let sy = rfd::FileDialog::new().set_title("KiCad symbol library (.kicad_sym)").add_filter("KiCad symbol library", &["kicad_sym"]).pick_file();
+                    let fp = sy.as_ref().and_then(|_| rfd::FileDialog::new().set_title("KiCad footprint folders (.pretty), pick one or more").pick_folders());
+                    (sy, fp)
+                };
+                if let (Some(symbols), Some(folders)) = (symbols, fps) {
+                    self.messages.push(format!("importing KiCad libraries from {} ...", symbols.display()));
+                    let t = std::time::Instant::now();
+                    if let Some(v) = self.engine("library.import.kicad", json!({"symbols": symbols, "footprints": folders})) {
+                        let n = |k: &str| v[k].as_u64().unwrap_or(0);
+                        self.messages.push(format!("imported {} KiCad parts from {} libraries as Unverified ({} skipped) in {:.1} s; find them in the Components panel", n("imported"), n("libraries"), n("skipped_count"), t.elapsed().as_secs_f32()));
+                    }
                 }
             }
             "app.save_as" | "app.save_project_as" => {

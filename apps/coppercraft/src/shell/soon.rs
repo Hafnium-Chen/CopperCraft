@@ -44,6 +44,7 @@ pub const BUILT: &[&str] = &[
     "app.open",
     "app.open_project",
     "app.import.kicad_library",
+    "app.import.kicad_folders",
     "app.save",
     "app.save_as",
     "app.save_all",

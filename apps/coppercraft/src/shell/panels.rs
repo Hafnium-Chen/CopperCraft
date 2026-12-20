@@ -97,6 +97,8 @@ pub struct State {
     lib_form: [String; 3],
     lib_out: Option<Result<String, String>>,
     lib_open: bool,
+    /// The last Components search: (query, library size, indices into `library.parts` in display order).
+    lib_hits: Option<(String, usize, Vec<usize>)>,
     /// The part being placed and the value it is placed with.
     place_value: (String, String),
     /// The symbol and footprint editor.

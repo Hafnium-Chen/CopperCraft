@@ -78,8 +78,19 @@ impl Shell {
             Tool::PlacePart { part, .. } => Some(part.clone()),
             _ => None,
         };
-        let found: Vec<cf_parts::Part> = self.session.library.search(&self.opts.search).cloned().collect();
-        ui.weak(format!("{} of {} parts. Double-click or drag onto the sheet to place.", found.len(), self.session.library.parts.len()));
+        // The search runs when the text or the library changes, not every frame (the library can hold tens of thousands of parts).
+        let lib = &self.session.library;
+        if self.pn.lib_hits.as_ref().is_none_or(|(q, n, _)| *q != self.opts.search || *n != lib.parts.len()) {
+            let base = lib.base.min(lib.parts.len());
+            let hits = (base..lib.parts.len()).rev().chain(0..base).filter(|&i| lib.parts[i].matches(&self.opts.search)).collect();
+            self.pn.lib_hits = Some((self.opts.search.clone(), lib.parts.len(), hits));
+        }
+        const SHOWN: usize = 300;
+        let hits = self.pn.lib_hits.as_ref().map(|h| h.2.as_slice()).unwrap_or_default();
+        let total = hits.len();
+        let found: Vec<cf_parts::Part> = hits.iter().take(SHOWN).map(|&i| lib.parts[i].clone()).collect();
+        let more = if total > SHOWN { format!(" Showing the first {SHOWN}; type more to narrow.") } else { String::new() };
+        ui.weak(format!("{total} of {} parts.{more} Double-click or drag onto the sheet to place.", lib.parts.len()));
         if self.pn.lib_pick.as_ref().is_none_or(|id| !found.iter().any(|p| &p.id == id)) {
             self.pn.lib_pick = found.first().map(|p| p.id.clone());
         }
@@ -139,7 +150,7 @@ impl Shell {
         let pins: Vec<cf_model::LibraryPin> = self.session.project.libraries.iter().filter(|l| !l.url.is_empty()).cloned().collect();
         let head = format!("Libraries ({})", pins.len());
         let mut run: Option<(&str, serde_json::Value)> = None;
-        let mut import = false;
+        let mut import: Option<&str> = None;
         egui::CollapsingHeader::new(head).id_salt("lib_libs").default_open(self.pn.lib_open).show(ui, |ui| {
             for l in &pins {
                 ui.horizontal(|ui| {
@@ -166,17 +177,22 @@ impl Shell {
                 let f = &self.pn.lib_form;
                 run = Some(("library.add", serde_json::json!({"name": f[0], "url": f[1], "path": f[2]})));
             }
-            if ui.button("Import KiCad library...").on_hover_text("Symbols (.kicad_sym) and footprint folders (.pretty) into the project's library, Unverified").clicked() {
-                import = true;
-            }
+            ui.horizontal(|ui| {
+                if ui.button("Import KiCad library...").on_hover_text("One symbol file (.kicad_sym) and footprint folders (.pretty) into the project's library, Unverified").clicked() {
+                    import = Some("app.import.kicad_library");
+                }
+                if ui.button("KiCad folders...").on_hover_text("KiCad's whole symbols and footprints folders (about 18000 parts, takes half a minute)").clicked() {
+                    import = Some("app.import.kicad_folders");
+                }
+            });
             match &self.pn.lib_out {
                 Some(Ok(t)) => drop(ui.weak(t)),
                 Some(Err(e)) => drop(ui.colored_label(Color32::LIGHT_RED, e)),
                 None => {}
             }
         });
-        if import {
-            self.file_command("app.import.kicad_library");
+        if let Some(c) = import {
+            self.file_command(c);
         }
         if let Some((id, params)) = run {
             self.pn.lib_open = true;

@@ -58,9 +58,13 @@ fn width_of(n: &Node) -> i64 {
     if w <= 0.0 { LINE } else { mm(w) }
 }
 
+/// KiCad fill types: `outline` (stroke colour), `background` (the body colour), `none`.
+fn fill_type(n: &Node) -> &str {
+    n.find("fill").and_then(|f| child_text(f, "type").or_else(|| f.arg(0))).unwrap_or("none")
+}
+
 fn filled(n: &Node) -> bool {
-    let t = n.find("fill").and_then(|f| child_text(f, "type").or_else(|| f.arg(0))).unwrap_or("none");
-    !matches!(t, "none" | "no")
+    !matches!(fill_type(n), "none" | "no")
 }
 
 fn norm(a: f64) -> f64 {
@@ -111,14 +115,26 @@ fn pin_type(t: &str) -> PinType {
     }
 }
 
+/// Arrowheads and dots: no side longer than 2.54 mm.
+fn small(pts: &[Point]) -> bool {
+    let span = |f: fn(&Point) -> i64| pts.iter().map(f).max().unwrap_or(0) - pts.iter().map(f).min().unwrap_or(0);
+    span(|p| p.x).max(span(|p| p.y)) <= mm(2.54)
+}
+
 fn symbol_shape(n: &Node, out: &mut Symbol, warn: &mut Vec<String>) {
-    let (w, f) = (width_of(n), filled(n));
+    let (w, kind) = (width_of(n), fill_type(n));
     let p = |q: (f64, f64)| pt(mm(q.0), mm(q.1));
     match n.head() {
-        Some("rectangle") => out.shapes.push(Shape::Rect { a: p(p2(n, "start")), b: p(p2(n, "end")), width: w, filled: f }),
+        // Our rectangle and ellipse draw the pale body fill when `filled` is false (rect) or true (ellipse), and the stroke colour when a rect is `filled`;
+        // so `background` is the standard body fill, `outline` is the stroke colour (small shapes only) and `none` stays empty where the shape can be.
+        Some("rectangle") => {
+            let (a, b) = (p(p2(n, "start")), p(p2(n, "end")));
+            let solid = kind == "outline" && small(&[a, b]);
+            out.shapes.push(Shape::Rect { a, b, width: w, filled: solid });
+        }
         Some("circle") => {
             let r = mm(child_text(n, "radius").and_then(|s| s.parse().ok()).unwrap_or(0.0));
-            out.shapes.push(Shape::Ellipse { centre: p(p2(n, "center")), radius: pt(r, r), width: w, filled: f });
+            out.shapes.push(Shape::Ellipse { centre: p(p2(n, "center")), radius: pt(r, r), width: w, filled: kind == "background" });
         }
         Some("arc") => match n.find("mid").and_then(|_| arc3(p2(n, "start"), p2(n, "mid"), p2(n, "end"))) {
             Some(arc) => out.shapes.push(Shape::Arc { arc, width: w }),
@@ -127,12 +143,14 @@ fn symbol_shape(n: &Node, out: &mut Symbol, warn: &mut Vec<String>) {
         Some("polyline") => {
             let pts: Vec<Point> = xy_list(n).into_iter().map(p).collect();
             if pts.len() >= 2 {
-                if f && pts.len() >= 3 {
+                if kind != "none" && pts.len() >= 3 {
                     let mut pg = pts;
                     if pg.first() == pg.last() {
                         pg.pop();
                     }
-                    out.shapes.push(Shape::Polygon { points: pg, width: w, filled: true });
+                    // A polygon is either outlined or solid stroke colour: `background` ones sit on the body fill outlined; small `outline` ones (arrowheads) are solid.
+                    let solid = kind == "outline" && small(&pg);
+                    out.shapes.push(Shape::Polygon { points: pg, width: w, filled: solid });
                 } else {
                     out.shapes.push(Shape::Polyline { points: pts, width: w });
                 }

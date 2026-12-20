@@ -197,3 +197,29 @@ fn kicad_symbol_libraries_convert() {
         println!("  {multi} multi-unit");
     }
 }
+
+#[test]
+fn kicad_fill_types_map_to_our_body_fill() {
+    let sym = r##"(kicad_symbol_lib (version 20241209)
+  (symbol "F" (property "Reference" "U") (property "Value" "F") (property "Footprint" "Fix:RES")
+    (symbol "F_0_1"
+      (rectangle (start -5 -5) (end 5 5) (stroke (width 0.254) (type default)) (fill (type background)))
+      (rectangle (start 6 -1) (end 8 1) (stroke (width 0.254) (type default)) (fill (type outline)))
+      (polyline (pts (xy 0 0) (xy 1 0.5) (xy 1 -0.5) (xy 0 0)) (stroke (width 0) (type default)) (fill (type outline)))
+      (polyline (pts (xy -4 -4) (xy 4 -4) (xy 0 4) (xy -4 -4)) (stroke (width 0) (type default)) (fill (type background)))
+      (polyline (pts (xy -4 -4) (xy 4 -4) (xy 0 4) (xy -4 -4)) (stroke (width 0) (type default)) (fill (type none))))
+    (symbol "F_1_1" (pin passive line (at 0 7 270) (length 1.27) (name "A" (effects)) (number "1" (effects))))))
+"##;
+    let dir = fixture("fills");
+    std::fs::write(dir.join("Fix.kicad_sym"), sym).unwrap();
+    let r = import(&dir.join("Fix.kicad_sym"), &[dir.join("Fix.pretty")], &Options::default()).unwrap();
+    let shapes = &r.parts[0].part.symbol.shapes;
+    let rects: Vec<bool> = shapes.iter().filter_map(|s| match s { cf_model::sch::Shape::Rect { filled, .. } => Some(*filled), _ => None }).collect();
+    // The big background body is the standard (pale) fill, which our rectangle draws when not `filled`; a 2 mm outline square is solid.
+    assert_eq!(rects, vec![false, true]);
+    let polys: Vec<bool> = shapes.iter().filter_map(|s| match s { cf_model::sch::Shape::Polygon { filled, .. } => Some(*filled), _ => None }).collect();
+    // The small outline arrowhead is solid; background and none triangles are only outlined (the body fill shows through).
+    assert_eq!(polys, vec![true, false]);
+    assert_eq!(shapes.iter().filter(|s| matches!(s, cf_model::sch::Shape::Polyline { .. })).count(), 1);
+    std::fs::remove_dir_all(dir).ok();
+}
