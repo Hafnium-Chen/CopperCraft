@@ -59,6 +59,7 @@ macro_rules! cmd {
 
 mod altium;
 mod areas;
+mod align;
 mod dimension;
 mod paste_special;
 mod backanno;
@@ -113,6 +114,7 @@ pub fn all() -> Vec<&'static Command> {
     ];
     v.extend(altium::all());
     v.extend(areas::all());
+    v.extend(align::all());
     v.extend(dimension::all());
     v.extend(paste_special::all());
     v.extend(backanno::all());

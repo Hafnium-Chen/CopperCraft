@@ -106,6 +106,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    then right, below, left), off other parts' courtyards and pads, other designators and the edge; `no_room` lists any it
    could not place. design.check warns (`designators`) when one overlaps another part's courtyard or pads.
    Move one by hand: `pcb.text.move {"board": 0, "designator": "J1", "at": ["11.5mm", "5mm"]}`.
+   Or put them all in the same spot: `edit.align.position_component_text {"board": 0, "designator": "top", "comment": "bottom"}`
+   (any of the nine spots around the courtyard; `designators` limits it to some parts). `edit.align.move_all_components_origin_to_grid
+   {"board": 0, "grid": "0.5mm"}` puts every part's origin on a grid; `edit.align.align_to_grid {"grid": "0.5mm"}` does the selection.
    Put a placed part on the bottom side (mirrored, pads on bottom copper, silk on the bottom overlay) with
    `pcb.flip {"items": [{"in": "board", "board": 0, "id": 40}]}`; run it again to bring it back to the top.
    `pcb.place.fill` draws a copper rectangle; `pcb.place.keepout {"board": 0, "a": .., "b": ..}` marks an area copper must

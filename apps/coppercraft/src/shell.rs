@@ -34,6 +34,7 @@ mod board_edit;
 mod boardpaste;
 mod stitching;
 mod dimtool;
+mod aligndlg;
 mod panelize;
 mod cross;
 mod live_route;
@@ -197,6 +198,8 @@ pub struct Shell {
     stitch: stitching::Stitching,
     /// Linear Dimension settings (shell/dimtool.rs).
     dimtool: dimtool::DimTool,
+    /// Align... and Position Component Text dialogs (shell/aligndlg.rs).
+    align: aligndlg::AlignDlg,
     /// Place > Embedded Board Array/Panelize (shell/panelize.rs).
     panel_dlg: panelize::PanelDlg,
     /// The interactive route in progress.
@@ -935,6 +938,7 @@ impl eframe::App for Shell {
         self.pour_manager(&ctx);
         self.bpaste_window(&ctx);
         self.stitch_window(&ctx);
+        self.align_window(&ctx);
         self.panelize_window(&ctx);
         self.find_window(&ctx);
         self.file_menu_ui(&ctx);
