@@ -125,7 +125,6 @@ mod tests {
     /// The whole way, as the app does it: import the Altium project, move a track with the command
     /// the PCB editor runs (Move and Drag), export.altium, and only that track's bytes change.
     #[test]
-    #[ignore = "edit.move and pcb.drag clear item.origin, so a moved track loses its Altium record"]
     fn a_track_moved_in_the_app_changes_only_its_altium_record() {
         use cf_model::pcb::Kind;
         let Some(prj) = cf_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
