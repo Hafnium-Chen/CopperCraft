@@ -479,6 +479,10 @@ keys = "Backspace"
 command = "place.backspace"
 
 [[bind]]
+keys = "Enter"
+command = "place.enter"
+
+[[bind]]
 keys = "M,S"
 command = "edit.move.move_selection"
 context = "schematic"
@@ -488,10 +492,6 @@ keys = "Z,B"
 command = "view.fit_board"
 
 [[bind]]
-[[bind]]
-keys = "Enter"
-command = "place.enter"
-
 keys = "Z,A"
 command = "view.zoom_fit"
 
