@@ -196,6 +196,7 @@ const DESIGNATOR: u32 = 0x000080;
 pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
     let w = xf.stroke(254_000, 1.0, rgb(WIRE));
     let colors = SHOW_NET_COLORS.load(std::sync::atomic::Ordering::Relaxed).then(|| net_colors(sheet));
+    let room = sch::LabelRoom::new(sheet);
     for (idx, item) in sheet.items.iter().enumerate() {
         match &item.kind {
             sch::Kind::Wire { points } => {
@@ -246,7 +247,7 @@ pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
             sch::Kind::HarnessConnector(c) => harness_connector(p, xf, c),
             sch::Kind::Text(t) => text(p, xf, t.at, &cf_model::params::special(&t.text, &[&sheet.params]), t.size.max(1_270_000), anchor(t.justify), t.angle, rgb(DESIGNATOR)),
             sch::Kind::Shape(s) => sheet_shape(p, xf, s),
-            sch::Kind::Component(c) => component(p, xf, c),
+            sch::Kind::Component(c) => component(p, xf, c, room.labels(c)),
             sch::Kind::TextFrame(f) => text_frame(p, xf, f),
             sch::Kind::ParameterSet(ps) => parameter_set(p, xf, ps),
             sch::Kind::CompileMask { a, b } => {
@@ -451,7 +452,7 @@ fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, f: &dyn Fn(Point) -> Point,
     }
 }
 
-fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component) {
+fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::LabelPlace, Option<sch::LabelPlace>)) {
     let f = |q: Point| c.placement.apply(q);
     for s in &c.symbol.shapes {
         // The designator and comment are placed by `sch::component_labels`, clear of the pins.
@@ -472,7 +473,7 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component) {
         }
         pin_name(p, xf, &c.symbol, pin, &c.placement);
     }
-    let (d, v) = sch::component_labels(c);
+    let (d, v) = labels;
     let al = |a: (f64, f64)| Align2([if a.0 < 0.25 { egui::Align::Min } else if a.0 > 0.75 { egui::Align::Max } else { egui::Align::Center }, if a.1 < 0.25 { egui::Align::Max } else if a.1 > 0.75 { egui::Align::Min } else { egui::Align::Center }]);
     text(p, xf, d.at, &d.text, d.size, al(d.anchor), d.angle, rgb(DESIGNATOR));
     if let Some(v) = v {
@@ -1203,9 +1204,10 @@ pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> 
         let t = tol as f64;
         !l.text.is_empty() && (q.x as f64) >= r.min.x as f64 - t && (q.x as f64) <= r.max.x as f64 + t && (q.y as f64) >= r.min.y as f64 - t && (q.y as f64) <= r.max.y as f64 + t
     };
+    let room = sch::LabelRoom::new(sheet);
     sheet.items.iter().rev().find_map(|i| {
         let sch::Kind::Component(c) = &i.kind else { return None };
-        let (d, v) = sch::component_labels(c);
+        let (d, v) = room.labels(c);
         // A unit of a multi-unit part is named `U1#2`, so its label moves alone.
         let name = if c.part_count > 1 { format!("{}#{}", c.designator, c.part) } else { c.designator.clone() };
         if hit(&d) {

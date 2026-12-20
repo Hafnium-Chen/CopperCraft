@@ -26,6 +26,8 @@ pub(super) struct State {
     alt: String,
     /// Measure Distance: the first point, and the second once it is clicked.
     measure: Option<(Option<Point>, Option<Point>)>,
+    /// Design > Templates: the sheet template picker is open.
+    templates: bool,
 }
 
 fn text(v: &Value) -> String {
@@ -74,6 +76,21 @@ impl Shell {
                 } else if let Some(r) = self.engine("project.variant.exclude", json!({"designators": ds})) {
                     self.messages.push(format!("{} fitted in every variant", ds.join(", ")) + &r["changed"].as_array().filter(|c| !c.is_empty()).map_or(String::new(), |c| format!(" (changed {})", c.iter().map(text).collect::<Vec<_>>().join(", "))));
                 }
+            }
+            // Design > Templates, as Altium's, on the sheet templates (border and title block).
+            "sch.design.template.general_template" | "sch.design.template.set_template_file_name" => self.rep.templates = true,
+            "sch.design.template.update_template" | "sch.design.template.remove_current_template" | "sch.design.template.remove_template" => {
+                let Some(si) = self.sheet_index() else {
+                    self.messages.push("Templates work on a schematic: open a sheet first".into());
+                    return true;
+                };
+                let current = self.session.project.sheets[si].template.clone();
+                let (id, params) = match command {
+                    "sch.design.template.update_template" => ("sch.sheet.template.apply", json!({"template": if current.is_empty() { cf_model::frame::DEFAULT } else { current.as_str() }})),
+                    "sch.design.template.remove_current_template" => ("sch.sheet.set", json!({"sheet": si, "template": "None"})),
+                    _ => ("sch.sheet.template.apply", json!({"template": "None"})),
+                };
+                self.engine(id, params);
             }
             "reports.component_cross_reference" => self.rep.xref = true,
             "reports.report_project_hierarchy" => match self.session.run("reports.report_project_hierarchy", json!({})) {
@@ -238,6 +255,40 @@ impl Shell {
             }
         }
         self.variants_window(ctx);
+        self.templates_window(ctx);
+    }
+
+    /// Design > Templates > General Templates: pick a sheet template for this sheet or every sheet.
+    fn templates_window(&mut self, ctx: &egui::Context) {
+        if !self.rep.templates {
+            return;
+        }
+        let (mut open, mut run) = (true, None);
+        let list = self.session.run("sch.sheet.template.list", json!({})).unwrap_or_default();
+        let si = self.sheet_index();
+        let current = si.and_then(|i| self.session.project.sheets.get(i)).map(|s| if s.template.is_empty() { cf_model::frame::DEFAULT.to_string() } else { s.template.clone() });
+        egui::Window::new("Sheet Templates").open(&mut open).default_size([420.0, 260.0]).show(ctx, |ui| {
+            ui.weak("The border and title block a sheet is drawn with. A project's own templates/*.ccsheet come first.");
+            ui.separator();
+            egui::Grid::new("sheet-templates").striped(true).num_columns(4).show(ui, |ui| {
+                for tp in list["templates"].as_array().into_iter().flatten() {
+                    let name = text(&tp["name"]);
+                    if current.as_deref() == Some(name.as_str()) { ui.strong(&name) } else { ui.label(&name) };
+                    ui.weak(text(&tp["description"]));
+                    if ui.add_enabled(si.is_some(), egui::Button::new("This Sheet")).on_hover_text("Use it on the open sheet").clicked() {
+                        run = Some(("sch.sheet.set", json!({"sheet": si, "template": name})));
+                    }
+                    if ui.button("All Sheets").on_hover_text("Use it on every sheet of the project").clicked() {
+                        run = Some(("sch.sheet.template.apply", json!({"template": name})));
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        if let Some((id, params)) = run {
+            self.engine(id, params);
+        }
+        self.rep.templates &= open;
     }
 
     pub(super) fn export_csv(&mut self, report: &str, name: &str, extra: Value) {
