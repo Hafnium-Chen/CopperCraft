@@ -257,7 +257,7 @@ const ROW: f32 = 20.0;
 impl Shell {
     pub(super) fn messages_panel(&mut self, ui: &mut egui::Ui) {
         // Chips with counts, the text filter and Clear.
-        let counts: Vec<usize> = (0..6).map(|c| self.messages.items.iter().filter(|m| in_chip(m, c)).count()).collect();
+        let counts: Vec<usize> = (0..6).map(|c| self.messages.items.iter().filter(|m| in_chip(m, c) && !(matches!(c, 3 | 4) && m.sev == Sev::Info)).count()).collect();
         let narrow = ui.available_width() < 460.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;

@@ -142,3 +142,22 @@ fn boards_select_by_area_too() {
     s.run("edit.select.touching_line", json!({"board": 0, "a": ["3mm", "8mm"], "b": ["3mm", "10mm"]})).unwrap();
     assert!(s.selection.contains(&Sel::Board { board: 0, id: t2 }));
 }
+
+#[test]
+fn touching_a_rotated_part_means_touching_its_pads_not_its_box() {
+    use cf_model::geom::{BoardPlacement, pt};
+    use cf_model::{Id, pcb};
+    let mm = 1_000_000;
+    let mut s = Session::default();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    let pad = |x: i64| pcb::Item { id: Id(0), origin: None, net: None, kind: pcb::Kind::Pad(pcb::Pad { name: "1".into(), at: pt(x, 0), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(mm * 8 / 10, mm * 6 / 10), bottom: None, expansion: Default::default(), hole: None, net: None }) };
+    let fp = pcb::Footprint { name: "0603".into(), items: vec![pad(-mm), pad(mm)], ..Default::default() };
+    let placement = BoardPlacement { at: pt(10 * mm, 10 * mm), rotation: 23.0, mirror: false };
+    s.project.boards[0].components.push(pcb::Component { id: Id(900), origin: None, designator: "R1".into(), placement, footprint: fp, params: vec![], unique_id: "u".into(), locked: false });
+    // The upper left corner of the part's old box holds no copper.
+    s.run("edit.select.touching_rectangle", json!({"board": 0, "a": ["8.6mm", "10.9mm"], "b": ["9.0mm", "11.4mm"]})).unwrap();
+    assert!(s.selection.is_empty(), "{:?}", s.selection);
+    // A rectangle on one pad takes the part.
+    s.run("edit.select.touching_rectangle", json!({"board": 0, "a": ["10.7mm", "10.2mm"], "b": ["11.2mm", "10.7mm"]})).unwrap();
+    assert_eq!(s.selection, vec![Sel::Board { board: 0, id: 900 }]);
+}

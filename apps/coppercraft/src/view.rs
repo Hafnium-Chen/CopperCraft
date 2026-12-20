@@ -1143,6 +1143,50 @@ pub fn sheet_item_box(item: &sch::Item) -> cf_model::geom::Rect {
     }
 }
 
+pub use cf_model::outline::capsule;
+use cf_model::outline as shape;
+use cf_model::geom::pt;
+
+/// The rings a selected board object is outlined with: its own shape, in nm. A part is the outlines
+/// of its pads, silk and body turned with it; text is its turned box. `min_r` is the least
+/// half-width to draw, so thin tracks stay visible.
+pub fn board_item_outline(b: &pcb::Board, id: u64, min_r: Coord) -> Option<Vec<Vec<Point>>> {
+    if let Some(c) = b.components.iter().find(|c| c.id.0 == id) {
+        let rings = shape::component_rings(c, min_r);
+        return (!rings.is_empty()).then_some(rings);
+    }
+    let i = b.items.iter().find(|i| i.id.0 == id)?;
+    match &i.kind {
+        pcb::Kind::Text(t) => Some(vec![text_ring(t)]),
+        k => shape::item_rings(k, min_r),
+    }
+}
+
+/// A text's box turned with it, not the axis-aligned box of the turned glyphs.
+pub fn text_ring(t: &pcb::Text) -> Vec<Point> {
+    let flat = pcb::Text { angle: 0.0, mirror: false, ..t.clone() };
+    let r = text_box(&flat);
+    let (lo, hi) = (r.min, r.max);
+    [lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)]
+        .iter()
+        .map(|q| {
+            let d = *q - t.at;
+            t.at + pt(if t.mirror { -d.x } else { d.x }, d.y).rotated(t.angle)
+        })
+        .collect()
+}
+
+/// The rings a selected sheet object is outlined with when it is a line: each wire segment as a capsule.
+pub fn sheet_item_outline(item: &sch::Item, min_r: Coord) -> Option<Vec<Vec<Point>>> {
+    let r = 127_000.max(min_r);
+    match &item.kind {
+        sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => Some(points.windows(2).map(|w| capsule(w[0], w[1], r)).collect()),
+        sch::Kind::BusEntry { a, b } => Some(vec![capsule(*a, *b, r)]),
+        sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => Some(vec![capsule(*a, *b, r)]),
+        _ => None,
+    }
+}
+
 /// The topmost sheet item at `q`, within `tol` nm: small things before wires before parts.
 pub fn pick_sheet(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<u64> {
     let rank = |k: &sch::Kind| match k {
@@ -1159,72 +1203,6 @@ pub fn pick_sheet(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<u64> {
             let r = sheet_item_box(i);
             r.inflate(tol).contains(q) && !r.inflate(-tol).contains(q)
         }
-/// A closed ring of points around a circle.
-fn ring(c: Point, r: Coord) -> Vec<Point> {
-    (0..32).map(|i| Point::polar(c, r, i as f64 * 360.0 / 32.0)).collect()
-}
-
-/// The outline of a segment at `r` either side: a capsule, as Altium draws a selected track.
-pub fn capsule(a: Point, b: Point, r: Coord) -> Vec<Point> {
-    let dir = if a == b { 0.0 } else { ((b.y - a.y) as f64).atan2((b.x - a.x) as f64).to_degrees() };
-    let mut out = vec![];
-    for i in 0..=12 {
-        out.push(Point::polar(b, r, dir - 90.0 + i as f64 * 15.0));
-    }
-    for i in 0..=12 {
-        out.push(Point::polar(a, r, dir + 90.0 + i as f64 * 15.0));
-    }
-    out
-}
-
-/// The band an arc track covers at `r` either side, with round ends.
-fn arc_band(arc: &cf_model::geom::Arc, r: Coord) -> Vec<Point> {
-    let n = ((arc.sweep.abs() / 5.0).ceil() as usize).max(2);
-    let at = |i: usize, rad: Coord| Point::polar(arc.centre, rad, arc.start + arc.sweep * i as f64 / n as f64);
-    let sg = if arc.sweep >= 0.0 { 1.0 } else { -1.0 };
-    let (outer, inner) = ((arc.radius + r).max(1), (arc.radius - r).max(0));
-    let mut out: Vec<Point> = (0..=n).map(|i| at(i, outer)).collect();
-    // The round cap at the far end, from the outer edge round to the inner edge.
-    out.extend((1..12).map(|k| Point::polar(arc.end_point(), r, arc.end_angle() + sg * k as f64 * 15.0)));
-    out.extend((0..=n).rev().map(|i| at(i, inner)));
-    out.extend((1..12).map(|k| Point::polar(arc.start_point(), r, arc.start + 180.0 - sg * k as f64 * 15.0)));
-    out
-}
-
-/// The rings a selected board object is outlined with: its own shape, in nm. Components and
-/// text keep their box. `min_r` is the least half-width to draw, so thin tracks stay visible.
-pub fn board_item_outline(b: &pcb::Board, id: u64, min_r: Coord) -> Option<Vec<Vec<Point>>> {
-    let i = b.items.iter().find(|i| i.id.0 == id)?;
-    Some(match &i.kind {
-        pcb::Kind::Track { a, b, width, .. } => vec![capsule(*a, *b, (width / 2).max(min_r))],
-        pcb::Kind::Arc { arc, width, .. } if !arc.is_circle() => vec![arc_band(arc, (width / 2).max(min_r))],
-        pcb::Kind::Arc { arc, width, .. } => vec![ring(arc.centre, arc.radius + (width / 2).max(min_r)), ring(arc.centre, (arc.radius - (width / 2).max(min_r)).max(1))],
-        pcb::Kind::Via(v) => vec![ring(v.at, (v.diameter / 2).max(min_r))],
-        pcb::Kind::Pad(p) => {
-            let (hx, hy) = (p.size.x / 2, p.size.y / 2);
-            if matches!(p.shape, pcb::PadShape::Round) && p.size.x == p.size.y {
-                vec![ring(p.at, hx.max(min_r))]
-            } else {
-                vec![[(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)].iter().map(|(x, y)| p.at + cf_model::geom::pt(*x, *y).rotated(p.angle)).collect()]
-            }
-        }
-        pcb::Kind::Region { polygon, .. } => vec![polygon.outline.clone()],
-        pcb::Kind::Pour(p) => vec![p.outline.clone()],
-        _ => return None,
-    })
-}
-
-/// The rings a selected sheet object is outlined with when it is a line: each wire segment as a capsule.
-pub fn sheet_item_outline(item: &sch::Item, min_r: Coord) -> Option<Vec<Vec<Point>>> {
-    let r = 127_000.max(min_r);
-    match &item.kind {
-        sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => Some(points.windows(2).map(|w| capsule(w[0], w[1], r)).collect()),
-        sch::Kind::BusEntry { a, b } => Some(vec![capsule(*a, *b, r)]),
-        sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => Some(vec![capsule(*a, *b, r)]),
-        _ => None,
-    }
-}
-
         _ => sheet_item_box(i).inflate(tol).contains(q),
     };
     sheet.items.iter().rev().filter(|i| hit(i)).min_by_key(|i| rank(&i.kind)).map(|i| i.id.0)
@@ -1369,10 +1347,13 @@ pub fn pick_board(b: &pcb::Board, q: Point, tol: Coord) -> Option<u64> {
         pcb::Kind::Track { a, b, width, .. } => seg_dist(q, *a, *b) <= (width / 2 + tol) as f64,
         pcb::Kind::Via(v) => q.distance(v.at) <= (v.diameter / 2 + tol) as f64,
         pcb::Kind::Pour(_) | pcb::Kind::Region { .. } => false,
-        _ => board_item_box(b, i.id.0).is_some_and(|r| r.inflate(tol).contains(q)),
+        pcb::Kind::Arc { arc, width, .. } if !arc.is_circle() => inside(&shape::arc_band(arc, width / 2 + tol), q),
+        pcb::Kind::Arc { arc, width, .. } => (q.distance(arc.centre) - arc.radius as f64).abs() <= (width / 2 + tol) as f64,
+        pcb::Kind::Text(t) => shape::near(&text_ring(t), q, tol),
+        k => shape::item_rings(k, 0).is_some_and(|rs| rs.iter().any(|r| shape::near(r, q, tol))),
     });
     item.map(|i| i.id.0)
-        .or_else(|| b.components.iter().rev().find(|c| footprint_box(c).inflate(tol).contains(q)).map(|c| c.id.0))
+        .or_else(|| b.components.iter().rev().find(|c| shape::component_near(c, q, tol)).map(|c| c.id.0))
         .or_else(|| b.items.iter().rev().find(|i| matches!(&i.kind, pcb::Kind::Pour(p) if inside(&p.outline, q))).map(|i| i.id.0))
 }
 
@@ -1385,8 +1366,6 @@ pub fn inside(pts: &[Point], q: Point) -> bool {
             odd = !odd;
         }
     }
-        pcb::Kind::Arc { arc, width, .. } if !arc.is_circle() => inside(&arc_band(arc, width / 2 + tol), q),
-        pcb::Kind::Arc { arc, width, .. } => (q.distance(arc.centre) - arc.radius as f64).abs() <= (width / 2 + tol) as f64,
     odd
 }
 
@@ -1442,22 +1421,6 @@ mod tests {
     use super::*;
     use cf_model::geom::pt;
 
-    #[test]
-    fn layer_tabs_follow_the_stack_and_the_mechanical_layers_in_use() {
-        use pcb::Layer::*;
-        let sl = |l: pcb::Layer, name: &str| pcb::StackLayer { layer: Some(l), name: name.into(), kind: pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None };
-        let mut b = pcb::Board::default();
-        b.stack.layers = vec![sl(Copper(0), ""), sl(Copper(1), ""), sl(Copper(2), "GND"), sl(Copper(3), "")];
-        let tabs = board_layers(&b, &[Mechanical(13), Copper(0), Mechanical(2), DrillDrawing]);
-        let names: Vec<&str> = tabs.iter().map(|t| t.1.as_str()).collect();
-        assert_eq!(&names[..7], ["Top Layer", "Mid-Layer 1", "GND", "Bottom Layer", "Mechanical 1", "Mechanical 2", "Mechanical 13"]);
-        assert_eq!(names.last(), Some(&"Multi-Layer"));
-        assert_eq!(layer_color(Copper(3), 4), rgb(0x0000FF));
-        assert_ne!(layer_color(Copper(1), 4), layer_color(Copper(2), 4));
-        assert_ne!(layer_color(Mechanical(2), 4), layer_color(Mechanical(13), 4));
-        // A board without a stack still gets top and bottom.
-        assert_eq!(board_layers(&pcb::Board::default(), &[])[..2].iter().map(|t| t.0).collect::<Vec<_>>(), [Copper(0), Copper(1)]);
-    }
     /// The shapes one frame of `draw` adds, flattened.
     fn scene(draw: impl Fn(&egui::Painter)) -> Vec<Shape> {
         fn flat(s: Shape, out: &mut Vec<Shape>) {
@@ -1576,6 +1539,51 @@ mod tests {
         assert_eq!(pick_board(&b2, Point::polar(pt(0, 0), 5 * mm, 45.0), 100_000), Some(8));
     }
 
+    #[test]
+    fn a_rotated_part_is_outlined_by_its_own_pads_not_an_axis_aligned_box() {
+        let mm = 1_000_000;
+        let pad = |x: i64| pcb::Item { id: cf_model::Id(0), origin: None, net: None, kind: pcb::Kind::Pad(pcb::Pad { name: "1".into(), at: pt(x, 0), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(mm * 8 / 10, mm * 6 / 10), bottom: None, expansion: Default::default(), hole: None, net: None }) };
+        let fp = pcb::Footprint { name: "0603".into(), items: vec![pad(-mm), pad(mm)], ..Default::default() };
+        let placement = cf_model::geom::BoardPlacement { at: pt(10 * mm, 10 * mm), rotation: 23.0, mirror: false };
+        let c = pcb::Component { id: cf_model::Id(5), origin: None, designator: "R203".into(), placement, footprint: fp, params: vec![], unique_id: "u".into(), locked: false };
+        let board = pcb::Board { components: vec![c.clone()], ..Default::default() };
+        let rings = board_item_outline(&board, 5, 0).unwrap();
+        assert_eq!(rings.len(), 2, "one outline per pad");
+        // Each pad's first edge runs at the part's 23 degrees.
+        for r in &rings {
+            let (d, e) = (r[1] - r[0], r[2] - r[1]);
+            assert!((((d.y as f64).atan2(d.x as f64).to_degrees()) - 23.0).abs() < 0.01, "{r:?}");
+            assert!(((d.x * e.x + d.y * e.y) as f64).abs() / (d.distance(pt(0, 0)) * e.distance(pt(0, 0))) < 1e-4, "square corners");
+        }
+        // The old box's corner is empty copper and a miss; between the pads is a hit.
+        let fb = footprint_box(&c);
+        assert!(fb.max.x - fb.min.x > 2 * mm);
+        assert_eq!(pick_board(&board, pt(fb.max.x, fb.max.y), 50_000), None);
+        assert_eq!(pick_board(&board, pt(fb.min.x, fb.max.y), 50_000), None);
+        assert_eq!(pick_board(&board, c.placement.at, 50_000), Some(5));
+        // A turned text outlines as its turned box.
+        let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R203".into(), height: mm, stroke: mm / 10, angle: 23.0, mirror: false };
+        let r = text_ring(&t);
+        let d = r[1] - r[0];
+        assert!((((d.y as f64).atan2(d.x as f64).to_degrees()) - 23.0).abs() < 0.01, "{r:?}");
+    }
+
+    #[test]
+    fn layer_tabs_follow_the_stack_and_the_mechanical_layers_in_use() {
+        use pcb::Layer::*;
+        let sl = |l: pcb::Layer, name: &str| pcb::StackLayer { layer: Some(l), name: name.into(), kind: pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None };
+        let mut b = pcb::Board::default();
+        b.stack.layers = vec![sl(Copper(0), ""), sl(Copper(1), ""), sl(Copper(2), "GND"), sl(Copper(3), "")];
+        let tabs = board_layers(&b, &[Mechanical(13), Copper(0), Mechanical(2), DrillDrawing]);
+        let names: Vec<&str> = tabs.iter().map(|t| t.1.as_str()).collect();
+        assert_eq!(&names[..7], ["Top Layer", "Mid-Layer 1", "GND", "Bottom Layer", "Mechanical 1", "Mechanical 2", "Mechanical 13"]);
+        assert_eq!(names.last(), Some(&"Multi-Layer"));
+        assert_eq!(layer_color(Copper(3), 4), rgb(0x0000FF));
+        assert_ne!(layer_color(Copper(1), 4), layer_color(Copper(2), 4));
+        assert_ne!(layer_color(Mechanical(2), 4), layer_color(Mechanical(13), 4));
+        // A board without a stack still gets top and bottom.
+        assert_eq!(board_layers(&pcb::Board::default(), &[])[..2].iter().map(|t| t.0).collect::<Vec<_>>(), [Copper(0), Copper(1)]);
+    }
 
     #[test]
     fn the_board_cache_culls_to_the_view_and_rebuilds_on_a_new_key() {

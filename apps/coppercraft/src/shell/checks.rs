@@ -42,16 +42,22 @@ impl Shell {
     pub(super) fn run_drc(&mut self, board: usize) {
         let Some(v) = self.engine("pcb.drc", json!({"board": board})) else { return };
         let mut marks = vec![];
+        let mut per_rule: std::collections::BTreeMap<String, usize> = Default::default();
         for x in v["violations"].as_array().into_iter().flatten() {
             let at = Point { x: x["at"]["x"].as_i64().unwrap_or(0), y: x["at"]["y"].as_i64().unwrap_or(0) };
             let sev = if x["severity"] == "warning" { Sev::Warning } else { Sev::Error };
-            let m = self.messages.note(sev, Kind::Drc, &rule_class(x["kind"].as_str().unwrap_or("?")), x["message"].as_str().unwrap_or("").to_string());
+            let class = rule_class(x["kind"].as_str().unwrap_or("?"));
+            *per_rule.entry(class.clone()).or_default() += 1;
+            let m = self.messages.note(sev, Kind::Drc, &class, x["message"].as_str().unwrap_or("").to_string());
             m.at = Some((board, at));
             m.source = "Design Rule Check".into();
             marks.push(at);
         }
-        if marks.is_empty() {
-            self.messages.note(Sev::Info, Kind::Drc, "", "No design rule violations".into()).source = "Design Rule Check".into();
+        // The summary rows say what ran; the DRC chip counts only the violations above.
+        let text = if marks.is_empty() { "DRC passed: 0 violations".to_string() } else { format!("DRC finished: {} violation(s) in {} rule(s)", marks.len(), per_rule.len()) };
+        self.messages.note(Sev::Info, Kind::Drc, "", text).source = "Design Rule Check".into();
+        for (class, n) in &per_rule {
+            self.messages.note(Sev::Info, Kind::Drc, class, format!("{class}: {n} violation(s)")).source = "Design Rule Check".into();
         }
         self.drc = Some((board, marks));
     }

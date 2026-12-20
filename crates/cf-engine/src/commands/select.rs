@@ -36,6 +36,8 @@ enum Doc {
 enum Geo {
     Boxed(Rect),
     Path(Vec<Point>, Coord),
+    /// The outlines of a placed part's own pads, silk and body.
+    Rings(Vec<Vec<Point>>),
 }
 
 impl Geo {
@@ -43,6 +45,7 @@ impl Geo {
         match self {
             Geo::Boxed(r) => *r,
             Geo::Path(p, w) => p.iter().copied().collect::<Rect>().inflate(*w),
+            Geo::Rings(rs) => rs.iter().flatten().copied().collect(),
         }
     }
 
@@ -55,6 +58,7 @@ impl Geo {
         match self {
             Geo::Boxed(b) => b.intersects(&r),
             Geo::Path(p, w) => p.windows(2).any(|s| seg_touches_rect(s[0], s[1], r, *w)) || (p.len() == 1 && r.inflate(*w).contains(p[0])),
+            Geo::Rings(rs) => rs.iter().any(|g| ring_edges(g).any(|(a, b)| seg_touches_rect(a, b, r, 0)) || cf_model::outline::contains(g, r.min)),
         }
     }
 
@@ -62,6 +66,7 @@ impl Geo {
         match self {
             Geo::Boxed(r) => seg_touches_rect(a, b, *r, 0),
             Geo::Path(p, w) => p.windows(2).any(|s| segment_distance(s[0], s[1], a, b) <= *w as f64),
+            Geo::Rings(rs) => rs.iter().any(|g| ring_edges(g).any(|(c, d)| segment_distance(c, d, a, b) == 0.0) || cf_model::outline::contains(g, a)),
         }
     }
 
@@ -69,12 +74,17 @@ impl Geo {
         match self {
             Geo::Boxed(r) => r.inflate(tol).contains(q),
             Geo::Path(p, w) => p.windows(2).any(|s| cf_model::geom::distance_to_segment(q, s[0], s[1]) <= (tol + w) as f64),
+            Geo::Rings(rs) => cf_model::outline::near(&cf_model::outline::hull(rs), q, tol),
         }
     }
 
     fn is_path(&self) -> bool {
         matches!(self, Geo::Path(..))
     }
+}
+
+fn ring_edges(g: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
+    (0..g.len()).map(|i| (g[i], g[(i + 1) % g.len()]))
 }
 
 fn seg_touches_rect(a: Point, b: Point, r: Rect, tol: Coord) -> bool {
@@ -134,7 +144,10 @@ fn geos(s: &Session, doc: Doc) -> Vec<(Sel, Geo)> {
             let mut out: Vec<(Sel, Geo)> = vec![];
             for c in &b.components {
                 let sel = Sel::Board { board, id: c.id.0 };
-                if let Some(r) = extent(s, sel) {
+                let rings = cf_model::outline::component_rings(c, 0);
+                if !rings.is_empty() {
+                    out.push((sel, Geo::Rings(rings)));
+                } else if let Some(r) = extent(s, sel) {
                     out.push((sel, Geo::Boxed(r)));
                 }
             }
@@ -142,6 +155,7 @@ fn geos(s: &Session, doc: Doc) -> Vec<(Sel, Geo)> {
                 let sel = Sel::Board { board, id: i.id.0 };
                 match &i.kind {
                     pcb::Kind::Track { a, b, width, .. } => out.push((sel, Geo::Path(vec![*a, *b], width / 2))),
+                    k @ (pcb::Kind::Pad(_) | pcb::Kind::Arc { .. } | pcb::Kind::Via(_)) => out.push((sel, Geo::Rings(cf_model::outline::item_rings(k, 0).unwrap_or_default()))),
                     _ => {
                         if let Some(r) = extent(s, sel) {
                             out.push((sel, Geo::Boxed(r)));
