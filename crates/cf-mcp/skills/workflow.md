@@ -188,7 +188,7 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    up to the longest net under its MatchedLengths rule (a net class works too), else to its pair partner. To place
    the bumps yourself, give a track: `{"item": 42, "from": [x, y], "to": [x, y], "side": "left"}` puts them on track
    42 only, starting at `from` and growing towards `to` (both default to the track's ends); then the result's
-   `short` says how much is still missing instead of refusing, so tune the next track. This is what the app's
+   `short` says how much is still missing, so tune the next track (it refuses only when no bump fits there). This is what the app's
    Route > Interactive Length Tuning (T,R) and Interactive Diff Pair Length Tuning (T,I) do with the mouse.
    A track or via on the wrong net (or on none) moves with `pcb.set_net {"board": 0, "items": [{"in": "board", "board": 0, "id": 12}], "net": "GND"}`
    (`"net": null` for no net); footprint pads take their nets from the schematic instead.
