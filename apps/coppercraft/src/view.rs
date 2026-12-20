@@ -316,6 +316,21 @@ pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
             sch::Kind::Component(c) => component(p, xf, c, room.labels(c)),
             sch::Kind::TextFrame(f) => text_frame(p, xf, f),
             sch::Kind::ParameterSet(ps) => parameter_set(p, xf, ps),
+            sch::Kind::Blanket(bl) => {
+                p.add(Shape::convex_polygon(bl.points.iter().map(|q| xf.p(*q)).collect(), Color32::from_rgba_unmultiplied(0x7F, 0xB2, 0xE5, 70), Stroke::NONE));
+                for (a, b) in bl.dashes(2_540_000, 1_270_000) {
+                    p.line_segment([xf.p(a), xf.p(b)], Stroke::new(1.2, rgb(0x1F5FA8)));
+                }
+                // The label stacks above the top-left corner, outside the area, so it never lands on
+                // the nets and labels the blanket covers (Y is up).
+                if let (Some(x), Some(y)) = (bl.points.iter().map(|q| q.x).min(), bl.points.iter().map(|q| q.y).max()) {
+                    let lines: Vec<String> = std::iter::once(bl.name.clone()).filter(|n| !n.is_empty()).chain(bl.params.iter().map(|q| format!("{}={}", q.name, q.value))).collect();
+                    for (k, line) in lines.iter().enumerate() {
+                        let at = cf_model::geom::pt(x + 254_000, y + 762_000 + (lines.len() - 1 - k) as i64 * 3_048_000);
+                        text(p, xf, at, line, 2_032_000, Align2::LEFT_BOTTOM, 0.0, rgb(0x1F5FA8));
+                    }
+                }
+            }
             sch::Kind::CompileMask { a, b } => {
                 let r = egui::Rect::from_two_pos(xf.p(*a), xf.p(*b));
                 p.rect(r, 0.0, Color32::from_rgba_unmultiplied(0xB0, 0xB0, 0xB0, 60), Stroke::new(1.0, rgb(0x808080)), egui::StrokeKind::Middle);
