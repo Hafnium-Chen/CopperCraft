@@ -130,6 +130,7 @@ Edit
     Move Selection                              edit.move.move_selection
     Rotate Selection                            edit.rotate
     Flip Selection                              edit.move.flip_selection
+    Move To Other Side                          pcb.layer.flip
     Component                                   edit.move.component
     Drag Track End                              edit.move.drag_track_end
     Break Track                                 edit.move.break_track
