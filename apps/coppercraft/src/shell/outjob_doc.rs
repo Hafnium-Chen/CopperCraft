@@ -72,9 +72,11 @@ struct State {
     /// The readiness strip, for (edit count, board, JLC job).
     ready: Option<((u64, usize, bool), Vec<Ready>)>,
     config: Option<Config>,
+    /// The output picked in the table ("Container/Output"), for Properties.
+    selected: Option<(PathBuf, String)>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { open: vec![], board: 0, log: vec![], done: None, ready: None, config: None });
+static STATE: Mutex<State> = Mutex::new(State { open: vec![], board: 0, log: vec![], done: None, ready: None, config: None, selected: None });
 
 fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()))
@@ -152,13 +154,14 @@ fn kind_icon(kind: &Kind) -> &'static str {
     match kind {
         Kind::Gerber(_) | Kind::Ipc2581 | Kind::OdbPlusPlus => "board",
         Kind::NcDrill(_) => "via",
-        Kind::GerberJob(_) => "board",
-        Kind::FabNotes(_) => "text",
+        Kind::GerberJob(_) => "job",
+        Kind::FabNotes(_) => "notes",
         Kind::FabDrawingPdf => "dimension",
         Kind::PickAndPlace(_) => "part",
-        Kind::AssemblyPdf | Kind::SchematicPdf => "sheet",
+        Kind::AssemblyPdf => "drawing",
+        Kind::SchematicPdf => "schematic",
         Kind::Step => "polygon",
-        Kind::Bom(_) => "sheet",
+        Kind::Bom(_) => "table",
         Kind::Netlist(_) => "net",
         Kind::Unsupported { .. } => "select",
     }
@@ -177,7 +180,8 @@ fn data_source(kind: &Kind, board_file: &str) -> String {
 fn file_icon(p: &Path) -> &'static str {
     match p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
         Some("zip") => "board",
-        Some("pdf" | "csv" | "xlsx") => "sheet",
+        Some("pdf") => "drawing",
+        Some("csv" | "xlsx") => "table",
         Some("drl" | "txt") if p.to_string_lossy().contains("drill") => "via",
         Some("step" | "stp") => "polygon",
         Some("xml" | "cvg") => "board",
@@ -321,6 +325,15 @@ fn changed(fields: &[(String, Field, Value)]) -> serde_json::Map<String, Value> 
         let same = now == *was || (was.is_null() && now == json!([])) || (now.is_f64() && was.as_f64() == now.as_f64());
         (!same).then(|| (k.clone(), now))
     }).collect()
+}
+
+/// A setting's value as Properties shows it.
+fn field_text(f: &Field) -> String {
+    match f {
+        Field::Bool(b) => if *b { "Yes" } else { "No" }.into(),
+        Field::Num(n) => format!("{n}"),
+        Field::Text(s) | Field::Choice(s, _) | Field::Nums(s) | Field::Words(s) => if s.is_empty() { "(none)".into() } else { s.clone() },
+    }
 }
 
 fn human_size(n: u64) -> String {
@@ -487,7 +500,6 @@ impl Shell {
         }
         let (log, done) = match self.engine("outjob.run", params) {
             Some(v) => {
-                super::gerber_doc::offer(&v);
                 let mut log: Vec<String> = v.get("outputs").and_then(Value::as_array).into_iter().flatten().map(|o| {
                     let s = |k| o.get(k).and_then(Value::as_str).unwrap_or("");
                     let n = o.get("files").and_then(Value::as_array).map_or(0, Vec::len);
@@ -661,6 +673,7 @@ impl Shell {
                             }
                         }
                     });
+                    let sel = state(|s| s.selected.clone()).filter(|(p, _)| *p == path).map(|(_, id)| id);
                     for cat in CATEGORIES {
                         ui.add_space(t.space_4);
                         ui.label(RichText::new(format!("{cat} Outputs")).strong().color(t.text));
@@ -673,6 +686,12 @@ impl Shell {
                                 if rresp.hovered() {
                                     ui.painter().rect_filled(row, t.radius_sm, t.hover);
                                 }
+                                if sel.as_deref() == Some(id.as_str()) {
+                                    ui.painter().rect_filled(row, t.radius_sm, t.accent_soft);
+                                }
+                                if rresp.clicked() {
+                                    state(|s| s.selected = Some((path.clone(), id.clone())));
+                                }
                                 if rresp.double_clicked() {
                                     act = Some(Act::Configure(id.clone()));
                                 }
@@ -684,10 +703,10 @@ impl Shell {
                                 icons::paint(ui.painter(), ir, kind_icon(&o.kind), t.text);
                                 let ink = if o.enabled { t.text } else { t.text_dim };
                                 cell(ui, name_w, row_h, |ui| {
-                                    ui.add(egui::Label::new(RichText::new(&o.name).color(ink)).truncate()).on_hover_text(format!("{}, in {} ({})", kind_title(&o.kind), c.name, o.kind.id()));
+                                    ui.add(egui::Label::new(RichText::new(&o.name).color(ink)).truncate().selectable(false)).on_hover_text(format!("{}, in {} ({})", kind_title(&o.kind), c.name, o.kind.id()));
                                 });
                                 cell(ui, src_w, row_h, |ui| {
-                                    ui.add(egui::Label::new(RichText::new(data_source(&o.kind, &format!("{board_name}.ccpcb"))).color(t.text_dim)).truncate());
+                                    ui.add(egui::Label::new(RichText::new(data_source(&o.kind, &format!("{board_name}.ccpcb"))).color(t.text_dim)).truncate().selectable(false));
                                 });
                                 if var_w > 0.0 {
                                     cell(ui, var_w, row_h, |ui| {
@@ -837,6 +856,51 @@ impl Shell {
             None => {}
         }
         true
+    }
+
+    /// Properties with an Output Job tab active: the selected output's settings, as Altium shows
+    /// them, or "Nothing selected". Never the schematic's Document Options.
+    pub(super) fn oj_props(&mut self, ui: &mut Ui) {
+        let Some(path) = self.oj_active() else { return };
+        let t = solidcraft_theme::Tokens::get();
+        let job = std::fs::read_to_string(&path).ok().and_then(|s| OutJob::parse(&s).ok());
+        let sel = state(|s| s.selected.clone()).filter(|(p, _)| *p == path).map(|(_, id)| id);
+        let mut shown = false;
+        if let (Some(job), Some(id)) = (&job, &sel) {
+            for (c, o) in job.containers.iter().flat_map(|c| c.outputs.iter().map(move |o| (c, o))) {
+                if format!("{}/{}", c.name, o.name) != *id {
+                    continue;
+                }
+                shown = true;
+                ui.label(RichText::new(&o.name).strong());
+                ui.label(RichText::new(format!("{}, in {}", kind_title(&o.kind), c.name)).color(t.text_dim));
+                ui.add_space(t.space_6);
+                let settings = serde_json::to_value(&o.kind).ok().map(|v| v["settings"].clone()).unwrap_or(Value::Null);
+                let list = fields(&settings);
+                egui::Grid::new("oj-props").num_columns(2).show(ui, |ui| {
+                    ui.label("Enabled");
+                    ui.label(if o.enabled { "Yes" } else { "No" });
+                    ui.end_row();
+                    for (k, f, _) in &list {
+                        ui.label(setting_label(k));
+                        ui.label(field_text(f));
+                        ui.end_row();
+                    }
+                });
+                if list.is_empty() {
+                    ui.label(RichText::new("No settings: it draws every sheet and layer it needs.").color(t.text_dim));
+                }
+                ui.add_space(t.space_6);
+                if ui.button("Configure...").on_hover_text("Change this output's settings").clicked() {
+                    let title = format!("{}: {}", o.name, kind_title(&o.kind));
+                    state(|s| s.config = Some(Config { job: path.clone(), output: id.clone(), title, fields: list.clone() }));
+                }
+            }
+        }
+        if !shown {
+            ui.label("Nothing selected");
+            ui.label(RichText::new("Click an output in the Output Job to see its settings here.").color(t.text_dim));
+        }
     }
 
     /// The Configure window of one output: its settings, applied with OK.

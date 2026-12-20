@@ -90,6 +90,41 @@ pub fn paint(p: &Painter, r: Rect, name: &str, ink: Color32) {
             line(&[(5., 5.), (11., 5.)], thin);
             line(&[(5., 8.), (11., 8.)], thin);
         }
+        "job" | "notes" | "drawing" | "schematic" => {
+            // A page with a folded corner, marked by what is on it.
+            line(&[(3., 1.), (10., 1.), (13., 4.), (13., 15.), (3., 15.), (3., 1.)], thin);
+            line(&[(10., 1.), (10., 4.), (13., 4.)], thin);
+            match name {
+                "job" => {
+                    for y in [6., 9.5, 13.] {
+                        line(&[(4.8, y - 0.8), (5.8, y + 0.2), (7.3, y - 1.6)], thin);
+                        line(&[(8.5, y - 0.5), (11.5, y - 0.5)], thin);
+                    }
+                }
+                "notes" => {
+                    for (y, x) in [(6., 11.), (8.5, 11.), (11., 11.), (13.5, 8.)] {
+                        line(&[(5., y), (x, y)], thin);
+                    }
+                }
+                "drawing" => {
+                    p.rect_stroke(Rect::from_min_max(at(5., 5.), at(11., 10.)), 0.0, thin, egui::StrokeKind::Middle);
+                    line(&[(5., 12.5), (11., 12.5)], thin);
+                    line(&[(5., 11.5), (5., 13.5)], thin);
+                    line(&[(11., 11.5), (11., 13.5)], thin);
+                }
+                _ => {
+                    line(&[(4.5, 9.), (5.5, 9.), (6.2, 7.), (7.4, 11.), (8.6, 7.), (9.8, 11.), (10.5, 9.), (11.5, 9.)], thin);
+                }
+            }
+        }
+        "table" => {
+            p.rect_stroke(Rect::from_min_max(at(1.5, 2.5), at(14.5, 13.5)), 1.0, thin, egui::StrokeKind::Middle);
+            p.rect_filled(Rect::from_min_max(at(1.5, 2.5), at(14.5, 5.5)), 1.0, ink.gamma_multiply(0.5));
+            for y in [5.5, 9.5] {
+                line(&[(1.5, y), (14.5, y)], thin);
+            }
+            line(&[(6., 2.5), (6., 13.5)], thin);
+        }
         "board" => {
             p.rect_stroke(Rect::from_min_max(at(1., 3.), at(15., 13.)), 1.0, thin, egui::StrokeKind::Middle);
             line(&[(4., 6.), (8., 6.), (11., 10.)], thin);

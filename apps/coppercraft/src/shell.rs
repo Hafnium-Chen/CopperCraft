@@ -590,6 +590,10 @@ impl Shell {
             self.bp_props(ui);
             return;
         }
+        if self.oj_is(self.active) {
+            self.oj_props(ui);
+            return;
+        }
         let doc = &self.docs[self.active];
         ui.label(if doc.kind == DocKind::Schematic { "Document Options" } else { "Board" });
         egui::Grid::new("props").num_columns(2).show(ui, |ui| {
