@@ -33,6 +33,8 @@ impl Layer {
     /// A line on Mechanical 14 in a footprint marks where the board edge goes (the front of an
     /// edge connector such as USB-C): such a part may overhang the outline.
     pub const BOARD_EDGE: Layer = Layer::Mechanical(14);
+    /// Panel V-score lines (straight score cuts between boards) live on Mechanical 13.
+    pub const VSCORE: Layer = Layer::Mechanical(13);
 
     pub fn is_copper(self) -> bool {
         matches!(self, Layer::Copper(_) | Layer::Plane(_) | Layer::MultiLayer)
@@ -330,6 +332,30 @@ pub struct Board {
     /// Surface finish and colours for the fab; none means [`FabSpec::default`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fab: Option<FabSpec>,
+    /// Embedded board arrays: this board is a panel of copies of other boards ([`crate::panel`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arrays: Vec<EmbeddedBoard>,
+}
+
+/// Altium's Embedded Board Array: copies of another board of the project in a grid on a panel.
+/// The copies are drawn from that board as it is now; outputs flatten them ([`crate::panel::flatten`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EmbeddedBoard {
+    pub id: Id,
+    /// The child board, by file (`USB.ccpcb`) or name, in the same project.
+    pub child: String,
+    /// Where the first copy's origin goes on the panel (the bottom-left copy).
+    pub at: Point,
+    pub rows: u32,
+    pub cols: u32,
+    /// Origin to origin distance between neighbouring copies, x across columns and y across rows.
+    pub spacing: Point,
+    /// Degrees counter-clockwise, about each copy's own origin.
+    #[serde(default)]
+    pub rotation: f64,
+    /// Copies flipped to the bottom side (not built yet: flattening refuses it).
+    #[serde(default)]
+    pub mirror: bool,
 }
 
 /// What the fab is asked for beyond the layer stack (whose layers give thickness and copper).

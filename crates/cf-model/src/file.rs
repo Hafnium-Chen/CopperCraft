@@ -140,6 +140,7 @@ enum BoardLine {
     Rule(pcb::Rule),
     Component(pcb::Component),
     Item(pcb::Item),
+    Array(pcb::EmbeddedBoard),
 }
 
 // ---- writing
@@ -217,6 +218,11 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     items.sort_by_key(|i| i.id);
     for item in items {
         doc.line("item", item)?;
+    }
+    let mut arrays: Vec<&pcb::EmbeddedBoard> = board.arrays.iter().collect();
+    arrays.sort_by_key(|a| a.id);
+    for a in arrays {
+        doc.line("array", a)?;
     }
     Ok(doc.0)
 }
@@ -450,6 +456,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             BoardLine::Rule(v) => b.rules.push(v),
             BoardLine::Component(v) => b.components.push(v),
             BoardLine::Item(v) => b.items.push(v),
+            BoardLine::Array(v) => b.arrays.push(v),
         }
     }
     Ok(b)

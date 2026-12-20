@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod file;
 pub mod frame;
+pub mod panel;
 pub mod pcb;
 pub mod sch;
 
