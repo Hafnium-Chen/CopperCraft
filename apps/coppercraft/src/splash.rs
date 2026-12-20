@@ -1,7 +1,11 @@
 //! Startup splash and Help > About. The app starts as a small borderless window showing a
 //! raytraced board render with the logo, version and a status line; the shell loads behind it.
 //! After at least three seconds the window gets its frame back, is maximised for the editor and
-//! the splash card fades out over the shell. `COPPERCRAFT_NO_SPLASH=1` and the dev hooks (any other
+//! the splash card fades out over the shell. The shell runs behind the card from the moment it
+//! exists, so its expensive first frames (font atlas, icons, layout) are done at splash size,
+//! and the window is hidden while it grows and shown again only once a frame has been painted
+//! at the new size: no stretched splash frame is ever on screen. `COPPERCRAFT_TIMING=1` logs
+//! the load and frame times to stderr (and, unlike the other variables, keeps the splash). `COPPERCRAFT_NO_SPLASH=1` and the dev hooks (any other
 //! `COPPERCRAFT_*` variable, e.g. `COPPERCRAFT_SHOT`) skip it; `COPPERCRAFT_SHOT_SPLASH=out.png`
 //! saves a screenshot of the splash and exits. `COPPERCRAFT_ABOUT=1` opens About at start.
 //! Art: assets/brand (logo SVGs, PNG sizes, the render and the scripts that make them).
@@ -46,7 +50,7 @@ pub fn enabled() -> bool {
     // Dev and test hooks (COPPERCRAFT_SHOT, _KEYS, _DOC, ...) and COPPERCRAFT_NO_SPLASH skip it.
     !std::env::vars_os().any(|(k, v)| {
         let k = k.to_string_lossy();
-        k.starts_with("COPPERCRAFT_") && !(k == "COPPERCRAFT_NO_SPLASH" && (v.is_empty() || v == "0"))
+        k.starts_with("COPPERCRAFT_") && k != "COPPERCRAFT_TIMING" && !(k == "COPPERCRAFT_NO_SPLASH" && (v.is_empty() || v == "0"))
     })
 }
 
@@ -199,8 +203,19 @@ fn paint_card(painter: &egui::Painter, rect: Rect, art: &Art, card: &Card<'_>, o
     p.rect_stroke(rect, 0.0, (1.0, Color32::from_white_alpha(20)), egui::StrokeKind::Inside);
 }
 
+/// `COPPERCRAFT_TIMING=1`: print startup timings to stderr.
+fn timing() -> bool {
+    std::env::var_os("COPPERCRAFT_TIMING").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// Give up waiting for the grown window's first frame after this long and show it anyway.
+const GROW_TIMEOUT: Duration = Duration::from_millis(1500);
+
 enum Phase {
     Splash,
+    /// Hidden while it grows: since when, and how many frames the shell has painted at a size
+    /// other than the splash's.
+    Growing(Instant, u32),
     Fading(Instant),
     Done,
 }
@@ -214,6 +229,10 @@ pub struct Boot {
     start: Instant,
     status: String,
     frame: u32,
+    /// Frames the shell has run (the first are the slow ones).
+    shell_frames: u32,
+    /// COPPERCRAFT_TIMING logs the first fading frame only.
+    fade_log: bool,
     shot: Option<String>,
     about: bool,
     inbox: Inbox,
@@ -235,6 +254,8 @@ impl Boot {
             start: Instant::now(),
             status: "Loading menus, keymaps and libraries...".into(),
             frame: 0,
+            shell_frames: 0,
+            fade_log: true,
             shot: std::env::var("COPPERCRAFT_SHOT_SPLASH").ok(),
             about,
             inbox,
@@ -249,14 +270,29 @@ impl Boot {
         boot
     }
 
-    fn splash_frame(&mut self, ui: &mut egui::Ui) {
+    /// Run the shell for one frame, timing it under COPPERCRAFT_TIMING.
+    fn shell_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame, what: &str) {
+        let Some(shell) = &mut self.shell else { return };
+        let t = Instant::now();
+        eframe::App::ui(shell, ui, frame);
+        self.shell_frames += 1;
+        if timing() && (self.shell_frames <= 3 || what.ends_with("hidden") || (what == "fading" && std::mem::take(&mut self.fade_log))) {
+            let size = ui.ctx().content_rect().size();
+            eprintln!("COPPERCRAFT_TIMING: shell frame {} ({what}, {:.0}x{:.0}): {:.1} ms", self.shell_frames, size.x, size.y, t.elapsed().as_secs_f64() * 1e3);
+        }
+    }
+
+    fn splash_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.frame += 1;
         ctx.request_repaint();
         let elapsed = self.start.elapsed();
+        // Warm the shell up behind the card, so its first frames are not paid after the grow.
+        self.shell_frame(ui, frame, "warm-up");
         if let Some(art) = &self.art {
             let progress = (elapsed.as_secs_f32() / MIN_SHOW.as_secs_f32()).min(if self.shell.is_some() { 1.0 } else { 0.6 });
-            paint_card(ui.painter(), ctx.content_rect(), art, &Card { status: &self.status, progress: Some(progress) }, 1.0);
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("splash-card")));
+            paint_card(&painter, ctx.content_rect(), art, &Card { status: &self.status, progress: Some(progress) }, 1.0);
         }
         // Build the shell once the first status line is on screen; it blocks this frame.
         if self.shell.is_none() && self.frame >= 3 {
@@ -264,7 +300,11 @@ impl Boot {
                 Some(p) => format!("Opening {}...", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
                 None => "Preparing a new project...".into(),
             };
+            let t = Instant::now();
             self.shell = Some(Shell::new(&ctx, self.open.take()));
+            if timing() {
+                eprintln!("COPPERCRAFT_TIMING: Shell::new {:.1} ms, {:.0} ms after start", t.elapsed().as_secs_f64() * 1e3, self.start.elapsed().as_secs_f64() * 1e3);
+            }
             self.status = what;
         } else if self.shell.is_some() && elapsed + Duration::from_millis(600) >= MIN_SHOW {
             self.status = "Ready".into();
@@ -282,25 +322,57 @@ impl Boot {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(save)));
         }
         if self.shell.is_some() && elapsed >= MIN_SHOW && self.shot.is_none() && self.frame > 12 {
-            Self::grow(&ctx);
-            self.phase = Phase::Fading(Instant::now());
+            if headless() {
+                // Stay borderless and off screen: no frame, no maximise, no focus, never hidden
+                // (a hidden window would not paint the shots).
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(HEADLESS));
+                self.phase = Phase::Fading(Instant::now());
+            } else {
+                Self::grow(&ctx);
+                self.phase = Phase::Growing(Instant::now(), 0);
+            }
         }
     }
 
-    /// Give the window its frame back and maximise it for the editor.
+    /// Hide the window, give it its frame back and maximise it for the editor. It is shown
+    /// again by [`Self::growing_frame`] once the shell has painted at the new size.
     fn grow(ctx: &egui::Context) {
-        if headless() {
-            // Stay borderless and off screen: no frame, no maximise, no focus.
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(HEADLESS));
-            return;
-        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
         ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(vec2(800.0, 500.0)));
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(MAIN));
         ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    /// While hidden and growing: paint the shell, and once it has painted twice at the new size
+    /// (maximised, or the size has settled) show the window. A frame already sits in the surface
+    /// at that size, so the first thing on screen is the editor, never a stretched splash.
+    fn growing_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame, since: Instant, painted: u32) {
+        let ctx = ui.ctx().clone();
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+        ctx.request_repaint();
+        let size = ctx.content_rect().size();
+        let grown = (size - SPLASH).length() > 2.0;
+        self.shell_frame(ui, frame, if grown { "grown, hidden" } else { "growing, hidden" });
+        let painted = painted + grown as u32;
+        let maximised = ctx.input(|i| i.viewport().maximized) == Some(true);
+        let settled = painted >= 2 && (maximised || since.elapsed() > Duration::from_millis(400));
+        let late = since.elapsed() > GROW_TIMEOUT;
+        if settled || late {
+            if timing() {
+                eprintln!("COPPERCRAFT_TIMING: hidden {:.0} ms while growing to {:.0}x{:.0} (maximised {maximised}, {})", since.elapsed().as_secs_f64() * 1e3, size.x, size.y, if late { "timed out" } else { "painted" });
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            if !maximised {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.phase = Phase::Fading(Instant::now());
+        } else {
+            self.phase = Phase::Growing(since, painted);
+        }
     }
 
     /// Open what Finder sent (before the shell exists, it opens with it), and quit when asked.
@@ -350,6 +422,18 @@ impl Boot {
 
 impl eframe::App for Boot {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Phase::Growing(since, _) = self.phase {
+            // Hidden while it grows: eframe runs only this unless asked to paint anyway.
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            ctx.request_repaint();
+            if since.elapsed() > GROW_TIMEOUT + Duration::from_millis(500) {
+                // The hidden window never painted: show it anyway rather than stay invisible.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.phase = Phase::Fading(Instant::now());
+            }
+        }
         if let Some(shell) = &mut self.shell {
             shell.dev_logic(ctx);
         } else if headless() {
@@ -360,6 +444,10 @@ impl eframe::App for Boot {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // The shell runs behind the splash card: clicks and keys there are not for it.
+        if matches!(self.phase, Phase::Splash | Phase::Growing(..)) {
+            raw.events.clear();
+        }
         if let Some(shell) = &mut self.shell {
             shell.raw_input_hook(ctx, raw);
         }
@@ -368,15 +456,14 @@ impl eframe::App for Boot {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.apple_events(ui.ctx());
         match self.phase {
-            Phase::Splash => return self.splash_frame(ui),
+            Phase::Splash => return self.splash_frame(ui, frame),
+            Phase::Growing(since, painted) => return self.growing_frame(ui, frame, since, painted),
             Phase::Fading(t) => {
                 let f = t.elapsed().as_secs_f32() / FADE;
                 if f >= 1.0 {
                     self.phase = Phase::Done;
                 }
-                if let Some(shell) = &mut self.shell {
-                    shell.ui(ui, frame);
-                }
+                self.shell_frame(ui, frame, "fading");
                 let ctx = ui.ctx().clone();
                 if let Some(art) = &self.art {
                     let rect = Rect::from_center_size(ctx.content_rect().center(), SPLASH);
@@ -387,7 +474,10 @@ impl eframe::App for Boot {
                 ctx.request_repaint();
             }
             Phase::Done => {
-                if let Some(shell) = &mut self.shell {
+                if self.shell_frames < 3 {
+                    // A start without the splash: its first frames, for COPPERCRAFT_TIMING.
+                    self.shell_frame(ui, frame, "first");
+                } else if let Some(shell) = &mut self.shell {
                     shell.ui(ui, frame);
                 }
             }

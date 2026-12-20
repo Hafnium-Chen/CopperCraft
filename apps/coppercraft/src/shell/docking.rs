@@ -258,7 +258,7 @@ pub(super) fn load_bytes(bytes: Option<&[u8]>, registry: &PanelRegistry) -> Pane
 impl Docking {
     pub(super) fn new(panels: &[super::outline::Node]) -> PanelResult<Self> {
         let registry = registry(panels);
-        let automated = recovery::automated() || std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("COPPERCRAFT_"));
+        let automated = recovery::automated() || std::env::vars_os().any(|(k, _)| { let k = k.to_string_lossy(); k.starts_with("COPPERCRAFT_") && k != "COPPERCRAFT_TIMING" });
         let saved = if automated { None } else { file().and_then(|f| std::fs::read(f).ok()) };
         let layout = load_bytes(saved.as_deref(), &registry).or_else(|_| default_layout(&registry))?;
         let service = LayoutService::new(registry.clone(), layout, HostCapabilities { native_windows: false, persistence: true, max_native_hosts: 0 })?;
