@@ -94,17 +94,56 @@ pub fn capsule(a: (f64, f64), b: (f64, f64), r: f64, tol: f64, out: &mut Vec<Con
 }
 
 /// Every point within `r` of a closed ring's boundary.
+///
+/// The bars of the two edges at a vertex already cover the disc around it except for a wedge
+/// on the outside of the turn, so each vertex adds only that wedge (a fan tangent to the
+/// circle) instead of a whole circle. Fills have thousands of short edges along their arcs,
+/// and a full circle at each made the union, and so every pour and DRC, seconds long.
 pub fn stroke_ring(c: &[Ip], r: f64, tol: f64, out: &mut Vec<Contour>) {
     if r <= 0.0 {
         return;
     }
-    for i in 0..c.len() {
-        let (p, q) = (c[i], c[(i + 1) % c.len()]);
-        out.push(circle((p.x as f64, p.y as f64), r, tol));
-        if let Some(b) = bar((p.x as f64, p.y as f64), (q.x as f64, q.y as f64), r) {
+    let f = |p: Ip| (p.x as f64, p.y as f64);
+    let n = c.len();
+    for i in 0..n {
+        let (o, p, q) = (f(c[(i + n - 1) % n]), f(c[i]), f(c[(i + 1) % n]));
+        if let Some(b) = bar(p, q, r) {
             out.push(b);
         }
+        let (e1, e2) = ((p.0 - o.0, p.1 - o.1), (q.0 - p.0, q.1 - p.1));
+        if e1.0.hypot(e1.1) < 1.0 || e2.0.hypot(e2.1) < 1.0 {
+            out.push(circle(p, r, tol));
+            continue;
+        }
+        let (a1, a2) = (e1.1.atan2(e1.0), e2.1.atan2(e2.0));
+        let turn = (a2 - a1 + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+        if turn.abs() < 1e-9 {
+            continue;
+        }
+        // The gap is between the two edges' normals on the outside of the turn: the right-hand
+        // normals for a left turn, swept counter-clockwise; the left-hand ones for a right turn,
+        // swept from the second edge's normal.
+        let start = if turn > 0.0 { a1 - std::f64::consts::FRAC_PI_2 } else { a2 + std::f64::consts::FRAC_PI_2 };
+        out.push(wedge(p, r, tol, start, turn.abs()));
     }
+}
+
+/// A counter-clockwise fan from `c` around the arc of radius `r` from angle `start` through
+/// `sweep`, its outer edges tangent to the circle so it contains the true sector.
+fn wedge(c: (f64, f64), r: f64, tol: f64, start: f64, sweep: f64) -> Contour {
+    let r = r + ROUND;
+    let full = segments(r, tol, std::f64::consts::TAU);
+    let k = ((sweep / std::f64::consts::TAU * full as f64).ceil() as usize).max(1);
+    let step = sweep / k as f64;
+    let big = r / (step / 2.0).cos();
+    let mut pts = vec![ipf(c.0, c.1), ipf(c.0 + r * start.cos(), c.1 + r * start.sin())];
+    for j in 0..k {
+        let a = start + step * (j as f64 + 0.5);
+        pts.push(ipf(c.0 + big * a.cos(), c.1 + big * a.sin()));
+    }
+    let end = start + sweep;
+    pts.push(ipf(c.0 + r * end.cos(), c.1 + r * end.sin()));
+    pts
 }
 
 /// Resolve loose contours into shapes. Contours combine by non-zero winding, so a clockwise
