@@ -1,11 +1,11 @@
 //! STEP export of the assembled board (ISO 10303-21, AP214): the board's laminate with its
-//! holes and slots, and every fitted component's body, each a solid of planar triangular faces (`MANIFOLD_SOLID_BREP`)
+//! holes and slots, and every fitted component's body, each a solid of planar faces (`MANIFOLD_SOLID_BREP`)
 //! in colour. Millimetres, Z up, the board's bottom face at z = 0, as in the 3D view.
 //!
-//! Component bodies come from cf-3d, so they match the 3D view: a part's own 3D model is not
-//! read yet and its body is built from the footprint's body outline, courtyard or pads.
+//! Component bodies come from cf-3d, so they match the 3D view: a part whose 3D model the caller
+//! can tessellate (`write_with`) is placed from it; the others are built from the footprint.
 
-use cf_3d::{Material, NoModels, Source, What};
+use cf_3d::{Material, Models, NoModels, Source, What};
 use cf_model::Project;
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -63,10 +63,14 @@ fn unit(a: V) -> V {
     [a[0] / l, a[1] / l, a[2] / l]
 }
 
-/// One mesh as a solid: points welded by position, each triangle a planar `ADVANCED_FACE` whose
-/// edges are shared with its neighbours. Planar faces and straight edges are what every CAD
-/// reader takes (a bare `FACE` with no surface is not read by OpenCascade). Returns the
-/// `MANIFOLD_SOLID_BREP`'s id, or none when the mesh has no faces.
+/// One mesh as a solid: points welded by position, then coplanar triangles that share an edge
+/// merged into one planar `ADVANCED_FACE` whose outline (and holes, as inner bounds) are the
+/// region's boundary edges, so a board top is one face with its drill holes cut out rather than
+/// thousands of triangles. Edges are shared between neighbouring faces. A region whose boundary
+/// is not one outer loop plus separate holes (a pinch point, say) stays as its triangles. Planar
+/// faces and straight edges are what every CAD reader takes (a bare `FACE` with no surface is
+/// not read by OpenCascade). Returns the `MANIFOLD_SOLID_BREP`'s id, or none when the mesh has
+/// no faces.
 fn solid_brep(d: &mut Data, name: &str, m: &cad_mesh::Mesh) -> Option<usize> {
     let mut welded: HashMap<[i64; 3], usize> = HashMap::new();
     let mut coords: Vec<V> = vec![];
@@ -79,9 +83,10 @@ fn solid_brep(d: &mut Data, name: &str, m: &cad_mesh::Mesh) -> Option<usize> {
         });
         corner.push(i);
     }
-    let mut vertex: HashMap<usize, usize> = HashMap::new();
-    let mut edge: HashMap<(usize, usize), usize> = HashMap::new();
-    let mut faces = vec![];
+    // The triangles with an area, each with its plane.
+    let mut tris: Vec<[usize; 3]> = vec![];
+    let mut planes: Vec<V> = vec![];
+    let mut keys: Vec<[i64; 4]> = vec![];
     for t in &m.triangles {
         let c = [corner[t[0] as usize], corner[t[1] as usize], corner[t[2] as usize]];
         let (pa, pb, pc) = (coords[c[0]], coords[c[1]], coords[c[2]]);
@@ -90,52 +95,181 @@ fn solid_brep(d: &mut Data, name: &str, m: &cad_mesh::Mesh) -> Option<usize> {
         if c[0] == c[1] || c[1] == c[2] || c[0] == c[2] || len(n) < 1e-9 {
             continue;
         }
-        let mut oriented = vec![];
-        for k in 0..3 {
-            let (a, b) = (c[k], c[(k + 1) % 3]);
-            let key = (a.min(b), a.max(b));
-            let id = match edge.get(&key) {
-                Some(id) => *id,
-                None => {
-                    let mut vp = |d: &mut Data, i: usize| *vertex.entry(i).or_insert_with(|| {
-                        let p = d.add(&format!("CARTESIAN_POINT('',({},{},{}))", num(coords[i][0]), num(coords[i][1]), num(coords[i][2])));
-                        d.add(&format!("VERTEX_POINT('',#{p})"))
-                    });
-                    let (va, vb) = (vp(d, key.0), vp(d, key.1));
-                    let (p0, p1) = (coords[key.0], coords[key.1]);
-                    let dir = sub(p1, p0);
-                    let origin = d.add(&format!("CARTESIAN_POINT('',({},{},{}))", num(p0[0]), num(p0[1]), num(p0[2])));
-                    let u = unit(dir);
-                    let dd = d.add(&format!("DIRECTION('',({},{},{}))", fine(u[0]), fine(u[1]), fine(u[2])));
-                    let vec = d.add(&format!("VECTOR('',#{dd},{})", fine(len(dir))));
-                    let line = d.add(&format!("LINE('',#{origin},#{vec})"));
-                    let id = d.add(&format!("EDGE_CURVE('',#{va},#{vb},#{line},.T.)"));
-                    edge.insert(key, id);
-                    id
-                }
-            };
-            oriented.push(d.add(&format!("ORIENTED_EDGE('',*,*,#{id},{})", if a < b { ".T." } else { ".F." })));
-        }
-        let l = d.add(&format!("EDGE_LOOP('',({}))", refs(&oriented)));
-        let bound = d.add(&format!("FACE_OUTER_BOUND('',#{l},.T.)"));
         let nu = unit(n);
-        let ru = unit(sub(pb, pa));
-        let o = d.add(&format!("CARTESIAN_POINT('',({},{},{}))", num(pa[0]), num(pa[1]), num(pa[2])));
-        let nd = d.add(&format!("DIRECTION('',({},{},{}))", fine(nu[0]), fine(nu[1]), fine(nu[2])));
-        let rd = d.add(&format!("DIRECTION('',({},{},{}))", fine(ru[0]), fine(ru[1]), fine(ru[2])));
-        let ax = d.add(&format!("AXIS2_PLACEMENT_3D('',#{o},#{nd},#{rd})"));
-        let plane = d.add(&format!("PLANE('',#{ax})"));
-        faces.push(d.add(&format!("ADVANCED_FACE('',(#{bound}),#{plane},.T.)")));
+        let off = nu[0] * pa[0] + nu[1] * pa[1] + nu[2] * pa[2];
+        keys.push([(nu[0] * 1e5).round() as i64, (nu[1] * 1e5).round() as i64, (nu[2] * 1e5).round() as i64, (off * 1e4).round() as i64]);
+        planes.push(nu);
+        tris.push(c);
     }
-    if faces.is_empty() {
+    if tris.is_empty() {
         return None;
+    }
+    // Regions: coplanar triangles joined across a shared edge.
+    let mut owner: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    for (i, t) in tris.iter().enumerate() {
+        for k in 0..3 {
+            owner.entry((t[k], t[(k + 1) % 3])).or_default().push(i);
+        }
+    }
+    let mut region = vec![usize::MAX; tris.len()];
+    let mut regions: Vec<Vec<usize>> = vec![];
+    for s in 0..tris.len() {
+        if region[s] != usize::MAX {
+            continue;
+        }
+        let r = regions.len();
+        region[s] = r;
+        let mut members = vec![s];
+        let mut at = 0;
+        while at < members.len() {
+            let t = tris[members[at]];
+            at += 1;
+            for k in 0..3 {
+                for &o in owner.get(&(t[(k + 1) % 3], t[k])).into_iter().flatten() {
+                    if region[o] == usize::MAX && keys[o] == keys[s] {
+                        region[o] = r;
+                        members.push(o);
+                    }
+                }
+            }
+        }
+        regions.push(members);
+    }
+
+    let mut vertex: HashMap<usize, usize> = HashMap::new();
+    let mut edge: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut faces = vec![];
+    for (r, members) in regions.iter().enumerate() {
+        // The region's boundary edges (directed as the triangles run), chained into loops.
+        let loops = region_loops(&tris, &owner, &region, r, members, &coords, planes[members[0]]);
+        let groups: Vec<Vec<Vec<(usize, usize)>>> = match loops {
+            Some(l) => vec![l],
+            None => members.iter().map(|&i| vec![vec![(tris[i][0], tris[i][1]), (tris[i][1], tris[i][2]), (tris[i][2], tris[i][0])]]).collect(),
+        };
+        for g in groups {
+            let nu = planes[members[0]];
+            let mut bounds = vec![];
+            for (li, lp) in g.iter().enumerate() {
+                let mut oriented = vec![];
+                for &(a, b) in lp {
+                    let key = (a.min(b), a.max(b));
+                    let id = match edge.get(&key) {
+                        Some(id) => *id,
+                        None => {
+                            let mut vp = |d: &mut Data, i: usize| *vertex.entry(i).or_insert_with(|| {
+                                let p = d.add(&format!("CARTESIAN_POINT('',({},{},{}))", num(coords[i][0]), num(coords[i][1]), num(coords[i][2])));
+                                d.add(&format!("VERTEX_POINT('',#{p})"))
+                            });
+                            let (va, vb) = (vp(d, key.0), vp(d, key.1));
+                            let (p0, p1) = (coords[key.0], coords[key.1]);
+                            let dir = sub(p1, p0);
+                            let origin = d.add(&format!("CARTESIAN_POINT('',({},{},{}))", num(p0[0]), num(p0[1]), num(p0[2])));
+                            let u = unit(dir);
+                            let dd = d.add(&format!("DIRECTION('',({},{},{}))", fine(u[0]), fine(u[1]), fine(u[2])));
+                            let vec = d.add(&format!("VECTOR('',#{dd},{})", fine(len(dir))));
+                            let line = d.add(&format!("LINE('',#{origin},#{vec})"));
+                            let id = d.add(&format!("EDGE_CURVE('',#{va},#{vb},#{line},.T.)"));
+                            edge.insert(key, id);
+                            id
+                        }
+                    };
+                    oriented.push(d.add(&format!("ORIENTED_EDGE('',*,*,#{id},{})", if a < b { ".T." } else { ".F." })));
+                }
+                let l = d.add(&format!("EDGE_LOOP('',({}))", refs(&oriented)));
+                // The outer loop is first; the rest are holes.
+                bounds.push(d.add(&format!("{}('',#{l},.T.)", if li == 0 { "FACE_OUTER_BOUND" } else { "FACE_BOUND" })));
+            }
+            let (a0, b0) = g[0][0];
+            let ru = unit(sub(coords[b0], coords[a0]));
+            let o = d.add(&format!("CARTESIAN_POINT('',({},{},{}))", num(coords[a0][0]), num(coords[a0][1]), num(coords[a0][2])));
+            let nd = d.add(&format!("DIRECTION('',({},{},{}))", fine(nu[0]), fine(nu[1]), fine(nu[2])));
+            let rd = d.add(&format!("DIRECTION('',({},{},{}))", fine(ru[0]), fine(ru[1]), fine(ru[2])));
+            let ax = d.add(&format!("AXIS2_PLACEMENT_3D('',#{o},#{nd},#{rd})"));
+            let plane = d.add(&format!("PLANE('',#{ax})"));
+            faces.push(d.add(&format!("ADVANCED_FACE('',({}),#{plane},.T.)", refs(&bounds))));
+        }
     }
     let shell = d.add(&format!("CLOSED_SHELL('',({}))", refs(&faces)));
     Some(d.add(&format!("MANIFOLD_SOLID_BREP('{}',#{shell})", text(name))))
 }
 
+type Loop = Vec<(usize, usize)>;
+
+/// The boundary of region `r` as one outer loop (first, counter-clockwise about `n`) and its holes
+/// (clockwise), or none when the boundary touches itself at a point or has several outer loops.
+fn region_loops(tris: &[[usize; 3]], owner: &HashMap<(usize, usize), Vec<usize>>, region: &[usize], r: usize, members: &[usize], coords: &[V], n: V) -> Option<Vec<Loop>> {
+    let mut next: HashMap<usize, (usize, bool)> = HashMap::new();
+    let mut count = 0;
+    for &i in members {
+        let t = tris[i];
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            // Interior when the neighbour across this edge is in the same region.
+            if owner.get(&(b, a)).into_iter().flatten().any(|&o| region[o] == r) {
+                continue;
+            }
+            count += 1;
+            if next.insert(a, (b, false)).is_some() {
+                return None;
+            }
+        }
+    }
+    let mut loops: Vec<Loop> = vec![];
+    let starts: Vec<usize> = { let mut v: Vec<usize> = next.keys().copied().collect(); v.sort_unstable(); v };
+    let mut used = 0;
+    for s in starts {
+        if next[&s].1 {
+            continue;
+        }
+        let mut lp = vec![];
+        let mut at = s;
+        loop {
+            let e = next.get_mut(&at)?;
+            if e.1 {
+                return None;
+            }
+            e.1 = true;
+            lp.push((at, e.0));
+            at = e.0;
+            used += 1;
+            if at == s {
+                break;
+            }
+        }
+        loops.push(lp);
+    }
+    if used != count {
+        return None;
+    }
+    // Signed area about the normal: positive for the outer loop, negative for holes.
+    let area = |lp: &Loop| {
+        let mut sum = [0.0; 3];
+        for &(a, b) in lp {
+            let c = cross(coords[a], coords[b]);
+            for k in 0..3 {
+                sum[k] += c[k];
+            }
+        }
+        0.5 * (sum[0] * n[0] + sum[1] * n[1] + sum[2] * n[2])
+    };
+    let areas: Vec<f64> = loops.iter().map(&area).collect();
+    let outer: Vec<usize> = (0..loops.len()).filter(|&i| areas[i] > 0.0).collect();
+    if outer.len() != 1 || areas.iter().any(|a| a.abs() < 1e-12) {
+        return None;
+    }
+    let mut out = vec![loops.swap_remove(outer[0])];
+    out.append(&mut loops);
+    Some(out)
+}
+
 /// Write the assembled board `bi` as a STEP file. `variant` decides which parts are fitted.
 pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, warnings: &mut Vec<String>) -> Result<String, String> {
+    write_with(project, bi, variant, when, warnings, &NoModels)
+}
+
+/// [`write`] with a source of part 3D models: a part whose model `models` can tessellate is
+/// placed from it, the others are built from their footprints.
+pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &str, warnings: &mut Vec<String>, models: &dyn Models) -> Result<String, String> {
     let mut board = project.boards.get(bi).ok_or_else(|| format!("no board {bi}"))?.clone();
     let var = variant.and_then(|v| project.variants.iter().find(|x| x.name == v));
     if let (Some(v), None) = (variant, var) {
@@ -147,7 +281,7 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
     if board.outline.is_empty() {
         return Err("the board has no outline, so there is no board body to export (draw a board shape first)".into());
     }
-    let b3 = cf_3d::build(&board, &NoModels);
+    let b3 = cf_3d::build(&board, models);
 
     let mut d = Data { out: String::new(), n: 0 };
     let mut solids: Vec<(usize, (u8, u8, u8))> = vec![];
@@ -175,7 +309,7 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
         return Err("the board outline encloses no area, so there is no board body to export".into());
     }
     if generated > 0 {
-        warnings.push(format!("{generated} component bodies are built from their footprints (the parts' own 3D models are not exported yet)"));
+        warnings.push(format!("{generated} component bodies are built from their footprints (no 3D model was available for them)"));
     }
 
     // Colours: one style chain per distinct colour, a STYLED_ITEM per solid.

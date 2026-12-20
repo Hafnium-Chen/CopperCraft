@@ -58,7 +58,7 @@ impl Step {
         [v[0], v[1], v[2]]
     }
 
-    /// Every solid by name: its faces, each as the ids of its corner vertices in loop order.
+    /// Every solid by name: its face loops (outer and inner), each as the ids of its corner vertices in loop order.
     /// Also checks each face has a plane and each loop edge joins the previous one.
     fn solids(&self) -> BTreeMap<String, Vec<Vec<usize>>> {
         let mut out: BTreeMap<String, Vec<Vec<usize>>> = BTreeMap::new();
@@ -76,18 +76,20 @@ impl Step {
                 assert!(self.ents[&f].starts_with("ADVANCED_FACE("));
                 let parts = self.ids(f);
                 assert!(self.ents[&parts[1]].starts_with("PLANE("), "a face needs a plane");
-                let bound = parts[0];
-                assert!(self.ents[&bound].starts_with("FACE_OUTER_BOUND("));
-                let l = self.ids(bound)[0];
-                assert!(self.ents[&l].starts_with("EDGE_LOOP("));
-                let mut corners = vec![];
-                for oe in self.ids(l) {
-                    let forward = self.ents[&oe].ends_with(".T.)");
-                    let curve = self.ids(oe)[0];
-                    let v = self.ids(curve);
-                    corners.push(if forward { v[0] } else { v[1] });
+                assert!(self.ents[&parts[0]].starts_with("FACE_OUTER_BOUND("), "the outer bound comes first");
+                for (k, bound) in parts[..parts.len() - 1].iter().enumerate() {
+                    assert!(k == 0 || self.ents[bound].starts_with("FACE_BOUND("));
+                    let l = self.ids(*bound)[0];
+                    assert!(self.ents[&l].starts_with("EDGE_LOOP("));
+                    let mut corners = vec![];
+                    for oe in self.ids(l) {
+                        let forward = self.ents[&oe].ends_with(".T.)");
+                        let curve = self.ids(oe)[0];
+                        let v = self.ids(curve);
+                        corners.push(if forward { v[0] } else { v[1] });
+                    }
+                    out.entry(name.clone()).or_default().push(corners);
                 }
-                out.entry(name.clone()).or_default().push(corners);
             }
         }
         out
@@ -126,6 +128,12 @@ fn outline_bbox(b: &cf_model::pcb::Board) -> ([f64; 2], [f64; 2]) {
     ([to_mm(r.min.x), to_mm(r.min.y)], [to_mm(r.max.x), to_mm(r.max.y)])
 }
 
+/// How many faces the laminate has.
+fn faces_of_board(s: &Step) -> usize {
+    let id = s.ents.iter().find(|(_, r)| r.starts_with("MANIFOLD_SOLID_BREP('Board'")).map(|(i, _)| *i).unwrap();
+    s.ids(s.ids(id)[0]).len()
+}
+
 fn round_hole(p: &cf_model::pcb::Pad) -> bool {
     p.hole.as_ref().is_some_and(|h| h.slot.is_none())
 }
@@ -153,6 +161,12 @@ fn check(script: &str) {
         assert!(solids.contains_key(&c.designator), "no body for {} in {:?}", c.designator, solids.keys().collect::<Vec<_>>());
     }
     assert!(!board.components.is_empty());
+
+    // Coplanar triangles are merged: the top and bottom faces carry the drill holes as inner
+    // bounds, and a face has more than three corners.
+    assert!(count("FACE_BOUND(") > 0, "no face has a hole");
+    let corners: usize = solids["Board"].iter().map(Vec::len).sum();
+    assert!(corners as f64 / faces_of_board(&s) as f64 > 3.5, "the laminate is still mostly triangles ({corners} corners in {} faces)", faces_of_board(&s));
 
     // Every edge of the laminate is shared by two faces: a closed solid.
     let faces = &solids["Board"];
