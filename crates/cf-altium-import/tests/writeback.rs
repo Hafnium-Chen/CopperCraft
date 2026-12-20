@@ -203,6 +203,44 @@ fn corpus_track_move_round_trips() {
     println!("edited export: 1 Tracks6 record changed, {} other files byte-identical", files.len() - 1);
 }
 
+/// The same on every board: each PcbDoc of the project in turn, and each corpus PcbDoc opened on
+/// its own, moves one track and differs from the original in that record alone; every other
+/// stream and file is byte-identical.
+#[test]
+fn corpus_track_move_on_every_board() {
+    let sources: Vec<PathBuf> = cf_altium::corpus_files(&["PrjPcb"]).into_iter().take(1).chain(cf_altium::corpus_files(&["PcbDoc"])).collect();
+    let mut boards = 0;
+    for src in &sources {
+        let src_dir = src.parent().unwrap();
+        let imp = cf_altium_import::import(src).unwrap();
+        for bi in 0..imp.project.boards.len() {
+            if !imp.project.boards[bi].items.iter().any(|i| matches!(i.kind, Kind::Track { .. }) && i.origin.as_ref().is_some_and(|o| o.stream == "Tracks6")) {
+                continue;
+            }
+            let mut p = imp.project.clone();
+            let file = p.boards[bi].file.clone();
+            let (it, k) = free_track(&mut p.boards[bi].items);
+            shift(it);
+            let (files, r) = cf_altium_import::writeback::render(&p, src).unwrap();
+            assert_eq!((r.changed.get("Tracks6"), r.changed.len()), (Some(&1), 1), "board {bi}: only Tracks6 changed");
+            assert!(r.added.is_empty() && r.deleted.is_empty() && r.warnings.is_empty(), "board {bi}: {} warnings", r.warnings.len());
+            let mut edited = 0;
+            for (f, bytes) in &files {
+                let orig = std::fs::read(src_dir.join(f)).unwrap();
+                if f.rsplit('/').next() == Some(file.as_str()) {
+                    only_track_moved(&orig, bytes, k as usize);
+                    edited += 1;
+                } else {
+                    assert!(orig == *bytes, "board {bi}: a file that was not edited changed");
+                }
+            }
+            assert_eq!(edited, 1);
+            boards += 1;
+        }
+    }
+    println!("track moved on {boards} boards from {} sources: one record changed each, all else byte-identical", sources.len());
+}
+
 /// Owner and raw bytes of every primitive record in the streams a component move touches.
 fn owned(doc: &PcbDoc) -> Vec<(&'static str, Vec<(Option<u16>, Vec<u8>)>)> {
     use cf_altium::pcb::Primitive;

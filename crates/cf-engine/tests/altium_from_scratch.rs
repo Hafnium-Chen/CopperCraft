@@ -37,6 +37,44 @@ fn usb_led_board_goes_to_altium_and_back() {
     let steps: Vec<Value> = script.as_array().unwrap().iter().filter(|s| !matches!(s["command"].as_str(), Some("project.save" | "project.add_template" | "outjob.run"))).cloned().collect();
     let mut s = Session::default();
     s.run_script(&Value::Array(steps)).unwrap();
+    s.run("pcb.class.set", json!({"board": 0, "name": "Power", "nets": ["GND", "VBUS"]})).unwrap();
+    // Two board cutouts: a slot and a round hole.
+    {
+        use cf_model::geom::{Arc, pt};
+        use cf_model::pcb::Edge;
+        let mm = |v: f64| (v * 1e6) as i64;
+        let c = [pt(mm(2.0), mm(2.0)), pt(mm(6.0), mm(2.0)), pt(mm(6.0), mm(3.0)), pt(mm(2.0), mm(3.0))];
+        let slot = (0..4).map(|k| Edge::Line { a: c[k], b: c[(k + 1) % 4] }).collect();
+        let hole = vec![Edge::Arc { arc: Arc { centre: pt(mm(10.0), mm(4.0)), radius: mm(1.5), start: 0.0, sweep: 360.0 } }];
+        s.project.boards[0].cutouts = vec![slot, hole];
+    }
+    // 3D bodies: an extruded block on the first part, a STEP model on the second and on any part
+    // on the bottom side.
+    {
+        use cf_model::geom::pt;
+        use cf_model::pcb::{Body, Layer, ModelPlacement};
+        let model = cf_model::Id(0xC0FFEE);
+        s.project.models.push(cf_model::Model { id: model, name: "part.step".into(), step: b"ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;\n".repeat(50) });
+        let square = vec![pt(-700_000, -400_000), pt(700_000, -400_000), pt(700_000, 400_000), pt(-700_000, 400_000)];
+        let b = &mut s.project.boards[0];
+        let bottom = b.components.iter().position(|c| c.placement.mirror);
+        for (i, c) in b.components.iter_mut().enumerate() {
+            let with_model = i == 1 || Some(i) == bottom;
+            if i != 0 && !with_model {
+                continue;
+            }
+            c.footprint.bodies = vec![Body {
+                model: with_model.then_some(model),
+                layer: Layer::Mechanical(13),
+                outline: square.clone(),
+                standoff: 101_600,
+                height: 899_160,
+                params: vec![],
+                placement: with_model.then_some(ModelPlacement { offset: pt(250_000, -125_000), angle: 30.0, rotation: [90.0, 0.0, 180.0], dz: 50_800 }),
+                origin: None,
+            }];
+        }
+    }
     let dir = temp("altium-new");
     let r = s.run("export.altium", json!({"dir": dir})).unwrap();
     let files: Vec<&str> = r["files"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
@@ -73,6 +111,57 @@ fn usb_led_board_goes_to_altium_and_back() {
         assert!((d.placement.at - c.placement.at).length() < 10.0, "{} moved", c.designator);
         assert_eq!((d.placement.rotation, d.placement.mirror), (c.placement.rotation, c.placement.mirror), "{}", c.designator);
     }
+    // The cutouts come back where they were (the reader takes the plain outline, arcs as chords).
+    let bbox = |c: &Vec<cf_model::pcb::Edge>| {
+        let pts: Vec<cf_model::geom::Point> = c.iter().flat_map(|e| match e {
+            cf_model::pcb::Edge::Line { a, b } => vec![*a, *b],
+            cf_model::pcb::Edge::Arc { arc } => (0..36).map(|k| cf_model::geom::Point::polar(arc.centre, arc.radius, arc.start + arc.sweep * k as f64 / 36.0)).collect(),
+        }).collect();
+        let (xs, ys): (Vec<i64>, Vec<i64>) = pts.iter().map(|p| (p.x, p.y)).unzip();
+        [*xs.iter().min().unwrap(), *ys.iter().min().unwrap(), *xs.iter().max().unwrap(), *ys.iter().max().unwrap()]
+    };
+    assert_eq!(b.boards[0].cutouts.len(), 2);
+    for (x, y) in a.boards[0].cutouts.iter().zip(&b.boards[0].cutouts) {
+        let (p, q) = (bbox(x), bbox(y));
+        assert!(p.iter().zip(&q).all(|(u, v)| (u - v).abs() < 20_000), "cutout {p:?} came back as {q:?}");
+    }
+    // Net classes and every rule of a kind Altium numbers come across, in order; the reader adds
+    // disabled stand-ins for kinds the file has no rule of, so ours are a prefix of its list.
+    // Kinds with no Altium number are named in a warning.
+    assert_eq!(b.boards[0].classes, a.boards[0].classes);
+    let written: Vec<&cf_model::rules::Rule> = a.boards[0].rules.iter().filter(|r| r.kind().rules6_code().is_some()).collect();
+    assert!(!written.is_empty());
+    let key = |r: &cf_model::rules::Rule| (r.kind().name().to_string(), r.name().to_string(), r.enabled(), r.priority(), r.scope1().to_string(), r.scope2().to_string());
+    let back: Vec<_> = b.boards[0].rules.iter().map(key).collect();
+    assert_eq!(back[..written.len()], written.iter().map(|r| key(r)).collect::<Vec<_>>()[..]);
+    for (x, y) in written.iter().zip(&b.boards[0].rules) {
+        assert_eq!(x.values(), y.values(), "rule {} values", x.name());
+    }
+    let left: Vec<String> = a.boards[0].rules.iter().filter(|r| r.kind().rules6_code().is_none()).map(|r| r.kind().name().to_string()).collect();
+    let rule_warnings: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).filter(|w| w.contains("rule")).collect();
+    assert_eq!(rule_warnings.len(), usize::from(!left.is_empty()), "{}", r["warnings"]);
+    assert!(left.iter().all(|k| rule_warnings[0].contains(k.as_str())), "{rule_warnings:?}");
+    // Bodies come back on their parts, the model embedded once with the same STEP data.
+    assert!(r["warnings"].as_array().unwrap().iter().all(|w| !w.as_str().unwrap_or("").contains("3D")), "{}", r["warnings"]);
+    assert_eq!(b.models.len(), 1);
+    assert_eq!(b.models[0].step, a.models[0].step);
+    let mut seen = 0;
+    for c in a.boards[0].components.iter().filter(|c| !c.footprint.bodies.is_empty()) {
+        let d = b.boards[0].components.iter().find(|x| x.designator == c.designator).unwrap();
+        assert_eq!(d.footprint.bodies.len(), 1, "{} bodies", c.designator);
+        let (x, y) = (&c.footprint.bodies[0], &d.footprint.bodies[0]);
+        assert_eq!((y.layer, y.standoff, y.height, y.model.is_some()), (x.layer, x.standoff, x.height, x.model.is_some()), "{}", c.designator);
+        assert_eq!(y.outline.len(), x.outline.len(), "{}", c.designator);
+        assert!(x.outline.iter().zip(&y.outline).all(|(p, q)| (*p - *q).length() < 10.0), "{} body outline", c.designator);
+        if let (Some(p), Some(q)) = (x.placement, y.placement) {
+            assert!((p.offset - q.offset).length() < 10.0, "{} model offset", c.designator);
+            let turn = (p.angle - q.angle).rem_euclid(360.0);
+            assert!(turn < 1e-3 || turn > 360.0 - 1e-3, "{} model angle {} came back {}", c.designator, p.angle, q.angle);
+            assert_eq!((p.rotation, p.dz), (q.rotation, q.dz), "{}", c.designator);
+        }
+        seen += 1;
+    }
+    assert!(seen >= 2);
     // The board parts still link to their schematic parts (Altium's unique ids).
     let ids: BTreeSet<String> = b.sheets[0].items.iter().filter_map(|i| match &i.kind {
         sch::Kind::Component(c) => Some(c.unique_id.clone()),

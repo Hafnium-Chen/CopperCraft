@@ -6,7 +6,7 @@
 
 use super::prim::{Prim, kind};
 use super::record::{Record, wr};
-use super::{Arc, Data, Fill, Layer, OutlineVertex, Pad, PcbDoc, PropRecord, Text, Track, Via, WideString};
+use super::{Arc, Body, Data, Fill, Layer, Model, OutlineVertex, Pad, PcbDoc, PropRecord, Region, Text, Track, Via, WideString};
 use crate::ole::{Compound, Stream};
 
 /// Main subrecord header: layer, flags (unlocked), no net, polygon or component, then 0xFF x 4.
@@ -23,6 +23,104 @@ fn prim(ty: u8, subs: &[Vec<u8>]) -> Prim {
         raw.extend_from_slice(s);
     }
     Prim::from_raw(raw)
+}
+
+/// A region on v6 layer `layer` with properties `props`, for Regions6 (`shape_based` false: the
+/// outline as points, arcs cut into short chords) or ShapeBasedRegions6 (vertices with their
+/// arcs, closed by the first vertex's point). An arc vertex runs from it to the next vertex.
+pub fn region(layer: u8, props: &PropRecord, outline: &[OutlineVertex], shape_based: bool) -> Region {
+    Region(prim(kind::REGION, &[outlined(layer, props, outline, shape_based)]))
+}
+
+/// A 3D body of component `component` (its index in Components6), laid out as a region: for
+/// ComponentBodies6 (`shape_based` false) or ShapeBasedComponentBodies6.
+pub fn body(layer: u8, component: u16, props: &PropRecord, outline: &[OutlineVertex], shape_based: bool) -> Body {
+    let mut m = outlined(layer, props, outline, shape_based);
+    m[7..9].copy_from_slice(&component.to_le_bytes());
+    Body(prim(kind::BODY, &[m]))
+}
+
+/// Embed a STEP file as the next model: its `Models/Data` record `props` and the stream
+/// `Models/N`. Returns N.
+pub fn add_model(doc: &mut PcbDoc, props: PropRecord, step: &[u8]) -> usize {
+    let n = doc.models().len();
+    doc.models_mut().push(Model(props));
+    doc.compound.streams.push(Stream { path: format!("/Models/{n}"), data: zlib_stored(step) });
+    n
+}
+
+/// `data` in zlib's wrapper as stored (uncompressed) deflate blocks.
+pub fn zlib_stored(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x78, 0x01];
+    let chunks: Vec<&[u8]> = if data.is_empty() { vec![&[]] } else { data.chunks(0xFFFF).collect() };
+    for (i, c) in chunks.iter().enumerate() {
+        out.push(u8::from(i + 1 == chunks.len()));
+        let n = c.len() as u16;
+        out.extend_from_slice(&n.to_le_bytes());
+        out.extend_from_slice(&(!n).to_le_bytes());
+        out.extend_from_slice(c);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &x in data {
+        a = (a + u32::from(x)) % 65521;
+        b = (b + a) % 65521;
+    }
+    out.extend_from_slice(&(b << 16 | a).to_be_bytes());
+    out
+}
+
+/// The main subrecord of a region or body.
+fn outlined(layer: u8, props: &PropRecord, outline: &[OutlineVertex], shape_based: bool) -> Vec<u8> {
+    let mut m = main(18);
+    m[0] = layer;
+    m.extend_from_slice(props.raw());
+    if shape_based {
+        m.extend_from_slice(&(outline.len() as u32).to_le_bytes());
+        // The closing copy is a plain point: as Altium writes it when the first vertex is a line,
+        // and KiCad would draw a round one's arc a second time.
+        let close = outline.first().map(|v| OutlineVertex { arc: None, ..v.clone() });
+        for v in outline.iter().cloned().chain(close) {
+            let a = v.arc.clone().unwrap_or(super::OutlineArc { cx: 0, cy: 0, radius: 0, start_angle: 0.0, end_angle: 0.0 });
+            m.push(u8::from(v.arc.is_some()));
+            for n in [v.x, v.y, a.cx, a.cy, a.radius] {
+                m.extend_from_slice(&n.to_le_bytes());
+            }
+            m.extend_from_slice(&a.start_angle.to_le_bytes());
+            m.extend_from_slice(&a.end_angle.to_le_bytes());
+        }
+    } else {
+        let pts = chords(outline);
+        m.extend_from_slice(&(pts.len() as u32).to_le_bytes());
+        for (x, y) in pts {
+            m.extend_from_slice(&x.to_le_bytes());
+            m.extend_from_slice(&y.to_le_bytes());
+        }
+    }
+    m
+}
+
+/// The outline as points, each arc cut into chords of at most 10 degrees, walked from its vertex
+/// towards the next one.
+fn chords(outline: &[OutlineVertex]) -> Vec<(f64, f64)> {
+    let mut out = vec![];
+    for (i, v) in outline.iter().enumerate() {
+        out.push((f64::from(v.x), f64::from(v.y)));
+        let Some(a) = &v.arc else { continue };
+        let next = &outline[(i + 1) % outline.len()];
+        let (cx, cy, r) = (f64::from(a.cx), f64::from(a.cy), f64::from(a.radius));
+        let at = |x: i32, y: i32| (f64::from(y) - cy).atan2(f64::from(x) - cx).to_degrees();
+        let (from, to) = (at(v.x, v.y), at(next.x, next.y));
+        // Counter-clockwise from start to end angle; walk it backwards when the vertex sits at the end.
+        let ccw = (from - a.start_angle).rem_euclid(360.0).min((a.start_angle - from).rem_euclid(360.0)) <= (from - a.end_angle).rem_euclid(360.0).min((a.end_angle - from).rem_euclid(360.0));
+        let sweep = if ccw { (to - from).rem_euclid(360.0) } else { -(from - to).rem_euclid(360.0) };
+        let sweep = if sweep == 0.0 && v.x == next.x && v.y == next.y { if ccw { 360.0 } else { -360.0 } } else { sweep };
+        let n = (sweep.abs() / 10.0).ceil().max(1.0) as usize;
+        for k in 1..n {
+            let t = (from + sweep * k as f64 / n as f64).to_radians();
+            out.push((cx + r * t.cos(), cy + r * t.sin()));
+        }
+    }
+    out
 }
 
 pub fn track() -> Track {
@@ -288,5 +386,28 @@ mod tests {
         for s in STREAMS {
             assert!(back.compound.stream(&format!("/{s}/Header")).is_some(), "{s} has a header");
         }
+    }
+
+    #[test]
+    fn regions_bodies_and_models_read_back() {
+        let mut d = PcbDoc::blank(board_record(&[], &[]));
+        let arc = super::super::OutlineArc { cx: 0, cy: 0, radius: 1000, start_angle: 0.0, end_angle: 180.0 };
+        let half = [OutlineVertex { x: 1000, y: 0, arc: Some(arc) }, OutlineVertex { x: -1000, y: 0, arc: None }];
+        let props = PropRecord::from_pairs(&[("V7_LAYER", "TOP"), ("MODELID", "{ABC}")]);
+        d.regions_mut().push(region(74, &props, &half, false));
+        d.bodies_mut().push(body(1, 3, &props, &half, false));
+        d.shape_bodies_mut().push(body(1, 3, &props, &half, true));
+        let step: Vec<u8> = (0..70_000u32).map(|i| (i % 251) as u8).collect();
+        assert_eq!(add_model(&mut d, PropRecord::from_pairs(&[("ID", "{ABC}"), ("NAME", "x.step")]), &step), 0);
+        let back = PcbDoc::from_bytes(&d.to_bytes().unwrap()).unwrap();
+        // 180 degrees in 10 degree chords: 18 points from the arc vertex, then the line vertex.
+        assert_eq!(back.regions()[0].outline(false).len(), 19);
+        let b = &back.bodies()[0];
+        assert_eq!((b.component(), b.layer(), b.model_id().as_deref(), b.outline(false).len()), (Some(3), Layer::Top, Some("{ABC}"), 19));
+        let shape = back.shape_bodies()[0].shape_outline();
+        assert_eq!(shape.iter().map(|v| (v.is_round, v.x)).collect::<Vec<_>>(), vec![(true, 1000), (false, -1000), (false, 1000)]);
+        assert_eq!(back.models()[0].name().as_deref(), Some("x.step"));
+        assert_eq!(back.model_step(0), Some(step));
+        assert_eq!(crate::pcb::zlib_decompress(&zlib_stored(b"")), Some(vec![]));
     }
 }

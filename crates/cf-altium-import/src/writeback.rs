@@ -571,6 +571,26 @@ fn flipped(cv: &Conv, l: AL) -> Option<AL> {
     (f != m).then(|| cv.layer(f).map(|id| AL::from_id(id as u8))).flatten()
 }
 
+/// The one byte Altium layer and its `V7_LAYER` name for a footprint object on `l` of a part
+/// placed at `pl`, in `doc` (written as `file`).
+pub(super) fn footprint_layer(doc: &PcbDoc, file: &str, pl: Placement, l: Layer) -> Option<(u8, String)> {
+    let cv = Conv { cx: Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect() }, nets: 0 };
+    let id = cv.side(Some(pl), l)? as u8;
+    let al = AL::from_id(id);
+    let name = v7_name(al).or_else(|| {
+        Some(match al {
+            AL::Mechanical(k) => format!("MECHANICAL{k}"),
+            AL::Plane(k) => format!("PLANE{k}"),
+            AL::KeepOut => "KEEPOUT".into(),
+            AL::MultiLayer => "MULTILAYER".into(),
+            AL::DrillGuide => "DRILLGUIDE".into(),
+            AL::DrillDrawing => "DRILLDRAWING".into(),
+            _ => return None,
+        })
+    })?;
+    Some((id, name))
+}
+
 /// The `V7_LAYER` name of a layer that can change side.
 fn v7_name(l: AL) -> Option<String> {
     Some(match l {

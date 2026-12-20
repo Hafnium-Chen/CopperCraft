@@ -5,7 +5,7 @@
 use super::{Report, altium_id, letters, write_board};
 use crate::Error;
 use cf_altium::pcb::build::{self, CopperLayer, Dielectric};
-use cf_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, nm_to_units};
+use cf_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, PropRecord, RuleRecord, nm_to_units};
 use cf_altium::sch::{Record, RecordType as T};
 use cf_model::Project;
 use cf_model::geom::{Placement, Point};
@@ -60,7 +60,7 @@ pub fn render_new(project: &Project) -> Result<(Vec<(String, Vec<u8>)>, Report),
         files.push((file.clone(), bytes));
     }
     for (board, file) in project.boards.iter().zip(&board_files) {
-        let bytes = board_doc(board, file, &links, &mut report).map_err(|msg| Error::Read { path: file.clone(), msg })?;
+        let bytes = board_doc(board, &project.models, file, &links, &mut report).map_err(|msg| Error::Read { path: file.clone(), msg })?;
         files.push((file.clone(), bytes));
     }
     let mut text = String::from("[Design]\r\nVersion=1.0\r\nHierarchyMode=0\r\nChannelRoomNamingStyle=0\r\nOutputPath=Project Outputs\r\n");
@@ -126,9 +126,16 @@ fn norm(a: f64) -> f64 {
 /// Board6 outline vertices: each edge from its start, arcs with their centre and angles.
 fn outline(edges: &[Edge]) -> Vec<OutlineVertex> {
     let u = |v: i64| nm_to_units(v);
-    edges
-        .iter()
-        .map(|e| match e {
+    // An arc over a half turn goes as two halves, so a full circle keeps distinct ends.
+    let halves = edges.iter().flat_map(|e| match e {
+        Edge::Arc { arc } if arc.sweep.abs() > 180.0 => {
+            let h = arc.sweep / 2.0;
+            vec![Edge::Arc { arc: cf_model::geom::Arc { sweep: h, ..*arc } }, Edge::Arc { arc: cf_model::geom::Arc { start: arc.start + h, sweep: h, ..*arc } }]
+        }
+        e => vec![e.clone()],
+    });
+    halves
+        .map(|e| match &e {
             Edge::Line { a, .. } => OutlineVertex { x: u(a.x), y: u(a.y), arc: None },
             Edge::Arc { arc } => {
                 let s = arc.start_point();
@@ -140,17 +147,14 @@ fn outline(edges: &[Edge]) -> Vec<OutlineVertex> {
         .collect()
 }
 
-fn board_doc(b: &Board, file: &str, links: &BTreeMap<String, String>, report: &mut Report) -> Result<Vec<u8>, String> {
+fn board_doc(b: &Board, models: &[cf_model::Model], file: &str, links: &BTreeMap<String, String>, report: &mut Report) -> Result<Vec<u8>, String> {
     let warn = |report: &mut Report, msg: &str| report.warnings.push(format!("{file}: {msg}"));
     let mut doc = PcbDoc::blank(build::board_record(&copper(b)?, &outline(&b.outline)));
-    if !b.cutouts.is_empty() {
-        warn(report, "board cutouts are not written yet; add them in Altium as board cutout regions");
-    }
-    if !b.classes.is_empty() || !b.rules.is_empty() {
-        warn(report, "net classes and design rules are not written yet; the board uses Altium's default rules");
-    }
-    if b.components.iter().any(|c| !c.footprint.bodies.is_empty()) {
-        warn(report, "3D bodies of footprints are not written yet");
+    cutouts(b, &mut doc, report);
+    classes(b, &mut doc, file);
+    rules(b, &mut doc, file, report);
+    if !b.pairs.is_empty() {
+        warn(report, "differential pairs are not written yet; define them again in Altium's Differential Pairs Editor");
     }
     // Every object is new: the board's own origins (if it was imported) point at another file.
     let mut nb = b.clone();
@@ -168,7 +172,204 @@ fn board_doc(b: &Board, file: &str, links: &BTreeMap<String, String>, report: &m
         }
     }
     write_board(&nb, &mut doc, file, report);
+    bodies(&nb, models, &mut doc, file, report);
     doc.to_bytes().map_err(|e| e.to_string())
+}
+
+/// ComponentBodies6 and its shape based twin for every footprint body, each distinct STEP model
+/// embedded once in Models. Altium's model CHECKSUM is left 0.
+fn bodies(b: &Board, models: &[cf_model::Model], doc: &mut PcbDoc, file: &str, report: &mut Report) {
+    let u = |v: i64| nm_to_units(v);
+    let mil = |v: i64| build::mil(nm_to_units(v));
+    let mut guids: BTreeMap<cf_model::Id, String> = BTreeMap::new();
+    let mut skipped = 0;
+    for c in &b.components {
+        let Some(ci) = doc.components().iter().position(|r| r.get("SOURCEDESIGNATOR").as_deref() == Some(c.designator.as_str())) else {
+            skipped += c.footprint.bodies.len();
+            continue;
+        };
+        let pl = c.placement.xf();
+        for body in &c.footprint.bodies {
+            let Some((layer, v7)) = super::footprint_layer(doc, file, pl, body.layer) else {
+                skipped += 1;
+                continue;
+            };
+            let model = body.model.and_then(|id| models.iter().find(|m| m.id == id && !m.step.is_empty()));
+            let guid = model.map(|m| {
+                guids
+                    .entry(m.id)
+                    .or_insert_with(|| {
+                        let guid = model_guid(&m.step, m.id.0);
+                        let props = PropRecord::from_pairs(&[
+                            ("EMBED", "TRUE"),
+                            ("MODELSOURCE", "Undefined"),
+                            ("ID", guid.as_str()),
+                            ("ROTX", "0.000"),
+                            ("ROTY", "0.000"),
+                            ("ROTZ", "0.000"),
+                            ("DZ", "0"),
+                            ("CHECKSUM", "0"),
+                            ("NAME", m.name.as_str()),
+                        ]);
+                        build::add_model(doc, props, &m.step);
+                        *report.added.entry("Models".into()).or_default() += 1;
+                        guid
+                    })
+                    .clone()
+            });
+            let param = |k: &str| body.params.iter().find(|p| p.name == k).map(|p| p.value.clone());
+            // A body needs an outline: one with only a model gets a 1 mm square at the model.
+            let at = body.placement.map(|p| p.offset).unwrap_or_default();
+            let outline: Vec<Point> = if body.outline.len() >= 3 {
+                body.outline.clone()
+            } else {
+                [(-1, -1), (1, -1), (1, 1), (-1, 1)].iter().map(|&(x, y)| Point { x: at.x + x * 500_000, y: at.y + y * 500_000 }).collect()
+            };
+            let verts: Vec<OutlineVertex> = outline.iter().map(|&p| pl.apply(p)).map(|p| OutlineVertex { x: u(p.x), y: u(p.y), arc: None }).collect();
+            let mp = body.placement.unwrap_or_default();
+            let at = pl.apply(mp.offset);
+            let angle = norm(if pl.mirror { pl.rotation + 180.0 - mp.angle } else { pl.rotation + mp.angle });
+            let kind = param("MODEL.MODELTYPE").unwrap_or_else(|| (if guid.is_some() { "1" } else { "0" }).into());
+            let f3 = |v: f64| format!("{v:.3}");
+            let mut p: Vec<(String, String)> = vec![];
+            let mut put = |k: &str, v: String| p.push((k.into(), v));
+            put("V7_LAYER", v7);
+            put("NAME", param("NAME").unwrap_or_else(|| " ".into()));
+            put("KIND", "0".into());
+            put("SUBPOLYINDEX", "-1".into());
+            put("UNIONINDEX", "0".into());
+            put("ARCRESOLUTION", "0.5mil".into());
+            put("ISSHAPEBASED", "FALSE".into());
+            put("CAVITYHEIGHT", "0mil".into());
+            put("STANDOFFHEIGHT", mil(body.standoff));
+            put("OVERALLHEIGHT", mil(body.height));
+            put("BODYPROJECTION", (if pl.mirror { "1" } else { "0" }).into());
+            put("ARCRESOLUTION", "0.5mil".into());
+            put("BODYCOLOR3D", param("BODYCOLOR3D").unwrap_or_else(|| "8421504".into()));
+            put("BODYOPACITY3D", param("BODYOPACITY3D").unwrap_or_else(|| "1.000".into()));
+            put("IDENTIFIER", param("IDENTIFIER").unwrap_or_default());
+            put("TEXTURE", String::new());
+            for k in ["TEXTURECENTERX", "TEXTURECENTERY", "TEXTURESIZEX", "TEXTURESIZEY"] {
+                put(k, "0mil".into());
+            }
+            put("TEXTUREROTATION", "0.000".into());
+            put("MODELID", guid.clone().unwrap_or_default());
+            put("MODEL.CHECKSUM", "0".into());
+            put("MODEL.EMBED", (if guid.is_some() { "TRUE" } else { "FALSE" }).into());
+            put("MODEL.NAME", param("MODEL.NAME").or_else(|| model.map(|m| m.name.clone())).unwrap_or_default());
+            put("MODEL.2D.X", build::mil(u(at.x)));
+            put("MODEL.2D.Y", build::mil(u(at.y)));
+            put("MODEL.2D.ROTATION", f3(angle));
+            put("MODEL.3D.ROTX", f3(mp.rotation[0]));
+            put("MODEL.3D.ROTY", f3(mp.rotation[1]));
+            put("MODEL.3D.ROTZ", f3(mp.rotation[2]));
+            put("MODEL.3D.DZ", mil(mp.dz));
+            put("MODEL.SNAPCOUNT", "0".into());
+            put("MODEL.MODELTYPE", kind.clone());
+            match kind.as_str() {
+                "1" => put("MODEL.MODELSOURCE", "Undefined".into()),
+                "2" => {
+                    put("MODEL.CYLINDER.RADIUS", param("MODEL.CYLINDER.RADIUS").unwrap_or_else(|| "0mil".into()));
+                    put("MODEL.CYLINDER.HEIGHT", param("MODEL.CYLINDER.HEIGHT").unwrap_or_else(|| mil(body.height - body.standoff)));
+                }
+                _ => {
+                    put("MODEL.EXTRUDED.MINZ", mil(body.standoff));
+                    put("MODEL.EXTRUDED.MAXZ", mil(body.height));
+                }
+            }
+            for shape in [false, true] {
+                let flag = if shape { "TRUE" } else { "FALSE" };
+                let props: Vec<(String, String)> = p.iter().map(|(k, v)| (k.clone(), if k == "ISSHAPEBASED" { flag.into() } else { v.clone() })).collect();
+                let rec = build::body(layer, ci as u16, &PropRecord::from_pairs(&props), &verts, shape);
+                if shape { doc.shape_bodies_mut() } else { doc.bodies_mut() }.push(rec);
+            }
+            *report.added.entry("ComponentBodies6".into()).or_default() += 1;
+        }
+    }
+    if skipped > 0 {
+        report.warnings.push(format!("{file}: {skipped} 3D bodies have no Altium layer or component and are not written"));
+    }
+}
+
+/// An Altium style GUID for a model, from its STEP data and id.
+fn model_guid(step: &[u8], seed: u64) -> String {
+    let fnv = |basis: u64| step.iter().fold(basis ^ seed, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    let (a, b) = (fnv(0xcbf2_9ce4_8422_2325), fnv(0x6c62_272e_07bb_0142));
+    format!("{{{:08X}-{:04X}-{:04X}-{:04X}-{:012X}}}", a >> 32, (a >> 16) & 0xFFFF, a & 0xFFFF, b >> 48, b & 0xFFFF_FFFF_FFFF)
+}
+
+/// Board cutouts: a multi-layer region marked ISBOARDCUTOUT, written both ways Altium keeps
+/// regions (Regions6 points, ShapeBasedRegions6 arcs).
+fn cutouts(b: &Board, doc: &mut PcbDoc, report: &mut Report) {
+    for c in b.cutouts.iter().filter(|c| c.len() >= 2 || matches!(c.first(), Some(Edge::Arc { .. }))) {
+        let verts = outline(c);
+        for shape in [false, true] {
+            let props = PropRecord::from_pairs(&[
+                ("V7_LAYER", "MULTILAYER"),
+                ("NAME", " "),
+                ("LAYER", "MULTILAYER"),
+                ("KEEPOUT", "FALSE"),
+                ("ISBOARDCUTOUT", "TRUE"),
+                ("KIND", "0"),
+                ("SUBPOLYINDEX", "-1"),
+                ("UNIONINDEX", "0"),
+                ("ARCRESOLUTION", "0.5mil"),
+                ("ISSHAPEBASED", if shape { "TRUE" } else { "FALSE" }),
+                ("CAVITYHEIGHT", "0mil"),
+            ]);
+            let reg = build::region(74, &props, &verts, shape);
+            if shape { doc.shape_regions_mut() } else { doc.regions_mut() }.push(reg);
+        }
+        *report.added.entry("Regions6".into()).or_default() += 1;
+    }
+}
+
+/// Classes6: Altium's superclasses (every net, component, pad...) and the board's net classes.
+fn classes(b: &Board, doc: &mut PcbDoc, file: &str) {
+    let record = |name: &str, kind: u8, superclass: bool, members: &[String]| {
+        let mut p: Vec<(String, String)> = [("SELECTION", "FALSE"), ("LAYER", "TOP"), ("LOCKED", "FALSE"), ("POLYGONOUTLINE", "FALSE"), ("USERROUTED", "TRUE"), ("UNIONINDEX", "0")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        p.push(("NAME".into(), name.into()));
+        p.push(("KIND".into(), kind.to_string()));
+        p.push(("SUPERCLASS".into(), (if superclass { "TRUE" } else { "FALSE" }).into()));
+        p.extend(members.iter().enumerate().map(|(i, m)| (format!("M{i}"), m.clone())));
+        p.push(("SELECTED".into(), "FALSE".into()));
+        p.push(("SCHAUTOGENERATEDCLUSTER".into(), "FALSE".into()));
+        p.push(("UNIQUEID".into(), letters(&format!("{file}/class/{kind}/{name}"), 0)));
+        PropRecord::from_pairs(&p)
+    };
+    let supers = [("All Nets", 0), ("All Components", 1), ("All From-Tos", 2), ("All Pads", 3), ("All Differential Pairs", 6), ("All Polygons", 7)];
+    for (name, kind) in supers {
+        doc.classes_mut().push(record(name, kind, true, &[]));
+    }
+    for c in &b.classes {
+        doc.classes_mut().push(record(&c.name, 0, false, &c.nets));
+    }
+}
+
+/// Rules6: every rule as its own ordered properties after its 2 byte kind. Kinds with no known
+/// Altium number (signal integrity, ours) are left out and named in a warning.
+fn rules(b: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
+    let mut skipped = BTreeSet::new();
+    for (i, r) in b.rules.iter().enumerate() {
+        let Some(code) = r.kind().rules6_code() else {
+            skipped.insert(r.kind().name().to_string());
+            continue;
+        };
+        let mut r = r.clone();
+        if r.unique_id().is_empty() {
+            r.set_unique_id(&letters(&format!("{file}/rule/{i}/{}", r.name()), 0));
+        }
+        let mut raw = code.to_le_bytes().to_vec();
+        raw.extend_from_slice(cf_altium::pcb::Record::raw(&PropRecord::from_pairs(r.props())));
+        doc.rules_mut().push(<RuleRecord as cf_altium::pcb::Record>::from_raw(raw));
+    }
+    if !skipped.is_empty() {
+        let kinds: Vec<String> = skipped.into_iter().collect();
+        report.warnings.push(format!("{file}: rules of kind {} have no Altium rule number and are not written", kinds.join(", ")));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -565,6 +766,7 @@ fn kind_name(k: &Kind) -> &'static str {
         Kind::TextFrame(_) => "text frames",
         Kind::ParameterSet(_) => "parameter sets",
         Kind::CompileMask { .. } => "compile masks",
+        Kind::Blanket(_) => "blankets",
         _ => "objects of other kinds",
     }
 }
@@ -634,4 +836,3 @@ mod tests {
         assert_eq!(back.size, sheet.size);
     }
 }
-        Kind::Blanket(_) => "blankets",
