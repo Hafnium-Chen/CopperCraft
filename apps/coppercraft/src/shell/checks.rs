@@ -39,7 +39,13 @@ pub fn draw_marks(p: &egui::Painter, xf: &view::Xf, marks: &[Point]) {
 impl Shell {
     /// Tools > Design Rule Check: every violation goes to Messages (click one to go there) and
     /// stays marked on the board until the next run.
+    /// The name of the open document of `board`, for a message the board's checks post.
+    fn board_doc(&self, board: usize) -> String {
+        self.docs.iter().find(|d| d.kind == DocKind::Pcb && d.index == board).map(|d| d.name.clone()).unwrap_or_default()
+    }
+
     pub(super) fn run_drc(&mut self, board: usize) {
+        let from = self.messages.len();
         let Some(v) = self.engine("pcb.drc", json!({"board": board})) else { return };
         let mut marks = vec![];
         let mut per_rule: std::collections::BTreeMap<String, usize> = Default::default();
@@ -60,6 +66,7 @@ impl Shell {
             self.messages.note(Sev::Info, Kind::Drc, class, format!("{class}: {n} violation(s)")).source = "Design Rule Check".into();
         }
         self.drc = Some((board, marks));
+        self.messages.set_doc_from(from, &self.board_doc(board));
     }
 
     /// Reports > Design Rule Check: run the check, then write the HTML report to Project Outputs
@@ -92,6 +99,7 @@ impl Shell {
     /// Tools > Check Design for Fabrication: the verdict, then each failing check with its
     /// problems (click one with a location to jump there) and how to fix it.
     pub(super) fn run_check(&mut self, board: usize) {
+        let from = self.messages.len();
         let Some(v) = self.engine("design.check", json!({"board": board})) else { return };
         let checks: Vec<&serde_json::Value> = v["checks"].as_array().into_iter().flatten().collect();
         let failing: Vec<&&serde_json::Value> = checks.iter().filter(|c| c["ok"] != true).collect();
@@ -118,10 +126,12 @@ impl Shell {
                 self.messages.note(Sev::Info, Kind::Drc, &name, format!("and {} more", details.len() - 10)).source = "Check Design for Fabrication".into();
             }
         }
+        self.messages.set_doc_from(from, &self.board_doc(board));
     }
 
     /// Tools > ERC: every schematic violation goes to Messages, errors first.
     pub(super) fn run_erc(&mut self) {
+        let from = self.messages.len();
         let Some(v) = self.engine("sch.erc", json!({})) else { return };
         let mut list: Vec<&serde_json::Value> = v["violations"].as_array().into_iter().flatten().collect();
         list.sort_by_key(|x| x["severity"] != "error");
@@ -136,11 +146,13 @@ impl Shell {
         if list.is_empty() {
             self.messages.note(Sev::Info, Kind::Erc, "", "No electrical rule violations".into()).source = "Electrical Rules Check".into();
         }
+        self.messages.set_doc_from(from, "");
     }
 
     /// File > Fabrication Outputs: the default job (Gerbers, drill, job file, BOM, pick and place)
     /// into the output folder (Preferences > Outputs) of the saved project, or a folder you pick if it is not saved.
     pub(super) fn fab_outputs(&mut self, board: usize) {
+        let from = self.messages.len();
         let dir = match &self.session.path {
             // The project is a folder, or a .ccprj inside one: outputs go in that folder.
             Some(p) => super::prefs::output_dir(p),
@@ -159,6 +171,7 @@ impl Shell {
         for w in v["warnings"].as_array().into_iter().flatten() {
             self.messages.note(Sev::Warning, Kind::Output, "", w.as_str().unwrap_or("").to_string()).source = "Fabrication Outputs".into();
         }
+        self.messages.set_doc_from(from, &self.board_doc(board));
     }
 
     /// Show board `board` centred on `at`, zoomed in enough to see the spot.

@@ -112,12 +112,20 @@ impl Msgs {
 
     /// A message of `sev` and `kind` from the running command.
     pub fn note(&mut self, sev: Sev, kind: Kind, rule: &str, text: String) -> &mut Msg {
+        let text = if rule.is_empty() { text } else { drop_rule_prefix(text) };
         self.add(Msg { no: 0, sev, kind, rule: rule.into(), doc: String::new(), source: String::new(), text, detail: String::new(), secs: 0, at: None });
         self.items.last_mut().unwrap()
     }
 
     pub fn clear(&mut self) {
         self.items.clear();
+    }
+
+    /// Set the document of every message from index `from` on (a check names its own document).
+    pub fn set_doc_from(&mut self, from: usize, doc: &str) {
+        for m in self.items.iter_mut().skip(from) {
+            m.doc = doc.to_string();
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -171,8 +179,9 @@ fn in_chip(m: &Msg, chip: usize) -> bool {
         0 => m.sev == Sev::Error,
         1 => m.sev == Sev::Warning,
         2 => m.sev == Sev::Info,
-        3 => m.kind == Kind::Drc,
-        4 => m.kind == Kind::Erc,
+        // Only the violations count; the summary rows that say what ran are Info.
+        3 => m.kind == Kind::Drc && m.sev != Sev::Info,
+        4 => m.kind == Kind::Erc && m.sev != Sev::Info,
         _ => m.kind == Kind::Output,
     }
 }
@@ -286,7 +295,7 @@ impl Shell {
         if !wide {
             // A narrow panel keeps Class and Message; Document and Source are in the tooltip.
             (widths[1], widths[2], widths[4], widths[5]) = (0.0, 0.0, 0.0, 0.0);
-            widths[0] = widths[0].max(140.0).min(total * 0.45);
+            widths[0] = 24.0;
         }
         let fixed: f32 = (0..6).filter(|&i| i != 3).map(|i| widths[i]).sum();
         widths[3] = (total - fixed).max(120.0);
@@ -431,6 +440,13 @@ impl Shell {
 }
 
 /// The rule class a DRC violation kind belongs to: "clearance" is a Clearance Constraint.
+/// "NetAntennae (NetAntennae) R1.1 ..." becomes "R1.1 ...": the Class column already names the rule.
+pub fn drop_rule_prefix(text: String) -> String {
+    let Some((a, rest)) = text.split_once(" (") else { return text };
+    let Some((b, tail)) = rest.split_once(")").map(|(b, t)| (b, t.trim_start_matches([':', ' ']))) else { return text };
+    if a == b && !a.contains(' ') { tail.to_string() } else { text }
+}
+
 pub fn rule_class(kind: &str) -> String {
     match kind {
         "unrouted" => "Un-Routed Net Constraint".into(),
@@ -499,6 +515,25 @@ mod tests {
         assert_eq!(m.items.iter().map(|m| m.no).collect::<Vec<_>>(), [2, 3, 5]);
         m.clear();
         assert_eq!(m.len(), 0);
+    }
+
+    #[test]
+    fn the_rule_prefix_is_dropped_when_the_class_shows_it() {
+        assert_eq!(drop_rule_prefix("NetAntennae (NetAntennae) R1.1 floats".into()), "R1.1 floats");
+        assert_eq!(drop_rule_prefix("NetAntennae (NetAntennae): item 36 ends".into()), "item 36 ends");
+        assert_eq!(drop_rule_prefix("Track (net A) too close".into()), "Track (net A) too close");
+    }
+
+    #[test]
+    fn check_chips_count_violations_not_summary_rows() {
+        let mut m = msgs();
+        m.note(Sev::Info, Kind::Drc, "", "DRC finished: 1 violation(s)".into());
+        m.note(Sev::Info, Kind::Erc, "", "No electrical rule violations".into());
+        assert_eq!(m.items.iter().filter(|x| in_chip(x, 3)).count(), 1);
+        assert_eq!(m.items.iter().filter(|x| in_chip(x, 4)).count(), 1);
+        m.set_doc_from(3, "B.ccpcb");
+        assert_eq!(m.items[2].doc, "A.ccpcb");
+        assert!(m.items[3..].iter().all(|x| x.doc == "B.ccpcb"));
     }
 
     #[test]

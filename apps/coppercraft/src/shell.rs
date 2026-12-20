@@ -416,6 +416,7 @@ impl Shell {
     /// logged until the engine (day 8) owns them.
     pub fn dispatch(&mut self, command: &str) {
         self.messages.source = self.label_of(command).unwrap_or_else(|| keys::humanize(command));
+        self.messages.doc = self.docs.get(self.active).map(|d| d.name.clone()).unwrap_or_default();
         if command.starts_with("view.panel.") {
             return self.dock_toggle(command);
         }
