@@ -811,6 +811,7 @@ impl Shell {
             });
         });
         ui.separator();
+        self.soon_fields(ui, &shown, true);
         match shown.as_str() {
             "view.panel.projects" => self.projects(ui),
             "view.panel.properties" => self.properties(ui),
@@ -821,7 +822,7 @@ impl Shell {
                 self.panel_body(ui, other, &label);
             }
         }
-        self.soon_fields(ui, &shown);
+        self.soon_fields(ui, &shown, false);
         if let Some(c) = close {
             self.dispatch(&c);
         }

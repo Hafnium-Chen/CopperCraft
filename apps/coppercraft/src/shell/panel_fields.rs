@@ -75,6 +75,16 @@ pub fn draw(ui: &mut egui::Ui, kind: &str) {
     }
 }
 
+/// The soon fields of a list-style panel in one header, closed by default, so they never crowd the panel.
+pub fn draw_collapsed(ui: &mut egui::Ui, kind: &str) {
+    let Some(k) = kinds().iter().find(|k| k.name == kind) else { return };
+    let n = k.sections.iter().flat_map(|s| &s.1).filter(|f| !f.1).count();
+    if n == 0 {
+        return;
+    }
+    egui::CollapsingHeader::new(egui::RichText::new(format!("Coming soon ({n})")).color(solidcraft_theme::Tokens::get().form_dim)).id_salt(("soon", kind)).default_open(false).show(ui, |ui| draw(ui, kind));
+}
+
 impl Shell {
     /// The Properties kind for what is selected: one object, else the document or board.
     pub(super) fn properties_kind(&self) -> Option<&'static str> {
@@ -111,7 +121,7 @@ impl Shell {
     }
 
     /// Soon fields under a docked panel, by its command id.
-    pub(super) fn soon_fields(&self, ui: &mut egui::Ui, panel: &str) {
+    pub(super) fn soon_fields(&self, ui: &mut egui::Ui, panel: &str, top: bool) {
         let kind = match panel {
             "view.panel.properties" if self.tool == super::tools::Tool::Select && self.st.tool.is_none() => self.properties_kind(),
             "view.panel.projects" => Some("panel.projects"),
@@ -123,8 +133,14 @@ impl Shell {
             "view.panel.layer_stack_manager" => Some("panel.layer_stack_manager"),
             _ => None,
         };
-        if let Some(k) = kind {
-            draw(ui, k);
+        match kind {
+            Some(k) if k.starts_with("panel.") => {
+                if top {
+                    draw_collapsed(ui, k);
+                }
+            }
+            Some(k) if !top => draw(ui, k),
+            _ => {}
         }
     }
 }

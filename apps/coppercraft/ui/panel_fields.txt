@@ -286,7 +286,7 @@
 # Properties
 + Designator
 + Layer
-- Net
++ Net
 - Electrical Type
 - Jumper ID
 - Plated
@@ -395,7 +395,7 @@
 
 [panel.messages]
 # Toolbar
-- Clear All
++ Clear All
 - Filter By Source
 - Filter By Class
 - Filter By Document
@@ -417,13 +417,13 @@
 - Display Options
 # Sections
 - Document Structure
-- Nets and Pins
-- Components and Pins
++ Nets and Pins
++ Components and Pins
 - Hierarchy Context
 
 [panel.components]
 # Search
-- Search Bar
++ Search Bar
 - Filter By Category
 - Filter By Parameter
 - Libraries Selector
