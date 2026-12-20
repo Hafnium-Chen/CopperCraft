@@ -14,19 +14,19 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 /// Copied objects. `at` is the middle of the copy: paste puts that point where you ask.
-#[derive(Serialize, Deserialize)]
-struct Clip {
-    kind: String,
-    at: Point,
+#[derive(Serialize, Deserialize, Clone)]
+pub(super) struct Clip {
+    pub kind: String,
+    pub at: Point,
     #[serde(default)]
-    sheet_items: Vec<sch::Item>,
+    pub sheet_items: Vec<sch::Item>,
     #[serde(default)]
-    board_items: Vec<pcb::Item>,
+    pub board_items: Vec<pcb::Item>,
     #[serde(default)]
-    components: Vec<pcb::Component>,
+    pub components: Vec<pcb::Component>,
 }
 
-fn collect(s: &Session, items: &[Sel]) -> Result<Clip> {
+pub(super) fn collect(s: &Session, items: &[Sel]) -> Result<Clip> {
     let mut clip = Clip { kind: String::new(), at: Point::ZERO, sheet_items: vec![], board_items: vec![], components: vec![] };
     let mut bounds = Rect::EMPTY;
     for &sel in items {
@@ -68,7 +68,7 @@ fn unannotated(d: &str) -> String {
     format!("{}?", d.trim_end_matches('?').trim_end_matches(|c: char| c.is_ascii_digit()))
 }
 
-fn insert(s: &mut Session, clip: Clip, delta: Point, target: usize) -> Result<Vec<Sel>> {
+pub(super) fn insert(s: &mut Session, clip: Clip, delta: Point, target: usize) -> Result<Vec<Sel>> {
     let mut out = vec![];
     match clip.kind.as_str() {
         "sheet" => {
@@ -103,7 +103,7 @@ fn insert(s: &mut Session, clip: Clip, delta: Point, target: usize) -> Result<Ve
     }
     for &sel in &out {
         match transform(s, sel, &|p| p + delta, 0.0) {
-            // Drawing shapes cannot move yet; they paste in place.
+            // Fills cannot rotate yet; a move never rotates, so this is only a guard.
             Ok(()) | Err(Error::Soon(_)) => {}
             Err(e) => return Err(e),
         }

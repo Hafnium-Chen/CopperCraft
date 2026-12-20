@@ -57,6 +57,8 @@ fn pins(p: &Project) -> BTreeMap<(String, String), PinInfo> {
 
 /// Electrical rules check of the schematic.
 pub fn erc(p: &Project) -> Vec<ErcViolation> {
+    // Objects inside a compile mask are not checked.
+    let p = &*cf_connect::compiled(p);
     let mut out = vec![];
     let netlist = cf_connect::netlist(p);
     let pins = pins(p);

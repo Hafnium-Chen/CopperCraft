@@ -144,8 +144,14 @@ pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
             }
             sch::Kind::HarnessConnector(c) => harness_connector(p, xf, c),
             sch::Kind::Text(t) => text(p, xf, t.at, &t.text, t.size.max(1_270_000), anchor(t.justify), t.angle, rgb(DESIGNATOR)),
-            sch::Kind::Shape(s) => shape(p, xf, s, &|q| q, 0.0, ""),
+            sch::Kind::Shape(s) => sheet_shape(p, xf, s),
             sch::Kind::Component(c) => component(p, xf, c),
+            sch::Kind::TextFrame(f) => text_frame(p, xf, f),
+            sch::Kind::ParameterSet(ps) => parameter_set(p, xf, ps),
+            sch::Kind::CompileMask { a, b } => {
+                let r = egui::Rect::from_two_pos(xf.p(*a), xf.p(*b));
+                p.rect(r, 0.0, Color32::from_rgba_unmultiplied(0xB0, 0xB0, 0xB0, 60), Stroke::new(1.0, rgb(0x808080)), egui::StrokeKind::Middle);
+            }
         }
     }
     for q in sch::junction_points(sheet) {
@@ -173,10 +179,88 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> cf_model::geom::Rect {
             sch::Kind::Port(p) => r.add(p.at),
             sch::Kind::SheetSymbol(s) => r.add(s.at),
             sch::Kind::Text(t) => r.add(t.at),
+            sch::Kind::Shape(s) => r = r.union(s.bbox()),
+            sch::Kind::TextFrame(sch::TextFrame { a, b, .. }) | sch::Kind::CompileMask { a, b } => r = r.union(cf_model::geom::Rect::new(*a, *b)),
+            sch::Kind::ParameterSet(p) => r.add(p.at),
             _ => {}
         }
     }
     r
+}
+
+const DRAWING: u32 = 0x0000FF;
+const DRAWING_FILL: u32 = 0xE8F0FF;
+const DIRECTIVE: u32 = 0xC00000;
+
+/// A drawing shape placed on a sheet: blue outline, pale fill only when `filled` (a symbol's
+/// shapes use the body colours instead, see [`shape`]).
+fn sheet_shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape) {
+    let line = |w: Coord| xf.stroke(w, 1.0, rgb(DRAWING));
+    let ring = |pts: Vec<Point>, w: Coord, filled: bool| {
+        let pts: Vec<Pos2> = pts.into_iter().map(|q| xf.p(q)).collect();
+        if filled {
+            p.add(Shape::convex_polygon(pts.clone(), rgb(DRAWING_FILL), Stroke::NONE));
+        }
+        p.add(Shape::closed_line(pts, line(w)));
+    };
+    match s {
+        sch::Shape::Line { a, b, width } => drop(p.line_segment([xf.p(*a), xf.p(*b)], line(*width))),
+        sch::Shape::Polyline { points, width } => drop(p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), line(*width)))),
+        sch::Shape::Bezier { points, width } => drop(p.add(Shape::line(sch::bezier(points).into_iter().map(|q| xf.p(q)).collect(), line(*width)))),
+        sch::Shape::Arc { arc, width } => drop(p.add(Shape::line(arc.flatten(25_400).into_iter().map(|q| xf.p(q)).collect(), line(*width)))),
+        sch::Shape::Polygon { points, width, filled } => ring(points.clone(), *width, *filled),
+        sch::Shape::Rect { a, b, width, filled } => ring(vec![*a, cf_model::geom::pt(b.x, a.y), *b, cf_model::geom::pt(a.x, b.y)], *width, *filled),
+        sch::Shape::RoundRect { a, b, radius, width, filled } => ring(sch::round_rect(*a, *b, *radius), *width, *filled),
+        sch::Shape::Ellipse { centre, radius, width, filled } => ring((0..48).map(|i| {
+            let t = f64::from(i) / 48.0 * std::f64::consts::TAU;
+            *centre + cf_model::geom::pt((radius.x as f64 * t.cos()) as Coord, (radius.y as f64 * t.sin()) as Coord)
+        }).collect(), *width, *filled),
+        sch::Shape::Text(_) => shape(p, xf, s, &|q| q, 0.0, ""),
+    }
+}
+
+/// A text frame (word-wrapped text in a box) or a note (yellow paper, folded corner, author).
+fn text_frame(p: &egui::Painter, xf: &Xf, f: &sch::TextFrame) {
+    use cf_model::geom::pt;
+    let (lo, hi) = (pt(f.a.x.min(f.b.x), f.a.y.min(f.b.y)), pt(f.a.x.max(f.b.x), f.a.y.max(f.b.y)));
+    let fold = (hi.x - lo.x).min(hi.y - lo.y).min(2_540_000) / 2;
+    let ring: Vec<Pos2> = if f.note { vec![lo, pt(hi.x - fold, lo.y), pt(hi.x, lo.y + fold), hi, pt(lo.x, hi.y)] } else { vec![lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)] }.into_iter().map(|q| xf.p(q)).collect();
+    let (paper, ink) = if f.note { (rgb(0xFFF5A8), rgb(0x8A7A00)) } else { (rgb(DRAWING_FILL), rgb(DRAWING)) };
+    if f.note || f.fill {
+        p.add(Shape::convex_polygon(ring.clone(), paper, Stroke::NONE));
+    }
+    if f.note || f.border {
+        p.add(Shape::closed_line(ring, Stroke::new(1.0, ink)));
+    }
+    if f.note {
+        p.add(Shape::line([pt(hi.x - fold, lo.y), pt(hi.x - fold, lo.y + fold), pt(hi.x, lo.y + fold)].map(|q| xf.p(q)).to_vec(), Stroke::new(1.0, ink)));
+    }
+    let pad = f.size / 3;
+    let mut y = hi.y - pad;
+    for line in sch::wrap_text(&f.text, f.size, hi.x - lo.x - 2 * pad) {
+        if y - f.size < lo.y {
+            break;
+        }
+        text(p, xf, pt(lo.x + pad, y), &line, f.size, Align2::LEFT_TOP, 0.0, rgb(DESIGNATOR));
+        y -= f.size * 3 / 2;
+    }
+    if f.note && !f.author.is_empty() {
+        text(p, xf, pt(lo.x + pad, lo.y + pad), &f.author, f.size * 3 / 4, Align2::LEFT_BOTTOM, 0.0, ink);
+    }
+}
+
+/// A parameter set: a stem up from the wire, a small diamond flag, its name and parameters.
+fn parameter_set(p: &egui::Painter, xf: &Xf, ps: &sch::ParameterSet) {
+    use cf_model::geom::pt;
+    let tip = Point::polar(ps.at, 2_540_000, ps.angle + 90.0);
+    p.line_segment([xf.p(ps.at), xf.p(tip)], Stroke::new(1.0, rgb(DIRECTIVE)));
+    let d = 762_000;
+    p.add(Shape::convex_polygon([tip, tip + pt(d, d), tip + pt(0, 2 * d), tip - pt(d, -d)].map(|q| xf.p(q)).to_vec(), rgb(DIRECTIVE), Stroke::NONE));
+    let mut at = tip + pt(2 * d, 2 * d);
+    for line in std::iter::once(ps.name.clone()).filter(|n| !n.is_empty()).chain(ps.params.iter().map(|q| format!("{}={}", q.name, q.value))) {
+        text(p, xf, at, &line, 2_032_000, Align2::LEFT_TOP, 0.0, rgb(DIRECTIVE));
+        at = at - pt(0, 3_048_000);
+    }
 }
 
 /// A harness connector: a pale box with the type above it, each entry as a small flag on the
@@ -912,7 +996,12 @@ pub fn sheet_item_box(item: &sch::Item) -> cf_model::geom::Rect {
         sch::Kind::Port(p) => cf_model::geom::Rect::new(p.at - cf_model::geom::pt(0, p.height / 2), p.at + cf_model::geom::pt(p.width, p.height / 2)),
         sch::Kind::SheetSymbol(s) => cf_model::geom::Rect::new(s.at, s.at + cf_model::geom::pt(s.size.x, -s.size.y)),
         sch::Kind::Text(t) => at(t.at, 1_270_000),
-        sch::Kind::Shape(_) => cf_model::geom::Rect::EMPTY,
+        sch::Kind::Shape(s) => s.bbox(),
+        sch::Kind::TextFrame(sch::TextFrame { a, b, .. }) | sch::Kind::CompileMask { a, b } => cf_model::geom::Rect::new(*a, *b),
+        sch::Kind::ParameterSet(p) => {
+            let tip = Point::polar(p.at, 2_540_000, p.angle + 90.0);
+            cf_model::geom::Rect::new(p.at, tip).inflate(1_016_000)
+        }
     }
 }
 
@@ -925,7 +1014,13 @@ pub fn pick_sheet(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<u64> {
     };
     let hit = |i: &sch::Item| match &i.kind {
         sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points.windows(2).any(|w| seg_dist(q, w[0], w[1]) <= tol as f64),
-        sch::Kind::Shape(_) => false,
+        // Lines are picked on the line; closed shapes and masks on their edge, or inside when filled.
+        sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => seg_dist(q, *a, *b) <= tol as f64,
+        sch::Kind::Shape(sch::Shape::Polyline { points, .. } | sch::Shape::Bezier { points, .. }) => points.windows(2).any(|w| seg_dist(q, w[0], w[1]) <= tol as f64),
+        sch::Kind::Shape(sch::Shape::Polygon { filled: false, .. } | sch::Shape::Rect { filled: false, .. } | sch::Shape::RoundRect { filled: false, .. } | sch::Shape::Ellipse { filled: false, .. } | sch::Shape::Arc { .. }) | sch::Kind::CompileMask { .. } => {
+            let r = sheet_item_box(i);
+            r.inflate(tol).contains(q) && !r.inflate(-tol).contains(q)
+        }
         _ => sheet_item_box(i).inflate(tol).contains(q),
     };
     sheet.items.iter().rev().filter(|i| hit(i)).min_by_key(|i| rank(&i.kind)).map(|i| i.id.0)

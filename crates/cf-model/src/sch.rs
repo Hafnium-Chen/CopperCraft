@@ -52,6 +52,160 @@ pub enum Kind {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         name: String,
     },
+    /// A box of word-wrapped text (Altium's Text Frame); a note is a yellow one with a folded corner.
+    TextFrame(TextFrame),
+    /// Altium's Parameter Set directive: parameters for the net of the wire it touches at `at`.
+    /// A `ClassName` parameter puts that net in the PCB net class of that name.
+    ParameterSet(ParameterSet),
+    /// Altium's Compile Mask: objects wholly inside the box are left out of the netlist and ERC.
+    CompileMask { a: Point, b: Point },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextFrame {
+    pub a: Point,
+    pub b: Point,
+    pub text: String,
+    pub size: i64,
+    #[serde(default)]
+    pub border: bool,
+    #[serde(default)]
+    pub fill: bool,
+    /// Drawn as a note: yellow paper, folded corner, `author` at the bottom.
+    #[serde(default)]
+    pub note: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParameterSet {
+    /// The tip that touches a wire.
+    pub at: Point,
+    pub angle: f64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    pub params: Vec<Param>,
+}
+
+impl Shape {
+    /// The box the shape covers (a text's anchor point only).
+    pub fn bbox(&self) -> cf_geom::Rect {
+        match self {
+            Shape::Line { a, b, .. } | Shape::Rect { a, b, .. } | Shape::RoundRect { a, b, .. } => cf_geom::Rect::new(*a, *b),
+            Shape::Polyline { points, .. } | Shape::Polygon { points, .. } | Shape::Bezier { points, .. } => points.iter().copied().collect(),
+            Shape::Arc { arc, .. } => arc.bbox(),
+            Shape::Ellipse { centre, radius, .. } => cf_geom::Rect::new(*centre - *radius, *centre + *radius),
+            Shape::Text(t) => cf_geom::Rect::new(t.at, t.at),
+        }
+    }
+
+    /// Move every point through `f` and turn angled parts by `turn` degrees (a quarter turn swaps
+    /// an ellipse's radii).
+    pub fn map(&mut self, f: &dyn Fn(Point) -> Point, turn: f64) {
+        match self {
+            Shape::Line { a, b, .. } | Shape::Rect { a, b, .. } | Shape::RoundRect { a, b, .. } => (*a, *b) = (f(*a), f(*b)),
+            Shape::Polyline { points, .. } | Shape::Polygon { points, .. } | Shape::Bezier { points, .. } => points.iter_mut().for_each(|p| *p = f(*p)),
+            Shape::Arc { arc, .. } => {
+                arc.centre = f(arc.centre);
+                arc.start = (arc.start + turn).rem_euclid(360.0);
+            }
+            Shape::Ellipse { centre, radius, .. } => {
+                *centre = f(*centre);
+                if (turn.rem_euclid(180.0) - 90.0).abs() < 1e-9 {
+                    *radius = cf_geom::pt(radius.y, radius.x);
+                }
+            }
+            Shape::Text(t) => (t.at, t.angle) = (f(t.at), (t.angle + turn).rem_euclid(360.0)),
+        }
+    }
+}
+
+/// The outline of a rounded rectangle between corners `a` and `b`, corner radii `r`.
+pub fn round_rect(a: Point, b: Point, r: Point) -> Vec<Point> {
+    let (lo, hi) = (cf_geom::pt(a.x.min(b.x), a.y.min(b.y)), cf_geom::pt(a.x.max(b.x), a.y.max(b.y)));
+    let (rx, ry) = (r.x.clamp(0, (hi.x - lo.x) / 2), r.y.clamp(0, (hi.y - lo.y) / 2));
+    let mut out = vec![];
+    for (c, start) in [(cf_geom::pt(hi.x - rx, hi.y - ry), 0.0), (cf_geom::pt(lo.x + rx, hi.y - ry), 90.0), (cf_geom::pt(lo.x + rx, lo.y + ry), 180.0), (cf_geom::pt(hi.x - rx, lo.y + ry), 270.0)] {
+        for i in 0..=8 {
+            let t = (start + f64::from(i) * 90.0 / 8.0_f64).to_radians();
+            out.push(c + cf_geom::pt((rx as f64 * t.cos()).round() as i64, (ry as f64 * t.sin()).round() as i64));
+        }
+    }
+    out
+}
+
+/// A Bezier drawn as a polyline: points come as start, two controls, end, two controls, end...
+/// Anything else is drawn through its points.
+pub fn bezier(points: &[Point]) -> Vec<Point> {
+    if points.len() < 4 || !(points.len() - 1).is_multiple_of(3) {
+        return points.to_vec();
+    }
+    let mut out = vec![points[0]];
+    for seg in points.windows(4).step_by(3) {
+        let [p0, p1, p2, p3] = [seg[0], seg[1], seg[2], seg[3]].map(|p| (p.x as f64, p.y as f64));
+        for i in 1..=16 {
+            let t = f64::from(i) / 16.0;
+            let u = 1.0 - t;
+            let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+            let x = w[0] * p0.0 + w[1] * p1.0 + w[2] * p2.0 + w[3] * p3.0;
+            let y = w[0] * p0.1 + w[1] * p1.1 + w[2] * p2.1 + w[3] * p3.1;
+            out.push(cf_geom::pt(x.round() as i64, y.round() as i64));
+        }
+    }
+    out
+}
+
+/// The lines a text frame shows: its text word-wrapped to `width` for text `size` high
+/// (an average letter is 0.6 of the height wide). Blank lines stay.
+pub fn wrap_text(text: &str, size: i64, width: i64) -> Vec<String> {
+    let per = ((width as f64) / (size.max(1) as f64 * 0.6)).floor().max(1.0) as usize;
+    let mut out = vec![];
+    for para in text.split('\n') {
+        let mut line = String::new();
+        for word in para.split_whitespace() {
+            if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > per {
+                out.push(std::mem::take(&mut line));
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+        out.push(line);
+    }
+    out
+}
+
+/// The ids of the items wholly inside a compile mask on `sheet`, which the netlist and ERC skip.
+pub fn masked(sheet: &Sheet) -> std::collections::HashSet<Id> {
+    let masks: Vec<cf_geom::Rect> = sheet.items.iter().filter_map(|i| if let Kind::CompileMask { a, b } = i.kind { Some(cf_geom::Rect::new(a, b)) } else { None }).collect();
+    if masks.is_empty() {
+        return Default::default();
+    }
+    let inside = |pts: &[Point]| !pts.is_empty() && masks.iter().any(|m| pts.iter().all(|&p| m.contains(p)));
+    sheet
+        .items
+        .iter()
+        .filter(|i| match &i.kind {
+            Kind::Component(c) => {
+                let mut pts: Vec<Point> = c.symbol.pins.iter().map(|p| c.placement.apply(p.hot())).collect();
+                pts.push(c.placement.at);
+                inside(&pts)
+            }
+            Kind::Wire { points } | Kind::Bus { points } | Kind::SignalHarness { points, .. } => inside(points),
+            Kind::BusEntry { a, b } => inside(&[*a, *b]),
+            Kind::Junction { at } | Kind::NoErc { at } => inside(&[*at]),
+            Kind::NetLabel(l) => inside(&[l.at]),
+            Kind::PowerPort(p) => inside(&[p.at]),
+            Kind::Port(p) => inside(&[p.at]),
+            Kind::ParameterSet(p) => inside(&[p.at]),
+            Kind::SheetSymbol(x) => inside(&[x.at, cf_geom::pt(x.at.x + x.size.x, x.at.y - x.size.y)]),
+            Kind::HarnessConnector(x) => inside(&[x.at, cf_geom::pt(x.at.x + x.size.x, x.at.y - x.size.y)]),
+            Kind::Text(_) | Kind::Shape(_) | Kind::TextFrame(_) | Kind::CompileMask { .. } => false,
+        })
+        .map(|i| i.id)
+        .collect()
 }
 
 /// A box that ends a signal harness and fans it out into named entries (Altium's Harness Connector).

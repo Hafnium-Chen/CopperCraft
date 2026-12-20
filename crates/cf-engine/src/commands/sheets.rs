@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_SHEET_SET, &SCH_PORT, &SCH_SHEET_SYMBOL, &SCH_SHEET_FROM_SYMBOL, &SCH_SYMBOL_FROM_SHEET, &SCH_SHEET_ENTRY, &SCH_BUS, &SCH_BUS_ENTRY, &SCH_TEXT, &SCH_DIRECTIVE, &SCH_SET_PROPERTY, &SCH_NET_SCOPE]
+    vec![&SCH_SHEET_SET, &SCH_PORT, &SCH_SHEET_SYMBOL, &SCH_SHEET_FROM_SYMBOL, &SCH_SYMBOL_FROM_SHEET, &SCH_SHEET_ENTRY, &SCH_BUS, &SCH_BUS_ENTRY, &SCH_TEXT, &SCH_SET_PROPERTY, &SCH_NET_SCOPE]
 }
 
 // ---- sheet size and title block
@@ -286,15 +286,6 @@ cmd!(SCH_TEXT, "sch.place.text", "Text", "Place a text string.", edits: true,
         push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: a.text, size: a.size.map_or(mil(100.0), |l| l.0), angle: a.angle, justify: sch::Justify::BottomLeft }))
     });
 
-cmd!(SCH_DIRECTIVE, "sch.place.directive", "Parameter Set", "Place a directive `name`=`value` (a net class, a differential pair, a rule hint) at `at`. The model has no dedicated directive object yet: it is stored as a text item `#name=value`, which nothing reads back, so it is documentation for now.", edits: true,
-    example: json!({"sheet": 0, "at": ["1000mil", "1000mil"], "name": "NetClass", "value": "Power"}),
-    run: |s, v| {
-        #[derive(Deserialize)]
-        struct A { sheet: usize, at: P, name: String, value: String }
-        let a: A = params("sch.place.directive", v)?;
-        push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: format!("#{}={}", a.name, a.value), size: mil(60.0), angle: 0.0, justify: sch::Justify::BottomLeft }))
-    });
-
 fn val<T: serde::de::DeserializeOwned>(name: &str, v: &Value) -> Result<T> {
     serde_json::from_value(v.clone()).map_err(|e| Error::Refused(format!("`{name}`: {e}")))
 }
@@ -392,7 +383,37 @@ cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property 
                     _ => set_param(&mut c.params, &canonical(&a.name), text),
                 }
             }
-            sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::BusEntry { .. } | sch::Kind::Shape(_) => return Err(Error::Refused("wires, buses and shapes have no properties to set; move or redraw them".into())),
+            sch::Kind::TextFrame(f) => match key.as_str() {
+                "text" => f.text = val("text", val_)?,
+                "size" => f.size = val::<Len>("size", val_)?.0,
+                "border" => f.border = val("border", val_)?,
+                "fill" => f.fill = val("fill", val_)?,
+                "note" => f.note = val("note", val_)?,
+                "author" => f.author = val("author", val_)?,
+                _ => return Err(unknown("text frame", "text, size, border, fill, note, author")),
+            },
+            sch::Kind::ParameterSet(p) => match key.as_str() {
+                "name" => p.name = val("name", val_)?,
+                "angle" => p.angle = val("angle", val_)?,
+                "at" => p.at = at_of(val_)?,
+                // Any other name is one of its parameters; an empty value removes it.
+                _ => {
+                    let text: String = match val_ {
+                        Value::String(t) => t.clone(),
+                        other => other.to_string(),
+                    };
+                    p.params.retain(|q| !q.name.eq_ignore_ascii_case(&a.name));
+                    if !text.is_empty() {
+                        p.params.push(cf_model::Param { name: a.name.clone(), value: text });
+                    }
+                }
+            },
+            sch::Kind::Shape(sh) => match (key.as_str(), sh) {
+                ("width", sch::Shape::Line { width, .. } | sch::Shape::Polyline { width, .. } | sch::Shape::Polygon { width, .. } | sch::Shape::Rect { width, .. } | sch::Shape::RoundRect { width, .. } | sch::Shape::Arc { width, .. } | sch::Shape::Ellipse { width, .. } | sch::Shape::Bezier { width, .. }) => *width = val::<Len>("width", val_)?.0,
+                ("filled", sch::Shape::Polygon { filled, .. } | sch::Shape::Rect { filled, .. } | sch::Shape::RoundRect { filled, .. } | sch::Shape::Ellipse { filled, .. }) => *filled = val("filled", val_)?,
+                _ => return Err(unknown("drawing shape", "width, and filled for closed shapes; move or redraw it for the rest")),
+            },
+            sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::BusEntry { .. } | sch::Kind::CompileMask { .. } => return Err(Error::Refused("wires, buses and compile masks have no properties to set; move or redraw them".into())),
         }
         item.origin = None;
         Ok(json!({}))
@@ -503,7 +524,7 @@ mod tests {
         assert!(e.contains("colour") && e.contains("text, angle, at"), "{e}");
         let text = s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "hi"})).unwrap()["id"].as_u64().unwrap();
         s.run("sch.set_property", json!({"sheet": 0, "id": text, "name": "text", "value": "bye"})).unwrap();
-        s.run("sch.place.directive", json!({"sheet": 0, "at": [0, 0], "name": "NetClass", "value": "Power"})).unwrap();
+        s.run("sch.place.directives.parameter_set", json!({"sheet": 0, "at": [0, 0], "params": {"ClassName": "Power"}})).unwrap();
         // The new bus placements exist and a sheet entry can be added to a symbol.
         s.run("sch.place.bus", json!({"sheet": 0, "points": [[0, 0], ["100mil", 0]]})).unwrap();
         s.run("sch.place.bus_entry", json!({"sheet": 0, "at": [0, 0], "dir": "up_right"})).unwrap();

@@ -356,7 +356,11 @@ pub fn outline_points(b: &pcb::Board) -> Vec<Point> {
 
 /// The board's cutouts as point rings.
 pub fn cutout_points(b: &pcb::Board) -> Vec<Vec<Point>> {
-    b.cutouts.iter().map(|c| chain_points(c)).filter(|r| r.len() > 2).collect()
+    let regions = b.items.iter().filter_map(|i| match &i.kind {
+        pcb::Kind::Region { polygon, kind: pcb::RegionKind::BoardCutout, .. } => Some(polygon.outline.clone()),
+        _ => None,
+    });
+    b.cutouts.iter().map(|c| chain_points(c)).chain(regions).filter(|r| r.len() > 2).collect()
 }
 
 /// A pad's outline in board space.
@@ -516,6 +520,13 @@ const HARNESS: u32 = 0x00776B;
 const HARNESS_FILL: u32 = 0xD9F2EE;
 const BODY_FILL: u32 = 0xFFFFB0;
 const BODY_LINE: u32 = 0x800000;
+const DRAWING: u32 = 0x0000FF;
+const DRAWING_FILL: u32 = 0xE8F0FF;
+const NOTE_FILL: u32 = 0xFFF5A8;
+const NOTE_LINE: u32 = 0x8A7A00;
+const DIRECTIVE: u32 = 0xC00000;
+const MASK: u32 = 0xB0B0B0;
+const MASK_LINE: u32 = 0x808080;
 const PIN: u32 = 0x000000;
 const POWER: u32 = 0x000080;
 const LABEL: u32 = 0x000000;
@@ -576,7 +587,10 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
                 r.add(*a);
                 r.add(*b);
             }
-            sch::Kind::Shape(_) => {}
+            sch::Kind::Shape(s) => r = r.union(s.bbox()),
+            sch::Kind::TextFrame(f) => r = r.union(Rect::new(f.a, f.b)),
+            sch::Kind::ParameterSet(p) => r.add(p.at),
+            sch::Kind::CompileMask { a, b } => r = r.union(Rect::new(*a, *b)),
         }
     }
     r
@@ -601,7 +615,13 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
     for item in &sheet.items {
         match &item.kind {
             sch::Kind::Component(c) => component(v, c),
-            sch::Kind::Shape(s) => shape(v, s, &|q| q),
+            sch::Kind::Shape(s) => sheet_shape(v, s),
+            sch::Kind::TextFrame(f) => text_frame(v, f),
+            sch::Kind::CompileMask { a, b } => {
+                let r = [*a, pt(b.x, a.y), *b, pt(a.x, b.y)];
+                v.fill(&[&r], MASK, 60);
+                v.polyline(&r, thin, MASK_LINE, 255, true);
+            }
             _ => {}
         }
     }
@@ -666,7 +686,8 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                 }
             }
             sch::Kind::Text(t) => v.text(&t.text, t.at, t.size.max(1_270_000), t.angle, false, anchor(t.justify), thin, DESIGNATOR),
-            sch::Kind::Component(_) | sch::Kind::Shape(_) => {}
+            sch::Kind::ParameterSet(p) => parameter_set(v, p, thin),
+            sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::CompileMask { .. } => {}
         }
     }
     for q in sch::junction_points(sheet) {
@@ -724,8 +745,13 @@ fn shape(v: &mut View, s: &sch::Shape, f: &dyn Fn(Point) -> Point) {
             let w = w(v, *width);
             v.polyline(&[f(*a), f(*b)], w, BODY_LINE, 255, false);
         }
-        sch::Shape::Polyline { points, width } | sch::Shape::Bezier { points, width } => {
+        sch::Shape::Polyline { points, width } => {
             let pts: Vec<Point> = points.iter().map(|q| f(*q)).collect();
+            let w = w(v, *width);
+            v.polyline(&pts, w, BODY_LINE, 255, false);
+        }
+        sch::Shape::Bezier { points, width } => {
+            let pts: Vec<Point> = sch::bezier(points).into_iter().map(f).collect();
             let w = w(v, *width);
             v.polyline(&pts, w, BODY_LINE, 255, false);
         }
@@ -735,8 +761,14 @@ fn shape(v: &mut View, s: &sch::Shape, f: &dyn Fn(Point) -> Point) {
             let w = w(v, *width);
             v.polyline(&pts, w, BODY_LINE, 255, true);
         }
-        sch::Shape::Rect { a, b, width, filled } | sch::Shape::RoundRect { a, b, width, filled, .. } => {
+        sch::Shape::Rect { a, b, width, filled } => {
             let pts = [*a, pt(b.x, a.y), *b, pt(a.x, b.y)].map(f);
+            v.fill(&[&pts], if *filled { BODY_LINE } else { BODY_FILL }, 255);
+            let w = w(v, *width);
+            v.polyline(&pts, w, BODY_LINE, 255, true);
+        }
+        sch::Shape::RoundRect { a, b, radius, width, filled } => {
+            let pts: Vec<Point> = sch::round_rect(*a, *b, *radius).into_iter().map(f).collect();
             v.fill(&[&pts], if *filled { BODY_LINE } else { BODY_FILL }, 255);
             let w = w(v, *width);
             v.polyline(&pts, w, BODY_LINE, 255, true);
@@ -760,6 +792,78 @@ fn shape(v: &mut View, s: &sch::Shape, f: &dyn Fn(Point) -> Point) {
             v.polyline(&pts, w, BODY_LINE, 255, true);
         }
         sch::Shape::Text(_) => {}
+    }
+}
+
+/// A drawing shape on a sheet: outlines in blue, closed shapes filled pale only when `filled`
+/// (a symbol's shapes use the body colours instead).
+fn sheet_shape(v: &mut View, s: &sch::Shape) {
+    let w = |v: &View, width: Coord| v.len(width.max(THIN)).max(v.px(1.0));
+    let (ring, width, filled): (Vec<Point>, Coord, bool) = match s {
+        sch::Shape::Rect { a, b, width, filled } => (vec![*a, pt(b.x, a.y), *b, pt(a.x, b.y)], *width, *filled),
+        sch::Shape::RoundRect { a, b, radius, width, filled } => (sch::round_rect(*a, *b, *radius), *width, *filled),
+        sch::Shape::Polygon { points, width, filled } => (points.clone(), *width, *filled),
+        sch::Shape::Ellipse { centre, radius, width, filled } => (ellipse(*centre, *radius), *width, *filled),
+        sch::Shape::Line { a, b, width } => return v.polyline(&[*a, *b], w(v, *width), DRAWING, 255, false),
+        sch::Shape::Polyline { points, width } => return v.polyline(points, w(v, *width), DRAWING, 255, false),
+        sch::Shape::Bezier { points, width } => return v.polyline(&sch::bezier(points), w(v, *width), DRAWING, 255, false),
+        sch::Shape::Arc { arc, width } => return v.polyline(&arc.flatten(25_400), w(v, *width), DRAWING, 255, false),
+        sch::Shape::Text(t) => return v.text(&t.text, t.at, t.size.max(1_270_000), t.angle, false, anchor(t.justify), v.len(THIN).max(v.px(1.0)), DESIGNATOR),
+    };
+    if filled {
+        v.fill(&[&ring], DRAWING_FILL, 255);
+    }
+    let w = w(v, width);
+    v.polyline(&ring, w, DRAWING, 255, true);
+}
+
+fn ellipse(centre: Point, radius: Point) -> Vec<Point> {
+    (0..48).map(|i| {
+        let t = f64::from(i) / 48.0 * std::f64::consts::TAU;
+        centre + pt((radius.x as f64 * t.cos()) as Coord, (radius.y as f64 * t.sin()) as Coord)
+    }).collect()
+}
+
+/// A text frame (word-wrapped text in a box) or a note (yellow, folded corner, author).
+fn text_frame(v: &mut View, f: &sch::TextFrame) {
+    let thin = v.len(THIN).max(v.px(1.0));
+    let (lo, hi) = (pt(f.a.x.min(f.b.x), f.a.y.min(f.b.y)), pt(f.a.x.max(f.b.x), f.a.y.max(f.b.y)));
+    let fold = (hi.x - lo.x).min(hi.y - lo.y).min(2_540_000) / 2;
+    let ring: Vec<Point> = if f.note { vec![lo, pt(hi.x - fold, lo.y), pt(hi.x, lo.y + fold), hi, pt(lo.x, hi.y)] } else { vec![lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)] };
+    if f.note || f.fill {
+        v.fill(&[&ring], if f.note { NOTE_FILL } else { DRAWING_FILL }, 255);
+    }
+    if f.note || f.border {
+        v.polyline(&ring, thin, if f.note { NOTE_LINE } else { DRAWING }, 255, true);
+    }
+    if f.note {
+        v.polyline(&[pt(hi.x - fold, lo.y), pt(hi.x - fold, lo.y + fold), pt(hi.x, lo.y + fold)], thin, NOTE_LINE, 255, false);
+    }
+    let pad = f.size / 3;
+    let mut y = hi.y - pad;
+    for line in sch::wrap_text(&f.text, f.size, hi.x - lo.x - 2 * pad) {
+        if y - f.size < lo.y {
+            break;
+        }
+        v.text(&line, pt(lo.x + pad, y), f.size, 0.0, false, (0.0, 1.0), thin, DESIGNATOR);
+        y -= f.size * 3 / 2;
+    }
+    if f.note && !f.author.is_empty() {
+        v.text(&f.author, pt(lo.x + pad, lo.y + pad), f.size * 3 / 4, 0.0, false, (0.0, 0.0), thin, NOTE_LINE);
+    }
+}
+
+/// A parameter set: a stem from the wire, a small flag, its name and parameters.
+fn parameter_set(v: &mut View, p: &sch::ParameterSet, thin: f32) {
+    let tip = Point::polar(p.at, 2_540_000, p.angle + 90.0);
+    v.polyline(&[p.at, tip], thin, DIRECTIVE, 255, false);
+    let d = 762_000;
+    let flag = [tip, tip + pt(d, d), tip + pt(0, 2 * d), tip - pt(d, -d)];
+    v.fill(&[&flag], DIRECTIVE, 255);
+    let mut at = tip + pt(2 * d, 2 * d);
+    for line in std::iter::once(p.name.clone()).filter(|n| !n.is_empty()).chain(p.params.iter().map(|q| format!("{}={}", q.name, q.value))) {
+        v.text(&line, at, NAME_H, 0.0, false, (0.0, 1.0), thin, DIRECTIVE);
+        at = at - pt(0, NAME_H * 3 / 2);
     }
 }
 

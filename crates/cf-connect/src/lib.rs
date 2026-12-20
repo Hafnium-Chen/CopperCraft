@@ -38,6 +38,10 @@ pub struct Netlist {
     /// highlighting a net on the sheets.
     #[serde(skip)]
     pub items: BTreeMap<(usize, cf_model::Id), String>,
+    /// Parameters given to nets by parameter set directives, by net name (`ClassName` puts a
+    /// net in that PCB net class).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, Vec<cf_model::Param>>,
 }
 
 impl Netlist {
@@ -184,7 +188,22 @@ pub fn hierarchical(project: &Project) -> bool {
     }
 }
 
+/// The project as the compiler sees it: objects wholly inside a compile mask left out.
+pub fn compiled(project: &Project) -> std::borrow::Cow<'_, Project> {
+    if !project.sheets.iter().any(|s| s.items.iter().any(|i| matches!(i.kind, Kind::CompileMask { .. }))) {
+        return std::borrow::Cow::Borrowed(project);
+    }
+    let mut p = project.clone();
+    for sheet in &mut p.sheets {
+        let masked = cf_model::sch::masked(sheet);
+        sheet.items.retain(|i| !masked.contains(&i.id));
+    }
+    std::borrow::Cow::Owned(p)
+}
+
 pub fn netlist(project: &Project) -> Netlist {
+    let project = &*compiled(project);
+    let mut psets: Vec<(usize, Vec<cf_model::Param>)> = vec![];
     let hier = hierarchical(project);
     let hz = harness::analyse(project, hier);
     let mut harness_nodes: Vec<(usize, usize, String, usize)> = vec![]; // (sheet, item, entry, node)
@@ -300,6 +319,11 @@ pub fn netlist(project: &Project) -> Netlist {
                             sheet_entries.push((n, c, e.name.clone(), vec![at]));
                         }
                     }
+                }
+                Kind::ParameterSet(p) => {
+                    let n = uf.add();
+                    points.push((n, p.at));
+                    psets.push((n, p.params.clone()));
                 }
                 _ => {}
             }
@@ -468,7 +492,14 @@ pub fn netlist(project: &Project) -> Netlist {
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     let items = item_nodes.into_iter().filter_map(|(si, id, n)| Some(((si, id), root_name.get(&uf.find(n))?.clone()))).collect();
-    Netlist { nets: out, warnings, items }
+    let mut params: BTreeMap<String, Vec<cf_model::Param>> = BTreeMap::new();
+    for (n, ps) in psets {
+        match root_name.get(&uf.find(n)) {
+            Some(name) => params.entry(name.clone()).or_default().extend(ps),
+            None => warnings.push(format!("a parameter set ({}) touches no net; put its tip on a wire", ps.iter().map(|p| format!("{}={}", p.name, p.value)).collect::<Vec<_>>().join(", "))),
+        }
+    }
+    Netlist { nets: out, warnings, items, params }
 }
 
 #[cfg(test)]

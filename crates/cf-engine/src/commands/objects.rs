@@ -241,6 +241,15 @@ fn objects(s: &Session, item: Sel) -> Vec<(Sel, Map<String, Value>)> {
                         "Text"
                     }
                     sch::Kind::Shape(_) => "Shape",
+                    sch::Kind::TextFrame(f) => {
+                        m.insert("text".into(), json!(f.text));
+                        if f.note { "Note" } else { "Text Frame" }
+                    }
+                    sch::Kind::ParameterSet(p) => {
+                        m.insert("text".into(), json!(p.name));
+                        "Parameter Set"
+                    }
+                    sch::Kind::CompileMask { .. } => "Compile Mask",
                 };
                 m.insert("kind".into(), json!(kind));
                 out.push((Sel::Sheet { sheet, id: i.id.0 }, m));

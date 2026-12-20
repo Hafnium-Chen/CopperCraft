@@ -221,6 +221,10 @@ fn sch_object(k: &sch::Kind) -> &'static str {
         Shape(_) => "shape",
         HarnessConnector(_) => "harness_connector",
         SignalHarness { .. } => "signal_harness",
+        TextFrame(f) if f.note => "note",
+        TextFrame(_) => "text_frame",
+        ParameterSet(_) => "parameter_set",
+        CompileMask { .. } => "compile_mask",
     }
 }
 
@@ -238,6 +242,9 @@ fn sch_label(k: &sch::Kind) -> String {
         NoErc { at: p } => format!("no-ERC marker at {}", at(*p)),
         Text(t) => format!("text \"{}\"", t.text),
         Shape(_) => "shape".into(),
+        TextFrame(f) => format!("{} \"{}\"", if f.note { "note" } else { "text frame" }, f.text.lines().next().unwrap_or_default()),
+        ParameterSet(p) => format!("parameter set {} at {}", p.name, at(p.at)),
+        CompileMask { a, .. } => format!("compile mask at {}", at(*a)),
         HarnessConnector(c) => format!("harness connector {}", c.type_name),
         SignalHarness { name, points } => if name.is_empty() { format!("signal harness from {}", points.first().map(|p| at(*p)).unwrap_or_default()) } else { format!("signal harness {name}") },
     }

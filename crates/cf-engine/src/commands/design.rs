@@ -198,8 +198,10 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         let mut wanted: Vec<sch::Component> = vec![];
         let mut sheet_of: Vec<usize> = vec![];
         for (si, sheet) in s.project.sheets.iter().enumerate() {
+            let masked = sch::masked(sheet);
             for item in &sheet.items {
                 let sch::Kind::Component(c) = &item.kind else { continue };
+                if masked.contains(&item.id) { continue }
                 if !wanted.iter().any(|w| w.designator == c.designator) { wanted.push(c.clone()); sheet_of.push(si) }
             }
         }
@@ -221,6 +223,12 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         });
         for n in &netlist.nets {
             if b.net(&n.name).is_none() { b.nets.push(pcb::Net { name: n.name.clone() }) }
+        }
+        // Parameter sets with a ClassName put their net in that net class.
+        for (net, ps) in &netlist.params {
+            let Some(class) = cf_model::param(ps, "ClassName").filter(|c| !c.is_empty()) else { continue };
+            let i = b.classes.iter().position(|c| c.name == class).unwrap_or_else(|| { b.classes.push(pcb::NetClass { name: class.into(), nets: vec![] }); b.classes.len() - 1 });
+            if !b.classes[i].nets.contains(net) { b.classes[i].nets.push(net.clone()) }
         }
         // New footprints go to the right of the board (and of parts already parked there), packed
         // in rows no wider than the board, one block per sheet, as Altium's component rooms do.

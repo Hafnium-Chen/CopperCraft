@@ -98,7 +98,10 @@ impl Shell {
                     sch::Kind::HarnessConnector(c) => ("Harness Connector", c.type_name.clone(), Some(c.at), None),
                     sch::Kind::SignalHarness { points, name } => ("Signal Harness", name.clone(), points.first().copied(), None),
                     sch::Kind::Text(t) => ("Text", t.text.clone(), Some(t.at), None),
-                    sch::Kind::Shape(_) => ("Graphic", String::new(), None, None),
+                    sch::Kind::Shape(sh) => ("Graphic", String::new(), Some(sh.bbox().min), None),
+                    sch::Kind::TextFrame(f) => (if f.note { "Note" } else { "Text Frame" }, f.text.lines().next().unwrap_or_default().to_string(), Some(f.a), None),
+                    sch::Kind::ParameterSet(p) => ("Parameter Set", p.name.clone(), Some(p.at), None),
+                    sch::Kind::CompileMask { a, .. } => ("Compile Mask", String::new(), Some(*a), None),
                 };
                 Row { sel: Sel::Sheet { sheet: si, id: i.id.0 }, kind, name, layer: String::new(), at, size: String::new(), value }
             })

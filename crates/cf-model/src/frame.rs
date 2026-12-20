@@ -465,6 +465,9 @@ pub fn item_box(item: &crate::sch::Item) -> Rect {
         Kind::SheetSymbol(s) => Rect::new(s.at, s.at + pt(s.size.x, -s.size.y)),
         Kind::Text(t) => at(t.at, 1_270_000),
         Kind::Shape(_) => Rect::EMPTY,
+        Kind::TextFrame(f) => Rect::new(f.a, f.b),
+        Kind::ParameterSet(p) => at(p.at, 2_540_000),
+        Kind::CompileMask { .. } => Rect::EMPTY,
     }
 }
 
@@ -486,6 +489,10 @@ pub fn item_name(item: &crate::sch::Item) -> String {
         Kind::HarnessConnector(c) => format!("harness connector {}", c.type_name),
         Kind::SignalHarness { .. } => "a signal harness".into(),
         Kind::Shape(_) => "a shape".into(),
+        Kind::TextFrame(f) if f.note => "a note".into(),
+        Kind::TextFrame(_) => "a text frame".into(),
+        Kind::ParameterSet(p) => format!("parameter set {}", p.name),
+        Kind::CompileMask { .. } => "a compile mask".into(),
     }
 }
 
