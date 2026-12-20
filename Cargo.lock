@@ -676,7 +676,9 @@ dependencies = [
  "cf-gerber",
  "cf-model",
  "cf-outjob",
+ "cf-parts",
  "cf-pour",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -996,6 +998,7 @@ dependencies = [
  "serde_json",
  "solidcraft-control",
  "solidcraft-mcp-server",
+ "solidcraft-panel-layout",
  "solidcraft-theme",
  "solidcraft-ui-kit",
  "solidcraft-ui-text",

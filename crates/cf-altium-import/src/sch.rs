@@ -65,7 +65,12 @@ impl Frame {
     }
 }
 
-struct Fonts(Vec<i64>);
+pub(crate) struct Fonts(pub(crate) Vec<i64>);
+
+/// The font table of a sheet (or library) header record.
+pub(crate) fn fonts(head: Option<&Record>) -> Fonts {
+    Fonts(head.map(|h| (1..=int(h, "FONTIDCOUNT")).map(|i| h.get_i64(&format!("SIZE{i}")).unwrap_or(10)).collect()).unwrap_or_default())
+}
 
 impl Fonts {
     /// Text height for font `FONTID`: Altium sizes are points at 10 mil a unit, about 10 mil a point.
@@ -152,7 +157,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
         }
     }
     let head = objs.iter().find(|r| r.kind() == Some(T::Sheet));
-    let fonts = Fonts(head.map(|h| (1..=int(h, "FONTIDCOUNT")).map(|i| h.get_i64(&format!("SIZE{i}")).unwrap_or(10)).collect()).unwrap_or_default());
+    let fonts = fonts(head);
     let size = match head {
         Some(h) if flag(h, "USECUSTOMSHEET") => pt(c(h, "CUSTOMX"), c(h, "CUSTOMY")),
         Some(h) => {
@@ -175,7 +180,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
             continue;
         }
         let kind = match r.kind() {
-            Some(T::Component) => Kind::Component(component(objs, &children, i, &fonts)),
+            Some(T::Component) => Kind::Component(component(objs, &children, i, &fonts, None)),
             Some(T::Wire) => Kind::Wire { points: vertices(r) },
             Some(T::Bus) => Kind::Bus { points: vertices(r) },
             Some(T::BusEntry) => Kind::BusEntry { a: at(r), b: corner(r) },
@@ -320,9 +325,10 @@ mod tests {
     }
 }
 
-fn component(objs: &[Record], children: &[Vec<usize>], i: usize, fonts: &Fonts) -> Component {
+/// Component record `i` with its children, drawing part `part` (default: the one placed).
+pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, fonts: &Fonts, part: Option<i64>) -> Component {
     let r = &objs[i];
-    let part = r.get_i64("CURRENTPARTID").unwrap_or(1).max(1);
+    let part = part.or_else(|| r.get_i64("CURRENTPARTID")).unwrap_or(1).max(1);
     let mode = int(r, "DISPLAYMODE");
     let pl = Placement { at: at(r), rotation: int(r, "ORIENTATION") as f64 * 90.0, mirror: flag(r, "ISMIRRORED") };
     let f = Frame(pl);

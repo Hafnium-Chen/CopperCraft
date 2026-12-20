@@ -8,7 +8,9 @@ description = "Altium projects (PrjPcb, SchDoc, PcbDoc) into Coppercraft's nativ
 [dependencies]
 cf-altium = { path = "../cf-altium" }
 cf-model = { path = "../cf-model" }
+cf-parts = { path = "../cf-parts" }
 cf-pour = { path = "../cf-pour" }
+serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

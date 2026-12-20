@@ -6,6 +6,7 @@
 use cf_model::{Id, Origin, Project};
 use std::path::{Path, PathBuf};
 
+pub mod library;
 mod pcb;
 mod prj;
 mod sch;
@@ -19,6 +20,8 @@ pub enum Error {
     Read { path: String, msg: String },
     #[error("{0} is not an Altium design (give a .PrjPcb, .SchDoc or .PcbDoc)")]
     NotAltium(String),
+    #[error("{0} is not an Altium library or design (give a .SchLib, .PcbLib, .IntLib, .SchDoc, .PcbDoc or .PrjPcb)")]
+    NotAltiumLibrary(String),
     #[error("{0} lists no schematic or board documents that could be found next to it")]
     Empty(String),
 }

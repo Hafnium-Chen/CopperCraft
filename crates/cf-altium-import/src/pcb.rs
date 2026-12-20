@@ -278,7 +278,11 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
     let comps = d.components();
     let mut frames = vec![];
     for (i, c) in comps.iter().enumerate() {
-        let pl = Placement { at: pt(len(c.get("X")).unwrap_or(0), len(c.get("Y")).unwrap_or(0)), rotation: norm(num(c.get("ROTATION"))), mirror: c.get("LAYER").is_some_and(|l| l.eq_ignore_ascii_case("BOTTOM")) };
+        // Altium mirrors a bottom footprint top to bottom (y) and then rotates it; ours mirror
+        // left to right (x), which is the same as y turned half a turn.
+        let mirror = c.get("LAYER").is_some_and(|l| l.eq_ignore_ascii_case("BOTTOM"));
+        let rotation = num(c.get("ROTATION")) + if mirror { 180.0 } else { 0.0 };
+        let pl = Placement { at: pt(len(c.get("X")).unwrap_or(0), len(c.get("Y")).unwrap_or(0)), rotation: norm(rotation), mirror };
         frames.push(Frame { pl });
         let mut params = vec![];
         if let Some(v) = c.get("SOURCEDESCRIPTION").filter(|v| !v.is_empty()) {
