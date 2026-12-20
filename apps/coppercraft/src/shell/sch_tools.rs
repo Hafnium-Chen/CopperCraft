@@ -778,7 +778,6 @@ impl Shell {
                         ui.checkbox(&mut st.pair_neg, "Negative (off: positive)");
                         ui.end_row();
                     }
-                    if id.ends_with("parameter_set") {
                     if id.ends_with("blanket") {
                         ui.label("Name");
                         ui.text_edit_singleline(&mut st.pset_name);
@@ -794,6 +793,7 @@ impl Shell {
                         ui.end_row();
                     }
                         ui.label("Name");
+                    if id.ends_with("parameter_set") {
                         ui.text_edit_singleline(&mut st.pset_name);
                         ui.end_row();
                         ui.label("Net class");
@@ -808,9 +808,9 @@ impl Shell {
                         3 if id.ends_with("elliptical_arc") => "Click the centre, the corner of the radii box, then the end of the arc (counter-clockwise from the right)",
                         3 => "Click the centre, the start, then the end (counter-clockwise)",
                         _ if id.ends_with("circle") || id.ends_with("ellipse") => "Click the centre, then the edge",
-                        _ if id.ends_with("compile_mask") => "Click two corners: parts wholly inside are left out of the netlist and PCB",
                         _ if id.ends_with("blanket") => "Click two corners: every net with a wire or label inside gets the class, pairs and impedance",
                         _ => "Click two corners",
+                        _ if id.ends_with("compile_mask") => "Click two corners: parts wholly inside are left out of the netlist and PCB",
                     });
                 }
                 Tool::SmartPaste => {

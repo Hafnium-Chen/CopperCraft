@@ -358,19 +358,6 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> cf_model::geom::Rect {
             }
             sch::Kind::NetLabel(l) => r.add(l.at),
             sch::Kind::PowerPort(p) => r.add(p.at),
-            sch::Kind::Blanket(bl) => {
-                p.add(Shape::convex_polygon(bl.points.iter().map(|q| xf.p(*q)).collect(), Color32::from_rgba_unmultiplied(0x7F, 0xB2, 0xE5, 70), Stroke::NONE));
-                for (a, b) in bl.dashes(2_540_000, 1_270_000) {
-                    p.line_segment([xf.p(a), xf.p(b)], Stroke::new(1.2, rgb(0x1F5FA8)));
-                }
-                if let Some(&at) = bl.points.first() {
-                    let mut at = at + cf_model::geom::pt(762_000, -762_000);
-                    for line in std::iter::once(bl.name.clone()).filter(|n| !n.is_empty()).chain(bl.params.iter().map(|q| format!("{}={}", q.name, q.value))) {
-                        text(p, xf, at, &line, 2_032_000, Align2::LEFT_TOP, 0.0, rgb(0x1F5FA8));
-                        at = at - cf_model::geom::pt(0, 3_048_000);
-                    }
-                }
-            }
             sch::Kind::Junction { at } | sch::Kind::NoErc { at } => r.add(*at),
             sch::Kind::Port(p) => r.add(p.at),
             sch::Kind::SheetSymbol(s) => r.add(s.at),
@@ -378,6 +365,7 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> cf_model::geom::Rect {
             sch::Kind::Shape(s) => r = r.union(s.bbox()),
             sch::Kind::TextFrame(sch::TextFrame { a, b, .. }) | sch::Kind::CompileMask { a, b } => r = r.union(cf_model::geom::Rect::new(*a, *b)),
             sch::Kind::ParameterSet(p) => r.add(p.at),
+            sch::Kind::Blanket(b) => r = r.union(b.bbox()),
             _ => {}
         }
     }
@@ -405,7 +393,6 @@ fn sheet_shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape) {
         sch::Shape::Bezier { points, width } => drop(p.add(Shape::line(sch::bezier(points).into_iter().map(|q| xf.p(q)).collect(), line(*width)))),
         sch::Shape::Arc { arc, width } => drop(p.add(Shape::line(arc.flatten(25_400).into_iter().map(|q| xf.p(q)).collect(), line(*width)))),
         sch::Shape::Polygon { points, width, filled } => ring(points.clone(), *width, *filled),
-            sch::Kind::Blanket(b) => r = r.union(b.bbox()),
         sch::Shape::Rect { a, b, width, filled } => ring(vec![*a, cf_model::geom::pt(b.x, a.y), *b, cf_model::geom::pt(a.x, b.y)], *width, *filled),
         sch::Shape::RoundRect { a, b, radius, width, filled } => ring(sch::round_rect(*a, *b, *radius), *width, *filled),
         sch::Shape::Ellipse { centre, radius, width, filled } => ring((0..48).map(|i| {
@@ -1281,6 +1268,7 @@ pub fn sheet_item_box(item: &sch::Item) -> cf_model::geom::Rect {
         sch::Kind::Text(t) => at(t.at, 1_270_000),
         sch::Kind::Shape(s) => s.bbox(),
         sch::Kind::TextFrame(sch::TextFrame { a, b, .. }) | sch::Kind::CompileMask { a, b } => cf_model::geom::Rect::new(*a, *b),
+        sch::Kind::Blanket(b) => b.bbox(),
         sch::Kind::ParameterSet(p) => {
             let tip = Point::polar(p.at, 2_540_000, p.angle + 90.0);
             cf_model::geom::Rect::new(p.at, tip).inflate(1_016_000)
@@ -1340,7 +1328,6 @@ pub fn pick_sheet(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<u64> {
         _ => 2,
     };
     let hit = |i: &sch::Item| match &i.kind {
-        sch::Kind::Blanket(b) => b.bbox(),
         sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points.windows(2).any(|w| seg_dist(q, w[0], w[1]) <= tol as f64),
         // Lines are picked on the line; closed shapes and masks on their edge, or inside when filled.
         sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => seg_dist(q, *a, *b) <= tol as f64,
@@ -1612,6 +1599,27 @@ mod tests {
     }
 
     #[test]
+    fn net_color_override_colours_only_the_named_net() {
+        let mil = 25_400;
+        let label = |id: u64, at: Point, t: &str| sch::Item { id: cf_model::Id(id), origin: None, kind: sch::Kind::NetLabel(sch::Label { at, text: t.into(), angle: 0.0, size: 0 }) };
+        let sheet = sheet_of(vec![
+            wire(1, pt(0, 0), pt(1000 * mil, 0)),
+            wire(2, pt(0, 3000 * mil), pt(1000 * mil, 3000 * mil)),
+            label(3, pt(0, 3000 * mil), "SIG"),
+        ]);
+        let over: std::collections::BTreeMap<String, [u8; 3]> = [("SIG".to_string(), [255, 0, 0])].into();
+        let c = net_colors(&sheet, false, &over);
+        assert_eq!(c[0], None, "unnamed net keeps the sheet colour");
+        assert_eq!(c[1], Some(Color32::from_rgb(255, 0, 0)));
+        let both = net_colors(&sheet, true, &over);
+        assert!(both[0].is_some());
+        assert_eq!(both[1], c[1], "an override beats the automatic colour");
+        assert_eq!(parse_colour("#00ff80"), Some([0, 255, 128]));
+        assert_eq!(parse_colour("Red"), Some([220, 30, 30]));
+        assert_eq!(parse_colour("nope"), None);
+    }
+
+    #[test]
     fn show_net_colors_recolours_wires_when_on() {
         let mil = 25_400;
         let sheet = sheet_of(vec![wire(1, pt(0, 0), pt(1000 * mil, 0)), wire(2, pt(0, 3000 * mil), pt(1000 * mil, 3000 * mil))]);
@@ -1670,27 +1678,6 @@ mod tests {
         assert_eq!(rings.len(), 1);
         // Every outline point hugs the segment, so none sits at the box corners.
         assert!(rings[0].iter().all(|q| seg_dist(*q, a, b) <= (w / 2) as f64 + 2.0), "{:?}", rings[0]);
-    #[test]
-    fn net_color_override_colours_only_the_named_net() {
-        let mil = 25_400;
-        let label = |id: u64, at: Point, t: &str| sch::Item { id: cf_model::Id(id), origin: None, kind: sch::Kind::NetLabel(sch::Label { at, text: t.into(), angle: 0.0, size: 0 }) };
-        let sheet = sheet_of(vec![
-            wire(1, pt(0, 0), pt(1000 * mil, 0)),
-            wire(2, pt(0, 3000 * mil), pt(1000 * mil, 3000 * mil)),
-            label(3, pt(0, 3000 * mil), "SIG"),
-        ]);
-        let over: std::collections::BTreeMap<String, [u8; 3]> = [("SIG".to_string(), [255, 0, 0])].into();
-        let c = net_colors(&sheet, false, &over);
-        assert_eq!(c[0], None, "unnamed net keeps the sheet colour");
-        assert_eq!(c[1], Some(Color32::from_rgb(255, 0, 0)));
-        let both = net_colors(&sheet, true, &over);
-        assert!(both[0].is_some());
-        assert_eq!(both[1], c[1], "an override beats the automatic colour");
-        assert_eq!(parse_colour("#00ff80"), Some([0, 255, 128]));
-        assert_eq!(parse_colour("Red"), Some([220, 30, 30]));
-        assert_eq!(parse_colour("nope"), None);
-    }
-
         let bx: cf_model::geom::Rect = rings[0].iter().copied().collect();
         assert!(bx.max.x >= 10 * mm && bx.min.x <= 0);
         assert!(!rings[0].iter().any(|q| q.x > 9 * mm && q.y < mm), "no point near the lower right box corner");
