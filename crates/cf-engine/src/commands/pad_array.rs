@@ -126,7 +126,12 @@ cmd!(PLACE_PAD_ARRAY, "pcb.place.pad_array", "Pad Array", "Place a row, grid or 
             ids.push(r["id"].clone());
             names.push(name);
         }
-        Ok(json!({"ids": ids, "names": names}))
+        let message = match names.as_slice() {
+            [one] => format!("Placed pad {one}"),
+            [first, .., last] => format!("Placed {} pads, {first} to {last}", names.len()),
+            [] => String::new(),
+        };
+        Ok(json!({"ids": ids, "names": names, "message": message}))
     });
 
 #[cfg(test)]

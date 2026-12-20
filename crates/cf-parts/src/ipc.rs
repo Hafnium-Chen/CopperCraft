@@ -240,6 +240,7 @@ pub fn describe(key: &str) -> &'static str {
         "tab_w" => "tab lead width, b2",
         "ep" => "exposed pad [width, height]",
         "paste" => "paste coverage of the exposed pad, 0.5 to 0.8",
+        "ep_name" => "exposed pad name: blank numbers it after the last pin (pins + 1), or give EP",
         "rows" => "rows of pins",
         "cols" => "pins per row",
         "drill" => "drill diameter",
@@ -259,8 +260,8 @@ pub const KINDS: &[(&str, &str, &str)] = &[
     ("msop", "pins, pitch, span, lead_len, lead_w, body_l, body_w (JEDEC MO-187 defaults)", r#"{"pins": 8}"#),
     ("sot23", "pins (3, 5, 6), pitch, span, lead_len, lead_w, body_l, body_w", r#"{"pins": 3}"#),
     ("sot223", "pitch, span, lead_len, lead_w, tab_w, body_l, body_w", r#"{}"#),
-    ("qfn", "pins, pitch, body, lead_len, lead_w, ep, paste", r#"{"pins": 16, "pitch": 0.5, "body": [2.9, 3.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [1.7, 1.7]}"#),
-    ("dfn", "pins, pitch, body_w, body_l, lead_len, lead_w, ep, paste", r#"{"pins": 8, "pitch": 0.5, "body_w": [1.9, 2.1], "body_l": [1.9, 2.1], "lead_len": [0.3, 0.5], "lead_w": [0.2, 0.3], "ep": [0.9, 1.6]}"#),
+    ("qfn", "pins, pitch, body, lead_len, lead_w, ep, paste, ep_name", r#"{"pins": 16, "pitch": 0.5, "body": [2.9, 3.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [1.7, 1.7]}"#),
+    ("dfn", "pins, pitch, body_w, body_l, lead_len, lead_w, ep, paste, ep_name", r#"{"pins": 8, "pitch": 0.5, "body_w": [1.9, 2.1], "body_l": [1.9, 2.1], "lead_len": [0.3, 0.5], "lead_w": [0.2, 0.3], "ep": [0.9, 1.6]}"#),
     ("qfp", "pins, pitch, span, lead_len, lead_w, body", r#"{"pins": 32, "pitch": 0.8, "span": [8.8, 9.2], "lead_len": [0.45, 0.75], "lead_w": [0.3, 0.45], "body": [6.9, 7.1]}"#),
     ("header", "pitch (2.54, 2.0, 1.27), rows, cols, drill, pad", r#"{"pitch": 2.54, "rows": 1, "cols": 4}"#),
     ("bga", "rows, cols, pitch, ball, body", r#"{"rows": 8, "cols": 8, "pitch": 0.8, "ball": [0.35, 0.45], "body": [6.9, 7.1]}"#),
@@ -272,8 +273,8 @@ pub fn fields(kind: &str) -> &'static [&'static str] {
         "chip" => &["size", "body_l", "body_w", "terminal"],
         "soic" | "tssop" | "msop" | "sot23" => &["pins", "pitch", "span", "lead_len", "lead_w", "body_l", "body_w"],
         "sot223" => &["pitch", "span", "lead_len", "lead_w", "tab_w", "body_l", "body_w"],
-        "qfn" => &["pins", "pitch", "body", "lead_len", "lead_w", "ep", "paste"],
-        "dfn" => &["pins", "pitch", "body_w", "body_l", "lead_len", "lead_w", "ep", "paste"],
+        "qfn" => &["pins", "pitch", "body", "lead_len", "lead_w", "ep", "paste", "ep_name"],
+        "dfn" => &["pins", "pitch", "body_w", "body_l", "lead_len", "lead_w", "ep", "paste", "ep_name"],
         "qfp" => &["pins", "pitch", "span", "lead_len", "lead_w", "body"],
         "header" => &["pitch", "rows", "cols", "drill", "pad"],
         "bga" => &["rows", "cols", "pitch", "ball", "body"],
@@ -539,9 +540,9 @@ fn corners(it: &mut Items, half_w: f64, half_h: f64) {
 
 /// An exposed pad with no paste of its own and `coverage` of its area opened as a grid of
 /// paste windows, so the part does not float on a thick layer of solder.
-fn exposed_pad(it: &mut Items, ep: (f64, f64), coverage: f64) {
+fn exposed_pad(it: &mut Items, ep: (f64, f64), coverage: f64, name: &str) {
     it.add(pcb::Kind::Pad(Pad {
-        name: "EP".into(),
+        name: name.into(),
         at: mms(0.0, 0.0),
         angle: 0.0,
         layer: Layer::Copper(0),
@@ -589,6 +590,21 @@ fn no_lead(d: &mut Dims) -> Result<Footprint, String> {
             Some((a[0], a[1]))
         }
     };
+    // Datasheets number the exposed pad after the last pin (pin 37 of a 36-pin QFN); `ep_name`
+    // keeps another name, such as "EP".
+    let ep_name = match d.given.get("ep_name") {
+        None | Some(Value::Null) => (pins + 1).to_string(),
+        Some(Value::String(t)) if t.trim().is_empty() => (pins + 1).to_string(),
+        Some(Value::String(t)) => t.trim().to_string(),
+        Some(Value::Number(n)) if n.as_u64().is_some() => n.to_string(),
+        Some(v) => return Err(format!("`ep_name` is the exposed pad's name, a number such as {} or text such as \"EP\"; got {v}", pins + 1)),
+    };
+    if ep.is_some() {
+        if ep_name.parse::<usize>().is_ok_and(|n| (1..=pins).contains(&n)) {
+            return Err(format!("`ep_name` {ep_name} is already one of the {pins} leads; the exposed pad is usually {} (or give \"EP\")", pins + 1));
+        }
+        d.note("ep_name", json!(ep_name));
+    }
     let coverage = d.num_or("paste", Some(0.6))?;
     if !(0.3..=1.0).contains(&coverage) {
         return Err(format!("`paste` is the share of the exposed pad that gets paste, 0.3 to 1.0 (0.5 to 0.8 is usual), not {coverage}"));
@@ -627,7 +643,7 @@ fn no_lead(d: &mut Dims) -> Result<Footprint, String> {
         pin1_marker(&mut it, -c - len / 2.0, (pins / 4 - 1) as f64 * pitch / 2.0);
     }
     if let Some(e) = ep {
-        exposed_pad(&mut it, e, coverage);
+        exposed_pad(&mut it, e, coverage, &ep_name);
     }
     let up = d.kind.to_uppercase();
     let ep_name = ep.map(|e| format!("-1EP_EP{}x{}mm", e.0, e.1)).unwrap_or_default();
@@ -783,8 +799,30 @@ mod tests {
         assert_eq!(windows.len(), 9);
         let share = windows.iter().sum::<f64>() / (3.4 * 3.4);
         assert!((share - 0.6).abs() < 0.03, "paste covers {share}");
-        let ep = fp.items.iter().find_map(|i| match &i.kind { pcb::Kind::Pad(p) if p.name == "EP" => Some(p), _ => None }).unwrap();
+        let ep = fp.items.iter().find_map(|i| match &i.kind { pcb::Kind::Pad(p) if p.name == "33" => Some(p), _ => None }).unwrap();
         assert!(ep.expansion.paste.unwrap() <= -ep.size.x, "the exposed pad itself gets no paste");
+    }
+
+    /// The exposed pad is numbered after the last lead, as datasheets do (pin 37 of the
+    /// USB2514B's QFN-36); `ep_name` keeps "EP", and a lead's number is refused.
+    #[test]
+    fn the_exposed_pad_is_numbered_after_the_last_lead() {
+        let name = |extra: Value| {
+            let mut dims = json!({"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [3.6, 3.8]});
+            dims.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            generate("qfn", &dims).map(|(fp, rec)| {
+                let at_centre = fp.items.iter().find_map(|i| match &i.kind { pcb::Kind::Pad(p) if p.at.x == 0 && p.at.y == 0 => Some(p.name.clone()), _ => None });
+                (at_centre.unwrap(), rec["dims"]["ep_name"].clone())
+            })
+        };
+        assert_eq!(name(json!({})).unwrap(), ("37".to_string(), json!("37")));
+        assert_eq!(name(json!({"ep_name": ""})).unwrap().0, "37");
+        assert_eq!(name(json!({"ep_name": "EP"})).unwrap().0, "EP");
+        assert_eq!(name(json!({"ep_name": 49})).unwrap().0, "49");
+        let e = name(json!({"ep_name": 12})).unwrap_err();
+        assert!(e.contains("37") && e.contains("EP"), "{e}");
+        let (dfn, _) = generate("dfn", &json!({"pins": 8, "pitch": 0.5, "body_w": [1.9, 2.1], "body_l": [1.9, 2.1], "lead_len": [0.3, 0.5], "lead_w": [0.2, 0.3], "ep": [0.9, 1.6]})).unwrap();
+        assert!(dfn.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Pad(p) if p.name == "9")));
     }
 
     #[test]
@@ -918,7 +956,7 @@ mod against_datasheets {
         let dims = json!({"pins": 16, "pitch": 0.5, "body": [2.9, 3.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [1.68, 1.68]});
         let (fp, _) = generate("qfn", &dims).unwrap();
         let (c, len, w) = (1.4525, 0.825, 0.26);
-        check("QFN-16", &fp, &[("1", -c, 0.75, len, w), ("4", -c, -0.75, len, w), ("5", -0.75, -c, w, len), ("9", c, -0.75, len, w), ("13", 0.75, c, w, len), ("16", -0.75, c, w, len), ("EP", 0.0, 0.0, 1.68, 1.68)]);
+        check("QFN-16", &fp, &[("1", -c, 0.75, len, w), ("4", -c, -0.75, len, w), ("5", -0.75, -c, w, len), ("9", c, -0.75, len, w), ("13", 0.75, c, w, len), ("16", -0.75, c, w, len), ("17", 0.0, 0.0, 1.68, 1.68)]);
     }
 
     /// A 0603 thick-film chip resistor drawing: L 1.60 +/- 0.10, W 0.80 +/- 0.10,

@@ -117,6 +117,27 @@ fn next_item_id(f: &pcb::Footprint) -> u64 {
     f.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1
 }
 
+/// Pins with no pad of the same number and named pads with no pin, and the warning that names
+/// them (None when they match, or when the part has no pads yet).
+fn pin_pad_mismatch(p: &Part) -> (Vec<String>, Vec<String>, Option<String>) {
+    let pins: std::collections::BTreeSet<&str> = all_pins(p).map(|x| x.number.as_str()).collect();
+    let names: std::collections::BTreeSet<&str> = pads(&p.footprint).map(|x| x.name.as_str()).filter(|n| !n.is_empty()).collect();
+    let order = |v: &mut Vec<String>| v.sort_by_key(|n| (n.parse::<u64>().unwrap_or(u64::MAX), n.clone()));
+    let mut no_pad: Vec<String> = pins.iter().filter(|n| !names.contains(*n)).map(|n| n.to_string()).collect();
+    let mut no_pin: Vec<String> = names.iter().filter(|n| !pins.contains(*n)).map(|n| n.to_string()).collect();
+    order(&mut no_pad);
+    order(&mut no_pin);
+    let mut said = vec![];
+    if !no_pad.is_empty() {
+        said.push(format!("pins with no pad: {} (the board has nothing to route them to)", no_pad.join(", ")));
+    }
+    if !no_pin.is_empty() {
+        said.push(format!("pads with no pin: {} (they stay unconnected; renumber the pin or the pad so they match)", no_pin.join(", ")));
+    }
+    let warning = (!said.is_empty() && !names.is_empty()).then(|| said.join("; "));
+    (no_pad, no_pin, warning)
+}
+
 fn pads(f: &pcb::Footprint) -> impl Iterator<Item = &pcb::Pad> {
     f.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None })
 }
@@ -289,7 +310,7 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
         if let Some(n) = part.units.iter().position(|u| u.pins.is_empty()) {
             return Err(Error::Refused(format!("unit {} of `{}` has no pins; add some (part.pin.add with \"unit\": {}) or remove it (part.unit.remove)", n + 1, part.id, n + 1)));
         }
-        let missing: Vec<&str> = all_pins(&part).map(|p| p.number.as_str()).filter(|n| !pads(&part.footprint).any(|p| p.name == *n)).collect();
+        let (missing, _, mismatch) = pin_pad_mismatch(&part);
         let path = match a.path.or_else(|| s.part_files.get(&part.id).cloned()) {
             Some(p) => p,
             None => s.project_lib_path().ok_or_else(|| Error::Refused("save the project first (project.save {\"path\": \"design.ccprj\"}), or give `path` (a .cclib file); parts are kept in <project>.cclib beside the project".into()))?,
@@ -326,8 +347,10 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
         if !shared.is_empty() {
             out["shared_updated"] = json!(shared.iter().map(|q| &q.id).collect::<Vec<_>>());
         }
-        if !missing.is_empty() {
-            out["warning"] = json!(format!("pins without a pad of the same name: {} (add pads, or the board will have nothing to route them to)", missing.join(", ")));
+        if let Some(w) = mismatch {
+            out["warning"] = json!(w);
+        } else if !missing.is_empty() {
+            out["warning"] = json!(format!("pins with no pad: {} (add pads, or the board will have nothing to route them to)", missing.join(", ")));
         }
         Ok(out)
     });
@@ -720,7 +743,7 @@ cmd!(PART_COURTYARD_FIT, "part.courtyard.fit", "Fit Courtyard", "Replace an open
         Ok(json!({"courtyard": [[r.min.x, r.min.y], [r.max.x, r.max.y]]}))
     });
 
-cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Replace an open part's footprint with one worked out from the datasheet's package numbers by the IPC-7351B equations: pads, silk clear of the pads, pin 1 mark and the IPC courtyard. `density` is the IPC level: A (most copper, for hand soldering or wave), B (nominal, the default) or C (least, for dense boards); it sets the solder fillets and the courtyard excess. `kind` is chip, soic, tssop, msop, sot23, sot223, qfn, dfn, qfp, header or bga. `dims` holds the drawing's numbers in mm as [min, max] (or one number): pins, pitch, span (lead tip to tip), lead_len, lead_w, body, body_l, body_w, ep (exposed pad [w, h]), paste (exposed pad paste share, default 0.6); chip takes `size` like \"0603\". Missing numbers fall back to the JEDEC outline and are listed in the result. The numbers used are kept in the part for review, and the part stays Unverified until checked against the datasheet.", edits: true,
+cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Replace an open part's footprint with one worked out from the datasheet's package numbers by the IPC-7351B equations: pads, silk clear of the pads, pin 1 mark and the IPC courtyard. `density` is the IPC level: A (most copper, for hand soldering or wave), B (nominal, the default) or C (least, for dense boards); it sets the solder fillets and the courtyard excess. `kind` is chip, soic, tssop, msop, sot23, sot223, qfn, dfn, qfp, header or bga. `dims` holds the drawing's numbers in mm as [min, max] (or one number): pins, pitch, span (lead tip to tip), lead_len, lead_w, body, body_l, body_w, ep (exposed pad [w, h], numbered after the last lead as datasheets do, or `ep_name` such as \"EP\"), paste (exposed pad paste share, default 0.6); chip takes `size` like \"0603\". Missing numbers fall back to the JEDEC outline and are listed in the result. The numbers used are kept in the part for review, and the part stays Unverified until checked against the datasheet.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "kind": "soic", "density": "B", "dims": {"pins": 8, "pitch": 1.27, "span": [5.8, 6.2], "lead_len": [0.4, 1.27], "lead_w": [0.31, 0.51]}}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -729,16 +752,18 @@ cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Re
         let density = cf_parts::ipc::Density::parse(&a.density).map_err(Error::Refused)?;
         let (fp, record) = cf_parts::ipc::generate_at(&a.kind, &a.dims, density).map_err(Error::Refused)?;
         let p = edit(s, &a.part)?;
-        let pins = all_pins(p).map(|x| x.number.clone()).collect::<std::collections::BTreeSet<_>>();
-        let pads = fp.items.iter().filter_map(|i| match &i.kind { pcb::Kind::Pad(x) => Some(x.name.as_str()), _ => None }).collect::<std::collections::BTreeSet<_>>();
-        let unmatched: Vec<String> = pins.into_iter().filter(|n| !pads.contains(n.as_str())).collect();
-        let count = pads.len();
+        let count = pads(&fp).count();
         p.footprint = fp;
         p.footprint_source = Some(record.clone());
-        Ok(json!({"footprint": p.footprint.name, "pads": count, "source": record, "pins_without_pads": unmatched}))
+        let (no_pad, no_pin, warning) = pin_pad_mismatch(p);
+        let mut out = json!({"footprint": p.footprint.name, "pads": count, "source": record, "pins_without_pads": no_pad, "pads_without_pins": if all_pins(p).next().is_some() { no_pin } else { vec![] }});
+        if let Some(w) = warning.filter(|_| all_pins(p).next().is_some()) {
+            out["warning"] = json!(w);
+        }
+        Ok(out)
     });
 
-cmd!(PART_SYMBOL_FROM_PINS, "part.symbol.from_pins", "Symbol From Pin Table", "Replace an open part's symbol with a box laid out from its pin table, Altium sized (300 mil pins on the 100 mil grid): supply pins on top, ground pins (GND, VSS, V-) at the bottom, inputs on the left, outputs on the right, the rest filling the shorter side. Each side is grouped by type (inputs, outputs, open collector and tristate, bidirectional, passive) with an empty pitch between groups, in table order within a group. Give `pins` as [{number, name, type, side}] (type in, out, bidir, power, passive, open_collector, hiz; side left, right, top or bottom overrides the layout), or `table` as CSV or TSV pasted from a datasheet or spreadsheet, one pin a line: number, name, type, side (a header row and quotes are fine).", edits: true,
+cmd!(PART_SYMBOL_FROM_PINS, "part.symbol.from_pins", "Symbol From Pin Table", "Replace an open part's symbol with a box laid out from its pin table, Altium sized (300 mil pins on the 100 mil grid): supply pins on top, ground pins (GND, VSS, V-) at the bottom, inputs on the left, outputs on the right, the rest filling the shorter side. Each side is grouped by type (inputs, outputs, open collector and tristate, bidirectional, passive) with an empty pitch between groups, in table order within a group. Give `pins` as [{number, name, type, side}] (type in, out, bidir, power, passive, open_collector, hiz; side left, right, top or bottom overrides the layout), or `table` as CSV or TSV pasted from a datasheet or spreadsheet, one pin a line: number, name, type, side (a header row and quotes are fine). If the footprint already has pads, `warning` names pins with no pad and pads with no pin.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pins": [{"number": "1", "name": "OUT", "type": "out"}, {"number": "2", "name": "V-", "type": "power"}, {"number": "3", "name": "IN+", "type": "in"}, {"number": "4", "name": "IN-", "type": "in"}, {"number": "5", "name": "V+", "type": "power"}]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -759,7 +784,15 @@ cmd!(PART_SYMBOL_FROM_PINS, "part.symbol.from_pins", "Symbol From Pin Table", "R
         p.symbol = sym;
         p.units.clear();
         let side = |a: f64| p.symbol.pins.iter().filter(|x| x.angle == a).count();
-        Ok(json!({"pins": p.symbol.pins.len(), "left": side(180.0), "right": side(0.0), "top": side(90.0), "bottom": side(270.0)}))
+        let mut out = json!({"pins": p.symbol.pins.len(), "left": side(180.0), "right": side(0.0), "top": side(90.0), "bottom": side(270.0)});
+        // Against the footprint, once it has pads: a numbering slip shows now, not on the board.
+        let (no_pad, no_pin, warning) = pin_pad_mismatch(p);
+        if let Some(w) = warning {
+            out["warning"] = json!(w);
+            out["pins_without_pads"] = json!(no_pad);
+            out["pads_without_pins"] = json!(no_pin);
+        }
+        Ok(out)
     });
 
 #[cfg(test)]
@@ -850,6 +883,35 @@ mod tests {
         let e = s.run("part.symbol.from_pins", json!({"part": "AMP", "table": "1,A\n1,B"})).unwrap_err().to_string();
         assert!(e.contains("twice"), "{e}");
         assert_eq!(open_part(&mut s, "AMP").unwrap().symbol.pins.len(), 1, "a refused table changes nothing");
+    }
+
+    /// A QFN's exposed pad is numbered after the last lead; a pin table that calls it EP is
+    /// caught by both from_pins and the generator, naming the pin and the pad.
+    #[test]
+    fn a_pin_with_no_pad_and_a_pad_with_no_pin_are_named() {
+        let mut s = Session::default();
+        s.run("part.new", json!({"id": "HUB", "prefix": "U"})).unwrap();
+        let dims = json!({"pins": 16, "pitch": 0.5, "body": [2.9, 3.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [1.68, 1.68]});
+        // No pins yet: nothing to compare against.
+        let r = s.run("part.footprint.generate", json!({"part": "HUB", "kind": "qfn", "dims": dims})).unwrap();
+        assert_eq!(r["pads"], 17);
+        assert!(r.get("warning").is_none(), "{r}");
+        let table = |ep: &str| (1..=16).map(|n| format!("{n},P{n},passive\n")).collect::<String>() + &format!("{ep},GND,power");
+        let r = s.run("part.symbol.from_pins", json!({"part": "HUB", "table": table("EP")})).unwrap();
+        let w = r["warning"].as_str().unwrap_or_default();
+        assert!(w.contains("pins with no pad: EP") && w.contains("pads with no pin: 17"), "{r}");
+        assert_eq!((r["pins_without_pads"].clone(), r["pads_without_pins"].clone()), (json!(["EP"]), json!(["17"])));
+        // Keeping the name EP in the generator matches that table.
+        let r = s.run("part.footprint.generate", json!({"part": "HUB", "kind": "qfn", "dims": {"pins": 16, "pitch": 0.5, "body": [2.9, 3.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [1.68, 1.68], "ep_name": "EP"}})).unwrap();
+        assert!(r.get("warning").is_none(), "{r}");
+        // The datasheet's number matches the default.
+        s.run("part.footprint.generate", json!({"part": "HUB", "kind": "qfn", "dims": dims})).unwrap();
+        let r = s.run("part.symbol.from_pins", json!({"part": "HUB", "table": table("17")})).unwrap();
+        assert!(r.get("warning").is_none(), "{r}");
+        s.run("part.pin.remove", json!({"part": "HUB", "pin": "3"})).unwrap();
+        let r = s.run("part.footprint.generate", json!({"part": "HUB", "kind": "qfn", "dims": dims})).unwrap();
+        assert_eq!(r["pads_without_pins"], json!(["3"]), "{r}");
+        assert!(r["warning"].as_str().unwrap_or_default().contains("pads with no pin: 3"), "{r}");
     }
 
     #[test]
