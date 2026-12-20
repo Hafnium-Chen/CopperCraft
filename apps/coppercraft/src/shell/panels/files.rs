@@ -252,106 +252,40 @@ impl Shell {
         }
     }
 
+    /// The Output Jobs panel: the project's Output Job files, each opening in its own document tab
+    /// (the editor with Run All), the default job for a project without one, and the last results.
     pub(super) fn pn_outjobs(&mut self, ui: &mut Ui) {
-        let Some(board) = self.pn_board().or_else(|| (!self.session.project.boards.is_empty()).then_some(0)) else {
-            ui.weak("The project has no board to make outputs for");
-            return;
-        };
-        if self.pn.outjob_dir.is_empty() {
-            self.pn.outjob_dir = super::super::prefs::get().output_dir;
-        }
-        // The project's own .ccoutjob files (File > New > Output Job from Template), else the default job.
         let files = crate::shell::outjob_doc::list(crate::shell::outjob_doc::project_dir(self.session.path.as_deref()).as_deref());
-        let pick_id = egui::Id::unique("outjob-pick");
-        // A job opened from the Projects tree or just added from a template.
-        let asked = crate::shell::outjob_doc::take_pick();
-        let mut pick: Option<std::path::PathBuf> = asked.or_else(|| ui.data(|d| d.get_temp::<Option<std::path::PathBuf>>(pick_id)).unwrap_or_else(|| files.first().cloned()));
-        if pick.as_ref().is_some_and(|p| !files.contains(p)) {
-            pick = files.first().cloned();
-        }
-        let name_of = |p: &std::path::Path| p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        let job = match &pick {
-            Some(p) => match std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|t| cf_outjob::OutJob::parse(&t).map_err(|e| e.to_string())) {
-                Ok(j) => j,
-                Err(e) => {
-                    ui.colored_label(solidcraft_theme::Tokens::get().error, format!("{}: {e}", p.display()));
-                    cf_outjob::OutJob::default_fab(&self.session.project.name)
-                }
-            },
-            None => cf_outjob::OutJob::default_fab(&self.session.project.name),
-        };
-        let mut run: Option<Option<String>> = None;
+        let mut open = None;
+        let mut run_default = false;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Job");
-                let shown = pick.as_deref().map_or_else(|| format!("{} (default job)", job.name), name_of);
-                egui::ComboBox::from_id_salt("outjob-job").selected_text(shown).show_ui(ui, |ui| {
-                    for f in &files {
-                        ui.selectable_value(&mut pick, Some(f.clone()), name_of(f));
-                    }
-                    ui.selectable_value(&mut pick, None, "Default job (Gerbers, drill, BOM, pick and place, PDFs)");
-                });
-                if ui.button("Run All").clicked() {
-                    run = Some(None);
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label("Output folder");
-                ui.text_edit_singleline(&mut self.pn.outjob_dir);
-            });
-            if self.session.path.is_none() {
-                ui.weak("The project is not saved: a relative folder is taken from the working directory");
-            }
-            ui.add_space(4.0);
-            for c in &job.containers {
-                ui.horizontal(|ui| {
-                    ui.strong(&c.name);
-                    ui.weak(format!("{}{}", c.folder, if c.zip { "  (zipped)" } else { "" }));
-                    if ui.small_button("Run").clicked() {
-                        run = Some(Some(c.name.clone()));
-                    }
-                });
-                for o in &c.outputs {
-                    ui.horizontal(|ui| {
-                        ui.add_space(16.0);
-                        ui.label(if o.enabled { "on " } else { "off" });
-                        ui.label(&o.name);
-                        ui.weak(o.kind.id());
-                    });
+            heading(ui, "Output Job Files", Some(files.len()));
+            for f in &files {
+                let name = f.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                if ui.selectable_label(false, name).on_hover_text("Open in its own tab: outputs, containers and Run All").clicked() {
+                    open = Some(f.clone());
                 }
             }
-            if !self.pn.outjob_log.is_empty() {
+            if files.is_empty() {
+                ui.weak("No Output Job files yet: File > New > Output Job from Template adds one (save the project first)");
+                if ui.button("Run Default Job").on_hover_text("Gerbers, drill, BOM, pick and place and PDFs into the output folder").clicked() {
+                    run_default = true;
+                }
+            }
+            let log = crate::shell::outjob_doc::log();
+            if !log.is_empty() {
                 ui.separator();
                 heading(ui, "Results", None);
-                for l in &self.pn.outjob_log {
+                for l in &log {
                     ui.monospace(l);
                 }
             }
         });
-        ui.data_mut(|d| d.insert_temp(pick_id, pick.clone()));
-        if let Some(only) = run {
-            let mut params = json!({"board": board, "dir": self.pn.outjob_dir});
-            if let Some(p) = &pick {
-                params["job"] = json!(p);
-            }
-            if let Some(o) = &only {
-                params["only"] = json!(o);
-            }
-            self.pn.outjob_log = match self.engine("outjob.run", params) {
-                Some(v) => {
-                    let mut log: Vec<String> = v.get("outputs").and_then(Value::as_array).into_iter().flatten().map(|o| {
-                        let s = |k| o.get(k).and_then(Value::as_str).unwrap_or("");
-                        let n = o.get("files").and_then(Value::as_array).map_or(0, Vec::len);
-                        format!("{} / {}: {n} files in {}", s("container"), s("output"), s("path"))
-                    }).collect();
-                    log.extend(v.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(|w| format!("warning: {w}")));
-                    if log.is_empty() {
-                        log.push("Nothing was written".into());
-                    }
-                    log
-                }
-                None => vec![self.messages.last().cloned().unwrap_or_default()],
-            };
+        if let Some(f) = open {
+            self.open_outjob(f);
+        }
+        if run_default {
+            self.oj_run(None, None);
         }
     }
 }

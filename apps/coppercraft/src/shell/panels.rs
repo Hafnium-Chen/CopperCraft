@@ -72,8 +72,6 @@ pub struct State {
     filter: String,
     pub show: Show,
     drc: Option<Vec<Found>>,
-    outjob_dir: String,
-    outjob_log: Vec<String>,
     explorer: Option<(std::path::PathBuf, Vec<files::Entry>)>,
     git: Option<files::Git>,
     /// Text of the table cell being edited, by cell key.

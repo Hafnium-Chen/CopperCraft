@@ -53,6 +53,7 @@ impl Shell {
         // The editor always has a document to show.
         let mut docs = if open.is_empty() { all.into_iter().take(1).map(|d| (d.0, d.1, d.2)).collect() } else { open };
         docs.extend(self.pe_docs());
+        docs.extend(crate::shell::outjob_doc::docs(crate::shell::outjob_doc::project_dir(self.session.path.as_deref()).as_deref()));
         docs
     }
 
@@ -168,7 +169,7 @@ impl Shell {
                                 let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                                 icons::doc(ui.painter(), r, "outjob");
                                 let name = j.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                                if ui.selectable_label(false, name).on_hover_text("Open in the Output Jobs panel, where Run All writes the fab files").clicked() {
+                                if ui.selectable_label(false, name).on_hover_text("Open in its own tab, where Run All writes the fab files").clicked() {
                                     todo = Some(Do::OutJob(j.clone()));
                                 }
                             });

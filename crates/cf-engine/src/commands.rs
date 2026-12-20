@@ -73,6 +73,7 @@ mod classes;
 mod comp_params;
 mod design;
 mod templates;
+mod outjob_edit;
 mod designators;
 mod reset_designators;
 mod place_more;
@@ -147,6 +148,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(classes::all());
     v.extend(comp_params::all());
     v.extend(templates::all());
+    v.extend(outjob_edit::all());
     v.extend(designators::all());
     v.extend(reset_designators::all());
     v.extend(place_more::all());

@@ -251,6 +251,8 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     layers TopLayer/BottomLayer, positions with their unit; any other `columns` list gives plain CSV). For a fab's own column names and file names, add its output
     job after saving: `project.add_template {"kind": "outjob", "name": "JLCPCB"}` (or `"PCBWay"`) writes `JLCPCB.ccoutjob`
     into the project folder; run it with `outjob.run {"board": 0, "dir": "Project Outputs", "job": "JLCPCB.ccoutjob"}`.
+    Turn one of its outputs off (or back on) with `outjob.enable {"job": "JLCPCB.ccoutjob", "output": "Assembly/Assembly Drawing", "enabled": false}`;
+    a disabled output is skipped by outjob.run.
     JLCPCB's BOM is Comment, Designator, Footprint, LCSC Part # and its CPL Designator, Mid X, Mid Y, Layer, Rotation;
     PCBWay's BOM carries Mfg Part # from `MPN`. A column written `Header=Source` (`LCSC Part #=LCSC`) takes its header
     and its values from different names. Put a part's LCSC number in an `LCSC` parameter (`sch.set_param`);

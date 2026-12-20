@@ -678,7 +678,7 @@ impl Shell {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
-        if self.pe_canvas(ui) {
+        if self.pe_canvas(ui) || self.oj_canvas(ui) {
             return;
         }
         let kind = self.kind();
