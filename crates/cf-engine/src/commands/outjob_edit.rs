@@ -117,7 +117,8 @@ cmd!(OUTJOB_ADD, "outjob.output.add", "Add Output", "Add an output to an Output 
         let oi = job.containers[ci].outputs.len() - 1;
         let full = full_name(&job, ci, oi);
         write(&path, &job, &format!("Add {full}"))?;
-        Ok(json!({"job": path, "output": full, "kind": id, "group": group}))
+        let message = format!("Added {name} to {}", job.containers[ci].name);
+        Ok(json!({"job": path, "output": full, "kind": id, "group": group, "message": message}))
     });
 
 cmd!(OUTJOB_DELETE, "outjob.output.delete", "Delete Output", "Remove an output from an Output Job file. `output` is \"Container/Output\" or an output name only one container has; `job` is the .ccoutjob (relative to the project folder). outjob.undo puts it back.", edits: false,
@@ -126,9 +127,10 @@ cmd!(OUTJOB_DELETE, "outjob.output.delete", "Delete Output", "Remove an output f
         let a: One = params("outjob.output.delete", v)?;
         let (path, mut job, ci, oi) = open(s, &a.job, &a.output)?;
         let full = full_name(&job, ci, oi);
+        let message = format!("Deleted {} from {}", job.containers[ci].outputs[oi].name, job.containers[ci].name);
         job.containers[ci].outputs.remove(oi);
         write(&path, &job, &format!("Delete {full}"))?;
-        Ok(json!({"job": path, "deleted": full}))
+        Ok(json!({"job": path, "deleted": full, "message": message}))
     });
 
 cmd!(OUTJOB_RENAME, "outjob.output.rename", "Rename Output", "Rename an output of an Output Job file. `output` is \"Container/Output\" or an output name only one container has, `name` the new name (unique in its container, no `/`); `job` is the .ccoutjob (relative to the project folder).", edits: false,
@@ -146,10 +148,11 @@ cmd!(OUTJOB_RENAME, "outjob.output.rename", "Rename Output", "Rename an output o
             return Err(Error::Refused(format!("{} already has an output {name}: choose another name", job.containers[ci].name)));
         }
         let was = full_name(&job, ci, oi);
+        let message = format!("Renamed {} to {name}", job.containers[ci].outputs[oi].name);
         job.containers[ci].outputs[oi].name = name.into();
         let now = full_name(&job, ci, oi);
         write(&path, &job, &format!("Rename {was}"))?;
-        Ok(json!({"job": path, "was": was, "output": now}))
+        Ok(json!({"job": path, "was": was, "output": now, "message": message}))
     });
 
 cmd!(OUTJOB_MOVE, "outjob.output.move", "Move Output", "Move an output up or down in its container's list, as dragging it in Altium's OutJob editor: `by` -1 is up one, 1 down one; it stops at either end. `output` is \"Container/Output\" or an output name only one container has; `job` is the .ccoutjob (relative to the project folder).", edits: false,
@@ -165,7 +168,12 @@ cmd!(OUTJOB_MOVE, "outjob.output.move", "Move Output", "Move an output up or dow
         list.insert(to, o);
         let full = full_name(&job, ci, to);
         write(&path, &job, &format!("Move {full}"))?;
-        Ok(json!({"job": path, "output": full, "index": to}))
+        let message = match to.cmp(&oi) {
+            std::cmp::Ordering::Less => format!("Moved {} up", job.containers[ci].outputs[to].name),
+            std::cmp::Ordering::Greater => format!("Moved {} down", job.containers[ci].outputs[to].name),
+            std::cmp::Ordering::Equal => format!("{} is already at the {} of {}", job.containers[ci].outputs[to].name, if to == 0 { "top" } else { "bottom" }, job.containers[ci].name),
+        };
+        Ok(json!({"job": path, "output": full, "index": to, "message": message}))
     });
 
 cmd!(OUTJOB_ENABLE, "outjob.output.enable", "Enable Output", "Turn one output of an Output Job file on or off: a disabled output is skipped by outjob.run. `job` is the .ccoutjob (relative to the project folder), `output` is \"Container/Output\" or an output name that only one container has.", edits: false,
@@ -178,7 +186,8 @@ cmd!(OUTJOB_ENABLE, "outjob.output.enable", "Enable Output", "Turn one output of
         job.containers[ci].outputs[oi].enabled = a.enabled;
         let full = full_name(&job, ci, oi);
         write(&path, &job, &format!("{} {full}", if a.enabled { "Enable" } else { "Disable" }))?;
-        Ok(json!({"job": path, "output": full, "enabled": a.enabled}))
+        let message = format!("Turned {} {}", job.containers[ci].outputs[oi].name, if a.enabled { "on" } else { "off" });
+        Ok(json!({"job": path, "output": full, "enabled": a.enabled, "message": message}))
     });
 
 cmd!(OUTJOB_SET, "outjob.output.set", "Set Output Settings", "Change an output's settings in an Output Job file, as its Configure dialog or the Properties panel in Altium's OutJob editor: Gerber layers and expansions, BOM columns and grouping, pick and place units and columns, file names. `settings` holds only the values to change; the rest stay. `job` is the .ccoutjob (relative to the project folder), `output` is \"Container/Output\" or an output name only one container has. A wrong setting name is refused with the names that output has.", edits: false,
@@ -208,7 +217,8 @@ cmd!(OUTJOB_SET, "outjob.output.set", "Set Output Settings", "Change an output's
         o.kind = kind;
         let full = full_name(&job, ci, oi);
         write(&path, &job, &format!("Change {full}"))?;
-        Ok(json!({"job": path, "output": full, "settings": back["settings"]}))
+        let message = format!("Changed {} of {}", a.settings.keys().map(|k| k.replace('_', " ")).collect::<Vec<_>>().join(", "), job.containers[ci].outputs[oi].name);
+        Ok(json!({"job": path, "output": full, "settings": back["settings"], "message": message}))
     });
 
 /// Step one edit of `job` back (`undo`) or forward again.
@@ -231,6 +241,7 @@ fn step(s: &crate::Session, job: &Path, undo: bool) -> Result<Value, Error> {
     std::fs::write(&p, put).map_err(|e| Error::Refused(format!("could not write {}: {e}", p.display())))?;
     let mut out = json!({"job": p});
     out[word] = json!(what);
+    out["message"] = json!(format!("{} \"{what}\"", if undo { "Undid" } else { "Redid" }));
     history(|(u, r)| if undo { r.push((p, before, after, what)) } else { u.push((p, before, after, what)) });
     Ok(out)
 }
@@ -406,6 +417,7 @@ mod tests {
         // A validation output goes into a new Validation container; a second one is numbered.
         let r = s.run("outjob.output.add", json!({"job": "JLCPCB.ccoutjob", "kind": "design_check"})).unwrap();
         assert_eq!(r["output"], "Validation/Design Check");
+        assert_eq!(r["message"], "Added Design Check to Validation");
         let r = s.run("outjob.output.add", json!({"job": "JLCPCB.ccoutjob", "kind": "design_check"})).unwrap();
         assert_eq!(r["output"], "Validation/Design Check 2");
         // A fabrication output joins the container that has the fabrication outputs.
@@ -422,6 +434,7 @@ mod tests {
         assert!(err.contains("already has an output Design Check"), "{err}");
         let r = s.run("outjob.output.move", json!({"job": "JLCPCB.ccoutjob", "output": "Validation/Order check", "by": -1})).unwrap();
         assert_eq!(r["index"], 0);
+        assert_eq!(r["message"], "Moved Order check up");
         let names = |dir: &std::path::Path| job(dir).containers.iter().find(|c| c.name == "Validation").unwrap().outputs.iter().map(|o| o.name.clone()).collect::<Vec<_>>();
         assert_eq!(names(&dir), ["Order check", "Design Check"]);
         s.run("outjob.output.delete", json!({"job": "JLCPCB.ccoutjob", "output": "Validation/Design Check"})).unwrap();
@@ -430,6 +443,7 @@ mod tests {
         // Undo walks back to the template; redo walks forward again.
         let r = s.run("outjob.undo", json!({"job": "JLCPCB.ccoutjob"})).unwrap();
         assert_eq!(r["undo"], "Delete Validation/Design Check");
+        assert_eq!(r["message"], "Undid \"Delete Validation/Design Check\"");
         assert_eq!(names(&dir), ["Order check", "Design Check"]);
         s.run("outjob.redo", json!({"job": "JLCPCB.ccoutjob"})).unwrap();
         assert_eq!(names(&dir), ["Order check"]);

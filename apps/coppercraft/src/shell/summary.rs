@@ -6,9 +6,11 @@ use serde_json::Value;
 const MAX: usize = 200;
 
 /// The summary line: scalar fields as `key value`, lists as counts (or the items when short),
-/// nested objects in brackets one level deep. Empty and null fields are left out.
+/// nested objects in brackets one level deep. Empty and null fields are left out. A result
+/// with its own `message` sentence (cf-engine's messages.rs) shows only that.
 pub(super) fn line(v: &Value) -> String {
     let s = match v {
+        Value::Object(m) if m.get("message").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty()) => m["message"].as_str().unwrap_or_default().trim().to_string(),
         Value::Object(_) => fields(v, 0),
         _ => scalar(v),
     };
@@ -155,6 +157,7 @@ mod tests {
         assert_eq!(line(&json!({"ids": [3, 4], "count": 2})), "count 2, created #3, #4");
         assert_eq!(line(&json!({"created": [1, 2, 3, 4, 5]})), "created 5");
         assert_eq!(line(&json!({"summary": "2 parts added", "added": 2})), "2 parts added, added 2");
+        assert_eq!(line(&json!({"message": "Added Design Rules Check to Validation", "job": "x.ccoutjob", "group": "Validation"})), "Added Design Rules Check to Validation");
         assert_eq!(line(&json!(null)), "done");
         assert!(!line(&json!({"x": "é".repeat(300)})).contains('{'));
         assert!(line(&json!({"x": "é".repeat(300)})).ends_with("..."));

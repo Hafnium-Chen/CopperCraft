@@ -1118,7 +1118,8 @@ impl Shell {
                     }
                 });
                 if list.is_empty() {
-                    ui.label(RichText::new("No settings: it draws every sheet and layer it needs.").color(t.text_dim));
+                    let what = if o.kind.category() == "Validation" { "Writes an HTML report." } else { "No settings: it draws every sheet and layer it needs." };
+                    ui.label(RichText::new(what).color(t.text_dim));
                 }
                 ui.add_space(t.space_6);
                 if ui.button("Configure...").on_hover_text("Change this output's settings").clicked() {
