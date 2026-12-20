@@ -823,6 +823,7 @@ fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report)
     let mut scratch = Project::new("reference");
     let reference = crate::pcb::board(&mut scratch, doc, file, &mut vec![]);
     add_nets(board, doc, report);
+    sync_pairs(board, doc, file, report);
     let cv = Conv { cx: Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect() }, nets: doc.nets().len() };
     let warn = |report: &mut Report, msg: String| report.warnings.push(format!("{file}: {msg}"));
 
@@ -1032,6 +1033,58 @@ fn add_nets(board: &Board, doc: &mut PcbDoc, report: &mut Report) {
         doc.nets_mut().push(PropRecord::from_pairs(&[("SELECTION", "FALSE"), ("LAYER", "TOP"), ("LOCKED", "FALSE"), ("POLYGONOUTLINE", "FALSE"), ("USERROUTED", "TRUE"), ("KEEPOUT", "FALSE"), ("UNIONINDEX", "0"), ("NAME", n.name.as_str()), ("VISIBLE", "TRUE")]));
         *report.added.entry("Nets6".into()).or_default() += 1;
     }
+}
+
+/// DifferentialPairs6 follows the board's pairs. Untouched when they match the file; otherwise
+/// the records go in the board's order, a pair keeping its record (and unique id) by name.
+fn sync_pairs(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
+    let key = |r: &PropRecord| (r.get("NAME").unwrap_or_default(), r.get("POSITIVENETNAME").unwrap_or_default(), r.get("NEGATIVENETNAME").unwrap_or_default());
+    let want: Vec<(String, String, String)> = board.pairs.iter().map(|p| (p.name.clone(), p.positive.clone(), p.negative.clone())).collect();
+    if doc.diff_pairs().iter().map(key).collect::<Vec<_>>() == want {
+        return;
+    }
+    let old = doc.diff_pairs().to_vec();
+    let mut used = vec![false; old.len()];
+    let mut out = vec![];
+    for (name, pos, neg) in &want {
+        let found = old.iter().enumerate().position(|(i, r)| !used[i] && r.get("NAME").as_deref() == Some(name.as_str()));
+        let rec = match found {
+            Some(i) => {
+                used[i] = true;
+                let mut r = old[i].clone();
+                r.set("POSITIVENETNAME", pos);
+                r.set("NEGATIVENETNAME", neg);
+                if r != old[i] || i != out.len() {
+                    *report.changed.entry("DifferentialPairs6".into()).or_default() += 1;
+                }
+                r
+            }
+            None => {
+                *report.added.entry("DifferentialPairs6".into()).or_default() += 1;
+                let uid = letters(&format!("{file}/pair/{name}"), 0);
+                PropRecord::from_pairs(&[
+                    ("SELECTION", "FALSE"),
+                    ("LAYER", "TOP"),
+                    ("LOCKED", "FALSE"),
+                    ("POLYGONOUTLINE", "FALSE"),
+                    ("USERROUTED", "TRUE"),
+                    ("KEEPOUT", "FALSE"),
+                    ("UNIONINDEX", "0"),
+                    ("POSITIVENETNAME", pos.as_str()),
+                    ("NEGATIVENETNAME", neg.as_str()),
+                    ("NAME", name.as_str()),
+                    ("GATHERCONTROL", "FALSE"),
+                    ("UNIQUEID", uid.as_str()),
+                ])
+            }
+        };
+        out.push(rec);
+    }
+    let gone = used.iter().filter(|u| !**u).count();
+    if gone > 0 {
+        *report.deleted.entry("DifferentialPairs6".into()).or_default() += gone;
+    }
+    *doc.diff_pairs_mut() = out;
 }
 
 /// Append everything that has no Altium origin: free primitives and pours, and new components

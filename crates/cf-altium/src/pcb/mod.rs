@@ -286,6 +286,7 @@ impl PcbDoc {
         nets, nets_mut, Props, PropRecord, "Nets6";
         classes, classes_mut, Props, PropRecord, "Classes6";
         polygons, polygons_mut, Props, PropRecord, "Polygons6";
+        diff_pairs, diff_pairs_mut, Props, PropRecord, "DifferentialPairs6";
     }
 
     /// The board properties record (Board6, first and only record).

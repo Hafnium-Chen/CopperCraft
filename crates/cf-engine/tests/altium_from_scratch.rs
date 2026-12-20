@@ -38,6 +38,13 @@ fn usb_led_board_goes_to_altium_and_back() {
     let mut s = Session::default();
     s.run_script(&Value::Array(steps)).unwrap();
     s.run("pcb.class.set", json!({"board": 0, "name": "Power", "nets": ["GND", "VBUS"]})).unwrap();
+    // A differential pair on two of the board's nets.
+    {
+        let b = &mut s.project.boards[0];
+        let names: Vec<String> = b.nets.iter().map(|n| n.name.clone()).filter(|n| !n.is_empty() && n != "GND").take(2).collect();
+        assert_eq!(names.len(), 2);
+        b.pairs = vec![cf_model::pcb::DiffPair { name: "USB".into(), positive: names[0].clone(), negative: names[1].clone() }];
+    }
     // Two board cutouts: a slot and a round hole.
     {
         use cf_model::geom::{Arc, pt};
@@ -129,6 +136,8 @@ fn usb_led_board_goes_to_altium_and_back() {
     // disabled stand-ins for kinds the file has no rule of, so ours are a prefix of its list.
     // Kinds with no Altium number are named in a warning.
     assert_eq!(b.boards[0].classes, a.boards[0].classes);
+    assert_eq!(b.boards[0].pairs, a.boards[0].pairs);
+    assert!(r["warnings"].as_array().unwrap().iter().all(|w| !w.as_str().unwrap_or("").contains("ifferential")), "{}", r["warnings"]);
     let written: Vec<&cf_model::rules::Rule> = a.boards[0].rules.iter().filter(|r| r.kind().rules6_code().is_some()).collect();
     assert!(!written.is_empty());
     let key = |r: &cf_model::rules::Rule| (r.kind().name().to_string(), r.name().to_string(), r.enabled(), r.priority(), r.scope1().to_string(), r.scope2().to_string());

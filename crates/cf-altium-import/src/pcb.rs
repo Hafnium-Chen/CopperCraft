@@ -262,6 +262,11 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
             b.classes.push(NetClass { name: c.get("NAME").unwrap_or_default(), nets });
         }
     }
+    b.pairs = d
+        .diff_pairs()
+        .iter()
+        .map(|p| DiffPair { name: p.get("NAME").unwrap_or_default(), positive: p.get("POSITIVENETNAME").unwrap_or_default(), negative: p.get("NEGATIVENETNAME").unwrap_or_default() })
+        .collect();
     b.rules = d.rules().iter().map(|r| Rule::from_props(&r.pairs())).collect();
     // Altium checks only the kinds it has rules for. A disabled rule keeps our DRC from filling in
     // a default for the rest, so the imported board passes what it passed in Altium.

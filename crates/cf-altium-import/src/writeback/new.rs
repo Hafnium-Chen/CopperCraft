@@ -148,14 +148,10 @@ fn outline(edges: &[Edge]) -> Vec<OutlineVertex> {
 }
 
 fn board_doc(b: &Board, models: &[cf_model::Model], file: &str, links: &BTreeMap<String, String>, report: &mut Report) -> Result<Vec<u8>, String> {
-    let warn = |report: &mut Report, msg: &str| report.warnings.push(format!("{file}: {msg}"));
     let mut doc = PcbDoc::blank(build::board_record(&copper(b)?, &outline(&b.outline)));
     cutouts(b, &mut doc, report);
     classes(b, &mut doc, file);
     rules(b, &mut doc, file, report);
-    if !b.pairs.is_empty() {
-        warn(report, "differential pairs are not written yet; define them again in Altium's Differential Pairs Editor");
-    }
     // Every object is new: the board's own origins (if it was imported) point at another file.
     let mut nb = b.clone();
     nb.file = file.into();
@@ -324,7 +320,8 @@ fn cutouts(b: &Board, doc: &mut PcbDoc, report: &mut Report) {
     }
 }
 
-/// Classes6: Altium's superclasses (every net, component, pad...) and the board's net classes.
+/// Classes6: Altium's superclasses (every net, component, pad, layer...) and the board's net
+/// classes. The model has no layer classes of its own.
 fn classes(b: &Board, doc: &mut PcbDoc, file: &str) {
     let record = |name: &str, kind: u8, superclass: bool, members: &[String]| {
         let mut p: Vec<(String, String)> = [("SELECTION", "FALSE"), ("LAYER", "TOP"), ("LOCKED", "FALSE"), ("POLYGONOUTLINE", "FALSE"), ("USERROUTED", "TRUE"), ("UNIONINDEX", "0")]
@@ -340,7 +337,18 @@ fn classes(b: &Board, doc: &mut PcbDoc, file: &str) {
         p.push(("UNIQUEID".into(), letters(&format!("{file}/class/{kind}/{name}"), 0)));
         PropRecord::from_pairs(&p)
     };
-    let supers = [("All Nets", 0), ("All Components", 1), ("All From-Tos", 2), ("All Pads", 3), ("All Differential Pairs", 6), ("All Polygons", 7)];
+    let supers = [
+        ("All Nets", 0),
+        ("All Components", 1),
+        ("All From-Tos", 2),
+        ("All Pads", 3),
+        ("All Layers", 4),
+        ("Component Layers", 4),
+        ("Electrical Layers", 4),
+        ("Signal Layers", 4),
+        ("All Differential Pairs", 6),
+        ("All Polygons", 7),
+    ];
     for (name, kind) in supers {
         doc.classes_mut().push(record(name, kind, true, &[]));
     }
@@ -353,7 +361,9 @@ fn classes(b: &Board, doc: &mut PcbDoc, file: &str) {
 /// Altium number (signal integrity, ours) are left out and named in a warning.
 fn rules(b: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut skipped = BTreeSet::new();
-    for (i, r) in b.rules.iter().enumerate() {
+    let mut all = b.rules.clone();
+    crate::impedance::to_altium(&mut all, &b.impedance);
+    for (i, r) in all.iter().enumerate() {
         let Some(code) = r.kind().rules6_code() else {
             skipped.insert(r.kind().name().to_string());
             continue;

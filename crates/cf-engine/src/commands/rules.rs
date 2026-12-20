@@ -262,15 +262,17 @@ pub fn write_rules(path: &Path, rules: &[Rule]) -> Result<()> {
     }
 }
 
-cmd!(RULES_IMPORT, "rules.import", "Import Rules", "Load design rules from an Altium .RUL export or a .ccrules file. A rule with the same name as one on the board replaces it; `replace: true` drops all the board's rules first.", edits: true,
+cmd!(RULES_IMPORT, "rules.import", "Import Rules", "Load design rules from an Altium .RUL export or a .ccrules file. A rule with the same name as one on the board replaces it; `replace: true` drops all the board's rules first. Altium rules driven by an impedance profile are matched to the board's profile of the same target.", edits: true,
     example: json!({"board": 0, "path": "rules.ccrules"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, path: PathBuf, #[serde(default)] replace: bool }
         let a: A = params("rules.import", v)?;
         let path = resolve(s, &a.path);
-        let rules = read_rules(&path)?;
+        let mut rules = read_rules(&path)?;
         let b = board_mut(s, a.board)?;
+        // Altium's impedance-driven rules name their profile by GUID and target; match them to ours.
+        let unresolved = cf_altium_import::impedance::from_altium(&mut rules, &b.impedance);
         if a.replace {
             b.rules.clear();
         }
@@ -287,11 +289,12 @@ cmd!(RULES_IMPORT, "rules.import", "Import Rules", "Load design rules from an Al
                 }
             }
         }
-        let warnings: Vec<String> = b.rules.iter().flat_map(|r| r.warnings().iter().map(|w| format!("{}: {w}", r.name())).collect::<Vec<_>>()).collect();
+        let mut warnings: Vec<String> = b.rules.iter().flat_map(|r| r.warnings().iter().map(|w| format!("{}: {w}", r.name())).collect::<Vec<_>>()).collect();
+        warnings.extend(unresolved.iter().map(|n| format!("{n}: follows an Altium impedance profile this board has no match for (add one with pcb.impedance.profile, then import again)")));
         Ok(json!({"added": added, "replaced": replaced, "rules": b.rules.len(), "warnings": warnings}))
     });
 
-cmd!(RULES_EXPORT, "rules.export", "Export Rules", "Write a board's design rules to an Altium .RUL file or a .ccrules file (one rule per line), chosen by the extension.", edits: false,
+cmd!(RULES_EXPORT, "rules.export", "Export Rules", "Write a board's design rules to an Altium .RUL file or a .ccrules file (one rule per line), chosen by the extension. In a .RUL, rules that follow an impedance profile also get Altium's profile keys.", edits: false,
     example: json!({"board": 0, "path": "rules.ccrules"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -299,6 +302,10 @@ cmd!(RULES_EXPORT, "rules.export", "Export Rules", "Write a board's design rules
         let a: A = params("rules.export", v)?;
         let path = resolve(s, &a.path);
         let b = board(s, a.board)?;
-        write_rules(&path, &b.rules)?;
+        let mut rules = b.rules.clone();
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("rul")) {
+            cf_altium_import::impedance::to_altium(&mut rules, &b.impedance);
+        }
+        write_rules(&path, &rules)?;
         Ok(json!({"path": path, "rules": b.rules.len()}))
     });

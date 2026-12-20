@@ -6,6 +6,7 @@
 use cf_model::{Id, Origin, Project};
 use std::path::{Path, PathBuf};
 
+pub mod impedance;
 pub mod library;
 mod pcb;
 pub mod writeback;

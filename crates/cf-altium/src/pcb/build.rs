@@ -301,9 +301,10 @@ pub fn board_record(copper: &[CopperLayer], outline: &[OutlineVertex]) -> PropRe
 }
 
 /// Every stream a PcbDoc must have (KiCad's importer reports a missing one), in Altium's order.
-pub const STREAMS: [&str; 19] = [
+pub const STREAMS: [&str; 20] = [
     "Board6",
     "Classes6",
+    "DifferentialPairs6",
     "Nets6",
     "Components6",
     "ComponentBodies6",
