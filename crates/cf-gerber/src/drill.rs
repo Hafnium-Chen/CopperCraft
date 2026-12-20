@@ -47,9 +47,10 @@ fn file(drills: &[&Drill], function: &str) -> String {
     s
 }
 
-/// The plated and non-plated files.
-pub fn files(drills: &[Drill]) -> (String, String) {
+/// The plated and non-plated files; every hole goes through all `copper` layers.
+pub fn files(drills: &[Drill], copper: usize) -> (String, String) {
     let p: Vec<&Drill> = drills.iter().filter(|d| d.plated).collect();
     let n: Vec<&Drill> = drills.iter().filter(|d| !d.plated).collect();
-    (file(&p, "Plated,1,2,PTH"), file(&n, "NonPlated,1,2,NPTH"))
+    let n_cu = copper.max(2);
+    (file(&p, &format!("Plated,1,{n_cu},PTH")), file(&n, &format!("NonPlated,1,{n_cu},NPTH")))
 }

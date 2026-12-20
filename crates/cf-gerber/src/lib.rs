@@ -107,7 +107,7 @@ pub fn render(board: &Board, opts: &Options) -> Vec<(String, String)> {
     push(&mut files, format!("{stem}-Edge_Cuts.gbr"), &c.edge, "Profile,NP".into(), "Positive");
 
     let mut out: Vec<(String, String)> = files.iter().map(|f| (f.0.clone(), f.1.clone())).collect();
-    let (pth, npth) = drill::files(&c.drills);
+    let (pth, npth) = drill::files(&c.drills, n);
     out.push((format!("{stem}-PTH.drl"), pth));
     out.push((format!("{stem}-NPTH.drl"), npth));
     let job = job_file(board, &stem, &files, n);
@@ -168,8 +168,8 @@ fn job_file(board: &Board, stem: &str, files: &[(String, String, String, String)
         .iter()
         .map(|f| serde_json::json!({"Path": f.0, "FileFunction": f.2.split(',').next().unwrap_or(""), "FilePolarity": f.3}))
         .collect();
-    for (suffix, f) in [("PTH", "Plated,1,2,PTH,Drill"), ("NPTH", "NonPlated,1,2,NPTH,Drill")] {
-        list.push(serde_json::json!({"Path": format!("{stem}-{suffix}.drl"), "FileFunction": f}));
+    for (suffix, f) in [("PTH", "Plated"), ("NPTH", "NonPlated")] {
+        list.push(serde_json::json!({"Path": format!("{stem}-{suffix}.drl"), "FileFunction": format!("{f},1,{},{suffix},Drill", copper.max(2))}));
     }
     let v = serde_json::json!({
         "Header": {"GenerationSoftware": {"Vendor": "Coppercraft", "Application": "Coppercraft", "Version": "0.1.0"}},
