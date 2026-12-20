@@ -309,7 +309,7 @@ impl Shell {
         match shown.as_deref()? {
             "view.panel.bill_of_materials" => {
                 let parts = self.pn_board().and_then(|b| self.session.project.boards.get(b)).map_or(0, |b| b.components.len());
-                lines(parts, 5, 420.0)
+                lines(parts, 10, 460.0)
             }
             "view.panel.messages" => lines(self.messages.len(), 1, 320.0),
             "view.panel.storage_manager" | "view.panel.output_jobs" | "view.panel.differences" => Some(320.0),

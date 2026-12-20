@@ -20,6 +20,7 @@ cmd!(EXPORT_XLSX, "reports.export_xlsx", "Export Bill of Materials to Excel", "W
         let mut sub = v;
         if let Some(o) = sub.as_object_mut() {
             o.remove("path");
+            o.entry("columns").or_insert_with(|| json!(cf_outjob::BomSettings::altium_columns()));
         }
         let t = s.run("reports.bill_of_materials", sub)?;
         let text = |x: &serde_json::Value| x.as_str().unwrap_or_default().to_string();

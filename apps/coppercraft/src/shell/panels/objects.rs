@@ -411,7 +411,7 @@ impl Shell {
             ui.selectable_value(&mut self.pn.bom_pnp, true, "Pick and Place");
             if !self.pn.bom_pnp {
                 let mut group = !self.pn.bom_flat;
-                if ui.checkbox(&mut group, "Group by value and footprint").changed() {
+                if ui.checkbox(&mut group, "Group lines (see Columns and grouping)").changed() {
                     self.pn.bom_flat = !group;
                 }
             }
