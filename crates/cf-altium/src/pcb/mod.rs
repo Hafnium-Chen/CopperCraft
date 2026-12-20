@@ -14,6 +14,7 @@
 
 pub mod arcs;
 pub mod bodies;
+pub mod build;
 pub mod fills;
 pub mod layer;
 pub mod lib;

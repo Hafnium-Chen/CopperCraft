@@ -474,14 +474,13 @@ fn corpus_new_track_gets_a_unique_id() {
     let t = &doc.tracks()[n];
     assert_eq!((t.x1(), t.y1(), t.x2(), t.y2(), t.width(), t.net(), t.component(), t.polygon()), (0, 0, DU, DU, DU, None, None, None));
     let (before, after) = (infos(&orig), infos(&doc));
+    // The entry copies one for another track when there is one, else it is made from scratch.
     let had = before.iter().any(|(o, _, _)| o == "Track");
-    assert_eq!(after.len(), before.len() + usize::from(had));
-    if had {
-        let (o, k, u) = after.last().unwrap();
-        assert_eq!((o.as_str(), *k), ("Track", n as i64));
-        assert!(u.len() == 8 && before.iter().all(|(_, _, v)| v != u), "the unique id is new");
-    }
-    println!("new track: unique id entry added: {had}");
+    assert_eq!(after.len(), before.len() + 1);
+    let (o, k, u) = after.last().unwrap();
+    assert_eq!((o.as_str(), *k), ("Track", n as i64));
+    assert!(u.len() == 8 && before.iter().all(|(_, _, v)| v != u), "the unique id is new");
+    println!("new track: unique id entry added (template: {had})");
 }
 
 /// Edit one pad of a component (size, shape, net, name) and one free text (height, stroke): only

@@ -36,20 +36,22 @@ cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "R
         Ok(out)
     });
 
-cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as Altium files into the folder `dir`, starting from the Altium originals it was imported from (`source`, default the file given to project.import_altium). Only what was edited changes: an untouched board comes back byte for byte, a moved track changes only that track's record. Written back on boards: tracks, arcs, vias and fills (position, size, layer, net), pads (position, size, shape, net, name, mask and paste expansion), texts (position, height, stroke, layer, net, mirror, string), component designators (their designator texts follow), comments, descriptions and locks, component moves, rotations and flips to the other side with everything they own, pours (net, name, order, island removal, a moved vertex or a moved pour; the fill stays as Altium poured it, so repour in Altium as `warnings` says), deleted primitives, and new free tracks, arcs and vias. On sheets: parts moved, rotated or mirrored with their designators and parameter values, wires, buses, junctions, net labels, power ports, ports, texts and sheet symbols with their entries, deleted objects (with what they own), and new wires, labels, ports, power ports, texts and copies of parts already on the sheet. The project file is copied unchanged. `warnings` lists edits that could not be written back. A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false,
+cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as Altium files into the folder `dir`, starting from the Altium originals it was imported from (`source`, default the file given to project.import_altium). Only what was edited changes: an untouched board comes back byte for byte, a moved track changes only that track's record. Written back on boards: tracks, arcs, vias and fills (position, size, layer, net), pads (position, size, shape, net, name, mask and paste expansion), texts (position, height, stroke, layer, net, mirror, string), component designators (their designator texts follow), comments, descriptions and locks, component moves, rotations and flips to the other side with everything they own, pours (net, name, order, island removal, a moved vertex or a moved pour; the fill stays as Altium poured it, so repour in Altium as `warnings` says), deleted primitives, and new objects: tracks, arcs, vias, pads, fills, texts, pours, nets and components with their footprints. On sheets: parts moved, rotated or mirrored with their designators and parameter values, wires, buses, junctions, net labels, power ports, ports, texts and sheet symbols with their entries, deleted objects (with what they own), and new wires, labels, ports, power ports, texts and copies of parts already on the sheet. The project file is copied unchanged. A design that did not come from Altium (no `source`) is written from scratch instead: a .PrjPcb, a .SchDoc per sheet (parts with their symbols, pins, parameters and footprint links, wires, buses, junctions, net labels, power ports, ports, sheet symbols, texts and graphics) and a .PcbDoc per board (layer stack, outline, nets, components with their pads, tracks, arcs, vias, fills, texts and pours, which Altium fills on the next repour). `warnings` lists edits that could not be written back. A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false,
     example: json!({"dir": "altium-out"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { dir: std::path::PathBuf, #[serde(default)] source: Option<std::path::PathBuf> }
         let a: A = params("export.altium", v)?;
-        let Some(source) = a.source.or_else(|| s.altium_source.clone()) else {
-            return Err(Error::Refused("this project was not imported from Altium in this session; give `source`, the original .PrjPcb or .PcbDoc, so only your edits are written into it".into()));
-        };
         let dir = match (&s.path, a.dir.is_relative()) {
             (Some(p), true) => (if p.is_dir() { p.clone() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() }).join(&a.dir),
             _ => a.dir.clone(),
         };
-        let r = cf_altium_import::writeback::export(&s.project, &source, &dir).map_err(|e| Error::Refused(format!("could not write the Altium files: {e}")))?;
+        let r = match a.source.or_else(|| s.altium_source.clone()) {
+            Some(source) => cf_altium_import::writeback::export(&s.project, &source, &dir),
+            None if s.project.sheets.is_empty() && s.project.boards.is_empty() => return Err(Error::Refused("the project has no sheets and no boards to write; add a sheet (sch.sheet.add) or a board (pcb.board.add), or give `source`, an Altium .PrjPcb or .PcbDoc this design came from".into())),
+            None => cf_altium_import::writeback::export_new(&s.project, &dir),
+        }
+        .map_err(|e| Error::Refused(format!("could not write the Altium files: {e}")))?;
         Ok(json!({ "dir": dir, "files": r.files, "changed": r.changed, "added": r.added, "deleted": r.deleted, "warnings": r.warnings }))
     });
 
@@ -69,7 +71,7 @@ mod tests {
     fn export_without_an_altium_source_says_how_to_fix_it() {
         let mut s = Session::default();
         let e = s.run("export.altium", json!({"dir": std::env::temp_dir()})).unwrap_err().to_string();
-        assert!(e.contains("source"), "{e}");
+        assert!(e.contains("sch.sheet.add") && e.contains("source"), "{e}");
         let e = s.run("export.altium", json!({"dir": std::env::temp_dir(), "source": "/nonexistent/x.PcbDoc"})).unwrap_err().to_string();
         assert!(e.contains("x.PcbDoc"), "{e}");
     }

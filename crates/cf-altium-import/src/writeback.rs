@@ -9,10 +9,13 @@
 //! string), component designators, comments, descriptions and locks, component moves, rotations
 //! and flips (Components6 plus every record the component owns, 3D bodies and regions included),
 //! pours (net, name, order, island removal, a moved or reshaped outline; the fill stays as Altium
-//! poured it, so the report asks for a repour), deleted primitives, and new free tracks, arcs and vias with fresh unique ids.
+//! poured it, so the report asks for a repour), deleted primitives, and new objects with fresh unique ids: tracks, arcs, vias, pads, fills, texts,
+//! pours, nets, and components with their footprint primitives.
 //! In a SchDoc: moved components with everything they own, designators and parameter values,
 //! wires, buses, junctions, net labels, power ports, ports and free texts (see `sch`).
 //! Everything else that was edited is listed in [`Report::warnings`], never dropped silently.
+//!
+//! A project that did not come from Altium is written from scratch by [`export_new`].
 
 use crate::pcb::Ctx;
 use crate::{Error, file_name};
@@ -23,7 +26,10 @@ use cf_model::{Origin, Project};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod new;
 mod sch;
+
+pub use new::{export_new, render_new};
 
 /// What [`export`] wrote.
 #[derive(Debug, Clone, Default)]
@@ -150,7 +156,7 @@ struct Conv<'a> {
 impl Conv<'_> {
     /// The one byte Altium layer that imports as `l`.
     fn layer(&self, l: Layer) -> Option<f64> {
-        (1..=74u8).find(|&id| self.cx.layer(AL::from_id(id)) == l).map(f64::from)
+        self.cx.copper.iter().copied().chain(1..=74u8).find(|&id| self.cx.layer(AL::from_id(id)) == l).map(f64::from)
     }
     /// Board-space layer of a footprint item.
     fn side(&self, pl: Option<Placement>, l: Layer) -> Option<f64> {
@@ -796,6 +802,7 @@ fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Pour, Option<
 fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut scratch = Project::new("reference");
     let reference = crate::pcb::board(&mut scratch, doc, file, &mut vec![]);
+    add_nets(board, doc, report);
     let cv = Conv { cx: Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect() }, nets: doc.nets().len() };
     let warn = |report: &mut Report, msg: String| report.warnings.push(format!("{file}: {msg}"));
 
@@ -999,62 +1006,277 @@ fn delete(doc: &mut PcbDoc, stream: &str, idx: &[usize]) {
     }
 }
 
-/// Append free tracks, arcs and vias that have no Altium origin, cloned from an existing record of
-/// the same kind so every field we do not set (flags, keepout options) has a sensible value.
+/// Append the nets of `board` that the file does not have yet (model net `k` is Nets6 record `k`).
+fn add_nets(board: &Board, doc: &mut PcbDoc, report: &mut Report) {
+    for n in board.nets.iter().skip(doc.nets().len()) {
+        doc.nets_mut().push(PropRecord::from_pairs(&[("SELECTION", "FALSE"), ("LAYER", "TOP"), ("LOCKED", "FALSE"), ("POLYGONOUTLINE", "FALSE"), ("USERROUTED", "TRUE"), ("KEEPOUT", "FALSE"), ("UNIONINDEX", "0"), ("NAME", n.name.as_str()), ("VISIBLE", "TRUE")]));
+        *report.added.entry("Nets6".into()).or_default() += 1;
+    }
+}
+
+/// Append everything that has no Altium origin: free primitives and pours, and new components
+/// with every primitive of their footprint, each with a fresh unique id.
 fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file: &str) {
-    let none = 0xFFFFu16.to_le_bytes();
+    let mut regions = 0;
     for it in board.items.iter().filter(|it| it.origin.is_none()) {
-        let (stream, n) = match &it.kind {
-            Kind::Track { .. } => ("Tracks6", doc.tracks().len()),
-            Kind::Arc { .. } => ("Arcs6", doc.arcs().len()),
-            Kind::Via(_) => ("Vias6", doc.vias().len()),
+        match &it.kind {
+            Kind::Pour(p) => add_pour(doc, cv, p, it.net, file, report),
+            Kind::Region { .. } => regions += 1,
             _ => {
-                report.warnings.push(format!("{file}: new objects other than tracks, arcs and vias are not written back yet"));
-                continue;
+                if let Err(e) = add_item(doc, cv, it, None, file) {
+                    report.warnings.push(format!("{file}: a new {} was not written: {e}", kind_name(&it.kind)));
+                } else {
+                    *report.added.entry(stream_of(&it.kind).into()).or_default() += 1;
+                }
             }
-        };
-        let f = match fields(cv, it, None) {
-            Ok(f) => f,
-            Err(e) => {
-                report.warnings.push(format!("{file}: a new {stream} object was not written: {e}"));
-                continue;
-            }
-        };
-        // Prefer a free (no component, no polygon) record as the template.
-        let free = |p: &ap::Prim| p.sub(0).get(5..9) == Some(&[0xFF; 4][..]);
-        let ok = match stream {
-            "Tracks6" => doc.tracks().iter().find(|t| free(t.prim())).or(doc.tracks().first()).cloned().map(|t| doc.tracks_mut().push(t)),
-            "Arcs6" => doc.arcs().iter().find(|t| free(t.prim())).or(doc.arcs().first()).cloned().map(|t| doc.arcs_mut().push(t)),
-            _ => doc.vias().iter().find(|t| free(t.prim())).or(doc.vias().first()).cloned().map(|t| doc.vias_mut().push(t)),
-        };
-        if ok.is_none() {
-            report.warnings.push(format!("{file}: a new {stream} object was not written: the file has no {stream} record to start from"));
+        }
+    }
+    for c in board.components.iter().filter(|c| c.origin.is_none()) {
+        let ci = doc.components().len();
+        if ci >= 0xFFFF {
+            report.warnings.push(format!("{file}: {} was not written: the file has no room for more components", c.designator));
             continue;
         }
-        // Detach from any polygon or component, then set every field.
-        match stream {
-            "Tracks6" => {
-                let t = doc.tracks_mut().last_mut().unwrap();
-                t.patch(5, &none);
-                t.patch(7, &none);
+        let rec = component_record(doc, c, file, ci);
+        doc.components_mut().push(rec);
+        *report.added.entry("Components6".into()).or_default() += 1;
+        let owner = Owner { index: ci as u16, c };
+        for it in &c.footprint.items {
+            if matches!(it.kind, Kind::Region { .. } | Kind::Pour(_)) {
+                regions += 1;
+                continue;
             }
-            "Arcs6" => {
-                let t = doc.arcs_mut().last_mut().unwrap();
-                t.patch(5, &none);
-                t.patch(7, &none);
-            }
-            _ => {
-                let t = doc.vias_mut().last_mut().unwrap();
-                t.patch(5, &none);
-                t.patch(7, &none);
+            match add_item(doc, cv, it, Some(owner), file) {
+                Ok(()) => *report.added.entry(stream_of(&it.kind).into()).or_default() += 1,
+                Err(e) => report.warnings.push(format!("{file}: a {} of {} was not written: {e}", kind_name(&it.kind), c.designator)),
             }
         }
-        for (k, v) in f.iter().enumerate() {
-            put(doc, stream, n, k, *v);
-        }
-        give_unique_id(doc, stream, n, file);
-        *report.added.entry(stream.into()).or_default() += 1;
     }
+    if regions > 0 {
+        report.warnings.push(format!("{file}: {regions} new regions were not written (new regions are not written yet; draw them in Altium)"));
+    }
+}
+
+/// A new component that footprint primitives are being written for.
+#[derive(Clone, Copy)]
+struct Owner<'a> {
+    index: u16,
+    c: &'a cf_model::pcb::Component,
+}
+
+fn stream_of(k: &Kind) -> &'static str {
+    match k {
+        Kind::Track { .. } => "Tracks6",
+        Kind::Arc { .. } => "Arcs6",
+        Kind::Via(_) => "Vias6",
+        Kind::Pad(_) => "Pads6",
+        Kind::Fill { .. } => "Fills6",
+        Kind::Text(_) => "Texts6",
+        Kind::Pour(_) => "Polygons6",
+        _ => "Regions6",
+    }
+}
+
+fn kind_name(k: &Kind) -> &'static str {
+    match k {
+        Kind::Track { .. } => "track",
+        Kind::Arc { .. } => "arc",
+        Kind::Via(_) => "via",
+        Kind::Pad(_) => "pad",
+        Kind::Fill { .. } => "fill",
+        Kind::Text(_) => "text",
+        Kind::Pour(_) => "pour",
+        _ => "region",
+    }
+}
+
+/// The string and role of a new text: in a footprint, `.Designator` (or the designator itself)
+/// is the component's designator text and `.Comment` its comment text.
+fn text_role(t: &cf_model::pcb::Text, owner: Option<Owner>) -> (String, Option<bool>) {
+    match owner {
+        Some(o) if t.text.eq_ignore_ascii_case(".Designator") || t.text == o.c.designator => (o.c.designator.clone(), Some(true)),
+        Some(o) if t.text.eq_ignore_ascii_case(".Comment") => (param(o.c, "Comment").unwrap_or_default().to_string(), Some(false)),
+        _ => (t.text.clone(), None),
+    }
+}
+
+/// Append one primitive. Free tracks, arcs and vias copy a free record of the file when it has
+/// one (so flags we do not model keep the file's habits); everything else is built from scratch.
+fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, file: &str) -> Result<(), String> {
+    use ap::build;
+    let pl = owner.map(|o| o.c.placement.xf());
+    let f = fields(cv, it, pl)?;
+    let stream = stream_of(&it.kind);
+    let free = |p: &ap::Prim| p.sub(0).get(5..9) == Some(&[0xFF; 4][..]);
+    let n = match &it.kind {
+        Kind::Track { .. } => {
+            let t = doc.tracks().iter().find(|t| owner.is_none() && free(t.prim())).cloned().unwrap_or_else(build::track);
+            doc.tracks_mut().push(t);
+            doc.tracks().len() - 1
+        }
+        Kind::Arc { .. } => {
+            let t = doc.arcs().iter().find(|t| owner.is_none() && free(t.prim())).cloned().unwrap_or_else(build::arc);
+            doc.arcs_mut().push(t);
+            doc.arcs().len() - 1
+        }
+        Kind::Via(_) => {
+            let t = doc.vias().iter().find(|t| owner.is_none() && free(t.prim())).cloned().unwrap_or_else(build::via);
+            doc.vias_mut().push(t);
+            doc.vias().len() - 1
+        }
+        Kind::Pad(p) => {
+            if p.name.len() > 255 {
+                return Err("its name is longer than 255 letters".into());
+            }
+            doc.pads_mut().push(build::pad(&p.name));
+            doc.pads().len() - 1
+        }
+        Kind::Fill { .. } => {
+            doc.fills_mut().push(build::fill());
+            doc.fills().len() - 1
+        }
+        Kind::Text(t) => {
+            let (s, role) = text_role(t, owner);
+            let wide = doc.wide_strings().iter().map(|w| w.index() + 1).max().unwrap_or(0);
+            doc.wide_strings_mut().push(build::wide_string(wide, &s));
+            doc.texts_mut().push(build::text(&s, wide, role));
+            doc.texts().len() - 1
+        }
+        _ => return Err("this kind of object is not written yet".into()),
+    };
+    let comp = owner.map(|o| o.index);
+    let none = 0xFFFFu16.to_le_bytes();
+    match stream {
+        "Tracks6" => {
+            let t = &mut doc.tracks_mut()[n];
+            t.patch(5, &none);
+            t.set_component(comp);
+        }
+        "Arcs6" => {
+            let t = &mut doc.arcs_mut()[n];
+            t.patch(5, &none);
+            t.set_component(comp);
+        }
+        "Vias6" => {
+            let t = &mut doc.vias_mut()[n];
+            t.patch(5, &none);
+            t.set_component(comp);
+        }
+        "Pads6" => doc.pads_mut()[n].set_component(comp),
+        "Fills6" => doc.fills_mut()[n].set_component(comp),
+        _ => doc.texts_mut()[n].set_component(comp),
+    }
+    for (k, v) in f.iter().enumerate() {
+        put(doc, stream, n, k, *v);
+    }
+    match &it.kind {
+        Kind::Via(_) => build::simple_via(&mut doc.vias_mut()[n]),
+        Kind::Pad(p) => {
+            let t = &mut doc.pads_mut()[n];
+            // Top, middle and bottom stack when the sides differ.
+            build::set_pad_mode(t, u8::from(f[5..8] != [f[9], f[10], f[11]]));
+            if let Some(slot) = p.hole.as_ref().and_then(|h| h.slot) {
+                build::set_pad_slot(t, ap::nm_to_units(slot), 0.0);
+            }
+        }
+        _ => {}
+    }
+    give_unique_id(doc, stream, n, file);
+    Ok(())
+}
+
+/// A Components6 record for a new component. Its unique id links it to the schematic part with
+/// the same id (see [`altium_id`]).
+fn component_record(doc: &PcbDoc, c: &cf_model::pcb::Component, file: &str, ci: usize) -> PropRecord {
+    let taken = unique_ids(doc);
+    let id = (0..).map(|k| letters(&format!("{file}/Components6/{ci}"), k)).find(|id| !taken.contains(id)).unwrap_or_default();
+    let has = |special: bool| c.footprint.items.iter().any(|it| matches!(&it.kind, Kind::Text(t) if text_role(t, Some(Owner { index: 0, c })).1 == Some(special)));
+    let tf = |b: bool| if b { "TRUE" } else { "FALSE" };
+    let pl = c.placement;
+    let source = if c.unique_id.is_empty() { String::new() } else { format!("\\{}", altium_id(&c.unique_id)) };
+    let kv: Vec<(&str, String)> = vec![
+        ("SELECTION", "FALSE".into()),
+        ("LAYER", if pl.mirror { "BOTTOM" } else { "TOP" }.into()),
+        ("LOCKED", tf(c.locked).into()),
+        ("POLYGONOUTLINE", "FALSE".into()),
+        ("USERROUTED", "TRUE".into()),
+        ("KEEPOUT", "FALSE".into()),
+        ("UNIONINDEX", "0".into()),
+        ("PRIMITIVELOCK", "TRUE".into()),
+        ("X", fmt_mil(ap::nm_to_units(pl.at.x))),
+        ("Y", fmt_mil(ap::nm_to_units(pl.at.y))),
+        ("PATTERN", c.footprint.name.clone()),
+        ("NAMEON", tf(has(true)).into()),
+        ("COMMENTON", tf(has(false)).into()),
+        ("GROUPNUM", "0".into()),
+        ("COUNT", "0".into()),
+        ("ROTATION", fmt_float(norm(pl.rotation), "E")),
+        ("HEIGHT", "0mil".into()),
+        ("NAMEAUTOPOSITION", "0".into()),
+        ("COMMENTAUTOPOSITION", "0".into()),
+        ("UNIQUEID", id),
+        ("SOURCEDESIGNATOR", c.designator.clone()),
+        ("SOURCEUNIQUEID", source),
+        ("SOURCELIBREFERENCE", c.footprint.name.clone()),
+        ("SOURCEDESCRIPTION", param(c, "Description").unwrap_or_default().into()),
+        ("FOOTPRINTDESCRIPTION", c.footprint.description.clone()),
+    ];
+    PropRecord::from_pairs(&kv)
+}
+
+/// Altium's eight capital letter unique id for a native one (kept when it already is one).
+pub(crate) fn altium_id(native: &str) -> String {
+    if native.len() == 8 && native.bytes().all(|b| b.is_ascii_uppercase()) { native.to_string() } else { letters(native, 0) }
+}
+
+/// Append a new pour as a Polygons6 record. Altium pours it on the next repour, so the report
+/// asks for one.
+fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, file: &str, report: &mut Report) {
+    let warn = |report: &mut Report, msg: &str| report.warnings.push(format!("{file}: new polygon {} {msg}", p.name));
+    let Some(layer) = cv.layer(p.layer).map(|l| AL::from_id(l as u8)).and_then(v7_name) else {
+        return warn(report, "is not on a signal layer and was not written");
+    };
+    let Some(net) = cv.net(net) else { return warn(report, "is on a net the file does not have and was not written") };
+    if p.outline.len() < 3 {
+        return warn(report, "has fewer than three corners and was not written");
+    }
+    let tf = |b: bool| if b { "TRUE" } else { "FALSE" };
+    let mut kv: Vec<(String, String)> = [
+        ("LAYER", layer),
+        ("LOCKED", "FALSE".into()),
+        ("POLYGONOUTLINE", "FALSE".into()),
+        ("USERROUTED", "TRUE".into()),
+        ("KEEPOUT", "FALSE".into()),
+        ("UNIONINDEX", "0".into()),
+        ("POLYGONTYPE", "Polygon".into()),
+        ("POUROVER", "TRUE".into()),
+        ("REMOVEDEAD", tf(p.remove_islands).into()),
+        ("GRIDSIZE", "5mil".into()),
+        ("TRACKWIDTH", "8mil".into()),
+        ("HATCHSTYLE", "Solid".into()),
+        ("USEOCTAGONS", "FALSE".into()),
+        ("MINPRIMLENGTH", "3mil".into()),
+        ("SHELVED", "FALSE".into()),
+        ("REMOVEISLANDSBYAREA", "TRUE".into()),
+        ("ISLANDAREATHRESHOLD", "2500000000".into()),
+        ("NAME", if p.name.is_ascii() { p.name.clone() } else { format!("Polygon {}", doc.polygons().len()) }),
+        ("POURINDEX", p.order.to_string()),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    if net >= 0.0 {
+        kv.insert(1, ("NET".into(), (net as u32).to_string()));
+    }
+    // Altium repeats the first vertex at the end.
+    for (k, q) in p.outline.iter().chain(p.outline.first()).enumerate() {
+        for (key, v) in [("KIND", "0".to_string()), ("VX", fmt_mil(ap::nm_to_units(q.x))), ("VY", fmt_mil(ap::nm_to_units(q.y))), ("CX", "0mil".into()), ("CY", "0mil".into()), ("SA", fmt_float(0.0, "E")), ("EA", fmt_float(0.0, "E")), ("R", "0mil".into())] {
+            kv.push((format!("{key}{k}"), v));
+        }
+    }
+    doc.polygons_mut().push(PropRecord::from_pairs(&kv));
+    *report.added.entry("Polygons6".into()).or_default() += 1;
+    warn(report, "has no fill yet: pour it in Altium (Tools > Polygon Pours > Repour All) before making outputs");
 }
 
 /// Every unique id in the document (primitives and components).
@@ -1082,7 +1304,9 @@ fn give_unique_id(doc: &mut PcbDoc, stream: &str, n: usize, file: &str) {
     let obj = object_id(stream);
     let taken = unique_ids(doc);
     let Some(ap::Data::Props(r)) = doc.streams.get_mut("UniqueIDPrimitiveInformation") else { return };
-    let Some(mut rec) = r.items.iter().find(|p| p.get("PRIMITIVEOBJECTID").is_some_and(|o| o.eq_ignore_ascii_case(obj))).cloned() else { return };
+    // A file written from scratch has none to copy.
+    let template = r.items.iter().find(|p| p.get("PRIMITIVEOBJECTID").is_some_and(|o| o.eq_ignore_ascii_case(obj))).cloned();
+    let mut rec = template.unwrap_or_else(|| PropRecord::from_pairs(&[("PRIMITIVEINDEX", "0"), ("PRIMITIVEOBJECTID", obj), ("UNIQUEID", "")]));
     let id = (0..).map(|k| letters(&format!("{file}/{stream}/{n}"), k)).find(|id| !taken.contains(id)).unwrap_or_default();
     rec.set("PRIMITIVEINDEX", &n.to_string());
     rec.set("UNIQUEID", &id);
