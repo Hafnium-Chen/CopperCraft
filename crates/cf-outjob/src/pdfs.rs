@@ -244,6 +244,10 @@ fn pin1(prims: &[pcb::Kind]) -> Option<Point> {
     pads.iter().find(|p| p.name == "1").or_else(|| pads.iter().find(|p| p.name.eq_ignore_ascii_case("A1"))).map(|p| p.at)
 }
 
+/// The mechanical layer the fab drawing shows beside the outline: dimensions and notes
+/// (pcb.place.dimension draws there by default).
+const DRAWING_LAYER: Layer = Layer::Mechanical(1);
+
 fn courtyard_layer(l: Layer) -> bool {
     matches!(l, Layer::Mechanical(15) | Layer::Mechanical(16))
 }
@@ -491,7 +495,13 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
     let area = (x + 28.0, y + 28.0, w - panel - 40.0, h - 40.0);
     let (x0, y0, x1, y1) = {
         let cutouts = cf_render::cutout_points(b);
-        let mut v = View::fit(&mut p, bbox, area, false, false);
+        // Mechanical 1 (dimensions, notes) is drawn too, and may reach past the outline.
+        let mech: Vec<&pcb::Kind> = b.items.iter().map(|i| &i.kind).filter(|k| matches!(k, pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } if *layer == DRAWING_LAYER) || matches!(k, pcb::Kind::Text(t) if t.layer == DRAWING_LAYER)).collect();
+        let fit = mech.iter().fold(bbox, |r, k| match k {
+            pcb::Kind::Text(t) => r.union(Rect::new(t.at, t.at).inflate(t.height * t.text.chars().count() as i64)),
+            k => r.union(kind_bbox(k)),
+        });
+        let mut v = View::fit(&mut p, fit, area, false, false);
         let mut rings: Vec<&[Point]> = vec![&outline];
         rings.extend(cutouts.iter().map(Vec::as_slice));
         v.fill(&rings, 0xEEF3E6, 255);
@@ -509,6 +519,14 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
             v.segments(&segs, 0.9, 0xC0392B);
             let vertical = a.x == z.x;
             v.text("V-SCORE", if vertical { cf_geom::pt(a.x - label / 3, a.y.min(z.y) + label) } else { cf_geom::pt(a.x.min(z.x) + label, a.y + label / 3) }, label, if vertical { 90.0 } else { 0.0 }, false, (0.0, 0.0), 0.6, 0xC0392B);
+        }
+        for k in &mech {
+            match k {
+                pcb::Kind::Track { a, b, width, .. } => v.segments(&[(*a, *b)], v.len(*width).max(0.4), INK),
+                pcb::Kind::Arc { arc, width, .. } => v.polyline(&arc.flatten(cf_geom::mm(0.01)), v.len(*width).max(0.4), INK, 255, false),
+                pcb::Kind::Text(t) => v.text(&t.text, t.at, t.height, t.angle, t.mirror, (0.0, 0.0), v.len(t.stroke).max(0.4), INK),
+                _ => {}
+            }
         }
         let (lo, hi) = (v.xy(bbox.min), v.xy(bbox.max));
         let mut syms = vec![];
@@ -651,5 +669,26 @@ mod tests {
     fn wrap_and_fit() {
         assert_eq!(wrap("R1, R2, R3, R4", 8.0, 30.0).len(), 2);
         assert!(fit("a very long footprint name indeed", 8.0, 40.0, false).ends_with("..."));
+    }
+
+    /// Mechanical 1 (dimensions, notes) appears on the fab drawing, even outside the outline.
+    #[test]
+    fn the_fab_drawing_shows_mechanical_1() {
+        use cf_geom::{mm, pt};
+        use cf_model::pcb::{Edge, Item, Kind, Text};
+        let r = [pt(0, 0), pt(mm(40.0), 0), pt(mm(40.0), mm(25.0)), pt(0, mm(25.0))];
+        let outline = (0..4).map(|i| Edge::Line { a: r[i], b: r[(i + 1) % 4] }).collect();
+        let mut p = Project::new("M");
+        p.boards.push(Board { name: "M".into(), outline, ..Default::default() });
+        let plain = fab_drawing(&p, 0, "2026-12-20").unwrap();
+        let l = DRAWING_LAYER;
+        let item = |kind| Item { id: cf_model::Id(0), origin: None, net: None, kind };
+        p.boards[0].items.push(item(Kind::Track { layer: l, a: pt(0, mm(-5.0)), b: pt(mm(40.0), mm(-5.0)), width: mm(0.15) }));
+        p.boards[0].items.push(item(Kind::Text(Text { layer: l, at: pt(mm(15.0), mm(-4.5)), text: "40.00 mm".into(), height: mm(1.5), stroke: mm(0.15), angle: 0.0, mirror: false })));
+        let marked = fab_drawing(&p, 0, "2026-12-20").unwrap();
+        assert!(marked.len() > plain.len() + 200, "{} vs {}", marked.len(), plain.len());
+        if let Ok(out) = std::env::var("CF_FAB_PDF") {
+            std::fs::write(out, &marked).unwrap();
+        }
     }
 }
