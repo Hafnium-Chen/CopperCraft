@@ -3,6 +3,7 @@
 //! only partly understand still round-trip.
 
 pub mod ole;
+pub mod patch;
 pub mod pcb;
 pub mod sch;
 

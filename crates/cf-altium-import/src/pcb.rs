@@ -29,10 +29,10 @@ fn norm(a: f64) -> f64 {
     if (a - 360.0).abs() < 1e-9 { 0.0 } else { a }
 }
 
-struct Ctx<'a> {
-    file: &'a str,
+pub(crate) struct Ctx<'a> {
+    pub(crate) file: &'a str,
     /// Altium layer ids of the copper stack, top to bottom.
-    copper: Vec<u8>,
+    pub(crate) copper: Vec<u8>,
 }
 
 impl Ctx<'_> {
@@ -40,7 +40,7 @@ impl Ctx<'_> {
         self.copper.len().max(2) as u8
     }
 
-    fn layer(&self, l: AL) -> Layer {
+    pub(crate) fn layer(&self, l: AL) -> Layer {
         let pos = |id: u8| self.copper.iter().position(|&c| c == id).map(|p| p as u8);
         match l {
             AL::Top => Layer::Copper(0),
@@ -63,7 +63,7 @@ impl Ctx<'_> {
     }
 
     /// The layer seen from the other side of the board (for bottom-side footprints).
-    fn flip(&self, l: Layer) -> Layer {
+    pub(crate) fn flip(&self, l: Layer) -> Layer {
         let last = self.n() - 1;
         match l {
             Layer::Copper(k) => Layer::Copper(last - k.min(last)),

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 pub mod library;
 mod pcb;
+pub mod writeback;
 mod prj;
 mod sch;
 
