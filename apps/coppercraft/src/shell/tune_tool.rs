@@ -1,9 +1,12 @@
-//! Interactive Length Tuning (T,R) and Interactive Diff Pair Length Tuning (T,I): click a track,
-//! move the mouse along it and an accordion grows from the click towards the cursor, on the side
-//! the cursor is; a second click commits it through `pcb.route.tune_length`. The target is the
-//! longest net under the net's MatchedLengths rule, else its pair partner, unless one is typed in
-//! Properties. A gauge by the cursor and in Properties shows length, target and difference, green
-//! within the tolerance.
+//! Interactive Length Tuning (T,R), Interactive Diff Pair Length Tuning (T,I) and Interactive Skew
+//! Tuning: click a track, move the mouse along it and meanders grow from the click towards the
+//! cursor, on the side the cursor is; a second click commits them through `pcb.route.tune_length`.
+//! Length tuning brings one net to the longest net under its MatchedLengths rule (else its pair
+//! partner) unless a target is typed in Properties; diff pair tuning lengthens both nets of a pair
+//! together on the clicked track and its partner beside it, keeping the gap; skew tuning brings the
+//! shorter net of a pair up to its partner. A gauge by the cursor and in Properties shows length,
+//! target and difference, green within the tolerance. Keys 1/2 lower/raise the amplitude, 3/4 the
+//! gap, as in Altium.
 
 use super::Shell;
 use super::tools::{Click, Tool, len};
@@ -18,11 +21,23 @@ const OK: Color32 = Color32::from_rgb(0x3C, 0xD0, 0x60);
 const SHORT: Color32 = Color32::from_rgb(0xFF, 0xB0, 0x30);
 const MEANDER: Color32 = Color32::from_rgb(0xF0, 0xF0, 0xF0);
 
+/// Which of the three tuning tools.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Mode {
+    /// One net to its target.
+    #[default]
+    Single,
+    /// Both nets of a pair together, keeping the gap.
+    Pair,
+    /// The shorter net of a pair up to its partner.
+    Skew,
+}
+
 /// The tool's state: its settings (kept while it is active) and the track being tuned.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Tune {
-    /// Interactive Diff Pair Length Tuning: only nets of a differential pair.
-    pub pair: bool,
+    pub mode: Mode,
+    pub style: cf_route::Style,
     pub start: Option<Start>,
     /// Typed target length; empty takes it from the rules.
     pub target: String,
@@ -46,52 +61,93 @@ pub struct Start {
     /// Where the target came from ("MatchedLengths USB", "partner D-", "typed").
     pub source: String,
     pub before: Coord,
+    /// The pair (name, partner net) for pair and skew tuning.
+    pub pair: Option<(String, NetId)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub(super) struct Preview {
-    path: Vec<Point>,
+    /// The clicked track's new path, then the partner's in pair tuning.
+    paths: Vec<Vec<Point>>,
     width: Coord,
     after: Coord,
+    /// The partner's length after pair tuning.
+    partner: Option<Coord>,
     side: Option<i8>,
     error: Option<String>,
 }
 
 impl Tune {
-    pub fn new(pair: bool) -> Self {
-        Self { pair, ..Default::default() }
+    pub fn new(mode: Mode) -> Self {
+        Self { mode, ..Default::default() }
     }
     /// The same settings with no track clicked (Esc or right-click mid-tune).
     pub fn dropped(&self) -> Self {
-        Self { pair: self.pair, target: self.target.clone(), amplitude: self.amplitude.clone(), gap: self.gap.clone(), ..Default::default() }
+        Self { mode: self.mode, style: self.style, target: self.target.clone(), amplitude: self.amplitude.clone(), gap: self.gap.clone(), ..Default::default() }
     }
     pub fn name(&self) -> &'static str {
-        if self.pair { "Interactive Diff Pair Length Tuning" } else { "Interactive Length Tuning" }
+        match self.mode {
+            Mode::Single => "Interactive Length Tuning",
+            Mode::Pair => "Interactive Diff Pair Length Tuning",
+            Mode::Skew => "Interactive Skew Tuning",
+        }
+    }
+    /// Keys 1/2 lower/raise the amplitude and 3/4 the gap, by a track width each (half for the
+    /// gap), from the value shown (typed, else the default). The new value, or None for other keys.
+    pub fn step(&mut self, key: &str, width: Coord) -> Option<String> {
+        let w = width.max(cf_model::geom::mm(0.05));
+        let (field, default, by, name) = match key {
+            "1" | "2" => (&mut self.amplitude, self.style.default_amplitude(w as f64) as Coord, w, "Amplitude"),
+            "3" | "4" => (&mut self.gap, 3 * w, w / 2, "Gap"),
+            _ => return None,
+        };
+        let now = len(field).filter(|_| !field.trim().is_empty()).unwrap_or(default);
+        let new = if matches!(key, "1" | "3") { (now - by).max(by) } else { now + by };
+        *field = format!("{}mm", mm(new));
+        *self.preview.borrow_mut() = None;
+        Some(format!("{name} {} mm", mm(new)))
     }
 }
 
+/// What a net is tuned to.
+#[derive(Debug, PartialEq)]
+struct Target {
+    length: Coord,
+    tolerance: Option<Coord>,
+    source: String,
+    /// The pair (name, partner net), for pair and skew tuning.
+    pair: Option<(String, NetId)>,
+}
+
 /// The length a net is tuned to: typed, else the longest under its MatchedLengths rule, else its
-/// pair partner's. With its tolerance and where it came from.
-fn target_for(b: &Board, net: NetId, typed: &str, pair_only: bool) -> Result<(Coord, Option<Coord>, String), String> {
+/// pair partner's (always the partner's for skew tuning). With its tolerance and where it came
+/// from.
+fn target_for(b: &Board, net: NetId, typed: &str, mode: Mode) -> Result<Target, String> {
     let name = b.net_name(net).unwrap_or("?");
     let pair = cf_route::pairs(b).into_iter().find(|p| p.pos == net || p.neg == net);
-    if pair_only && pair.is_none() {
+    let partner = pair.as_ref().map(|p| (p.name.clone(), if p.pos == net { p.neg } else { p.pos }));
+    if mode != Mode::Single && pair.is_none() {
         return Err(format!("{name} is not in a differential pair; Interactive Length Tuning (T,R) tunes a single net"));
     }
     let group = cf_drc::length_groups(b).into_iter().find(|g| g.nets.iter().any(|n| n.0 == net));
     let pair_tol = pair.as_ref().and_then(|p| cf_route::pair_rules(b, p, None).tolerance);
+    let t = |length, tolerance, source: String| Target { length, tolerance, source, pair: partner.clone() };
+    if mode == Mode::Skew
+        && let Some((_, other)) = partner.clone()
+    {
+        return Ok(t(cf_route::net_length(b, other), pair_tol, format!("partner {}", b.net_name(other).unwrap_or("?"))));
+    }
     if !typed.trim().is_empty() {
         let t = len(typed).ok_or_else(|| format!("target {typed} is not a length (type 25mm or 1000mil)"))?;
-        return Ok((t, group.and_then(|g| g.tolerance).or(pair_tol), "typed".into()));
+        let tol = group.and_then(|g| g.tolerance).or(pair_tol);
+        return Ok(Target { length: t, tolerance: tol, source: "typed".into(), pair: partner });
     }
     if let Some(g) = group {
-        return Ok((g.target(), g.tolerance, format!("MatchedLengths {}", g.rule)));
+        return Ok(t(g.target(), g.tolerance, format!("MatchedLengths {}", g.rule)));
     }
-    match pair {
-        Some(p) => {
-            let other = if p.pos == net { p.neg } else { p.pos };
-            Ok((cf_route::net_length(b, other), pair_tol, format!("partner {}", b.net_name(other).unwrap_or("?"))))
-        }
+    match &partner {
+        Some((_, other)) if mode == Mode::Single => Ok(t(cf_route::net_length(b, *other), pair_tol, format!("partner {}", b.net_name(*other).unwrap_or("?")))),
+        Some(_) => Err(format!("no MatchedLengths rule covers {name}: type a Target in Properties (Tab) for the pair to reach")),
         None => Err(format!("no MatchedLengths rule covers {name} and it has no pair partner: type a Target in Properties (Tab)")),
     }
 }
@@ -116,15 +172,23 @@ fn mm(c: Coord) -> String {
 impl Shell {
     /// Start a tuning tool from a menu or key. False for any other command.
     pub(super) fn tune_tool(&mut self, command: &str) -> bool {
-        let pair = match command {
-            "pcb.route.tune_length" | "pcb.route.length_tuning" | "pcb.tools.interactive_length_tuning" => false,
-            "pcb.route.diff_pair_length_tuning" | "pcb.route.interactive_diff_pair_length_tuning" | "pcb.tools.interactive_diff_pair_length_tuning" => true,
+        let mode = match command {
+            "pcb.route.tune_length" | "pcb.route.length_tuning" | "pcb.tools.interactive_length_tuning" => Mode::Single,
+            "pcb.route.diff_pair_length_tuning" | "pcb.route.interactive_diff_pair_length_tuning" | "pcb.tools.interactive_diff_pair_length_tuning" => Mode::Pair,
+            "pcb.route.interactive_skew_tuning" | "pcb.tools.interactive_skew_tuning" => Mode::Skew,
             _ => return false,
         };
         if self.board_index().is_none() {
             return false;
         }
-        let t = Tune::new(pair);
+        // Switching between the three keeps the pattern settings.
+        let mut t = match &self.tool {
+            Tool::Tune(old) => Tune { mode, ..old.dropped() },
+            _ => Tune::new(mode),
+        };
+        if mode == Mode::Skew {
+            t.target.clear();
+        }
         self.messages.push(format!("{}: click a track of the net to lengthen, move along it, click again to keep the bumps (Tab for settings)", t.name()));
         self.tool = Tool::Tune(Box::new(t));
         true
@@ -145,23 +209,42 @@ impl Shell {
                     self.messages.push(format!("{}: click a track of the net to tune", t.name()));
                     return true;
                 };
-                match target_for(b, net, &t.target, t.pair) {
+                match target_for(b, net, &t.target, t.mode) {
                     Err(e) => self.messages.push(format!("{}: {e}", t.name())),
-                    Ok((target, tolerance, source)) => {
+                    Ok(Target { length: target, tolerance, source, pair }) => {
                         let before = cf_route::net_length(b, net);
                         let name = b.net_name(net).unwrap_or("?").to_string();
-                        if before >= target {
-                            self.messages.push(format!("{}: {name} is already {} mm, not shorter than its {} mm target ({source}); click the shorter net", t.name(), mm(before), mm(target)));
+                        if t.mode == Mode::Pair
+                            && let Some((pn, other)) = &pair
+                            && cf_route::net_length(b, *other) >= target
+                        {
+                            let o = b.net_name(*other).unwrap_or("?");
+                            self.messages.push(format!("{}: {o} is already {} mm, not shorter than the {} mm target ({source}); pair tuning lengthens both nets of {pn}, so type a longer Target, or even them with Interactive Skew Tuning", t.name(), mm(cf_route::net_length(b, *other)), mm(target)));
                             return true;
                         }
-                        t.start = Some(Start { board, track, net, at, target, tolerance, source, before });
+                        if before >= target {
+                            let fix = if t.mode == Mode::Pair { "type a longer Target" } else { "click the shorter net" };
+                            self.messages.push(format!("{}: {name} is already {} mm, not shorter than its {} mm target ({source}); {fix}", t.name(), mm(before), mm(target)));
+                            return true;
+                        }
+                        t.start = Some(Start { board, track, net, at, target, tolerance, source, before, pair });
                         *t.preview.borrow_mut() = None;
                     }
                 }
             }
             Some(s) => {
                 let side = self.tune_preview(&t, at).and_then(|p| p.side);
-                let mut params = json!({"board": s.board, "net": b.net_name(s.net), "target": s.target, "item": s.track, "from": [s.at.x, s.at.y], "to": [at.x, at.y], "style": "accordion"});
+                let mut params = json!({"board": s.board, "net": b.net_name(s.net), "target": s.target, "item": s.track, "from": [s.at.x, s.at.y], "to": [at.x, at.y], "style": t.style.name()});
+                match (&s.pair, t.mode) {
+                    (Some((pn, _)), Mode::Pair) => params["pair"] = json!(pn),
+                    (Some((_, other)), Mode::Skew) => {
+                        params["match_to"] = json!(b.net_name(*other));
+                        if let Some(o) = params.as_object_mut() {
+                            o.remove("target");
+                        }
+                    }
+                    _ => {}
+                }
                 if let Some(side) = side {
                     params["side"] = json!(if side > 0 { "left" } else { "right" });
                 }
@@ -171,10 +254,16 @@ impl Shell {
                     }
                 }
                 if let Some(r) = self.engine("pcb.route.tune_length", params) {
-                    let d = &r["tuned"][0];
-                    let (after, target) = (d["after"].as_i64().unwrap_or(0), d["target"].as_i64().unwrap_or(0));
-                    let within = s.tolerance.map_or(after == target, |tol| (target - after).abs() <= tol);
-                    self.messages.push(format!("{}: {} is {} mm, {} the {} mm target", t.name(), d["net"].as_str().unwrap_or("?"), mm(after), if within { "on" } else { "short of" }, mm(target)));
+                    let mut said = vec![];
+                    for d in r["tuned"].as_array().into_iter().flatten() {
+                        let (after, target) = (d["after"].as_i64().unwrap_or(0), d["target"].as_i64().unwrap_or(0));
+                        let within = s.tolerance.map_or(after == target, |tol| (target - after).abs() <= tol);
+                        said.push(format!("{} is {} mm, {} the {} mm target", d["net"].as_str().unwrap_or("?"), mm(after), if within { "on" } else { "short of" }, mm(target)));
+                    }
+                    if let Some(m) = r["pair"]["mismatch"].as_i64() {
+                        said.push(format!("{} differ by {} mm", r["pair"]["pair"].as_str().unwrap_or("the pair"), mm(m)));
+                    }
+                    self.messages.push(format!("{}: {}", t.name(), said.join("; ")));
                 }
                 t.start = None;
                 *t.preview.borrow_mut() = None;
@@ -199,10 +288,21 @@ impl Shell {
         let off = cross / a.distance(e).max(1.0);
         let side = (off.abs() > width as f64).then_some(if off > 0.0 { 1 } else { -1 });
         let opt = |v: &str| len(v).filter(|_| !v.trim().is_empty());
-        let opts = cf_route::TuneOptions { target: s.target, amplitude: opt(&t.amplitude), spacing: opt(&t.gap), along: Some(cf_route::Along { track: cf_model::Id(s.track), from: s.at, to: at, side }) };
-        let v = match cf_route::tune_length(b, s.net, &opts) {
-            Ok(r) => Preview { path: r.replace.first().map(|x| x.1.clone()).unwrap_or_default(), width, after: r.after, side, error: None },
-            Err(e) => Preview { width, after: s.before, side, error: Some(e), ..Default::default() },
+        let opts = cf_route::TuneOptions { target: s.target, amplitude: opt(&t.amplitude), spacing: opt(&t.gap), style: t.style, along: Some(cf_route::Along { track: cf_model::Id(s.track), from: s.at, to: at, side }) };
+        let path = |r: &cf_route::Tuned| r.replace.first().map(|x| x.1.clone()).unwrap_or_default();
+        let v = match (&s.pair, t.mode) {
+            (Some((_, other)), Mode::Pair) => match cf_route::tune_pair(b, s.net, *other, &opts) {
+                Ok(r) => {
+                    let (mine, theirs): (Vec<_>, Vec<_>) = r.iter().partition(|x| x.net == s.net);
+                    let paths = mine.iter().chain(&theirs).map(|x| path(x)).collect();
+                    Preview { paths, width, after: mine.first().map_or(s.before, |x| x.after), partner: theirs.first().map(|x| x.after), side, error: None }
+                }
+                Err(e) => Preview { width, after: s.before, partner: Some(cf_route::net_length(b, *other)), side, error: Some(e), ..Default::default() },
+            },
+            _ => match cf_route::tune_length(b, s.net, &opts) {
+                Ok(r) => Preview { paths: vec![path(&r)], width, after: r.after, side, ..Default::default() },
+                Err(e) => Preview { width, after: s.before, side, error: Some(e), ..Default::default() },
+            },
         };
         *t.preview.borrow_mut() = Some((at, v.clone()));
         Some(v)
@@ -223,15 +323,18 @@ impl Shell {
             return true;
         };
         let Some(v) = self.tune_preview(t, at) else { return true };
-        if v.path.len() > 1 {
-            p.add(egui::Shape::line(v.path.iter().map(|q| xf.p(*q)).collect(), Stroke::new(xf.len(v.width).max(1.5), MEANDER)));
+        for path in v.paths.iter().filter(|x| x.len() > 1) {
+            p.add(egui::Shape::line(path.iter().map(|q| xf.p(*q)).collect(), Stroke::new(xf.len(v.width).max(1.5), MEANDER)));
         }
         p.circle_stroke(xf.p(s.at), 4.0, Stroke::new(1.5, MEANDER));
         let diff = v.after - s.target;
         let ok = s.tolerance.map_or(diff == 0, |tol| diff.abs() <= tol);
         let col = if ok { OK } else { SHORT };
         let name = b.net_name(s.net).unwrap_or("?");
-        let text = format!("{name}  {} / {} mm  {}{}", mm(v.after), mm(s.target), if diff >= 0 { "+" } else { "" }, mm(diff));
+        let mut text = format!("{name}  {} / {} mm  {}{}", mm(v.after), mm(s.target), if diff >= 0 { "+" } else { "" }, mm(diff));
+        if let (Some(l), Some((_, other))) = (v.partner, &s.pair) {
+            text += &format!("\n{}  {} mm", b.net_name(*other).unwrap_or("?"), mm(l));
+        }
         let font = FontId::monospace(12.0);
         let galley = p.layout_no_wrap(text, font, col);
         let at_px = c + vec2(16.0, 14.0);
@@ -255,7 +358,7 @@ impl Shell {
         let b = t.start.as_ref().and_then(|s| self.session.project.boards.get(s.board));
         match (&t.start, b) {
             (Some(s), Some(b)) => {
-                let after = t.preview.borrow().as_ref().map_or(s.before, |(_, v)| v.after);
+                let (after, partner) = t.preview.borrow().as_ref().map_or((s.before, None), |(_, v)| (v.after, v.partner));
                 let diff = after - s.target;
                 let ok = s.tolerance.map_or(diff == 0, |tol| diff.abs() <= tol);
                 egui::Grid::new("tune_gauge").num_columns(2).show(ui, |ui| {
@@ -265,8 +368,16 @@ impl Shell {
                     ui.label("Length");
                     ui.label(format!("{} mm", mm(after)));
                     ui.end_row();
+                    if let (Some(l), Some((_, other))) = (partner, &s.pair) {
+                        ui.label("Partner");
+                        ui.label(format!("{} {} mm", b.net_name(*other).unwrap_or("?"), mm(l)));
+                        ui.end_row();
+                    }
                     ui.label("Target");
-                    ui.label(format!("{} mm ({})", mm(s.target), s.source));
+                    ui.label(format!("{} mm", mm(s.target)));
+                    ui.end_row();
+                    ui.label("From");
+                    ui.label(&s.source);
                     ui.end_row();
                     ui.label("Difference");
                     ui.colored_label(if ok { OK } else { SHORT }, format!("{}{} mm", if diff >= 0 { "+" } else { "" }, mm(diff)));
@@ -275,59 +386,87 @@ impl Shell {
                     ui.label(s.tolerance.map_or("none (exact)".to_string(), |x| format!("{} mm", mm(x))));
                     ui.end_row();
                 });
-                ui.weak("Move along the track to grow the accordion; click to keep it, right-click to drop it.");
+                hint(ui, "Move along the track to grow the meanders; click to keep them, right-click to drop them. 1/2 amplitude, 3/4 gap.");
             }
-            _ => {
-                ui.weak("Click a track of the net to lengthen.");
-            }
+            _ => hint(
+                ui,
+                match t.mode {
+                    Mode::Single => "Click a track of the net to lengthen.",
+                    Mode::Pair => "Click a track of a routed pair: both nets grow together beside it.",
+                    Mode::Skew => "Click a track of the shorter net of a pair to bring it up to its partner.",
+                },
+            ),
         }
-        ui.add_space(6.0);
-        ui.label(egui::RichText::new("Target").strong());
-        egui::Grid::new("tune_target").num_columns(2).show(ui, |ui| {
-            ui.label("Target length");
-            let r = ui.add(egui::TextEdit::singleline(&mut t.target).hint_text("from rules").desired_width(90.0));
-            if focus {
-                r.request_focus();
-            }
-            ui.end_row();
-        });
-        ui.weak("Empty: the longest net under its MatchedLengths rule, else its pair partner.");
+        if t.mode != Mode::Skew {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new("Target").strong());
+            egui::Grid::new("tune_target").num_columns(2).show(ui, |ui| {
+                ui.label("Target length");
+                let r = ui.add(egui::TextEdit::singleline(&mut t.target).hint_text("from rules").desired_width(90.0));
+                if focus {
+                    r.request_focus();
+                }
+                ui.end_row();
+            });
+            hint(ui, if t.mode == Mode::Pair { "Empty: the longest net under the pair's MatchedLengths rule." } else { "Empty: the longest net under its MatchedLengths rule, else its pair partner." });
+        }
         ui.add_space(6.0);
         ui.label(egui::RichText::new("Pattern").strong());
         egui::Grid::new("tune_pattern").num_columns(2).show(ui, |ui| {
             ui.label("Style");
-            ui.horizontal(|ui| {
-                ui.label("Accordion");
-                for s in ["Trombone", "Sawtooth"] {
-                    ui.weak(s);
-                    let (r, _) = ui.allocate_exact_size(vec2(40.0, 16.0), egui::Sense::hover());
-                    super::soon::pill(ui, r.right(), r.center().y);
+            egui::ComboBox::from_id_salt("tune_style").selected_text(title(t.style)).show_ui(ui, |ui| {
+                for s in cf_route::Style::ALL {
+                    ui.selectable_value(&mut t.style, s, title(s));
                 }
             });
             ui.end_row();
             ui.label("Amplitude");
-            ui.add(egui::TextEdit::singleline(&mut t.amplitude).hint_text("4 x width").desired_width(90.0));
+            let amp = if t.style == cf_route::Style::Trombone { "10 x width" } else { "4 x width" };
+            ui.add(egui::TextEdit::singleline(&mut t.amplitude).hint_text(amp).desired_width(90.0));
             ui.end_row();
             ui.label("Gap");
             ui.add(egui::TextEdit::singleline(&mut t.gap).hint_text("3 x width").desired_width(90.0));
             ui.end_row();
         });
         let Tool::Tune(cur) = &self.tool else { return true };
-        if (cur.target.as_str(), cur.amplitude.as_str(), cur.gap.as_str()) != (t.target.as_str(), t.amplitude.as_str(), t.gap.as_str()) {
+        if (cur.target.as_str(), cur.amplitude.as_str(), cur.gap.as_str(), cur.style) != (t.target.as_str(), t.amplitude.as_str(), t.gap.as_str(), t.style) {
             *t.preview.borrow_mut() = None;
             if cur.target != t.target {
                 // A new typed target applies to the track already clicked.
                 if let Some(s) = t.start.as_mut()
                     && let Some(b) = self.session.project.boards.get(s.board)
-                    && let Ok((target, tolerance, source)) = target_for(b, s.net, &t.target, t.pair)
+                    && let Ok(x) = target_for(b, s.net, &t.target, t.mode)
                 {
-                    (s.target, s.tolerance, s.source) = (target, tolerance, source);
+                    (s.target, s.tolerance, s.source) = (x.length, x.tolerance, x.source);
                 }
             }
         }
         self.tool = Tool::Tune(Box::new(t));
         ui.add_space(8.0);
         true
+    }
+
+    /// Keys 1-4 while a tuning tool runs: amplitude and gap. False for other keys or tools.
+    pub(super) fn tune_key(&mut self, key: &str) -> bool {
+        let Tool::Tune(t) = &mut self.tool else { return false };
+        let width = t.start.as_ref().and_then(|s| self.session.project.boards.get(s.board)?.items.iter().find(|i| i.id.0 == s.track)).and_then(|i| if let pcb::Kind::Track { width, .. } = i.kind { Some(width) } else { None });
+        let Some(said) = t.step(key, width.unwrap_or(cf_model::geom::mm(0.2))) else { return false };
+        let name = t.name();
+        self.messages.push(format!("{name}: {said}"));
+        true
+    }
+}
+
+/// A grey note that wraps to the panel width.
+fn hint(ui: &mut egui::Ui, text: &str) {
+    ui.add(egui::Label::new(egui::RichText::new(text).weak()).wrap());
+}
+
+fn title(s: cf_route::Style) -> &'static str {
+    match s {
+        cf_route::Style::Accordion => "Accordion",
+        cf_route::Style::Trombone => "Trombone",
+        cf_route::Style::Sawtooth => "Sawtooth",
     }
 }
 
@@ -342,9 +481,30 @@ mod tests {
         b.items.push(pcb::Item { id: cf_model::Id(7), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(nm(10.0), 0), width: nm(0.2) } });
         assert_eq!(track_at(&b, pt(nm(5.0), nm(0.15)), nm(0.1)).map(|x| x.0), Some(7));
         assert!(track_at(&b, pt(nm(5.0), nm(0.5)), nm(0.1)).is_none());
-        let e = target_for(&b, NetId(0), "", false).unwrap_err();
+        let e = target_for(&b, NetId(0), "", Mode::Single).unwrap_err();
         assert!(e.contains("type a Target"), "{e}");
-        assert_eq!(target_for(&b, NetId(0), "12mm", false).unwrap().0, nm(12.0));
-        assert!(target_for(&b, NetId(0), "", true).unwrap_err().contains("not in a differential pair"));
+        assert_eq!(target_for(&b, NetId(0), "12mm", Mode::Single).unwrap().length, nm(12.0));
+        for m in [Mode::Pair, Mode::Skew] {
+            assert!(target_for(&b, NetId(0), "", m).unwrap_err().contains("not in a differential pair"));
+        }
+    }
+
+    #[test]
+    fn keys_1_to_4_step_the_amplitude_and_gap() {
+        let mut t = Tune::new(Mode::Pair);
+        assert_eq!(t.step("2", nm(0.2)).as_deref(), Some("Amplitude 1.000 mm"));
+        assert_eq!(t.amplitude, "1.000mm");
+        t.step("1", nm(0.2));
+        t.step("1", nm(0.2));
+        assert_eq!(t.amplitude, "0.600mm");
+        t.step("3", nm(0.2));
+        assert_eq!(t.gap, "0.500mm");
+        t.step("4", nm(0.2));
+        assert_eq!(t.gap, "0.600mm");
+        assert_eq!(t.step("5", nm(0.2)), None);
+        for _ in 0..20 {
+            t.step("1", nm(0.2));
+        }
+        assert_eq!(t.amplitude, "0.200mm", "never below one step");
     }
 }

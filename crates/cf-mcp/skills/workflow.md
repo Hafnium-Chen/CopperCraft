@@ -188,8 +188,15 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    up to the longest net under its MatchedLengths rule (a net class works too), else to its pair partner. To place
    the bumps yourself, give a track: `{"item": 42, "from": [x, y], "to": [x, y], "side": "left"}` puts them on track
    42 only, starting at `from` and growing towards `to` (both default to the track's ends); then the result's
-   `short` says how much is still missing, so tune the next track (it refuses only when no bump fits there). This is what the app's
-   Route > Interactive Length Tuning (T,R) and Interactive Diff Pair Length Tuning (T,I) do with the mouse.
+   `short` says how much is still missing, so tune the next track (it refuses only when no bump fits there).
+   `"style"` picks the pattern: `"accordion"` (square bumps, the default), `"trombone"` (one wide U, as high as needed) or
+   `"sawtooth"` (triangles). To lengthen both nets of a pair together (an interface that must reach a longer
+   MatchedLengths target), give a track and the pair: `{"item": 42, "pair": "D", "target": "30mm"}` puts the bumps on
+   track 42 and the partner track running beside it, keeping the gap, and leaves their skew as it was; it refuses
+   when no partner track runs beside track 42 or the target is not longer than both nets. To even the pair
+   (skew tuning), give a track of the shorter net and `"match_to"` its partner. This is what the app's Route >
+   Interactive Length Tuning (T,R), Interactive Diff Pair Length Tuning (T,I) and Interactive Skew Tuning do with
+   the mouse (keys 1/2 lower/raise the amplitude, 3/4 the gap).
    A track or via on the wrong net (or on none) moves with `pcb.set_net {"board": 0, "items": [{"in": "board", "board": 0, "id": 12}], "net": "GND"}`
    (`"net": null` for no net); footprint pads take their nets from the schematic instead.
    **Ground pour (optional).** `pcb.pour.add {"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]}`

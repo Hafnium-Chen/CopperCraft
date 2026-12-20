@@ -102,6 +102,19 @@ fn finish(s: &mut Session, board: usize, r: InteractiveRoute) -> Result<Value> {
 }
 
 /// Repour the out-of-date pours whose outline comes near `area` (new copper cuts through them).
+/// Put a tuned net's meanders on the board and repour what they cross; the result for one net.
+fn apply_tuned(s: &mut Session, board: usize, t: &cf_route::Tuned) -> Result<Value> {
+    let ids: Vec<Id> = (0..t.ids_needed()).map(|_| s.project.new_id()).collect();
+    let b = board_mut(s, board)?;
+    let mut area = cf_model::geom::Rect::EMPTY;
+    for p in t.replace.iter().flat_map(|(_, p)| p) {
+        area.add(*p);
+    }
+    let new = t.apply(b, &mut ids.into_iter());
+    let repoured = repour_crossed(b, area)?;
+    Ok(json!({"net": b.net_name(t.net), "before": t.before, "after": t.after, "target": t.target, "short": (t.target - t.after).max(0), "bumps": t.bumps, "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(), "changed": t.replace.iter().map(|(i, _)| i.0).collect::<Vec<_>>(), "repoured": repoured}))
+}
+
 fn repour_crossed(b: &mut pcb::Board, area: cf_model::geom::Rect) -> Result<Vec<u64>> {
     let mut repoured = vec![];
     let stale = cf_pour::stale(b);
@@ -467,15 +480,16 @@ cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair 
         }))
     });
 
-cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Lengthen a routed net with accordion meanders (square bumps to one side of its straight tracks) until it reaches a length, keeping the clearance rules. Give a `pair` (\"D\") to bring its shorter net up to the longer one, or a `net` with a `target` length or a net to `match_to` (a net of a pair matches its partner by default). `amplitude` is how far a bump stands out, `spacing` the space between its legs. Without a target, a net under a MatchedLengths rule is brought up to the longest net of that rule. Give an `item` (a track id) to put the bumps on that track only, from the point `from` towards `to` on it (both default to its ends) and to one `side` (\"left\" or \"right\" of its direction), as the app's tuning tool does; then the result may stop short of the target when the bumps do not fit.", edits: true,
+cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Lengthen a routed net with meanders (bumps to one side of its straight tracks) until it reaches a length, keeping the clearance rules. Give a `pair` (\"D\") to bring its shorter net up to the longer one, or a `net` with a `target` length or a net to `match_to` (a net of a pair matches its partner by default). `amplitude` is how far a bump stands out, `spacing` the space between its legs. Without a target, a net under a MatchedLengths rule is brought up to the longest net of that rule. Give an `item` (a track id) to put the bumps on that track only, from the point `from` towards `to` on it (both default to its ends) and to one `side` (\"left\" or \"right\" of its direction), as the app's tuning tool does; then the result may stop short of the target when the bumps do not fit. An `item` with a `pair` tunes both nets of the pair together on that track and the partner's track beside it, keeping the gap (Interactive Diff Pair Length Tuning); an `item` with `match_to` its partner evens the pair (skew tuning). `style` is \"accordion\" (square bumps), \"trombone\" (one wide U, as high as needed) or \"sawtooth\" (triangles).", edits: true,
     example: json!({"board": 0, "pair": "D", "amplitude": "0.5mm", "spacing": "0.3mm", "style": "accordion"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, net: Option<String>, pair: Option<String>, target: Option<Len>, match_to: Option<String>, amplitude: Option<Len>, spacing: Option<Len>, style: Option<String>, item: Option<u64>, from: Option<P>, to: Option<P>, side: Option<String> }
         let a: A = params("pcb.route.tune_length", v)?;
-        if let Some(st) = a.style.as_deref().filter(|st| *st != "accordion") {
-            return Err(Error::Refused(format!("style {st} is not built; use \"accordion\"")));
-        }
+        let style = match a.style.as_deref() {
+            None => cf_route::Style::Accordion,
+            Some(st) => cf_route::Style::parse(st).ok_or_else(|| Error::Refused(format!("style {st} is not \"accordion\", \"trombone\" or \"sawtooth\"")))?,
+        };
         let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let id = |x: &str| b.net(x).ok_or_else(|| Error::Refused(format!("no net {x} on the board (net names are case sensitive; update the PCB from the schematic)")));
         let len = |n: pcb::NetId| cf_route::net_length(b, n);
@@ -495,7 +509,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
             item_net = Some(n);
             along = Some(cf_route::Along { track: Id(i), from: a.from.map_or(*ta, P::pt), to: a.to.map_or(*tb, P::pt), side });
         }
-        let opts = |target| cf_route::TuneOptions { target, amplitude: a.amplitude.map(|x| x.0), spacing: a.spacing.map(|x| x.0), along };
+        let opts = |target| cf_route::TuneOptions { target, amplitude: a.amplitude.map(|x| x.0), spacing: a.spacing.map(|x| x.0), style, along };
         let all = cf_route::pairs(b);
         let groups = cf_drc::length_groups(b);
         let group_target = |n: pcb::NetId| groups.iter().find(|g| g.nets.iter().any(|x| x.0 == n)).map(|g| g.target());
@@ -507,6 +521,30 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
             (None, n) => n.clone(),
         };
         let pair_arg = if item_net.is_some() { None } else { a.pair.clone() };
+        // A track and a pair: both nets together on that track and its partner beside it.
+        let mut together = None;
+        if let (Some(n), Some(q)) = (item_net, &a.pair) {
+            let pr = pick_pair(b, Some(q), None, &PairAt::Part(String::new()), &PairAt::Part(String::new()))?;
+            if n != pr.pos && n != pr.neg {
+                return Err(Error::Refused(format!("item {} is on {}, not a net of pair {}", a.item.unwrap_or_default(), b.net_name(n).unwrap_or("?"), pr.name)));
+            }
+            let target = match a.target.as_ref() {
+                Some(t) => t.0,
+                None => group_target(pr.pos).or(group_target(pr.neg)).ok_or_else(|| Error::Refused(format!("give a `target` length for pair {} (or put its nets under a MatchedLengths rule with the nets to match)", pr.name)))?,
+            };
+            together = Some((pr, target));
+        }
+        if let Some((pr, target)) = together {
+            let t = cf_route::tune_pair(b, pr.pos, pr.neg, &opts(target)).map_err(Error::Refused)?;
+            let mut done = vec![];
+            for t in t {
+                done.push(apply_tuned(s, a.board, &t)?);
+            }
+            let b = &s.project.boards[a.board];
+            let m = (cf_route::net_length(b, pr.pos) - cf_route::net_length(b, pr.neg)).abs();
+            let tol = cf_route::pair_rules(b, &pr, None).tolerance;
+            return Ok(json!({"tuned": done, "pair": {"pair": pr.name, "mismatch": m, "tolerance": tol, "matched": tol.map(|t| m <= t)}}));
+        }
         match (&pair_arg, &net_arg) {
             (Some(q), _) => {
                 let pr = pick_pair(b, Some(q), None, &PairAt::Part(String::new()), &PairAt::Part(String::new()))?;
@@ -543,15 +581,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
         for (net, target) in jobs {
             let b = &s.project.boards[a.board];
             let t = cf_route::tune_length(b, net, &opts(target)).map_err(Error::Refused)?;
-            let ids: Vec<Id> = (0..t.ids_needed()).map(|_| s.project.new_id()).collect();
-            let b = board_mut(s, a.board)?;
-            let mut area = cf_model::geom::Rect::EMPTY;
-            for p in t.replace.iter().flat_map(|(_, p)| p) {
-                area.add(*p);
-            }
-            let new = t.apply(b, &mut ids.into_iter());
-            let repoured = repour_crossed(b, area)?;
-            done.push(json!({"net": b.net_name(net), "before": t.before, "after": t.after, "target": t.target, "short": (t.target - t.after).max(0), "bumps": t.bumps, "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(), "changed": t.replace.iter().map(|(i, _)| i.0).collect::<Vec<_>>(), "repoured": repoured}));
+            done.push(apply_tuned(s, a.board, &t)?);
         }
         let b = &s.project.boards[a.board];
         let matched = pair.map(|pr| {

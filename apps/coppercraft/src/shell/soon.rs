@@ -319,6 +319,8 @@ pub const BUILT: &[&str] = &[
     "pcb.route.diff_pair_length_tuning",
     "pcb.route.interactive_diff_pair_length_tuning",
     "pcb.tools.interactive_diff_pair_length_tuning",
+    "pcb.route.interactive_skew_tuning",
+    "pcb.tools.interactive_skew_tuning",
     "edit.cycle_corner_mode",
     "pcb.route.cycle_conflict_mode",
     "pcb.layer.flip",

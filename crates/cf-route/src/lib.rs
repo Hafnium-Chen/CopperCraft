@@ -25,7 +25,7 @@ pub use join::{Tie, Ties, join_duplicates};
 pub use pairck::pair_geometry;
 pub use pair::{Pair, PairEnd, PairOptions, PairRoute, PairRules, net_length, pair_end, pair_rules, pairs, route_pair};
 pub use stitch::{Anchor, Teardrop, TeardropOptions, Teardrops, ViaSpec, preferred_via, shield, stitch, stitching_vias, teardrops};
-pub use tune::{Along, TuneOptions, Tuned, tune_length};
+pub use tune::{Along, Style, TuneOptions, Tuned, tune_length, tune_pair};
 pub use push::push_aside;
 
 use cf_drc::Info;

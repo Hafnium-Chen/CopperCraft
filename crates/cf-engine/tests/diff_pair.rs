@@ -231,7 +231,7 @@ fn tunes_a_net_to_a_target_and_refuses_what_cannot_fit() {
     assert_eq!(s.project, before);
     let e = s.run("pcb.route.tune_length", json!({"net": "D+", "target": "5mm"})).unwrap_err().to_string();
     assert!(e.contains("already"), "{e}");
-    let e = s.run("pcb.route.tune_length", json!({"pair": "D", "style": "trombone"})).unwrap_err().to_string();
+    let e = s.run("pcb.route.tune_length", json!({"pair": "D", "style": "zigzag"})).unwrap_err().to_string();
     assert!(e.contains("accordion"), "{e}");
     // Two millimetres more on D+: bumps go away from D-, and the length lands on the target.
     let lp = s.run("pcb.route.tune_length", json!({"net": "D-", "target": "1mm"})).unwrap_err().to_string();

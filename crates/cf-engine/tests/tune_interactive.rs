@@ -53,3 +53,52 @@ fn the_usb_4layer_pair_tuned_track_by_track_is_drc_clean() {
     assert!(real.is_empty(), "DRC after tuning: {real:#?}");
     assert_eq!(matched(&s), 0);
 }
+
+#[test]
+fn the_usb_4layer_pair_lengthened_together_keeps_its_skew_then_skew_tuning_evens_it() {
+    let script: Value = serde_json::from_str(include_str!("../../../examples/usb-4layer/design.json")).unwrap();
+    let steps = script.as_array().unwrap();
+    let end = steps.iter().position(|c| c["command"] == "pcb.drc").unwrap();
+    let board: Vec<Value> = steps[..end].iter().filter(|c| c["command"] != "pcb.route.tune_length").cloned().collect();
+    let mut s = Session::default();
+    s.run_script(&Value::Array(board)).unwrap();
+    let before: Vec<String> = cf_drc::check(&s.project.boards[0]).into_iter().map(|v| v.message).collect();
+    let b = &s.project.boards[0];
+    let pair = cf_route::pairs(b).into_iter().next().expect("the board has a pair");
+    let (lp, ln) = (cf_route::net_length(b, pair.pos), cf_route::net_length(b, pair.neg));
+    let longest = |b: &pcb::Board, net| {
+        let mut t: Vec<(u64, f64)> = b.items.iter().filter(|i| i.net == Some(net)).filter_map(|i| match i.kind { pcb::Kind::Track { a, b, .. } => Some((i.id.0, a.distance(b))), _ => None }).collect();
+        t.sort_by(|x, y| y.1.total_cmp(&x.1));
+        t[0].0
+    };
+    let track = longest(b, pair.pos);
+
+    // Not longer than both nets: the refusal points at skew tuning.
+    let e = s.run("pcb.route.tune_length", json!({"item": track, "pair": pair.name, "target": lp.max(ln)})).unwrap_err().to_string();
+    assert!(e.contains("skew tuning"), "{e}");
+
+    // Both nets grow together on the clicked track and its partner, keeping their skew.
+    let target = lp.max(ln) + 1_000_000;
+    let r = s.run("pcb.route.tune_length", json!({"item": track, "pair": pair.name, "target": target, "amplitude": "0.5mm"})).unwrap();
+    assert_eq!(r["tuned"].as_array().map(Vec::len), Some(2), "{r}");
+    let b = &s.project.boards[0];
+    let (np, nn) = (cf_route::net_length(b, pair.pos), cf_route::net_length(b, pair.neg));
+    assert!((np.max(nn) - target).abs() <= 1000, "the longer net reaches the target: {np} {nn} {target}");
+    assert!(((np - nn) - (lp - ln)).abs() <= 2000, "the skew is kept: before {} after {}", lp - ln, np - nn);
+    let v = cf_drc::check(b);
+    let real: Vec<&String> = v.iter().filter(|v| v.kind != cf_drc::Kind::Unrouted && v.kind != cf_drc::Kind::MatchedLength && !before.contains(&v.message)).map(|v| &v.message).collect();
+    assert!(real.is_empty(), "DRC after pair tuning: {real:#?}");
+
+    // Skew tuning: a track of the shorter net matched to its partner.
+    let (short, long) = if np < nn { (pair.pos, pair.neg) } else { (pair.neg, pair.pos) };
+    let long_name = b.net_name(long).unwrap().to_string();
+    for _ in 0..6 {
+        let b = &s.project.boards[0];
+        if cf_route::net_length(b, short) >= cf_route::net_length(b, long) - 1000 {
+            break;
+        }
+        let t = longest(b, short);
+        s.run("pcb.route.tune_length", json!({"item": t, "match_to": long_name, "amplitude": "0.3mm"})).unwrap();
+    }
+    assert_eq!(matched(&s), 0, "skew tuning evens the pair");
+}

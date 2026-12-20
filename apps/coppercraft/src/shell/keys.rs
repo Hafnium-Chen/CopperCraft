@@ -194,6 +194,9 @@ impl Shell {
 
     /// One stroke typed as text (the dev hook): a resolved command, if any.
     pub(super) fn press_text(&mut self, stroke: &str) -> Option<String> {
+        if self.keys.pending.is_none() && self.tune_key(stroke) {
+            return None;
+        }
         let (ctx, active) = (self.context(), self.tool_active());
         self.keys.in_symbol = self.pe_symbol_active();
         self.keys.press_text(stroke, ctx, active)
@@ -248,6 +251,10 @@ impl Shell {
         let symbol = self.pe_symbol_active();
         for s in strokes {
             let label = s.to_string();
+            // 1-4 set a tuning tool's amplitude and gap, not the 3D view.
+            if self.keys.pending.is_none() && self.tune_key(&label) {
+                continue;
+            }
             let map = if symbol { &self.keys.symbol } else { &self.keys.map };
             match self.keys.chord.press_in(map, s, context, active) {
                 Outcome::Command(c) => {
