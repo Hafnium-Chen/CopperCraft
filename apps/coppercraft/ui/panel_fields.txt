@@ -161,29 +161,30 @@
 
 [pcb.board]
 # Search
-- Search
++ Search
 # Selection Filter
-- Selection Filter Buttons
++ Selection Filter Buttons
 # Snap Options
-- Snap To Grids
++ Snap To Grids
 - Snap To Guides
-- Snap To Axes
-- Snap To Objects
++ Snap To Axes
++ Snap To Objects
 # Snapping Distance
-- Snap Distance
-- Axis Snap Range
++ Snap Distance
++ Axis Snap Range
 # Grid Manager
-- Grid Table
++ Grid Table
 - Add Grid
 # Guide Manager
 - Guide Table
 - Add Guide
 # Board Information
 + Units
-- Board Size
-- Components Count
-- Nets Count
-- Layers Count
++ Current Layer
++ Board Size
++ Components Count
++ Nets Count
++ Layers Count
 # Other
 - Sheet Position
 - Origin

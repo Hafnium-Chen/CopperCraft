@@ -103,7 +103,7 @@ impl Shell {
             self.rep.measure = None;
             return false;
         }
-        let at = super::tools::snap(raw, super::prefs::board_grid());
+        let at = super::tools::snap(raw, super::board_props::step());
         match (a, b) {
             (Some(a), None) => {
                 self.rep.measure = Some((Some(a), Some(at)));
@@ -136,7 +136,7 @@ impl Shell {
             self.measure_click(raw);
         }
         let Some((Some(a), b)) = self.rep.measure else { return true };
-        let Some(b) = b.or(raw.map(|r| super::tools::snap(r, super::prefs::board_grid()))) else { return true };
+        let Some(b) = b.or(raw.map(|r| super::tools::snap(r, super::board_props::step()))) else { return true };
         let ink = Color32::from_rgb(0xFF, 0xE0, 0x40);
         let (pa, pb) = (xf.p(a), xf.p(b));
         p.line_segment([pa, pb], Stroke::new(1.5, ink));

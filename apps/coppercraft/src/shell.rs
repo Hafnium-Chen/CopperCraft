@@ -31,6 +31,7 @@ mod eco;
 mod findbox;
 mod areas;
 mod board_edit;
+mod board_props;
 mod boardpaste;
 mod stitching;
 mod dimtool;
@@ -549,6 +550,10 @@ impl Shell {
         if self.pe_props(ui) {
             return;
         }
+        if self.bp_active() {
+            self.bp_props(ui);
+            return;
+        }
         let doc = &self.docs[self.active];
         ui.label(if doc.kind == DocKind::Schematic { "Document Options" } else { "Board" });
         egui::Grid::new("props").num_columns(2).show(ui, |ui| {
@@ -732,7 +737,13 @@ impl Shell {
             }
             DocKind::Pcb => {
                 p.rect_filled(rect, 0.0, Color32::from_gray(0x1C));
-                grid(&p, rect, doc, 100.0, Color32::from_gray(0x30), &to_screen);
+                // The Grid Manager's fine and coarse lines (board_props).
+                let (fine, coarse) = board_props::visible();
+                for (step, grey) in [(fine, 0x26), (coarse, 0x32)] {
+                    if let Some(step) = step {
+                        grid(&p, rect, doc, step, Color32::from_gray(grey), &to_screen);
+                    }
+                }
                 if let Some(board) = project.boards.get(doc.index) {
                     let shown = self.pn.board_view(board);
                     let key = {

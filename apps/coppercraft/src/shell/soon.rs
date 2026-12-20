@@ -295,10 +295,16 @@ pub fn section(ui: &mut Ui, title: &str) {
 }
 
 /// A field that is not built yet: its label greyed, a Soon pill at the right, and no editor.
+/// The row stays inside the visible part of the panel (its clip rect, left of a floating scroll
+/// bar) and a label too long for it ends in an ellipsis, so the pill is never cut off.
 pub fn field_row(ui: &mut Ui, label: &str) {
     let t = Tokens::get();
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(120.0), 20.0), Sense::hover());
-    ui.painter().text(egui::pos2(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(t.font_label), t.form_dim);
-    pill(ui, r.right() - 4.0, r.center().y);
-    resp.on_hover_text("Coming soon");
+    let right = ui.available_rect_before_wrap().right().min(ui.clip_rect().right() - 8.0);
+    let (r, resp) = ui.allocate_exact_size(vec2((right - ui.cursor().left()).max(80.0), 20.0), Sense::hover());
+    let pill_w = pill(ui, r.right() - 4.0, r.center().y);
+    let mut job = egui::text::LayoutJob::simple_singleline(label.into(), FontId::proportional(t.font_label), t.form_dim);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((r.width() - pill_w - 16.0).max(10.0));
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(egui::pos2(r.left() + 4.0, r.center().y - galley.size().y / 2.0), galley, t.form_dim);
+    resp.on_hover_text(format!("{label}: coming soon"));
 }

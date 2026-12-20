@@ -92,11 +92,13 @@ pub struct Opts {
     pub preview_plain: bool,
     /// Shift is held over the canvas.
     pub shift: bool,
+    /// Where a box selection on the board started (a drag that began on nothing).
+    pub boxsel: Option<Point>,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), last_part: None, width_set: false, corner: 0, bottom: false, mirror: (false, false), corner_radius: "1mm".into(), pour_net: Some("GND".into()), text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, focus: false, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false}
+        Self { power_net: "GND".into(), label: "NET1".into(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), last_part: None, width_set: false, corner: 0, bottom: false, mirror: (false, false), corner_radius: "1mm".into(), pour_net: Some("GND".into()), text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, focus: false, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, boxsel: None }
     }
 }
 
@@ -281,7 +283,7 @@ impl Shell {
     /// A snapped board point and, when it lands on a pad, via or track end, that object's net
     /// (None for no net).
     fn board_snap(&self, raw: Point, tol: Coord) -> (Point, Option<Option<String>>) {
-        let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return (snap(raw, super::prefs::board_grid()), None) };
+        let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return (snap(raw, super::board_props::step()), None) };
         board_snap(b, raw, tol, super::prefs::board_grid())
     }
 
@@ -427,7 +429,7 @@ impl Shell {
             if resp.drag_stopped_by(egui::PointerButton::Primary) && self.opts.carry == 0 {
                 match raw {
                     Some(end) => self.drag_end(end),
-                    None => (self.drag, self.drag_view) = (None, None),
+                    None => (self.drag, self.drag_view, self.opts.boxsel) = (None, None, None),
                 }
             }
         }
@@ -440,6 +442,9 @@ impl Shell {
             self.drag_preview(now);
         }
         self.draw_selection(p, &xf);
+        if let (Some(a), Some(b)) = (self.opts.boxsel, raw) {
+            super::board_props::draw_box(p, &xf, a, b);
+        }
         self.edit_overlay(p, &xf);
         if let (Some(raw), Tool::Route { .. }) = (raw, &self.tool) {
             self.live_move(self.tool_point(raw, tol));
@@ -450,7 +455,7 @@ impl Shell {
     }
 
     fn grid(&self) -> Coord {
-        if self.kind() == DocKind::Schematic { super::prefs::sheet_grid() } else { super::prefs::board_grid() }
+        if self.kind() == DocKind::Schematic { super::prefs::sheet_grid() } else { super::board_props::step() }
     }
 
     /// Move and Move Selection, as in Altium: the first click picks the object (or, with something
@@ -482,7 +487,7 @@ impl Shell {
         let (sheet, board) = (self.sheet_index(), self.board_index());
         match (sheet, board) {
             (Some(sheet), _) => self.session.project.sheets.get(sheet).and_then(|s| view::pick_sheet(s, raw, tol)).map(|id| Sel::Sheet { sheet, id }),
-            (_, Some(board)) => self.session.project.boards.get(board).and_then(|b| view::pick_board(b, raw, tol)).map(|id| Sel::Board { board, id }),
+            (_, Some(board)) => self.session.project.boards.get(board).and_then(|b| super::board_props::pick(b, raw, tol, super::board_props::filter())).map(|id| Sel::Board { board, id }),
             _ => None,
         }
     }
@@ -499,6 +504,9 @@ impl Shell {
             return;
         }
         let hit = self.pick_at(start, tol);
+        if hit.is_none() && self.board_index().is_some() {
+            self.opts.boxsel = Some(start);
+        }
         if hit.is_none_or(|h| !self.session.selection.contains(&h)) {
             let _ = self.session.run("edit.select", json!({"items": hit.into_iter().collect::<Vec<_>>()}));
         }
@@ -524,6 +532,10 @@ impl Shell {
     /// Release: one undoable drag that keeps wires and tracks connected.
     pub(super) fn drag_end(&mut self, end: Point) {
         self.drag_view = None;
+        if let Some(start) = self.opts.boxsel.take() {
+            self.bp_box_select(start, end);
+            return;
+        }
         let Some(start) = self.drag.take() else { return };
         let d = snap(end - start, self.grid());
         if d != Point::ZERO {
@@ -860,10 +872,11 @@ impl Shell {
 /// The pad, via or track end under `raw` (within `tol` or the pad's half size), or the grid point.
 /// The inner option is the copper's net.
 fn board_snap(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord) -> (Point, Option<Option<String>>) {
-    let near = view::anchors(b).into_iter().filter(|(c, half, _)| raw.distance(*c) <= (*half).max(tol) as f64).min_by_key(|(c, _, _)| raw.distance(*c) as i64);
-    match near {
-        Some((c, _, net)) => (c, Some(net.and_then(|n| b.net_name(n)).map(str::to_string))),
-        None => (snap(raw, grid), None),
+    // Snap Options and Snapping Distance from the board's Properties (board_props).
+    let o = super::board_props::snap();
+    match o.object(b, raw, tol) {
+        Some((c, net)) => (c, Some(net.and_then(|n| b.net_name(n)).map(str::to_string))),
+        None => (o.free(Some(b), raw, grid), None),
     }
 }
 

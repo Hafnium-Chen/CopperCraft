@@ -58,6 +58,11 @@ fn kinds() -> &'static [Kind] {
     K.get_or_init(|| parse(include_str!("../../ui/panel_fields.txt")).unwrap_or_default())
 }
 
+/// One kind's sections and fields, for a panel that draws them itself in order.
+pub fn kind(name: &str) -> Option<&'static Kind> {
+    kinds().iter().find(|k| k.name == name)
+}
+
 /// Draw the soon fields of `kind` (a name in [`KINDS`]).
 pub fn draw(ui: &mut egui::Ui, kind: &str) {
     let Some(k) = kinds().iter().find(|k| k.name == kind) else { return };
@@ -139,6 +144,8 @@ impl Shell {
                     draw_collapsed(ui, k);
                 }
             }
+            // The board's own fields draw their Soon rows in place (board_props).
+            Some("pcb.board") => {}
             Some(k) if !top => draw(ui, k),
             _ => {}
         }

@@ -66,7 +66,7 @@ impl Default for Prefs {
 pub const OUTPUTS: &str = "Project Outputs";
 
 const SHEET_GRIDS: [(Coord, &str); 4] = [(254_000, "10 mil"), (635_000, "25 mil"), (1_270_000, "50 mil"), (2_540_000, "100 mil")];
-const BOARD_GRIDS: [(Coord, &str); 9] = [
+pub(crate) const BOARD_GRIDS: [(Coord, &str); 9] = [
     (50_000, "0.05 mm"),
     (100_000, "0.1 mm"),
     (250_000, "0.25 mm"),
