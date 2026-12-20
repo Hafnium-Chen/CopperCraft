@@ -63,6 +63,49 @@ fn unit(a: V) -> V {
     [a[0] / l, a[1] / l, a[2] / l]
 }
 
+/// A mesh as one solid per connected piece (triangles that share a point): a shell with two
+/// separate pieces in it is read by CAD kernels as a solid with a void, with a negative volume.
+fn solid_breps(d: &mut Data, name: &str, m: &cad_mesh::Mesh) -> Vec<usize> {
+    let mut id: HashMap<[i64; 3], usize> = HashMap::new();
+    let pt: Vec<usize> = m.positions.iter().map(|p| { let n = id.len(); *id.entry([(p.x * 1e6).round() as i64, (p.y * 1e6).round() as i64, (p.z * 1e6).round() as i64]).or_insert(n) }).collect();
+    let mut root: Vec<usize> = (0..id.len()).collect();
+    fn find(r: &mut [usize], mut a: usize) -> usize {
+        while r[a] != a {
+            r[a] = r[r[a]];
+            a = r[a];
+        }
+        a
+    }
+    for t in &m.triangles {
+        let (a, b, c) = (find(&mut root, pt[t[0] as usize]), find(&mut root, pt[t[1] as usize]), find(&mut root, pt[t[2] as usize]));
+        root[b] = a;
+        let c = find(&mut root, c);
+        root[c] = a;
+    }
+    let mut groups: Vec<(usize, Vec<[u32; 3]>)> = vec![];
+    let mut slot: HashMap<usize, usize> = HashMap::new();
+    for t in &m.triangles {
+        let r = find(&mut root, pt[t[0] as usize]);
+        let g = *slot.entry(r).or_insert_with(|| { groups.push((r, vec![])); groups.len() - 1 });
+        groups[g].1.push(*t);
+    }
+    if groups.len() <= 1 {
+        return solid_brep_of(d, name, m).into_iter().collect();
+    }
+    groups
+        .into_iter()
+        .filter_map(|(_, tris)| {
+            let mut sub = cad_mesh::Mesh::default();
+            let mut map: HashMap<u32, u32> = HashMap::new();
+            for t in tris {
+                let t = t.map(|i| *map.entry(i).or_insert_with(|| { sub.positions.push(m.positions[i as usize]); (sub.positions.len() - 1) as u32 }));
+                sub.triangles.push(t);
+            }
+            solid_brep_of(d, name, &sub)
+        })
+        .collect()
+}
+
 /// One mesh as a solid: points welded by position, then coplanar triangles that share an edge
 /// merged into one planar `ADVANCED_FACE` whose outline (and holes, as inner bounds) are the
 /// region's boundary edges, so a board top is one face with its drill holes cut out rather than
@@ -71,7 +114,7 @@ fn unit(a: V) -> V {
 /// faces and straight edges are what every CAD reader takes (a bare `FACE` with no surface is
 /// not read by OpenCascade). Returns the `MANIFOLD_SOLID_BREP`'s id, or none when the mesh has
 /// no faces.
-fn solid_brep(d: &mut Data, name: &str, m: &cad_mesh::Mesh) -> Option<usize> {
+fn solid_brep_of(d: &mut Data, name: &str, m: &cad_mesh::Mesh) -> Option<usize> {
     let mut welded: HashMap<[i64; 3], usize> = HashMap::new();
     let mut coords: Vec<V> = vec![];
     let mut corner: Vec<usize> = Vec::with_capacity(m.positions.len());
@@ -295,7 +338,7 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
             What::Board(_) => continue,
             What::Body(i) => b3.bodies[i].designator.clone(),
         };
-        if let Some(id) = solid_brep(&mut d, &name, &p.mesh) {
+        for id in solid_breps(&mut d, &name, &p.mesh) {
             board_body |= matches!(p.what, What::Board(_));
             solids.push((id, (p.color.0, p.color.1, p.color.2)));
         }
