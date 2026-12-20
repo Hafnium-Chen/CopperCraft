@@ -430,6 +430,8 @@
   {"command": "pcb.text.move", "params": {"board": 0, "designator": "X1", "at": ["37.100mm", "35.500mm"], "rotation": 0}},
   {"command": "edit.align.position_component_text", "params": {"board": 0, "designators": ["C14", "C19"], "designator": "right"}},
   {"command": "edit.align.position_component_text", "params": {"board": 0, "designators": ["C18"], "designator": "left"}},
+  {"command": "pcb.designators.tidy", "params": {"designators": ["R5"]}},
+  {"command": "pcb.text.move", "params": {"board": 0, "designator": "C15", "at": ["24.7mm", "14.9mm"], "rotation": 90}},
   {"command": "pcb.drc", "params": {"board": 0}},
   {"command": "design.check", "params": {"board": 0}},
   {"command": "project.save", "params": {"path": "rp2040-min/rp2040-min.ccprj"}},
