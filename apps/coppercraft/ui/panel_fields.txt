@@ -1,0 +1,570 @@
+# Panel and dialog fields, per Altium Designer's documented panels (AD24/AD25), in Altium's order.
+# [kind]   starts a panel or object kind (the names in panel_fields.rs KINDS).
+# # Title  starts a section.
+# + Field  is built: drawn by the panel's own code, listed here so the order and the gap are visible.
+# - Field  is not built yet: drawn greyed with a Soon pill after the built fields.
+# Only "-" lines are drawn. A section with no "-" line is not drawn. Flip "-" to "+" when a field lands.
+# Written from public Altium documentation and product knowledge (no web access when authored).
+
+[sch.document]
+# General
++ Units
++ Visible Grid
++ Snap Grid
+- Snap to Electrical Object Hotspots
+- Document Font
+- Sheet Border
+- Sheet Color
+- Show Reference Zones
+- Show Border
+- Show Template Graphics
+# Page Options
++ Size
++ Orientation
++ Template
+- Margin and Zone Setup
+- Custom Width
+- Custom Height
++ Title Block
++ Default Template Fields
+# Parameters
+- Parameters Table
+- Add Parameter
+# Units and Grids
+- Grid Colour
+- Electrical Grid
+
+[sch.component]
+# General
++ Designator
++ Comment
+- Part N of M
+- Description
+- Design Item ID
+- Source
+- Library Link
+- Type
+# Location
+- Location X
+- Location Y
+- Rotation
+- Mirrored
+- Locked
+# Graphical
+- Show All Pins On Sheet
+- Local Colours
+- Fill Colour
+- Line Colour
+- Pin Colour
+# Parameters
+- Parameter Table
+- Add Parameter
+# Pins
+- Pin Table
+# Models
+- Footprint Model
+- Simulation Model
+- Signal Integrity Model
+# Links
+- Supplier Links
+- Datasheet Link
+
+[sch.wire]
+# General
+- Wire Width
+- Color
+- Net Name
+# Vertices
+- Vertex Table
+
+[sch.net_label]
+# General
+- Net Name
+- Font
+- Color
+- Justification
+# Location
+- Location X
+- Location Y
+- Rotation
+
+[sch.port]
+# General
+- Name
+- I/O Type
+- Style
+- Width
+- Height
+- Alignment
+- Border Colour
+- Fill Colour
+- Text Colour
+- Unique ID
+# Location
+- Location X
+- Location Y
+- Rotation
+
+[sch.power_port]
+# General
+- Net
+- Style
+- Font
+- Color
+# Location
+- Location X
+- Location Y
+- Rotation
+- Show Net Name
+
+[sch.sheet_symbol]
+# General
+- Designator
+- File Name
+- Unique ID
+- Show Hidden Text Fields
+- Local Colours
+# Location
+- Location X
+- Location Y
+- Rotation
+# Parameters
+- Parameter Table
+# Sheet Entries
+- Entry Table
+
+[sch.sheet_entry]
+# General
+- Name
+- I/O Type
+- Style
+- Harness Type
+- Side
+
+[sch.text]
+# General
+- Text
+- Font
+- Colour
+- Justification
+# Location
+- Location X
+- Location Y
+- Rotation
+- Mirrored
+# Text Frame
+- Word Wrap
+- Show Border
+- Clip To Area
+- Fill Colour
+- Border Width
+
+[pcb.board]
+# Search
+- Search
+# Selection Filter
+- Selection Filter Buttons
+# Snap Options
+- Snap To Grids
+- Snap To Guides
+- Snap To Axes
+- Snap To Objects
+# Snapping Distance
+- Snap Distance
+- Axis Snap Range
+# Grid Manager
+- Grid Table
+- Add Grid
+# Guide Manager
+- Guide Table
+- Add Guide
+# Board Information
++ Units
+- Board Size
+- Components Count
+- Nets Count
+- Layers Count
+# Other
+- Sheet Position
+- Origin
+- Measurement Units
+- Designator Display
+- Board Colour Scheme
+
+[pcb.component]
+# Components
++ Designator
++ Comment
++ Footprint
++ Layer
++ X
++ Y
++ Rotation
++ Locked
+- Component Type
+- Height
+- Lock Strings
+- Lock Primitives
+- Pin Swapping
+- Part Swapping
+- Net Tie
+# Designator and Comment
+- Designator Font
+- Designator Layer
+- Comment Font
+- Comment Layer
+- Show Designator
+- Show Comment
+# Footprint
+- Description
+- Pattern
+- Library
+# Pads
+- Pad Table
+# Channel Offset
+- Channel Name
+- Channel Offset
+
+[pcb.track]
+# Location
++ Net
++ Layer
+- Start X
+- Start Y
+- End X
+- End Y
++ Width
+# Properties
+- Locked
+- Keepout
+- Solder Mask Expansion
+- Paste Mask Expansion
+- In Component
+
+[pcb.arc]
+# Location
++ Net
++ Layer
+- Center X
+- Center Y
+- Radius
+- Start Angle
+- End Angle
++ Width
+# Properties
+- Locked
+- Keepout
+- In Component
+
+[pcb.via]
+# Net
++ Net
+# Location
+- Location X
+- Location Y
+# Via Template
+- Via Template
+# Properties
++ Diameter
++ Hole Size
+- Start Layer
+- End Layer
+- Locked
+- Tenting Top
+- Tenting Bottom
+# Solder Mask Expansion
+- Top Expansion
+- Bottom Expansion
+- Specify Expansion Value
+# Diameter and Layers
+- Size and Shape By Layer
+# Test Point
+- Fabrication Test Point
+- Assembly Test Point
+
+[pcb.pad]
+# Properties
++ Designator
++ Layer
+- Net
+- Electrical Type
+- Jumper ID
+- Plated
+- Locked
+- Template
+# Location
+- Location X
+- Location Y
+- Rotation
+# Hole Information
++ Hole Size
+- Hole Shape
+- Hole Tolerance
+- Hole Rotation
+# Size and Shape
+- Simple Shape
+- Top-Middle-Bottom Shape
+- Full Stack Shape
++ Size X
++ Size Y
+- Corner Radius
+- Offset From Hole Centre
+# Paste Mask Expansion
+- Paste Mask Rule
+- Paste Mask Value
+# Solder Mask Expansion
+- Solder Mask Rule
+- Solder Mask Value
+- Tenting
+# Testpoint
+- Fabrication Top
+- Fabrication Bottom
+- Assembly Top
+- Assembly Bottom
+# Power Plane Connect
+- Connect Style
+- Relief Conductor Width
+- Relief Entries
+- Air Gap
+
+[pcb.polygon]
+# Properties
+- Name
+- Layer
+- Net
+- Fill Mode
+- Grid Size
+- Track Width
+- Surround Primitives With
+- Hatch Orientation
+- Minimum Primitive Length
+- Remove Islands Less Than
+- Remove Dead Copper
+- Arc Approximation
+- Pour Over All Same Net Objects
+- Remove Necks Less Than
+- Pour Over Same Net Polygons Only
+- Connect Style
+- Locked
+- Ignore On-Line Violations
+- Optimize Pour Speed
+
+[pcb.region]
+# Properties
+- Layer
+- Net
+- Kind
+- Locked
+- Keepout
+- Name
+- Submit As Cutout
+# Vertices
+- Vertex Table
+
+[pcb.text]
+# Properties
+- Text
+- Layer
+- Font
+- Height
+- Width
+- Rotation
+- Location X
+- Location Y
+- Locked
+- Mirror
+- Justification
+- Text Kind
+- Inverted
+- Inverted Margin
+- Use TrueType Font
+
+# Panels
+
+[panel.projects]
+# Toolbar
+- Workspace Switcher
+- Search
+- Filter By Document Type
+# Project Tree
+- Project Variants
+- Design Rules
+- Settings
+- Structure Editor
+- Compare Documents
+
+[panel.messages]
+# Toolbar
+- Clear All
+- Filter By Source
+- Filter By Class
+- Filter By Document
+- Filter By Text
+# Columns
+- Class
+- Document
+- Source
+- Message
+- Time
+- Date
+- No.
+
+[panel.navigator]
+# Toolbar
+- Interactive Navigation
+- Highlight Methods
+- Zoom Precision
+- Display Options
+# Sections
+- Document Structure
+- Nets and Pins
+- Components and Pins
+- Hierarchy Context
+
+[panel.components]
+# Search
+- Search Bar
+- Filter By Category
+- Filter By Parameter
+- Libraries Selector
+# Parts
+- Type Column
+- Part Columns Chooser
+- Place Part Menu
+# Details
++ Datasheet
+- Models Section
+- Parameters Section
+- Supplier Links
+- Where Used
+- Revision History
+
+[panel.pcb]
+# View
++ View Type Selector
++ Net Classes View
+- Components Class View
+- From-To Editor
+# Net Filtering
++ Nets
+- Highlight Net Class
++ Select Net
+- Mask Mode
+- Dim Level
+# Display
+- Normal Mode
+- Dim Mode
+- Mask Mode
++ Zoom On Selection
+- Clear Existing
+# Net Details
+- Net Information
++ Pad Count
++ Track Length
+- Via Count
+
+[panel.pcb_filter]
+# Find Items Matching
++ Filter Text Box
+- Saved Filters
+# Objects
+- Objects To Match
+- Include Net Class
+# Apply
++ Apply Selection
++ Select Objects
++ Zoom Objects
+- Mask Mode
++ Clear Filter
+
+[panel.layer_stack_manager]
+# Stackup
++ Stackup Table
++ Material Column
++ Thickness Column
++ Dielectric Constant
++ Dielectric Material
++ Weight
+- Impedance Profiles
+- Via Types
+- Back Drill
+- Rigid-Flex Regions
+
+# Preferences pages
+
+[prefs.general]
+# Startup
+- Reload Last Workspace
+- Open Home Page
+# Default Locations
+- Document Path
+- Library Path
+# Localization
+- Use Localized Resources
+- Language
+# System Fonts
+- Font Settings
+# Default Units
++ Units
+- Mixed Units Display
+
+[prefs.autosave]
+# Save
++ Autosave Every
+- Number Of Versions
+- Autosave To Path
+
+[prefs.keys]
++ Shortcut Table
+- Import From File
+- Export To File
+
+[prefs.schematic]
+# General
+- Pin Margin
+- Alpha Numeric Suffix
+- Orientation Display
+- Defaults
+# Grids
++ Snap Grid
+- Visible Grid
+- Grid Style
+# Graphical Editing
+- Cursor Type
+- Auto Pan Options
+- Undo Depth
+- Clipboard Reference
+# Compiler
+- Net Identifier Scope
+- Auto-Junctions
+- Drag Orthogonal
+- Convert Cross-Junctions
+# Defaults
+- Primitives Defaults
+- Template
+
+[prefs.pcb]
+# General
+- Edit Options
+- Autopan Options
+- Polygon Repour
+- Other
+# Display
+- Highlighting Options
+- Layer Drawing Order
+- Show/Hide Options
+# Board Insight
+- Pad And Via Display
+- Single Layer Mode
+# Interactive Routing
+- Routing Conflict Resolution
+- Interactive Routing Options
+- Via Style
+# Defaults
+- Primitives Defaults
+# Reports
+- Report Options
+# Layer Colours
+- Layer Colours Table
+# Grids
++ Snap Grid

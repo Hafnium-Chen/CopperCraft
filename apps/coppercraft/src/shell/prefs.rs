@@ -334,6 +334,13 @@ impl Shell {
             }
             Page::Keys => self.keys_page(ui, p),
         }
+        super::panel_fields::draw(ui, match self.prefs_ui.page {
+            Page::General => "prefs.general",
+            Page::Autosave => "prefs.autosave",
+            Page::Keys => "prefs.keys",
+            Page::Schematic => "prefs.schematic",
+            Page::Pcb => "prefs.pcb",
+        });
     }
 
     /// The draft keymap, loaded for the preset `p` names.

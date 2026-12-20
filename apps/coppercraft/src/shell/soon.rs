@@ -209,3 +209,18 @@ pub fn menu_row(ui: &mut Ui, width: f32, icon: Option<&str>, label: &str, accel:
     }
     if !built { resp.on_hover_text("Coming soon") } else { resp }
 }
+
+/// A section heading for a group of soon fields.
+pub fn section(ui: &mut Ui, title: &str) {
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new(title).strong().color(Tokens::get().form_dim));
+}
+
+/// A field that is not built yet: its label greyed, a Soon pill at the right, and no editor.
+pub fn field_row(ui: &mut Ui, label: &str) {
+    let t = Tokens::get();
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(120.0), 20.0), Sense::hover());
+    ui.painter().text(egui::pos2(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(t.font_label), t.form_dim);
+    pill(ui, r.right() - 4.0, r.center().y);
+    resp.on_hover_text("Coming soon");
+}
