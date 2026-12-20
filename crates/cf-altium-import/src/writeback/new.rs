@@ -734,7 +734,8 @@ fn sheet_doc(sheet: &Sheet, file: &str, renamed: &BTreeMap<String, String>, link
         .s("HOTSPOTGRIDSIZE", 4)
         .s("SYSTEMFONT", 1)
         .flag("BORDERON", sheet.template != "None")
-        .flag("TITLEBLOCKON", sheet.template.is_empty())
+        // Templates with a title block; Border, Altium Border and None have none.
+        .flag("TITLEBLOCKON", matches!(sheet.template.as_str(), "" | "Standard" | "CopperCraft" | "Compact"))
         .s("SHEETNUMBERSPACESIZE", 4)
         .s("AREACOLOR", 16_317_695)
         .s("SNAPGRIDON", "T")
