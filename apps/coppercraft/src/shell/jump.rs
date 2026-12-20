@@ -143,14 +143,20 @@ impl Shell {
             let Some(k) = j.ask else { return };
             (k, j.text.clone())
         };
-        let (mut go, mut open) = (false, true);
+        let (mut go, mut open, mut esc) = (false, true, false);
         let hint = if kind == "location" { "x, y such as 10mm, 5mm (units: mm, mil, in)" } else { "net name, such as GND" };
         egui::Window::new(if kind == "location" { "Jump to Location" } else { "Jump to Net" }).open(&mut open).collapsible(false).show(ctx, |ui| {
             ui.weak(hint);
             let r = ui.text_edit_singleline(&mut text);
-            r.request_focus();
-            go = ui.button("Jump").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            // Read Enter before asking for focus again: the request would hide that it was lost.
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if !enter {
+                r.request_focus();
+            }
+            esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            go = ui.button("Jump").clicked() || enter;
         });
+        open &= !esc;
         let mut j = JUMPS.lock().unwrap();
         j.text = text.clone();
         if !open {

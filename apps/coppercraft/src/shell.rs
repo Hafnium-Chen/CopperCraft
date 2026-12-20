@@ -973,6 +973,7 @@ impl eframe::App for Shell {
             if self.dev.frame == 0 && i < self.docs.len() {
                 self.active = i;
             }
+        native_menu::note_cmd_w(&raw.events);
         }
         // Messages pushed outside a command belong to the active document.
         self.messages.source.clear();
@@ -988,6 +989,7 @@ impl eframe::App for Shell {
         if !Self::native_menu_on() {
             egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         }
+        self.cmd_w_guard(&ctx);
         if viewcmds::status_shown() {
             egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         }

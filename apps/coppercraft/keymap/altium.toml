@@ -346,6 +346,11 @@ context = "pcb"
 
 [[bind]]
 keys = "J,L"
+[[bind]]
+keys = "J,C"
+command = "edit.jump.jump_to_component"
+context = "schematic"
+
 command = "edit.jump.jump_to_location"
 context = "schematic"
 

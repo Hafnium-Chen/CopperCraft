@@ -90,7 +90,7 @@ impl Shell {
         }
         self.title(ctx);
 
-        if ctx.input(|i| i.viewport().close_requested()) && self.session.dirty && !self.rec.may_close {
+        if ctx.input(|i| i.viewport().close_requested()) && self.session.dirty && !self.rec.may_close && !super::native_menu::close_swallowed() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.exit = false;
             self.rec.closing = Some(After::Window);

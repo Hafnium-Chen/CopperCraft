@@ -471,23 +471,64 @@ impl Shell {
         }
     }
 
-    pub(super) fn chord_hint(&self, ctx: &egui::Context, at: egui::Pos2) {
-        let Some((typed, next)) = &self.keys.pending else { return };
-        let ctx_kind = self.context();
-        egui::Area::new(egui::Id::unique("chord_hint")).fixed_pos(at).order(egui::Order::Tooltip).fade_in(false).show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_min_width(220.0);
-                ui.strong(format!("{typed} ..."));
-                ui.separator();
-                egui::Grid::new("chord_rows").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
-                    for k in next {
-                        ui.monospace(k);
-                        ui.label(self.keys.describe(&format!("{typed},{k}"), ctx_kind));
-                        ui.end_row();
+    /// The half-typed chord as the real menu: the menu for its first letter (P is Place, T is Tools),
+    /// or the submenu its letters lead to, opened at the mouse. A chord that is no menu path shows
+    /// the plain list of what comes next. Choosing a row, or the next letter, runs it; Esc or a
+    /// click elsewhere closes it.
+    pub(super) fn chord_hint(&mut self, ctx: &egui::Context, at: egui::Pos2) {
+        let Some((typed, next)) = self.keys.pending.clone() else { return };
+        let context = self.context();
+        static AT: std::sync::Mutex<Option<egui::Pos2>> = std::sync::Mutex::new(None);
+        let mut held = AT.lock().unwrap();
+        if !typed.contains(',') || held.is_none() {
+            *held = Some(ctx.input(|i| i.pointer.latest_pos()).unwrap_or(at));
+        }
+        let pos = held.unwrap_or(at);
+        drop(held);
+        let mut chosen: Option<String> = None;
+        let layer = {
+            let keys = &self.keys;
+            let menu = chord_menu(self.menus(), &typed);
+            let area = egui::Area::new(egui::Id::unique("chord_hint")).fixed_pos(pos).constrain(true).order(egui::Order::Tooltip).fade_in(false);
+            let r = area.show(ctx, |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| match menu {
+                    Some(rows) => super::show_entries(ui, rows, &mut chosen, &|c, p| keys.column(c, context, p)),
+                    None => {
+                        ui.set_min_width(220.0);
+                        ui.strong(format!("{typed} ..."));
+                        ui.separator();
+                        egui::Grid::new("chord_rows").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+                            for k in &next {
+                                ui.monospace(k);
+                                ui.label(keys.describe(&format!("{typed},{k}"), context));
+                                ui.end_row();
+                            }
+                        });
                     }
                 });
             });
-        });
+            r.response.layer_id
+        };
+        let outside = ctx.input(|i| i.pointer.any_pressed()) && ctx.pointer_interact_pos().is_some_and(|p| ctx.layer_id_at(p) != Some(layer));
+        if chosen.is_some() || outside {
+            self.keys.pending = None;
+            self.keys.typed.clear();
+            self.keys.chord = ChordState::default();
+        }
+        if let Some(c) = chosen {
+            self.dispatch(&c);
+        }
+    }
+}
+
+/// The menu rows a typed chord prefix such as "P" or "P,A" opens: each letter picks the menu or
+/// submenu whose underlined accelerator it is.
+pub(super) fn chord_menu<'a>(menus: &'a [super::outline::Node], typed: &str) -> Option<&'a [super::outline::Node]> {
+    let mut rows = menus;
+    for part in typed.split(',') {
+        let mut c = part.chars();
+        let (letter, None) = (c.next()?, c.next()) else { return None };
+        rows = &rows.iter().find(|n| !n.children.is_empty() && n.accel.and_then(|a| n.label.chars().nth(a)).is_some_and(|l| l.eq_ignore_ascii_case(&letter)))?.children;
     }
 }
 
@@ -551,7 +592,21 @@ mod tests {
         assert_eq!(k.press_text("M", Context::Pcb, false).as_deref(), Some("pcb.tools.reset_error_markers"));
         // L flips the layer only while a part is in hand.
         assert_eq!(k.press_text("L", Context::Pcb, true).as_deref(), Some("pcb.layer.flip"));
-        assert_ne!(k.press_text("L", Context::Pcb, false).as_deref(), Some("pcb.layer.flip"));
+        assert_eq!(k.press_text("L", Context::Pcb, false).as_deref(), Some("view.view_configuration"));
+    }
+
+    #[test]
+    fn a_half_typed_chord_opens_the_menu_for_its_letters() {
+        let s = super::super::Shell::new(&egui::Context::default(), None);
+        for ctx_menus in [&s.ui.sch_menus, &s.ui.pcb_menus] {
+            let place = chord_menu(ctx_menus, "P").expect("P opens the Place menu");
+            assert!(place.iter().any(|n| n.command.is_some()), "it lists the Place items");
+            let sub = place.iter().find(|n| !n.children.is_empty()).expect("Place has a submenu");
+            let letter = sub.label.chars().nth(sub.accel.expect("the submenu has an accelerator")).unwrap();
+            assert_eq!(chord_menu(ctx_menus, &format!("P,{letter}")).map(<[_]>::len), Some(sub.children.len()), "P,{letter} opens {}", sub.label);
+            assert!(chord_menu(ctx_menus, "T").is_some(), "T opens Tools");
+            assert!(chord_menu(ctx_menus, "Shift+P").is_none());
+        }
     }
 
     #[test]
@@ -561,6 +616,8 @@ mod tests {
         assert_eq!(k.press_text("C", Context::Pcb, false).as_deref(), Some("edit.jump.jump_to_component"));
         assert_eq!(k.press_text("J", Context::Schematic, false), None);
         assert_eq!(k.press_text("N", Context::Schematic, false).as_deref(), Some("edit.jump.jump_to_net"));
+        assert_eq!(k.press_text("C", Context::Schematic, false).as_deref(), Some("edit.jump.jump_to_component"));
+        assert_eq!(k.press_text("J", Context::Schematic, false), None);
     }
 
     /// Every chord in the Altium keymap runs something: a built command (soon::BUILT), an engine

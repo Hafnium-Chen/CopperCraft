@@ -15,6 +15,30 @@ use serde_json::{Value, json};
 use solidcraft_ui_kit::Item;
 use solidcraft_ui_kit::window_chrome::native_menu::MenuBar;
 
+/// The last Cmd/Ctrl+W: when it came and whether Close Document already ran for it (the menu did).
+static CMD_W: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);
+/// A window close request this frame was a Cmd+W and has been turned into Close Document.
+static SWALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const CMD_W_WINDOW: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Remember a Cmd/Ctrl+W in this frame's raw input (the key reached us, not the menu).
+pub(super) fn note_cmd_w(events: &[egui::Event]) {
+    let w = events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::W, pressed: true, modifiers, .. } if modifiers.command || modifiers.ctrl || modifiers.mac_cmd));
+    if w {
+        *CMD_W.lock().unwrap() = Some((std::time::Instant::now(), false));
+    }
+}
+
+/// Whether a close request at `now` follows a Cmd+W stamped `at`, and if Close Document still has to run.
+fn cmd_w_close(at: Option<(std::time::Instant, bool)>, now: std::time::Instant) -> Option<bool> {
+    at.filter(|(t, _)| now.saturating_duration_since(*t) <= CMD_W_WINDOW).map(|(_, handled)| !handled)
+}
+
+/// True when this frame's close request is the swallowed Cmd+W: recovery must not prompt for it.
+pub(super) fn close_swallowed() -> bool {
+    SWALLOWED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Keys the system or a focused text field needs for itself.
 const RESERVED: &[&str] = &["C", "X", "V", "A", "Z", "Y", "Q", "H", "M", ","];
 
@@ -130,6 +154,24 @@ impl Shell {
 
     /// Once a frame: dev dump, then (macOS) rebuild the menus when the document type changes and
     /// run the entries chosen.
+    /// Cmd+W must close the document, never the window: a close request right after one is turned
+    /// into Close Document (once), and logged so a terminal shows this path ran.
+    pub(super) fn cmd_w_guard(&mut self, ctx: &egui::Context) {
+        SWALLOWED.store(false, std::sync::atomic::Ordering::Relaxed);
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        let at = CMD_W.lock().unwrap().take();
+        if let Some(run) = cmd_w_close(at, std::time::Instant::now()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            SWALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
+            eprintln!("COPPERCRAFT: Cmd+W close request turned into Close Document");
+            if run {
+                self.dispatch("window.close_document");
+            }
+        }
+    }
+
     pub(super) fn native_menu_frame(&mut self, ctx: &egui::Context) {
         if !self.native.dumped
             && let Some(path) = std::env::var_os("COPPERCRAFT_NATIVE_MENU")
@@ -155,6 +197,9 @@ impl Shell {
             }
             let chosen: Vec<String> = self.native.menu.as_mut().map(|(_, m)| m.events().into_iter().map(|(id, _)| id).collect()).unwrap_or_default();
             for id in chosen {
+                if id == "window.close_document" {
+                    *CMD_W.lock().unwrap() = Some((std::time::Instant::now(), true));
+                }
                 self.dispatch(&id);
             }
         }
@@ -261,5 +306,22 @@ mod tests {
             // The app menu carries Quit and Settings only.
             assert_eq!(d["quit"]["shortcut"], "Cmd+Q");
         }
+    }
+
+    #[test]
+    fn a_close_request_right_after_cmd_w_becomes_close_document() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let key = |m: egui::Modifiers| egui::Event::Key { key: egui::Key::W, physical_key: None, pressed: true, repeat: false, modifiers: m };
+        *CMD_W.lock().unwrap() = None;
+        note_cmd_w(&[key(egui::Modifiers::NONE)]);
+        assert!(CMD_W.lock().unwrap().is_none(), "a bare W is not Cmd+W");
+        note_cmd_w(&[key(egui::Modifiers::COMMAND)]);
+        let at = CMD_W.lock().unwrap().take();
+        assert!(at.is_some());
+        assert_eq!(cmd_w_close(at, now), Some(true), "the key reached us: Close Document still has to run");
+        assert_eq!(cmd_w_close(Some((now, true)), now), Some(false), "the menu already ran it");
+        assert_eq!(cmd_w_close(Some((now, false)), now + Duration::from_millis(900)), None, "an old Cmd+W does not stop a real close");
+        assert_eq!(cmd_w_close(None, now), None, "the red button, Cmd+Q and app.exit are untouched");
     }
 }

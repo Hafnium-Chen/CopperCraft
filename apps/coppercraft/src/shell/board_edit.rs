@@ -703,13 +703,17 @@ impl Shell {
         if !self.be.jump_open {
             return;
         }
-        let (mut open, mut go) = (true, false);
+        let (mut open, mut go, mut esc) = (true, false, false);
         let s = &mut self.be;
         egui::Window::new("Jump to Component").open(&mut open).collapsible(false).resizable(false).anchor(Align2::CENTER_TOP, [0.0, 120.0]).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Designator");
+                if !go {
+                    r.request_focus();
+                }
+                esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
                 let r = ui.add(egui::TextEdit::singleline(&mut s.jump).desired_width(140.0).hint_text("U1"));
-                r.request_focus();
+                // Read Enter before asking for focus again: the request would hide that it was lost.
                 go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             });
             go |= ui.button("Jump").clicked();
@@ -717,7 +721,7 @@ impl Shell {
                 ui.colored_label(solidcraft_theme::Tokens::get().error, &s.msg);
             }
         });
-        self.be.jump_open &= open;
+        self.be.jump_open &= open && !esc;
         if go {
             self.be_jump();
         }
@@ -872,5 +876,26 @@ mod tests {
         assert_eq!(super::angle(pt(0, 0), pt(10, 0)), 0.0);
         assert_eq!(super::angle(pt(0, 0), pt(0, 10)), 90.0);
         assert_eq!(super::angle(pt(0, 0), pt(0, -10)), 270.0);
+    }
+
+    /// J,C: a designator in the jump field selects the part (any case), zooms to it and closes the prompt.
+    #[test]
+    fn jump_to_component_selects_the_part_on_a_sheet_and_on_the_board() {
+        use super::super::{DocKind, Shell};
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/led-board/design.json");
+        let mut s = Shell::new(&egui::Context::default(), Some(path));
+        for kind in [DocKind::Schematic, DocKind::Pcb] {
+            s.active = s.docs.iter().position(|d| d.kind == kind).expect("a document of each kind");
+            s.dispatch("edit.jump.jump_to_component");
+            assert!(s.be.jump_open);
+            s.be.jump = " r1 ".into();
+            s.be_jump();
+            assert!(!s.be.jump_open && s.be.msg.is_empty(), "{kind:?}: {}", s.be.msg);
+            assert!(!s.session.selection.is_empty(), "{kind:?}: R1 is selected");
+            s.be.jump = "NOPE9".into();
+            s.be.jump_open = true;
+            s.be_jump();
+            assert!(s.be.jump_open && !s.be.msg.is_empty(), "an unknown designator keeps the prompt open and says why");
+        }
     }
 }
