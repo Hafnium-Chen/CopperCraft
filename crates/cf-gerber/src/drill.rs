@@ -25,11 +25,12 @@ fn file(drills: &[&Drill], function: &str) -> String {
     dias.dedup();
     let mut s = String::from("M48\n; DRILL file {Coppercraft} date unknown\n; FORMAT={-:-/ absolute / metric / decimal}\n");
     let _ = writeln!(s, "; #@! TF.FileFunction,{function}");
-    s.push_str("FMAT,2\nMETRIC\n");
+    // Absolute coordinates are a header setting (gerbonara and CAM tools read G90 there).
+    s.push_str("FMAT,2\nMETRIC\nG90\n");
     for (i, d) in dias.iter().enumerate() {
         let _ = writeln!(s, "T{}C{}", i + 1, mm(*d));
     }
-    s.push_str("%\nG90\nG05\n");
+    s.push_str("%\nG05\n");
     for (i, dia) in dias.iter().enumerate() {
         let _ = writeln!(s, "T{}", i + 1);
         for d in drills.iter().filter(|d| d.dia == *dia) {

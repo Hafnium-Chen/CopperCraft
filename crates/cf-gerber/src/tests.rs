@@ -297,6 +297,10 @@ fn edge_cuts_and_drill() {
     assert!(e.ev.contains(&Ev::Draw { ap: e.ev.iter().find_map(|x| if let Ev::Draw { ap, .. } = x { Some(ap.clone()) } else { None }).unwrap(), from: (30_000_000, 0), to: (30_000_000, 20_000_000) }));
     let pth = &f["demo-PTH.drl"];
     assert!(pth.starts_with("M48") && pth.contains("METRIC") && pth.contains("T1C0.4\n") && pth.contains("T2C0.9\n"));
+    // G90 sits in the header, before the % that ends it; the body starts with G05.
+    let (head, body) = pth.split_once("\n%\n").unwrap();
+    assert!(head.contains("\nG90\n") && !body.contains("G90") && body.starts_with("G05\n"), "{pth}");
+    assert!(pth.contains("TF.FileFunction,Plated,1,2,PTH"), "{pth}");
     assert!(pth.contains("X25.0Y15.0") && pth.contains("X5.0Y15.0") && pth.trim_end().ends_with("M30"));
     assert!(!f["demo-NPTH.drl"].contains("\nX"));
 }
