@@ -354,6 +354,9 @@ Design
     Define from 3D Body                         pcb.design.board_shape.define_from_3d_body
     Move Board Vertices                         pcb.design.board_shape.move_board_vertices
     Create Primitives From Board Shape          pcb.design.board_shape.create_primitives_from_board_shape
+    Move Board Shape                            pcb.design.board_shape.move_board_shape
+    Define Split Line                           pcb.design.board_shape.define_split_line
+    Remove Split Line                           pcb.board.split_line.remove
     Auto-Position Sheet                         pcb.design.board_shape.auto_position_sheet
   Layer Stack Manager...                        pcb.layer_stack
   Layer Stack Tables                            pcb.design.layer_stack_tables

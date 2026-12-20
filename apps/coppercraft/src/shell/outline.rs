@@ -101,6 +101,8 @@ pub struct Ui {
     pub pcb_menus: Vec<Node>,
     pub sch_bar: Vec<Node>,
     pub pcb_bar: Vec<Node>,
+    /// The Active Bar of Board Planning Mode (shell/planning.rs).
+    pub plan_bar: Vec<Node>,
     pub panels: Vec<Node>,
 }
 
@@ -112,12 +114,13 @@ impl Ui {
             pcb_menus: p("menus/pcb.txt", include_str!("../../ui/menus/pcb.txt")),
             sch_bar: p("activebar/schematic.txt", include_str!("../../ui/activebar/schematic.txt")),
             pcb_bar: p("activebar/pcb.txt", include_str!("../../ui/activebar/pcb.txt")),
+            plan_bar: p("activebar/planning.txt", include_str!("../../ui/activebar/planning.txt")),
             panels: p("panels.txt", include_str!("../../ui/panels.txt")),
         }
     }
 
     pub fn all(&self) -> impl Iterator<Item = &Node> {
-        [&self.sch_menus, &self.pcb_menus, &self.sch_bar, &self.pcb_bar, &self.panels].into_iter().flatten()
+        [&self.sch_menus, &self.pcb_menus, &self.sch_bar, &self.pcb_bar, &self.plan_bar, &self.panels].into_iter().flatten()
     }
 
     #[cfg_attr(not(test), allow(dead_code))]

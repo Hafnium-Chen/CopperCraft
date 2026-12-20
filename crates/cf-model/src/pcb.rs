@@ -126,6 +126,29 @@ pub struct BoardOptions {
     /// Tools > Place Hidden Origin: the origin is used but its marker is not drawn.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// Board Planning Mode: split lines across the board shape, each dividing the region it
+    /// crosses in two ([`crate::planning`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub splits: Vec<SplitLine>,
+    /// Board Planning Mode: names given to regions, each found by a point inside it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub regions: Vec<RegionName>,
+}
+
+/// A straight split line from board edge to board edge.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SplitLine {
+    pub id: Id,
+    pub a: Point,
+    pub b: Point,
+}
+
+/// A board region's name, kept with a point inside the region so it follows the region when
+/// other split lines come and go.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RegionName {
+    pub at: Point,
+    pub name: String,
 }
 
 /// A design rule: a lossless Altium rule record (its `KEY=VALUE` pairs in order). Typed values,

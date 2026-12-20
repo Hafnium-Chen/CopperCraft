@@ -8,6 +8,10 @@ use solidcraft_theme::Tokens;
 pub const BUILT: &[&str] = &[
     "view.2d_layout_mode",
     "view.3d_layout_mode",
+    "view.board_planning_mode",
+    "pcb.design.board_shape.define_split_line",
+    "pcb.design.board_shape.move_board_shape",
+    "pcb.board.split_line.remove",
     "view.3d_top_view",
     "view.flip_board",
     "app.export.altium",

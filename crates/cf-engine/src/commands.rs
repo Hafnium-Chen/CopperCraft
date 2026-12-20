@@ -65,6 +65,7 @@ mod align;
 mod trackedit;
 mod selmore;
 mod boardshape;
+mod planning;
 mod routeclean;
 mod libupdate;
 mod fanout_more;
@@ -154,6 +155,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(trackedit::all());
     v.extend(selmore::all());
     v.extend(boardshape::all());
+    v.extend(planning::all());
     v.extend(routeclean::all());
     v.extend(libupdate::all());
     v.extend(fanout_more::all());

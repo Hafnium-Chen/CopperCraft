@@ -63,6 +63,7 @@ mod gerber_doc;
 mod libdoc;
 mod viewcmds;
 mod view3d;
+mod planning;
 mod drc_doc;
 mod netdlg;
 
@@ -443,7 +444,7 @@ impl Shell {
         if self.jump_command(command) || self.reports_command(command) || self.sch_tool_command(command) || self.sx_command(command) || self.pn_command(command) {
             return;
         }
-        if self.tool_command(command) || self.view_cmd(command) || self.v3_command(command) {
+        if self.plan_command(command) || self.tool_command(command) || self.view_cmd(command) || self.v3_command(command) {
             return;
         }
         let board = self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index).unwrap_or(0);
@@ -600,6 +601,10 @@ impl Shell {
     }
 
     fn properties(&mut self, ui: &mut egui::Ui) {
+        // Board Planning Mode shows its regions, not the copper options.
+        if self.plan_props(ui) {
+            return;
+        }
         if self.pe_props(ui) {
             return;
         }
@@ -796,7 +801,9 @@ impl Shell {
                         grid(&p, rect, doc, step, Color32::from_gray(grey), &to_screen);
                     }
                 }
-                if let Some(board) = project.boards.get(doc.index) {
+                if let Some(board) = project.boards.get(doc.index).filter(|_| planning::is_on(doc.index)) {
+                    planning::draw(&p, &xf, doc.index, board);
+                } else if let Some(board) = project.boards.get(doc.index) {
                     // A panel shows every copy of its Embedded Board Arrays, drawn from the child board.
                     let flat = (!board.arrays.is_empty()).then(|| cf_model::panel::flatten(project, doc.index).ok()).flatten();
                     let board = flat.as_ref().unwrap_or(board);
@@ -843,7 +850,7 @@ impl Shell {
 
     fn active_bar_overlay(&mut self, ui: &mut egui::Ui, canvas: Rect) {
         let mut chosen: Option<String> = None;
-        let bar = if self.kind() == DocKind::Schematic { &self.ui.sch_bar } else { &self.ui.pcb_bar };
+        let bar = if self.kind() == DocKind::Schematic { &self.ui.sch_bar } else if self.plan_on() { &self.ui.plan_bar } else { &self.ui.pcb_bar };
         let (keys, context) = (&self.keys, self.context());
         let width = bar.len() as f32 * 28.0 + 8.0;
         egui::Area::new(egui::Id::unique("active_bar"))

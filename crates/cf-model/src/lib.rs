@@ -10,6 +10,7 @@ pub mod outline;
 pub mod panel;
 pub mod params;
 pub mod pcb;
+pub mod planning;
 pub mod sch;
 
 pub use cf_geom as geom;

@@ -60,6 +60,8 @@ pub enum Tool {
     Lasso { points: Vec<Point> },
     /// Interactive (Diff Pair) Length Tuning (shell/tune_tool.rs).
     Tune(Box<super::tune_tool::Tune>),
+    /// Board Planning Mode's split line and move board shape tools (shell/planning.rs).
+    Plan(super::planning::PlanTool),
 }
 
 /// Tool options the Properties panel edits, kept between uses.
@@ -192,6 +194,7 @@ impl Tool {
             Tool::Track { op, .. } => op.name(),
             Tool::Lasso { .. } => "Lasso Select",
             Tool::Tune(t) => t.name(),
+            Tool::Plan(t) => t.name(),
         }
     }
 }
@@ -278,6 +281,8 @@ impl Shell {
             Tool::Arrange { corner: Some(_) } => self.tool = Tool::Arrange { corner: None },
             Tool::DiffPair { from: Some(_) } => self.tool = Tool::DiffPair { from: None },
             Tool::Tune(t) if t.start.is_some() => self.tool = Tool::Tune(Box::new(t.dropped())),
+            Tool::Plan(super::planning::PlanTool::Split { a: Some(_) }) => self.tool = Tool::Plan(super::planning::PlanTool::Split { a: None }),
+            Tool::Plan(super::planning::PlanTool::Move { from: Some(_) }) => self.tool = Tool::Plan(super::planning::PlanTool::Move { from: None }),
             Tool::StitchArea { first: Some(_) } => self.tool = Tool::StitchArea { first: None },
             Tool::Track { op, from: Some(_) } => self.tool = Tool::Track { op, from: None },
             Tool::Lasso { points } if !points.is_empty() => self.lasso_finish(),
@@ -353,7 +358,7 @@ impl Shell {
         if self.edit_tool_click(raw, self.tool_point(raw, tol), click, tol) {
             return;
         }
-        if self.board_tool_click(self.tool_point(raw, tol), click) || self.pair_tool_click(self.tool_point(raw, tol), click, tol) || self.tune_click(self.tool_point(raw, tol), click, tol) || self.area_tool_click(self.tool_point(raw, tol), click) || self.bpaste_click(self.tool_point(raw, tol), click) || self.stitch_click(self.tool_point(raw, tol), click) || self.dim_click(self.tool_point(raw, tol), click) || self.track_click(raw, self.tool_point(raw, tol), click, tol) || self.lasso_click(raw, click) {
+        if self.plan_click(raw, self.tool_point(raw, tol), click) || self.board_tool_click(self.tool_point(raw, tol), click) || self.pair_tool_click(self.tool_point(raw, tol), click, tol) || self.tune_click(self.tool_point(raw, tol), click, tol) || self.area_tool_click(self.tool_point(raw, tol), click) || self.bpaste_click(self.tool_point(raw, tol), click) || self.stitch_click(self.tool_point(raw, tol), click) || self.dim_click(self.tool_point(raw, tol), click) || self.track_click(raw, self.tool_point(raw, tol), click, tol) || self.lasso_click(raw, click) {
             return;
         }
         if click != Click::Left {
@@ -369,7 +374,7 @@ impl Shell {
         let (sheet, board) = (self.sheet_index().unwrap_or(0), self.board_index().unwrap_or(0));
         match self.tool.clone() {
             Tool::Edit(_) => {}
-            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::Dimension { .. } | Tool::Track { .. } | Tool::Lasso { .. } | Tool::Tune(_) => {}
+            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::Dimension { .. } | Tool::Track { .. } | Tool::Lasso { .. } | Tool::Tune(_) | Tool::Plan(_) => {}
             Tool::Select => {
                 let hit = self.pick_at(raw, tol);
                 if hit.is_none() {
@@ -698,6 +703,9 @@ impl Shell {
             Tool::Lasso { .. } => self.lasso_draw(p, xf, at),
             Tool::Tune(_) => {
                 self.tune_draw(p, xf, at);
+            }
+            Tool::Plan(_) => {
+                self.plan_draw(p, xf, at);
             }
             Tool::Route { .. } => {
                 self.live_draw(p, xf);
