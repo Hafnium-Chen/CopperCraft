@@ -713,7 +713,7 @@ impl Shell {
                     if !symbol && ui.button("Fit Courtyard").on_hover_text("A courtyard 0.25 mm around the pads and silk (part.courtyard.fit)").clicked() {
                         chosen = Some("part.courtyard.fit");
                     }
-                    if ui.button("Save").on_hover_text("Write the .ccpart; placing the part then uses this version (Ctrl+S)").clicked() {
+                    if ui.button("Save").on_hover_text("Write the part into its .cclib library; placing the part then uses this version (Ctrl+S)").clicked() {
                         chosen = Some("part.save");
                     }
                 });

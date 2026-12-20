@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&LIB_CREATE_PART, &LIB_IMPORT_KICAD, &LIB_IMPORT_PINS, &LIB_FOOTPRINTS, &LIB_VERIFY, &LIB_UNVERIFY]
+    vec![&LIB_CREATE_PART, &LIB_IMPORT_KICAD, &LIB_IMPORT_PINS, &LIB_FOOTPRINTS, &LIB_VERIFY, &LIB_UNVERIFY, &LIB_UPDATE_FROM]
 }
 
 #[derive(Deserialize)]
@@ -79,7 +79,7 @@ pub fn build_part(s: &Session, a: &Value) -> Result<(cf_parts::Part, Vec<String>
     Ok((part, guessed))
 }
 
-cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is not in the library (an MCU, a connector, any IC) and save it as parts/<id>.ccpart in the project folder, where library.search and sch.place.part find it. Give the pins as a table (`pins`, or `pins_csv` pasted from the datasheet) and the footprint as a generator (`{\"generator\": \"soic\", \"pins\": 8}`; soic, tssop, sot23, chip, pin_header, jst_ph, qfn, dfn, qfp) or the id of a library part to copy it from. Refused when pin numbers and pad names differ; the error lists which. Save the project first.", edits: false,
+cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is not in the library (an MCU, a connector, any IC) and add it to the project's library (<project>.cclib beside the .ccprj), where library.search and sch.place.part find it. Give the pins as a table (`pins`, or `pins_csv` pasted from the datasheet) and the footprint as a generator (`{\"generator\": \"soic\", \"pins\": 8}`; soic, tssop, sot23, chip, pin_header, jst_ph, qfn, dfn, qfp) or the id of a library part to copy it from. Refused when pin numbers and pad names differ; the error lists which. Save the project first.", edits: false,
     example: json!({"mpn": "ATTINY85-20SU", "manufacturer": "Microchip", "description": "8-bit AVR MCU, 8 KB flash, SOIC-8", "prefix": "U", "datasheet": "https://ww1.microchip.com/downloads/en/DeviceDoc/ATtiny25-45-85-DataSheet-DS40002196G.pdf",
         "pins": [{"number": "1", "name": "PB5", "type": "bidir"}, {"number": "2", "name": "PB3", "type": "bidir"}, {"number": "3", "name": "PB4", "type": "bidir"}, {"number": "4", "name": "GND", "type": "power_in"},
                  {"number": "5", "name": "PB0", "type": "bidir"}, {"number": "6", "name": "PB1", "type": "bidir"}, {"number": "7", "name": "PB2", "type": "bidir"}, {"number": "8", "name": "VCC", "type": "power_in"}],
@@ -87,27 +87,27 @@ cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is n
     run: |s, v| {
         let replace = v.get("replace").and_then(Value::as_bool).unwrap_or(false);
         let (part, guessed) = build_part(s, &v)?;
-        let dir = project_parts_dir(s)?;
+        let lib = project_lib(s)?;
         if s.project_parts.contains(&part.id) && !replace {
             return Err(Error::Refused(format!("the project already has a part `{}`; send \"replace\": true to overwrite it, or give another `id`", part.id)));
         }
         if let Some(b) = cf_parts::builtin().iter().find(|b| b.id.eq_ignore_ascii_case(&part.id) || (!part.mpn.is_empty() && b.mpn.eq_ignore_ascii_case(&part.mpn))) {
             return Err(Error::Refused(format!("the library already has `{}` (MPN {}); place that part with sch.place.part, or give this one another `id` and `mpn`", b.id, b.mpn)));
         }
-        std::fs::create_dir_all(&dir).map_err(|e| Error::Refused(format!("cannot make {}: {e}", dir.display())))?;
-        let path = part.save(&dir).map_err(|e| Error::Refused(e.to_string()))?;
-        let result = json!({"id": part.id, "path": path, "pins": part.symbol.pins.len(), "footprint": part.footprint.name,
+        cf_parts::cclib::merge_into(&lib, [part.clone()]).map_err(|e| Error::Refused(e.to_string()))?;
+        let result = json!({"id": part.id, "path": lib, "pins": part.symbol.pins.len(), "footprint": part.footprint.name,
             "pads": part.footprint.items.iter().filter(|i| matches!(i.kind, cf_model::pcb::Kind::Pad(_))).count(), "guessed_types": guessed,
             "next": format!("sch.place.part {{\"sheet\": 0, \"part\": \"{}\", \"at\": [...]}}", part.id)});
         s.add_project_part(part);
         Ok(result)
     });
 
-fn project_parts_dir(s: &Session) -> Result<std::path::PathBuf> {
-    s.parts_dir().ok_or_else(|| Error::Refused("save the project first (project.save {\"path\": \"design.ccprj\"}); parts are kept in a parts/ folder beside it".into()))
+/// The project's own library file, which needs a saved project to sit beside.
+fn project_lib(s: &Session) -> Result<std::path::PathBuf> {
+    s.project_lib_path().ok_or_else(|| Error::Refused("save the project first (project.save {\"path\": \"design.ccprj\"}); its parts are kept in design.cclib beside it".into()))
 }
 
-cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn a KiCad symbol library (`.kicad_sym`) and its footprint folder(s) (`.pretty`) into parts, saved as .ccpart files in `out` (default: the project's parts/ folder, where library.search finds them). Each symbol is paired with the footprint named in its Footprint property; for symbols that name none (Device:R) pass `footprint`, such as \"R_0603_1608Metric\". `only` limits it to named symbols. Parts come in Unverified with their source recorded; check them against the datasheet before library.verify. Power symbols and symbols with no usable footprint are listed in `skipped` with the reason.", edits: false,
+cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn a KiCad symbol library (`.kicad_sym`) and its footprint folder(s) (`.pretty`) into parts, added to the library file `out` (a .cclib; default: the project's own library, where library.search finds them). Each symbol is paired with the footprint named in its Footprint property; for symbols that name none (Device:R) pass `footprint`, such as \"R_0603_1608Metric\". `only` limits it to named symbols. Parts come in Unverified with their source recorded; check them against the datasheet before library.verify. Power symbols and symbols with no usable footprint are listed in `skipped` with the reason.", edits: false,
     example: json!({"symbols": "/path/to/Device.kicad_sym", "footprints": ["/path/to/Resistor_SMD.pretty"], "only": ["R"], "footprint": "R_0603_1608Metric"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -142,24 +142,36 @@ cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn a K
             return Err(Error::Refused(format!("no footprint folder at {} (give a .pretty folder; KiCad's are in SharedSupport/footprints)", d.display())));
         }
         let report = cf_kicad::import::import(sym, &dirs, &cf_kicad::import::Options { only: a.only, footprint: a.footprint }).map_err(Error::Refused)?;
-        let (dir, into_project) = match &a.out {
-            Some(o) => (std::path::PathBuf::from(o), s.parts_dir().is_some_and(|p| p == std::path::Path::new(o))),
-            None => (project_parts_dir(s)?, true),
+        let own = s.project_lib_path();
+        let (file, into_project) = match &a.out {
+            Some(o) => {
+                let f = std::path::PathBuf::from(o);
+                if f.extension().is_none_or(|e| e != cf_parts::cclib::EXT) {
+                    return Err(Error::Refused(format!("`out` is one library file ending in .cclib, not {o}; for example \"KiCad-Device.cclib\"")));
+                }
+                let same = own.as_ref() == Some(&f);
+                (f, same)
+            }
+            None => (project_lib(s)?, true),
         };
-        if !report.parts.is_empty() {
-            std::fs::create_dir_all(&dir).map_err(|e| Error::Refused(format!("cannot make {}: {e}", dir.display())))?;
-        }
         let (mut ids, mut warned) = (vec![], serde_json::Map::new());
+        let mut parts = vec![];
         for imp in report.parts {
-            imp.part.save(&dir).map_err(|e| Error::Refused(e.to_string()))?;
             ids.push(imp.part.id.clone());
             if !imp.warnings.is_empty() && warned.len() < 20 {
                 warned.insert(imp.part.id.clone(), json!(imp.warnings));
             }
-            if into_project {
-                s.add_project_part(imp.part);
+            parts.push(imp.part);
+        }
+        if !parts.is_empty() {
+            cf_parts::cclib::merge_into(&file, parts.iter().cloned()).map_err(|e| Error::Refused(e.to_string()))?;
+        }
+        if into_project {
+            for p in parts {
+                s.add_project_part(p);
             }
         }
+        let dir = file;
         let skipped: Vec<Value> = report.skipped.iter().take(100).map(|(n, why)| json!({"symbol": n, "reason": why})).collect();
         Ok(json!({"imported": ids.len(), "ids": ids, "out": dir, "skipped": skipped, "skipped_count": report.skipped.len(), "warnings": warned,
             "next": "library.search {\"query\": ...} finds them; sch.place.part {\"part\": id}. They are Unverified until library.verify."}))
@@ -179,7 +191,7 @@ cmd!(LIB_FOOTPRINTS, "library.footprints", "Footprint Generators", "List the foo
     example: json!({}),
     run: |_, _| Ok(Value::Array(cf_parts::generate::GENERATORS.iter().map(|(n, p)| json!({"generator": n, "params": p})).collect())));
 
-/// Which kind of part id a verification change may touch: only parts kept in the project's parts/ folder can change.
+/// Which kind of part id a verification change may touch: only parts kept in the project's library can change.
 fn project_part(s: &Session, id: &str) -> Result<cf_parts::Part> {
     let part = s.library.get(id).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` in the library (try library.search)")))?;
     if !s.project_parts.contains(&part.id) {
@@ -190,8 +202,8 @@ fn project_part(s: &Session, id: &str) -> Result<cf_parts::Part> {
 
 /// Save a changed project part and refresh the `Verified` parameter of every placed instance of it.
 fn store_trust(s: &mut Session, part: cf_parts::Part) -> Result<Value> {
-    let dir = project_parts_dir(s)?;
-    part.save(&dir).map_err(|e| Error::Refused(e.to_string()))?;
+    let lib = project_lib(s)?;
+    cf_parts::cclib::merge_into(&lib, [part.clone()]).map_err(|e| Error::Refused(e.to_string()))?;
     let label = part.trust().label();
     let set = |ps: &mut Vec<Param>| match ps.iter_mut().find(|p| p.name.eq_ignore_ascii_case("Verified")) {
         Some(p) => p.value = label.into(),
@@ -247,6 +259,76 @@ cmd!(LIB_UNVERIFY, "library.unverify", "Unverify Part", "Remove the verification
         store_trust(s, part)
     });
 
+/// How a part differs between two libraries, in words a reviewer can act on.
+fn part_diff(old: &cf_parts::Part, new: &cf_parts::Part) -> Vec<&'static str> {
+    let mut d = vec![];
+    if old.symbol != new.symbol || old.units != new.units {
+        d.push("symbol");
+    }
+    if old.footprint != new.footprint {
+        d.push("footprint");
+    }
+    if old.params != new.params || old.mpn != new.mpn || old.manufacturer != new.manufacturer || old.description != new.description || old.prefix != new.prefix {
+        d.push("fields");
+    }
+    if old.verified != new.verified || old.datasheet != new.datasheet || old.datasheet_rev != new.datasheet_rev || old.checked_against != new.checked_against {
+        d.push("verification");
+    }
+    if d.is_empty() && old != new {
+        d.push("other");
+    }
+    d
+}
+
+cmd!(LIB_UPDATE_FROM, "library.update_from", "Update From Library", "Bring the project's own parts up to date from another library file (`library`: a .cclib, such as a pinned team library checked out on disk, or the name of a library listed in the project). Without `apply` it only shows the per-part difference: `changed` (with what differs: symbol, footprint, fields, verification), `new` (in the other library only) and `same`. With `apply: true` it copies the changed parts into the project's library, and the new ones too when `add: true`; `only` limits it to named parts. Components already placed keep the copy they have.", edits: false,
+    example: json!({"library": "/path/to/team.cclib"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { library: String, #[serde(default)] apply: bool, #[serde(default)] add: bool, #[serde(default)] only: Vec<String> }
+        let a: A = params("library.update_from", v)?;
+        let mut file = std::path::PathBuf::from(&a.library);
+        if !file.is_file()
+            && let Some(pin) = s.project.libraries.iter().find(|l| l.name.eq_ignore_ascii_case(&a.library))
+            && let Some(dir) = s.path.as_ref().map(|p| cf_model::file::locate(p).unwrap_or_else(|_| p.clone())).and_then(|f| f.parent().map(std::path::Path::to_path_buf))
+        {
+            file = if pin.url.is_empty() { dir.join(&pin.path) } else { dir.join("libraries").join(&pin.name).join(&pin.path) };
+        }
+        if !file.is_file() {
+            return Err(Error::Refused(format!("no library file at {} (give the path of a .cclib, or the name of a library listed in the project)", a.library)));
+        }
+        let other = cf_parts::cclib::load(&file).map_err(|e| Error::Refused(format!("cannot read {}: {e}", file.display())))?;
+        let own = project_lib(s)?;
+        let mut mine: Vec<cf_parts::Part> = s.project_parts.iter().filter_map(|i| s.library.get(i).cloned()).collect();
+        let (mut changed, mut new, mut same) = (vec![], vec![], vec![]);
+        let mut copy = vec![];
+        for o in other.into_iter().filter(|o| a.only.is_empty() || a.only.iter().any(|n| n.eq_ignore_ascii_case(&o.id))) {
+            match mine.iter().find(|m| m.id == o.id) {
+                Some(m) if *m == o => same.push(o.id.clone()),
+                Some(m) => {
+                    changed.push(json!({"id": o.id, "differs": part_diff(m, &o)}));
+                    copy.push(o);
+                }
+                None => {
+                    new.push(o.id.clone());
+                    if a.add {
+                        copy.push(o);
+                    }
+                }
+            }
+        }
+        let copied: Vec<String> = copy.iter().map(|p| p.id.clone()).collect();
+        if a.apply && !copy.is_empty() {
+            mine.retain(|m| !copied.contains(&m.id));
+            mine.extend(copy.iter().cloned());
+            cf_parts::cclib::save(&own, &mine).map_err(|e| Error::Refused(e.to_string()))?;
+            for p in copy {
+                s.add_project_part(p);
+            }
+        }
+        Ok(json!({"library": file, "changed": changed, "new": new, "same": same.len(), "applied": a.apply, "copied": if a.apply { copied } else { vec![] },
+            "next": if a.apply { "parts placed from now on use the updated library" } else { "run again with \"apply\": true to copy the changed parts (and \"add\": true for the new ones)" }}))
+    });
+
 #[cfg(test)]
 mod tests {
     use crate::Session;
@@ -277,7 +359,7 @@ mod tests {
         s.run("project.save", json!({"path": d.join("mk.ccprj")})).unwrap();
         s.run("library.create_part", attiny()).unwrap();
         s.run("library.create_part", ap2112()).unwrap();
-        assert!(d.join("parts/ATTINY85-20SU.ccpart").exists());
+        assert!(d.join("mk.cclib").exists());
         assert_eq!(s.run("library.search", json!({"query": "attiny"})).unwrap().as_array().unwrap().len(), 1);
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "ATTINY85-20SU", "at": ["4000mil", "3000mil"], "designator": "U1"})).unwrap();
@@ -300,6 +382,86 @@ mod tests {
         let mut t = Session::default();
         t.run("project.open", json!({"path": d.join("mk.ccprj")})).unwrap();
         assert!(t.library.get("ATTINY85-20SU").is_some());
+    }
+
+    /// The project's library holds every part the design uses, is listed in the .ccprj, and a
+    /// copy of the folder opens with nothing else on disk.
+    #[test]
+    fn the_project_library_travels_with_the_project() {
+        let d = dir("travel");
+        let mut s = Session::default();
+        s.run("project.new", json!({"name": "T"})).unwrap();
+        s.run("project.save", json!({"path": d.join("t.ccprj")})).unwrap();
+        s.run("library.create_part", attiny()).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "ATTINY85-20SU", "at": ["4000mil", "3000mil"], "designator": "U1"})).unwrap();
+        s.run("project.save", json!({})).unwrap();
+        let text = std::fs::read_to_string(d.join("t.cclib")).unwrap();
+        assert!(text.starts_with("{\"format\":\"cclib 1\"}\n"), "{}", &text[..40]);
+        assert_eq!(text.lines().filter(|l| l.starts_with("{\"part\"")).count(), 2, "the part the design uses and the one made for it");
+        assert!(std::fs::read_to_string(d.join("t.ccprj")).unwrap().contains("t.cclib"), "listed in the project file");
+        assert!(!d.join("parts").exists(), "no parts folder");
+        // Saving again writes the same bytes.
+        s.run("project.save", json!({})).unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("t.cclib")).unwrap(), text);
+        // Copy the folder somewhere else: it opens and places from the library file alone.
+        let e = dir("travel2");
+        for f in std::fs::read_dir(&d).unwrap().map(|f| f.unwrap().path()).filter(|f| f.is_file()) {
+            std::fs::copy(&f, e.join(f.file_name().unwrap())).unwrap();
+        }
+        let mut t = Session::default();
+        t.run("project.open", json!({"path": e.join("t.ccprj")})).unwrap();
+        assert_eq!(t.project_parts, vec!["ATTINY85-20SU".to_string()], "the built-in RES-0603 stays the built-in");
+        let found = t.run("library.search", json!({"query": "attiny"})).unwrap();
+        assert_eq!(found.as_array().unwrap().len(), 1);
+        // The project's own parts come first in a search.
+        assert_eq!(t.library.search("").next().unwrap().id, "ATTINY85-20SU");
+        t.run("part.open", json!({"path": e.join("t.cclib"), "part": "ATTINY85-20SU"})).unwrap();
+        assert_eq!(t.editing.len(), 1);
+        let err = t.run("part.open", json!({"path": e.join("t.cclib")})).unwrap_err().to_string();
+        assert!(err.contains("holds 2 parts") && err.contains("say which"), "{err}");
+    }
+
+    #[test]
+    fn update_from_shows_the_difference_before_copying() {
+        let d = dir("upd");
+        let mut s = Session::default();
+        s.run("project.save", json!({"path": d.join("u.ccprj")})).unwrap();
+        s.run("library.create_part", attiny()).unwrap();
+        s.run("library.create_part", ap2112()).unwrap();
+        // A team library with a changed footprint on one part, a changed field on the other, and a new part.
+        let mut theirs = vec![];
+        for mut p in cf_parts::cclib::load(&d.join("u.cclib")).unwrap() {
+            if p.id == "ATTINY85-20SU" {
+                p.footprint.description.push_str(" revised");
+            } else {
+                p.description.push_str(" rev B");
+            }
+            theirs.push(p);
+        }
+        let mut extra = theirs[0].clone();
+        extra.id = "NEWPART".into();
+        theirs.push(extra);
+        let team = d.join("team.cclib");
+        cf_parts::cclib::save(&team, &theirs).unwrap();
+        let before = std::fs::read_to_string(d.join("u.cclib")).unwrap();
+        let r = s.run("library.update_from", json!({"library": team})).unwrap();
+        assert_eq!(r["changed"].as_array().unwrap().len(), 2, "{r}");
+        let by_id = |id: &str| r["changed"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap()["differs"].clone();
+        assert_eq!(by_id("ATTINY85-20SU"), json!(["footprint"]));
+        assert_eq!(by_id("TEST-LDO-3.3"), json!(["fields"]));
+        assert_eq!(r["new"], json!(["NEWPART"]));
+        assert_eq!(std::fs::read_to_string(d.join("u.cclib")).unwrap(), before, "showing the diff changes nothing");
+        let r = s.run("library.update_from", json!({"library": team, "apply": true})).unwrap();
+        assert_eq!(r["copied"].as_array().unwrap().len(), 2);
+        assert!(s.library.get("NEWPART").is_none(), "new parts only come with add");
+        assert!(s.library.get("ATTINY85-20SU").unwrap().footprint.description.ends_with("revised"));
+        let r = s.run("library.update_from", json!({"library": team, "apply": true, "add": true})).unwrap();
+        assert_eq!(r["copied"], json!(["NEWPART"]));
+        assert!(cf_parts::cclib::load(&d.join("u.cclib")).unwrap().iter().any(|p| p.id == "NEWPART"));
+        let e = s.run("library.update_from", json!({"library": "nothing.cclib"})).unwrap_err().to_string();
+        assert!(e.contains("no library file"), "{e}");
     }
 
     #[test]
@@ -367,7 +529,7 @@ mod tests {
         let r = s.run("library.verify", json!({"part": "ATTINY85-20SU", "by": "sam", "notes": "checked", "datasheet_rev": "G"})).unwrap();
         assert_eq!(r["status"], "yes");
         assert_eq!(verified(&s), "yes");
-        let text = std::fs::read_to_string(d.join("parts/ATTINY85-20SU.ccpart")).unwrap();
+        let text = std::fs::read_to_string(d.join("v.cclib")).unwrap();
         assert!(text.contains("\"verified\"") && text.contains("rev G"), "saved with the record");
         s.run("library.unverify", json!({"part": "ATTINY85-20SU"})).unwrap();
         assert_eq!(verified(&s), "no");
@@ -414,11 +576,11 @@ mod tests {
         std::fs::write(dir.join("Fix.kicad_sym"), "(kicad_symbol_lib (symbol \"R\" (property \"Reference\" \"R\") (property \"Value\" \"R\") (property \"Footprint\" \"Fix:RES\") (symbol \"R_1_1\" (pin passive line (at 0 3.81 270) (length 1.27) (name \"~\") (number \"1\")) (pin passive line (at 0 -3.81 90) (length 1.27) (name \"~\") (number \"2\")))) (symbol \"X\" (property \"Reference\" \"U\") (symbol \"X_1_1\" (pin input line (at 0 0 0) (length 1) (name \"A\") (number \"1\")))))").unwrap();
         std::fs::write(pretty.join("RES.kicad_mod"), "(footprint \"RES\" (pad \"1\" smd rect (at -0.8 0) (size 0.9 0.9) (layers \"F.Cu\")) (pad \"2\" smd rect (at 0.8 0) (size 0.9 0.9) (layers \"F.Cu\")))").unwrap();
         let mut s = Session::default();
-        let out = dir.join("out");
+        let out = dir.join("out.cclib");
         let r = s.run("library.import.kicad", json!({"symbols": dir.join("Fix.kicad_sym"), "footprints": pretty, "out": out})).unwrap();
         assert_eq!(r["imported"], 1, "{r}");
         assert_eq!(r["skipped"][0]["symbol"], "X");
-        let part = cf_parts::Part::load(&out.join("Fix_R.ccpart")).unwrap();
+        let part = cf_parts::cclib::load(&out).unwrap().into_iter().find(|p| p.id == "Fix_R").unwrap();
         assert_eq!(part.trust(), cf_parts::Trust::Unverified);
         assert_eq!(part.source, "imported from KiCad Fix:R");
         let e = s.run("library.import.kicad", json!({"symbols": dir.join("missing.kicad_sym")})).unwrap_err().to_string();

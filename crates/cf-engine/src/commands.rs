@@ -58,6 +58,7 @@ macro_rules! cmd {
 }
 
 mod altium;
+mod areas;
 mod backanno;
 mod board;
 mod check;
@@ -67,6 +68,7 @@ mod templates;
 mod designators;
 mod docs;
 mod drag;
+mod drawing;
 mod edit2;
 mod kicad;
 mod find;
@@ -74,6 +76,7 @@ mod labels;
 pub mod library;
 mod net;
 mod objects;
+mod paste;
 pub mod part;
 mod side;
 mod place;
@@ -100,6 +103,7 @@ pub fn all() -> Vec<&'static Command> {
         &SCH_SHEET_ADD, &SCH_WIRE, &SCH_NET_LABEL, &SCH_POWER, &SCH_JUNCTION, &SCH_SET_PARAM, &SCH_ANNOTATE, &PCB_BOARD_ADD, &PCB_TRACK, &PCB_VIA, &PCB_MOVE_COMPONENT, &INSPECT_LIST,
     ];
     v.extend(altium::all());
+    v.extend(areas::all());
     v.extend(backanno::all());
     v.extend(design::all());
     v.extend(docs::all());
@@ -109,6 +113,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(templates::all());
     v.extend(designators::all());
     v.extend(drag::all());
+    v.extend(drawing::all());
     v.extend(edit2::all());
     v.extend(kicad::all());
     v.extend(library::all());
@@ -117,6 +122,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(place::all());
     v.extend(net::all());
     v.extend(objects::all());
+    v.extend(paste::all());
     v.extend(part::all());
     v.extend(side::all());
     v.extend(rules::all());
@@ -174,10 +180,21 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         crate::autosave::clear(Some(&path));
         s.path = Some(path.clone());
         s.dirty = false;
+        save_project_lib(s, &path)?;
         let repo = if first { vcs::ensure_repo(&path)? } else { None };
         s.refresh_stamp();
         Ok(json!({"path": path, "new_repository": repo}))
     });
+
+/// After a save: write `<project>.cclib` with the parts the design uses, and list it in the
+/// `.ccprj` (saved again when that adds the entry).
+pub(crate) fn save_project_lib(s: &mut Session, path: &std::path::Path) -> Result<()> {
+    let listed = s.project.libraries.len();
+    if s.write_project_lib()?.is_some() && s.project.libraries.len() != listed {
+        cf_model::file::save(&s.project, path).map_err(|e| Error::Refused(e.to_string()))?;
+    }
+    Ok(())
+}
 
 /// An "Untitled" (or unnamed) project takes its name from where it is first saved: the file's
 /// name for a .ccprj (`rt.ccprj` names it "rt"), else the folder's.
@@ -335,7 +352,10 @@ fn anchor(s: &Session, sel: Sel) -> Option<Point> {
             sch::Kind::HarnessConnector(x) => x.at,
             sch::Kind::SignalHarness { points, .. } => points[0],
             sch::Kind::Text(t) => t.at,
-            sch::Kind::Shape(_) => Point::ZERO,
+            sch::Kind::Shape(sh) => sh.bbox().centre(),
+            sch::Kind::TextFrame(f) => f.a,
+            sch::Kind::ParameterSet(p) => p.at,
+            sch::Kind::CompileMask { a, .. } => *a,
         }),
         Sel::Board { board, id } => {
             let b = s.project.boards.get(board)?;
@@ -375,7 +395,9 @@ fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, turn: f64) -
                 sch::Kind::HarnessConnector(x) => x.at = f(x.at),
                 sch::Kind::SignalHarness { points, .. } => points.iter_mut().for_each(|p| *p = f(*p)),
                 sch::Kind::Text(t) => (t.at, t.angle) = (f(t.at), (t.angle + turn).rem_euclid(360.0)),
-                sch::Kind::Shape(_) => return Err(Error::Soon("Moving drawing shapes".into())),
+                sch::Kind::Shape(sh) => sh.map(f, turn),
+                sch::Kind::ParameterSet(p) => (p.at, p.angle) = (f(p.at), (p.angle + turn).rem_euclid(360.0)),
+                sch::Kind::TextFrame(sch::TextFrame { a, b, .. }) | sch::Kind::CompileMask { a, b } => (*a, *b) = (f(*a), f(*b)),
             }
         }
         Sel::Board { board, id } => {

@@ -70,7 +70,7 @@ impl Shell {
     pub(super) fn file_command(&mut self, command: &str) -> bool {
         match command {
             "app.open" => {
-                let picked = rfd::FileDialog::new().add_filter("Coppercraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("Coppercraft part", &["ccpart"]).add_filter("Command script", &["json"]).pick_file();
+                let picked = rfd::FileDialog::new().add_filter("Coppercraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("Coppercraft library", &["cclib"]).add_filter("Command script", &["json"]).pick_file();
                 if let Some(path) = picked {
                     self.guard(After::Open(path));
                 }

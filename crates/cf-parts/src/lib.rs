@@ -1,6 +1,6 @@
 //! Parts. A part is everything about one component in one file: symbol, footprint, the
-//! manufacturer part number and parameters. Libraries are folders of `.ccpart` files kept in
-//! git; there is no separate symbol or footprint library to keep in step.
+//! manufacturer part number and parameters. A library is one `.cclib` file kept in git (see
+//! [`cclib`]); there is no separate symbol or footprint library to keep in step.
 //!
 //! The built-in parts here are the starter set every project can use without a library.
 
@@ -9,8 +9,8 @@ use cf_model::pcb::{self, Footprint, Hole, Layer, Pad, PadShape};
 use cf_model::sch::{Pin, PinType, Shape, Symbol};
 use cf_model::{Id, Param};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 
+pub mod cclib;
 pub mod generate;
 pub mod ipc;
 pub mod pintable;
@@ -24,13 +24,13 @@ pub mod extra;
 pub mod trust;
 pub mod datasheet;
 
-pub const FORMAT: &str = "ccpart 1";
+pub use cclib::FORMAT;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{0}")]
     Io(#[from] std::io::Error),
-    #[error("not a part file: {0}")]
+    #[error("not a library file: {0}")]
     Json(#[from] serde_json::Error),
     #[error("`{found}` is not a format this version reads (it reads `{FORMAT}`)")]
     Format { found: String },
@@ -136,35 +136,7 @@ impl Part {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct File {
-    format: String,
-    #[serde(flatten)]
-    part: Part,
-}
-
 impl Part {
-    pub fn to_text(&self) -> String {
-        // Struct field order and shortest round-trip floats make this canonical; LF and a final newline keep git happy.
-        let mut s = serde_json::to_string_pretty(&File { format: FORMAT.into(), part: self.clone() }).expect("parts serialize");
-        s.push('\n');
-        s
-    }
-    pub fn parse(s: &str) -> Result<Part, Error> {
-        let f: File = serde_json::from_str(s)?;
-        if f.format != FORMAT {
-            return Err(Error::Format { found: f.format });
-        }
-        Ok(f.part)
-    }
-    pub fn save(&self, dir: &Path) -> Result<std::path::PathBuf, Error> {
-        let path = dir.join(format!("{}.ccpart", self.id));
-        std::fs::write(&path, self.to_text())?;
-        Ok(path)
-    }
-    pub fn load(path: &Path) -> Result<Part, Error> {
-        Part::parse(&std::fs::read_to_string(path)?)
-    }
     pub fn param(&self, name: &str) -> Option<&str> {
         cf_model::param(&self.params, name)
     }
@@ -184,28 +156,19 @@ impl Part {
     }
 }
 
-/// Every `.ccpart` file in a folder (not recursive), sorted by id.
-pub fn load_dir(dir: &Path) -> Result<Vec<Part>, Error> {
-    let mut out = vec![];
-    for e in std::fs::read_dir(dir)? {
-        let p = e?.path();
-        if p.extension().is_some_and(|x| x == "ccpart") {
-            out.push(Part::load(&p)?);
-        }
-    }
-    out.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(out)
-}
-
-/// A set of parts to place from: the built-ins plus any loaded libraries, later ones winning.
+/// A set of parts to place from: the built-ins first, then pinned libraries and the project's
+/// own library; a later part wins a clash of ids, and searches list the later ones first.
 #[derive(Debug, Clone)]
 pub struct Library {
     pub parts: Vec<Part>,
+    /// How many of `parts` are the built-ins; everything after is loaded from `.cclib` files.
+    pub base: usize,
 }
 
 impl Default for Library {
     fn default() -> Library {
-        Library { parts: builtin() }
+        let parts = builtin();
+        Library { base: parts.len(), parts }
     }
 }
 
@@ -213,8 +176,10 @@ impl Library {
     pub fn get(&self, id: &str) -> Option<&Part> {
         self.parts.iter().rev().find(|p| p.id.eq_ignore_ascii_case(id))
     }
+    /// Parts matching `query`: the project's own library first, then pinned libraries, then the built-ins.
     pub fn search<'a>(&'a self, query: &'a str) -> impl Iterator<Item = &'a Part> + 'a {
-        self.parts.iter().filter(move |p| p.matches(query))
+        let base = self.base.min(self.parts.len());
+        self.parts[base..].iter().rev().chain(self.parts[..base].iter()).filter(move |p| p.matches(query))
     }
     pub fn add(&mut self, parts: impl IntoIterator<Item = Part>) {
         self.parts.extend(parts);
@@ -338,7 +303,7 @@ mod tests {
     fn builtins_round_trip_and_line_up() {
         let lib = Library::default();
         for p in &lib.parts {
-            assert_eq!(&Part::parse(&p.to_text()).unwrap(), p, "{}", p.id);
+            assert_eq!(&cclib::parse(&cclib::to_text(std::slice::from_ref(p))).unwrap()[0], p, "{}", p.id);
             // Every pin's connection point is on the 100 mil grid, so wires snap to it.
             for pin in all_pins(p) {
                 let h = pin.hot();
@@ -594,7 +559,7 @@ mod tests {
             }
             // Only generic chip passives count as verified; nothing else is claimed.
             assert_eq!(p.verified.is_some(), (p.id.starts_with("RES-") || p.id.starts_with("CAP-")) && p.footprint.name.contains("Metric"), "{}", p.id);
-            assert_eq!(Part::parse(&p.to_text()).unwrap(), *p);
+            assert_eq!(cclib::parse(&cclib::to_text(std::slice::from_ref(p))).unwrap()[0], *p);
         }
         assert!(with_model > 60, "{with_model} parts have a 3D model");
         assert_eq!(lib.get("RES-0603").unwrap().trust(), Trust::Verified);
@@ -603,11 +568,11 @@ mod tests {
         assert!(lib.get("RP2040").unwrap().datasheet.starts_with("https://datasheets.raspberrypi.com"));
         assert_eq!(trust::today().len(), 10);
         // An older file without the new fields still reads.
-        let mut v: serde_json::Value = serde_json::from_str(&lib.get("RP2040").unwrap().to_text()).unwrap();
+        let mut v: serde_json::Value = serde_json::to_value(lib.get("RP2040").unwrap()).unwrap();
         for k in ["datasheet", "model3d", "checked_against"] {
             v.as_object_mut().unwrap().remove(k);
         }
-        assert_eq!(Part::parse(&v.to_string()).unwrap().trust(), Trust::Unverified);
+        assert_eq!(serde_json::from_value::<Part>(v).unwrap().trust(), Trust::Unverified);
     }
 
     /// Pin numbers and pin names are drawn as text next to the pins; no two of either may overlap on a symbol.
@@ -676,7 +641,7 @@ mod tests {
 
     #[test]
     fn newer_format_is_refused() {
-        let s = Library::default().parts[0].to_text().replace(FORMAT, "ccpart 9");
-        assert!(Part::parse(&s).unwrap_err().to_string().contains("ccpart 9"));
+        let s = cclib::to_text(&Library::default().parts[..1]).replace(FORMAT, "cclib 9");
+        assert!(cclib::parse(&s).unwrap_err().to_string().contains("cclib 9"));
     }
 }

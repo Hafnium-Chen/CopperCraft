@@ -65,6 +65,7 @@ Menus, panels, shortcut chords and command names follow Altium so its users feel
 
 - `crates/cf-engine/src/commands.rs`, `commands/design.rs`: command definitions (`cmd!` macro).
 - `crates/cf-model`: the design model and file formats.
+- `crates/cf-parts/src/cclib.rs`: the `.cclib` single-file library format (parts with shared symbols and footprints); `<project>.cclib` beside each `.ccprj` is the project's own library.
 - `crates/cf-parts`: components and the parametric starter library (`generate.rs`).
 - `apps/coppercraft/ui/*.txt`: menus, Active Bar and panels as data.
 - `apps/coppercraft/keymap/altium.toml`: shortcut chords to command ids.

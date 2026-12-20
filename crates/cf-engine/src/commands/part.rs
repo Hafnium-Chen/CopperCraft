@@ -1,5 +1,5 @@
 //! The symbol and footprint editor: open a part as a working copy, change its pins, graphics and
-//! pads, and save it back to a .ccpart. Every edit marks the part Unverified, because what was
+//! pads, and save it back to a .cclib. Every edit marks the part Unverified, because what was
 //! checked against the datasheet is no longer what is in the file.
 
 use super::{Len, P};
@@ -139,16 +139,26 @@ cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symb
         Ok(out)
     });
 
-cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and footprint editor: a library part by id (`part`) or a .ccpart file (`path`). A built-in part opens as an editable copy named `as` (default <id>-EDIT), since built-ins cannot change; a project part is edited in place. Nothing changes until part.save.", edits: true,
+cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and footprint editor: a library part by id (`part`), or a part inside a .cclib file (`path`, with `part` naming it unless the file holds one). A built-in part opens as an editable copy named `as` (default <id>-EDIT), since built-ins cannot change; a project part is edited in place. Nothing changes until part.save.", edits: true,
     example: json!({"part": "RES-0603", "as": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { part: Option<String>, path: Option<std::path::PathBuf>, #[serde(rename = "as")] new_id: Option<String> }
         let a: A = params("part.open", v)?;
         let mut part = match (&a.part, &a.path) {
-            (_, Some(path)) => Part::load(path).map_err(|e| Error::Refused(format!("cannot read {}: {e}", path.display())))?,
+            (id, Some(path)) => {
+                let mut all = cf_parts::cclib::load(path).map_err(|e| Error::Refused(format!("cannot read {}: {e}", path.display())))?;
+                let at = match id {
+                    Some(id) => all.iter().position(|p| p.id.eq_ignore_ascii_case(id)).ok_or_else(|| Error::Refused(format!("{} has no part `{id}` (it has: {})", path.display(), all.iter().map(|p| p.id.as_str()).collect::<Vec<_>>().join(", "))))?,
+                    None if all.len() == 1 => 0,
+                    None => return Err(Error::Refused(format!("{} holds {} parts; say which with `part` ({})", path.display(), all.len(), all.iter().take(8).map(|p| p.id.as_str()).collect::<Vec<_>>().join(", ")))),
+                };
+                let p = all.swap_remove(at);
+                s.part_files.insert(p.id.clone(), path.clone());
+                p
+            }
             (Some(id), None) => s.library.get(id).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` in the library (try library.search)")))?,
-            (None, None) => return Err(Error::Refused("give `part` (a library id) or `path` (a .ccpart file)".into())),
+            (None, None) => return Err(Error::Refused("give `part` (a library id) or `path` (a .cclib file)".into())),
         };
         let builtin = a.path.is_none() && !s.project_parts.contains(&part.id);
         if let Some(id) = a.new_id.clone().or_else(|| builtin.then(|| format!("{}-EDIT", part.id))) {
@@ -219,7 +229,7 @@ cmd!(PART_SET, "part.set", "Component Properties", "Change an open part's fields
         Ok(summary(p))
     });
 
-cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part to its .ccpart: the file it was opened from, `path` if given, or the project's parts/ folder. The library then holds the saved version, so the next sch.place.part uses it. Edited parts are saved Unverified.", edits: false,
+cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib library: the file it was opened from, `path` if given, or the project's own library (<project>.cclib). The library then holds the saved version, so the next sch.place.part uses it. Edited parts are saved Unverified.", edits: false,
     example: json!({"part": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -232,14 +242,12 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part to its .ccpart
         let missing: Vec<&str> = part.symbol.pins.iter().map(|p| p.number.as_str()).filter(|n| !pads(&part.footprint).any(|p| p.name == *n)).collect();
         let path = match a.path.or_else(|| s.part_files.get(&part.id).cloned()) {
             Some(p) => p,
-            None => {
-                let dir = s.parts_dir().ok_or_else(|| Error::Refused("save the project first (project.save {\"path\": \"design.ccprj\"}), or give `path`; parts are kept in a parts/ folder beside the project".into()))?;
-                std::fs::create_dir_all(&dir).map_err(|e| Error::Refused(format!("cannot make {}: {e}", dir.display())))?;
-                dir.join(format!("{}.ccpart", part.id))
-            }
+            None => s.project_lib_path().ok_or_else(|| Error::Refused("save the project first (project.save {\"path\": \"design.ccprj\"}), or give `path` (a .cclib file); parts are kept in <project>.cclib beside the project".into()))?,
         };
-        std::fs::write(&path, part.to_text()).map_err(|e| Error::Refused(format!("cannot write {}: {e}", path.display())))?;
-        s.library.parts.retain(|p| p.id != part.id);
+        if path.extension().is_none_or(|e| e != cf_parts::cclib::EXT) {
+            return Err(Error::Refused(format!("`path` is a library file ending in .cclib, not {}", path.display())));
+        }
+        cf_parts::cclib::merge_into(&path, [part.clone()]).map_err(|e| Error::Refused(format!("cannot write {}: {e}", path.display())))?;
         s.add_project_part(part.clone());
         s.part_files.insert(part.id.clone(), path.clone());
         let mut out = summary(&part);
@@ -634,7 +642,7 @@ mod tests {
         assert!(s.run("part.pad.add", json!({"part": "HDR4", "at": [0, 0], "size": ["1mm", "1mm"], "hole": "1.2mm"})).unwrap_err().to_string().contains("does not fit"));
         assert!(s.run("part.pin.set", json!({"part": "NOPE", "pin": "1"})).unwrap_err().to_string().contains("not open"));
         let saved = s.run("part.save", json!({"part": "HDR4"})).unwrap();
-        assert!(dir.join("parts/HDR4.ccpart").exists(), "{saved}");
+        assert!(cf_parts::cclib::load(&dir.join("t.cclib")).unwrap().iter().any(|p| p.id == "HDR4"), "{saved}");
         assert_eq!(saved["verified"], "no");
         let placed = s.run("sch.place.part", json!({"sheet": 0, "part": "HDR4", "at": ["1000mil", "1000mil"]})).unwrap();
         assert!(placed["pins"].as_array().unwrap().len() == 4, "{placed}");

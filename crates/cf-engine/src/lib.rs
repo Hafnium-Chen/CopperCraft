@@ -58,12 +58,12 @@ pub struct Session {
     registry: Vec<&'static Command>,
     /// Parts to place from: the built-ins plus loaded libraries.
     pub library: cf_parts::Library,
-    /// Ids of the library parts that came from this project's parts/ folder.
+    /// Ids of the library parts that came from this project's own `.cclib`.
     pub project_parts: Vec<String>,
     /// Parts open in the symbol and footprint editor (`part.*` commands). Undo covers them as it
     /// does the project.
     pub editing: Vec<cf_parts::Part>,
-    /// The .ccpart file each part opened by path came from (part.save writes it back there).
+    /// The .cclib file each part opened by path came from (part.save writes it back there).
     pub part_files: std::collections::HashMap<String, std::path::PathBuf>,
 }
 
@@ -99,33 +99,86 @@ impl Session {
         self.refresh_stamp();
     }
 
-    /// The folder this project keeps its own parts in, once it has a path.
-    pub fn parts_dir(&self) -> Option<std::path::PathBuf> {
+    /// The project's own library: `<project>.cclib` beside the `.ccprj`, once it has a path.
+    pub fn project_lib_path(&self) -> Option<std::path::PathBuf> {
         let p = self.path.as_ref()?;
-        let dir = if p.is_dir() { p.clone() } else { p.parent()?.to_path_buf() };
-        Some(if dir.as_os_str().is_empty() { std::path::PathBuf::from("parts") } else { dir.join("parts") })
+        let file = cf_model::file::locate(p).unwrap_or_else(|_| p.clone());
+        Some(file.with_extension(cf_parts::cclib::EXT))
     }
 
     /// Put one project part into the library, replacing an older one with the same id.
     pub fn add_project_part(&mut self, part: cf_parts::Part) {
-        self.library.parts.retain(|p| !(self.project_parts.contains(&p.id) && p.id == part.id));
+        let base = self.library.base;
+        let mut i = 0;
+        self.library.parts.retain(|p| {
+            i += 1;
+            i <= base || p.id != part.id
+        });
         if !self.project_parts.contains(&part.id) {
             self.project_parts.push(part.id.clone());
         }
         self.library.parts.push(part);
     }
 
-    /// Reload the parts/ folder beside the project (and forget the previous project's parts).
+    /// Reload the libraries a project lists and its own: pinned `.cclib` files first, then
+    /// `<project>.cclib`, so the project's own parts win. Forget the previous project's.
     pub fn load_project_parts(&mut self) {
-        let old = std::mem::take(&mut self.project_parts);
-        self.library.parts.retain(|p| !old.contains(&p.id));
-        if let Some(dir) = self.parts_dir().filter(|d| d.is_dir())
-            && let Ok(parts) = cf_parts::load_dir(&dir)
+        self.library.parts.truncate(self.library.base);
+        self.project_parts.clear();
+        let Some(file) = self.path.as_ref().map(|p| cf_model::file::locate(p).unwrap_or_else(|_| p.clone())) else { return };
+        let dir = file.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+        let own = self.project_lib_path();
+        let builtin = cf_parts::builtin();
+        // A library entry names a file in the project folder, or (with a url) in the checkout at libraries/<name>/.
+        for pin in self.project.libraries.clone().iter().filter(|l| !l.path.is_empty()) {
+            let at = if pin.url.is_empty() { dir.join(&pin.path) } else { dir.join("libraries").join(&pin.name).join(&pin.path) };
+            if Some(&at) == own.as_ref() || !at.is_file() {
+                continue;
+            }
+            if let Ok(parts) = cf_parts::cclib::load(&at) {
+                self.library.parts.extend(parts.into_iter().filter(|p| !builtin.contains(p)));
+            }
+        }
+        if let Some(own) = own.filter(|f| f.is_file())
+            && let Ok(parts) = cf_parts::cclib::load(&own)
         {
-            for p in parts {
+            // A part identical to a built-in stays the built-in (its trust is fixed in the program).
+            for p in parts.into_iter().filter(|p| !builtin.contains(p)) {
                 self.add_project_part(p);
             }
         }
+    }
+
+    /// Write `<project>.cclib`: the project's own parts and every library part the design uses,
+    /// so the project opens on a machine with no other library. The library is listed in the
+    /// `.ccprj` (the caller saves it again when this adds the entry). Nothing is written for a
+    /// design that uses no parts. Returns the file written.
+    pub fn write_project_lib(&mut self) -> Result<Option<std::path::PathBuf>> {
+        let Some(path) = self.project_lib_path() else { return Ok(None) };
+        let mut ids: Vec<String> = self.project_parts.clone();
+        for sheet in &self.project.sheets {
+            for item in &sheet.items {
+                if let cf_model::sch::Kind::Component(c) = &item.kind
+                    && !c.lib_ref.is_empty()
+                    && !ids.iter().any(|i| i.eq_ignore_ascii_case(&c.lib_ref))
+                {
+                    ids.push(c.lib_ref.clone());
+                }
+            }
+        }
+        let parts: Vec<cf_parts::Part> = ids.iter().filter_map(|i| self.library.get(i).cloned()).collect();
+        if parts.is_empty() {
+            return Ok(None);
+        }
+        let text = cf_parts::cclib::to_text(&parts);
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+            cf_parts::cclib::save(&path, &parts).map_err(|e| Error::Refused(format!("cannot write {}: {e}", path.display())))?;
+        }
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        if !self.project.libraries.iter().any(|l| l.url.is_empty() && l.path == name) {
+            self.project.libraries.push(cf_model::LibraryPin { name: "project".into(), url: String::new(), rev: String::new(), path: name });
+        }
+        Ok(Some(path))
     }
 
     pub fn commands(&self) -> &[&'static Command] {

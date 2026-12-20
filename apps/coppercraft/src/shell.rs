@@ -20,12 +20,14 @@ mod rules_editor;
 mod sch_tools;
 mod sheet_frame;
 mod soon;
+mod panel_fields;
 mod boardtools;
 mod pair_tools;
 mod checks;
 mod smart_pdf;
 mod eco;
 mod findbox;
+mod areas;
 mod cross;
 mod live_route;
 mod home;
@@ -177,6 +179,8 @@ pub struct Shell {
     findbox: findbox::FindBox,
     /// Cross-probing between the schematic and the board (shell/cross.rs).
     cross: cross::Cross,
+    /// Area tool settings and the Polygon Pour Manager (shell/areas.rs).
+    areas: areas::Areas,
     /// The interactive route in progress.
     live: Option<live_route::Live>,
     /// Autosave, crash recovery and the unsaved-changes prompt (shell/recovery.rs).
@@ -231,6 +235,7 @@ impl Shell {
             eco: Default::default(),
             findbox: Default::default(),
             cross: Default::default(),
+            areas: Default::default(),
             live: None,
             rec: Default::default(),
             cmp: Default::default(),
@@ -264,11 +269,20 @@ impl Shell {
 
     /// Open a .ccprj (or a lone .ccsch or .ccpcb), or run a .json command script into a new project.
     fn open(&mut self, path: &std::path::Path) {
-        if path.extension().is_some_and(|e| e == "ccpart") {
+        if path.extension().is_some_and(|e| e == cf_parts::cclib::EXT) {
+            // A library opens its first part in the part editor; the others open with Edit Part.
+            let parts = match cf_parts::cclib::load(path) {
+                Ok(p) if !p.is_empty() => p,
+                Ok(_) => return self.messages.push(format!("{} holds no parts", path.display())),
+                Err(e) => return self.messages.push(format!("cannot open {}: {e}", path.display())),
+            };
             if self.docs.is_empty() {
                 self.new_project();
             }
-            return self.pe_open(json!({"path": path}));
+            if parts.len() > 1 {
+                self.messages.push(format!("{} holds {} parts; opened {} (the rest open from the Components panel with Edit Part)", path.display(), parts.len(), parts[0].id));
+            }
+            return self.pe_open(json!({"path": path, "part": parts[0].id}));
         }
         let result = if path.extension().is_some_and(|e| e == "json") {
             std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).map_err(|e| e.to_string())).and_then(|script| {
@@ -377,7 +391,7 @@ impl Shell {
             "app.preferences" => return self.prefs_show(),
             "help.about" => return crate::splash::request_about(),
             "app.open" | "app.open_project" => {
-                if let Some(path) = rfd::FileDialog::new().add_filter("Coppercraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("Coppercraft part", &["ccpart"]).add_filter("Command script", &["json"]).pick_file() {
+                if let Some(path) = rfd::FileDialog::new().add_filter("Coppercraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("Coppercraft library", &["cclib"]).add_filter("Command script", &["json"]).pick_file() {
                     self.open(&path);
                 }
                 return;
@@ -396,6 +410,8 @@ impl Shell {
             "sch.tools.erc" | "project.compile_pcb_project" => return self.run_erc(),
             "design.make_part" => return self.open_part_wizard(),
             "pcb.rules" if self.kind() == DocKind::Pcb => return self.open_rules_editor(board),
+            "pcb.layer_stack" if self.kind() == DocKind::Pcb => return self.show_panel("view.panel.layer_stack_manager"),
+            "pcb.design.classes" if self.kind() == DocKind::Pcb => return self.show_panel("view.panel.net_classes"),
             // File > New > Output Job from Template, Design > Import Rules from Template.
             c if c.starts_with("template.") => {
                 if let Some((kind, name)) = c["template.".len()..].split_once('.') {
@@ -513,6 +529,10 @@ impl Shell {
             }
         });
         ui.add_space(8.0);
+        if self.docs[self.active].kind == DocKind::Schematic && self.session.selection.is_empty() {
+            self.sheet_props(ui);
+            ui.add_space(8.0);
+        }
         if !self.sch_tool_props(ui) && !self.pn_object_props(ui) {
             self.pn_component_props(ui);
             self.tool_properties(ui);
@@ -529,10 +549,6 @@ impl Shell {
             for (i, m) in self.messages.iter().enumerate() {
                 match self.msg_at.iter().find(|x| x.0 == i) {
                     // Messages with a place go there when clicked, as Altium's Messages panel does.
-        if self.docs[self.active].kind == DocKind::Schematic && self.session.selection.is_empty() {
-            self.sheet_props(ui);
-            ui.add_space(8.0);
-        }
                     Some(&(_, board, at)) => {
                         let text = egui::RichText::new(m).monospace().color(ui.visuals().hyperlink_color);
                         if ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_text("Go to it on the board").clicked() {
@@ -805,6 +821,7 @@ impl Shell {
                 self.panel_body(ui, other, &label);
             }
         }
+        self.soon_fields(ui, &shown);
         if let Some(c) = close {
             self.dispatch(&c);
         }
@@ -931,6 +948,7 @@ impl eframe::App for Shell {
         self.pn_similar_window(&ctx);
         self.part_wizard(&ctx);
         self.eco_window(&ctx);
+        self.pour_manager(&ctx);
         self.find_window(&ctx);
         self.file_menu_ui(&ctx);
         self.recovery(&ctx);

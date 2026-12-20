@@ -47,12 +47,16 @@ pub struct Variant {
     pub overrides: Vec<(String, Param)>,
 }
 
-/// A part library pinned by commit, like a lockfile entry: `.ccpart` files live in git.
+/// A part library the project uses, like a lockfile entry. A pinned library is one `.cclib`
+/// file (`path`) in a git repository (`url`) at a commit (`rev`). With no `url` the file is
+/// local, `path` relative to the project: the project's own library is listed this way.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibraryPin {
     pub name: String,
     pub url: String,
     pub rev: String,
+    #[serde(default)]
+    pub path: String,
 }
 
 /// A 3D model kept with the design (STEP bytes), shared by the footprints that use it.

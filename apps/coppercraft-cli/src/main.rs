@@ -15,9 +15,9 @@ const HELP: &str = "coppercraft-cli <command>
   netlist <project>          the schematic's nets
   convert <x.PrjPcb|x.SchDoc|x.PcbDoc> <out-dir>
         import an Altium design and write it as a .ccprj project in <out-dir>
-  lib import-kicad <symbols.kicad_sym> <footprints.pretty>... [--out <dir>] [--only <name>]... [--footprint <name>]
-        convert a KiCad symbol library and its footprint folders into unverified .ccpart files
-        (--out defaults to ./parts; --only picks symbols by name; --footprint forces one footprint)
+  lib import-kicad <symbols.kicad_sym> <footprints.pretty>... [--out <library.cclib>] [--only <name>]... [--footprint <name>]
+        convert a KiCad symbol library and its footprint folders into one unverified .cclib file
+        (--out defaults to ./<symbol library name>.cclib; --only picks symbols by name; --footprint forces one footprint)
   merge-driver <base> <ours> <theirs>
         git's merge driver for .ccprj/.ccsch/.ccpcb: merges objects by id, writes <ours>
   mcp [--project <project>] [--core] [--attach [--port <port>]]
@@ -139,9 +139,9 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         }
         "lib" => {
             if args.get(1).map(String::as_str) != Some("import-kicad") {
-                return Err("lib takes a subcommand: lib import-kicad <symbols.kicad_sym> <footprints.pretty>... [--out <dir>]".into());
+                return Err("lib takes a subcommand: lib import-kicad <symbols.kicad_sym> <footprints.pretty>... [--out <library.cclib>]".into());
             }
-            let out = flag(&mut args, "--out").unwrap_or_else(|| "parts".into());
+            let out = flag(&mut args, "--out");
             let footprint = flag(&mut args, "--footprint");
             let mut only = Vec::new();
             while let Some(o) = flag(&mut args, "--only") {
@@ -149,6 +149,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             }
             let (Some(symbols), true) = (args.get(2), args.len() > 3) else { return Err("lib import-kicad needs a symbol file and at least one footprint folder: lib import-kicad Device.kicad_sym Resistor_SMD.pretty".into()) };
             let footprints: Vec<&String> = args[3..].iter().collect();
+            let out = out.unwrap_or_else(|| format!("{}.cclib", std::path::Path::new(symbols).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "library".into())));
             let mut params = json!({"symbols": symbols, "footprints": footprints, "out": out, "only": only});
             if let Some(f) = footprint {
                 params["footprint"] = json!(f);

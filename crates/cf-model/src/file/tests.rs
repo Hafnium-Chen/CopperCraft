@@ -198,7 +198,7 @@ fn deleting_a_sheet_removes_only_its_file() {
     let dir = scratch("delete");
     let mut p = sample();
     let header = save(&p, &dir).unwrap();
-    std::fs::write(dir.join("R.ccpart"), "{}\n").unwrap();
+    std::fs::write(dir.join("R.cclib"), "{}\n").unwrap();
     std::fs::write(dir.join("notes.txt"), "mine\n").unwrap();
     p.sheets.remove(0);
     p.models.clear();
@@ -207,7 +207,7 @@ fn deleting_a_sheet_removes_only_its_file() {
     assert!(!files.contains_key("Power.ccsch"));
     assert!(files.contains_key("Power_IO_ main.ccsch"));
     assert!(!files.keys().any(|k| k.ends_with(".step")));
-    assert!(files.contains_key("R.ccpart") && files.contains_key("notes.txt"));
+    assert!(files.contains_key("R.cclib") && files.contains_key("notes.txt"));
     assert_eq!(open(&header).unwrap(), p);
 }
 

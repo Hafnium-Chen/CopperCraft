@@ -37,7 +37,7 @@ fn copy_tree(from: &Path, to: &Path, avoid: &Path, top: bool, copied: &mut Vec<P
     Ok(())
 }
 
-cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. Everything else in the old project folder (parts, libraries, notes, output job settings) is copied along, except its git history, autosaves and Project Outputs; files already at the new place are kept. A new folder outside any git repository becomes one.", edits: false,
+cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. Everything else in the old project folder (libraries, notes, output job settings) is copied along, except its git history, autosaves and Project Outputs; files already at the new place are kept. A new folder outside any git repository becomes one.", edits: false,
     example: json!({"path": "/path/to/copy/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -45,6 +45,8 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
         let a: A = params("project.save_as", v)?;
         let old_dir = s.path.as_deref().and_then(|p| cf_model::file::locate(p).ok()).and_then(|f| f.parent().map(Path::to_path_buf)).and_then(|d| d.canonicalize().ok());
         let old = s.path.clone();
+        let old_lib = s.project_lib_path();
+        s.project.libraries.retain(|l| !(l.name == "project" && l.url.is_empty()));
         if let Some(dir) = a.path.parent().filter(|d| !d.as_os_str().is_empty() && a.path.extension().is_some()) {
             std::fs::create_dir_all(dir).map_err(|e| Error::Refused(format!("could not make the folder {}: {e}", dir.display())))?;
         } else if a.path.extension().is_none() {
@@ -58,10 +60,19 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
             copy_tree(&old_dir, &new_dir, &new_dir, true, &mut copied)
                 .map_err(|e| Error::Refused(format!("saved to {}, but copying the other files from {} stopped: {e}", path.display(), old_dir.display())))?;
         }
+        if let Some(name) = old_lib.as_ref().and_then(|l| l.file_name()) {
+            // The old project's own library is rewritten under the new name below; its copy is not kept.
+            let stray = new_dir.join(name);
+            if copied.contains(&stray) {
+                std::fs::remove_file(&stray).ok();
+                copied.retain(|c| *c != stray);
+            }
+        }
         crate::autosave::clear(old.as_deref());
         crate::autosave::clear(Some(&path));
         s.path = Some(path.clone());
         s.dirty = false;
+        super::save_project_lib(s, &path)?;
         s.load_project_parts();
         let repo = vcs::ensure_repo(&path)?;
         Ok(json!({"path": path, "copied": copied, "new_repository": repo}))

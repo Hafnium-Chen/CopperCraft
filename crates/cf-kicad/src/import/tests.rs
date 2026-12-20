@@ -72,7 +72,7 @@ fn a_symbol_and_its_footprint_become_an_unverified_part() {
     assert!(r1.footprint.items.iter().any(|i| matches!(&i.kind, Kind::Region { .. })));
     assert!(r1.footprint.items.iter().any(|i| matches!(&i.kind, Kind::Track { layer, .. } if *layer == Layer::COURTYARD)));
     // The part file round-trips.
-    assert_eq!(Part::parse(&r1.to_text()).unwrap(), *r1);
+    assert_eq!(cf_parts::cclib::parse(&cf_parts::cclib::to_text(std::slice::from_ref(r1))).unwrap()[0], *r1);
     std::fs::remove_dir_all(dir).ok();
 }
 

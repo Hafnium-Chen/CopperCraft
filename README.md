@@ -62,13 +62,13 @@ One text file per thing, named like their Altium counterparts:
 | `.ccprj` | project: documents, variants, parameters | `.PrjPcb` |
 | `.ccsch` | schematic sheet | `.SchDoc` |
 | `.ccpcb` | board | `.PcbDoc` |
-| `.ccpart` | one component: MPN, parameters, symbol, footprint | (no equivalent) |
+| `.cclib` | a library in one file: parts (MPN, parameters) with their shared symbols and footprints | (no equivalent) |
 | `.ccoutjob` | output job: Gerber, drill, BOM, pick-and-place | `.OutJob` |
 | `.ccrules` | design rules | `.RUL` |
 
 Each document is a header line followed by one JSON line per object, sorted by a stable id, so moving a part changes one line.
 
-Libraries are not Altium-style. A component is one `.ccpart` file created from its manufacturer part number, libraries are folders in git, and you find parts by searching, not browsing.
+Libraries are not Altium-style. A component is one line of a `.cclib` library file created from its manufacturer part number, a library is one file in git, and you find parts by searching, not browsing.
 
 ## Workspace
 
@@ -78,7 +78,7 @@ Libraries are not Altium-style. A component is one `.ccpart` file created from i
 | `cf-model` | the design model and native files |
 | `cf-engine` | the session: every change is an undoable command |
 | `cf-connect` | schematic connectivity and netlists |
-| `cf-parts` | `.ccpart` components and the built-in starter library |
+| `cf-parts` | `.cclib` libraries and the built-in starter parts |
 | `cf-drc` | design rule check |
 | `cf-rules` | Altium-compatible design rules and scope queries |
 | `cf-pour` | copper pours |
