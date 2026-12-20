@@ -374,14 +374,19 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         Ok(json!({"count": found.len(), "errors": errors, "violations": violations, "stale_pours": stale, "warnings": warnings}))
     });
 
-cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .ccoutjob or Altium .OutJob file; default: Gerbers, drill, job file, readme and fab drawing PDF zipped; BOM, pick-and-place and assembly drawing PDF; schematic PDF) for a board into `dir`. `only` runs one container or output by name. A relative path is taken from the project's folder.", edits: false,
-    example: json!({"board": 0, "dir": "Project Outputs"}),
+cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .ccoutjob or Altium .OutJob file; default: Gerbers, drill, job file, readme and fab drawing PDF zipped; BOM, pick-and-place and assembly drawing PDF; schematic PDF) for a board into `dir` (default: the project's Project Outputs folder, as Altium does). `only` runs one container or output by name. A relative path is taken from the project's folder.", edits: false,
+    example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, dir: std::path::PathBuf, job: Option<std::path::PathBuf>, only: Option<String> }
+        struct A { #[serde(default)] board: usize, dir: Option<std::path::PathBuf>, job: Option<std::path::PathBuf>, only: Option<String> }
         let a: A = params("outjob.run", v)?;
         let base = s.path.as_deref().map(project_dir);
         let rel = |p: &std::path::Path| match (&base, p.is_relative()) { (Some(b), true) => b.join(p), _ => p.to_path_buf() };
+        let dir = match (a.dir, &base) {
+            (Some(d), _) => rel(&d),
+            (None, Some(b)) => b.join("Project Outputs"),
+            (None, None) => return Err(Error::Refused("the project is not saved, so it has no Project Outputs folder: save it first (project.save), or give `dir`".into())),
+        };
         let mut warnings = vec![];
         // Output files are named after the project (an unnamed one takes its file's name), and
         // PDF title blocks show the revision from version control.
@@ -399,7 +404,7 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
                 }
             }
         };
-        let report = cf_outjob::run(&job, project, a.board, &rel(&a.dir), a.only.as_deref()).map_err(|e| Error::Refused(e.to_string()))?;
+        let report = cf_outjob::run(&job, project, a.board, &dir, a.only.as_deref()).map_err(|e| Error::Refused(e.to_string()))?;
         warnings.extend(report.warnings().map(String::from));
         let outputs: Vec<Value> = report.outputs.iter().map(|o| json!({"container": o.container, "output": o.output, "path": o.path, "files": o.files})).collect();
         Ok(json!({"outputs": outputs, "warnings": warnings}))
@@ -440,6 +445,23 @@ mod tests {
         let files: Vec<String> = r["outputs"].as_array().unwrap().iter().flat_map(|o| o["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string())).collect();
         assert!(files.iter().any(|f| f.ends_with("rt-BOM.csv")) && files.iter().any(|f| f.ends_with("rt-PnP.csv")), "{files:?}");
         assert!(!files.iter().any(|f| f.contains("Untitled")), "{files:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Without `dir`, outputs go to the saved project's Project Outputs folder; an unsaved project
+    /// is refused with the fix.
+    #[test]
+    fn outputs_default_to_the_project_outputs_folder() {
+        let dir = std::env::temp_dir().join(format!("cf-podefault-{}", std::process::id()));
+        let mut s = Session::default();
+        s.run("pcb.board.add", serde_json::json!({"name": "Main"})).unwrap();
+        s.run("pcb.outline.rect", serde_json::json!({"a": [0, 0], "b": ["20mm", "10mm"]})).unwrap();
+        let e = s.run("outjob.run", serde_json::json!({})).unwrap_err().to_string();
+        assert!(e.contains("project.save") && e.contains("`dir`"), "{e}");
+        s.run("project.save", serde_json::json!({"path": dir.join("po.ccprj")})).unwrap();
+        let r = s.run("outjob.run", serde_json::json!({})).unwrap();
+        let paths: Vec<&str> = r["outputs"].as_array().unwrap().iter().map(|o| o["path"].as_str().unwrap()).collect();
+        assert!(!paths.is_empty() && paths.iter().all(|p| p.contains("Project Outputs")), "{paths:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

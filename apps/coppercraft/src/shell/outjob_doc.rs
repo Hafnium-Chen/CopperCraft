@@ -1,11 +1,14 @@
 //! Output Job files as documents, as in Altium: listed in the Projects tree (Settings > Output Job
-//! Files), and opening one gives it a document tab whose body is the Output Job editor. Outputs are
-//! grouped by what they are for (Fabrication, Assembly, Documentation, Report), each with an
-//! Enabled checkbox; the output containers on the right each have Generate, and Run All runs them all.
+//! Files), and opening one gives it a document tab whose body is the Output Job editor. The header
+//! names the job and its fab and has Generate All; under it a readiness strip says whether the board
+//! can be ordered (each check jumps to its problems). Outputs are listed by what they are for
+//! (Fabrication, Assembly, Documentation, Report, Validation) with their data source and an Enabled
+//! box; double-click one (or Configure) to change its settings. The output containers sit on the
+//! right as cards that say where their files go, and the last run's files are listed under them.
 
-use super::{DocKind, Shell, panels::PART_DOC};
-use cf_outjob::{Kind, OutJob};
-use egui::Ui;
+use super::{DocKind, Shell, icons, panels::PART_DOC};
+use cf_outjob::{Container, Kind, OutJob};
+use egui::{Align, Color32, Layout, RichText, Sense, Ui, vec2};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -15,15 +18,63 @@ use std::sync::Mutex;
 pub(super) const OUTJOB_DOC: usize = PART_DOC + PART_DOC / 2;
 const _: () = assert!(OUTJOB_DOC > PART_DOC);
 
+/// Where the problems of a readiness check are listed when you click it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Go {
+    Drc,
+    Erc,
+    Check,
+}
+
+/// One check of the readiness strip.
+#[derive(Clone, Debug)]
+struct Ready {
+    label: String,
+    ok: bool,
+    go: Go,
+}
+
+/// What the last run wrote: each file (a zip counts once, with how many files are in it) and the warnings.
+#[derive(Clone, Default)]
+struct Done {
+    files: Vec<(PathBuf, usize)>,
+    warnings: Vec<String>,
+    error: Option<String>,
+}
+
+/// One setting in the Configure window, as it is edited.
+#[derive(Clone, Debug, PartialEq)]
+enum Field {
+    Bool(bool),
+    Num(f64),
+    Text(String),
+    /// A list of numbers, typed comma separated.
+    Nums(String),
+    /// A list of names, typed comma separated.
+    Words(String),
+    Choice(String, &'static [&'static str]),
+}
+
+/// The open Configure window: which output, and its settings as they were and as edited.
+struct Config {
+    job: PathBuf,
+    output: String,
+    title: String,
+    fields: Vec<(String, Field, Value)>,
+}
+
 /// The open Output Job tabs, by file, and what the last run wrote.
 struct State {
     open: Vec<PathBuf>,
-    dir: String,
     board: usize,
     log: Vec<String>,
+    done: Option<Done>,
+    /// The readiness strip, for (edit count, board, JLC job).
+    ready: Option<((u64, usize, bool), Vec<Ready>)>,
+    config: Option<Config>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { open: vec![], dir: String::new(), board: 0, log: vec![] });
+static STATE: Mutex<State> = Mutex::new(State { open: vec![], board: 0, log: vec![], done: None, ready: None, config: None });
 
 fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()))
@@ -74,7 +125,228 @@ pub(super) fn category(kind: &Kind) -> &'static str {
     }
 }
 
-const CATEGORIES: [&str; 4] = ["Fabrication", "Assembly", "Documentation", "Report"];
+const CATEGORIES: [&str; 5] = ["Fabrication", "Assembly", "Documentation", "Report", "Validation"];
+
+/// What an output is, in words (the raw id stays in its tooltip).
+fn kind_title(kind: &Kind) -> String {
+    match kind {
+        Kind::Gerber(_) => "Gerber files".into(),
+        Kind::NcDrill(_) => "NC drill files".into(),
+        Kind::GerberJob(_) => "Gerber X2 job file".into(),
+        Kind::FabNotes(_) => "Fabrication notes".into(),
+        Kind::FabDrawingPdf => "Fabrication drawing (PDF)".into(),
+        Kind::Ipc2581 => "IPC-2581 file".into(),
+        Kind::OdbPlusPlus => "ODB++ files".into(),
+        Kind::PickAndPlace(_) => "Pick and place file".into(),
+        Kind::AssemblyPdf => "Assembly drawing (PDF)".into(),
+        Kind::SchematicPdf => "Schematic prints (PDF)".into(),
+        Kind::Step => "3D model (STEP)".into(),
+        Kind::Bom(_) => "Bill of materials".into(),
+        Kind::Netlist(_) => "Netlist".into(),
+        Kind::Unsupported { type_name } => format!("{type_name} (CopperCraft cannot make this yet)"),
+    }
+}
+
+/// The painted icon of an output.
+fn kind_icon(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Gerber(_) | Kind::Ipc2581 | Kind::OdbPlusPlus => "board",
+        Kind::NcDrill(_) => "via",
+        Kind::GerberJob(_) => "board",
+        Kind::FabNotes(_) => "text",
+        Kind::FabDrawingPdf => "dimension",
+        Kind::PickAndPlace(_) => "part",
+        Kind::AssemblyPdf | Kind::SchematicPdf => "sheet",
+        Kind::Step => "polygon",
+        Kind::Bom(_) => "sheet",
+        Kind::Netlist(_) => "net",
+        Kind::Unsupported { .. } => "select",
+    }
+}
+
+/// What an output is made from, as Altium's Data Source column: the board file, or the whole project.
+fn data_source(kind: &Kind, board_file: &str) -> String {
+    match kind {
+        Kind::SchematicPdf | Kind::Netlist(_) => "[Project]".into(),
+        Kind::Unsupported { .. } => "".into(),
+        _ => board_file.into(),
+    }
+}
+
+/// The painted icon of a written file, by its extension.
+fn file_icon(p: &Path) -> &'static str {
+    match p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
+        Some("zip") => "board",
+        Some("pdf" | "csv" | "xlsx") => "sheet",
+        Some("drl" | "txt") if p.to_string_lossy().contains("drill") => "via",
+        Some("step" | "stp") => "polygon",
+        Some("xml" | "cvg") => "board",
+        _ => "text",
+    }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// "J1, R3 and 2 more".
+fn names(list: &[String]) -> String {
+    let shown: Vec<&str> = list.iter().take(4).map(String::as_str).collect();
+    let more = list.len().saturating_sub(4);
+    if more > 0 { format!("{} and {more} more", shown.join(", ")) } else { shown.join(", ") }
+}
+
+/// The readiness strip from `design.check`'s result; `lcsc` lists the parts without an LCSC number
+/// when the job is for JLCPCB.
+fn readiness(check: &Value, lcsc: Option<&[String]>) -> Vec<Ready> {
+    let by = |n: &str| check["checks"].as_array().into_iter().flatten().find(|c| c["name"] == n).cloned().unwrap_or(Value::Null);
+    let count = |c: &Value| c["count"].as_u64().unwrap_or(0) as usize;
+    let mut out = vec![];
+    let drc = by("drc");
+    out.push(Ready { label: if count(&drc) == 0 { "DRC clean".into() } else { plural(count(&drc), "DRC violation", "DRC violations") }, ok: count(&drc) == 0, go: Go::Drc });
+    let erc = by("erc");
+    out.push(Ready { label: if count(&erc) == 0 { "ERC clean".into() } else { plural(count(&erc), "ERC error", "ERC errors") }, ok: count(&erc) == 0, go: Go::Erc });
+    let un = by("unrouted");
+    out.push(Ready { label: if count(&un) == 0 { "All nets routed".into() } else { format!("{} unrouted", plural(count(&un), "connection", "connections")) }, ok: count(&un) == 0, go: Go::Drc });
+    let mpn: Vec<String> = by("mpn")["details"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+    out.push(Ready { label: if mpn.is_empty() { "Every part has an MPN".into() } else { format!("{} without an MPN: {}", plural(mpn.len(), "part", "parts"), names(&mpn)) }, ok: mpn.is_empty(), go: Go::Check });
+    if let Some(l) = lcsc {
+        out.push(Ready { label: if l.is_empty() { "Every part has an LCSC number".into() } else { format!("{} without an LCSC number: {}", plural(l.len(), "part", "parts"), names(l)) }, ok: l.is_empty(), go: Go::Check });
+    }
+    out
+}
+
+/// The files a run wrote (a zip once, with its file count) and its warnings, from `outjob.run`'s result.
+fn written(v: &Value) -> (Vec<(PathBuf, usize)>, Vec<String>) {
+    let mut files: Vec<(PathBuf, usize)> = vec![];
+    for o in v["outputs"].as_array().into_iter().flatten() {
+        let path = PathBuf::from(o["path"].as_str().unwrap_or(""));
+        let inside: Vec<&str> = o["files"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        if path.extension().is_some_and(|e| e == "zip") {
+            match files.iter_mut().find(|f| f.0 == path) {
+                Some(f) => f.1 += inside.len(),
+                None => files.push((path, inside.len())),
+            }
+        } else {
+            for f in inside {
+                let p = path.join(f);
+                if !files.iter().any(|x| x.0 == p) {
+                    files.push((p, 0));
+                }
+            }
+        }
+    }
+    let mut warnings: Vec<String> = vec![];
+    for w in v["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        if !warnings.iter().any(|x| x == w) {
+            warnings.push(w.to_string());
+        }
+    }
+    (files, warnings)
+}
+
+/// A file name template with the job's names filled in, as the run fills them.
+fn expand(t: &str, project: &str, board: &str, variant: &str) -> String {
+    let clean = |s: &str| -> String { s.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect() };
+    t.replace("{project}", &clean(project)).replace("{board}", &clean(board)).replace("{variant}", &clean(variant)).replace("{date}", &cf_outjob::today())
+}
+
+/// Where a container's files go, in plain words: "Project Outputs/Fab/LED-2026-12-20.zip".
+fn destination(c: &Container, outputs: &str, project: &str, board: &str, variant: &str) -> String {
+    format!("{outputs}/{}{}", expand(&c.folder, project, board, variant), if c.zip { ".zip" } else { "/" })
+}
+
+/// A setting's name in words: "mask_expansion_mm" is "Mask expansion (mm)".
+fn setting_label(key: &str) -> String {
+    let named = match key {
+        "stem" => "File name stem",
+        "file" => "File name",
+        "layers" => "Layers (empty for all)",
+        "exclude" => "Leave out layers",
+        "mechanical" => "Mechanical layers",
+        "jlcpcb" => "JLCPCB layout",
+        "group" => "Group identical parts",
+        "group_by" => "Group by",
+        "units" => "Units",
+        "format" => "Format",
+        "columns" => "Columns",
+        _ => "",
+    };
+    if !named.is_empty() {
+        return named.into();
+    }
+    let (base, unit) = key.strip_suffix("_mm").map_or((key, ""), |b| (b, " (mm)"));
+    let mut s = base.replace('_', " ");
+    if let Some(f) = s.get(..1) {
+        s = f.to_uppercase() + &s[1..];
+    }
+    s + unit
+}
+
+/// The fields of the Configure window for an output's settings (as `outjob.configure` takes them).
+fn fields(settings: &Value) -> Vec<(String, Field, Value)> {
+    let list = |a: &[Value]| a.iter().map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).collect::<Vec<_>>().join(", ");
+    settings.as_object().into_iter().flatten().map(|(k, v)| {
+        let f = match (k.as_str(), v) {
+            ("units", Value::String(s)) => Field::Choice(s.clone(), &["mm", "mil"]),
+            ("format", Value::String(s)) => Field::Choice(s.clone(), &["csv", "xlsx"]),
+            (_, Value::Bool(b)) => Field::Bool(*b),
+            (_, Value::Number(n)) => Field::Num(n.as_f64().unwrap_or(0.0)),
+            ("mechanical", Value::Null) => Field::Nums(String::new()),
+            (_, Value::Array(a)) if !a.is_empty() && a.iter().all(Value::is_number) || k == "mechanical" => Field::Nums(list(a)),
+            (_, Value::Array(a)) => Field::Words(list(a)),
+            (_, Value::String(s)) => Field::Text(s.clone()),
+            (_, other) => Field::Text(other.to_string()),
+        };
+        (k.clone(), f, v.clone())
+    }).collect()
+}
+
+/// The value a field sends to `outjob.configure`.
+fn field_value(f: &Field) -> Value {
+    let parts = |s: &str| s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect::<Vec<_>>();
+    match f {
+        Field::Bool(b) => json!(b),
+        Field::Num(n) => json!(n),
+        Field::Text(s) | Field::Choice(s, _) => json!(s),
+        Field::Nums(s) => json!(parts(s).iter().filter_map(|x| x.parse::<i64>().ok()).collect::<Vec<_>>()),
+        Field::Words(s) => json!(parts(s)),
+    }
+}
+
+/// The settings that changed, for one `outjob.configure`.
+fn changed(fields: &[(String, Field, Value)]) -> serde_json::Map<String, Value> {
+    fields.iter().filter_map(|(k, f, was)| {
+        let now = field_value(f);
+        let same = now == *was || (was.is_null() && now == json!([])) || (now.is_f64() && was.as_f64() == now.as_f64());
+        (!same).then(|| (k.clone(), now))
+    }).collect()
+}
+
+fn human_size(n: u64) -> String {
+    match n {
+        0..1024 => format!("{n} B"),
+        1024..1_048_576 => format!("{:.1} KB", n as f64 / 1024.0),
+        _ => format!("{:.1} MB", n as f64 / 1_048_576.0),
+    }
+}
+
+/// Open a file or folder with the system's app for it.
+fn open_path(p: &Path) {
+    let program = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
+    let _ = std::process::Command::new(program).arg(p).spawn();
+}
+
+/// Show a file in Finder (Explorer, or its folder elsewhere).
+fn reveal(p: &Path) {
+    let _ = if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg("-R").arg(p).spawn()
+    } else if cfg!(windows) {
+        std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(p.parent().unwrap_or(p)).spawn()
+    };
+}
 
 /// What a click in the editor asked for, done after it is drawn.
 enum Act {
@@ -82,6 +354,9 @@ enum Act {
     Run(Option<String>),
     /// Set the variant of one output ("Container/Output") or, with none, of the whole job.
     Variant(Option<String>, String),
+    Configure(String),
+    Go(Go),
+    Preview(PathBuf),
 }
 
 /// A variant picker: `none` is the choice that names no variant. Returns the pick when it changes.
@@ -98,6 +373,59 @@ fn variant_combo(ui: &mut Ui, id: String, current: Option<&str>, none: &str, nam
         }
     });
     pick
+}
+
+/// A tick or a cross in a circle, `d` across, centred in `r`.
+fn mark(ui: &Ui, r: egui::Rect, ok: bool) {
+    let t = solidcraft_theme::Tokens::get();
+    let c = if ok { t.form_success } else { t.error };
+    let p = ui.painter();
+    let o = r.center();
+    let s = r.width().min(r.height()) / 2.0;
+    p.circle_filled(o, s, c);
+    let st = egui::Stroke::new(1.6, Color32::WHITE);
+    if ok {
+        p.line_segment([o + vec2(-0.45 * s, 0.0), o + vec2(-0.1 * s, 0.38 * s)], st);
+        p.line_segment([o + vec2(-0.1 * s, 0.38 * s), o + vec2(0.5 * s, -0.36 * s)], st);
+    } else {
+        p.line_segment([o + vec2(-0.38 * s, -0.38 * s), o + vec2(0.38 * s, 0.38 * s)], st);
+        p.line_segment([o + vec2(0.38 * s, -0.38 * s), o + vec2(-0.38 * s, 0.38 * s)], st);
+    }
+}
+
+/// A warning triangle filling `r`.
+fn warn_icon(ui: &Ui, r: egui::Rect) {
+    let t = solidcraft_theme::Tokens::get();
+    let p = ui.painter();
+    let (a, b, c) = (egui::pos2(r.center().x, r.top() + 1.0), egui::pos2(r.right(), r.bottom() - 1.0), egui::pos2(r.left(), r.bottom() - 1.0));
+    p.add(egui::Shape::convex_polygon(vec![a, b, c], t.warning, egui::Stroke::NONE));
+    let ink = egui::Stroke::new(1.5, Color32::BLACK);
+    p.line_segment([egui::pos2(a.x, r.top() + r.height() * 0.38), egui::pos2(a.x, r.top() + r.height() * 0.68)], ink);
+    p.circle_filled(egui::pos2(a.x, r.top() + r.height() * 0.8), 0.9, Color32::BLACK);
+}
+
+/// A cell of fixed width in a table row.
+fn cell<R>(ui: &mut Ui, w: f32, h: f32, f: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.allocate_ui_with_layout(vec2(w, h), Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_size(vec2(w, h));
+        f(ui)
+    }).inner
+}
+
+/// The colour of container `i`, shown as a dot on its outputs and on its card.
+fn container_colour(i: usize) -> Color32 {
+    let t = solidcraft_theme::Tokens::get();
+    [t.accent, t.form_success, t.warning, t.mesh_accent, t.render_accent][i % 5]
+}
+
+fn dot(ui: &mut Ui, c: Color32) {
+    let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+    ui.painter().circle_filled(r.center(), 4.0, c);
+}
+
+fn primary(ui: &mut Ui, text: &str, size: egui::Vec2) -> egui::Response {
+    let t = solidcraft_theme::Tokens::get();
+    ui.add(egui::Button::new(RichText::new(text).strong().color(t.on_accent)).fill(t.accent).min_size(size))
 }
 
 impl Shell {
@@ -120,7 +448,7 @@ impl Shell {
         if let Some(job) = result["job"].as_str() {
             let dir = project_dir(self.session.path.as_deref()).unwrap_or_default();
             self.open_outjob(dir.join(job));
-            self.messages.push(format!("  {job} is open: press Run All to write the files to Project Outputs"));
+            self.messages.push(format!("  {job} is open: press Generate All to write the files to Project Outputs"));
         }
     }
 
@@ -143,22 +471,21 @@ impl Shell {
         }
     }
 
-    /// Run `job` (None: the default job) for the chosen board; `only` names one container or output.
+    /// Run `job` (None: the default job) for the chosen board into the project's output folder
+    /// (Preferences > Outputs); `only` names one container or output.
     pub(super) fn oj_run(&mut self, job: Option<&Path>, only: Option<&str>) {
-        let (board, dir) = state(|s| {
-            if s.dir.is_empty() {
-                s.dir = super::prefs::get().output_dir;
-            }
-            (s.board, s.dir.clone())
-        });
-        let mut params = json!({"board": board.min(self.session.project.boards.len().saturating_sub(1)), "dir": dir});
+        let board = state(|s| s.board).min(self.session.project.boards.len().saturating_sub(1));
+        let mut params = json!({"board": board});
+        if let Some(p) = &self.session.path {
+            params["dir"] = json!(super::prefs::output_dir(p));
+        }
         if let Some(p) = job {
             params["job"] = json!(p);
         }
         if let Some(o) = only {
             params["only"] = json!(o);
         }
-        let log = match self.engine("outjob.run", params) {
+        let (log, done) = match self.engine("outjob.run", params) {
             Some(v) => {
                 super::gerber_doc::offer(&v);
                 let mut log: Vec<String> = v.get("outputs").and_then(Value::as_array).into_iter().flatten().map(|o| {
@@ -170,11 +497,40 @@ impl Shell {
                 if log.is_empty() {
                     log.push("Nothing was written (every output is off)".into());
                 }
-                log
+                let (files, warnings) = written(&v);
+                (log, Done { files, warnings, error: None })
             }
-            None => vec![self.messages.last().cloned().unwrap_or_default()],
+            None => {
+                let e = self.messages.last().cloned().unwrap_or_default();
+                (vec![e.clone()], Done { error: Some(e), ..Done::default() })
+            }
         };
-        state(|s| s.log = log);
+        state(|s| (s.log, s.done) = (log, Some(done)));
+    }
+
+    /// Show the document of `kind` and `index` (a board or a sheet).
+    fn oj_show_doc(&mut self, kind: DocKind, index: usize) {
+        if let Some(d) = self.docs.iter().position(|d| d.kind == kind && d.index == index) {
+            self.active = d;
+            self.home.active = false;
+        }
+    }
+
+    /// The readiness strip for `board`, worked out again only after an edit.
+    fn oj_readiness(&mut self, board: usize, jlc: bool) -> Vec<Ready> {
+        let key = (self.session.edits, board, jlc);
+        if let Some(r) = state(|s| s.ready.as_ref().filter(|(k, _)| *k == key).map(|(_, r)| r.clone())) {
+            return r;
+        }
+        let check = self.session.run("design.check", json!({"board": board})).unwrap_or(Value::Null);
+        let lcsc: Option<Vec<String>> = jlc.then(|| {
+            let mut l: Vec<String> = self.session.project.boards.get(board).into_iter().flat_map(|b| b.components.iter()).filter(|c| !c.designator.starts_with("FID") && cf_model::param(&c.params, "LCSC").unwrap_or("").trim().is_empty()).map(|c| c.designator.clone()).collect();
+            l.sort();
+            l
+        });
+        let r = readiness(&check, lcsc.as_deref());
+        state(|s| s.ready = Some((key, r.clone())));
+        r
     }
 
     /// The editor area of an Output Job tab. Returns false when the active tab is not one.
@@ -184,105 +540,266 @@ impl Shell {
         let full = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full, 0.0, t.file_background);
         // The editor sits in the part of the document area no panel covers.
-        let area = super::docking::uncovered().map(|f| f.intersect(full)).filter(|r| r.width() > 300.0 && r.height() > 200.0).unwrap_or(full).shrink(8.0);
-        ui.allocate_rect(full, egui::Sense::hover());
+        let area = super::docking::uncovered().map(|f| f.intersect(full)).filter(|r| r.width() > 300.0 && r.height() > 200.0).unwrap_or(full).shrink(t.space_16);
+        ui.allocate_rect(full, Sense::hover());
         let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(area));
-        let job = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| OutJob::parse(&t).map_err(|e| e.to_string()));
+        let job = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| OutJob::parse(&t).map_err(|e| e.to_string())) {
+            Ok(j) => j,
+            Err(e) => {
+                ui.colored_label(t.error, format!("{} could not be read: {e}. Fix the file or add it again from File > New > Output Job from Template", path.display()));
+                return true;
+            }
+        };
         let mut act = None;
         let variants: Vec<String> = self.session.project.variants.iter().map(|v| v.name.clone()).collect();
+        let boards: Vec<String> = self.session.project.boards.iter().map(|b| b.name.clone()).collect();
+        let board = state(|s| {
+            s.board = s.board.min(boards.len().saturating_sub(1));
+            s.board
+        });
+        let board_name = boards.get(board).cloned().unwrap_or_default();
+        let project = self.session.project.name.clone();
+        let proj_dir = project_dir(self.session.path.as_deref());
+        let outputs_rel = super::prefs::get().output_dir;
+        let jlc = job.name.to_ascii_lowercase().contains("jlc") || job.containers.iter().flat_map(|c| &c.outputs).any(|o| matches!(&o.kind, Kind::PickAndPlace(p) if p.jlcpcb));
+        let ready = if boards.is_empty() { vec![] } else { self.oj_readiness(board, jlc) };
+        let done = state(|s| s.done.clone());
+        let desc = job.extra.get("description").and_then(Value::as_str).unwrap_or("").to_string();
+        let row_h = t.control_height.max(24.0);
+
         egui::ScrollArea::vertical().id_salt("outjob-editor").auto_shrink([false, false]).show(ui, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.heading(stem(&path));
-                ui.weak(path.display().to_string());
-            });
-            let job = match job {
-                Ok(j) => j,
-                Err(e) => {
-                    ui.colored_label(t.error, format!("{} could not be read: {e}. Fix the file or add it again from File > New > Output Job from Template", path.display()));
-                    return;
-                }
-            };
-            ui.horizontal(|ui| {
-                let boards: Vec<String> = self.session.project.boards.iter().map(|b| b.name.clone()).collect();
-                state(|s| {
-                    if s.dir.is_empty() {
-                        s.dir = super::prefs::get().output_dir;
-                    }
-                    if boards.len() > 1 {
-                        ui.label("Board");
-                        egui::ComboBox::from_id_salt("outjob-board").selected_text(boards.get(s.board).cloned().unwrap_or_default()).show_ui(ui, |ui| {
-                            for (i, b) in boards.iter().enumerate() {
-                                ui.selectable_value(&mut s.board, i, b);
+            ui.spacing_mut().item_spacing = vec2(t.space_8, t.space_6);
+            let w = ui.available_width();
+            // Header: the job, its fab, board and variant, and Generate All.
+            egui::Frame::NONE.fill(t.file_surface).stroke(egui::Stroke::new(1.0, t.file_border)).corner_radius(t.radius_md).inner_margin(t.space_16).show(ui, |ui| {
+                ui.set_width(w - 2.0 * t.space_16 - 2.0);
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                    icons::doc(ui.painter(), r, "outjob");
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = t.space_2;
+                        ui.label(RichText::new(&job.name).size(t.font_heading).strong().color(t.text));
+                        let file = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+                        ui.label(RichText::new(format!("Output Job  ·  {file}")).size(t.font_small).color(t.text_dim)).on_hover_text(path.display().to_string());
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let go = primary(ui, "Generate All", vec2(150.0, t.form_button_height.max(34.0)));
+                        if go.on_hover_text("Write every container's enabled outputs").clicked() {
+                            act = Some(Act::Run(None));
+                        }
+                        ui.add_space(t.space_8);
+                        if !variants.is_empty() {
+                            if let Some(v) = variant_combo(ui, "outjob-variant".into(), job.variant.as_deref(), "[No Variations]", &variants) {
+                                act = Some(Act::Variant(None, v));
                             }
-                        });
-                    }
-                    ui.label("Output folder");
-                    ui.text_edit_singleline(&mut s.dir);
-                });
-                if !variants.is_empty() {
-                    ui.label("Variant").on_hover_text("The variant the BOM, pick and place and assembly drawing build; an output can choose its own below");
-                    if let Some(v) = variant_combo(ui, "outjob-variant".into(), job.variant.as_deref(), "[Active Variant]", &variants) {
-                        act = Some(Act::Variant(None, v));
-                    }
-                }
-                if ui.button("Run All").on_hover_text("Generate every container's enabled outputs").clicked() {
-                    act = Some(Act::Run(None));
-                }
-            });
-            if self.session.project.boards.is_empty() {
-                ui.colored_label(t.error, "The project has no board to make outputs for: add one with File > New > PCB");
-            }
-            ui.separator();
-            ui.columns(2, |cols| {
-                for cat in CATEGORIES {
-                    let of: Vec<_> = job.containers.iter().flat_map(|c| c.outputs.iter().map(move |o| (c, o))).filter(|(_, o)| category(&o.kind) == cat).collect();
-                    if of.is_empty() {
-                        continue;
-                    }
-                    cols[0].strong(format!("{cat} Outputs"));
-                    for (c, o) in of {
-                        cols[0].horizontal(|ui| {
-                            let mut on = o.enabled;
-                            if ui.checkbox(&mut on, &o.name).on_hover_text("Enabled: off skips this output when its container runs").changed() {
-                                act = Some(Act::Enable(format!("{}/{}", c.name, o.name), on));
-                            }
-                            ui.weak(format!("{}  in {}", o.kind.id(), c.name));
-                            if !variants.is_empty() && matches!(o.kind, Kind::Bom(_) | Kind::PickAndPlace(_) | Kind::AssemblyPdf | Kind::Ipc2581) {
-                                let name = format!("{}/{}", c.name, o.name);
-                                if let Some(v) = variant_combo(ui, format!("outjob-variant-{name}"), o.variant.as_deref(), "[Job Variant]", &variants) {
-                                    act = Some(Act::Variant(Some(name), v));
+                            ui.label(RichText::new("Variant").color(t.text_dim)).on_hover_text("The variant the BOM, pick and place and assembly drawing build; an output can choose its own");
+                        }
+                        if boards.len() > 1 {
+                            egui::ComboBox::from_id_salt("outjob-board").selected_text(&board_name).show_ui(ui, |ui| {
+                                for (i, b) in boards.iter().enumerate() {
+                                    if ui.selectable_label(i == board, b).clicked() {
+                                        state(|s| s.board = i);
+                                    }
                                 }
+                            });
+                            ui.label(RichText::new("Board").color(t.text_dim));
+                        }
+                        if jlc {
+                            let chip = egui::Frame::NONE.fill(t.accent_soft).corner_radius(t.radius_sm).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
+                                ui.label(RichText::new("Fab: JLCPCB").color(t.accent).strong());
+                            });
+                            if !desc.is_empty() {
+                                let _ = chip.response.on_hover_text(&desc);
                             }
-                        });
-                    }
-                    cols[0].add_space(6.0);
+                        }
+                    });
+                });
+                if boards.is_empty() {
+                    ui.colored_label(t.error, "The project has no board to make outputs for: add one with File > New > PCB");
                 }
-                cols[1].strong("Output Containers");
-                for c in &job.containers {
-                    let on = c.outputs.iter().filter(|o| o.enabled).count();
-                    cols[1].group(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.strong(&c.name);
-                            if ui.button("Generate").on_hover_text(format!("Write {}'s enabled outputs", c.name)).clicked() {
-                                act = Some(Act::Run(Some(c.name.clone())));
+                // The readiness strip: click a check to see its problems.
+                if !ready.is_empty() {
+                    ui.add_space(t.space_6);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = t.space_6;
+                        for r in &ready {
+                            let fill = if r.ok { t.file_background } else { t.form_error_fill };
+                            let resp = egui::Frame::NONE.fill(fill).stroke(egui::Stroke::new(1.0, t.file_border)).corner_radius(t.radius_lg).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = t.space_4;
+                                    let (m, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                                    mark(ui, m, r.ok);
+                                    ui.label(RichText::new(&r.label).color(t.text));
+                                });
+                            }).response;
+                            let resp = ui.interact(resp.rect, ui.scope_id().with(("ready", &r.label)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if resp.on_hover_text(if r.ok { "Passes. Click to run the check again" } else { "Click to see the problems in Messages" }).clicked() {
+                                act = Some(Act::Go(r.go));
                             }
-                        });
-                        ui.weak(format!("{}{}", c.folder, if c.zip { "  (zipped)" } else { "" }));
-                        ui.weak(format!("{on} of {} outputs enabled", c.outputs.len()));
+                        }
                     });
                 }
             });
-            let log = log();
-            if !log.is_empty() {
-                ui.separator();
-                ui.strong("Results");
-                for l in &log {
-                    ui.monospace(l);
-                }
-                super::gerber_doc::preview_buttons(ui);
-            }
+            ui.add_space(t.space_12);
+
+            let cards_w = 300.0_f32.min(w * 0.36);
+            let table_w = w - cards_w - t.space_16;
+            ui.horizontal_top(|ui| {
+                // The outputs, grouped by what they are for.
+                ui.allocate_ui_with_layout(vec2(table_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(table_w);
+                    let src_w = 130.0;
+                    let var_w = if variants.is_empty() { 0.0 } else { 130.0 };
+                    let on_w = 64.0;
+                    let cfg_w = 84.0;
+                    let name_w = (table_w - 14.0 - 24.0 - src_w - var_w - on_w - cfg_w - 6.0 * t.space_8).max(120.0);
+                    ui.horizontal(|ui| {
+                        cell(ui, 14.0 + 24.0 + t.space_8, 18.0, |_| {});
+                        for (label, cw) in [("Name", name_w), ("Data Source", src_w), ("Variant", var_w), ("Enabled", on_w)] {
+                            if cw > 0.0 {
+                                cell(ui, cw, 18.0, |ui| ui.label(RichText::new(label).size(t.font_small).color(t.text_dim)));
+                            }
+                        }
+                    });
+                    for cat in CATEGORIES {
+                        ui.add_space(t.space_4);
+                        ui.label(RichText::new(format!("{cat} Outputs")).strong().color(t.text));
+                        let (line, _) = ui.allocate_exact_size(vec2(table_w, 1.0), Sense::hover());
+                        ui.painter().rect_filled(line, 0.0, t.file_border);
+                        for (ci, c) in job.containers.iter().enumerate() {
+                            for o in c.outputs.iter().filter(|o| category(&o.kind) == cat) {
+                                let id = format!("{}/{}", c.name, o.name);
+                                let (row, rresp) = ui.allocate_exact_size(vec2(table_w, row_h), Sense::click());
+                                if rresp.hovered() {
+                                    ui.painter().rect_filled(row, t.radius_sm, t.hover);
+                                }
+                                if rresp.double_clicked() {
+                                    act = Some(Act::Configure(id.clone()));
+                                }
+                                let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)));
+                                let ui = &mut rui;
+                                dot(ui, container_colour(ci));
+                                ui.add_space(4.0);
+                                let (ir, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                                icons::paint(ui.painter(), ir, kind_icon(&o.kind), t.text);
+                                let ink = if o.enabled { t.text } else { t.text_dim };
+                                cell(ui, name_w, row_h, |ui| {
+                                    ui.add(egui::Label::new(RichText::new(&o.name).color(ink)).truncate()).on_hover_text(format!("{}, in {} ({})", kind_title(&o.kind), c.name, o.kind.id()));
+                                });
+                                cell(ui, src_w, row_h, |ui| {
+                                    ui.add(egui::Label::new(RichText::new(data_source(&o.kind, &format!("{board_name}.ccpcb"))).color(t.text_dim)).truncate());
+                                });
+                                if var_w > 0.0 {
+                                    cell(ui, var_w, row_h, |ui| {
+                                        if matches!(o.kind, Kind::Bom(_) | Kind::PickAndPlace(_) | Kind::AssemblyPdf | Kind::Ipc2581) {
+                                            if let Some(v) = variant_combo(ui, format!("outjob-variant-{id}"), o.variant.as_deref(), "[Job Variant]", &variants) {
+                                                act = Some(Act::Variant(Some(id.clone()), v));
+                                            }
+                                        }
+                                    });
+                                }
+                                cell(ui, on_w, row_h, |ui| {
+                                    let mut on = o.enabled;
+                                    if ui.checkbox(&mut on, "").on_hover_text("Off skips this output when its container runs").changed() {
+                                        act = Some(Act::Enable(id.clone(), on));
+                                    }
+                                });
+                                cell(ui, cfg_w, row_h, |ui| {
+                                    if ui.button("Configure").on_hover_text("Change this output's settings (or double-click the row)").clicked() {
+                                        act = Some(Act::Configure(id.clone()));
+                                    }
+                                });
+                            }
+                        }
+                        // Adding outputs is not built yet.
+                        let (r, _) = ui.allocate_exact_size(vec2(table_w, row_h), Sense::hover());
+                        let text = format!("Add New {cat} Output");
+                        let g = ui.painter().layout_no_wrap(text, egui::FontId::proportional(t.font_body), t.text_dim);
+                        let x = r.left() + 14.0 + 22.0 + t.space_8;
+                        ui.painter().galley(egui::pos2(x, r.center().y - g.size().y / 2.0), g.clone(), t.text_dim);
+                        super::soon::pill(ui, x + g.size().x + t.space_8 + 38.0, r.center().y);
+                    }
+                });
+                ui.add_space(t.space_16);
+                // The output containers, as cards.
+                ui.allocate_ui_with_layout(vec2(cards_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(cards_w);
+                    ui.label(RichText::new("Output Containers").strong().color(t.text));
+                    for (ci, c) in job.containers.iter().enumerate() {
+                        let on = c.outputs.iter().filter(|o| o.enabled).count();
+                        let dest = destination(c, &outputs_rel, &project, &board_name, job.variant.as_deref().unwrap_or(""));
+                        egui::Frame::NONE.fill(t.file_surface).stroke(egui::Stroke::new(1.0, t.file_border)).corner_radius(t.radius_md).inner_margin(t.space_12).show(ui, |ui| {
+                            ui.set_width(cards_w - 2.0 * t.space_12 - 2.0);
+                            ui.horizontal(|ui| {
+                                dot(ui, container_colour(ci));
+                                let (ir, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                                icons::paint(ui.painter(), ir, if c.zip { "board" } else { "sheet" }, t.text);
+                                ui.label(RichText::new(&c.name).strong().color(t.text));
+                            });
+                            let full = proj_dir.as_ref().map(|d| d.join(&dest).display().to_string()).unwrap_or_else(|| format!("{dest} (save the project to choose its folder)"));
+                            ui.add(egui::Label::new(RichText::new(&dest).size(t.font_small).color(t.text_dim)).wrap()).on_hover_text(full);
+                            ui.label(RichText::new(format!("{on} of {} outputs", c.outputs.len())).size(t.font_small).color(t.text_dim));
+                            ui.add_space(t.space_4);
+                            if primary(ui, "Generate", vec2(ui.available_width(), t.form_button_height.max(28.0))).on_hover_text(format!("Write {}'s enabled outputs", c.name)).clicked() {
+                                act = Some(Act::Run(Some(c.name.clone())));
+                            }
+                        });
+                        ui.add_space(t.space_4);
+                    }
+                    // The last run's files, one card each.
+                    if let Some(done) = &done {
+                        ui.add_space(t.space_8);
+                        ui.label(RichText::new("Results").strong().color(t.text));
+                        if let Some(e) = &done.error {
+                            ui.add(egui::Label::new(RichText::new(e).color(t.error)).wrap());
+                        }
+                        if done.files.is_empty() && done.error.is_none() {
+                            ui.label(RichText::new("Nothing was written: every output is off").color(t.text_dim));
+                        }
+                        for (p, inside) in &done.files {
+                            let meta = std::fs::metadata(p).ok();
+                            let rel = proj_dir.as_ref().and_then(|d| p.strip_prefix(d).ok()).unwrap_or(p).display().to_string();
+                            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                            let when = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| super::msgs::clock(d.as_secs(), super::msgs::utc_offset())).unwrap_or_default();
+                            let mut facts = vec![meta.as_ref().map_or("missing".into(), |m| human_size(m.len())), when.get(..5).unwrap_or("").to_string()];
+                            if *inside > 0 {
+                                facts.push(plural(*inside, "file inside", "files inside"));
+                            }
+                            egui::Frame::NONE.fill(t.file_surface).stroke(egui::Stroke::new(1.0, t.file_border)).corner_radius(t.radius_md).inner_margin(t.space_8).show(ui, |ui| {
+                                ui.set_width(cards_w - 2.0 * t.space_8 - 2.0);
+                                ui.horizontal(|ui| {
+                                    let (ir, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                                    icons::paint(ui.painter(), ir, file_icon(p), t.text);
+                                    ui.add(egui::Label::new(RichText::new(&name).color(t.text)).truncate()).on_hover_text(format!("{rel}\n{}", p.display()));
+                                });
+                                ui.label(RichText::new(facts.join("  \u{b7}  ")).size(t.font_small).color(t.text_dim));
+                                ui.horizontal(|ui| {
+                                    if ui.button("Open").on_hover_text("Open with the app your computer uses for this file").clicked() {
+                                        open_path(p);
+                                    }
+                                    if ui.button(if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Show in Folder" }).clicked() {
+                                        reveal(p);
+                                    }
+                                    let fab = p.extension().is_some_and(|e| e == "zip") || super::gerber_doc::is_fab(p);
+                                    if fab && ui.button("Preview").on_hover_text("Open the files as the fab will read them, layer by layer").clicked() {
+                                        act = Some(Act::Preview(p.clone()));
+                                    }
+                                });
+                            });
+                        }
+                        for wmsg in &done.warnings {
+                            ui.horizontal_top(|ui| {
+                                let (ir, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                                warn_icon(ui, ir);
+                                ui.add(egui::Label::new(RichText::new(wmsg).size(t.font_small).color(t.text)).wrap());
+                            });
+                        }
+                    }
+                });
+            });
+
         });
+        self.oj_config_window(ui.ctx());
         match act {
             Some(Act::Enable(output, on)) => {
                 self.engine("outjob.enable", json!({"job": path, "output": output, "enabled": on}));
@@ -291,9 +808,107 @@ impl Shell {
             Some(Act::Variant(output, variant)) => {
                 self.engine("outjob.set_variant", json!({"job": path, "output": output, "variant": variant}));
             }
+            Some(Act::Configure(output)) => {
+                let found = job.containers.iter().flat_map(|c| c.outputs.iter().map(move |o| (c, o))).find(|(c, o)| format!("{}/{}", c.name, o.name) == output);
+                if let Some((_, o)) = found {
+                    let settings = serde_json::to_value(&o.kind).ok().map(|v| v["settings"].clone()).unwrap_or(Value::Null);
+                    let title = format!("{}: {}", o.name, kind_title(&o.kind));
+                    state(|s| s.config = Some(Config { job: path.clone(), output, title, fields: fields(&settings) }));
+                }
+            }
+            Some(Act::Go(go)) => {
+                match go {
+                    Go::Erc => {
+                        self.oj_show_doc(DocKind::Schematic, 0);
+                        self.run_erc();
+                    }
+                    Go::Drc => {
+                        self.oj_show_doc(DocKind::Pcb, board);
+                        self.run_drc(board);
+                    }
+                    Go::Check => {
+                        self.oj_show_doc(DocKind::Pcb, board);
+                        self.run_check(board);
+                    }
+                }
+                self.dock_show("view.panel.messages");
+            }
+            Some(Act::Preview(p)) => self.gv_open(p),
             None => {}
         }
         true
+    }
+
+    /// The Configure window of one output: its settings, applied with OK.
+    fn oj_config_window(&mut self, ctx: &egui::Context) {
+        let Some((title, mut fields)) = state(|s| s.config.as_ref().map(|c| (c.title.clone(), c.fields.clone()))) else { return };
+        let t = solidcraft_theme::Tokens::get();
+        let (mut ok, mut cancel) = (false, false);
+        let mut open = true;
+        egui::Window::new(title).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = vec2(t.space_8, t.space_6);
+            if fields.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("This output has no settings yet: it draws every sheet and layer it needs.").color(t.text_dim));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Choose sheets and pages");
+                    let r = ui.min_rect();
+                    super::soon::pill(ui, r.right() + 44.0, r.center().y);
+                });
+            } else {
+                egui::Grid::new("outjob-configure-grid").num_columns(2).spacing(vec2(t.space_12, t.space_6)).show(ui, |ui| {
+                    for (k, f, _) in fields.iter_mut() {
+                        ui.label(setting_label(k)).on_hover_text(k.as_str());
+                        match f {
+                            Field::Bool(b) => {
+                                ui.checkbox(b, "");
+                            }
+                            Field::Num(n) => {
+                                ui.add(egui::DragValue::new(n).speed(0.01).max_decimals(3));
+                            }
+                            Field::Text(s) => {
+                                ui.add(egui::TextEdit::singleline(s).desired_width(240.0).hint_text("default"));
+                            }
+                            Field::Nums(s) | Field::Words(s) => {
+                                ui.add(egui::TextEdit::singleline(s).desired_width(240.0).hint_text("comma separated"));
+                            }
+                            Field::Choice(s, choices) => {
+                                egui::ComboBox::from_id_salt(("outjob-cfg", k.as_str())).selected_text(s.as_str()).show_ui(ui, |ui| {
+                                    for c in choices.iter() {
+                                        ui.selectable_value(s, c.to_string(), *c);
+                                    }
+                                });
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+            }
+            ui.add_space(t.space_8);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ok = primary(ui, "OK", vec2(80.0, 0.0)).clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if ok {
+            let cfg = state(|s| s.config.take());
+            if let Some(c) = cfg {
+                let settings = changed(&fields);
+                if !settings.is_empty() && self.engine("outjob.configure", json!({"job": c.job, "output": c.output, "settings": settings})).is_none() {
+                    // Keep the window open so the setting can be fixed; Messages says what is wrong.
+                    state(|s| s.config = Some(Config { fields, ..c }));
+                }
+            }
+        } else if cancel || !open {
+            state(|s| s.config = None);
+        } else {
+            state(|s| {
+                if let Some(c) = s.config.as_mut() {
+                    c.fields = fields;
+                }
+            });
+        }
     }
 }
 
@@ -320,11 +935,66 @@ mod tests {
     }
 
     #[test]
-    fn outputs_are_grouped_as_altium_groups_them() {
+    fn outputs_are_grouped_as_altium_groups_them_with_a_source_and_no_raw_ids() {
         let job = OutJob::default_fab("p");
         let by: Vec<(&str, &str)> = job.containers.iter().flat_map(|c| c.outputs.iter()).map(|o| (o.name.as_str(), category(&o.kind))).collect();
         for (name, cat) in [("Gerber", "Fabrication"), ("Drill", "Fabrication"), ("Fab Drawing", "Fabrication"), ("Pick and Place", "Assembly"), ("Assembly Drawing", "Assembly"), ("Schematic", "Documentation"), ("Bill of Materials", "Report")] {
             assert!(by.contains(&(name, cat)), "{name} in {cat}: {by:?}");
         }
+        for o in job.containers.iter().flat_map(|c| &c.outputs) {
+            assert!(!kind_title(&o.kind).contains('_'), "{}", kind_title(&o.kind));
+            let src = data_source(&o.kind, "LED.ccpcb");
+            assert!(src == "LED.ccpcb" || src == "[Project]", "{src}");
+        }
+        assert_eq!(data_source(&Kind::SchematicPdf, "LED.ccpcb"), "[Project]");
+        let fab = &job.containers[0];
+        assert_eq!(destination(fab, "Project Outputs", "LED Board", "LED", ""), format!("Project Outputs/Fab/LED_Board-{}.zip", cf_outjob::today()));
+    }
+
+    #[test]
+    fn the_readiness_strip_names_what_stops_an_order() {
+        let check = json!({"checks": [
+            {"name": "drc", "count": 0, "details": []},
+            {"name": "erc", "count": 2, "details": [{"message": "a"}, {"message": "b"}]},
+            {"name": "unrouted", "count": 1, "details": ["GND"]},
+            {"name": "mpn", "count": 0, "details": []},
+        ]});
+        let r = readiness(&check, Some(&["J1".to_string()]));
+        let labels: Vec<(&str, bool)> = r.iter().map(|r| (r.label.as_str(), r.ok)).collect();
+        assert_eq!(labels, [("DRC clean", true), ("2 ERC errors", false), ("1 connection unrouted", false), ("Every part has an MPN", true), ("1 part without an LCSC number: J1", false)]);
+        assert_eq!(r[1].go, Go::Erc);
+        assert_eq!(readiness(&check, None).len(), 4, "no LCSC check for a job that is not for JLCPCB");
+    }
+
+    #[test]
+    fn results_list_each_file_once_and_a_zip_as_one_file() {
+        let v = json!({"outputs": [
+            {"container": "Fab", "output": "Gerber", "path": "/p/Project Outputs/Fab/x.zip", "files": ["a.gtl", "a.gbl"]},
+            {"container": "Fab", "output": "Drill", "path": "/p/Project Outputs/Fab/x.zip", "files": ["a.drl"]},
+            {"container": "Asm", "output": "BOM", "path": "/p/Project Outputs/Asm", "files": ["bom.csv"]},
+        ], "warnings": ["J1 has no LCSC number", "J1 has no LCSC number"]});
+        let (files, warnings) = written(&v);
+        assert_eq!(files, [(PathBuf::from("/p/Project Outputs/Fab/x.zip"), 3), (PathBuf::from("/p/Project Outputs/Asm/bom.csv"), 0)]);
+        assert_eq!(warnings, ["J1 has no LCSC number"]);
+    }
+
+    #[test]
+    fn configure_edits_only_the_settings_that_changed() {
+        let settings = json!({"units": "mm", "jlcpcb": true, "file": "", "columns": ["Designator", "Mid X"], "mask_expansion_mm": 0.05, "mechanical": null});
+        let mut f = fields(&settings);
+        assert!(changed(&f).is_empty(), "{:?}", changed(&f));
+        assert_eq!(setting_label("mask_expansion_mm"), "Mask expansion (mm)");
+        for (k, field, _) in f.iter_mut() {
+            match (k.as_str(), field) {
+                ("units", Field::Choice(s, c)) => {
+                    assert_eq!(*c, ["mm", "mil"]);
+                    *s = "mil".into();
+                }
+                ("columns", Field::Words(s)) => *s = "Designator, Layer".into(),
+                _ => {}
+            }
+        }
+        let c = changed(&f);
+        assert_eq!(Value::Object(c), json!({"units": "mil", "columns": ["Designator", "Layer"]}));
     }
 }

@@ -239,7 +239,7 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     each failing check carries a `fix`. `examples/usb_led_board.json` is a complete USB-C, LDO, LED and button board
     built this way (pours, holes, text, design.check, outjob.run).
 11. **Save and output.** `project.save {"path": "led.ccprj"}`, then `export.gerbers {"board": 0, "dir": "gerbers"}` or
-    `outjob.run {"board": 0, "dir": "Project Outputs"}` (Gerbers, drill, BOM and pick-and-place zipped).
+    `outjob.run {"board": 0}` (Gerbers, drill, BOM and pick-and-place zipped; `dir` defaults to the saved project's Project Outputs folder).
     Every mechanical layer with something on it gets its own Gerber (`Mechanical_1` for dimensions, `V_Score` for
     Mechanical 9), as Altium's "Used On"; `export.gerbers {"mechanical": [1]}` plots only those, and an outjob's Gerber
     settings take `layers` (file suffixes to keep), `exclude` (suffixes to drop, such as `Mechanical_15`) and `mechanical`.
@@ -262,6 +262,8 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     into the project folder; run it with `outjob.run {"board": 0, "dir": "Project Outputs", "job": "JLCPCB.ccoutjob"}`.
     Turn one of its outputs off (or back on) with `outjob.enable {"job": "JLCPCB.ccoutjob", "output": "Assembly/Assembly Drawing", "enabled": false}`;
     a disabled output is skipped by outjob.run.
+    Change an output's settings with `outjob.configure {"job": "JLCPCB.ccoutjob", "output": "Assembly/Pick and Place", "settings": {"units": "mil"}}`
+    (only the values to change; a wrong name is refused with the names that output has).
     JLCPCB's BOM is Comment, Designator, Footprint, LCSC Part # and its CPL Designator, Mid X, Mid Y, Layer, Rotation;
     PCBWay's BOM carries Mfg Part # from `MPN`. A column written `Header=Source` (`LCSC Part #=LCSC`) takes its header
     and its values from different names. Put a part's LCSC number in an `LCSC` parameter (`sch.set_param`);
