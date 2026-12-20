@@ -14,10 +14,10 @@ const STEPS: [(&str, &str, Context, &str); 11] = [
     ("Draw the board shape", "pcb.design.board_shape.define_from_rectangle", Context::Pcb, "Open the board tab, then click two opposite corners. This outline is the board the fab cuts out."),
     ("Place the parts on the board", "edit.rotate", Context::Pcb, "Drag each part inside the outline. To turn one, select it and use Rotate Selection. Short ratsnest lines make routing easier."),
     ("Route the tracks", "pcb.route.interactive", Context::Pcb, "Click a pad, click at each corner, and finish on the pad the ratsnest points to. The status bar counts what is still unrouted."),
-    ("Pour copper", "pcb.place.polygon_pour", Context::Pcb, "Choose the net (usually GND) in Properties, click the corners around the board and click the first one to close it."),
-    ("Refill the pours", "pcb.tools.repour_all", Context::Pcb, "After moving parts or tracks, refill so the copper clears them again."),
+    ("Pour copper", "pcb.place.polygon_pour", Context::Pcb, "Choose the net (usually GND) in Properties, click the corners around the board and click the first one to close it. After moving things, Tools > Polygon Pours > Repour All refills it."),
     ("Check the design", "pcb.drc.run", Context::Pcb, "Problems are listed in Messages; click one to jump to it. Fix them until it says no violations."),
-    ("Make the fab files", "app.fabrication_outputs.gerber_files", Context::Pcb, "Gerbers, drill, BOM and pick and place go into Project Outputs, zipped ready to upload to the board house."),
+    ("Add the JLCPCB output job", "template.outjob.jlcpcb", Context::Pcb, "This adds JLCPCB.ccoutjob to the project: Gerbers, drill, BOM and pick and place in the shapes JLCPCB asks for."),
+    ("Make the fab files", "view.panel.output_jobs", Context::Pcb, "In the Output Jobs panel click Run All. The files and a zip to upload land in Project Outputs beside the project."),
 ];
 
 /// "Place > Part" for a command in a menu tree.

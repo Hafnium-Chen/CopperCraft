@@ -260,11 +260,37 @@ impl Shell {
         if self.pn.outjob_dir.is_empty() {
             self.pn.outjob_dir = "Project Outputs".into();
         }
-        let job = cf_outjob::OutJob::default_fab(&self.session.project.name);
+        // The project's own .ccoutjob files (File > New > Output Job from Template), else the default job.
+        let dir = self.session.path.as_deref().map(|p| if p.is_dir() { p.to_path_buf() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() });
+        let mut files: Vec<std::path::PathBuf> = dir.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "ccoutjob")).collect();
+        files.sort();
+        let pick_id = egui::Id::new("outjob-pick");
+        let mut pick: Option<std::path::PathBuf> = ui.data(|d| d.get_temp::<Option<std::path::PathBuf>>(pick_id)).unwrap_or_else(|| files.first().cloned());
+        if pick.as_ref().is_some_and(|p| !files.contains(p)) {
+            pick = files.first().cloned();
+        }
+        let name_of = |p: &std::path::Path| p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let job = match &pick {
+            Some(p) => match std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|t| cf_outjob::OutJob::parse(&t).map_err(|e| e.to_string())) {
+                Ok(j) => j,
+                Err(e) => {
+                    ui.colored_label(egui::Color32::from_rgb(0xE0, 0x6C, 0x6C), format!("{}: {e}", p.display()));
+                    cf_outjob::OutJob::default_fab(&self.session.project.name)
+                }
+            },
+            None => cf_outjob::OutJob::default_fab(&self.session.project.name),
+        };
         let mut run: Option<Option<String>> = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.strong(format!("{} (default job)", job.name));
+                ui.label("Job");
+                let shown = pick.as_deref().map_or_else(|| format!("{} (default job)", job.name), name_of);
+                egui::ComboBox::from_id_salt("outjob-job").selected_text(shown).show_ui(ui, |ui| {
+                    for f in &files {
+                        ui.selectable_value(&mut pick, Some(f.clone()), name_of(f));
+                    }
+                    ui.selectable_value(&mut pick, None, "Default job (Gerbers, drill, BOM, pick and place, PDFs)");
+                });
                 if ui.button("Run All").clicked() {
                     run = Some(None);
                 }
@@ -302,8 +328,12 @@ impl Shell {
                 }
             }
         });
+        ui.data_mut(|d| d.insert_temp(pick_id, pick.clone()));
         if let Some(only) = run {
             let mut params = json!({"board": board, "dir": self.pn.outjob_dir});
+            if let Some(p) = &pick {
+                params["job"] = json!(p);
+            }
             if let Some(o) = &only {
                 params["only"] = json!(o);
             }

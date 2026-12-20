@@ -1,0 +1,44 @@
+# Getting started: your first board
+
+From an empty project to files a board house can make. The same steps are in the app under
+**Help > Getting Started**. Letter shortcuts are pressed one after another, not together
+(`P, W` means press P, then W).
+
+1. **Start a project.** File > New > Project (`F, N, P`). Give it a name and click Create. You get
+   a folder with a schematic and a board, and every save is kept as a revision. The Sheets row
+   picks the paper size and title block.
+2. **Place parts.** Place > Part (`P, P`). Pick a part in the Components panel, then click on the
+   sheet to drop it. Space rotates it, Esc stops placing.
+3. **Wire them up.** Place > Wire (`Ctrl+W` or `P, W`). Click a pin, click once at each corner,
+   and finish on the other pin. Right-click or Esc ends the wire.
+4. **Send the design to the board.** Design > Update PCB Document (`D, U`). The footprints land
+   beside the board, joined by thin lines (the ratsnest) that show what must connect.
+5. **Draw the board shape.** Open the board tab, then Design > Board Shape > Define from Rectangle
+   (`D, B, D`) and click two opposite corners. This outline is the board the fab cuts out.
+6. **Place the parts on the board.** Drag each part inside the outline. To turn one, select it and
+   press Space (Edit > Move > Rotate Selection). Short ratsnest lines make routing easier.
+7. **Route the tracks.** Route > Interactive Routing (`Ctrl+W` or `P, T`). Click a pad, click at
+   each corner, and finish on the pad the ratsnest points to. The status bar counts what is
+   still unrouted.
+8. **Pour copper.** Place > Polygon Pour (`P, G`). Choose the net (usually GND) in Properties,
+   click the corners around the board and click the first one to close it. After moving things,
+   Tools > Polygon Pours > Repour All refills it.
+9. **Check the design.** Tools > Design Rule Check (`T, D, R`). Problems are listed in Messages;
+   click one to jump to it. Fix them until it says no violations.
+10. **Add the JLCPCB output job.** File > New > Output Job from Template > JLCPCB (`F, N, J, J`).
+    This adds `JLCPCB.ccoutjob` to the project: Gerbers, drill, BOM and pick and place in the
+    shapes JLCPCB asks for.
+11. **Make the fab files.** View > Panels > Output Jobs, pick the JLCPCB job and click Run All.
+    The files and a zip to upload land in `Project Outputs` beside the project.
+
+`Ctrl+Z` undoes any step, and Edit > Undo History lists them. `Ctrl+S` saves. On a Mac, Cmd
+works wherever Ctrl is shown.
+
+## The same board from the command line
+
+Every step above is a command, so a script can build a board too. See
+`examples/usb_led_board.json` and run it with:
+
+```sh
+coppercraft-cli run examples/usb_led_board.json
+```
