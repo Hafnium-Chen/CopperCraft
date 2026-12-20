@@ -722,6 +722,7 @@ impl Shell {
         if free.is_none() && doc.fit.is_some() {
             ui.ctx().request_repaint();
         }
+            self.dr_badges(ui);
         if let (Some(how), Some(free)) = (doc.fit, free) {
             let mil = |c: i64| c as f32 / view::NM_PER_MIL;
             let (min, max) = match kind {

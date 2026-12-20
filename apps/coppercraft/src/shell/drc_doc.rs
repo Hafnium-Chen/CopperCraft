@@ -120,6 +120,25 @@ impl Shell {
         }
     }
 
+    /// The status bar's check results: "DRC 6" and "ERC 0" for the open reports, red when they
+    /// hold violations. A click shows the report tab.
+    pub(super) fn dr_badges(&mut self, ui: &mut Ui) {
+        let t = solidcraft_theme::Tokens::get();
+        let list: Vec<(usize, String, usize)> = open(|o| o.iter().enumerate().map(|(i, r)| (i, if r.erc { "ERC" } else { "DRC" }.to_string(), r.rows.len())).collect());
+        let mut show = None;
+        for (i, name, n) in list {
+            ui.separator();
+            let colour = if n == 0 { Color32::from_rgb(0x2E, 0x9E, 0x4F) } else { t.error };
+            let resp = ui.add(egui::Label::new(RichText::new(format!("{name}: {n}")).monospace().color(colour)).sense(Sense::click())).on_hover_text(format!("{n} violation(s) in the last {name} run. Click to open the report"));
+            if resp.clicked() {
+                show = Some(i);
+            }
+        }
+        if let Some(i) = show {
+            self.dr_show(i);
+        }
+    }
+
     /// Whether the tab at `i` is a report.
     pub(super) fn dr_is(&self, i: usize) -> bool {
         self.docs.get(i).is_some_and(|d| d.index >= DRC_DOC && d.index - DRC_DOC < open(|o| o.len()))
@@ -254,6 +273,10 @@ mod tests {
         // Running it again refreshes the one tab.
         s.dispatch("pcb.drc.run");
         assert_eq!(s.docs.iter().filter(|d| d.index >= DRC_DOC && d.index < DRC_DOC + 10).count(), 1);
+        // Tools > Reset Error Markers clears the marks on the board; the report stays.
+        assert!(s.drc.is_some(), "the run marked the board");
+        s.dispatch("pcb.tools.reset_error_markers");
+        assert!(s.drc.is_none() && s.dr_is(tab), "marks gone, report kept");
         // Clicking a violation goes to the board and selects what it names.
         let row = r.rows.iter().find(|x| !x.objs.is_empty()).expect("a violation names objects").clone();
         s.dr_jump(0, &row, false);
