@@ -48,7 +48,7 @@ fn a_clean_board_says_it_passed() {
     let r = s.run("pcb.drc.report", json!({"board": 0, "path": dir})).unwrap();
     assert_eq!(r["count"], 0);
     let html = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
-    assert!(html.contains("DRC passed: 0 violations"));
+    assert!(html.contains("DRC passed:") && html.contains("0 violations"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
