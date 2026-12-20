@@ -375,6 +375,8 @@ Window
   Close All Documents                           window.close_all_documents
   Next Document                                 window.next_document
   Previous Document                             window.previous_document
+  ---
+  Reset Panel Layout                            view.workspace_panels.reset_panel_layout
 Help
   Getting Started...                            help.getting_started
   ---

@@ -910,12 +910,14 @@ impl eframe::App for Shell {
         if self.home_page(ui) {
             return;
         }
+        // The document tabs and layer tabs stay above and below the canvas; the panels float
+        // over the canvas between them.
+        egui::Panel::top("doc_tabs").show(ui, |ui| self.doc_tabs(ui));
+        if self.kind() == DocKind::Pcb {
+            egui::Panel::bottom("layer_tabs").show(ui, |ui| self.layer_tabs(ui));
+        }
         self.docks(ui, |this, ui, documents| {
             ui.scope_builder(egui::UiBuilder::new().max_rect(documents), |ui| {
-                egui::Panel::top("doc_tabs").show(ui, |ui| this.doc_tabs(ui));
-                if this.kind() == DocKind::Pcb {
-                    egui::Panel::bottom("layer_tabs").show(ui, |ui| this.layer_tabs(ui));
-                }
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
                     let t = std::time::Instant::now();
                     this.canvas(ui);

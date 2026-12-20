@@ -1,6 +1,7 @@
-//! Dockable panels, Altium style: drag a panel by its title or tab onto the left, right or bottom
-//! dock, into another panel's tabs, or out as a floating card; drop targets light up while
-//! dragging; the splitters resize. SolidCraft's panel runtime (`solidcraft-panel-layout` for the
+//! Floating panels, SolidCraft style: every panel is a rounded card over the canvas, which fills
+//! the whole window behind them. Drag a panel by its title or tab to snap it to the left, right or
+//! bottom edge, into another panel's tabs, or leave it anywhere as a free card; drop targets light
+//! up while dragging, the splitters resize, and a card collapses to its header. SolidCraft's panel runtime (`solidcraft-panel-layout` for the
 //! layout as data, `solidcraft_ui_kit::panel_runtime` for the egui host and its gestures) does the
 //! placing; this file registers the panels of ui/panels.txt with it, draws each panel's body, and
 //! keeps the layout in layout.json beside prefs.json in the app data folder (never in the
@@ -17,8 +18,9 @@ use solidcraft_ui_kit::panel_runtime::*;
 use std::collections::VecDeque;
 
 const WORKSPACE: &str = "coppercraft.main";
-/// The panels open in the default layout: (panel, section it opens in).
-const DEFAULT_OPEN: [(&str, &str); 5] = [("projects", "left"), ("navigator", "left"), ("components", "right"), ("properties", "right"), ("messages", "bottom")];
+/// The panels open in the default layout: (panel, section it opens in). Projects at the top left;
+/// Components and Properties tabbed on the right with Messages below them.
+const DEFAULT_OPEN: [(&str, &str); 4] = [("projects", "left"), ("components", "right"), ("properties", "right"), ("messages", "right.below")];
 
 /// A change to the layout asked for by a menu command or a dev hook, applied at the end of the frame.
 pub(super) enum Request {
@@ -89,7 +91,9 @@ struct Bodies<'a>(&'a mut Shell);
 impl FramePanelContent for Bodies<'_> {
     fn render(&mut self, slot: ContentSlot, ui: &mut egui::Ui, context: &PanelContext, _content: &mut dyn PanelController, _services: &mut ContentServices<'_>) -> PanelResult<()> {
         if matches!(slot, ContentSlot::Body | ContentSlot::Inline) {
-            egui::ScrollArea::vertical().id_salt(("panel", &context.instance.0)).auto_shrink([false, false]).show(ui, |ui| self.0.panel_content(ui, &context.instance.0));
+            egui::Frame::NONE.inner_margin(egui::Margin { left: 8, right: 4, top: 4, bottom: 4 }).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt(("panel", &context.instance.0)).auto_shrink([false, false]).show(ui, |ui| self.0.panel_content(ui, &context.instance.0));
+            });
         }
         Ok(())
     }
@@ -137,22 +141,23 @@ pub(super) fn registry(panels: &[super::outline::Node]) -> PanelRegistry {
         let Some(kind) = p.command.as_deref().and_then(|c| PanelKind::new(c).ok()) else { continue };
         let spec = PanelSpec {
             title_key: format!("{}.title", kind.0),
-            kind,
             icon: "list".into(),
             allowed_zones: [Zone::Left, Zone::Right, Zone::Bottom, Zone::Floating].into_iter().collect(),
             default_zone: zone_of(p.attr("dock")),
             min_size: Size { width: 180.0, height: 120.0 },
             default_size: Size { width: 280.0, height: 260.0 },
-            // Large enough that a side column fills the window's height and a bottom panel its width.
-            max_size: Size { width: 4000.0, height: 4000.0 },
+            max_size: Size { width: 1600.0, height: 1200.0 },
             edge_rule: EdgeRule::None,
-            surface: PanelSurface::Opaque,
+            surface: PanelSurface::Translucent,
             features: PanelFeatures { closable: true, collapsible: true, popout: false, tabbable: true, multi_instance: false, ..PanelFeatures::default() },
-            side_height_policy: SideHeightPolicy::Fill,
+            // Projects is a short card as tall as its tree; the others share their side's height,
+            // since their bodies scroll and would otherwise measure only what first shows.
+            side_height_policy: if kind.0 == "view.panel.projects" { SideHeightPolicy::Content } else { SideHeightPolicy::Fill },
             fixed_bottom_height: None,
             bottom_always_open: false,
             header_actions: vec![],
             text_heavy: false,
+            kind,
         };
         let _ = registry.register(spec);
     }
@@ -184,8 +189,8 @@ fn zone_name(zone: Zone) -> &'static str {
     }
 }
 
-/// The default layout: Projects and Navigator tabbed on the left, Components and Properties on
-/// the right, Messages along the bottom.
+/// The default layout: Projects on the left, Components and Properties tabbed on the right,
+/// Messages below them.
 pub(super) fn default_layout(registry: &PanelRegistry) -> PanelResult<Layout> {
     let mut service = LayoutService::new(registry.clone(), Layout::empty(WorkspaceId::new(WORKSPACE)?), HostCapabilities { native_windows: false, persistence: true, max_native_hosts: 0 })?;
     let mut mutations = vec![];
@@ -198,6 +203,9 @@ pub(super) fn default_layout(registry: &PanelRegistry) -> PanelResult<Layout> {
         }
         let destination = if made.contains(&sec) {
             Destination::JoinTab { section: section(sec), index: usize::MAX }
+        } else if let Some(above) = sec.strip_suffix(".below") {
+            made.push(sec);
+            Destination::Relative { section: section(above), placement: RelativePlacement::Below, new_section: section(sec), new_column: None, size: Size { width: 280.0, height: 220.0 } }
         } else {
             made.push(sec);
             let zone = match sec {
@@ -263,7 +271,10 @@ impl Docking {
                 ControllerBinding { ownership: Ownership::Workspace, create: Box::new(move |_, _| Ok(Box::new(Panel { title: title.clone(), editors: editors.clone() }))) },
             )?;
         }
-        let mut host = WorkspacePanelHost::new(HostOptions::default())?;
+        // As SolidCraft's own panels: cards that let the canvas show through their edges.
+        let mut options = HostOptions::default();
+        options.geometry.default_opaque = false;
+        let mut host = WorkspacePanelHost::new(options)?;
         host.set_float_on_empty_drop(true);
         let saved_revision = runtime.layout().inspect().revision;
         Ok(Self { runtime, host, native: InAppNativeAdapter, store: DirectLayoutStore, registry, save: !automated, saved_revision, script: Script::default() })
@@ -450,8 +461,7 @@ impl Shell {
         self.soon_fields(ui, id, false);
     }
 
-    /// Lay out the docks, draw the documents in the rect they leave free (`documents`), then
-    /// draw the docks and floating panels over it.
+    /// Draw the documents over the whole window (`documents`), then the panel cards over them.
     pub(super) fn docks(&mut self, ui: &mut egui::Ui, documents: impl FnOnce(&mut Shell, &mut egui::Ui, egui::Rect)) {
         let capacity = ui.available_rect_before_wrap();
         let mut d = match self.docking.take() {
@@ -484,16 +494,27 @@ impl Shell {
             }
         }
         let (mut commands, mut local) = (NoCommands, NoLocal);
-        let mut viewport = capacity;
+        let viewport = capacity;
         let mut documents = Some(documents);
+        // SolidCraft draws panel tabs in its application bar's colours, which are light on dark
+        // in both themes; on light cards give them the cards' own ink.
+        let _tabs = (!solidcraft_theme::is_dark()).then(|| {
+            let mut t = solidcraft_theme::Tokens::get();
+            (t.app_bar_text, t.app_bar_tab_active, t.app_bar_hover) = (t.text, t.accent_soft, t.hover);
+            solidcraft_theme::scoped_panel_tokens(t)
+        });
         let result = (|| -> PanelResult<()> {
             let mut services = ContentServices { models: &models, commands: &mut commands, local: &mut local };
             let _ = d.runtime.update(&mut services);
             d.host.note_egui_context(ui.ctx(), true);
             d.host.capture_metrics(&d.runtime, &models)?;
             d.host.capture_reservations(&d.runtime, &d.store)?;
-            d.host.prepare(&d.runtime, logical_rect(capacity))?;
-            viewport = free_rect(&d.host.command_reference(&d.runtime)?, capacity);
+            // Cards keep a gap from the window edges and each other, as SolidCraft's do.
+            let gap = solidcraft_ui_kit::Container::new(ui.ctx(), solidcraft_ui_kit::Surface::Panel).gap();
+            d.host.set_gap(gap)?;
+            d.host.set_wide_grab(true);
+            let room = capacity.shrink(gap.min(capacity.width().min(capacity.height()) / 4.0));
+            d.host.prepare_in_domain(&d.runtime, logical_rect(capacity), logical_rect(room), &[])?;
             if let Some(f) = documents.take() {
                 f(self, ui, viewport);
             }
@@ -520,21 +541,6 @@ impl Shell {
     }
 }
 
-/// The part of `capacity` the docked sections leave for the documents.
-fn free_rect(layout: &HostLayout, capacity: egui::Rect) -> egui::Rect {
-    let mut free = capacity;
-    for s in &layout.sections {
-        let r = egui_rect(s.outer);
-        match s.zone {
-            Zone::Left => free.min.x = free.min.x.max(r.right()),
-            Zone::Right => free.max.x = free.max.x.min(r.left()),
-            Zone::Bottom => free.max.y = free.max.y.min(r.top()),
-            _ => {}
-        }
-    }
-    if free.width() < 50.0 || free.height() < 50.0 { capacity } else { free }
-}
-
 fn log_once(messages: &mut Vec<String>, m: String) {
     if messages.last() != Some(&m) {
         messages.push(m);
@@ -550,19 +556,20 @@ mod tests {
     }
 
     #[test]
-    fn default_layout_has_the_altium_docks() {
+    fn default_layout_puts_projects_left_and_the_rest_right() {
         let registry = registry(&panels());
         let layout = default_layout(&registry).unwrap();
-        let zone = |p: &str| layout.containing(&InstanceId::new(format!("view.panel.{p}")).unwrap()).unwrap().location.clone();
-        assert_eq!(zone("projects"), SectionLocation::Dock { zone: Zone::Left });
-        assert_eq!(zone("navigator"), SectionLocation::Dock { zone: Zone::Left });
-        assert_eq!(zone("properties"), SectionLocation::Dock { zone: Zone::Right });
-        assert_eq!(zone("components"), SectionLocation::Dock { zone: Zone::Right });
-        assert_eq!(zone("messages"), SectionLocation::Dock { zone: Zone::Bottom });
-        // Projects and Navigator share one tab group, as do Components and Properties.
+        let sec = |p: &str| layout.containing(&InstanceId::new(format!("view.panel.{p}")).unwrap()).unwrap().clone();
+        assert_eq!(sec("projects").location, SectionLocation::Dock { zone: Zone::Left });
+        assert_eq!(sec("properties").location, SectionLocation::Dock { zone: Zone::Right });
+        assert_eq!(sec("components").location, SectionLocation::Dock { zone: Zone::Right });
+        assert_eq!(sec("messages").location, SectionLocation::Dock { zone: Zone::Right });
+        // Components and Properties share one tab group; Messages is its own card below them.
+        assert_eq!(sec("components").id, sec("properties").id);
+        assert_ne!(sec("messages").id, sec("properties").id);
         assert_eq!(layout.sections.len(), 3);
         let open: Vec<_> = layout.instances.iter().filter(|i| i.requested_open).collect();
-        assert_eq!(open.len(), 5);
+        assert_eq!(open.len(), 4);
         // Every panel in panels.txt is registered.
         assert_eq!(registry.specs().count(), panels().iter().filter(|p| p.command.is_some()).count());
     }
@@ -584,7 +591,7 @@ mod tests {
                     Mutation::Open {
                         kind: PanelKind::new("view.panel.bill_of_materials").unwrap(),
                         instance: InstanceId::new("view.panel.bill_of_materials").unwrap(),
-                        destination: Some(Destination::JoinTab { section: section("left"), index: 2 }),
+                        destination: Some(Destination::JoinTab { section: section("left"), index: 1 }),
                     },
                     Mutation::Close { instance: InstanceId::new("view.panel.messages").unwrap() },
                 ],
