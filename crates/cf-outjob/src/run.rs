@@ -150,6 +150,9 @@ pub fn run(job: &OutJob, project: &Project, board_index: usize, out_root: &Path,
         let mut generated: Vec<Generated> = vec![];
         for o in chosen {
             let mut warnings = vec![];
+            // An output that names its own variant builds that one instead of the job's.
+            let variant = o.variant.as_deref().or(variant);
+            let ctx = Ctx { variant: variant.unwrap_or(""), date: ctx.date.clone(), ..ctx };
             let files = generate(o, project, board_index, variant, &ctx, &mut warnings)?;
             generated.push((o, files, warnings));
         }

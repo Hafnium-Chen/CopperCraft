@@ -148,6 +148,26 @@ fn gerber_layer_filter_and_mil_units() {
 }
 
 #[test]
+fn an_output_builds_its_own_variant_over_the_jobs() {
+    let mut p = led_project();
+    let d = p.boards[0].components[0].designator.clone();
+    p.variants.push(serde_json::from_value(serde_json::json!({"name": "Lite", "not_fitted": [d]})).unwrap());
+    let root = scratch("outvariant");
+    let mut job = OutJob::new("t");
+    let pnp = |file: &str| Kind::PickAndPlace(PnpSettings { file: file.into(), ..Default::default() });
+    let lite = Output { variant: Some("Lite".into()), ..Output::new("Lite", pnp("pnp-{variant}.csv")) };
+    job.containers.push(Container { name: "A".into(), folder: "a".into(), zip: false, outputs: vec![Output::new("Full", pnp("full.csv")), lite], extra: Default::default() });
+    // The per-output variant is saved only when set, and survives a save and load.
+    let text = job.to_text();
+    assert_eq!(text.matches("\"variant\"").count(), 1, "{text}");
+    assert_eq!(OutJob::parse(&text).unwrap(), job);
+    run(&job, &p, 0, &root, None).unwrap();
+    let has = |f: &str| std::fs::read_to_string(root.join("a").join(f)).unwrap().lines().any(|l| l.split(',').next().is_some_and(|f| f.trim_matches('"') == d));
+    assert!(has("full.csv") && !has("pnp-Lite.csv"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn bom_warns_about_missing_mpn() {
     let p = led_project();
     let root = scratch("mpn");
@@ -168,8 +188,8 @@ OutputType2=NC Drill\nOutputName2=NC Drill Files\nOutputEnabled2=1\n\
 OutputType3=ODB\nOutputName3=ODB++ Files\nOutputEnabled3=0\n\
 OutputType4=Test Point Report\nOutputName4=Test Points\nOutputEnabled4=1\n\n\
 [OutputGroup2]\nName=Assembly Outputs\n\
-OutputType1=BOM_PartType\nOutputName1=Bill of Materials\nOutputEnabled1=1\n\
-OutputType2=Pick Place\nOutputName2=Pick Place Files\nOutputEnabled2=1\n\
+OutputType1=BOM_PartType\nOutputName1=Bill of Materials\nOutputEnabled1=1\nOutputVariantName1=Lite\n\
+OutputType2=Pick Place\nOutputName2=Pick Place Files\nOutputEnabled2=1\nOutputVariantName2=[No Variations]\n\
 OutputType3=Assembly Drawings\nOutputName3=Assembly Drawings\nOutputEnabled3=1\n\
 OutputType4=ExportSTEP\nOutputName4=STEP\nOutputEnabled4=1\n\
 OutputType5=PDF\nOutputName5=Schematic Prints\nOutputEnabled5=1\n\
@@ -190,6 +210,7 @@ fn altium_import_maps_types() {
     let b = &job.containers[1];
     let kinds: Vec<&str> = b.outputs.iter().map(|o| o.kind.id()).collect();
     assert_eq!(kinds, ["bom", "pick_and_place", "assembly_pdf", "step", "schematic_pdf", "ipc2581"]);
+    assert_eq!((b.outputs[0].variant.as_deref(), b.outputs[1].variant.as_deref()), (Some("Lite"), None));
     assert!(warnings.iter().any(|w| w.contains("Test Point Report")));
     // The imported job survives a save and load.
     assert_eq!(OutJob::parse(&job.to_text()).unwrap(), job);

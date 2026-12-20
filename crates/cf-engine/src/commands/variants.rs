@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&LIST, &ADD, &RENAME, &REMOVE, &FIT, &EXCLUDE, &SET_ACTIVE, &SET_PARAM, &ALTERNATE, &CROSS_REFERENCE, &HIERARCHY, &MEASURE, &EXPORT_CSV]
+    vec![&LIST, &ADD, &RENAME, &REMOVE, &FIT, &EXCLUDE, &SET_ACTIVE, &SET_PARAM, &ALTERNATE, &OUTJOB_VARIANT, &CROSS_REFERENCE, &HIERARCHY, &MEASURE, &EXPORT_CSV]
 }
 
 /// A variant by name (any case) or index.
@@ -376,10 +376,75 @@ cmd!(EXPORT_CSV, "reports.export_csv", "Export Report to CSV", "Write a report t
         Ok(json!({"path": path, "rows": rows.len(), "variant": t["variant"]}))
     });
 
+cmd!(OUTJOB_VARIANT, "outjob.set_variant", "Output Variant", "Choose the variant an Output Job builds, as the Variant choice in Altium's OutJob editor. With `output` (\"Container/Output\" or a unique output name) only that output builds it, for example a BOM per variant; without, the whole job does. An empty `variant` goes back to the job's variant (for an output) or the active one (for the job).", edits: false,
+    example: json!({"job": "JLCPCB.ccoutjob", "output": "Assembly/BOM", "variant": "Lite"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { job: std::path::PathBuf, #[serde(default)] output: Option<String>, variant: String }
+        let a: A = params("outjob.set_variant", v)?;
+        let variant = match a.variant.trim() {
+            "" => None,
+            n => Some(s.project.variants[find(&s.project, &json!(n))?].name.clone()),
+        };
+        let path = match s.path.as_deref() { Some(p) if a.job.is_relative() => super::design::project_dir(p).join(&a.job), _ => a.job.clone() };
+        let text = std::fs::read_to_string(&path).map_err(|e| Error::Refused(format!("could not read {}: {e} (add one with project.add_template)", path.display())))?;
+        let mut job = cf_outjob::OutJob::parse(&text).map_err(|e| Error::Refused(format!("{}: {e}", path.display())))?;
+        let set = match a.output.as_deref().map(str::trim).filter(|o| !o.is_empty()) {
+            None => {
+                job.variant = variant.clone();
+                "the whole job".to_string()
+            }
+            Some(want) => {
+                let (cw, ow) = want.split_once('/').map_or((None, want), |(c, o)| (Some(c.trim()), o.trim()));
+                let names = job.containers.iter().flat_map(|c| c.outputs.iter().map(move |o| format!("{}/{}", c.name, o.name))).collect::<Vec<_>>().join(", ");
+                let mut hits = job.containers.iter_mut().filter(|c| cw.is_none_or(|w| c.name.eq_ignore_ascii_case(w)))
+                    .flat_map(|c| { let cn = c.name.clone(); c.outputs.iter_mut().map(move |o| (cn.clone(), o)) })
+                    .filter(|(_, o)| o.name.eq_ignore_ascii_case(ow)).collect::<Vec<_>>();
+                match hits.len() {
+                    1 => {
+                        let (c, o) = hits.remove(0);
+                        o.variant = variant.clone();
+                        format!("{c}/{}", o.name)
+                    }
+                    0 => return Err(Error::Refused(format!("{} has no output {want}: use one of {names}", path.display()))),
+                    _ => return Err(Error::Refused(format!("more than one container has {want}: name it as Container/Output, one of {names}"))),
+                }
+            }
+        };
+        std::fs::write(&path, job.to_text()).map_err(|e| Error::Refused(format!("could not write {}: {e}", path.display())))?;
+        Ok(json!({"job": path, "output": set, "variant": variant}))
+    });
+
 #[cfg(test)]
 mod tests {
     use crate::Session;
     use serde_json::json;
+
+    #[test]
+    fn one_output_of_a_job_builds_its_own_variant() {
+        let dir = std::env::temp_dir().join(format!("cf-outjob-variant-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "b"})).unwrap();
+        s.run("project.variant.add", json!({"name": "Lite"})).unwrap();
+        s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
+        s.run("project.add_template", json!({"kind": "outjob", "name": "JLCPCB"})).unwrap();
+        let r = s.run("outjob.set_variant", json!({"job": "JLCPCB.ccoutjob", "output": "Assembly/BOM", "variant": "lite"})).unwrap();
+        assert_eq!((r["output"].as_str(), r["variant"].as_str()), (Some("Assembly/BOM"), Some("Lite")));
+        let job = cf_outjob::OutJob::parse(&std::fs::read_to_string(dir.join("JLCPCB.ccoutjob")).unwrap()).unwrap();
+        let set: Vec<_> = job.containers.iter().flat_map(|c| &c.outputs).filter(|o| o.variant.is_some()).map(|o| o.name.as_str()).collect();
+        assert_eq!((set, job.variant.as_deref()), (vec!["BOM"], None));
+        s.run("outjob.set_variant", json!({"job": "JLCPCB.ccoutjob", "variant": "Lite"})).unwrap();
+        s.run("outjob.set_variant", json!({"job": "JLCPCB.ccoutjob", "output": "BOM", "variant": ""})).unwrap();
+        let job = cf_outjob::OutJob::parse(&std::fs::read_to_string(dir.join("JLCPCB.ccoutjob")).unwrap()).unwrap();
+        assert!(job.variant.as_deref() == Some("Lite") && job.containers.iter().flat_map(|c| &c.outputs).all(|o| o.variant.is_none()));
+        let err = s.run("outjob.set_variant", json!({"job": "JLCPCB.ccoutjob", "variant": "Full"})).unwrap_err().to_string();
+        assert!(err.contains("Lite"), "{err}");
+        let err = s.run("outjob.set_variant", json!({"job": "JLCPCB.ccoutjob", "output": "Nope", "variant": "Lite"})).unwrap_err().to_string();
+        assert!(err.contains("Assembly/BOM"), "{err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn variant_parameters_and_alternates_reach_the_bom_values() {

@@ -49,11 +49,11 @@ fn to_param_text(c: &sch::Component, name: &str, l: &LabelPlace) -> ParamText {
 }
 
 /// Turn a part with automatic labels into one with an explicit list, keeping where they draw.
-fn make_explicit(c: &mut sch::Component) {
+fn make_explicit(c: &mut sch::Component, drawn: (sch::LabelPlace, Option<sch::LabelPlace>)) {
     if c.shown.is_some() {
         return;
     }
-    let (d, v) = sch::component_labels(c);
+    let (d, v) = drawn;
     let mut list = vec![];
     if !d.text.is_empty() {
         list.push(to_param_text(c, "Designator", &d));
@@ -107,6 +107,8 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
             // Renaming one unit of a multi-unit part renames them all.
             (super::SCH_SET_PARAM.run)(s, json!({"sheet": si, "id": id.0, "name": "Designator", "value": value}))?;
         }
+        // Where the automatic labels draw now, kept if the part gets an explicit list.
+        let drawn = match &s.project.sheets[si].items[ii].kind { sch::Kind::Component(c) => sch::component_labels_in(&s.project.sheets[si], c), _ => unreachable!() };
         let item = &mut s.project.sheets[si].items[ii];
         let sch::Kind::Component(c) = &mut item.kind else { unreachable!() };
         let has = |c: &sch::Component, n: &str| cf_model::param(&c.params, n).is_some();
@@ -140,7 +142,7 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
         }
         let places = a.show_name.is_some() || a.at.is_some() || a.by.is_some() || a.size.is_some() || a.angle.is_some() || a.justify.is_some();
         if a.visible.is_some() || places {
-            make_explicit(c);
+            make_explicit(c, drawn);
             let shown_now = c.shown.as_ref().is_some_and(|l| l.iter().any(|t| t.name.eq_ignore_ascii_case(&name)));
             if a.visible == Some(false) {
                 c.shown.as_mut().unwrap().retain(|t| !t.name.eq_ignore_ascii_case(&name));
@@ -261,6 +263,25 @@ cmd!(SCH_PARAMS_ADD_COLUMN, "sch.parameters.add_column", "Add Parameter Column",
 mod tests {
     use crate::Session;
     use serde_json::json;
+
+    #[test]
+    fn automatic_labels_keep_clear_of_wires_and_neighbours() {
+        let mut s = Session::default();
+        s.run_script(&serde_json::from_str(include_str!("../../../../examples/usb_led_board.json")).unwrap()).unwrap();
+        let sheet = &s.project.sheets[0];
+        let texts = cf_model::sch::sheet_texts(sheet);
+        // R1 and R2 sit one grid apart, and U1 has wires under it from its bottom pins.
+        for t in texts.iter().filter(|t| t.label != 0 && ["R1", "R2", "U1"].iter().any(|d| t.what == *d || t.what.starts_with(&format!("{d} value")))) {
+            let hits = cf_model::sch::text_hits(sheet, &texts, t);
+            assert!(hits.is_empty(), "{} hits {hits:?}", t.what);
+        }
+        // A part with nothing around it keeps Altium's layout: designator above, comment below.
+        let mut lone = Session::default();
+        lone.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        lone.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1", "value": "1k"})).unwrap();
+        let cf_model::sch::Kind::Component(c) = &lone.project.sheets[0].items[0].kind else { panic!() };
+        assert_eq!(cf_model::sch::component_labels_in(&lone.project.sheets[0], c), cf_model::sch::component_labels(c));
+    }
 
     fn session() -> Session {
         let mut s = Session::default();

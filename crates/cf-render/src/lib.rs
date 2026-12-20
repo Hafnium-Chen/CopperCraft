@@ -628,9 +628,10 @@ pub fn sheet_png(sheet: &sch::Sheet, size: u32) -> Result<Vec<u8>, String> {
 /// Everything on a sheet, in Altium's default schematic colours (the paper is the caller's).
 pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
     let thin = v.len(THIN).max(v.px(1.0));
+    let room = sch::LabelRoom::new(sheet);
     for item in &sheet.items {
         match &item.kind {
-            sch::Kind::Component(c) => component(v, c),
+            sch::Kind::Component(c) => component(v, c, room.labels(c)),
             sch::Kind::Shape(s) => sheet_shape(v, s),
             sch::Kind::TextFrame(f) => text_frame(v, f),
             sch::Kind::CompileMask { a, b } => {
@@ -711,7 +712,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
     }
 }
 
-fn component(v: &mut View, c: &sch::Component) {
+fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPlace, Option<sch::LabelPlace>)) {
     let f = |q: Point| c.placement.apply(q);
     let thin = v.len(THIN).max(v.px(1.0));
     for s in &c.symbol.shapes {
@@ -747,7 +748,7 @@ fn component(v: &mut View, c: &sch::Component) {
             }
         }
     }
-    let (d, val) = sch::component_labels(c);
+    let (d, val) = labels;
     v.text(&d.text, d.at, d.size, d.angle, false, d.anchor, thin, DESIGNATOR);
     if let Some(val) = val {
         v.text(&val.text, val.at, val.size, val.angle, false, val.anchor, thin, LABEL);

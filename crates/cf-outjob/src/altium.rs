@@ -72,12 +72,14 @@ pub fn import_altium(text: &str) -> (OutJob, Vec<String>) {
             let name = s.get(&format!("OutputName{n}")).filter(|v| !v.is_empty()).cloned().unwrap_or(ty.clone());
             let enabled = s.get(&format!("OutputEnabled{n}")).is_none_or(|v| v != "0");
             let mut o = match map_kind(ty) {
-                Some(kind) => Output { enabled, name: name.clone(), kind, extra: Extra::new() },
+                Some(kind) => Output { enabled, name: name.clone(), variant: None, kind, extra: Extra::new() },
                 None => {
                     warnings.push(format!("{gname} / {name}: output type `{ty}` is not supported, kept disabled"));
-                    Output { enabled: false, name: name.clone(), kind: Kind::Unsupported { type_name: ty.clone() }, extra: Extra::new() }
+                    Output { enabled: false, name: name.clone(), variant: None, kind: Kind::Unsupported { type_name: ty.clone() }, extra: Extra::new() }
                 }
             };
+            // Altium can build each output for its own variant.
+            o.variant = s.get(&format!("OutputVariantName{n}")).filter(|v| !v.is_empty() && !v.starts_with('[') && job.variant.as_ref() != Some(*v)).cloned();
             if let Some(p) = s.get(&format!("OutputDocumentPath{n}")).filter(|p| !p.is_empty()) {
                 o.extra.insert("altium_document_path".into(), Value::String(p.clone()));
             }

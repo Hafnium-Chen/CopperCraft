@@ -98,6 +98,9 @@ pub struct Output {
     #[serde(default = "yes")]
     pub enabled: bool,
     pub name: String,
+    /// The variant this output builds, over the job's; none means the job's variant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
     #[serde(flatten)]
     pub kind: Kind,
     #[serde(flatten)]
@@ -289,7 +292,7 @@ impl Kind {
 
 impl Output {
     pub fn new(name: &str, kind: Kind) -> Output {
-        Output { enabled: true, name: name.into(), kind, extra: Extra::new() }
+        Output { enabled: true, name: name.into(), variant: None, kind, extra: Extra::new() }
     }
 }
 

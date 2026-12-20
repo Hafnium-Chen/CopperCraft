@@ -698,6 +698,97 @@ pub fn component_labels(c: &Component) -> (LabelPlace, Option<LabelPlace>) {
     (designator, comment)
 }
 
+/// What automatic part text keeps clear of on a sheet: part bodies and pins, their designators and
+/// comments, wires, net labels, power ports and free text. Build it once per sheet and ask
+/// [`LabelRoom::labels`] for each part.
+pub struct LabelRoom {
+    /// Each box with the address of the part it belongs to (0 for other objects), so a part's own
+    /// boxes are skipped.
+    boxes: Vec<(usize, cf_geom::Rect)>,
+    segs: Vec<(Point, Point)>,
+}
+
+fn addr(c: &Component) -> usize {
+    std::ptr::from_ref(c) as usize
+}
+
+impl LabelRoom {
+    pub fn new(sheet: &Sheet) -> LabelRoom {
+        let (mut boxes, mut segs) = (vec![], vec![]);
+        for i in &sheet.items {
+            match &i.kind {
+                Kind::Component(o) => {
+                    boxes.push((addr(o), component_extent(o)));
+                    let (d, v) = component_labels(o);
+                    boxes.extend(std::iter::once(d).chain(v).filter(|l| !l.text.is_empty()).map(|l| (addr(o), label_rect(&l))));
+                }
+                Kind::Wire { points } => segs.extend(points.windows(2).map(|w| (w[0], w[1]))),
+                Kind::NetLabel(l) => boxes.push((0, text_rect(&l.text, l.at, (0.0, 0.0), l.height(), l.angle))),
+                Kind::PowerPort(pp) => {
+                    let mut b = cf_geom::Rect::new(pp.at, pp.at);
+                    let (at, below) = power_label(pp);
+                    b.add(at);
+                    boxes.push((0, b.inflate(500_000)));
+                    if pp.show_net {
+                        boxes.push((0, text_rect(&pp.net, at, (0.5, if below { 1.0 } else { 0.0 }), LABEL_H, 0.0)));
+                    }
+                }
+                Kind::Text(x) => boxes.push((0, text_rect(&x.text, x.at, justify_anchor(x.justify), x.size.max(1_270_000), x.angle))),
+                _ => {}
+            }
+        }
+        LabelRoom { boxes, segs }
+    }
+
+    /// [`component_labels`] for a part of this sheet: automatic text (no `shown` list) that would
+    /// land on a wire, another part or another text goes to the first clear side instead, as
+    /// Altium's autoposition does: designator above and comment below, else both above, both
+    /// below, both right, both left. Dragged offsets apply to the side chosen.
+    pub fn labels(&self, c: &Component) -> (LabelPlace, Option<LabelPlace>) {
+        let base = component_labels(c);
+        if c.shown.is_some() {
+            return base;
+        }
+        let me = addr(c);
+        let clear = |l: &LabelPlace| {
+            let m = shrink(label_rect(l), 100_000);
+            l.text.is_empty() || (!self.boxes.iter().any(|(o, b)| *o != me && rects_meet(m, *b)) && !self.segs.iter().any(|(a, b)| seg_meets_rect(*a, *b, m)))
+        };
+        // The side is chosen as if nothing was dragged, so dragging a label never makes it jump.
+        let (d0, k0) = (label_offset(c, DESIGNATOR_OFFSET), label_offset(c, COMMENT_OFFSET));
+        let undragged = |l: &LabelPlace, off: Point| LabelPlace { at: l.at - off, ..l.clone() };
+        if clear(&undragged(&base.0, d0)) && base.1.as_ref().is_none_or(|k| clear(&undragged(k, k0))) {
+            return base;
+        }
+        let r = component_extent(c);
+        let (gap, line) = (600_000, (CAP * EM * LABEL_H as f64) as i64 + 300_000);
+        let mid = r.centre();
+        let (top, bottom) = (Point { x: mid.x, y: r.max.y + gap }, Point { x: mid.x, y: r.min.y - gap });
+        let (right, left) = (Point { x: r.max.x + 1_270_000, y: mid.y }, Point { x: r.min.x - 1_270_000, y: mid.y });
+        let up = Point { x: 0, y: if base.1.is_some() { line } else { 0 } };
+        // (designator at, anchor, comment at, anchor) for each side, in the order tried.
+        let sides = [
+            (top + up, (0.5, 0.0), top, (0.5, 0.0)),
+            (bottom, (0.5, 1.0), bottom - Point { x: 0, y: line }, (0.5, 1.0)),
+            (right, (0.0, 0.0), right, (0.0, 1.0)),
+            (left, (1.0, 0.0), left, (1.0, 1.0)),
+        ];
+        for (da, dn, ka, kn) in sides {
+            let d = LabelPlace { at: da, anchor: dn, ..base.0.clone() };
+            let k = base.1.clone().map(|v| LabelPlace { at: ka, anchor: kn, ..v });
+            if clear(&d) && k.as_ref().is_none_or(clear) {
+                return (LabelPlace { at: da + d0, ..d }, k.map(|k| LabelPlace { at: ka + k0, ..k }));
+            }
+        }
+        base
+    }
+}
+
+/// [`LabelRoom::labels`] for one part; build a [`LabelRoom`] once to place many.
+pub fn component_labels_in(sheet: &Sheet, c: &Component) -> (LabelPlace, Option<LabelPlace>) {
+    LabelRoom::new(sheet).labels(c)
+}
+
 /// Where junction dots go on a sheet without anyone placing them: a point where three or more
 /// connections meet (a wire end on the side of another wire, three wires at a corner, a pin
 /// where wires meet). Drawn from the geometry, so they appear and vanish as wires are added and
@@ -829,10 +920,11 @@ pub struct SheetText {
 
 pub fn sheet_texts(sheet: &Sheet) -> Vec<SheetText> {
     let mut out = vec![];
+    let room = LabelRoom::new(sheet);
     for i in &sheet.items {
         match &i.kind {
             Kind::Component(c) => {
-                let (d, v) = component_labels(c);
+                let (d, v) = room.labels(c);
                 if !d.text.is_empty() {
                     out.push(SheetText { what: part_designator(c), rect: label_rect(&d), item: i.id, label: 1 });
                 }
