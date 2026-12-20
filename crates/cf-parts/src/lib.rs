@@ -258,22 +258,25 @@ fn tht(name: &str, at: Point, size: Coord, drill: Coord, square: bool) -> pcb::K
     })
 }
 
-/// A two-pad chip footprint (0402/0603/0805...): pad centre spacing, pad size.
-fn chip(name: &str, pitch: f64, pad: (f64, f64), body: (f64, f64), polarised: bool) -> Footprint {
-    let (bx, by) = (body.0 / 2.0, body.1 / 2.0 + 0.15);
+/// A two-pad chip footprint (0402/0603/0805...): pad centre spacing, pad size. The body is
+/// outlined IPC style: a line above and below the pads, just outside the silk-to-mask clearance,
+/// running the full width of the pads, so it reads as one outline and survives the clipping. A
+/// polarised part (LED, diode) gets a cathode bar beside pad 1.
+fn chip(name: &str, pitch: f64, pad: (f64, f64), _body: (f64, f64), polarised: bool) -> Footprint {
+    let clear = (tidy::MASK_EXPANSION + tidy::SILK_TO_MASK + SILK / 2 + 2_000) as f64 / 1e6;
+    let by = pad.1 / 2.0 + clear;
+    let bx = pitch / 2.0 + pad.0 / 2.0;
     let mut items = vec![item(1, smd("1", mms(-pitch / 2.0, 0.0), mms(pad.0, pad.1))), item(2, smd("2", mms(pitch / 2.0, 0.0), mms(pad.0, pad.1)))];
-    let inner = pitch / 2.0 - pad.0 / 2.0 - 0.2;
-    items.push(item(3, silk(mms(-inner, by), mms(inner, by))));
-    items.push(item(4, silk(mms(-inner, -by), mms(inner, -by))));
+    let x0 = if polarised { -(bx + clear) } else { -bx };
+    items.push(item(3, silk(mms(x0, by), mms(bx, by))));
+    items.push(item(4, silk(mms(x0, -by), mms(bx, -by))));
     if polarised {
-        // A bar beside pad 1 (the cathode), far enough out that clipping keeps it.
-        let clear = (tidy::MASK_EXPANSION + tidy::SILK_TO_MASK + SILK / 2 + 50_000) as f64 / 1e6;
-        let x = -(pitch / 2.0 + pad.0 / 2.0 + clear);
-        items.push(item(5, silk(mms(x, pad.1 / 2.0), mms(x, -pad.1 / 2.0))));
+        // A bar beside pad 1 (the cathode) joining the two lines, outside the pad's mask clearance.
+        items.push(item(5, silk(mms(x0, by), mms(x0, -by))));
     }
-    items.push(item(6, designator(mms(0.0, by + 0.9))));
-    let _ = bx;
+    items.push(item(6, designator(mms(0.0, by + 0.75))));
     let mut f = Footprint { name: name.into(), description: String::new(), items, bodies: vec![] };
+    tidy::courtyard_from_pads(&mut f);
     tidy::finish_footprint(&mut f);
     f
 }

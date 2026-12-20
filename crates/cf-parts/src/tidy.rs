@@ -20,11 +20,25 @@ pub fn finish_footprint(fp: &mut Footprint) {
     let box_ = (!had_courtyard).then(|| courtyard_rect(fp));
     clip_silk(fp, MASK_EXPANSION + SILK_TO_MASK);
     if let Some(r) = box_.filter(|r| !r.is_empty()) {
-        let first = fp.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1;
-        let c = [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)];
-        for (k, next) in (first..first + 4).enumerate() {
-            fp.items.push(Item { id: cf_model::Id(next), origin: None, net: None, kind: pcb::Kind::Track { layer: Layer::COURTYARD, a: c[k], b: c[(k + 1) % 4], width: COURTYARD_LINE } });
-        }
+        push_courtyard(fp, r);
+    }
+}
+
+fn push_courtyard(fp: &mut Footprint, r: Rect) {
+    let first = fp.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1;
+    let c = [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)];
+    for (k, next) in (first..first + 4).enumerate() {
+        fp.items.push(Item { id: cf_model::Id(next), origin: None, net: None, kind: pcb::Kind::Track { layer: Layer::COURTYARD, a: c[k], b: c[(k + 1) % 4], width: COURTYARD_LINE } });
+    }
+}
+
+/// A courtyard from the pads alone, for footprints whose silk outline hugs the pads (chips): the
+/// silk sits just outside the pad mask clearance and must not widen the courtyard.
+pub fn courtyard_from_pads(fp: &mut Footprint) {
+    let pads = Footprint { name: String::new(), description: String::new(), items: fp.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).cloned().collect(), bodies: vec![] };
+    let r = courtyard_rect(&pads);
+    if !r.is_empty() {
+        push_courtyard(fp, r);
     }
 }
 

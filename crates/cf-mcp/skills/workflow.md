@@ -34,6 +34,13 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    repeated designators, open pins, single-pin nets and undriven power, each with a `fix`).
    Starter parts get an orderable MPN and Manufacturer from their value when placed (resistors `"5.1k"`,
    capacitors `"1u"`, LEDs `"Red"`, LDOs `"3.3V"`); set `MPN` with `sch.set_param` for anything else.
+   USB-C power input (a 5 V sink): the receptacle's CC1 and CC2 pins are real signals, so leave neither open. Hang a 5.1k
+   resistor from each to ground and the source will supply 5 V; ERC flags an unwired CC pin as `unconnected_pin`.
+   Place `RES-0402` twice with value `5.1k`, then (R1 on CC1, R2 on CC2, each pin 1 to a GND port):
+   `sch.connect {"from": "J1.CC1", "to": "R1.2"}`, `sch.connect {"from": "J1.CC2", "to": "R2.2"}`,
+   `sch.connect {"from": "R1.1", "to": ["900mil", "5400mil"]}`, `sch.connect {"from": "R2.1", "to": ["1200mil", "5400mil"]}`,
+   and `sch.place.power_port {"sheet": 0, "at": ["900mil", "5400mil"], "net": "GND", "style": "power_ground", "angle": 270}` at each point.
+   `examples/rp2040-min/design.json` does this for a USB-C, ESD, LDO and MCU board.
 6. **Board.** `pcb.board.add {"name": ...}`, then `pcb.outline.rect {"a": [0, 0], "b": ["25mm", "15mm"], "corner_radius": "1mm"}`.
    A new board starts with starter rules for common low-cost fabs (0.15 mm clearance, tracks 0.15 to 3 mm,
    vias 0.6 mm with a 0.3 mm hole, holes 0.2 to 6.3 mm). `rules.list {}` shows them; `rules.reset {"preset": "altium"}`
