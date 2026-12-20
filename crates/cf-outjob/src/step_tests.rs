@@ -75,7 +75,7 @@ impl Step {
             for f in self.ids(shell) {
                 assert!(self.ents[&f].starts_with("ADVANCED_FACE("));
                 let parts = self.ids(f);
-                assert!(self.ents[&parts[1]].starts_with("PLANE("), "a face needs a plane");
+                assert!(self.ents[parts.last().unwrap()].starts_with("PLANE("), "a face needs a plane");
                 assert!(self.ents[&parts[0]].starts_with("FACE_OUTER_BOUND("), "the outer bound comes first");
                 for (k, bound) in parts[..parts.len() - 1].iter().enumerate() {
                     assert!(k == 0 || self.ents[bound].starts_with("FACE_BOUND("));
