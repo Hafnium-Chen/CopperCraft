@@ -302,7 +302,7 @@ pub fn solve(stack: &LayerStack, p: &ImpedanceProfile) -> Vec<Result<Solved, Uns
         }
         let width = ((lo + hi) / 2.0 * 1e6 / STEP as f64).round() as Coord * STEP;
         let wmm = width as f64 / 1e6;
-        let gap_nm = p.differential.then(|| p.gap.unwrap_or_else(|| ((p.gap_mm(wmm) * 1e6 / STEP as f64).round() as Coord * STEP)));
+        let gap_nm = p.differential.then(|| p.gap.unwrap_or_else(|| (p.gap_mm(wmm) * 1e6 / STEP as f64).round() as Coord * STEP));
         let nm = |x: f64| (x * 1e6).round() as Coord;
         out.push(Ok(Solved {
             layer,
