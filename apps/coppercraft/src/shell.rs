@@ -942,7 +942,8 @@ impl eframe::App for Shell {
         self.dev_raw_input(raw);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.v3_frame(frame);
         let ctx = ui.ctx().clone();
         if let Ok(i) = std::env::var("COPPERCRAFT_DOC").map(|d| d.parse::<usize>().unwrap_or(0)) {
             if self.dev.frame == 0 && i < self.docs.len() {

@@ -61,7 +61,7 @@ impl Look {
             s if s.contains("yellow") => Rgb(230, 210, 60),
             _ => Rgb(246, 246, 242),
         };
-        Look { core: Rgb(196, 178, 128), mask, covered: lighter(mask, 0.18), finish, silk }
+        Look { core: Rgb(196, 178, 128), mask, covered: lighter(mask, 0.34), finish, silk }
     }
 
     pub fn colour(&self, m: Material) -> Rgb {

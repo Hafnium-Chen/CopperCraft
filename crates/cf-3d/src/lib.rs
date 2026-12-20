@@ -77,7 +77,7 @@ pub fn scene(b: &Board3d) -> Scene {
     Scene {
         meshes: b.pieces.iter().map(|p| SceneMesh::solid(p.mesh.clone(), p.color)).collect(),
         background: Some((Rgb(58, 64, 76), Rgb(22, 24, 30))),
-        radius: (b.bounds.diagonal() * 0.5).max(1.0) * 4.0,
+        radius: radius(b),
         ..Scene::default()
     }
 }
@@ -142,6 +142,22 @@ pub fn render(b: &Board3d, cam: &Camera, w: usize, h: usize) -> solidcraft_viewp
 pub fn png(b: &Board3d, view: &str, w: usize, h: usize) -> Result<Vec<u8>, String> {
     let cam = camera(b, view, w as f64 / h.max(1) as f64)?;
     solidcraft_viewport::render_png(&scene(b), &cam, w.max(1), h.max(1)).ok_or_else(|| "could not encode the 3D picture".into())
+}
+
+/// The radius the camera's clip planes keep in view.
+pub fn radius(b: &Board3d) -> f64 {
+    (b.bounds.diagonal() * 0.5).max(1.0) * 4.0
+}
+
+/// What a GPU needs to draw the board as the CPU rasterizer does: the view-projection matrix
+/// (column-major) and the view, key-light and highlight directions.
+pub fn gpu_view(b: &Board3d, cam: &Camera, aspect: f64) -> ([[f32; 4]; 4], [[f32; 3]; 3]) {
+    use solidcraft_viewport::vec::Vec3Ops;
+    let view = cam.back();
+    let key = (view * 0.8 + Vec3::new(-0.3, 0.2, 0.6)).normalized().unwrap_or(view);
+    let half = (key + view).normalized().unwrap_or(view);
+    let f = |d: Vec3| [d.x as f32, d.y as f32, d.z as f32];
+    (cam.view_proj(aspect, radius(b)).to_f32(), [f(view), f(key), f(half)])
 }
 
 /// The point of the board's top face under the middle of the box, for orbiting about.

@@ -11,6 +11,8 @@ use egui::{Align2, Color32, FontId, Rect, Sense, TextureHandle, TextureOptions, 
 
 use super::{DocKind, Shell};
 
+mod gpu;
+
 #[derive(Default)]
 struct Board {
     cam: Option<Camera>,
@@ -23,12 +25,18 @@ struct Board {
     pivot: Option<cf_3d::Vec3>,
     /// Flip or top-view commands that came before the first frame made the camera.
     queued: Vec<&'static str>,
+    /// The board's meshes on the GPU, when eframe draws with wgpu.
+    gpu: Option<gpu::Gpu>,
 }
 
 #[derive(Default)]
 struct State {
     /// Boards (by index) shown in 3D.
     on: HashMap<usize, Board>,
+    /// The wgpu device eframe draws with; none means the CPU picture.
+    rs: Option<eframe::egui_wgpu::RenderState>,
+    /// COPPERCRAFT_3D_TIMING: frames timed so far.
+    timed: usize,
 }
 
 thread_local! {
@@ -57,6 +65,14 @@ impl Shell {
     #[cfg(test)]
     fn v3_on(&self) -> bool {
         self.v3_board().is_some_and(|b| st().on.contains_key(&b))
+    }
+
+    /// Takes the GPU eframe draws with, for the 3D view (once a frame, before the canvas).
+    pub(super) fn v3_frame(&mut self, frame: &eframe::Frame) {
+        let mut s = st();
+        if s.rs.is_none() && std::env::var_os("COPPERCRAFT_3D_CPU").is_none() {
+            s.rs = gpu::render_state(frame);
+        }
     }
 
     /// The 3D view's commands; false when `command` is not one of them.
@@ -154,35 +170,76 @@ impl Shell {
                 cam.zoom_at((1.0 - f64::from(scroll) * 0.002).clamp(0.5, 2.0), Some(a));
             }
         }
-        // Draw again when the view, the size or the board changed; while it moves, at half
-        // resolution so it keeps up, then sharp once it stops.
-        let ppp = ui.ctx().pixels_per_point();
-        let rough = moving || ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO);
-        let scale = if rough { 0.5 } else { ppp.min(2.0) };
-        let (w, hh) = ((rect.width() * scale).round().max(1.0) as usize, (rect.height() * scale).round().max(1.0) as usize);
-        let key = format!("{:?} {w}x{hh} {edits}", (cam.target, cam.yaw, cam.pitch, cam.distance));
-        if v.drawn.as_ref().is_none_or(|(k, r)| *k != key || (*r && !rough)) || v.tex.is_none() {
-            let canvas = cf_3d::render(&b3, cam, w, hh);
-            let img = egui::ColorImage::from_rgba_unmultiplied([canvas.w, canvas.h], &canvas.rgba);
-            match v.tex.as_mut() {
-                Some(t) => t.set(img, TextureOptions::LINEAR),
-                None => v.tex = Some(ui.ctx().load_texture("board-3d", img, TextureOptions::LINEAR)),
-            }
-            v.drawn = Some((key, rough));
-            if rough {
-                ui.ctx().request_repaint();
-            }
+        // COPPERCRAFT_3D_TIMING: turn the board a little every frame and log what drawing costs.
+        let timing = std::env::var_os("COPPERCRAFT_3D_TIMING").is_some();
+        if timing {
+            cam.orbit(6.0, 0.0);
+            ui.ctx().request_repaint();
         }
+        let started = std::time::Instant::now();
         let p = ui.painter_at(rect);
-        if let Some(t) = &v.tex {
-            p.image(t.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        let ppp = ui.ctx().pixels_per_point();
+        let key = format!("{:?} {:?} {edits}", (cam.target, cam.yaw, cam.pitch, cam.distance), rect.size());
+        let rs = s.rs.clone();
+        let Some(v) = s.on.get_mut(&bi) else { return false };
+        let Some(cam) = v.cam.as_ref() else { return false };
+        let path = if let Some(rs) = rs {
+            // On the GPU: the meshes go up once per board change, a new camera only redraws.
+            let g = v.gpu.get_or_insert_with(|| gpu::Gpu::new(&rs, &b3, edits));
+            g.set_scene(&b3, edits);
+            let (w, hh) = ((rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32);
+            backdrop(&p, rect);
+            // Drawn every frame: the texture is the GPU's own and a redraw costs microseconds.
+            let id = g.draw(&b3, cam, w, hh, timing);
+            p.image(id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            "gpu"
+        } else {
+            // Without wgpu, the CPU picture: at half resolution while it moves, sharp once it stops.
+            let rough = moving || ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO);
+            let scale = if rough { 0.5 } else { ppp.min(2.0) };
+            let (w, hh) = ((rect.width() * scale).round().max(1.0) as usize, (rect.height() * scale).round().max(1.0) as usize);
+            if v.drawn.as_ref().is_none_or(|(k, r)| *k != key || (*r && !rough)) || v.tex.is_none() {
+                let canvas = cf_3d::render(&b3, cam, w, hh);
+                let img = egui::ColorImage::from_rgba_unmultiplied([canvas.w, canvas.h], &canvas.rgba);
+                match v.tex.as_mut() {
+                    Some(t) => t.set(img, TextureOptions::LINEAR),
+                    None => v.tex = Some(ui.ctx().load_texture("board-3d", img, TextureOptions::LINEAR)),
+                }
+                v.drawn = Some((key, rough));
+                if rough {
+                    ui.ctx().request_repaint();
+                }
+            }
+            if let Some(t) = &v.tex {
+                p.image(t.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            "cpu"
+        };
+        if timing {
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            let n = b3.pieces.iter().map(|p| p.mesh.triangles.len()).sum::<usize>();
+            eprintln!("3d-timing {path} frame {} {ms:.2} ms ({n} triangles, {:.0}x{:.0} pt)", s.timed, rect.width(), rect.height());
+            s.timed += 1;
         }
+        let Some(cam) = s.on.get(&bi).and_then(|v| v.cam.as_ref()) else { return true };
         let flipped = cam.pitch < 0.0;
         let side = if flipped { "Bottom side up" } else { "Top side up" };
         let tip = format!("3D  {side}   Shift+right-drag orbit, right-drag pan, wheel zoom, 0 top view, V,B flip, 2 for 2D");
         p.text(pos2(free.min.x + 10.0, free.max.y - 10.0), Align2::LEFT_BOTTOM, tip, FontId::proportional(11.0), Color32::from_gray(0xB8));
         true
     }
+}
+
+/// The 3D view's backdrop, the same dark gradient the CPU picture has.
+fn backdrop(p: &egui::Painter, rect: Rect) {
+    let (top, bottom) = (Color32::from_rgb(58, 64, 76), Color32::from_rgb(22, 24, 30));
+    let mut m = egui::Mesh::default();
+    for (pos, c) in [(rect.left_top(), top), (rect.right_top(), top), (rect.right_bottom(), bottom), (rect.left_bottom(), bottom)] {
+        m.colored_vertex(pos, c);
+    }
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(0, 2, 3);
+    p.add(m);
 }
 
 static ASPECT: Mutex<f32> = Mutex::new(1.5);
