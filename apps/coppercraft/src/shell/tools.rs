@@ -603,6 +603,24 @@ impl Shell {
                 Sel::Sheet { sheet: s, id } if Some(s) == sheet => project.sheets.get(s).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).map(view::sheet_item_box),
                 Sel::Board { board: b, id } if Some(b) == board => project.boards.get(b).and_then(|bd| view::board_item_box(bd, id)),
                 _ => None,
+            let min_r = (2.0 / xf.zoom * view::NM_PER_MIL) as Coord;
+            let rings = match *sel {
+                Sel::Sheet { sheet: s, id } if Some(s) == sheet => project.sheets.get(s).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).and_then(|i| view::sheet_item_outline(i, min_r)),
+                Sel::Board { board: b, id } if Some(b) == board => project.boards.get(b).and_then(|bd| view::board_item_outline(bd, id, min_r)),
+                _ => None,
+            };
+            if let Some(rings) = rings {
+                let fill = Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 40);
+                for r in rings {
+                    let pts: Vec<egui::Pos2> = r.iter().map(|q| xf.p(*q)).collect();
+                    let convex = (0..pts.len()).map(|i| (pts[(i + 1) % pts.len()] - pts[i]).x * (pts[(i + 2) % pts.len()] - pts[(i + 1) % pts.len()]).y - (pts[(i + 1) % pts.len()] - pts[i]).y * (pts[(i + 2) % pts.len()] - pts[(i + 1) % pts.len()]).x).fold((false, false), |(n, q), c| (n || c < -1e-3, q || c > 1e-3));
+                    if !(convex.0 && convex.1) {
+                        p.add(Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
+                    }
+                    p.add(Shape::closed_line(pts, stroke));
+                }
+                continue;
+            }
             };
             if let Some(r) = r.filter(|r| !r.is_empty()) {
                 let r = r.inflate((3.0 / xf.zoom * view::NM_PER_MIL) as Coord);

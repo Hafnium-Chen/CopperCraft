@@ -484,11 +484,11 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::Label
         text(p, xf, l.at, &l.text, l.size, al(l.anchor), l.angle, rgb(LABEL));
     }
     if SHOW_HIDDEN_FIELDS.load(std::sync::atomic::Ordering::Relaxed) {
-        // The other parameters, in grey under the part (the model has no per-field visibility).
-        let bx = component_box(c);
+        // The parameters the part does not already draw, in grey under it.
+        let bx = Some(component_box(c)).filter(|r| !r.is_empty()).unwrap_or_else(|| cf_model::geom::Rect::new(c.placement.at, c.placement.at));
         let size = 1_270_000;
         let mut y = bx.min.y - size * 2;
-        for q in c.params.iter().filter(|q| !q.value.is_empty() && !["designator", "comment"].contains(&q.name.to_ascii_lowercase().as_str())) {
+        for q in c.params.iter().filter(|q| !q.value.is_empty() && !["designator", "comment"].contains(&q.name.to_ascii_lowercase().as_str()) && !c.shown.iter().flatten().any(|t| t.name.eq_ignore_ascii_case(&q.name))) {
             text(p, xf, cf_model::geom::pt(bx.min.x, y), &format!("{}={}", q.name, q.value), size, Align2::LEFT_CENTER, 0.0, rgb(0x808080));
             y -= size * 3 / 2;
         }
@@ -1159,6 +1159,72 @@ pub fn pick_sheet(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<u64> {
             let r = sheet_item_box(i);
             r.inflate(tol).contains(q) && !r.inflate(-tol).contains(q)
         }
+/// A closed ring of points around a circle.
+fn ring(c: Point, r: Coord) -> Vec<Point> {
+    (0..32).map(|i| Point::polar(c, r, i as f64 * 360.0 / 32.0)).collect()
+}
+
+/// The outline of a segment at `r` either side: a capsule, as Altium draws a selected track.
+pub fn capsule(a: Point, b: Point, r: Coord) -> Vec<Point> {
+    let dir = if a == b { 0.0 } else { ((b.y - a.y) as f64).atan2((b.x - a.x) as f64).to_degrees() };
+    let mut out = vec![];
+    for i in 0..=12 {
+        out.push(Point::polar(b, r, dir - 90.0 + i as f64 * 15.0));
+    }
+    for i in 0..=12 {
+        out.push(Point::polar(a, r, dir + 90.0 + i as f64 * 15.0));
+    }
+    out
+}
+
+/// The band an arc track covers at `r` either side, with round ends.
+fn arc_band(arc: &cf_model::geom::Arc, r: Coord) -> Vec<Point> {
+    let n = ((arc.sweep.abs() / 5.0).ceil() as usize).max(2);
+    let at = |i: usize, rad: Coord| Point::polar(arc.centre, rad, arc.start + arc.sweep * i as f64 / n as f64);
+    let sg = if arc.sweep >= 0.0 { 1.0 } else { -1.0 };
+    let (outer, inner) = ((arc.radius + r).max(1), (arc.radius - r).max(0));
+    let mut out: Vec<Point> = (0..=n).map(|i| at(i, outer)).collect();
+    // The round cap at the far end, from the outer edge round to the inner edge.
+    out.extend((1..12).map(|k| Point::polar(arc.end_point(), r, arc.end_angle() + sg * k as f64 * 15.0)));
+    out.extend((0..=n).rev().map(|i| at(i, inner)));
+    out.extend((1..12).map(|k| Point::polar(arc.start_point(), r, arc.start + 180.0 - sg * k as f64 * 15.0)));
+    out
+}
+
+/// The rings a selected board object is outlined with: its own shape, in nm. Components and
+/// text keep their box. `min_r` is the least half-width to draw, so thin tracks stay visible.
+pub fn board_item_outline(b: &pcb::Board, id: u64, min_r: Coord) -> Option<Vec<Vec<Point>>> {
+    let i = b.items.iter().find(|i| i.id.0 == id)?;
+    Some(match &i.kind {
+        pcb::Kind::Track { a, b, width, .. } => vec![capsule(*a, *b, (width / 2).max(min_r))],
+        pcb::Kind::Arc { arc, width, .. } if !arc.is_circle() => vec![arc_band(arc, (width / 2).max(min_r))],
+        pcb::Kind::Arc { arc, width, .. } => vec![ring(arc.centre, arc.radius + (width / 2).max(min_r)), ring(arc.centre, (arc.radius - (width / 2).max(min_r)).max(1))],
+        pcb::Kind::Via(v) => vec![ring(v.at, (v.diameter / 2).max(min_r))],
+        pcb::Kind::Pad(p) => {
+            let (hx, hy) = (p.size.x / 2, p.size.y / 2);
+            if matches!(p.shape, pcb::PadShape::Round) && p.size.x == p.size.y {
+                vec![ring(p.at, hx.max(min_r))]
+            } else {
+                vec![[(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)].iter().map(|(x, y)| p.at + cf_model::geom::pt(*x, *y).rotated(p.angle)).collect()]
+            }
+        }
+        pcb::Kind::Region { polygon, .. } => vec![polygon.outline.clone()],
+        pcb::Kind::Pour(p) => vec![p.outline.clone()],
+        _ => return None,
+    })
+}
+
+/// The rings a selected sheet object is outlined with when it is a line: each wire segment as a capsule.
+pub fn sheet_item_outline(item: &sch::Item, min_r: Coord) -> Option<Vec<Vec<Point>>> {
+    let r = 127_000.max(min_r);
+    match &item.kind {
+        sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => Some(points.windows(2).map(|w| capsule(w[0], w[1], r)).collect()),
+        sch::Kind::BusEntry { a, b } => Some(vec![capsule(*a, *b, r)]),
+        sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => Some(vec![capsule(*a, *b, r)]),
+        _ => None,
+    }
+}
+
         _ => sheet_item_box(i).inflate(tol).contains(q),
     };
     sheet.items.iter().rev().filter(|i| hit(i)).min_by_key(|i| rank(&i.kind)).map(|i| i.id.0)
@@ -1319,6 +1385,8 @@ pub fn inside(pts: &[Point], q: Point) -> bool {
             odd = !odd;
         }
     }
+        pcb::Kind::Arc { arc, width, .. } if !arc.is_circle() => inside(&arc_band(arc, width / 2 + tol), q),
+        pcb::Kind::Arc { arc, width, .. } => (q.distance(arc.centre) - arc.radius as f64).abs() <= (width / 2 + tol) as f64,
     odd
 }
 
@@ -1390,6 +1458,124 @@ mod tests {
         // A board without a stack still gets top and bottom.
         assert_eq!(board_layers(&pcb::Board::default(), &[])[..2].iter().map(|t| t.0).collect::<Vec<_>>(), [Copper(0), Copper(1)]);
     }
+    /// The shapes one frame of `draw` adds, flattened.
+    fn scene(draw: impl Fn(&egui::Painter)) -> Vec<Shape> {
+        fn flat(s: Shape, out: &mut Vec<Shape>) {
+            match s {
+                Shape::Vec(v) => v.into_iter().for_each(|s| flat(s, out)),
+                s => out.push(s),
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| draw(&ui.ctx().layer_painter(egui::LayerId::background())));
+        out.textures_delta.clear();
+        let mut shapes = vec![];
+        out.shapes.into_iter().for_each(|cs| flat(cs.shape, &mut shapes));
+        shapes
+    }
+
+    fn wire(id: u64, a: Point, b: Point) -> sch::Item {
+        sch::Item { id: cf_model::Id(id), origin: None, kind: sch::Kind::Wire { points: vec![a, b] } }
+    }
+
+    fn sheet_of(items: Vec<sch::Item>) -> sch::Sheet {
+        sch::Sheet { items, ..Default::default() }
+    }
+
+    #[test]
+    fn net_colors_group_touching_wires_and_same_named_labels() {
+        let mil = 25_400;
+        let label = |id: u64, at: Point, t: &str| sch::Item { id: cf_model::Id(id), origin: None, kind: sch::Kind::NetLabel(sch::Label { at, text: t.into(), angle: 0.0, size: 0 }) };
+        let sheet = sheet_of(vec![
+            wire(1, pt(0, 0), pt(1000 * mil, 0)),
+            wire(2, pt(500 * mil, 0), pt(500 * mil, 500 * mil)), // starts on wire 1's side
+            wire(3, pt(0, 3000 * mil), pt(1000 * mil, 3000 * mil)),
+            wire(4, pt(0, 6000 * mil), pt(1000 * mil, 6000 * mil)),
+            label(5, pt(0, 3000 * mil), "SIG"),
+            label(6, pt(0, 6000 * mil), "SIG"), // same name, so wire 4 joins wire 3
+        ]);
+        let c = net_colors(&sheet);
+        assert_eq!(c[0], c[1]);
+        assert!(c[0].is_some() && c[2].is_some());
+        assert_ne!(c[0], c[2]);
+        assert_eq!(c[2], c[3]);
+        assert_eq!((c[4], c[5]), (None, None));
+    }
+
+    #[test]
+    fn show_net_colors_recolours_wires_when_on() {
+        let mil = 25_400;
+        let sheet = sheet_of(vec![wire(1, pt(0, 0), pt(1000 * mil, 0)), wire(2, pt(0, 3000 * mil), pt(1000 * mil, 3000 * mil))]);
+        let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(0.0, 0.0), zoom: 0.1 };
+        let colours = |on: bool| {
+            SHOW_NET_COLORS.store(on, std::sync::atomic::Ordering::Relaxed);
+            let shapes = scene(|p| super::sheet(p, &xf, &sheet));
+            SHOW_NET_COLORS.store(false, std::sync::atomic::Ordering::Relaxed);
+            let mut v: Vec<Color32> = shapes.iter().filter_map(|s| if let Shape::Path(path) = s { if let egui::epaint::ColorMode::Solid(c) = path.stroke.color { Some(c) } else { None } } else { None }).collect();
+            v.dedup();
+            v
+        };
+        assert_eq!(colours(false), vec![rgb(WIRE)], "off: every wire is navy");
+        let on = colours(true);
+        assert_eq!(on.len(), 2, "on: two nets, two colours");
+    }
+
+    #[test]
+    fn show_hidden_fields_writes_the_parameters_a_part_does_not_draw() {
+        let part = |shown: Option<Vec<cf_model::params::ParamText>>| sch::Component {
+            designator: "R1".into(),
+            part: 1,
+            part_count: 1,
+            placement: cf_model::geom::Placement { at: pt(0, 0), rotation: 0.0, mirror: false },
+            symbol: sch::Symbol::default(),
+            lib_ref: "RES".into(),
+            description: String::new(),
+            params: ["Designator=R1", "Comment=10k", "Mfr=Acme", "Tol=1%"].iter().map(|kv| { let (n, v) = kv.split_once('=').unwrap(); cf_model::Param { name: n.into(), value: v.into() } }).collect(),
+            footprints: vec![],
+            unique_id: String::new(),
+            shown,
+        };
+        let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(0.0, 0.0), zoom: 1.0 };
+        let texts = |c: &sch::Component, on: bool| {
+            SHOW_HIDDEN_FIELDS.store(on, std::sync::atomic::Ordering::Relaxed);
+            let n = scene(|p| component(p, &xf, c, sch::component_labels(c))).iter().filter(|s| matches!(s, Shape::Text(_))).count();
+            SHOW_HIDDEN_FIELDS.store(false, std::sync::atomic::Ordering::Relaxed);
+            n
+        };
+        let c = part(None);
+        let (off, on) = (texts(&c, false), texts(&c, true));
+        assert_eq!(on, off + 2, "Mfr and Tol appear");
+        // A parameter the part already draws is not written twice.
+        let shown = vec![cf_model::params::ParamText { name: "Mfr".into(), at: pt(0, 0), size: 1_270_000, angle: 0.0, justify: Default::default(), show_name: false }];
+        let c = part(Some(shown));
+        assert_eq!(texts(&c, true), texts(&c, false) + 1, "only Tol is added");
+    }
+
+    #[test]
+    fn a_selected_diagonal_track_is_outlined_as_a_capsule_not_its_box() {
+        let mm = 1_000_000;
+        let (a, b, w) = (pt(0, 0), pt(10 * mm, 10 * mm), mm / 4);
+        let item = pcb::Item { id: cf_model::Id(7), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a, b, width: w } };
+        let board = pcb::Board { items: vec![item], ..Default::default() };
+        let rings = board_item_outline(&board, 7, 0).unwrap();
+        assert_eq!(rings.len(), 1);
+        // Every outline point hugs the segment, so none sits at the box corners.
+        assert!(rings[0].iter().all(|q| seg_dist(*q, a, b) <= (w / 2) as f64 + 2.0), "{:?}", rings[0]);
+        let bx: cf_model::geom::Rect = rings[0].iter().copied().collect();
+        assert!(bx.max.x >= 10 * mm && bx.min.x <= 0);
+        assert!(!rings[0].iter().any(|q| q.x > 9 * mm && q.y < mm), "no point near the lower right box corner");
+        // Hit tests follow the shape too: the box corner is a miss, the track a hit.
+        assert_eq!(pick_board(&board, pt(9 * mm, mm), 100_000), None);
+        assert_eq!(pick_board(&board, pt(5 * mm, 5 * mm), 100_000), Some(7));
+        // Boards with an arc: the band follows the arc.
+        let arc = cf_model::geom::Arc::from_angles(pt(0, 0), 5 * mm, 0.0, 90.0);
+        let b2 = pcb::Board { items: vec![pcb::Item { id: cf_model::Id(8), origin: None, net: None, kind: pcb::Kind::Arc { layer: pcb::Layer::Copper(0), arc, width: w } }], ..Default::default() };
+        let band = &board_item_outline(&b2, 8, 0).unwrap()[0];
+        assert!(band.iter().all(|q| ((q.distance(pt(0, 0)) - 5.0 * mm as f64).abs()) <= (w / 2) as f64 + 2.0 || q.distance(arc.start_point()) <= (w / 2 + 2) as f64 || q.distance(arc.end_point()) <= (w / 2 + 2) as f64));
+        assert_eq!(pick_board(&b2, pt(5 * mm, 5 * mm), 100_000), None, "the box corner of the arc is a miss");
+        assert_eq!(pick_board(&b2, Point::polar(pt(0, 0), 5 * mm, 45.0), 100_000), Some(8));
+    }
+
 
     #[test]
     fn the_board_cache_culls_to_the_view_and_rebuilds_on_a_new_key() {
