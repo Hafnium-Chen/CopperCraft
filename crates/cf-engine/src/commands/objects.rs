@@ -338,11 +338,11 @@ fn layer_text(l: pcb::Layer, last: u8) -> String {
     }
 }
 
-cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of materials of board `board` as a table: `columns` and `rows` (grouped by value and footprint unless `group` is false), for `variant` (default the active variant; \"\" for the base design) with its `not_fitted` parts listed apart, with `warnings` such as parts that have no MPN. outjob.run writes the same table to a file.", edits: false,
-    example: json!({"board": 0, "group": true}),
+cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of materials of board `board` as a table: `columns` and `rows` (grouped by `group_by`, default Comment, Footprint and MPN, unless `group` is false), for `variant` (default the active variant; \"\" for the base design) with its `not_fitted` parts listed apart, with `warnings` such as parts that have no MPN, and `available` (every column name you can ask for: the standard ones, then each parameter name the parts carry). `columns` picks and orders the columns; Altium's set is Designator, Comment, Description, Footprint, Quantity, Manufacturer, MPN, Supplier, Supplier PN. A part whose DNP parameter is yes, or that the variant does not fit, is left out. outjob.run and reports.export_xlsx write the same table to a file.", edits: false,
+    example: json!({"board": 0, "group": true, "group_by": ["Comment", "Footprint", "MPN"], "columns": ["Designator", "Comment", "Description", "Footprint", "Quantity", "Manufacturer", "MPN", "Supplier", "Supplier PN"]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, variant: Option<String>, #[serde(default = "yes")] group: bool, columns: Option<Vec<String>> }
+        struct A { #[serde(default)] board: usize, variant: Option<String>, #[serde(default = "yes")] group: bool, columns: Option<Vec<String>>, group_by: Option<Vec<String>> }
         let a: A = params("reports.bill_of_materials", v)?;
         // No `variant` builds the active one; "" builds the base design.
         let variant = a.variant.clone().or_else(|| s.project.active_variant().map(|v| v.name.clone())).filter(|v| !v.is_empty());
@@ -351,10 +351,19 @@ cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of
         if let Some(c) = a.columns {
             set.columns = c;
         }
+        if let Some(g) = a.group_by.filter(|g| !g.is_empty()) {
+            set.group_by = g;
+        }
         let mut warnings = vec![];
         let (columns, rows) = cf_outjob::bom_table(&s.project, b, variant.as_deref(), &set, &mut warnings);
+        let mut available: Vec<String> = ["Designator", "Comment", "Description", "Footprint", "Quantity", "Manufacturer", "MPN", "Supplier", "Supplier PN", "LCSC Part #", "Verified", "Item #"].map(String::from).to_vec();
+        for p in b.components.iter().flat_map(|c| c.params.iter()).chain(s.project.sch_components().flat_map(|(_, k)| k.params.iter())) {
+            if !available.iter().any(|x| x.eq_ignore_ascii_case(&p.name)) && !p.name.is_empty() && !p.name.starts_with('_') {
+                available.push(p.name.clone());
+            }
+        }
         let not_fitted: Vec<String> = variant.as_deref().and_then(|n| s.project.variants.iter().find(|x| x.name == n)).map(|x| x.not_fitted.iter().filter(|d| b.components.iter().any(|c| c.designator == **d)).cloned().collect()).unwrap_or_default();
-        Ok(json!({"columns": columns, "rows": rows, "warnings": warnings, "variant": variant, "not_fitted": not_fitted}))
+        Ok(json!({"columns": columns, "rows": rows, "warnings": warnings, "variant": variant, "not_fitted": not_fitted, "available": available}))
     });
 
 cmd!(REPORTS_PICK_PLACE, "reports.pick_place", "Pick and Place", "The pick-and-place (centroid) table of board `board`: each fitted component's designator, value, package, centre X and Y in `units` (mm or mil), rotation and side, as `columns` and `rows`, for `variant` (default the active variant).", edits: false,

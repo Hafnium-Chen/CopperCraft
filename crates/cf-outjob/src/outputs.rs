@@ -1,6 +1,6 @@
 //! The generators behind each output kind.
 
-use crate::{BomFormat, BomSettings, Error, NetlistSettings, PnpSettings, Result, Units};
+use crate::{BomFormat, BomSettings, NetlistSettings, PnpSettings, Result, Units};
 use cf_geom::{to_mil, to_mm};
 use cf_model::pcb::Board;
 use cf_model::{Param, Project, param};
@@ -66,6 +66,10 @@ fn lines(project: &Project, board: &Board, variant: Option<&str>, warnings: &mut
                 }
             }
         }
+        // A DNP (do not populate) parameter set to yes, true or 1 leaves the part out of the build files.
+        if ["DNP", "Do Not Populate"].iter().any(|n| param(&params, n).is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "yes" | "true" | "1" | "dnp"))) {
+            continue;
+        }
         out.push(Line { designator: c.designator.clone(), params, footprint: c.footprint.name.clone(), description });
     }
     out.sort_by_key(|l| designator_key(&l.designator));
@@ -87,19 +91,31 @@ fn cell(l: &[&Line], column: &str) -> String {
         "footprint" | "package" => first.footprint.clone(),
         "mpn" | "mfg part #" | "manufacturer part number" | "part number" => p("MPN"),
         "quantity" | "qty" => l.len().to_string(),
-        "description" => first.description.clone(),
+        "description" => if first.description.is_empty() { p("Description") } else { first.description.clone() },
+        "manufacturer" => p("Manufacturer"),
+        // The supplier and its part number; an LCSC number stands in when none is named.
+        "supplier" | "supplier 1" => if p("Supplier").is_empty() && !(p("LCSC").is_empty() && p("LCSC Part #").is_empty()) { "LCSC".to_string() } else { p("Supplier") },
+        "supplier pn" | "supplier part number" | "supplier part number 1" | "supplier part #" => {
+            let own = p("Supplier PN");
+            if !own.is_empty() { own } else if !p("LCSC").is_empty() { p("LCSC") } else { p("LCSC Part #") }
+        }
         // The LCSC distributor part number, read from an `LCSC` (or `LCSC Part #`) parameter.
         "lcsc part #" | "lcsc part" | "lcsc" => if p("LCSC").is_empty() { p("LCSC Part #") } else { p("LCSC") },
         _ => p(column),
     }
 }
 
-pub(crate) fn bom(project: &Project, board: &Board, variant: Option<&str>, s: &BomSettings, warnings: &mut Vec<String>) -> Result<String> {
-    if s.format == BomFormat::Xlsx {
-        return Err(Error::Soon("bom (xlsx)".into()));
-    }
+pub(crate) fn bom(project: &Project, board: &Board, variant: Option<&str>, s: &BomSettings, warnings: &mut Vec<String>) -> Result<Vec<u8>> {
     let (columns, rows) = bom_table(project, board, variant, s, warnings);
-    Ok(std::iter::once(columns).chain(rows).map(|r| csv_line(&r)).collect())
+    if s.format == BomFormat::Xlsx {
+        return crate::xlsx::workbook("Bill of Materials", &columns, &rows, &["Quantity", "Qty", "Item #", "Item"]);
+    }
+    Ok(std::iter::once(columns).chain(rows).map(|r| csv_line(&r)).collect::<String>().into_bytes())
+}
+
+/// The BOM as an .xlsx workbook (the table `bom_table` builds).
+pub fn bom_xlsx(project: &Project, board: &Board, variant: Option<&str>, s: &BomSettings, warnings: &mut Vec<String>) -> Result<Vec<u8>> {
+    bom(project, board, variant, &BomSettings { format: BomFormat::Xlsx, ..s.clone() }, warnings)
 }
 
 /// The bill of materials as a table: the settings' columns, then one row per line (grouped by value
@@ -108,9 +124,10 @@ pub fn bom_table(project: &Project, board: &Board, variant: Option<&str>, s: &Bo
     let all = lines(project, board, variant, warnings);
     let mut groups: Vec<Vec<&Line>> = vec![];
     if s.group {
-        let mut index: BTreeMap<(String, String), usize> = BTreeMap::new();
+        let by = if s.group_by.is_empty() { BomSettings::default_group_by() } else { s.group_by.clone() };
+        let mut index: BTreeMap<Vec<String>, usize> = BTreeMap::new();
         for l in &all {
-            let key = (param(&l.params, "Value").unwrap_or("").to_string(), l.footprint.clone());
+            let key: Vec<String> = by.iter().map(|c| cell(&[l], split_column(c).1)).collect();
             let i = *index.entry(key).or_insert_with(|| {
                 groups.push(vec![]);
                 groups.len() - 1

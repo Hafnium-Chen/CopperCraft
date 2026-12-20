@@ -401,6 +401,11 @@ impl Shell {
             return;
         };
         let mut export = false;
+        let mut export_xlsx = false;
+        if self.pn.bom_cols.is_empty() {
+            self.pn.bom_cols = ["Designator", "Comment", "Description", "Footprint", "Quantity", "Manufacturer", "MPN", "Supplier", "Supplier PN"].map(String::from).to_vec();
+            self.pn.bom_group_by = ["Comment", "Footprint", "MPN"].map(String::from).to_vec();
+        }
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.pn.bom_pnp, false, "Bill of Materials");
             ui.selectable_value(&mut self.pn.bom_pnp, true, "Pick and Place");
@@ -411,6 +416,9 @@ impl Shell {
                 }
             }
             export = ui.button("Export CSV...").on_hover_text("Write this table to a CSV file (reports.export_csv)").clicked();
+            if !self.pn.bom_pnp {
+                export_xlsx = ui.button("Export Excel...").on_hover_text("Write this table to an .xlsx workbook (reports.export_xlsx)").clicked();
+            }
         });
         let variant = self.session.project.active_variant().map_or("[No Variations]: every part fitted".to_string(), |v| format!("Variant {}", v.name));
         ui.weak(format!("{}, {variant}", self.session.project.boards[board].name));
@@ -418,7 +426,7 @@ impl Shell {
         let r = if self.pn.bom_pnp {
             self.session.run("reports.pick_place", json!({"board": board, "units": if self.units_mm { "mm" } else { "mil" }}))
         } else {
-            self.session.run("reports.bill_of_materials", json!({"board": board, "group": !self.pn.bom_flat}))
+            self.session.run("reports.bill_of_materials", json!({"board": board, "group": !self.pn.bom_flat, "columns": self.pn.bom_cols, "group_by": self.pn.bom_group_by}))
         };
         let v = match r {
             Ok(v) => v,
@@ -435,8 +443,55 @@ impl Shell {
         if !dnp.is_empty() {
             ui.colored_label(solidcraft_theme::Tokens::get().error, format!("Not fitted (DNP) in this variant: {}", dnp.join(", ")));
         }
+        if !self.pn.bom_pnp {
+            let available: Vec<String> = v["available"].as_array().into_iter().flatten().map(text).collect();
+            egui::CollapsingHeader::new("Columns and grouping").id_salt("bom_cols").show(ui, |ui| {
+                ui.weak("Tick a column to show it, use the arrows to reorder; Group By picks what makes two parts one line");
+                let mut swap: Option<(usize, usize)> = None;
+                let n = self.pn.bom_cols.len();
+                for i in 0..n {
+                    ui.horizontal(|ui| {
+                        ui.label(&self.pn.bom_cols[i]);
+                        if ui.add_enabled(i > 0, egui::Button::new("\u{25B2}").small()).on_hover_text("Move left").clicked() {
+                            swap = Some((i, i - 1));
+                        }
+                        if ui.add_enabled(i + 1 < n, egui::Button::new("\u{25BC}").small()).on_hover_text("Move right").clicked() {
+                            swap = Some((i, i + 1));
+                        }
+                        let name = self.pn.bom_cols[i].clone();
+                        let mut by = self.pn.bom_group_by.contains(&name);
+                        if ui.checkbox(&mut by, "Group By").changed() {
+                            if by { self.pn.bom_group_by.push(name.clone()) } else { self.pn.bom_group_by.retain(|g| g != &name) }
+                        }
+                        if ui.small_button("Hide").clicked() {
+                            self.pn.bom_cols.retain(|c| c != &name);
+                        }
+                    });
+                }
+                if let Some((a, b)) = swap {
+                    self.pn.bom_cols.swap(a, b);
+                }
+                let hidden: Vec<String> = available.into_iter().filter(|a| !self.pn.bom_cols.contains(a)).collect();
+                if !hidden.is_empty() {
+                    ui.separator();
+                    ui.weak("Hidden columns and parameters");
+                    ui.horizontal_wrapped(|ui| {
+                        for h in hidden {
+                            if ui.small_button(format!("+ {h}")).clicked() {
+                                self.pn.bom_cols.push(h);
+                            }
+                        }
+                    });
+                }
+            });
+        }
+        if export_xlsx
+            && let Some(path) = rfd::FileDialog::new().add_filter("Excel", &["xlsx"]).set_file_name(format!("{}-BOM.xlsx", self.session.project.name)).save_file()
+        {
+            self.engine("reports.export_xlsx", json!({"path": path, "board": board, "group": !self.pn.bom_flat, "columns": self.pn.bom_cols, "group_by": self.pn.bom_group_by}));
+        }
         if export {
-            let (report, extra) = if self.pn.bom_pnp { ("pick_place", json!({"board": board, "units": if self.units_mm { "mm" } else { "mil" }})) } else { ("bill_of_materials", json!({"board": board, "group": !self.pn.bom_flat})) };
+            let (report, extra) = if self.pn.bom_pnp { ("pick_place", json!({"board": board, "units": if self.units_mm { "mm" } else { "mil" }})) } else { ("bill_of_materials", json!({"board": board, "group": !self.pn.bom_flat, "columns": self.pn.bom_cols, "group_by": self.pn.bom_group_by})) };
             let name = format!("{}-{}.csv", self.session.project.name, if self.pn.bom_pnp { "Pick-Place" } else { "BOM" });
             self.export_csv(report, &name, extra);
         }
@@ -450,7 +505,7 @@ impl Shell {
                 ui.end_row();
                 for r in &rows {
                     for (i, c) in r.iter().enumerate() {
-                        if i == 0 {
+                        if columns.get(i).is_some_and(|h| h == "Designator") {
                             if ui.selectable_label(false, c).on_hover_text("Select on the board").clicked() {
                                 pick = Some(c.split(',').map(|d| d.trim().to_string()).collect());
                             }

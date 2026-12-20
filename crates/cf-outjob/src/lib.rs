@@ -10,13 +10,19 @@ pub mod ipc2581;
 mod outputs;
 pub mod pdfs;
 mod run;
+mod xlsx;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod preview_tests;
 
 pub use altium::import_altium;
-pub use outputs::{bom_table, pnp_table};
+pub use outputs::{bom_table, bom_xlsx, pnp_table};
+
+/// A one-sheet Excel workbook of a table (header row in bold, Quantity and Item # as numbers).
+pub fn xlsx_workbook(sheet: &str, header: &[String], rows: &[Vec<String>]) -> Result<Vec<u8>> {
+    xlsx::workbook(sheet, header, rows, &["Quantity", "Qty", "Item #", "Item"])
+}
 pub use run::{OutputReport, Report, run, today};
 
 use serde::{Deserialize, Serialize};
@@ -145,8 +151,12 @@ pub struct BomSettings {
     /// no), Description, Item # (the line number), LCSC Part # (from an `LCSC` parameter), or any component parameter
     /// name. `Header=Source` writes the header `Header` filled from `Source` (`LCSC Part #=LCSC`).
     pub columns: Vec<String>,
-    /// One line per distinct value and footprint, with the designators joined.
+    /// One line per distinct `group_by` combination, with the designators joined.
     pub group: bool,
+    /// What makes two parts one BOM line when `group` is on: column names, as in Altium's Grouped
+    /// Columns. Default Comment, Footprint, MPN.
+    #[serde(skip_serializing_if = "is_default_group_by")]
+    pub group_by: Vec<String>,
     pub format: BomFormat,
     /// File name template; empty means `{project}-BOM.csv`.
     pub file: String,
@@ -157,9 +167,25 @@ impl Default for BomSettings {
         BomSettings {
             columns: ["Designator", "Value", "Footprint", "Quantity", "MPN", "Manufacturer", "Verified"].iter().map(|s| s.to_string()).collect(),
             group: true,
+            group_by: BomSettings::default_group_by(),
             format: BomFormat::Csv,
             file: String::new(),
         }
+    }
+}
+
+fn is_default_group_by(g: &[String]) -> bool {
+    g == BomSettings::default_group_by()
+}
+
+impl BomSettings {
+    pub fn default_group_by() -> Vec<String> {
+        ["Comment", "Footprint", "MPN"].map(String::from).to_vec()
+    }
+
+    /// The columns Altium's Bill of Materials starts with.
+    pub fn altium_columns() -> Vec<String> {
+        ["Designator", "Comment", "Description", "Footprint", "Quantity", "Manufacturer", "MPN", "Supplier", "Supplier PN"].map(String::from).to_vec()
     }
 }
 

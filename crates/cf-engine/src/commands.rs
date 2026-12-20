@@ -86,6 +86,7 @@ pub mod supplier;
 pub mod library;
 mod net;
 mod objects;
+mod bom;
 mod netreports;
 mod variants;
 mod paste;
@@ -158,6 +159,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(net::all());
     v.extend(objects::all());
     v.extend(paste::all());
+    v.extend(bom::all());
     v.extend(netreports::all());
     v.extend(variants::all());
     v.extend(part::all());

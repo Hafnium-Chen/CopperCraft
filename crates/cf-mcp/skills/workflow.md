@@ -91,7 +91,12 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    `project.variant.set_param {"variant": "Lite", "designator": "R1", "name": "Value", "value": "4k7"}` (an empty value
    removes the change), or `project.variant.alternate {"designator": "U2", "part": "<library id>"}` fits another library
    part with the same footprint (its value and MPN go to that variant's BOM). `reports.export_csv {"report": "bill_of_materials", "path": "bom.csv"}` writes a table to
-   CSV (also `pick_place` and `component_cross_reference`). `reports.component_cross_reference {}` lists every part
+   CSV (also `pick_place` and `component_cross_reference`). Altium-style BOM: `reports.bill_of_materials` takes
+   `group_by` (column names, default Comment, Footprint, MPN) and returns `available` (every column and parameter name
+   you can ask for); the columns Manufacturer, MPN, Supplier and Supplier PN read same-named parameters (Supplier falls
+   back to LCSC when an LCSC parameter exists). A part with a `DNP` parameter of yes/true/1 is left off. `reports.export_xlsx
+   {"path": "bom.xlsx"}` writes the same table as an Excel file (same params as the BOM); an output job BOM with
+   `"format": "xlsx"` does too. `reports.component_cross_reference {}` lists every part
    with its sheet, footprint, whether it is on the board and whether it is fitted; `reports.report_project_hierarchy {}`
    returns the sheet tree; `reports.measure_distance {"a": [0, 0], "b": ["10mm", "5mm"]}` gives mm and mil.
    `reports.board_information`, `reports.routing_status` (percent routed, nets still to route), `reports.net_status_list`
