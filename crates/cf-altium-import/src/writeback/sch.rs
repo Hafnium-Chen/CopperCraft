@@ -2,16 +2,19 @@
 //! reference, every item is matched with its twin by record index, and only the fields that
 //! differ are written into the original `/FileHeader` records.
 //!
-//! Written back: moved components (with every record they own), designator and parameter
-//! values, wires and buses (vertices), junctions, no-ERC marks, bus entries, net labels, power
-//! ports, ports, free texts (position, text, orientation) and moved text frames.
+//! Written back: parts moved, turned or mirrored (with every record they own), designator and
+//! parameter values, wires and buses (vertices), junctions, no-ERC marks, bus entries, net labels,
+//! power ports, ports, free texts (position, text, orientation), moved text frames and sheet
+//! symbols (position, size, name, file and their entries). New objects are copies of one of their
+//! kind already on the sheet (a new part copies a part with the same symbol) with fresh unique
+//! ids; deleted objects go with everything they own, and OWNERINDEX is renumbered.
 
-use super::Report;
+use super::{Report, fmt_float, letters};
 use cf_altium::sch::{Record, RecordType as T, SchDoc};
 use cf_model::geom::Point;
-use cf_model::sch::{Component, Item, Kind, Sheet};
+use cf_model::sch::{Component, Item, Kind, PortIo, PowerStyle, SheetSymbol, Side, Sheet};
 use cf_model::{Origin, Project};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Nanometres to Altium's 1/100000 mil, rounded.
 pub(crate) fn e5(nm: i64) -> i64 {
@@ -50,11 +53,32 @@ fn move_at(r: &mut Record, d: Point) {
     move_pair(r, "LOCATION.X", "LOCATION.Y", d);
 }
 
+fn set_at(r: &mut Record, p: Point) {
+    set_coord(r, "LOCATION.X", e5(p.x));
+    set_coord(r, "LOCATION.Y", e5(p.y));
+}
+
 /// Kinds that always have a location and a corner, even when Altium left a zero one out.
 fn has_at(k: Option<T>) -> bool {
     matches!(
         k,
-        Some(T::Pin | T::Label | T::Designator | T::Line | T::Rectangle | T::RoundRect | T::Arc | T::EllipticalArc | T::Ellipse | T::Piechart | T::Image | T::TextFrame | T::Note)
+        Some(
+            T::Component
+                | T::Pin
+                | T::Label
+                | T::Designator
+                | T::Line
+                | T::Rectangle
+                | T::RoundRect
+                | T::Arc
+                | T::EllipticalArc
+                | T::Ellipse
+                | T::Piechart
+                | T::Image
+                | T::TextFrame
+                | T::Note
+                | T::SheetSymbol
+        )
     )
 }
 
@@ -62,7 +86,7 @@ fn has_corner(k: Option<T>) -> bool {
     matches!(k, Some(T::Line | T::Rectangle | T::RoundRect | T::Image | T::TextFrame | T::Note))
 }
 
-/// Move every point of a record (a component or one of its children) by `d`.
+/// Move every point of a record (a sheet symbol or one of its children) by `d`.
 fn move_all(r: &mut Record, d: Point) {
     let k = r.kind();
     for (x, y, always) in [("LOCATION.X", "LOCATION.Y", has_at(k)), ("CORNER.X", "CORNER.Y", has_corner(k))] {
@@ -75,6 +99,11 @@ fn move_all(r: &mut Record, d: Point) {
     }
 }
 
+fn norm(a: f64) -> f64 {
+    let a = a.rem_euclid(360.0);
+    if (a - 360.0).abs() < 1e-9 { 0.0 } else { a }
+}
+
 /// An angle as Altium's ORIENTATION (quarter turns).
 fn quarter(a: f64) -> Result<i64, &'static str> {
     let q = a.rem_euclid(360.0) / 90.0;
@@ -84,23 +113,45 @@ fn quarter(a: f64) -> Result<i64, &'static str> {
     Ok(q.round() as i64 % 4)
 }
 
+/// Set a whole-number field, leaving it out when zero as Altium does.
+fn set_int(r: &mut Record, key: &str, v: i64) {
+    if r.get_i64(key).unwrap_or(0) != v {
+        if v == 0 { r.remove(key) } else { r.set(key, v.to_string()) }
+    }
+}
+
 fn set_orientation(r: &mut Record, was: f64, now: f64) -> Result<(), &'static str> {
-    let (a, b) = (quarter(was)?, quarter(now)?);
-    if a != b {
-        if b == 0 { r.remove("ORIENTATION") } else { r.set("ORIENTATION", b.to_string()) }
+    if quarter(was)? != quarter(now)? {
+        set_int(r, "ORIENTATION", quarter(now)?);
     }
     Ok(())
 }
 
-/// Text Altium can store as it is: printable ASCII without the record separator.
-fn set_text(r: &mut Record, key: &str, was: &str, now: &str) -> Result<(), &'static str> {
-    if was != now {
-        if !now.bytes().all(|b| (b' '..=b'~').contains(&b) && b != b'|') {
-            return Err("texts with characters other than plain ASCII");
-        }
-        r.set(key, now.as_bytes().to_vec());
+fn set_angle(r: &mut Record, key: &str, v: f64) {
+    let old = r.get_str(key);
+    if (old.as_deref().and_then(|s| s.trim().parse::<f64>().ok()).unwrap_or(0.0) - v).abs() < 1e-9 {
+        return;
     }
+    if v == 0.0 { r.remove(key) } else { r.set(key, fmt_float(v, old.as_deref().unwrap_or(""))) }
+}
+
+fn set_flag(r: &mut Record, key: &str, on: bool) {
+    if r.get_bool(key).unwrap_or(false) != on {
+        if on { r.set(key, "T") } else { r.remove(key) }
+    }
+}
+
+/// Text Altium can store as it is: printable ASCII without the record separator.
+fn put_text(r: &mut Record, key: &str, now: &str) -> Result<(), &'static str> {
+    if !now.bytes().all(|b| (b' '..=b'~').contains(&b) && b != b'|') {
+        return Err("texts with characters other than plain ASCII");
+    }
+    r.set(key, now.as_bytes().to_vec());
     Ok(())
+}
+
+fn set_text(r: &mut Record, key: &str, was: &str, now: &str) -> Result<(), &'static str> {
+    if was != now { put_text(r, key, now) } else { Ok(()) }
 }
 
 fn set_vertices(r: &mut Record, a: &[Point], b: &[Point]) {
@@ -126,65 +177,251 @@ fn set_vertices(r: &mut Record, a: &[Point], b: &[Point]) {
     }
 }
 
-/// The records owned by `i`, at any depth.
+/// The records owned by `i`, at any depth, in file order.
 fn descendants(kids: &[Vec<usize>], i: usize) -> Vec<usize> {
     let mut out = vec![];
     let mut todo = vec![i];
     while let Some(k) = todo.pop() {
-        for &c in &kids[k] {
+        for &c in kids.get(k).map(Vec::as_slice).unwrap_or(&[]) {
             if !out.contains(&c) && c != i {
                 out.push(c);
                 todo.push(c);
             }
         }
     }
+    out.sort_unstable();
     out
 }
 
-fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: &Component) -> Result<(), &'static str> {
-    if a.placement.rotation != b.placement.rotation || a.placement.mirror != b.placement.mirror {
-        return Err("component rotations and mirrors");
+/// A part's placement in 1/100000 mil: mirror left to right, then quarter turns, then move.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Frame5 {
+    at: (i64, i64),
+    q: i64,
+    mirror: bool,
+}
+
+fn turn((x, y): (i64, i64), q: i64) -> (i64, i64) {
+    match q.rem_euclid(4) {
+        0 => (x, y),
+        1 => (-y, x),
+        2 => (-x, -y),
+        _ => (y, -x),
     }
-    if a.params.len() != b.params.len() || a.params.iter().zip(&b.params).any(|(p, q)| p.name != q.name) {
-        return Err("added, removed or renamed component parameters");
+}
+
+impl Frame5 {
+    fn of(r: &Record, rotation: f64, mirror: bool) -> Result<Frame5, &'static str> {
+        Ok(Frame5 { at: (r.coord("LOCATION.X").unwrap_or(0), r.coord("LOCATION.Y").unwrap_or(0)), q: quarter(rotation)?, mirror })
     }
-    let mut same = a.clone();
-    same.placement.at = b.placement.at;
-    same.designator.clone_from(&b.designator);
-    same.params.clone_from(&b.params);
-    if &same != b {
-        return Err("component symbols, footprints and other properties");
+    fn moved(&self, d: Point, rotation: f64, mirror: bool) -> Result<Frame5, &'static str> {
+        Ok(Frame5 { at: (self.at.0 + e5(d.x), self.at.1 + e5(d.y)), q: quarter(rotation)?, mirror })
     }
-    let d = b.placement.at - a.placement.at;
-    let mut owned = descendants(kids, i);
-    if d != Point::ZERO {
-        if owned.iter().any(|&k| !doc.objects()[k].is_text()) {
-            return Err("moves of components with binary records");
+    fn unapply(&self, p: (i64, i64)) -> (i64, i64) {
+        let (x, y) = turn((p.0 - self.at.0, p.1 - self.at.1), -self.q);
+        if self.mirror { (-x, y) } else { (x, y) }
+    }
+    fn apply(&self, p: (i64, i64)) -> (i64, i64) {
+        let (x, y) = turn(if self.mirror { (-p.0, p.1) } else { p }, self.q);
+        (x + self.at.0, y + self.at.1)
+    }
+    /// A sheet angle in the part's own frame, as the import reads it.
+    fn to_frame(&self, a: f64) -> f64 {
+        let d = a - self.q as f64 * 90.0;
+        if self.mirror { 180.0 - d } else { d }
+    }
+    fn to_sheet(&self, f: f64) -> f64 {
+        (if self.mirror { 180.0 - f } else { f }) + self.q as f64 * 90.0
+    }
+    fn swaps(&self) -> bool {
+        self.q % 2 != 0
+    }
+}
+
+fn swap_coords(r: &mut Record, a: &str, b: &str, b_defaults_to_a: bool) {
+    let x = r.coord(a).unwrap_or(0);
+    let y = r.coord(b).unwrap_or(if b_defaults_to_a { x } else { 0 });
+    if x != y {
+        set_coord(r, a, y);
+        set_coord(r, b, x);
+    }
+}
+
+/// Re-place one record of a part (stored in sheet space) from part frame `o` to `n`.
+fn place(r: &mut Record, o: &Frame5, n: &Frame5) {
+    let k = r.kind();
+    let map = |r: &mut Record, x: &str, y: &str| {
+        let p = (r.coord(x).unwrap_or(0), r.coord(y).unwrap_or(0));
+        let q = n.apply(o.unapply(p));
+        if q.0 != p.0 {
+            set_coord(r, x, q.0);
         }
+        if q.1 != p.1 {
+            set_coord(r, y, q.1);
+        }
+    };
+    for (x, y, always) in [("LOCATION.X", "LOCATION.Y", has_at(k)), ("CORNER.X", "CORNER.Y", has_corner(k))] {
+        if always || r.coord(x).is_some() || r.coord(y).is_some() {
+            map(r, x, y);
+        }
+    }
+    for i in 1..=r.get_i64("LOCATIONCOUNT").unwrap_or(0) {
+        map(r, &format!("X{i}"), &format!("Y{i}"));
+    }
+    if (o.q, o.mirror) == (n.q, n.mirror) {
+        return;
+    }
+    let t = |a: f64| n.to_sheet(o.to_frame(a));
+    let tq = |q: i64| (t(q as f64 * 90.0) / 90.0).round().rem_euclid(4.0) as i64;
+    match k {
+        Some(T::Pin) => {
+            let c = r.get_i64("PINCONGLOMERATE").unwrap_or(0);
+            set_int(r, "PINCONGLOMERATE", (c & !3) | tq(c & 3));
+        }
+        Some(T::Designator | T::Parameter) => {
+            let q = r.get_i64("ORIENTATION").unwrap_or(0);
+            set_int(r, "ORIENTATION", tq(q));
+        }
+        // Graphic text turns with the part but is never mirrored.
+        Some(T::Label) => {
+            let q = r.get_i64("ORIENTATION").unwrap_or(0);
+            set_int(r, "ORIENTATION", (q - o.q + n.q).rem_euclid(4));
+        }
+        Some(T::Arc | T::EllipticalArc | T::Piechart) => {
+            let (s, e) = (r.get_f64("STARTANGLE").unwrap_or(0.0), r.get_f64("ENDANGLE").unwrap_or(0.0));
+            let span = e - s;
+            // Mirrored, the arc runs the other way: its end becomes its start.
+            let ns = norm(t(if o.mirror != n.mirror { e } else { s }));
+            let ne = if span != 0.0 && span.rem_euclid(360.0) == 0.0 { ns + 360.0 } else { norm(ns + span) };
+            set_angle(r, "STARTANGLE", ns);
+            set_angle(r, "ENDANGLE", ne);
+            if k == Some(T::EllipticalArc) && o.swaps() != n.swaps() {
+                swap_coords(r, "RADIUS", "SECONDARYRADIUS", true);
+            }
+        }
+        Some(T::RoundRect) if o.swaps() != n.swaps() => swap_coords(r, "CORNERXRADIUS", "CORNERYRADIUS", false),
+        Some(T::Ellipse) if o.swaps() != n.swaps() => swap_coords(r, "RADIUS", "SECONDARYRADIUS", true),
+        _ => {}
+    }
+}
+
+/// Re-place part `i` and every record it owns; false when it has binary records.
+fn place_part(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, o: &Frame5, n: &Frame5) -> Result<(), &'static str> {
+    if o == n {
+        return Ok(());
+    }
+    let mut owned = descendants(kids, i);
+    if owned.iter().any(|&k| !doc.objects()[k].is_text()) {
+        return Err("parts with binary records");
+    }
+    owned.push(i);
+    for k in owned {
+        place(&mut doc.objects_mut()[k], o, n);
+    }
+    let r = &mut doc.objects_mut()[i];
+    set_int(r, "ORIENTATION", n.q);
+    set_flag(r, "ISMIRRORED", n.mirror);
+    Ok(())
+}
+
+/// `b` is `a` with only its placement, designator, parameter values and unique id changed.
+fn same_part(a: &Component, b: &Component) -> bool {
+    let mut same = a.clone();
+    same.placement = b.placement;
+    same.designator.clone_from(&b.designator);
+    same.unique_id.clone_from(&b.unique_id);
+    a.params.len() == b.params.len() && a.params.iter().zip(&b.params).all(|(p, q)| p.name == q.name) && {
+        same.params.clone_from(&b.params);
+        &same == b
+    }
+}
+
+/// Write designator and parameter values of part `i` that differ from `a`'s.
+fn part_texts(doc: &mut SchDoc, i: usize, a: &Component, b: &Component) -> Result<(), &'static str> {
+    if a.designator != b.designator {
+        let Some(k) = doc.designator_record(i) else { return Err("designators of parts without a designator record") };
+        put_text(&mut doc.objects_mut()[k], "TEXT", &b.designator)?;
+    }
+    for (p, q) in a.params.iter().zip(&b.params).filter(|(p, q)| p.value != q.value) {
+        let k = doc
+            .children(i)
+            .find(|&k| doc.objects()[k].kind() == Some(T::Parameter) && doc.objects()[k].get_str("NAME").is_some_and(|n| n.eq_ignore_ascii_case(&p.name)))
+            .ok_or("parameters the part does not store")?;
+        put_text(&mut doc.objects_mut()[k], "TEXT", &q.value)?;
+    }
+    Ok(())
+}
+
+fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: &Component) -> Result<(), &'static str> {
+    if !same_part(a, b) {
+        return Err("part symbols, footprints and parameter lists");
+    }
+    let o = Frame5::of(&doc.objects()[i], a.placement.rotation, a.placement.mirror)?;
+    let n = o.moved(b.placement.at - a.placement.at, b.placement.rotation, b.placement.mirror)?;
+    place_part(doc, kids, i, &o, &n)?;
+    part_texts(doc, i, a, b)
+}
+
+const IO: [PortIo; 4] = [PortIo::Unspecified, PortIo::Output, PortIo::Input, PortIo::Bidirectional];
+const SIDES: [Side; 4] = [Side::Left, Side::Right, Side::Top, Side::Bottom];
+const STYLES: [PowerStyle; 7] = [PowerStyle::Circle, PowerStyle::Arrow, PowerStyle::Bar, PowerStyle::Wave, PowerStyle::PowerGround, PowerStyle::SignalGround, PowerStyle::Earth];
+
+fn index_of<X: PartialEq>(all: &[X], x: &X) -> i64 {
+    all.iter().position(|y| y == x).unwrap_or(0) as i64
+}
+
+fn sheet_symbol(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &SheetSymbol, b: &SheetSymbol) -> Result<(), &'static str> {
+    if a.entries.len() != b.entries.len() {
+        return Err("added or removed sheet entries");
+    }
+    let mut owned = descendants(kids, i);
+    if owned.iter().any(|&k| !doc.objects()[k].is_text()) {
+        return Err("sheet symbols with binary records");
+    }
+    let d = b.at - a.at;
+    if d != Point::ZERO {
         owned.push(i);
-        for k in owned {
+        for &k in &owned {
             move_all(&mut doc.objects_mut()[k], d);
         }
     }
-    if a.designator != b.designator {
-        let Some(k) = doc.designator_record(i) else { return Err("designators of parts without a designator record") };
-        set_text(&mut doc.objects_mut()[k], "TEXT", &a.designator, &b.designator)?;
+    let r = &mut doc.objects_mut()[i];
+    for (key, was, now) in [("XSIZE", a.size.x, b.size.x), ("YSIZE", a.size.y, b.size.y)] {
+        shift(r, key, e5(now) - e5(was));
     }
-    for (p, q) in a.params.iter().zip(&b.params).filter(|(p, q)| p.value != q.value) {
-        let k = kids[i]
-            .iter()
-            .copied()
-            .find(|&k| doc.objects()[k].kind() == Some(T::Parameter) && doc.objects()[k].get_str("NAME").is_some_and(|n| n.eq_ignore_ascii_case(&p.name)))
-            .ok_or("parameters the part does not store")?;
-        set_text(&mut doc.objects_mut()[k], "TEXT", &p.value, &q.value)?;
+    let child = |doc: &SchDoc, t: T| kids[i].iter().copied().find(|&k| doc.objects()[k].kind() == Some(t));
+    for (t, was, now) in [(T::SheetName, &a.name, &b.name), (T::FileName, &a.file, &b.file)] {
+        if was != now {
+            let k = child(doc, t).ok_or("sheet symbols without a name or file record")?;
+            put_text(&mut doc.objects_mut()[k], "TEXT", now)?;
+        }
+    }
+    let entries: Vec<usize> = kids[i].iter().copied().filter(|&k| doc.objects()[k].kind() == Some(T::SheetEntry)).collect();
+    for ((&k, p), q) in entries.iter().zip(&a.entries).zip(&b.entries) {
+        let r = &mut doc.objects_mut()[k];
+        set_text(r, "NAME", &p.name, &q.name)?;
+        if p.io != q.io {
+            set_int(r, "IOTYPE", index_of(&IO, &q.io));
+        }
+        if p.side != q.side {
+            set_int(r, "SIDE", index_of(&SIDES, &q.side));
+        }
+        if p.offset != q.offset {
+            // 100 mil steps and millionths of a step.
+            const STEP: i64 = 2_540_000;
+            set_int(r, "DISTANCEFROMTOP", q.offset.div_euclid(STEP));
+            set_int(r, "DISTANCEFROMTOP_FRAC1", (q.offset.rem_euclid(STEP) * 100 + 127) / 254);
+        }
     }
     Ok(())
 }
 
 /// Write one item's changes into record `i`; the error names what could not be written.
 fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: &Kind) -> Result<(), &'static str> {
-    if let (Kind::Component(a), Kind::Component(b)) = (was, now) {
-        return component(doc, kids, i, a, b);
+    match (was, now) {
+        (Kind::Component(a), Kind::Component(b)) => return component(doc, kids, i, a, b),
+        (Kind::SheetSymbol(a), Kind::SheetSymbol(b)) => return sheet_symbol(doc, kids, i, a, b),
+        _ => {}
     }
     let r = &mut doc.objects_mut()[i];
     if !r.is_text() {
@@ -211,22 +448,28 @@ fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: 
             set_orientation(r, a.angle, b.angle)?;
         }
         (Kind::PowerPort(a), Kind::PowerPort(b)) => {
-            if a.style != b.style || a.label != b.label {
-                return Err("power port styles and label offsets");
+            if a.label != b.label {
+                return Err("power port label offsets");
             }
             move_at(r, b.at - a.at);
             set_text(r, "TEXT", &a.net, &b.net)?;
             set_orientation(r, a.angle, b.angle)?;
+            if a.style != b.style {
+                set_int(r, "STYLE", index_of(&STYLES, &b.style));
+            }
             if a.show_net != b.show_net {
                 r.set("SHOWNETNAME", if b.show_net { "T" } else { "F" });
             }
         }
         (Kind::Port(a), Kind::Port(b)) => {
-            if (a.io, a.width, a.height, a.vertical) != (b.io, b.width, b.height, b.vertical) {
-                return Err("port sizes, styles and directions");
+            if (a.width, a.height, a.vertical) != (b.width, b.height, b.vertical) {
+                return Err("port sizes and styles");
             }
             move_at(r, b.at - a.at);
             set_text(r, "NAME", &a.name, &b.name)?;
+            if a.io != b.io {
+                set_int(r, "IOTYPE", index_of(&IO, &b.io));
+            }
         }
         (Kind::Text(a), Kind::Text(b)) if r.kind() == Some(T::Label) => {
             if (a.size, a.justify) != (b.size, b.justify) {
@@ -244,10 +487,168 @@ fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: 
         }
         (Kind::Text(_), Kind::Text(_)) => return Err("text frame edits other than moves"),
         (Kind::Shape(_), Kind::Shape(_)) => return Err("sheet graphics"),
-        (Kind::SheetSymbol(_), Kind::SheetSymbol(_)) => return Err("sheet symbols"),
         _ => return Err("objects that changed kind"),
     }
     Ok(())
+}
+
+/// Every unique id in the file.
+fn unique_ids(doc: &SchDoc) -> BTreeSet<String> {
+    doc.header.records.iter().chain(doc.additional.iter().flat_map(|a| &a.records)).filter_map(|r| r.get_str("UNIQUEID")).collect()
+}
+
+/// A copy of a record as a new object: its own unique id, and no index in the sheet (Altium
+/// numbers it on load).
+fn fresh(r: &mut Record, ids: &mut BTreeSet<String>, seed: &str) {
+    r.remove("INDEXINSHEET");
+    if r.get("UNIQUEID").is_some() {
+        let id = (0..).map(|k| letters(seed, k)).find(|id| !ids.contains(id)).unwrap_or_default();
+        ids.insert(id.clone());
+        r.set("UNIQUEID", id);
+    }
+}
+
+/// Drop every point field of a record, before writing the new object's own.
+fn clear_points(r: &mut Record) {
+    let keys: Vec<String> = r
+        .fields()
+        .iter()
+        .map(|(k, _)| k.clone())
+        .filter(|k| {
+            let u = k.to_ascii_uppercase();
+            let base = u.trim_end_matches("_FRAC");
+            base.starts_with("LOCATION") || base.starts_with("CORNER.") || ((base.starts_with('X') || base.starts_with('Y')) && base.len() > 1 && base[1..].bytes().all(|b| b.is_ascii_digit()))
+        })
+        .collect();
+    for k in keys {
+        r.remove(&k);
+    }
+}
+
+/// Whether `t` (a reference item) can be the pattern for new item `k`: same kind and look.
+fn pattern(t: &Kind, k: &Kind) -> bool {
+    match (t, k) {
+        (Kind::NetLabel(a), Kind::NetLabel(b)) => a.size == b.size,
+        (Kind::PowerPort(a), Kind::PowerPort(b)) => a.style == b.style,
+        (Kind::Port(a), Kind::Port(b)) => a.vertical == b.vertical,
+        (Kind::Text(a), Kind::Text(b)) => (a.size, a.justify) == (b.size, b.justify),
+        _ => std::mem::discriminant(t) == std::mem::discriminant(k),
+    }
+}
+
+/// Append new item `it` as a copy of a like object already on the sheet.
+fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind, ids: &mut BTreeSet<String>, seed: &str) -> Result<(), &'static str> {
+    let like = |want: Option<T>| {
+        refs.iter().find(|(i, t)| pattern(&t.kind, it) && doc.objects()[*i].is_text() && want.is_none_or(|w| doc.objects()[*i].kind() == Some(w))).map(|(i, _)| *i)
+    };
+    if let Kind::Component(c) = it {
+        let (ti, tc) = refs
+            .iter()
+            .find_map(|(i, t)| match &t.kind {
+                Kind::Component(tc) if same_part(tc, c) => Some((*i, tc)),
+                _ => None,
+            })
+            .ok_or("new parts unlike every part already on the sheet")?;
+        let mut tree = vec![ti];
+        tree.extend(descendants(kids, ti));
+        if tree.iter().any(|&k| !doc.objects()[k].is_text()) {
+            return Err("parts with binary records");
+        }
+        let base = doc.objects().len();
+        let at: BTreeMap<usize, usize> = tree.iter().enumerate().map(|(k, &o)| (o, base + k)).collect();
+        let o = Frame5::of(&doc.objects()[ti], tc.placement.rotation, tc.placement.mirror)?;
+        let n = o.moved(c.placement.at - tc.placement.at, c.placement.rotation, c.placement.mirror)?;
+        for (k, &src) in tree.iter().enumerate() {
+            let mut r = doc.objects()[src].clone();
+            if let Some(&m) = r.owner_index().and_then(|w| at.get(&w)) {
+                r.set("OWNERINDEX", m.to_string());
+            }
+            place(&mut r, &o, &n);
+            if k == 0 {
+                set_int(&mut r, "ORIENTATION", n.q);
+                set_flag(&mut r, "ISMIRRORED", n.mirror);
+            }
+            fresh(&mut r, ids, &format!("{seed}/{k}"));
+            doc.header.records.push(r);
+        }
+        return part_texts(doc, base, tc, c);
+    }
+    let want = matches!(it, Kind::Text(_)).then_some(T::Label);
+    let ti = like(want).ok_or("new objects of a kind or look the sheet has none of to copy")?;
+    let mut r = doc.objects()[ti].clone();
+    clear_points(&mut r);
+    match it {
+        Kind::Wire { points } | Kind::Bus { points } => {
+            if points.len() < 2 {
+                return Err("wires with fewer than two points");
+            }
+            r.set("LOCATIONCOUNT", points.len().to_string());
+            for (i, p) in points.iter().enumerate() {
+                set_coord(&mut r, &format!("X{}", i + 1), e5(p.x));
+                set_coord(&mut r, &format!("Y{}", i + 1), e5(p.y));
+            }
+        }
+        Kind::Junction { at } | Kind::NoErc { at } => set_at(&mut r, *at),
+        Kind::BusEntry { a, b } => {
+            set_at(&mut r, *a);
+            set_coord(&mut r, "CORNER.X", e5(b.x));
+            set_coord(&mut r, "CORNER.Y", e5(b.y));
+        }
+        Kind::NetLabel(l) => {
+            set_at(&mut r, l.at);
+            put_text(&mut r, "TEXT", &l.text)?;
+            set_int(&mut r, "ORIENTATION", quarter(l.angle)?);
+        }
+        Kind::PowerPort(p) => {
+            if p.label != Point::default() {
+                return Err("power port label offsets");
+            }
+            set_at(&mut r, p.at);
+            put_text(&mut r, "TEXT", &p.net)?;
+            set_int(&mut r, "ORIENTATION", quarter(p.angle)?);
+            r.set("SHOWNETNAME", if p.show_net { "T" } else { "F" });
+        }
+        Kind::Port(p) => {
+            set_at(&mut r, p.at);
+            put_text(&mut r, "NAME", &p.name)?;
+            set_int(&mut r, "IOTYPE", index_of(&IO, &p.io));
+            set_coord(&mut r, "WIDTH", e5(p.width));
+            set_coord(&mut r, "HEIGHT", e5(p.height));
+        }
+        Kind::Text(t) => {
+            set_at(&mut r, t.at);
+            put_text(&mut r, "TEXT", &t.text)?;
+            set_int(&mut r, "ORIENTATION", quarter(t.angle)?);
+        }
+        _ => return Err("new objects of this kind"),
+    }
+    fresh(&mut r, ids, seed);
+    doc.header.records.push(r);
+    Ok(())
+}
+
+/// Remove objects `gone` (indices into the objects) and everything they own, renumbering
+/// OWNERINDEX. Returns how many records went.
+fn delete(doc: &mut SchDoc, kids: &[Vec<usize>], gone: &[usize]) -> usize {
+    let mut del: BTreeSet<usize> = BTreeSet::new();
+    for &g in gone {
+        del.insert(g);
+        del.extend(descendants(kids, g));
+    }
+    let mut k = 0;
+    doc.header.records.retain(|_| {
+        k += 1;
+        k == 1 || !del.contains(&(k - 2))
+    });
+    for r in doc.objects_mut() {
+        if let Some(o) = r.owner_index() {
+            let n = o - del.range(..o).count();
+            if n != o {
+                r.set("OWNERINDEX", n.to_string());
+            }
+        }
+    }
+    del.len()
 }
 
 /// Write `sheet` into `doc`, the SchDoc it was imported from.
@@ -261,20 +662,32 @@ pub(super) fn write_sheet(project: &Project, sheet: &Sheet, doc: &mut SchDoc, re
         _ => None,
     };
     let old: BTreeMap<(String, usize), &Item> = reference.items.iter().filter_map(|it| Some((key(it)?, it))).collect();
+    let refs: Vec<(usize, &Item)> = old.iter().filter(|(k, _)| k.0 == "FileHeader").map(|(k, it)| (k.1, *it)).collect();
     let objs = doc.objects();
-    let mut kids: Vec<Vec<usize>> = vec![vec![]; objs.len()];
+    let count = objs.len();
+    let mut kids: Vec<Vec<usize>> = vec![vec![]; count];
     for (i, r) in objs.iter().enumerate() {
-        if let Some(o) = r.owner_index().filter(|&o| o < objs.len()) {
+        if let Some(o) = r.owner_index().filter(|&o| o < count) {
             kids[o].push(i);
         }
     }
     let before = doc.header.records.clone();
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut new = 0;
-    for it in &sheet.items {
+    let mut ids = unique_ids(doc);
+    let mut added = 0;
+    for (n, it) in sheet.items.iter().enumerate() {
         let Some(k) = key(it) else {
-            new += usize::from(it.origin.is_none());
+            if it.origin.is_none() {
+                let snapshot = doc.header.records.len();
+                match add(doc, &kids, &refs, &it.kind, &mut ids, &format!("{file}/new/{n}")) {
+                    Ok(()) => added += doc.header.records.len() - snapshot,
+                    Err(what) => {
+                        doc.header.records.truncate(snapshot);
+                        *stuck.entry(what).or_default() += 1;
+                    }
+                }
+            }
             continue;
         };
         let Some(was) = old.get(&k) else { continue };
@@ -292,26 +705,46 @@ pub(super) fn write_sheet(project: &Project, sheet: &Sheet, doc: &mut SchDoc, re
             *stuck.entry(what).or_default() += 1;
         }
     }
-    let changed = doc.header.records.iter().zip(&before).filter(|(a, b)| a != b).count();
-    if changed > 0 {
-        *report.changed.entry("FileHeader".into()).or_default() += changed;
+    let gone: Vec<usize> = old.keys().filter(|k| !seen.contains(*k)).filter(|k| k.0 == "FileHeader").map(|k| k.1).collect();
+    let harness_gone = old.keys().filter(|k| !seen.contains(*k) && k.0 != "FileHeader").count();
+    // Kept records sit first, in their old order, whether or not deletions renumbered them.
+    let changed_among = |doc: &SchDoc, del: &BTreeSet<usize>| (0..count).filter(|i| !del.contains(i)).enumerate().filter(|&(n, i)| doc.header.records[n + 1] != before[i + 1]).count();
+    // Harness records in /Additional may point at /FileHeader objects: leave the numbering be.
+    let owned_elsewhere = doc.additional.as_ref().is_some_and(|a| a.records.iter().any(|r| r.owner_index().is_some()));
+    let mut deleted = 0;
+    let mut del = BTreeSet::new();
+    if !gone.is_empty() && owned_elsewhere {
+        *stuck.entry("deletions in sheets with harness definitions").or_default() += gone.len();
+    } else {
+        del.extend(gone.iter().copied());
+        for &g in &gone {
+            del.extend(descendants(&kids, g));
+        }
+        deleted = delete(doc, &kids, &gone);
+    }
+    let changed = changed_among(doc, &del);
+    // The header counts the objects.
+    let now = doc.objects().len();
+    if now != count && doc.header.records[0].get_i64("WEIGHT") == Some(count as i64) {
+        doc.header.records[0].set("WEIGHT", now.to_string());
+    }
+    for (map, n) in [(&mut report.changed, changed), (&mut report.added, added), (&mut report.deleted, deleted)] {
+        if n > 0 {
+            *map.entry("FileHeader".into()).or_default() += n;
+        }
     }
     for (what, n) in stuck {
         report.warnings.push(format!("{file}: {n} edited objects were not written back ({what} are not written to SchDoc yet)"));
     }
-    if new > 0 {
-        report.warnings.push(format!("{file}: {new} new objects were not written back (new schematic objects are not written to SchDoc yet)"));
-    }
-    let deleted = old.keys().filter(|k| !seen.contains(*k)).count();
-    if deleted > 0 {
-        report.warnings.push(format!("{file}: {deleted} deleted objects are still in the SchDoc (deleting from a SchDoc is not supported yet)"));
+    if harness_gone > 0 {
+        report.warnings.push(format!("{file}: {harness_gone} deleted harness objects are still in the SchDoc"));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cf_model::geom::pt;
+    use cf_model::geom::{Placement, pt};
 
     #[test]
     fn nanometres_round_trip_through_altium_units() {
@@ -325,5 +758,32 @@ mod tests {
         move_at(&mut r, pt(2_540_000 / 4 * 3, 0));
         assert_eq!(r.get("LOCATION.X_FRAC"), None);
         assert_eq!(r.location(), Some((110_000_000, 40_000_000)));
+    }
+
+    #[test]
+    fn part_frames_match_the_model_placement() {
+        for (q, mirror) in [(0, false), (1, false), (2, true), (3, true)] {
+            let f = Frame5 { at: (5, 7), q, mirror };
+            let pl = Placement { at: pt(5, 7), rotation: q as f64 * 90.0, mirror };
+            let p = f.apply((3, 1));
+            assert_eq!(pt(p.0, p.1), pl.apply(pt(3, 1)));
+            assert_eq!(f.unapply(p), (3, 1));
+            assert!((norm(f.to_sheet(f.to_frame(30.0))) - 30.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn deleting_renumbers_owners() {
+        let rec = |kind: &str, owner: Option<usize>| {
+            let mut f = vec![("RECORD".to_string(), kind.as_bytes().to_vec())];
+            f.extend(owner.map(|o| ("OWNERINDEX".to_string(), o.to_string().into_bytes())));
+            Record::new_text(f)
+        };
+        let mut doc = SchDoc { compound: Default::default(), header: Default::default(), additional: None };
+        doc.header.records = vec![rec("0", None), rec("27", None), rec("1", None), rec("2", Some(1)), rec("27", None), rec("1", None), rec("2", Some(4))];
+        let kids = vec![vec![], vec![2], vec![], vec![], vec![5], vec![]];
+        assert_eq!(delete(&mut doc, &kids, &[0, 1]), 3);
+        let owners: Vec<Option<usize>> = doc.objects().iter().map(Record::owner_index).collect();
+        assert_eq!(owners, vec![None, None, Some(1)]);
     }
 }
