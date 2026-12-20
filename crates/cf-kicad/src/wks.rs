@@ -13,7 +13,7 @@ use cf_model::geom::{Coord, Point};
 use cf_model::sch::justify_anchor;
 
 /// The KiCad variable a template field reads.
-fn var(field: &str) -> String {
+pub(crate) fn var(field: &str) -> String {
     let k = frame::key(field);
     let v = match k.as_str() {
         "title" => "TITLE",

@@ -157,15 +157,42 @@ pub fn shape_nodes(shape: &Shape, pt: PtFn, seed: Option<&str>) -> Vec<Node> {
                 vec![poly(v, *width, false)]
             }
         }
+        // A symbol's `.Designator` is the Reference field KiCad already draws (the app skips it too).
+        Shape::Text(t) if seed.is_none() && t.text.trim().eq_ignore_ascii_case(".Designator") => vec![],
         Shape::Text(t) => vec![text_node(t, pt, seed)],
     }
+}
+
+/// Special strings as KiCad text variables. In a symbol (`in_symbol`), Altium's `.Designator`,
+/// `.Comment` / `.Value` and other `.Name` strings read the part's fields (`${REFERENCE}`,
+/// `${VALUE}`, `${Name}`); on a sheet, `=Name` reads the title block or a project variable as the
+/// sheet template does (`=Title` is `${TITLE}`). Other text is itself.
+pub fn kicad_special(text: &str, in_symbol: bool) -> String {
+    let t = text.trim();
+    fn name(n: &str) -> Option<&str> {
+        Some(n.trim()).filter(|n| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_'))
+    }
+    if in_symbol && let Some(n) = t.strip_prefix(['.', '=']).and_then(name) {
+        return match n.to_ascii_lowercase().as_str() {
+            "designator" => "${REFERENCE}".into(),
+            "comment" | "value" => "${VALUE}".into(),
+            "description" => "${DESCRIPTION}".into(),
+            "footprint" => "${FOOTPRINT}".into(),
+            "datasheet" => "${DATASHEET}".into(),
+            _ => format!("${{{n}}}"),
+        };
+    }
+    if !in_symbol && let Some(n) = t.strip_prefix('=').and_then(name) {
+        return crate::wks::var(n);
+    }
+    text.to_string()
 }
 
 pub fn text_node(t: &Text, pt: PtFn, seed: Option<&str>) -> Node {
     let (x, y) = pt(t.at);
     let size = if t.size > 0 { mm(t.size) } else { 1.27 };
     let ang = if (t.angle.rem_euclid(180.0) - 90.0).abs() < 45.0 { 90.0 } else { 0.0 };
-    let mut n = node("text").str(&t.text);
+    let mut n = node("text").str(&kicad_special(&t.text, seed.is_none()));
     if seed.is_some() {
         n = n.child(node("exclude_from_sim").atom("no"));
     }
@@ -344,4 +371,28 @@ fn build_power(name: &str, net: &str, style: PowerStyle) -> Node {
 /// Whether the symbol hangs below its anchor, so the instance needs no extra rotation tweak.
 pub fn power_points_down(style: PowerStyle) -> bool {
     matches!(style, PowerStyle::PowerGround | PowerStyle::SignalGround | PowerStyle::Earth)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn special_strings_become_kicad_variables() {
+        assert_eq!(kicad_special(".Comment", true), "${VALUE}");
+        assert_eq!(kicad_special(".Value", true), "${VALUE}");
+        assert_eq!(kicad_special(".Designator", true), "${REFERENCE}");
+        assert_eq!(kicad_special("=Manufacturer", true), "${Manufacturer}");
+        assert_eq!(kicad_special("=Title", false), "${TITLE}");
+        assert_eq!(kicad_special("=Drawn By", false), "=Drawn By");
+        assert_eq!(kicad_special("=DrawnBy", false), "${COMMENT2}");
+        assert_eq!(kicad_special("3.3V", true), "3.3V");
+        assert_eq!(kicad_special(".5 mm", true), ".5 mm");
+        // A symbol's .Designator is dropped (KiCad draws the Reference field); its .Comment reads the value.
+        let id = |p: Point| (mm(p.x), mm(p.y));
+        let text = |s: &str| Shape::Text(Text { at: Point::default(), text: s.into(), size: 0, angle: 0.0, justify: Justify::default() });
+        assert!(shape_nodes(&text(".Designator"), &id, None).is_empty());
+        assert!(shape_nodes(&text(".Comment"), &id, None)[0].to_text().contains("${VALUE}"));
+        assert!(shape_nodes(&text("=Title"), &id, Some("s"))[0].to_text().contains("${TITLE}"));
+    }
 }

@@ -167,24 +167,37 @@ fn table_pages(info: &Info, document: &str, heading: &str, header: &[String], ro
 
 // ---- schematic
 
-/// Every sheet, one page each. A sheet with a paper size is printed on that paper with its own
-/// border and title block (its sheet template); one without is fitted to A4 landscape with the
-/// generic title block.
+/// Every sheet, one page each, in hierarchy order (each top sheet, then the sheets below it), so
+/// page N is "Sheet N of M". Every sheet is printed on its paper with its own border and title
+/// block (its sheet template); a sheet saved without a paper size gets the smallest landscape A
+/// size that holds it, and only one drawn outside any paper is fitted to A4 with the generic block.
 pub fn schematic(project: &Project, date: &str) -> Result<Vec<u8>, String> {
     if project.sheets.is_empty() {
         return Err("the project has no schematic sheets: add one first (sch.sheet.add)".into());
     }
     let info = Info::of(project, date);
-    let n = project.sheets.len();
+    let order = cf_model::frame::sheet_order(project);
+    let n = order.len();
     let mut doc = Doc::new(&format!("{} schematic", project.name));
-    for (i, sheet) in project.sheets.iter().enumerate() {
-        let prims = cf_model::frame::draw(project, i);
+    for (page, &i) in order.iter().enumerate() {
+        let sheet = &project.sheets[i];
+        let extent = cf_render::sheet_extent(sheet);
+        let sized;
+        let src = match cf_model::frame::paper_for(extent) {
+            Some(size) if sheet.size.x <= 0 || sheet.size.y <= 0 => {
+                let mut p = project.clone();
+                p.sheets[i].size = size;
+                sized = p;
+                &sized
+            }
+            _ => project,
+        };
+        let prims = cf_model::frame::draw(src, i);
         if !prims.is_empty() {
-            doc.pages.push(framed_sheet(project, i, &prims));
+            doc.pages.push(framed_sheet(src, i, &prims));
             continue;
         }
-        let (mut p, area) = frame(&info, "Schematic", &sheet.name, i + 1, n);
-        let extent = cf_render::sheet_extent(sheet);
+        let (mut p, area) = frame(&info, "Schematic", &sheet.name, page + 1, n);
         if extent.is_empty() {
             p.text((area.0 + area.2 / 2.0, area.1 + area.3 / 2.0), 12.0, "This sheet is empty.", GREY, false, 0.5);
         } else {

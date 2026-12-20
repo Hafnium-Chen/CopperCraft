@@ -292,3 +292,31 @@ fn gerber_settings_leave_out_layers() {
     let none = count("nomech", GerberSettings { mechanical: Some(vec![]), ..Default::default() });
     assert!(!none.iter().any(|f| f.contains("Mechanical_") || f.contains("V_Score")));
 }
+
+/// A hierarchical schematic prints top sheet first, then the sheets below it in reading order,
+/// each on its paper with its template and "Sheet N of M" counting pages, even a sheet saved
+/// without a paper size.
+#[test]
+fn hierarchical_schematic_pdf_numbers_sheets_in_hierarchy_order() {
+    use serde_json::json;
+    let mut s = cf_engine::Session::default();
+    s.run("project.new", json!({"name": "H"})).unwrap();
+    for name in ["Power", "Top", "Mcu"] {
+        s.run("sch.sheet.add", json!({"name": name})).unwrap();
+    }
+    s.run("sch.place.sheet_symbol", json!({"sheet": 1, "at": ["2000mil", "6000mil"], "child_sheet": "Mcu"})).unwrap();
+    s.run("sch.place.sheet_symbol", json!({"sheet": 1, "at": ["2000mil", "3000mil"], "child_sheet": "Power"})).unwrap();
+    let mut p = s.project;
+    assert_eq!(cf_model::frame::sheet_order(&p), vec![1, 2, 0]);
+    assert_eq!(cf_model::frame::Fields::of(&p, 0).get("SheetNumber"), Some("3"));
+    assert_eq!(cf_model::frame::Fields::of(&p, 1).get("SheetNumber"), Some("1"));
+    p.sheets[0].size = cf_model::geom::Point::default();
+    let pdf = String::from_utf8_lossy(&crate::pdfs::schematic(&p, "2026-12-21").unwrap()).into_owned();
+    let pages: Vec<&str> = pdf.split("endstream").filter(|c| c.contains(" of 3)")).collect();
+    assert_eq!(pages.len(), 3);
+    for (k, name) in ["Top", "Mcu", "Power"].iter().enumerate() {
+        let page = pages[k];
+        assert!(page.contains(&format!("({} of 3)", k + 1)) && page.contains(&format!("({name})")), "page {} is not {name}", k + 1);
+        assert!(page.contains("(DRAWN BY)") && page.contains("(REVISION)"), "page {} lacks the sheet template", k + 1);
+    }
+}
