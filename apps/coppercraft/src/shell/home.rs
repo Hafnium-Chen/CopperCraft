@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 const RECENT_MAX: usize = 10;
 const COPPER: Color32 = Color32::from_rgb(0xE8, 0x8D, 0x55);
+const GOLD: Color32 = Color32::from_rgb(0xD6, 0xAF, 0x5F); // "Craft": the brand mark's gold mid-tone
 
 const EXAMPLES: [(&str, &str, &str); 2] = [
     ("LED Board", "A header, a resistor and an LED on a small two-layer board", new_project::LED_BOARD),
@@ -186,7 +187,7 @@ impl Shell {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.label(RichText::new("Copper").size(30.0).strong().color(t.text));
-                    ui.label(RichText::new("Craft").size(30.0).strong().color(COPPER));
+                    ui.label(RichText::new("Craft").size(30.0).strong().color(GOLD));
                 });
                 ui.label(RichText::new(super::home_version_line()).color(t.file_dim));
             });

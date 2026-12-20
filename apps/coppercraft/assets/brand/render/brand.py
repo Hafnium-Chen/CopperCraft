@@ -13,7 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BRAND = os.path.dirname(HERE)
 PNG = os.path.join(BRAND, "png")
 SIZES = (16, 24, 32, 48, 64, 128, 256, 512, 1024)
-TEXT, ACCENT = (0xEE, 0xF0, 0xF4), (0xE8, 0x8D, 0x55)  # the splash and home screen wordmark colours
+TEXT, ACCENT = (0xEE, 0xF0, 0xF4), (0xD6, 0xAF, 0x5F)  # wordmark colours, as in splash.rs and home.rs: "Craft" in the mark's gold
 
 def icon(size): return render(mark(size), size)
 
@@ -92,7 +92,7 @@ def svgs():
   </defs>
   {TILE}
   {inner}
-  <text x="1220" y="690" font-family="Helvetica Neue, Inter, Arial, sans-serif" font-size="530" font-weight="500" fill="#eef0f4">Copper<tspan fill="#e88d55">Craft</tspan></text>
+  <text x="1220" y="690" font-family="Helvetica Neue, Inter, Arial, sans-serif" font-size="530" font-weight="500" fill="#eef0f4">Copper<tspan fill="#d6af5f">Craft</tspan></text>
 </svg>
 '''
     return logo, mono_svg, word

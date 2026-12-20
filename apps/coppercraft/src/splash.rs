@@ -23,7 +23,7 @@ const SPLASH: Vec2 = vec2(960.0, 540.0);
 const MAIN: Vec2 = vec2(1440.0, 900.0);
 const MIN_SHOW: Duration = Duration::from_secs(3);
 const FADE: f32 = 0.45;
-const COPPER: Color32 = Color32::from_rgb(0xE8, 0x8D, 0x55);
+const GOLD: Color32 = Color32::from_rgb(0xD6, 0xAF, 0x5F); // "Craft": the brand mark's gold mid-tone
 
 static ABOUT: AtomicBool = AtomicBool::new(false);
 
@@ -171,7 +171,7 @@ fn paint_card(painter: &egui::Painter, rect: Rect, art: &Art, card: &Card<'_>, o
     let font = FontId::proportional(40.0 * s);
     let mut job = LayoutJob::default();
     job.append("Copper", 0.0, TextFormat::simple(font.clone(), Color32::from_rgb(0xEE, 0xF0, 0xF4)));
-    job.append("Craft", 0.0, TextFormat::simple(font, COPPER));
+    job.append("Craft", 0.0, TextFormat::simple(font, GOLD));
     let word = p.layout_job(job);
     let word_at = pos2(logo.right() + 18.0 * s, logo.center().y - word.size().y / 2.0);
     p.galley(word_at, word, Color32::WHITE);

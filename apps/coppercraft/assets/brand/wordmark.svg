@@ -53,5 +53,5 @@
     <rect x="815.0" y="680.0" width="110.0" height="100.0" fill="url(#gold)"/>
     <rect x="815.0" y="820.0" width="110.0" height="100.0" fill="url(#gold)"/>
   </g>
-  <text x="1220" y="690" font-family="Helvetica Neue, Inter, Arial, sans-serif" font-size="530" font-weight="500" fill="#eef0f4">Copper<tspan fill="#e88d55">Craft</tspan></text>
+  <text x="1220" y="690" font-family="Helvetica Neue, Inter, Arial, sans-serif" font-size="530" font-weight="500" fill="#eef0f4">Copper<tspan fill="#d6af5f">Craft</tspan></text>
 </svg>
