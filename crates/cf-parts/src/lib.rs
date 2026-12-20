@@ -21,6 +21,7 @@ pub mod tidy;
 pub mod packages;
 pub mod devices;
 pub mod extra;
+mod more;
 pub mod trust;
 pub mod datasheet;
 

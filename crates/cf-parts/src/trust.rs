@@ -113,7 +113,7 @@ pub fn annotate(mut p: Part) -> Part {
         p.model3d = format!("{MODEL_DIR}/{}.3dshapes/{}.step", m.split_once('/').map_or("", |x| x.0), m.split_once('/').map_or("", |x| x.1));
     }
     // Footprints of everything but the generic inductors were compared with KiCad's stock library.
-    if !p.id.starts_with("IND-") {
+    if !p.id.starts_with("IND-") && p.checked_against.is_empty() {
         p.checked_against = format!("KiCad 10 stock footprint library (pad positions and sizes), footprint {}", p.footprint.name);
         // Generic chip passives follow the IPC-7351B standard, not one manufacturer's part, so they are never Verified.
         if (p.id.starts_with("RES-") || p.id.starts_with("CAP-")) && p.footprint.name.contains("Metric") {
@@ -149,6 +149,9 @@ pub fn annotate(mut p: Part) -> Part {
         }));
         if p.datasheet.is_empty() {
             p.datasheet = land.datasheet.into();
+        }
+        if p.datasheet_rev.is_empty() {
+            p.datasheet_rev = land.rev.into();
         }
         if d.within(0.05) {
             p.checked_against = format!("{} and the {} recommended land pattern ({}), pad positions and sizes within 0.05 mm", p.checked_against, land.manufacturer, land.rev);

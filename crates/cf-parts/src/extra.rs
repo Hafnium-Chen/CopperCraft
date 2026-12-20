@@ -106,5 +106,6 @@ pub fn lm75ad() -> Part {
 pub fn all() -> Vec<Part> {
     let mut v = vec![lm358(), hc49_smd(), lm75ad()];
     v.extend((2..=6).filter_map(jst_sh));
+    v.extend(super::more::all());
     v
 }

@@ -65,11 +65,22 @@ pub fn lands() -> Vec<Land> {
     for (i, n) in ["4", "5", "6"].into_iter().enumerate() {
         sot23_6.push(p(n, 1.15, -0.95 + i as f64 * 0.95, 1.20, 0.60));
     }
+    // TI DSG0008A example board layout: pads 0.5 x 0.25 at +/-0.95, pitch 0.5, exposed pad 0.9 x 1.6.
+    let mut wson8_tps = vec![];
+    for (i, n) in ["1", "2", "3", "4"].into_iter().enumerate() {
+        wson8_tps.push(p(n, -0.95, 0.75 - i as f64 * 0.5, 0.5, 0.25));
+    }
+    for (i, n) in ["5", "6", "7", "8"].into_iter().enumerate() {
+        wson8_tps.push(p(n, 0.95, -0.75 + i as f64 * 0.5, 0.5, 0.25));
+    }
+    wson8_tps.push(p("9", 0.0, 0.0, 0.9, 1.6));
     vec![
         Land { part_id: "AP2112K-3.3TRG1", mpn: "AP2112K-3.3TRG1", manufacturer: "Diodes Incorporated", datasheet: "https://www.diodes.com/assets/Datasheets/AP2112.pdf", rev: "DS39724 Rev. 2-2, Suggested Pad Layout (SOT25), page 14", dims: "Z 3.20, G 1.60, X 0.55, Y 0.80, C1 2.40, C2 0.95", pads: sot25 },
         // TI D0008A: 8X 1.55 x 0.6, pitch 1.27, 5.4 between pad centre lines.
         Land { part_id: "LM358DR", mpn: "LM358DR", manufacturer: "Texas Instruments", datasheet: "https://www.ti.com/lit/ds/symlink/lm358.pdf", rev: "SLOS068AB (October 2024), D0008A Example Board Layout", dims: "8X 1.55 x 0.6, 6X 1.27 pitch, 5.4 centre to centre", pads: dual(4, 1.27, 2.7, 1.55, 0.6) },
         Land { part_id: "USBLC6-2SC6", mpn: "USBLC6-2SC6", manufacturer: "STMicroelectronics", datasheet: "https://www.st.com/resource/en/datasheet/usblc6-2.pdf", rev: "DS4260 Rev 7 (December 2021), figure 19 Footprint recommendations, page 13", dims: "pads 0.60 x 1.20, pitch 0.95, rows 2.30 apart, 3.50 overall", pads: sot23_6 },
+        Land { part_id: "TPS62160DSG", mpn: "TPS62160DSG", manufacturer: "Texas Instruments", datasheet: "https://www.ti.com/lit/ds/symlink/tps62160.pdf", rev: "SLVSAM2E (May 2017), DSG0008A Example Board Layout, PDF page 40", dims: "8X 0.5 x 0.25, 6X 0.5 pitch, columns 1.9 apart, exposed pad 0.9 x 1.6", pads: wson8_tps },
+        Land { part_id: "XTAL-3225-12M", mpn: "ABM8 series", manufacturer: "Abracon", datasheet: "https://abracon.com/Resonators/ABM8.pdf", rev: "ABM8 (revised 07-29-20), recommended land pattern, page 2", dims: "pads 1.3 x 1.05, gap 1.0 across and 0.7 between rows", pads: vec![p("1", -1.15, -0.875, 1.3, 1.05), p("2", 1.15, -0.875, 1.3, 1.05), p("3", 1.15, 0.875, 1.3, 1.05), p("4", -1.15, 0.875, 1.3, 1.05)] },
         Land { part_id: "XTAL-HC49-SMD", mpn: "ABLS-8.000MHZ-B4-T", manufacturer: "Abracon", datasheet: "https://abracon.com/Resonators/ABLS.pdf", rev: "Abracon drawing 450669 revision AD (7 Sept 2022), Recommended land pattern, page 3", dims: "pads 5.6 x 2.1, 9.5 centre to centre (HC49/US 11.4 x 4.7 body, the same body as KiCad Crystal_SMD_HC49-SD)", pads: vec![p("1", -4.75, 0.0, 5.6, 2.1), p("2", 4.75, 0.0, 5.6, 2.1)] },
     ]
 }
