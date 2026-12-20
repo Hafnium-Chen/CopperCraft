@@ -435,7 +435,6 @@ mod tests {
         assert_eq!(k.press_text("L", Context::Pcb, true).as_deref(), Some("pcb.layer.flip"));
         assert_ne!(k.press_text("L", Context::Pcb, false).as_deref(), Some("pcb.layer.flip"));
     }
-}
 
     #[test]
     fn j_is_the_jump_chord() {
@@ -458,7 +457,7 @@ mod tests {
         ];
         let engine: std::collections::HashSet<&str> = cf_engine::commands::all().iter().map(|c| c.id).collect();
         let map = Keymap::from_toml(ALTIUM).unwrap();
-        let known = |c: &str| matches!(c, "app.cancel" | "place.backspace" | "place.enter") || super::soon::is_built(c) || engine.contains(c);
+        let known = |c: &str| matches!(c, "app.cancel" | "place.backspace" | "place.enter") || crate::shell::soon::is_built(c) || engine.contains(c);
         let mut bad: Vec<String> = map.bindings.iter().filter(|b| !known(&b.command) && !NOT_BUILT_YET.contains(&b.command.as_str())).map(|b| format!("{} -> {}", b.keys.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(","), b.command)).collect();
         bad.sort();
         bad.dedup();
@@ -466,3 +465,4 @@ mod tests {
         let stale: Vec<_> = NOT_BUILT_YET.iter().filter(|c| known(c)).collect();
         assert!(stale.is_empty(), "built now, remove from NOT_BUILT_YET: {stale:?}");
     }
+}
