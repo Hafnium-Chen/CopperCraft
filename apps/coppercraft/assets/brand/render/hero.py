@@ -15,12 +15,12 @@ MASKS = {"black": "#14181DE0", "green": "#0F4A2BD8", "blue": "#0E2A57D8"}
 # rotate/zoom/pan go straight to kicad-cli. focus is the in-focus point (x, y as fractions of the frame);
 # tilt is how fast the blur grows away from it along the frame's y (the board recedes upwards) and x.
 VARIANTS = {
-    "onyx":   dict(mask="black", rotate="-58,0,20", zoom=2.8, pan="1.2,0.3,0", focus=(0.62, 0.50), tilt=(16, 4), pool=(0.62, 0.48, 0.55),
+    "onyx":   dict(mask="black", rotate="-58,0,20", zoom=2.8, pan="2.3,0.3,0", focus=(0.68, 0.50), tilt=(16, 4), pool=(0.68, 0.48, 0.55),
                    lights=dict(side=0.55, top=0.22, camera=0.18, elev=32), bg=((0.030, 0.032, 0.036), (0.004, 0.004, 0.005))),
-    "classic": dict(mask="green", rotate="-50,0,28", zoom=2.2, pan="1.6,0.6,0", focus=(0.60, 0.52), tilt=(12, 3), pool=(0.6, 0.5, 0.6),
+    "classic": dict(mask="green", rotate="-50,0,28", zoom=2.2, pan="2.2,0.6,0", focus=(0.64, 0.52), tilt=(12, 3), pool=(0.64, 0.5, 0.6),
                    lights=dict(side=0.5, top=0.3, camera=0.2, elev=40), bg=((0.026, 0.034, 0.030), (0.003, 0.004, 0.004))),
-    "cobalt":  dict(mask="blue", rotate="-70,0,12", zoom=4.0, pan="1.6,-0.2,0", focus=(0.62, 0.55), tilt=(26, 6), pool=(0.64, 0.5, 0.5),
-                   lights=dict(side=0.6, top=0.18, camera=0.16, elev=28), bg=((0.024, 0.028, 0.040), (0.003, 0.003, 0.006))),
+    "cobalt":  dict(mask="blue", rotate="-70,0,12", zoom=4.0, pan="1.8,-0.2,0", focus=(0.66, 0.56), tilt=(17, 4), pool=(0.64, 0.5, 0.5),
+                   lights=dict(side=0.75, top=0.3, camera=0.22, elev=28), bg=((0.024, 0.028, 0.040), (0.003, 0.003, 0.006))),
 }
 
 def board(mask):

@@ -53,6 +53,12 @@ def quads(mask, x0, y0, px, z, mat=ETCH):
 
 def marking(w, h, z, lines, logo=None, ppm=24):
     """Laser marking for a package top w x h mm at height z: lines of (text, cap height mm, bold); logo is an L image."""
+    im = marking_image(w, h, lines, logo, ppm); W_, H_ = im.size
+    m = [[v > 110 for v in im.crop((0, r, W_, r + 1)).getdata()] for r in range(H_)]
+    return "#VRML V2.0 utf8\n" + quads(m, -w / 2, h / 2, 1 / ppm, z)
+
+def marking_image(w, h, lines, logo=None, ppm=24):
+    """The marking as an L image, ppm pixels per mm (also the Blender decal texture)."""
     from PIL import Image, ImageDraw, ImageFont
     W_, H_ = int(w * ppm), int(h * ppm)
     im = Image.new("L", (W_, H_), 0); d = ImageDraw.Draw(im)
@@ -65,5 +71,4 @@ def marking(w, h, z, lines, logo=None, ppm=24):
     for text, ch, bold in lines:
         f = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", int(ch * ppm * 1.38), index=1 if bold else 0)
         d.text((x, y), text, fill=255, font=f); y += int(ch * ppm * 1.55)
-    m = [[v > 110 for v in im.crop((0, r, W_, r + 1)).getdata()] for r in range(H_)]
-    return "#VRML V2.0 utf8\n" + quads(m, -w / 2, h / 2, 1 / ppm, z)
+    return im

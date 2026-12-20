@@ -9,6 +9,7 @@ import math, os, re, sys, uuid, random
 KICAD = "/Applications/KiCad/KiCad.app/Contents/SharedSupport"
 LIB = KICAD + "/footprints"
 HERE = os.path.dirname(os.path.abspath(__file__))
+WRL = os.environ.get("HERO_DECALS") != "1"  # Cycles adds markings and the can itself, so leave their VRML out
 W, H = 100.0, 62.0
 _n = [0]
 def uid():
@@ -25,7 +26,7 @@ class Board:
     def __init__(self):
         self.nets = {"": 0}; self.fps = []; self.items = []; self.bbox = []
         self.segs = []; self.holes = []  # obstacles for stitching: (ax, ay, bx, by, half width), (x, y, r)
-        self.zones = []
+        self.zones = []; self.extras = []  # extras: laser marks and the RF can, for the Blender scene
 
     def net(self, name):
         if name not in self.nets: self.nets[name] = len(self.nets)
@@ -60,8 +61,10 @@ class Board:
             mw, mh, mz, lines, logo = mark
             mp = os.path.join(HERE, "out", f"mark_{ref}.wrl")
             open(mp, "w").write(vrml.marking(mw, mh, mz, lines, logo))
-            i = src.rindex("\n)")
-            src = src[:i] + f'\n\t(model "{mp}"\n\t\t(offset\n\t\t\t(xyz 0 0 0)\n\t\t)\n\t\t(scale\n\t\t\t(xyz 1 1 1)\n\t\t)\n\t\t(rotate\n\t\t\t(xyz 0 0 0)\n\t\t)\n\t)' + src[i:]
+            vrml.marking_image(mw, mh, lines, logo, 96).save(mp[:-4] + ".png")
+            self.extras.append({"kind": "mark", "ref": ref, "x": x, "y": y, "a": a, "w": mw, "h": mh, "z": mz, "png": mp[:-4] + ".png"})
+            i = src.rindex("\n)") if WRL else len(src)
+            if WRL: src = src[:i] + f'\n\t(model "{mp}"\n\t\t(offset\n\t\t\t(xyz 0 0 0)\n\t\t)\n\t\t(scale\n\t\t\t(xyz 1 1 1)\n\t\t)\n\t\t(rotate\n\t\t\t(xyz 0 0 0)\n\t\t)\n\t)' + src[i:]
         src = src.replace(f'(footprint "{name}"', f'(footprint "{lib}:{name}"', 1)
         src = src.replace('\t(layer "F.Cu")', f'\t(layer "F.Cu")\n\t(uuid "{uid()}")\n\t(at {fmt(x)} {fmt(y)} {fmt(a)})', 1)
         src = re.sub(r'\(fp_text user "\$\{REFERENCE\}"', '(fp_text user "${REFERENCE}"', src)
@@ -152,6 +155,7 @@ class Board:
         open(path, "w").write(out)
         import json
         json.dump(self.zones, open(path + ".zones.json", "w"))
+        json.dump(self.extras, open(path + ".extras.json", "w"))
 
 # ---------------------------------------------------------------- geometry helpers
 def chamfer(pts, c):
@@ -219,11 +223,10 @@ def build():
     B = Board(); B.outline(3.0)
     gnd = "GND"
     cx, cy = 46.0, 33.0  # U1, BGA-256 at 1.0 mm pitch
-    import logo as _logo
-    mark = _logo.png("monogram", 256, tile=False, mono=True).getchannel("A")
+    mark = None  # the chip carries text only until a logo is chosen
     u1 = B.place("Package_BGA", "BGA-256_17.0x17.0mm_Layout16x16_P1.0mm_Ball0.5mm_Pad0.4mm_NSMD", "U1", cx, cy, 0,
                  ref_size=1.2, ref_at=(-7.0, -9.6, 0),
-                 mark=(17, 17, 1.503, [("COPPERCRAFT", 1.15, True), ("CX7-H256  1.2GHz", 0.8, False), ("2651  A3  E4Q1B", 0.8, False)], mark))
+                 mark=(17, 17, 1.503, [("CopperCraft", 1.6, True), ("CX7-H256  1.2GHz", 0.8, False), ("2651  A3  E4Q1B", 0.8, False)], mark))
     # BGA fanout: rings 0 and 1 escape on F.Cu, the rest dogbone to vias.
     esc = {0: [], 1: [], 2: [], 3: []}  # per side (0 right, 1 top, 2 left, 3 bottom): list of (along, end point)
     def side_xf(k, u, v):
@@ -488,9 +491,9 @@ def build():
             B.seg(p2, v2, 0.25, net=gnd); B.via(v2, gnd)
 
     # Board silkscreen: our name, revision and a little panel art.
-    B.text("COPPERCRAFT", 58.5, 60.0, 1.4, bold=True, justify="left")
+    B.text("CopperCraft", 58.5, 60.0, 1.4, bold=True, justify="left")
     B.text("HERO-1  REV B  6L  ENIG", 58.5, 58.0, 0.8, justify="left")
-    B.text("MADE WITH COPPERCRAFT", 79.0, 60.2, 0.6, justify="left")
+    B.text("DESIGNED IN COPPERCRAFT", 79.0, 60.2, 0.6, justify="left")
     for (x, y, t) in [(54.5, 24.0, "DDR_A"), (54.5, 42.4, "DDR_B"), (40.5, 7.6, "MIPI CSI-2")]:
         B.text(t, x, y, 0.6, justify="left")
 
@@ -526,8 +529,10 @@ def shield_frame(B, can, gnd):
             sx, sy = (1.4, 0.7) if horiz else (0.7, 1.4)
             k += 1
             fp += f'\t\t(pad "1" smd rect\n\t\t\t(at {fmt(px)} {fmt(py)})\n\t\t\t(size {sx} {sy})\n\t\t\t(layers "F.Cu" "F.Mask" "F.Paste")\n\t\t\t(net {B.net(gnd)} "{gnd}")\n\t\t\t(uuid "{uid()}")\n\t\t)\n'
-    fp += f'\t\t(model "{model}"\n\t\t\t(offset\n\t\t\t\t(xyz 0 0 0)\n\t\t\t)\n\t\t\t(scale\n\t\t\t\t(xyz 1 1 1)\n\t\t\t)\n\t\t\t(rotate\n\t\t\t\t(xyz 0 0 0)\n\t\t\t)\n\t\t)\n\t)'
+    if WRL: fp += f'\t\t(model "{model}"\n\t\t\t(offset\n\t\t\t\t(xyz 0 0 0)\n\t\t\t)\n\t\t\t(scale\n\t\t\t\t(xyz 1 1 1)\n\t\t\t)\n\t\t\t(rotate\n\t\t\t\t(xyz 0 0 0)\n\t\t\t)\n\t\t)\n\t)'
+    else: fp += "\t)"
     B.fps.append(fp)
+    B.extras.append({"kind": "can", "x": (x0 + x1) / 2, "y": (y0 + y1) / 2, "w": w, "h": h, "t": 2.0})
     B.bbox.append((x0 - 0.8, y0 - 0.8, x1 + 0.8, y1 + 0.8))
     # parts under the can (visible only through the lid's vent holes)
     B.place("Package_DFN_QFN", "QFN-20-1EP_4x4mm_P0.5mm_EP2.5x2.5mm", "U10", (x0 + x1) / 2, (y0 + y1) / 2, 0, show_ref=False)
