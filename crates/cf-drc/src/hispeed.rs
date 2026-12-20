@@ -6,7 +6,7 @@ use super::*;
 use crate::routing::layer_key;
 
 /// A differential pair by its two nets.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Pair {
     pub name: String,
     pub pos: NetId,
@@ -33,6 +33,43 @@ pub fn diff_pairs(board: &Board) -> Vec<Pair> {
         }
     }
     out
+}
+
+/// The routed nets one MatchedLengths rule holds to the same length.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LengthGroup {
+    pub rule: String,
+    pub tolerance: Option<Coord>,
+    /// Each net with its routed length (tracks and arcs).
+    pub nets: Vec<(NetId, Coord)>,
+}
+
+impl LengthGroup {
+    /// The length every net must reach: the longest of them.
+    pub fn target(&self) -> Coord {
+        self.nets.iter().map(|n| n.1).max().unwrap_or(0)
+    }
+}
+
+/// Every enabled MatchedLengths rule with the routed nets it covers (a net counts under the
+/// first rule by priority that matches it, as in DRC).
+pub fn length_groups(board: &Board) -> Vec<LengthGroup> {
+    let rules: Vec<Rule> = effective_rules(board);
+    if of_kind(&rules, &RuleKind::MatchedLengths).is_empty() {
+        return vec![];
+    }
+    let cx = Ctx::flatten(board, &rules);
+    let pairs = diff_pairs(board);
+    cx.length_groups(board, &pairs)
+        .into_iter()
+        .map(|(rule, list)| {
+            let tolerance = match rule.values() {
+                RuleValues::MatchedLengths(m) => m.tolerance.map(|t| t.0),
+                _ => None,
+            };
+            LengthGroup { rule: rule.name().to_string(), tolerance, nets: list.iter().map(|e| (e.0, e.1.round() as Coord)).collect() }
+        })
+        .collect()
 }
 
 /// What the rules see of a track in a pair: the track, plus the pair's name.
@@ -167,7 +204,7 @@ fn mm3(v: f64) -> String {
     format!("{:.3} mm", v / 1e6)
 }
 
-impl Ctx<'_> {
+impl<'a> Ctx<'a> {
     pub(crate) fn hispeed(&mut self, board: &Board) {
         let pairs = diff_pairs(board);
         if !of_kind(self.rules, &RuleKind::DiffPairsRouting).is_empty() {
@@ -245,8 +282,8 @@ impl Ctx<'_> {
         self.out.extend(found);
     }
 
-    /// Nets under one MatchedLengths rule must be within its tolerance of the longest of them.
-    fn matched_lengths(&mut self, board: &Board, pairs: &[Pair]) {
+    /// The routed nets under each MatchedLengths rule: (net, length, middle of its longest run, that run).
+    fn length_groups(&self, board: &Board, pairs: &[Pair]) -> Vec<(&'a Rule, Vec<(NetId, f64, Point, Id)>)> {
         let mut groups: Vec<(&Rule, Vec<(NetId, f64, Point, Id)>)> = vec![];
         for n in 0..board.nets.len() {
             let net = NetId(n as u32);
@@ -261,7 +298,12 @@ impl Ctx<'_> {
                 None => groups.push((rule, vec![entry])),
             }
         }
-        for (rule, list) in groups {
+        groups
+    }
+
+    /// Nets under one MatchedLengths rule must be within its tolerance of the longest of them.
+    fn matched_lengths(&mut self, board: &Board, pairs: &[Pair]) {
+        for (rule, list) in self.length_groups(board, pairs) {
             let RuleValues::MatchedLengths(m) = rule.values() else { continue };
             let Some(tol) = m.tolerance.map(|t| t.0 as f64) else { continue };
             let Some(&(top, top_len, _, _)) = list.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else { continue };

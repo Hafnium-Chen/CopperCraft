@@ -31,6 +31,7 @@ mod dead_buttons;
 mod panel_fields;
 mod boardtools;
 mod pair_tools;
+mod tune_tool;
 mod checks;
 mod smart_pdf;
 mod eco;
@@ -588,10 +589,6 @@ impl Shell {
         }
         if self.bp_active() {
             self.bp_props(ui);
-            return;
-        }
-        if self.oj_is(self.active) {
-            self.oj_props(ui);
             return;
         }
         let doc = &self.docs[self.active];

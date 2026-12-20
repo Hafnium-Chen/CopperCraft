@@ -15,34 +15,13 @@ use cf_model::rules::values::RuleValues;
 use cf_model::rules::{ObjectInfo, ObjectKind, RuleKind, applicable};
 use serde::Serialize;
 
-/// A differential pair, found from its net names.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Pair {
-    pub name: String,
-    pub pos: NetId,
-    pub neg: NetId,
-}
-
-const SUFFIXES: [(&str, &str); 3] = [("+", "-"), ("_P", "_N"), ("P", "N")];
+/// A differential pair, found from its net names (DRC finds them the same way).
+pub use cf_drc::Pair;
 
 /// The pairs defined in the Differential Pairs Editor (`board.pairs`), then every other pair of
 /// nets named like a differential pair: `D+`/`D-`, `USB_P`/`USB_N`, `DP`/`DN`.
 pub fn pairs(board: &Board) -> Vec<Pair> {
-    let mut out: Vec<Pair> = board.pairs.iter().filter_map(|d| Some(Pair { name: d.name.clone(), pos: board.net(&d.positive)?, neg: board.net(&d.negative)? })).collect();
-    for (i, n) in board.nets.iter().enumerate() {
-        if out.iter().any(|q| q.pos.0 as usize == i || q.neg.0 as usize == i) {
-            continue;
-        }
-        for (p, m) in SUFFIXES {
-            let Some(stem) = n.name.strip_suffix(p).filter(|s| !s.is_empty()) else { continue };
-            if let Some(neg) = board.net(&format!("{stem}{m}")) {
-                let name = stem.trim_end_matches('_');
-                out.push(Pair { name: if name.is_empty() { stem } else { name }.to_string(), pos: NetId(i as u32), neg });
-                break;
-            }
-        }
-    }
-    out
+    cf_drc::diff_pairs(board)
 }
 
 /// What the rules see of a track in a pair: the track, plus the pair's name.

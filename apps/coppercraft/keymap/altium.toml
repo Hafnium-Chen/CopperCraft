@@ -465,6 +465,16 @@ command = "pcb.route.diff_pair"
 context = "pcb"
 
 [[bind]]
+keys = "T,R"
+command = "pcb.route.tune_length"
+context = "pcb"
+
+[[bind]]
+keys = "T,I"
+command = "pcb.route.interactive_diff_pair_length_tuning"
+context = "pcb"
+
+[[bind]]
 keys = "E,O,S"
 command = "edit.origin.set"
 context = "pcb"

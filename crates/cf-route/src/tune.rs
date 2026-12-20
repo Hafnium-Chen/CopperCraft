@@ -17,6 +17,20 @@ pub struct TuneOptions {
     pub amplitude: Option<Coord>,
     /// Edge to edge space between a bump's legs and the next; default three track widths.
     pub spacing: Option<Coord>,
+    /// Interactive tuning: put the bumps on this one track only, see [`Along`].
+    pub along: Option<Along>,
+}
+
+/// Bumps on one track, starting where it was clicked and growing towards a second point (the
+/// mouse), as many as fit between the two and no more than reach the target. Too little room is
+/// not an error here: the result is simply short of the target.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Along {
+    pub track: Id,
+    pub from: Point,
+    pub to: Point,
+    /// +1 bumps to the left of the track's direction (a to b), -1 to the right; None tries both.
+    pub side: Option<i8>,
 }
 
 /// A tuned net, ready for [`Tuned::apply`].
@@ -118,6 +132,61 @@ pub fn tune_length(board: &Board, net: NetId, opts: &TuneOptions) -> Result<Tune
         let f = Field::new(&ix, s.layer, s.width, &infos[s.layer], Some(net), &none, &[]);
         path.windows(2).all(|w| f.clear(w[0], w[1]))
     };
+    if let Some(al) = opts.along {
+        let s = segs.iter().find(|s| s.id == al.track).ok_or_else(|| format!("item {} is not a straight track of {name} (click a track of the net)", al.track.0))?;
+        let w = s.width as f64;
+        let amp = opts.amplitude.map_or(4.0 * w, |a| a as f64);
+        let u = opts.spacing.map_or(3.0 * w, |g| g as f64) + w;
+        let l = s.a.distance(s.b);
+        let dir = ((s.b.x - s.a.x) as f64 / l, (s.b.y - s.a.y) as f64 / l);
+        let margin = u.max(amp) + w;
+        let mm = |v: f64| format!("{:.3}mm", v / 1e6);
+        if l - 2.0 * margin < u {
+            return Err(format!("track {} is too short for bumps {} high and {} apart (pick a longer track, or lower the amplitude or gap)", al.track.0, mm(amp), mm(u)));
+        }
+        let along = |p: Point| ((p.x - s.a.x) as f64 * dir.0 + (p.y - s.a.y) as f64 * dir.1).clamp(margin, l - margin);
+        let at = |t: f64| pt(s.a.x + (dir.0 * t).round() as Coord, s.a.y + (dir.1 * t).round() as Coord);
+        let (t0, t1) = (along(al.from), along(al.to));
+        let fit = (((t1 - t0).abs() + u) / (2.0 * u)).floor() as usize;
+        let want = (need / (2.0 * amp)).ceil() as usize;
+        let path = |k: usize, h: f64, side: f64| {
+            let run = (2 * k - 1) as f64 * u;
+            let (p, q) = if t1 >= t0 { (t0, t0 + run) } else { (t0 - run, t0) };
+            let mut v = vec![s.a];
+            v.extend(meander(at(p), at(q), k, h, u, side));
+            v.push(s.b);
+            v.dedup();
+            v
+        };
+        let sides: &[f64] = match al.side {
+            Some(x) if x < 0 => &[-1.0],
+            Some(_) => &[1.0],
+            None => &[1.0, -1.0],
+        };
+        if fit == 0 {
+            return Err(format!("move further along track {} to make room for a bump (each takes {} of track)", al.track.0, mm(2.0 * u)));
+        }
+        // The last bump that reaches the target lands on it: all bumps a little lower.
+        let height = |k: usize| if k >= want { need / (2.0 * k as f64) } else { amp };
+        let mut best = (0, 1.0);
+        for &side in sides {
+            let mut k = fit.min(want);
+            while k > best.0 && !clear(s, &path(k, height(k), side)) {
+                k -= 1;
+            }
+            if k > best.0 {
+                best = (k, side);
+            }
+        }
+        let (k, side) = best;
+        if k == 0 {
+            let where_ = if sides.len() == 1 { "on that side (try the other side" } else { "on either side (move the neighbours" };
+            return Err(format!("no room beside track {} for a {} bump {where_}, or lower the amplitude)", al.track.0, mm(height(1).min(amp))));
+        }
+        let p = path(k, height(k), side);
+        gained_into(&mut out, s, p, k);
+        return Ok(out);
+    }
     // Room at full amplitude: (segment, bumps, side), longest tracks first.
     let mut slots: Vec<(usize, usize, f64)> = vec![];
     let mut have = 0.0;
@@ -186,4 +255,10 @@ pub fn tune_length(board: &Board, net: NetId, opts: &TuneOptions) -> Result<Tune
     }
     out.after = before + gained.round() as Coord;
     Ok(out)
+}
+
+fn gained_into(out: &mut Tuned, s: &Seg, path: Vec<Point>, k: usize) {
+    out.after += (length(&path) - s.a.distance(s.b)).round() as Coord;
+    out.bumps += k;
+    out.replace.push((s.id, path));
 }

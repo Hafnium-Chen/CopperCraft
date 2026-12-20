@@ -467,11 +467,11 @@ cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair 
         }))
     });
 
-cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Lengthen a routed net with accordion meanders (square bumps to one side of its straight tracks) until it reaches a length, keeping the clearance rules. Give a `pair` (\"D\") to bring its shorter net up to the longer one, or a `net` with a `target` length or a net to `match_to` (a net of a pair matches its partner by default). `amplitude` is how far a bump stands out, `spacing` the space between its legs.", edits: true,
+cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Lengthen a routed net with accordion meanders (square bumps to one side of its straight tracks) until it reaches a length, keeping the clearance rules. Give a `pair` (\"D\") to bring its shorter net up to the longer one, or a `net` with a `target` length or a net to `match_to` (a net of a pair matches its partner by default). `amplitude` is how far a bump stands out, `spacing` the space between its legs. Without a target, a net under a MatchedLengths rule is brought up to the longest net of that rule. Give an `item` (a track id) to put the bumps on that track only, from the point `from` towards `to` on it (both default to its ends) and to one `side` (\"left\" or \"right\" of its direction), as the app's tuning tool does; then the result may stop short of the target when the bumps do not fit.", edits: true,
     example: json!({"board": 0, "pair": "D", "amplitude": "0.5mm", "spacing": "0.3mm", "style": "accordion"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, net: Option<String>, pair: Option<String>, target: Option<Len>, match_to: Option<String>, amplitude: Option<Len>, spacing: Option<Len>, style: Option<String> }
+        struct A { #[serde(default)] board: usize, net: Option<String>, pair: Option<String>, target: Option<Len>, match_to: Option<String>, amplitude: Option<Len>, spacing: Option<Len>, style: Option<String>, item: Option<u64>, from: Option<P>, to: Option<P>, side: Option<String> }
         let a: A = params("pcb.route.tune_length", v)?;
         if let Some(st) = a.style.as_deref().filter(|st| *st != "accordion") {
             return Err(Error::Refused(format!("style {st} is not built; use \"accordion\"")));
@@ -479,11 +479,35 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
         let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let id = |x: &str| b.net(x).ok_or_else(|| Error::Refused(format!("no net {x} on the board (net names are case sensitive; update the PCB from the schematic)")));
         let len = |n: pcb::NetId| cf_route::net_length(b, n);
-        let opts = |target| cf_route::TuneOptions { target, amplitude: a.amplitude.map(|x| x.0), spacing: a.spacing.map(|x| x.0) };
+        let side = match a.side.as_deref() {
+            None => None,
+            Some("left") => Some(1),
+            Some("right") => Some(-1),
+            Some(x) => return Err(Error::Refused(format!("side {x} is not \"left\" or \"right\""))),
+        };
+        let mut along = None;
+        let mut item_net = None;
+        if let Some(i) = a.item {
+            let it = b.items.iter().find(|x| x.id.0 == i).ok_or_else(|| Error::Refused(format!("no item {i} on board {} (click a track of the net to tune)", a.board)))?;
+            let (pcb::Kind::Track { a: ta, b: tb, .. }, Some(n)) = (&it.kind, it.net) else {
+                return Err(Error::Refused(format!("item {i} is not a track on a net (tuning puts bumps in a straight track)")));
+            };
+            item_net = Some(n);
+            along = Some(cf_route::Along { track: Id(i), from: a.from.map_or(*ta, P::pt), to: a.to.map_or(*tb, P::pt), side });
+        }
+        let opts = |target| cf_route::TuneOptions { target, amplitude: a.amplitude.map(|x| x.0), spacing: a.spacing.map(|x| x.0), along };
         let all = cf_route::pairs(b);
+        let groups = cf_drc::length_groups(b);
+        let group_target = |n: pcb::NetId| groups.iter().find(|g| g.nets.iter().any(|x| x.0 == n)).map(|g| g.target());
         let mut jobs: Vec<(pcb::NetId, Coord)> = vec![];
-        let mut pair = None;
-        match (&a.pair, &a.net) {
+        let pair;
+        let net_arg = match (item_net, &a.net) {
+            (Some(n), Some(name)) if id(name)? != n => return Err(Error::Refused(format!("item {} is on {}, not {name}", a.item.unwrap_or_default(), b.net_name(n).unwrap_or("?")))),
+            (Some(n), _) => Some(b.net_name(n).unwrap_or("?").to_string()),
+            (None, n) => n.clone(),
+        };
+        let pair_arg = if item_net.is_some() { None } else { a.pair.clone() };
+        match (&pair_arg, &net_arg) {
             (Some(q), _) => {
                 let pr = pick_pair(b, Some(q), None, &PairAt::Part(String::new()), &PairAt::Part(String::new()))?;
                 match a.target {
@@ -500,14 +524,16 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
             }
             (None, Some(n)) => {
                 let net = id(n)?;
+                let partner = all.iter().find(|p| p.pos == net || p.neg == net);
+                pair = partner.cloned();
                 let target = match (a.target, &a.match_to) {
                     (Some(t), _) => t.0,
                     (None, Some(m)) => len(id(m)?),
-                    (None, None) => {
-                        let pr = all.iter().find(|p| p.pos == net || p.neg == net).ok_or_else(|| Error::Refused(format!("give a `target` length or a net to `match_to` for {n}")))?;
-                        pair = Some(pr.clone());
-                        len(if pr.pos == net { pr.neg } else { pr.pos })
-                    }
+                    (None, None) => match (group_target(net), partner) {
+                        (Some(t), _) => t,
+                        (None, Some(pr)) => len(if pr.pos == net { pr.neg } else { pr.pos }),
+                        (None, None) => return Err(Error::Refused(format!("give a `target` length or a net to `match_to` for {n} (or put it under a MatchedLengths rule)"))),
+                    },
                 };
                 jobs.push((net, target));
             }
@@ -525,7 +551,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
             }
             let new = t.apply(b, &mut ids.into_iter());
             let repoured = repour_crossed(b, area)?;
-            done.push(json!({"net": b.net_name(net), "before": t.before, "after": t.after, "target": t.target, "bumps": t.bumps, "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(), "changed": t.replace.iter().map(|(i, _)| i.0).collect::<Vec<_>>(), "repoured": repoured}));
+            done.push(json!({"net": b.net_name(net), "before": t.before, "after": t.after, "target": t.target, "short": (t.target - t.after).max(0), "bumps": t.bumps, "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(), "changed": t.replace.iter().map(|(i, _)| i.0).collect::<Vec<_>>(), "repoured": repoured}));
         }
         let b = &s.project.boards[a.board];
         let matched = pair.map(|pr| {

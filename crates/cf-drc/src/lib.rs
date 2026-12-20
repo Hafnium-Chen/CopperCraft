@@ -12,7 +12,7 @@ mod routing;
 mod select;
 pub mod world;
 
-pub use hispeed::{Pair, diff_pairs};
+pub use hispeed::{LengthGroup, Pair, diff_pairs, length_groups};
 pub use routing::acute_angles;
 pub use rats::{Rat, ratsnest};
 pub use select::query;

@@ -184,7 +184,12 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    shorter net until it matches the longer one (or `{"net": "D+", "target": "22mm"}`, or `"match_to": "CLK"`);
    `amplitude` (bump height, default 4x the width) and `spacing` (gap between bumps, default 3x the width) are
    optional. It only adds length, keeps every bump inside clearance and refuses when there is not enough straight
-   track to fit the length; then run design.check again to see `matched: true`.
+   track to fit the length; then run design.check again to see `matched: true`. A `net` with no target is brought
+   up to the longest net under its MatchedLengths rule (a net class works too), else to its pair partner. To place
+   the bumps yourself, give a track: `{"item": 42, "from": [x, y], "to": [x, y], "side": "left"}` puts them on track
+   42 only, starting at `from` and growing towards `to` (both default to the track's ends); then the result's
+   `short` says how much is still missing instead of refusing, so tune the next track. This is what the app's
+   Route > Interactive Length Tuning (T,R) and Interactive Diff Pair Length Tuning (T,I) do with the mouse.
    A track or via on the wrong net (or on none) moves with `pcb.set_net {"board": 0, "items": [{"in": "board", "board": 0, "id": 12}], "net": "GND"}`
    (`"net": null` for no net); footprint pads take their nets from the schematic instead.
    **Ground pour (optional).** `pcb.pour.add {"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]}`

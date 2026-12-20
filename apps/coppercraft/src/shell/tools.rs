@@ -58,6 +58,8 @@ pub enum Tool {
     Track { op: super::trackedit::Op, from: Option<(Point, u64)> },
     /// Lasso Select: the corners clicked so far (shell/selmore.rs).
     Lasso { points: Vec<Point> },
+    /// Interactive (Diff Pair) Length Tuning (shell/tune_tool.rs).
+    Tune(Box<super::tune_tool::Tune>),
 }
 
 /// Tool options the Properties panel edits, kept between uses.
@@ -183,6 +185,7 @@ impl Tool {
             Tool::Dimension { .. } => "Dimension",
             Tool::Track { op, .. } => op.name(),
             Tool::Lasso { .. } => "Lasso Select",
+            Tool::Tune(t) => t.name(),
         }
     }
 }
@@ -201,7 +204,7 @@ impl Shell {
         if self.edit_tool(command) {
             return true;
         }
-        if self.tool_key(command) || self.board_tool(command) || self.pair_tool(command) || self.area_tool(command) || self.stitch_command(command) || self.dim_tool(command) || self.align_command(command) || self.panelize_command(command) || self.outputs_command(command) || self.track_command(command) || self.selmore_command(command) {
+        if self.tool_key(command) || self.board_tool(command) || self.pair_tool(command) || self.tune_tool(command) || self.area_tool(command) || self.stitch_command(command) || self.dim_tool(command) || self.align_command(command) || self.panelize_command(command) || self.outputs_command(command) || self.track_command(command) || self.selmore_command(command) {
             return true;
         }
         let (sheet, board) = (self.sheet_index().is_some(), self.board_index().is_some());
@@ -267,6 +270,7 @@ impl Shell {
             Tool::Shape { points, rect: true } if !points.is_empty() => self.tool = Tool::Shape { points: vec![], rect: true },
             Tool::Arrange { corner: Some(_) } => self.tool = Tool::Arrange { corner: None },
             Tool::DiffPair { from: Some(_) } => self.tool = Tool::DiffPair { from: None },
+            Tool::Tune(t) if t.start.is_some() => self.tool = Tool::Tune(Box::new(t.dropped())),
             Tool::StitchArea { first: Some(_) } => self.tool = Tool::StitchArea { first: None },
             Tool::Track { op, from: Some(_) } => self.tool = Tool::Track { op, from: None },
             Tool::Lasso { points } if !points.is_empty() => self.lasso_finish(),
@@ -338,7 +342,7 @@ impl Shell {
         if self.edit_tool_click(raw, self.tool_point(raw, tol), click, tol) {
             return;
         }
-        if self.board_tool_click(self.tool_point(raw, tol), click) || self.pair_tool_click(self.tool_point(raw, tol), click, tol) || self.area_tool_click(self.tool_point(raw, tol), click) || self.bpaste_click(self.tool_point(raw, tol), click) || self.stitch_click(self.tool_point(raw, tol), click) || self.dim_click(self.tool_point(raw, tol), click) || self.track_click(raw, self.tool_point(raw, tol), click, tol) || self.lasso_click(raw, click) {
+        if self.board_tool_click(self.tool_point(raw, tol), click) || self.pair_tool_click(self.tool_point(raw, tol), click, tol) || self.tune_click(self.tool_point(raw, tol), click, tol) || self.area_tool_click(self.tool_point(raw, tol), click) || self.bpaste_click(self.tool_point(raw, tol), click) || self.stitch_click(self.tool_point(raw, tol), click) || self.dim_click(self.tool_point(raw, tol), click) || self.track_click(raw, self.tool_point(raw, tol), click, tol) || self.lasso_click(raw, click) {
             return;
         }
         if click != Click::Left {
@@ -354,7 +358,7 @@ impl Shell {
         let (sheet, board) = (self.sheet_index().unwrap_or(0), self.board_index().unwrap_or(0));
         match self.tool.clone() {
             Tool::Edit(_) => {}
-            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::Dimension { .. } | Tool::Track { .. } | Tool::Lasso { .. } => {}
+            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::Dimension { .. } | Tool::Track { .. } | Tool::Lasso { .. } | Tool::Tune(_) => {}
             Tool::Select => {
                 let hit = self.pick_at(raw, tol);
                 if hit.is_none() {
@@ -669,6 +673,9 @@ impl Shell {
             }
             Tool::Track { .. } => self.track_draw(p, xf, at),
             Tool::Lasso { .. } => self.lasso_draw(p, xf, at),
+            Tool::Tune(_) => {
+                self.tune_draw(p, xf, at);
+            }
             Tool::Route { .. } => {
                 self.live_draw(p, xf);
                 cross(Color32::WHITE);
@@ -734,7 +741,7 @@ impl Shell {
         if self.edit_tool_props(ui) {
             return;
         }
-        if self.board_tool_props(ui) || self.pair_tool_props(ui) || self.area_tool_props(ui) || self.dim_props(ui) {
+        if self.board_tool_props(ui) || self.pair_tool_props(ui) || self.tune_props(ui) || self.area_tool_props(ui) || self.dim_props(ui) {
             return;
         }
         if self.tool != Tool::Select {

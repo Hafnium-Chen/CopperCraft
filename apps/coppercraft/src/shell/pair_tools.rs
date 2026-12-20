@@ -1,10 +1,9 @@
-//! Differential pair routing (click a pad of the pair, then a pad of the pair on the other part)
-//! and length tuning of the selected pair. Both run engine commands.
+//! Differential pair routing: click a pad of the pair, then a pad of the pair on the other part.
+//! It runs `pcb.route.diff_pair`; length tuning is shell/tune_tool.rs.
 
 use super::Shell;
 use super::tools::{Click, Tool};
 use crate::view;
-use cf_engine::Sel;
 use cf_model::geom::{Coord, Point};
 use cf_model::pcb;
 use egui::{Color32, Shape, Stroke};
@@ -34,7 +33,9 @@ fn pad_under(b: &pcb::Board, at: Point, tol: Coord) -> Option<PadHit> {
 impl Shell {
     /// Start a pair tool from a menu or key. False for any other command.
     pub(super) fn pair_tool(&mut self, command: &str) -> bool {
-        let Some(board) = self.board_index() else { return false };
+        if self.board_index().is_none() {
+            return false;
+        }
         match command {
             "pcb.route.diff_pair"
             | "pcb.route.differential_pair"
@@ -43,37 +44,7 @@ impl Shell {
                 self.tool = Tool::DiffPair { from: None };
                 true
             }
-            "pcb.route.tune_length"
-            | "pcb.route.length_tuning"
-            | "pcb.tools.interactive_length_tuning"
-            | "pcb.route.diff_pair_length_tuning"
-            | "pcb.route.interactive_diff_pair_length_tuning"
-            | "pcb.tools.interactive_diff_pair_length_tuning" => {
-                self.tune_selected(board);
-                true
-            }
             _ => false,
-        }
-    }
-
-    /// Tune the pair of the selected (or highlighted) net so both sides match.
-    fn tune_selected(&mut self, board: usize) {
-        let Some(b) = self.session.project.boards.get(board) else { return };
-        let picked = self.session.selection.iter().find_map(|s| match s {
-            Sel::Board { board: bi, id } if *bi == board => b.items.iter().find(|i| i.id.0 == *id).and_then(|i| i.net),
-            _ => None,
-        });
-        let net = picked.or(self.net_hl.filter(|h| h.0 == board).map(|h| h.1));
-        let Some(net) = net else {
-            self.messages.push("Interactive Length Tuning: select a track of the net to tune (Ctrl+click highlights a net) and run it again".into());
-            return;
-        };
-        let name = b.net_name(net).unwrap_or("?").to_string();
-        match cf_route::pairs(b).into_iter().find(|p| p.pos == net || p.neg == net) {
-            Some(p) => {
-                self.engine("pcb.route.tune_length", json!({"board": board, "pair": p.name, "style": "accordion"}));
-            }
-            None => self.messages.push(format!("Interactive Length Tuning: {name} is not in a differential pair, so there is nothing to match it to here; run pcb.route.tune_length with a `target` length")),
         }
     }
 
