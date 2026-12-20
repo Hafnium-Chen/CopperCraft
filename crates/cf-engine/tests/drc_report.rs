@@ -80,7 +80,7 @@ fn a_clean_board_lists_the_rules_it_passed_and_a_board_with_every_rule_off_never
 fn a_board_with_no_component_clearance_rule_checks_altiums_default_and_lists_it() {
     let mut s = Session::default();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
-    assert!(s.project.boards[0].rules.is_empty());
+    s.project.boards[0].rules.retain(|r| r.kind() != cf_model::pcb::RuleKind::ComponentClearance);
     let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
     let rules = drc["rules"].as_array().unwrap();
     assert!(rules.iter().any(|r| r["kind"] == "component_clearance"), "{rules:?}");
