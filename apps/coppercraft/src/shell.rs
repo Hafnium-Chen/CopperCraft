@@ -60,6 +60,7 @@ mod gerber_doc;
 mod libdoc;
 mod viewcmds;
 mod view3d;
+mod drc_doc;
 mod netdlg;
 
 use crate::view;
@@ -688,7 +689,7 @@ impl Shell {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
-        if self.gv_canvas(ui) || self.pe_canvas(ui) || self.oj_canvas(ui) || self.v3_canvas(ui) {
+        if self.dr_canvas(ui) || self.gv_canvas(ui) || self.pe_canvas(ui) || self.oj_canvas(ui) || self.v3_canvas(ui) {
             return;
         }
         let kind = self.kind();
