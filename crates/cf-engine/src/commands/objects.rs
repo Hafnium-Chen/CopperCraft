@@ -2,7 +2,7 @@
 //! the Bill of Materials / pick-and-place reports.
 
 use super::board::{LayerArg, layer};
-use super::{Len, Targets, board_mut, targets};
+use super::{Len, P, Targets, board_mut, targets};
 use crate::{Command, Error, Sel, Session, params};
 use cf_model::{Id, param, pcb, sch};
 use serde::Deserialize;
@@ -12,31 +12,45 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_ITEMS_SET, &EDIT_FIND_SIMILAR, &REPORTS_BOM, &REPORTS_PICK_PLACE]
 }
 
-cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change board copper (`items`, or the selection): `width` and `layer` of tracks and arcs, `diameter` and `hole` of vias, `size` [x, y] of free pads, and `net` (a name, or null for no net) of any of them. Only the fields you give change; each one must apply to at least one item. Component pads come from the footprint: use pcb.component.set to change it.", edits: true,
+cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board objects (`items`, or the selection), as the Properties panel does. Tracks: `start`, `end`, `width`, `layer`. Arcs: `centre`, `radius`, `start_angle`, `end_angle` (degrees counter-clockwise), `width`, `layer`. Vias: `at`, `diameter`, `hole`, `from` and `to` (copper layers). Free pads: `at`, `angle`, `name`, `size` [x, y], `shape` (round, rect, octagon, roundrect), `layer` (pads without a hole), `hole` and `plated` (pads with one). Any of them: `net` (a name, or null for no net). Only the fields you give change; each one must apply to at least one item. Component pads come from the footprint: use pcb.component.set to change it.", edits: true,
     example: json!({"items": [{"in": "board", "board": 0, "id": 40}], "width": "0.4mm", "layer": "bottom"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A {
             #[serde(flatten)] t: Targets,
             width: Option<Len>, layer: Option<LayerArg>, diameter: Option<Len>, hole: Option<Len>, size: Option<[Len; 2]>,
+            start: Option<P>, end: Option<P>, centre: Option<P>, radius: Option<Len>, start_angle: Option<f64>, end_angle: Option<f64>,
+            at: Option<P>, from: Option<LayerArg>, to: Option<LayerArg>, angle: Option<f64>, name: Option<String>, shape: Option<super::board_edit::Shape>, plated: Option<bool>,
             #[serde(default, deserialize_with = "some")] net: Option<Option<String>>,
         }
         let a: A = params("pcb.items.set", v)?;
         let items = targets(s, a.t)?;
-        if a.width.is_none() && a.layer.is_none() && a.diameter.is_none() && a.hole.is_none() && a.size.is_none() && a.net.is_none() {
-            return Err(Error::Refused("give at least one of width, layer, diameter, hole, size or net".into()));
+        // Each field given, and whether it found an item it applies to.
+        let mut given: Vec<(&str, &str, bool)> = [
+            (a.width.is_some(), "width", "tracks and arcs"), (a.layer.is_some(), "layer", "tracks, arcs and pads without a hole"), (a.diameter.is_some(), "diameter", "vias"),
+            (a.hole.is_some(), "hole", "vias and pads with a hole"), (a.size.is_some(), "size", "free pads"), (a.start.is_some(), "start", "tracks"), (a.end.is_some(), "end", "tracks"),
+            (a.centre.is_some(), "centre", "arcs"), (a.radius.is_some(), "radius", "arcs"), (a.start_angle.is_some(), "start_angle", "arcs"), (a.end_angle.is_some(), "end_angle", "arcs"),
+            (a.at.is_some(), "at", "vias and pads"), (a.from.is_some(), "from", "vias"), (a.to.is_some(), "to", "vias"), (a.angle.is_some(), "angle", "pads"),
+            (a.name.is_some(), "name", "pads"), (a.shape.is_some(), "shape", "pads"), (a.plated.is_some(), "plated", "pads with a hole"), (a.net.is_some(), "net", "any copper"),
+        ].into_iter().filter(|g| g.0).map(|(_, k, w)| (k, w, false)).collect();
+        if given.is_empty() {
+            return Err(Error::Refused("give at least one property to change, such as width, layer, net, at, start or size".into()));
         }
-        for (name, l) in [("width", &a.width), ("diameter", &a.diameter), ("hole", &a.hole)] {
+        for (name, l) in [("width", &a.width), ("diameter", &a.diameter), ("hole", &a.hole), ("radius", &a.radius)] {
             if l.as_ref().is_some_and(|l| l.0 <= 0) {
                 return Err(Error::Refused(format!("{name} must be more than 0")));
             }
         }
-        // Which fields found an item they apply to.
-        let (mut width, mut lay, mut via, mut size, mut changed) = (false, false, false, false, 0);
+        if a.size.as_ref().is_some_and(|[x, y]| x.0 <= 0 || y.0 <= 0) {
+            return Err(Error::Refused("a pad size must be more than 0 both ways".into()));
+        }
+        let mut hit = |k: &str| given.iter_mut().filter(|g| g.0 == k).for_each(|g| g.2 = true);
+        let mut changed = 0;
         for sel in items {
             let Sel::Board { board, id } = sel else { return Err(Error::Refused("pcb.items.set works on board items; for schematic items use sch.set_property".into())) };
             let b = board_mut(s, board)?;
             let l = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
+            let (from, to) = (a.from.as_ref().map(|l| layer(b, l)).transpose()?, a.to.as_ref().map(|l| layer(b, l)).transpose()?);
             let net = a.net.clone().map(|n| n.map(|name| b.net(&name).unwrap_or_else(|| {
                 b.nets.push(pcb::Net { name });
                 pcb::NetId(b.nets.len() as u32 - 1)
@@ -46,26 +60,71 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change board copp
                 return Err(Error::Refused(format!("item {id} {what}")));
             };
             match &mut item.kind {
-                pcb::Kind::Track { layer: il, width: w, .. } | pcb::Kind::Arc { layer: il, width: w, .. } => {
-                    if let Some(x) = &a.width {
-                        (*w, width) = (x.0, true);
+                pcb::Kind::Track { layer: il, width: w, a: p, b: q } => {
+                    if let Some(x) = &a.width { (*w, _) = (x.0, hit("width")); }
+                    if let Some(x) = l { (*il, _) = (x, hit("layer")); }
+                    if let Some(x) = a.start { (*p, _) = (x.pt(), hit("start")); }
+                    if let Some(x) = a.end { (*q, _) = (x.pt(), hit("end")); }
+                    if p == q {
+                        return Err(Error::Refused(format!("track {id} would have no length: give `start` and `end` different points")));
                     }
-                    if let Some(x) = l {
-                        (*il, lay) = (x, true);
+                }
+                pcb::Kind::Arc { layer: il, width: w, arc } => {
+                    if let Some(x) = &a.width { (*w, _) = (x.0, hit("width")); }
+                    if let Some(x) = l { (*il, _) = (x, hit("layer")); }
+                    if let Some(x) = a.centre { (arc.centre, _) = (x.pt(), hit("centre")); }
+                    if let Some(x) = &a.radius { (arc.radius, _) = (x.0, hit("radius")); }
+                    if a.start_angle.is_some() || a.end_angle.is_some() {
+                        let start = a.start_angle.unwrap_or(arc.start).rem_euclid(360.0);
+                        let end = a.end_angle.unwrap_or(arc.start + arc.sweep).rem_euclid(360.0);
+                        *arc = cf_model::geom::Arc::from_angles(arc.centre, arc.radius, start, end);
+                        hit("start_angle");
+                        hit("end_angle");
                     }
                 }
                 pcb::Kind::Via(v) => {
                     let (d, h) = (a.diameter.as_ref().map_or(v.diameter, |x| x.0), a.hole.as_ref().map_or(v.hole, |x| x.0));
-                    if a.diameter.is_some() || a.hole.is_some() {
-                        if h >= d {
-                            return Err(Error::Refused(format!("via {id}: the hole ({h} nm) must be smaller than the diameter ({d} nm)")));
+                    if h >= d {
+                        return Err(Error::Refused(format!("via {id}: the hole ({:.3} mm) must be smaller than the diameter ({:.3} mm)", h as f64 / 1e6, d as f64 / 1e6)));
+                    }
+                    (v.diameter, v.hole) = (d, h);
+                    if a.diameter.is_some() { hit("diameter"); }
+                    if a.hole.is_some() { hit("hole"); }
+                    if let Some(x) = a.at { (v.at, _) = (x.pt(), hit("at")); }
+                    for (want, end, key) in [(from, &mut v.from, "from"), (to, &mut v.to, "to")] {
+                        if let Some(x) = want {
+                            if !matches!(x, pcb::Layer::Copper(_)) {
+                                return Err(Error::Refused(format!("a via starts and ends on copper layers, not {x:?}: use top, bottom or a copper number")));
+                            }
+                            (*end, _) = (x, hit(key));
                         }
-                        (v.diameter, v.hole, via) = (d, h, true);
+                    }
+                    if v.from == v.to {
+                        return Err(Error::Refused(format!("via {id} would start and end on the same layer: pick two different copper layers")));
                     }
                 }
                 pcb::Kind::Pad(p) => {
-                    if let Some([x, y]) = &a.size {
-                        (p.size, size) = (cf_model::geom::Point { x: x.0, y: y.0 }, true);
+                    if let Some([x, y]) = &a.size { (p.size, _) = (cf_model::geom::Point { x: x.0, y: y.0 }, hit("size")); }
+                    if let Some(x) = a.at { (p.at, _) = (x.pt(), hit("at")); }
+                    if let Some(x) = a.angle { (p.angle, _) = (x.rem_euclid(360.0), hit("angle")); }
+                    if let Some(x) = &a.name { (p.name, _) = (x.trim().to_string(), hit("name")); }
+                    if let Some(x) = a.shape { (p.shape, _) = (x.pad(), hit("shape")); }
+                    match &mut p.hole {
+                        Some(h) => {
+                            if let Some(x) = &a.hole { (h.diameter, _) = (x.0, hit("hole")); }
+                            if let Some(x) = a.plated { (h.plated, _) = (x, hit("plated")); }
+                        }
+                        None => {
+                            if let Some(x) = l {
+                                if !x.is_copper() || x == pcb::Layer::MultiLayer {
+                                    return Err(Error::Refused(format!("pad {id} goes on one copper layer, not {x:?}: use top, bottom or a copper number")));
+                                }
+                                (p.layer, _) = (x, hit("layer"));
+                            }
+                        }
+                    }
+                    if let Some(h) = &p.hole && h.diameter >= p.size.x.min(p.size.y) {
+                        return Err(Error::Refused(format!("pad {id}: the hole ({:.3} mm) must be smaller than the pad ({:.3} mm)", h.diameter as f64 / 1e6, p.size.x.min(p.size.y) as f64 / 1e6)));
                     }
                     if let Some(n) = net {
                         p.net = n;
@@ -80,13 +139,13 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change board copp
             }
             if let Some(n) = net {
                 item.net = n;
+                hit("net");
             }
             item.origin = None;
             changed += 1;
         }
-        let missed = [(a.width.is_some() && !width, "width (tracks and arcs)"), (a.layer.is_some() && !lay, "layer (tracks and arcs)"), ((a.diameter.is_some() || a.hole.is_some()) && !via, "diameter and hole (vias)"), (a.size.is_some() && !size, "size (free pads)")];
-        if let Some((_, what)) = missed.iter().find(|m| m.0) {
-            return Err(Error::Refused(format!("none of the items takes {what}: select those first")));
+        if let Some((k, what, _)) = given.iter().find(|g| !g.2) {
+            return Err(Error::Refused(format!("none of the items takes `{k}` (it is for {what}): select those first")));
         }
         Ok(json!({"changed": changed}))
     });
@@ -364,6 +423,43 @@ mod tests {
         s.run("pcb.items.set", json!({"items": it, "net": null})).unwrap();
         let r = s.run("edit.find_similar", json!({"item": sel(&v["id"]), "select": false})).unwrap();
         assert_eq!(r["props"]["net"], "No Net");
+    }
+
+    #[test]
+    fn every_properties_field_has_a_setting() {
+        use cf_model::{geom::pt, pcb};
+        let mut s = board();
+        let t = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], ["2mm", 0]], "width": "0.25mm"})).unwrap();
+        let v = s.run("pcb.place.via", json!({"board": 0, "at": [0, 0], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        let a = s.run("pcb.place.arc", json!({"board": 0, "centre": [0, 0], "radius": "1mm", "start": 0, "end": 90})).unwrap();
+        let smd = s.run("pcb.place.pad", json!({"board": 0, "at": ["5mm", 0]})).unwrap();
+        let th = s.run("pcb.place.pad", json!({"board": 0, "at": ["9mm", 0], "size": ["2mm", "2mm"], "hole": "1mm"})).unwrap();
+        let one = |id: &Value| json!([sel(id)]);
+        s.run("pcb.items.set", json!({"items": one(&t["ids"][0]), "start": ["1mm", "1mm"], "end": ["3mm", "1mm"]})).unwrap();
+        s.run("pcb.items.set", json!({"items": one(&v["id"]), "at": ["1mm", "2mm"], "from": "top", "to": "bottom"})).unwrap();
+        s.run("pcb.items.set", json!({"items": one(&a["id"]), "centre": ["1mm", 0], "radius": "2mm", "start_angle": 90, "end_angle": 270})).unwrap();
+        s.run("pcb.items.set", json!({"items": one(&smd["id"]), "at": ["6mm", 0], "angle": 45, "name": "TP1", "shape": "rect", "layer": "bottom"})).unwrap();
+        s.run("pcb.items.set", json!({"items": one(&th["id"]), "hole": "1.2mm", "plated": false})).unwrap();
+        let b = &s.project.boards[0];
+        let kind = |id: &Value| &b.items.iter().find(|i| i.id.0 == id.as_u64().unwrap()).unwrap().kind;
+        assert!(matches!(kind(&t["ids"][0]), pcb::Kind::Track { a, b: e, .. } if *a == pt(1_000_000, 1_000_000) && *e == pt(3_000_000, 1_000_000)));
+        assert!(matches!(kind(&v["id"]), pcb::Kind::Via(v) if v.at == pt(1_000_000, 2_000_000)));
+        assert!(matches!(kind(&a["id"]), pcb::Kind::Arc { arc, .. } if arc.radius == 2_000_000 && arc.start == 90.0 && arc.sweep == 180.0), "{:?}", kind(&a["id"]));
+        assert!(matches!(kind(&smd["id"]), pcb::Kind::Pad(p) if p.name == "TP1" && p.angle == 45.0 && p.shape == pcb::PadShape::Rect && p.layer != pcb::Layer::Copper(0)));
+        assert!(matches!(kind(&th["id"]), pcb::Kind::Pad(p) if p.hole.as_ref().is_some_and(|h| h.diameter == 1_200_000 && !h.plated)));
+        // Refusals name the fix, and change nothing.
+        for (id, p, want) in [
+            (&t["ids"][0], json!({"start": ["3mm", "1mm"]}), "no length"),
+            (&v["id"], json!({"to": "top"}), "same layer"),
+            (&th["id"], json!({"hole": "3mm"}), "smaller than the pad"),
+            (&th["id"], json!({"layer": "bottom"}), "pads without a hole"),
+            (&smd["id"], json!({"plated": true}), "pads with a hole"),
+        ] {
+            let mut p = p;
+            p["items"] = one(id);
+            let e = s.run("pcb.items.set", p).unwrap_err().to_string();
+            assert!(e.contains(want), "{e}");
+        }
     }
 
     #[test]

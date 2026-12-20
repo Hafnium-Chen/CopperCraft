@@ -69,6 +69,8 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    Change tracks, arcs, vias and free pads with `pcb.items.set {"items": [{"in": "board", "board": 0, "id": 40}],
    "width": "0.5mm", "layer": "bottom", "diameter": "0.8mm", "hole": "0.4mm", "size": ["1mm", "1mm"], "net": "GND"}`
    (`items` defaults to the selection; `"net": null` clears the net). Each field goes to the items it fits.
+   Geometry too: tracks take `start`/`end`, arcs `centre`/`radius`/`start_angle`/`end_angle`, vias `at` and
+   `from`/`to` copper layers, free pads `at`, `angle`, `name`, `shape`, `plated` and `layer` (pads without a hole).
    Find objects like one you have: `edit.find_similar {"item": {...}, "same": ["kind", "net", "width"]}` returns
    and selects every match (keys: kind, net, layer, width, diameter, hole, size, footprint, comment, side on a
    board; kind, lib_ref, value, footprint, text on a sheet), so `pcb.items.set` with no `items` then edits them all.
@@ -78,7 +80,7 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    `project.variant.fit {"variant": "Lite", "designators": ["D1", "R5"], "fitted": false}`. `project.variant.set_active
    {"variant": "Lite"}` (null for the base design) picks the one the BOM, pick and place and output jobs build when
    none is named; the BOM then lists the variant's `not_fitted` parts apart. `project.variant.list`, `.rename` and
-   `.remove` manage them. `reports.export_csv {"report": "bill_of_materials", "path": "bom.csv"}` writes a table to
+   `.remove` manage them; `project.variant.exclude {"designators": ["J1"]}` fits parts in every variant. `reports.export_csv {"report": "bill_of_materials", "path": "bom.csv"}` writes a table to
    CSV (also `pick_place` and `component_cross_reference`). `reports.component_cross_reference {}` lists every part
    with its sheet, footprint, whether it is on the board and whether it is fitted; `reports.report_project_hierarchy {}`
    returns the sheet tree; `reports.measure_distance {"a": [0, 0], "b": ["10mm", "5mm"]}` gives mm and mil.

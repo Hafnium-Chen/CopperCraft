@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&LIST, &ADD, &RENAME, &REMOVE, &FIT, &SET_ACTIVE, &CROSS_REFERENCE, &HIERARCHY, &MEASURE, &EXPORT_CSV]
+    vec![&LIST, &ADD, &RENAME, &REMOVE, &FIT, &EXCLUDE, &SET_ACTIVE, &CROSS_REFERENCE, &HIERARCHY, &MEASURE, &EXPORT_CSV]
 }
 
 /// A variant by name (any case) or index.
@@ -138,6 +138,42 @@ cmd!(FIT, "project.variant.fit", "Fit or Not Fit", "Mark parts `designators` (a 
         }
         var.not_fitted.sort_by_key(|d| designator_key(d));
         Ok(json!({"variant": var.name, "not_fitted": var.not_fitted}))
+    });
+
+cmd!(EXCLUDE, "project.variant.exclude", "Make Excluded From Variants", "Take parts `designators` (a list, or one as \"R5\") out of every variant: they are fitted, with their own parameters, in every build. Use it for parts every version needs, such as the connector or the regulator.", edits: true,
+    example: json!({"designators": ["R1"]}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Ds { One(String), Many(Vec<String>) }
+        #[derive(Deserialize)]
+        struct A { designators: Ds }
+        let a: A = params("project.variant.exclude", v)?;
+        let ds = match a.designators {
+            Ds::One(d) => vec![d],
+            Ds::Many(d) => d,
+        };
+        if ds.is_empty() {
+            return Err(Error::Refused("`designators` is empty: list the parts every variant fits, such as [\"J1\", \"U1\"]".into()));
+        }
+        let known = designators(&s.project);
+        let unknown: Vec<&str> = ds.iter().filter(|d| !known.contains(d)).map(String::as_str).collect();
+        if !unknown.is_empty() {
+            return Err(Error::Refused(format!("no component {} in the design (designators are case sensitive; annotate first if parts are still R?)", unknown.join(", "))));
+        }
+        if s.project.variants.is_empty() {
+            return Err(Error::Refused("the project has no variants, so every part is already fitted in every build (add one with project.variant.add)".into()));
+        }
+        let mut changed = vec![];
+        for var in &mut s.project.variants {
+            let before = (var.not_fitted.len(), var.overrides.len());
+            var.not_fitted.retain(|d| !ds.contains(d));
+            var.overrides.retain(|(d, _)| !ds.contains(d));
+            if before != (var.not_fitted.len(), var.overrides.len()) {
+                changed.push(var.name.clone());
+            }
+        }
+        Ok(json!({"designators": ds, "changed": changed}))
     });
 
 cmd!(SET_ACTIVE, "project.variant.set_active", "Active Variant", "Choose the variant the editors show and that the BOM and pick and place build when none is named: `variant` is its name or index, or null (or \"\") for the base design with every part fitted. It is saved with the project.", edits: true,

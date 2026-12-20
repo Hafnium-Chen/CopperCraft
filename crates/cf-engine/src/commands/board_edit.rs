@@ -212,12 +212,23 @@ cmd!(UNROUTE, "pcb.route.unroute", "Unroute", "Remove routing (tracks, arcs and 
 
 #[derive(Deserialize, Clone, Copy, Default)]
 #[serde(rename_all = "snake_case")]
-enum Shape {
+pub(super) enum Shape {
     #[default]
     Round,
     Rect,
     Octagon,
     Roundrect,
+}
+
+impl Shape {
+    pub(super) fn pad(self) -> pcb::PadShape {
+        match self {
+            Shape::Round => pcb::PadShape::Round,
+            Shape::Rect => pcb::PadShape::Rect,
+            Shape::Octagon => pcb::PadShape::Octagon,
+            Shape::Roundrect => pcb::PadShape::RoundRect(25),
+        }
+    }
 }
 
 cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mounting pad, a pad for a wire). With a `hole` it goes through every layer; without one it sits on `layer` (top by default). Shapes: round, rect, octagon, roundrect.", edits: true,
@@ -246,12 +257,7 @@ cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mount
             return Err(Error::Refused(format!("a pad goes on copper, not {l:?}: use top, bottom or a copper number")));
         }
         let net = net_id(b, a.net);
-        let shape = match a.shape {
-            Shape::Round => pcb::PadShape::Round,
-            Shape::Rect => pcb::PadShape::Rect,
-            Shape::Octagon => pcb::PadShape::Octagon,
-            Shape::Roundrect => pcb::PadShape::RoundRect(25),
-        };
+        let shape = a.shape.pad();
         let n = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count() + 1;
         let pad = pcb::Pad { name: a.name.unwrap_or_else(|| n.to_string()), at: a.at.pt(), angle: a.angle, layer: l, shape, size, bottom: None, expansion: Default::default(), hole: a.hole.map(|h| pcb::Hole { diameter: h.0, slot: None, plated: true }), net };
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pad(pad) });

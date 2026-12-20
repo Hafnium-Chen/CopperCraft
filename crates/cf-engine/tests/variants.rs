@@ -85,3 +85,17 @@ fn hierarchy_and_measure() {
     let m = s.run("reports.measure_distance", json!({"a": ["1mm", "1mm"], "b": ["4mm", "5mm"]})).unwrap();
     assert_eq!(m["distance_mm"], 5.0);
 }
+
+#[test]
+fn excluded_parts_are_fitted_in_every_variant() {
+    let mut s = led();
+    assert!(s.run("project.variant.exclude", json!({"designators": "D1"})).unwrap_err().to_string().contains("no variants"));
+    s.run("project.variant.add", json!({"name": "A", "active": true})).unwrap();
+    s.run("project.variant.fit", json!({"designators": ["D1", "R1"], "fitted": false})).unwrap();
+    s.run("project.variant.add", json!({"name": "B", "from": "A"})).unwrap();
+    let r = s.run("project.variant.exclude", json!({"designators": ["D1"]})).unwrap();
+    assert_eq!(r["changed"], json!(["A", "B"]));
+    assert!(s.project.fitted("D1") && !s.project.fitted("R1"));
+    assert!(s.project.variants.iter().all(|v| v.not_fitted == ["R1"]));
+    assert!(s.run("project.variant.exclude", json!({"designators": ["Q9"]})).unwrap_err().to_string().contains("no component Q9"));
+}
