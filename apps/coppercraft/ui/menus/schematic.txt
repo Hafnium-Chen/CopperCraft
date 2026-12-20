@@ -184,6 +184,7 @@ View
     Cycle Snap Grid                             view.grids.cycle_snap_grid
     Toggle Visible Grid                         view.grids.toggle_visible_grid
     Toggle Snap Grid                            view.grids.toggle_snap_grid
+    Toggle Electrical Grid                      view.grids.toggle_electrical_grid
     Set Snap Grid...                            view.grids.set_snap_grid
   Toggle Units                                  view.toggle_units
   ---

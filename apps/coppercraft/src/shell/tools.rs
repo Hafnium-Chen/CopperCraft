@@ -336,7 +336,7 @@ impl Shell {
     /// Where the active tool would put something for a raw cursor point.
     fn tool_point(&self, raw: Point, tol: Coord) -> Point {
         match self.kind() {
-            DocKind::Schematic => snap(raw, super::viewcmds::sheet_step()),
+            DocKind::Schematic => self.sch_point(raw),
             DocKind::Pcb => self.board_tool_point(raw).unwrap_or_else(|| self.board_snap(raw, tol).0),
         }
     }
@@ -394,9 +394,10 @@ impl Shell {
             Tool::Wire { mut points } => {
                 match points.last() {
                     None => points.push(at),
-                    Some(&last) => points.extend(l_path(last, at)),
+                    Some(&last) => points.extend(self.sch_wire_path(last, at)),
                 }
-                let done = points.len() >= 2 && self.session.project.sheets.get(sheet).is_some_and(|s| view::pin_ends(s).contains(&at));
+                // A wire ends on the pin end, wire or port it reaches, as in Altium.
+                let done = self.sch_wire_lands(&points, at);
                 self.tool = Tool::Wire { points };
                 if done {
                     self.finish();
@@ -420,23 +421,20 @@ impl Shell {
                 self.engine("pcb.place.footprint", json!({"board": board, "part": part, "at": [at.x, at.y], "rotation": rotation, "bottom": self.opts.bottom}));
             }
             Tool::PlacePart { part, rotation } => {
-                let p = json!({"sheet": sheet, "part": part, "at": [at.x, at.y], "rotation": rotation, "value": self.pn_place_value(), "designator": self.pn_place_designator()});
-                if let Some(id) = self.engine("sch.place.part", p).and_then(|v| v["id"].as_u64()) {
+                // The pins, not the origin, land on the grid; X and Y mirror in place.
+                let pl = self.sch_part_placement(&part, rotation, at);
+                let p = json!({"sheet": sheet, "part": part, "at": [pl.at.x, pl.at.y], "rotation": pl.rotation, "mirror": pl.mirror, "value": self.pn_place_value(), "designator": self.pn_place_designator()});
+                if self.engine("sch.place.part", p).is_some() {
                     self.pn_placed();
-                    for (on, axis) in [(self.opts.mirror.0, "x"), (self.opts.mirror.1, "y")] {
-                        if on {
-                            self.engine("edit.mirror", json!({"items": [{"in": "sheet", "sheet": sheet, "id": id}], "axis": axis}));
-                        }
-                    }
                 }
             }
             Tool::Power { net } => {
                 let ground = net.to_uppercase().contains("GND");
-                let p = json!({"sheet": sheet, "at": [at.x, at.y], "net": net, "style": if ground { "power_ground" } else { "bar" }, "angle": if ground { 270 } else { 90 }});
+                let p = json!({"sheet": sheet, "at": [at.x, at.y], "net": net, "style": if ground { "power_ground" } else { "bar" }, "angle": self.sch_power_angle(ground)});
                 self.engine("sch.place.power_port", p);
             }
             Tool::Label { text } => {
-                let p = json!({"sheet": sheet, "at": [at.x, at.y], "text": text});
+                let p = json!({"sheet": sheet, "at": [at.x, at.y], "text": text, "angle": self.sch_label_angle()});
                 self.engine("sch.place.net_label", p);
             }
             Tool::Junction => {
@@ -508,6 +506,9 @@ impl Shell {
         }
         if let Some(raw) = raw {
             self.draw_tool(p, &xf, self.tool_point(raw, tol));
+            if self.kind() == DocKind::Schematic {
+                self.snap_marker(p, &xf, raw);
+            }
         }
     }
 
@@ -575,6 +576,8 @@ impl Shell {
         }
         self.drag = (!self.session.selection.is_empty()).then_some(start);
         self.drag_view = None;
+        // Ctrl+drag keeps a part's wires on its pins; a plain drag moves it alone, as in Altium.
+        self.ssnap.keep = self.opts.ctrl || self.dev.ctrl;
     }
 
     /// The command and params that move what is being dragged by `d`.
@@ -589,8 +592,8 @@ impl Shell {
                 ("sch.label.move", json!({"designator": des, "unit": unit, "which": if l.starts_with('C') { "comment" } else { "designator" }, "dx": d.x, "dy": d.y}))
             },
             Some(des) => ("pcb.text.move", json!({"board": self.board_index().unwrap_or(0), "designator": des, "dx": d.x, "dy": d.y})),
-            // Move Selection, or Shift held, moves the parts and leaves their wires behind.
-            None if self.kind() == DocKind::Schematic && (self.opts.plain_move || self.opts.shift) => ("edit.move", json!({"dx": d.x, "dy": d.y})),
+            // A plain move leaves the wires behind; Ctrl+drag and Move > Drag keep them on.
+            None if self.kind() == DocKind::Schematic && !self.ssnap.keep => ("edit.move", json!({"dx": d.x, "dy": d.y})),
             None if self.kind() == DocKind::Schematic => ("sch.drag", json!({"dx": d.x, "dy": d.y})),
             // Push Obstacles (Shift+R) also pushes other nets' copper aside while dragging.
             None => ("pcb.drag", json!({"dx": d.x, "dy": d.y, "mode": super::live_route::MODES[self.opts.route_mode as usize % 4].1})),
@@ -605,7 +608,7 @@ impl Shell {
             return;
         }
         let Some(start) = self.drag.take() else { return };
-        let mut d = snap(end - start, self.grid());
+        let mut d = self.sch_drag_delta(start, end).unwrap_or_else(|| snap(end - start, self.grid()));
         // A push that could not be made: drop where the preview last worked.
         if self.opts.drag_refused.take() == Some(d) {
             d = good.unwrap_or(Point::ZERO);
@@ -616,13 +619,14 @@ impl Shell {
         }
         self.opts.drag_text = None;
         self.opts.plain_move = false;
+        self.ssnap.keep = false;
     }
 
     /// While dragging, the document as it would be after the drag, drawn instead of the real one.
     pub(super) fn drag_preview(&mut self, now: Point) {
         let Some(start) = self.drag else { return };
-        let d = snap(now - start, self.grid());
-        let plain = self.opts.plain_move || self.opts.shift;
+        let d = self.sch_drag_delta(start, now).unwrap_or_else(|| snap(now - start, self.grid()));
+        let plain = !self.ssnap.keep;
         if (self.drag_view.as_ref().is_some_and(|v| v.0 == d) || self.opts.drag_refused == Some(d)) && self.opts.preview_plain == plain {
             return;
         }
@@ -691,7 +695,7 @@ impl Shell {
                 cross(navy);
                 if let Some(&last) = points.last() {
                     let mut all = points.clone();
-                    all.extend(l_path(last, at));
+                    all.extend(self.sch_wire_path(last, at));
                     p.add(Shape::line(all.iter().map(|q| xf.p(*q)).collect(), Stroke::new(xf.len(254_000).max(1.5), navy)));
                 }
             }
@@ -729,11 +733,11 @@ impl Shell {
                 self.live_draw(p, xf);
                 cross(Color32::WHITE);
             }
-            Tool::PlacePart { part, rotation } => {
+            Tool::PlacePart { part: id, rotation } => {
                 let pl = Placement { at, rotation: *rotation, mirror: false };
-                match self.session.library.get(part) {
+                match self.session.library.get(id) {
                     Some(part) if self.board_index().is_some() => view::footprint_ghost(p, xf, &part.footprint, &Placement { mirror: self.opts.bottom, ..pl }, &format!("{}?", part.prefix)),
-                    Some(part) => view::symbol_ghost(p, xf, &part.symbol, &pl),
+                    Some(part) => view::symbol_ghost(p, xf, &part.symbol, &self.sch_part_placement(id, *rotation, at)),
                     None => {}
                 }
                 cross(if self.board_index().is_some() { Color32::WHITE } else { navy });
@@ -741,7 +745,7 @@ impl Shell {
             Tool::Power { net } => {
                 let ground = net.to_uppercase().contains("GND");
                 let style = if ground { sch::PowerStyle::PowerGround } else { sch::PowerStyle::Bar };
-                view::power_port(p, xf, &sch::PowerPort { at, net: net.clone(), style, angle: if ground { 270.0 } else { 90.0 }, show_net: true, label: Default::default() });
+                view::power_port(p, xf, &sch::PowerPort { at, net: net.clone(), style, angle: self.sch_power_angle(ground), show_net: true, label: Default::default() });
             }
             Tool::Label { text } => {
                 cross(navy);

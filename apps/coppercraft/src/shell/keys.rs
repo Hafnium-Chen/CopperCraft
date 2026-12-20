@@ -460,7 +460,7 @@ impl Shell {
 
     /// Backspace: drop the last wire or route point while placing, otherwise delete the selection.
     fn place_backspace(&mut self) {
-        if self.tool_key("place.backspace") {
+        if self.tool_key("place.backspace") || self.snap_backspace() {
             return;
         }
         match &mut self.tool {

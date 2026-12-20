@@ -1,0 +1,344 @@
+//! Schematic mouse snapping, as Altium's schematic editor does it: everything lands on the snap
+//! grid (shown or not), electrical tools jump to a pin end, wire or port within the electrical
+//! grid's range (Shift+E toggles it) and show a hot-spot marker there, parts are held so their
+//! pin ends land on the grid, wires and buses follow the corner mode Shift+Space cycles, a drag
+//! lands the grabbed pin on the grid, and Space, X and Y turn what is held about a grid point.
+//! The geometry is `cf_engine::sch_snap`; this is the app side of it.
+
+use super::sch_tools::Tool as SchTool;
+use super::tools::Tool;
+use super::{DocKind, Shell, prefs, viewcmds};
+use crate::view;
+use cf_engine::Sel;
+use cf_engine::sch_snap::{self, CORNERS, Hot};
+use cf_model::Id;
+use cf_model::geom::{Placement, Point};
+use egui::{Color32, Stroke, vec2};
+use serde_json::json;
+
+/// What the snapping keeps between frames.
+#[derive(Default)]
+pub struct State {
+    /// The wire and bus corner mode, an index into `sch_snap::CORNERS`.
+    pub corner: u8,
+    /// The drag in hand keeps connections (Ctrl+drag, Move > Drag) instead of breaking them.
+    pub keep: bool,
+    /// Quarter turns given with Space to the power port or net label being placed.
+    pub turn: f64,
+}
+
+impl Shell {
+    fn snap_sheet(&self) -> Option<&cf_model::sch::Sheet> {
+        self.sheet_index().and_then(|i| self.session.project.sheets.get(i))
+    }
+
+    /// Whether the active tool places something electrical, so the electrical grid applies.
+    fn electrical_tool(&self) -> bool {
+        match &self.st.tool {
+            Some(t) => matches!(t, SchTool::Port | SchTool::Bus { .. } | SchTool::BusEntry | SchTool::NoErc | SchTool::SignalHarness { .. }),
+            None => matches!(self.tool, Tool::Wire { .. } | Tool::Power { .. } | Tool::Label { .. } | Tool::Junction | Tool::NoErc),
+        }
+    }
+
+    /// Where a schematic tool puts something for a raw cursor point: the electrical hot spot in
+    /// range for electrical tools, else the snap grid point.
+    pub(super) fn sch_point(&self, raw: Point) -> Point {
+        let range = if self.electrical_tool() { prefs::elec_range() } else { 0 };
+        sch_snap::point(self.snap_sheet(), raw, viewcmds::sheet_step(), range).0
+    }
+
+    /// The rest of a wire or bus from `last` to `at` in the corner mode.
+    pub(super) fn sch_wire_path(&self, last: Point, at: Point) -> Vec<Point> {
+        sch_snap::corner_path(last, at, self.ssnap.corner)
+    }
+
+    /// A wire click at `at` lands on a pin end, wire or port, so the wire ends there (a T join
+    /// gets its junction dot by itself).
+    pub(super) fn sch_wire_lands(&self, points: &[Point], at: Point) -> bool {
+        points.len() >= 2 && points.first() != Some(&at) && self.snap_sheet().is_some_and(|s| sch_snap::electrical(s, at, 1, 1, &[]).is_some())
+    }
+
+    /// Where a part being placed goes: its pin ends on the grid near the cursor point `at`, with
+    /// the rotation and the X and Y mirrors chosen while placing (Y is X plus a half turn).
+    pub(super) fn sch_part_placement(&self, part: &str, rotation: f64, at: Point) -> Placement {
+        let (mx, my) = self.opts.mirror;
+        let rotation = (rotation + if my { 180.0 } else { 0.0 }).rem_euclid(360.0);
+        let mirror = mx != my;
+        let at = match self.session.library.get(part) {
+            Some(p) => sch_snap::part_origin(&p.symbol, 1, rotation, mirror, at, viewcmds::sheet_step()),
+            None => at,
+        };
+        Placement { at, rotation, mirror }
+    }
+
+    /// The angle of the power port being placed: ground points down, others up, plus Space turns.
+    pub(super) fn sch_power_angle(&self, ground: bool) -> f64 {
+        ((if ground { 270.0 } else { 90.0 }) + self.ssnap.turn).rem_euclid(360.0)
+    }
+
+    pub(super) fn sch_label_angle(&self) -> f64 {
+        self.ssnap.turn.rem_euclid(360.0)
+    }
+
+    /// The selection on the active sheet, as item ids.
+    fn snap_ids(&self) -> Vec<Id> {
+        let si = self.sheet_index();
+        self.session.selection.iter().filter_map(|s| match *s {
+            Sel::Sheet { sheet, id } if Some(sheet) == si => Some(Id(id)),
+            _ => None,
+        }).collect()
+    }
+
+    /// The offset of a schematic drag from `start` to `now`: the grabbed pin end lands on the
+    /// grid (or a hot spot of what stays put). None off a sheet or for a dragged part label.
+    pub(super) fn sch_drag_delta(&self, start: Point, now: Point) -> Option<Point> {
+        if self.opts.drag_text.is_some() {
+            return None;
+        }
+        let sheet = self.snap_sheet()?;
+        Some(sch_snap::drag_offset(sheet, &self.snap_ids(), start, now, viewcmds::sheet_step(), prefs::elec_range()))
+    }
+
+    /// The commands snapping owns on a sheet: Shift+Space, Shift+E, Space, X and Y on what is
+    /// held or selected, Move and Drag. False for anything else, or off a sheet.
+    pub(super) fn snap_command(&mut self, command: &str) -> bool {
+        if self.kind() != DocKind::Schematic || self.sheet_index().is_none() {
+            return false;
+        }
+        let ids = self.snap_ids();
+        let held = self.drag.is_some() && self.opts.drag_text.is_none() && !ids.is_empty();
+        match command {
+            "edit.cycle_corner_mode" => {
+                self.ssnap.corner = (self.ssnap.corner + 1) % CORNERS.len() as u8;
+                self.messages.push(format!("Wire corner mode: {}", CORNERS[self.ssnap.corner as usize]));
+            }
+            "view.grids.toggle_electrical_grid" => {
+                let on = prefs::elec_range() == 0;
+                let _ = prefs::set_elec_grid(on);
+                self.messages.push(format!("Electrical grid {}", if on { "on" } else { "off" }));
+            }
+            "edit.rotate" if matches!(self.tool, Tool::Power { .. } | Tool::Label { .. }) && self.st.tool.is_none() => self.ssnap.turn = (self.ssnap.turn + 90.0) % 360.0,
+            // Held or selected objects turn about a grid point (the grabbed pin while dragging),
+            // so pins on the grid stay on it.
+            "edit.rotate" | "edit.move.rotate_selection_clockwise" | "edit.mirror_x" | "edit.mirror_y" if (held || (self.tool == Tool::Select && self.st.tool.is_none())) && !ids.is_empty() => {
+                let sheet = self.snap_sheet().expect("on a sheet");
+                let about = match self.drag {
+                    Some(start) if held => sch_snap::grab_point(sheet, &ids, start),
+                    _ => sch_snap::turn_point(sheet, &ids, viewcmds::sheet_step()).unwrap_or_default(),
+                };
+                let about = json!([about.x, about.y]);
+                match command {
+                    "edit.rotate" => self.engine("edit.rotate", json!({"angle": 90, "about": about})),
+                    "edit.move.rotate_selection_clockwise" => self.engine("edit.rotate", json!({"angle": 270, "about": about})),
+                    _ => self.engine("edit.mirror", json!({"axis": &command[command.len() - 1..], "about": about})),
+                };
+                self.drag_view = None;
+            }
+            // Move breaks connections, Drag keeps them, as in Altium.
+            "edit.move.move" | "edit.move.move_selection" | "edit.move.drag" => {
+                let keep = command == "edit.move.drag";
+                (self.opts.plain_move, self.opts.carry, self.ssnap.keep) = (!keep, 1, keep);
+                self.messages.push(if keep { "Drag: click the object, move, click to put it down; wires follow (Esc cancels)" } else { "Move: click the object, move, click to put it down; wires stay where they are (Ctrl+drag or Move > Drag keeps them) (Esc cancels)" }.into());
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Backspace in the bus tool drops its last corner.
+    pub(super) fn snap_backspace(&mut self) -> bool {
+        match &mut self.st.tool {
+            Some(SchTool::Bus { points } | SchTool::SignalHarness { points } | SchTool::Draw { points, .. }) if !points.is_empty() => {
+                points.pop();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The hot-spot marker where an electrical tool would connect: a red ring and cross.
+    pub(super) fn snap_marker(&self, p: &egui::Painter, xf: &view::Xf, raw: Point) {
+        if !self.electrical_tool() {
+            return;
+        }
+        let Some((at, hot)) = self.snap_sheet().and_then(|s| sch_snap::electrical(s, raw, prefs::elec_range(), viewcmds::sheet_step(), &[])) else { return };
+        let c = xf.p(at);
+        let red = Stroke::new(2.0, Color32::from_rgb(0xE0, 0x20, 0x20));
+        let r = if hot == Hot::Wire { 5.0 } else { 7.0 };
+        p.circle_stroke(c, r, red);
+        p.line_segment([c - vec2(r, r), c + vec2(r, r)], red);
+        p.line_segment([c + vec2(-r, r), c + vec2(r, -r)], red);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tools::Click;
+    use super::*;
+    use cf_model::geom::{Coord, pt};
+    use cf_model::sch;
+
+    const G: Coord = 2_540_000;
+    const MIL: Coord = 25_400;
+    const TOL: Coord = 100_000;
+
+    fn shell() -> Shell {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic).expect("the new project has a sheet");
+        s
+    }
+
+    fn sheet(s: &Shell) -> &sch::Sheet {
+        &s.session.project.sheets[s.sheet_index().unwrap()]
+    }
+
+    fn wires(s: &Shell) -> Vec<Vec<Point>> {
+        sheet(s).items.iter().filter_map(|i| if let sch::Kind::Wire { points } = &i.kind { Some(points.clone()) } else { None }).collect()
+    }
+
+    fn part(s: &Shell, id: u64) -> sch::Component {
+        sheet(s).items.iter().find_map(|i| match &i.kind {
+            sch::Kind::Component(c) if i.id.0 == id => Some(c.clone()),
+            _ => None,
+        }).unwrap()
+    }
+
+    /// The middle of a part's pin ends, on its body.
+    fn mid(c: &sch::Component) -> Point {
+        let e: Vec<Point> = sch_snap::pin_ends(c).collect();
+        pt((e[0].x + e[1].x) / 2, (e[0].y + e[1].y) / 2)
+    }
+
+    /// A resistor put down by the engine 30 mil right and 10 mil up of a grid point, off the grid.
+    fn odd_resistor(s: &mut Shell) -> u64 {
+        let sh = s.sheet_index().unwrap();
+        s.session.run("sch.place.part", json!({"sheet": sh, "part": "RES-0603", "at": [20 * G + 30 * MIL, 20 * G + 10 * MIL]})).unwrap()["id"].as_u64().unwrap()
+    }
+
+    #[test]
+    fn a_placed_part_has_its_pin_ends_on_the_grid_after_space_and_x() {
+        let mut s = shell();
+        s.pick_part("RES-0603".into());
+        s.dispatch("edit.rotate");
+        s.dispatch("edit.mirror_x");
+        // A cursor nowhere near a grid point.
+        s.tool_click(pt(10 * G + 37 * MIL, 8 * G - 41 * MIL), Click::Left, TOL);
+        let c = sheet(&s).items.iter().find_map(|i| if let sch::Kind::Component(c) = &i.kind { Some(c.clone()) } else { None }).expect("placed");
+        assert_eq!((c.placement.rotation, c.placement.mirror), (90.0, true), "Space and X while placing are kept");
+        assert!(sch_snap::off_grid_pins(sheet(&s), G).is_empty(), "pins off the grid: {:?}", sch_snap::off_grid_pins(sheet(&s), G));
+    }
+
+    #[test]
+    fn a_wire_snaps_to_a_pin_end_in_range_and_ends_there() {
+        let mut s = shell();
+        let id = odd_resistor(&mut s);
+        let end = sch_snap::pin_ends(&part(&s, id)).next().unwrap();
+        s.dispatch("sch.place.wire");
+        s.tool_click(end + pt(-5 * G, 3 * G), Click::Left, TOL);
+        // 30 mil off the pin end: the electrical grid takes it there and the wire ends.
+        s.tool_click(end + pt(-20 * MIL, 25 * MIL), Click::Left, TOL);
+        let w = wires(&s);
+        assert_eq!(w.len(), 1, "the wire was placed when it reached the pin");
+        assert_eq!(*w[0].last().unwrap(), end);
+        assert!(sch_snap::orthogonal(&w[0]), "{:?}", w[0]);
+        assert!(matches!(&s.tool, Tool::Wire { points } if points.is_empty()), "the wire tool is ready for the next wire");
+    }
+
+    #[test]
+    fn shift_space_cycles_the_wire_corner_mode() {
+        let mut s = shell();
+        s.dispatch("sch.place.wire");
+        s.dispatch("edit.cycle_corner_mode");
+        s.tool_click(pt(5 * G, 5 * G), Click::Left, TOL);
+        s.tool_click(pt(8 * G, 9 * G), Click::Left, TOL);
+        s.tool_click(pt(8 * G, 9 * G), Click::Right, TOL);
+        assert_eq!(wires(&s), vec![vec![pt(5 * G, 5 * G), pt(5 * G, 9 * G), pt(8 * G, 9 * G)]], "90 degree end: vertical first");
+    }
+
+    #[test]
+    fn a_wire_ending_on_a_wire_makes_a_t_with_a_junction() {
+        let mut s = shell();
+        let sh = s.sheet_index().unwrap();
+        s.session.run("sch.place.wire", json!({"sheet": sh, "points": [[0, 0], [10 * G, 0]]})).unwrap();
+        s.dispatch("sch.place.wire");
+        s.tool_click(pt(4 * G, -5 * G), Click::Left, TOL);
+        s.tool_click(pt(4 * G + 20 * MIL, -15 * MIL), Click::Left, TOL);
+        assert_eq!(wires(&s).len(), 2, "the wire ended on the other wire");
+        assert!(sch::junction_points(sheet(&s)).contains(&pt(4 * G, 0)));
+    }
+
+    #[test]
+    fn ctrl_drag_keeps_wires_orthogonal_and_a_plain_drag_breaks_them() {
+        let mut s = shell();
+        let id = odd_resistor(&mut s);
+        let sh = s.sheet_index().unwrap();
+        let ends: Vec<Point> = sch_snap::pin_ends(&part(&s, id)).collect();
+        s.session.run("sch.place.wire", json!({"sheet": sh, "points": [[ends[0].x, ends[0].y], [ends[0].x - 4 * G, ends[0].y]]})).unwrap();
+        let body = mid(&part(&s, id));
+        s.opts.ctrl = true;
+        s.drag_begin(body, TOL);
+        s.drag_end(body + pt(2 * G + 13 * MIL, 3 * G - 22 * MIL));
+        s.opts.ctrl = false;
+        let ends: Vec<Point> = sch_snap::pin_ends(&part(&s, id)).collect();
+        assert!(ends.iter().all(|p| sch_snap::on_grid(*p, G)), "the drag put the pins on the grid: {ends:?}");
+        let w = wires(&s);
+        assert!(sch_snap::orthogonal(&w[0]) && ends.contains(&w[0][0]), "the wire followed, square: {w:?}");
+        // A plain drag moves the part alone.
+        let body = mid(&part(&s, id));
+        s.drag_begin(body, TOL);
+        s.drag_end(body + pt(0, 2 * G));
+        let ends: Vec<Point> = sch_snap::pin_ends(&part(&s, id)).collect();
+        assert!(!ends.contains(&wires(&s)[0][0]), "a move leaves the wire behind");
+    }
+
+    #[test]
+    fn space_while_dragging_turns_about_the_held_pin() {
+        let mut s = shell();
+        let id = odd_resistor(&mut s);
+        let body = mid(&part(&s, id));
+        s.drag_begin(body, TOL);
+        s.drag_preview(body + pt(G, 0));
+        s.dispatch("edit.rotate");
+        s.drag_end(body + pt(G + 10 * MIL, -7 * MIL));
+        let c = part(&s, id);
+        assert_eq!(c.placement.rotation, 90.0);
+        assert!(sch_snap::pin_ends(&c).all(|p| sch_snap::on_grid(p, G)), "pins on the grid after turning while dragging");
+    }
+
+    #[test]
+    fn space_on_a_selection_keeps_its_pins_on_the_grid() {
+        let mut s = shell();
+        s.pick_part("RES-0603".into());
+        s.tool_click(pt(10 * G, 10 * G), Click::Left, TOL);
+        s.tool_click(pt(14 * G, 10 * G), Click::Left, TOL);
+        s.dispatch("app.cancel");
+        s.dispatch("app.cancel");
+        let sh = s.sheet_index().unwrap();
+        let ids: Vec<_> = sheet(&s).items.iter().filter(|i| matches!(i.kind, sch::Kind::Component(_))).map(|i| json!({"in": "sheet", "sheet": sh, "id": i.id.0})).collect();
+        s.session.run("edit.select", json!({"items": ids})).unwrap();
+        for c in ["edit.rotate", "edit.mirror_y", "edit.rotate", "edit.mirror_x"] {
+            s.dispatch(c);
+            assert!(sch_snap::off_grid_pins(sheet(&s), G).is_empty(), "after {c}");
+        }
+    }
+
+    #[test]
+    fn move_and_drag_from_the_menu() {
+        let mut s = shell();
+        s.dispatch("edit.move.drag");
+        assert!(s.ssnap.keep && s.opts.carry == 1);
+        s.dispatch("app.cancel");
+        s.dispatch("edit.move.move");
+        assert!(!s.ssnap.keep && s.opts.plain_move);
+    }
+
+    #[test]
+    fn backspace_drops_the_last_bus_corner() {
+        let mut s = shell();
+        s.dispatch("sch.place.bus");
+        s.sch_tool_click(pt(0, 0), Click::Left);
+        s.sch_tool_click(pt(3 * G, 2 * G), Click::Left);
+        assert!(s.snap_backspace());
+        assert!(matches!(&s.st.tool, Some(SchTool::Bus { points }) if points.len() == 2));
+    }
+}

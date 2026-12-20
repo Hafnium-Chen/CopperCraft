@@ -2,7 +2,7 @@
 //! and entries, buses and bus entries, text and No ERC markers, as Altium's Place menu has them.
 //! Each click runs the matching `sch.place.*` command.
 
-use super::tools::{Click, SHEET_GRID, l_path, snap, tidy, xy};
+use super::tools::{Click, SHEET_GRID, tidy, xy};
 use super::{DocKind, Shell};
 use crate::view;
 use cf_model::geom::{Coord, Point};
@@ -305,27 +305,27 @@ impl Shell {
             self.st.tool = None;
             return false;
         };
-        let at = snap(raw, super::viewcmds::sheet_step());
+        let at = self.sch_point(raw);
         if click == Click::Right || click == Click::Double {
             match tool {
                 Tool::Bus { points } if !points.is_empty() => {
+                    let path = self.sch_wire_path(*points.last().unwrap_or(&at), at);
                     if click == Click::Double
                         && let Some(Tool::Bus { points }) = &mut self.st.tool
                         && points.last() != Some(&at)
                     {
-                        let last = *points.last().unwrap_or(&at);
-                        points.extend(l_path(last, at));
+                        points.extend(path);
                     }
                     self.sch_finish_bus();
                 }
                 Tool::SignalHarness { points } if !points.is_empty() => {
                     let at = self.harness_snap(sheet, at);
+                    let path = self.sch_wire_path(*points.last().unwrap_or(&at), at);
                     if click == Click::Double
                         && let Some(Tool::SignalHarness { points }) = &mut self.st.tool
                         && points.last() != Some(&at)
                     {
-                        let last = *points.last().unwrap_or(&at);
-                        points.extend(l_path(last, at));
+                        points.extend(path);
                     }
                     self.sch_finish_harness();
                 }
@@ -372,7 +372,7 @@ impl Shell {
             Tool::Bus { mut points } => {
                 match points.last() {
                     None => points.push(at),
-                    Some(&last) => points.extend(l_path(last, at)),
+                    Some(&last) => points.extend(self.sch_wire_path(last, at)),
                 }
                 self.st.tool = Some(Tool::Bus { points });
             }
@@ -390,7 +390,7 @@ impl Shell {
                 let at = self.harness_snap(sheet, at);
                 match points.last() {
                     None => points.push(at),
-                    Some(&last) => points.extend(l_path(last, at)),
+                    Some(&last) => points.extend(self.sch_wire_path(last, at)),
                 }
                 self.st.tool = Some(Tool::SignalHarness { points });
             }
@@ -520,7 +520,8 @@ impl Shell {
             }
         }
         if let (Some(raw), Some(tool)) = (raw, &self.st.tool) {
-            self.sch_tool_draw(p, &xf, tool, snap(raw, super::viewcmds::sheet_step()));
+            self.sch_tool_draw(p, &xf, tool, self.sch_point(raw));
+            self.snap_marker(p, &xf, raw);
         }
         true
     }
@@ -554,7 +555,7 @@ impl Shell {
             Tool::Bus { points } => {
                 let mut all = points.clone();
                 if let Some(&last) = points.last() {
-                    all.extend(l_path(last, at));
+                    all.extend(self.sch_wire_path(last, at));
                 }
                 cross();
                 if all.len() >= 2 {
@@ -575,7 +576,7 @@ impl Shell {
                 let at = self.sheet_index().map_or(at, |sh| self.harness_snap(sh, at));
                 let mut all = points.clone();
                 if let Some(&last) = points.last() {
-                    all.extend(l_path(last, at));
+                    all.extend(self.sch_wire_path(last, at));
                 }
                 let teal = Color32::from_rgb(0x00, 0x77, 0x6B);
                 let c = xf.p(at);

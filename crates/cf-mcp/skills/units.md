@@ -9,4 +9,4 @@
 - **Layers** are numbered from the top: `layer: 0` is the top copper, the last copper layer is the bottom
   (1 on a two-layer board). Screenshots also take `"top"`, `"bottom"`, `"copper"`, `"silk"`, `"multi_layer"`.
 - **Sheets and boards** are indexes: `"sheet": 0`, `"board": 0`; both default to 0 where optional.
-- **Grid**: schematics work on a 100 mil grid; keep part positions and wire corners on it so wires meet pins.
+- **Grid**: schematics work on a 100 mil grid; keep part positions and wire corners on it so wires meet pins. What must be on the grid is the pin end, not the part origin: a symbol whose pins sit off its origin needs its `at` shifted so the pins land on it (the app does this when placing). `sch.drag` keeps wires on moved pins, and on a moved wire for wires teed onto it; `edit.move` leaves them where they are. Rotate or mirror with `about` on a pin end to keep the pins on the grid.

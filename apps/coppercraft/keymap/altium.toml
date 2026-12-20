@@ -223,6 +223,11 @@ command = "edit.find"
 # Added with the shell's menus (Altium defaults).
 
 [[bind]]
+[[bind]]
+keys = "Shift+E"
+command = "view.grids.toggle_electrical_grid"
+context = "schematic"
+
 keys = "P,R"
 command = "sch.place.port"
 context = "schematic"
@@ -548,6 +553,11 @@ command = "view.view_configuration"
 context = "pcb"
 
 [[bind]]
+[[bind]]
+keys = "M,D"
+command = "edit.move.drag"
+context = "schematic"
+
 keys = "Ctrl+F"
 command = "view.flip_board"
 context = "pcb"

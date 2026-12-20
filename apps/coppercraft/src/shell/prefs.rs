@@ -26,6 +26,9 @@ pub struct Prefs {
     pub board_grid: Coord,
     /// Whether schematic sheets draw their grid lines (snapping works either way). Off for new users.
     pub sheet_grid_visible: bool,
+    /// The electrical grid: schematic tools jump to a pin end, wire or port within `elec_range`.
+    pub elec_grid: bool,
+    pub elec_range: Coord,
     pub autosave_secs: u64,
     pub keymap: Preset,
     /// The dark theme (else light).
@@ -56,6 +59,8 @@ impl Default for Prefs {
             sheet_grid: super::tools::SHEET_GRID,
             board_grid: super::tools::BOARD_GRID,
             sheet_grid_visible: false,
+            elec_grid: true,
+            elec_range: 40 * 25_400,
             autosave_secs: 60,
             keymap: Preset::default(),
             dark: true,
@@ -75,6 +80,8 @@ impl Default for Prefs {
             pair_remember: true,
 pub const OUTPUTS: &str = "Project Outputs";
 
+/// How far the electrical grid reaches.
+const ELEC_RANGES: [(Coord, &str); 5] = [(254_000, "10 mil"), (508_000, "20 mil"), (1_016_000, "40 mil"), (1_524_000, "60 mil"), (2_032_000, "80 mil")];
 const SHEET_GRIDS: [(Coord, &str); 4] = [(254_000, "10 mil"), (635_000, "25 mil"), (1_270_000, "50 mil"), (2_540_000, "100 mil")];
 pub(crate) const BOARD_GRIDS: [(Coord, &str); 9] = [
     (50_000, "0.05 mm"),
@@ -91,8 +98,16 @@ const AUTOSAVE: [(u64, &str); 5] = [(30, "30 seconds"), (60, "1 minute"), (120, 
 
 static PREFS: RwLock<Option<Prefs>> = RwLock::new(None);
 
+// Each test thread has its own preferences, starting from the defaults: tests must not see the
+// user's preferences file, nor a grid another test running at the same time has just cycled.
+#[cfg(test)]
+thread_local!(static TEST_PREFS: std::cell::RefCell<Option<Prefs>> = const { std::cell::RefCell::new(None) });
+
 /// The preferences in use (loaded from app data on first use).
 pub fn get() -> Prefs {
+    if cfg!(test) {
+        return test_prefs();
+    }
     if let Some(p) = PREFS.read().ok().and_then(|p| p.clone()) {
         return p;
     }
@@ -103,6 +118,16 @@ pub fn get() -> Prefs {
     p
 }
 
+#[cfg(test)]
+fn test_prefs() -> Prefs {
+    TEST_PREFS.with(|t| t.borrow_mut().get_or_insert_with(Prefs::default).clone())
+}
+
+#[cfg(not(test))]
+fn test_prefs() -> Prefs {
+    unreachable!("only tests have test preferences")
+}
+
 pub fn sheet_grid() -> Coord {
     get().sheet_grid
 }
@@ -111,6 +136,19 @@ pub fn sheet_grid() -> Coord {
 pub fn new_sheet(name: &str) -> serde_json::Value {
     let p = get();
     json!({"name": name, "size": p.sheet_size, "orientation": if p.sheet_portrait { "portrait" } else { "landscape" }, "template": p.sheet_template})
+}
+
+/// How far the schematic electrical grid reaches, or 0 when it is off.
+pub fn elec_range() -> Coord {
+    let p = get();
+    if p.elec_grid { p.elec_range } else { 0 }
+}
+
+/// Turn the schematic electrical grid on or off, and remember it.
+pub fn set_elec_grid(on: bool) -> Result<(), String> {
+    let mut p = get();
+    p.elec_grid = on;
+    store(&p)
 }
 
 /// Whether schematic sheets draw their grid lines.
@@ -202,6 +240,8 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         sheet_grid: pick("sheet_grid_nm", &SHEET_GRIDS.map(|g| g.0), d.sheet_grid),
         board_grid: pick("board_grid_nm", &BOARD_GRIDS.map(|g| g.0), d.board_grid),
         sheet_grid_visible: flag("sheet_grid_visible", d.sheet_grid_visible),
+        elec_grid: flag("electrical_grid", d.elec_grid),
+        elec_range: pick("electrical_grid_range_nm", &ELEC_RANGES.map(|g| g.0), d.elec_range),
         autosave_secs: v["autosave_seconds"].as_u64().filter(|s| AUTOSAVE.iter().any(|a| a.0 == *s)).unwrap_or(d.autosave_secs),
         keymap: v["keymap"].as_str().and_then(Preset::from_id).unwrap_or(d.keymap),
         dark: v["theme"].as_str().map_or(d.dark, |t| t != "light"),
@@ -224,6 +264,8 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "sheet_grid_visible": p.sheet_grid_visible,
         "autosave_seconds": p.autosave_secs,
         "keymap": p.keymap.id(),
+        "electrical_grid": p.elec_grid,
+        "electrical_grid_range_nm": p.elec_range,
         "theme": if p.dark { "dark" } else { "light" },
         "sheet_size": p.sheet_size,
         "sheet_orientation": if p.sheet_portrait { "portrait" } else { "landscape" },
@@ -245,6 +287,8 @@ fn store(p: &Prefs) -> Result<(), String> {
         key_feedback: flag("shortcut_feedback", d.key_feedback),
         pair_remember: flag("remember_pair_route_choice", d.pair_remember),
         *g = Some(p.clone());
+    #[cfg(test)]
+    TEST_PREFS.with(|t| *t.borrow_mut() = Some(p.clone()));
     }
     // Tests that dispatch commands (grid toggles and cycles) must not rewrite the real preferences.
     if cfg!(test) || std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("COPPERCRAFT_SHOT")) {
@@ -481,6 +525,12 @@ impl Shell {
                     ui.end_row();
                     ui.label("Visible grid");
                     ui.checkbox(&mut p.sheet_grid_visible, "Draw the grid lines on sheets");
+                    ui.end_row();
+                    ui.label("Electrical grid");
+                    ui.checkbox(&mut p.elec_grid, "Jump to pin ends and wires nearby (Shift+E)");
+                    ui.end_row();
+                    ui.label("Electrical grid range");
+                    choose(ui, "prefs-elec-range", &mut p.elec_range, &ELEC_RANGES);
                     ui.end_row();
                     ui.label("New sheet paper");
                     let shown = frame::PAPERS.iter().find(|o| o.name == p.sheet_size).map_or("", |o| o.label);
@@ -807,6 +857,8 @@ mod tests {
             keymap: Preset::KiCad,
             dark: false,
             sheet_size: "B",
+            elec_grid: false,
+            elec_range: 1_524_000,
             sheet_portrait: true,
             sheet_template: "Compact".into(),
             output_dir: "/tmp/fab".into(),

@@ -381,6 +381,7 @@ pub const BUILT: &[&str] = &[
     "edit.cycle_corner_mode",
     "pcb.route.cycle_conflict_mode",
     "pcb.layer.flip",
+    "view.grids.toggle_electrical_grid",
     "view.switch_layer.top_layer",
     "view.switch_layer.bottom_layer",
     "view.switch_layer.next_layer",

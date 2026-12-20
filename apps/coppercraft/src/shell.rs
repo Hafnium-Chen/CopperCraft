@@ -27,6 +27,7 @@ mod sch_extra;
 mod reports;
 mod rules_editor;
 mod sch_tools;
+mod sch_snap;
 mod sheet_frame;
 mod soon;
 #[cfg(test)]
@@ -210,6 +211,7 @@ pub struct Shell {
     st: sch_tools::State,
     /// The net highlighted with Ctrl+click: (board, net), until Esc or a click on nothing.
     net_hl: Option<(usize, pcb::NetId)>,
+    ssnap: sch_snap::State,
     /// The net of the copper under the cursor ("No Net" for copper on none).
     hover_net: Option<String>,
     /// Design > Rules, the PCB Rules and Constraints Editor.
@@ -292,6 +294,7 @@ impl Shell {
             st: Default::default(),
             net_hl: None,
             hover_net: None,
+            ssnap: Default::default(),
             rules_ed: Default::default(),
             wiz: Default::default(),
             eco: Default::default(),
@@ -445,7 +448,7 @@ impl Shell {
         if self.pe_command(command) || self.dt_command(command) || self.file_command(command) {
             return;
         }
-        if self.tool_key(command) || self.board_clip_command(command) || self.clip_command(command) {
+        if self.snap_command(command) || self.tool_key(command) || self.board_clip_command(command) || self.clip_command(command) {
             return;
         }
         if self.jump_command(command) || self.reports_command(command) || self.sch_tool_command(command) || self.sx_command(command) || self.pn_command(command) {
@@ -557,7 +560,6 @@ impl Shell {
                 self.opts.corner = (self.opts.corner + 1) % boardtools::CORNERS.len() as u8;
                 self.messages.push(format!("Corner mode for the next track: {}", boardtools::CORNERS[self.opts.corner as usize]));
             }
-            "edit.cycle_corner_mode" => self.messages.push("Schematic wires keep 90 degree corners; corner modes are for PCB tracks".into()),
             "pcb.layer.flip" if self.kind() == DocKind::Pcb => self.messages.push("Select parts and press L to move them to the other side, or press L while placing a part".into()),
             // A built command that reaches here has no handler: a dead button (see dead_buttons.rs).
             _ => self.messages.push(format!("command: {command}")),
