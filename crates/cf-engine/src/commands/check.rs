@@ -322,7 +322,7 @@ fn check(name: &'static str, blocking: bool, details: Vec<Value>, fix: &str) -> 
     Check { name, ok: details.is_empty(), blocking, count: details.len(), details: details.into_iter().take(50).collect(), fix: if fix.is_empty() { String::new() } else { fix.into() } }
 }
 
-cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, board out of step with the schematic, parts off the board, copper in keepouts, and differential pair lengths against the MatchedLengths rule (`diff_pairs` lists each routed pair's lengths). `ready` is true when every blocking check passes; each failing check says how to fix it.", edits: false,
+cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, board out of step with the schematic, parts off the board, copper in keepouts, and differential pair lengths against the MatchedLengths rule (`diff_pairs` lists each routed pair's lengths); it warns when a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it.", edits: false,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -390,11 +390,13 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
             let (np, nn) = (b.net_name(pr.pos).unwrap_or("?"), b.net_name(pr.neg).unwrap_or("?"));
             let tol = cf_route::pair_rules(b, &pr, None).tolerance;
             let mismatch = (lp - ln).abs();
+        let mut geometry = vec![];
             if let Some(t) = tol.filter(|t| mismatch > *t) {
                 unmatched.push(json!(format!("{np} is {:.3}mm and {nn} is {:.3}mm: {:.3}mm apart, more than the {:.3}mm MatchedLengths tolerance", to_mm(lp), to_mm(ln), to_mm(mismatch), to_mm(t))));
             }
             pairs.push(json!({"pair": pr.name, "nets": [np, nn], "lengths": [lp, ln], "mismatch": mismatch, "tolerance": tol, "matched": tol.map(|t| mismatch <= t)}));
         }
+            geometry.extend(cf_route::pair_geometry(b, &pr).into_iter().map(Value::from));
         checks.push(check("matched_lengths", true, unmatched, "lengthen the shorter track of each pair (route it with a small detour), or route the pair again with pcb.route.diff_pair so both run side by side"));
 
         // Advice that does not block.
@@ -404,6 +406,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         let mut by_part: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
         for (_, c) in p.sch_components() {
             let status = match s.library.get(&c.lib_ref) {
+        checks.push(check("diff_pair_geometry", false, geometry, "route the pair again with pcb.route.diff_pair, which uses the DiffPairsRouting width and gap and changes layer through a via pair; or change the rule (rules.set DiffPairsRouting) if the stackup needs other numbers"));
                 Some(part) => part.trust().label().to_string(),
                 None => param(&c.params, "Verified").unwrap_or("no").to_string(),
             };

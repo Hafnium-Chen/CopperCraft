@@ -98,6 +98,34 @@ fn routes_usb_pair_around_a_pad_with_rule_width_and_gap() {
     assert!(track_widths(&s).is_empty());
 }
 
+/// design.check's diff_pair_geometry warnings.
+fn geometry(s: &mut Session) -> Vec<String> {
+    let c = s.run("design.check", json!({})).unwrap();
+    let g = c["checks"].as_array().unwrap().iter().find(|x| x["name"] == "diff_pair_geometry").cloned().unwrap();
+    assert_eq!(g["blocking"], false, "{g}");
+    g["details"].as_array().unwrap().iter().map(|d| d.as_str().unwrap().to_string()).collect()
+}
+
+/// A pair routed off the DiffPairsRouting width and gap, or changing layer through one via, is
+/// warned about in design.check; one routed by the rule is not.
+#[test]
+fn design_check_warns_about_pair_width_gap_and_lone_vias() {
+    let mut s = corner_session();
+    s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U1", "pair": "D"})).unwrap();
+    assert_eq!(geometry(&mut s), Vec::<String>::new());
+    s.run("edit.undo", json!({})).unwrap();
+    s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U1", "pair": "D", "width": "0.3mm", "gap": "0.25mm"})).unwrap();
+    let g = geometry(&mut s);
+    assert!(g.iter().any(|x| x.starts_with("D+ has") && x.contains("0.300 mm track") && x.contains("asks")), "{g:?}");
+    assert!(g.iter().any(|x| x.contains("D+/D- run") && x.contains("0.250 mm gap") && x.contains("asks 0.150 mm")), "{g:?}");
+    s.run("pcb.place.via", json!({"board": 0, "at": ["12mm", "2mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "D+"})).unwrap();
+    let g = geometry(&mut s);
+    assert!(g.iter().any(|x| x.starts_with("D+ changes layer at (12.00, 2.00) mm") && x.contains("no D- via")), "{g:?}");
+    // A D- via beside it makes a via pair.
+    s.run("pcb.place.via", json!({"board": 0, "at": ["12.8mm", "2mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "D-"})).unwrap();
+    assert!(!geometry(&mut s).iter().any(|x| x.contains("changes layer")));
+}
+
 #[test]
 fn design_check_reports_the_mismatch_against_matched_lengths() {
     let mut s = corner_session();
@@ -258,6 +286,7 @@ fn usb_c_pair_keeps_clear_of_the_duplicate_pads() {
     assert_clean(&s);
     let c = s.run("design.check", json!({})).unwrap();
     assert_eq!(c["diff_pairs"][0]["matched"], true, "{}", c["diff_pairs"]);
+    assert_eq!(geometry(&mut s), Vec::<String>::new());
 }
 
 /// With copper behind the connector between its D- pads there is no same-layer way round: a
@@ -277,4 +306,6 @@ fn usb_c_duplicates_go_through_vias_when_the_back_is_blocked() {
     assert!(ties.iter().any(|t| t["vias"] == 2), "{r}");
     assert!(routed(&s, "D+") && routed(&s, "D-"), "{r}");
     assert_clean(&s);
+    // Tie vias under the connector are not layer changes of the pair.
+    assert_eq!(geometry(&mut s), Vec::<String>::new());
 }

@@ -139,7 +139,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    bend makes the outside track longer: the result gives both `lengths` and the `mismatch`. Add
    `rules.set {"name": "USB lengths", "kind": "MatchedLengths", "scope1": "InAnyDifferentialPair", "values": {"TOLERANCE": "0.15mm"}}`
    and design.check blocks (`matched_lengths`) when a pair is further apart than that; `diff_pairs` in its result
-   lists every routed pair. A USB-C receptacle has D+ and D- twice (A6/B6, A7/B7): the command ties the extra pads
+   lists every routed pair. It also warns (`diff_pair_geometry`, not blocking) when a pair's tracks are off the
+   DiffPairsRouting width, its side-by-side runs off the rule's gap (both set the impedance), or one net changes layer
+   through a via with no partner via beside it. A USB-C receptacle has D+ and D- twice (A6/B6, A7/B7): the command ties the extra pads
    in under the connector (`join_duplicates`, default on), on the same layer where there is room, else through a via
    pair on the other outer layer; `ties` in the result lists them and their length counts. To fix a mismatch, `pcb.route.tune_length {"pair": "D"}` adds accordion bumps to the
    shorter net until it matches the longer one (or `{"net": "D+", "target": "22mm"}`, or `"match_to": "CLK"`);

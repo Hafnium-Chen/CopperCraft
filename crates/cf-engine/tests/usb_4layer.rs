@@ -29,6 +29,8 @@ fn usb_4layer_example_is_ready_and_matched() {
     let pairs = r["diff_pairs"].as_array().unwrap();
     assert!(pairs.iter().any(|p| p["matched"] == true), "{r:#}");
     assert_eq!(r["board"]["copper_layers"], 4, "{r:#}");
+    let g = r["checks"].as_array().unwrap().iter().find(|c| c["name"] == "diff_pair_geometry").unwrap();
+    assert_eq!(g["count"], 0, "{g:#}");
 
     s.run_script(&Value::Array(steps[at..].to_vec())).unwrap();
     let zip = walk(&dir.join("Project Outputs")).into_iter().find(|f| f.extension().is_some_and(|e| e == "zip")).unwrap();
