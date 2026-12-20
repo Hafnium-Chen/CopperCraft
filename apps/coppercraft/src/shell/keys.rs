@@ -27,6 +27,8 @@ pub struct Keys {
     pub to_system: Option<String>,
     /// Menu paths and their labels, from `accel::labels`.
     pub labels: Vec<(Context, String, String)>,
+    /// Shortcut feedback: what the last shortcut or chord ran (see `key_toast`).
+    pub toast: Option<super::key_toast::KeyToast>,
 }
 
 impl Keys {
@@ -36,7 +38,7 @@ impl Keys {
     }
 
     pub fn new(base: Keymap) -> Self {
-        Self { map: base.clone(), symbol: with_symbol_chords(&base), in_symbol: false, base, chord: ChordState::default(), pending: None, typed: Vec::new(), clip: None, to_system: None, labels: Vec::new() }
+        Self { map: base.clone(), symbol: with_symbol_chords(&base), in_symbol: false, base, chord: ChordState::default(), pending: None, typed: Vec::new(), clip: None, to_system: None, labels: Vec::new(), toast: None }
     }
 
     /// Feed one stroke given as text (dev hook and tests); returns a resolved command.
@@ -265,9 +267,10 @@ impl Shell {
             let map = if symbol { &self.keys.symbol } else { &self.keys.map };
             match self.keys.chord.press_in(map, s, context, active) {
                 Outcome::Command(c) => {
-                    self.keys.typed.clear();
+                    self.keys.typed.push(label);
+                    let chord = std::mem::take(&mut self.keys.typed).join(",");
                     self.keys.pending = None;
-                    self.key_command(&c);
+                    self.key_run(&c, &chord);
                 }
                 Outcome::Pending(next) => {
                     self.keys.typed.push(label);

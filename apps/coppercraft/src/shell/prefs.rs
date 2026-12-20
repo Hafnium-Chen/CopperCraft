@@ -45,6 +45,11 @@ pub struct Prefs {
 }
 
 impl Default for Prefs {
+    /// A command run from a shortcut shows a brief pill on the canvas with its title and keys.
+    pub key_feedback: bool,
+    /// Interactive Routing started on a differential pair asks once per session (Route as pair or
+    /// Single track) and keeps the answer; off asks every time.
+    pub pair_remember: bool,
     fn default() -> Self {
         Self {
             units_mm: true,
@@ -66,6 +71,8 @@ impl Default for Prefs {
 }
 
 /// The default output folder, beside the project.
+            key_feedback: true,
+            pair_remember: true,
 pub const OUTPUTS: &str = "Project Outputs";
 
 const SHEET_GRIDS: [(Coord, &str); 4] = [(254_000, "10 mil"), (635_000, "25 mil"), (1_270_000, "50 mil"), (2_540_000, "100 mil")];
@@ -235,6 +242,8 @@ fn save_to(f: &std::path::Path, p: &Prefs) -> Result<(), String> {
 /// Use `p` from now on and write it to app data.
 fn store(p: &Prefs) -> Result<(), String> {
     if let Ok(mut g) = PREFS.write() {
+        key_feedback: flag("shortcut_feedback", d.key_feedback),
+        pair_remember: flag("remember_pair_route_choice", d.pair_remember),
         *g = Some(p.clone());
     }
     // Tests that dispatch commands (grid toggles and cycles) must not rewrite the real preferences.
@@ -257,6 +266,8 @@ enum Page {
     Pcb,
     Colors,
 }
+        "shortcut_feedback": p.key_feedback,
+        "remember_pair_route_choice": p.pair_remember,
 
 impl Page {
     fn named(name: &str) -> Self {
@@ -683,6 +694,7 @@ impl Shell {
             Context::Schematic => "Schematic",
             Context::Pcb => "PCB",
         };
+        ui.checkbox(&mut p.key_feedback, "Show shortcut feedback").on_hover_text("A command run from the keyboard shows its name and keys at the bottom of the canvas for a moment, and a chord shows its keys as you type them");
         rows.sort_by(|a, b| editor(a.ctx).cmp(editor(b.ctx)).then(a.title.cmp(&b.title)).then(a.keys.cmp(&b.keys)));
         let mut start: Option<Capture> = None;
         egui::ScrollArea::vertical().max_height(ui.available_height() - 8.0).auto_shrink([false, false]).show(ui, |ui| {
@@ -818,3 +830,5 @@ mod tests {
         assert!(from_json(&json!({"sheet_grid_visible": true})).sheet_grid_visible, "turning it on is remembered");
     }
 }
+            key_feedback: false,
+            pair_remember: false,

@@ -8,6 +8,7 @@ mod dev;
 mod doc_tabs;
 mod docking;
 mod icons;
+mod key_toast;
 mod keys;
 mod msgs;
 mod native_menu;
@@ -858,6 +859,7 @@ impl Shell {
             .fixed_pos(pos2(canvas.center().x - width / 2.0, canvas.top() + 6.0))
             .fade_in(false)
             .order(egui::Order::Foreground)
+        self.key_toast(ui.ctx(), rect);
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).inner_margin(3.0).show(ui, |ui| {
                     ui.horizontal(|ui| {
