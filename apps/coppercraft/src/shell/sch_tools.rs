@@ -887,6 +887,16 @@ fn draw_params(kind: usize, pts: &[Point], st: &State) -> Option<serde_json::Val
                 p["name"] = json!(st.pset_name.trim());
             }
             p
+        ("blanket", [a, b]) => {
+            let mut p = json!({"a": xy1(*a), "b": xy1(*b), "name": st.pset_name.trim(), "differential_pairs": st.blanket_pairs});
+            if !st.pset_class.trim().is_empty() {
+                p["class"] = json!(st.pset_class.trim());
+            }
+            if !st.blanket_imp.trim().is_empty() {
+                p["impedance"] = json!(st.blanket_imp.trim());
+            }
+            p
+        }
         }
         ("text_frame" | "note", [a, b]) => json!({"a": xy1(*a), "b": xy1(*b), "text": st.frame_text}),
         (_, [a, b]) => json!({"a": xy1(*a), "b": xy1(*b)}),
@@ -899,16 +909,6 @@ mod tests {
     #[test]
     fn ports_fit_their_names() {
         use super::{MIL, port_width};
-        ("blanket", [a, b]) => {
-            let mut p = json!({"a": xy1(*a), "b": xy1(*b), "name": st.pset_name.trim(), "differential_pairs": st.blanket_pairs});
-            if !st.pset_class.trim().is_empty() {
-                p["class"] = json!(st.pset_class.trim());
-            }
-            if !st.blanket_imp.trim().is_empty() {
-                p["impedance"] = json!(st.blanket_imp.trim());
-            }
-            p
-        }
         assert_eq!(port_width("A"), 400 * MIL);
         assert_eq!(port_width("Port1"), 600 * MIL);
         assert_eq!(port_width("SPI_CLOCK_OUT"), 1200 * MIL);
