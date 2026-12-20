@@ -478,7 +478,7 @@ impl<'a> Ctx<'a> {
                     self.add(t, item.net, Geo::polygon(vec![ring.clone()]), owner, &key, false);
                 }
             }
-            pcb::Kind::Region { layer, polygon, kind: RegionKind::Copper } => {
+            pcb::Kind::Region { layer, polygon, kind: RegionKind::Copper | RegionKind::Teardrop } => {
                 let rings = std::iter::once(&polygon.outline).chain(polygon.holes.iter()).map(|r| r.iter().map(|p| xf.p(*p)).collect()).collect::<Vec<Vec<Point>>>();
                 for t in self.targets(*layer, xf.mirror()) {
                     self.add(t, item.net, Geo::polygon(rings.clone()), owner, &key, false);

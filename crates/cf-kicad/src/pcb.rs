@@ -595,7 +595,7 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
             Kind::Region { layer, polygon, kind } => {
                 let p: Vec<_> = polygon.outline.iter().map(|&q| frame_pt(q)).collect();
                 match kind {
-                    RegionKind::Copper => n = n.child(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, &s)),
+                    RegionKind::Copper | RegionKind::Teardrop => n = n.child(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, &s)),
                     RegionKind::Cutout => n = n.child(keepout_zone(&lm, *layer, &polygon.outline, true, &s)),
                     RegionKind::KeepOut => n = n.child(keepout_zone(&lm, *layer, &polygon.outline, false, &s)),
                     RegionKind::BoardCutout => {

@@ -490,7 +490,7 @@ pub fn draw_board_prim(v: &mut View, k: &pcb::Kind, col: u32, alpha: u8) {
             v.fill(&[&ring], col, alpha);
         }
         pcb::Kind::Region { polygon, kind, .. } => {
-            let a = if matches!(kind, pcb::RegionKind::Copper) { alpha } else { 90 };
+            let a = if matches!(kind, pcb::RegionKind::Copper | pcb::RegionKind::Teardrop) { alpha } else { 90 };
             let mut rings: Vec<&[Point]> = vec![&polygon.outline];
             rings.extend(polygon.holes.iter().map(Vec::as_slice));
             v.fill(&rings, col, a);

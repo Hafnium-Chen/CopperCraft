@@ -192,6 +192,9 @@ pub enum RegionKind {
     Cutout,
     BoardCutout,
     KeepOut,
+    /// Copper of the region's net where a track meets a pad or via (Tools > Teardrops); made and
+    /// removed by `pcb.teardrops`, checked and plotted like any copper region.
+    Teardrop,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1,0 +1,228 @@
+//! Tools > Teardrops and Tools > Via Stitching/Shielding: copper added after routing. Every piece
+//! is checked against the board before it is kept, pours are repoured around it, and anything
+//! DRC still flags is taken out again, so a board that was clean stays clean.
+
+use super::{Len, P, board_mut};
+use crate::{Command, Error, Result, Session, Sel, params};
+use cf_model::geom::Rect;
+use cf_model::{Id, pcb};
+use cf_route::{Anchor, TeardropOptions, ViaSpec};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::HashSet;
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&PCB_TEARDROPS, &PCB_VIA_STITCH, &PCB_VIA_SHIELD, &PCB_VIA_STITCH_REMOVE]
+}
+
+fn net(b: &pcb::Board, name: &str) -> Result<pcb::NetId> {
+    b.net(name).ok_or_else(|| Error::Refused(format!("no net {name} on the board (net names are case sensitive; inspect.nets lists them)")))
+}
+
+fn has_pours(b: &pcb::Board) -> bool {
+    b.items.iter().any(|i| matches!(i.kind, pcb::Kind::Pour(_)))
+}
+
+fn repour(b: &mut pcb::Board) -> Result<()> {
+    if has_pours(b) {
+        cf_pour::repour_all(b).map_err(|e| Error::Refused(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Repour, then take out any of `new` that DRC flags (an error that names it), until none is.
+/// Returns how many were taken out.
+fn settle(b: &mut pcb::Board, new: &mut Vec<Id>) -> Result<usize> {
+    let mut dropped = 0;
+    loop {
+        repour(b)?;
+        let ids: HashSet<Id> = new.iter().copied().collect();
+        let bad: HashSet<Id> = cf_drc::check(b)
+            .into_iter()
+            .filter(|v| v.kind.severity() == "error" && v.kind != cf_drc::Kind::Unrouted)
+            .flat_map(|v| v.items)
+            .filter_map(|r| match r {
+                cf_drc::ItemRef::Item(id) if ids.contains(&id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        if bad.is_empty() {
+            return Ok(dropped);
+        }
+        dropped += bad.len();
+        b.items.retain(|i| !bad.contains(&i.id));
+        new.retain(|id| !bad.contains(id));
+    }
+}
+
+fn is_teardrop(i: &pcb::Item) -> bool {
+    matches!(i.kind, pcb::Kind::Region { kind: pcb::RegionKind::Teardrop, .. })
+}
+
+fn selected(s: &Session, board: usize) -> HashSet<Id> {
+    s.selection.iter().filter_map(|x| match x {
+        Sel::Board { board: b, id } if *b == board => Some(Id(*id)),
+        _ => None,
+    }).collect()
+}
+
+fn via_spec(b: &pcb::Board, n: pcb::NetId, d: Option<Len>, h: Option<Len>) -> Result<ViaSpec> {
+    let pref = cf_route::preferred_via(b, n);
+    let v = ViaSpec { diameter: d.map_or(pref.diameter, |l| l.0), hole: h.map_or(pref.hole, |l| l.0) };
+    if v.hole <= 0 || v.hole >= v.diameter {
+        return Err(Error::Refused(format!("a via with a {:.3} mm hole in a {:.3} mm pad has no ring (make the hole smaller than the diameter)", cf_model::geom::to_mm(v.hole), cf_model::geom::to_mm(v.diameter))));
+    }
+    Ok(v)
+}
+
+/// Add through vias of `net` at `pts` and settle them; the result names what was kept.
+fn add_vias(s: &mut Session, board: usize, n: pcb::NetId, v: ViaSpec, pts: Vec<cf_model::geom::Point>, what: &str) -> Result<Value> {
+    let ids: Vec<Id> = pts.iter().map(|_| s.project.new_id()).collect();
+    let b = board_mut(s, board)?;
+    let bottom = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
+    for (p, id) in pts.iter().zip(&ids) {
+        b.items.push(pcb::Item { id: *id, origin: None, net: Some(n), kind: pcb::Kind::Via(pcb::Via { at: *p, diameter: v.diameter, hole: v.hole, from: pcb::Layer::Copper(0), to: bottom }) });
+    }
+    let mut kept = ids;
+    let dropped = settle(b, &mut kept)?;
+    if kept.is_empty() {
+        let name = b.net_name(n).unwrap_or("?").to_string();
+        return Err(Error::Refused(format!("no {what} via of {name} fits: every spot is too close to other copper, a keepout or the board edge, or outside {name}'s pour (try a smaller via or grid, or a bigger pour)")));
+    }
+    Ok(json!({"added": kept.len(), "dropped_by_drc": dropped, "ids": kept.iter().map(|i| i.0).collect::<Vec<_>>()}))
+}
+
+cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copper that widens a track where it meets a pad or via, so the joint survives drilling and flexing. `action` is \"add\" (the default; it replaces teardrops already in scope) or \"remove\"; `objects` picks \"vias\", \"tht\" (through-hole pads) and \"smd\" pads (all by default); `scope` \"selected\" limits it to the selected vias, components and tracks, and `nets` to some nets. `length` and `width` are fractions of the pad's width (1 = 100%, as in Altium). A teardrop that would come too close to other copper is left out; pours are repoured. Returns how many were added, removed and left out.", edits: true,
+    example: json!({"board": 0, "action": "add", "objects": ["vias", "tht", "smd"], "scope": "all", "length": 1.0, "width": 1.0}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct A { #[serde(default)] board: usize, action: Option<String>, objects: Option<Vec<String>>, scope: Option<String>, nets: Option<Vec<String>>, length: Option<f64>, width: Option<f64> }
+        let a: A = params("pcb.teardrops", v)?;
+        let add = match a.action.as_deref().unwrap_or("add").to_ascii_lowercase().as_str() {
+            "add" => true,
+            "remove" => false,
+            x => return Err(Error::Refused(format!("action `{x}` is not one (use \"add\" or \"remove\")"))),
+        };
+        let only = match a.scope.as_deref().unwrap_or("all").to_ascii_lowercase().as_str() {
+            "all" => None,
+            "selected" => {
+                let sel = selected(s, a.board);
+                if sel.is_empty() {
+                    return Err(Error::Refused("scope is \"selected\" but nothing on the board is selected (select vias, components or tracks, or use scope \"all\")".into()));
+                }
+                Some(sel)
+            }
+            x => return Err(Error::Refused(format!("scope `{x}` is not one (use \"all\" or \"selected\")"))),
+        };
+        let mut objects = vec![];
+        for o in a.objects.unwrap_or_else(|| vec!["vias".into(), "tht".into(), "smd".into()]) {
+            objects.push(match o.to_ascii_lowercase().as_str() {
+                "via" | "vias" => Anchor::Via,
+                "tht" | "through_hole" | "through-hole" | "pads" => Anchor::Tht,
+                "smd" | "smd_pads" => Anchor::Smd,
+                x => return Err(Error::Refused(format!("`{x}` is not a teardrop object (use \"vias\", \"tht\" or \"smd\")"))),
+            });
+        }
+        for (k, f) in [("length", a.length), ("width", a.width)] {
+            if f.is_some_and(|f| !(0.1..=5.0).contains(&f)) {
+                return Err(Error::Refused(format!("{k} is a fraction of the pad width between 0.1 and 5 (1 is 100%)")));
+            }
+        }
+        let b = board_mut(s, a.board)?;
+        let nets = match &a.nets {
+            None => None,
+            Some(ns) => Some(ns.iter().map(|n| net(b, n)).collect::<Result<Vec<_>>>()?),
+        };
+        // Teardrops in scope go first: removing them, or making them afresh.
+        let spots: HashSet<Id> = only.clone().unwrap_or_default();
+        let before = b.items.len();
+        let old: Vec<Id> = b.items.iter().filter(|i| is_teardrop(i) && nets.as_ref().is_none_or(|ns| i.net.is_some_and(|n| ns.contains(&n)))).filter(|i| only.is_none() || near_selected(b, i, &spots)).map(|i| i.id).collect();
+        b.items.retain(|i| !old.contains(&i.id));
+        let removed = before - b.items.len();
+        if !add {
+            repour(b)?;
+            return Ok(json!({"removed": removed}));
+        }
+        let o = TeardropOptions { objects, nets, only, length: a.length.unwrap_or(1.0), width: a.width.unwrap_or(1.0) };
+        let made = cf_route::teardrops(b, &o);
+        let ids: Vec<Id> = made.drops.iter().map(|_| s.project.new_id()).collect();
+        let b = board_mut(s, a.board)?;
+        for (t, id) in made.drops.into_iter().zip(&ids) {
+            b.items.push(pcb::Item { id: *id, origin: None, net: Some(t.net), kind: pcb::Kind::Region { layer: t.layer, polygon: t.polygon, kind: pcb::RegionKind::Teardrop } });
+        }
+        let mut kept = ids;
+        let dropped = settle(b, &mut kept)?;
+        Ok(json!({"added": kept.len(), "removed": removed, "blocked": made.blocked + dropped, "ids": kept.iter().map(|i| i.0).collect::<Vec<_>>()}))
+    });
+
+/// Whether a teardrop sits on a selected via, track end or component pad.
+fn near_selected(b: &pcb::Board, t: &pcb::Item, sel: &HashSet<Id>) -> bool {
+    let pcb::Kind::Region { polygon, .. } = &t.kind else { return false };
+    let hit = |p: cf_model::geom::Point| polygon.contains(p);
+    b.items.iter().filter(|i| sel.contains(&i.id)).any(|i| match &i.kind {
+        pcb::Kind::Via(v) => hit(v.at),
+        pcb::Kind::Track { a, b, .. } => hit(*a) || hit(*b),
+        pcb::Kind::Pad(p) => hit(p.at),
+        _ => false,
+    }) || b.components.iter().filter(|c| sel.contains(&c.id)).any(|c| c.footprint.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Pad(p) if hit(c.placement.apply(p.at)))))
+}
+
+cmd!(PCB_VIA_STITCH, "pcb.via_stitch", "Add Stitching to Net", "Fill a net's pours with stitching vias on a `grid`, tying its copper on every layer together (usually GND). A via goes only where it sits wholly inside the net's pour and clears other copper, keepouts and the board edge; `area` ([[x1, y1], [x2, y2]]) or `pour` (an id) limits where. Via size defaults to the net's RoutingVias rule. Pours are repoured. Returns the new vias' ids; pcb.via_stitch.remove takes them out.", edits: true,
+    example: json!({"board": 0, "net": "GND", "grid": "2.5mm", "diameter": "0.6mm", "hole": "0.3mm"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct A { #[serde(default)] board: usize, net: String, grid: Option<Len>, diameter: Option<Len>, hole: Option<Len>, area: Option<[P; 2]>, pour: Option<u64> }
+        let a: A = params("pcb.via_stitch", v)?;
+        let b = board_mut(s, a.board)?;
+        let n = net(b, &a.net)?;
+        let via = via_spec(b, n, a.diameter, a.hole)?;
+        let area = a.area.map(|[p, q]| Rect::new(p.pt(), q.pt()));
+        let pours = a.pour.map(|p| vec![Id(p)]);
+        if let Some(p) = a.pour
+            && !b.items.iter().any(|i| i.id == Id(p) && matches!(i.kind, pcb::Kind::Pour(_)))
+        {
+            return Err(Error::Refused(format!("no pour {p} on the board (pcb.pour.repour with no id lists them)")));
+        }
+        let grid = a.grid.map_or(cf_model::geom::mm(2.5), |g| g.0);
+        let pts = cf_route::stitch(b, n, grid, via, area, pours.as_deref()).map_err(Error::Refused)?;
+        add_vias(s, a.board, n, via, pts, "stitching")
+    });
+
+cmd!(PCB_VIA_SHIELD, "pcb.via_shield", "Add Shielding", "Fence the tracks of `nets` (a clock, an RF line) with rows of vias of `net` (usually GND) each side, `pitch` apart. The vias go where they sit inside `net`'s pour and clear other copper; `distance` sets the offset from the track centre (default: half the track, the clearance, half the via and 0.05 mm). Pours are repoured. Returns the new vias' ids; pcb.via_stitch.remove takes them out.", edits: true,
+    example: json!({"board": 0, "net": "GND", "nets": ["CLK"], "pitch": "1.5mm", "diameter": "0.6mm", "hole": "0.3mm"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct A { #[serde(default)] board: usize, net: String, nets: Vec<String>, pitch: Option<Len>, diameter: Option<Len>, hole: Option<Len>, distance: Option<Len> }
+        let a: A = params("pcb.via_shield", v)?;
+        let b = board_mut(s, a.board)?;
+        let n = net(b, &a.net)?;
+        if a.nets.is_empty() {
+            return Err(Error::Refused("name the nets to shield in `nets` (for example [\"CLK\"])".into()));
+        }
+        let shielded = a.nets.iter().map(|x| net(b, x)).collect::<Result<Vec<_>>>()?;
+        if shielded.contains(&n) {
+            return Err(Error::Refused(format!("{} cannot shield itself (pick the ground net as `net`)", a.net)));
+        }
+        let via = via_spec(b, n, a.diameter, a.hole)?;
+        let pitch = a.pitch.map_or(cf_model::geom::mm(1.5), |g| g.0);
+        let pts = cf_route::shield(b, n, &shielded, pitch, via, a.distance.map(|d| d.0)).map_err(Error::Refused)?;
+        add_vias(s, a.board, n, via, pts, "shielding")
+    });
+
+cmd!(PCB_VIA_STITCH_REMOVE, "pcb.via_stitch.remove", "Remove Stitching Vias", "Remove stitching and shielding vias: vias (of `net`, or every net) that no track or arc ends on. Pours are repoured. Returns how many went.", edits: true,
+    example: json!({"board": 0, "net": "GND"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct A { #[serde(default)] board: usize, net: Option<String> }
+        let a: A = params("pcb.via_stitch.remove", v)?;
+        let b = board_mut(s, a.board)?;
+        let n = a.net.as_deref().map(|x| net(b, x)).transpose()?;
+        let gone: HashSet<Id> = cf_route::stitching_vias(b, n).into_iter().collect();
+        b.items.retain(|i| !gone.contains(&i.id));
+        repour(b)?;
+        Ok(json!({"removed": gone.len()}))
+    });

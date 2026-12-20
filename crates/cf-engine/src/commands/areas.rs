@@ -81,6 +81,7 @@ cmd!(PCB_PLACE_REGION, "pcb.place.region", "Solid Region", "Place a filled polyg
             pcb::RegionKind::Cutout => "pour cutout",
             pcb::RegionKind::BoardCutout => "board cutout",
             pcb::RegionKind::KeepOut => "keepout",
+            pcb::RegionKind::Teardrop => "teardrop",
         };
         let ring = ring(&a.points, what)?;
         let default = match kind {

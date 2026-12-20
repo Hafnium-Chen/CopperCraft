@@ -233,7 +233,7 @@ impl Flat<'_> {
             Kind::Region { layer, polygon, kind } => {
                 let rings: Vec<Vec<Point>> = std::iter::once(&polygon.outline).chain(&polygon.holes).map(|r| r.iter().map(|p| xf.p(*p)).collect()).collect();
                 let role = match kind {
-                    RegionKind::Copper => Role::Copper,
+                    RegionKind::Copper | RegionKind::Teardrop => Role::Copper,
                     RegionKind::Cutout => Role::Cutout,
                     RegionKind::KeepOut => Role::KeepOut,
                     RegionKind::BoardCutout => return,

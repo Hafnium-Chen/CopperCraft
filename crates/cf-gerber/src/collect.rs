@@ -277,7 +277,7 @@ impl Ctx {
                 self.put(*layer, xf, Prim::Region(xf.polygon(&poly)));
             }
             Kind::Region { layer, polygon, kind } => match kind {
-                RegionKind::Copper => self.put(*layer, xf, Prim::Region(xf.polygon(polygon))),
+                RegionKind::Copper | RegionKind::Teardrop => self.put(*layer, xf, Prim::Region(xf.polygon(polygon))),
                 RegionKind::BoardCutout => {
                     let o = &polygon.outline;
                     for i in 0..o.len() {

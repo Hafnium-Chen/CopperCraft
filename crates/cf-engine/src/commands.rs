@@ -99,6 +99,7 @@ mod sheets;
 mod frames;
 pub(crate) use frames::stamp as frame_stamp;
 mod stackup;
+mod stitch;
 mod stack_layer;
 mod vcs;
 mod board_edit;
@@ -137,6 +138,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(side::all());
     v.extend(rules::all());
     v.extend(pcb_route::all());
+    v.extend(stitch::all());
     v.extend(pdf::all());
     v.extend(ipc2581::all());
     v.extend(panelize::all());
