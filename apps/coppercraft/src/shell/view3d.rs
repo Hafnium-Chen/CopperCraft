@@ -1,0 +1,215 @@
+//! View > 3D Layout Mode: the board drawn as a real board with its parts (cf-3d, on SolidCraft's
+//! viewport camera and rasterizer). Altium's mouse: Shift+right-drag orbits about the point under
+//! the cursor, right-drag pans, Ctrl+right-drag zooms, and the wheel zooms as it does in 2D.
+//! Keys: 2 back to 2D, 3 into 3D, 0 the top view, V,B flips the board over.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use cf_3d::{Board3d, Camera};
+use egui::{Align2, Color32, FontId, Rect, Sense, TextureHandle, TextureOptions, Ui, pos2};
+
+use super::{DocKind, Shell};
+
+#[derive(Default)]
+struct Board {
+    cam: Option<Camera>,
+    /// The scene and the edit count it was built at.
+    built: Option<(u64, Arc<Board3d>)>,
+    tex: Option<TextureHandle>,
+    /// What the texture shows: camera, size and edit count; a change draws again.
+    drawn: Option<(String, bool)>,
+    /// The orbit pivot of the drag in progress.
+    pivot: Option<cf_3d::Vec3>,
+    /// Flip or top-view commands that came before the first frame made the camera.
+    queued: Vec<&'static str>,
+}
+
+#[derive(Default)]
+struct State {
+    /// Boards (by index) shown in 3D.
+    on: HashMap<usize, Board>,
+}
+
+thread_local! {
+    // Per thread, so parallel tests with their own shells never see each other's 3D boards.
+    static STATE: &'static Mutex<State> = Box::leak(Box::default());
+}
+
+fn st() -> MutexGuard<'static, State> {
+    STATE.with(|s| *s).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn camera_cmd(command: &str, cam: &mut Camera, b3: &Board3d) {
+    if command == "view.flip_board" {
+        cf_3d::flip_board(cam);
+    } else {
+        cf_3d::top_view(cam, b3, f64::from(cam_aspect()));
+    }
+}
+
+impl Shell {
+    fn v3_board(&self) -> Option<usize> {
+        self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index)
+    }
+
+    /// Whether the active board document is in 3D.
+    #[cfg(test)]
+    fn v3_on(&self) -> bool {
+        self.v3_board().is_some_and(|b| st().on.contains_key(&b))
+    }
+
+    /// The 3D view's commands; false when `command` is not one of them.
+    pub(super) fn v3_command(&mut self, command: &str) -> bool {
+        let board = self.v3_board();
+        match command {
+            "view.3d_layout_mode" => match board {
+                Some(b) => {
+                    st().on.entry(b).or_default();
+                }
+                None => self.messages.push("3D Layout Mode: open a PCB document first".into()),
+            },
+            "view.2d_layout_mode" => {
+                if let Some(b) = board {
+                    st().on.remove(&b);
+                }
+            }
+            "view.flip_board" | "view.3d_top_view" => {
+                let mut s = st();
+                match board.and_then(|b| s.on.get_mut(&b)) {
+                    Some(v) => match (v.cam.as_mut(), v.built.as_ref()) {
+                        (Some(cam), Some((_, b3))) => camera_cmd(command, cam, b3),
+                        _ => v.queued.push(if command == "view.flip_board" { "view.flip_board" } else { "view.3d_top_view" }),
+                    },
+                    None => {
+                        drop(s);
+                        let what = if command == "view.flip_board" { "Flip Board" } else { "Top view" };
+                        self.messages.push(format!("{what} works in the 3D view: press 3 (View > 3D Layout Mode) first"));
+                    }
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Draws the active board in 3D when it is in 3D mode; false otherwise.
+    pub(super) fn v3_canvas(&mut self, ui: &mut Ui) -> bool {
+        let Some(bi) = self.v3_board() else { return false };
+        let mut s = st();
+        let Some(v) = s.on.get_mut(&bi) else { return false };
+        let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        self.cursor_mils = None;
+        let edits = self.session.edits;
+        if v.built.as_ref().is_none_or(|(e, _)| *e != edits) {
+            let Some(board) = self.session.project.boards.get(bi) else { return false };
+            v.built = Some((edits, Arc::new(cf_3d::build(board, &cf_3d::NoModels))));
+        }
+        let Some((_, b3)) = v.built.clone() else { return false };
+        // Fit to the part of the canvas no panel covers, centred there.
+        let free = super::docking::uncovered().map(|f| f.intersect(rect)).filter(|f| f.width() > 80.0 && f.height() > 80.0).unwrap_or(rect);
+        set_aspect(free.width() / free.height().max(1.0));
+        let h = f64::from(rect.height().max(1.0));
+        let cam = v.cam.get_or_insert_with(|| {
+            let mut c = cf_3d::camera(&b3, &std::env::var("COPPERCRAFT_3D_VIEW").unwrap_or_default(), f64::from(free.width() / free.height().max(1.0))).unwrap_or_default();
+            let off = free.center() - rect.center();
+            c.pan(f64::from(off.x), f64::from(off.y), h);
+            c
+        });
+        for command in std::mem::take(&mut v.queued) {
+            camera_cmd(command, cam, &b3);
+        }
+        // Altium's 3D mouse: Shift+right-drag orbits, Ctrl+right-drag zooms, right-drag pans.
+        let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
+        let anchor = |cam: &Camera, at: egui::Pos2| -> cf_3d::Vec3 {
+            let (o, d) = cam.ray(f64::from(at.x - rect.min.x), f64::from(at.y - rect.min.y), f64::from(rect.width()), h);
+            let z = b3.thickness;
+            if d.z.abs() > 1e-9 {
+                let t = (z - o.z) / d.z;
+                if t.is_finite() {
+                    return o + d * t;
+                }
+            }
+            cf_3d::centre(&b3)
+        };
+        if resp.drag_started_by(egui::PointerButton::Secondary) {
+            v.pivot = resp.interact_pointer_pos().map(|p| anchor(cam, p));
+        }
+        let moving = resp.dragged_by(egui::PointerButton::Secondary);
+        if moving {
+            let d = resp.drag_delta();
+            if shift {
+                let pivot = v.pivot.unwrap_or_else(|| cf_3d::centre(&b3));
+                cam.orbit_about(f64::from(d.x), f64::from(d.y), pivot);
+            } else if ctrl {
+                cam.zoom_at((1.0 + f64::from(d.y) * 0.01).clamp(0.5, 2.0), v.pivot);
+            } else {
+                cam.pan(f64::from(d.x), f64::from(d.y), h);
+            }
+        }
+        if let Some(hover) = resp.hover_pos() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                let a = anchor(cam, hover);
+                cam.zoom_at((1.0 - f64::from(scroll) * 0.002).clamp(0.5, 2.0), Some(a));
+            }
+        }
+        // Draw again when the view, the size or the board changed; while it moves, at half
+        // resolution so it keeps up, then sharp once it stops.
+        let ppp = ui.ctx().pixels_per_point();
+        let rough = moving || ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO);
+        let scale = if rough { 0.5 } else { ppp.min(2.0) };
+        let (w, hh) = ((rect.width() * scale).round().max(1.0) as usize, (rect.height() * scale).round().max(1.0) as usize);
+        let key = format!("{:?} {w}x{hh} {edits}", (cam.target, cam.yaw, cam.pitch, cam.distance));
+        if v.drawn.as_ref().is_none_or(|(k, r)| *k != key || (*r && !rough)) || v.tex.is_none() {
+            let canvas = cf_3d::render(&b3, cam, w, hh);
+            let img = egui::ColorImage::from_rgba_unmultiplied([canvas.w, canvas.h], &canvas.rgba);
+            match v.tex.as_mut() {
+                Some(t) => t.set(img, TextureOptions::LINEAR),
+                None => v.tex = Some(ui.ctx().load_texture("board-3d", img, TextureOptions::LINEAR)),
+            }
+            v.drawn = Some((key, rough));
+            if rough {
+                ui.ctx().request_repaint();
+            }
+        }
+        let p = ui.painter_at(rect);
+        if let Some(t) = &v.tex {
+            p.image(t.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        let flipped = cam.pitch < 0.0;
+        let side = if flipped { "Bottom side up" } else { "Top side up" };
+        let tip = format!("3D  {side}   Shift+right-drag orbit, right-drag pan, wheel zoom, 0 top view, V,B flip, 2 for 2D");
+        p.text(pos2(free.min.x + 10.0, free.max.y - 10.0), Align2::LEFT_BOTTOM, tip, FontId::proportional(11.0), Color32::from_gray(0xB8));
+        true
+    }
+}
+
+static ASPECT: Mutex<f32> = Mutex::new(1.5);
+
+fn set_aspect(a: f32) {
+    *ASPECT.lock().unwrap_or_else(|e| e.into_inner()) = a;
+}
+
+fn cam_aspect() -> f32 {
+    *ASPECT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 3 turns a board document to 3D and 2 back; flip and top view need 3D first.
+    #[test]
+    fn three_d_toggles_per_board() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        assert!(!shell.v3_on());
+        shell.dispatch("view.3d_layout_mode");
+        assert!(shell.v3_on());
+        shell.dispatch("view.2d_layout_mode");
+        assert!(!shell.v3_on());
+        shell.dispatch("view.flip_board");
+        assert!(shell.messages.last().is_some_and(|m| m.contains("press 3")));
+    }
+}

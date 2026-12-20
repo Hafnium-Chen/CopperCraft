@@ -507,7 +507,7 @@ mod tests {
     fn every_chord_resolves_to_a_registered_command() {
         const NOT_BUILT_YET: &[&str] = &[
             "edit.select.board", "help.altium_help", "help.shortcut_keys", "pcb.route.interactive_multi_routing", "sch.tools.net_color_override",
-            "view.2d_layout_mode", "view.3d_layout_mode", "view.board_planning_mode", "view.view_configuration", "view.flip_board", "window.tile",
+            "view.board_planning_mode", "view.view_configuration", "window.tile",
         ];
         let engine: std::collections::HashSet<&str> = cf_engine::commands::all().iter().map(|c| c.id).collect();
         let map = Keymap::from_toml(ALTIUM).unwrap();

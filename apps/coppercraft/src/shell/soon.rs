@@ -6,6 +6,10 @@ use solidcraft_theme::Tokens;
 
 /// Commands the shell carries out today. Add an id here when its handler lands in `dispatch`.
 pub const BUILT: &[&str] = &[
+    "view.2d_layout_mode",
+    "view.3d_layout_mode",
+    "view.3d_top_view",
+    "view.flip_board",
     "app.export.altium",
     "help.about",
     "app.smart_pdf",

@@ -803,6 +803,7 @@ dependencies = [
 name = "cf-mcp"
 version = "0.1.0"
 dependencies = [
+ "cf-3d",
  "cf-engine",
  "cf-model",
  "cf-render",

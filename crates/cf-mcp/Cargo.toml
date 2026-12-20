@@ -9,6 +9,7 @@ description = "Coppercraft's MCP server: every engine command as a tool, headles
 cf-engine = { path = "../cf-engine" }
 cf-model = { path = "../cf-model" }
 cf-render = { path = "../cf-render" }
+cf-3d = { path = "../cf-3d" }
 serde_json.workspace = true
 solidcraft-control.workspace = true
 solidcraft-mcp-server = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }

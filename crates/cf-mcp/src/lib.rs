@@ -164,6 +164,14 @@ impl CoppercraftTools {
                     Err(e) => return text_result(e, true),
                 };
                 let comps: Vec<String> = b.components.iter().map(|c| format!("{} at ({:.3}, {:.3}) mm{}", c.designator, mm(c.placement.at.x), mm(c.placement.at.y), if c.bottom() { " bottom" } else { "" })).collect();
+                if let Some(view) = a["view3d"].as_str() {
+                    // The 3D board: mask, finish, silk and a body per component, from any angle.
+                    let s = size as usize;
+                    return match cf_3d::png(&cf_3d::build(b, &cf_3d::NoModels), view, s, s * 2 / 3) {
+                        Ok(png) => image_result(&png, "image/png", format!("Board {index} `{}` in 3D, view `{view}` (Z up from the top side). Components: {}", b.name, comps.join("; "))),
+                        Err(e) => text_result(e, true),
+                    };
+                }
                 render::board_png(b, layers.as_deref(), size).map(|png| (png, format!("Board {index} `{}`, Y up. Components: {}", b.name, comps.join("; "))))
             }
             "sheet" | "sch" => {
@@ -250,7 +258,7 @@ impl Tools for CoppercraftTools {
             tool("run_script", "Run Script", "Run several commands in order: steps is an array of {command, params}. Stops at the first failure and names the step; earlier steps stay applied.",
                 object(json!({"steps": {"type": "array", "description": "[{\"command\": \"pcb.route\", \"params\": {...}}, ...]"}}), &["steps"]), Effect::Files),
             tool("screenshot", "Screenshot", "A PNG of a schematic sheet or a board, drawn from the design without a window (Altium colours, Y up; the reply also lists component positions).",
-                object(json!({"doc": string("\"sheet:0\" or \"board:0\""), "layers": {"type": "array", "description": "Board layers to draw, e.g. [\"top\", \"silk\"] or [{\"copper\": 1}]; default all but mask and paste"}, "size": {"type": "integer", "description": "Longest side in pixels (default 1200)"}}), &["doc"]), Effect::ReadOnly),
+                object(json!({"doc": string("\"sheet:0\" or \"board:0\""), "layers": {"type": "array", "description": "Board layers to draw, e.g. [\"top\", \"silk\"] or [{\"copper\": 1}]; default all but mask and paste"}, "size": {"type": "integer", "description": "Longest side in pixels (default 1200)"}, "view3d": string("Boards only: draw the board in 3D with component bodies instead of layers. \"iso\", \"top\", \"bottom\", \"front\", \"back\", \"left\", \"right\", \"yaw,pitch\" in degrees, or any of them after \"flip \" to see the underside")}), &["doc"]), Effect::ReadOnly),
             tool("skill_reference", "Skill Reference", "Guides for designing boards with Coppercraft: `workflow` (the steps and a worked example), `units` (lengths, points, pins). No topic lists them.",
                 object(json!({"topic": string("\"workflow\" or \"units\"")}), &[]), Effect::ReadOnly),
         ];

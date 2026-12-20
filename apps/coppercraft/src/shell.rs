@@ -58,6 +58,7 @@ mod summary;
 mod outjob_doc;
 mod gerber_doc;
 mod viewcmds;
+mod view3d;
 mod netdlg;
 
 use crate::view;
@@ -429,7 +430,7 @@ impl Shell {
         if self.jump_command(command) || self.reports_command(command) || self.sch_tool_command(command) || self.pn_command(command) {
             return;
         }
-        if self.tool_command(command) || self.view_cmd(command) {
+        if self.tool_command(command) || self.view_cmd(command) || self.v3_command(command) {
             return;
         }
         let board = self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index).unwrap_or(0);
@@ -683,7 +684,7 @@ impl Shell {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
-        if self.gv_canvas(ui) || self.pe_canvas(ui) || self.oj_canvas(ui) {
+        if self.gv_canvas(ui) || self.pe_canvas(ui) || self.oj_canvas(ui) || self.v3_canvas(ui) {
             return;
         }
         let kind = self.kind();

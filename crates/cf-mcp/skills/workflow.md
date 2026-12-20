@@ -239,7 +239,11 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     design.check warns (`acute_angles`, not blocking) where two tracks of one net meet at less than 90 degrees, an acid
     trap a fab may over-etch: reroute the corner as two 45-degree bends.
     `export.gerbers` also clears silk off exposed copper the way a fab would and lists each spot in `warnings`. Look at `screenshot {"doc": "board:0"}` and
-    `screenshot {"doc": "sheet:0"}`. Fix and re-run until clean. Before ordering run `design.check {"board": 0}`:
+    `screenshot {"doc": "sheet:0"}`. `screenshot {"doc": "board:0", "view3d": "iso"}` draws the board in 3D (mask, finish,
+    silk and a body per component sized by package; `"top"`, `"front"`, `"30,45"` for yaw and pitch in degrees, and
+    `"flip iso"` for the underside): check that parts are on the side you meant and nothing tall sits where it should not.
+    In the app, 3 (View > 3D Layout Mode) shows the same, 2 goes back, 0 looks straight down and V,B flips the board.
+    Fix and re-run until clean. Before ordering run `design.check {"board": 0}`:
     `ready: true` means outline, ERC, DRC, routing, MPNs, annotation, schematic sync, placement and keepouts all pass;
     each failing check carries a `fix`. `examples/usb_led_board.json` is a complete USB-C, LDO, LED and button board
     built this way (pours, holes, text, design.check, outjob.run).

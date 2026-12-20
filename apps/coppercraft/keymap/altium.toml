@@ -585,6 +585,17 @@ keys = "V,G,S"
 command = "view.grids.set_snap_grid"
 context = "schematic"
 
+# In the 3D view: the top view, and View > Flip Board.
+[[bind]]
+keys = "0"
+command = "view.3d_top_view"
+context = "pcb"
+
+[[bind]]
+keys = "V,B"
+command = "view.flip_board"
+context = "pcb"
+
 [[bind]]
 keys = "S,Y"
 command = "edit.select.all_on_layer"

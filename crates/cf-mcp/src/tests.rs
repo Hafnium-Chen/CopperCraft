@@ -49,6 +49,11 @@ fn round_trip_builds_the_led_board() {
         assert_eq!(img["mimeType"], "image/png");
         assert!(img["data"].as_str().unwrap().len() > 1000);
     }
+    let shot = call(&mut s, 103, "screenshot", json!({"doc": "board:0", "view3d": "iso", "size": 300}));
+    assert_eq!(shot["content"][0]["type"], "image", "{shot}");
+    assert!(shot.to_string().contains("in 3D"), "{shot}");
+    let bad = rpc(&mut s, 104, "tools/call", json!({"name": "screenshot", "arguments": {"doc": "board:0", "view3d": "sideways"}}));
+    assert_eq!(bad["isError"], true, "{bad}");
     let png = render::board_png(&s.tools().session.project.boards[0], None, 1200).unwrap();
     assert_eq!(&png[1..4], b"PNG");
     let sheet = render::sheet_png(&s.tools().session.project.sheets[0], 1200).unwrap();
