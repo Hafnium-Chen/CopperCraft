@@ -74,8 +74,37 @@ pub fn jst_sh(pins: usize) -> Option<Part> {
     Some(p)
 }
 
+/// LM75AD (NXP, SO8): I2C temperature sensor. Pin table from the LM75A datasheet rev. 04 (10 July 2007),
+/// table 3. NXP gives the SOT96-1 package outline but no land pattern, so the pads are the standard
+/// SOIC-8 ones (IPC-7351B, as in KiCad); the outline's lead pitch and tip span fit them.
+pub fn lm75ad() -> Part {
+    use super::generate::{Side, typed_symbol};
+    use cf_model::sch::PinType::{Input, Io, OpenCollector, Power};
+    let sym = typed_symbol(&[
+        ("SDA", "1", Side::Left, Io),
+        ("SCL", "2", Side::Left, Input),
+        ("OS", "3", Side::Left, OpenCollector),
+        ("GND", "4", Side::Bottom, Power),
+        ("A2", "5", Side::Right, Input),
+        ("A1", "6", Side::Right, Input),
+        ("A0", "7", Side::Right, Input),
+        ("VCC", "8", Side::Top, Power),
+    ]);
+    let mut p = part("LM75AD", "U", "LM75A digital temperature sensor and thermal watchdog, I2C, 2.8 to 5.5 V, SO8", "LM75A", sym, crate::generate::soic(8, 1.27));
+    p.mpn = "LM75AD".into();
+    p.manufacturer = "NXP".into();
+    p.datasheet = "https://www.nxp.com/docs/en/data-sheet/LM75A.pdf".into();
+    p.datasheet_rev = "Rev. 04, 10 July 2007".into();
+    p.footprint_source = Some(serde_json::json!({
+        "kind": "datasheet_package_outline", "document": p.datasheet, "revision": "Rev. 04, fig 13 SOT96-1 (SO8), page 17",
+        "dims": "e 1.27, HE 5.8 to 6.2, E 3.8 to 4.0, Lp 0.4 to 1.0, bp 0.36 to 0.49",
+        "note": "no land pattern in the datasheet; pads follow IPC-7351B SOIC-8 (KiCad Package_SO SOIC-8_3.9x4.9mm_P1.27mm)",
+    }));
+    p
+}
+
 pub fn all() -> Vec<Part> {
-    let mut v = vec![lm358(), hc49_smd()];
+    let mut v = vec![lm358(), hc49_smd(), lm75ad()];
     v.extend((2..=6).filter_map(jst_sh));
     v
 }

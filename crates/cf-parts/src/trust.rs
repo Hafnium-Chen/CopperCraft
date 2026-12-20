@@ -36,6 +36,7 @@ const DATASHEETS: &[(&str, &str)] = &[
     ("STM32F103C8T6", "https://www.st.com/resource/en/datasheet/stm32f103c8.pdf"),
     ("AP2112K-3.3TRG1", "https://www.diodes.com/assets/Datasheets/AP2112.pdf"),
     ("USBLC6-2SC6", "https://www.st.com/resource/en/datasheet/usblc6-2.pdf"),
+    ("AO3400A", "https://www.aosmd.com/res/data_sheets/AO3400A.pdf"),
 ];
 
 /// Footprint name to KiCad 3D model (`Folder/Name`, no extension), where the name is not derived by rule.
@@ -118,6 +119,22 @@ pub fn annotate(mut p: Part) -> Part {
     // Footprints of everything but the generic inductors were compared with KiCad's stock library.
     if !p.id.starts_with("IND-") {
         p.checked_against = format!("KiCad 10 stock footprint library (pad positions and sizes), footprint {}", p.footprint.name);
+    }
+    // Straight 2.54 mm headers: Samtec TSW gives the pitch and a recommended hole of 1.02 +/- 0.03 mm.
+    if p.id.starts_with("HDR-") && !p.id.contains("-RA-") {
+        const URL: &str = "https://suddendocs.samtec.com/catalog_english/tsw_th.pdf";
+        let holes: Vec<f64> = p.footprint.items.iter().filter_map(|i| if let cf_model::pcb::Kind::Pad(a) = &i.kind { a.hole.as_ref().map(|h| h.diameter as f64 / 1e6) } else { None }).collect();
+        let delta = holes.iter().map(|h| (h - 1.02).abs()).fold(0.0, f64::max);
+        p.datasheet = URL.into();
+        p.footprint_source = Some(serde_json::json!({
+            "kind": "datasheet_recommended_hole", "document": URL, "revision": "Samtec TSW/HTSW series, page 1 (post .025 in square, pitch 2.54 mm)",
+            "dims": "recommended hole size 1.02 mm +/- 0.03", "max_hole_delta_mm": (delta * 1000.0).round() / 1000.0,
+            "footprint_matches_within_0.05mm": !holes.is_empty() && delta <= 0.05 + 1e-9,
+            "note": "the datasheet gives no pad size; the 1.7 mm pad follows KiCad's PinHeader footprints",
+        }));
+        if !holes.is_empty() && delta <= 0.05 + 1e-9 {
+            p.checked_against = format!("{} and the Samtec TSW recommended hole size 1.02 mm within 0.05 mm", p.checked_against);
+        }
     }
     // The manufacturer's recommended land pattern, where one has been read: kept with the part
     // and compared with the footprint. A footprint more than 0.05 mm from it is not claimed to match.

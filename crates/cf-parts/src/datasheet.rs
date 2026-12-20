@@ -128,3 +128,15 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod header_tests {
+    #[test]
+    fn straight_headers_carry_the_samtec_hole_check() {
+        let h = crate::builtin().into_iter().find(|p| p.id == "HDR-1x04-2.54").unwrap();
+        assert_eq!(h.footprint_source.as_ref().unwrap()["footprint_matches_within_0.05mm"], true);
+        assert!(h.checked_against.contains("Samtec TSW"));
+        let ra = crate::builtin().into_iter().find(|p| p.id == "HDR-1x04-RA-2.54").unwrap();
+        assert!(ra.footprint_source.is_none());
+    }
+}
