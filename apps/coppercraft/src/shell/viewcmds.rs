@@ -15,8 +15,6 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
-/// View > Grids > Toggle Visible Grid on a schematic.
-pub(super) static SHEET_GRID: AtomicBool = AtomicBool::new(true);
 /// View > Grids > Toggle Snap Grid on a schematic: off, objects follow the cursor freely.
 static SHEET_SNAP: AtomicBool = AtomicBool::new(true);
 /// View > Show Origin Marker: the board's user origin cross.
@@ -95,7 +93,7 @@ impl Shell {
     /// Commands this file owns; false for anything else.
     pub(super) fn view_cmd(&mut self, command: &str) -> bool {
         let pcb = self.kind() == DocKind::Pcb;
-        let start = |pick: Pick, msgs: &mut Vec<String>, hint: &str| {
+        let start = |pick: Pick, msgs: &mut super::msgs::Msgs, hint: &str| {
             let mut v = vw();
             (v.pick, v.first) = (Some(pick), None);
             msgs.push(format!("{hint} (right-click to stop)"));
@@ -139,7 +137,7 @@ impl Shell {
                 self.vw_set_grid(next);
             }
             "view.grids.toggle_visible_grid" => {
-                let on = if pcb { super::board_props::toggle_visible() } else { !SHEET_GRID.fetch_xor(true, Relaxed) };
+                let on = if pcb { super::board_props::toggle_visible() } else { { let on = !super::prefs::sheet_grid_visible(); let _ = super::prefs::set_sheet_grid_visible(on); on} };
                 self.messages.push(format!("Visible grid {}", if on { "on" } else { "off" }));
             }
             "view.grids.toggle_snap_grid" => {
@@ -353,7 +351,7 @@ impl Shell {
             },
             (Pick::Component(show), _) => {
                 let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return true };
-                match b.components.iter().rev().find(|c| view::footprint_box(c).inflate(tol).contains(q)) {
+                match b.components.iter().rev().find(|c| cf_model::outline::component_near(c, q, tol)) {
                     Some(c) => {
                         let nets: BTreeSet<String> = c.footprint.items.iter().filter_map(|i| i.net.and_then(|n| b.net_name(n))).map(str::to_string).collect();
                         self.vw_show_nets(nets, show);

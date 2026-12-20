@@ -599,6 +599,14 @@ impl Shell {
         }
     }
 
+            if doc.kind == DocKind::Schematic {
+                ui.label("Visible Grid");
+                let mut on = prefs::sheet_grid_visible();
+                if ui.checkbox(&mut on, "").changed() {
+                    let _ = prefs::set_sheet_grid_visible(on);
+                }
+                ui.end_row();
+            }
     fn messages_panel(&mut self, ui: &mut egui::Ui) {
         if ui.small_button("Clear").clicked() {
             self.messages.clear();
@@ -751,7 +759,7 @@ impl Shell {
                 let size = project.sheets.get(doc.index).map(|s| s.size).unwrap_or_default();
                 let sheet = Rect::from_two_pos(to_screen(doc, pos2(0.0, 0.0)), to_screen(doc, pos2(size.x as f32 / view::NM_PER_MIL, size.y as f32 / view::NM_PER_MIL)));
                 p.rect_filled(sheet, 0.0, Color32::from_rgb(0xFF, 0xFC, 0xF8));
-                if viewcmds::SHEET_GRID.load(std::sync::atomic::Ordering::Relaxed) {
+                if prefs::sheet_grid_visible() {
                     grid(&p, rect, doc, 100.0, Color32::from_gray(0xE4), &to_screen);
                 }
                 // The border and title block from the sheet's template, as the PDF draws them.

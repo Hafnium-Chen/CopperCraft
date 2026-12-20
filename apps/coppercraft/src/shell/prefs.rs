@@ -24,6 +24,8 @@ pub struct Prefs {
     /// Snap grids in nanometres.
     pub sheet_grid: Coord,
     pub board_grid: Coord,
+    /// Whether schematic sheets draw their grid lines (snapping works either way). Off for new users.
+    pub sheet_grid_visible: bool,
     pub autosave_secs: u64,
     pub keymap: Preset,
     /// The dark theme (else light).
@@ -48,6 +50,7 @@ impl Default for Prefs {
             units_mm: true,
             sheet_grid: super::tools::SHEET_GRID,
             board_grid: super::tools::BOARD_GRID,
+            sheet_grid_visible: false,
             autosave_secs: 60,
             keymap: Preset::default(),
             dark: true,
@@ -101,6 +104,18 @@ pub fn sheet_grid() -> Coord {
 pub fn new_sheet(name: &str) -> serde_json::Value {
     let p = get();
     json!({"name": name, "size": p.sheet_size, "orientation": if p.sheet_portrait { "portrait" } else { "landscape" }, "template": p.sheet_template})
+}
+
+/// Whether schematic sheets draw their grid lines.
+pub fn sheet_grid_visible() -> bool {
+    get().sheet_grid_visible
+}
+
+/// Show or hide the schematic grid lines, and remember it.
+pub fn set_sheet_grid_visible(on: bool) -> Result<(), String> {
+    let mut p = get();
+    p.sheet_grid_visible = on;
+    store(&p)
 }
 
 pub fn board_grid() -> Coord {
@@ -179,6 +194,7 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         units_mm: v["units"].as_str().map_or(d.units_mm, |u| u == "mm"),
         sheet_grid: pick("sheet_grid_nm", &SHEET_GRIDS.map(|g| g.0), d.sheet_grid),
         board_grid: pick("board_grid_nm", &BOARD_GRIDS.map(|g| g.0), d.board_grid),
+        sheet_grid_visible: flag("sheet_grid_visible", d.sheet_grid_visible),
         autosave_secs: v["autosave_seconds"].as_u64().filter(|s| AUTOSAVE.iter().any(|a| a.0 == *s)).unwrap_or(d.autosave_secs),
         keymap: v["keymap"].as_str().and_then(Preset::from_id).unwrap_or(d.keymap),
         dark: v["theme"].as_str().map_or(d.dark, |t| t != "light"),
@@ -198,6 +214,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "units": if p.units_mm { "mm" } else { "mil" },
         "sheet_grid_nm": p.sheet_grid,
         "board_grid_nm": p.board_grid,
+        "sheet_grid_visible": p.sheet_grid_visible,
         "autosave_seconds": p.autosave_secs,
         "keymap": p.keymap.id(),
         "theme": if p.dark { "dark" } else { "light" },
@@ -220,7 +237,8 @@ fn store(p: &Prefs) -> Result<(), String> {
     if let Ok(mut g) = PREFS.write() {
         *g = Some(p.clone());
     }
-    if std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("COPPERCRAFT_SHOT")) {
+    // Tests that dispatch commands (grid toggles and cycles) must not rewrite the real preferences.
+    if cfg!(test) || std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("COPPERCRAFT_SHOT")) {
         return Ok(());
     }
     let Some(f) = file() else { return Err("no app data folder to save preferences in".into()) };
@@ -449,6 +467,9 @@ impl Shell {
                 egui::Grid::new("prefs-sch").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
                     ui.label("Snap grid");
                     choose(ui, "prefs-sheet-grid", &mut p.sheet_grid, &SHEET_GRIDS);
+                    ui.end_row();
+                    ui.label("Visible grid");
+                    ui.checkbox(&mut p.sheet_grid_visible, "Draw the grid lines on sheets");
                     ui.end_row();
                     ui.label("New sheet paper");
                     let shown = frame::PAPERS.iter().find(|o| o.name == p.sheet_size).map_or("", |o| o.label);
@@ -769,6 +790,7 @@ mod tests {
             units_mm: false,
             sheet_grid: 1_270_000,
             board_grid: 127_000,
+            sheet_grid_visible: true,
             autosave_secs: 300,
             keymap: Preset::KiCad,
             dark: false,
@@ -787,5 +809,12 @@ mod tests {
         // Unknown values fall back to the defaults instead of failing.
         let odd = from_json(&json!({"sheet_size": "Z9", "sheet_grid_nm": 3, "theme": 7, "layer_colors": {"Top Layer": "green"}}));
         assert!(odd == Prefs::default());
+    }
+
+    #[test]
+    fn a_new_sheet_starts_with_the_grid_hidden() {
+        assert!(!Prefs::default().sheet_grid_visible, "the schematic grid is off by default");
+        assert!(!from_json(&json!({})).sheet_grid_visible);
+        assert!(from_json(&json!({"sheet_grid_visible": true})).sheet_grid_visible, "turning it on is remembered");
     }
 }
