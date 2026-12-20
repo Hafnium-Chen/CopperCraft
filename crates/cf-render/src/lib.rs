@@ -3,6 +3,7 @@
 //! uses the stroke font the Gerber writer plots silk with, turned so it never reads upside down.
 
 pub mod frame;
+pub mod gerber;
 pub mod pdf;
 
 use cf_model::geom::{Coord, Point, Rect, pt};

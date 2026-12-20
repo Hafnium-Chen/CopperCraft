@@ -254,7 +254,11 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     SOT-23, SOIC/TSSOP, QFN, QFP, USB-C, JST and the like (rules in `cf-outjob/src/jlc.rs`, sourced from the
     JLCKicadTools community table because JLCPCB publishes none) and bottom parts are written `offset - rotation`.
     Check orientations in JLCPCB's placement preview before paying. The `.ccoutjob` is plain JSON: edit
-    its columns and file names to suit another assembler.
+    its columns and file names to suit another assembler. The JLCPCB and PCBWay Gerbers carry the outline and V-score
+    only (`"mechanical": [9]`), so courtyards and assembly layers never reach the fab.
+    Before ordering, read the zip back: `reports.fab_files {"path": "Project Outputs/<zip>"}` lists each file's
+    function, side, object count and extent from the files themselves, and warns when the top copper, the outline or
+    the drill file is missing. In the app, File > Open of the zip shows the same files layer by layer (Gerber preview).
     PDFs for people: `export.pdf.schematic {}` (every sheet, vector), `export.pdf.assembly {"board": 0}` (top and,
     if any parts are there, bottom views with courtyards, designators and pin-1 dots, then a BOM table) and
     `export.pdf.fab_drawing {"board": 0}` (outline with dimensions, drill table, stackup, notes from the rules template).

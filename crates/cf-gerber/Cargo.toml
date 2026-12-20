@@ -10,6 +10,7 @@ cf-geom = { path = "../cf-geom" }
 cf-model = { path = "../cf-model" }
 serde_json.workspace = true
 thiserror.workspace = true
+zip.workspace = true
 
 [lints]
 workspace = true

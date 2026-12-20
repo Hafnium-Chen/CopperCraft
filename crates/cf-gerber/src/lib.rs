@@ -5,6 +5,7 @@ mod collect;
 mod drill;
 pub mod font;
 mod gbr;
+pub mod read;
 mod silkclip;
 #[cfg(test)]
 mod tests;

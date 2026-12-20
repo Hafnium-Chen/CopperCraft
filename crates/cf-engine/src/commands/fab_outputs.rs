@@ -14,7 +14,7 @@ use std::fmt::Write;
 use std::path::PathBuf;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&EXPORT_NC_DRILL, &EXPORT_PICK_AND_PLACE, &EXPORT_NETLIST, &TEST_POINT_REPORT]
+    vec![&EXPORT_NC_DRILL, &EXPORT_PICK_AND_PLACE, &EXPORT_NETLIST, &TEST_POINT_REPORT, &FAB_FILES_REPORT]
 }
 
 #[derive(Deserialize)]
@@ -142,6 +142,49 @@ cmd!(TEST_POINT_REPORT, "reports.test_point_report", "Test Point Report", "Write
         Ok(json!({"path": path, "test_points": rows.len(), "nets_probed": probed.len(), "nets_without_test_point": missing, "warnings": warnings}))
     });
 
+#[derive(Deserialize)]
+struct R {
+    path: PathBuf,
+}
+
+cmd!(FAB_FILES_REPORT, "reports.fab_files", "Read Back Fab Files", "Read fabrication files back as the fab will: a zip, a folder or one Gerber or drill file at `path` (relative to the project's folder). Lists each file with what it is (its X2 function, or a guess from its name), its side, how many objects it draws and the area they cover in mm, and warns about anything missing (no top copper, no outline, no drill file) or not understood. Use it to check a fab zip before ordering; the app's Gerber preview (File > Open of the zip) shows the same files.", edits: false,
+    example: json!({"path": "Project Outputs/Fabrication.zip"}),
+    run: |s, v| {
+        let a: R = params("reports.fab_files", v)?;
+        let path = if a.path.is_relative() { s.path.as_deref().map(project_dir).unwrap_or_default().join(&a.path) } else { a.path };
+        if !path.exists() {
+            return Err(Error::Refused(format!("{} does not exist (write the fab files first with outjob.run, or give the zip's path)", path.display())));
+        }
+        let layers = cf_gerber::read::read_path(&path).map_err(Error::Refused)?;
+        let mm = |n: i64| (n as f64 / 1e3).round() / 1e3;
+        let mut warnings = vec![];
+        let files: Vec<Value> = layers
+            .iter()
+            .map(|l| {
+                let e = l.extent();
+                if l.skipped > 0 {
+                    warnings.push(format!("{}: {} commands not understood (step and repeat, or something newer than this reader)", l.name, l.skipped));
+                }
+                json!({
+                    "name": l.name,
+                    "function": l.function,
+                    "kind": format!("{:?}", l.kind),
+                    "side": format!("{:?}", l.side),
+                    "objects": l.objs.len(),
+                    "extent_mm": if e.is_empty() { Value::Null } else { json!([mm(e.min.x), mm(e.min.y), mm(e.max.x), mm(e.max.y)]) },
+                })
+            })
+            .collect();
+        use cf_gerber::read::{Kind as K, Side};
+        let has = |k: K, side: Option<Side>| layers.iter().any(|l| l.kind == k && side.is_none_or(|s| l.side == s) && !l.objs.is_empty());
+        for (ok, what) in [(has(K::Copper, Some(Side::Top)), "no top copper Gerber"), (has(K::Profile, None), "no board outline (Edge_Cuts or Profile) Gerber"), (has(K::Drill, None) || !has(K::Copper, Some(Side::Bottom)), "no drill file")] {
+            if !ok {
+                warnings.push(format!("{what} in {}", path.display()));
+            }
+        }
+        Ok(json!({"path": path, "files": files, "warnings": warnings}))
+    });
+
 #[cfg(test)]
 mod tests {
     use crate::Session;
@@ -173,6 +216,42 @@ mod tests {
         assert!(r["warnings"][0].as_str().unwrap().contains("no test points"));
         assert!(r["nets_without_test_point"].as_array().unwrap().iter().any(|n| n == "GND"), "{r}");
         assert!(s.run("export.nc_drill", json!({"board": 4})).unwrap_err().to_string().contains("no board 4"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The fab templates send the outline and V-score only: courtyards (Mechanical 15) and other
+    /// drawing layers never reach the fab zip, though the default job plots them as Altium does.
+    #[test]
+    fn fab_template_zips_carry_no_courtyards() {
+        let dir = std::env::temp_dir().join(format!("cf-mech-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = Session::default();
+        s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+        s.run("project.save", json!({"path": dir.join("led.ccprj")})).unwrap();
+        let zip = |s: &mut Session, out: &str, job: Option<&str>| {
+            let mut p = json!({"dir": out, "only": "Fabrication"});
+            if let Some(j) = job {
+                p["job"] = json!(format!("{}/../../templates/outjobs/{j}.ccoutjob", env!("CARGO_MANIFEST_DIR")));
+            }
+            let r = s.run("outjob.run", p).unwrap();
+            let path = r["outputs"][0]["path"].as_str().unwrap().to_string();
+            assert!(path.ends_with(".zip"), "{r}");
+            (String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned(), path)
+        };
+        assert!(zip(&mut s, "default", None).0.contains("Mechanical_15"), "the LED board's courtyards plot in the default job");
+        for job in ["JLCPCB", "PCBWay"] {
+            let (z, path) = zip(&mut s, job, Some(job));
+            assert!(z.contains("Edge_Cuts.gbr") && !z.contains("Mechanical_"), "{job} zip has a mechanical layer");
+            // Read back, the zip has everything a fab needs and nothing the reader does not know.
+            let back = s.run("reports.fab_files", json!({"path": path})).unwrap();
+            assert_eq!(back["warnings"], json!([]), "{back}");
+            let files = back["files"].as_array().unwrap();
+            let f_cu = files.iter().find(|f| f["function"] == "Copper,L1,Top").unwrap_or_else(|| panic!("{back}"));
+            assert!(f_cu["objects"].as_u64().unwrap() > 10 && f_cu["side"] == "Top", "{f_cu}");
+            assert!(files.iter().any(|f| f["kind"] == "Drill"), "{back}");
+        }
+        let missing = s.run("reports.fab_files", json!({"path": "nowhere.zip"})).unwrap_err().to_string();
+        assert!(missing.contains("does not exist") && missing.contains("outjob.run"), "{missing}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

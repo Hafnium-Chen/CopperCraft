@@ -13,6 +13,9 @@
           "settings": {
             "layers": [],
             "mask_expansion_mm": 0.05,
+            "mechanical": [
+              9
+            ],
             "paste_expansion_mm": 0.0,
             "profile_width_mm": 0.1,
             "stem": ""
@@ -37,6 +40,9 @@
           "settings": {
             "layers": [],
             "mask_expansion_mm": 0.05,
+            "mechanical": [
+              9
+            ],
             "paste_expansion_mm": 0.0,
             "profile_width_mm": 0.1,
             "stem": ""

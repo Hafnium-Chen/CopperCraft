@@ -12,6 +12,8 @@ pub mod pdfs;
 mod run;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod preview_tests;
 
 pub use altium::import_altium;
 pub use outputs::{bom_table, pnp_table};
