@@ -224,7 +224,10 @@ mod tests {
         };
         let mut b = Board { components: vec![part("U1", pt(0, 0), yard(pt(0, 0))), part("U2", pt(mm(1.5), 0), yard(pt(0, 0)))], ..Default::default() };
         assert_eq!(kinds(&b), vec![Kind::ComponentClearance]);
+        // Touching courtyards are closer than Altium's default 10 mil Component Clearance.
         b.components[1].placement.at = pt(mm(2.0), 0);
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance]);
+        b.components[1].placement.at = pt(mm(2.3), 0);
         assert!(kinds(&b).is_empty());
         // Bottom-side parts do not collide with top-side ones.
         b.components[1].placement = cf_model::geom::BoardPlacement { at: pt(mm(1.0), 0), rotation: 180.0, mirror: true };

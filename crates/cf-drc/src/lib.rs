@@ -106,7 +106,12 @@ pub fn effective_rules(board: &Board) -> Vec<Rule> {
     let mut out = board.rules.clone();
     for r in Rules::default().rule_set() {
         let k = r.kind();
-        if CHECKED.contains(&k) && !board.rules.iter().any(|b| b.kind() == k) {
+        if (CHECKED.contains(&k) || k == RuleKind::ComponentClearance) && !board.rules.iter().any(|b| b.kind() == k) {
+            let mut r = r;
+            if k == RuleKind::ComponentClearance {
+                // Altium's default: 10 mil horizontally, infinite vertically.
+                r.remove("VERTICALGAP");
+            }
             out.push(r);
         }
     }
@@ -116,12 +121,7 @@ pub fn effective_rules(board: &Board) -> Vec<Rule> {
 /// The rules a run checks: [`effective_rules`] that are enabled and that the checker reads, as
 /// (rule kind, rule name). Empty only when the board turned every one of them off.
 pub fn evaluated_rules(board: &Board) -> Vec<(RuleKind, String)> {
-    let mut out: Vec<(RuleKind, String)> = effective_rules(board).iter().filter(|r| r.enabled() && r.get("DRCCHECK") != Some("FALSE") && checks(&r.kind())).map(|r| (r.kind(), r.name().to_string())).collect();
-    // Courtyards and 3D bodies are checked (gap 0) even where the board has no such rule.
-    if !board.rules.iter().any(|r| r.kind() == RuleKind::ComponentClearance) {
-        out.push((RuleKind::ComponentClearance, "ComponentClearance".to_string()));
-    }
-    out
+    effective_rules(board).iter().filter(|r| r.enabled() && r.get("DRCCHECK") != Some("FALSE") && checks(&r.kind())).map(|r| (r.kind(), r.name().to_string())).collect()
 }
 
 /// The violation kind a rule of `kind` reports, when it has one.

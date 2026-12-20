@@ -42,7 +42,8 @@ pub fn body_clearance(board: &Board, bodies: &[BodyShape], found: &[Violation]) 
             let (ia, ib) = (info(ca), info(cb));
             let rule = applicable(&rules, &RuleKind::ComponentClearance, &ia, Some(&ib));
             let gap = rule.and_then(|r| r.length("GAP")).map_or(0, |l| l.0);
-            let vgap = rule.and_then(|r| r.length("VERTICALGAP")).map_or(0, |l| l.0);
+            // No vertical gap means Altium's "Infinite": parts are never apart in height.
+            let vgap = rule.and_then(|r| r.length("VERTICALGAP")).map_or(Coord::MAX, |l| l.0);
             // Apart in height (a part under another's overhang, or the other side of the board).
             let dz = (a.z.0 - b.z.1).max(b.z.0 - a.z.1);
             if dz as f64 + SLACK >= vgap as f64 && dz >= 0 {
@@ -108,9 +109,16 @@ mod tests {
         let v = body_clearance(&b, &[low.clone(), beside.clone()], &[]);
         assert_eq!(v.iter().map(|v| v.kind).collect::<Vec<_>>(), vec![Kind::ComponentClearance]);
         assert!(v[0].message.contains("U1 and U2"), "{}", v[0].message);
-        // Under an overhang: the same outline, but higher up.
+        // With no rule the vertical clearance is infinite (Altium's default): a part higher up still clashes.
         let over = BodyShape { z: (mm(3.5), mm(5.0)), ..beside.clone() };
-        assert!(body_clearance(&b, &[low.clone(), over], &[]).is_empty());
+        assert_eq!(body_clearance(&b, &[low.clone(), over.clone()], &[]).len(), 1);
+        // A rule with a vertical gap lets a part stand clear above the other.
+        let mut with_gap = b.clone();
+        let mut rule = Rule::new(RuleKind::ComponentClearance, "ComponentClearance", 1);
+        rule.set("GAP", "10mil");
+        rule.set("VERTICALGAP", "10mil");
+        with_gap.rules.push(rule);
+        assert!(body_clearance(&with_gap, &[low.clone(), over], &[]).is_empty());
         // Apart sideways.
         let far = BodyShape { hull: square(mm(30.0), mm(30.0), mm(5.0)), ..beside };
         assert!(body_clearance(&b, &[low, far], &[]).is_empty());
