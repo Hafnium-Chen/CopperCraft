@@ -4,7 +4,6 @@
 
 mod accel;
 mod dev;
-mod docking;
 mod icons;
 mod keys;
 mod outline;
@@ -33,6 +32,7 @@ mod areas;
 mod board_edit;
 mod boardpaste;
 mod stitching;
+mod dimtool;
 mod cross;
 mod live_route;
 mod home;
@@ -151,9 +151,6 @@ pub struct Shell {
     /// Open panels by command id, and the shown tab of each dock.
     open_panels: Vec<String>,
     dock_tab: [Option<String>; 3],
-    /// The dockable panel layout (shell/docking.rs), and layout changes waiting for the next frame.
-    docking: Option<Box<docking::Docking>>,
-    dock_requests: Vec<docking::Request>,
     tool: tools::Tool,
     opts: tools::Opts,
     /// Where a select-tool drag began (nm).
@@ -193,6 +190,8 @@ pub struct Shell {
     bpaste: boardpaste::BoardPaste,
     /// Teardrops and via stitching dialogs (shell/stitching.rs).
     stitch: stitching::Stitching,
+    /// Linear Dimension settings (shell/dimtool.rs).
+    dimtool: dimtool::DimTool,
     /// The interactive route in progress.
     live: Option<live_route::Live>,
     /// Autosave, crash recovery and the unsaved-changes prompt (shell/recovery.rs).
@@ -233,8 +232,6 @@ impl Shell {
             ui,
             open_panels: ["projects", "navigator", "properties", "components", "messages"].iter().map(|p| format!("view.panel.{p}")).collect(),
             dock_tab: [None, None, None],
-            docking: None,
-            dock_requests: vec![],
             tool: tools::Tool::Select,
             opts: tools::Opts::default(),
             drag: None,
@@ -256,6 +253,7 @@ impl Shell {
             areas: Default::default(),
             bpaste: Default::default(),
             stitch: Default::default(),
+            dimtool: Default::default(),
             live: None,
             rec: Default::default(),
             cmp: Default::default(),
@@ -371,11 +369,15 @@ impl Shell {
     /// Every menu item, tool and shortcut ends here. Shell-level commands run now; the rest are
     /// logged until the engine (day 8) owns them.
     pub fn dispatch(&mut self, command: &str) {
-        if command.starts_with("view.panel.") {
-            return self.dock_toggle(command);
-        }
-        if command == "view.workspace_panels.reset_panel_layout" {
-            return self.dock_reset();
+        if let Some(panel) = command.strip_prefix("view.panel.").map(|_| command.to_string()) {
+            if let Some(i) = self.open_panels.iter().position(|p| *p == panel) {
+                self.open_panels.remove(i);
+            } else {
+                self.open_panels.push(panel.clone());
+                let dock = self.panel_dock(&panel);
+                self.dock_tab[dock] = Some(panel);
+            }
+            return;
         }
         if self.pe_command(command) || self.file_command(command) {
             return;
@@ -805,6 +807,58 @@ impl Shell {
         }
     }
 
+    /// Altium-style docks: each side holds its open panels as tabs.
+    fn dock(&mut self, ui: &mut egui::Ui, dock: usize) {
+        let ed = if self.kind() == DocKind::Schematic { "sch" } else { "pcb" };
+        let here: Vec<(String, String)> = self
+            .ui
+            .panels
+            .iter()
+            .filter(|p| p.command.as_ref().is_some_and(|c| self.open_panels.contains(c) && self.panel_dock(c) == dock))
+            .filter(|p| p.attr("editors").is_none_or(|e| e.split(',').any(|x| x == ed)))
+            .map(|p| (p.command.clone().unwrap(), p.label.clone()))
+            .collect();
+        let shown = match &self.dock_tab[dock] {
+            Some(t) if here.iter().any(|(c, _)| c == t) => t.clone(),
+            _ => here[0].0.clone(),
+        };
+        let mut close = None;
+        ui.horizontal(|ui| {
+            for (c, label) in &here {
+                if ui.selectable_label(*c == shown, label).clicked() {
+                    self.dock_tab[dock] = Some(c.clone());
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("x").on_hover_text("Close panel").clicked() {
+                    close = Some(shown.clone());
+                }
+            });
+        });
+        ui.separator();
+        self.soon_fields(ui, &shown, true);
+        match shown.as_str() {
+            "view.panel.projects" => self.projects(ui),
+            "view.panel.properties" => self.properties(ui),
+            "view.panel.messages" => self.messages_panel(ui),
+            "view.panel.components" => self.pn_components(ui),
+            other => {
+                let label = here.iter().find(|(c, _)| c == other).map(|(_, l)| l.clone()).unwrap_or_default();
+                self.panel_body(ui, other, &label);
+            }
+        }
+        self.soon_fields(ui, &shown, false);
+        if let Some(c) = close {
+            self.dispatch(&c);
+        }
+    }
+
+    fn dock_has(&self, dock: usize) -> bool {
+        let ed = if self.kind() == DocKind::Schematic { "sch" } else { "pcb" };
+        self.ui.panels.iter().any(|p| {
+            p.command.as_ref().is_some_and(|c| self.open_panels.contains(c) && self.panel_dock(c) == dock) && p.attr("editors").is_none_or(|e| e.split(',').any(|x| x == ed))
+        })
+    }
 }
 
 fn grid(p: &egui::Painter, rect: Rect, doc: &Doc, step: f32, color: Color32, to_screen: &dyn Fn(&Doc, Pos2) -> Pos2) {
@@ -870,7 +924,6 @@ fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Optio
 
 impl eframe::App for Shell {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
-        self.dock_raw_input(raw);
         self.dev_raw_input(raw);
     }
 
@@ -897,20 +950,29 @@ impl eframe::App for Shell {
         if self.home_page(ui) {
             return;
         }
-        self.docks(ui, |this, ui, documents| {
-            ui.scope_builder(egui::UiBuilder::new().max_rect(documents), |ui| {
-                egui::Panel::top("doc_tabs").show(ui, |ui| this.doc_tabs(ui));
-                if this.kind() == DocKind::Pcb {
-                    egui::Panel::bottom("layer_tabs").show(ui, |ui| this.layer_tabs(ui));
-                }
-                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
-                    let t = std::time::Instant::now();
-                    this.canvas(ui);
-                    if let Some(f) = this.dev.fps.as_mut().filter(|_| this.dev.frame > 5) {
-                        f.canvas.push(t.elapsed().as_secs_f32() * 1000.0);
-                    }
-                });
-            });
+        if self.dock_has(0) {
+            egui::Panel::left("dock_left").default_size(240.0).resizable(true).show(ui, |ui| self.dock(ui, 0));
+        }
+        if self.dock_has(1) {
+            egui::Panel::right("dock_right").default_size(280.0).resizable(true).show(ui, |ui| self.dock(ui, 1));
+        }
+        if self.dock_has(2) {
+            let mut bottom = egui::Panel::bottom("dock_bottom").default_size(260.0).resizable(true);
+            if let Some(h) = self.pn_bottom_size() {
+                bottom = bottom.exact_size(h);
+            }
+            bottom.show(ui, |ui| self.dock(ui, 2));
+        }
+        egui::Panel::top("doc_tabs").show(ui, |ui| self.doc_tabs(ui));
+        if self.kind() == DocKind::Pcb {
+            egui::Panel::bottom("layer_tabs").show(ui, |ui| self.layer_tabs(ui));
+        }
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+            let t = std::time::Instant::now();
+            self.canvas(ui);
+            if let Some(f) = self.dev.fps.as_mut().filter(|_| self.dev.frame > 5) {
+                f.canvas.push(t.elapsed().as_secs_f32() * 1000.0);
+            }
         });
         self.rules_editor(&ctx);
         self.pn_similar_window(&ctx);

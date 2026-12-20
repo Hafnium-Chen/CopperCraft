@@ -4,11 +4,11 @@ use super::Shell;
 use serde_json::json;
 
 impl Shell {
-    /// Writes the PDFs into the output folder (Preferences > Outputs) of the saved project, or a folder you pick
+    /// Writes the PDFs into "Project Outputs" beside the saved project, or a folder you pick
     /// if it is not saved: the schematic when there are sheets, the drawings when there is a board.
     pub(super) fn smart_pdf(&mut self, board: usize) {
         let dir = match &self.session.path {
-            Some(p) => super::prefs::output_dir(p),
+            Some(p) => if p.is_dir() { p.clone() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() }.join("Project Outputs"),
             None => match rfd::FileDialog::new().set_title("Folder for the PDFs (save the project to use Project Outputs)").pick_folder() {
                 Some(d) => d,
                 None => return,

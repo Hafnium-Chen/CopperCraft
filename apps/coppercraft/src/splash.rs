@@ -309,12 +309,6 @@ impl Boot {
 }
 
 impl eframe::App for Boot {
-    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        if let Some(shell) = &mut self.shell {
-            shell.raw_input_hook(ctx, raw);
-        }
-    }
-
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.apple_events(ui.ctx());
         match self.phase {

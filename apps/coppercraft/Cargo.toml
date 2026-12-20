@@ -13,7 +13,6 @@ egui = { workspace = true }
 eframe = { workspace = true }
 solidcraft-theme = { workspace = true }
 solidcraft-ui-kit = { workspace = true }
-solidcraft-panel-layout = { workspace = true }
 solidcraft-ui-text = { workspace = true }
 cf-keymap = { path = "../../crates/cf-keymap" }
 cf-model = { path = "../../crates/cf-model" }

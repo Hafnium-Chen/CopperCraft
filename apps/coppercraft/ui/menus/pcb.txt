@@ -221,8 +221,6 @@ View
     Align                                       view.toolbars.align
     Layers                                      view.toolbars.layers
     Customize...                                view.toolbars.customize
-  Workspace Panels
-    Reset Panel Layout                          view.workspace_panels.reset_panel_layout
   Status Bar                                    view.status_bar
   Command Status                                view.command_status
   ---

@@ -82,36 +82,22 @@ impl Shell {
         }
         if self.cross.doc != self.active {
             self.cross.doc = self.active;
-            if !super::prefs::get().cross_select {
-                return self.cross_net_follow();
-            }
             let here: Vec<Sel> = self.cross.sel.iter().copied().filter(|s| self.on_active(s)).collect();
             if !here.is_empty() && !self.session.selection.iter().any(|s| self.on_active(s)) {
                 let _ = self.session.run("edit.select", json!({"items": here}));
             }
         }
-        self.cross_net_follow();
-    }
-
-    /// A net highlighted on the board lights up on the sheets too (Preferences > Cross Probing).
-    fn cross_net_follow(&mut self) {
         if self.net_hl != self.cross.hl_seen {
             self.cross.hl_seen = self.net_hl;
             let name = self.net_hl.and_then(|(b, n)| self.session.project.boards.get(b).and_then(|b| b.net_name(n)).map(str::to_string));
-            if super::prefs::get().cross_net || name.is_none() {
-                self.cross.net = name;
-            }
+            self.cross.net = name;
         }
     }
 
-    /// Highlight `name` on every document (None clears it); with cross probing of nets off, only
-    /// in the kind of editor that is active.
+    /// Highlight `name` on every document (None clears it).
     pub(super) fn set_net_hl(&mut self, name: Option<String>) {
-        let both = super::prefs::get().cross_net || name.is_none();
-        let on_board = self.docs.get(self.active).is_some_and(|d| d.kind == DocKind::Pcb);
-        let board = name.as_deref().and_then(|n| self.session.project.boards.iter().enumerate().find_map(|(i, b)| b.net(n).map(|id| (i, id))));
-        self.net_hl = if both || on_board { board } else { None };
-        (self.cross.hl_seen, self.cross.net) = (self.net_hl, if both || !on_board { name } else { None });
+        self.net_hl = name.as_deref().and_then(|n| self.session.project.boards.iter().enumerate().find_map(|(i, b)| b.net(n).map(|id| (i, id))));
+        (self.cross.hl_seen, self.cross.net) = (self.net_hl, name);
     }
 
     fn sheet_netlist(&mut self) -> &cf_connect::Netlist {

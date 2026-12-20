@@ -68,11 +68,11 @@ impl Shell {
     }
 
     /// File > Fabrication Outputs: the default job (Gerbers, drill, job file, BOM, pick and place)
-    /// into the output folder (Preferences > Outputs) of the saved project, or a folder you pick if it is not saved.
+    /// into "Project Outputs" beside the saved project, or a folder you pick if it is not saved.
     pub(super) fn fab_outputs(&mut self, board: usize) {
         let dir = match &self.session.path {
             // The project is a folder, or a .ccprj inside one: outputs go in that folder.
-            Some(p) => super::prefs::output_dir(p),
+            Some(p) => if p.is_dir() { p.clone() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() }.join("Project Outputs"),
             None => match rfd::FileDialog::new().set_title("Folder for fabrication outputs (save the project to use Project Outputs)").pick_folder() {
                 Some(d) => d,
                 None => return,

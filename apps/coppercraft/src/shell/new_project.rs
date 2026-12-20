@@ -32,10 +32,9 @@ pub struct SheetStyle {
 }
 
 impl Default for SheetStyle {
-    /// The paper, orientation and title block from Preferences > Schematic.
+    /// The paper from Preferences, landscape, with the Standard title block.
     fn default() -> Self {
-        let p = super::prefs::get();
-        Self { paper: p.sheet_size, portrait: p.sheet_portrait, template: p.sheet_template }
+        Self { paper: super::prefs::get().sheet_size, portrait: false, template: cf_model::frame::DEFAULT.into() }
     }
 }
 
