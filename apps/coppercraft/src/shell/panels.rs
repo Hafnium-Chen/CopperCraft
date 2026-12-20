@@ -93,10 +93,21 @@ pub struct State {
     bottom_last: Option<String>,
     /// The part highlighted in the Components panel.
     lib_pick: Option<String>,
+    /// The Libraries section of the Components panel: the add form and the last result.
+    lib_form: [String; 3],
+    lib_out: Option<Result<String, String>>,
+    lib_open: bool,
     /// The part being placed and the value it is placed with.
     place_value: (String, String),
     /// The symbol and footprint editor.
     pe: partedit::PeState,
+    /// PCB Filter: the query and what the last Apply found (or why it failed).
+    query: String,
+    query_out: Option<Result<serde_json::Value, String>>,
+    /// Apply the query on the next frame (the `query:` dev hook).
+    query_go: bool,
+    /// Net Classes: the name typed for a new class.
+    class_new: String,
 }
 
 type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), cf_model::file::DocNames);
@@ -134,7 +145,6 @@ fn about(id: &str) -> &'static str {
         "view.panel.board_insight" => "A magnified lens and a readout of the objects under the cursor.",
         "view.panel.polygon_manager" => "Every copper pour on the board: net, layer, pour order, and repour or shelve them in one place.",
         "view.panel.sch_filter" => "Select schematic objects with a query, such as every part whose Value is 10k.",
-        "view.panel.pcb_filter" => "Select board objects with a query, such as every via on GND.",
         _ => "This panel is on the way.",
     }
 }
@@ -152,6 +162,7 @@ impl Shell {
             "view.panel.layers" => self.pn_view_config(ui, false),
             "view.panel.layer_stack_manager" => self.pn_stack(ui),
             "view.panel.net_classes" => self.pn_classes(ui),
+            "view.panel.pcb_filter" => self.pn_filter(ui),
             "view.panel.pcb_rules_and_violations" => self.pn_rules(ui),
             "view.panel.output_jobs" => self.pn_outjobs(ui),
             "view.panel.explorer" => self.pn_explorer(ui),
@@ -220,13 +231,20 @@ impl Shell {
 
     /// Dev hook: `COPPERCRAFT_PANELS="view.panel.pcb,popup"` opens panels (and the Panels list);
     /// `cmd:<id>` runs a menu command, such as `cmd:sch.place.port`; `after:<id>` runs one after
-    /// the COPPERCRAFT_CLICKS, such as `after:edit.find_similar` on the clicked object.
+    /// the COPPERCRAFT_CLICKS, such as `after:edit.find_similar` on the clicked object; `query:<q>`
+    /// applies a PCB Filter query (`+` for spaces) and `hl:<net>` highlights a net.
     pub(super) fn pn_dev(&mut self) {
         let Ok(list) = std::env::var("COPPERCRAFT_PANELS") else { return };
         for p in list.split(',').map(str::trim).filter(|p| !p.is_empty()) {
             match p {
                 "popup" => self.pn.popup = true,
                 "components" => self.pn.pcb_mode = PcbMode::Components,
+                "classes" => self.pn.pcb_mode = PcbMode::NetClasses,
+                p if p.starts_with("query:") => {
+                    self.pn.query = p[6..].replace('+', " ");
+                    self.pn.query_go = true;
+                }
+                p if p.starts_with("hl:") => self.set_net_hl(Some(p[3..].to_string())),
                 "drc" => {
                     if let Some(b) = self.pn_board() {
                         self.pn_run_drc(b);
