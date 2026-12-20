@@ -60,7 +60,8 @@ impl Shell {
             marks.push(at);
         }
         // The summary rows say what ran; the DRC chip counts only the violations above.
-        let text = if marks.is_empty() { "DRC passed: 0 violations".to_string() } else { format!("DRC finished: {} violation(s) in {} rule(s)", marks.len(), per_rule.len()) };
+        let checked = cf_engine::commands::drc_report::evaluated(&v).map_or(per_rule.len(), |c| c.len());
+        let text = if marks.is_empty() && checked == 0 { "No rules were checked: every design rule is turned off".to_string() } else if marks.is_empty() { format!("DRC passed: {checked} rule(s) checked, 0 violations") } else { format!("DRC finished: {} violation(s) in {} of {} rules", marks.len(), per_rule.len(), checked.max(per_rule.len())) };
         self.messages.note(Sev::Info, Kind::Drc, "", text).source = "Design Rule Check".into();
         for (class, n) in &per_rule {
             self.messages.note(Sev::Info, Kind::Drc, class, format!("{class}: {n} violation(s)")).source = "Design Rule Check".into();

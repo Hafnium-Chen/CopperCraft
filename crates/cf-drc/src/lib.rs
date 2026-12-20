@@ -116,7 +116,12 @@ pub fn effective_rules(board: &Board) -> Vec<Rule> {
 /// The rules a run checks: [`effective_rules`] that are enabled and that the checker reads, as
 /// (rule kind, rule name). Empty only when the board turned every one of them off.
 pub fn evaluated_rules(board: &Board) -> Vec<(RuleKind, String)> {
-    effective_rules(board).iter().filter(|r| r.enabled() && r.get("DRCCHECK") != Some("FALSE") && checks(&r.kind())).map(|r| (r.kind(), r.name().to_string())).collect()
+    let mut out: Vec<(RuleKind, String)> = effective_rules(board).iter().filter(|r| r.enabled() && r.get("DRCCHECK") != Some("FALSE") && checks(&r.kind())).map(|r| (r.kind(), r.name().to_string())).collect();
+    // Courtyards and 3D bodies are checked (gap 0) even where the board has no such rule.
+    if !board.rules.iter().any(|r| r.kind() == RuleKind::ComponentClearance) {
+        out.push((RuleKind::ComponentClearance, "ComponentClearance".to_string()));
+    }
+    out
 }
 
 /// The violation kind a rule of `kind` reports, when it has one.
