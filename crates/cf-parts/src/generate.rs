@@ -60,7 +60,7 @@ pub(crate) fn line(a: (f64, f64), b: (f64, f64)) -> Shape {
 
 /// A rectangle IC symbol from `(name, number, side)` pins. Pins are 200 mil long, spaced on the
 /// 100 mil grid, in the order given along each side (left and right top to bottom, top and
-/// bottom left to right).
+/// bottom left to right). A pin with an empty number leaves a gap in its side.
 /// Like [`ic_symbol`] but with each pin's electrical type, `(name, number, side, type)`.
 pub fn typed_symbol(pins: &[(&str, &str, Side, cf_model::sch::PinType)]) -> Symbol {
     let plain: Vec<(&str, &str, Side)> = pins.iter().map(|p| (p.0, p.1, p.2)).collect();
@@ -101,6 +101,10 @@ pub fn ic_symbol(pins: &[(&str, &str, Side)]) -> Symbol {
     let mut out = vec![];
     let mut put = |list: &[&(&str, &str, Side)], f: &dyn Fn(i64, i64) -> (Point, f64)| {
         for (i, p) in list.iter().enumerate() {
+            // A pin with no number holds its slot empty: a gap between pin groups.
+            if p.1.is_empty() {
+                continue;
+            }
             let (at, angle) = f(i as i64, list.len() as i64);
             out.push(pin(p.1, p.0, at, angle, len));
         }
