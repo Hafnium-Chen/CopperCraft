@@ -254,15 +254,6 @@ pub struct Pour {
     pub settings: PourSettings,
     #[serde(default)]
     pub fill: Vec<Polygon>,
-    /// A hash of what `fill` was poured from (outline, rules, nearby copper) and of the fill
-    /// itself, set by cf-pour when it pours. 0 for a fill made elsewhere (an import). A pour
-    /// whose hash no longer matches is out of date, found without pouring it again.
-    #[serde(default, skip_serializing_if = "is_unset")]
-    pub poured: u64,
-}
-
-fn is_unset(h: &u64) -> bool {
-    *h == 0
 }
 
 /// How a pour's pads connect: Altium's polygon connect styles.

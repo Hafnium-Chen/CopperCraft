@@ -449,14 +449,11 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
             remove_islands: pr.get_bool("REMOVEDEAD").unwrap_or(true),
             settings: Default::default(),
             fill: if pr.get_bool("SHELVED") == Some(true) { vec![] } else { fill },
-            poured: 0,
         };
         put(&mut b, project, None, "Polygons6", i, netid, Kind::Pour(pour));
     }
     bodies(project, d, &cx, &frames, &mut b, warnings);
     planes(d, &cx, &mut b, project, warnings);
-    // Altium's stored fills are current as imported: they go stale only when something changes.
-    cf_pour::adopt(&mut b);
     b
 }
 
@@ -592,7 +589,7 @@ fn add_plane(b: &mut Board, project: &mut Project, file: &str, layer: Layer, nam
     for (o, polygon) in cuts {
         b.items.push(Item { id: id(project), origin: o, net: None, kind: Kind::Region { layer, polygon, kind: RegionKind::Cutout } });
     }
-    let pour = Pour { name: format!("{name} plane"), layer, outline: edge_points(&b.outline), net: netid, order: 0, remove_islands: false, settings, fill: vec![], poured: 0 };
+    let pour = Pour { name: format!("{name} plane"), layer, outline: edge_points(&b.outline), net: netid, order: 0, remove_islands: false, settings, fill: vec![] };
     let pid = id(project);
     b.items.push(Item { id: pid, origin: origin(file, "Board6", 0), net: netid, kind: Kind::Pour(pour) });
     pid

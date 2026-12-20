@@ -331,7 +331,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         let p = &s.project;
         p.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {} (pcb.board.add first)", a.board)))?;
         // A panel is checked with every copy of its embedded boards in place.
-        let flat = super::pour::flat_for_checks(p, a.board).map_err(Error::Refused)?;
+        let flat = cf_model::panel::flatten(p, a.board).map_err(Error::Refused)?;
         let b = &flat;
         let (panel, panel_fails) = super::panelize::panel_checks(p, a.board, b);
         // Panel copies (`R1_3`) answer to the schematic part they came from.

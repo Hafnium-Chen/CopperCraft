@@ -148,15 +148,6 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-thread_local! {
-    static FILLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// How many fills [`pour`] has computed on this thread: lets a test prove a check never pours.
-pub fn fills_poured() -> usize {
-    FILLS.with(std::cell::Cell::get)
-}
-
 /// The ids of the board's pours, in pour order (lowest `order` first, then board order).
 pub fn pour_ids(board: &Board) -> Vec<Id> {
     let mut v: Vec<(u32, usize, Id)> = board.items.iter().enumerate().filter_map(|(i, it)| match &it.kind {
@@ -185,23 +176,27 @@ pub fn repour_all_with(board: &mut Board, s: &Settings) -> Result<(), Error> {
     }
     for id in ids {
         let fill = pour(&work, id, s)?;
-        store(&mut work, id, fill, s);
+        if let Some(Kind::Pour(p)) = work.items.iter_mut().find(|it| it.id == id).map(|it| &mut it.kind) {
+            p.fill = fill;
+        }
     }
     *board = work;
     Ok(())
 }
 
-/// Board pours that are out of date: what they were poured from (their outline and rules, the
-/// board edge, the copper near them) or their fill changed since cf-pour last poured them, or
-/// cf-pour never did. Compares the hash stored on each pour with a fresh one, without pouring.
+/// Board pours whose stored fill differs from a fresh pour with the board's own settings: the
+/// copper around them changed since they were poured. Costs one [`repour_all`]; a board with no
+/// pours costs nothing.
 pub fn stale(board: &Board) -> Vec<Id> {
     if !board.items.iter().any(|i| matches!(i.kind, Kind::Pour(_))) {
         return vec![];
     }
-    let s = Settings::from_board(board);
-    let cu = flat::flatten(board, s.tolerance.max(100));
-    board.items.iter().enumerate().filter_map(|(i, it)| match &it.kind {
-        Kind::Pour(p) if stamp(board, i, &s, &cu).is_some_and(|h| h != p.poured) => Some(it.id),
+    let mut fresh = board.clone();
+    if repour_all(&mut fresh).is_err() {
+        return vec![];
+    }
+    board.items.iter().zip(&fresh.items).filter_map(|(a, b)| match (&a.kind, &b.kind) {
+        (Kind::Pour(p), Kind::Pour(q)) if p.fill != q.fill => Some(a.id),
         _ => None,
     }).collect()
 }
@@ -209,111 +204,16 @@ pub fn stale(board: &Board) -> Vec<Id> {
 /// Recompute one pour and store its fill.
 pub fn repour(board: &mut Board, id: Id, s: &Settings) -> Result<(), Error> {
     let fill = pour(board, id, s)?;
-    store(board, id, fill, s);
-    Ok(())
-}
-
-/// Store a fresh fill on pour `id` with the hash [`stale`] checks it against.
-fn store(board: &mut Board, id: Id, fill: Vec<Polygon>, s: &Settings) {
-    let Some(idx) = board.items.iter().position(|it| it.id == id) else { return };
-    if let Kind::Pour(p) = &mut board.items[idx].kind {
+    if let Some(Kind::Pour(p)) = board.items.iter_mut().find(|it| it.id == id).map(|it| &mut it.kind) {
         p.fill = fill;
     }
-    let cu = flat::flatten(board, s.tolerance.max(100));
-    let h = stamp(board, idx, s, &cu).unwrap_or(0);
-    if let Kind::Pour(p) = &mut board.items[idx].kind {
-        p.poured = h;
-    }
-}
-
-/// Take the stored fills of pours `ids` as current: store the hash [`stale`] checks against, so
-/// they go stale only when what they were poured from changes. For fills made elsewhere (an
-/// Altium import) or copied with their board (a panel copy).
-pub fn restamp(board: &mut Board, ids: &[Id]) {
-    let s = Settings::from_board(board);
-    let cu = flat::flatten(board, s.tolerance.max(100));
-    let hs: Vec<(usize, u64)> = board.items.iter().enumerate().filter(|(_, it)| ids.contains(&it.id)).filter_map(|(i, _)| Some((i, stamp(board, i, &s, &cu)?))).collect();
-    for (i, h) in hs {
-        if let Kind::Pour(p) = &mut board.items[i].kind {
-            p.poured = h;
-        }
-    }
-}
-
-/// [`restamp`] every pour with a fill but no hash: a fill that came with the design (an import)
-/// is current until something changes. Pours with no fill stay unpoured.
-pub fn adopt(board: &mut Board) {
-    let ids: Vec<Id> = board.items.iter().filter(|it| matches!(&it.kind, Kind::Pour(p) if p.poured == 0 && !p.fill.is_empty())).map(|it| it.id).collect();
-    if !ids.is_empty() {
-        restamp(board, &ids);
-    }
-}
-
-/// FNV-1a: stable across runs and builds, so a saved hash still means the same thing.
-struct Fnv(u64);
-
-impl std::hash::Hasher for Fnv {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for b in bytes {
-            self.0 = (self.0 ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
-        }
-    }
-}
-
-/// The hash of everything the fill of the pour at item index `idx` is poured from, and of its
-/// stored fill: the pour itself, its settings over `s`, the board edge and cutouts, and the
-/// copper on its layer (earlier pours' fills included) that reaches near its outline. `cu` is
-/// the flattened board. None for a pour not on a copper layer. Never 0.
-fn stamp(board: &Board, idx: usize, s: &Settings, cu: &[Cu]) -> Option<u64> {
-    use std::hash::{Hash, Hasher};
-    let item = &board.items[idx];
-    let Kind::Pour(p) = &item.kind else { return None };
-    let s = s.with_pour(&p.settings);
-    let layers = flat::copper_layers(board);
-    let layer = match p.layer {
-        Layer::Copper(_) | Layer::Plane(_) => flat::cu_pos(&layers, p.layer)?,
-        _ => return None,
-    };
-    let tol = s.tolerance.max(100);
-    let mut h = Fnv(0xcbf2_9ce4_8422_2325);
-    format!("{:?}|{:?}|{}|{:?}|{}|{:?}", p.layer, p.net.or(item.net), p.order, p.outline, p.remove_islands, s).hash(&mut h);
-    for f in &p.fill {
-        f.outline.hash(&mut h);
-        f.holes.hash(&mut h);
-    }
-    for l in loops(&board.outline, tol).iter().chain(&cutouts(board, tol)) {
-        l.hash(&mut h);
-    }
-    // Copper further out than this cannot reach the outline: a clearance, or a spoke.
-    let relief = |c: Connect| match c {
-        Connect::Relief { conductor_width, air_gap, .. } => conductor_width + air_gap,
-        _ => 0,
-    };
-    let reach = s.clearance.max(relief(s.pads)).max(relief(s.vias)) + 2 * tol + 1000;
-    let (mut lo, mut hi) = (Point { x: Coord::MAX, y: Coord::MAX }, Point { x: Coord::MIN, y: Coord::MIN });
-    for q in &p.outline {
-        (lo.x, lo.y, hi.x, hi.y) = (lo.x.min(q.x), lo.y.min(q.y), hi.x.max(q.x), hi.y.max(q.y));
-    }
-    let key = (p.order, idx);
-    let later = |i: usize| matches!(&board.items[i].kind, Kind::Pour(q) if (q.order, i) >= key);
-    for c in cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i))) {
-        let (a, b) = c.geo.bounds();
-        if b.x + reach < lo.x || a.x - reach > hi.x || b.y + reach < lo.y || a.y - reach > hi.y {
-            continue;
-        }
-        c.hash_into(&mut h);
-    }
-    Some(h.finish().max(1))
+    Ok(())
 }
 
 /// The fill of the board pour `id`, without storing it. `s` is the board-level base; the
 /// pour's own settings override it. Fills of pours earlier in the pour
 /// order (other nets) are obstacles; later ones are ignored.
 pub fn pour(board: &Board, id: Id, s: &Settings) -> Result<Vec<Polygon>, Error> {
-    FILLS.with(|n| n.set(n.get() + 1));
     let (idx, item) = board.items.iter().enumerate().find(|(_, it)| it.id == id).ok_or(Error::NoPour(id))?;
     let Kind::Pour(p) = &item.kind else { return Err(Error::NoPour(id)) };
     let s = &s.with_pour(&p.settings);
@@ -443,7 +343,19 @@ fn loops(edges: &[Edge], tol: Coord) -> Vec<Vec<Point>> {
 /// The board less its cutouts, shrunk by the edge clearance.
 fn board_area(board: &Board, edge: Coord, tol: Coord) -> Shapes {
     let tolf = tol as f64;
-    let cutouts = cutouts(board, tol);
+    let mut cutouts: Vec<Vec<Point>> = board.cutouts.iter().flat_map(|c| loops(c, tol)).collect();
+    for it in &board.items {
+        if let Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } = &it.kind {
+            cutouts.push(polygon.outline.clone());
+        }
+    }
+    for comp in &board.components {
+        for it in &comp.footprint.items {
+            if let Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } = &it.kind {
+                cutouts.push(polygon.outline.iter().map(|q| comp.placement.apply(*q)).collect());
+            }
+        }
+    }
     let outer: Vec<Contour> = loops(&board.outline, tol).iter().map(|l| geo::ring(l, true)).collect();
     // Odd-even between outline loops would be nicer; boards have one outline loop.
     let mut area = geo::union(&outer);
@@ -459,24 +371,6 @@ fn board_area(board: &Board, edge: Coord, tol: Coord) -> Shapes {
     }
     area = geo::op(&area, &geo::union(&band), OverlayRule::Difference);
     area
-}
-
-/// The board's cutouts as closed loops: its own, cutout regions and those in footprints.
-fn cutouts(board: &Board, tol: Coord) -> Vec<Vec<Point>> {
-    let mut cutouts: Vec<Vec<Point>> = board.cutouts.iter().flat_map(|c| loops(c, tol)).collect();
-    for it in &board.items {
-        if let Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } = &it.kind {
-            cutouts.push(polygon.outline.clone());
-        }
-    }
-    for comp in &board.components {
-        for it in &comp.footprint.items {
-            if let Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } = &it.kind {
-                cutouts.push(polygon.outline.iter().map(|q| comp.placement.apply(*q)).collect());
-            }
-        }
-    }
-    cutouts
 }
 
 #[cfg(test)]

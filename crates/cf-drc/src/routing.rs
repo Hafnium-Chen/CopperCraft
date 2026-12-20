@@ -17,9 +17,8 @@ impl Ctx<'_> {
         self.routing_layers();
     }
 
-    /// Pours out of date: what they were poured from changed (their outline, rules or the copper
-    /// around them), or they were never poured. cf-pour compares stored hashes, so this never
-    /// pours. Altium's rule may allow modified pours (ALLOWMODIFIED).
+    /// Pours whose stored fill differs from a fresh pour (the copper around them changed, or they
+    /// were never poured). Altium's rule may allow modified pours (ALLOWMODIFIED).
     fn unpoured(&mut self, board: &Board) {
         if of_kind(self.rules, &RuleKind::ModifiedPolygon).is_empty() {
             return;
@@ -33,7 +32,7 @@ impl Ctx<'_> {
                 continue;
             }
             let what = if p.fill.is_empty() { "has not been poured" } else { "is out of date: the copper around it changed since it was poured" };
-            let message = format!("{}: pour {} {what}; repour it (T,G,A or pcb.pour.repour)", label(rule, ""), if p.name.is_empty() { id.0.to_string() } else { format!("{:?}", p.name) });
+            let message = format!("{}: pour {} {what}; repour it (pcb.pour.repour)", label(rule, ""), if p.name.is_empty() { id.0.to_string() } else { format!("{:?}", p.name) });
             let at = p.outline.first().copied().unwrap_or_default();
             self.out.push(Violation { kind: Kind::UnpouredPolygon, message, at, items: vec![ItemRef::Item(id)] });
         }
@@ -176,7 +175,7 @@ mod tests {
     fn a_pour_never_poured_or_out_of_date_is_unpoured() {
         let mut b = board(Rule::new(RuleKind::ModifiedPolygon, "UnpouredPolygon", 1));
         let outline = vec![pt(mm(2.0), mm(2.0)), pt(mm(18.0), mm(2.0)), pt(mm(18.0), mm(18.0)), pt(mm(2.0), mm(18.0))];
-        let pour = Pour { name: "GND".into(), layer: Layer::Copper(0), outline, net: Some(NetId(0)), order: 0, remove_islands: false, settings: Default::default(), fill: vec![], poured: 0 };
+        let pour = Pour { name: "GND".into(), layer: Layer::Copper(0), outline, net: Some(NetId(0)), order: 0, remove_islands: false, settings: Default::default(), fill: vec![] };
         b.items.push(Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pour(pour) });
         let v = check(&b);
         assert_eq!(v.iter().map(|v| v.kind).collect::<Vec<_>>(), vec![Kind::UnpouredPolygon]);
@@ -195,7 +194,7 @@ mod tests {
         let mut b = board(Rule::new(RuleKind::ModifiedPolygon, "UnpouredPolygon", 1));
         b.nets.push(Net { name: "B".into() });
         let outline = vec![pt(mm(2.0), mm(2.0)), pt(mm(18.0), mm(2.0)), pt(mm(18.0), mm(18.0)), pt(mm(2.0), mm(18.0))];
-        let pour = Pour { name: "GND".into(), layer: Layer::Copper(0), outline, net: Some(NetId(0)), order: 0, remove_islands: false, settings: Default::default(), fill: vec![], poured: 0 };
+        let pour = Pour { name: "GND".into(), layer: Layer::Copper(0), outline, net: Some(NetId(0)), order: 0, remove_islands: false, settings: Default::default(), fill: vec![] };
         b.items.push(Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pour(pour) });
         cf_pour::repour_all(&mut b).unwrap();
         // A track of another net across the shelved pour's old fill is neither a short nor too close.

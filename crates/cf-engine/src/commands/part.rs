@@ -14,6 +14,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![
         &PART_NEW, &PART_OPEN, &PART_CLOSE, &PART_GET, &PART_SET, &PART_SAVE, &PART_PIN_ADD, &PART_PIN_SET, &PART_PIN_REMOVE, &PART_SHAPE_ADD, &PART_SHAPE_REMOVE,
         &PART_PAD_ADD, &PART_PAD_ARRAY, &PART_PAD_SET, &PART_PAD_REMOVE, &PART_GRAPHIC_ADD, &PART_ITEM_REMOVE, &PART_COURTYARD_FIT, &PART_FOOTPRINT_GENERATE, &PART_SYMBOL_FROM_PINS, &PART_COMPARE_LAND_PATTERN,
+        &PART_UNIT_ADD, &PART_UNIT_REMOVE,
     ]
 }
 
@@ -31,6 +32,46 @@ fn edit<'a>(s: &'a mut Session, id: &str) -> Result<&'a mut Part> {
     p.verified = None;
     p.checked_against.clear();
     Ok(p)
+}
+
+/// Every pin of every unit (the one symbol of an ordinary part).
+fn all_pins(p: &Part) -> impl Iterator<Item = &sch::Pin> {
+    let units: &[sch::Symbol] = if p.units.is_empty() { std::slice::from_ref(&p.symbol) } else { &p.units };
+    units.iter().flat_map(|u| u.pins.iter())
+}
+
+/// Run `f` on unit `unit` (from 1; 1 for an ordinary part) of an open part's symbol. `symbol` is
+/// kept equal to the first unit, as the .cclib format and placing expect.
+fn on_unit<T>(p: &mut Part, unit: Option<u32>, f: impl FnOnce(&mut sch::Symbol) -> Result<T>) -> Result<T> {
+    let n = unit.unwrap_or(1);
+    let count = p.unit_count();
+    if n == 0 || n > count {
+        return Err(Error::Refused(format!("`{}` has {count} unit{} (1 to {count}); add one with part.unit.add", p.id, if count == 1 { "" } else { "s" })));
+    }
+    if p.units.is_empty() {
+        return f(&mut p.symbol);
+    }
+    let out = f(&mut p.units[n as usize - 1])?;
+    p.symbol = p.units[0].clone();
+    Ok(out)
+}
+
+/// Keep `symbol` equal to the first unit after editing the units.
+fn sync(p: &mut Part) {
+    if let Some(u) = p.units.first() {
+        p.symbol = u.clone();
+    }
+}
+
+/// A pin side as the angle from the body out to the pin's end: left 180, right 0, top 90, bottom 270.
+fn side_angle(side: &str) -> Result<f64> {
+    Ok(match side.to_ascii_lowercase().as_str() {
+        "left" | "l" | "west" => 180.0,
+        "right" | "r" | "east" => 0.0,
+        "top" | "up" | "t" | "north" => 90.0,
+        "bottom" | "down" | "b" | "south" => 270.0,
+        s => return Err(Error::Refused(format!("`{s}` is not a side (use left, right, top or bottom)"))),
+    })
 }
 
 fn pin_type(t: &str) -> Result<sch::PinType> {
@@ -110,7 +151,7 @@ fn make_pad(name: String, at: Point, size: Point, shape: Option<&str>, hole: Opt
 }
 
 fn summary(p: &Part) -> Value {
-    json!({"part": p.id, "pins": p.symbol.pins.len(), "shapes": p.symbol.shapes.len(), "pads": pads(&p.footprint).count(), "footprint": p.footprint.name, "verified": p.trust().label()})
+    json!({"part": p.id, "pins": all_pins(p).count(), "units": p.unit_count(), "shapes": p.symbol.shapes.len(), "pads": pads(&p.footprint).count(), "footprint": p.footprint.name, "verified": p.trust().label()})
 }
 
 cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symbol and footprint editor. Add pins (part.pin.add), body graphics (part.shape.add), pads (part.pad.add, part.pad.array) and silk, then part.save.", edits: true,
@@ -240,10 +281,13 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
         struct A { part: String, path: Option<std::path::PathBuf> }
         let a: A = params("part.save", v)?;
         let part = open_part(s, &a.part)?.clone();
-        if part.symbol.pins.is_empty() {
+        if all_pins(&part).next().is_none() {
             return Err(Error::Refused(format!("`{}` has no pins; add some with part.pin.add before saving", part.id)));
         }
-        let missing: Vec<&str> = part.symbol.pins.iter().map(|p| p.number.as_str()).filter(|n| !pads(&part.footprint).any(|p| p.name == *n)).collect();
+        if let Some(n) = part.units.iter().position(|u| u.pins.is_empty()) {
+            return Err(Error::Refused(format!("unit {} of `{}` has no pins; add some (part.pin.add with \"unit\": {}) or remove it (part.unit.remove)", n + 1, part.id, n + 1)));
+        }
+        let missing: Vec<&str> = all_pins(&part).map(|p| p.number.as_str()).filter(|n| !pads(&part.footprint).any(|p| p.name == *n)).collect();
         let path = match a.path.or_else(|| s.part_files.get(&part.id).cloned()) {
             Some(p) => p,
             None => s.project_lib_path().ok_or_else(|| Error::Refused("save the project first (project.save {\"path\": \"design.ccprj\"}), or give `path` (a .cclib file); parts are kept in <project>.cclib beside the project".into()))?,
@@ -274,43 +318,59 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
 
 // ---- symbol
 
-cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's symbol. `at` is the electrical end where wires connect; `angle` points from the body out to that end (0 right, 90 up, 180 left, 270 down). `number` defaults to the next free number; `type` is in, out, bidir, power, passive (default), open_collector, open_emitter or hiz.", edits: true,
-    example: json!({"part": "RES-0603-WIDE", "at": ["-300mil", "0mil"], "angle": 180, "name": "A", "type": "passive"}),
+cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's symbol. `at` is the electrical end where wires connect; `side` (left, right, top, bottom) or `angle` says which way the pin points out of the body (0 right, 90 up, 180 left, 270 down). `number` defaults to the next free number; `type` is in, out, bidir, power, passive (default), open_collector, open_emitter or hiz; `length` defaults to 200 mil; `hidden` hides a pin (such as a supply pin joined by name). `unit` (from 1) puts it on that unit of a multi-unit part.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "at": ["-300mil", "0mil"], "side": "left", "name": "A", "type": "passive"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, at: P, #[serde(default)] angle: f64, number: Option<String>, #[serde(default)] name: String, #[serde(rename = "type", default)] kind: String, length: Option<Len> }
+        struct A { part: String, at: P, angle: Option<f64>, side: Option<String>, number: Option<String>, #[serde(default)] name: String, #[serde(rename = "type", default)] kind: String, length: Option<Len>, #[serde(default)] hidden: bool, unit: Option<u32> }
         let a: A = params("part.pin.add", v)?;
         let electrical = pin_type(&a.kind)?;
+        let angle = match (&a.side, a.angle) {
+            (Some(side), None) => side_angle(side)?,
+            (None, angle) => angle.unwrap_or(0.0),
+            (Some(_), Some(_)) => return Err(Error::Refused("give `side` or `angle`, not both".into())),
+        };
         let p = edit(s, &a.part)?;
-        let number = a.number.unwrap_or_else(|| next_number(p.symbol.pins.iter().map(|p| p.number.as_str())));
-        if p.symbol.pins.iter().any(|q| q.number == number) {
+        let number = a.number.unwrap_or_else(|| next_number(all_pins(p).map(|p| p.number.as_str())));
+        if all_pins(p).any(|q| q.number == number) {
             return Err(Error::Refused(format!("`{}` already has pin {number}; give another `number` or change that pin with part.pin.set", p.id)));
         }
         let length = a.length.map_or(mm(5.08), |l| l.0);
+        if length <= 0 {
+            return Err(Error::Refused("a pin's `length` must be more than 0, such as \"200mil\"".into()));
+        }
         let hot = a.at.pt();
         // The pin is stored by its body end, `length` back from the electrical end.
-        let at = Point::polar(hot, length, a.angle + 180.0);
+        let at = Point::polar(hot, length, angle + 180.0);
         let name = if a.name.is_empty() { number.clone() } else { a.name };
-        p.symbol.pins.push(sch::Pin { number: number.clone(), name, at, length, angle: a.angle.rem_euclid(360.0), electrical, hidden: false, part: 0 });
-        Ok(json!({"pin": number, "pins": p.symbol.pins.len()}))
+        let pin = sch::Pin { number: number.clone(), name, at, length, angle: angle.rem_euclid(360.0), electrical, hidden: a.hidden, part: 0 };
+        on_unit(p, a.unit, |u| {
+            u.pins.push(pin);
+            Ok(())
+        })?;
+        Ok(json!({"pin": number, "pins": all_pins(p).count(), "unit": a.unit.unwrap_or(1)}))
     });
 
-cmd!(PART_PIN_SET, "part.pin.set", "Pin Properties", "Change one pin of an open part, found by its number (`pin`): `number`, `name`, `type`, `at` (the electrical end), `angle`, `length`, `hidden`. Only the fields you give change.", edits: true,
+cmd!(PART_PIN_SET, "part.pin.set", "Pin Properties", "Change one pin of an open part, found by its number (`pin`) on any unit: `number`, `name`, `type`, `at` (the electrical end), `side` (left, right, top, bottom) or `angle`, `length`, `hidden`. Only the fields you give change.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pin": "1", "name": "A", "type": "passive"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, pin: String, number: Option<String>, name: Option<String>, #[serde(rename = "type")] kind: Option<String>, at: Option<P>, angle: Option<f64>, length: Option<Len>, hidden: Option<bool> }
-        let a: A = params("part.pin.set", v)?;
+        struct A { part: String, pin: String, number: Option<String>, name: Option<String>, #[serde(rename = "type")] kind: Option<String>, at: Option<P>, angle: Option<f64>, side: Option<String>, length: Option<Len>, hidden: Option<bool> }
+        let mut a: A = params("part.pin.set", v)?;
         let electrical = a.kind.as_deref().map(pin_type).transpose()?;
+        if let Some(angle) = a.side.as_deref().map(side_angle).transpose()? {
+            a.angle = Some(angle);
+        }
         let p = edit(s, &a.part)?;
         if let Some(n) = &a.number
             && *n != a.pin
-            && p.symbol.pins.iter().any(|q| q.number == *n)
+            && all_pins(p).any(|q| q.number == *n)
         {
             return Err(Error::Refused(format!("`{}` already has pin {n}", p.id)));
         }
         let id = p.id.clone();
-        let pin = p.symbol.pins.iter_mut().find(|q| q.number == a.pin).ok_or_else(|| Error::Refused(format!("`{id}` has no pin {} (part.get lists them)", a.pin)))?;
+        let units = if p.units.is_empty() { std::slice::from_mut(&mut p.symbol) } else { &mut p.units[..] };
+        let pin = units.iter_mut().flat_map(|u| u.pins.iter_mut()).find(|q| q.number == a.pin).ok_or_else(|| Error::Refused(format!("`{id}` has no pin {} (part.get lists them)", a.pin)))?;
         // Keep the electrical end still unless `at` moves it.
         let hot = a.at.map_or(pin.hot(), P::pt);
         let out = a.angle.unwrap_or(pin.angle);
@@ -333,7 +393,9 @@ cmd!(PART_PIN_SET, "part.pin.set", "Pin Properties", "Change one pin of an open 
         if let Some(h) = a.hidden {
             pin.hidden = h;
         }
-        Ok(json!({"pin": pin.number}))
+        let number = pin.number.clone();
+        sync(p);
+        Ok(json!({"pin": number}))
     });
 
 cmd!(PART_PIN_REMOVE, "part.pin.remove", "Delete Pin", "Remove a pin, by number, from an open part's symbol.", edits: true,
@@ -343,19 +405,22 @@ cmd!(PART_PIN_REMOVE, "part.pin.remove", "Delete Pin", "Remove a pin, by number,
         struct A { part: String, pin: String }
         let a: A = params("part.pin.remove", v)?;
         let p = edit(s, &a.part)?;
-        let n = p.symbol.pins.len();
-        p.symbol.pins.retain(|q| q.number != a.pin);
-        if p.symbol.pins.len() == n {
+        let n = all_pins(p).count();
+        let units = if p.units.is_empty() { std::slice::from_mut(&mut p.symbol) } else { &mut p.units[..] };
+        units.iter_mut().for_each(|u| u.pins.retain(|q| q.number != a.pin));
+        sync(p);
+        if all_pins(p).count() == n {
             return Err(Error::Refused(format!("`{}` has no pin {}", p.id, a.pin)));
         }
-        Ok(json!({"pins": p.symbol.pins.len()}))
+        Ok(json!({"pins": all_pins(p).count()}))
     });
 
-cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open part's symbol: `shape` line (a to b), rect (corners a and b, `filled` optional) or arc (`centre`, `radius`, `start` and `end` angles counter-clockwise). Width defaults to 10 mil. Returns the shape's `index` for part.shape.remove.", edits: true,
+cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open part's symbol: `shape` line (a to b), rect (corners a and b, `filled` optional), arc (`centre`, `radius`, `start` and `end` angles counter-clockwise) or text (`text` at `at`, `size` default 50 mil, `angle`, `justify` such as middle_centre). Width defaults to 10 mil. `unit` (from 1) draws on that unit of a multi-unit part. Returns the shape's `index` for part.shape.remove.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "shape": "rect", "a": ["-100mil", "40mil"], "b": ["100mil", "-40mil"]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, shape: String, a: Option<P>, b: Option<P>, centre: Option<P>, radius: Option<Len>, #[serde(default)] start: f64, #[serde(default = "full")] end: f64, width: Option<Len>, #[serde(default)] filled: bool }
+        struct A { part: String, shape: String, a: Option<P>, b: Option<P>, centre: Option<P>, radius: Option<Len>, #[serde(default)] start: f64, #[serde(default = "full")] end: f64, width: Option<Len>, #[serde(default)] filled: bool,
+            at: Option<P>, #[serde(default)] text: String, size: Option<Len>, #[serde(default)] angle: f64, justify: Option<sch::Justify>, unit: Option<u32> }
         fn full() -> f64 {
             360.0
         }
@@ -378,25 +443,83 @@ cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open 
                 let (Some(c), Some(r)) = (a.centre, a.radius.filter(|r| r.0 > 0)) else { return Err(Error::Refused("an arc needs `centre` and a `radius` more than 0".into())) };
                 sch::Shape::Arc { arc: Arc::from_angles(c.pt(), r.0, a.start, a.end), width }
             }
-            k => return Err(Error::Refused(format!("`{k}` is not a symbol shape (use line, rect or arc)"))),
+            "text" | "label" => {
+                let Some(at) = a.at.or(a.a) else { return Err(Error::Refused("text needs `at`, the point it is anchored to".into())) };
+                if a.text.trim().is_empty() {
+                    return Err(Error::Refused("give the `text` to draw, such as \"VCC\"".into()));
+                }
+                let size = a.size.map_or(mm(1.27), |l| l.0);
+                if size <= 0 {
+                    return Err(Error::Refused("text `size` must be more than 0, such as \"50mil\"".into()));
+                }
+                sch::Shape::Text(sch::Text { at: at.pt(), text: a.text.clone(), size, angle: a.angle.rem_euclid(360.0), justify: a.justify.unwrap_or_default() })
+            }
+            k => return Err(Error::Refused(format!("`{k}` is not a symbol shape (use line, rect, arc or text)"))),
         };
         let p = edit(s, &a.part)?;
-        p.symbol.shapes.push(shape);
-        Ok(json!({"index": p.symbol.shapes.len() - 1}))
+        let index = on_unit(p, a.unit, |u| {
+            u.shapes.push(shape);
+            Ok(u.shapes.len() - 1)
+        })?;
+        Ok(json!({"index": index, "unit": a.unit.unwrap_or(1)}))
     });
 
-cmd!(PART_SHAPE_REMOVE, "part.shape.remove", "Delete Symbol Graphic", "Remove a symbol shape by its `index` (part.get lists them, in order).", edits: true,
+cmd!(PART_SHAPE_REMOVE, "part.shape.remove", "Delete Symbol Graphic", "Remove a symbol shape by its `index` (part.get lists them, in order), on unit `unit` (default 1) of a multi-unit part.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "index": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, index: usize }
+        struct A { part: String, index: usize, unit: Option<u32> }
         let a: A = params("part.shape.remove", v)?;
         let p = edit(s, &a.part)?;
-        if a.index >= p.symbol.shapes.len() {
-            return Err(Error::Refused(format!("`{}` has {} symbol shapes (0 to {})", p.id, p.symbol.shapes.len(), p.symbol.shapes.len().saturating_sub(1))));
+        let id = p.id.clone();
+        let left = on_unit(p, a.unit, |u| {
+            if a.index >= u.shapes.len() {
+                return Err(Error::Refused(format!("`{id}` has {} symbol shapes (0 to {})", u.shapes.len(), u.shapes.len().saturating_sub(1))));
+            }
+            u.shapes.remove(a.index);
+            Ok(u.shapes.len())
+        })?;
+        Ok(json!({"shapes": left}))
+    });
+
+cmd!(PART_UNIT_ADD, "part.unit.add", "Add Part", "Add a unit to an open part, as Altium's Tools > New Part: a dual op-amp is two units placed apart (U1A, U1B) that share one footprint. The new unit is empty, or a copy of unit `copy` without its pins. Draw on it with `unit` in part.pin.add and part.shape.add. Returns the new unit's number.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "copy": 1}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, copy: Option<u32> }
+        let a: A = params("part.unit.add", v)?;
+        let p = edit(s, &a.part)?;
+        if p.units.is_empty() {
+            p.units.push(p.symbol.clone());
         }
-        p.symbol.shapes.remove(a.index);
-        Ok(json!({"shapes": p.symbol.shapes.len()}))
+        let mut new = sch::Symbol::default();
+        if let Some(n) = a.copy {
+            let from = p.units.get((n as usize).wrapping_sub(1)).ok_or_else(|| Error::Refused(format!("`{}` has no unit {n} to copy (1 to {})", p.id, p.units.len())))?;
+            new.shapes = from.shapes.clone();
+        }
+        p.units.push(new);
+        Ok(json!({"unit": p.units.len(), "units": p.units.len()}))
+    });
+
+cmd!(PART_UNIT_REMOVE, "part.unit.remove", "Remove Part", "Remove unit `unit` (from 1) of a multi-unit part, with its pins and graphics. The units after it move up one. With one unit left the part becomes an ordinary single symbol.", edits: true,
+    example: json!({"part": "OPAMP-DUAL-SOIC8-EDIT", "unit": 2}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, unit: u32 }
+        let a: A = params("part.unit.remove", v)?;
+        let p = edit(s, &a.part)?;
+        if p.units.len() < 2 {
+            return Err(Error::Refused(format!("`{}` has one unit, which is its symbol; it cannot be removed", p.id)));
+        }
+        if a.unit == 0 || a.unit as usize > p.units.len() {
+            return Err(Error::Refused(format!("`{}` has units 1 to {}", p.id, p.units.len())));
+        }
+        p.units.remove(a.unit as usize - 1);
+        sync(p);
+        if p.units.len() == 1 {
+            p.units.clear();
+        }
+        Ok(json!({"units": p.unit_count()}))
     });
 
 // ---- footprint
@@ -589,9 +712,9 @@ cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Re
         let a: A = params("part.footprint.generate", v)?;
         let (fp, record) = cf_parts::ipc::generate(&a.kind, &a.dims).map_err(Error::Refused)?;
         let p = edit(s, &a.part)?;
-        let pins = p.symbol.pins.iter().map(|x| x.number.as_str()).collect::<std::collections::BTreeSet<_>>();
+        let pins = all_pins(p).map(|x| x.number.clone()).collect::<std::collections::BTreeSet<_>>();
         let pads = fp.items.iter().filter_map(|i| match &i.kind { pcb::Kind::Pad(x) => Some(x.name.as_str()), _ => None }).collect::<std::collections::BTreeSet<_>>();
-        let unmatched: Vec<&str> = pins.iter().filter(|n| !pads.contains(*n)).copied().collect();
+        let unmatched: Vec<String> = pins.into_iter().filter(|n| !pads.contains(n.as_str())).collect();
         let count = pads.len();
         p.footprint = fp;
         p.footprint_source = Some(record.clone());
