@@ -266,7 +266,6 @@ pub const BUILT: &[&str] = &[
     "pcb.place.fill",
     "pcb.place.embedded_board_array_panelize",
     "pcb.design.panelization",
-    "pcb.design.panelization",
     "app.new.panel",
     "pcb.place.solid_region",
     "pcb.place.solid_region_board_cutout",
