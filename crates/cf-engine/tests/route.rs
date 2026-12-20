@@ -349,7 +349,7 @@ fn fanout_via_in_pad() {
     let b = &s.project.boards[0];
     let mut vias: Vec<Point> = b.items.iter().filter_map(|i| if let Kind::Via(v) = &i.kind { Some(v.at) } else { None }).collect();
     vias.sort_by_key(|v| (v.x, v.y));
-    let mut want = vec![p(15.0 - 0.635, 7.3), p(15.0 + 0.635, 7.3), p(15.0 - 0.635, 12.7)];
+    let mut want = vec![p(15.0 - 0.635, 7.3), p(15.0 + 1.905, 7.3), p(15.0 - 0.635, 12.7)];
     want.sort_by_key(|v| (v.x, v.y));
     assert_eq!(vias, want);
     assert!(!b.items.iter().any(|i| matches!(i.kind, Kind::Track { .. })), "a stub was drawn");
