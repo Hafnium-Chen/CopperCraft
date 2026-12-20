@@ -29,6 +29,13 @@ impl Report {
     }
 }
 
+/// The date as `DD/MM/YY` and the time as `HH:MM` (UTC), the way Altium's file headers write them.
+pub(crate) fn now_parts() -> (String, String) {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let d = today();
+    (format!("{}/{}/{}", &d[8..10], &d[5..7], &d[2..4]), format!("{:02}:{:02}", secs % 86400 / 3600, secs % 3600 / 60))
+}
+
 /// Today's date as `YYYY-MM-DD` (UTC).
 pub fn today() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);

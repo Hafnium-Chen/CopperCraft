@@ -95,14 +95,16 @@ fn default_fab_runs_on_led_board() {
 
     let pnp_rep = &rep.outputs[6];
     let pnp = std::fs::read_to_string(pnp_rep.path.join(&pnp_rep.files[0])).unwrap();
-    let row = |d: &str| -> Vec<String> { pnp.lines().find(|l| l.starts_with(&format!("{d},"))).unwrap().split(',').map(String::from).collect() };
-    assert_eq!(pnp.lines().count(), 5);
-    assert!(pnp.starts_with("Designator,Value,Footprint,X,Y,Rotation,Side\n"), "{pnp}");
+    let row = |d: &str| -> Vec<String> { pnp.lines().find(|l| l.starts_with(&format!("\"{d}\","))).unwrap().split(',').map(|f| f.trim_matches('"').to_string()).collect() };
+    assert!(pnp.starts_with("\"Coppercraft Pick and Place Locations\"\n"), "{pnp}");
+    assert!(pnp.contains("\"Units used: mm\"") && pnp.contains("\"Variant:    No variations\""), "{pnp}");
+    assert!(pnp.contains("\"Designator\",\"Comment\",\"Layer\",\"Footprint\",\"Center-X(mm)\",\"Center-Y(mm)\",\"Rotation\",\"Description\"\n"), "{pnp}");
+    assert_eq!(pnp.lines().filter(|l| l.starts_with("\"J1\",") || l.starts_with("\"C1\",") || l.starts_with("\"R1\",") || l.starts_with("\"D1\",")).count(), 4);
     let check = |d: &str, x: f64, y: f64, rot: f64| {
         let r = row(d);
-        let n = |i: usize| r[i].parse::<f64>().unwrap();
-        assert!((n(3) - x).abs() < 1e-3 && (n(4) - y).abs() < 1e-3 && (n(5) - rot).abs() < 1e-3, "{d}: {r:?}");
-        assert_eq!(r[6], "Top");
+        let n = |i: usize| r[i].trim_end_matches("mm").parse::<f64>().unwrap();
+        assert!(r[4].ends_with("mm") && (n(4) - x).abs() < 1e-3 && (n(5) - y).abs() < 1e-3 && (n(6) - rot).abs() < 1e-3, "{d}: {r:?}");
+        assert_eq!(r[2], "TopLayer");
     };
     check("J1", 4.0, 8.77, 0.0);
     check("C1", 9.0, 4.0, 90.0);

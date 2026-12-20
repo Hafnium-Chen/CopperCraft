@@ -149,7 +149,24 @@ pub fn bom_table(project: &Project, board: &Board, variant: Option<&str>, s: &Bo
 
 pub(crate) fn pnp(project: &Project, board: &Board, variant: Option<&str>, s: &PnpSettings, warnings: &mut Vec<String>) -> String {
     let (columns, rows) = pnp_table(project, board, variant, s, warnings);
-    std::iter::once(columns).chain(rows).map(|r| csv_line(&r)).collect()
+    if !s.is_altium() {
+        return std::iter::once(columns).chain(rows).map(|r| csv_line(&r)).collect();
+    }
+    // Altium's Pick Place file: a header block, then every field in quotes.
+    let (date, time) = crate::run::now_parts();
+    let unit = match s.units {
+        Units::Mm => "mm",
+        Units::Mil => "mil",
+    };
+    let mut out = String::new();
+    let _ = writeln!(out, "\"Coppercraft Pick and Place Locations\"\n\"{}\"\n\"{}\"\n\"File Design Information:\"\n", project.name, "=".repeat(121));
+    let _ = writeln!(out, "\"Date:       {date}\"\n\"Time:       {time}\"\n\"Revision:   Not in VersionControl\"");
+    let _ = writeln!(out, "\"Variant:    {}\"\n\"Units used: {unit}\"\n", variant.unwrap_or("No variations"));
+    for r in std::iter::once(columns).chain(rows) {
+        out.push_str(&r.iter().map(|f| format!("\"{}\"", f.replace('"', "\"\""))).collect::<Vec<_>>().join(","));
+        out.push('\n');
+    }
+    out
 }
 
 /// The pick-and-place (centroid) table: designator, value, package, centre X/Y in `s.units`,
@@ -161,6 +178,8 @@ pub fn pnp_table(project: &Project, board: &Board, variant: Option<&str>, s: &Pn
         Units::Mil => to_mil(c),
     };
     let columns = if s.columns.is_empty() { PnpSettings::generic_columns() } else { s.columns.clone() };
+    let altium = s.is_altium();
+    let suffix = if altium { if s.units == Units::Mm { "mm" } else { "mil" } } else { "" };
     let mut rows = vec![];
     for l in &all {
         let Some(c) = board.components.iter().find(|c| c.designator == l.designator) else { continue };
@@ -172,14 +191,18 @@ pub fn pnp_table(project: &Project, board: &Board, variant: Option<&str>, s: &Pn
             "designator" | "ref" | "refdes" => l.designator.clone(),
             "value" | "val" | "comment" => p("Value"),
             "footprint" | "package" => l.footprint.clone(),
-            "x" | "mid x" | "posx" | "center-x(mm)" => format!("{:.4}", unit(at.x)),
-            "y" | "mid y" | "posy" | "center-y(mm)" => format!("{:.4}", unit(at.y)),
+            "x" | "mid x" | "posx" | "center-x(mm)" | "center-x(mil)" => format!("{:.4}{suffix}", unit(at.x)),
+            "y" | "mid y" | "posy" | "center-y(mm)" | "center-y(mil)" => format!("{:.4}{suffix}", unit(at.y)),
+            "rotation" | "rot" if altium => format!("{}", (rot * 1000.0).round() / 1000.0),
             "rotation" | "rot" => format!("{rot:.2}"),
+            "layer" if altium => if c.bottom() { "BottomLayer" } else { "TopLayer" }.to_string(),
+            "description" if altium => if l.description.is_empty() { p("Description") } else { l.description.clone() },
             "side" | "layer" => if c.bottom() { "Bottom" } else { "Top" }.to_string(),
             _ => p(split_column(col).1),
         }).collect());
     }
-    (columns.iter().map(|c| split_column(c).0.to_string()).collect(), rows)
+    let head = columns.iter().map(|c| { let h = split_column(c).0; if altium && s.units == Units::Mil { h.replace("(mm)", "(mil)") } else { h.to_string() } }).collect();
+    (head, rows)
 }
 
 pub(crate) fn netlist(project: &Project, _s: &NetlistSettings, warnings: &mut Vec<String>) -> String {

@@ -773,7 +773,7 @@ mod tests {
         let out = t.run("outjob.run", json!({"board": pi, "dir": "out"})).unwrap();
         let pnp = std::fs::read_dir(dir.join("out")).unwrap().flatten().flat_map(|d| walk(&d.path())).find(|p| p.to_string_lossy().ends_with("PnP.csv")).unwrap_or_else(|| panic!("{out}"));
         let text = std::fs::read_to_string(pnp).unwrap();
-        assert_eq!(text.lines().count() - 1, 6 * n, "{text}");
+        assert_eq!(text.lines().filter(|l| l.contains("mm\",\"")).count(), 6 * n, "{text}");
         assert!(text.contains("_6"));
         let drc = t.run("pcb.drc", json!({"board": pi})).unwrap();
         assert!(drc["count"].is_u64());

@@ -177,9 +177,16 @@ impl Default for PnpSettings {
 }
 
 impl PnpSettings {
-    /// Designator, Value, Footprint, X, Y, Rotation, Side.
+    /// Altium's Pick and Place Setup columns: Designator, Comment, Layer, Footprint, Center-X(mm),
+    /// Center-Y(mm), Rotation, Description.
     pub fn generic_columns() -> Vec<String> {
-        ["Designator", "Value", "Footprint", "X", "Y", "Rotation", "Side"].map(String::from).to_vec()
+        ["Designator", "Comment", "Layer", "Footprint", "Center-X(mm)", "Center-Y(mm)", "Rotation", "Description"].map(String::from).to_vec()
+    }
+
+    /// Whether the columns are Altium's: the file then carries Altium's header block, quotes every
+    /// field, writes layers as TopLayer/BottomLayer and positions with their unit (`12.7000mm`).
+    pub fn is_altium(&self) -> bool {
+        self.columns.is_empty() || self.columns == Self::generic_columns()
     }
 }
 

@@ -216,8 +216,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     dielectric (by name or row number; `dk` is for impedance), and `{"layer": 0, "thickness": "2oz", "kind": "plane"}` a
     copper layer. Thickness and Dk go into the job file (`DielectricConstant`) and the fab drawing's stackup table. The stackup also goes into the
     Gerber job file and a `readme.txt` in the Fab zip with a drill table. The zip uploads as is to JLCPCB or PCBWay
-    (KiCad-style names, no spaces). The default job's Assembly folder has a generic BOM and pick-and-place file
-    (Designator, Value, Footprint, X, Y, Rotation, Side). For a fab's own column names and file names, add its output
+    (KiCad-style names, no spaces). The default job's Assembly folder has a generic BOM and an Altium-style pick-and-place file
+    (Altium's header block, then "Designator","Comment","Layer","Footprint","Center-X(mm)","Center-Y(mm)","Rotation","Description", every field quoted,
+    layers TopLayer/BottomLayer, positions with their unit; any other `columns` list gives plain CSV). For a fab's own column names and file names, add its output
     job after saving: `project.add_template {"kind": "outjob", "name": "JLCPCB"}` (or `"PCBWay"`) writes `JLCPCB.ccoutjob`
     into the project folder; run it with `outjob.run {"board": 0, "dir": "Project Outputs", "job": "JLCPCB.ccoutjob"}`.
     JLCPCB's BOM is Comment, Designator, Footprint, LCSC Part # and its CPL Designator, Mid X, Mid Y, Layer, Rotation;
