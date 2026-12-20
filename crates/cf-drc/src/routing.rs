@@ -1,12 +1,12 @@
 //! Checks of the board's state against its electrical and routing rules: pours whose fill is
-//! out of date (UnpouredPolygon), pads on a net that nothing connects to (UnConnectedPin) and
-//! routing on a layer the net may not use (RoutingLayers).
+//! out of date or that are shelved (UnpouredPolygon), pads on a net that nothing connects to (UnConnectedPin) and
+//! routing on a layer the net may not use (RoutingLayers); and, outside DRC, acute corners.
 
 use super::*;
 
 /// Altium names layers in RoutingLayers keys without the case and spacing it shows
 /// ("TOP LAYER", "TOPLAYER", "Mid-Layer 1"): compare letters and digits only.
-fn layer_key(s: &str) -> String {
+pub(crate) fn layer_key(s: &str) -> String {
     s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).collect()
 }
 
@@ -35,6 +35,20 @@ impl Ctx<'_> {
             let message = format!("{}: pour {} {what}; repour it (pcb.pour.repour)", label(rule, ""), if p.name.is_empty() { id.0.to_string() } else { format!("{:?}", p.name) });
             let at = p.outline.first().copied().unwrap_or_default();
             self.out.push(Violation { kind: Kind::UnpouredPolygon, message, at, items: vec![ItemRef::Item(id)] });
+        }
+        // Shelved pours are not copper: no other check sees them. Like Altium, the rule reports
+        // them unless it allows shelved polygons (ALLOWSHELVED).
+        for item in &board.shelved {
+            let pcb::Kind::Pour(p) = &item.kind else { continue };
+            let info = self.info(item, Xf(None), None);
+            let Some(rule) = applicable(self.rules, &RuleKind::ModifiedPolygon, &info, None) else { continue };
+            if rule.get("ALLOWSHELVED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
+                continue;
+            }
+            let name = if p.name.is_empty() { item.id.0.to_string() } else { format!("{:?}", p.name) };
+            let message = format!("{}: pour {name} is shelved; restore it (pcb.tools.polygon_pours.restore_selected) or allow shelved polygons in the rule", label(rule, ""));
+            let at = p.outline.first().copied().unwrap_or_default();
+            self.out.push(Violation { kind: Kind::UnpouredPolygon, message, at, items: vec![ItemRef::Item(item.id)] });
         }
     }
 
@@ -104,6 +118,41 @@ impl Ctx<'_> {
     }
 }
 
+/// Acute corners (acid traps): two tracks of one net on one layer that meet at an end at less than
+/// 90 degrees, where etchant pools and can eat the copper. Not part of [`check`]: Altium has no such
+/// rule, so it is advice in design.check rather than a DRC error.
+pub fn acute_angles(board: &Board) -> Vec<Violation> {
+    let mut ends: HashMap<(u8, i64, i64, Option<NetId>), Vec<(Id, f64, f64)>> = HashMap::new();
+    for i in &board.items {
+        let pcb::Kind::Track { layer, a, b, .. } = &i.kind else { continue };
+        let Layer::Copper(l) = layer else { continue };
+        if a == b {
+            continue;
+        }
+        for (p, q) in [(a, b), (b, a)] {
+            let (dx, dy) = ((q.x - p.x) as f64, (q.y - p.y) as f64);
+            let len = dx.hypot(dy);
+            ends.entry((*l as u8, p.x, p.y, i.net)).or_default().push((i.id, dx / len, dy / len));
+        }
+    }
+    let mut keys: Vec<_> = ends.keys().copied().collect();
+    keys.sort();
+    let mut out = vec![];
+    for k in keys {
+        let list = &ends[&k];
+        for (n, &(ia, ax, ay)) in list.iter().enumerate() {
+            for &(ib, bx, by) in &list[n + 1..] {
+                let angle = (ax * bx + ay * by).clamp(-1.0, 1.0).acos().to_degrees();
+                if angle < 89.5 {
+                    let message = format!("items {} and {} meet at {angle:.0} degrees: an acute corner traps etchant; make it 90 degrees or more (two 45-degree bends)", ia.0, ib.0);
+                    out.push(Violation { kind: Kind::AcuteAngle, message, at: pt(k.1, k.2), items: vec![ItemRef::Item(ia), ItemRef::Item(ib)] });
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,6 +190,26 @@ mod tests {
     }
 
     #[test]
+    fn a_shelved_pour_is_not_copper_and_the_rule_reports_it_unless_allowed() {
+        let mut b = board(Rule::new(RuleKind::ModifiedPolygon, "UnpouredPolygon", 1));
+        b.nets.push(Net { name: "B".into() });
+        let outline = vec![pt(mm(2.0), mm(2.0)), pt(mm(18.0), mm(2.0)), pt(mm(18.0), mm(18.0)), pt(mm(2.0), mm(18.0))];
+        let pour = Pour { name: "GND".into(), layer: Layer::Copper(0), outline, net: Some(NetId(0)), order: 0, remove_islands: false, settings: Default::default(), fill: vec![] };
+        b.items.push(Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pour(pour) });
+        cf_pour::repour_all(&mut b).unwrap();
+        // A track of another net across the shelved pour's old fill is neither a short nor too close.
+        b.shelved.push(b.items.remove(0));
+        let mut t = track(2, Layer::Copper(0), pt(mm(5.0), mm(10.0)), pt(mm(15.0), mm(10.0)));
+        t.net = Some(NetId(1));
+        b.items.push(t);
+        let v = check(&b);
+        assert_eq!(v.iter().map(|v| v.kind).collect::<Vec<_>>(), vec![Kind::UnpouredPolygon], "{v:?}");
+        assert!(v[0].message.contains("shelved"), "{}", v[0].message);
+        b.rules[0].set("ALLOWSHELVED", "TRUE");
+        assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+    }
+
+    #[test]
     fn a_pad_on_a_net_with_nothing_reaching_it_is_unconnected() {
         let mut b = board(Rule::new(RuleKind::UnConnectedPin, "UnConnectedPin", 1));
         let pad = Pad { name: "1".into(), at: pt(mm(5.0), mm(5.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
@@ -148,6 +217,20 @@ mod tests {
         assert_eq!(kinds(&b), vec![Kind::UnconnectedPin]);
         b.items.push(track(2, Layer::Copper(0), pt(mm(5.0), mm(5.0)), pt(mm(9.0), mm(5.0))));
         assert!(kinds(&b).is_empty());
+    }
+
+    #[test]
+    fn tracks_meeting_at_an_acute_angle_are_advice_not_drc() {
+        let mut b = board(Rule::new(RuleKind::Clearance, "Clearance", 1));
+        b.items.push(track(1, Layer::Copper(0), pt(mm(5.0), mm(5.0)), pt(mm(10.0), mm(5.0))));
+        b.items.push(track(2, Layer::Copper(0), pt(mm(10.0), mm(5.0)), pt(mm(10.0), mm(10.0))));
+        assert!(acute_angles(&b).is_empty());
+        b.items.push(track(3, Layer::Copper(0), pt(mm(10.0), mm(5.0)), pt(mm(6.0), mm(3.0))));
+        let v = acute_angles(&b);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].kind.severity(), "warning");
+        assert!(v[0].message.contains("items 1 and 3"), "{}", v[0].message);
+        assert!(!kinds(&b).contains(&Kind::AcuteAngle));
     }
 
     #[test]

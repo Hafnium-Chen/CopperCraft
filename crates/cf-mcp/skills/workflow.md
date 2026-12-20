@@ -172,7 +172,8 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    `rules.set {"name": "Clearance", "values": {"GAP": "0.15mm"}}` and a matching DiffPairsRouting gap. Each
    bend makes the outside track longer: the result gives both `lengths` and the `mismatch`. Add
    `rules.set {"name": "USB lengths", "kind": "MatchedLengths", "scope1": "InAnyDifferentialPair", "values": {"TOLERANCE": "0.15mm"}}`
-   and design.check blocks (`matched_lengths`) when a pair is further apart than that; `diff_pairs` in its result
+   and design.check blocks (`matched_lengths`) when a pair is further apart than that (a MatchedLengths rule on a net
+   class works the same way: every net in it must be within the tolerance of the longest); `diff_pairs` in its result
    lists every routed pair. It also warns (`diff_pair_geometry`, not blocking) when a pair's tracks are off the
    DiffPairsRouting width, its side-by-side runs off the rule's gap (both set the impedance), or one net changes layer
    through a via with no partner via beside it. A USB-C receptacle has D+ and D- twice (A6/B6, A7/B7): the command ties the extra pads
@@ -219,11 +220,17 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     openings thinner than MinimumSolderMaskSliver, starter 0.05 mm), `hole_to_hole` (drills closer than
     HoleToHoleClearance edge to edge), `net_antenna` (a track end that reaches nothing on its net: route it on or
     `edit.delete` the stub), `height` (a part's tallest 3D body outside its Height rule), `unpoured_polygon`
-    (a pour never poured or out of date: `pcb.pour.repour`), `unconnected_pin` (only under an UnConnectedPin rule: a pad
-    on a net that no track, via or pour reaches), `routing_layer` (a track on a layer its RoutingLayers rule turns off) and
+    (a pour never poured, out of date or shelved: `pcb.pour.repour`), `unconnected_pin` (only under an UnConnectedPin rule: a pad
+    on a net that no track, via or pour reaches), `routing_layer` (a track on a layer its RoutingLayers rule turns off),
+    `diff_pair` (a differential pair's track off the DiffPairsRouting width for its layer, its two nets closer than
+    the minimum gap, or a net running apart from its partner for longer than the maximum uncoupled length: route it
+    with `pcb.route.diff_pair`), `matched_length` (a net shorter than the longest under its MatchedLengths rule by
+    more than the tolerance) and
     `component_off_board` (a warning, not an error: a courtyard outside or overhanging the outline; edge connectors
     whose footprint marks the board edge with a Mechanical 14 line, like the starter USB-C, are not reported;
-    design.check lists the rest under the non-blocking `courtyards_on_board`).
+    design.check lists the rest under the non-blocking `courtyards_on_board`). pcb.drc does not report acute corners;
+    design.check warns (`acute_angles`, not blocking) where two tracks of one net meet at less than 90 degrees, an acid
+    trap a fab may over-etch: reroute the corner as two 45-degree bends.
     `export.gerbers` also clears silk off exposed copper the way a fab would and lists each spot in `warnings`. Look at `screenshot {"doc": "board:0"}` and
     `screenshot {"doc": "sheet:0"}`. Fix and re-run until clean. Before ordering run `design.check {"board": 0}`:
     `ready: true` means outline, ERC, DRC, routing, MPNs, annotation, schematic sync, placement and keepouts all pass;

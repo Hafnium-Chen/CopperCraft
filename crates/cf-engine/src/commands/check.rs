@@ -322,7 +322,7 @@ fn check(name: &'static str, blocking: bool, details: Vec<Value>, fix: &str) -> 
     Check { name, ok: details.is_empty(), blocking, count: details.len(), details: details.into_iter().take(50).collect(), fix: if fix.is_empty() { String::new() } else { fix.into() } }
 }
 
-cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, board out of step with the schematic, parts off the board, copper in keepouts, and differential pair lengths against the MatchedLengths rule (`diff_pairs` lists each routed pair's lengths); it warns when a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it.", edits: false,
+cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, board out of step with the schematic, parts off the board, copper in keepouts, and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it.", edits: false,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -346,6 +346,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         let drc = cf_drc::check(b);
         let (unrouted, other): (Vec<_>, Vec<_>) = drc.into_iter().partition(|x| x.kind == cf_drc::Kind::Unrouted);
         let (keepouts, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind == cf_drc::Kind::KeepOut);
+        let (lengths, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind == cf_drc::Kind::MatchedLength);
         let (overhang, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind.severity() == "warning");
         checks.push(check("drc", true, other.iter().map(|x| json!({"message": x.message, "at": x.at})).collect(), "run pcb.drc for locations; move parts or tracks apart, widen or shorten as the message says"));
         checks.push(check("unrouted", true, unrouted.iter().map(|x| json!(x.message)).collect(), "route the listed connections with pcb.route (or pcb.place.line and vias), or cover them with a pour on that net"));
@@ -393,8 +394,9 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         checks.push(check("courtyards_on_board", false, overhang.iter().map(|x| json!(x.message)).collect(), "move each listed part onto the board (pcb.component.place), or grow the outline; a connector meant to overhang the edge can stay"));
         checks.push(check("keepouts", true, keepouts.iter().map(|x| json!(x.message)).collect(), "move the copper out of the keepout, or delete the keepout"));
         // Differential pairs: each routed pair's two lengths against its MatchedLengths tolerance.
+        // The verdict is DRC's MatchedLengths check, which also covers net classes.
         let mut pairs = vec![];
-        let mut unmatched = vec![];
+        let unmatched: Vec<Value> = lengths.iter().map(|x| json!(x.message)).collect();
         let mut geometry = vec![];
         for pr in cf_route::pairs(b) {
             let (lp, ln) = (cf_route::net_length(b, pr.pos), cf_route::net_length(b, pr.neg));
@@ -405,15 +407,13 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
             let (np, nn) = (b.net_name(pr.pos).unwrap_or("?"), b.net_name(pr.neg).unwrap_or("?"));
             let tol = cf_route::pair_rules(b, &pr, None).tolerance;
             let mismatch = (lp - ln).abs();
-            if let Some(t) = tol.filter(|t| mismatch > *t) {
-                unmatched.push(json!(format!("{np} is {:.3}mm and {nn} is {:.3}mm: {:.3}mm apart, more than the {:.3}mm MatchedLengths tolerance", to_mm(lp), to_mm(ln), to_mm(mismatch), to_mm(t))));
-            }
             pairs.push(json!({"pair": pr.name, "nets": [np, nn], "lengths": [lp, ln], "mismatch": mismatch, "tolerance": tol, "matched": tol.map(|t| mismatch <= t)}));
         }
-        checks.push(check("matched_lengths", true, unmatched, "lengthen the shorter track of each pair (route it with a small detour), or route the pair again with pcb.route.diff_pair so both run side by side"));
+        checks.push(check("matched_lengths", true, unmatched, "lengthen each listed net to within the tolerance of the longest (route it with a small detour); for a pair, route it again with pcb.route.diff_pair so both run side by side"));
         checks.push(check("diff_pair_geometry", false, geometry, "route the pair again with pcb.route.diff_pair, which uses the DiffPairsRouting width and gap and changes layer through a via pair; or change the rule (rules.set DiffPairsRouting) if the stackup needs other numbers"));
 
         // Advice that does not block.
+        checks.push(check("acute_angles", false, cf_drc::acute_angles(b).iter().map(|x| json!({"message": x.message, "at": x.at})).collect(), "reroute each listed corner so the tracks meet at 90 degrees or more (two 45-degree bends); acid traps can over-etch"));
         checks.push(check("erc_warnings", false, warns.iter().map(|x| json!(x.message)).collect(), ""));
         let unverified: Vec<Value> = b.components.iter().filter(|c| c.footprint.name.to_ascii_lowercase().contains("verify") || c.footprint.description.to_ascii_lowercase().contains("verify")).map(|c| json!(format!("{}: footprint {} is drawn from memory; check it against the datasheet before ordering", c.designator, c.footprint.name))).collect();
         // Parts nobody checked against a datasheet (AGENTS.md rule 6), one line per library part.

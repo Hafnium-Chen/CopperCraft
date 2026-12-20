@@ -1,15 +1,19 @@
 //! Design rule checks for a board: clearance, shorts, widths, holes, annular rings, board edge
 //! distance, unrouted connections, placement (fab.rs), silk, mask and drill rules (mfg.rs) and
-//! pour state, unconnected pins and routing layers (routing.rs). Units are integer nanometres, Y up.
+//! pour state, unconnected pins and routing layers (routing.rs), differential pairs and matched
+//! lengths (hispeed.rs). Units are integer nanometres, Y up.
 
 mod fab;
 mod geom;
+mod hispeed;
 mod mfg;
 mod rats;
 mod routing;
 mod select;
 pub mod world;
 
+pub use hispeed::{Pair, diff_pairs};
+pub use routing::acute_angles;
 pub use rats::{Rat, ratsnest};
 pub use select::query;
 
@@ -89,7 +93,7 @@ pub fn checks(kind: &RuleKind) -> bool {
     CHECKED.contains(kind)
         || matches!(
             kind,
-            K::RoutingVias | K::RoutingLayers | K::ModifiedPolygon | K::UnConnectedPin | K::ComponentClearance | K::SilkToSolderMaskClearance | K::SilkToSilkClearance | K::MinimumSolderMaskSliver | K::HoleToHoleClearance | K::NetAntennae | K::Height
+            K::RoutingVias | K::RoutingLayers | K::DiffPairsRouting | K::MatchedLengths | K::ModifiedPolygon | K::UnConnectedPin | K::ComponentClearance | K::SilkToSolderMaskClearance | K::SilkToSilkClearance | K::MinimumSolderMaskSliver | K::HoleToHoleClearance | K::NetAntennae | K::Height
         )
 }
 
@@ -202,6 +206,14 @@ pub enum Kind {
     UnconnectedPin,
     /// A track or arc on a layer its RoutingLayers rule does not allow.
     RoutingLayer,
+    /// A differential pair's track off its width, its two nets too close, or running apart for
+    /// longer than its DiffPairsRouting rule allows.
+    DiffPair,
+    /// A net shorter than the longest under its MatchedLengths rule by more than the tolerance.
+    MatchedLength,
+    /// Two tracks meeting at less than 90 degrees (an acid trap). Advice from [`acute_angles`] for
+    /// design.check; DRC does not report it.
+    AcuteAngle,
     /// A component's courtyard outside or overhanging the board outline. A warning: Altium has
     /// no such rule, and edge connectors often overhang on purpose.
     ComponentOffBoard,
@@ -210,7 +222,7 @@ pub enum Kind {
 impl Kind {
     /// "error", or "warning" for findings that do not stop a board being made.
     pub fn severity(self) -> &'static str {
-        if self == Kind::ComponentOffBoard { "warning" } else { "error" }
+        if matches!(self, Kind::ComponentOffBoard | Kind::AcuteAngle) { "warning" } else { "error" }
     }
 }
 
@@ -307,6 +319,7 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     cx.fab(board);
     cx.mfg(board);
     cx.routing(board);
+    cx.hispeed(board);
     cx.out
 }
 

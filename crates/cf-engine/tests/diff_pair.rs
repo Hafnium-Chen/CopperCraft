@@ -62,7 +62,9 @@ fn corner_session() -> Session {
 
 fn assert_clean(s: &Session) {
     let v = cf_drc::check(&s.project.boards[0]);
-    let real: Vec<&String> = v.iter().filter(|v| v.kind != cf_drc::Kind::Unrouted).map(|v| &v.message).collect();
+    // The router does not tune lengths yet: the pair's MatchedLengths mismatch is reported (and
+    // checked here) through the route result and design.check, not held against the route.
+    let real: Vec<&String> = v.iter().filter(|v| !matches!(v.kind, cf_drc::Kind::Unrouted | cf_drc::Kind::MatchedLength)).map(|v| &v.message).collect();
     assert!(real.is_empty(), "DRC: {real:#?}");
 }
 
