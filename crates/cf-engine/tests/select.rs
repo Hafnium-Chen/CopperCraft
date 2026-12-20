@@ -1,0 +1,144 @@
+//! Edit > Select and Deselect by area, line, connection and toggle.
+
+use cf_engine::{Sel, Session};
+use serde_json::{Value, json};
+
+struct Fx {
+    s: Session,
+    /// An L shaped wire, a wire ending on its side, a junction on that spot, and a far wire.
+    l: u64,
+    branch: u64,
+    junction: u64,
+    far: u64,
+    label: u64,
+}
+
+fn id(v: Value) -> u64 {
+    v["id"].as_u64().unwrap()
+}
+
+fn fixture() -> Fx {
+    let mut s = Session::default();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    let l = id(s.run("sch.place.wire", json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["2000mil", "1000mil"], ["2000mil", "2000mil"]]})).unwrap());
+    let branch = id(s.run("sch.place.wire", json!({"sheet": 0, "points": [["2000mil", "1500mil"], ["3000mil", "1500mil"]]})).unwrap());
+    let junction = id(s.run("sch.place.manual_junction", json!({"sheet": 0, "at": ["2000mil", "1500mil"]})).unwrap());
+    let label = id(s.run("sch.place.net_label", json!({"sheet": 0, "at": ["3000mil", "1500mil"], "text": "SIG"})).unwrap());
+    let far = id(s.run("sch.place.wire", json!({"sheet": 0, "points": [["5000mil", "5000mil"], ["6000mil", "5000mil"]]})).unwrap());
+    Fx { s, l, branch, junction, far, label }
+}
+
+fn sel(id: u64) -> Sel {
+    Sel::Sheet { sheet: 0, id }
+}
+
+fn selected(s: &Session) -> Vec<u64> {
+    let mut v: Vec<u64> = s.selection.iter().map(|x| if let Sel::Sheet { id, .. } = x { *id } else { 0 }).collect();
+    v.sort();
+    v
+}
+
+fn sorted(mut v: Vec<u64>) -> Vec<u64> {
+    v.sort();
+    v
+}
+
+#[test]
+fn inside_area_takes_only_what_is_wholly_in_it() {
+    let mut f = fixture();
+    // Holds the branch wire and the junction, but only part of the L.
+    f.s.run("edit.select.inside_area", json!({"sheet": 0, "a": ["1900mil", "1400mil"], "b": ["3100mil", "1600mil"]})).unwrap();
+    assert_eq!(selected(&f.s), sorted(vec![f.branch, f.junction]));
+}
+
+#[test]
+fn touching_rectangle_takes_what_crosses_it() {
+    let mut f = fixture();
+    f.s.run("edit.select.touching_rectangle", json!({"sheet": 0, "a": ["1900mil", "1400mil"], "b": ["3100mil", "1600mil"]})).unwrap();
+    let got = selected(&f.s);
+    assert!(got.contains(&f.l) && got.contains(&f.branch) && got.contains(&f.junction) && got.contains(&f.label), "{got:?}");
+    assert!(!got.contains(&f.far));
+}
+
+#[test]
+fn outside_area_takes_the_rest_and_selects_add_up() {
+    let mut f = fixture();
+    f.s.run("edit.select.outside_area", json!({"sheet": 0, "a": ["500mil", "500mil"], "b": ["3500mil", "2500mil"]})).unwrap();
+    assert_eq!(selected(&f.s), vec![f.far]);
+    // A second select adds; `replace` starts over.
+    f.s.run("edit.select.inside_area", json!({"sheet": 0, "a": ["1900mil", "1400mil"], "b": ["3100mil", "1600mil"]})).unwrap();
+    assert!(selected(&f.s).contains(&f.far) && selected(&f.s).contains(&f.branch));
+    f.s.run("edit.select.inside_area", json!({"sheet": 0, "a": ["4000mil", "4000mil"], "b": ["7000mil", "6000mil"], "replace": true})).unwrap();
+    assert_eq!(selected(&f.s), vec![f.far]);
+}
+
+#[test]
+fn touching_line_takes_what_the_line_crosses() {
+    let mut f = fixture();
+    // A vertical line at x = 1500 mil crosses the L's bottom run and nothing else.
+    let r = f.s.run("edit.select.touching_line", json!({"sheet": 0, "a": ["1500mil", "500mil"], "b": ["1500mil", "1200mil"]})).unwrap();
+    assert_eq!(r["matched"], 1);
+    assert_eq!(selected(&f.s), vec![f.l]);
+    // A line along the branch's height crosses the branch and the L's right side (and the junction).
+    f.s.run("edit.select.touching_line", json!({"sheet": 0, "a": ["1500mil", "1500mil"], "b": ["2500mil", "1500mil"], "replace": true})).unwrap();
+    let got = selected(&f.s);
+    assert!(got.contains(&f.l) && got.contains(&f.branch) && got.contains(&f.junction) && !got.contains(&f.far), "{got:?}");
+}
+
+#[test]
+fn connection_selects_the_whole_run_and_what_sits_on_it() {
+    let mut f = fixture();
+    // Picking the L by a point on it gets the branch (ends on its side), the junction and the label too.
+    f.s.run("edit.select.connection", json!({"sheet": 0, "at": ["1500mil", "1000mil"]})).unwrap();
+    assert_eq!(selected(&f.s), sorted(vec![f.l, f.branch, f.junction, f.label]));
+    // From the label, the same connection.
+    f.s.run("edit.select", json!({"items": []})).unwrap();
+    f.s.run("edit.select.connection", json!({"item": sel(f.label)})).unwrap();
+    assert_eq!(selected(&f.s), sorted(vec![f.l, f.branch, f.junction, f.label]));
+    // The far wire is a connection of its own.
+    f.s.run("edit.select.connection", json!({"sheet": 0, "at": ["5500mil", "5000mil"], "replace": true})).unwrap();
+    assert_eq!(selected(&f.s), vec![f.far]);
+    let e = f.s.run("edit.select.connection", json!({"sheet": 0, "at": ["9000mil", "9000mil"]})).unwrap_err().to_string();
+    assert!(e.contains("nothing at that point"), "{e}");
+}
+
+#[test]
+fn toggle_flips_one_object() {
+    let mut f = fixture();
+    f.s.run("edit.select.toggle_selection", json!({"sheet": 0, "at": ["5500mil", "5000mil"]})).unwrap();
+    assert_eq!(selected(&f.s), vec![f.far]);
+    f.s.run("edit.select.toggle_selection", json!({"item": sel(f.l)})).unwrap();
+    assert_eq!(selected(&f.s), sorted(vec![f.far, f.l]));
+    f.s.run("edit.deselect.toggle_selection", json!({"item": sel(f.far)})).unwrap();
+    assert_eq!(selected(&f.s), vec![f.l]);
+}
+
+#[test]
+fn deselect_takes_objects_out() {
+    let mut f = fixture();
+    f.s.run("edit.select.touching_rectangle", json!({"sheet": 0, "a": ["0mil", "0mil"], "b": ["7000mil", "7000mil"]})).unwrap();
+    assert_eq!(selected(&f.s).len(), 5);
+    f.s.run("edit.deselect.inside_area", json!({"sheet": 0, "a": ["4000mil", "4000mil"], "b": ["7000mil", "6000mil"]})).unwrap();
+    assert!(!selected(&f.s).contains(&f.far));
+    assert_eq!(selected(&f.s).len(), 4);
+    f.s.run("edit.deselect.outside_area", json!({"sheet": 0, "a": ["1900mil", "1400mil"], "b": ["3100mil", "1600mil"]})).unwrap();
+    // The L crosses the box and the label sits in it, so nothing else is outside it.
+    assert_eq!(selected(&f.s), sorted(vec![f.l, f.branch, f.junction, f.label]));
+    f.s.run("edit.deselect.touching_line", json!({"sheet": 0, "a": ["2500mil", "1000mil"], "b": ["2500mil", "2000mil"]})).unwrap();
+    assert_eq!(selected(&f.s), sorted(vec![f.l, f.junction, f.label]));
+    f.s.run("edit.deselect.touching_rectangle", json!({"sheet": 0, "a": ["1900mil", "1400mil"], "b": ["2100mil", "1600mil"]})).unwrap();
+    assert_eq!(selected(&f.s), vec![f.label]);
+}
+
+#[test]
+fn boards_select_by_area_too() {
+    let mut s = Session::default();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    let track = |s: &mut Session, y: &str| s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["1mm", y], ["5mm", y]], "width": "0.25mm"})).unwrap()["ids"][0].as_u64().unwrap();
+    let t1 = track(&mut s, "1mm");
+    let t2 = track(&mut s, "9mm");
+    s.run("edit.select.inside_area", json!({"board": 0, "a": ["0mm", "0mm"], "b": ["6mm", "2mm"]})).unwrap();
+    assert_eq!(s.selection, vec![Sel::Board { board: 0, id: t1 }]);
+    s.run("edit.select.touching_line", json!({"board": 0, "a": ["3mm", "8mm"], "b": ["3mm", "10mm"]})).unwrap();
+    assert!(s.selection.contains(&Sel::Board { board: 0, id: t2 }));
+}

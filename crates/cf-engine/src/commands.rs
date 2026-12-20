@@ -106,6 +106,7 @@ pub(crate) use frames::stamp as frame_stamp;
 mod stackup;
 mod stitch;
 mod stack_layer;
+mod select;
 mod vcs;
 mod board_edit;
 
@@ -174,6 +175,7 @@ pub fn all() -> Vec<&'static Command> {
 
 // ---- project
 
+    v.extend(select::all());
 cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the current one is closed without saving).", edits: false,
     example: json!({"name": "Demo"}),
     run: |s, v| {
