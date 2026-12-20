@@ -46,6 +46,10 @@ pub struct Variant {
     pub not_fitted: Vec<String>,
     #[serde(default)]
     pub overrides: Vec<(String, Param)>,
+    /// The variant the editors show and the BOM and pick and place build when none is named.
+    /// At most one variant is active; none means the base design (everything fitted).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub active: bool,
 }
 
 /// A part library the project uses, like a lockfile entry. A pinned library is one `.cclib`
@@ -110,6 +114,16 @@ impl Project {
         self.next_id = self.next_id.max(1);
         self.next_id += 1;
         Id(self.next_id - 1)
+    }
+
+    /// The active variant, if one is chosen.
+    pub fn active_variant(&self) -> Option<&Variant> {
+        self.variants.iter().find(|v| v.active)
+    }
+
+    /// Whether `designator` is fitted in the active variant.
+    pub fn fitted(&self, designator: &str) -> bool {
+        self.active_variant().is_none_or(|v| !v.not_fitted.iter().any(|d| d == designator))
     }
 
     /// Every schematic component across all sheets, with its sheet.

@@ -279,33 +279,38 @@ fn layer_text(l: pcb::Layer, last: u8) -> String {
     }
 }
 
-cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of materials of board `board` as a table: `columns` and `rows` (grouped by value and footprint unless `group` is false), for `variant` if given, with `warnings` such as parts that have no MPN. outjob.run writes the same table to a file.", edits: false,
+cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of materials of board `board` as a table: `columns` and `rows` (grouped by value and footprint unless `group` is false), for `variant` (default the active variant; \"\" for the base design) with its `not_fitted` parts listed apart, with `warnings` such as parts that have no MPN. outjob.run writes the same table to a file.", edits: false,
     example: json!({"board": 0, "group": true}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, variant: Option<String>, #[serde(default = "yes")] group: bool, columns: Option<Vec<String>> }
         let a: A = params("reports.bill_of_materials", v)?;
+        // No `variant` builds the active one; "" builds the base design.
+        let variant = a.variant.clone().or_else(|| s.project.active_variant().map(|v| v.name.clone())).filter(|v| !v.is_empty());
         let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("there is no board {} (add one with pcb.board.add)", a.board)))?;
         let mut set = cf_outjob::BomSettings { group: a.group, ..Default::default() };
         if let Some(c) = a.columns {
             set.columns = c;
         }
         let mut warnings = vec![];
-        let (columns, rows) = cf_outjob::bom_table(&s.project, b, a.variant.as_deref(), &set, &mut warnings);
-        Ok(json!({"columns": columns, "rows": rows, "warnings": warnings}))
+        let (columns, rows) = cf_outjob::bom_table(&s.project, b, variant.as_deref(), &set, &mut warnings);
+        let not_fitted: Vec<String> = variant.as_deref().and_then(|n| s.project.variants.iter().find(|x| x.name == n)).map(|x| x.not_fitted.iter().filter(|d| b.components.iter().any(|c| c.designator == **d)).cloned().collect()).unwrap_or_default();
+        Ok(json!({"columns": columns, "rows": rows, "warnings": warnings, "variant": variant, "not_fitted": not_fitted}))
     });
 
-cmd!(REPORTS_PICK_PLACE, "reports.pick_place", "Pick and Place", "The pick-and-place (centroid) table of board `board`: each fitted component's designator, value, package, centre X and Y in `units` (mm or mil), rotation and side, as `columns` and `rows`.", edits: false,
+cmd!(REPORTS_PICK_PLACE, "reports.pick_place", "Pick and Place", "The pick-and-place (centroid) table of board `board`: each fitted component's designator, value, package, centre X and Y in `units` (mm or mil), rotation and side, as `columns` and `rows`, for `variant` (default the active variant).", edits: false,
     example: json!({"board": 0, "units": "mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, variant: Option<String>, units: Option<cf_outjob::Units> }
         let a: A = params("reports.pick_place", v)?;
+        // No `variant` builds the active one; "" builds the base design.
+        let variant = a.variant.clone().or_else(|| s.project.active_variant().map(|v| v.name.clone())).filter(|v| !v.is_empty());
         let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("there is no board {} (add one with pcb.board.add)", a.board)))?;
         let set = cf_outjob::PnpSettings { units: a.units.unwrap_or(cf_outjob::Units::Mm), ..Default::default() };
         let mut warnings = vec![];
-        let (columns, rows) = cf_outjob::pnp_table(&s.project, b, a.variant.as_deref(), &set, &mut warnings);
-        Ok(json!({"columns": columns, "rows": rows, "warnings": warnings}))
+        let (columns, rows) = cf_outjob::pnp_table(&s.project, b, variant.as_deref(), &set, &mut warnings);
+        Ok(json!({"columns": columns, "rows": rows, "warnings": warnings, "variant": variant}))
     });
 
 #[cfg(test)]

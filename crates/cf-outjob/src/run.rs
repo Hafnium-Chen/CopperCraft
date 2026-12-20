@@ -126,7 +126,8 @@ fn selected(c: &Container, o: &Output, only: Option<&str>) -> bool {
 /// [`Error::Soon`] before anything is written for it.
 pub fn run(job: &OutJob, project: &Project, board_index: usize, out_root: &Path, only: Option<&str>) -> Result<Report> {
     let board = project.boards.get(board_index).ok_or(Error::NoBoard(board_index))?;
-    let variant = job.variant.as_deref();
+    // A job that names no variant builds the project's active one.
+    let variant = job.variant.as_deref().or(project.active_variant().map(|v| v.name.as_str()));
     let ctx = Ctx { project: &project.name, board: &board.name, variant: variant.unwrap_or(""), date: today() };
     let mut report = Report::default();
     for c in &job.containers {

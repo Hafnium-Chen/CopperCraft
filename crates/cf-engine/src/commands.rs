@@ -79,6 +79,7 @@ pub mod libs;
 pub mod library;
 mod net;
 mod objects;
+mod variants;
 mod paste;
 pub mod part;
 mod side;
@@ -129,6 +130,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(net::all());
     v.extend(objects::all());
     v.extend(paste::all());
+    v.extend(variants::all());
     v.extend(part::all());
     v.extend(side::all());
     v.extend(rules::all());
