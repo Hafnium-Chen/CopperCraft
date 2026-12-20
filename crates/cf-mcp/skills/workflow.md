@@ -75,6 +75,19 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    Read the parts list with `reports.bill_of_materials {"board": 0, "group": true}` and the placement file with
    `reports.pick_place {"board": 0, "units": "mm"}`; both return `{columns, rows, warnings}` as data.
    A board that is not a rectangle: `pcb.outline.polygon {"board": 0, "points": [[0, 0], ["40mm", 0], ["40mm", "30mm"], [0, "30mm"]], "corner_radius": "2mm"}`.
+   Edit one corner afterwards (Design > Board Shape > Edit Board Shape): `pcb.outline.vertex {"board": 0}` lists the
+   corners, `{"index": 1, "to": ["52mm", "2mm"]}` (or `"at"`: a point near the corner) moves one, `"delete": true`
+   removes it, `{"index": 0, "split": true, "to": [...]}` adds a corner on edge 0. Moves that make edges cross are refused.
+   Board Options: `pcb.board.options {"board": 0, "origin": ["5mm", "5mm"], "grid": "0.5mm", "units": "mm"}` sets the
+   user origin the app measures from (Edit > Origin > Set; `"origin": null` resets it), the snap grid and the units.
+   Free pads (test points, wire pads): `pcb.place.pad {"board": 0, "at": [...], "size": ["1.6mm", "1.6mm"], "hole": "0.8mm", "net": "GND"}`
+   (no `hole` puts an SMD pad on `layer`, top by default). Arcs: `pcb.place.arc {"board": 0, "layer": "top_silk",
+   "centre": [...], "radius": "2mm", "start": 0, "end": 180, "width": "0.2mm"}` (angles counter-clockwise from +x).
+   Selecting for edit.move and friends: `pcb.select.all {"board": 0}` (or `"layer": "bottom"`), `pcb.select.net
+   {"board": 0, "net": "GND"}` (also lists the component pads on it), `pcb.jump.component {"board": 0, "designator": "U1"}`
+   (selects it and gives where it is). Move the selection by an exact amount with `edit.move {"dx": "1mm", "dy": 0}`.
+   Take routing up again with `pcb.route.unroute`: `{"board": 0, "net": "GND"}`, `{"component": "U1"}` (tracks joined
+   to its pads), `{"item": 42}` (one connection, pad to pad through that track) or `{}` for all of it.
    Mounting holes are board items, not parts: `pcb.place.hole {"board": 0, "at": ["3.5mm", "3.5mm"], "diameter": "3.2mm"}`
    (non-plated, in the NPTH drill file; `"plated": true, "net": "GND"` for a grounded one).
    Silkscreen text: `pcb.place.text {"board": 0, "at": [...], "text": "REV A", "height": "1mm"}` (`"layer": "bottom_silk"`
@@ -117,7 +130,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    two tracks side by side at the DiffPairsRouting rule's width and gap, going around other copper as one, with
    short stubs into the pads. Pairs are found from net names (D+/D-, USB_P/USB_N, DP/DN); name one with `pair`
    ("D") or `nets` (["D+", "D-"]), or give the pads, positive first (`"from": ["J1.A6", "J1.A7"]`). Route the pair
-   first, before other tracks crowd it; `through` points steer it. The pair stays on one layer, and is refused
+   first, before other tracks crowd it; `through` points steer it. Pairs whose nets are not named that way go in
+   the Differential Pairs Editor: `pcb.diff_pair.set {"board": 0, "name": "CLK", "positive": "CLK_A", "negative": "CLK_B"}`
+   (`{"auto": true}` adds every named pair, `{}` lists them, `pcb.diff_pair.delete {"name": "CLK"}` removes one). The pair stays on one layer, and is refused
    if it would have to cross (D+ left of D- at one end, right at the other): flip or rotate a part. Fine pitch
    parts (USB-C at 0.5 mm) need a smaller Clearance rule than the starter 10 mil, for example
    `rules.set {"name": "Clearance", "values": {"GAP": "0.15mm"}}` and a matching DiffPairsRouting gap. Each

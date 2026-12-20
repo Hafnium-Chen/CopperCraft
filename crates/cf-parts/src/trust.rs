@@ -26,7 +26,6 @@ pub fn today() -> String {
 const DATASHEETS: &[(&str, &str)] = &[
     ("AMS1117-3.3", "http://www.advanced-monolithic.com/pdf/ds1117.pdf"),
     ("LM358DR", "https://www.ti.com/lit/ds/symlink/lm358.pdf"),
-    ("SS34", "https://www.vishay.com/docs/88751/ss32.pdf"),
     ("JST-SH-2", "https://www.jst-mfg.com/product/pdf/eng/eSH.pdf"),
     ("JST-SH-3", "https://www.jst-mfg.com/product/pdf/eng/eSH.pdf"),
     ("JST-SH-4", "https://www.jst-mfg.com/product/pdf/eng/eSH.pdf"),

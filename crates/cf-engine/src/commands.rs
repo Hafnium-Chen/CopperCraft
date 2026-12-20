@@ -100,6 +100,7 @@ pub(crate) use frames::stamp as frame_stamp;
 mod stackup;
 mod stack_layer;
 mod vcs;
+mod board_edit;
 
 pub fn all() -> Vec<&'static Command> {
     let mut v = vec![
@@ -147,6 +148,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(harness::all());
     v.extend(stackup::all());
     v.extend(stack_layer::all());
+    v.extend(board_edit::all());
     v
 }
 

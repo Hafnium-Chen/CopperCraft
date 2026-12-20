@@ -100,6 +100,27 @@ pub struct NetClass {
     pub nets: Vec<String>,
 }
 
+/// A differential pair: two nets routed side by side (Design > Differential Pairs Editor).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiffPair {
+    pub name: String,
+    pub positive: String,
+    pub negative: String,
+}
+
+/// Design > Board Options: the user origin the editor measures from, and the snap grid and
+/// units it uses for this board.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct BoardOptions {
+    #[serde(default)]
+    pub origin: Point,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<Coord>,
+    /// Display units, `true` for millimetres; none follows the app's preference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mm: Option<bool>,
+}
+
 /// A design rule: a lossless Altium rule record (its `KEY=VALUE` pairs in order). Typed values,
 /// scope queries and priority resolution live in [`cf_rules`].
 pub use cf_rules::{Rule, RuleKind};
@@ -324,6 +345,11 @@ pub struct Board {
     pub nets: Vec<Net>,
     #[serde(default)]
     pub classes: Vec<NetClass>,
+    /// Pairs defined in the Differential Pairs Editor; nets named like a pair (_P/_N) count too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pairs: Vec<DiffPair>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<BoardOptions>,
     #[serde(default)]
     pub rules: Vec<Rule>,
     pub components: Vec<Component>,

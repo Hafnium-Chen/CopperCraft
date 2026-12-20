@@ -25,10 +25,14 @@ pub struct Pair {
 
 const SUFFIXES: [(&str, &str); 3] = [("+", "-"), ("_P", "_N"), ("P", "N")];
 
-/// Every pair of nets named like a differential pair: `D+`/`D-`, `USB_P`/`USB_N`, `DP`/`DN`.
+/// The pairs defined in the Differential Pairs Editor (`board.pairs`), then every other pair of
+/// nets named like a differential pair: `D+`/`D-`, `USB_P`/`USB_N`, `DP`/`DN`.
 pub fn pairs(board: &Board) -> Vec<Pair> {
-    let mut out = vec![];
+    let mut out: Vec<Pair> = board.pairs.iter().filter_map(|d| Some(Pair { name: d.name.clone(), pos: board.net(&d.positive)?, neg: board.net(&d.negative)? })).collect();
     for (i, n) in board.nets.iter().enumerate() {
+        if out.iter().any(|q| q.pos.0 as usize == i || q.neg.0 as usize == i) {
+            continue;
+        }
         for (p, m) in SUFFIXES {
             let Some(stem) = n.name.strip_suffix(p).filter(|s| !s.is_empty()) else { continue };
             if let Some(neg) = board.net(&format!("{stem}{m}")) {
@@ -126,6 +130,25 @@ fn rules_with(w: &World, board: &Board, pair: &Pair, l: usize) -> PairRules {
         _ => None,
     });
     PairRules { width, gap, tolerance }
+}
+
+/// The width and gap ranges DiffPairsRouting allows on layer position `l`: (min, max) each,
+/// an unset end falling back to the preferred value [`pair_rules`] routes with.
+pub(crate) fn limits(w: &World, board: &Board, pair: &Pair, l: usize) -> ((Coord, Coord), (Coord, Coord)) {
+    let pr = rules_with(w, board, pair, l);
+    let ip = w.info(board, ObjectKind::Track, Some(pair.pos), Some(l), None);
+    let q = InPair { info: &ip, pair: &pair.name };
+    let lname: String = ip.layer().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let (mut wr, mut gr) = ((pr.width, pr.width), (pr.gap, pr.gap));
+    if let Some(r) = applicable(&w.rules, &RuleKind::DiffPairsRouting, &q, None)
+        && let RuleValues::DiffPairsRouting(d) = r.values()
+    {
+        if let Some((_, x)) = d.layers.iter().find(|(n, _)| n.eq_ignore_ascii_case(&lname)) {
+            wr = (x.min.map(|v| v.0).unwrap_or(wr.0).min(pr.width), x.max.map(|v| v.0).unwrap_or(wr.1).max(pr.width));
+        }
+        gr = (d.gaps.min_gap.map(|v| v.0).unwrap_or(gr.0).min(pr.gap), d.gaps.max_gap.map(|v| v.0).unwrap_or(gr.1).max(pr.gap));
+    }
+    (wr, gr)
 }
 
 /// Routed length of a net: its free tracks and arcs.

@@ -1,0 +1,531 @@
+//! Board editing beyond placing: Select All and Select Net, Jump to Component, Unroute, free
+//! pads and arcs, Board Options (origin, grid, units), editing the board shape's corners and the
+//! Differential Pairs Editor.
+
+use super::board::{LayerArg, layer, net_id};
+use super::{Len, P, board_mut};
+use crate::{Command, Error, Result, Sel, params};
+use cf_model::Id;
+use cf_model::geom::{Arc, Point};
+use cf_model::pcb;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&SELECT_ALL, &SELECT_NET, &JUMP_COMPONENT, &UNROUTE, &PLACE_PAD, &PLACE_ARC, &BOARD_OPTIONS, &OUTLINE_VERTEX, &PAIR_SET, &PAIR_DELETE]
+}
+
+fn board(s: &crate::Session, i: usize) -> Result<&pcb::Board> {
+    s.project.boards.get(i).ok_or_else(|| Error::Refused(format!("no board {i} (the project has {})", s.project.boards.len())))
+}
+
+fn item_net(i: &pcb::Item) -> Option<pcb::NetId> {
+    match &i.kind {
+        pcb::Kind::Pad(p) => i.net.or(p.net),
+        _ => i.net,
+    }
+}
+
+fn item_layer(k: &pcb::Kind) -> Option<pcb::Layer> {
+    match k {
+        pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => Some(*layer),
+        pcb::Kind::Pad(p) => Some(p.layer),
+        pcb::Kind::Text(t) => Some(t.layer),
+        pcb::Kind::Pour(p) => Some(p.layer),
+        pcb::Kind::Via(_) => None,
+    }
+}
+
+fn routing(k: &pcb::Kind) -> bool {
+    matches!(k, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } | pcb::Kind::Via(_))
+}
+
+fn net_named(b: &pcb::Board, name: &str) -> Result<pcb::NetId> {
+    b.net(name).or_else(|| b.nets.iter().position(|n| n.name.eq_ignore_ascii_case(name)).map(|i| pcb::NetId(i as u32))).ok_or_else(|| {
+        let mut have: Vec<&str> = b.nets.iter().map(|n| n.name.as_str()).collect();
+        have.sort();
+        have.truncate(12);
+        Error::Refused(format!("no net {name} on the board; it has {} (Design > Update PCB brings the schematic's nets across)", if have.is_empty() { "none".into() } else { have.join(", ") }))
+    })
+}
+
+cmd!(SELECT_ALL, "pcb.select.all", "Select All", "Select every free object and component on the board, or only the free objects on `layer` (top, bottom, top_silk, ...).", edits: false,
+    example: json!({"board": 0}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, layer: Option<LayerArg> }
+        let a: A = params("pcb.select.all", v)?;
+        let b = board(s, a.board)?;
+        let only = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
+        let mut sel: Vec<Sel> = b.items.iter().filter(|i| only.is_none_or(|l| item_layer(&i.kind) == Some(l) || (l.is_copper() && matches!(i.kind, pcb::Kind::Via(_))))).map(|i| Sel::Board { board: a.board, id: i.id.0 }).collect();
+        if only.is_none() {
+            sel.extend(b.components.iter().map(|c| Sel::Board { board: a.board, id: c.id.0 }));
+        }
+        s.selection = sel.clone();
+        Ok(json!({"selected": sel.len()}))
+    });
+
+cmd!(SELECT_NET, "pcb.select.net", "Select Net", "Select every track, arc, via, pad, fill and pour on `net`, and list the component pads on it.", edits: false,
+    example: json!({"board": 0, "net": "GND"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, net: String }
+        let a: A = params("pcb.select.net", v)?;
+        let b = board(s, a.board)?;
+        let net = net_named(b, &a.net)?;
+        let sel: Vec<Sel> = b.items.iter().filter(|i| item_net(i) == Some(net)).map(|i| Sel::Board { board: a.board, id: i.id.0 }).collect();
+        let pads: Vec<String> = b.components.iter().flat_map(|c| c.footprint.items.iter().filter_map(move |i| match &i.kind {
+            pcb::Kind::Pad(p) if p.net == Some(net) => Some(format!("{}.{}", c.designator, p.name)),
+            _ => None,
+        })).collect();
+        let name = b.net_name(net).map(str::to_string);
+        s.selection = sel.clone();
+        Ok(json!({"net": name, "selected": sel.len(), "pads": pads}))
+    });
+
+cmd!(JUMP_COMPONENT, "pcb.jump.component", "Jump to Component", "Find a component by designator and select it; the result gives where it is so the view can go there.", edits: false,
+    example: json!({"board": 0, "designator": "U1"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, designator: String }
+        let a: A = params("pcb.jump.component", v)?;
+        let b = board(s, a.board)?;
+        let want = a.designator.trim();
+        let Some(c) = b.components.iter().find(|c| c.designator.eq_ignore_ascii_case(want)) else {
+            let mut near: Vec<&str> = b.components.iter().map(|c| c.designator.as_str()).filter(|d| d.chars().next() == want.chars().next()).collect();
+            if near.is_empty() {
+                near = b.components.iter().map(|c| c.designator.as_str()).collect();
+            }
+            near.sort();
+            near.truncate(12);
+            return Err(Error::Refused(format!("no component {want} on the board; try {}", if near.is_empty() { "updating the PCB from the schematic first".into() } else { near.join(", ") })));
+        };
+        let (id, at, des) = (c.id, c.placement.at, c.designator.clone());
+        let (rotation, bottom) = (c.placement.rotation, c.placement.mirror);
+        s.selection = vec![Sel::Board { board: a.board, id: id.0 }];
+        Ok(json!({"designator": des, "id": id.0, "at": [at.x, at.y], "rotation": rotation, "bottom": bottom}))
+    });
+
+/// A footprint pad's layer once its part is on the bottom side.
+fn side(l: pcb::Layer, bottom: bool, last: u8) -> pcb::Layer {
+    match l {
+        pcb::Layer::Copper(n) if bottom => pcb::Layer::Copper(last - n.min(last)),
+        l => l,
+    }
+}
+
+/// Where pads are on the board: (layer, centre, reach) with reach the larger half side.
+fn pad_spots(b: &pcb::Board) -> Vec<(pcb::Layer, Point, i64)> {
+    let mut out = vec![];
+    let last = b.stack.copper_count().max(2) as u8 - 1;
+    let mut add = |p: &pcb::Pad, at: Point, mirror: bool| {
+        let l = side(p.layer, mirror, last);
+        out.push((l, at, p.size.x.max(p.size.y) / 2));
+    };
+    for i in &b.items {
+        if let pcb::Kind::Pad(p) = &i.kind {
+            add(p, p.at, false);
+        }
+    }
+    for c in &b.components {
+        for i in &c.footprint.items {
+            if let pcb::Kind::Pad(p) = &i.kind {
+                add(p, c.placement.apply(p.at), c.placement.mirror);
+            }
+        }
+    }
+    out
+}
+
+/// The ends of a routing object, with the layer they are on (None for a via, on every layer).
+fn ends(k: &pcb::Kind) -> Vec<(Option<pcb::Layer>, Point, i64)> {
+    match k {
+        pcb::Kind::Track { layer, a, b, width } => vec![(Some(*layer), *a, width / 2), (Some(*layer), *b, width / 2)],
+        pcb::Kind::Arc { layer, arc, width } => vec![(Some(*layer), arc.start_point(), width / 2), (Some(*layer), arc.end_point(), width / 2)],
+        pcb::Kind::Via(v) => vec![(None, v.at, v.diameter / 2)],
+        _ => vec![],
+    }
+}
+
+/// The routing joined to `start` end to end, stopping at pads: one connection of a net.
+fn connection(b: &pcb::Board, start: Id) -> Vec<Id> {
+    let pads = pad_spots(b);
+    let on_pad = |l: Option<pcb::Layer>, p: Point| pads.iter().any(|(pl, at, r)| (l.is_none() || l == Some(*pl) || *pl == pcb::Layer::MultiLayer) && p.distance(*at) <= *r as f64);
+    let mut done = vec![start];
+    let mut todo = vec![start];
+    while let Some(id) = todo.pop() {
+        let Some(it) = b.items.iter().find(|i| i.id == id) else { continue };
+        for (l, p, r) in ends(&it.kind) {
+            if l.is_some() && on_pad(l, p) {
+                continue;
+            }
+            let next: Vec<Id> = b.items.iter().filter(|o| routing(&o.kind) && !done.contains(&o.id) && ends(&o.kind).iter().any(|(ol, q, or)| {
+                let via = l.is_none() || ol.is_none();
+                (via || *ol == l) && p.distance(*q) <= (if via { r.max(*or) } else { 1_000 }) as f64
+            })).map(|o| o.id).collect();
+            done.extend(&next);
+            todo.extend(next);
+        }
+    }
+    done
+}
+
+cmd!(UNROUTE, "pcb.route.unroute", "Unroute", "Remove routing (tracks, arcs and vias): on `net`, joined to `component`'s pads, the one connection through track or via `item`, or with none of these, all of it. Pads, pours and fills stay.", edits: true,
+    example: json!({"board": 0, "net": "GND"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, net: Option<String>, component: Option<String>, item: Option<u64> }
+        let a: A = params("pcb.route.unroute", v)?;
+        let b = board(s, a.board)?;
+        let gone: Vec<Id> = if let Some(id) = a.item {
+            match b.items.iter().find(|i| i.id == Id(id)) {
+                Some(i) if routing(&i.kind) => connection(b, i.id),
+                Some(_) => return Err(Error::Refused(format!("object {id} is not a track, arc or via; pick routing to unroute a connection"))),
+                None => return Err(Error::Refused(format!("no object {id} on board {}", a.board))),
+            }
+        } else if let Some(d) = &a.component {
+            let c = b.components.iter().find(|c| c.designator.eq_ignore_ascii_case(d)).ok_or_else(|| Error::Refused(format!("no component {d} on the board")))?;
+            let last = b.stack.copper_count().max(2) as u8 - 1;
+            let spots: Vec<(pcb::Layer, Point, i64)> = c.footprint.items.iter().filter_map(|i| match &i.kind {
+                pcb::Kind::Pad(p) => Some((side(p.layer, c.placement.mirror, last), c.placement.apply(p.at), p.size.x.max(p.size.y) / 2)),
+                _ => None,
+            }).collect();
+            let mut out = vec![];
+            for it in b.items.iter().filter(|i| routing(&i.kind)) {
+                let hits = ends(&it.kind).iter().any(|(l, p, _)| spots.iter().any(|(pl, at, r)| (l.is_none() || *l == Some(*pl) || *pl == pcb::Layer::MultiLayer) && p.distance(*at) <= *r as f64));
+                if hits && !out.contains(&it.id) {
+                    out.extend(connection(b, it.id).into_iter().filter(|x| !out.contains(x)).collect::<Vec<_>>());
+                }
+            }
+            out
+        } else if let Some(n) = &a.net {
+            let net = net_named(b, n)?;
+            b.items.iter().filter(|i| routing(&i.kind) && i.net == Some(net)).map(|i| i.id).collect()
+        } else {
+            b.items.iter().filter(|i| routing(&i.kind)).map(|i| i.id).collect()
+        };
+        let b = board_mut(s, a.board)?;
+        b.items.retain(|i| !gone.contains(&i.id));
+        s.selection.retain(|x| !matches!(x, Sel::Board { board, id } if *board == a.board && gone.contains(&Id(*id))));
+        Ok(json!({"removed": gone.len(), "ids": gone.iter().map(|i| i.0).collect::<Vec<_>>()}))
+    });
+
+#[derive(Deserialize, Clone, Copy, Default)]
+#[serde(rename_all = "snake_case")]
+enum Shape {
+    #[default]
+    Round,
+    Rect,
+    Octagon,
+    Roundrect,
+}
+
+cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mounting pad, a pad for a wire). With a `hole` it goes through every layer; without one it sits on `layer` (top by default). Shapes: round, rect, octagon, roundrect.", edits: true,
+    example: json!({"board": 0, "at": ["20mm", "10mm"], "size": ["1.6mm", "1.6mm"], "hole": "0.8mm", "shape": "round", "name": "TP1", "net": "GND"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, at: P, size: Option<P>, hole: Option<Len>, #[serde(default)] shape: Shape, layer: Option<LayerArg>, name: Option<String>, net: Option<String>, #[serde(default)] angle: f64 }
+        let a: A = params("pcb.place.pad", v)?;
+        let size = a.size.map_or(cf_model::geom::pt(1_500_000, 1_500_000), |p| p.pt());
+        if size.x <= 0 || size.y <= 0 {
+            return Err(Error::Refused("a pad needs a size above zero, e.g. \"size\": [\"1.5mm\", \"1.5mm\"]".into()));
+        }
+        if let Some(h) = a.hole
+            && h.0 >= size.x.min(size.y)
+        {
+            return Err(Error::Refused(format!("the hole ({:.3} mm) must be smaller than the pad ({:.3} mm): make `size` bigger or `hole` smaller", h.0 as f64 / 1e6, size.x.min(size.y) as f64 / 1e6)));
+        }
+        let id = s.project.new_id();
+        let b = board_mut(s, a.board)?;
+        let l = match (&a.hole, &a.layer) {
+            (Some(_), _) => pcb::Layer::MultiLayer,
+            (None, Some(l)) => layer(b, l)?,
+            (None, None) => pcb::Layer::Copper(0),
+        };
+        if !l.is_copper() {
+            return Err(Error::Refused(format!("a pad goes on copper, not {l:?}: use top, bottom or a copper number")));
+        }
+        let net = net_id(b, a.net);
+        let shape = match a.shape {
+            Shape::Round => pcb::PadShape::Round,
+            Shape::Rect => pcb::PadShape::Rect,
+            Shape::Octagon => pcb::PadShape::Octagon,
+            Shape::Roundrect => pcb::PadShape::RoundRect(25),
+        };
+        let n = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count() + 1;
+        let pad = pcb::Pad { name: a.name.unwrap_or_else(|| n.to_string()), at: a.at.pt(), angle: a.angle, layer: l, shape, size, bottom: None, expansion: Default::default(), hole: a.hole.map(|h| pcb::Hole { diameter: h.0, slot: None, plated: true }), net };
+        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pad(pad) });
+        Ok(json!({"id": id.0}))
+    });
+
+cmd!(PLACE_ARC, "pcb.place.arc", "Arc", "Place an arc of track: `centre`, `radius`, and `start` to `end` in degrees counter-clockwise (0 is +x; equal angles give a full circle). On copper it can carry a `net`; on silk or mechanical layers it is drawing.", edits: true,
+    example: json!({"board": 0, "layer": "top_silk", "centre": ["10mm", "10mm"], "radius": "2mm", "start": 0, "end": 180, "width": "0.2mm"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, layer: Option<LayerArg>, centre: P, radius: Len, #[serde(default)] start: f64, #[serde(default)] end: f64, width: Option<Len>, net: Option<String> }
+        let a: A = params("pcb.place.arc", v)?;
+        if a.radius.0 <= 0 {
+            return Err(Error::Refused("an arc needs a radius above zero, e.g. \"radius\": \"2mm\"".into()));
+        }
+        let width = a.width.map_or(250_000, |w| w.0);
+        if width <= 0 {
+            return Err(Error::Refused("an arc needs a width above zero, e.g. \"width\": \"0.25mm\"".into()));
+        }
+        let id = s.project.new_id();
+        let b = board_mut(s, a.board)?;
+        let l = match &a.layer {
+            Some(l) => layer(b, l)?,
+            None => pcb::Layer::Copper(0),
+        };
+        if l == pcb::Layer::MultiLayer || l == pcb::Layer::KeepOut {
+            return Err(Error::Refused("an arc goes on one layer: top, bottom, a copper number, top_silk, mechanical1 and so on".into()));
+        }
+        let net = if l.is_copper() { net_id(b, a.net) } else { None };
+        let arc = Arc::from_angles(a.centre.pt(), a.radius.0, a.start.rem_euclid(360.0), a.end.rem_euclid(360.0));
+        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Arc { layer: l, arc, width } });
+        let (p, q) = (arc.start_point(), arc.end_point());
+        Ok(json!({"id": id.0, "from": [p.x, p.y], "to": [q.x, q.y]}))
+    });
+
+fn options_json(o: &pcb::BoardOptions) -> Value {
+    json!({"origin": [o.origin.x, o.origin.y], "grid": o.grid, "units": o.mm.map(|m| if m { "mm" } else { "mil" })})
+}
+
+cmd!(BOARD_OPTIONS, "pcb.board.options", "Board Options", "Set the board's user origin (coordinates are shown from it; Edit > Origin > Set), its snap `grid`, and its display `units` (mm or mil). Give `origin: null` (or Origin > Reset) to go back to the absolute origin. With nothing set it gives the current options.", edits: true,
+    example: json!({"board": 0, "origin": ["5mm", "5mm"], "grid": "0.5mm", "units": "mm"}),
+    run: |s, v| {
+        let reset = v.get("origin").is_some_and(Value::is_null);
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, origin: Option<P>, grid: Option<Len>, units: Option<String> }
+        let a: A = params("pcb.board.options", v)?;
+        let mm = match a.units.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            None => None,
+            Some("mm" | "metric" | "millimetre" | "millimeter") => Some(true),
+            Some("mil" | "mils" | "imperial" | "thou") => Some(false),
+            Some(u) => return Err(Error::Refused(format!("units `{u}` is not mm or mil"))),
+        };
+        if let Some(g) = a.grid
+            && !(1_000..=10_000_000).contains(&g.0)
+        {
+            return Err(Error::Refused("the grid must be between 0.001 mm and 10 mm, e.g. \"grid\": \"0.25mm\" or \"5mil\"".into()));
+        }
+        let b = board_mut(s, a.board)?;
+        let o = b.options.get_or_insert_with(Default::default);
+        if reset {
+            o.origin = Point::default();
+        } else if let Some(p) = a.origin {
+            o.origin = p.pt();
+        }
+        if let Some(g) = a.grid {
+            o.grid = Some(g.0);
+        }
+        if mm.is_some() {
+            o.mm = mm;
+        }
+        let out = options_json(o);
+        if *o == pcb::BoardOptions::default() {
+            b.options = None;
+        }
+        Ok(out)
+    });
+
+/// The outline's corners when it is all straight lines: the start of each edge.
+fn corners(b: &pcb::Board) -> Vec<Option<Point>> {
+    b.outline.iter().map(|e| match e {
+        pcb::Edge::Line { a, .. } => Some(*a),
+        pcb::Edge::Arc { .. } => None,
+    }).collect()
+}
+
+cmd!(OUTLINE_VERTEX, "pcb.outline.vertex", "Edit Board Shape", "Edit one corner of the board outline: move corner `index` (or the corner nearest `at`) `to` a point, `delete` it, or `split` edge `index` with a new corner at `to`. With nothing to do it lists the corners. Corners next to an arc edge cannot move: redraw that shape with Design > Board Shape.", edits: true,
+    example: json!({"board": 0, "index": 1, "to": ["52mm", "2mm"]}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, index: Option<usize>, at: Option<P>, to: Option<P>, #[serde(default)] delete: bool, #[serde(default)] split: bool }
+        let a: A = params("pcb.outline.vertex", v)?;
+        let b = board_mut(s, a.board)?;
+        let n = b.outline.len();
+        if n == 0 {
+            return Err(Error::Refused("the board has no outline yet (Design > Board Shape, or pcb.outline.rect)".into()));
+        }
+        let list = |b: &pcb::Board| json!(b.outline.iter().map(|e| match e { pcb::Edge::Line { a, .. } => json!([a.x, a.y]), pcb::Edge::Arc { arc } => { let p = arc.start_point(); json!({"arc_from": [p.x, p.y]}) } }).collect::<Vec<_>>());
+        let i = match (a.index, a.at) {
+            (Some(i), _) if i < n => i,
+            (Some(i), _) => return Err(Error::Refused(format!("the outline has corners 0 to {}, not {i}", n - 1))),
+            (None, Some(p)) => {
+                let p = p.pt();
+                corners(b).iter().enumerate().filter_map(|(i, c)| c.map(|c| (i, c.distance(p)))).min_by(|x, y| x.1.total_cmp(&y.1)).map(|x| x.0).ok_or_else(|| Error::Refused("the outline is all arcs; redraw it with Design > Board Shape".into()))?
+            }
+            (None, None) => return Ok(json!({"corners": list(b)})),
+        };
+        let prev = (i + n - 1) % n;
+        let line = |e: &pcb::Edge| matches!(e, pcb::Edge::Line { .. });
+        if a.split {
+            let to = a.to.ok_or_else(|| Error::Refused("split needs `to`: where the new corner goes".into()))?.pt();
+            let pcb::Edge::Line { a: p, b: q } = b.outline[i] else { return Err(Error::Refused(format!("edge {i} is an arc; only straight edges can be split"))) };
+            b.outline[i] = pcb::Edge::Line { a: p, b: to };
+            b.outline.insert(i + 1, pcb::Edge::Line { a: to, b: q });
+        } else {
+            if !line(&b.outline[i]) || !line(&b.outline[prev]) {
+                return Err(Error::Refused(format!("corner {i} joins an arc edge; only corners between straight edges can be edited (redraw the shape with Design > Board Shape)")));
+            }
+            let (pcb::Edge::Line { a: pa, .. }, pcb::Edge::Line { b: nb, .. }) = (b.outline[prev].clone(), b.outline[i].clone()) else { unreachable!() };
+            if a.delete {
+                if n <= 3 {
+                    return Err(Error::Refused("a board outline needs at least three corners".into()));
+                }
+                b.outline[prev] = pcb::Edge::Line { a: pa, b: nb };
+                b.outline.remove(i);
+            } else {
+                let to = a.to.ok_or_else(|| Error::Refused("give `to` (where the corner goes), `delete: true` or `split: true`".into()))?.pt();
+                b.outline[prev] = pcb::Edge::Line { a: pa, b: to };
+                b.outline[i] = pcb::Edge::Line { a: to, b: nb };
+            }
+        }
+        let ring: Vec<Point> = corners(b).into_iter().flatten().collect();
+        if ring.len() == b.outline.len() {
+            if cf_model::geom::ring_area(&ring).abs() < 1.0 {
+                return Err(Error::Refused("that leaves the board with no area; move the corner somewhere else".into()));
+            }
+            if let Some((x, y)) = super::board::self_intersection(&ring) {
+                return Err(Error::Refused(format!("that makes outline edges {x} and {y} cross; move the corner somewhere else")));
+            }
+        }
+        Ok(json!({"corners": list(b)}))
+    });
+
+fn pair_list(b: &pcb::Board) -> Value {
+    let named = cf_route::pairs(b);
+    json!(named.iter().map(|p| {
+        let defined = b.pairs.iter().any(|d| d.name == p.name);
+        json!({"name": p.name, "positive": b.net_name(p.pos), "negative": b.net_name(p.neg), "defined": defined})
+    }).collect::<Vec<_>>())
+}
+
+cmd!(PAIR_SET, "pcb.diff_pair.set", "Differential Pairs Editor", "Define a differential pair: `name` with its `positive` and `negative` nets (USB D+ and D-). `auto: true` adds every pair the net names give (D+/D-, USB_P/USB_N, DP/DN). With neither it lists the pairs; `defined` is false for pairs known only from net names.", edits: true,
+    example: json!({"board": 0, "name": "USB", "positive": "USB_P", "negative": "USB_N"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, name: Option<String>, positive: Option<String>, negative: Option<String>, #[serde(default)] auto: bool }
+        let a: A = params("pcb.diff_pair.set", v)?;
+        let b = board_mut(s, a.board)?;
+        let mut added = vec![];
+        if a.auto {
+            for p in cf_route::pairs(b) {
+                if !b.pairs.iter().any(|d| d.name == p.name) {
+                    let (pos, neg) = (b.net_name(p.pos).unwrap_or_default().to_string(), b.net_name(p.neg).unwrap_or_default().to_string());
+                    b.pairs.push(pcb::DiffPair { name: p.name.clone(), positive: pos, negative: neg });
+                    added.push(p.name);
+                }
+            }
+        }
+        match (a.positive, a.negative) {
+            (Some(p), Some(n)) => {
+                let (pi, ni) = (net_named(b, &p)?, net_named(b, &n)?);
+                if pi == ni {
+                    return Err(Error::Refused(format!("a pair needs two different nets, not {p} twice")));
+                }
+                let (p, n) = (b.net_name(pi).unwrap_or_default().to_string(), b.net_name(ni).unwrap_or_default().to_string());
+                let name = a.name.map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).unwrap_or_else(|| p.trim_end_matches(['+', '-', 'P', '_']).to_string());
+                if let Some(o) = b.pairs.iter().find(|d| !d.name.eq_ignore_ascii_case(&name) && [&d.positive, &d.negative].iter().any(|x| **x == p || **x == n)) {
+                    return Err(Error::Refused(format!("{} is already in pair {}: delete that pair first (pcb.diff_pair.delete)", if o.positive == p || o.negative == p { &p } else { &n }, o.name)));
+                }
+                match b.pairs.iter_mut().find(|d| d.name.eq_ignore_ascii_case(&name)) {
+                    Some(d) => (d.positive, d.negative) = (p, n),
+                    None => b.pairs.push(pcb::DiffPair { name: name.clone(), positive: p, negative: n }),
+                }
+                added.push(name);
+            }
+            (None, None) => {}
+            _ => return Err(Error::Refused("give both `positive` and `negative` nets, e.g. \"positive\": \"USB_P\", \"negative\": \"USB_N\"".into())),
+        }
+        Ok(json!({"added": added, "pairs": pair_list(b)}))
+    });
+
+cmd!(PAIR_DELETE, "pcb.diff_pair.delete", "Delete Differential Pair", "Remove a pair from the Differential Pairs Editor. A pair whose nets are named like one (D+/D-) is still found from the names.", edits: true,
+    example: json!({"board": 0, "name": "USB"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, name: String }
+        let a: A = params("pcb.diff_pair.delete", v)?;
+        let b = board_mut(s, a.board)?;
+        let Some(i) = b.pairs.iter().position(|d| d.name.eq_ignore_ascii_case(&a.name)) else {
+            let have: Vec<&str> = b.pairs.iter().map(|d| d.name.as_str()).collect();
+            return Err(Error::Refused(format!("no pair {} in the editor; it has {}", a.name, if have.is_empty() { "none".into() } else { have.join(", ") })));
+        };
+        b.pairs.remove(i);
+        Ok(json!({"pairs": pair_list(b)}))
+    });
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use cf_model::pcb;
+    use serde_json::json;
+
+    fn board() -> Session {
+        let mut s = Session::default();
+        s.run("project.new", json!({"name": "T"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["50mm", "30mm"]})).unwrap();
+        s
+    }
+
+    #[test]
+    fn select_all_net_and_unroute_by_net_connection_and_all() {
+        let mut s = board();
+        s.run("pcb.place.pad", json!({"board": 0, "at": ["5mm", "5mm"], "hole": "0.8mm", "net": "A"})).unwrap();
+        s.run("pcb.place.pad", json!({"board": 0, "at": ["20mm", "5mm"], "hole": "0.8mm", "net": "A"})).unwrap();
+        // Two tracks pad to pad through a via, and a separate track of the same net beyond.
+        let t = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", "5mm"], ["12mm", "5mm"]], "width": "0.25mm", "net": "A"})).unwrap()["ids"][0].as_u64().unwrap();
+        s.run("pcb.place.via", json!({"board": 0, "at": ["12mm", "5mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "A"})).unwrap();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 1, "points": [["12mm", "5mm"], ["20mm", "5mm"]], "width": "0.25mm", "net": "A"})).unwrap();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["20mm", "5mm"], ["30mm", "5mm"]], "width": "0.25mm", "net": "A"})).unwrap();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", "20mm"], ["30mm", "20mm"]], "width": "0.25mm", "net": "B"})).unwrap();
+        let all = s.run("pcb.select.all", json!({"board": 0})).unwrap();
+        assert_eq!(all["selected"], 7);
+        assert_eq!(s.run("pcb.select.all", json!({"board": 0, "layer": "bottom"})).unwrap()["selected"], 2, "the bottom track and the via");
+        assert_eq!(s.run("pcb.select.net", json!({"board": 0, "net": "a"})).unwrap()["selected"], 6);
+        assert!(s.run("pcb.select.net", json!({"board": 0, "net": "Q"})).unwrap_err().to_string().contains("no net Q"));
+        // The connection through the first track stops at the pads: 2 tracks and the via.
+        assert_eq!(s.run("pcb.route.unroute", json!({"board": 0, "item": t})).unwrap()["removed"], 3);
+        assert_eq!(s.run("pcb.route.unroute", json!({"board": 0, "net": "A"})).unwrap()["removed"], 1);
+        assert_eq!(s.run("pcb.route.unroute", json!({"board": 0})).unwrap()["removed"], 1);
+        assert_eq!(s.project.boards[0].items.len(), 2, "the pads stay");
+        assert!(s.run("pcb.place.pad", json!({"board": 0, "at": [0, 0], "size": ["1mm", "1mm"], "hole": "1.2mm"})).unwrap_err().to_string().contains("smaller than the pad"));
+    }
+
+    #[test]
+    fn arcs_options_shape_and_pairs() {
+        let mut s = board();
+        let r = s.run("pcb.place.arc", json!({"board": 0, "layer": "top_silk", "centre": ["10mm", "10mm"], "radius": "2mm", "start": 0, "end": 90, "width": "0.2mm"})).unwrap();
+        assert_eq!(r["from"], json!([12_000_000, 10_000_000]));
+        assert!(matches!(s.project.boards[0].items.last().unwrap().kind, pcb::Kind::Arc { layer: pcb::Layer::TopOverlay, .. }));
+        let o = s.run("pcb.board.options", json!({"board": 0, "origin": ["5mm", "5mm"], "grid": "5mil", "units": "mil"})).unwrap();
+        assert_eq!((o["grid"].as_i64(), o["units"].as_str()), (Some(127_000), Some("mil")));
+        s.run("pcb.board.options", json!({"board": 0, "origin": null})).unwrap();
+        assert_eq!(s.project.boards[0].options.as_ref().unwrap().origin, cf_model::geom::Point::default());
+        // Corners: move, split, delete; a crossing is refused.
+        s.run("pcb.outline.vertex", json!({"board": 0, "at": ["49mm", "29mm"], "to": ["55mm", "35mm"]})).unwrap();
+        assert_eq!(s.run("pcb.outline.vertex", json!({"board": 0, "index": 0, "split": true, "to": ["25mm", "-3mm"]})).unwrap()["corners"].as_array().unwrap().len(), 5);
+        assert!(s.run("pcb.outline.vertex", json!({"board": 0, "index": 1, "to": ["25mm", "40mm"]})).unwrap_err().to_string().contains("cross"));
+        s.run("pcb.outline.vertex", json!({"board": 0, "index": 1, "delete": true})).unwrap();
+        assert_eq!(s.project.boards[0].outline.len(), 4);
+        // Pairs from names, then one by hand; the router sees both.
+        for n in ["USB_P", "USB_N", "CLK_A", "CLK_B"] {
+            s.run("pcb.place.via", json!({"board": 0, "at": [0, 0], "diameter": "0.6mm", "hole": "0.3mm", "net": n})).unwrap();
+        }
+        assert_eq!(s.run("pcb.diff_pair.set", json!({"board": 0, "auto": true})).unwrap()["added"], json!(["USB"]));
+        s.run("pcb.diff_pair.set", json!({"board": 0, "name": "CLK", "positive": "CLK_A", "negative": "CLK_B"})).unwrap();
+        assert!(s.run("pcb.diff_pair.set", json!({"board": 0, "name": "X", "positive": "CLK_A", "negative": "USB_N"})).unwrap_err().to_string().contains("already in pair"));
+        assert_eq!(cf_route::pairs(&s.project.boards[0]).len(), 2);
+        // Pairs and options go through a save and open.
+        let dir = std::env::temp_dir().join(format!("cf-board-edit-{}", std::process::id()));
+        s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
+        let back = cf_model::file::open(&dir.join("t.ccprj")).unwrap();
+        assert_eq!((back.boards[0].pairs.len(), back.boards[0].options.as_ref().and_then(|o| o.grid)), (2, Some(127_000)));
+        let _ = std::fs::remove_dir_all(&dir);
+        s.run("pcb.diff_pair.delete", json!({"board": 0, "name": "clk"})).unwrap();
+        assert_eq!(s.project.boards[0].pairs.len(), 1);
+    }
+}
