@@ -60,6 +60,7 @@ macro_rules! cmd {
 mod altium;
 mod dimension_more;
 mod fab_table;
+mod impedance;
 mod areas;
 mod align;
 mod trackedit;
@@ -171,6 +172,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(backanno::all());
     v.extend(design::all());
     v.extend(docs::all());
+    v.extend(impedance::all());
     v.extend(board::all());
     v.extend(check::all());
     v.extend(classes::all());

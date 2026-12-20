@@ -465,6 +465,18 @@ impl Shell {
                 }
             });
         });
+        // Altium's two tabs: the stack itself, and impedance profiles solved from it.
+        let tab = egui::Id::unique("layer_stack_tab");
+        let mut impedance: bool = ui.data(|d| d.get_temp(tab)).unwrap_or(false);
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut impedance, false, "Stackup");
+            ui.selectable_value(&mut impedance, true, "Impedance");
+        });
+        ui.data_mut(|d| d.insert_temp(tab, impedance));
+        ui.separator();
+        if impedance {
+            return self.pn_impedance(ui, bi);
+        }
         for (c, p) in ops {
             self.engine(c, p);
         }

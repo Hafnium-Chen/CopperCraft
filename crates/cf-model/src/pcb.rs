@@ -420,6 +420,10 @@ pub struct Board {
     /// or stack whenever it is shown or plotted, so they never go stale.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tables: Vec<FabTable>,
+    /// Impedance profiles (Layer Stack Manager > Impedance): targets solved to a width and gap
+    /// per layer from the stack, which Width and DiffPairsRouting rules can refer to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub impedance: Vec<crate::impedance::ImpedanceProfile>,
 }
 
 /// A table on a fab drawing layer that fills itself from the board.

@@ -282,7 +282,14 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     One layer at a time (the Layer Stack Manager panel): `pcb.stackup.layer {"board": 0}` lists the rows, then
     `pcb.stackup.layer {"board": 0, "layer": "Core", "thickness": "1.4mm", "dk": 4.6, "material": "FR-4"}` sets a
     dielectric (by name or row number; `dk` is for impedance), and `{"layer": 0, "thickness": "2oz", "kind": "plane"}` a
-    copper layer. Thickness and Dk go into the job file (`DielectricConstant`) and the fab drawing's stackup table. The stackup also goes into the
+    copper layer. Controlled impedance (the panel's Impedance tab): `pcb.impedance.profile {"board": 0, "name": "50R", "target": 50}`
+    or `{"name": "90R USB", "target": "90R", "differential": true}` (add `"gap": "0.15mm"` to fix the gap; by default the gap
+    equals the width) solves the track width, and gap, on every signal layer from the stack's dielectric heights, Dk and copper:
+    microstrip on outer layers (bare copper; `"solder_mask": true` applies IPC-2251's coated-microstrip correction from the stack's mask), stripline between two planes. References default to the nearest copper
+    above and below; `{"layer": "Bottom Layer", "top_ref": "GND", "bottom_ref": "none"}` changes them and `"off": true` drops a layer.
+    `pcb.impedance {"board": 0}` lists every profile with each layer's `width`, `gap` and achieved `z` (nm and ohms), or the
+    `error` that stopped it (no Dk, no reference). It follows the stack: change a dielectric and the widths change. Profiles
+    save in the .ccpcb; `pcb.impedance.delete` removes one. Thickness and Dk go into the job file (`DielectricConstant`) and the fab drawing's stackup table. The stackup also goes into the
     Gerber job file and a `readme.txt` in the Fab zip with a drill table. The zip uploads as is to JLCPCB or PCBWay
     (KiCad-style names, no spaces). The default job's Assembly folder has a generic BOM and an Altium-style pick-and-place file
     (Altium's header block, then "Designator","Comment","Layer","Footprint","Center-X(mm)","Center-Y(mm)","Rotation","Description", every field quoted,

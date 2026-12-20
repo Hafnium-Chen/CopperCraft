@@ -148,6 +148,7 @@ enum BoardLine {
     Stripped(pcb::Stripped),
     Shelved(pcb::Item),
     Table(pcb::FabTable),
+    Impedance(crate::impedance::ImpedanceProfile),
 }
 
 // ---- writing
@@ -259,6 +260,10 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     tables.sort_by_key(|t| t.id);
     for t in tables {
         doc.line("table", t)?;
+    }
+    // Profiles keep the order they were made in: rules refer to them by name.
+    for p in &board.impedance {
+        doc.line("impedance", p)?;
     }
     Ok(doc.0)
 }
@@ -500,6 +505,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             BoardLine::Stripped(v) => b.stripped.push(v),
             BoardLine::Shelved(v) => b.shelved.push(v),
             BoardLine::Table(v) => b.tables.push(v),
+            BoardLine::Impedance(v) => b.impedance.push(v),
         }
     }
     Ok(b)

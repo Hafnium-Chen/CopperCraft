@@ -482,7 +482,7 @@
 + Dielectric Constant
 + Dielectric Material
 + Weight
-- Impedance Profiles
++ Impedance Profiles
 - Via Types
 - Back Drill
 - Rigid-Flex Regions
