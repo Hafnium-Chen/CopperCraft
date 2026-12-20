@@ -244,6 +244,14 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     unfitted parts `populate="false"`). Some fabs and assemblers take it in place of Gerbers + BOM + pick and place.
     Optional `path` as for the PDFs; default `Project Outputs/<project>-IPC-2581C.xml`. Output jobs have it as kind
     `ipc2581`. It refuses a board with no outline or one whose outline is not a closed loop.
+    One output at a time (the app's File > Fabrication Outputs, Assembly Outputs and Export buttons), each with the
+    Output Job's own generator and an optional `dir` (relative to the project; default `Project Outputs`), returning
+    `files`: `export.nc_drill {"board": 0}` (Excellon drill files), `export.pick_and_place {"board": 0, "units": "mm"}`
+    (Altium's columns: Designator, Comment, Layer, Footprint, Center-X/Y, Rotation, Description) and `export.netlist {}`
+    (works without a board). `reports.test_point_report {"board": 0}` writes `<project>-TestPoints.csv`: every pad of a
+    test point part (TP1, TP2, ... or a TestPoint footprint) with net, X/Y in mm, side (Top, Bottom, Both for
+    through-hole), pad size and hole, and returns `nets_without_test_point` (nets with two or more pads and no probe):
+    place `TP-1.5` parts on those nets when the assembler tests boards.
     Panels (many boards on one sheet for the fab and the assembler), as in Altium: the panel is its own board document
     (`<name>.ccpcb`, listed in the project) holding Embedded Board Arrays of a board, drawn live from it, so edit the
     single board, never the copies. `pcb.panel.new {"board": 0, "rows": 2, "cols": 3, "preset": "JLCPCB"}` makes

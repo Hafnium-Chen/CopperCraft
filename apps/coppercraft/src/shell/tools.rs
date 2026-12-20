@@ -195,7 +195,7 @@ impl Shell {
         if self.edit_tool(command) {
             return true;
         }
-        if self.tool_key(command) || self.board_tool(command) || self.pair_tool(command) || self.area_tool(command) || self.stitch_command(command) || self.dim_tool(command) || self.align_command(command) || self.panelize_command(command) {
+        if self.tool_key(command) || self.board_tool(command) || self.pair_tool(command) || self.area_tool(command) || self.stitch_command(command) || self.dim_tool(command) || self.align_command(command) || self.panelize_command(command) || self.outputs_command(command) {
             return true;
         }
         let (sheet, board) = (self.sheet_index().is_some(), self.board_index().is_some());

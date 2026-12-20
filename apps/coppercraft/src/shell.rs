@@ -38,6 +38,7 @@ mod stitching;
 mod dimtool;
 mod aligndlg;
 mod panelize;
+mod outputs;
 mod cross;
 mod live_route;
 mod home;
@@ -458,7 +459,7 @@ impl Shell {
                 }
                 return;
             }
-            "app.fabrication_outputs.gerber_files" | "app.fabrication_outputs.gerber_x2_files" | "app.fabrication_outputs.nc_drill_files" => return self.fab_outputs(board),
+            "app.fabrication_outputs.gerber_files" | "app.fabrication_outputs.gerber_x2_files" => return self.fab_outputs(board),
             "app.smart_pdf" => return self.smart_pdf(board),
             "app.export.gerber_files" | "pcb.fabrication.gerber_files" => {
                 if let Some(dir) = rfd::FileDialog::new().set_title("Folder for Gerber and drill files").pick_folder() {

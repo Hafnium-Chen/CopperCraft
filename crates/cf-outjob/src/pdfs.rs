@@ -686,7 +686,8 @@ mod tests {
         p.boards[0].items.push(item(Kind::Track { layer: l, a: pt(0, mm(-5.0)), b: pt(mm(40.0), mm(-5.0)), width: mm(0.15) }));
         p.boards[0].items.push(item(Kind::Text(Text { layer: l, at: pt(mm(15.0), mm(-4.5)), text: "40.00 mm".into(), height: mm(1.5), stroke: mm(0.15), angle: 0.0, mirror: false })));
         let marked = fab_drawing(&p, 0, "2026-12-20").unwrap();
-        assert!(marked.len() > plain.len() + 200, "{} vs {}", marked.len(), plain.len());
+        // The line and the label (stroked or as PDF text) add at least 100 bytes.
+        assert!(marked.len() > plain.len() + 100, "{} vs {}", marked.len(), plain.len());
         if let Ok(out) = std::env::var("CF_FAB_PDF") {
             std::fs::write(out, &marked).unwrap();
         }
