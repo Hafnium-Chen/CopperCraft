@@ -391,7 +391,8 @@ mod tests {
         s.run("pcb.set_text", json!({"id": t["id"], "text": "REV B"})).unwrap();
         s.run("pcb.place.fill", json!({"layer": "bottom", "a": ["10mm", "10mm"], "b": ["14mm", "12mm"], "net": "GND"})).unwrap();
         s.run("pcb.place.keepout", json!({"a": ["20mm", "10mm"], "b": ["25mm", "15mm"]})).unwrap();
-        assert!(s.run("pcb.place.fill", json!({"layer": "top_silk", "a": [0, 0], "b": ["1mm", "1mm"]})).is_err());
+        // Any layer takes a fill, but only copper takes a net.
+        assert!(s.run("pcb.place.fill", json!({"layer": "top_silk", "a": [0, 0], "b": ["1mm", "1mm"], "net": "GND"})).is_err());
         let b = &s.project.boards[0];
         let find = |id: &serde_json::Value| b.items.iter().find(|i| i.id.0 == id.as_u64().unwrap()).unwrap();
         let pcb::Kind::Pad(p) = &find(&h["id"]).kind else { panic!() };

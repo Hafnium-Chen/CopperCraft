@@ -83,6 +83,7 @@ pub const BUILT: &[&str] = &[
     "edit.paste",
     "edit.smart_paste",
     "edit.paste_array",
+    "edit.paste_special",
     "edit.duplicate",
     "edit.rubber_stamp",
     "edit.mirror_x",

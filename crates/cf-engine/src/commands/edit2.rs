@@ -68,6 +68,18 @@ fn unannotated(d: &str) -> String {
     format!("{}?", d.trim_end_matches('?').trim_end_matches(|c: char| c.is_ascii_digit()))
 }
 
+/// Give a board part a new designator, with its silkscreen text that showed the old one.
+pub(super) fn rename(c: &mut pcb::Component, new: String) {
+    for i in &mut c.footprint.items {
+        if let pcb::Kind::Text(t) = &mut i.kind
+            && t.text == c.designator
+        {
+            t.text = new.clone();
+        }
+    }
+    c.designator = new;
+}
+
 pub(super) fn insert(s: &mut Session, clip: Clip, delta: Point, target: usize) -> Result<Vec<Sel>> {
     let mut out = vec![];
     match clip.kind.as_str() {
@@ -93,7 +105,8 @@ pub(super) fn insert(s: &mut Session, clip: Clip, delta: Point, target: usize) -
             for mut c in clip.components {
                 c.id = s.project.new_id();
                 c.origin = None;
-                c.designator = unannotated(&c.designator);
+                let new = unannotated(&c.designator);
+                rename(&mut c, new);
                 c.unique_id.clear();
                 out.push(Sel::Board { board: target, id: c.id.0 });
                 board_mut(s, target)?.components.push(c);

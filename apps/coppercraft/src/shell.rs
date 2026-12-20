@@ -30,6 +30,7 @@ mod eco;
 mod findbox;
 mod areas;
 mod board_edit;
+mod boardpaste;
 mod cross;
 mod live_route;
 mod home;
@@ -183,6 +184,8 @@ pub struct Shell {
     cross: cross::Cross,
     /// Area tool settings and the Polygon Pour Manager (shell/areas.rs).
     areas: areas::Areas,
+    /// Paste Special and Paste Array on boards (shell/boardpaste.rs).
+    bpaste: boardpaste::BoardPaste,
     /// The interactive route in progress.
     live: Option<live_route::Live>,
     /// Autosave, crash recovery and the unsaved-changes prompt (shell/recovery.rs).
@@ -242,6 +245,7 @@ impl Shell {
             findbox: Default::default(),
             cross: Default::default(),
             areas: Default::default(),
+            bpaste: Default::default(),
             live: None,
             rec: Default::default(),
             cmp: Default::default(),
@@ -370,7 +374,7 @@ impl Shell {
         if self.pe_command(command) || self.file_command(command) {
             return;
         }
-        if self.tool_key(command) || self.clip_command(command) {
+        if self.tool_key(command) || self.board_clip_command(command) || self.clip_command(command) {
             return;
         }
         if self.reports_command(command) || self.sch_tool_command(command) || self.pn_command(command) {
@@ -963,6 +967,7 @@ impl eframe::App for Shell {
         self.part_wizard(&ctx);
         self.eco_window(&ctx);
         self.pour_manager(&ctx);
+        self.bpaste_window(&ctx);
         self.find_window(&ctx);
         self.file_menu_ui(&ctx);
         self.recovery(&ctx);

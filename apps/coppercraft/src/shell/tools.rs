@@ -44,6 +44,10 @@ pub enum Tool {
     Arrange { corner: Option<Point> },
     /// Fill, Solid Region, cutouts and keepouts (shell/areas.rs): the corners so far.
     Area { kind: super::areas::Area, points: Vec<Point> },
+    /// Board Copy or Cut waiting for its reference point (shell/boardpaste.rs).
+    Reference { cut: bool },
+    /// Board Paste Array: the circle's centre once clicked (circular arrays).
+    Array { clip: Value, center: Option<Point> },
     /// Pads, arcs, origin, Select Net, Unroute and Edit Board Shape (shell/board_edit.rs).
     Edit(super::board_edit::Edit),
 }
@@ -163,6 +167,8 @@ impl Tool {
             Tool::Arrange { .. } => "Arrange Within Rectangle",
             Tool::Area { kind, .. } => kind.name(),
             Tool::Edit(e) => e.name(),
+            Tool::Reference { .. } => "Copy Reference",
+            Tool::Array { .. } => "Paste Array",
         }
     }
 }
@@ -246,6 +252,7 @@ impl Shell {
             Tool::Wire { points } | Tool::Route { points, .. } if !points.is_empty() => self.finish(),
             Tool::Shape { points, rect: false } | Tool::Pour { points } if !points.is_empty() => self.board_finish(),
             Tool::Area { points, .. } if !points.is_empty() => self.area_finish(),
+            Tool::Reference { .. } => self.reference_done(None),
             Tool::Select => {
                 self.set_net_hl(None);
                 let _ = self.session.run("edit.select", json!({"items": []}));
@@ -300,7 +307,7 @@ impl Shell {
         if self.edit_tool_click(raw, self.tool_point(raw, tol), click, tol) {
             return;
         }
-        if self.board_tool_click(self.tool_point(raw, tol), click) || self.pair_tool_click(self.tool_point(raw, tol), click, tol) || self.area_tool_click(self.tool_point(raw, tol), click) {
+        if self.board_tool_click(self.tool_point(raw, tol), click) || self.pair_tool_click(self.tool_point(raw, tol), click, tol) || self.area_tool_click(self.tool_point(raw, tol), click) || self.bpaste_click(self.tool_point(raw, tol), click) {
             return;
         }
         if click != Click::Left {
@@ -318,7 +325,7 @@ impl Shell {
         let (sheet, board) = (self.sheet_index().unwrap_or(0), self.board_index().unwrap_or(0));
         match self.tool.clone() {
             Tool::Edit(_) => {}
-            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } => {}
+            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } => {}
             Tool::Select => {
                 let hit = self.pick_at(raw, tol);
                 if hit.is_none() {
@@ -377,7 +384,7 @@ impl Shell {
                 self.engine("sch.place.no_erc", json!({"sheet": sheet, "at": [at.x, at.y]}));
             }
             Tool::Paste { clip } => {
-                self.engine("edit.paste", json!({"clipboard": clip, "at": [at.x, at.y], "sheet": sheet, "board": board}));
+                self.paste_at(clip, at, sheet, board);
                 self.tool = Tool::Select;
             }
             Tool::Via => {
@@ -590,6 +597,9 @@ impl Shell {
                 self.area_tool_draw(p, xf, at);
             }
             Tool::Edit(_) => self.edit_tool_draw(p, xf, at),
+            Tool::Reference { .. } | Tool::Array { .. } => {
+                self.bpaste_draw(p, xf, at);
+            }
             Tool::Route { .. } => {
                 self.live_draw(p, xf);
                 cross(Color32::WHITE);

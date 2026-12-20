@@ -110,12 +110,13 @@ cmd!(SMART_PASTE, "edit.smart_paste", "Smart Paste", "Paste names as a column of
         Ok(json!({"pasted": ids.len(), "as": kind, "names": names, "ids": ids}))
     });
 
-cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from edit.copy `count` times: the first copy's middle lands on `at` and each next one `step` further ([dx, dy], default 100mil down). Names that end in a number (net labels, ports, power ports, text) go up by `increment` per copy (default 1, 0 keeps them), so D0 becomes D1, D2...; parts get `R?` designators (annotate after). Works on sheets and boards.", edits: true,
+cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from edit.copy `count` times: the first copy's middle lands on `at` and each next one `step` further ([dx, dy], default 100mil down). Names that end in a number (net labels, ports, power ports, text) go up by `increment` per copy (default 1, 0 keeps them), so D0 becomes D1, D2...; parts get `R?` designators (annotate after). Works on sheets and boards. For a circular array give `center`: copy k goes round it by k times `angle` degrees (default 360 / count, counter-clockwise) and turns with it unless `rotate` is false; `step` is then ignored.", edits: true,
     example: json!({"clipboard": {"kind": "sheet", "at": [0, 0], "sheet_items": []}, "at": ["2000mil", "3000mil"], "count": 8, "step": [0, "-100mil"], "sheet": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { clipboard: Value, at: P, count: usize, step: Option<P>, #[serde(default = "one")] increment: i64, sheet: Option<usize>, board: Option<usize> }
+        struct A { clipboard: Value, at: P, count: usize, step: Option<P>, #[serde(default = "one")] increment: i64, sheet: Option<usize>, board: Option<usize>, center: Option<P>, angle: Option<f64>, #[serde(default = "yes")] rotate: bool }
         fn one() -> i64 { 1 }
+        fn yes() -> bool { true }
         let a: A = params("edit.paste_array", v)?;
         if a.count == 0 || a.count > 500 {
             return Err(Error::Refused(format!("`count` must be from 1 to 500 (got {})", a.count)));
@@ -136,8 +137,15 @@ cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from e
                     _ => {}
                 }
             }
-            let delta = a.at.pt() - clip.at + pt(step.x * k as Coord, step.y * k as Coord);
-            all.extend(insert(s, c, delta, target)?);
+            let Some(center) = &a.center else {
+                let delta = a.at.pt() - clip.at + pt(step.x * k as Coord, step.y * k as Coord);
+                all.extend(insert(s, c, delta, target)?);
+                continue;
+            };
+            let new = insert(s, c, a.at.pt() - clip.at, target)?;
+            let deg = a.angle.unwrap_or(360.0 / a.count as f64) * k as f64;
+            super::paste_special::turn_copy(s, &new, center.pt(), a.at.pt(), deg, a.rotate)?;
+            all.extend(new);
         }
         s.selection = all.clone();
         Ok(json!({"pasted": all.len(), "copies": a.count, "items": all}))

@@ -20,7 +20,7 @@ pub struct Keys {
     /// The last copy (engine clipboard JSON), kept here and on the system clipboard.
     pub clip: Option<serde_json::Value>,
     /// Text waiting to go to the system clipboard on the next frame.
-    to_system: Option<String>,
+    pub to_system: Option<String>,
     /// Menu paths and their labels, from `accel::labels`.
     pub labels: Vec<(Context, String, String)>,
 }

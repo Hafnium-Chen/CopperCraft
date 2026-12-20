@@ -1,0 +1,300 @@
+//! The board clipboard: Copy and Cut ask for a reference point (the point that lands under the
+//! cursor when pasting), Paste Special (keep nets, keep designators, paste on the active layer)
+//! and Paste Array (linear or circular). Each paste is one engine command.
+
+use super::tools::{Click, Tool, len};
+use super::{DocKind, Shell};
+use crate::view;
+use cf_model::geom::{Coord, Point, pt};
+use egui::{Color32, Stroke};
+use serde_json::{Value, json};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Win {
+    Special,
+    Array,
+}
+
+/// Paste Special and Paste Array settings, kept between uses like Altium's dialogs.
+pub struct BoardPaste {
+    pub win: Option<Win>,
+    pub keep_nets: bool,
+    pub keep_designators: bool,
+    pub on_layer: bool,
+    /// Paste Special options for the next paste click.
+    pub special: Option<Value>,
+    pub count: String,
+    pub increment: String,
+    pub circular: bool,
+    pub dx: String,
+    pub dy: String,
+    pub angle: String,
+    pub rotate: bool,
+}
+
+impl Default for BoardPaste {
+    fn default() -> Self {
+        Self { win: None, keep_nets: true, keep_designators: false, on_layer: false, special: None, count: "4".into(), increment: "1".into(), circular: false, dx: "2.54mm".into(), dy: "0".into(), angle: String::new(), rotate: true }
+    }
+}
+
+impl BoardPaste {
+    fn count(&self) -> usize {
+        self.count.trim().parse().unwrap_or(0)
+    }
+
+    /// Degrees between copies of a circular array: blank shares the full circle.
+    fn step_angle(&self) -> f64 {
+        self.angle.trim().trim_end_matches('°').parse().unwrap_or(360.0 / self.count().max(1) as f64)
+    }
+
+    /// Where each copy's reference point lands, for the preview.
+    fn spots(&self, first: Point, center: Option<Point>) -> Vec<Point> {
+        let n = self.count().min(500);
+        match center {
+            Some(c) => (0..n).map(|k| c + (first - c).rotated(self.step_angle() * k as f64)).collect(),
+            None => {
+                let (dx, dy) = (len(&self.dx).unwrap_or(0), len(&self.dy).unwrap_or(0));
+                (0..n).map(|k| first + pt(dx * k as Coord, dy * k as Coord)).collect()
+            }
+        }
+    }
+}
+
+impl Shell {
+    fn board_clip(&self) -> Option<Value> {
+        self.keys.clip.clone().filter(|c| c["kind"] == "board")
+    }
+
+    /// Copy, Cut, Paste Special and Paste Array on a board. False elsewhere, so the schematic
+    /// keeps its own clipboard handling.
+    pub(super) fn board_clip_command(&mut self, command: &str) -> bool {
+        if self.kind() != DocKind::Pcb {
+            return false;
+        }
+        match command {
+            "edit.copy" | "edit.cut" => match self.session.run("edit.copy", json!({})) {
+                Ok(v) => {
+                    self.keys.to_system = Some(v["clipboard"].to_string());
+                    self.keys.clip = Some(v["clipboard"].clone());
+                    self.tool = Tool::Reference { cut: command == "edit.cut" };
+                    self.messages.push(format!("Copy: {} objects. Click the reference point (Esc uses the middle)", v["count"]));
+                }
+                Err(e) => self.messages.push(format!("edit.copy: {e}")),
+            },
+            "edit.paste_special" | "edit.paste_array" => match self.board_clip() {
+                Some(_) => self.bpaste.win = Some(if command == "edit.paste_special" { Win::Special } else { Win::Array }),
+                None => self.messages.push("Paste: copy something on the board first (select it and press Ctrl+C)".into()),
+            },
+            _ => return false,
+        }
+        true
+    }
+
+    /// The reference point is chosen (or Esc took the middle): finish the copy or cut.
+    pub(super) fn reference_done(&mut self, at: Option<Point>) {
+        let Tool::Reference { cut } = std::mem::replace(&mut self.tool, Tool::Select) else { return };
+        if let (Some(at), Some(clip)) = (at, self.keys.clip.as_mut()) {
+            clip["at"] = json!([at.x, at.y]);
+            self.keys.to_system = Some(clip.to_string());
+        }
+        if cut {
+            self.engine("edit.delete", json!({}));
+        }
+    }
+
+    /// A paste click: Paste Special's options if it started the paste, else a plain paste.
+    pub(super) fn paste_at(&mut self, clip: Value, at: Point, sheet: usize, board: usize) {
+        match self.bpaste.special.take() {
+            Some(mut opts) => {
+                opts["clipboard"] = clip;
+                opts["at"] = json!([at.x, at.y]);
+                opts["board"] = json!(board);
+                self.engine("edit.paste_special", opts);
+            }
+            None => {
+                self.engine("edit.paste", json!({"clipboard": clip, "at": [at.x, at.y], "sheet": sheet, "board": board}));
+            }
+        }
+    }
+
+    pub(super) fn bpaste_click(&mut self, at: Point, click: Click) -> bool {
+        // A right click leaves the array tool, as Esc does.
+        if matches!(click, Click::Right) && matches!(self.tool, Tool::Array { .. }) {
+            self.tool = Tool::Select;
+            return true;
+        }
+        match &mut self.tool {
+            Tool::Reference { .. } => self.reference_done(Some(at)),
+            Tool::Array { center, .. } if self.bpaste.circular && center.is_none() => {
+                *center = Some(at);
+                self.messages.push("Paste Array: now click where the first copy goes".into());
+            }
+            Tool::Array { clip, center } => {
+                let (clip, center) = (clip.clone(), *center);
+                let b = &self.bpaste;
+                let mut p = json!({"clipboard": clip, "at": [at.x, at.y], "count": b.count(), "increment": b.increment.trim().parse::<i64>().unwrap_or(1), "board": self.board_index()});
+                match center {
+                    Some(c) => {
+                        p["center"] = json!([c.x, c.y]);
+                        p["angle"] = json!(b.step_angle());
+                        p["rotate"] = json!(b.rotate);
+                    }
+                    None => p["step"] = json!([b.dx, b.dy]),
+                }
+                self.engine("edit.paste_array", p);
+                self.tool = Tool::Select;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The reference cross, or the array's copies following the cursor.
+    pub(super) fn bpaste_draw(&self, p: &egui::Painter, xf: &view::Xf, at: Point) -> bool {
+        let navy = Color32::from_rgb(120, 170, 255);
+        let mark = |q: Point, r: f32| {
+            let c = xf.p(q);
+            p.line_segment([c - egui::vec2(r, 0.0), c + egui::vec2(r, 0.0)], Stroke::new(1.5, navy));
+            p.line_segment([c - egui::vec2(0.0, r), c + egui::vec2(0.0, r)], Stroke::new(1.5, navy));
+        };
+        let font = egui::FontId::proportional(11.0);
+        match &self.tool {
+            Tool::Reference { cut } => {
+                mark(at, 10.0);
+                p.text(xf.p(at) + egui::vec2(10.0, 10.0), egui::Align2::LEFT_TOP, if *cut { "Cut: reference point" } else { "Copy: reference point" }, font, navy);
+            }
+            Tool::Array { center, .. } => {
+                if self.bpaste.circular && center.is_none() {
+                    mark(at, 10.0);
+                    p.text(xf.p(at) + egui::vec2(10.0, 10.0), egui::Align2::LEFT_TOP, "Array centre", font, navy);
+                    return true;
+                }
+                if let Some(c) = center {
+                    mark(*c, 6.0);
+                    p.circle_stroke(xf.p(*c), xf.p(*c).distance(xf.p(at)), Stroke::new(1.0, navy.gamma_multiply(0.5)));
+                }
+                for (k, q) in self.bpaste.spots(at, *center).into_iter().enumerate() {
+                    mark(q, if k == 0 { 10.0 } else { 6.0 });
+                }
+                p.text(xf.p(at) + egui::vec2(10.0, 10.0), egui::Align2::LEFT_TOP, format!("Paste Array x{}", self.bpaste.count()), font, navy);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Screenshot hooks: `paste:circular`, `paste:linear`, `paste:count=N`, `paste:ok` (the open dialog's button).
+    pub(super) fn bpaste_dev(&mut self, c: &str) -> bool {
+        let Some(c) = c.strip_prefix("paste:") else { return false };
+        match c {
+            "circular" | "linear" => self.bpaste.circular = c == "circular",
+            "ok" => {
+                if let Some(w) = self.bpaste.win {
+                    self.bpaste_go(w);
+                }
+            }
+            c => {
+                if let Some(n) = c.strip_prefix("count=") {
+                    self.bpaste.count = n.into();
+                }
+            }
+        }
+        true
+    }
+
+    /// The Paste Special and Paste Array dialogs.
+    pub(super) fn bpaste_window(&mut self, ctx: &egui::Context) {
+        let Some(win) = self.bpaste.win else { return };
+        if self.board_clip().is_none() {
+            self.bpaste.win = None;
+            return;
+        }
+        let layer = self.layers.get(self.active_layer).map(|l| (l.name, l.id));
+        let (mut open, mut go) = (true, None);
+        let b = &mut self.bpaste;
+        let title = if win == Win::Special { "Paste Special" } else { "Paste Array" };
+        egui::Window::new(title).id(egui::Id::unique("board_paste")).open(&mut open).collapsible(false).resizable(false).fade_in(false).show(ctx, |ui| match win {
+            Win::Special => {
+                ui.checkbox(&mut b.on_layer, format!("Paste on the current layer ({})", layer.map_or("none", |l| l.0)));
+                ui.checkbox(&mut b.keep_nets, "Keep net names");
+                ui.checkbox(&mut b.keep_designators, "Duplicate designators (keep R7 instead of R?)");
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("Paste").clicked() {
+                        go = Some(Win::Special);
+                    }
+                    if ui.button("Paste Array...").clicked() {
+                        b.win = Some(Win::Array);
+                    }
+                });
+            }
+            Win::Array => {
+                egui::Grid::new("paste_array").num_columns(2).show(ui, |ui| {
+                    ui.label("Copies");
+                    ui.add(egui::TextEdit::singleline(&mut b.count).desired_width(80.0));
+                    ui.end_row();
+                    ui.label("Text increment");
+                    ui.add(egui::TextEdit::singleline(&mut b.increment).desired_width(80.0));
+                    ui.end_row();
+                    ui.label("Type");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut b.circular, false, "Linear");
+                        ui.radio_value(&mut b.circular, true, "Circular");
+                    });
+                    ui.end_row();
+                    if b.circular {
+                        ui.label("Spacing (degrees)");
+                        let hint = format!("{:.4}", 360.0 / b.count().max(1) as f64);
+                        ui.add(egui::TextEdit::singleline(&mut b.angle).hint_text(hint).desired_width(80.0));
+                        ui.end_row();
+                        ui.label("Rotate copies");
+                        ui.checkbox(&mut b.rotate, "");
+                    } else {
+                        ui.label("X spacing");
+                        ui.add(egui::TextEdit::singleline(&mut b.dx).desired_width(80.0));
+                        ui.end_row();
+                        ui.label("Y spacing");
+                        ui.add(egui::TextEdit::singleline(&mut b.dy).desired_width(80.0));
+                    }
+                    ui.end_row();
+                });
+                let n = b.count();
+                if !(1..=500).contains(&n) {
+                    ui.colored_label(Color32::LIGHT_RED, "Copies must be 1 to 500");
+                }
+                ui.separator();
+                if ui.add_enabled((1..=500).contains(&n), egui::Button::new("OK")).clicked() {
+                    go = Some(Win::Array);
+                }
+            }
+        });
+        if !open {
+            self.bpaste.win = None;
+        }
+        if let Some(w) = go {
+            self.bpaste_go(w);
+        }
+    }
+
+    /// The dialog's Paste or OK: start the paste tool with these settings.
+    fn bpaste_go(&mut self, win: Win) {
+        let Some(clip) = self.board_clip() else { return };
+        self.bpaste.win = None;
+        match win {
+            Win::Special => {
+                let b = &self.bpaste;
+                let mut opts = json!({"keep_nets": b.keep_nets, "keep_designators": b.keep_designators});
+                if let (true, Some(l)) = (b.on_layer, self.layers.get(self.active_layer)) {
+                    opts["layer"] = super::areas::layer_arg(l.id);
+                }
+                self.bpaste.special = Some(opts);
+                self.tool = Tool::Paste { clip };
+            }
+            Win::Array => {
+                self.messages.push(if self.bpaste.circular { "Paste Array: click the centre of the circle" } else { "Paste Array: click where the first copy goes" }.into());
+                self.tool = Tool::Array { clip, center: None };
+            }
+        }
+    }
+}
