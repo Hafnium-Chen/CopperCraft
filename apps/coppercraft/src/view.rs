@@ -822,8 +822,6 @@ pub fn board_extent(b: &pcb::Board) -> cf_model::geom::Rect {
     r
 }
 
-type Prim = (pcb::Layer, pcb::Kind, Option<pcb::NetId>);
-type Entry = rstar::primitives::GeomWithData<rstar::primitives::Rectangle<[i64; 2]>, usize>;
 /// The corners of a board text's box: each character advances one text height.
 fn text_corners(t: &pcb::Text) -> [Point; 4] {
     let len = t.height as f64 * t.text.chars().count() as f64 * if t.mirror { -1.0 } else { 1.0 };
@@ -833,6 +831,8 @@ fn text_corners(t: &pcb::Text) -> [Point; 4] {
     [t.at, t.at + along, t.at + up, t.at + along + up]
 }
 
+type Prim = (pcb::Layer, pcb::Kind, Option<pcb::NetId>);
+type Entry = rstar::primitives::GeomWithData<rstar::primitives::Rectangle<[i64; 2]>, usize>;
 
 /// Board-space geometry tessellated once: a polygon's points with its triangles (pours, regions,
 /// the board shape), or with no triangles a polyline (an arc).
@@ -1006,11 +1006,11 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
         pcb::Layer::TopOverlay => 22,
         _ => 23,
     });
-    for l in order {
-        if !visible(l) {
     let bottom = |l: pcb::Layer| matches!(l, pcb::Layer::BottomOverlay | pcb::Layer::BottomPaste | pcb::Layer::BottomSolder);
     let last_copper = layers.iter().filter_map(|l| if let pcb::Layer::Copper(n) = l.layer { Some(n) } else { None }).max();
     let from_below = bottom(active) || matches!(active, pcb::Layer::Copper(n) if n > 0 && Some(n) == last_copper);
+    for l in order {
+        if !visible(l) {
             continue;
         }
         // Bottom overlay, paste and mask read dimmed through the board while working from the
