@@ -52,7 +52,7 @@ impl Step {
 
     fn point(&self, id: usize) -> [f64; 3] {
         let rhs = &self.ents[&id];
-        assert!(rhs.starts_with("CARTESIAN_POINT("), "{rhs}");
+        assert!(rhs.starts_with("CARTESIAN_POINT(") || rhs.starts_with("DIRECTION("), "{rhs}");
         let at = rhs.find(",(").unwrap() + 2;
         let v: Vec<f64> = rhs[at..rhs.len() - 2].split(',').map(|n| n.parse().unwrap()).collect();
         [v[0], v[1], v[2]]
@@ -91,6 +91,43 @@ impl Step {
                     out.entry(name.clone()).or_default().push(corners);
                 }
             }
+        }
+        out
+    }
+
+    /// Every vertex of a solid.
+    fn solid_vertices(&self, solid: usize) -> Vec<[f64; 3]> {
+        let mut out = vec![];
+        for f in self.ids(self.ids(solid)[0]) {
+            let parts = self.ids(f);
+            for bound in &parts[..parts.len() - 1] {
+                for oe in self.ids(self.ids(*bound)[0]) {
+                    for v in self.ids(self.ids(oe)[0]).into_iter().take(2) {
+                        out.push(self.vertex(v));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The parts written once and placed: each occurrence's vertices, by name, moved by its placement.
+    fn mapped(&self) -> BTreeMap<String, Vec<[f64; 3]>> {
+        let mut out = BTreeMap::new();
+        for rhs_id in self.ents.iter().filter(|(_, r)| r.starts_with("MAPPED_ITEM(")).map(|(i, _)| *i) {
+            let name = self.ents[&rhs_id].split('\'').nth(1).unwrap().to_string();
+            let (map, at) = (self.ids(rhs_id)[0], self.ids(rhs_id)[1]);
+            let src = self.ids(map)[1];
+            let place = self.ids(at);
+            let (o, z, x) = (self.point(place[0]), self.point(place[1]), self.point(place[2]));
+            let y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+            let mut pts = vec![];
+            for solid in self.ids(src).into_iter().filter(|i| self.ents[i].starts_with("MANIFOLD_SOLID_BREP(")) {
+                for p in self.solid_vertices(solid) {
+                    pts.push([0, 1, 2].map(|k| o[k] + x[k] * p[0] + y[k] * p[1] + z[k] * p[2]));
+                }
+            }
+            out.insert(name, pts);
         }
         out
     }
@@ -151,14 +188,18 @@ fn check(script: &str) {
     let count = |tag: &str| s.ents.values().filter(|r| r.starts_with(tag)).count();
     let solids = s.solids();
     assert_eq!(count("PRODUCT("), 1);
-    let rep = s.ents.iter().find(|(_, r)| r.starts_with("ADVANCED_BREP_SHAPE_REPRESENTATION(")).map(|(i, _)| *i).unwrap();
-    assert_eq!(s.ids(rep).iter().filter(|i| s.ents[i].starts_with("MANIFOLD_SOLID_BREP(")).count(), count("MANIFOLD_SOLID_BREP("));
+    let sdr = s.ents.iter().find(|(_, r)| r.starts_with("SHAPE_DEFINITION_REPRESENTATION(")).map(|(i, _)| *i).unwrap();
+    let rep = s.ids(sdr)[1];
+    assert!(s.ents[&rep].starts_with("ADVANCED_BREP_SHAPE_REPRESENTATION("));
+    let top = s.ids(rep).iter().filter(|i| s.ents[i].starts_with("MANIFOLD_SOLID_BREP(")).count();
+    let mapped = s.mapped();
+    assert!(top <= count("MANIFOLD_SOLID_BREP("));
     assert_eq!(count("STYLED_ITEM("), count("MANIFOLD_SOLID_BREP("), "every solid is coloured");
 
     // The laminate, and a body for every component.
     assert_eq!(solids.keys().filter(|n| *n == "Board").count(), 1, "{:?}", solids.keys().collect::<Vec<_>>());
     for c in &board.components {
-        assert!(solids.contains_key(&c.designator), "no body for {} in {:?}", c.designator, solids.keys().collect::<Vec<_>>());
+        assert!(solids.contains_key(&c.designator) || mapped.contains_key(&c.designator), "no body for {} in {:?}", c.designator, solids.keys().collect::<Vec<_>>());
     }
     assert!(!board.components.is_empty());
 
@@ -200,8 +241,11 @@ fn check(script: &str) {
 
     // Parts stand on the board: their solids reach above the top face.
     for c in board.components.iter().filter(|c| !c.bottom()) {
-        let (_, hi) = s.bbox(&solids[&c.designator]);
-        assert!(hi[2] > t, "{} is not above the board", c.designator);
+        let hi = match solids.get(&c.designator) {
+            Some(f) => s.bbox(f).1[2],
+            None => mapped[&c.designator].iter().map(|p| p[2]).fold(f64::MIN, f64::max),
+        };
+        assert!(hi > t, "{} is not above the board", c.designator);
     }
 }
 

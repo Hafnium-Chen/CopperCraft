@@ -60,9 +60,9 @@ mod tests {
         let x = std::fs::read_to_string(&path).unwrap();
         assert!(x.starts_with("ISO-10303-21;") && x.contains("MANIFOLD_SOLID_BREP('Board'"));
         for c in &s.project.boards[0].components {
-            assert!(x.contains(&format!("MANIFOLD_SOLID_BREP('{}'", c.designator)), "{}", c.designator);
+            assert!(x.contains(&format!("MANIFOLD_SOLID_BREP('{}'", c.designator)) || x.contains(&format!("MAPPED_ITEM('{}'", c.designator)), "{}", c.designator);
         }
-        assert!(r["solids"].as_u64().unwrap() > s.project.boards[0].components.len() as u64);
+        assert!(r["solids"].as_u64().unwrap() > 1);
         assert!(s.run("export.step", json!({"board": 3})).unwrap_err().to_string().contains("no board 3"));
         let _ = std::fs::remove_dir_all(&dir);
     }

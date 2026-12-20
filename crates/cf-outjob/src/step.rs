@@ -24,6 +24,8 @@ fn text(s: &str) -> String {
 struct Data {
     out: String,
     n: usize,
+    /// Entities written once and shared: points and directions.
+    shared: HashMap<String, usize>,
 }
 
 impl Data {
@@ -31,6 +33,15 @@ impl Data {
         self.n += 1;
         let _ = writeln!(self.out, "#{}={entity};", self.n);
         self.n
+    }
+    /// Like `add`, but an identical entity written before is reused.
+    fn uniq(&mut self, entity: &str) -> usize {
+        if let Some(id) = self.shared.get(entity) {
+            return *id;
+        }
+        let id = self.add(entity);
+        self.shared.insert(entity.to_string(), id);
+        id
     }
 }
 
@@ -200,15 +211,15 @@ fn solid_brep_of(d: &mut Data, name: &str, m: &cad_mesh::Mesh) -> Option<usize> 
                         Some(id) => *id,
                         None => {
                             let mut vp = |d: &mut Data, i: usize| *vertex.entry(i).or_insert_with(|| {
-                                let p = d.add(&format!("CARTESIAN_POINT('',({},{},{}))", num(coords[i][0]), num(coords[i][1]), num(coords[i][2])));
+                                let p = d.uniq(&format!("CARTESIAN_POINT('',({},{},{}))", num(coords[i][0]), num(coords[i][1]), num(coords[i][2])));
                                 d.add(&format!("VERTEX_POINT('',#{p})"))
                             });
                             let (va, vb) = (vp(d, key.0), vp(d, key.1));
                             let (p0, p1) = (coords[key.0], coords[key.1]);
                             let dir = sub(p1, p0);
-                            let origin = d.add(&format!("CARTESIAN_POINT('',({},{},{}))", num(p0[0]), num(p0[1]), num(p0[2])));
+                            let origin = d.uniq(&format!("CARTESIAN_POINT('',({},{},{}))", num(p0[0]), num(p0[1]), num(p0[2])));
                             let u = unit(dir);
-                            let dd = d.add(&format!("DIRECTION('',({},{},{}))", fine(u[0]), fine(u[1]), fine(u[2])));
+                            let dd = d.uniq(&format!("DIRECTION('',({},{},{}))", fine(u[0]), fine(u[1]), fine(u[2])));
                             let vec = d.add(&format!("VECTOR('',#{dd},{})", fine(len(dir))));
                             let line = d.add(&format!("LINE('',#{origin},#{vec})"));
                             let id = d.add(&format!("EDGE_CURVE('',#{va},#{vb},#{line},.T.)"));
@@ -224,9 +235,9 @@ fn solid_brep_of(d: &mut Data, name: &str, m: &cad_mesh::Mesh) -> Option<usize> 
             }
             let (a0, b0) = g[0][0];
             let ru = unit(sub(coords[b0], coords[a0]));
-            let o = d.add(&format!("CARTESIAN_POINT('',({},{},{}))", num(coords[a0][0]), num(coords[a0][1]), num(coords[a0][2])));
-            let nd = d.add(&format!("DIRECTION('',({},{},{}))", fine(nu[0]), fine(nu[1]), fine(nu[2])));
-            let rd = d.add(&format!("DIRECTION('',({},{},{}))", fine(ru[0]), fine(ru[1]), fine(ru[2])));
+            let o = d.uniq(&format!("CARTESIAN_POINT('',({},{},{}))", num(coords[a0][0]), num(coords[a0][1]), num(coords[a0][2])));
+            let nd = d.uniq(&format!("DIRECTION('',({},{},{}))", fine(nu[0]), fine(nu[1]), fine(nu[2])));
+            let rd = d.uniq(&format!("DIRECTION('',({},{},{}))", fine(ru[0]), fine(ru[1]), fine(ru[2])));
             let ax = d.add(&format!("AXIS2_PLACEMENT_3D('',#{o},#{nd},#{rd})"));
             let plane = d.add(&format!("PLANE('',#{ax})"));
             faces.push(d.add(&format!("ADVANCED_FACE('',({}),#{plane},.T.)", refs(&bounds))));
@@ -305,6 +316,42 @@ fn region_loops(tris: &[[usize; 3]], owner: &HashMap<(usize, usize), Vec<usize>>
     Some(out)
 }
 
+/// The rigid motion (a proper rotation and a shift) that carries the points `a` onto the points `b`
+/// one for one, as a placement: origin, Z axis and X axis. None when the points are not a rotated
+/// and moved copy (a mirror image is not), or too flat to tell.
+fn rigid(a: &[V], b: &[V]) -> Option<[V; 3]> {
+    if a.len() != b.len() || a.len() < 4 {
+        return None;
+    }
+    let far = |score: &dyn Fn(V) -> f64| (0..a.len()).max_by(|&i, &j| score(a[i]).abs().total_cmp(&score(a[j]).abs())).unwrap_or(0);
+    let i1 = far(&|p| len(sub(p, a[0])));
+    let u = sub(a[i1], a[0]);
+    let i2 = far(&|p| len(cross(u, sub(p, a[0]))));
+    let v = sub(a[i2], a[0]);
+    let n = cross(u, v);
+    let i3 = far(&|p| { let w = sub(p, a[0]); n[0] * w[0] + n[1] * w[1] + n[2] * w[2] });
+    let w = sub(a[i3], a[0]);
+    let det = n[0] * w[0] + n[1] * w[1] + n[2] * w[2];
+    if det.abs() < 1e-6 {
+        return None;
+    }
+    let dot = |p: V, q: V| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    let (r0, r1, r2) = (cross(v, w), cross(w, u), cross(u, v));
+    let (bu, bv, bw) = (sub(b[i1], b[0]), sub(b[i2], b[0]), sub(b[i3], b[0]));
+    let dir = |x: V| {
+        let (c0, c1, c2) = (dot(r0, x) / det, dot(r1, x) / det, dot(r2, x) / det);
+        [c0 * bu[0] + c1 * bv[0] + c2 * bw[0], c0 * bu[1] + c1 * bv[1] + c2 * bw[1], c0 * bu[2] + c1 * bv[2] + c2 * bw[2]]
+    };
+    let (ex, ey, ez) = (dir([1.0, 0.0, 0.0]), dir([0.0, 1.0, 0.0]), dir([0.0, 0.0, 1.0]));
+    let tol = 1e-5;
+    if [ex, ey, ez].iter().any(|e| (len(*e) - 1.0).abs() > tol) || dot(ex, ey).abs() > tol || dot(ex, ez).abs() > tol || dot(ey, ez).abs() > tol || dot(cross(ex, ey), ez) < 0.0 {
+        return None;
+    }
+    let shift = sub(b[0], dir(a[0]));
+    let moved = |p: V| { let d = dir(p); [d[0] + shift[0], d[1] + shift[1], d[2] + shift[2]] };
+    a.iter().zip(b).all(|(p, q)| len(sub(moved(*p), *q)) < 1e-4).then_some([shift, unit(ez), unit(ex)])
+}
+
 /// Write the assembled board `bi` as a STEP file. `variant` decides which parts are fitted.
 pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, warnings: &mut Vec<String>) -> Result<String, String> {
     write_with(project, bi, variant, when, warnings, &cf_models::StepModels::new(project))
@@ -326,8 +373,31 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
     }
     let b3 = cf_3d::build(&board, models);
 
-    let mut d = Data { out: String::new(), n: 0 };
-    let mut solids: Vec<(usize, (u8, u8, u8))> = vec![];
+    let mut d = Data { out: String::new(), n: 0, shared: HashMap::new() };
+    // Parts that are rotated and moved copies of each other (the same footprint or model, as the
+    // resistors of one size are) are written once and placed: a mapped item for each occurrence.
+    let mut points: Vec<Vec<V>> = vec![vec![]; b3.bodies.len()];
+    let mut shape: Vec<Vec<usize>> = vec![vec![]; b3.bodies.len()];
+    for p in &b3.pieces {
+        if let What::Body(i) = p.what {
+            points[i].extend(p.mesh.positions.iter().map(|q| [q.x, q.y, q.z]));
+            shape[i].push(p.mesh.positions.len());
+        }
+    }
+    let mut firsts: Vec<usize> = vec![];
+    let mut placed: HashMap<usize, (usize, [V; 3])> = HashMap::new();
+    for i in 0..b3.bodies.len() {
+        let kind = board.components.get(i).map(|c| c.footprint.name.as_str());
+        let twin = firsts.iter().find_map(|&r| (kind.is_some() && board.components.get(r).map(|c| c.footprint.name.as_str()) == kind && shape[r] == shape[i]).then(|| rigid(&points[r], &points[i]).map(|pl| (r, pl))).flatten());
+        match twin {
+            Some(t) => {
+                placed.insert(i, t);
+            }
+            None => firsts.push(i),
+        }
+    }
+    let mut solids: Vec<(usize, (u8, u8, u8), bool)> = vec![];
+    let mut source: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut board_body = false;
     let mut generated = 0;
     for p in &b3.pieces {
@@ -338,9 +408,20 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
             What::Board(_) => continue,
             What::Body(i) => b3.bodies[i].designator.clone(),
         };
+        if let What::Body(i) = p.what
+            && placed.contains_key(&i)
+        {
+            continue;
+        }
+        let instanced = matches!(p.what, What::Body(i) if placed.values().any(|t| t.0 == i));
         for id in solid_breps(&mut d, &name, &p.mesh) {
             board_body |= matches!(p.what, What::Board(_));
-            solids.push((id, (p.color.0, p.color.1, p.color.2)));
+            solids.push((id, (p.color.0, p.color.1, p.color.2), !instanced));
+            if let What::Body(i) = p.what
+                && instanced
+            {
+                source.entry(i).or_default().push(id);
+            }
         }
     }
     for i in &b3.bodies {
@@ -358,7 +439,7 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
     // Colours: one style chain per distinct colour, a STYLED_ITEM per solid.
     let mut style_of: HashMap<(u8, u8, u8), usize> = HashMap::new();
     let mut styled = vec![];
-    for (brep, rgb) in &solids {
+    for (brep, rgb, _) in &solids {
         let psa = match style_of.get(rgb) {
             Some(s) => *s,
             None => {
@@ -392,12 +473,32 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
     let sol = d.add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())");
     let unc = d.add(&format!("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-05),#{len},'distance_accuracy_value','')"));
     let ctx = d.add(&format!("(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{unc}))GLOBAL_UNIT_ASSIGNED_CONTEXT((#{len},#{ang},#{sol}))REPRESENTATION_CONTEXT('','3D'))"));
-    let origin = d.add("CARTESIAN_POINT('',(0.,0.,0.))");
-    let z = d.add("DIRECTION('',(0.,0.,1.))");
-    let x = d.add("DIRECTION('',(1.,0.,0.))");
+    let origin = d.uniq("CARTESIAN_POINT('',(0.,0.,0.))");
+    let z = d.uniq("DIRECTION('',(0.,0.,1.))");
+    let x = d.uniq("DIRECTION('',(1.,0.,0.))");
     let axis = d.add(&format!("AXIS2_PLACEMENT_3D('',#{origin},#{z},#{x})"));
     let mut items = vec![axis];
-    items.extend(solids.iter().map(|s| s.0));
+    items.extend(solids.iter().filter(|s| s.2).map(|s| s.0));
+    let mut refs_first: Vec<&usize> = source.keys().collect();
+    refs_first.sort();
+    for r in refs_first {
+        let mut members = vec![(*r, axis)];
+        let mut users: Vec<_> = placed.iter().filter(|(_, t)| t.0 == *r).collect();
+        users.sort_by_key(|(i, _)| **i);
+        for (i, (_, pl)) in users {
+            let o = d.uniq(&format!("CARTESIAN_POINT('',({},{},{}))", num(pl[0][0]), num(pl[0][1]), num(pl[0][2])));
+            let zd = d.uniq(&format!("DIRECTION('',({},{},{}))", fine(pl[1][0]), fine(pl[1][1]), fine(pl[1][2])));
+            let xd = d.uniq(&format!("DIRECTION('',({},{},{}))", fine(pl[2][0]), fine(pl[2][1]), fine(pl[2][2])));
+            members.push((*i, d.add(&format!("AXIS2_PLACEMENT_3D('',#{o},#{zd},#{xd})"))));
+        }
+        let mut inside = vec![axis];
+        inside.extend(source[r].iter().copied());
+        let src = d.add(&format!("ADVANCED_BREP_SHAPE_REPRESENTATION('',({}),#{ctx})", refs(&inside)));
+        let map = d.add(&format!("REPRESENTATION_MAP(#{axis},#{src})"));
+        for (i, at) in members {
+            items.push(d.add(&format!("MAPPED_ITEM('{}',#{map},#{at})", text(&b3.bodies[i].designator))));
+        }
+    }
     let rep = d.add(&format!("ADVANCED_BREP_SHAPE_REPRESENTATION('',({}),#{ctx})", refs(&items)));
     d.add(&format!("SHAPE_DEFINITION_REPRESENTATION(#{pds},#{rep})"));
     d.add(&format!("MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',({}),#{ctx})", refs(&styled)));
