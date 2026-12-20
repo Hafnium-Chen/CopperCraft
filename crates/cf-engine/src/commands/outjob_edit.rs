@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&OUTJOB_ADD, &OUTJOB_DELETE, &OUTJOB_RENAME, &OUTJOB_MOVE, &OUTJOB_ENABLE, &OUTJOB_SET, &OUTJOB_UNDO, &OUTJOB_REDO]
+    vec![&OUTJOB_ADD, &OUTJOB_DELETE, &OUTJOB_RENAME, &OUTJOB_MOVE, &OUTJOB_ENABLE, &OUTJOB_SET, &OUTJOB_LINK, &OUTJOB_SOURCE, &CONTAINER_ADD, &CONTAINER_SET, &CONTAINER_DELETE, &OUTJOB_UNDO, &OUTJOB_REDO]
 }
 
 /// One edit of a job file: (file, text before, text after, what it was).
@@ -81,7 +81,7 @@ struct One {
     output: String,
 }
 
-cmd!(OUTJOB_ADD, "outjob.output.add", "Add Output", "Add an output to an Output Job file, as Add New ... Output in Altium's OutJob editor. `kind` is one of gerber, nc_drill, gerber_job, fab_notes, fab_drawing_pdf, ipc2581, pick_and_place, assembly_pdf, schematic_pdf, bom, netlist, drc_report, erc_report, design_check; it starts with default settings (change them with outjob.output.set). It goes at the end of `container`, else of the container that already holds outputs of its group (Fabrication, Assembly, Documentation, Report, Validation), else of a new container named after the group. `name` defaults to the kind's usual name, numbered if taken. `job` is the .ccoutjob (relative to the project folder). outjob.undo takes it back out.", edits: false,
+cmd!(OUTJOB_ADD, "outjob.output.add", "Add Output", "Add an output to an Output Job file, as Add New ... Output in Altium's OutJob editor. `kind` is one of gerber, nc_drill, gerber_job, fab_notes, fab_drawing_pdf, ipc2581, pick_and_place, assembly_pdf, schematic_pdf, step, bom, netlist, drc_report, erc_report, design_check; it starts with default settings (change them with outjob.output.set). It goes at the end of `container`, else of the container that already holds outputs of its group (Fabrication, Assembly, Documentation, Report, Validation, Export), else of a new container named after the group. `name` defaults to the kind's usual name, numbered if taken. `job` is the .ccoutjob (relative to the project folder). outjob.undo takes it back out.", edits: false,
     example: json!({"job": "JLCPCB.ccoutjob", "kind": "drc_report"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -219,6 +219,147 @@ cmd!(OUTJOB_SET, "outjob.output.set", "Set Output Settings", "Change an output's
         write(&path, &job, &format!("Change {full}"))?;
         let message = format!("Changed {} of {}", a.settings.keys().map(|k| k.replace('_', " ")).collect::<Vec<_>>().join(", "), job.containers[ci].outputs[oi].name);
         Ok(json!({"job": path, "output": full, "settings": back["settings"], "message": message}))
+    });
+
+/// Find container `want` (its name, any case) in `job`.
+fn find_container(path: &Path, job: &OutJob, want: &str) -> Result<usize, Error> {
+    job.containers.iter().position(|c| c.name.eq_ignore_ascii_case(want.trim())).ok_or_else(|| {
+        Error::Refused(format!("{} has no container {want}: use one of {}", path.display(), job.containers.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")))
+    })
+}
+
+cmd!(OUTJOB_LINK, "outjob.output.link", "Write Output To", "Make an output of an Output Job write into another container, as relinking it in Altium's OutJob editor: it moves to the end of `container`'s list and from then on is written into that container's folder or zip. `output` is \"Container/Output\" or an output name only one container has; `job` is the .ccoutjob (relative to the project folder).", edits: false,
+    example: json!({"job": "JLCPCB.ccoutjob", "output": "Assembly/Assembly Drawing", "container": "Documentation"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { job: PathBuf, output: String, container: String }
+        let a: A = params("outjob.output.link", v)?;
+        let (path, mut job, ci, oi) = open(s, &a.job, &a.output)?;
+        let to = find_container(&path, &job, &a.container)?;
+        let name = job.containers[ci].outputs[oi].name.clone();
+        if to == ci {
+            return Ok(json!({"job": path, "output": full_name(&job, ci, oi), "message": format!("{name} already writes to {}", job.containers[ci].name)}));
+        }
+        if job.containers[to].outputs.iter().any(|o| o.name.eq_ignore_ascii_case(&name)) {
+            return Err(Error::Refused(format!("{} already has an output {name}: rename one of them first (outjob.output.rename)", job.containers[to].name)));
+        }
+        let was = full_name(&job, ci, oi);
+        let o = job.containers[ci].outputs.remove(oi);
+        job.containers[to].outputs.push(o);
+        let full = full_name(&job, to, job.containers[to].outputs.len() - 1);
+        write(&path, &job, &format!("Link {was} to {}", job.containers[to].name))?;
+        Ok(json!({"job": path, "was": was, "output": full, "message": format!("{name} now writes to {}", job.containers[to].name)}))
+    });
+
+cmd!(OUTJOB_SOURCE, "outjob.output.source", "Set Data Source", "Choose the board an output of an Output Job is made from, as the Data Source column of Altium's OutJob editor: `source` is a board name, or null for the board the job runs for. Outputs made from the whole project (schematic prints, netlist) and the check reports have no board to choose. `output` is \"Container/Output\" or an output name only one container has; `job` is the .ccoutjob (relative to the project folder).", edits: false,
+    example: json!({"job": "JLCPCB.ccoutjob", "output": "Fabrication/Gerber", "source": null}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { job: PathBuf, output: String, source: Option<String> }
+        let a: A = params("outjob.output.source", v)?;
+        let (path, mut job, ci, oi) = open(s, &a.job, &a.output)?;
+        let o = &mut job.containers[ci].outputs[oi];
+        if !o.kind.from_board() {
+            return Err(Error::Refused(format!("{} is made from the whole project, so it has no board to choose", o.name)));
+        }
+        let source = a.source.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+        if let Some(n) = &source {
+            if !s.project.boards.iter().any(|b| b.name == *n) {
+                return Err(Error::Refused(format!("the project has no board {n}: use one of {}", s.project.boards.iter().map(|b| b.name.as_str()).collect::<Vec<_>>().join(", "))));
+            }
+        }
+        o.source = source.clone();
+        let name = o.name.clone();
+        let full = full_name(&job, ci, oi);
+        write(&path, &job, &format!("Data source of {full}"))?;
+        let message = match &source {
+            Some(n) => format!("{name} is made from board {n}"),
+            None => format!("{name} is made from the board the job runs for"),
+        };
+        Ok(json!({"job": path, "output": full, "source": source, "message": message}))
+    });
+
+cmd!(CONTAINER_ADD, "outjob.container.add", "Add Output Container", "Add an output container to an Output Job, as Add New Output Container in Altium's OutJob editor. `kind` is \"folder\" (Folder Structure: each output's files in a folder) or \"zip\" (one zip file). `name` defaults to the kind's name, numbered if taken; the folder is `<name>/{project}-{date}` under Project Outputs (change it with outjob.container.set). Link outputs to it with outjob.output.link. `job` is the .ccoutjob (relative to the project folder).", edits: false,
+    example: json!({"job": "JLCPCB.ccoutjob", "kind": "zip", "name": "Release"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { job: PathBuf, kind: String, name: Option<String> }
+        let a: A = params("outjob.container.add", v)?;
+        let path = job_path(s, &a.job);
+        let mut job = read(&path)?;
+        let (zip, base) = match a.kind.trim().to_ascii_lowercase().as_str() {
+            "folder" | "folder_structure" => (false, "Folder Structure"),
+            "zip" => (true, "Zip"),
+            "pdf" => return Err(Error::Refused("PDF containers (every print in one PDF) cannot be made yet: use folder or zip".into())),
+            k => return Err(Error::Refused(format!("no container kind {k}: use folder or zip"))),
+        };
+        let base = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(base).to_string();
+        if base.contains('/') {
+            return Err(Error::Refused(format!("a container name cannot hold `/` ({base}): it separates the container from the output")));
+        }
+        let taken = |n: &str| job.containers.iter().any(|c| c.name.eq_ignore_ascii_case(n));
+        let name = (1..).map(|i| if i == 1 { base.clone() } else { format!("{base} {i}") }).find(|n| !taken(n)).unwrap_or(base);
+        job.containers.push(cf_outjob::Container { name: name.clone(), folder: format!("{name}/{{project}}-{{date}}"), zip, outputs: vec![], extra: Default::default() });
+        write(&path, &job, &format!("Add container {name}"))?;
+        Ok(json!({"job": path, "container": name, "zip": zip, "message": format!("Added container {name}")}))
+    });
+
+cmd!(CONTAINER_SET, "outjob.container.set", "Output Container Properties", "Change an output container of an Output Job: `name` renames it, `folder` is where it writes under Project Outputs ({project}, {date}, {variant} and {board} expand), `zip` true writes one zip file instead of a folder. Only the values you give change. `job` is the .ccoutjob (relative to the project folder).", edits: false,
+    example: json!({"job": "JLCPCB.ccoutjob", "container": "Assembly", "zip": true}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { job: PathBuf, container: String, name: Option<String>, folder: Option<String>, zip: Option<bool> }
+        let a: A = params("outjob.container.set", v)?;
+        let path = job_path(s, &a.job);
+        let mut job = read(&path)?;
+        let ci = find_container(&path, &job, &a.container)?;
+        let was = job.containers[ci].name.clone();
+        let mut said = vec![];
+        if let Some(n) = a.name.as_deref().map(str::trim) {
+            if n.is_empty() || n.contains('/') {
+                return Err(Error::Refused(format!("`{n}` is not a container name: give a name with no `/`")));
+            }
+            if job.containers.iter().enumerate().any(|(i, c)| i != ci && c.name.eq_ignore_ascii_case(n)) {
+                return Err(Error::Refused(format!("the job already has a container {n}: choose another name")));
+            }
+            job.containers[ci].name = n.into();
+            said.push(format!("renamed it {n}"));
+        }
+        if let Some(f) = a.folder.as_deref().map(str::trim) {
+            if f.is_empty() || Path::new(f).is_absolute() || f.split(['/', '\\']).any(|p| p == "..") {
+                return Err(Error::Refused(format!("`{f}` is not a folder inside Project Outputs: give a relative path such as Fab/{{project}}-{{date}}")));
+            }
+            job.containers[ci].folder = f.into();
+            said.push(format!("it writes to {f}"));
+        }
+        if let Some(z) = a.zip {
+            job.containers[ci].zip = z;
+            said.push(if z { "it writes one zip file" } else { "it writes a folder" }.into());
+        }
+        if said.is_empty() {
+            return Err(Error::Refused("give `name`, `folder` or `zip` to change".into()));
+        }
+        write(&path, &job, &format!("Change container {was}"))?;
+        let c = &job.containers[ci];
+        Ok(json!({"job": path, "container": c.name, "folder": c.folder, "zip": c.zip, "message": format!("{was}: {}", said.join(", "))}))
+    });
+
+cmd!(CONTAINER_DELETE, "outjob.container.delete", "Delete Output Container", "Remove an output container from an Output Job. A container that still has outputs is refused: link them to another container (outjob.output.link) or delete them first. `job` is the .ccoutjob (relative to the project folder); outjob.undo puts it back.", edits: false,
+    example: json!({"job": "JLCPCB.ccoutjob", "container": "Zip"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { job: PathBuf, container: String }
+        let a: A = params("outjob.container.delete", v)?;
+        let path = job_path(s, &a.job);
+        let mut job = read(&path)?;
+        let ci = find_container(&path, &job, &a.container)?;
+        let c = &job.containers[ci];
+        if !c.outputs.is_empty() {
+            return Err(Error::Refused(format!("{} still has {} outputs ({}): link them to another container (outjob.output.link) or delete them first", c.name, c.outputs.len(), c.outputs.iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join(", "))));
+        }
+        let name = job.containers.remove(ci).name;
+        write(&path, &job, &format!("Delete container {name}"))?;
+        Ok(json!({"job": path, "deleted": name, "message": format!("Deleted container {name}")}))
     });
 
 /// Step one edit of `job` back (`undo`) or forward again.
@@ -447,6 +588,40 @@ mod tests {
         assert_eq!(names(&dir), ["Order check", "Design Check"]);
         s.run("outjob.redo", json!({"job": "JLCPCB.ccoutjob"})).unwrap();
         assert_eq!(names(&dir), ["Order check"]);
+        while s.run("outjob.undo", json!({"job": "JLCPCB.ccoutjob"})).is_ok() {}
+        assert_eq!(std::fs::read_to_string(dir.join("JLCPCB.ccoutjob")).unwrap(), start);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn containers_are_added_linked_changed_and_deleted() {
+        let (dir, mut s) = project("links");
+        let start = std::fs::read_to_string(dir.join("JLCPCB.ccoutjob")).unwrap();
+        let r = s.run("outjob.container.add", json!({"job": "JLCPCB.ccoutjob", "kind": "zip"})).unwrap();
+        assert_eq!(r["container"], "Zip");
+        assert_eq!(r["message"], "Added container Zip");
+        let r = s.run("outjob.container.add", json!({"job": "JLCPCB.ccoutjob", "kind": "zip"})).unwrap();
+        assert_eq!(r["container"], "Zip 2");
+        let err = s.run("outjob.container.add", json!({"job": "JLCPCB.ccoutjob", "kind": "pdf"})).unwrap_err().to_string();
+        assert!(err.contains("cannot be made yet"), "{err}");
+        let j = job(&dir);
+        let (c, o) = (j.containers[0].name.clone(), j.containers[0].outputs[0].name.clone());
+        let r = s.run("outjob.output.link", json!({"job": "JLCPCB.ccoutjob", "output": format!("{c}/{o}"), "container": "zip"})).unwrap();
+        assert_eq!(r["message"], format!("{o} now writes to Zip"));
+        assert_eq!(job(&dir).containers.iter().find(|c| c.name == "Zip").unwrap().outputs[0].name, o);
+        let err = s.run("outjob.container.delete", json!({"job": "JLCPCB.ccoutjob", "container": "Zip"})).unwrap_err().to_string();
+        assert!(err.contains("still has 1 outputs") && err.contains("outjob.output.link"), "{err}");
+        let r = s.run("outjob.container.set", json!({"job": "JLCPCB.ccoutjob", "container": "Zip", "name": "Release", "zip": false})).unwrap();
+        assert_eq!(r["message"], "Zip: renamed it Release, it writes a folder");
+        let err = s.run("outjob.container.set", json!({"job": "JLCPCB.ccoutjob", "container": "Release", "folder": "../x"})).unwrap_err().to_string();
+        assert!(err.contains("not a folder inside Project Outputs"), "{err}");
+        s.run("outjob.container.delete", json!({"job": "JLCPCB.ccoutjob", "container": "Zip 2"})).unwrap();
+        // A board output can be pointed at a board; an unknown one lists the boards.
+        let gerber = job(&dir).containers.iter().flat_map(|c| c.outputs.iter().map(move |o| (format!("{}/{}", c.name, o.name), o.kind.from_board()))).find(|(_, b)| *b).unwrap().0;
+        let r = s.run("outjob.output.source", json!({"job": "JLCPCB.ccoutjob", "output": gerber, "source": "b"})).unwrap();
+        assert_eq!(r["source"], "b");
+        let err = s.run("outjob.output.source", json!({"job": "JLCPCB.ccoutjob", "output": gerber, "source": "zz"})).unwrap_err().to_string();
+        assert!(err.contains("no board zz") && err.contains('b'), "{err}");
         while s.run("outjob.undo", json!({"job": "JLCPCB.ccoutjob"})).is_ok() {}
         assert_eq!(std::fs::read_to_string(dir.join("JLCPCB.ccoutjob")).unwrap(), start);
         std::fs::remove_dir_all(&dir).ok();

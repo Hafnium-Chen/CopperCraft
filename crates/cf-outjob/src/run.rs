@@ -149,6 +149,9 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
     project.boards.get(board_index).ok_or(Error::NoBoard(board_index))?;
     // A panel's outputs cover every copy of its embedded boards.
     let flat = cf_model::panel::flatten_project(project, board_index).map_err(Error::Panel)?;
+    // Outputs made from another board (their data source) get that board, flattened once.
+    let mut others: std::collections::HashMap<usize, Project> = Default::default();
+    let whole = project;
     let project = &flat;
     let board = &project.boards[board_index];
     // A job that names no variant builds the project's active one.
@@ -167,7 +170,15 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
             // An output that names its own variant builds that one instead of the job's.
             let variant = o.variant.as_deref().or(variant);
             let ctx = Ctx { variant: variant.unwrap_or(""), date: ctx.date.clone(), ..ctx };
-            let files = generate(o, project, board_index, variant, &ctx, &mut warnings, made)?;
+            let bi = match o.source.as_deref().filter(|n| o.kind.from_board() && !n.is_empty()) {
+                Some(n) => whole.boards.iter().position(|b| b.name == n).ok_or_else(|| Error::NoSource(o.name.clone(), n.into()))?,
+                None => board_index,
+            };
+            if bi != board_index && !others.contains_key(&bi) {
+                others.insert(bi, cf_model::panel::flatten_project(whole, bi).map_err(Error::Panel)?);
+            }
+            let from = if bi == board_index { project } else { &others[&bi] };
+            let files = generate(o, from, bi, variant, &ctx, &mut warnings, made)?;
             generated.push((o, files, warnings));
         }
         let mut zip = None;

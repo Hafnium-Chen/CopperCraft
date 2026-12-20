@@ -63,6 +63,9 @@ pub enum Error {
     /// A panel's embedded boards could not be flattened; the message says what to fix.
     #[error("{0}")]
     Panel(String),
+    /// An output reads a board the project does not have.
+    #[error("output `{0}` is made from board `{1}`, which the project does not have: choose another data source")]
+    NoSource(String, String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -107,6 +110,9 @@ pub struct Output {
     /// The variant this output builds, over the job's; none means the job's variant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
+    /// The board this output is made from (its Data Source), by name; none means the board the job runs for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     #[serde(flatten)]
     pub kind: Kind,
     #[serde(flatten)]
@@ -338,13 +344,20 @@ impl Kind {
         !matches!(self, Kind::OdbPlusPlus | Kind::Unsupported { .. })
     }
 
+    /// Whether the output is made from one board, so it has a board to choose as its data source.
+    /// The check reports run on the board the job runs for; the others read the whole project.
+    pub fn from_board(&self) -> bool {
+        !matches!(self, Kind::SchematicPdf | Kind::Netlist(_) | Kind::DrcReport | Kind::ErcReport | Kind::DesignCheck | Kind::Unsupported { .. })
+    }
+
     /// What the output is for, as Altium's OutJob editor groups outputs: Fabrication, Assembly,
-    /// Documentation, Report or Validation.
+    /// Documentation, Report, Validation or Export.
     pub fn category(&self) -> &'static str {
         match self {
             Kind::Gerber(_) | Kind::NcDrill(_) | Kind::GerberJob(_) | Kind::FabNotes(_) | Kind::FabDrawingPdf | Kind::Ipc2581 | Kind::OdbPlusPlus => "Fabrication",
             Kind::PickAndPlace(_) | Kind::AssemblyPdf => "Assembly",
-            Kind::SchematicPdf | Kind::Step => "Documentation",
+            Kind::SchematicPdf => "Documentation",
+            Kind::Step => "Export",
             Kind::Bom(_) | Kind::Netlist(_) | Kind::Unsupported { .. } => "Report",
             Kind::DrcReport | Kind::ErcReport | Kind::DesignCheck => "Validation",
         }
@@ -376,7 +389,7 @@ impl Kind {
 
 impl Output {
     pub fn new(name: &str, kind: Kind) -> Output {
-        Output { enabled: true, name: name.into(), variant: None, kind, extra: Extra::new() }
+        Output { enabled: true, name: name.into(), variant: None, source: None, kind, extra: Extra::new() }
     }
 }
 

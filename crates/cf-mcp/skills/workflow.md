@@ -2,6 +2,8 @@
 
 CopperCraft builds a board in this order. Every step is a command (`find_commands` finds them, `call_command` or the
 per-command tool runs them, `run_script` runs many). A failed command changes nothing and says how to fix it.
+Results are JSON; most also carry a `message` sentence saying what happened ("Deleted 3 items", "Design rule check:
+no problems"), which is what the app's Messages panel shows. Read the other fields for ids and counts.
 A person following along in the desktop app gets the same steps, with menus and keys, from Help > Getting Started.
 
 ## Connect
@@ -301,7 +303,7 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     Change an output's settings with `outjob.output.set {"job": "JLCPCB.ccoutjob", "output": "Assembly/Pick and Place", "settings": {"units": "mil"}}`
     (only the values to change; a wrong name is refused with the names that output has).
     Add an output with `outjob.output.add {"job": "JLCPCB.ccoutjob", "kind": "design_check"}` (kinds: gerber, nc_drill, gerber_job, fab_notes,
-    fab_drawing_pdf, ipc2581, pick_and_place, assembly_pdf, schematic_pdf, bom, netlist, drc_report, erc_report, design_check; it joins the
+    fab_drawing_pdf, ipc2581, pick_and_place, assembly_pdf, schematic_pdf, step, bom, netlist, drc_report, erc_report, design_check; it joins the
     container of its group, or a new one named after the group). drc_report, erc_report and design_check write HTML check reports when the job runs.
     `outjob.output.delete`, `outjob.output.rename {"name": ...}` and `outjob.output.move {"by": -1}` edit the list; `outjob.undo {"job": ...}`
     and `outjob.redo` step through the edits of one job file.
@@ -311,6 +313,10 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     without one the BOM warns and the assembler matches by value and footprint; starter parts whose MPN maps to a
     confirmed JLCPCB number get the `LCSC` parameter when placed, and `design.check` lists the rest (check `lcsc`,
     non-blocking, on a board with JLCPCB rules; check `value`, also non-blocking, lists parts with no Value). Look numbers up at jlcpcb.com/parts by MPN. The JLCPCB job's CPL
+    Each output writes into one container (a folder, or one zip): `outjob.output.link {"job": ..., "output": "Assembly/Assembly Drawing", "container": "Docs"}`
+    moves it to another; `outjob.container.add {"job": ..., "kind": "zip", "name": "Docs"}`, `outjob.container.set {"container": ..., "name"|"folder"|"zip": ...}`
+    and `outjob.container.delete` (empty containers only) edit the containers. A board output can be made from another board of the
+    project with `outjob.output.source {"job": ..., "output": "Fabrication/Gerber", "source": "Panel"}` (null: the board the job runs for).
     has `"jlcpcb": true`: Mid X/Y are the middle of each part's pads, rotations carry per-package offsets for
     SOT-23, SOIC/TSSOP, QFN, QFP, USB-C, JST and the like (rules in `cf-outjob/src/jlc.rs`, sourced from the
     JLCKicadTools community table because JLCPCB publishes none) and bottom parts are written `offset - rotation + 180`. The generic PnP prints each part's rotation as stored, Altium's number.

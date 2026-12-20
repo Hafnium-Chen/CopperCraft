@@ -2,9 +2,11 @@
 //! Files), and opening one gives it a document tab whose body is the Output Job editor. The header
 //! names the job and its fab and has Generate All; under it a readiness strip says whether the board
 //! can be ordered (each check jumps to its problems). Outputs are listed by what they are for
-//! (Fabrication, Assembly, Documentation, Report, Validation) with their data source and an Enabled
-//! box; double-click one (or Configure) to change its settings. The output containers sit on the
-//! right as cards that say where their files go, and the last run's files are listed under them.
+//! (Fabrication, Assembly, Documentation, Report, Validation, Export) with a data source picker and
+//! an Enabled box; double-click one (or Configure) to change its settings. The output containers sit
+//! on the right as cards that say where their files go and how their last run went, and a wire runs
+//! from each output to the container it writes into: point at either end (or select it) to light
+//! up the pair, and drag an output's port onto another card to make it write there.
 
 use super::{DocKind, Shell, icons, panels::PART_DOC};
 use cf_outjob::{Container, Kind, OutJob};
@@ -74,13 +76,20 @@ struct State {
     config: Option<Config>,
     /// The output picked in the table ("Container/Output"), for Properties.
     selected: Option<(PathBuf, String)>,
-    /// The open Rename window: job, output ("Container/Output") and the name as typed.
-    rename: Option<(PathBuf, String, String)>,
+    /// The open Rename window: job, output ("Container/Output", or the container's name when the
+    /// flag is set) and the name as typed.
+    rename: Option<(PathBuf, String, String, bool)>,
+    /// The container picked on the right, by name.
+    focus: Option<(PathBuf, String)>,
+    /// The container whose card or outputs the pointer was over last frame.
+    hot: Option<usize>,
+    /// Each container's last run: job, container, when (seconds since the epoch) and whether it worked.
+    runs: Vec<(PathBuf, String, u64, bool)>,
     /// The board's Gerber layer names (`F_Cu`), for (edit count, board).
     layers: Option<((u64, usize), Vec<String>)>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { open: vec![], board: 0, log: vec![], done: None, ready: None, config: None, selected: None, rename: None, layers: None });
+static STATE: Mutex<State> = Mutex::new(State { open: vec![], board: 0, log: vec![], done: None, ready: None, config: None, selected: None, rename: None, layers: None, focus: None, hot: None, runs: vec![] });
 
 fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()))
@@ -126,7 +135,7 @@ pub(super) fn category(kind: &Kind) -> &'static str {
     kind.category()
 }
 
-const CATEGORIES: [&str; 5] = ["Fabrication", "Assembly", "Documentation", "Report", "Validation"];
+const CATEGORIES: [&str; 6] = ["Fabrication", "Assembly", "Documentation", "Report", "Validation", "Export"];
 
 /// The outputs "Add New ... Output" offers in a category, as Altium's menu: the name, and the kind
 /// id `outjob.output.add` takes, or None for one not built yet (shown with a Soon badge).
@@ -137,6 +146,7 @@ fn add_choices(category: &str) -> &'static [(&'static str, Option<&'static str>)
         "Documentation" => &[("Schematic Prints", Some("schematic_pdf")), ("PCB Prints", None), ("3D PDF", None)],
         "Report" => &[("Bill of Materials", Some("bom")), ("Netlist", Some("netlist")), ("Net Length Report", None)],
         "Validation" => &[("Design Rules Check", Some("drc_report")), ("Electrical Rules Check", Some("erc_report")), ("Design Check", Some("design_check"))],
+        "Export" => &[("STEP 3D Model", Some("step")), ("Parasolid", None), ("Simulation Netlist", None)],
         _ => &[],
     }
 }
@@ -182,15 +192,6 @@ fn kind_icon(kind: &Kind) -> &'static str {
         Kind::ErcReport => "wire",
         Kind::DesignCheck => "job",
         Kind::Unsupported { .. } => "select",
-    }
-}
-
-/// What an output is made from, as Altium's Data Source column: the board file, or the whole project.
-fn data_source(kind: &Kind, board_file: &str) -> String {
-    match kind {
-        Kind::SchematicPdf | Kind::Netlist(_) | Kind::ErcReport | Kind::DesignCheck => "[Project]".into(),
-        Kind::Unsupported { .. } => "".into(),
-        _ => board_file.into(),
     }
 }
 
@@ -485,6 +486,55 @@ enum Act {
     /// Move an output up (-1) or down (1).
     Move(String, i64),
     Delete(String),
+    /// Make an output write into another container.
+    Link(String, String),
+    /// Make an output from another board (None: the job's board).
+    Source(String, Option<String>),
+    /// Add a container of this kind (folder, zip).
+    AddContainer(&'static str),
+    /// Make a container write a zip (true) or a folder.
+    Zip(String, bool),
+    DeleteContainer(String),
+}
+
+/// An output's port being dragged onto a container card: the output ("Container/Output").
+struct LinkDrag(String);
+
+/// A folder (or, with `zip`, a zipped folder) drawn in `r`, as a container's icon.
+fn container_icon(ui: &Ui, r: egui::Rect, zip: bool, ink: Color32) {
+    let p = ui.painter();
+    let st = egui::Stroke::new(1.4, ink);
+    let r = r.shrink(1.5);
+    let tab = egui::Rect::from_min_size(r.min, vec2(r.width() * 0.42, r.height() * 0.22));
+    p.rect_stroke(tab, 1.5, st, egui::StrokeKind::Inside);
+    let body = egui::Rect::from_min_max(egui::pos2(r.left(), tab.bottom() - 1.0), r.max);
+    p.rect_stroke(body, 2.0, st, egui::StrokeKind::Inside);
+    if zip {
+        let x = body.center().x;
+        let mut y = body.top() + 2.5;
+        while y < body.bottom() - 3.0 {
+            p.line_segment([egui::pos2(x - 2.0, y), egui::pos2(x + 2.0, y)], st);
+            y += 3.0;
+        }
+    }
+}
+
+/// A small coloured pill with `text`, as a run's Passed or Failed badge.
+fn badge(ui: &mut Ui, text: &str, ink: Color32, fill: Color32) {
+    egui::Frame::NONE.fill(fill).corner_radius(8.0).inner_margin(egui::Margin::symmetric(7, 1)).show(ui, |ui| {
+        ui.label(RichText::new(text).size(11.0).strong().color(ink));
+    });
+}
+
+/// A wire from an output's port at `a` to its container's port at `b`.
+fn wire(ui: &Ui, a: egui::Pos2, b: egui::Pos2, stroke: egui::Stroke) {
+    let k = ((b.x - a.x) * 0.5).max(24.0);
+    let pts = [a, a + vec2(k, 0.0), b - vec2(k, 0.0), b];
+    ui.painter().add(egui::epaint::CubicBezierShape::from_points_stroke(pts, false, Color32::TRANSPARENT, stroke));
+}
+
+fn faded(c: Color32, a: f32) -> Color32 {
+    c.gamma_multiply(a)
 }
 
 /// A variant picker: `none` is the choice that names no variant. Returns the pick when it changes.
@@ -613,7 +663,7 @@ impl Shell {
         if let Some(o) = only {
             params["only"] = json!(o);
         }
-        let (log, done) = match self.engine("outjob.run", params) {
+        let (log, done, wrote) = match self.engine("outjob.run", params) {
             Some(v) => {
                 let mut log: Vec<String> = v.get("outputs").and_then(Value::as_array).into_iter().flatten().map(|o| {
                     let s = |k| o.get(k).and_then(Value::as_str).unwrap_or("");
@@ -625,13 +675,37 @@ impl Shell {
                     log.push("Nothing was written (every output is off)".into());
                 }
                 let (files, warnings) = written(&v);
-                (log, Done { files, warnings, error: None })
+                let mut wrote: Vec<String> = vec![];
+                for c in v["outputs"].as_array().into_iter().flatten().filter_map(|o| o["container"].as_str()) {
+                    if !wrote.iter().any(|w| w == c) {
+                        wrote.push(c.into());
+                    }
+                }
+                (log, Done { files, warnings, error: None }, wrote)
             }
             None => {
                 let e = self.messages.last().cloned().unwrap_or_default();
-                (vec![e.clone()], Done { error: Some(e), ..Done::default() })
+                (vec![e.clone()], Done { error: Some(e), ..Done::default() }, vec![])
             }
         };
+        // Each container's last run, for the badge on its card: the containers that wrote files
+        // passed; on an error the one asked for (or, for the whole job, every one) failed.
+        if let Some(job) = job {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let (names, ok): (Vec<String>, bool) = match &done.error {
+                None => (wrote, true),
+                Some(_) => match only {
+                    Some(o) => (vec![o.split('/').next().unwrap_or(o).to_string()], false),
+                    None => (std::fs::read_to_string(job).ok().and_then(|t| OutJob::parse(&t).ok()).map(|j| j.containers.into_iter().map(|c| c.name).collect()).unwrap_or_default(), false),
+                },
+            };
+            state(|s| {
+                for n in names {
+                    s.runs.retain(|r| !(r.0 == job && r.1 == n));
+                    s.runs.push((job.to_path_buf(), n, now, ok));
+                }
+            });
+        }
         state(|s| (s.log, s.done) = (log, Some(done)));
     }
 
@@ -715,28 +789,31 @@ impl Shell {
                             act = Some(Act::Run(None));
                         }
                         ui.add_space(t.space_8);
-                        if !variants.is_empty() {
-                            if let Some(v) = variant_combo(ui, "outjob-variant".into(), job.variant.as_deref(), "[No Variations]", &variants) {
-                                act = Some(Act::Variant(None, v));
-                            }
-                            ui.label(RichText::new("Variant").color(t.text_dim)).on_hover_text("The variant the BOM, pick and place and assembly drawing build; an output can choose its own");
-                        }
-                        if boards.len() > 1 {
-                            egui::ComboBox::from_id_salt("outjob-board").selected_text(&board_name).show_ui(ui, |ui| {
-                                for (i, b) in boards.iter().enumerate() {
-                                    if ui.selectable_label(i == board, b).clicked() {
-                                        state(|s| s.board = i);
-                                    }
-                                }
-                            });
-                            ui.label(RichText::new("Board").color(t.text_dim));
-                        }
                         if jlc {
                             let chip = egui::Frame::NONE.fill(t.accent_soft).corner_radius(t.radius_sm).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
                                 ui.label(RichText::new("Fab: JLCPCB").color(t.accent).strong());
                             });
                             if !desc.is_empty() {
                                 let _ = chip.response.on_hover_text(&desc);
+                            }
+                        }
+                    });
+                });
+                // Variant and data source for the whole job, as the top of Altium's editor.
+                ui.add_space(t.space_8);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Variant Choice").color(t.text_dim)).on_hover_text("The variant the BOM, pick and place and assembly drawing build; an output can choose its own");
+                    if variants.is_empty() {
+                        ui.add_enabled(false, egui::Button::new("[No Variations]")).on_disabled_hover_text("The project has no variants: add one in the Variants panel");
+                    } else if let Some(v) = variant_combo(ui, "outjob-variant".into(), job.variant.as_deref(), "[No Variations]", &variants) {
+                        act = Some(Act::Variant(None, v));
+                    }
+                    ui.add_space(t.space_16);
+                    ui.label(RichText::new("Data Source").color(t.text_dim)).on_hover_text("The board the outputs are made from, unless an output names its own");
+                    egui::ComboBox::from_id_salt("outjob-board").selected_text(if boards.is_empty() { "[No Board]".to_string() } else { format!("{board_name}.ccpcb") }).show_ui(ui, |ui| {
+                        for (i, b) in boards.iter().enumerate() {
+                            if ui.selectable_label(i == board, format!("{b}.ccpcb")).clicked() {
+                                state(|s| s.board = i);
                             }
                         }
                     });
@@ -769,17 +846,34 @@ impl Shell {
             });
             ui.add_space(t.space_12);
 
-            let cards_w = 300.0_f32.min(w * 0.36);
-            let table_w = w - cards_w - t.space_16;
+            // Three columns, as Altium's editor: the outputs, the wires, and the containers they write into.
+            let cards_w = 320.0_f32.min(w * 0.32);
+            let gutter = 96.0_f32;
+            let table_w = w - cards_w - gutter;
+            let sel = state(|s| s.selected.clone()).filter(|(p, _)| *p == path).map(|(_, id)| id);
+            let focus = state(|s| s.focus.clone()).filter(|(p, _)| *p == path).map(|(_, c)| c);
+            let by_name = |n: &str| job.containers.iter().position(|c| c.name == n);
+            // The container lit up: the one under the pointer last frame, else the picked one, else the picked output's.
+            let lit = state(|s| s.hot).filter(|&i| i < job.containers.len()).or_else(|| focus.as_deref().and_then(by_name)).or_else(|| sel.as_deref().and_then(|id| id.split_once('/')).and_then(|(c, _)| by_name(c)));
+            let mut hot = None;
+            let mut ports: Vec<(usize, egui::Pos2, bool)> = vec![];
+            let mut sockets = vec![None::<egui::Pos2>; job.containers.len()];
+            let mut drag_from: Option<(egui::Pos2, Color32)> = None;
+            let dragging = egui::DragAndDrop::has_payload_of_type::<LinkDrag>(ui.ctx());
+            let runs: Vec<(String, u64, bool)> = state(|s| s.runs.iter().filter(|r| r.0 == path).map(|r| (r.1.clone(), r.2, r.3)).collect());
+            let offset = super::msgs::utc_offset();
             ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
                 // The outputs, grouped by what they are for.
                 ui.allocate_ui_with_layout(vec2(table_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.x = t.space_8;
                     ui.set_width(table_w);
-                    let src_w = 130.0;
+                    let src_w = 150.0;
                     let var_w = if variants.is_empty() { 0.0 } else { 130.0 };
-                    let on_w = 64.0;
+                    let on_w = 58.0;
                     let cfg_w = 84.0;
-                    let name_w = (table_w - 14.0 - 24.0 - src_w - var_w - on_w - cfg_w - 6.0 * t.space_8).max(120.0);
+                    let port_w = 18.0;
+                    let name_w = (table_w - 14.0 - 24.0 - src_w - var_w - on_w - cfg_w - port_w - 7.0 * t.space_8).max(110.0);
                     ui.horizontal(|ui| {
                         cell(ui, 14.0 + 24.0 + t.space_8, 18.0, |_| {});
                         for (label, cw) in [("Name", name_w), ("Data Source", src_w), ("Variant", var_w), ("Enabled", on_w)] {
@@ -788,7 +882,6 @@ impl Shell {
                             }
                         }
                     });
-                    let sel = state(|s| s.selected.clone()).filter(|(p, _)| *p == path).map(|(_, id)| id);
                     for cat in CATEGORIES {
                         ui.add_space(t.space_4);
                         ui.label(RichText::new(format!("{cat} Outputs")).strong().color(t.text));
@@ -797,15 +890,20 @@ impl Shell {
                         for (ci, c) in job.containers.iter().enumerate() {
                             for o in c.outputs.iter().filter(|o| category(&o.kind) == cat) {
                                 let id = format!("{}/{}", c.name, o.name);
+                                let colour = container_colour(ci);
                                 let (row, rresp) = ui.allocate_exact_size(vec2(table_w, row_h), Sense::click());
                                 if rresp.hovered() {
+                                    hot = Some(ci);
                                     ui.painter().rect_filled(row, t.radius_sm, t.hover);
+                                }
+                                if lit == Some(ci) {
+                                    ui.painter().rect_filled(row, t.radius_sm, faded(colour, 0.12));
                                 }
                                 if sel.as_deref() == Some(id.as_str()) {
                                     ui.painter().rect_filled(row, t.radius_sm, t.accent_soft);
                                 }
                                 if rresp.clicked() {
-                                    state(|s| s.selected = Some((path.clone(), id.clone())));
+                                    state(|s| (s.selected, s.focus) = (Some((path.clone(), id.clone())), None));
                                 }
                                 if rresp.double_clicked() {
                                     act = Some(Act::Configure(id.clone()));
@@ -815,8 +913,15 @@ impl Shell {
                                         act = Some(Act::Configure(id.clone()));
                                     }
                                     if ui.button("Rename...").clicked() {
-                                        state(|s| s.rename = Some((path.clone(), id.clone(), o.name.clone())));
+                                        state(|s| s.rename = Some((path.clone(), id.clone(), o.name.clone(), false)));
                                     }
+                                    ui.menu_button("Write To", |ui| {
+                                        for (k, other) in job.containers.iter().enumerate() {
+                                            if ui.add_enabled(k != ci, egui::Button::new(&other.name)).clicked() {
+                                                act = Some(Act::Link(id.clone(), other.name.clone()));
+                                            }
+                                        }
+                                    });
                                     ui.separator();
                                     if ui.button("Move Up").clicked() {
                                         act = Some(Act::Move(id.clone(), -1));
@@ -830,20 +935,34 @@ impl Shell {
                                     }
                                 });
                                 let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)));
-                                let ui = &mut rui;
-                                dot(ui, container_colour(ci));
-                                ui.add_space(4.0);
-                                let (ir, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                                icons::paint(ui.painter(), ir, kind_icon(&o.kind), t.text);
+                                let rui = &mut rui;
+                                dot(rui, colour);
+                                rui.add_space(4.0);
+                                let (ir, _) = rui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                                icons::paint(rui.painter(), ir, kind_icon(&o.kind), t.text);
                                 let ink = if o.enabled { t.text } else { t.text_dim };
-                                cell(ui, name_w, row_h, |ui| {
-                                    ui.add(egui::Label::new(RichText::new(&o.name).color(ink)).truncate().selectable(false)).on_hover_text(format!("{}, in {} ({})", kind_title(&o.kind), c.name, o.kind.id()));
+                                cell(rui, name_w, row_h, |ui| {
+                                    ui.add(egui::Label::new(RichText::new(&o.name).color(ink)).truncate().selectable(false)).on_hover_text(format!("{}, written into {} ({})", kind_title(&o.kind), c.name, o.kind.id()));
                                 });
-                                cell(ui, src_w, row_h, |ui| {
-                                    ui.add(egui::Label::new(RichText::new(data_source(&o.kind, &format!("{board_name}.ccpcb"))).color(t.text_dim)).truncate().selectable(false));
+                                cell(rui, src_w, row_h, |ui| {
+                                    if o.kind.from_board() && !boards.is_empty() {
+                                        let shown = format!("{}.ccpcb", o.source.as_deref().unwrap_or(&board_name));
+                                        egui::ComboBox::from_id_salt(("outjob-src", &id)).width(src_w - 8.0).selected_text(shown).show_ui(ui, |ui| {
+                                            if ui.selectable_label(o.source.is_none(), format!("Job Data Source ({board_name}.ccpcb)")).clicked() && o.source.is_some() {
+                                                act = Some(Act::Source(id.clone(), None));
+                                            }
+                                            for b in &boards {
+                                                if ui.selectable_label(o.source.as_deref() == Some(b.as_str()), format!("{b}.ccpcb")).clicked() && o.source.as_deref() != Some(b.as_str()) {
+                                                    act = Some(Act::Source(id.clone(), Some(b.clone())));
+                                                }
+                                            }
+                                        });
+                                    } else if !matches!(o.kind, Kind::Unsupported { .. }) {
+                                        ui.add(egui::Label::new(RichText::new("[Project]").color(t.text_dim)).selectable(false)).on_hover_text("Made from the whole project, not one board");
+                                    }
                                 });
                                 if var_w > 0.0 {
-                                    cell(ui, var_w, row_h, |ui| {
+                                    cell(rui, var_w, row_h, |ui| {
                                         if matches!(o.kind, Kind::Bom(_) | Kind::PickAndPlace(_) | Kind::AssemblyPdf | Kind::Ipc2581) {
                                             if let Some(v) = variant_combo(ui, format!("outjob-variant-{id}"), o.variant.as_deref(), "[Job Variant]", &variants) {
                                                 act = Some(Act::Variant(Some(id.clone()), v));
@@ -851,17 +970,35 @@ impl Shell {
                                         }
                                     });
                                 }
-                                cell(ui, on_w, row_h, |ui| {
+                                cell(rui, on_w, row_h, |ui| {
                                     let mut on = o.enabled;
                                     if ui.checkbox(&mut on, "").on_hover_text("Off skips this output when its container runs").changed() {
                                         act = Some(Act::Enable(id.clone(), on));
                                     }
                                 });
-                                cell(ui, cfg_w, row_h, |ui| {
+                                cell(rui, cfg_w, row_h, |ui| {
                                     if ui.button("Configure").on_hover_text("Change this output's settings (or double-click the row)").clicked() {
                                         act = Some(Act::Configure(id.clone()));
                                     }
                                 });
+                                // The port its wire leaves from: drag it onto a container to write there.
+                                let pc = egui::pos2(row.right() - port_w / 2.0, row.center().y);
+                                let presp = ui.interact(egui::Rect::from_center_size(pc, vec2(16.0, 16.0)), ui.scope_id().with(("outjob-port", &id)), Sense::drag());
+                                presp.dnd_set_drag_payload(LinkDrag(id.clone()));
+                                let big = presp.hovered() || presp.dragged();
+                                if big {
+                                    hot = Some(ci);
+                                }
+                                if o.enabled {
+                                    ui.painter().circle_filled(pc, if big { 6.0 } else { 4.5 }, colour);
+                                } else {
+                                    ui.painter().circle(pc, if big { 5.5 } else { 4.0 }, t.file_surface, egui::Stroke::new(1.5, faded(colour, 0.6)));
+                                }
+                                if presp.dragged() {
+                                    drag_from = Some((pc, colour));
+                                }
+                                presp.on_hover_text(format!("Writes into {}: drag onto another container to change where it goes", c.name));
+                                ports.push((ci, pc, o.enabled));
                             }
                         }
                         // Add an output of this category, from a dropdown as Altium's.
@@ -893,32 +1030,108 @@ impl Shell {
                         });
                     }
                 });
-                ui.add_space(t.space_16);
+                ui.add_space(gutter);
                 // The output containers, as cards.
                 ui.allocate_ui_with_layout(vec2(cards_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing = vec2(t.space_8, t.space_6);
                     ui.set_width(cards_w);
                     ui.label(RichText::new("Output Containers").strong().color(t.text));
                     for (ci, c) in job.containers.iter().enumerate() {
+                        let colour = container_colour(ci);
                         let on = c.outputs.iter().filter(|o| o.enabled).count();
                         let dest = destination(c, &outputs_rel, &project, &board_name, job.variant.as_deref().unwrap_or(""));
-                        egui::Frame::NONE.fill(t.file_surface).stroke(egui::Stroke::new(1.0, t.file_border)).corner_radius(t.radius_md).inner_margin(t.space_12).show(ui, |ui| {
-                            ui.set_width(cards_w - 2.0 * t.space_12 - 2.0);
-                            ui.horizontal(|ui| {
-                                dot(ui, container_colour(ci));
-                                let (ir, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                                icons::paint(ui.painter(), ir, if c.zip { "board" } else { "sheet" }, t.text);
-                                ui.label(RichText::new(&c.name).strong().color(t.text));
+                        let picked = focus.as_deref() == Some(c.name.as_str());
+                        let card = egui::Frame::NONE.fill(t.file_surface).stroke(egui::Stroke::new(1.0, t.file_border)).corner_radius(t.radius_md).inner_margin(t.space_12).show(ui, |ui| {
+                            ui.set_width(cards_w - 2.0 * t.space_12 - 4.0);
+                            // The title line: click to light up this container's outputs, right-click for its menu.
+                            let (hr, hresp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+                            let p = ui.painter();
+                            container_icon(ui, egui::Rect::from_center_size(egui::pos2(hr.left() + 11.0, hr.center().y), vec2(20.0, 18.0)), c.zip, colour);
+                            let g = p.layout_no_wrap(c.name.clone(), egui::FontId::proportional(t.font_body + 1.0), t.text);
+                            p.galley(egui::pos2(hr.left() + 28.0, hr.center().y - g.size().y / 2.0), g, t.text);
+                            p.text(egui::pos2(hr.right(), hr.center().y), egui::Align2::RIGHT_CENTER, if c.zip { "Zip" } else { "Folder Structure" }, egui::FontId::proportional(t.font_small), t.text_dim);
+                            if hresp.clicked() {
+                                state(|s| (s.focus, s.selected) = (if picked { None } else { Some((path.clone(), c.name.clone())) }, None));
+                            }
+                            hresp.on_hover_text("Click to light up the outputs written into this container; right-click to rename, zip or delete it").context_menu(|ui| {
+                                if ui.button("Rename...").clicked() {
+                                    state(|s| s.rename = Some((path.clone(), c.name.clone(), c.name.clone(), true)));
+                                }
+                                if ui.button(if c.zip { "Write a Folder" } else { "Write One Zip File" }).clicked() {
+                                    act = Some(Act::Zip(c.name.clone(), !c.zip));
+                                }
+                                ui.separator();
+                                if ui.button("Delete Container").clicked() {
+                                    act = Some(Act::DeleteContainer(c.name.clone()));
+                                }
                             });
-                            let full = proj_dir.as_ref().map(|d| d.join(&dest).display().to_string()).unwrap_or_else(|| format!("{dest} (save the project to choose its folder)"));
-                            ui.add(egui::Label::new(RichText::new(&dest).size(t.font_small).color(t.text_dim)).wrap()).on_hover_text(full);
-                            ui.label(RichText::new(format!("{on} of {} outputs", c.outputs.len())).size(t.font_small).color(t.text_dim));
-                            ui.add_space(t.space_4);
-                            if primary(ui, "Generate", vec2(ui.available_width(), t.form_button_height.max(28.0))).on_hover_text(format!("Write {}'s enabled outputs", c.name)).clicked() {
+                            let full = proj_dir.as_ref().map(|d| d.join(&dest));
+                            ui.add(egui::Label::new(RichText::new(&dest).size(t.font_small).color(t.text_dim)).wrap()).on_hover_text(full.as_ref().map_or_else(|| format!("{dest} (save the project to choose its folder)"), |f| f.display().to_string()));
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(format!("{on} of {} outputs on", c.outputs.len())).size(t.font_small).color(t.text_dim));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let disk = full.as_ref().map(|f| PathBuf::from(f.to_string_lossy().trim_end_matches('/'))).and_then(|f| std::fs::metadata(f).ok()).and_then(|m| m.modified().ok()).and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+                                    let when = |s: u64| super::msgs::clock(s, offset).get(..5).unwrap_or("").to_string();
+                                    match runs.iter().find(|r| r.0 == c.name) {
+                                        Some((_, at, ok)) => {
+                                            ui.label(RichText::new(when(*at)).size(t.font_small).color(t.text_dim));
+                                            if *ok { badge(ui, "Passed", Color32::WHITE, t.form_success) } else { badge(ui, "Failed", Color32::WHITE, t.error) }
+                                        }
+                                        None => match disk {
+                                            Some(at) => {
+                                                ui.label(RichText::new(when(at)).size(t.font_small).color(t.text_dim));
+                                                badge(ui, "On disk", t.text, t.file_background);
+                                            }
+                                            None => badge(ui, "Not run yet", t.text_dim, t.file_background),
+                                        },
+                                    }
+                                });
+                            });
+                            if primary(ui, "Generate Content", vec2(ui.available_width(), t.form_button_height.max(28.0))).on_hover_text(format!("Write {}'s enabled outputs", c.name)).clicked() {
                                 act = Some(Act::Run(Some(c.name.clone())));
                             }
+                            hr
                         });
+                        let resp = &card.response;
+                        // A lit or picked card gets its colour's border, drawn over so the card keeps its size.
+                        if lit == Some(ci) || picked {
+                            ui.painter().rect_stroke(resp.rect, t.radius_md, egui::Stroke::new(2.0, colour), egui::StrokeKind::Inside);
+                        }
+                        if resp.contains_pointer() && !dragging {
+                            hot = Some(ci);
+                        }
+                        if resp.dnd_hover_payload::<LinkDrag>().is_some() {
+                            ui.painter().rect_stroke(resp.rect.expand(2.0), t.radius_md, egui::Stroke::new(2.0, colour), egui::StrokeKind::Outside);
+                        }
+                        if let Some(d) = resp.dnd_release_payload::<LinkDrag>() {
+                            act = Some(Act::Link(d.0.clone(), c.name.clone()));
+                        }
+                        // The socket the wires of its outputs end at.
+                        let sk = egui::pos2(resp.rect.left(), card.inner.center().y);
+                        ui.painter().circle(sk, 5.0, colour, egui::Stroke::new(2.0, t.file_background));
+                        sockets[ci] = Some(sk);
                         ui.add_space(t.space_4);
                     }
+                    // Add a container, as Altium's Add New Output Container.
+                    let (r, aresp) = ui.allocate_exact_size(vec2(cards_w, row_h), Sense::click());
+                    let ink = if aresp.hovered() { t.text } else { t.text_dim };
+                    if aresp.hovered() {
+                        ui.painter().rect_filled(r, t.radius_sm, t.hover);
+                    }
+                    ui.painter().text(egui::pos2(r.left() + 11.0, r.center().y), egui::Align2::CENTER_CENTER, "+", egui::FontId::proportional(t.font_body + 2.0), ink);
+                    ui.painter().text(egui::pos2(r.left() + 28.0, r.center().y), egui::Align2::LEFT_CENTER, "Add New Output Container", egui::FontId::proportional(t.font_body), ink);
+                    let aresp = aresp.on_hover_text("Add a folder or zip for outputs to write into");
+                    egui::Popup::menu(&aresp).show(|ui| {
+                        ui.set_min_width(200.0);
+                        if ui.button("Folder Structure").clicked() {
+                            act = Some(Act::AddContainer("folder"));
+                        }
+                        if ui.button("Zip").clicked() {
+                            act = Some(Act::AddContainer("zip"));
+                        }
+                        let b = ui.add_enabled(false, egui::Button::new("PDF"));
+                        super::soon::pill(ui, ui.max_rect().right() - t.space_4, b.rect.center().y);
+                    });
                     // The last run's files, one card each.
                     if let Some(done) = &done {
                         ui.add_space(t.space_8);
@@ -933,7 +1146,7 @@ impl Shell {
                             let meta = std::fs::metadata(p).ok();
                             let rel = proj_dir.as_ref().and_then(|d| p.strip_prefix(d).ok()).unwrap_or(p).display().to_string();
                             let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                            let when = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| super::msgs::clock(d.as_secs(), super::msgs::utc_offset())).unwrap_or_default();
+                            let when = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| super::msgs::clock(d.as_secs(), offset)).unwrap_or_default();
                             let mut facts = vec![meta.as_ref().map_or("missing".into(), |m| human_size(m.len())), when.get(..5).unwrap_or("").to_string()];
                             if *inside > 0 {
                                 facts.push(plural(*inside, "file inside", "files inside"));
@@ -970,6 +1183,22 @@ impl Shell {
                     }
                 });
             });
+            // The wires, from each output's port to its container's socket: the lit container's
+            // stand out and the rest fade; a disabled output's wire is faint.
+            for (ci, a, on) in &ports {
+                let Some(b) = sockets[*ci] else { continue };
+                let (width, alpha) = match lit {
+                    Some(l) if l == *ci => (2.4, 1.0),
+                    Some(_) => (1.2, 0.16),
+                    None => (1.6, 0.7),
+                };
+                let alpha = if *on { alpha } else { alpha * 0.35 };
+                wire(ui, *a + vec2(5.0, 0.0), b - vec2(5.0, 0.0), egui::Stroke::new(width, faded(container_colour(*ci), alpha)));
+            }
+            if let (Some((a, colour)), Some(to)) = (drag_from, ui.ctx().pointer_latest_pos()) {
+                wire(ui, a, to, egui::Stroke::new(2.0, colour));
+            }
+            state(|s| s.hot = hot);
 
         });
         self.oj_config_window(ui.ctx());
@@ -1020,6 +1249,27 @@ impl Shell {
                     state(|s| s.selected = s.selected.take().filter(|(_, id)| *id != output));
                 }
             }
+            Some(Act::Link(output, container)) => {
+                if let Some(o) = self.engine("outjob.output.link", json!({"job": path, "output": output, "container": container})).and_then(|v| v["output"].as_str().map(String::from)) {
+                    state(|s| (s.selected, s.focus) = (Some((path.clone(), o)), None));
+                }
+            }
+            Some(Act::Source(output, source)) => {
+                self.engine("outjob.output.source", json!({"job": path, "output": output, "source": source}));
+            }
+            Some(Act::AddContainer(kind)) => {
+                if let Some(c) = self.engine("outjob.container.add", json!({"job": path, "kind": kind})).and_then(|v| v["container"].as_str().map(String::from)) {
+                    state(|s| (s.focus, s.selected) = (Some((path.clone(), c)), None));
+                }
+            }
+            Some(Act::Zip(container, zip)) => {
+                self.engine("outjob.container.set", json!({"job": path, "container": container, "zip": zip}));
+            }
+            Some(Act::DeleteContainer(container)) => {
+                if self.engine("outjob.container.delete", json!({"job": path, "container": container})).is_some() {
+                    state(|s| s.focus = s.focus.take().filter(|(_, c)| *c != container));
+                }
+            }
             None => {}
         }
         self.oj_rename_window(ui.ctx());
@@ -1035,10 +1285,10 @@ impl Shell {
 
     /// The Rename window of one output.
     fn oj_rename_window(&mut self, ctx: &egui::Context) {
-        let Some((job, output, mut name)) = state(|s| s.rename.clone()) else { return };
+        let Some((job, output, mut name, container)) = state(|s| s.rename.clone()) else { return };
         let t = solidcraft_theme::Tokens::get();
         let (mut ok, mut cancel, mut open) = (false, false, true);
-        egui::Window::new("Rename Output").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+        egui::Window::new(if container { "Rename Container" } else { "Rename Output" }).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
             let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(260.0));
             if !r.has_focus() && !r.lost_focus() {
                 r.request_focus();
@@ -1051,20 +1301,28 @@ impl Shell {
             });
         });
         if ok {
-            match self.engine("outjob.output.rename", json!({"job": job, "output": output, "name": name.trim()})) {
-                Some(v) => state(|s| {
+            let done = if container {
+                self.engine("outjob.container.set", json!({"job": job, "container": output, "name": name.trim()})).map(|v| (v["container"].as_str().map(String::from), None))
+            } else {
+                self.engine("outjob.output.rename", json!({"job": job, "output": output, "name": name.trim()})).map(|v| (None, v["output"].as_str().map(String::from)))
+            };
+            match done {
+                Some((c, o)) => state(|s| {
                     s.rename = None;
-                    if let Some(now) = v["output"].as_str() {
-                        s.selected = Some((job.clone(), now.to_string()));
+                    if let Some(c) = c {
+                        s.focus = Some((job.clone(), c));
+                    }
+                    if let Some(o) = o {
+                        s.selected = Some((job.clone(), o));
                     }
                 }),
                 // Keep the window open so the name can be fixed; Messages says what is wrong.
-                None => state(|s| s.rename = Some((job, output, name))),
+                None => state(|s| s.rename = Some((job, output, name, container))),
             }
         } else if cancel || !open {
             state(|s| s.rename = None);
         } else {
-            state(|s| s.rename = Some((job, output, name)));
+            state(|s| s.rename = Some((job, output, name, container)));
         }
     }
 
@@ -1248,10 +1506,11 @@ mod tests {
         }
         for o in job.containers.iter().flat_map(|c| &c.outputs) {
             assert!(!kind_title(&o.kind).contains('_'), "{}", kind_title(&o.kind));
-            let src = data_source(&o.kind, "LED.ccpcb");
-            assert!(src == "LED.ccpcb" || src == "[Project]", "{src}");
+            assert!(CATEGORIES.contains(&category(&o.kind)), "{}", o.name);
         }
-        assert_eq!(data_source(&Kind::SchematicPdf, "LED.ccpcb"), "[Project]");
+        assert!(!Kind::SchematicPdf.from_board() && Kind::Step.from_board());
+        assert_eq!(category(&Kind::Step), "Export");
+        assert!(add_choices("Export").contains(&("STEP 3D Model", Some("step"))));
         let fab = &job.containers[0];
         assert_eq!(destination(fab, "Project Outputs", "LED Board", "LED", ""), format!("Project Outputs/Fab/LED_Board-{}.zip", cf_outjob::today()));
     }
