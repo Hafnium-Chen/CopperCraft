@@ -1,9 +1,9 @@
 //! A compact single-stroke font. Glyphs live on a 4 wide, 6 high grid (y up, baseline 0) and the
-//! advance is 5.4 grid units. Round letters are drawn as smooth arcs so they stay clean at 1 mm. Each glyph is polylines separated by `|`, points as `x,y`.
+//! advance is 6 grid units. Round letters are drawn as smooth arcs so they stay clean at 1 mm. Each glyph is polylines separated by `|`, points as `x,y`.
 
 use cf_geom::{Coord, Point, pt};
 
-const ADVANCE: f64 = 5.4;
+const ADVANCE: f64 = 6.0;
 const HEIGHT: f64 = 6.0;
 
 fn glyph(c: char) -> &'static str {
