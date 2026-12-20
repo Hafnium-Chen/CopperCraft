@@ -106,14 +106,15 @@ pub fn effective_rules(board: &Board) -> Vec<Rule> {
     let mut out = board.rules.clone();
     for r in Rules::default().rule_set() {
         let k = r.kind();
-        if (CHECKED.contains(&k) || k == RuleKind::ComponentClearance) && !board.rules.iter().any(|b| b.kind() == k) {
-            let mut r = r;
-            if k == RuleKind::ComponentClearance {
-                // Altium's default: 10 mil horizontally, infinite vertically.
-                r.remove("VERTICALGAP");
-            }
+        if CHECKED.contains(&k) && !board.rules.iter().any(|b| b.kind() == k) {
             out.push(r);
         }
+    }
+    if !board.rules.iter().any(|b| b.kind() == RuleKind::ComponentClearance) {
+        // Altium's default: 10 mil horizontally, infinite vertically (no VERTICALGAP).
+        let mut r = Rule::new(RuleKind::ComponentClearance, "Default", i64::MAX / 2);
+        r.set("GAP", cf_rules::format_length(254_000));
+        out.push(r);
     }
     out
 }
@@ -508,6 +509,7 @@ impl<'a> Ctx<'a> {
             pcb::Kind::Region { layer, .. } => (ObjectKind::Region, Some(*layer), item.net, None, None, None),
             pcb::Kind::Text(t) => (ObjectKind::Text, Some(t.layer), item.net, None, None, None),
             pcb::Kind::Pour(p) => (ObjectKind::Polygon, Some(p.layer), p.net.or(item.net), Some(p.name.clone()), Some(p.name.clone()), None),
+            pcb::Kind::Dimension(d) => (ObjectKind::Other, Some(d.layer), None, None, None, None),
         };
         let net = net.and_then(|n| self.board.net_name(n)).map(str::to_string);
         let classes = net.as_ref().map_or_else(Vec::new, |n| self.board.classes.iter().filter(|c| c.nets.iter().any(|x| x == n)).map(|c| c.name.clone()).collect());
