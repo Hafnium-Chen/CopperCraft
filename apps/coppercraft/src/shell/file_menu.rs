@@ -70,7 +70,7 @@ impl Shell {
     pub(super) fn file_command(&mut self, command: &str) -> bool {
         match command {
             "app.open" => {
-                let picked = rfd::FileDialog::new().add_filter("CopperCraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("Altium project or document", &["PrjPcb", "SchDoc", "PcbDoc"]).add_filter("CopperCraft library", &["cclib"]).add_filter("Command script", &["json"]).add_filter("Gerber preview (fab zip, Gerber or drill file)", &super::gerber_doc::EXTENSIONS).pick_file();
+                let picked = crate::shell::dialog::FileDialog::new().add_filter("CopperCraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("Altium project or document", &["PrjPcb", "SchDoc", "PcbDoc"]).add_filter("CopperCraft library", &["cclib"]).add_filter("Command script", &["json"]).add_filter("Gerber preview (fab zip, Gerber or drill file)", &super::gerber_doc::EXTENSIONS).pick_file();
                 if let Some(path) = picked {
                     if super::gerber_doc::is_fab(&path) {
                         self.gv_open(path);
@@ -80,7 +80,7 @@ impl Shell {
                 }
             }
             "app.open_project" => {
-                if let Some(dir) = rfd::FileDialog::new().set_title("Open the folder of a project (the one holding its .ccprj)").pick_folder() {
+                if let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Open the folder of a project (the one holding its .ccprj)").pick_folder() {
                     match cf_model::file::locate(&dir) {
                         Ok(file) => self.guard(After::Open(file)),
                         Err(e) => self.messages.push(format!("could not open {}: {e}", dir.display())),
@@ -90,12 +90,12 @@ impl Shell {
             "app.import.kicad_library" | "app.import.kicad_folders" => {
                 let folders_mode = command.ends_with("folders");
                 let (symbols, fps) = if folders_mode {
-                    let sy = rfd::FileDialog::new().set_title("KiCad symbols folder (holds .kicad_sym files, e.g. SharedSupport/symbols)").pick_folder();
-                    let fp = sy.as_ref().and_then(|_| rfd::FileDialog::new().set_title("KiCad footprints folder (holds .pretty folders, e.g. SharedSupport/footprints)").pick_folder());
+                    let sy = crate::shell::dialog::FileDialog::new().set_title("KiCad symbols folder (holds .kicad_sym files, e.g. SharedSupport/symbols)").pick_folder();
+                    let fp = sy.as_ref().and_then(|_| crate::shell::dialog::FileDialog::new().set_title("KiCad footprints folder (holds .pretty folders, e.g. SharedSupport/footprints)").pick_folder());
                     (sy, fp.map(|f| vec![f]))
                 } else {
-                    let sy = rfd::FileDialog::new().set_title("KiCad symbol library (.kicad_sym)").add_filter("KiCad symbol library", &["kicad_sym"]).pick_file();
-                    let fp = sy.as_ref().and_then(|_| rfd::FileDialog::new().set_title("KiCad footprint folders (.pretty), pick one or more").pick_folders());
+                    let sy = crate::shell::dialog::FileDialog::new().set_title("KiCad symbol library (.kicad_sym)").add_filter("KiCad symbol library", &["kicad_sym"]).pick_file();
+                    let fp = sy.as_ref().and_then(|_| crate::shell::dialog::FileDialog::new().set_title("KiCad footprint folders (.pretty), pick one or more").pick_folders());
                     (sy, fp)
                 };
                 if let (Some(symbols), Some(folders)) = (symbols, fps) {
@@ -109,7 +109,7 @@ impl Shell {
             }
             "app.save_as" | "app.save_project_as" => {
                 let name = self.session.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| format!("{}.ccprj", self.session.project.name));
-                if let Some(path) = rfd::FileDialog::new().set_title("Save the project as (its folder's other files are copied along)").add_filter("CopperCraft project", &["ccprj"]).set_file_name(name).save_file() {
+                if let Some(path) = crate::shell::dialog::FileDialog::new().set_title("Save the project as (its folder's other files are copied along)").add_filter("CopperCraft project", &["ccprj"]).set_file_name(name).save_file() {
                     self.save_as(path);
                 }
             }

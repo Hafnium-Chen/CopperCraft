@@ -9,7 +9,7 @@ impl Shell {
     pub(super) fn smart_pdf(&mut self, board: usize) {
         let dir = match &self.session.path {
             Some(p) => super::prefs::output_dir(p),
-            None => match rfd::FileDialog::new().set_title("Folder for the PDFs (save the project to use Project Outputs)").pick_folder() {
+            None => match crate::shell::dialog::FileDialog::new().set_title("Folder for the PDFs (save the project to use Project Outputs)").pick_folder() {
                 Some(d) => d,
                 None => return,
             },
@@ -53,14 +53,7 @@ impl Shell {
         if std::env::var_os("COPPERCRAFT_NO_PROMPT").is_some() || std::env::var_os("COPPERCRAFT_SHOT").is_some() {
             return;
         }
-        let program = if cfg!(target_os = "macos") {
-            "open"
-        } else if cfg!(windows) {
-            "explorer"
-        } else {
-            "xdg-open"
-        };
-        if let Err(e) = std::process::Command::new(program).arg(&path).spawn() {
+        if let Err(e) = super::dialog::launch(&path) {
             self.messages.push(format!("Print: could not open the PDF viewer ({e}); open {} yourself", path.display()));
         }
     }

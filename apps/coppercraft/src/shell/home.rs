@@ -146,7 +146,7 @@ impl Shell {
             Some(Act::New) => self.np_show(),
             Some(Act::Open) => self.dispatch("app.open_project"),
             Some(Act::Import) => {
-                if let Some(path) = rfd::FileDialog::new().add_filter("Altium project or document", &["PrjPcb", "SchDoc", "PcbDoc"]).pick_file() {
+                if let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("Altium project or document", &["PrjPcb", "SchDoc", "PcbDoc"]).pick_file() {
                     let mut s = cf_engine::Session::default();
                     match s.run("project.import_altium", serde_json::json!({"path": path})) {
                         Ok(_) => self.np_use(s, format!("imported {} (File > Save Project As to keep it)", path.display())),

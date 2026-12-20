@@ -597,7 +597,7 @@ impl Shell {
             }
             Some(Action::Cancel) => self.rules_ed.open = false,
             Some(Action::Import) => {
-                let Some(path) = rfd::FileDialog::new().add_filter("Rules", &["RUL", "rul", "ccrules"]).pick_file() else { return };
+                let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("Rules", &["RUL", "rul", "ccrules"]).pick_file() else { return };
                 if !self.rules_apply() {
                     return;
                 }
@@ -607,7 +607,7 @@ impl Shell {
                 }
             }
             Some(Action::Export) => {
-                let Some(path) = rfd::FileDialog::new().add_filter("Altium rules", &["RUL"]).add_filter("CopperCraft rules", &["ccrules"]).set_file_name("rules.RUL").save_file() else { return };
+                let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("Altium rules", &["RUL"]).add_filter("CopperCraft rules", &["ccrules"]).set_file_name("rules.RUL").save_file() else { return };
                 if self.rules_apply() && self.engine("rules.export", json!({"board": board, "path": path})).is_some() {
                     self.rules_ed.status = Some((true, format!("Exported {}", path.display())));
                 }

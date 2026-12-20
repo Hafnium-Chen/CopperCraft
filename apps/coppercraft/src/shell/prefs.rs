@@ -526,7 +526,7 @@ impl Shell {
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut p.output_dir).desired_width(300.0));
                         if ui.button("Browse...").clicked()
-                            && let Some(d) = rfd::FileDialog::new().set_title("Output folder").pick_folder()
+                            && let Some(d) = crate::shell::dialog::FileDialog::new().set_title("Output folder").pick_folder()
                         {
                             p.output_dir = d.display().to_string();
                         }

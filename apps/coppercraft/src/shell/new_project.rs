@@ -190,7 +190,7 @@ impl Shell {
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut d.parent).desired_width(300.0));
                     if ui.button("Browse...").clicked()
-                        && let Some(dir) = rfd::FileDialog::new().set_title("Folder for the new project").set_directory(&d.parent).pick_folder()
+                        && let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for the new project").set_directory(&d.parent).pick_folder()
                     {
                         d.parent = dir.display().to_string();
                     }

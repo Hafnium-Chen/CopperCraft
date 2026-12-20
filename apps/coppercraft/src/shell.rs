@@ -29,6 +29,7 @@ mod sheet_frame;
 mod soon;
 #[cfg(test)]
 mod dead_buttons;
+mod dialog;
 mod panel_fields;
 mod boardtools;
 mod pair_tools;
@@ -464,14 +465,14 @@ impl Shell {
             "sch.tools.cross_select_mode" | "pcb.tools.cross_select_mode" => return self.prefs_toggle_cross_select(),
             "help.about" => return crate::splash::request_about(),
             "app.open" | "app.open_project" => {
-                if let Some(path) = rfd::FileDialog::new().add_filter("CopperCraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("CopperCraft library", &["cclib"]).add_filter("Command script", &["json"]).pick_file() {
+                if let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("CopperCraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("CopperCraft library", &["cclib"]).add_filter("Command script", &["json"]).pick_file() {
                     self.open(&path);
                 }
                 return;
             }
             "app.save" | "app.save_project" | "app.save_all" | "app.save_as" | "app.save_project_as" => {
                 let ask = command.ends_with("_as") || self.session.path.is_none();
-                let path = if ask { rfd::FileDialog::new().add_filter("CopperCraft project", &["ccprj"]).set_file_name(format!("{}.ccprj", self.session.project.name)).save_file() } else { self.session.path.clone() };
+                let path = if ask { crate::shell::dialog::FileDialog::new().add_filter("CopperCraft project", &["ccprj"]).set_file_name(format!("{}.ccprj", self.session.project.name)).save_file() } else { self.session.path.clone() };
                 if let Some(path) = path {
                     if self.engine("project.save", json!({"path": path})).is_some() {
                         self.home.remember(&path);
@@ -500,7 +501,7 @@ impl Shell {
             "app.fabrication_outputs.gerber_files" | "app.fabrication_outputs.gerber_x2_files" => return self.fab_outputs(board),
             "app.smart_pdf" => return self.smart_pdf(board),
             "app.export.gerber_files" | "pcb.fabrication.gerber_files" => {
-                if let Some(dir) = rfd::FileDialog::new().set_title("Folder for Gerber and drill files").pick_folder() {
+                if let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for Gerber and drill files").pick_folder() {
                     self.engine("export.gerbers", json!({"board": board, "dir": dir}));
                 }
                 return;
@@ -508,10 +509,10 @@ impl Shell {
             "app.export.altium" => {
                 let source = match self.session.altium_source.clone() {
                     Some(p) => Some(p),
-                    None => rfd::FileDialog::new().set_title("The Altium project this design was imported from").add_filter("Altium design", &["PrjPcb", "PcbDoc", "SchDoc"]).pick_file(),
+                    None => crate::shell::dialog::FileDialog::new().set_title("The Altium project this design was imported from").add_filter("Altium design", &["PrjPcb", "PcbDoc", "SchDoc"]).pick_file(),
                 };
                 if let Some(source) = source
-                    && let Some(dir) = rfd::FileDialog::new().set_title("Folder for the Altium files (not the originals' folder)").pick_folder()
+                    && let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for the Altium files (not the originals' folder)").pick_folder()
                 {
                     self.engine("export.altium", json!({"dir": dir, "source": source}));
                 }

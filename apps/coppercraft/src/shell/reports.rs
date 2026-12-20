@@ -292,7 +292,7 @@ impl Shell {
     }
 
     pub(super) fn export_csv(&mut self, report: &str, name: &str, extra: Value) {
-        if let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(name).save_file() {
+        if let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(name).save_file() {
             let mut params = json!({"report": report, "path": path});
             if let (Some(o), Some(x)) = (params.as_object_mut(), extra.as_object()) {
                 o.extend(x.clone());

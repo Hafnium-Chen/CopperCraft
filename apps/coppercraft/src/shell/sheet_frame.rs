@@ -183,7 +183,7 @@ impl super::Shell {
                 ui.label("Logo");
                 ui.horizontal(|ui| {
                     if ui.button(if has_logo { "Change..." } else { "Choose PNG..." }).clicked()
-                        && let Some(path) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).set_title("Company logo for title blocks").pick_file()
+                        && let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("PNG image", &["png"]).set_title("Company logo for title blocks").pick_file()
                     {
                         run.push(("project.logo", json!({"path": path})));
                     }

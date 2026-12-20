@@ -178,7 +178,7 @@ impl Shell {
             "project.add_new_to_project.pcb" => self.add_document(DocKind::Pcb),
             "project.remove_from_project" => self.vw_remove_document(),
             "project.add_existing_to_project" => {
-                let mut dlg = rfd::FileDialog::new().set_title("Sheet, board or project to add to this one").add_filter("CopperCraft document", &["ccsch", "ccpcb", "ccprj"]);
+                let mut dlg = crate::shell::dialog::FileDialog::new().set_title("Sheet, board or project to add to this one").add_filter("CopperCraft document", &["ccsch", "ccpcb", "ccprj"]);
                 if let Some(dir) = self.session.path.as_deref().and_then(|p| p.parent()) {
                     dlg = dlg.set_directory(dir);
                 }
@@ -191,31 +191,31 @@ impl Shell {
             "project.version_control.revert" => {
                 if self.session.path.is_none() {
                     self.messages.push("Revert: save the project first; an unsaved project has no revision to go back to".into());
-                } else if rfd::MessageDialog::new()
+                } else if crate::shell::dialog::MessageDialog::new()
                     .set_title("Revert")
                     .set_description("Throw away every change since the last saved revision? Changed and deleted files are put back. This cannot be undone.")
-                    .set_buttons(rfd::MessageButtons::YesNo)
+                    .set_buttons(crate::shell::dialog::MessageButtons::YesNo)
                     .show()
-                    == rfd::MessageDialogResult::Yes
+                    == crate::shell::dialog::MessageDialogResult::Yes
                 {
                     self.engine("vcs.discard", json!({}));
                 }
             }
             "app.save_copy_as" => {
                 let name = format!("{} copy.ccprj", self.session.project.name);
-                if let Some(path) = rfd::FileDialog::new().set_title("Save a copy of the project (you keep working on this one)").add_filter("CopperCraft project", &["ccprj"]).set_file_name(name).save_file() {
+                if let Some(path) = crate::shell::dialog::FileDialog::new().set_title("Save a copy of the project (you keep working on this one)").add_filter("CopperCraft project", &["ccprj"]).set_file_name(name).save_file() {
                     self.engine("project.save_copy", json!({"path": path}));
                 }
             }
             "app.close_all_documents" => self.pn_close_all(),
             "app.recent_documents.clear_recent_documents" => self.home.clear_recent(),
             "app.import.altium" => {
-                if let Some(path) = rfd::FileDialog::new().set_title("Altium project or document to import").add_filter("Altium design", &["PrjPcb", "SchDoc", "PcbDoc"]).pick_file() {
+                if let Some(path) = crate::shell::dialog::FileDialog::new().set_title("Altium project or document to import").add_filter("Altium design", &["PrjPcb", "SchDoc", "PcbDoc"]).pick_file() {
                     self.guard(After::Open(path));
                 }
             }
             "app.export.kicad" => {
-                if let Some(dir) = rfd::FileDialog::new().set_title("Folder for the KiCad project").pick_folder() {
+                if let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for the KiCad project").pick_folder() {
                     self.engine("export.kicad", json!({"dir": dir}));
                 }
             }
@@ -264,12 +264,12 @@ impl Shell {
         if p.sheets.len() + p.boards.len() <= 1 {
             return self.messages.push(format!("Remove from Project: {name} is the project's only document"));
         }
-        let yes = rfd::MessageDialog::new()
+        let yes = crate::shell::dialog::MessageDialog::new()
             .set_title("Remove from Project")
             .set_description(format!("Remove {name} and everything on it from the project? Its file is deleted at the next save."))
-            .set_buttons(rfd::MessageButtons::YesNo)
+            .set_buttons(crate::shell::dialog::MessageButtons::YesNo)
             .show()
-            == rfd::MessageDialogResult::Yes;
+            == crate::shell::dialog::MessageDialogResult::Yes;
         if yes {
             match kind {
                 DocKind::Schematic => self.engine("sch.sheet.remove", json!({"sheet": i})),

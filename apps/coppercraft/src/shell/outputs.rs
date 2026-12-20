@@ -25,7 +25,7 @@ impl Shell {
         }
         let dir = match &self.session.path {
             Some(p) => super::prefs::output_dir(p),
-            None => match rfd::FileDialog::new().set_title("Folder for the output (save the project to use Project Outputs)").pick_folder() {
+            None => match crate::shell::dialog::FileDialog::new().set_title("Folder for the output (save the project to use Project Outputs)").pick_folder() {
                 Some(d) => d,
                 None => return true,
             },

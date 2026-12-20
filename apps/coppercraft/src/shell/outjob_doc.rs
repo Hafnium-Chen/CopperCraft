@@ -453,12 +453,15 @@ fn human_size(n: u64) -> String {
 
 /// Open a file or folder with the system's app for it.
 fn open_path(p: &Path) {
-    let program = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
-    let _ = std::process::Command::new(program).arg(p).spawn();
+    let _ = super::dialog::launch(p);
 }
 
 /// Show a file in Finder (Explorer, or its folder elsewhere).
 fn reveal(p: &Path) {
+    if super::dialog::automated() {
+        let _ = super::dialog::launch(p);
+        return;
+    }
     let _ = if cfg!(target_os = "macos") {
         std::process::Command::new("open").arg("-R").arg(p).spawn()
     } else if cfg!(windows) {

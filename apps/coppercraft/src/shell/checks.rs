@@ -154,7 +154,7 @@ impl Shell {
         let dir = match &self.session.path {
             // The project is a folder, or a .ccprj inside one: outputs go in that folder.
             Some(p) => super::prefs::output_dir(p),
-            None => match rfd::FileDialog::new().set_title("Folder for fabrication outputs (save the project to use Project Outputs)").pick_folder() {
+            None => match crate::shell::dialog::FileDialog::new().set_title("Folder for fabrication outputs (save the project to use Project Outputs)").pick_folder() {
                 Some(d) => d,
                 None => return,
             },

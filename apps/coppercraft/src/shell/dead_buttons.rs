@@ -2,22 +2,22 @@
 //! all the way through `Shell::dispatch` only logs "command: <id>", which is a dead button: it
 //! must either be wired up or leave `soon::BUILT` so it shows a Soon badge.
 
-use super::{DocKind, Shell, soon};
+use super::{DocKind, Shell, dialog, soon};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-/// Commands that open a native file dialog, a print or launch another program, or quit. A file
-/// dialog off the main thread never returns, so these are checked by reading their handlers.
-const SKIP: &[&str] = &[
-    "app.new.schematic", "app.new.pcb", "app.open", "app.open_project", "app.exit", "help.about",
+/// Commands that ask for a file or folder, write files, print, launch another program or quit.
+/// In tests `dialog` answers for the user (a temp folder, "cancel" for open dialogs, No to
+/// questions) and launches nothing, so these run here too, and each must also leave a trace: a
+/// message, a dialog it asked for, a new document or the exit flag.
+const OUTWARD: &[&str] = &[
+    "app.new.schematic", "app.new.pcb", "app.open", "app.open_project", "app.exit",
     "app.save", "app.save_as", "app.save_all", "app.save_project", "app.save_project_as", "app.save_copy_as",
     "app.import.altium", "app.import.kicad_library", "app.import.kicad_folders",
     "app.export.altium", "app.export.kicad", "app.export.gerber_files", "app.smart_pdf", "app.print", "app.print_preview",
     "app.fabrication_outputs.gerber_files", "app.fabrication_outputs.gerber_x2_files",
     "project.add_existing_to_project", "project.remove_from_project", "project.version_control.revert",
-    "edit.delete", "view.panel.bill_of_materials", "reports.component_cross_reference", "edit.find_similar",
-    "help.getting_started", "view.workspace_panels.reset_panel_layout",
     "app.fabrication_outputs.nc_drill_files", "app.fabrication_outputs.test_point_report", "app.fabrication_outputs.ipc_2581_files",
     "app.assembly_outputs.generate_pick_and_place_files", "app.assembly_outputs.assembly_drawings",
     "app.export.nc_drill_files", "app.export.netlist", "app.export.ipc_2581_files", "app.export.step_3d",
@@ -33,7 +33,7 @@ fn shell(kind: DocKind) -> Shell {
 fn every_built_command_does_something() {
     // A command that never returns names itself rather than hanging the test run.
     static AT: AtomicUsize = AtomicUsize::new(usize::MAX);
-    let ids: Vec<&str> = soon::BUILT.iter().copied().filter(|c| !SKIP.contains(c)).collect();
+    let ids: Vec<&str> = soon::BUILT.to_vec();
     let names = ids.clone();
     std::thread::spawn(move || {
         let mut last = (usize::MAX, 0);
@@ -48,23 +48,38 @@ fn every_built_command_does_something() {
         }
     });
     let mut dead = Vec::new();
+    let mut silent = Vec::new();
     let mut panics = Vec::new();
     for (i, id) in ids.iter().enumerate() {
         AT.store(i, Ordering::Relaxed);
         // Dead only when it does nothing on a schematic and on a board.
-        let mut live = false;
+        let (mut live, mut traced) = (false, false);
         for kind in [DocKind::Schematic, DocKind::Pcb] {
             let mut s = shell(kind);
-            let before = s.messages.len();
+            let (before, docs) = (s.messages.len(), s.docs.len());
+            dialog::take_log();
             match catch_unwind(AssertUnwindSafe(|| s.dispatch(id))) {
                 Err(_) => panics.push(format!("{id} ({})", if kind == DocKind::Pcb { "pcb" } else { "sch" })),
-                Ok(()) => live |= !s.messages.items.iter().skip(before).any(|m| m.text == format!("command: {id}")),
+                Ok(()) => {
+                    let new: Vec<&str> = s.messages.items.iter().skip(before).map(|m| m.text.as_str()).collect();
+                    let fell = new.iter().any(|m| *m == format!("command: {id}"));
+                    live |= !fell;
+                    traced |= !fell && (!new.is_empty() || !dialog::take_log().is_empty() || s.exit || s.docs.len() != docs);
+                }
             }
         }
         if !live {
             dead.push(*id);
+        } else if OUTWARD.contains(id) && !traced {
+            silent.push(*id);
         }
     }
     AT.store(usize::MAX, Ordering::Relaxed);
-    assert!(dead.is_empty() && panics.is_empty(), "dead buttons ({}): {dead:?}\npanics ({}): {panics:?}", dead.len(), panics.len());
+    assert!(
+        dead.is_empty() && silent.is_empty() && panics.is_empty(),
+        "dead buttons ({}): {dead:?}\nfile, print or launch commands that left no trace ({}): {silent:?}\npanics ({}): {panics:?}",
+        dead.len(),
+        silent.len(),
+        panics.len()
+    );
 }

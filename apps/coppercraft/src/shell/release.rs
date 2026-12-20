@@ -29,18 +29,6 @@ struct Release {
     exists: bool,
 }
 
-/// Show a folder in the system's file browser.
-fn open_folder(dir: &Path) -> std::io::Result<()> {
-    let program = if cfg!(target_os = "macos") {
-        "open"
-    } else if cfg!(windows) {
-        "explorer"
-    } else {
-        "xdg-open"
-    };
-    std::process::Command::new(program).arg(dir).spawn().map(drop)
-}
-
 impl Shell {
     fn releases_read(&mut self, dir: &Path) {
         let list = self.session.run("vcs.releases", json!({})).ok().and_then(|v| v["releases"].as_array().cloned()).unwrap_or_default();
@@ -90,7 +78,7 @@ impl Shell {
         }
         ui.add_space(4.0);
         if let Some(d) = open
-            && let Err(e) = open_folder(&d)
+            && let Err(e) = super::dialog::launch(&d)
         {
             self.messages.push(format!("could not open {}: {e}", d.display()));
         }
