@@ -507,6 +507,7 @@ impl Shell {
                     && let Some(v) = self.engine("project.add_template", json!({"kind": kind, "name": name, "board": board}))
                     && kind == "outjob"
                 {
+            "app.new.output_job_file" | "project.add_new_to_project.output_job_file" => return self.new_outjob(),
                     self.opened_template(&v);
                 }
                 return;

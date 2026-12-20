@@ -101,11 +101,13 @@ impl Shell {
         if !self.eco.open {
             return;
         }
-        let (mut open, mut validate, mut execute, mut close) = (true, false, false, false);
+        let (mut open, mut validate, mut execute, mut close, mut annotate) = (true, false, false, false, false);
         let e = &self.eco;
-        egui::Window::new("Engineering Change Order").id(egui::Id::unique("eco")).open(&mut open).collapsible(false).fade_in(false).min_width(620.0).default_size([680.0, 420.0]).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        super::dialog::window(ctx, "Engineering Change Order", super::dialog::Size::Large).id(egui::Id::unique("eco")).open(&mut open).fade_in(false).show(ctx, |ui| {
             ui.label(RichText::new("Modifications").strong());
-            egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
+            // The table fills the dialog down to the buttons, however few rows it has.
+            let rows = (ui.available_height() - 48.0).max(80.0);
+            egui::ScrollArea::vertical().max_height(rows).min_scrolled_height(rows).auto_shrink([false, false]).show(ui, |ui| {
                 egui::Grid::new("eco_grid").striped(true).num_columns(5).min_col_width(60.0).show(ui, |ui| {
                     for h in ["Action", "Affected Object", "Detail", "Check", "Done"] {
                         ui.label(RichText::new(h).strong());
@@ -129,6 +131,9 @@ impl Shell {
             });
             if let Some(err) = &e.error {
                 ui.colored_label(solidcraft_theme::Tokens::get().error, err);
+                if err.starts_with("annotate first") {
+                    annotate = ui.button("Annotate").on_hover_text("Number the parts (Tools > Annotate), then refresh this list").clicked();
+                }
             }
             ui.separator();
             ui.horizontal(|ui| {
@@ -141,6 +146,11 @@ impl Shell {
                 }
             });
         });
+        if annotate {
+            if self.engine("sch.tools.annotate", json!({})).is_some() {
+                self.open_eco_dir(self.eco.board, self.eco.back);
+            }
+        }
         if validate {
             self.eco_validate();
         }

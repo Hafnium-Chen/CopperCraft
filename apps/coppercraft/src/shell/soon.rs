@@ -17,6 +17,8 @@ pub const BUILT: &[&str] = &[
     "app.export.altium",
     "help.about",
     "app.smart_pdf",
+    "app.new.output_job_file",
+    "project.add_new_to_project.output_job_file",
     "template.outjob.jlcpcb",
     "template.outjob.pcbway",
     "template.rules.jlcpcb_2layer",

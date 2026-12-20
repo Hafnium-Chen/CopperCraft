@@ -258,6 +258,7 @@ impl Shell {
         let files = crate::shell::outjob_doc::list(crate::shell::outjob_doc::project_dir(self.session.path.as_deref()).as_deref());
         let mut open = None;
         let mut run_default = false;
+        let mut new_job = false;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             heading(ui, "Output Job Files", Some(files.len()));
             for f in &files {
@@ -267,7 +268,10 @@ impl Shell {
                 }
             }
             if files.is_empty() {
-                ui.weak("No Output Job files yet: File > New > Output Job from Template adds one (save the project first)");
+                ui.weak("No Output Job files yet (save the project first)");
+                if ui.button("New Output Job").on_hover_text("Add the default job (fabrication zip, assembly, documentation) to the project and open it").clicked() {
+                    new_job = true;
+                }
                 if ui.button("Run Default Job").on_hover_text("Gerbers, drill, BOM, pick and place and PDFs into the output folder").clicked() {
                     run_default = true;
                 }
@@ -283,6 +287,9 @@ impl Shell {
         });
         if let Some(f) = open {
             self.open_outjob(f);
+        }
+        if new_job {
+            self.new_outjob();
         }
         if run_default {
             self.oj_run(None, None);

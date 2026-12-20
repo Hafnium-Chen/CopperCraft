@@ -621,6 +621,27 @@ impl Shell {
         }
     }
 
+    /// File > New > Output Job File: write the default job (fabrication zip, assembly, documentation)
+    /// as `<project>.ccoutjob` beside the project, numbered if that name is taken, and open it.
+    pub(super) fn new_outjob(&mut self) {
+        let Some(dir) = project_dir(self.session.path.as_deref()) else {
+            self.messages.push("Save the project first: an Output Job is a file in the project folder".into());
+            return;
+        };
+        let project = self.session.project.name.clone();
+        let stem: String = project.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        let stem = if stem.is_empty() { "Outputs".to_string() } else { stem };
+        let path = (0..).map(|n| dir.join(if n == 0 { format!("{stem}.ccoutjob") } else { format!("{stem}-{n}.ccoutjob") })).find(|p| !p.exists()).unwrap_or_default();
+        match std::fs::write(&path, OutJob::default_fab(&project).to_text()) {
+            Ok(()) => {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                self.open_outjob(path);
+                self.messages.push(format!("  {name} added to the project: press Generate All to write the files to Project Outputs"));
+            }
+            Err(e) => self.messages.push(format!("could not write {}: {e}", path.display())),
+        }
+    }
+
     /// After File > New > Output Job from Template: open the job that was added.
     pub(super) fn opened_template(&mut self, result: &Value) {
         if let Some(job) = result["job"].as_str() {
@@ -1288,7 +1309,7 @@ impl Shell {
         let Some((job, output, mut name, container)) = state(|s| s.rename.clone()) else { return };
         let t = solidcraft_theme::Tokens::get();
         let (mut ok, mut cancel, mut open) = (false, false, true);
-        egui::Window::new(if container { "Rename Container" } else { "Rename Output" }).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+        super::dialog::window(ctx, if container { "Rename Container" } else { "Rename Output" }, super::dialog::Size::Small).open(&mut open).show(ctx, |ui| {
             let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(260.0));
             if !r.has_focus() && !r.lost_focus() {
                 r.request_focus();
@@ -1408,7 +1429,7 @@ impl Shell {
         let t = solidcraft_theme::Tokens::get();
         let (mut ok, mut cancel) = (false, false);
         let mut open = true;
-        egui::Window::new(title).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+        super::dialog::window(ctx, title, super::dialog::Size::Medium).open(&mut open).show(ctx, |ui| {
             ui.spacing_mut().item_spacing = vec2(t.space_8, t.space_6);
             if fields.is_empty() {
                 ui.horizontal(|ui| {
