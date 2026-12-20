@@ -8,7 +8,7 @@
 
 use super::Report;
 use cf_altium::sch::{Record, RecordType as T, SchDoc};
-use cf_model::geom::{Point, pt};
+use cf_model::geom::Point;
 use cf_model::sch::{Component, Item, Kind, Sheet};
 use cf_model::{Origin, Project};
 use std::collections::BTreeMap;
@@ -311,6 +311,7 @@ pub(super) fn write_sheet(project: &Project, sheet: &Sheet, doc: &mut SchDoc, re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cf_model::geom::pt;
 
     #[test]
     fn nanometres_round_trip_through_altium_units() {
