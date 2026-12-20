@@ -11,7 +11,11 @@ mod tests;
 
 use cf_geom::{Coord, mm};
 use cf_model::pcb::Board;
-use gbr::{Attr, Gerber, Prim};
+use gbr::Gerber;
+/// The flattened board the writers work from, for other exporters (IPC-2581).
+pub use collect::{Collected, collect};
+pub use drill::Drill;
+pub use gbr::{Ap, Attr, Prim};
 pub use silkclip::silk_warnings;
 use std::path::{Path, PathBuf};
 

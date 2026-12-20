@@ -5,6 +5,7 @@
 
 mod altium;
 mod fabnotes;
+pub mod ipc2581;
 mod outputs;
 pub mod pdfs;
 mod run;
@@ -41,6 +42,9 @@ pub enum Error {
     /// A PDF could not be drawn; the message says what to fix.
     #[error("{0}")]
     Pdf(String),
+    /// The IPC-2581 file could not be written; the message says what to fix.
+    #[error("{0}")]
+    Ipc2581(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

@@ -1,0 +1,75 @@
+//! IPC-2581C export: the whole board (stackup, layers, drills, components, nets and BOM) in one
+//! XML file that fabricators and assemblers read instead of Gerbers plus a BOM and pick and place.
+
+use super::design::project_dir;
+use super::pdf::document_project;
+use crate::{Command, Error, params};
+use serde::Deserialize;
+use serde_json::json;
+use std::path::PathBuf;
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&EXPORT_IPC2581]
+}
+
+#[derive(Deserialize)]
+struct A {
+    #[serde(default)]
+    board: usize,
+    path: Option<PathBuf>,
+    variant: Option<String>,
+}
+
+cmd!(EXPORT_IPC2581, "export.ipc2581", "IPC-2581", "Write board `board` as one IPC-2581 revision C file (XML, millimetres): the layer stackup, the copper, mask, paste and legend of every layer, drills and slots, the board profile, every component with its package and pins, the netlist, and the bill of materials with manufacturer part numbers (`variant` decides which parts are fitted). Many fabricators and assemblers take it instead of Gerbers plus a BOM and pick and place. `path` is an .xml file or a folder, relative to the project's folder; default `Project Outputs/<project>-IPC-2581C.xml`.", edits: false,
+    example: json!({"board": 0, "path": "Project Outputs"}),
+    run: |s, v| {
+        let a: A = params("export.ipc2581", v)?;
+        let p = document_project(s);
+        let mut warnings = vec![];
+        let xml = cf_outjob::ipc2581::write(&p, a.board, a.variant.as_deref(), &cf_outjob::ipc2581::now(), &mut warnings).map_err(Error::Refused)?;
+        let base = s.path.as_deref().map(project_dir).unwrap_or_default();
+        let path = match a.path {
+            Some(p) if p.is_relative() => base.join(p),
+            Some(p) => p,
+            None => base.join("Project Outputs"),
+        };
+        let path = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml")) { path } else { path.join(format!("{}-IPC-2581C.xml", p.name)) };
+        if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(d).map_err(|e| Error::Refused(format!("could not make {}: {e}", d.display())))?;
+        }
+        std::fs::write(&path, &xml).map_err(|e| Error::Refused(format!("could not write {}: {e}", path.display())))?;
+        let b = &p.boards[a.board];
+        Ok(json!({"path": path, "bytes": xml.len(), "components": b.components.len(), "nets": xml.matches("<LogicalNet ").count(), "warnings": warnings}))
+    });
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use serde_json::json;
+
+    /// The LED board's IPC-2581 file. Set `CF_IPC2581_XSD` to the IPC-2581C schema to also
+    /// validate it with xmllint.
+    #[test]
+    fn ipc2581_of_the_led_board() {
+        let dir = std::env::temp_dir().join(format!("cf-ipc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = Session::default();
+        s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+        s.run("project.save", json!({"path": dir.join("led.ccprj")})).unwrap();
+        let r = s.run("export.ipc2581", json!({})).unwrap();
+        let path = std::path::PathBuf::from(r["path"].as_str().unwrap());
+        assert!(path.ends_with(format!("Project Outputs/{}-IPC-2581C.xml", s.project.name)), "{path:?}");
+        let x = std::fs::read_to_string(&path).unwrap();
+        let b = &s.project.boards[0];
+        assert_eq!(x.matches("<Component ").count(), b.components.len());
+        assert!(x.contains("<IPC-2581 ") && x.contains("revision=\"C\"") && x.contains("<Profile>") && x.contains("layerFunction=\"DRILL\""));
+        assert!(x.contains("<Stackup ") && x.contains("<BomItem ") && x.contains("padUsage=\"TERMINATION\""));
+        assert!(r["nets"].as_u64().unwrap() > 0);
+        if let Some(xsd) = std::env::var_os("CF_IPC2581_XSD") {
+            let out = std::process::Command::new("xmllint").arg("--noout").arg("--schema").arg(xsd).arg(&path).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+        assert!(s.run("export.ipc2581", json!({"board": 3})).unwrap_err().to_string().contains("no board 3"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

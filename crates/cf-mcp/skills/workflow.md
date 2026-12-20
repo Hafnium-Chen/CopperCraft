@@ -166,6 +166,11 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     (`+` when there are unsaved or uncommitted changes), so commit first. The default output job puts the fab drawing
     in the Fab zip, the assembly drawing beside the BOM and the schematic in `Documentation/`; the JLCPCB and PCBWay
     jobs do the same. In the app: File > Smart PDF.
+    IPC-2581: `export.ipc2581 {"board": 0}` writes one IPC-2581 revision C XML file (stackup, every layer's copper,
+    mask, paste and legend, drills and slots, profile, packages, components, netlist, BOM with MPNs; `variant` marks
+    unfitted parts `populate="false"`). Some fabs and assemblers take it in place of Gerbers + BOM + pick and place.
+    Optional `path` as for the PDFs; default `Project Outputs/<project>-IPC-2581C.xml`. Output jobs have it as kind
+    `ipc2581`. It refuses a board with no outline or one whose outline is not a closed loop.
     For KiCad users: `export.kicad {"dir": "kicad"}` writes a KiCad 10 project (schematics, board with filled pours, `.kicad_dru` rules,
     stock 3D models). Its `unmapped_rules` lists Altium-style rules KiCad has no equivalent for.
     Copy, paste and align: `edit.copy`, `edit.paste`, `edit.duplicate`, `edit.align`, `edit.mirror`, `pcb.select_connected`.

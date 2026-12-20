@@ -232,3 +232,20 @@ fn board_only_project_skips_the_schematic_pdf() {
 fn to_mm_f(c: cf_geom::Coord) -> f32 {
     cf_geom::to_mm(c) as f32 * cf_render::pdf::PT_PER_MM
 }
+
+#[test]
+fn ipc2581_output_writes_one_xml() {
+    let p = led_project();
+    let root = scratch("ipc");
+    let mut job = OutJob::new("t");
+    job.containers.push(Container { name: "IPC".into(), folder: "ipc".into(), zip: false, outputs: vec![Output::new("IPC-2581", Kind::Ipc2581)], extra: Default::default() });
+    let rep = run(&job, &p, 0, &root, None).unwrap();
+    let file = std::fs::read_dir(root.join("ipc")).unwrap().next().unwrap().unwrap().path();
+    assert!(file.to_string_lossy().ends_with("-IPC-2581C.xml"), "{file:?}");
+    let x = std::fs::read_to_string(file).unwrap();
+    let w: Vec<&str> = rep.warnings().collect();
+    assert!(w.is_empty(), "{w:?}");
+    assert!(x.starts_with("<?xml") && x.trim_end().ends_with("</IPC-2581>"));
+    assert_eq!(x.matches("<Component ").count(), p.boards[0].components.len());
+    let _ = std::fs::remove_dir_all(&root);
+}

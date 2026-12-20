@@ -82,6 +82,7 @@ mod recover;
 mod history;
 mod save_as;
 mod pcb_route;
+mod ipc2581;
 mod pdf;
 mod sch_route;
 mod rules;
@@ -121,6 +122,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(rules::all());
     v.extend(pcb_route::all());
     v.extend(pdf::all());
+    v.extend(ipc2581::all());
     v.extend(pour::all());
     v.extend(vcs::all());
     v.extend(recover::all());

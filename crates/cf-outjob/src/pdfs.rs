@@ -216,7 +216,6 @@ fn framed_sheet(project: &Project, i: usize, prims: &[cf_model::frame::Prim]) ->
             _ => None,
         })
         .collect();
-    drop(v);
     for (text, (x, y), cap, anchor, bold, rgb, fit) in texts {
         // Helvetica's capitals are 0.718 of its size.
         let mut size = cap / 0.718;
