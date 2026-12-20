@@ -123,6 +123,9 @@ pub struct BoardOptions {
     /// Display units, `true` for millimetres; none follows the app's preference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mm: Option<bool>,
+    /// Tools > Place Hidden Origin: the origin is used but its marker is not drawn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// A design rule: a lossless Altium rule record (its `KEY=VALUE` pairs in order). Typed values,
@@ -380,6 +383,12 @@ pub struct Board {
     /// Placement rooms (Place > Room): named areas on one side of the board.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rooms: Vec<Room>,
+    /// Unions (Tools > Convert > Create Union): objects that are selected and moved together.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unions: Vec<Union>,
+    /// Tools > Remove Unused Pad Shapes: inner layers where vias and through-hole pads have no pad.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stripped: Vec<Stripped>,
     /// Polygon pours put aside by Tools > Polygon Pours > Shelve: not drawn, plotted or checked
     /// until restored. They keep their outline, net and settings but no fill.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -409,6 +418,23 @@ pub enum TableKind {
     Drill,
     /// The stack top to bottom: layer, kind, material, thickness and Dk.
     LayerStack,
+}
+
+/// A union: free primitives and components (by id) that select as one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Union {
+    pub id: Id,
+    pub members: Vec<Id>,
+}
+
+/// Inner layers that a via, free pad (`id`) or component pad (`id` of the component and the
+/// `pad` name) has no pad shape on, because nothing connects to it there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Stripped {
+    pub id: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad: Option<String>,
+    pub layers: Vec<Layer>,
 }
 
 /// A placement room: an area, on the top or the bottom side, that parts can be grouped into.
@@ -475,6 +501,12 @@ impl Board {
     pub fn net(&self, name: &str) -> Option<NetId> {
         self.nets.iter().position(|n| n.name == name).map(|i| NetId(i as u32))
     }
+    /// The inner layers Remove Unused Pad Shapes took the pad off for a via or free pad (`id`),
+    /// or a component's pad (the component's `id` and the pad's name).
+    pub fn stripped_layers(&self, id: Id, pad: Option<&str>) -> &[Layer] {
+        self.stripped.iter().find(|s| s.id == id && s.pad.as_deref() == pad).map_or(&[], |s| &s.layers)
+    }
+
     pub fn net_name(&self, id: NetId) -> Option<&str> {
         self.nets.get(id.0 as usize).map(|n| n.name.as_str())
     }

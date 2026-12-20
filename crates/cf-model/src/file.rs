@@ -144,6 +144,8 @@ enum BoardLine {
     Item(pcb::Item),
     Array(pcb::EmbeddedBoard),
     Room(pcb::Room),
+    Union(pcb::Union),
+    Stripped(pcb::Stripped),
     Shelved(pcb::Item),
     Table(pcb::FabTable),
 }
@@ -237,6 +239,16 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     }
     for r in &board.rooms {
         doc.line("room", r)?;
+    }
+    let mut unions: Vec<&pcb::Union> = board.unions.iter().collect();
+    unions.sort_by_key(|u| u.id);
+    for u in unions {
+        doc.line("union", u)?;
+    }
+    let mut stripped: Vec<&pcb::Stripped> = board.stripped.iter().collect();
+    stripped.sort_by(|a, b| (a.id, &a.pad).cmp(&(b.id, &b.pad)));
+    for x in stripped {
+        doc.line("stripped", x)?;
     }
     let mut shelved: Vec<&pcb::Item> = board.shelved.iter().collect();
     shelved.sort_by_key(|i| i.id);
@@ -484,6 +496,8 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             BoardLine::Item(v) => b.items.push(v),
             BoardLine::Array(v) => b.arrays.push(v),
             BoardLine::Room(v) => b.rooms.push(v),
+            BoardLine::Union(v) => b.unions.push(v),
+            BoardLine::Stripped(v) => b.stripped.push(v),
             BoardLine::Shelved(v) => b.shelved.push(v),
             BoardLine::Table(v) => b.tables.push(v),
         }

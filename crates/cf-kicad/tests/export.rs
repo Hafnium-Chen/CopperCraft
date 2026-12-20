@@ -111,6 +111,8 @@ fn board() -> Board {
         },
         outline,
         cutouts: vec![],
+        unions: vec![],
+        stripped: vec![],
         fab: None,
         arrays: vec![],
         rooms: vec![],

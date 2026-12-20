@@ -68,6 +68,9 @@ mod boardshape;
 mod routeclean;
 mod libupdate;
 mod fanout_more;
+mod nettools;
+mod convert;
+mod padvia;
 mod netedit;
 mod reroute;
 mod dimension;
@@ -135,12 +138,6 @@ mod vcs;
 pub fn selection_extent(s: &Session) -> Option<cf_model::geom::Rect> {
     s.selection.iter().filter_map(|&sel| edit2::extent(s, sel)).reduce(|a, b| a.union(b))
 }
-    v.extend(boardshape::all());
-    v.extend(routeclean::all());
-    v.extend(libupdate::all());
-    v.extend(fanout_more::all());
-    v.extend(netedit::all());
-    v.extend(reroute::all());
 
 pub fn all() -> Vec<&'static Command> {
     let mut v = vec![
@@ -153,6 +150,15 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(align::all());
     v.extend(trackedit::all());
     v.extend(selmore::all());
+    v.extend(boardshape::all());
+    v.extend(routeclean::all());
+    v.extend(libupdate::all());
+    v.extend(fanout_more::all());
+    v.extend(nettools::all());
+    v.extend(convert::all());
+    v.extend(padvia::all());
+    v.extend(netedit::all());
+    v.extend(reroute::all());
     v.extend(dimension::all());
     v.extend(dimension_more::all());
     v.extend(fab_table::all());
@@ -308,12 +314,13 @@ cmd!(EDIT_REDO, "edit.redo", "Redo", "Redo the last undone change, or the next `
         Ok(json!({"redone": (0..n).filter_map(|_| s.redo()).collect::<Vec<_>>()}))
     });
 
-cmd!(EDIT_SELECT, "edit.select", "Select", "Replace the selection (empty clears it).", edits: false,
+cmd!(EDIT_SELECT, "edit.select", "Select", "Replace the selection (empty clears it). Selecting one member of a union selects the whole union.", edits: false,
     example: json!({"items": [{"in": "sheet", "sheet": 0, "id": 12}]}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { items: Vec<Sel> }
         s.selection = params::<A>("edit.select", v)?.items;
+        convert::expand_unions(s);
         Ok(json!({"selected": s.selection.len()}))
     });
 

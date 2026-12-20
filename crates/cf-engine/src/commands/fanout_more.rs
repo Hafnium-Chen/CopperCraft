@@ -1,14 +1,16 @@
-//! Route > Fanout > Component, Selected Components, Net and Pad: pcb.fanout run over every net
-//! of the chosen parts or pads.
+//! Route > Fanout > Component, Selected Components, Net, Pad and Connection: pcb.fanout run over
+//! every net of the chosen parts or pads.
 
+use super::P;
 use crate::{Command, Error, Result, Sel, Session, params};
+use cf_model::geom::{Point, distance_to_segment};
 use cf_model::pcb;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&FAN_COMPONENT, &FAN_SELECTED, &FAN_NET, &FAN_PAD]
+    vec![&FAN_COMPONENT, &FAN_SELECTED, &FAN_NET, &FAN_PAD, &FAN_CONNECTION]
 }
 
 #[derive(Deserialize)]
@@ -21,6 +23,7 @@ struct A {
     pad: Option<String>,
     nets: Option<Vec<String>>,
     layer: Option<serde_json::Value>,
+    at: Option<P>,
 }
 
 /// The nets of a part's SMD copper pads, by name.
@@ -130,6 +133,49 @@ cmd!(FAN_PAD, "pcb.route.fanout.fan_out_pad", "Fan Out Pad", "Fan out one SMD pa
         fan(s, &a, vec![(Some(d.to_string()), net, vec![pad.clone()])])
     });
 
+/// Ratsnest ends are pad bounding-box centres, which may round a nanometre off the pad's own.
+const NEAR: f64 = 1_000.0;
+
+/// The SMD copper pad of a part whose centre is at `at`, as "U1.3", with its net.
+fn smd_pad_at(b: &pcb::Board, at: Point) -> Option<(String, String, pcb::NetId)> {
+    b.components.iter().find_map(|c| c.footprint.items.iter().find_map(|i| match &i.kind {
+        pcb::Kind::Pad(p) if p.hole.is_none() && matches!(p.layer, pcb::Layer::Copper(_)) && c.placement.apply(p.at).distance(at) <= NEAR => {
+            p.net.or(i.net).map(|n| (c.designator.clone(), format!("{}.{}", c.designator, p.name), n))
+        }
+        _ => None,
+    }))
+}
+
+cmd!(FAN_CONNECTION, "pcb.route.fanout.fan_out_connection", "Fan Out Connection", "Fan out both ends of one connection still to route (a ratsnest line): the one nearest the point `at`, or the shortest one from the pad `pad` (\"U1.3\"). Each end that is an SMD pad gets a short track and a via, as Fan Out Pad does; an end on a through-hole pad or a via needs none. Returns the new `ids`, the `fanned` pads and the `skipped` ones with why.", edits: true,
+    example: json!({"board": 0, "pad": "U1.3"}),
+    run: |s, v| {
+        let a: A = params("pcb.route.fanout.fan_out_connection", v)?;
+        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let rats = cf_drc::ratsnest(b);
+        let rat = match (&a.pad, &a.at) {
+            (Some(pad), _) => {
+                let (d, num) = pad.rsplit_once('.').ok_or_else(|| Error::Refused(format!("`{pad}` is not a pad: write it as designator.pad, such as U1.3")))?;
+                let c = b.components.iter().find(|c| c.designator == d).ok_or_else(|| Error::Refused(format!("no component {d} on the board (update the PCB first)")))?;
+                let at = c.footprint.items.iter().find_map(|i| match &i.kind {
+                    pcb::Kind::Pad(p) if p.name == num => Some(c.placement.apply(p.at)),
+                    _ => None,
+                }).ok_or_else(|| Error::Refused(format!("{d} has no pad {num}")))?;
+                rats.iter().find(|r| r.a.distance(at) <= NEAR || r.b.distance(at) <= NEAR).ok_or_else(|| Error::Refused(format!("{pad} has no connection left to route: it is routed, or alone on its net")))?
+            }
+            (None, Some(p)) => {
+                let q = p.pt();
+                rats.iter().min_by(|x, y| distance_to_segment(q, x.a, x.b).total_cmp(&distance_to_segment(q, y.a, y.b))).ok_or_else(|| Error::Refused("the board has no connections left to route".into()))?
+            }
+            (None, None) => return Err(Error::Refused("give the `pad` (\"U1.3\") or a point `at` on the connection to fan out".into())),
+        };
+        let net = b.nets.get(rat.net.0 as usize).map(|n| n.name.clone()).unwrap_or_default();
+        let ends: Vec<(Option<String>, String, Vec<String>)> = [rat.a, rat.b].into_iter().filter_map(|q| smd_pad_at(b, q)).map(|(d, pad, _)| (Some(d), net.clone(), vec![pad])).collect();
+        if ends.is_empty() {
+            return Err(Error::Refused(format!("neither end of that {net} connection is an SMD pad: through-hole pads and vias need no fanout")));
+        }
+        fan(s, &a, ends)
+    });
+
 #[cfg(test)]
 mod tests {
     use crate::Session;
@@ -158,5 +204,35 @@ mod tests {
         assert!(s.run("pcb.route.fanout.fan_out_component", json!({})).is_err());
         assert!(s.run("pcb.route.fanout.fan_out_pad", json!({"pad": "R1"})).unwrap_err().to_string().contains("designator.pad"));
         assert!(s.run("pcb.route.fanout.fan_out_selected_components", json!({})).unwrap_err().to_string().contains("select the parts"));
+    }
+
+    /// Fan Out Pad, Connection and Component on the USB LED board, placed but not routed, with the
+    /// JLCPCB rules: each adds stubs and vias, and DRC finds nothing new but fewer open ends.
+    #[test]
+    fn fanouts_on_the_usb_led_board_stay_drc_clean() {
+        let script: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../../examples/usb_led_board.json")).unwrap();
+        let upto = script.iter().position(|x| x["command"] == "pcb.place.line").unwrap();
+        let mut s = Session::default();
+        s.run_script(&json!(script[..upto])).unwrap();
+        s.run("project.add_template", json!({"kind": "rules", "name": "JLCPCB 2-layer", "board": 0})).unwrap();
+        let other = |s: &Session| {
+            let mut m: Vec<String> = cf_drc::check(&s.project.boards[0]).into_iter().filter(|v| v.kind != cf_drc::Kind::Unrouted).map(|v| v.message).collect();
+            m.sort();
+            m
+        };
+        let vias = |s: &Session| s.project.boards[0].items.iter().filter(|i| matches!(i.kind, cf_model::pcb::Kind::Via(_))).count();
+        let before = other(&s);
+        let r = s.run("pcb.route.fanout.fan_out_pad", json!({"pad": "R3.2"})).unwrap();
+        assert_eq!(r["fanned"], json!(["R3.2"]), "{r}");
+        assert_eq!(vias(&s), 1);
+        let r = s.run("pcb.route.fanout.fan_out_connection", json!({"pad": "C1.1"})).unwrap();
+        assert!(!r["fanned"].as_array().unwrap().is_empty() && r["fanned"].as_array().unwrap().len() <= 2, "{r}");
+        assert!(r["fanned"].as_array().unwrap().contains(&json!("C1.1")), "{r}");
+        let r = s.run("pcb.route.fanout.fan_out_component", json!({"component": "U1"})).unwrap();
+        assert!(!r["fanned"].as_array().unwrap().is_empty(), "{r}");
+        assert!(vias(&s) >= 3);
+        assert_eq!(other(&s), before, "fanout added DRC violations");
+        let err = s.run("pcb.route.fanout.fan_out_connection", json!({})).unwrap_err().to_string();
+        assert!(err.contains("`pad`"), "{err}");
     }
 }

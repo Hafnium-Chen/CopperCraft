@@ -39,6 +39,8 @@ struct Ctx {
     /// Net and component of the item being collected, for copper attributes.
     net: Option<String>,
     comp: Option<String>,
+    /// Inner layers the current via or pad has no shape on (Remove Unused Pad Shapes).
+    bare: Vec<Layer>,
 }
 
 /// Footprint frame to world.
@@ -93,6 +95,7 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
         out: Collected { copper: vec![vec![]; n], silk: Default::default(), mask: Default::default(), paste: Default::default(), edge: vec![], mech: Default::default(), drills: vec![] },
         net: None,
         comp: None,
+        bare: vec![],
     };
     let net_name = |i: &Item| {
         let id = match &i.kind {
@@ -104,15 +107,21 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
     };
     for item in &board.items {
         cx.net = net_name(item);
+        cx.bare = board.stripped_layers(item.id, None).to_vec();
         cx.item(item, Xf(None));
     }
     for comp in &board.components {
         cx.comp = Some(comp.designator.clone());
         for item in &comp.footprint.items {
             cx.net = net_name(item);
+            cx.bare = match &item.kind {
+                Kind::Pad(p) => board.stripped_layers(comp.id, Some(&p.name)).to_vec(),
+                _ => vec![],
+            };
             cx.item(item, Xf(Some(comp.placement.xf())));
         }
     }
+    cx.bare.clear();
     // Fab drawing tables, counting the holes collected above.
     let drills = cx.out.drills.clone();
     (cx.net, cx.comp) = (None, None);
@@ -320,6 +329,9 @@ impl Ctx {
             return;
         };
         for p in a.min(b)..=a.max(b) {
+            if self.side(p).is_none() && self.bare.contains(&self.layers[p]) {
+                continue;
+            }
             let attr = self.attr("ViaPad", None);
             self.out.copper[p].push((Prim::Flash(at, Ap::C(v.diameter)), attr));
         }
@@ -348,7 +360,8 @@ impl Ctx {
         for p in positions {
             let (shape, size) = if p + 1 == n && n > 1 { pad.bottom.unwrap_or((pad.shape, pad.size)) } else { (pad.shape, pad.size) };
             let wp = if xf.mirror() { n - 1 - p } else { p };
-            if !bare {
+            let unused = self.side(wp).is_none() && self.bare.contains(&self.layers[wp]);
+            if !bare && !unused {
                 self.out.copper[wp].extend(pad_prims(at, angle, shape, size, 0).into_iter().map(|q| (q, attr.clone())));
             }
             if let Some(side) = self.side(wp) {

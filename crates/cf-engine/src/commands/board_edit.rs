@@ -319,8 +319,10 @@ cmd!(BOARD_OPTIONS, "pcb.board.options", "Board Options", "Set the board's user 
         let o = b.options.get_or_insert_with(Default::default);
         if reset {
             o.origin = Point::default();
+            o.hidden = false;
         } else if let Some(p) = a.origin {
             o.origin = p.pt();
+            o.hidden = false;
         }
         if let Some(g) = a.grid {
             o.grid = Some(g.0);
