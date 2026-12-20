@@ -36,6 +36,20 @@ pub struct Dev {
     quiet: u32,
     /// When the last raw click was released: the next waits so egui does not count them together.
     clicked: Option<std::time::Instant>,
+    /// When the shot run's first frame ran, for the deadline that shoots whatever is pending.
+    start: Option<std::time::Instant>,
+    /// When the ui last ran, so a logic-only pass can say the window stopped painting.
+    last_ui: Option<std::time::Instant>,
+    /// Set by docking while a scripted drag holds the frame count.
+    pub held: bool,
+    warned: bool,
+}
+
+/// A shot run shoots by this many seconds after its first frame even if something still holds
+/// it (`COPPERCRAFT_SHOT_DEADLINE` overrides), and the process exits 30 s after that if even the
+/// screenshot never lands, so an automated run never hangs.
+fn shot_deadline() -> f32 {
+    std::env::var("COPPERCRAFT_SHOT_DEADLINE").ok().and_then(|s| s.parse().ok()).unwrap_or(30.0)
 }
 
 enum Raw {
@@ -70,7 +84,7 @@ impl Dev {
         let keys = std::env::var("COPPERCRAFT_KEYS").map(|k| k.split(',').map(str::to_string).collect()).unwrap_or_default();
         let clicks = std::env::var("COPPERCRAFT_CLICKS").map(|k| k.split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
         let fps = std::env::var("COPPERCRAFT_FPS").ok().and_then(|n| n.parse().ok()).map(|n: u32| Fps { left: n, total: n, last: None, base: None, frames: vec![], canvas: vec![] });
-        Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, clicks, cursor: None, shift: false, frame: 0, fps, raw: None, quiet: 0, clicked: None }
+        Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, clicks, cursor: None, shift: false, frame: 0, fps, raw: None, quiet: 0, clicked: None, start: None, last_ui: None, held: false, warned: false }
     }
 }
 
@@ -211,6 +225,24 @@ impl Shell {
         }
         self.dev.frame += 1;
         ctx.request_repaint();
+        // The headless window sits off screen, and macOS may report it occluded part way through
+        // a run; eframe then runs only App::logic and the count below would never advance.
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+        let now = std::time::Instant::now();
+        // A gap this long is a frozen ui (a slow command in the frame) or a hidden window: name it.
+        if let Some(gap) = self.dev.last_ui.map(|t| now - t).filter(|g| g.as_secs_f32() > 2.0) {
+            eprintln!("COPPERCRAFT_SHOT: frame {} came {:.1} s after the one before", self.dev.frame, gap.as_secs_f32());
+        }
+        self.dev.last_ui = Some(now);
+        let start = *self.dev.start.get_or_insert_with(|| {
+            let deadline = shot_deadline();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs_f32(deadline + 30.0));
+                eprintln!("COPPERCRAFT_SHOT: no screenshot {:.0} s after the deadline; exiting", 30.0);
+                std::process::exit(3);
+            });
+            now
+        });
         if self.dev.frame == 5 {
             for k in std::mem::take(&mut self.dev.keys) {
                 if let Some(raw) = k.strip_prefix("key:") {
@@ -227,7 +259,14 @@ impl Shell {
         if self.dev.raw.is_some() || !self.dev.clicks.is_empty() {
             self.dev.quiet = self.dev.frame;
         }
-        if self.dev.frame >= 10.max(self.dev.quiet + 5)
+        let late = start.elapsed().as_secs_f32() > shot_deadline();
+        if late && self.dev.shot.is_some() && self.dev.frame < 10.max(self.dev.quiet + 5) {
+            eprintln!(
+                "COPPERCRAFT_SHOT: deadline of {:.0} s passed at frame {}; shooting anyway. Still pending: raw step {:?}, {} clicks {:?}, scripted dock drag {}, last step at frame {}",
+                shot_deadline(), self.dev.frame, self.dev.raw.as_ref().map(|r| r.1), self.dev.clicks.len(), self.dev.clicks.first(), self.dev.held, self.dev.quiet
+            );
+        }
+        if (late || self.dev.frame >= 10.max(self.dev.quiet + 5))
             && let Some(path) = self.dev.shot.take()
         {
             let ctx2 = ctx.clone();
@@ -238,6 +277,22 @@ impl Shell {
                 ctx2.send_viewport_cmd(egui::ViewportCommand::Close);
             };
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(save)));
+        }
+    }
+}
+
+impl Shell {
+    /// Runs from App::logic, which eframe calls instead of the ui while the window is hidden or
+    /// occluded: a shot run asks for the ui to run anyway, and says once if it has stalled.
+    pub fn dev_logic(&mut self, ctx: &egui::Context) {
+        if self.dev.shot.is_none() {
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+        ctx.request_repaint();
+        if !self.dev.warned && self.dev.last_ui.is_some_and(|t| t.elapsed().as_secs_f32() > 2.0) {
+            self.dev.warned = true;
+            eprintln!("COPPERCRAFT_SHOT: eframe is running only App::logic 2 s after frame {} (window hidden or occluded); asked it to paint while hidden", self.dev.frame);
         }
     }
 }

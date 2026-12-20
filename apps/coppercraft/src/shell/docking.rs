@@ -9,7 +9,8 @@
 //!
 //! Dev click `dock:<panel>:<left|right|bottom|float|panel>` drags `<panel>` (its id without
 //! `view.panel.`) by its header with the real pointer to that dock edge, the middle of the
-//! canvas, or into another panel's tabs; `hold:` in place of `dock:` stops before the release to
+//! canvas, or into another panel's tabs (`<other>`), or splits another panel's column above or below
+//! it (`<other>.above`, `<other>.below`); `hold:` in place of `dock:` stops before the release to
 //! show the drop target.
 
 use super::{DocKind, Shell, recovery};
@@ -27,6 +28,8 @@ pub(super) enum Request {
     Toggle(String),
     Show(String),
     Reset,
+    /// The tool that showed a panel ended: bring back the tab it covered.
+    Restore,
     /// Drag a panel with the pointer to a target (`dock:` / `hold:`), releasing unless `hold`.
     Drag { panel: String, target: String, hold: bool },
 }
@@ -117,6 +120,10 @@ pub(super) struct Docking {
     script: Script,
     /// The theme the host last styled its cards for: it keeps the palette it captured.
     dark: bool,
+    /// A panel a tool brought to the front of its tabs, and the tab it covered: that tab comes
+    /// back when the tool ends (placing from Components shows Properties, then Components again).
+    /// The flag says a tool has been running since (a panel shown without a tool stays).
+    restore: Option<(InstanceId, InstanceId, bool)>,
 }
 
 /// The id of a panel in panels.txt's command column, as the layout knows it.
@@ -152,9 +159,9 @@ pub(super) fn registry(panels: &[super::outline::Node]) -> PanelRegistry {
             edge_rule: EdgeRule::None,
             surface: PanelSurface::Translucent,
             features: PanelFeatures { closable: true, collapsible: true, popout: false, tabbable: true, multi_instance: false, ..PanelFeatures::default() },
-            // Projects is a short card as tall as its tree; the others share their side's height,
-            // since their bodies scroll and would otherwise measure only what first shows.
-            side_height_policy: if kind.0 == "view.panel.projects" { SideHeightPolicy::Content } else { SideHeightPolicy::Fill },
+            // Docked panels fill their column top to bottom, as Altium's do; panels stacked in a
+            // column share its height.
+            side_height_policy: SideHeightPolicy::Fill,
             fixed_bottom_height: None,
             bottom_always_open: false,
             header_actions: vec![],
@@ -276,10 +283,13 @@ impl Docking {
         // As SolidCraft's own panels: cards that let the canvas show through their edges.
         let mut options = HostOptions::default();
         options.geometry.default_opaque = false;
+        // Tabs keep their whole title: a tab narrower than its title would be cut to "Mess…", so
+        // the tabs that do not fit go into the strip's overflow menu instead (the host's limit).
+        options.metrics.tab_min_width = 256.0;
         let mut host = WorkspacePanelHost::new(options)?;
         host.set_float_on_empty_drop(true);
         let saved_revision = runtime.layout().inspect().revision;
-        Ok(Self { runtime, host, native: InAppNativeAdapter, store: DirectLayoutStore, registry, save: !automated, saved_revision, script: Script::default(), dark: solidcraft_theme::is_dark() })
+        Ok(Self { runtime, host, native: InAppNativeAdapter, store: DirectLayoutStore, registry, save: !automated, saved_revision, script: Script::default(), dark: solidcraft_theme::is_dark(), restore: None })
     }
 
     fn apply(&mut self, models: &Models, mutations: Vec<Mutation>) -> PanelResult<LayoutReply> {
@@ -294,6 +304,14 @@ impl Docking {
     pub(super) fn open(&self) -> Vec<String> {
         let layout = self.runtime.layout().layout();
         layout.instances.iter().filter(|i| i.requested_open).map(|i| i.id.0.clone()).collect()
+    }
+
+    /// The panel at the front of the tabs that hold `panel`.
+    fn front_of(&self, panel: &InstanceId) -> Option<InstanceId> {
+        let service = self.runtime.layout();
+        let s = service.layout().sections.iter().find(|s| s.tabs.contains(panel))?;
+        let availability: AvailabilityMap = s.tabs.iter().map(|i| (i.clone(), service.availability(i))).collect();
+        presented_tab(s, &availability).cloned()
     }
 
     /// The panel at the front of the first section of each dock (left, right, bottom).
@@ -331,7 +349,18 @@ impl Docking {
                 if !self.runtime.layout().layout().instance(&id).is_ok_and(|i| i.requested_open) {
                     self.open_panel(models, &panel)?;
                 } else {
+                    if let Some(covered) = self.front_of(&id).filter(|f| *f != id) {
+                        self.restore = Some((id.clone(), covered, false));
+                    }
                     self.apply(models, vec![Mutation::Activate { instance: id }]).map_err(err)?;
+                }
+            }
+            Request::Restore => {
+                if let Some((shown, covered, _)) = self.restore.take() {
+                    // Only while the panel the tool showed is still in front: not after a tab click.
+                    if self.front_of(&shown).as_ref() == Some(&shown) {
+                        self.apply(models, vec![Mutation::Activate { instance: covered }]).map_err(err)?;
+                    }
                 }
             }
             Request::Drag { panel, target, hold } => self.script_drag(&panel, &target, hold)?
@@ -363,10 +392,19 @@ impl Docking {
             "right" => egui::pos2(cap.right() - 6.0, cap.center().y),
             "bottom" => egui::pos2(cap.center().x, cap.bottom() - 6.0),
             "float" => frame.layout.viewport.map(|v| egui_rect(v).center()).unwrap_or(cap.center()),
+            // `<panel>` joins its tabs; `<panel>.above` / `.below` splits its column at that edge.
             other => {
-                let other = instance(&format!("view.panel.{other}")).ok_or("bad target")?;
+                let (name, edge) = other.split_once('.').unwrap_or((other, ""));
+                let other = instance(&format!("view.panel.{name}")).ok_or("bad target")?;
                 let s = frame.layout.sections.iter().find(|s| s.instance == other || s.tabs.iter().any(|t| t.instance == other)).ok_or(format!("{target} is not on screen"))?;
-                egui_rect(s.tab_strip.unwrap_or(s.header)).center()
+                let outer = egui_rect(s.outer);
+                match edge {
+                    // The middle of each split band (the top 56 points, the bottom third), clear
+                    // of the window-edge targets a point at the very edge would hit.
+                    "above" => egui::pos2(outer.center().x, outer.top() + 56.0_f32.min(outer.height() * 0.25) / 2.0),
+                    "below" => egui::pos2(outer.center().x, outer.bottom() - outer.height() / 6.0),
+                    _ => egui_rect(s.tab_strip.unwrap_or(s.header)).center(),
+                }
             }
         };
         use egui::{Event, Modifiers, PointerButton};
@@ -464,6 +502,7 @@ impl Shell {
     }
 
     /// Draw the documents over the whole window (`documents`), then the panel cards over them.
+    /// [`uncovered`] then gives the part of the documents no panel covers.
     pub(super) fn docks(&mut self, ui: &mut egui::Ui, documents: impl FnOnce(&mut Shell, &mut egui::Ui, egui::Rect)) {
         let capacity = ui.available_rect_before_wrap();
         let mut d = match self.docking.take() {
@@ -476,6 +515,7 @@ impl Shell {
                 }
                 Err(e) => {
                     self.messages.push(format!("panels: {e}"));
+                    FREE.set(Some(capacity));
                     return documents(self, ui, capacity);
                 }
             },
@@ -485,6 +525,13 @@ impl Shell {
         if d.dark != solidcraft_theme::is_dark() {
             d.dark = solidcraft_theme::is_dark();
             d.host.invalidate_context();
+        }
+        if let Some((_, _, ran)) = &mut d.restore {
+            if self.tool != super::tools::Tool::Select {
+                *ran = true;
+            } else if *ran {
+                self.dock_requests.push(Request::Restore);
+            }
         }
         for r in std::mem::take(&mut self.dock_requests) {
             if let Err(e) = d.handle(&models, r) {
@@ -522,6 +569,9 @@ impl Shell {
             d.host.set_wide_grab(true);
             let room = capacity.shrink(gap.min(capacity.width().min(capacity.height()) / 4.0));
             d.host.prepare_in_domain(&d.runtime, logical_rect(capacity), logical_rect(room), &[])?;
+            // Until the open panels have been laid out there is nothing to fit around yet.
+            let laid_out = d.host.frame().filter(|f| !f.layout.sections.is_empty() || d.open().is_empty());
+            FREE.set(laid_out.map(|f| free_area(capacity, f.layout.sections.iter().map(|s| egui_rect(s.outer)))));
             if let Some(f) = documents.take() {
                 f(self, ui, viewport);
             }
@@ -536,6 +586,7 @@ impl Shell {
         if let Err(e) = result {
             log_once(&mut self.messages, format!("panels: {e}"));
         }
+        self.dev.held = d.scripted();
         if d.scripted() {
             ui.ctx().request_repaint();
             // Hold a screenshot run's count until the scripted drag is done.
@@ -554,8 +605,48 @@ fn log_once(messages: &mut super::msgs::Msgs, m: String) {
     }
 }
 
+thread_local!(static FREE: std::cell::Cell<Option<egui::Rect>> = const { std::cell::Cell::new(None) });
+
+/// The part of the document area that no docked or floating panel covers, as laid out this
+/// frame (None before the panels are first laid out). Fit to document uses it, so a fitted
+/// sheet is never under a panel.
+pub(super) fn uncovered() -> Option<egui::Rect> {
+    FREE.get()
+}
+
+/// The biggest rectangle of `area` left after cutting each panel off at the side that keeps the
+/// most room.
+fn free_area(area: egui::Rect, panels: impl Iterator<Item = egui::Rect>) -> egui::Rect {
+    let mut r = area;
+    for p in panels {
+        if !p.intersects(r) {
+            continue;
+        }
+        let cuts = [
+            egui::Rect::from_min_max(egui::pos2(p.max.x, r.min.y), r.max),
+            egui::Rect::from_min_max(r.min, egui::pos2(p.min.x, r.max.y)),
+            egui::Rect::from_min_max(egui::pos2(r.min.x, p.max.y), r.max),
+            egui::Rect::from_min_max(r.min, egui::pos2(r.max.x, p.min.y)),
+        ];
+        if let Some(best) = cuts.into_iter().filter(|c| c.is_positive()).max_by(|a, b| a.area().total_cmp(&b.area())) {
+            r = best;
+        }
+    }
+    r
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_free_area_avoids_side_and_bottom_panels() {
+        let r = |x0: f32, y0: f32, x1: f32, y1: f32| egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
+        let area = r(0.0, 0.0, 1000.0, 800.0);
+        // Projects on the left, Properties floating on the right, Messages along the bottom.
+        let free = super::free_area(area, [r(10.0, 10.0, 200.0, 600.0), r(800.0, 40.0, 990.0, 500.0), r(10.0, 650.0, 990.0, 790.0)].into_iter());
+        assert_eq!(free, r(200.0, 0.0, 800.0, 650.0));
+        assert_eq!(super::free_area(area, std::iter::empty()), area);
+    }
+
     use super::*;
 
     fn panels() -> Vec<super::super::outline::Node> {
@@ -629,3 +720,4 @@ mod tests {
         assert_eq!(layout.containing(&list).unwrap().location.zone(), Zone::Bottom);
     }
 }
+

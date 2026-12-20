@@ -15,14 +15,61 @@ enum Act {
     Close(usize),
 }
 
-/// A tab: the type icon, the name, and a close button. Returns (shown, closed).
-fn tab(ui: &mut Ui, icon: &str, name: &str, on: bool) -> (bool, bool) {
+/// A folder tab: one shape with rounded top corners standing on the strip's bottom edge, holding
+/// the type icon, the name and (when `close`) an x that shows on the active and hovered tab. The
+/// active tab takes the editor's colour `fill`, so it runs on into the document; `sep` draws the
+/// thin line between two inactive tabs. Middle click closes. Returns (the tab response, shown, closed).
+fn tab(ui: &mut Ui, icon: &str, name: &str, on: bool, fill: Color32, close: bool, sep: bool) -> (egui::Response, bool, bool) {
+    let t = solidcraft_theme::Tokens::get();
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(name.to_string(), font, Color32::WHITE);
+    let (pad, gap, x) = (10.0, 6.0, if close { 16.0 } else { 0.0 });
+    let size = egui::vec2(pad + 16.0 + gap + galley.size().x + if close { gap + x } else { 0.0 } + pad, TAB_HEIGHT);
+    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+    let xr = egui::Rect::from_center_size(egui::pos2(r.max.x - pad - x / 2.0, r.center().y), Vec2::splat(x));
+    let xresp = close.then(|| ui.interact(xr, resp.id.with("x"), Sense::click()).on_hover_text("Close (the project keeps the document)"));
+    let hovered = resp.hovered() || xresp.as_ref().is_some_and(|x| x.hovered());
+    let p = ui.painter();
+    let corners = egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 };
+    let ink = if on {
+        p.rect_filled(r, corners, fill);
+        if fill.r() as u32 + fill.g() as u32 + fill.b() as u32 > 3 * 128 { Color32::from_gray(0x20) } else { Color32::from_gray(0xF0) }
+    } else {
+        if hovered {
+            p.rect_filled(r, corners, t.hover);
+        } else if sep {
+            p.vline(r.max.x, r.y_range().shrink(7.0), egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color));
+        }
+        if hovered { ui.visuals().text_color() } else { ui.visuals().weak_text_color() }
+    };
+    let icon_r = egui::Rect::from_min_size(egui::pos2(r.min.x + pad, r.center().y - 8.0), Vec2::splat(16.0));
+    icons::doc(p, icon_r, icon_of(icon));
+    p.galley_with_override_text_color(egui::pos2(icon_r.max.x + gap, r.center().y - galley.size().y / 2.0), galley, ink);
+    if let Some(xresp) = xresp.as_ref().filter(|_| on || hovered) {
+        if xresp.hovered() {
+            p.circle_filled(xr.center(), x / 2.0, if on { ink.gamma_multiply(0.15) } else { t.hover.gamma_multiply(1.6) });
+        }
+        let (c, d) = (xr.center(), 3.5);
+        let stroke = egui::Stroke::new(1.2, if xresp.hovered() { ink } else { ink.gamma_multiply(0.7) });
+        p.line_segment([c + egui::vec2(-d, -d), c + egui::vec2(d, d)], stroke);
+        p.line_segment([c + egui::vec2(-d, d), c + egui::vec2(d, -d)], stroke);
+    }
+    let closed = xresp.is_some_and(|x| x.clicked()) || (close && resp.middle_clicked());
+    let shown = resp.clicked() && !closed;
+    (resp, shown, closed)
+}
+
+/// A document in a grouped tab's list: icon, name and close button. Returns (shown, closed).
+fn row(ui: &mut Ui, icon: &str, name: &str, on: bool) -> (bool, bool) {
     let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
     icons::doc(ui.painter(), r, icon_of(icon));
     let shown = ui.selectable_label(on, name).clicked();
     let closed = ui.add(egui::Button::new("x").small().frame(false)).on_hover_text("Close (the project keeps the document)").clicked();
     (shown, closed)
 }
+
+/// The height of a document tab.
+const TAB_HEIGHT: f32 = 28.0;
 
 /// The icon file for a document type; part editor documents use the library icon.
 fn icon_of(ty: &str) -> &str {
@@ -53,45 +100,60 @@ impl Shell {
         }
     }
 
-    pub(super) fn doc_tabs(&mut self, ui: &mut Ui) {
+    /// The strip of document tabs above the editor; the tabs stand on its bottom edge.
+    pub(super) fn doc_tab_strip(&mut self, ui: &mut Ui) {
+        let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 0 });
+        egui::Panel::top("doc_tabs").frame(frame).show_separator_line(false).show(ui, |ui| self.doc_tabs(ui));
+    }
+
+    /// The colour of the active document's editor, which its tab takes.
+    fn dt_fill(&self) -> Color32 {
+        match (self.docs.get(self.active).map(|d| d.kind), self.oj_is(self.active) || self.gv_is(self.active)) {
+            (Some(DocKind::Schematic), false) => Color32::from_gray(0xD8),
+            (Some(DocKind::Pcb), false) => Color32::from_gray(0x1C),
+            _ => solidcraft_theme::Tokens::get().file_background,
+        }
+    }
+
+    fn doc_tabs(&mut self, ui: &mut Ui) {
         let mut act = None;
+        let fill = self.dt_fill();
         ui.horizontal(|ui| {
             self.home_tab(ui);
             if !self.pn_none_open() {
                 let on = |i: usize| i == self.active && !self.home.active;
                 let types: Vec<&str> = (0..self.docs.len()).map(|i| self.dt_type(i)).collect();
-                // Each tab is its icon, its name and its close button, with the spacing between.
+                ui.spacing_mut().item_spacing.x = 0.0;
+                // Each tab is its padding, icon, name and close button.
                 let font = egui::TextStyle::Button.resolve(ui.style());
-                let gap = ui.spacing().item_spacing.x;
-                let width: f32 = self.docs.iter().map(|d| 16.0 + ui.painter().layout_no_wrap(d.name.clone(), font.clone(), Color32::WHITE).size().x + 2.0 * ui.spacing().button_padding.x + 14.0 + 3.0 * gap).sum();
+                let width: f32 = self.docs.iter().map(|d| 64.0 + ui.painter().layout_no_wrap(d.name.clone(), font.clone(), Color32::WHITE).size().x).sum();
+                let mut pick = |(_, shown, closed): (egui::Response, bool, bool), i: usize| {
+                    if closed {
+                        act = Some(Act::Close(i));
+                    } else if shown {
+                        act = Some(Act::Show(i));
+                    }
+                };
                 // Leave room for the variant list at the end of the row.
                 if width <= ui.available_width() - 160.0 {
                     for (i, d) in self.docs.iter().enumerate() {
-                        match tab(ui, types[i], &d.name, on(i)) {
-                            (_, true) => act = Some(Act::Close(i)),
-                            (true, _) => act = Some(Act::Show(i)),
-                            _ => {}
-                        }
+                        let sep = !on(i) && !(i + 1 < self.docs.len() && on(i + 1));
+                        pick(tab(ui, types[i], &d.name, on(i), fill, true, sep), i);
                     }
                 } else {
                     if let Some(d) = self.docs.get(self.active).filter(|_| !self.home.active) {
-                        match tab(ui, types[self.active], &d.name, true) {
-                            (_, true) => act = Some(Act::Close(self.active)),
-                            (true, _) => act = Some(Act::Show(self.active)),
-                            _ => {}
-                        }
-                        ui.separator();
+                        pick(tab(ui, types[self.active], &d.name, true, fill, true, false), self.active);
                     }
                     for (ty, label) in TYPES {
                         let of: Vec<usize> = (0..self.docs.len()).filter(|&i| types[i] == ty).collect();
                         if of.is_empty() {
                             continue;
                         }
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                        icons::doc(ui.painter(), r, icon_of(ty));
-                        ui.menu_button(format!("{label} ({})", of.len()), |ui| {
+                        let (resp, ..) = tab(ui, ty, &format!("{label} ({}) \u{25BE}", of.len()), false, fill, false, true);
+                        let resp = resp.on_hover_text(format!("{} open {label} documents", of.len()));
+                        egui::Popup::menu(&resp).show(|ui| {
                             for &i in &of {
-                                ui.horizontal(|ui| match tab(ui, ty, &self.docs[i].name, on(i)) {
+                                ui.horizontal(|ui| match row(ui, ty, &self.docs[i].name, on(i)) {
                                     (_, true) => act = Some(Act::Close(i)),
                                     (true, _) => act = Some(Act::Show(i)),
                                     _ => {}
@@ -100,11 +162,10 @@ impl Shell {
                             if act.is_some() {
                                 ui.close();
                             }
-                        })
-                        .response
-                        .on_hover_text(format!("{} open {label} documents", of.len()));
+                        });
                     }
                 }
+                ui.spacing_mut().item_spacing.x = 8.0;
             }
             self.variant_combo(ui);
         });

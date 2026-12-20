@@ -95,7 +95,11 @@ pub fn native_options(splash: bool) -> eframe::NativeOptions {
         }));
         #[cfg(not(target_os = "macos"))]
         let event_loop_builder = None;
-        return eframe::NativeOptions { viewport, centered: false, persist_window: false, persistence_path: None, event_loop_builder, ..Default::default() };
+        // eframe restores window geometry from its storage even with `persist_window` off, and the
+        // editor's storage holds the maximised window, which would put the run back on screen at
+        // full size (and make every shot a slow 6000 px PNG). A folder of its own never holds any.
+        let persistence_path = Some(std::env::temp_dir().join("coppercraft-headless").join("state.ron"));
+        return eframe::NativeOptions { viewport, centered: false, persist_window: false, persistence_path, event_loop_builder, ..Default::default() };
     }
     let viewport = egui::ViewportBuilder::default().with_title("CopperCraft").with_icon(icon());
     let viewport = if splash {
@@ -345,6 +349,16 @@ impl Boot {
 }
 
 impl eframe::App for Boot {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(shell) = &mut self.shell {
+            shell.dev_logic(ctx);
+        } else if headless() {
+            // Still loading: keep a hidden headless window's ui running so the splash finishes.
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            ctx.request_repaint();
+        }
+    }
+
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if let Some(shell) = &mut self.shell {
             shell.raw_input_hook(ctx, raw);

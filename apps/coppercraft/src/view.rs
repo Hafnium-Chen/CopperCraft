@@ -891,9 +891,14 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
     let on_screen = cache.cull([xf.world(clip.left_top()), xf.world(clip.right_bottom())].into_iter().collect());
     let visible = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).is_none_or(|x| x.visible);
     let color = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).map(|x| x.color).unwrap_or(rgb(0xC0C0C0));
-    // Paint order: bottom side and inner layers, then top, overlays, then the active layer.
+    // Paint order: bottom side and inner layers, then top, overlays. The active layer goes on
+    // top of its kind: active copper over the other copper but still under pads, mask and the
+    // overlays (copper is drawn see-through, so silk under it would turn orange); any other
+    // active layer goes last.
     let mut order: Vec<pcb::Layer> = layers.iter().map(|l| l.layer).collect();
     order.sort_by_key(|l| match l {
+        _ if *l == active && matches!(l, pcb::Layer::Copper(_) | pcb::Layer::Plane(_)) => 15,
+        _ if *l == active => 30,
         pcb::Layer::BottomOverlay | pcb::Layer::BottomPaste | pcb::Layer::BottomSolder => 0,
         pcb::Layer::Copper(n) => 10 - (*n as i32).min(9),
         pcb::Layer::MultiLayer => 20,
@@ -901,8 +906,6 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
         pcb::Layer::TopOverlay => 22,
         _ => 23,
     });
-    order.retain(|l| *l != active);
-    order.push(active);
     for l in order {
         if !visible(l) {
             continue;
@@ -936,6 +939,9 @@ fn fade(hl: Option<pcb::NetId>, net: Option<pcb::NetId>) -> f32 {
     if hl.is_some() && net != hl { 0.22 } else { 1.0 }
 }
 
+/// The tallest pad number or net name inside a pad, in nm.
+const PAD_TEXT_MAX: f64 = 500_000.0;
+
 /// Net names on copper, Altium style: pad number and net inside pads, the net along tracks and
 /// inside vias, each only when it is big enough on screen to read.
 fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterator<Item = &'a Prim>, visible: &dyn Fn(pcb::Layer) -> bool, hl: Option<pcb::NetId>) {
@@ -959,7 +965,9 @@ fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterat
                 let n = lines.len() as f64;
                 // A round pad holds its text in the square inside the circle.
                 let room = if matches!(pad.shape, pcb::PadShape::Round) { 0.6 } else { 0.85 };
-                let size = lines.iter().map(|s| fit(s, long * room)).fold(short * room * 0.7 / n.max(1.0), f64::min);
+                // Capped, as Altium does, so a big pad (a mounting hole) gets small text in its
+                // middle rather than letters as big as the pad.
+                let size = lines.iter().map(|s| fit(s, long * room)).fold((short * room * 0.7 / n.max(1.0)).min(PAD_TEXT_MAX), f64::min);
                 for (i, s) in lines.iter().enumerate() {
                     let at = Point::polar(pad.at, (((n - 1.0) / 2.0 - i as f64) * size * 1.1) as Coord, angle + 90.0);
                     text(p, xf, at, s, size as Coord, Align2::CENTER_CENTER, angle, col);
@@ -1067,9 +1075,17 @@ fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color
         // The stroke font the Gerber plots, so bottom text shows mirrored and every text sits
         // where the fab will print it.
         pcb::Kind::Text(t) if xf.len(t.height) >= 2.0 => {
+            // Round ends, as the plotter's round aperture draws them: butt ends leave notches and
+            // corner spikes where the strokes of a curve meet.
             let stroke = Stroke::new(xf.len(t.stroke).max(1.0), c);
+            let mut last = None;
             for (a, b) in cf_gerber::font::board_text(t) {
-                p.line_segment([xf.p(a), xf.p(b)], stroke);
+                let (a, b) = (xf.p(a), xf.p(b));
+                p.line_segment([a, b], stroke);
+                for q in [a, b].into_iter().filter(|q| last != Some(*q)) {
+                    p.circle_filled(q, stroke.width / 2.0, c);
+                }
+                last = Some(b);
             }
         }
         pcb::Kind::Text(_) => {}

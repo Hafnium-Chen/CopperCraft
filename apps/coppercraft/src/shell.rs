@@ -673,7 +673,12 @@ impl Shell {
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let Some(doc) = self.docs.get_mut(self.active) else { return };
         let project = self.drag_view.as_ref().map_or(&self.session.project, |v| &v.1);
-        if let Some(how) = doc.fit {
+        // The first frame has no panel layout yet: fit on the next one, clear of the panels.
+        let free = docking::uncovered().map(|f| f.intersect(rect));
+        if free.is_none() && doc.fit.is_some() {
+            ui.ctx().request_repaint();
+        }
+        if let (Some(how), Some(free)) = (doc.fit, free) {
             let mil = |c: i64| c as f32 / view::NM_PER_MIL;
             let (min, max) = match kind {
                 DocKind::Schematic => {
@@ -699,8 +704,9 @@ impl Shell {
                 }
             };
             let extent = max - min;
-            doc.zoom = (rect.width() / extent.x).min(rect.height() / extent.y) * 0.94;
-            doc.centre = min + extent / 2.0;
+            doc.zoom = (free.width() / extent.x).min(free.height() / extent.y) * 0.94;
+            let off = (free.center() - rect.center()) / doc.zoom;
+            doc.centre = min + extent / 2.0 + vec2(-off.x, off.y);
             doc.fit = None;
         }
         // Right-drag pans, the wheel zooms about the cursor (Altium's defaults).
@@ -711,6 +717,8 @@ impl Shell {
         let to_world = |doc: &Doc, s: Pos2| doc.centre + vec2(s.x - rect.center().x, rect.center().y - s.y) / doc.zoom;
         // Ctrl+Shift+wheel while routing changes layer (and drops a via) instead of zooming.
         let layer_wheel = matches!(self.tool, tools::Tool::Route { .. })
+            // Fit into the part of the canvas no panel covers, and centre it there.
+            let free = Some(free).filter(|f| f.width() > 100.0 && f.height() > 100.0).unwrap_or(rect);
             && ui.input(|i| i.modifiers.shift && (i.modifiers.ctrl || i.modifiers.command) && i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. })));
         if let Some(hover) = resp.hover_pos() {
             let scroll = if layer_wheel { 0.0 } else { ui.input(|i| i.smooth_scroll_delta.y) };
@@ -944,7 +952,7 @@ impl eframe::App for Shell {
         }
         // The document tabs and layer tabs stay above and below the canvas; the panels float
         // over the canvas between them.
-        egui::Panel::top("doc_tabs").show(ui, |ui| self.doc_tabs(ui));
+        self.doc_tab_strip(ui);
         let none = self.pn_none_open();
         if self.kind() == DocKind::Pcb && !none {
             egui::Panel::bottom("layer_tabs").show(ui, |ui| self.layer_tabs(ui));

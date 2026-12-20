@@ -134,7 +134,7 @@ impl Shell {
         if !self.home.active {
             return false;
         }
-        egui::Panel::top("doc_tabs").show(ui, |ui| self.doc_tabs(ui));
+        self.doc_tab_strip(ui);
         self.recovery(&ui.ctx().clone());
         let t = solidcraft_theme::Tokens::get();
         let mut act = None;
