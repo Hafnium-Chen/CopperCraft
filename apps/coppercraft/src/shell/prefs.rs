@@ -1,15 +1,20 @@
 //! Tools > Preferences, laid out as in Altium: a category tree on the left, the page on the right,
 //! and OK / Cancel / Apply. Stored as prefs.json in the app data folder. Covers the default units,
-//! the schematic and PCB snap grids, the autosave interval, the theme (dark only for now) and the
-//! keyboard preset (Altium, KiCad or the User preset, with a searchable, rebindable table). Dev: `COPPERCRAFT_PREFS=<page>` (general, autosave, keys, schematic,
-//! pcb) opens the dialog on that page; dev runs never write the file.
+//! the schematic and PCB snap grids, the autosave interval, the dark or light theme, the keyboard
+//! preset (Altium, KiCad or the User preset, with a searchable, rebindable table), cross probing,
+//! the output folder, new sheets' paper and template, and the board layer colours. Every setting
+//! takes effect on OK or Apply. Dev: `COPPERCRAFT_PREFS=<page>` (general, autosave, keys,
+//! navigation, outputs, schematic, pcb, colors) opens the dialog on that page; dev runs never
+//! write the file.
 
 use super::presets::{self, Preset};
 use super::Shell;
 use cf_keymap::{Binding, Context, Keymap, Stroke, When};
+use cf_model::frame;
 use cf_model::geom::Coord;
 use egui::{Color32, RichText};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::sync::RwLock;
 use std::time::Duration;
 
@@ -21,15 +26,44 @@ pub struct Prefs {
     pub board_grid: Coord,
     pub autosave_secs: u64,
     pub keymap: Preset,
-    /// The paper new schematic sheets get, landscape: A4 or A3.
+    /// The dark theme (else light).
+    pub dark: bool,
+    /// The paper new schematic sheets get (a `frame::PAPERS` name), its orientation and title block template.
     pub sheet_size: &'static str,
+    pub sheet_portrait: bool,
+    pub sheet_template: String,
+    /// Where fabrication outputs go: relative to the project folder, or an absolute path.
+    pub output_dir: String,
+    /// Board layer colours changed from the defaults, by layer name ("Top Layer"), as 0xRRGGBB.
+    pub layer_colors: BTreeMap<String, u32>,
+    /// Cross Select Mode: parts selected in one editor are selected in the other when you switch.
+    pub cross_select: bool,
+    /// A net highlighted with Ctrl+click lights up on the sheets and the board alike.
+    pub cross_net: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { units_mm: true, sheet_grid: super::tools::SHEET_GRID, board_grid: super::tools::BOARD_GRID, autosave_secs: 60, keymap: Preset::default(), sheet_size: "A4" }
+        Self {
+            units_mm: true,
+            sheet_grid: super::tools::SHEET_GRID,
+            board_grid: super::tools::BOARD_GRID,
+            autosave_secs: 60,
+            keymap: Preset::default(),
+            dark: true,
+            sheet_size: "A4",
+            sheet_portrait: false,
+            sheet_template: frame::DEFAULT.into(),
+            output_dir: OUTPUTS.into(),
+            layer_colors: BTreeMap::new(),
+            cross_select: true,
+            cross_net: true,
+        }
     }
 }
+
+/// The default output folder, beside the project.
+pub const OUTPUTS: &str = "Project Outputs";
 
 const SHEET_GRIDS: [(Coord, &str); 4] = [(254_000, "10 mil"), (635_000, "25 mil"), (1_270_000, "50 mil"), (2_540_000, "100 mil")];
 const BOARD_GRIDS: [(Coord, &str); 9] = [
@@ -43,7 +77,6 @@ const BOARD_GRIDS: [(Coord, &str); 9] = [
     (635_000, "25 mil"),
     (1_270_000, "50 mil"),
 ];
-const SHEET_SIZES: [(&str, &str); 2] = [("A4", "A4 landscape"), ("A3", "A3 landscape")];
 const AUTOSAVE: [(u64, &str); 5] = [(30, "30 seconds"), (60, "1 minute"), (120, "2 minutes"), (300, "5 minutes"), (600, "10 minutes")];
 
 static PREFS: RwLock<Option<Prefs>> = RwLock::new(None);
@@ -64,9 +97,10 @@ pub fn sheet_grid() -> Coord {
     get().sheet_grid
 }
 
-/// The size and orientation `sch.sheet.add` gets for a new sheet named `name`.
+/// The paper, orientation and template `sch.sheet.add` gets for a new sheet named `name`.
 pub fn new_sheet(name: &str) -> serde_json::Value {
-    json!({"name": name, "size": get().sheet_size, "orientation": "landscape"})
+    let p = get();
+    json!({"name": name, "size": p.sheet_size, "orientation": if p.sheet_portrait { "portrait" } else { "landscape" }, "template": p.sheet_template})
 }
 
 pub fn board_grid() -> Coord {
@@ -75,6 +109,22 @@ pub fn board_grid() -> Coord {
 
 pub fn autosave_every() -> Duration {
     Duration::from_secs(get().autosave_secs)
+}
+
+/// The output folder for a project saved at `project` (its file or folder).
+pub fn output_dir(project: &std::path::Path) -> std::path::PathBuf {
+    let dir = if project.is_dir() { project.to_path_buf() } else { project.parent().map(|d| d.to_path_buf()).unwrap_or_default() };
+    dir.join(get().output_dir)
+}
+
+/// The colour the user gave the layer named `name`, if they changed it.
+pub fn layer_color(name: &str) -> Option<u32> {
+    PREFS.read().ok()?.as_ref()?.layer_colors.get(name).copied()
+}
+
+/// True when any layer colour was changed (so drawing skips the lookup otherwise).
+pub fn layer_colors_changed() -> bool {
+    PREFS.read().ok().and_then(|p| p.as_ref().map(|p| !p.layer_colors.is_empty())).unwrap_or(false)
 }
 
 /// A grid as the status bar shows it.
@@ -87,7 +137,7 @@ fn file() -> Option<std::path::PathBuf> {
 }
 
 fn load() -> Prefs {
-    let mut p = load_file();
+    let mut p = file().map(|f| load_from(&f)).unwrap_or_default();
     // Dev hook: COPPERCRAFT_KEYMAP=altium|kicad|user picks the preset for this run.
     if let Some(k) = std::env::var("COPPERCRAFT_KEYMAP").ok().and_then(|k| Preset::from_id(&k)) {
         p.keymap = k;
@@ -95,18 +145,54 @@ fn load() -> Prefs {
     p
 }
 
-fn load_file() -> Prefs {
+/// The preferences in the file `f`; anything missing or unknown is the default.
+fn load_from(f: &std::path::Path) -> Prefs {
+    std::fs::read_to_string(f).ok().and_then(|t| serde_json::from_str(&t).ok()).map(|v| from_json(&v)).unwrap_or_default()
+}
+
+fn from_json(v: &serde_json::Value) -> Prefs {
     let d = Prefs::default();
-    let Some(v) = file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else { return d };
     let pick = |key: &str, allowed: &[Coord], default: Coord| v[key].as_i64().filter(|g| allowed.contains(g)).unwrap_or(default);
+    let text = |key: &str, default: String| v[key].as_str().map(str::trim).filter(|s| !s.is_empty()).map_or(default, str::to_string);
+    let flag = |key: &str, default: bool| v[key].as_bool().unwrap_or(default);
     Prefs {
         units_mm: v["units"].as_str().map_or(d.units_mm, |u| u == "mm"),
         sheet_grid: pick("sheet_grid_nm", &SHEET_GRIDS.map(|g| g.0), d.sheet_grid),
         board_grid: pick("board_grid_nm", &BOARD_GRIDS.map(|g| g.0), d.board_grid),
         autosave_secs: v["autosave_seconds"].as_u64().filter(|s| AUTOSAVE.iter().any(|a| a.0 == *s)).unwrap_or(d.autosave_secs),
         keymap: v["keymap"].as_str().and_then(Preset::from_id).unwrap_or(d.keymap),
-        sheet_size: v["sheet_size"].as_str().and_then(|s| SHEET_SIZES.iter().find(|o| o.0 == s)).map_or(d.sheet_size, |o| o.0),
+        dark: v["theme"].as_str().map_or(d.dark, |t| t != "light"),
+        sheet_size: v["sheet_size"].as_str().and_then(|s| frame::PAPERS.iter().find(|o| o.name.eq_ignore_ascii_case(s))).map_or(d.sheet_size, |o| o.name),
+        sheet_portrait: v["sheet_orientation"].as_str() == Some("portrait"),
+        sheet_template: text("sheet_template", d.sheet_template),
+        output_dir: text("output_dir", d.output_dir),
+        layer_colors: v["layer_colors"].as_object().map(|m| m.iter().filter_map(|(k, c)| Some((k.clone(), u32::from_str_radix(c.as_str()?.trim_start_matches('#'), 16).ok()?))).collect()).unwrap_or_default(),
+        cross_select: flag("cross_select", d.cross_select),
+        cross_net: flag("cross_highlight_nets", d.cross_net),
     }
+}
+
+fn to_json(p: &Prefs) -> serde_json::Value {
+    let colors: serde_json::Map<String, serde_json::Value> = p.layer_colors.iter().map(|(k, c)| (k.clone(), json!(format!("#{c:06X}")))).collect();
+    json!({
+        "units": if p.units_mm { "mm" } else { "mil" },
+        "sheet_grid_nm": p.sheet_grid,
+        "board_grid_nm": p.board_grid,
+        "autosave_seconds": p.autosave_secs,
+        "keymap": p.keymap.id(),
+        "theme": if p.dark { "dark" } else { "light" },
+        "sheet_size": p.sheet_size,
+        "sheet_orientation": if p.sheet_portrait { "portrait" } else { "landscape" },
+        "sheet_template": p.sheet_template,
+        "output_dir": p.output_dir,
+        "layer_colors": colors,
+        "cross_select": p.cross_select,
+        "cross_highlight_nets": p.cross_net,
+    })
+}
+
+fn save_to(f: &std::path::Path, p: &Prefs) -> Result<(), String> {
+    std::fs::create_dir_all(f.parent().unwrap_or(std::path::Path::new("."))).and_then(|_| std::fs::write(f, format!("{}\n", serde_json::to_string_pretty(&to_json(p)).unwrap_or_default()))).map_err(|e| format!("could not save preferences: {e}"))
 }
 
 /// Use `p` from now on and write it to app data.
@@ -118,8 +204,7 @@ fn store(p: &Prefs) -> Result<(), String> {
         return Ok(());
     }
     let Some(f) = file() else { return Err("no app data folder to save preferences in".into()) };
-    let v = json!({"units": if p.units_mm { "mm" } else { "mil" }, "sheet_grid_nm": p.sheet_grid, "board_grid_nm": p.board_grid, "autosave_seconds": p.autosave_secs, "keymap": p.keymap.id(), "sheet_size": p.sheet_size, "theme": "dark"});
-    std::fs::create_dir_all(f.parent().unwrap_or(std::path::Path::new("."))).and_then(|_| std::fs::write(&f, format!("{}\n", serde_json::to_string_pretty(&v).unwrap_or_default()))).map_err(|e| format!("could not save preferences: {e}"))
+    save_to(&f, p)
 }
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -128,14 +213,32 @@ enum Page {
     General,
     Autosave,
     Keys,
+    Navigation,
+    Outputs,
     Schematic,
     Pcb,
+    Colors,
+}
+
+impl Page {
+    fn named(name: &str) -> Self {
+        match name {
+            "autosave" => Page::Autosave,
+            "keys" => Page::Keys,
+            "schematic" => Page::Schematic,
+            "pcb" => Page::Pcb,
+            "colors" => Page::Colors,
+            "navigation" => Page::Navigation,
+            "outputs" => Page::Outputs,
+            _ => Page::General,
+        }
+    }
 }
 
 const TREE: [(&str, &[(Page, &str)]); 3] = [
-    ("System", &[(Page::General, "General"), (Page::Autosave, "Autosave"), (Page::Keys, "Keyboard Shortcuts")]),
+    ("System", &[(Page::General, "General"), (Page::Autosave, "Autosave"), (Page::Keys, "Keyboard Shortcuts"), (Page::Navigation, "Cross Probing"), (Page::Outputs, "Outputs")]),
     ("Schematic", &[(Page::Schematic, "Sheets and Grids")]),
-    ("PCB Editor", &[(Page::Pcb, "Grids")]),
+    ("PCB Editor", &[(Page::Pcb, "Grids"), (Page::Colors, "Layer Colors")]),
 ];
 
 #[derive(Default)]
@@ -167,6 +270,23 @@ impl Shell {
         self.prefs_ui = Dialog { draft: Some(get()), ..Default::default() };
     }
 
+    /// Open Preferences on a page by its dev name (general, schematic, colors, ...).
+    pub(super) fn prefs_show_page(&mut self, page: &str) {
+        self.prefs_show();
+        self.prefs_ui.page = Page::named(page);
+    }
+
+    /// Tools > Cross Select Mode: flip it and keep the choice.
+    pub(super) fn prefs_toggle_cross_select(&mut self) {
+        let mut p = get();
+        p.cross_select = !p.cross_select;
+        let on = p.cross_select;
+        if let Err(e) = store(&p) {
+            self.messages.push(e);
+        }
+        self.messages.push(format!("Cross Select Mode {}", if on { "on: selecting parts selects them in the other editor too" } else { "off" }));
+    }
+
     /// True while the rebinding box waits for keys, so they do not also run commands.
     pub(super) fn prefs_capturing(&self) -> bool {
         self.prefs_ui.draft.is_some() && self.prefs_ui.cap.is_some()
@@ -188,6 +308,7 @@ impl Shell {
             self.prefs_ui.map_dirty = false;
         }
         self.units_mm = p.units_mm;
+        solidcraft_theme::set_dark(p.dark);
         self.prefs_ui.error = store(&p).err();
     }
 
@@ -196,14 +317,7 @@ impl Shell {
             && self.dev.frame == 1
             && self.prefs_ui.draft.is_none()
         {
-            self.prefs_show();
-            self.prefs_ui.page = match page.as_str() {
-                "autosave" => Page::Autosave,
-                "keys" => Page::Keys,
-                "schematic" => Page::Schematic,
-                "pcb" => Page::Pcb,
-                _ => Page::General,
-            };
+            self.prefs_show_page(&page);
         }
         let Some(mut p) = self.prefs_ui.draft.take() else { return };
         let t = solidcraft_theme::Tokens::get();
@@ -251,6 +365,7 @@ impl Shell {
         });
         if ok || apply {
             self.prefs_apply(p.clone());
+            solidcraft_theme::apply(ctx);
         }
         if !(cancel || !open || (ok && self.prefs_ui.error.is_none())) {
             self.prefs_ui.draft = Some(p);
@@ -286,12 +401,13 @@ impl Shell {
                     ui.label(RichText::new("New windows start in these units; Q switches while you work.").color(t.form_dim).small());
                     ui.end_row();
                     ui.label("Theme");
-                    ui.add_enabled_ui(false, |ui| {
-                        egui::ComboBox::from_id_salt("prefs-theme").selected_text("Dark").width(160.0).show_ui(ui, |_| {});
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut p.dark, true, "Dark");
+                        ui.radio_value(&mut p.dark, false, "Light");
                     });
                     ui.end_row();
                     ui.label("");
-                    ui.label(RichText::new("A light theme is coming.").color(t.form_dim).small());
+                    ui.label(RichText::new("The panels and menus; sheets stay white paper and boards stay black.").color(t.form_dim).small());
                     ui.end_row();
                 });
             }
@@ -315,12 +431,33 @@ impl Shell {
                     choose(ui, "prefs-sheet-grid", &mut p.sheet_grid, &SHEET_GRIDS);
                     ui.end_row();
                     ui.label("New sheet paper");
-                    let shown = SHEET_SIZES.iter().find(|o| o.0 == p.sheet_size).map_or("", |o| o.1);
-                    egui::ComboBox::from_id_salt("prefs-sheet-size").selected_text(shown).width(160.0).show_ui(ui, |ui| {
-                        for (size, label) in SHEET_SIZES {
-                            ui.selectable_value(&mut p.sheet_size, size, label);
+                    let shown = frame::PAPERS.iter().find(|o| o.name == p.sheet_size).map_or("", |o| o.label);
+                    egui::ComboBox::from_id_salt("prefs-sheet-size").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+                        for paper in &frame::PAPERS {
+                            ui.selectable_value(&mut p.sheet_size, paper.name, paper.label);
                         }
                     });
+                    ui.end_row();
+                    ui.label("Orientation");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut p.sheet_portrait, false, "Landscape");
+                        ui.radio_value(&mut p.sheet_portrait, true, "Portrait");
+                    });
+                    ui.end_row();
+                    ui.label("Title block template");
+                    let mut names: Vec<String> = frame::templates(&self.session.project).into_iter().map(|t| t.name).collect();
+                    if !names.contains(&p.sheet_template) {
+                        names.push(p.sheet_template.clone());
+                    }
+                    egui::ComboBox::from_id_salt("prefs-sheet-template").selected_text(p.sheet_template.as_str()).width(220.0).show_ui(ui, |ui| {
+                        for n in names {
+                            let label = n.clone();
+                            ui.selectable_value(&mut p.sheet_template, n, label);
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("");
+                    ui.label(RichText::new("Built in: Standard, Compact and Border. A project's templates/*.ccsheet files are listed too; a sheet whose template the project lacks gets Standard.").color(t.form_dim).small());
                     ui.end_row();
                 });
             }
@@ -333,13 +470,88 @@ impl Shell {
                 });
             }
             Page::Keys => self.keys_page(ui, p),
+            Page::Navigation => {
+                title(ui, "Cross Probing", "How the schematic and the board follow each other.");
+                ui.checkbox(&mut p.cross_select, "Cross Select Mode: select the same parts in the other editor");
+                ui.label(RichText::new("Select R1 on a sheet, switch to the board, and R1 is selected there too (and the other way). Tools > Cross Select Mode toggles it.").color(t.form_dim).small());
+                ui.add_space(8.0);
+                ui.checkbox(&mut p.cross_net, "Highlight nets in both editors");
+                ui.label(RichText::new("A net you Ctrl+click on a sheet lights up on the board, and a net Ctrl+clicked on the board lights up on the sheets.").color(t.form_dim).small());
+            }
+            Page::Outputs => {
+                title(ui, "Outputs", "Where Gerbers, drill files, the BOM, PDFs and the fab zip are written.");
+                egui::Grid::new("prefs-outputs").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+                    ui.label("Output folder");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut p.output_dir).desired_width(300.0));
+                        if ui.button("Browse...").clicked()
+                            && let Some(d) = rfd::FileDialog::new().set_title("Output folder").pick_folder()
+                        {
+                            p.output_dir = d.display().to_string();
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("");
+                    ui.label(RichText::new(format!("A name is a folder beside the project (default \"{OUTPUTS}\"); a full path puts every project's outputs there.")).color(t.form_dim).small());
+                    ui.end_row();
+                });
+                if p.output_dir.trim().is_empty() {
+                    p.output_dir = OUTPUTS.into();
+                }
+            }
+            Page::Colors => self.colors_page(ui, p),
         }
         super::panel_fields::draw(ui, match self.prefs_ui.page {
             Page::General => "prefs.general",
             Page::Autosave => "prefs.autosave",
             Page::Keys => "prefs.keys",
             Page::Schematic => "prefs.schematic",
-            Page::Pcb => "prefs.pcb",
+            Page::Pcb | Page::Colors => "prefs.pcb",
+            Page::Navigation | Page::Outputs => "",
+        });
+    }
+
+    fn colors_page(&mut self, ui: &mut egui::Ui, p: &mut Prefs) {
+        let t = solidcraft_theme::Tokens::get();
+        ui.label(RichText::new("Layer Colors").size(t.font_heading).strong());
+        ui.label(RichText::new("The colour each board layer is drawn in. Click a swatch to change it.").color(t.form_dim));
+        ui.add_space(6.0);
+        // The open board's layers, else a 4-layer board's, so the mid layers are there to set.
+        let copper = self.board_index().and_then(|i| self.session.project.boards.get(i)).map_or(4, |b| b.stack.copper_count()).max(2);
+        let mut layers: Vec<cf_model::pcb::Layer> = self.layers.iter().map(|l| l.id).collect();
+        if self.board_index().is_none() {
+            layers = (0..copper as u8).map(cf_model::pcb::Layer::Copper).chain(layers.into_iter().filter(|l| !matches!(l, cf_model::pcb::Layer::Copper(_)))).collect();
+        }
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!p.layer_colors.is_empty(), egui::Button::new("Reset All")).on_hover_text("Every layer back to its default colour").clicked() {
+                p.layer_colors.clear();
+            }
+        });
+        ui.add_space(4.0);
+        egui::ScrollArea::vertical().max_height(ui.available_height() - 8.0).auto_shrink([false, false]).show(ui, |ui| {
+            egui::Grid::new("prefs-colors").num_columns(3).striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
+                for l in layers {
+                    let name = crate::view::layer_name(l, copper);
+                    let default = crate::view::default_layer_color(l, copper);
+                    let mut c = p.layer_colors.get(&name).map_or(default, |&v| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8));
+                    ui.label(&name);
+                    if ui.color_edit_button_srgba(&mut c).changed() {
+                        if c == default {
+                            p.layer_colors.remove(&name);
+                        } else {
+                            p.layer_colors.insert(name.clone(), (c.r() as u32) << 16 | (c.g() as u32) << 8 | c.b() as u32);
+                        }
+                    }
+                    if p.layer_colors.contains_key(&name) {
+                        if ui.small_button("Reset").clicked() {
+                            p.layer_colors.remove(&name);
+                        }
+                    } else {
+                        ui.label(RichText::new("default").color(t.form_dim).small());
+                    }
+                    ui.end_row();
+                }
+            });
         });
     }
 
@@ -525,5 +737,35 @@ mod tests {
         let d = Prefs::default();
         assert_eq!((grid_label(d.sheet_grid), grid_label(d.board_grid)), ("100mil".to_string(), "0.25mm".to_string()));
         assert!(SHEET_GRIDS.iter().any(|g| g.0 == d.sheet_grid) && BOARD_GRIDS.iter().any(|g| g.0 == d.board_grid) && AUTOSAVE.iter().any(|a| a.0 == d.autosave_secs));
+    }
+
+    #[test]
+    fn prefs_save_and_load_back() {
+        let dir = std::env::temp_dir().join(format!("cc-prefs-{}", std::process::id()));
+        let f = dir.join("prefs.json");
+        // A missing file is the defaults.
+        assert!(load_from(&f) == Prefs::default());
+        let p = Prefs {
+            units_mm: false,
+            sheet_grid: 1_270_000,
+            board_grid: 127_000,
+            autosave_secs: 300,
+            keymap: Preset::KiCad,
+            dark: false,
+            sheet_size: "B",
+            sheet_portrait: true,
+            sheet_template: "Compact".into(),
+            output_dir: "/tmp/fab".into(),
+            layer_colors: BTreeMap::from([("Top Layer".to_string(), 0x12AB34), ("Mid-Layer 1".to_string(), 0xFFFFFF)]),
+            cross_select: false,
+            cross_net: false,
+        };
+        save_to(&f, &p).unwrap();
+        let back = load_from(&f);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(back == p, "prefs did not survive a save and reload: {}", to_json(&back));
+        // Unknown values fall back to the defaults instead of failing.
+        let odd = from_json(&json!({"sheet_size": "Z9", "sheet_grid_nm": 3, "theme": 7, "layer_colors": {"Top Layer": "green"}}));
+        assert!(odd == Prefs::default());
     }
 }

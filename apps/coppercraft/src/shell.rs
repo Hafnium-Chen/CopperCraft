@@ -37,7 +37,7 @@ mod cross;
 mod live_route;
 mod home;
 mod new_project;
-mod prefs;
+pub(crate) mod prefs;
 mod presets;
 mod tools;
 
@@ -220,6 +220,7 @@ impl Shell {
         let mut shell = Self {
             session: Session::default(),
             docs: vec![],
+        solidcraft_theme::set_dark(prefs::get().dark);
             active: 0,
             messages: vec!["Coppercraft started".into()],
             layers: default_layers(),
@@ -417,6 +418,8 @@ impl Shell {
                 return;
             }
             "app.save" | "app.save_project" | "app.save_all" | "app.save_as" | "app.save_project_as" => {
+            "sch.tools.schematic_preferences" => return self.prefs_show_page("schematic"),
+            "sch.tools.cross_select_mode" | "pcb.tools.cross_select_mode" => return self.prefs_toggle_cross_select(),
                 let ask = command.ends_with("_as") || self.session.path.is_none();
                 let path = if ask { rfd::FileDialog::new().add_filter("Coppercraft project", &["ccprj"]).set_file_name(format!("{}.ccprj", self.session.project.name)).save_file() } else { self.session.path.clone() };
                 if let Some(path) = path {
