@@ -105,7 +105,8 @@ fn empty_reason(b: &pcb::Board, id: Id, p: &pcb::Pour) -> String {
         if let Some(pcb::Kind::Pour(q)) = keep.items.iter_mut().find(|i| i.id == id).map(|i| &mut i.kind) {
             q.remove_islands = false;
         }
-        let kept = cf_pour::repour(&mut keep, id, &Settings::from_board(&keep)).is_ok()
+        let st = Settings::from_board(&keep);
+        let kept = cf_pour::repour(&mut keep, id, &st).is_ok()
             && keep.items.iter().any(|i| i.id == id && matches!(&i.kind, pcb::Kind::Pour(q) if !q.fill.is_empty()));
         if kept {
             return format!("pour {} on {net}: no {net} copper inside, every island removed. Place or route {net} copper inside the outline and repour, pick another net, or set remove_islands false to keep the islands", p.name);
