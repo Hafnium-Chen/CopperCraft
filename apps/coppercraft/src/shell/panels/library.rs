@@ -139,6 +139,7 @@ impl Shell {
         let pins: Vec<cf_model::LibraryPin> = self.session.project.libraries.iter().filter(|l| !l.url.is_empty()).cloned().collect();
         let head = format!("Libraries ({})", pins.len());
         let mut run: Option<(&str, serde_json::Value)> = None;
+        let mut import = false;
         egui::CollapsingHeader::new(head).id_salt("lib_libs").default_open(self.pn.lib_open).show(ui, |ui| {
             for l in &pins {
                 ui.horizontal(|ui| {
@@ -165,12 +166,18 @@ impl Shell {
                 let f = &self.pn.lib_form;
                 run = Some(("library.add", serde_json::json!({"name": f[0], "url": f[1], "path": f[2]})));
             }
+            if ui.button("Import KiCad library...").on_hover_text("Symbols (.kicad_sym) and footprint folders (.pretty) into the project's library, Unverified").clicked() {
+                import = true;
+            }
             match &self.pn.lib_out {
                 Some(Ok(t)) => drop(ui.weak(t)),
                 Some(Err(e)) => drop(ui.colored_label(Color32::LIGHT_RED, e)),
                 None => {}
             }
         });
+        if import {
+            self.file_command("app.import.kicad_library");
+        }
         if let Some((id, params)) = run {
             self.pn.lib_open = true;
             let r = self.session.run(id, params).map(|v| v.to_string()).map_err(|e| e.to_string());

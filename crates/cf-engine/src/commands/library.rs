@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&LIB_CREATE_PART, &LIB_IMPORT_KICAD, &LIB_IMPORT_PINS, &LIB_FOOTPRINTS, &LIB_VERIFY, &LIB_UNVERIFY, &LIB_UPDATE_FROM]
+    vec![&LIB_CREATE_PART, &LIB_IMPORT_KICAD, &PART_CREATE, &LIB_IMPORT_PINS, &LIB_FOOTPRINTS, &LIB_VERIFY, &LIB_UNVERIFY, &LIB_UPDATE_FROM]
 }
 
 #[derive(Deserialize)]
@@ -107,12 +107,62 @@ fn project_lib(s: &Session) -> Result<std::path::PathBuf> {
     s.project_lib_path().ok_or_else(|| Error::Refused("save the project first (project.save {\"path\": \"design.ccprj\"}); its parts are kept in design.cclib beside it".into()))
 }
 
-cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn a KiCad symbol library (`.kicad_sym`) and its footprint folder(s) (`.pretty`) into parts, added to the library file `out` (a .cclib; default: the project's own library, where library.search finds them). Each symbol is paired with the footprint named in its Footprint property; for symbols that name none (Device:R) pass `footprint`, such as \"R_0603_1608Metric\". `only` limits it to named symbols. Parts come in Unverified with their source recorded; check them against the datasheet before library.verify. Power symbols and symbols with no usable footprint are listed in `skipped` with the reason.", edits: false,
+/// Where an import goes: `out` (a .cclib) or the project's own library. Merges `parts` in and, for the
+/// project's library, makes them searchable now. Returns the file written.
+pub(super) fn store_import(s: &mut Session, out: Option<&str>, parts: Vec<cf_parts::Part>) -> Result<std::path::PathBuf> {
+    let own = s.project_lib_path();
+    let (file, into_project) = match out {
+        Some(o) => {
+            let f = std::path::PathBuf::from(o);
+            if f.extension().is_none_or(|e| e != cf_parts::cclib::EXT) {
+                return Err(Error::Refused(format!("`out` is one library file ending in .cclib, not {o}; for example \"KiCad-Device.cclib\"")));
+            }
+            let same = own.as_ref() == Some(&f);
+            (f, same)
+        }
+        None => (project_lib(s)?, true),
+    };
+    if !parts.is_empty() {
+        cf_parts::cclib::merge_into(&file, parts.iter().cloned()).map_err(|e| Error::Refused(e.to_string()))?;
+    }
+    if into_project {
+        for p in parts {
+            s.add_project_part(p);
+        }
+    }
+    Ok(file)
+}
+
+/// A path, or a list of them.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum OneOrMany {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl OneOrMany {
+    fn list(self) -> Vec<std::path::PathBuf> {
+        match self {
+            OneOrMany::One(p) => vec![p.into()],
+            OneOrMany::Many(l) => l.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// Entries of `dir` with the extension `ext` (without the dot; folders count), sorted.
+fn entries(dir: &std::path::Path, ext: &str) -> Vec<std::path::PathBuf> {
+    let mut v: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == ext)).collect();
+    v.sort();
+    v
+}
+
+cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn KiCad symbol libraries (`symbols`: a `.kicad_sym` file, a list of them, or a folder of them such as KiCad's SharedSupport/symbols) and footprint libraries (`footprints`: `.pretty` folders, or a folder of them such as SharedSupport/footprints) into parts, added to the library file `out` (a .cclib; default: the project's own library, where library.search finds them). Each symbol is paired with the footprint named in its Footprint property; for symbols that name none (Device:R) pass `footprint`, such as \"R_0603_1608Metric\". Multi-unit symbols, pin types, graphics, every pad shape (roundrect and custom too), courtyard, silk, fab and the 3D model reference come across. `only` limits it to named symbols. Parts come in Unverified with their source recorded; check them against the datasheet before library.verify. Power symbols and symbols with no usable footprint are listed in `skipped` with the reason. To bind one symbol to one chosen footprint use part.create.", edits: false,
     example: json!({"symbols": "/path/to/Device.kicad_sym", "footprints": ["/path/to/Resistor_SMD.pretty"], "only": ["R"], "footprint": "R_0603_1608Metric"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A {
-            symbols: String,
+            symbols: OneOrMany,
             #[serde(default)]
             footprints: Option<OneOrMany>,
             #[serde(default)]
@@ -122,59 +172,107 @@ cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn a K
             #[serde(default)]
             footprint: Option<String>,
         }
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum OneOrMany {
-            One(String),
-            Many(Vec<String>),
-        }
         let a: A = params("library.import.kicad", v)?;
-        let dirs: Vec<std::path::PathBuf> = match a.footprints {
-            None => vec![],
-            Some(OneOrMany::One(p)) => vec![p.into()],
-            Some(OneOrMany::Many(l)) => l.into_iter().map(Into::into).collect(),
-        };
-        let sym = std::path::Path::new(&a.symbols);
-        if !sym.is_file() {
-            return Err(Error::Refused(format!("no symbol library at {} (give the path of a .kicad_sym file; KiCad's are in its SharedSupport/symbols folder)", a.symbols)));
+        let mut dirs: Vec<std::path::PathBuf> = vec![];
+        for d in a.footprints.map(OneOrMany::list).unwrap_or_default() {
+            if !d.exists() {
+                return Err(Error::Refused(format!("no footprint folder at {} (give a .pretty folder; KiCad's are in SharedSupport/footprints)", d.display())));
+            }
+            let inner = if d.extension().is_some_and(|e| e == "pretty") || d.is_file() { vec![] } else { entries(&d, "pretty") };
+            if inner.is_empty() { dirs.push(d) } else { dirs.extend(inner) }
         }
-        if let Some(d) = dirs.iter().find(|d| !d.exists()) {
-            return Err(Error::Refused(format!("no footprint folder at {} (give a .pretty folder; KiCad's are in SharedSupport/footprints)", d.display())));
+        let mut files: Vec<std::path::PathBuf> = vec![];
+        for p in a.symbols.list() {
+            if p.is_dir() {
+                files.extend(entries(&p, "kicad_sym"));
+            } else if p.is_file() {
+                files.push(p);
+            } else {
+                return Err(Error::Refused(format!("no symbol library at {} (give the path of a .kicad_sym file or a folder of them; KiCad's are in its SharedSupport/symbols folder)", p.display())));
+            }
         }
-        let report = cf_kicad::import::import(sym, &dirs, &cf_kicad::import::Options { only: a.only, footprint: a.footprint }).map_err(Error::Refused)?;
-        let own = s.project_lib_path();
-        let (file, into_project) = match &a.out {
-            Some(o) => {
-                let f = std::path::PathBuf::from(o);
-                if f.extension().is_none_or(|e| e != cf_parts::cclib::EXT) {
-                    return Err(Error::Refused(format!("`out` is one library file ending in .cclib, not {o}; for example \"KiCad-Device.cclib\"")));
+        if files.is_empty() {
+            return Err(Error::Refused("no .kicad_sym files found in `symbols`".into()));
+        }
+        let opts = cf_kicad::import::Options { only: a.only, footprint: a.footprint };
+        let (mut parts, mut ids, mut warned, mut skipped) = (vec![], vec![], serde_json::Map::new(), vec![]);
+        let mut skipped_count = 0;
+        for f in &files {
+            let report = cf_kicad::import::import(f, &dirs, &opts).map_err(Error::Refused)?;
+            skipped_count += report.skipped.len();
+            let lib = f.file_stem().and_then(|x| x.to_str()).unwrap_or("").to_string();
+            skipped.extend(report.skipped.iter().take(100usize.saturating_sub(skipped.len())).map(|(n, why)| json!({"symbol": if files.len() > 1 { format!("{lib}:{n}") } else { n.clone() }, "reason": why})));
+            for imp in report.parts {
+                ids.push(imp.part.id.clone());
+                if !imp.warnings.is_empty() && warned.len() < 20 {
+                    warned.insert(imp.part.id.clone(), json!(imp.warnings));
                 }
-                let same = own.as_ref() == Some(&f);
-                (f, same)
-            }
-            None => (project_lib(s)?, true),
-        };
-        let (mut ids, mut warned) = (vec![], serde_json::Map::new());
-        let mut parts = vec![];
-        for imp in report.parts {
-            ids.push(imp.part.id.clone());
-            if !imp.warnings.is_empty() && warned.len() < 20 {
-                warned.insert(imp.part.id.clone(), json!(imp.warnings));
-            }
-            parts.push(imp.part);
-        }
-        if !parts.is_empty() {
-            cf_parts::cclib::merge_into(&file, parts.iter().cloned()).map_err(|e| Error::Refused(e.to_string()))?;
-        }
-        if into_project {
-            for p in parts {
-                s.add_project_part(p);
+                parts.push(imp.part);
             }
         }
-        let dir = file;
-        let skipped: Vec<Value> = report.skipped.iter().take(100).map(|(n, why)| json!({"symbol": n, "reason": why})).collect();
-        Ok(json!({"imported": ids.len(), "ids": ids, "out": dir, "skipped": skipped, "skipped_count": report.skipped.len(), "warnings": warned,
+        let file = store_import(s, a.out.as_deref(), parts)?;
+        Ok(json!({"imported": ids.len(), "ids": ids, "out": file, "libraries": files.len(), "skipped": skipped, "skipped_count": skipped_count, "warnings": warned,
             "next": "library.search {\"query\": ...} finds them; sch.place.part {\"part\": id}. They are Unverified until library.verify."}))
+    });
+
+cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad symbol to one footprint you choose and add the part to `out` (a .cclib; default the project's library). `symbol` is `\"/path/Device.kicad_sym:R\"` (file, colon, symbol name) or the id of a library part to take the symbol from; `footprint` is a `.kicad_mod` file or the id of a library part to take the footprint from. Refused, naming the pins, when a symbol pin has no pad. The part comes in Unverified. `mpn`, `id`, `manufacturer`, `description` are optional.", edits: false,
+    example: json!({"symbol": "/path/to/Device.kicad_sym:R", "footprint": "/path/to/Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod", "id": "R-0603-IMPORT", "mpn": "RC0603FR-0710KL"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A {
+            symbol: String,
+            footprint: String,
+            #[serde(default)]
+            id: Option<String>,
+            #[serde(default)]
+            mpn: Option<String>,
+            #[serde(default)]
+            manufacturer: Option<String>,
+            #[serde(default)]
+            description: Option<String>,
+            #[serde(default)]
+            out: Option<String>,
+        }
+        let a: A = params("part.create", v)?;
+        let sym_file = a.symbol.rsplit_once(':').filter(|(f, _)| f.ends_with(".kicad_sym"));
+        let fp_file = a.footprint.ends_with(".kicad_mod").then(|| std::path::PathBuf::from(&a.footprint));
+        let mut part = match (sym_file, &fp_file) {
+            (Some((f, n)), Some(m)) => {
+                cf_kicad::import::pair(std::path::Path::new(f), n, m).map_err(Error::Refused)?.part
+            }
+            _ => {
+                let from = |id: &str, what: &str| s.library.get(id).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` in the library to take the {what} from (library.search finds ids), and it is not a `file.kicad_sym:Name` or a .kicad_mod file")));
+                let mut part = match sym_file {
+                    Some((f, n)) => {
+                        let (all, _) = cf_kicad::import::parse_symbols(&std::fs::read_to_string(f).map_err(|e| Error::Refused(format!("{f}: {e}")))?, "x").map_err(Error::Refused)?;
+                        all.into_iter().find(|(i, _)| i.part.source.rsplit(':').next() == Some(n)).ok_or_else(|| Error::Refused(format!("no symbol `{n}` in {f}")))?.0.part
+                    }
+                    None => from(&a.symbol, "symbol")?,
+                };
+                match &fp_file {
+                    Some(m) => {
+                        let p = cf_kicad::import::parse_footprint(&std::fs::read_to_string(m).map_err(|e| Error::Refused(format!("{}: {e}", m.display())))?).map_err(Error::Refused)?;
+                        part.footprint = p.footprint;
+                        part.model3d = p.model3d;
+                    }
+                    None => {
+                        let other = from(&a.footprint, "footprint")?;
+                        (part.footprint, part.model3d) = (other.footprint, other.model3d);
+                    }
+                }
+                cf_kicad::import::check_pairing(&part).map_err(Error::Refused)?;
+                part
+            }
+        };
+        if let Some(id) = a.id { part.id = id; }
+        if let Some(m) = a.mpn { part.mpn = m; }
+        if let Some(m) = a.manufacturer { part.manufacturer = m; }
+        if let Some(d) = a.description { part.description = d; }
+        part.verified = None;
+        if part.source.is_empty() { part.source = format!("paired {} with {}", a.symbol, a.footprint); }
+        let id = part.id.clone();
+        let file = store_import(s, a.out.as_deref(), vec![part])?;
+        Ok(json!({"id": id, "out": file, "next": "sch.place.part {\"part\": id}; library.verify after checking it against the datasheet"}))
     });
 
 cmd!(LIB_IMPORT_PINS, "library.import_pins", "Import Pin Table", "Parse a pin table pasted from a datasheet (lines of `number, name, type, side`, separated by commas, tabs or semicolons; type and side are optional) into the `pins` list library.create_part takes. Types: in, out, bidir, power_in, power_out, passive, nc. A missing type is guessed from the name and listed in `guessed`.", edits: false,
@@ -586,5 +684,50 @@ mod tests {
         let e = s.run("library.import.kicad", json!({"symbols": dir.join("missing.kicad_sym")})).unwrap_err().to_string();
         assert!(e.contains("no symbol library"), "{e}");
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    const SYM: &str = r##"(kicad_symbol_lib (version 20241209)
+  (symbol "R" (property "Reference" "R") (property "Value" "R") (property "Footprint" "") (property "Description" "Resistor")
+    (symbol "R_1_1"
+      (pin passive line (at 0 3.81 270) (length 1.27) (name "~" (effects)) (number "1" (effects)))
+      (pin passive line (at 0 -3.81 90) (length 1.27) (name "~" (effects)) (number "2" (effects))))))
+"##;
+    const MOD: &str = r#"(footprint "RES2" (descr "two pads")
+  (fp_rect (start -1.6 -0.8) (end 1.6 0.8) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd"))
+  (pad "1" smd roundrect (at -0.8 0) (size 0.9 0.95) (layers "F.Cu" "F.Mask" "F.Paste") (roundrect_rratio 0.25))
+  (pad "2" smd roundrect (at 0.8 0) (size 0.9 0.95) (layers "F.Cu" "F.Mask" "F.Paste") (roundrect_rratio 0.25))
+  (model "${KICAD10_3DMODEL_DIR}/X.3dshapes/RES2.step"))
+"#;
+
+    #[test]
+    fn kicad_folders_import_and_symbol_binds_to_a_chosen_footprint() {
+        let root = dir("kicad-folders");
+        let (syms, fps) = (root.join("symbols"), root.join("footprints/Fix.pretty"));
+        std::fs::create_dir_all(&syms).unwrap();
+        std::fs::create_dir_all(&fps).unwrap();
+        std::fs::write(syms.join("Fix.kicad_sym"), SYM).unwrap();
+        std::fs::write(fps.join("RES2.kicad_mod"), MOD).unwrap();
+        let mut s = Session::default();
+        // A symbol that names no footprint is skipped with the fix...
+        let r = s.run("library.import.kicad", json!({"symbols": syms, "footprints": root.join("footprints"), "out": root.join("a.cclib")})).unwrap();
+        assert_eq!(r["imported"], 0, "{r}");
+        assert!(r["skipped"][0]["reason"].as_str().unwrap().contains("pass `footprint`"), "{r}");
+        // ...whole folders import when told which footprint, every part unverified with its source.
+        let r = s.run("library.import.kicad", json!({"symbols": syms, "footprints": root.join("footprints"), "footprint": "RES2", "out": root.join("a.cclib")})).unwrap();
+        assert_eq!((r["imported"].as_i64(), r["libraries"].as_i64()), (Some(1), Some(1)), "{r}");
+        let parts = cf_parts::cclib::load(&root.join("a.cclib")).unwrap();
+        assert!(parts[0].verified.is_none() && parts[0].source.contains("KiCad") && parts[0].model3d.ends_with("RES2.step"));
+        // part.create binds the symbol to a footprint file, with an mpn, into its own library.
+        let r = s.run("part.create", json!({"symbol": format!("{}:R", syms.join("Fix.kicad_sym").display()), "footprint": fps.join("RES2.kicad_mod"), "id": "R-BOUND", "mpn": "X-1", "out": root.join("b.cclib")})).unwrap();
+        assert_eq!(r["id"], "R-BOUND");
+        let b = cf_parts::cclib::load(&root.join("b.cclib")).unwrap();
+        assert_eq!((b[0].mpn.as_str(), b[0].footprint.name.as_str()), ("X-1", "RES2"));
+        // Pins without pads refuse, naming them; unknown ids say where to look.
+        std::fs::write(fps.join("ONE.kicad_mod"), MOD.replace("(pad \"2\"", "(pad \"9\"")).unwrap();
+        let e = s.run("part.create", json!({"symbol": format!("{}:R", syms.join("Fix.kicad_sym").display()), "footprint": fps.join("ONE.kicad_mod"), "out": root.join("c.cclib")})).unwrap_err().to_string();
+        assert!(e.contains("pins 2 have no pad"), "{e}");
+        let e = s.run("part.create", json!({"symbol": "NOPE", "footprint": "RES-0603"})).unwrap_err().to_string();
+        assert!(e.contains("library.search"), "{e}");
+        std::fs::remove_dir_all(root).ok();
     }
 }

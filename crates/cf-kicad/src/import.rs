@@ -576,8 +576,22 @@ pub fn import(symbols: &Path, footprints: &[PathBuf], opts: &Options) -> Result<
     Ok(report)
 }
 
+/// One symbol of a `.kicad_sym` file bound to one `.kicad_mod` file, whatever footprint the symbol names.
+pub fn pair(symbols: &Path, name: &str, footprint: &Path) -> Result<Imported, String> {
+    let lib = symbols.file_stem().and_then(|s| s.to_str()).unwrap_or("library").to_string();
+    let (all, _) = parse_symbols(&read(symbols)?, &lib)?;
+    let have: Vec<String> = all.iter().map(|(i, _)| i.part.source.rsplit(':').next().unwrap_or("").to_string()).collect();
+    let (mut imp, _) = all.into_iter().find(|(i, _)| i.part.source.rsplit(':').next() == Some(name)).ok_or_else(|| format!("no symbol `{name}` in {} (it has {} symbols, such as {})", symbols.display(), have.len(), have.iter().take(5).cloned().collect::<Vec<_>>().join(", ")))?;
+    let p = parse_footprint(&read(footprint)?)?;
+    imp.part.footprint = p.footprint;
+    imp.part.model3d = p.model3d;
+    imp.warnings.extend(p.warnings);
+    check_pairing(&imp.part)?;
+    Ok(imp)
+}
+
 /// Every symbol pin number must be a pad, as library.create_part insists.
-fn check_pairing(p: &Part) -> Result<(), String> {
+pub fn check_pairing(p: &Part) -> Result<(), String> {
     let pads: std::collections::HashSet<&str> = p.footprint.items.iter().filter_map(|i| match &i.kind {
         Kind::Pad(d) => Some(d.name.as_str()),
         _ => None,
