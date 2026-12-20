@@ -690,7 +690,7 @@ fn bounds(k: &pcb::Kind, t: Option<&Tess>) -> cf_model::geom::Rect {
         pcb::Kind::Fill { a, b, .. } => Rect::new(*a, *b),
         pcb::Kind::Region { polygon, .. } => of(&polygon.outline),
         // Text is laid out at draw time; allow its height per character either way.
-        pcb::Kind::Text(t) => at(t.at, t.height * (t.text.chars().count() as Coord + 1)),
+        pcb::Kind::Text(t) => at(text_centre(t), t.height * (t.text.chars().count() as Coord + 1)),
         pcb::Kind::Pour(p) => of(&p.outline).union(t.map_or(Rect::EMPTY, |t| of(&t.pts))),
     }
 }
@@ -884,6 +884,17 @@ fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterat
     }
 }
 
+/// The middle of a board text as the Gerber plots it: `at` is the lower-left corner of the
+/// stroke font (glyphs 4 of 6 units wide, advancing 6), rotated by the text angle; mirrored text
+/// runs to the left of `at`.
+pub fn text_centre(t: &pcb::Text) -> Point {
+    let n = t.text.chars().count().max(1) as f64;
+    let w = t.height as f64 * ((n - 1.0) * 6.0 + 4.0) / 6.0;
+    let (dx, dy) = (if t.mirror { -w / 2.0 } else { w / 2.0 }, t.height as f64 / 2.0);
+    let (s, c) = t.angle.to_radians().sin_cos();
+    cf_model::geom::pt(t.at.x + (dx * c - dy * s).round() as Coord, t.at.y + (dx * s + dy * c).round() as Coord)
+}
+
 /// Text that would read upside down, at an angle in (90, 270], turns 180 about its centre.
 pub fn upright(angle: f64) -> f64 {
     let a = angle.rem_euclid(360.0);
@@ -949,7 +960,7 @@ fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color
         pcb::Kind::Region { polygon, .. } => {
             p.add(tess.map_or_else(|| Tess::polygons([polygon]).mesh(xf, c), |t| t.mesh(xf, c)));
         }
-        pcb::Kind::Text(t) => text(p, xf, t.at, &t.text, t.height, Align2::CENTER_CENTER, upright(t.angle), c),
+        pcb::Kind::Text(t) => text(p, xf, text_centre(t), &t.text, t.height, Align2::CENTER_CENTER, upright(t.angle), c),
         pcb::Kind::Pour(pour) => {
             // The poured copper, with its clearance cutouts, a little darker than tracks so the
             // tracks and pads on top still read; then the outline that was drawn, dashed.
@@ -1165,7 +1176,7 @@ pub fn board_item_box(b: &pcb::Board, id: u64) -> Option<cf_model::geom::Rect> {
         pcb::Kind::Via(v) => cf_model::geom::Rect::new(v.at, v.at).inflate(v.diameter / 2),
         pcb::Kind::Pad(p) => cf_model::geom::Rect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2),
         pcb::Kind::Fill { a, b, .. } => cf_model::geom::Rect::new(*a, *b),
-        pcb::Kind::Text(t) => cf_model::geom::Rect::new(t.at, t.at).inflate(t.height),
+        pcb::Kind::Text(t) => cf_model::geom::Rect::new(text_centre(t), text_centre(t)).inflate(t.height),
         pcb::Kind::Region { polygon, .. } => polygon.bbox(),
         pcb::Kind::Pour(p) => p.outline.iter().copied().collect(),
     })
