@@ -253,7 +253,11 @@ pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
                 p.line_segment([c - vec2(r, r), c + vec2(r, r)], s);
                 p.line_segment([c - vec2(r, -r), c + vec2(r, -r)], s);
             }
-            sch::Kind::NetLabel(l) => text(p, xf, l.at, &l.text, l.height(), Align2::LEFT_BOTTOM, l.angle, rgb(LABEL)),
+            sch::Kind::NetLabel(l) => {
+                let (angle, anchor) = l.readable();
+                let align = if anchor.0 > 0.5 { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM };
+                text(p, xf, l.at, &l.text, l.height(), align, angle, rgb(LABEL))
+            }
             sch::Kind::PowerPort(pp) => power_port(p, xf, pp),
             sch::Kind::Port(port) => {
                 let a = xf.p(port.at);
@@ -1207,7 +1211,7 @@ pub fn sheet_item_box(item: &sch::Item) -> cf_model::geom::Rect {
         sch::Kind::Component(c) => component_box(c),
         sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points.iter().copied().collect(),
         sch::Kind::HarnessConnector(c) => cf_model::geom::Rect::new(c.at, c.at + cf_model::geom::pt(c.size.x, -c.size.y)),
-        sch::Kind::NetLabel(l) => cf_model::geom::Rect::new(l.at, l.at + cf_model::geom::pt(l.height() * 3 / 5 * l.text.len().max(1) as Coord, l.height())),
+        sch::Kind::NetLabel(l) => l.rect(),
         sch::Kind::PowerPort(p) => {
             let tip = Point::polar(p.at, 5_080_000, p.angle);
             cf_model::geom::Rect::new(p.at, tip).inflate(2_540_000)
