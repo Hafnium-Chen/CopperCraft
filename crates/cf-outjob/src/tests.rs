@@ -72,6 +72,11 @@ fn default_fab_runs_on_led_board() {
     }
     let asm = String::from_utf8_lossy(&pdf("Assembly Drawing")).into_owned();
     assert!(asm.contains("(Bill of materials)") && asm.contains("(R1)") && asm.contains("(2 of 2)"), "assembly text");
+    // The schematic is printed on the sheet's own paper with its template's title block.
+    let sch = String::from_utf8_lossy(&pdf("Schematic")).into_owned();
+    let size = p.sheets[0].size;
+    let media = format!("/MediaBox [0 0 {:.2} {:.2}]", to_mm_f(size.x), to_mm_f(size.y));
+    assert!(sch.contains(&media) && sch.contains("(TITLE)") && sch.contains("(1 of 1)"), "schematic frame {media}");
     let mut readme = String::new();
     z.by_name("readme.txt").unwrap().read_to_string(&mut readme).unwrap();
     assert!(readme.contains("DRILL TABLE") && readme.contains("HASL") && readme.contains("F_Cu"), "{readme}");
@@ -222,4 +227,8 @@ fn board_only_project_skips_the_schematic_pdf() {
     assert!(sch.files.is_empty() && sch.warnings.iter().any(|w| w.contains("sch.sheet.add")), "{:?}", sch.warnings);
     assert!(!sch.path.exists(), "{}", sch.path.display());
     std::fs::remove_dir_all(&root).ok();
+}
+
+fn to_mm_f(c: cf_geom::Coord) -> f32 {
+    cf_geom::to_mm(c) as f32 * cf_render::pdf::PT_PER_MM
 }

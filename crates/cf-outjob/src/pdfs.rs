@@ -167,7 +167,9 @@ fn table_pages(info: &Info, document: &str, heading: &str, header: &[String], ro
 
 // ---- schematic
 
-/// Every sheet, one page each, fitted to A4 landscape.
+/// Every sheet, one page each. A sheet with a paper size is printed on that paper with its own
+/// border and title block (its sheet template); one without is fitted to A4 landscape with the
+/// generic title block.
 pub fn schematic(project: &Project, date: &str) -> Result<Vec<u8>, String> {
     if project.sheets.is_empty() {
         return Err("the project has no schematic sheets: add one first (sch.sheet.add)".into());
@@ -176,6 +178,11 @@ pub fn schematic(project: &Project, date: &str) -> Result<Vec<u8>, String> {
     let n = project.sheets.len();
     let mut doc = Doc::new(&format!("{} schematic", project.name));
     for (i, sheet) in project.sheets.iter().enumerate() {
+        let prims = cf_model::frame::draw(project, i);
+        if !prims.is_empty() {
+            doc.pages.push(framed_sheet(project, i, &prims));
+            continue;
+        }
         let (mut p, area) = frame(&info, "Schematic", &sheet.name, i + 1, n);
         let extent = cf_render::sheet_extent(sheet);
         if extent.is_empty() {
@@ -189,6 +196,38 @@ pub fn schematic(project: &Project, date: &str) -> Result<Vec<u8>, String> {
         doc.pages.push(p);
     }
     Ok(doc.to_bytes())
+}
+
+/// Sheet `i` on its own paper at full size, with the frame its template draws. Frame text is set
+/// in Helvetica (selectable and searchable), shrunk to fit its cell.
+fn framed_sheet(project: &Project, i: usize, prims: &[cf_model::frame::Prim]) -> Page {
+    let sheet = &project.sheets[i];
+    let pts = |c: Coord| (to_mm(c) as f32) * PT_PER_MM;
+    let (w, h) = (pts(sheet.size.x), pts(sheet.size.y));
+    let mut p = Page::new((w, h));
+    let mut v = View::fit(&mut p, cf_render::frame::sheet_page(sheet), (0.0, 0.0, w, h), false, false);
+    cf_render::frame::draw_prims(&mut v, prims, true);
+    cf_render::draw_sheet(&mut v, sheet);
+    let at = |q: Point| v.xy(q);
+    let texts: Vec<_> = prims
+        .iter()
+        .filter_map(|pr| match pr {
+            cf_model::frame::Prim::Text { text, at: q, height, anchor, bold, rgb, fit } => Some((text.clone(), at(*q), pts(*height), *anchor, *bold, *rgb, pts(*fit))),
+            _ => None,
+        })
+        .collect();
+    drop(v);
+    for (text, (x, y), cap, anchor, bold, rgb, fit) in texts {
+        // Helvetica's capitals are 0.718 of its size.
+        let mut size = cap / 0.718;
+        let tw = text_width(&text, size, bold);
+        if fit > 0.0 && tw > fit {
+            size *= fit / tw;
+        }
+        let y = y - anchor.1 as f32 * size * 0.718;
+        p.text((x, y), size, &text, rgb, bold, anchor.0 as f32);
+    }
+    p
 }
 
 // ---- assembly
