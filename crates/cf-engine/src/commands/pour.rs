@@ -259,4 +259,18 @@ mod tests {
         let e = s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": "inner", "points": [[0, 0], ["1mm", 0], ["1mm", "1mm"]]})).unwrap_err();
         assert!(e.to_string().contains("\"top\", \"bottom\""), "{e}");
     }
+
+    #[test]
+    fn a_via_dropped_on_a_pour_stitches_it() {
+        let mut s = led();
+        s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]})).unwrap();
+        let r = s.run("pcb.place.via", json!({"board": 0, "at": ["2mm", "2mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        assert_eq!(r["net"], "GND", "{r}");
+        let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
+        assert_eq!(drc["count"], 0, "{drc}");
+        assert_eq!(drc["stale_pours"], json!([]), "{drc}");
+        // Off the copper it has no net, and the pour clears around it.
+        let r = s.run("pcb.place.via", json!({"board": 0, "at": ["40mm", "2mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        assert_eq!(r["net"], json!(null), "{r}");
+    }
 }

@@ -627,7 +627,7 @@ cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a cop
         Ok(json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });
 
-cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via.", edits: true,
+cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it takes the net of the poured copper it lands on (a stitching via), and the pours around it are repoured.", edits: true,
     example: json!({"board": 0, "at": ["1500mil", "1000mil"], "diameter": "24mil", "hole": "12mil", "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -636,9 +636,16 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via.", edits: true,
         let id = s.project.new_id();
         let b = board_mut(s, a.board)?;
         let bottom = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
-        let net = net_of(b, a.net);
-        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at: a.at.pt(), diameter: a.diameter.0, hole: a.hole.0, from: pcb::Layer::Copper(0), to: bottom }) });
-        Ok(json!({"id": id.0}))
+        let at = a.at.pt();
+        let poured = || b.items.iter().find_map(|i| match &i.kind { pcb::Kind::Pour(p) if p.fill.iter().any(|f| f.contains(at)) => Some(p.net), _ => None }).flatten();
+        let net = if a.net.is_some() { net_of(b, a.net) } else { poured() };
+        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter: a.diameter.0, hole: a.hole.0, from: pcb::Layer::Copper(0), to: bottom }) });
+        let set = cf_pour::Settings::from_board(b);
+        let stale = cf_pour::stale(b);
+        for &p in &stale {
+            cf_pour::repour(b, p, &set).map_err(|e| Error::Refused(format!("could not repour pour {} around the via: {e}", p.0)))?;
+        }
+        Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": stale.iter().map(|p| p.0).collect::<Vec<_>>()}))
     });
 
 cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a component by designator to `at`, with optional rotation and side.", edits: true,
