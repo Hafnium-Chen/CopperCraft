@@ -189,10 +189,16 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     (Designator, Value, Footprint, X, Y, Rotation, Side). For a fab's own column names and file names, add its output
     job after saving: `project.add_template {"kind": "outjob", "name": "JLCPCB"}` (or `"PCBWay"`) writes `JLCPCB.ccoutjob`
     into the project folder; run it with `outjob.run {"board": 0, "dir": "Project Outputs", "job": "JLCPCB.ccoutjob"}`.
-    JLCPCB's BOM is Comment, Designator, Footprint, JLCPCB Part # and its CPL Designator, Mid X, Mid Y, Layer, Rotation;
-    PCBWay's BOM carries Mfg Part # from `MPN`. A column written `Header=Source` (`JLCPCB Part #=LCSC`) takes its header
+    JLCPCB's BOM is Comment, Designator, Footprint, LCSC Part # and its CPL Designator, Mid X, Mid Y, Layer, Rotation;
+    PCBWay's BOM carries Mfg Part # from `MPN`. A column written `Header=Source` (`LCSC Part #=LCSC`) takes its header
     and its values from different names. Put a part's LCSC number in an `LCSC` parameter (`sch.set_param`);
-    without one the BOM warns and the assembler matches by value and footprint. The `.ccoutjob` is plain JSON: edit
+    without one the BOM warns and the assembler matches by value and footprint; starter parts whose MPN maps to a
+    confirmed JLCPCB number get the `LCSC` parameter when placed, and `design.check` lists the rest (check `lcsc`,
+    non-blocking, on a board with JLCPCB rules). Look numbers up at jlcpcb.com/parts by MPN. The JLCPCB job's CPL
+    has `"jlcpcb": true`: Mid X/Y are the middle of each part's pads, rotations carry per-package offsets for
+    SOT-23, SOIC/TSSOP, QFN, QFP, USB-C, JST and the like (rules in `cf-outjob/src/jlc.rs`, sourced from the
+    JLCKicadTools community table because JLCPCB publishes none) and bottom parts are written `offset - rotation`.
+    Check orientations in JLCPCB's placement preview before paying. The `.ccoutjob` is plain JSON: edit
     its columns and file names to suit another assembler.
     PDFs for people: `export.pdf.schematic {}` (every sheet, vector), `export.pdf.assembly {"board": 0}` (top and,
     if any parts are there, bottom views with courtyards, designators and pin-1 dots, then a BOM table) and

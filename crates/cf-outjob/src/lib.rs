@@ -5,6 +5,7 @@
 
 mod altium;
 mod fabnotes;
+pub mod jlc;
 pub mod ipc2581;
 mod outputs;
 pub mod pdfs;
@@ -133,7 +134,7 @@ pub struct BomSettings {
     /// Column names: Designator, Value (or Comment), Footprint (or Package), Quantity (or Qty), MPN (or Mfg Part #),
     /// Manufacturer, Verified (yes, reference-checked,
     /// no), Description, Item # (the line number), LCSC Part # (from an `LCSC` parameter), or any component parameter
-    /// name. `Header=Source` writes the header `Header` filled from `Source` (`JLCPCB Part #=LCSC`).
+    /// name. `Header=Source` writes the header `Header` filled from `Source` (`LCSC Part #=LCSC`).
     pub columns: Vec<String>,
     /// One line per distinct value and footprint, with the designators joined.
     pub group: bool,
@@ -163,11 +164,15 @@ pub struct PnpSettings {
     pub columns: Vec<String>,
     /// File name template; empty means `{project}-PnP.csv`.
     pub file: String,
+    /// JLCPCB conventions: positions are the middle of each part's pads, rotations carry the
+    /// per-package offsets in [`jlc`] and bottom-side parts are turned the way JLCPCB reads them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub jlcpcb: bool,
 }
 
 impl Default for PnpSettings {
     fn default() -> Self {
-        PnpSettings { units: Units::Mm, columns: Self::generic_columns(), file: String::new() }
+        PnpSettings { units: Units::Mm, columns: Self::generic_columns(), file: String::new(), jlcpcb: false }
     }
 }
 

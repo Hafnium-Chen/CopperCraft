@@ -197,7 +197,7 @@ fn altium_import_maps_types() {
 fn fab_templates_parse_and_run() {
     let p = led_project();
     for (name, text, bom, pnp) in [
-        ("jlc", include_str!("../../../templates/outjobs/JLCPCB.ccoutjob"), "Comment,Designator,Footprint,JLCPCB Part #\n", "Designator,Mid X,Mid Y,Layer,Rotation\n"),
+        ("jlc", include_str!("../../../templates/outjobs/JLCPCB.ccoutjob"), "Comment,Designator,Footprint,LCSC Part #\n", "Designator,Mid X,Mid Y,Layer,Rotation\n"),
         ("pcbway", include_str!("../../../templates/outjobs/PCBWay.ccoutjob"), "Item #,Designator,Qty,Manufacturer,Mfg Part #,Description / Value,Package/Footprint\n", "Designator,Footprint,Mid X,Mid Y,Layer,Rotation,Comment\n"),
     ] {
         let job = OutJob::parse(text).unwrap();

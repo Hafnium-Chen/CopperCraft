@@ -356,6 +356,11 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
 
         let mut unann: Vec<Value> = p.sch_components().map(|(_, c)| &c.designator).chain(b.components.iter().map(|c| &c.designator)).filter(|d| d.ends_with('?')).map(|d| json!(d)).collect();
         unann.dedup();
+        // JLCPCB matches parts by LCSC number; without one the assembler guesses from value and footprint.
+        let jlc = b.fab.as_ref().and_then(|f| f.rules.as_ref()).is_some_and(|r| r.name.to_ascii_lowercase().contains("jlc"));
+        let mut no_lcsc: Vec<Value> = if jlc { b.components.iter().filter(|c| param(&c.params, "LCSC").unwrap_or("").trim().is_empty() && !c.designator.starts_with("FID")).map(|c| json!(format!("{}: no LCSC number", c.designator))).collect() } else { vec![] };
+        no_lcsc.sort_by_key(|v| v.to_string());
+        checks.push(check("lcsc", false, no_lcsc, "set the supplier number from jlcpcb.com/parts: sch.set_param {\"name\": \"LCSC\", \"value\": \"C98220\"} on the schematic part, then pcb.update_from_schematic; starter parts get one when placed if a confirmed number is known"));
         checks.push(check("annotated", true, unann, "sch.tools.annotate {}, then pcb.update_from_schematic"));
 
         // Board against schematic: every part present, every pad on the schematic's net.
@@ -524,14 +529,30 @@ mod tests {
         assert_eq!(r["fab"], "meets the JLCPCB 2-layer rules (https://jlcpcb.com/capabilities/pcb-capabilities checked 2026-12-20)", "{r:#}");
         let crowded = r["checks"].as_array().unwrap().iter().find(|c| c["name"] == "designators").unwrap();
         assert_eq!(crowded["count"], 0, "{crowded}");
+        let lcsc = r["checks"].as_array().unwrap().iter().find(|c| c["name"] == "lcsc").unwrap();
+        assert_eq!(lcsc["count"], 0, "{lcsc}");
         s.run_script(&serde_json::Value::Array(steps[at..].to_vec())).unwrap();
         let files: Vec<std::path::PathBuf> = walk(&dir.join("Project Outputs"));
         let bom = std::fs::read_to_string(files.iter().find(|f| f.to_string_lossy().ends_with("BOM-JLCPCB.csv")).unwrap()).unwrap();
-        assert!(bom.starts_with("Comment,Designator,Footprint,JLCPCB Part #\n"), "{bom}");
+        assert!(bom.starts_with("Comment,Designator,Footprint,LCSC Part #\n"), "{bom}");
         assert!(bom.contains("5.1k,\"R1, R2\",R_0603_1608Metric,"), "{bom}");
-        assert!(bom.contains("\n3.3V,U1,SOT-23-5,\n"), "{bom}");
         let cpl = std::fs::read_to_string(files.iter().find(|f| f.to_string_lossy().ends_with("CPL-JLCPCB.csv")).unwrap()).unwrap();
         assert!(cpl.starts_with("Designator,Mid X,Mid Y,Layer,Rotation\n"), "{cpl}");
+        // Parts carry confirmed LCSC numbers (5.1k 0603 is Yageo RC0603FR-075K1L), and the check lists none missing for them.
+        assert!(bom.contains("5.1k,\"R1, R2\",R_0603_1608Metric,C105580\n"), "{bom}");
+        assert!(bom.contains("\n3.3V,U1,SOT-23-5,C51118\n"), "{bom}");
+        // CPL: JLCPCB's sample columns, millimetres, the SOT-23-5 regulator turned 270 from its footprint's zero and
+        // every rotation a multiple of 90 here.
+        let row = |d: &str| -> Vec<String> { cpl.lines().find(|l| l.starts_with(&format!("{d},"))).unwrap_or_else(|| panic!("no {d} in {cpl}")).split(',').map(String::from).collect() };
+        let board = &s.project.boards[0];
+        let u1 = board.components.iter().find(|c| c.designator == "U1").unwrap();
+        let want = ((u1.placement.rotation + 270.0).rem_euclid(360.0) as i64).to_string();
+        assert_eq!(row("U1")[4].trim_end_matches(".00"), want, "{cpl}");
+        let j1 = board.components.iter().find(|c| c.designator == "J1").unwrap();
+        assert_eq!(row("J1")[4].trim_end_matches(".00"), ((j1.placement.rotation + 180.0).rem_euclid(360.0) as i64).to_string(), "J1 {} {cpl}", j1.footprint.name);
+        let r1 = board.components.iter().find(|c| c.designator == "R1").unwrap();
+        assert_eq!(row("R1")[4].trim_end_matches(".00"), (r1.placement.rotation.rem_euclid(360.0) as i64).to_string(), "{cpl}");
+        assert!(cpl.lines().skip(1).all(|l| l.split(',').nth(3).is_some_and(|x| x == "Top" || x == "Bottom")), "{cpl}");
         let zip = files.iter().find(|f| f.extension().is_some_and(|e| e == "zip")).unwrap();
         fab_zip_is_sound(&std::fs::read(zip).unwrap());
         std::fs::remove_dir_all(&dir).ok();

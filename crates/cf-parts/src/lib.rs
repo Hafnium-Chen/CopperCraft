@@ -17,6 +17,7 @@ pub mod pintable;
 pub mod multi;
 pub mod make;
 pub mod mpn;
+pub mod lcsc;
 pub mod tidy;
 pub mod packages;
 pub mod devices;

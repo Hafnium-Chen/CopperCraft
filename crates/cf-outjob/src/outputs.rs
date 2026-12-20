@@ -73,7 +73,7 @@ fn lines(project: &Project, board: &Board, variant: Option<&str>, warnings: &mut
 }
 
 /// A column as `Header=Source`: the header written to the file, and the field it is filled from
-/// (`JLCPCB Part #=LCSC`). A plain name is both.
+/// (`LCSC Part #=LCSC`). A plain name is both.
 fn split_column(c: &str) -> (&str, &str) {
     c.split_once('=').map_or((c.trim(), c.trim()), |(h, f)| (h.trim(), f.trim()))
 }
@@ -164,15 +164,16 @@ pub fn pnp_table(project: &Project, board: &Board, variant: Option<&str>, s: &Pn
     let mut rows = vec![];
     for l in &all {
         let Some(c) = board.components.iter().find(|c| c.designator == l.designator) else { continue };
-        let rot = c.placement.rotation.rem_euclid(360.0);
+        let rot = if s.jlcpcb { crate::jlc::cpl_rotation(c) } else { c.placement.rotation.rem_euclid(360.0) };
         let rot = if rot.abs() < 1e-9 { 0.0 } else { rot };
+        let at = if s.jlcpcb { crate::jlc::centroid(c) } else { c.placement.at };
         let p = |name: &str| param(&l.params, name).unwrap_or("").to_string();
         rows.push(columns.iter().map(|col| match split_column(col).1.to_ascii_lowercase().as_str() {
             "designator" | "ref" | "refdes" => l.designator.clone(),
             "value" | "val" | "comment" => p("Value"),
             "footprint" | "package" => l.footprint.clone(),
-            "x" | "mid x" | "posx" | "center-x(mm)" => format!("{:.4}", unit(c.placement.at.x)),
-            "y" | "mid y" | "posy" | "center-y(mm)" => format!("{:.4}", unit(c.placement.at.y)),
+            "x" | "mid x" | "posx" | "center-x(mm)" => format!("{:.4}", unit(at.x)),
+            "y" | "mid y" | "posy" | "center-y(mm)" => format!("{:.4}", unit(at.y)),
             "rotation" | "rot" => format!("{rot:.2}"),
             "side" | "layer" => if c.bottom() { "Bottom" } else { "Top" }.to_string(),
             _ => p(split_column(col).1),

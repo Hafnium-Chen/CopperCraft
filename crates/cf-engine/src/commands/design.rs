@@ -63,6 +63,10 @@ cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. T
             ps.push(Param { name: "MPN".into(), value: mpn });
             if !ps.iter().any(|p| p.name.eq_ignore_ascii_case("Manufacturer")) { ps.push(Param { name: "Manufacturer".into(), value: maker.into() }) }
         }
+        if !ps.iter().any(|p| p.name.eq_ignore_ascii_case("LCSC") && !p.value.is_empty()) && let Some(mpn) = ps.iter().find(|p| p.name.eq_ignore_ascii_case("MPN")).map(|p| p.value.clone()) && let Some(c) = cf_parts::lcsc::lcsc_for(&mpn) {
+            ps.retain(|p| !p.name.eq_ignore_ascii_case("LCSC"));
+            ps.push(Param { name: "LCSC".into(), value: c.into() });
+        }
         if !part.manufacturer.is_empty() && !ps.iter().any(|p| p.name.eq_ignore_ascii_case("Manufacturer")) {
             ps.push(Param { name: "Manufacturer".into(), value: part.manufacturer.clone() });
         }

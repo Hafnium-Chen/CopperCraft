@@ -1,6 +1,6 @@
 {
   "checked": "2026-12-20",
-  "columns_checked": "2026-12-20: BOM columns as the page and its sample BOM (Comment, Designator, Footprint, optional JLCPCB Part #); CPL columns as the page and its sample CPL (Designator, Mid X, Mid Y, Layer, Rotation; mm). The page asks for Layer Top/Bottom, the sample writes T/B.",
+  "columns_checked": "2026-12-20: BOM columns as the page and its sample BOM (Comment, Designator, Footprint, optional LCSC Part #, the header JLCPCB's uploader matches to its parts library); CPL columns as the page and its sample CPL (Designator, Mid X, Mid Y, Layer, Rotation; mm). The page asks for Layer Top/Bottom, the sample writes T/B.",
   "containers": [
     {
       "folder": "Fab/{project}-{date}",
@@ -67,7 +67,7 @@
               "Comment",
               "Designator",
               "Footprint",
-              "JLCPCB Part #=LCSC"
+              "LCSC Part #=LCSC"
             ],
             "file": "{project}-BOM-JLCPCB.csv",
             "format": "csv",
@@ -87,6 +87,7 @@
               "Rotation"
             ],
             "file": "{project}-CPL-JLCPCB.csv",
+            "jlcpcb": true,
             "units": "mm"
           }
         },
@@ -116,7 +117,7 @@
       "zip": false
     }
   ],
-  "description": "Upload the zip in Fab/ as the Gerber file; for assembly upload the BOM and CPL from Assembly/. The BOM's LCSC Part # comes from each part's LCSC parameter. The assembly drawing PDF is for checking placement; the schematic and fab drawing PDFs go to Documentation/ for your records.",
+  "description": "Upload the zip in Fab/ as the Gerber file; for assembly upload the BOM and CPL from Assembly/. The BOM's LCSC Part # comes from each part's LCSC parameter. The CPL gives each part's pad centroid (as JLCPCB's page asks) and turns packages whose zero orientation differs from JLCPCB's library (SOT-23, SOIC, QFN, USB-C and so on, from the community table in JLCKicadTools); check the placement preview in JLCPCB's order page before paying. The assembly drawing PDF is for checking placement; the schematic and fab drawing PDFs go to Documentation/ for your records.",
   "format": "ccoutjob 1",
   "name": "JLCPCB",
   "source": "https://jlcpcb.com/help/article/bill-of-materials-for-pcb-assembly and https://jlcpcb.com/help/article/pick-place-file-for-pcb-assembly"
