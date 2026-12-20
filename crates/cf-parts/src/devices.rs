@@ -203,7 +203,10 @@ pub fn all() -> Vec<Part> {
     v.push(device("MMBT3904", "", "", "Q", "NPN transistor 40 V 200 mA, SOT-23: 1 base, 2 emitter, 3 collector", npn_symbol("1", "3", "2"), super::generate::sot23(3)));
     v.push(device("MMBT3906", "", "", "Q", "PNP transistor -40 V -200 mA, SOT-23: 1 base, 2 emitter, 3 collector", pnp_symbol("1", "3", "2"), super::generate::sot23(3)));
     v.push(device("1N4148W", "", "", "D", "Switching diode 100 V 150 mA, SOD-123: 1 cathode, 2 anode", diode_symbol(false), pk::sod123()));
-    v.push(device("SS34", "", "", "D", "Schottky diode 40 V 3 A, SMA: 1 cathode, 2 anode", diode_symbol(true), pk::sma()));
+    let mut ss34 = device("SS34", "Vishay", "", "D", "Schottky diode 40 V 3 A, SMC (DO-214AB): 1 cathode, 2 anode", diode_symbol(true), pk::smc());
+    ss34.datasheet_rev = "Vishay 88751, revision 23-Apr-2020 (SS32 to SS36, SMC only)".into();
+    ss34.checked_against = "Package and polarity follow Vishay 88751 (SMC DO-214AB, band = cathode). Pads are the library SMC land (2.5 x 3.3 mm at +/-3.4 mm), which sits inside the datasheet mounting pad layout limits (pad width at least 3.20, gap at most 4.69 mm). SMA parts (SK34A, SS34A) are different MPNs.".into();
+    v.push(ss34);
     v.push(device("B5819W", "", "", "D", "Schottky diode 40 V 1 A, SOD-123: 1 cathode, 2 anode", diode_symbol(true), pk::sod123()));
     v.push(device(
         "USBLC6-2SC6",
