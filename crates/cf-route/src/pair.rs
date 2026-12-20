@@ -77,6 +77,8 @@ pub struct PairRules {
     pub gap: Coord,
     /// The most the two lengths may differ (MatchedLengths); `None` when no rule applies.
     pub tolerance: Option<Coord>,
+    /// The impedance target (ohms) when the width and gap come from the rule's impedance profile.
+    pub target: Option<f64>,
 }
 
 fn round10(c: Coord) -> Coord {
@@ -95,12 +97,22 @@ fn rules_with(w: &World, board: &Board, pair: &Pair, l: usize) -> PairRules {
     let inn = w.info(board, ObjectKind::Track, Some(pair.neg), Some(l), None);
     let q = InPair { info: &ip, pair: &pair.name };
     let lname: String = ip.layer().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    let (mut width, mut gap) = (None, None);
+    let (mut width, mut gap, mut target) = (None, None, None);
     if let Some(r) = applicable(&w.rules, &RuleKind::DiffPairsRouting, &q, None)
         && let RuleValues::DiffPairsRouting(d) = r.values()
     {
         width = d.layers.iter().find(|(n, _)| n.eq_ignore_ascii_case(&lname)).and_then(|(_, x)| x.preferred.or(x.min)).map(|x| x.0);
         gap = d.gaps.preferred_gap.or(d.gaps.min_gap).map(|x| x.0);
+        // A rule that names an impedance profile routes at the width and gap the profile solves
+        // to on this layer; an unknown or unsolvable profile falls back to the rule's own values.
+        if let Some(name) = r.get("IMPEDANCEPROFILE")
+            && let Some(&layer) = w.layers.get(l)
+            && let Some((pw, pg)) = cf_model::impedance::resolve(&board.stack, &board.impedance, name, layer)
+        {
+            width = Some(pw);
+            gap = pg.or(gap);
+            target = board.impedance.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| p.target);
+        }
     }
     let width = round10(width.or_else(|| w.preferred_width(&ip)).unwrap_or(mm(0.25)));
     let gap = round10(gap.unwrap_or(0)).max(w.clearance(&ip, &inn));
@@ -108,7 +120,7 @@ fn rules_with(w: &World, board: &Board, pair: &Pair, l: usize) -> PairRules {
         RuleValues::MatchedLengths(m) => m.tolerance.map(|t| t.0),
         _ => None,
     });
-    PairRules { width, gap, tolerance }
+    PairRules { width, gap, tolerance, target }
 }
 
 /// The width and gap ranges DiffPairsRouting allows on layer position `l`: (min, max) each,

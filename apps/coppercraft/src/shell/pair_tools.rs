@@ -15,7 +15,7 @@ const PAIR: Color32 = Color32::from_rgb(0x40, 0xE0, 0xFF);
 type PadHit = (String, Point, Option<pcb::NetId>);
 
 /// The component pad under a point.
-fn pad_under(b: &pcb::Board, at: Point, tol: Coord) -> Option<PadHit> {
+pub(super) fn pad_under(b: &pcb::Board, at: Point, tol: Coord) -> Option<PadHit> {
     let mut best: Option<(f64, PadHit)> = None;
     for c in &b.components {
         for i in &c.footprint.items {
@@ -101,7 +101,11 @@ impl Shell {
             None => ui.weak("Click a pad of the pair (D+ or D-)"),
             Some((d, pair, _)) => ui.weak(format!("Pair {pair} from {d}: click the pair's pad on the other part")),
         };
-        ui.weak("Width and gap come from the DiffPairsRouting rule; Design > Rules changes them.");
+        let hint = from.as_ref().and_then(|(_, pair, _)| self.pair_hint(pair));
+        match hint {
+            Some(h) => ui.weak(h),
+            None => ui.weak("Width and gap come from the DiffPairsRouting rule; Design > Rules changes them."),
+        };
         ui.add_space(8.0);
         true
     }

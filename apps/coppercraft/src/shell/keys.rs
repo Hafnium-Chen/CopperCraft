@@ -196,7 +196,7 @@ impl Shell {
 
     /// One stroke typed as text (the dev hook): a resolved command, if any.
     pub(super) fn press_text(&mut self, stroke: &str) -> Option<String> {
-        if self.via_pick_key(stroke) {
+        if self.via_pick_key(stroke) || self.pair_offer_key(stroke) {
             return None;
         }
         if self.keys.pending.is_none() && self.tune_key(stroke) {
@@ -209,7 +209,7 @@ impl Shell {
 
     pub(super) fn handle_keys(&mut self, ctx: &egui::Context) {
         // The via net list has the keyboard while it is open.
-        if self.via_pick_keys(ctx) {
+        if self.via_pick_keys(ctx) || self.pair_offer_keys(ctx) {
             return;
         }
         if let Some(text) = self.keys.to_system.take() {

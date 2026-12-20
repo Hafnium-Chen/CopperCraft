@@ -69,6 +69,7 @@ mod planning;
 mod drc_doc;
 mod netdlg;
 mod via_pick;
+mod pair_offer;
 
 use crate::view;
 use cf_engine::Session;
