@@ -38,6 +38,8 @@ enum Geo {
     Path(Vec<Point>, Coord),
     /// The outlines of a placed part's own pads, silk and body.
     Rings(Vec<Vec<Point>>),
+    /// A filled area (pour, region): touched by crossing its outline or lying wholly inside, clicked anywhere in it.
+    Area(Vec<Point>),
 }
 
 impl Geo {
@@ -46,6 +48,7 @@ impl Geo {
             Geo::Boxed(r) => *r,
             Geo::Path(p, w) => p.iter().copied().collect::<Rect>().inflate(*w),
             Geo::Rings(rs) => rs.iter().flatten().copied().collect(),
+            Geo::Area(p) => p.iter().copied().collect(),
         }
     }
 
@@ -59,6 +62,7 @@ impl Geo {
             Geo::Boxed(b) => b.intersects(&r),
             Geo::Path(p, w) => p.windows(2).any(|s| seg_touches_rect(s[0], s[1], r, *w)) || (p.len() == 1 && r.inflate(*w).contains(p[0])),
             Geo::Rings(rs) => rs.iter().any(|g| ring_edges(g).any(|(a, b)| seg_touches_rect(a, b, r, 0)) || cf_model::outline::contains(g, r.min)),
+            Geo::Area(p) => ring_edges(p).any(|(a, b)| seg_touches_rect(a, b, r, 0)) || self.inside(r),
         }
     }
 
@@ -67,6 +71,7 @@ impl Geo {
             Geo::Boxed(r) => seg_touches_rect(a, b, *r, 0),
             Geo::Path(p, w) => p.windows(2).any(|s| segment_distance(s[0], s[1], a, b) <= *w as f64),
             Geo::Rings(rs) => rs.iter().any(|g| ring_edges(g).any(|(c, d)| segment_distance(c, d, a, b) == 0.0) || cf_model::outline::contains(g, a)),
+            Geo::Area(p) => ring_edges(p).any(|(c, d)| segment_distance(c, d, a, b) == 0.0),
         }
     }
 
@@ -75,6 +80,7 @@ impl Geo {
             Geo::Boxed(r) => r.inflate(tol).contains(q),
             Geo::Path(p, w) => p.windows(2).any(|s| cf_model::geom::distance_to_segment(q, s[0], s[1]) <= (tol + w) as f64),
             Geo::Rings(rs) => cf_model::outline::near(&cf_model::outline::hull(rs), q, tol),
+            Geo::Area(p) => cf_model::outline::near(p, q, tol),
         }
     }
 
@@ -155,6 +161,8 @@ fn geos(s: &Session, doc: Doc) -> Vec<(Sel, Geo)> {
                 let sel = Sel::Board { board, id: i.id.0 };
                 match &i.kind {
                     pcb::Kind::Track { a, b, width, .. } => out.push((sel, Geo::Path(vec![*a, *b], width / 2))),
+                    pcb::Kind::Pour(p) => out.push((sel, Geo::Area(p.outline.clone()))),
+                    pcb::Kind::Region { polygon, .. } => out.push((sel, Geo::Area(polygon.outline.clone()))),
                     k @ (pcb::Kind::Pad(_) | pcb::Kind::Arc { .. } | pcb::Kind::Via(_)) => out.push((sel, Geo::Rings(cf_model::outline::item_rings(k, 0).unwrap_or_default()))),
                     _ => {
                         if let Some(r) = extent(s, sel) {
@@ -219,6 +227,7 @@ fn picked(s: &Session, id: &str, a: &A, doc: Doc, geos: &[(Sel, Geo)]) -> Result
         let rank = |i: usize| match (doc, &geos[i].1) {
             (Doc::Sheet(_), g) if g.is_path() => 1,
             (Doc::Sheet(_), Geo::Boxed(r)) if r.width().max(r.height()) < 6_000_000 => 0,
+            (_, Geo::Area(_)) => 3,
             _ => 2,
         };
         return (0..geos.len()).rev().filter(|&i| geos[i].1.near(q, tol)).min_by_key(|&i| rank(i)).map(|i| geos[i].0).ok_or_else(|| Error::Refused(format!("{id}: nothing at that point")));

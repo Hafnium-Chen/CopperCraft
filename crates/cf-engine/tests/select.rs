@@ -161,3 +161,26 @@ fn touching_a_rotated_part_means_touching_its_pads_not_its_box() {
     s.run("edit.select.touching_rectangle", json!({"board": 0, "a": ["10.7mm", "10.2mm"], "b": ["11.2mm", "10.7mm"]})).unwrap();
     assert_eq!(s.selection, vec![Sel::Board { board: 0, id: 900 }]);
 }
+
+#[test]
+fn a_pour_is_touched_by_its_outline_or_when_wholly_inside_not_by_a_rectangle_in_its_area() {
+    use cf_model::geom::pt;
+    use cf_model::{Id, pcb};
+    let mm = 1_000_000;
+    let mut s = Session::default();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    let outline = vec![pt(0, 0), pt(20 * mm, 0), pt(20 * mm, 20 * mm), pt(0, 20 * mm)];
+    let pour = pcb::Pour { name: "GND".into(), layer: pcb::Layer::Copper(0), outline, net: None, order: 0, remove_islands: false, settings: Default::default(), fill: vec![], poured: 0 };
+    s.project.boards[0].items.push(pcb::Item { id: Id(901), origin: None, net: None, kind: pcb::Kind::Pour(pour) });
+    let pick = |s: &mut Session, a: [&str; 2], b: [&str; 2]| {
+        s.run("edit.select.touching_rectangle", json!({"board": 0, "a": a, "b": b, "replace": true})).unwrap();
+        s.selection.clone()
+    };
+    assert!(pick(&mut s, ["5mm", "5mm"], ["8mm", "8mm"]).is_empty(), "a rectangle inside the area misses it");
+    assert_eq!(pick(&mut s, ["-1mm", "5mm"], ["2mm", "8mm"]), vec![Sel::Board { board: 0, id: 901 }], "crossing the outline selects it");
+    assert_eq!(pick(&mut s, ["-5mm", "-5mm"], ["30mm", "30mm"]), vec![Sel::Board { board: 0, id: 901 }], "wholly inside the rectangle selects it");
+    // A click inside takes it when nothing else is there.
+    s.selection.clear();
+    s.run("edit.select.toggle_selection", json!({"board": 0, "at": ["10mm", "10mm"]})).unwrap();
+    assert_eq!(s.selection, vec![Sel::Board { board: 0, id: 901 }]);
+}
