@@ -85,7 +85,7 @@ fn a_board_with_no_component_clearance_rule_checks_altiums_default_and_lists_it(
     let rules = drc["rules"].as_array().unwrap();
     assert!(rules.iter().any(|r| r["kind"] == "component_clearance"), "{rules:?}");
     let b = &s.project.boards[0];
-    let r = cf_drc::effective_rules(b).into_iter().find(|r| r.kind() == cf_drc::RuleKind::ComponentClearance).unwrap();
+    let r = cf_drc::effective_rules(b).into_iter().find(|r| r.kind() == cf_model::pcb::RuleKind::ComponentClearance).unwrap();
     assert_eq!(r.length("GAP").map(|l| l.0), Some(mm(0.254)));
     assert!(r.get("VERTICALGAP").is_none(), "vertical clearance is infinite by default");
 }
