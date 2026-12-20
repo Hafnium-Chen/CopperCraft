@@ -360,7 +360,12 @@ fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report)
         }
         let i = o.index as usize;
         match doc.components_mut().get_mut(i).map(|rec| put_component(rec, old, c.placement)) {
-            Some(true) => *report.changed.entry("Components6".into()).or_default() += 1,
+            Some(true) => {
+                *report.changed.entry("Components6".into()).or_default() += 1;
+                if !c.footprint.bodies.is_empty() {
+                    warn(report, format!("the 3D bodies of {} keep their old position (component bodies are not written back yet)", c.designator));
+                }
+            }
             Some(false) => warn(report, format!("{} moved to the other side; flipping a component is not written back yet", c.designator)),
             None => {}
         }

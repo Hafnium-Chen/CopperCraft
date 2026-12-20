@@ -165,3 +165,43 @@ fn corpus_track_move_round_trips() {
     assert_eq!(edited, 1);
     println!("edited export: 1 Tracks6 record changed, {} other files byte-identical", files.len() - 1);
 }
+
+/// Move one component of the local board by 10 mil: its Components6 record and primitives
+/// follow, and re-importing the result gives the moved component with the same footprint.
+#[test]
+fn corpus_component_move_round_trips() {
+    let Some(prj) = cf_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let mut imp = cf_altium_import::import(&prj).unwrap();
+    let bi = imp.project.boards.iter().position(|b| b.components.iter().any(|c| c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_))))).expect("a board with components");
+    let b = &mut imp.project.boards[bi];
+    let ci = b.components.iter().position(|c| c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_)))).unwrap();
+    b.components[ci].placement.at = b.components[ci].placement.at + pt(DX, -DX);
+    let file = b.file.clone();
+    let (files, r) = cf_altium_import::writeback::render(&imp.project, &prj).unwrap();
+    assert_eq!(r.changed.get("Components6"), Some(&1));
+    assert!(r.changed.get("Pads6").copied().unwrap_or(0) >= 1);
+    let bytes = &files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap().1;
+    let doc = PcbDoc::from_bytes(bytes).unwrap();
+    let back = cf_altium_import::board(&mut cf_model::Project::new("back"), &doc, &file, &mut vec![]);
+    let (want, got) = (&imp.project.boards[bi].components[ci], &back.components[ci]);
+    assert_eq!(want.placement, got.placement, "the component moved");
+    let near = |a: cf_model::geom::Point, b: cf_model::geom::Point| (a.x - b.x).abs() <= 3 && (a.y - b.y).abs() <= 3;
+    let mut checked = 0;
+    for (x, y) in want.footprint.items.iter().zip(&got.footprint.items) {
+        assert_eq!(x.origin, y.origin);
+        let same = match (&x.kind, &y.kind) {
+            (Kind::Pad(a), Kind::Pad(b)) => near(a.at, b.at) && (a.angle - b.angle).abs() < 1e-6,
+            (Kind::Track { a, b, width, layer }, Kind::Track { a: a2, b: b2, width: w2, layer: l2 }) => near(*a, *a2) && near(*b, *b2) && width == w2 && layer == l2,
+            (Kind::Text(a), Kind::Text(b)) => near(a.at, b.at),
+            (Kind::Fill { a, b, .. }, Kind::Fill { a: a2, b: b2, .. }) => near(*a, *a2) && near(*b, *b2),
+            (Kind::Arc { arc, .. }, Kind::Arc { arc: a2, .. }) => near(arc.centre, a2.centre),
+            _ => true,
+        };
+        assert!(same, "a footprint primitive did not follow the component");
+        checked += 1;
+    }
+    // every other component stays where it was
+    let moved = back.components.iter().zip(&imp.project.boards[bi].components).filter(|(a, b)| a.placement != b.placement).count();
+    assert_eq!(moved, 0);
+    println!("component move: {checked} footprint primitives followed, {} records changed, {} warnings", r.changed.values().sum::<usize>(), r.warnings.len());
+}
