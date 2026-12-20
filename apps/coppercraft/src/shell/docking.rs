@@ -115,6 +115,8 @@ pub(super) struct Docking {
     save: bool,
     saved_revision: u64,
     script: Script,
+    /// The theme the host last styled its cards for: it keeps the palette it captured.
+    dark: bool,
 }
 
 /// The id of a panel in panels.txt's command column, as the layout knows it.
@@ -277,7 +279,7 @@ impl Docking {
         let mut host = WorkspacePanelHost::new(options)?;
         host.set_float_on_empty_drop(true);
         let saved_revision = runtime.layout().inspect().revision;
-        Ok(Self { runtime, host, native: InAppNativeAdapter, store: DirectLayoutStore, registry, save: !automated, saved_revision, script: Script::default() })
+        Ok(Self { runtime, host, native: InAppNativeAdapter, store: DirectLayoutStore, registry, save: !automated, saved_revision, script: Script::default(), dark: solidcraft_theme::is_dark() })
     }
 
     fn apply(&mut self, models: &Models, mutations: Vec<Mutation>) -> PanelResult<LayoutReply> {
@@ -479,6 +481,11 @@ impl Shell {
             },
         };
         let models = Models(if self.kind() == DocKind::Schematic { "sch" } else { "pcb" });
+        // A live theme switch: restyle the cards and tabs in the new palette.
+        if d.dark != solidcraft_theme::is_dark() {
+            d.dark = solidcraft_theme::is_dark();
+            d.host.invalidate_context();
+        }
         for r in std::mem::take(&mut self.dock_requests) {
             if let Err(e) = d.handle(&models, r) {
                 self.messages.push(format!("panels: {e}"));
