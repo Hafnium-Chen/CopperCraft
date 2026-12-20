@@ -241,11 +241,11 @@ impl Session {
         let said = if messages::wants_params(id) { params.clone() } else { Value::Null };
         let picked = params.get("items").and_then(Value::as_array).map_or(self.selection.len(), Vec::len);
         let said = move |v: Value| messages::add(id, &said, picked, v);
+        if !cmd.edits {
             return (cmd.run)(self, params).map(said);
         }
         let (before, parts) = (self.project.clone(), self.editing.clone());
         let ran = (cmd.run)(self, params).and_then(|v| if self.follow_pours && !id.starts_with("pcb.pour.") { commands::follow_pours(&before, &mut self.project).map(|()| v) } else { Ok(v) });
-        if !cmd.edits {
         match ran {
             Ok(v) => {
                 if self.project != before || self.editing != parts {
