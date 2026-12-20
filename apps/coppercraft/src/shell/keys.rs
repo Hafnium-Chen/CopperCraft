@@ -291,6 +291,9 @@ impl Shell {
                     None => self.messages.push("Create Sheet Symbol From Sheet: every other sheet already has a sheet symbol".into()),
                 }
             }
+            "sch.tools.annotation.reset_schematic_designators" | "sch.tools.annotation.reset_duplicate_schematic_designators" => {
+                self.engine(command, json!({}));
+            }
             "edit.deselect.all" => {
                 let _ = self.session.run("edit.select", json!({"items": []}));
             }

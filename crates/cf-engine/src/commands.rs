@@ -66,6 +66,7 @@ mod classes;
 mod design;
 mod templates;
 mod designators;
+mod reset_designators;
 mod docs;
 mod drag;
 mod drawing;
@@ -113,6 +114,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(templates::all());
     v.extend(designators::all());
     v.extend(drag::all());
+    v.extend(reset_designators::all());
     v.extend(drawing::all());
     v.extend(edit2::all());
     v.extend(kicad::all());

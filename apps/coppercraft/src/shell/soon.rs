@@ -88,6 +88,8 @@ pub const BUILT: &[&str] = &[
     "pcb.tools.component_placement.arrange_within_rectangle",
     "pcb.tools.component_placement.lock",
     "pcb.tools.component_placement.unlock",
+    "sch.tools.annotation.reset_schematic_designators",
+    "sch.tools.annotation.reset_duplicate_schematic_designators",
     "view.panel.components",
     "view.panel.navigator",
     "view.panel.pcb",
