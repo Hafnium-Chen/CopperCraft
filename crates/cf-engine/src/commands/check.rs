@@ -329,7 +329,13 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         struct A { #[serde(default)] board: usize }
         let a: A = params("design.check", v)?;
         let p = &s.project;
-        let b = p.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {} (pcb.board.add first)", a.board)))?;
+        p.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {} (pcb.board.add first)", a.board)))?;
+        // A panel is checked with every copy of its embedded boards in place.
+        let flat = cf_model::panel::flatten(p, a.board).map_err(Error::Refused)?;
+        let b = &flat;
+        let (panel, panel_fails) = super::panelize::panel_checks(p, a.board, b);
+        // Panel copies (`R1_3`) answer to the schematic part they came from.
+        let sch_name = |d: &str| -> String { if panel.is_null() { d.to_string() } else { cf_model::panel::base_designator(d).unwrap_or(d).to_string() } };
         let mut checks = vec![];
         checks.push(check("outline", true, if b.outline.is_empty() { vec![json!("the board has no outline")] } else { vec![] }, "pcb.outline.rect or pcb.outline.polygon"));
 
@@ -357,19 +363,21 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         let mut mismatch = vec![];
         let sch_des: std::collections::BTreeSet<&str> = p.sch_components().map(|(_, c)| c.designator.as_str()).collect();
         for d in &sch_des {
-            if !d.ends_with('?') && !b.components.iter().any(|c| c.designator == *d) {
+            if !d.ends_with('?') && !b.components.iter().any(|c| sch_name(&c.designator) == *d) {
                 mismatch.push(json!(format!("{d} is in the schematic but not on the board")));
             }
         }
         for c in &b.components {
-            if !sch_des.contains(c.designator.as_str()) {
+            let d = sch_name(&c.designator);
+            if !sch_des.contains(d.as_str()) {
                 mismatch.push(json!(format!("{} is on the board but not in the schematic", c.designator)));
                 continue;
             }
             for i in &c.footprint.items {
                 let pcb::Kind::Pad(pad) = &i.kind else { continue };
-                let have = pad.net.and_then(|n| b.net_name(n));
-                let want = netlist.net_of(&c.designator, &pad.name);
+                let have_name = pad.net.and_then(|n| b.net_name(n)).map(sch_name);
+                let have = have_name.as_deref();
+                let want = netlist.net_of(&d, &pad.name);
                 if have != want {
                     mismatch.push(json!(format!("{}.{} is on {} on the board but {} in the schematic", c.designator, pad.name, have.unwrap_or("no net"), want.unwrap_or("no net"))));
                 }
@@ -418,7 +426,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
             ds.join(", "), if status == "reference-checked" { "reference-checked only (compared with KiCad's library, not the datasheet)" } else { "unverified" }))).collect();
         checks.push(check("unverified_parts", false, unverified_parts, "read the datasheet, then library.verify {part, by, notes} on a project part (library.create_part makes one from a built-in); parts with no datasheet URL need `datasheet` first"));
         checks.push(check("designators", false, super::designators::crowded(b), "pcb.designators.tidy {} moves each designator to a clear spot beside its part, or pcb.text.move one by hand"));
-        checks.push(check("edge_connectors", false, edge_connectors(b), "pcb.component.place the connector so the front of its body (its courtyard) meets the board outline; rotate it so the mouth faces out"));
+        checks.push(check("edge_connectors", false, if panel.is_null() { edge_connectors(b) } else { vec![] }, "pcb.component.place the connector so the front of its body (its courtyard) meets the board outline; rotate it so the mouth faces out"));
         checks.push(check("unverified_footprints", false, unverified, "compare the land pattern with the manufacturer datasheet"));
         if b.components.is_empty() {
             checks.push(check("empty", false, vec![json!("the board has no components")], "pcb.update_from_schematic {}"));
@@ -429,13 +437,16 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         if let Some((_, fails)) = &fab {
             checks.push(check("fab", true, fails.clone(), "fix each item, or import another fab's rules with project.add_template"));
         }
+        if !panel.is_null() {
+            checks.push(check("panel", true, panel_fails, "change rows, cols or rails (pcb.panelize again), or move the listed copper in from the V-scores"));
+        }
         let ready = checks.iter().all(|c| c.ok || !c.blocking);
         let failing: Vec<&str> = checks.iter().filter(|c| !c.ok && c.blocking).map(|c| c.name).collect();
         let size = if b.outline.is_empty() { Value::Null } else {
             let r: cf_model::geom::Rect = b.outline.iter().flat_map(|e| match e { pcb::Edge::Line { a, b } => vec![*a, *b], pcb::Edge::Arc { arc } => { let r = arc.bbox(); vec![r.min, r.max] } }).collect();
             json!({"width_mm": to_mm(r.width()), "height_mm": to_mm(r.height())})
         };
-        Ok(json!({"ready": ready, "failing": failing, "board": {"name": b.name, "size": size, "components": b.components.len(), "copper_layers": b.stack.copper_count()}, "fab": fab.map(|(v, _)| v), "diff_pairs": pairs, "checks": checks}))
+        Ok(json!({"ready": ready, "failing": failing, "board": {"name": b.name, "size": size, "components": b.components.len(), "copper_layers": b.stack.copper_count()}, "fab": fab.map(|(v, _)| v), "panel": panel, "diff_pairs": pairs, "checks": checks}))
     });
 
 #[cfg(test)]

@@ -335,6 +335,9 @@ fn assembly_side(p: &mut Page, area: (f32, f32, f32, f32), b: &Board, bottom: bo
 
 /// Top and bottom assembly views (the bottom only when parts are on it), then the BOM.
 pub fn assembly(project: &Project, board_index: usize, variant: Option<&str>, date: &str, warnings: &mut Vec<String>) -> Result<Vec<u8>, String> {
+    // A panel draws every copy of its Embedded Board Arrays.
+    let flat = cf_model::panel::flatten_project(project, board_index)?;
+    let project = &flat;
     let b = project.boards.get(board_index).ok_or(format!("no board {board_index} in the project (pcb.board.add first)"))?;
     if cf_render::board_extent(b).is_empty() {
         return Err("the board is empty: give it an outline (pcb.outline.rect) and place parts first".into());
@@ -471,6 +474,9 @@ fn rule_min(b: &Board, kind: &str, key: &str) -> Option<Coord> {
 /// The board outline with overall dimensions and drill symbols, then the drill table, the
 /// stackup and the fab notes.
 pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<Vec<u8>, String> {
+    // A panel draws every copy of its Embedded Board Arrays.
+    let flat = cf_model::panel::flatten_project(project, board_index)?;
+    let project = &flat;
     let b = project.boards.get(board_index).ok_or(format!("no board {board_index} in the project (pcb.board.add first)"))?;
     let outline = cf_render::outline_points(b);
     if outline.len() < 3 {
@@ -492,6 +498,17 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
         v.polyline(&outline, 1.2, INK, 255, true);
         for c in &cutouts {
             v.polyline(c, 1.2, INK, 255, true);
+        }
+        // A panel's V-score lines, dashed and labelled.
+        let dash = bbox.width().max(bbox.height()) / 120;
+        let label = bbox.width().max(bbox.height()) / 70;
+        for (a, z) in vscores(b) {
+            let n = ((z - a).length() / (2 * dash) as f64).ceil().max(1.0) as i64;
+            let at = |k: i64| cf_geom::pt(a.x + (z.x - a.x) * k / (2 * n), a.y + (z.y - a.y) * k / (2 * n));
+            let segs: Vec<(Point, Point)> = (0..n).map(|i| (at(2 * i), at(2 * i + 1))).collect();
+            v.segments(&segs, 0.9, 0xC0392B);
+            let vertical = a.x == z.x;
+            v.text("V-SCORE", if vertical { cf_geom::pt(a.x - label / 3, a.y.min(z.y) + label) } else { cf_geom::pt(a.x.min(z.x) + label, a.y + label / 3) }, label, if vertical { 90.0 } else { 0.0 }, false, (0.0, 0.0), 0.6, 0xC0392B);
         }
         let (lo, hi) = (v.xy(bbox.min), v.xy(bbox.max));
         let mut syms = vec![];
@@ -575,6 +592,14 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
 }
 
 /// The fab notes: what to build, from the stack, the fab spec and the rules in force.
+/// The board's V-score lines (tracks on [`Layer::VSCORE`]).
+fn vscores(b: &Board) -> Vec<(Point, Point)> {
+    b.items.iter().filter_map(|i| match i.kind {
+        pcb::Kind::Track { layer: Layer::VSCORE, a, b, .. } => Some((a, b)),
+        _ => None,
+    }).collect()
+}
+
 fn notes(b: &Board) -> Vec<String> {
     let fab = b.fab.clone().unwrap_or_default();
     let cu = b.stack.copper_count();
@@ -603,6 +628,15 @@ fn notes(b: &Board) -> Vec<String> {
     }
     if !mins.is_empty() {
         out.push(format!("Minimums in the design rules: {}.", mins.join(", ")));
+    }
+    let copies = b.components.first().and_then(|c| cf_model::panel::base_designator(&c.designator)).map_or(0, |d| {
+        b.components.iter().filter(|c| cf_model::panel::base_designator(&c.designator) == Some(d)).count()
+    });
+    if copies > 1 {
+        out.push(format!("Panel of {copies} boards: designators carry the copy number (R1_1, R1_2...)."));
+    }
+    if !vscores(b).is_empty() {
+        out.push("V-score along the dashed lines marked V-SCORE (also in the V_Score Gerber); the boards touch with no gap.".into());
     }
     out.push("Drill sizes are finished hole sizes.".into());
     out.push("The Gerber and drill files define the features; this drawing is for reference. Where they differ, ask before building.".into());

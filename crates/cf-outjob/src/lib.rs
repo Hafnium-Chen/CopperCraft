@@ -45,6 +45,9 @@ pub enum Error {
     /// The IPC-2581 file could not be written; the message says what to fix.
     #[error("{0}")]
     Ipc2581(String),
+    /// A panel's embedded boards could not be flattened; the message says what to fix.
+    #[error("{0}")]
+    Panel(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

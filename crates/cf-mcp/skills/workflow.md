@@ -207,6 +207,19 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     unfitted parts `populate="false"`). Some fabs and assemblers take it in place of Gerbers + BOM + pick and place.
     Optional `path` as for the PDFs; default `Project Outputs/<project>-IPC-2581C.xml`. Output jobs have it as kind
     `ipc2581`. It refuses a board with no outline or one whose outline is not a closed loop.
+    Panels (many boards on one sheet for the fab and the assembler): `pcb.panelize {"board": 0, "rows": 2, "cols": 3}`
+    adds a new board `<name> Panel` holding an Embedded Board Array of board 0 (the copies are drawn live from it, so
+    edit the single board, never the panel), rails (`rails: {width, sides: "top_bottom" | "left_right" | "all" | "none"}`),
+    3 fiducials and tooling holes on the rails, and the breakaway: `separation` "mousebite" (default: routed gap, tabs
+    with rows of 0.6 mm holes, slid along each side clear of edge silkscreen), "tab" (plain tabs) or "vscore" (score
+    lines on Mechanical 13, no gap, rectangular boards only). Every number not given comes from `preset` ("JLCPCB",
+    templates/panels/JLCPCB.ccpanel, each with its source page); `warnings` lists what breaks a fab limit (V-score panels
+    70 to 475 mm, routed panels up to 250 mm a side). The result has `board` (the panel's index), `size_mm`, `tabs`,
+    `mouse_bites`, `vscores`. Then run every output on the panel's board: Gerbers (plus a `V_Score` Gerber), drill, PnP
+    with designators `R1_1`, `R1_2`..., BOM quantities times the copies, the fab drawing with the array and dashed
+    V-scores. `pcb.drc` and `design.check` on the panel check every copy against its neighbours and the rails, and
+    design.check's `panel` gives the copies and size. `pcb.place.embedded_board_array_panelize {board, child, at, rows,
+    cols, spacing?, rotation?}` adds an array to a board you laid out yourself. Bottom-side (mirrored) copies are not built.
     For KiCad users: `export.kicad {"dir": "kicad"}` writes a KiCad 10 project (schematics, board with filled pours, `.kicad_dru` rules,
     stock 3D models). Its `unmapped_rules` lists Altium-style rules KiCad has no equivalent for.
     Copy, paste and align: `edit.copy`, `edit.paste`, `edit.duplicate`, `edit.align`, `edit.mirror`, `pcb.select_connected`.

@@ -125,7 +125,11 @@ fn selected(c: &Container, o: &Output, only: Option<&str>) -> bool {
 /// output of that name. An enabled output that is not implemented yet fails with
 /// [`Error::Soon`] before anything is written for it.
 pub fn run(job: &OutJob, project: &Project, board_index: usize, out_root: &Path, only: Option<&str>) -> Result<Report> {
-    let board = project.boards.get(board_index).ok_or(Error::NoBoard(board_index))?;
+    project.boards.get(board_index).ok_or(Error::NoBoard(board_index))?;
+    // A panel's outputs cover every copy of its embedded boards.
+    let flat = cf_model::panel::flatten_project(project, board_index).map_err(Error::Panel)?;
+    let project = &flat;
+    let board = &project.boards[board_index];
     // A job that names no variant builds the project's active one.
     let variant = job.variant.as_deref().or(project.active_variant().map(|v| v.name.as_str()));
     let ctx = Ctx { project: &project.name, board: &board.name, variant: variant.unwrap_or(""), date: today() };

@@ -1,0 +1,641 @@
+//! Panels, Altium's way: a panel is an ordinary board holding Embedded Board Arrays (copies of
+//! another board of the project, drawn from it live) plus its own rails, fiducials, tooling holes
+//! and breakaway features. Outputs and checks flatten it ([`cf_model::panel::flatten`]).
+//! Fab numbers come from `templates/panels/*.ccpanel`, each with the page it was read from.
+
+use super::check::outline_ring;
+use super::{Len, P, parse_len};
+use crate::{Command, Error, params};
+use cf_model::geom::{Coord, Point, Rect, mm, pt, ring_contains, to_mm};
+use cf_model::panel;
+use cf_model::pcb::{self, Board, Edge, EmbeddedBoard, Hole, Item, Kind, Layer, Pad, PadShape};
+use cf_model::{Id, Project};
+use i_overlay::core::fill_rule::FillRule;
+use i_overlay::core::overlay::{Overlay, ShapeType};
+use i_overlay::core::overlay_rule::OverlayRule;
+use i_overlay::i_float::int::point::IntPoint;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&PCB_PANELIZE, &PCB_PLACE_ARRAY]
+}
+
+/// Built-in panel presets: the fab's published panel rules.
+const PRESETS: &[(&str, &str)] = &[("JLCPCB", include_str!("../../../../templates/panels/JLCPCB.ccpanel"))];
+
+/// A fab's panel rules, read from its `.ccpanel` preset.
+#[derive(Debug, Clone)]
+pub(crate) struct Rules {
+    pub name: String,
+    pub v: BTreeMap<String, String>,
+}
+
+impl Rules {
+    fn len(&self, k: &str) -> Coord {
+        self.v.get(k).and_then(|s| parse_len(s)).unwrap_or_else(|| panic!("panel preset {} has no length `{k}`", self.name))
+    }
+    fn count(&self, k: &str) -> usize {
+        self.v.get(k).and_then(|s| s.parse().ok()).unwrap_or_else(|| panic!("panel preset {} has no count `{k}`", self.name))
+    }
+}
+
+fn parse_preset(text: &str) -> Rules {
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str::<Value>(l).expect("panel preset line is JSON"));
+    let head = lines.next().unwrap_or_default();
+    let v = lines.filter_map(|l| Some((l["key"].as_str()?.to_string(), l["value"].as_str()?.to_string()))).collect();
+    Rules { name: head["name"].as_str().unwrap_or("").to_string(), v }
+}
+
+/// The preset called `name` (case and punctuation ignored; a unique prefix is enough).
+pub(crate) fn preset(name: &str) -> crate::Result<Rules> {
+    let key = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    let k = key(name);
+    PRESETS.iter().find(|(n, _)| !k.is_empty() && key(n).starts_with(&k)).map(|(_, t)| parse_preset(t)).ok_or_else(|| {
+        let names: Vec<String> = PRESETS.iter().map(|(n, _)| format!("\"{n}\"")).collect();
+        Error::Refused(format!("no panel preset `{name}`: use one of {}", names.join(", ")))
+    })
+}
+
+/// The preset a panel is checked against: the one whose fab its design rules came from, else JLCPCB.
+pub(crate) fn preset_for(b: &Board) -> Rules {
+    let fab = b.fab.as_ref().and_then(|f| f.rules.as_ref()).map(|r| r.name.clone()).unwrap_or_default();
+    PRESETS.iter().find(|(n, _)| fab.to_ascii_lowercase().starts_with(&n.to_ascii_lowercase())).map(|(_, t)| parse_preset(t)).unwrap_or_else(|| parse_preset(PRESETS[0].1))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Sep {
+    VScore,
+    MouseBite,
+    Tab,
+}
+
+fn sep(s: Option<&str>) -> crate::Result<Sep> {
+    let k: String = s.unwrap_or("mousebite").chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    match k.as_str() {
+        "vscore" | "vcut" | "vgroove" | "score" => Ok(Sep::VScore),
+        "mousebite" | "mousebites" | "stamphole" | "stampholes" | "perforated" => Ok(Sep::MouseBite),
+        "tab" | "tabs" | "tabrouted" | "breakaway" => Ok(Sep::Tab),
+        _ => Err(Error::Refused(format!("separation `{}` is not known: use \"vscore\", \"mousebite\" or \"tab\"", s.unwrap_or("")))),
+    }
+}
+
+/// Which panel sides carry a rail: left, right, bottom, top.
+fn sides(s: &str) -> crate::Result<[bool; 4]> {
+    let k: String = s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    Ok(match k.as_str() {
+        "tb" | "topbottom" | "bottomtop" | "horizontal" => [false, false, true, true],
+        "lr" | "leftright" | "rightleft" | "vertical" => [true, true, false, false],
+        "all" | "four" | "lrtb" | "tblr" => [true; 4],
+        "none" | "no" | "" => [false; 4],
+        "top" => [false, false, false, true],
+        "bottom" => [false, false, true, false],
+        "left" => [true, false, false, false],
+        "right" => [false, true, false, false],
+        _ => return Err(Error::Refused(format!("rail sides `{s}` are not known: use \"top_bottom\", \"left_right\", \"all\" or \"none\""))),
+    })
+}
+
+fn rect_edges(r: Rect) -> Vec<Edge> {
+    let c = [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)];
+    (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect()
+}
+
+fn rect(x0: Coord, y0: Coord, x1: Coord, y1: Coord) -> Rect {
+    Rect { min: pt(x0.min(x1), y0.min(y1)), max: pt(x0.max(x1), y0.max(y1)) }
+}
+
+type Contour = Vec<IntPoint<i64>>;
+
+fn contour(pts: &[Point]) -> Contour {
+    let mut c: Contour = pts.iter().map(|p| IntPoint::new(p.x, p.y)).collect();
+    let area: f64 = (0..c.len()).map(|i| {
+        let (p, q) = (c[i], c[(i + 1) % c.len()]);
+        p.x as f64 * q.y as f64 - q.x as f64 * p.y as f64
+    }).sum();
+    if area < 0.0 {
+        c.reverse();
+    }
+    c
+}
+
+fn rect_contour(r: Rect) -> Contour {
+    contour(&[r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)])
+}
+
+fn ring_edges(c: &Contour) -> Vec<Edge> {
+    (0..c.len()).map(|i| {
+        let (p, q) = (c[i], c[(i + 1) % c.len()]);
+        Edge::Line { a: pt(p.x, p.y), b: pt(q.x, q.y) }
+    }).collect()
+}
+
+/// A hole with no copper: tooling holes and mouse bites.
+fn npth(at: Point, dia: Coord, name: &str) -> Kind {
+    Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(dia, dia), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: dia, slot: None, plated: false }), net: None })
+}
+
+/// A fiducial: a bare copper dot with a wider mask opening and no paste.
+fn fiducial(at: Point, layer: Layer, dia: Coord, mask: Coord) -> Kind {
+    let expansion = pcb::Expansion { mask: Some((mask - dia) / 2), paste: Some(-dia) };
+    Kind::Pad(Pad { name: "Fiducial".into(), at, angle: 0.0, layer, shape: PadShape::Round, size: pt(dia, dia), bottom: None, expansion, hole: None, net: None })
+}
+
+/// Whether the child's outline is one axis-aligned rectangle (what a V-score can separate).
+fn is_rectangle(b: &Board) -> bool {
+    b.outline.len() == 4 && b.outline.iter().all(|e| matches!(e, Edge::Line { a, b } if a.x == b.x || a.y == b.y))
+}
+
+#[derive(Deserialize)]
+struct Rails {
+    width: Option<Len>,
+    sides: Option<String>,
+}
+
+fn one() -> u32 {
+    1
+}
+fn yes() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+struct A {
+    #[serde(default)]
+    board: usize,
+    #[serde(default = "one")]
+    rows: u32,
+    #[serde(default = "one")]
+    cols: u32,
+    gap: Option<Len>,
+    rails: Option<Rails>,
+    #[serde(default = "yes")]
+    fiducials: bool,
+    #[serde(default = "yes")]
+    tooling_holes: bool,
+    separation: Option<String>,
+    preset: Option<String>,
+    name: Option<String>,
+}
+
+/// What `pcb.panelize` made, for its reply.
+#[derive(Default)]
+struct Made {
+    items: Vec<Kind>,
+    vscores: usize,
+    tabs: usize,
+    bites: usize,
+    fiducials: usize,
+    tooling: usize,
+}
+
+cmd!(PCB_PANELIZE, "pcb.panelize", "Panelize", "Make a panel of board `board` for the fab to build and assemble many at once: a new board holding a `rows` x `cols` Embedded Board Array of it (copies drawn live from the board), the rails (`rails`: {width, sides: \"top_bottom\" | \"left_right\" | \"all\" | \"none\"}), fiducials and tooling holes on the rails, and the breakaway features: `separation` \"vscore\" (straight score lines on Mechanical 13, no gap; rectangular boards only), \"mousebite\" (routed gaps with tabs perforated by rows of small non-plated holes; the default) or \"tab\" (plain tabs). Every number not given comes from `preset` (default \"JLCPCB\": templates/panels/JLCPCB.ccpanel lists each with its source page). Outputs, pcb.drc and design.check on the panel see every copy; designators get the copy number (R1_1, R1_2...).", edits: true,
+    example: json!({"board": 0, "rows": 2, "cols": 3, "separation": "mousebite", "rails": {"width": "5mm", "sides": "top_bottom"}, "fiducials": true, "tooling_holes": true}),
+    run: |s, v| {
+        let a: A = params("pcb.panelize", v)?;
+        let r = preset(a.preset.as_deref().unwrap_or("JLCPCB"))?;
+        let sep = sep(a.separation.as_deref())?;
+        let child = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {} (the project has {})", a.board, s.project.boards.len())))?;
+        if child.outline.is_empty() {
+            return Err(Error::Refused(format!("board `{}` has no outline (Design > Board Shape first)", child.name)));
+        }
+        if !child.arrays.is_empty() {
+            return Err(Error::Refused(format!("board `{}` is already a panel: panelize the single board", child.name)));
+        }
+        if !(1..=50).contains(&a.rows) || !(1..=50).contains(&a.cols) || a.rows * a.cols < 2 {
+            return Err(Error::Refused(format!("a panel needs at least 2 copies and at most 50 a side ({} rows x {} cols asked)", a.rows, a.cols)));
+        }
+        let mut warnings = vec![];
+        if sep == Sep::VScore {
+            if !is_rectangle(child) {
+                return Err(Error::Refused(format!("a V-score cuts straight lines only ({}), and `{}`'s outline has arcs or slanted edges: use separation \"mousebite\"", r.name, child.name)));
+            }
+            if child.thickness() < r.len("vscore_min_thickness") {
+                return Err(Error::Refused(format!("`{}` is {:.2} mm thick and {} V-scores boards of {} mm or more: use separation \"mousebite\"", child.name, to_mm(child.thickness()), r.name, to_mm(r.len("vscore_min_thickness")))));
+            }
+        }
+        let gap = match (a.gap, sep) {
+            (Some(g), Sep::VScore) if g.0 != 0 => return Err(Error::Refused(format!("V-scored boards touch ({} panels them with no gap): leave `gap` out, or use separation \"mousebite\" for a routed gap", r.name))),
+            (Some(g), _) => g.0,
+            (None, Sep::VScore) => r.len("vscore_gap"),
+            (None, _) => r.len("route_gap"),
+        };
+        if sep != Sep::VScore && gap < r.len("route_min_gap") {
+            return Err(Error::Refused(format!("a {:.2} mm gap is under {}'s {:.2} mm minimum for routed panels: use `gap` \"{}mm\" or more", to_mm(gap), r.name, to_mm(r.len("route_min_gap")), to_mm(r.len("route_min_gap")))));
+        }
+        let rails = a.rails.unwrap_or(Rails { width: None, sides: None });
+        let [l, rr, b, t] = sides(rails.sides.as_deref().unwrap_or("top_bottom"))?;
+        let rw = rails.width.map_or(r.len("rail_width"), |w| w.0);
+        if (l || rr || b || t) && rw < r.len("rail_min_width") {
+            return Err(Error::Refused(format!("{:.2} mm rails are under {}'s {:.2} mm minimum: use a rail `width` of \"{}mm\" or more", to_mm(rw), r.name, to_mm(r.len("rail_min_width")), to_mm(r.len("rail_width")))));
+        }
+        let bb = panel::outline_box(child);
+        let (w, h) = (bb.width(), bb.height());
+        let fg = if sep == Sep::VScore { 0 } else { gap };
+        let x0 = if l { rw + fg } else { 0 };
+        let y0 = if b { rw + fg } else { 0 };
+        let (cols, rows) = (a.cols as i64, a.rows as i64);
+        let pw = x0 + cols * w + (cols - 1) * gap + if rr { fg + rw } else { 0 };
+        let ph = y0 + rows * h + (rows - 1) * gap + if t { fg + rw } else { 0 };
+        let cell = |r: i64, c: i64| rect(x0 + c * (w + gap), y0 + r * (h + gap), x0 + c * (w + gap) + w, y0 + r * (h + gap) + h);
+        let name = a.name.clone().unwrap_or_else(|| format!("{} Panel", child.name));
+        if s.project.boards.iter().any(|x| x.name.eq_ignore_ascii_case(&name)) {
+            return Err(Error::Refused(format!("there is already a board called `{name}`: give the panel another `name`")));
+        }
+        let ring: Vec<Point> = outline_ring(child).into_iter().map(|p| p - bb.min).collect();
+        let mut m = Made::default();
+        let outer = rect(0, 0, pw, ph);
+        let mut outline = rect_edges(outer);
+        let mut cutouts: Vec<Vec<Edge>> = vec![];
+        match sep {
+            Sep::VScore => {
+                let mut xs = vec![];
+                if l { xs.push(x0); }
+                xs.extend((1..cols).map(|c| x0 + c * w));
+                if rr { xs.push(x0 + cols * w); }
+                let mut ys = vec![];
+                if b { ys.push(y0); }
+                ys.extend((1..rows).map(|r| y0 + r * h));
+                if t { ys.push(y0 + rows * h); }
+                let min_sp = r.len("vscore_min_spacing");
+                if w < min_sp || h < min_sp {
+                    warnings.push(format!("V-scores closer than {}'s {:.1} mm minimum: the board is {:.2} x {:.2} mm", r.name, to_mm(min_sp), to_mm(w), to_mm(h)));
+                }
+                for x in &xs {
+                    m.items.push(Kind::Track { layer: Layer::VSCORE, a: pt(*x, 0), b: pt(*x, ph), width: mm(0.1) });
+                }
+                for y in &ys {
+                    m.items.push(Kind::Track { layer: Layer::VSCORE, a: pt(0, *y), b: pt(pw, *y), width: mm(0.1) });
+                }
+                m.vscores = xs.len() + ys.len();
+            }
+            Sep::MouseBite | Sep::Tab => {
+                let tw = r.len(if sep == Sep::MouseBite { "mousebite_tab_width" } else { "tab_width" });
+                let every = r.len("tab_every");
+                let (d, hg) = (r.len("mousebite_hole"), r.len("mousebite_hole_gap"));
+                let pitch = d + hg;
+                let k = ((tw - d) / pitch + 1).max(1) as usize;
+                if sep == Sep::MouseBite && k < r.count("mousebite_min_holes") {
+                    warnings.push(format!("{k} mouse-bite holes fit a {:.1} mm tab, under {}'s {} a set", to_mm(tw), r.name, r.count("mousebite_min_holes")));
+                }
+                let over = mm(0.5);
+                let mut subject: Vec<Contour> = vec![];
+                if l { subject.push(rect_contour(rect(0, 0, rw, ph))); }
+                if rr { subject.push(rect_contour(rect(pw - rw, 0, pw, ph))); }
+                if b { subject.push(rect_contour(rect(0, 0, pw, rw))); }
+                if t { subject.push(rect_contour(rect(0, ph - rw, pw, ph))); }
+                // Holes just outside the board edge (`out` is the side away from the board), so
+                // the drill never cuts into its copper; breaking leaves a serrated edge.
+                let bites = |m: &mut Made, along_x: bool, edge: Coord, out: i64, centre: Coord| {
+                    if sep != Sep::MouseBite {
+                        return;
+                    }
+                    let edge = edge + out * d / 2;
+                    for i in 0..k {
+                        let o = centre - (k as i64 - 1) * pitch / 2 + i as i64 * pitch;
+                        let at = if along_x { pt(o, edge) } else { pt(edge, o) };
+                        m.items.push(npth(at, d, ""));
+                        m.bites += 1;
+                    }
+                };
+                // Silkscreen near the board edge (cell-relative), so tabs and their holes slide clear of
+                // edge connectors instead of landing on their silk (copper is kept clear by the hole offset).
+                let col = cf_gerber::collect(child, &cf_gerber::Options::default());
+                let keep: Vec<Rect> = col.silk.iter().flatten().map(|p| {
+                    let b = prim_box(p);
+                    Rect { min: b.min - bb.min, max: b.max - bb.min }
+                }).collect();
+                let reach = d + mm(0.5);
+                let blocked = |vertical: bool, at: Coord| -> Vec<(Coord, Coord)> {
+                    keep.iter().filter_map(|k| {
+                        let (c0, c1, a0, a1) = if vertical { (k.min.x, k.max.x, k.min.y, k.max.y) } else { (k.min.y, k.max.y, k.min.x, k.max.x) };
+                        (c1 > at - reach && c0 < at + reach).then_some((a0 - mm(0.3), a1 + mm(0.3)))
+                    }).collect()
+                };
+                // The free tab centre nearest `want` (cell-relative along a side of length `len`).
+                let place = |want: Coord, len: Coord, bl: &[(Coord, Coord)]| -> Option<Coord> {
+                    let free = |m: Coord| bl.iter().all(|(a0, a1)| m + tw / 2 <= *a0 || m - tw / 2 >= *a1);
+                    let (lo, hi) = (tw / 2, len - tw / 2);
+                    let step = mm(0.25);
+                    (0..=(len / step)).flat_map(|i| [want - i * step, want + i * step]).find(|m| (lo..=hi).contains(m) && free(*m))
+                };
+                for ri in 0..rows {
+                    for ci in 0..cols {
+                        let c = cell(ri, ci);
+                        subject.push(contour(&ring.iter().map(|p| *p + c.min).collect::<Vec<_>>()));
+                        let inside = |p: Point| ring_contains(&ring, p - c.min);
+                        // Tabs across the gap on the right and top (to the next copy or the rail),
+                        // and on the left and bottom only to a rail.
+                        let right = ci + 1 < cols || rr;
+                        let left = ci == 0 && l;
+                        let top = ri + 1 < rows || t;
+                        let bottom = ri == 0 && b;
+                        let n_y = ((h + every - 1) / every).max(1);
+                        let n_x = ((w + every - 1) / every).max(1);
+                        for (on, vertical, edge, far, neighbour) in [
+                            (right, true, c.max.x, c.max.x + if ci + 1 < cols { gap } else { fg }, ci + 1 < cols),
+                            (left, true, c.min.x, c.min.x - fg, false),
+                            (top, false, c.max.y, c.max.y + if ri + 1 < rows { gap } else { fg }, ri + 1 < rows),
+                            (bottom, false, c.min.y, c.min.y - fg, false),
+                        ] {
+                            if !on {
+                                continue;
+                            }
+                            let (n, lo, len) = if vertical { (n_y, c.min.y, h) } else { (n_x, c.min.x, w) };
+                            let (cw, ch) = (w, h);
+                            let rel = if vertical { edge - c.min.x } else { edge - c.min.y };
+                            let mut bl = blocked(vertical, rel);
+                            if neighbour {
+                                bl.extend(blocked(vertical, if rel == 0 { if vertical { cw } else { ch } } else { 0 }));
+                            }
+                            for i in 0..n {
+                                let want = len * (2 * i + 1) / (2 * n);
+                                let mid = lo + match place(want, len, &bl) {
+                                    Some(m) => m,
+                                    None => {
+                                        warnings.push(format!("no tab spot clear of silkscreen on a side of copy {}: a tab sits under silk at the edge", ri * cols + ci + 1));
+                                        want
+                                    }
+                                };
+                                let (e0, e1) = (edge.min(far) - over, edge.max(far) + over);
+                                let tab = if vertical { rect(e0, mid - tw / 2, e1, mid + tw / 2) } else { rect(mid - tw / 2, e0, mid + tw / 2, e1) };
+                                subject.push(rect_contour(tab));
+                                m.tabs += 1;
+                                let probe = |e: Coord, sign: i64| if vertical { pt(e + sign * mm(0.2), mid) } else { pt(mid, e + sign * mm(0.2)) };
+                                let sign = if far > edge { -1 } else { 1 };
+                                if !inside(probe(edge, sign)) {
+                                    warnings.push(format!("a tab at ({:.2}, {:.2}) mm does not meet the outline of copy {}: that side is not straight there", to_mm(probe(edge, 0).x), to_mm(probe(edge, 0).y), ri * cols + ci + 1));
+                                }
+                                bites(&mut m, !vertical, edge, -sign, mid);
+                                if neighbour {
+                                    bites(&mut m, !vertical, far, sign, mid);
+                                }
+                            }
+                        }
+                    }
+                }
+                let mut o: Overlay<i64> = Overlay::new(subject.iter().map(Vec::len).sum());
+                for c in &subject {
+                    o.add_contour(c, ShapeType::Subject);
+                }
+                let shapes = o.overlay(OverlayRule::Subject, FillRule::NonZero);
+                if shapes.len() != 1 {
+                    return Err(Error::Refused(format!("the panel comes apart in {} pieces: some copies are held by no tab (add rails with `rails`, or check the board's outline)", shapes.len())));
+                }
+                outline = ring_edges(&shapes[0][0]);
+                cutouts = shapes[0][1..].iter().map(ring_edges).collect();
+            }
+        }
+        // Rails: tooling holes centred across the rail, fiducials at the fab's inset.
+        let horizontal = b || t;
+        let rail_sides: Vec<bool> = if horizontal { vec![b, t] } else { vec![l, rr] };
+        let span = if horizontal { pw } else { ph };
+        let at = |along: Coord, across: Coord, far: bool| {
+            let across = if far { (if horizontal { ph } else { pw }) - across } else { across };
+            if horizontal { pt(along, across) } else { pt(across, along) }
+        };
+        let any_rail = l || rr || b || t;
+        if (a.fiducials || a.tooling_holes) && !any_rail {
+            warnings.push("no rails, so no fiducials or tooling holes: add `rails` for assembly".into());
+        }
+        if any_rail && a.tooling_holes {
+            let e = r.len("tooling_hole_from_end");
+            for (i, on) in rail_sides.iter().enumerate() {
+                if *on {
+                    for x in [e, span - e] {
+                        m.items.push(npth(at(x, rw / 2, i == 1), r.len("tooling_hole"), "Tooling"));
+                        m.tooling += 1;
+                    }
+                }
+            }
+        }
+        if any_rail && a.fiducials {
+            let (f, fm, e) = (r.len("fiducial"), r.len("fiducial_mask"), r.len("fiducial_from_end"));
+            let mut inset = r.len("fiducial_inset");
+            if inset + fm / 2 > rw {
+                inset = rw / 2;
+                warnings.push(format!("the rails are narrower than {}'s fiducial inset ({:.2} mm): fiducials sit on the rail centre", r.name, to_mm(r.len("fiducial_inset"))));
+            }
+            // Three, two on one rail and one on the other, so the panel's turn is unambiguous.
+            let spots: Vec<(Coord, bool)> = match (rail_sides[0], rail_sides[1]) {
+                (true, true) => vec![(e, false), (e, true), (span - e, true)],
+                (true, false) => vec![(e, false), (span - e, false), (2 * e, false)],
+                (false, _) => vec![(e, true), (span - e, true), (2 * e, true)],
+            };
+            let last = Layer::Copper(child.stack.copper_count().max(2) as u8 - 1);
+            let bottom_parts = child.components.iter().any(|c| c.bottom());
+            for (x, far) in spots {
+                m.items.push(fiducial(at(x, inset, far), Layer::Copper(0), f, fm));
+                m.fiducials += 1;
+                if bottom_parts {
+                    m.items.push(fiducial(at(x, inset, far), last, f, fm));
+                    m.fiducials += 1;
+                }
+            }
+        }
+        // Panel size against the fab's limits.
+        let (wmm, hmm) = (to_mm(pw), to_mm(ph));
+        if sep == Sep::VScore {
+            let (lo, hi) = (r.len("vscore_min_panel"), r.len("vscore_max_panel"));
+            if pw < lo || ph < lo || pw > hi || ph > hi {
+                warnings.push(format!("the panel is {wmm:.1} x {hmm:.1} mm, outside {}'s V-score panel limits of {:.0} to {:.0} mm a side: change rows, cols or rails", r.name, to_mm(lo), to_mm(hi)));
+            }
+        } else if pw.max(ph) > r.len("route_max_side") {
+            warnings.push(format!("the panel's longest side is {:.1} mm; {} asks for under {:.0} mm", wmm.max(hmm), r.name, to_mm(r.len("route_max_side"))));
+        }
+
+        let (child_name, child_file, stack, classes, rules, fab) = (child.name.clone(), child.file.clone(), child.stack.clone(), child.classes.clone(), child.rules.clone(), child.fab.clone());
+        let id = s.project.new_id();
+        let array = EmbeddedBoard { id: s.project.new_id(), child: if child_file.is_empty() { child_name.clone() } else { child_file }, at: pt(x0, y0) - bb.min, rows: a.rows, cols: a.cols, spacing: pt(w + gap, h + gap), rotation: 0.0, mirror: false };
+        let items: Vec<Item> = m.items.drain(..).map(|k| Item { id: s.project.new_id(), origin: None, net: None, kind: k }).collect();
+        let pb = Board { id, name: name.clone(), file: format!("{name}.PcbDoc"), stack, outline, cutouts, classes, rules, fab, items, arrays: vec![array], ..Default::default() };
+        s.project.boards.push(pb);
+        let index = s.project.boards.len() - 1;
+        Ok(json!({"board": index, "name": name, "child": child_name, "copies": a.rows * a.cols, "size_mm": [wmm, hmm], "separation": format!("{sep:?}").to_ascii_lowercase(), "gap": gap, "rail_width": if any_rail { rw } else { 0 },
+            "vscores": m.vscores, "tabs": m.tabs, "mouse_bites": m.bites, "fiducials": m.fiducials, "tooling_holes": m.tooling, "preset": r.name, "warnings": warnings}))
+    });
+
+cmd!(PCB_PLACE_ARRAY, "pcb.place.embedded_board_array_panelize", "Embedded Board Array/Panelize", "Place an Embedded Board Array on board `board`: `rows` x `cols` copies of the board `child` (by file or name), the first copy's origin at `at`, `spacing` origin to origin (default: the child's size, copies touching). The copies follow the child as it changes. pcb.panelize builds a whole panel (rails, fiducials, breakaway) in one step.", edits: true,
+    example: json!({"board": 1, "child": "Main", "at": ["5mm", "5mm"], "rows": 2, "cols": 2}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct B { board: usize, child: String, #[serde(default)] at: Option<P>, #[serde(default = "one")] rows: u32, #[serde(default = "one")] cols: u32, spacing: Option<P>, #[serde(default)] rotation: f64 }
+        let a: B = params("pcb.place.embedded_board_array_panelize", v)?;
+        let mut arr = EmbeddedBoard { id: Id(0), child: a.child, at: a.at.map_or(Point::ZERO, |p| p.pt()), rows: a.rows.max(1), cols: a.cols.max(1), spacing: Point::ZERO, rotation: a.rotation, mirror: false };
+        let (ci, child) = panel::child(&s.project, &arr).map_err(Error::Refused)?;
+        if ci == a.board {
+            return Err(Error::Refused("a board cannot embed itself: choose another `child`".into()));
+        }
+        if !child.arrays.is_empty() {
+            return Err(Error::Refused(format!("`{}` is itself a panel: embed the single board", child.name)));
+        }
+        let bb = panel::outline_box(child);
+        arr.spacing = a.spacing.map_or(pt(bb.width(), bb.height()), |p| p.pt());
+        arr.id = s.project.new_id();
+        let id = arr.id;
+        let board = super::board_mut(s, a.board)?;
+        board.arrays.push(arr);
+        Ok(json!({"id": id.0, "copies": a.rows.max(1) * a.cols.max(1)}))
+    });
+
+/// Panel checks for design.check: the panel's size against its preset, V-score copper clearance,
+/// and copies too close to the panel's routed edges are DRC's job. Empty for a plain board.
+pub(crate) fn panel_checks(p: &Project, bi: usize, flat: &Board) -> (Value, Vec<Value>) {
+    let Some(b) = p.boards.get(bi).filter(|b| !b.arrays.is_empty()) else { return (Value::Null, vec![]) };
+    let r = preset_for(b);
+    let mut fails = vec![];
+    let bb = panel::outline_box(flat);
+    let copies: u32 = b.arrays.iter().map(|a| a.rows * a.cols).sum();
+    let scores: Vec<(Point, Point)> = flat.items.iter().filter_map(|i| match &i.kind {
+        Kind::Track { layer, a, b, .. } if *layer == Layer::VSCORE => Some((*a, *b)),
+        _ => None,
+    }).collect();
+    if !scores.is_empty() {
+        let (lo, hi) = (r.len("vscore_min_panel"), r.len("vscore_max_panel"));
+        if bb.width() < lo || bb.height() < lo || bb.width() > hi || bb.height() > hi {
+            fails.push(json!(format!("the V-scored panel is {:.1} x {:.1} mm; {} takes {:.0} to {:.0} mm a side", to_mm(bb.width()), to_mm(bb.height()), r.name, to_mm(lo), to_mm(hi))));
+        }
+        let clear = r.len("vscore_copper_clearance");
+        let col = cf_gerber::collect(flat, &cf_gerber::Options::default());
+        let mut near = 0;
+        let mut first = None;
+        for (prim, _) in col.copper.iter().flatten() {
+            let pb = prim_box(prim);
+            for (a, b) in &scores {
+                let d = if a.x == b.x { (pb.min.x - a.x).max(a.x - pb.max.x) } else { (pb.min.y - a.y).max(a.y - pb.max.y) };
+                if d < clear {
+                    near += 1;
+                    first.get_or_insert(pb.centre());
+                }
+            }
+        }
+        if let Some(at) = first {
+            fails.push(json!(format!("{near} copper shapes are within {:.2} mm of a V-score (the first near ({:.2}, {:.2}) mm): move them in, or use separation \"mousebite\"", to_mm(clear), to_mm(at.x), to_mm(at.y))));
+        }
+    } else if bb.width().max(bb.height()) > r.len("route_max_side") {
+        fails.push(json!(format!("the panel's longest side is {:.1} mm; {} asks for under {:.0} mm", to_mm(bb.width().max(bb.height())), r.name, to_mm(r.len("route_max_side")))));
+    }
+    (json!({"copies": copies, "preset": r.name, "width_mm": to_mm(bb.width()), "height_mm": to_mm(bb.height())}), fails)
+}
+
+fn prim_box(p: &cf_gerber::Prim) -> Rect {
+    use cf_gerber::{Ap, Prim};
+    match p {
+        Prim::Flash(at, ap) => {
+            let (w, h) = match ap {
+                Ap::C(d) => (*d, *d),
+                Ap::R(w, h) | Ap::O(w, h) | Ap::RoundRect(w, h, _) => (*w, *h),
+            };
+            rect(at.x - w / 2, at.y - h / 2, at.x + w / 2, at.y + h / 2)
+        }
+        Prim::Draw(a, b, w) => rect(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)).inflate(w / 2),
+        Prim::Arc(a, w) => a.bbox().inflate(w / 2),
+        Prim::Region(poly) => poly.bbox(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use serde_json::json;
+
+    #[test]
+    fn the_jlcpcb_preset_has_every_number_with_a_source() {
+        let r = super::preset("jlc").unwrap();
+        for k in ["rail_width", "rail_min_width", "tooling_hole", "tooling_hole_from_end", "fiducial", "fiducial_mask", "fiducial_inset", "fiducial_from_end", "vscore_gap", "vscore_copper_clearance", "vscore_min_panel", "vscore_max_panel", "vscore_min_thickness", "vscore_min_spacing", "route_gap", "route_min_gap", "mousebite_hole", "mousebite_hole_gap", "mousebite_tab_width", "tab_width", "tab_every", "route_max_side"] {
+            r.len(k);
+        }
+        r.count("mousebite_min_holes");
+        for l in super::PRESETS[0].1.lines().skip(1) {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            let src = v["source"].as_str().unwrap();
+            assert!(src == "coppercraft" || src.starts_with("https://jlcpcb.com/"), "{l}");
+            assert!(!v["says"].as_str().unwrap().is_empty());
+        }
+    }
+
+    fn led() -> Session {
+        let mut s = Session::default();
+        s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+        s
+    }
+
+    #[test]
+    fn a_mousebite_panel_flattens_for_outputs_and_checks() {
+        let mut s = led();
+        let n = s.project.boards[0].components.len();
+        let r = s.run("pcb.panelize", json!({"board": 0, "rows": 2, "cols": 3})).unwrap();
+        assert_eq!(r["copies"], 6, "{r}");
+        assert!(r["mouse_bites"].as_u64().unwrap() >= 5 * 4, "{r}");
+        assert_eq!(r["fiducials"], 3);
+        assert_eq!(r["tooling_holes"], 4);
+        let pi = r["board"].as_u64().unwrap() as usize;
+        let flat = cf_model::panel::flatten(&s.project, pi).unwrap();
+        assert_eq!(flat.components.len(), 6 * n);
+        assert!(!flat.cutouts.is_empty());
+        // The panel saves and opens with its array.
+        let dir = std::env::temp_dir().join(format!("cf-panel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        s.run("project.save", json!({"path": dir.join("p.ccprj")})).unwrap();
+        let mut t = Session::default();
+        t.run("project.open", json!({"path": dir.join("p.ccprj")})).unwrap();
+        assert_eq!(t.project.boards[pi].arrays.len(), 1);
+        // Outputs: the PnP has one row per placed part per copy; the BOM counts them all.
+        let out = t.run("outjob.run", json!({"board": pi, "dir": "out"})).unwrap();
+        let pnp = std::fs::read_dir(dir.join("out")).unwrap().flatten().flat_map(|d| walk(&d.path())).find(|p| p.to_string_lossy().ends_with("PnP.csv")).unwrap_or_else(|| panic!("{out}"));
+        let text = std::fs::read_to_string(pnp).unwrap();
+        assert_eq!(text.lines().count() - 1, 6 * n, "{text}");
+        assert!(text.contains("_6"));
+        let drc = t.run("pcb.drc", json!({"board": pi})).unwrap();
+        assert!(drc["count"].is_u64());
+        let check = t.run("design.check", json!({"board": pi})).unwrap();
+        assert_eq!(check["panel"]["copies"], 6, "{check}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn walk(p: &std::path::Path) -> Vec<std::path::PathBuf> {
+        if p.is_dir() { std::fs::read_dir(p).unwrap().flatten().flat_map(|d| walk(&d.path())).collect() } else { vec![p.to_path_buf()] }
+    }
+
+    #[test]
+    fn panelize_refuses_with_the_fix() {
+        let mut s = led();
+        let e = s.run("pcb.panelize", json!({"board": 0, "rows": 1, "cols": 1})).unwrap_err().to_string();
+        assert!(e.contains("at least 2 copies"), "{e}");
+        let e = s.run("pcb.panelize", json!({"board": 0, "cols": 2, "gap": "0.5mm"})).unwrap_err().to_string();
+        assert!(e.contains("1.2"), "{e}");
+        let e = s.run("pcb.panelize", json!({"board": 0, "cols": 2, "separation": "vscore"})).unwrap_err().to_string();
+        assert!(e.contains("straight lines only") && e.contains("\"mousebite\""), "{e}");
+        let mut r = rect_board();
+        let e = r.run("pcb.panelize", json!({"board": 0, "cols": 2, "separation": "vscore", "gap": "2mm"})).unwrap_err().to_string();
+        assert!(e.contains("leave `gap` out"), "{e}");
+        let e = s.run("pcb.panelize", json!({"board": 0, "cols": 2, "separation": "laser"})).unwrap_err().to_string();
+        assert!(e.contains("\"vscore\""), "{e}");
+    }
+
+    /// A 30 x 20 mm rectangular board with a track 0.2 mm in from its bottom edge.
+    fn rect_board() -> Session {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "R"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", "0.3mm"], ["10mm", "0.3mm"]], "width": "0.2mm", "net": "A"})).unwrap();
+        s
+    }
+
+    #[test]
+    fn a_vscore_panel_scores_every_boundary() {
+        let mut s = rect_board();
+        let r = s.run("pcb.panelize", json!({"board": 0, "rows": 2, "cols": 2, "separation": "vscore"})).unwrap();
+        // One line between the columns and one between the rows, plus one at each rail.
+        assert_eq!(r["vscores"], 1 + 1 + 2, "{r}");
+        assert_eq!(r["size_mm"], json!([60.0, 50.0]), "{r}");
+        // 60 x 50 mm is under JLCPCB's 70 mm minimum V-score panel.
+        assert!(r["warnings"].to_string().contains("70"), "{r}");
+        let pi = r["board"].as_u64().unwrap() as usize;
+        let c = s.run("design.check", json!({"board": pi})).unwrap();
+        let panel = c["checks"].as_array().unwrap().iter().find(|x| x["name"] == "panel").unwrap().to_string();
+        assert!(panel.contains("of a V-score"), "{panel}");
+        assert!(panel.contains("70 to 475"), "{panel}");
+    }
+}

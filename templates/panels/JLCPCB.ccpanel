@@ -1,0 +1,25 @@
+{"format":"ccpanel 1","name":"JLCPCB","fab":"JLCPCB","checked":"2026-12-20","note":"Panel rules for JLCPCB, each value with the page it was read from on the checked date and the words it says. Values marked source \"coppercraft\" are layout choices JLCPCB does not publish. Fabs change their rules: check the pages before ordering."}
+{"key":"rail_width","value":"5mm","source":"https://jlcpcb.com/capabilities/pcb-capabilities","says":"Minimum tooling edge width: 3 mm. For SMT assembly at JLCPCB, use 5 mm tooling edges, 2 mm tooling holes, and 1 mm fiducials centered at 3.85 mm from the panel edges."}
+{"key":"rail_min_width","value":"3mm","source":"https://jlcpcb.com/capabilities/pcb-capabilities","says":"Minimum tooling edge width: 3 mm."}
+{"key":"tooling_hole","value":"2mm","source":"https://jlcpcb.com/help/article/specifications-for-adding-process-edges-and-positioning-holes","says":"we recommend 5 mm process edges, 2 mm tooling holes, and 1 mm fiducials placed 3.85 mm from the panel edge (figure: Tooling hole: 2 mm diameter, centered on process edge)"}
+{"key":"tooling_hole_from_end","value":"5mm","source":"coppercraft","says":"JLCPCB does not give the position along the rail; Coppercraft puts a hole near each end of each rail."}
+{"key":"fiducial","value":"1mm","source":"https://jlcpcb.com/help/article/specifications-for-adding-process-edges-and-positioning-holes","says":"figure: Fiducial: 1 mm pad, 2 mm soldermask opening"}
+{"key":"fiducial_mask","value":"2mm","source":"https://jlcpcb.com/help/article/specifications-for-adding-process-edges-and-positioning-holes","says":"figure: Fiducial: 1 mm pad, 2 mm soldermask opening"}
+{"key":"fiducial_inset","value":"3.85mm","source":"https://jlcpcb.com/capabilities/pcb-capabilities","says":"1 mm fiducials centered at 3.85 mm from the panel edges."}
+{"key":"fiducial_from_end","value":"10mm","source":"coppercraft","says":"JLCPCB does not give the position along the rail; Coppercraft puts three fiducials, two on one rail and one on the other, 10 mm in from the ends, so the panel's orientation is unambiguous."}
+{"key":"vscore_gap","value":"0mm","source":"https://jlcpcb.com/capabilities/pcb-capabilities","says":"Zero panel board spacing by default."}
+{"key":"vscore_copper_clearance","value":"0.4mm","source":"https://jlcpcb.com/capabilities/pcb-capabilities","says":"Copper clearance from V-cut board edges: >=0.4 mm"}
+{"key":"vscore_min_panel","value":"70mm","source":"https://jlcpcb.com/capabilities/pcb-capabilities","says":"Min. panel dimensions: 70 x 70 mm; max. panel dimensions: 475 x 475 mm"}
+{"key":"vscore_max_panel","value":"475mm","source":"https://jlcpcb.com/capabilities/pcb-capabilities","says":"Min. panel dimensions: 70 x 70 mm; max. panel dimensions: 475 x 475 mm"}
+{"key":"vscore_min_thickness","value":"0.6mm","source":"https://jlcpcb.com/capabilities/pcb-capabilities","says":"Dimension tolerance for V-cut board edges: +/-0.4 mm. PCB thickness >= 0.6 mm"}
+{"key":"vscore_min_spacing","value":"2mm","source":"https://jlcpcb.com/capabilities/pcb-capabilities","says":"Minimum spacing between two v-cuts: 2mm (3mm is recommended)"}
+{"key":"vscore_straight_only","value":"true","source":"https://jlcpcb.com/blog/v-cut-panelization-standards","says":"V-cut only supports straight lines"}
+{"key":"route_gap","value":"2mm","source":"https://jlcpcb.com/capabilities/pcb-capabilities","says":"Panel board spacing: 1.6 or 2 mm"}
+{"key":"route_min_gap","value":"1.2mm","source":"https://jlcpcb.com/blog/technical-guidance-mouse-bite-panelization-guide","says":"The typical spacing is 1.6 mm or 2 mm, with a minimum requirement of 1.2 mm"}
+{"key":"mousebite_hole","value":"0.6mm","source":"https://jlcpcb.com/blog/technical-guidance-mouse-bite-panelization-guide","says":"It is recommended to use sets of 5 to 8 holes with a diameter of 0.60 mm each (it is not recommended to have fewer than 5 holes in a set)."}
+{"key":"mousebite_hole_gap","value":"0.35mm","source":"https://jlcpcb.com/blog/technical-guidance-mouse-bite-panelization-guide","says":"The distance from hole edge to hole edge should be 0.35-0.4 mm. A minimum spacing of 0.3 mm should be ensured"}
+{"key":"mousebite_min_holes","value":"5","source":"https://jlcpcb.com/blog/technical-guidance-mouse-bite-panelization-guide","says":"it is not recommended to have fewer than 5 holes in a set"}
+{"key":"mousebite_tab_width","value":"5mm","source":"https://jlcpcb.com/capabilities/pcb-capabilities","says":"The minimum width of breakaway tab is 4mm. For breakaway with mouse-bites, the minimum width is 5mm."}
+{"key":"tab_width","value":"4mm","source":"https://jlcpcb.com/capabilities/pcb-capabilities","says":"The minimum width of breakaway tab is 4mm."}
+{"key":"tab_every","value":"50mm","source":"https://jlcpcb.com/blog/technical-guidance-mouse-bite-panelization-guide","says":"It is recommended to add a set of mouse bites every 50-60 mm"}
+{"key":"route_max_side","value":"250mm","source":"https://jlcpcb.com/blog/technical-guidance-mouse-bite-panelization-guide","says":"Keep the longest panel side preferably under 250 mm."}

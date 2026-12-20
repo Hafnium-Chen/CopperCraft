@@ -156,6 +156,9 @@ impl CoppercraftTools {
                 let Some(b) = p.boards.get(index) else {
                     return text_result(format!("no board {index}: the project has {} (pcb_board_add makes one)", p.boards.len()), true);
                 };
+                // A panel shows every copy of its Embedded Board Arrays.
+                let flat = (!b.arrays.is_empty()).then(|| cf_model::panel::flatten(p, index).ok()).flatten();
+                let b = flat.as_ref().unwrap_or(b);
                 let layers = match parse_layers(&a["layers"], b.stack.copper_count().max(2)) {
                     Ok(l) => l,
                     Err(e) => return text_result(e, true),

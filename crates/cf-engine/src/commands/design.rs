@@ -318,7 +318,10 @@ cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, 
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, dir: std::path::PathBuf, #[serde(default)] stem: String }
         let a: A = params("export.gerbers", v)?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        // A panel's Gerbers cover every copy of its embedded boards.
+        let flat = cf_model::panel::flatten(&s.project, a.board).map_err(Error::Refused)?;
+        let b = &flat;
         if b.outline.is_empty() {
             return Err(Error::Refused("the board has no outline (Design > Board Shape first)".into()));
         }
@@ -338,7 +341,10 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize }
         let a: A = params("pcb.drc", v)?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        // On a panel: every copy, against its neighbours and the rails.
+        let flat = cf_model::panel::flatten(&s.project, a.board).map_err(Error::Refused)?;
+        let b = &flat;
         let found = cf_drc::check(b);
         // Pours are repoured only on request; flag fills the copper around them has outgrown.
         let stale = super::pour::stale(s, a.board);

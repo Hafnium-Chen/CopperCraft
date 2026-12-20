@@ -1,7 +1,8 @@
 //! Panels: a board whose [`EmbeddedBoard`] arrays place copies of other boards of the project.
 //! [`flatten`] stamps each copy into one plain board so every output (Gerbers, drill, BOM, PnP,
 //! drawings) and check sees the whole panel. Copies keep their net names and get designators
-//! suffixed by copy number (`R1_1`, `R1_2`...), counted row by row from the bottom-left.
+//! suffixed by copy number (`R1_1`, `R1_2`...), counted row by row from the bottom-left, and so
+//! do their nets (`GND_1`).
 
 use crate::pcb::{Board, Edge, EmbeddedBoard, Item, Kind, NetId};
 use crate::{Id, Project};
@@ -137,21 +138,22 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
         if a.mirror {
             return Err(format!("embedded board `{}` is mirrored, and bottom-side copies are not built yet: set mirror false", a.child));
         }
-        // Child nets join the panel's by name.
-        let map: Vec<NetId> = child
-            .nets
-            .iter()
-            .map(|nt| match out.net(&nt.name) {
-                Some(i) => i,
-                None => {
-                    out.nets.push(nt.clone());
-                    NetId(out.nets.len() as u32 - 1)
-                }
-            })
-            .collect();
-        let net = |i: NetId| map.get(i.0 as usize).copied().unwrap_or(i);
         for xf in copies(a) {
             n += 1;
+            // Each copy has its own nets, named like its designators (`GND_2`), so checks see
+            // copies as separate circuits.
+            let map: Vec<NetId> = child
+                .nets
+                .iter()
+                .map(|nt| {
+                    let name = format!("{}_{n}", nt.name);
+                    out.net(&name).unwrap_or_else(|| {
+                        out.nets.push(crate::pcb::Net { name });
+                        NetId(out.nets.len() as u32 - 1)
+                    })
+                })
+                .collect();
+            let net = |i: NetId| map.get(i.0 as usize).copied().unwrap_or(i);
             for c in &child.cutouts {
                 out.cutouts.push(c.iter().map(|e| edge(e, &xf)).collect());
             }
@@ -225,10 +227,10 @@ mod tests {
         let last = f.components.iter().find(|c| c.designator == "R1_6").unwrap();
         assert_eq!(last.placement.at, pt(mm(2.0 + 5.0 + 24.0), mm(1.0 + 5.0 + 7.0)));
         assert_eq!(last.placement.rotation, 90.0);
-        // The child's GND joined the panel's nets after X.
-        assert_eq!(f.net_name(NetId(1)), Some("GND"));
+        // Each copy's GND is its own net, after the panel's X.
+        assert_eq!(f.net_name(NetId(6)), Some("GND_6"));
         let Kind::Pad(pad) = &last.footprint.items[0].kind else { panic!() };
-        assert_eq!(pad.net, Some(NetId(1)));
+        assert_eq!(pad.net, Some(NetId(6)));
         let mut ids: Vec<u64> = f.components.iter().map(|c| c.id.0).collect();
         ids.dedup();
         assert_eq!(ids.len(), 6);

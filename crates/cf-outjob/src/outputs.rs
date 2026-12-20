@@ -53,7 +53,11 @@ fn lines(project: &Project, board: &Board, variant: Option<&str>, warnings: &mut
                 }
             }
         }
-        let sch = project.sch_components().map(|(_, k)| k).find(|k| k.designator == c.designator);
+        // A panel copy (`R1_3`) takes the schematic part of the board it came from.
+        let sch = project.sch_components().map(|(_, k)| k).find(|k| k.designator == c.designator).or_else(|| {
+            let base = cf_model::panel::base_designator(&c.designator)?;
+            project.sch_components().map(|(_, k)| k).find(|k| k.designator == base)
+        });
         let description = sch.map(|k| k.description.clone()).unwrap_or_default();
         if let Some(k) = sch {
             for p in &k.params {

@@ -702,6 +702,9 @@ impl Shell {
                 p.rect_filled(rect, 0.0, Color32::from_gray(0x1C));
                 grid(&p, rect, doc, 100.0, Color32::from_gray(0x30), &to_screen);
                 if let Some(board) = project.boards.get(doc.index) {
+                    // A panel shows every copy of its Embedded Board Arrays, drawn from the child board.
+                    let flat = (!board.arrays.is_empty()).then(|| cf_model::panel::flatten(project, doc.index).ok()).flatten();
+                    let board = flat.as_ref().unwrap_or(board);
                     let shown = self.pn.board_view(board);
                     let key = {
                         use std::hash::{Hash, Hasher};
