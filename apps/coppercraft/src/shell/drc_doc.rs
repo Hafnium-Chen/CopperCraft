@@ -4,7 +4,7 @@
 //! here from the same rows the HTML report (`pcb.drc.report`) is written from.
 
 use super::{DocKind, Shell, panels::PART_DOC};
-use cf_engine::commands::drc_report::{Obj, Row, rows, summary};
+use cf_engine::commands::drc_report::{Obj, Row, erc_rows, rows, summary};
 use cf_engine::Sel;
 use cf_model::geom::Point;
 use egui::{Color32, RichText, Sense, Ui, vec2};
@@ -22,6 +22,8 @@ pub(super) struct Report {
     pub board_name: String,
     pub date: String,
     pub rows: Vec<Row>,
+    /// An Electrical Rules Check report of the project, not a board's DRC one.
+    pub erc: bool,
 }
 
 static OPEN: Mutex<Vec<Report>> = Mutex::new(vec![]);
@@ -32,7 +34,7 @@ fn open<R>(f: impl FnOnce(&mut Vec<Report>) -> R) -> R {
 
 /// The tabs of the open reports.
 pub(super) fn docs() -> Vec<(String, DocKind, usize)> {
-    open(|o| o.iter().enumerate().map(|(i, r)| (format!("DRC Report ({})", r.board_name), DocKind::Pcb, DRC_DOC + i)).collect())
+    open(|o| o.iter().enumerate().map(|(i, r)| (if r.erc { format!("ERC Report ({})", r.board_name) } else { format!("DRC Report ({})", r.board_name) }, DocKind::Pcb, DRC_DOC + i)).collect())
 }
 
 /// Window > Close All Documents.
@@ -48,12 +50,16 @@ pub(super) fn reports() -> Vec<Report> {
 
 /// The objects of a violation as selections on board `board`.
 fn selection(s: &Shell, board: usize, row: &Row) -> Vec<Sel> {
-    let Some(b) = s.session.project.boards.get(board) else { return vec![] };
-    let mut out: Vec<Sel> = vec![];
+    let mut out: Vec<Sel> = row.objs.iter().filter_map(|o| match o {
+        Obj::Sheet { sheet, id } => Some(Sel::Sheet { sheet: *sheet, id: *id }),
+        _ => None,
+    }).collect();
+    let Some(b) = s.session.project.boards.get(board) else { return out };
     for o in &row.objs {
         let id = match o {
             Obj::Item(id) => Some(*id),
             Obj::Part(d) => b.components.iter().find(|c| &c.designator == d).map(|c| c.id.0),
+            Obj::Sheet { .. } => None,
         };
         if let Some(id) = id {
             let sel = Sel::Board { board, id };
@@ -74,8 +80,9 @@ impl Shell {
             board_name: self.session.project.boards.get(board).map(|b| b.name.clone()).unwrap_or_default(),
             date: cf_outjob::today(),
             rows: rows(drc),
+            erc: false,
         };
-        let i = open(|o| match o.iter().position(|r| r.board == board) {
+        let i = open(|o| match o.iter().position(|r| r.board == board && !r.erc) {
             Some(i) => {
                 o[i] = report;
                 i
@@ -85,6 +92,26 @@ impl Shell {
                 o.len() - 1
             }
         });
+        self.dr_show(i);
+    }
+
+    /// Tools > ERC: show the result `erc` (a `sch.erc` result) of the project in its tab.
+    pub(super) fn er_open(&mut self, erc: &Value) {
+        let report = Report { board: 0, board_name: self.session.project.name.clone(), date: cf_outjob::today(), rows: erc_rows(erc), erc: true };
+        let i = open(|o| match o.iter().position(|r| r.erc) {
+            Some(i) => {
+                o[i] = report;
+                i
+            }
+            None => {
+                o.push(report);
+                o.len() - 1
+            }
+        });
+        self.dr_show(i);
+    }
+
+    fn dr_show(&mut self, i: usize) {
         self.rebuild_docs();
         if let Some(d) = self.docs.iter().position(|d| d.index == DRC_DOC + i) {
             self.active = d;
@@ -107,8 +134,23 @@ impl Shell {
     }
 
     /// Go to a violation: its board's tab, centred on it, with its objects selected.
-    pub(super) fn dr_jump(&mut self, board: usize, row: &Row) {
+    pub(super) fn dr_jump(&mut self, board: usize, row: &Row, erc: bool) {
         let items = selection(self, board, row);
+        if erc {
+            // The sheet of its first object, centred on the violation when it has a place.
+            let Some(Obj::Sheet { sheet, .. }) = row.objs.first() else { return };
+            let Some(i) = self.docs.iter().position(|d| d.kind == DocKind::Schematic && d.index == *sheet) else { return };
+            self.active = i;
+            self.home.active = false;
+            if row.located {
+                let d = &mut self.docs[i];
+                d.centre = egui::pos2(row.x as f32 / crate::view::NM_PER_MIL, row.y as f32 / crate::view::NM_PER_MIL);
+                d.zoom = d.zoom.max(3.0);
+                d.fit = None;
+            }
+            self.engine("edit.select", json!({"items": items}));
+            return;
+        }
         self.go_to(board, Point { x: row.x, y: row.y });
         self.engine("edit.select", json!({"items": items}));
     }
@@ -135,12 +177,12 @@ impl Shell {
             let w = ui.available_width();
             egui::Frame::NONE.fill(t.file_surface).stroke(egui::Stroke::new(1.0, t.file_border)).corner_radius(t.radius_md).inner_margin(t.space_16).show(ui, |ui| {
                 ui.set_width(w - 2.0 * t.space_16 - 2.0);
-                ui.label(RichText::new("Design Rule Verification Report").size(t.font_heading).strong().color(t.text));
+                ui.label(RichText::new(if report.erc { "Electrical Rules Check Report" } else { "Design Rule Verification Report" }).size(t.font_heading).strong().color(t.text));
                 ui.label(RichText::new(format!("{}  ·  {}  ·  {} rule{}", report.board_name, report.date, rules.len(), if rules.len() == 1 { "" } else { "s" })).size(t.font_small).color(t.text_dim));
                 if total == 0 {
-                    ui.label(RichText::new("DRC passed: 0 violations").strong().color(pass));
+                    ui.label(RichText::new(if report.erc { "ERC passed: 0 violations" } else { "DRC passed: 0 violations" }).strong().color(pass));
                 } else {
-                    ui.label(RichText::new(format!("DRC finished: {total} violation(s) in {} rule(s)", rules.len())).strong().color(t.error));
+                    ui.label(RichText::new(format!("{} finished: {total} violation(s) in {} rule(s)", if report.erc { "ERC" } else { "DRC" }, rules.len())).strong().color(t.error));
                 }
             });
             ui.add_space(t.space_8);
@@ -168,7 +210,7 @@ impl Shell {
                         let at = format!("{:.3}, {:.3} mm", row.x as f64 / 1e6, row.y as f64 / 1e6);
                         let line = if row.objects.is_empty() { format!("{}   [{at}]", row.message) } else { format!("{}   [{}  at {at}]", row.message, row.objects) };
                         let colour = if row.warning { warn } else { t.text };
-                        let resp = ui.selectable_label(false, RichText::new(line).color(colour)).on_hover_text("Click to go to it on the board");
+                        let resp = ui.selectable_label(false, RichText::new(line).color(colour)).on_hover_text(if report.erc { "Click to go to it on the sheet" } else { "Click to go to it on the board" });
                         if resp.clicked() {
                             jump = Some(i);
                         }
@@ -177,7 +219,7 @@ impl Shell {
             }
         });
         if let Some(i) = jump {
-            self.dr_jump(report.board, &report.rows[i]);
+            self.dr_jump(report.board, &report.rows[i], report.erc);
         }
         true
     }
@@ -214,7 +256,7 @@ mod tests {
         assert_eq!(s.docs.iter().filter(|d| d.index >= DRC_DOC && d.index < DRC_DOC + 10).count(), 1);
         // Clicking a violation goes to the board and selects what it names.
         let row = r.rows.iter().find(|x| !x.objs.is_empty()).expect("a violation names objects").clone();
-        s.dr_jump(0, &row);
+        s.dr_jump(0, &row, false);
         assert!(s.docs[s.active].kind == DocKind::Pcb && !s.dr_is(s.active), "back on the board");
         assert!(!s.session.selection.is_empty(), "its objects are selected");
         // Ctrl+W closes the tab.
@@ -222,5 +264,32 @@ mod tests {
         s.active = tab;
         s.dt_command("window.close_document");
         assert!(reports().is_empty());
+    }
+
+    #[test]
+    fn running_erc_opens_a_report_tab_with_named_objects_and_a_click_selects_them() {
+        close_all();
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.session.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.session.run("sch.place.part", json!({"sheet": 0, "part": "CAP-0603", "at": ["1000mil", "2000mil"]})).unwrap();
+        s.rebuild_docs();
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic).expect("the sheet has a tab");
+        let want = s.session.run("sch.erc", json!({})).unwrap();
+        let n = want["count"].as_u64().unwrap() as usize;
+        assert!(n > 0, "the fixture must have violations: {want}");
+        assert!(want["violations"].as_array().unwrap().iter().all(|v| !v["objects"].as_array().unwrap().is_empty() || v["items"].as_array().unwrap().is_empty()), "every violation names its objects");
+        let words = want["violations"].as_array().unwrap().iter().flat_map(|v| v["objects"].as_array().unwrap().iter().filter_map(|o| o.as_str())).collect::<Vec<_>>().join(" ");
+        assert!(!words.contains("item "), "objects are named, not numbered: {words}");
+        s.dispatch("sch.tools.erc");
+        let tab = s.docs.iter().position(|d| d.index >= DRC_DOC && d.index < DRC_DOC + 10).expect("a report tab opened");
+        assert_eq!(s.active, tab);
+        assert!(s.docs[tab].name.starts_with("ERC Report"));
+        let r = reports()[0].clone();
+        assert!(r.erc && r.rows.len() == n, "the tab lists what sch.erc found");
+        let row = r.rows.iter().find(|x| !x.objs.is_empty()).expect("a violation names objects").clone();
+        s.dr_jump(0, &row, true);
+        assert!(s.docs[s.active].kind == DocKind::Schematic, "back on the sheet");
+        assert!(!s.session.selection.is_empty(), "its objects are selected");
     }
 }

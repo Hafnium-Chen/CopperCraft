@@ -38,6 +38,8 @@ pub enum Obj {
     Item(u64),
     /// A component, by designator (a pad or another primitive of it).
     Part(String),
+    /// A schematic object (a component, wire, label...), by sheet and id.
+    Sheet { sheet: usize, id: u64 },
 }
 
 /// One violation as the report lists it.
@@ -51,6 +53,8 @@ pub struct Row {
     pub objs: Vec<Obj>,
     pub x: i64,
     pub y: i64,
+    /// Whether the violation has a place (some ERC ones, like a duplicate designator, have none).
+    pub located: bool,
 }
 
 /// The rows of a `pcb.drc` result, in its order.
@@ -83,6 +87,35 @@ pub fn rows(drc: &Value) -> Vec<Row> {
             objs,
             x: x["at"]["x"].as_i64().unwrap_or(0),
             y: x["at"]["y"].as_i64().unwrap_or(0),
+            located: x["at"]["x"].as_i64().is_some(),
+        });
+    }
+    out
+}
+
+/// The rule an ERC violation kind belongs to: "unconnected_pin" is "Unconnected Pin".
+pub fn erc_rule(kind: &str) -> String {
+    kind.split('_').filter(|w| !w.is_empty()).map(|w| {
+        let mut c = w.chars();
+        c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    }).collect::<Vec<_>>().join(" ")
+}
+
+/// The rows of a `sch.erc` result, in its order.
+pub fn erc_rows(erc: &Value) -> Vec<Row> {
+    let mut out = vec![];
+    for x in erc["violations"].as_array().into_iter().flatten() {
+        let objs: Vec<Obj> = x["items"].as_array().into_iter().flatten().filter_map(|o| Some(Obj::Sheet { sheet: o["sheet"].as_u64()? as usize, id: o["id"].as_u64()? })).collect();
+        let fix = x["fix"].as_str().filter(|f| !f.is_empty()).map(|f| format!("  (fix: {f})")).unwrap_or_default();
+        out.push(Row {
+            rule: erc_rule(x["kind"].as_str().unwrap_or("?")),
+            warning: x["severity"] == "warning",
+            message: format!("{}{fix}", x["message"].as_str().unwrap_or("")),
+            objects: x["objects"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("; "),
+            objs,
+            x: x["at"]["x"].as_i64().unwrap_or(0),
+            y: x["at"]["y"].as_i64().unwrap_or(0),
+            located: x["at"]["x"].as_i64().is_some(),
         });
     }
     out

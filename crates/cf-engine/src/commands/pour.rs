@@ -250,6 +250,7 @@ pub(crate) fn stale_violations(s: &Session, board: usize, stale: &[u64]) -> Vec<
             "message": format!("pour {} out of date (T,G,A or repour)", p.name),
             "at": at,
             "items": [{"item": id}],
+            "objects": [cf_drc::names::describe(b, &cf_drc::ItemRef::Item(Id(id)))],
         }))
     }).collect()
 }

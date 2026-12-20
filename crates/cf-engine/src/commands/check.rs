@@ -217,14 +217,32 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
     out
 }
 
-fn erc_json(v: &[ErcViolation]) -> Value {
+/// A schematic object in words: "Pin R1.2", "Component R1 on Sheet1", "a wire on Sheet1".
+pub fn describe(p: &Project, r: &SchRef) -> String {
+    if let Some(pin) = &r.pin {
+        return format!("Pin {pin}");
+    }
+    let Some(sheet) = p.sheets.get(r.sheet) else { return format!("item {}", r.id) };
+    match sheet.items.iter().find(|i| i.id.0 == r.id) {
+        Some(i) if matches!(i.kind, sch::Kind::Component(_)) => format!("Component {} on {}", cf_model::frame::item_name(i), sheet.name),
+        Some(i) => format!("{} on {}", cf_model::frame::item_name(i), sheet.name),
+        None => format!("item {}", r.id),
+    }
+}
+
+fn erc_json(p: &Project, v: &[ErcViolation]) -> Value {
     let errors = v.iter().filter(|x| x.severity == "error").count();
-    json!({"count": v.len(), "errors": errors, "warnings": v.len() - errors, "violations": v})
+    let list: Vec<Value> = v.iter().map(|x| {
+        let mut j = json!(x);
+        j["objects"] = json!(x.items.iter().map(|r| describe(p, r)).collect::<Vec<_>>());
+        j
+    }).collect();
+    json!({"count": v.len(), "errors": errors, "warnings": v.len() - errors, "violations": list})
 }
 
 cmd!(SCH_ERC, "sch.erc", "Electrical Rules Check", "Check the schematic: unnumbered or repeated designators, pins connected to nothing, nets with a single pin, inputs and power pins nobody drives, outputs fighting. Each violation names the items and how to fix it.", edits: false,
     example: json!({}),
-    run: |s, _| Ok(erc_json(&erc(&s.project))));
+    run: |s, _| Ok(erc_json(&s.project, &erc(&s.project))));
 
 cmd!(SCH_NO_ERC, "sch.place.no_erc", "Generic No ERC", "Mark a pin as deliberately unconnected (`pin`: \"J1.SBU1\") or place the marker at `at` on `sheet`, so ERC does not report it.", edits: true,
     example: json!({"pin": "J1.SBU1"}),
@@ -475,6 +493,8 @@ mod tests {
         s.run("sch.place.part", json!({"sheet": 0, "part": "CAP-0603", "at": ["1000mil", "2000mil"]})).unwrap();
         s.run("sch.place.power_port", json!({"sheet": 0, "at": ["1300mil", "2000mil"], "net": "VCC"})).unwrap();
         let v = s.run("sch.erc", json!({})).unwrap();
+        let un = v["violations"].as_array().unwrap().iter().find(|x| x["kind"] == "unannotated").unwrap();
+        assert_eq!(un["objects"][0].as_str().unwrap_or(""), "Component C? on A", "{un}");
         let k = kinds(&v);
         assert!(k.contains(&"duplicate_designator".into()) && k.contains(&"unannotated".into()) && k.contains(&"unconnected_pin".into()), "{k:?}");
         // Every violation says how to fix it.

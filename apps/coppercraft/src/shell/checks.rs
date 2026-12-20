@@ -145,6 +145,7 @@ impl Shell {
             self.messages.note(Sev::Info, Kind::Erc, "", "No electrical rule violations".into()).source = "Electrical Rules Check".into();
         }
         self.messages.set_doc_from(from, "");
+        self.er_open(&v);
     }
 
     /// File > Fabrication Outputs: the default job (Gerbers, drill, job file, BOM, pick and place)
