@@ -236,4 +236,28 @@ mod tests {
         walk(d["menus"].as_array().unwrap(), &mut seen);
         assert!(seen.iter().any(|s| s.starts_with("Cmd+")), "{seen:?}");
     }
+
+    #[test]
+    fn cmd_w_closes_the_document_and_nothing_else() {
+        fn find(v: &[Value], key: &str, out: &mut Vec<String>) {
+            for i in v {
+                if i.get("shortcut").and_then(Value::as_str) == Some(key) {
+                    out.push(i["id"].as_str().unwrap_or_default().into());
+                }
+                if let Some(c) = i.get("children").and_then(Value::as_array) {
+                    find(c, key, out);
+                }
+            }
+        }
+        let ui = Ui::load();
+        let keys = Keys::altium();
+        for (menus, ctx) in [(&ui.sch_menus, Context::Schematic), (&ui.pcb_menus, Context::Pcb)] {
+            let d = dump(&bar(menus, &keys, ctx));
+            let mut on = vec![];
+            find(d["menus"].as_array().unwrap(), "Cmd+W", &mut on);
+            assert_eq!(on, ["window.close_document"]);
+            // The app menu carries Quit and Settings only.
+            assert_eq!(d["quit"]["shortcut"], "Cmd+Q");
+        }
+    }
 }
