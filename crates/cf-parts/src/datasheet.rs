@@ -32,6 +32,21 @@ fn p(number: &'static str, x: f64, y: f64, w: f64, h: f64) -> DsPad {
     DsPad { number, x, y, w, h }
 }
 
+/// Four sides of `n` pads: pin 1 at the top of the left side, counter-clockwise (the drawings turn
+/// the package a quarter, so only the geometry is compared). `pad` is (length, width).
+fn quad(n: usize, pitch: f64, centre: f64, pad: (f64, f64)) -> Vec<DsPad> {
+    let num = |i: usize| -> &'static str { Box::leak((i + 1).to_string().into_boxed_str()) };
+    let y0 = (n as f64 - 1.0) * pitch / 2.0;
+    let mut v = vec![];
+    for i in 0..n {
+        v.push(p(num(i), -centre, y0 - i as f64 * pitch, pad.0, pad.1));
+        v.push(p(num(n + i), -y0 + i as f64 * pitch, -centre, pad.1, pad.0));
+        v.push(p(num(2 * n + i), centre, -y0 + i as f64 * pitch, pad.0, pad.1));
+        v.push(p(num(3 * n + i), y0 - i as f64 * pitch, centre, pad.1, pad.0));
+    }
+    v
+}
+
 /// Two rows of `n` pads: pin 1 top left, numbered down the left side then up the right.
 fn dual(n: usize, pitch: f64, row_x: f64, w: f64, h: f64) -> Vec<DsPad> {
     const NUM: [&str; 8] = ["1", "2", "3", "4", "5", "6", "7", "8"];
@@ -74,12 +89,21 @@ pub fn lands() -> Vec<Land> {
         wson8_tps.push(p(n, 0.95, -0.75 + i as f64 * 0.5, 0.5, 0.25));
     }
     wson8_tps.push(p("9", 0.0, 0.0, 0.9, 1.6));
+    // RP2040 datasheet figure 168: 14 pads a side, 0.875 x 0.20, pitch 0.40, 6.00 between pad
+    // inner edges (7.75 over the outer edges), exposed pad 3.20 x 3.20.
+    let mut qfn56 = quad(14, 0.4, 3.4375, (0.875, 0.2));
+    qfn56.push(p("EP", 0.0, 0.0, 3.2, 3.2));
+    // STM32F103 figure 56: 12 pads a side, 1.20 x 0.30, pitch 0.50, 7.30 between pad inner edges
+    // (9.70 over the outer edges).
+    let lqfp48 = quad(12, 0.5, 4.25, (1.2, 0.3));
     vec![
         Land { part_id: "AP2112K-3.3TRG1", mpn: "AP2112K-3.3TRG1", manufacturer: "Diodes Incorporated", datasheet: "https://www.diodes.com/assets/Datasheets/AP2112.pdf", rev: "DS39724 Rev. 2-2, Suggested Pad Layout (SOT25), page 14", dims: "Z 3.20, G 1.60, X 0.55, Y 0.80, C1 2.40, C2 0.95", pads: sot25 },
         // TI D0008A: 8X 1.55 x 0.6, pitch 1.27, 5.4 between pad centre lines.
         Land { part_id: "LM358DR", mpn: "LM358DR", manufacturer: "Texas Instruments", datasheet: "https://www.ti.com/lit/ds/symlink/lm358.pdf", rev: "SLOS068AB (October 2024), D0008A Example Board Layout", dims: "8X 1.55 x 0.6, 6X 1.27 pitch, 5.4 centre to centre", pads: dual(4, 1.27, 2.7, 1.55, 0.6) },
         Land { part_id: "USBLC6-2SC6", mpn: "USBLC6-2SC6", manufacturer: "STMicroelectronics", datasheet: "https://www.st.com/resource/en/datasheet/usblc6-2.pdf", rev: "DS4260 Rev 7 (December 2021), figure 19 Footprint recommendations, page 13", dims: "pads 0.60 x 1.20, pitch 0.95, rows 2.30 apart, 3.50 overall", pads: sot23_6 },
         Land { part_id: "TPS62160DSG", mpn: "TPS62160DSG", manufacturer: "Texas Instruments", datasheet: "https://www.ti.com/lit/ds/symlink/tps62160.pdf", rev: "SLVSAM2E (May 2017), DSG0008A Example Board Layout, PDF page 40", dims: "8X 0.5 x 0.25, 6X 0.5 pitch, columns 1.9 apart, exposed pad 0.9 x 1.6", pads: wson8_tps },
+        Land { part_id: "RP2040", mpn: "RP2040", manufacturer: "Raspberry Pi", datasheet: "https://datasheets.raspberrypi.com/rp2040/rp2040-datasheet.pdf", rev: "RP2040 Datasheet, 5.1.2 Recommended PCB Footprint, figure 168, page 584", dims: "pads 0.875 x 0.20, pitch 0.40, 6.00 inner to inner, 7.75 outer, exposed pad 3.20 x 3.20", pads: qfn56 },
+        Land { part_id: "STM32F103C8T6", mpn: "STM32F103C8T6", manufacturer: "STMicroelectronics", datasheet: "https://www.st.com/resource/en/datasheet/stm32f103c8.pdf", rev: "DS5319 Rev 20, figure 56 LQFP48 Footprint example, page 100", dims: "pads 1.20 x 0.30, pitch 0.50, 7.30 inner to inner, 9.70 outer", pads: lqfp48 },
         Land { part_id: "XTAL-3225-12M", mpn: "ABM8 series", manufacturer: "Abracon", datasheet: "https://abracon.com/Resonators/ABM8.pdf", rev: "ABM8 (revised 07-29-20), recommended land pattern, page 2", dims: "pads 1.3 x 1.05, gap 1.0 across and 0.7 between rows", pads: vec![p("1", -1.15, -0.875, 1.3, 1.05), p("2", 1.15, -0.875, 1.3, 1.05), p("3", 1.15, 0.875, 1.3, 1.05), p("4", -1.15, 0.875, 1.3, 1.05)] },
         Land { part_id: "XTAL-HC49-SMD", mpn: "ABLS-8.000MHZ-B4-T", manufacturer: "Abracon", datasheet: "https://abracon.com/Resonators/ABLS.pdf", rev: "Abracon drawing 450669 revision AD (7 Sept 2022), Recommended land pattern, page 3", dims: "pads 5.6 x 2.1, 9.5 centre to centre (HC49/US 11.4 x 4.7 body, the same body as KiCad Crystal_SMD_HC49-SD)", pads: vec![p("1", -4.75, 0.0, 5.6, 2.1), p("2", 4.75, 0.0, 5.6, 2.1)] },
     ]
@@ -188,6 +212,24 @@ mod tests {
             assert_eq!(rows.len(), land.pads.len());
             let worst = rows.iter().map(|r| r.dx.abs().max(r.dy.abs())).fold(0.0, f64::max);
             assert!((worst - d.centre).abs() < 1e-9, "{}", land.part_id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod mcu_tests {
+    use super::*;
+
+    #[test]
+    fn rp2040_and_stm32_pads_match_their_datasheets() {
+        let lib = crate::builtin();
+        for (id, pads) in [("RP2040", 57), ("STM32F103C8T6", 48)] {
+            let part = lib.iter().find(|p| p.id == id).unwrap();
+            let land = lands().into_iter().find(|l| l.part_id == id).unwrap();
+            assert_eq!(land.pads.len(), pads);
+            let d = compare(&part.footprint, &land);
+            assert!(d.within(0.05), "{id}: centre {} size {}", d.centre, d.size);
+            assert_eq!(part.footprint_source.as_ref().unwrap()["footprint_matches_within_0.05mm"], true);
         }
     }
 }

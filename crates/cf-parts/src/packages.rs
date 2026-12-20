@@ -116,14 +116,21 @@ pub fn dfn(pins: usize, pitch: f64, body_w: f64, body_h: f64, ep: Option<(f64, f
 /// leads span `body + 2` mm unless `lead_span` says otherwise). Pads are 1.475 mm long and
 /// reach 0.4 mm past the lead tips. Pin 1 is at the top of the left side, counter-clockwise.
 pub fn qfp(pins: usize, pitch: f64, body: f64, lead_span: Option<f64>, ep: Option<(f64, f64)>) -> Footprint {
-    assert!(pins >= 16 && pins.is_multiple_of(4), "qfp pin count must be a multiple of 4");
     let w = match pitch {
         p if (p - 0.8).abs() < 1e-9 => 0.55,
         p if (p - 0.5).abs() < 1e-9 => 0.3,
         _ => panic!("qfp pitch must be 0.5 or 0.8"),
     };
     let len = 1.475;
-    let c = lead_span.unwrap_or(body + 2.0) / 2.0 + 0.4 - len / 2.0;
+    qfp_pads(pins, pitch, body, lead_span.unwrap_or(body + 2.0) / 2.0 + 0.4 - len / 2.0, (len, w), ep)
+}
+
+/// A QFP with the pad centre distance and pad size given outright, for land patterns read from a
+/// datasheet. `pad` is (length, width); `centre` is the pad centre distance from the middle.
+pub fn qfp_pads(pins: usize, pitch: f64, body: f64, centre: f64, pad: (f64, f64), ep: Option<(f64, f64)>) -> Footprint {
+    assert!(pins >= 16 && pins.is_multiple_of(4), "qfp pin count must be a multiple of 4");
+    let (len, w) = pad;
+    let c = centre;
     let n = pins / 4;
     let y0 = (n as f64 - 1.0) * pitch / 2.0;
     let mut it = Items::default();
@@ -134,7 +141,7 @@ pub fn qfp(pins: usize, pitch: f64, body: f64, lead_span: Option<f64>, ep: Optio
     corner_marks(&mut it, body, y0 + w / 2.0 + 0.1);
     pin1_marker(&mut it, -c - len / 2.0, y0);
     let name = format!("{}QFP-{pins}_{body}x{body}mm_P{pitch}mm", if pitch < 0.6 { "L" } else { "T" });
-    it.finish(&name, &format!("QFP, {pins} pins, {pitch} mm pitch, {body} x {body} mm body"), c + 1.5)
+    it.finish(&name, &format!("QFP, {pins} pins, {pitch} mm pitch, {body} x {body} mm body"), c + len / 2.0 + 0.7625)
 }
 
 // ---- two-pad SMD diodes and the like
