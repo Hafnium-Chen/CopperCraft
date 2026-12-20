@@ -284,7 +284,7 @@ fn setting_label(key: &str) -> String {
     let named = match key {
         "stem" => "File name stem",
         "file" => "File name",
-        "layers" => "Layers (empty for all)",
+        "layers" => "Layers",
         "exclude" => "Leave out layers",
         "mechanical" => "Mechanical layers",
         "jlcpcb" => "JLCPCB layout",
