@@ -85,6 +85,11 @@ command = "pcb.place.polygon_pour"
 context = "pcb"
 
 [[bind]]
+keys = "P,E"
+command = "pcb.place.embedded_board_array_panelize"
+context = "pcb"
+
+[[bind]]
 keys = "P,L"
 command = "pcb.place.line"
 context = "pcb"

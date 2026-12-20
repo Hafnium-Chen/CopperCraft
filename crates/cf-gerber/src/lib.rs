@@ -105,7 +105,7 @@ pub fn render(board: &Board, opts: &Options) -> Vec<(String, String)> {
         files.push((format!("{stem}-{}_Silkscreen.gbr", sides[s]), text, function, "Positive".into()));
     }
     push(&mut files, format!("{stem}-Edge_Cuts.gbr"), &c.edge, "Profile,NP".into(), "Positive");
-    // A panel's V-score lines (Mechanical 13), for the fab's scoring machine.
+    // A panel's V-score lines (Mechanical 9), for the fab's scoring machine.
     let scores: Vec<Prim> = board.items.iter().filter_map(|i| match &i.kind {
         cf_model::pcb::Kind::Track { layer, a, b, width } if *layer == cf_model::pcb::Layer::VSCORE => Some(Prim::Draw(*a, *b, *width)),
         _ => None,

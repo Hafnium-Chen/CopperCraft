@@ -34,6 +34,7 @@ mod board_edit;
 mod boardpaste;
 mod stitching;
 mod dimtool;
+mod panelize;
 mod cross;
 mod live_route;
 mod home;
@@ -196,6 +197,8 @@ pub struct Shell {
     stitch: stitching::Stitching,
     /// Linear Dimension settings (shell/dimtool.rs).
     dimtool: dimtool::DimTool,
+    /// Place > Embedded Board Array/Panelize (shell/panelize.rs).
+    panel_dlg: panelize::PanelDlg,
     /// The interactive route in progress.
     live: Option<live_route::Live>,
     /// Autosave, crash recovery and the unsaved-changes prompt (shell/recovery.rs).
@@ -261,6 +264,7 @@ impl Shell {
             bpaste: Default::default(),
             stitch: Default::default(),
             dimtool: Default::default(),
+            panel_dlg: Default::default(),
             live: None,
             rec: Default::default(),
             cmp: Default::default(),
@@ -926,6 +930,7 @@ impl eframe::App for Shell {
         self.pour_manager(&ctx);
         self.bpaste_window(&ctx);
         self.stitch_window(&ctx);
+        self.panelize_window(&ctx);
         self.find_window(&ctx);
         self.file_menu_ui(&ctx);
         self.recovery(&ctx);

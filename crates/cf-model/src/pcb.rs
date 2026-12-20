@@ -33,8 +33,12 @@ impl Layer {
     /// A line on Mechanical 14 in a footprint marks where the board edge goes (the front of an
     /// edge connector such as USB-C): such a part may overhang the outline.
     pub const BOARD_EDGE: Layer = Layer::Mechanical(14);
-    /// Panel V-score lines (straight score cuts between boards) live on Mechanical 13.
-    pub const VSCORE: Layer = Layer::Mechanical(13);
+    /// Panel V-score lines (straight score cuts between boards) live on Mechanical 9 (13 is the
+    /// assembly layer that KiCad's F.Fab imports to).
+    pub const VSCORE: Layer = Layer::Mechanical(9);
+    /// Marks that go into the board outline (profile) Gerber beside the outline itself, such as
+    /// the V-score lines and "V-CUT" text JLCPCB asks for there; Mechanical 10.
+    pub const OUTLINE_MARKS: Layer = Layer::Mechanical(10);
 
     pub fn is_copper(self) -> bool {
         matches!(self, Layer::Copper(_) | Layer::Plane(_) | Layer::MultiLayer)

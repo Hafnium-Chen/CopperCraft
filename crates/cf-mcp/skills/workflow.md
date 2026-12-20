@@ -229,7 +229,8 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     edit the single board, never the panel), rails (`rails: {width, sides: "top_bottom" | "left_right" | "all" | "none"}`),
     3 fiducials and tooling holes on the rails, and the breakaway: `separation` "mousebite" (default: routed gap, tabs
     with rows of 0.6 mm holes, slid along each side clear of edge silkscreen), "tab" (plain tabs) or "vscore" (score
-    lines on Mechanical 13, no gap, rectangular boards only). Every number not given comes from `preset` ("JLCPCB",
+    lines on Mechanical 9, no gap, rectangular boards only; with the JLCPCB preset `vcut_marks` also draws them on the
+    outline layer with a "V-CUT" label in the rails, as JLCPCB asks; `vcut_marks: false` leaves that out). Every number not given comes from `preset` ("JLCPCB",
     templates/panels/JLCPCB.ccpanel, each with its source page); `warnings` lists what breaks a fab limit (V-score panels
     70 to 475 mm, routed panels up to 250 mm a side). The result has `board` (the panel's index), `size_mm`, `tabs`,
     `mouse_bites`, `vscores`. Then run every output on the panel's board: Gerbers (plus a `V_Score` Gerber), drill, PnP

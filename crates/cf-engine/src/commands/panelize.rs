@@ -36,6 +36,9 @@ impl Rules {
     fn len(&self, k: &str) -> Coord {
         self.v.get(k).and_then(|s| parse_len(s)).unwrap_or_else(|| panic!("panel preset {} has no length `{k}`", self.name))
     }
+    fn flag(&self, k: &str) -> bool {
+        self.v.get(k).is_some_and(|s| s == "true")
+    }
     fn count(&self, k: &str) -> usize {
         self.v.get(k).and_then(|s| s.parse().ok()).unwrap_or_else(|| panic!("panel preset {} has no count `{k}`", self.name))
     }
@@ -177,6 +180,7 @@ struct A {
     separation: Option<String>,
     preset: Option<String>,
     name: Option<String>,
+    vcut_marks: Option<bool>,
 }
 
 /// What `pcb.panelize` made, for its reply.
@@ -184,13 +188,14 @@ struct A {
 struct Made {
     items: Vec<Kind>,
     vscores: usize,
+    vcut_labels: usize,
     tabs: usize,
     bites: usize,
     fiducials: usize,
     tooling: usize,
 }
 
-cmd!(PCB_PANELIZE, "pcb.panelize", "Panelize", "Make a panel of board `board` for the fab to build and assemble many at once: a new board holding a `rows` x `cols` Embedded Board Array of it (copies drawn live from the board), the rails (`rails`: {width, sides: \"top_bottom\" | \"left_right\" | \"all\" | \"none\"}), fiducials and tooling holes on the rails, and the breakaway features: `separation` \"vscore\" (straight score lines on Mechanical 13, no gap; rectangular boards only), \"mousebite\" (routed gaps with tabs perforated by rows of small non-plated holes; the default) or \"tab\" (plain tabs). Every number not given comes from `preset` (default \"JLCPCB\": templates/panels/JLCPCB.ccpanel lists each with its source page). Outputs, pcb.drc and design.check on the panel see every copy; designators get the copy number (R1_1, R1_2...).", edits: true,
+cmd!(PCB_PANELIZE, "pcb.panelize", "Panelize", "Make a panel of board `board` for the fab to build and assemble many at once: a new board holding a `rows` x `cols` Embedded Board Array of it (copies drawn live from the board), the rails (`rails`: {width, sides: \"top_bottom\" | \"left_right\" | \"all\" | \"none\"}), fiducials and tooling holes on the rails, and the breakaway features: `separation` \"vscore\" (straight score lines on Mechanical 9, no gap; rectangular boards only; with `vcut_marks` (the JLCPCB default) the lines are also drawn on the outline layer with a \"V-CUT\" label in the rails, as the fab asks), \"mousebite\" (routed gaps with tabs perforated by rows of small non-plated holes; the default) or \"tab\" (plain tabs). Every number not given comes from `preset` (default \"JLCPCB\": templates/panels/JLCPCB.ccpanel lists each with its source page). Outputs, pcb.drc and design.check on the panel see every copy; designators get the copy number (R1_1, R1_2...).", edits: true,
     example: json!({"board": 0, "rows": 2, "cols": 3, "separation": "mousebite", "rails": {"width": "5mm", "sides": "top_bottom"}, "fiducials": true, "tooling_holes": true}),
     run: |s, v| {
         let a: A = params("pcb.panelize", v)?;
@@ -269,6 +274,37 @@ cmd!(PCB_PANELIZE, "pcb.panelize", "Panelize", "Make a panel of board `board` fo
                     m.items.push(Kind::Track { layer: Layer::VSCORE, a: pt(0, *y), b: pt(pw, *y), width: mm(0.1) });
                 }
                 m.vscores = xs.len() + ys.len();
+                // The fab's own marks on the outline layer: each line again, and a "V-CUT" label in a
+                // rail where the line ends (never on a board, and never outside the panel, which would
+                // change the size the fab reads off the outline).
+                if a.vcut_marks.unwrap_or(r.flag("vcut_mark_on_outline")) {
+                    let th = r.len("vcut_mark_height");
+                    let text = |at: Point, angle: f64| Kind::Text(pcb::Text { layer: Layer::OUTLINE_MARKS, at, text: "V-CUT".into(), height: th, stroke: th / 8, angle, mirror: false });
+                    let mut unlabelled = 0;
+                    // Each label sits on the line's side toward the panel centre, so it stays inside.
+                    let tl = cf_gerber::font::strokes("V-CUT", th, false).iter().map(|(a, b)| a.x.max(b.x)).max().unwrap_or(th * 4);
+                    let beside = |at: Coord, mid: Coord| if at > mid { at - mm(0.5) - tl } else { at + mm(0.5) };
+                    for x in &xs {
+                        m.items.push(Kind::Track { layer: Layer::OUTLINE_MARKS, a: pt(*x, 0), b: pt(*x, ph), width: mm(0.1) });
+                        match (t, b) {
+                            (true, _) => m.items.push(text(pt(beside(*x, pw / 2), ph - rw / 2 - th / 2), 0.0)),
+                            (_, true) => m.items.push(text(pt(beside(*x, pw / 2), rw / 2 - th / 2), 0.0)),
+                            _ => unlabelled += 1,
+                        }
+                    }
+                    for y in &ys {
+                        m.items.push(Kind::Track { layer: Layer::OUTLINE_MARKS, a: pt(0, *y), b: pt(pw, *y), width: mm(0.1) });
+                        match (l, rr) {
+                            (true, _) => m.items.push(text(pt(rw / 2 + th / 2, beside(*y, ph / 2)), 90.0)),
+                            (_, true) => m.items.push(text(pt(pw - rw / 2 + th / 2, beside(*y, ph / 2)), 90.0)),
+                            _ => unlabelled += 1,
+                        }
+                    }
+                    m.vcut_labels = xs.len() + ys.len() - unlabelled;
+                    if m.vcut_labels == 0 {
+                        warnings.push(format!("no rail to hold the \"V-CUT\" labels {} asks for on the outline layer (the V-score lines are there): add rails (`rails.sides`) or write V-CUT in the order notes", r.name));
+                    }
+                }
             }
             Sep::MouseBite | Sep::Tab => {
                 let tw = r.len(if sep == Sep::MouseBite { "mousebite_tab_width" } else { "tab_width" });
@@ -453,7 +489,7 @@ cmd!(PCB_PANELIZE, "pcb.panelize", "Panelize", "Make a panel of board `board` fo
         s.project.boards.push(pb);
         let index = s.project.boards.len() - 1;
         Ok(json!({"board": index, "name": name, "child": child_name, "copies": a.rows * a.cols, "size_mm": [wmm, hmm], "separation": format!("{sep:?}").to_ascii_lowercase(), "gap": gap, "rail_width": if any_rail { rw } else { 0 },
-            "vscores": m.vscores, "tabs": m.tabs, "mouse_bites": m.bites, "fiducials": m.fiducials, "tooling_holes": m.tooling, "preset": r.name, "warnings": warnings}))
+            "vscores": m.vscores, "vcut_labels": m.vcut_labels, "tabs": m.tabs, "mouse_bites": m.bites, "fiducials": m.fiducials, "tooling_holes": m.tooling, "preset": r.name, "warnings": warnings}))
     });
 
 cmd!(PCB_PLACE_ARRAY, "pcb.place.embedded_board_array_panelize", "Embedded Board Array/Panelize", "Place an Embedded Board Array on board `board`: `rows` x `cols` copies of the board `child` (by file or name), the first copy's origin at `at`, `spacing` origin to origin (default: the child's size, copies touching). The copies follow the child as it changes. pcb.panelize builds a whole panel (rails, fiducials, breakaway) in one step.", edits: true,
@@ -637,5 +673,18 @@ mod tests {
         let panel = c["checks"].as_array().unwrap().iter().find(|x| x["name"] == "panel").unwrap().to_string();
         assert!(panel.contains("of a V-score"), "{panel}");
         assert!(panel.contains("70 to 475"), "{panel}");
+        // JLCPCB's marks: every line on the outline layer too, labelled V-CUT in the rails where a
+        // rail meets it (the two vertical lines; top_bottom rails do not meet the horizontal ones).
+        assert_eq!(r["vcut_labels"], 1, "{r}");
+        let gerbers = s.run("export.gerbers", json!({"board": pi, "dir": std::env::temp_dir().join(format!("cf-vcut-{}", std::process::id()))})).unwrap();
+        let dir = std::path::PathBuf::from(gerbers["dir"].as_str().unwrap());
+        let edge = std::fs::read_to_string(dir.join(gerbers["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).find(|f| f.contains("Edge_Cuts")).unwrap())).unwrap();
+        let score = gerbers["files"].as_array().unwrap().iter().any(|f| f.as_str().unwrap().contains("V_Score"));
+        assert!(score, "{gerbers}");
+        // The outline Gerber holds the 4-sided profile plus 4 lines and the label's strokes.
+        assert!(edge.matches("D01*").count() > 4 + 4 + 5, "{edge}");
+        let _ = std::fs::remove_dir_all(&dir);
+        let r = s.run("pcb.panelize", json!({"board": 0, "rows": 2, "cols": 2, "separation": "vscore", "vcut_marks": false, "name": "Plain"})).unwrap();
+        assert_eq!(r["vcut_labels"], 0, "{r}");
     }
 }

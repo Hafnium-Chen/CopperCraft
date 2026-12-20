@@ -23,6 +23,8 @@ enum Target {
     Silk(usize),
     Mask(usize),
     Paste(usize),
+    /// The profile (Edge_Cuts) Gerber: [`Layer::OUTLINE_MARKS`].
+    Edge,
 }
 
 struct Ctx {
@@ -229,6 +231,7 @@ impl Ctx {
             Layer::BottomSolder => vec![Target::Mask(flip(1))],
             Layer::TopPaste => vec![Target::Paste(flip(0))],
             Layer::BottomPaste => vec![Target::Paste(flip(1))],
+            l if l == Layer::OUTLINE_MARKS => vec![Target::Edge],
             _ => vec![],
         }
     }
@@ -244,6 +247,7 @@ impl Ctx {
             Target::Silk(s) => &mut self.out.silk[s],
             Target::Mask(s) => &mut self.out.mask[s],
             Target::Paste(s) => &mut self.out.paste[s],
+            Target::Edge => &mut self.out.edge,
         }
     }
 

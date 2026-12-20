@@ -176,6 +176,7 @@ pub const BUILT: &[&str] = &[
     "pcb.design.board_shape.redefine_board_shape",
     "pcb.place.polygon_pour",
     "pcb.place.fill",
+    "pcb.place.embedded_board_array_panelize",
     "pcb.place.solid_region",
     "pcb.place.solid_region_board_cutout",
     "pcb.place.polygon_pour_cutout",
