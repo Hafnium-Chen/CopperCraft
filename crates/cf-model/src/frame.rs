@@ -483,6 +483,7 @@ pub fn item_name(item: &crate::sch::Item) -> String {
         Kind::Text(t) => format!("text \"{}\"", t.text),
         Kind::Wire { .. } => "a wire".into(),
         Kind::Bus { .. } => "a bus".into(),
+        Kind::Blanket(b) => b.bbox(),
         Kind::BusEntry { .. } => "a bus entry".into(),
         Kind::Junction { .. } => "a junction".into(),
         Kind::NoErc { .. } => "a No ERC mark".into(),
@@ -508,6 +509,7 @@ pub fn draw(project: &Project, index: usize) -> Vec<Prim> {
     let Some(t) = template(project, &sheet.template).or_else(|| template(project, DEFAULT)) else { return vec![] };
     draw_with(sheet, &t, &Fields::of(project, index))
 }
+        Kind::Blanket(b) => format!("blanket {}", b.name),
 
 /// A sheet's frame from template `t` with fields `f`.
 pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {

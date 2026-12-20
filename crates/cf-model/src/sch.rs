@@ -59,6 +59,68 @@ pub enum Kind {
     ParameterSet(ParameterSet),
     /// Altium's Compile Mask: objects wholly inside the box are left out of the netlist and ERC.
     CompileMask { a: Point, b: Point },
+    /// Altium's Blanket: an area whose parameter set (`ClassName`, `DifferentialPairs`, `Impedance`)
+    /// applies to every net with a wire or label inside it.
+    Blanket(Blanket),
+}
+
+/// A polygon on the sheet (a rectangle is four points) carrying parameters for the nets inside.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Blanket {
+    pub points: Vec<Point>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    pub params: Vec<Param>,
+}
+
+impl Blanket {
+    pub fn bbox(&self) -> cf_geom::Rect {
+        self.points.iter().copied().collect()
+    }
+
+    /// The outline cut into dashes (`on` then `off` long, nm), for drawing it dashed.
+    pub fn dashes(&self, on: i64, off: i64) -> Vec<(Point, Point)> {
+        let mut out = vec![];
+        let n = self.points.len();
+        for i in 0..n {
+            let (a, b) = (self.points[i], self.points[(i + 1) % n]);
+            let len = (((b.x - a.x) as f64).powi(2) + ((b.y - a.y) as f64).powi(2)).sqrt();
+            if len < 1.0 || n < 2 {
+                continue;
+            }
+            let at = |d: f64| cf_geom::pt(a.x + ((b.x - a.x) as f64 * d / len) as i64, a.y + ((b.y - a.y) as f64 * d / len) as i64);
+            let mut d = 0.0;
+            while d < len {
+                out.push((at(d), at((d + on as f64).min(len))));
+                d += (on + off) as f64;
+            }
+        }
+        out
+    }
+
+    /// Whether `p` is inside the polygon (edges count as inside).
+    pub fn contains(&self, p: Point) -> bool {
+        let n = self.points.len();
+        if n < 3 || !self.bbox().contains(p) {
+            return false;
+        }
+        let mut inside = false;
+        for i in 0..n {
+            let (a, b) = (self.points[i], self.points[(i + 1) % n]);
+            let cross = (b.x - a.x) as i128 * (p.y - a.y) as i128 - (b.y - a.y) as i128 * (p.x - a.x) as i128;
+            let within = p.x >= a.x.min(b.x) && p.x <= a.x.max(b.x) && p.y >= a.y.min(b.y) && p.y <= a.y.max(b.y);
+            if cross == 0 && within {
+                return true;
+            }
+            if (a.y > p.y) != (b.y > p.y) {
+                let right = if b.y > a.y { cross > 0 } else { cross < 0 };
+                if right {
+                    inside = !inside;
+                }
+            }
+        }
+        inside
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -202,7 +264,7 @@ pub fn masked(sheet: &Sheet) -> std::collections::HashSet<Id> {
             Kind::ParameterSet(p) => inside(&[p.at]),
             Kind::SheetSymbol(x) => inside(&[x.at, cf_geom::pt(x.at.x + x.size.x, x.at.y - x.size.y)]),
             Kind::HarnessConnector(x) => inside(&[x.at, cf_geom::pt(x.at.x + x.size.x, x.at.y - x.size.y)]),
-            Kind::Text(_) | Kind::Shape(_) | Kind::TextFrame(_) | Kind::CompileMask { .. } => false,
+            Kind::Text(_) | Kind::Shape(_) | Kind::TextFrame(_) | Kind::CompileMask { .. } | Kind::Blanket(_) => false,
         })
         .map(|i| i.id)
         .collect()

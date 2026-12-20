@@ -577,6 +577,20 @@ cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property 
                     }
                 }
             },
+            sch::Kind::Blanket(bl) => match key.as_str() {
+                "name" => bl.name = val("name", val_)?,
+                // Any other name is one of its parameters; an empty value removes it.
+                _ => {
+                    let text: String = match val_ {
+                        Value::String(t) => t.clone(),
+                        other => other.to_string(),
+                    };
+                    bl.params.retain(|q| !q.name.eq_ignore_ascii_case(&a.name));
+                    if !text.is_empty() {
+                        bl.params.push(cf_model::Param { name: a.name.clone(), value: text });
+                    }
+                }
+            },
             sch::Kind::Shape(sh) => match (key.as_str(), sh) {
                 ("width", sch::Shape::Line { width, .. } | sch::Shape::Polyline { width, .. } | sch::Shape::Polygon { width, .. } | sch::Shape::Rect { width, .. } | sch::Shape::RoundRect { width, .. } | sch::Shape::Arc { width, .. } | sch::Shape::Ellipse { width, .. } | sch::Shape::Bezier { width, .. }) => *width = val::<Len>("width", val_)?.0,
                 ("filled", sch::Shape::Polygon { filled, .. } | sch::Shape::Rect { filled, .. } | sch::Shape::RoundRect { filled, .. } | sch::Shape::Ellipse { filled, .. }) => *filled = val("filled", val_)?,

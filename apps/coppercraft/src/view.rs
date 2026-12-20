@@ -312,6 +312,19 @@ fn sheet_shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape) {
         sch::Shape::Arc { arc, width } => drop(p.add(Shape::line(arc.flatten(25_400).into_iter().map(|q| xf.p(q)).collect(), line(*width)))),
         sch::Shape::Polygon { points, width, filled } => ring(points.clone(), *width, *filled),
         sch::Shape::Rect { a, b, width, filled } => ring(vec![*a, cf_model::geom::pt(b.x, a.y), *b, cf_model::geom::pt(a.x, b.y)], *width, *filled),
+            sch::Kind::Blanket(bl) => {
+                p.add(Shape::convex_polygon(bl.points.iter().map(|q| xf.p(*q)).collect(), Color32::from_rgba_unmultiplied(0x7F, 0xB2, 0xE5, 70), Stroke::NONE));
+                for (a, b) in bl.dashes(2_540_000, 1_270_000) {
+                    p.line_segment([xf.p(a), xf.p(b)], Stroke::new(1.2, rgb(0x1F5FA8)));
+                }
+                if let Some(&at) = bl.points.first() {
+                    let mut at = at + cf_model::geom::pt(762_000, -762_000);
+                    for line in std::iter::once(bl.name.clone()).filter(|n| !n.is_empty()).chain(bl.params.iter().map(|q| format!("{}={}", q.name, q.value))) {
+                        text(p, xf, at, &line, 2_032_000, Align2::LEFT_TOP, 0.0, rgb(0x1F5FA8));
+                        at = at - cf_model::geom::pt(0, 3_048_000);
+                    }
+                }
+            }
         sch::Shape::RoundRect { a, b, radius, width, filled } => ring(sch::round_rect(*a, *b, *radius), *width, *filled),
         sch::Shape::Ellipse { centre, radius, width, filled } => ring((0..48).map(|i| {
             let t = f64::from(i) / 48.0 * std::f64::consts::TAU;
@@ -346,6 +359,7 @@ fn text_frame(p: &egui::Painter, xf: &Xf, f: &sch::TextFrame) {
         text(p, xf, pt(lo.x + pad, y), &line, f.size, Align2::LEFT_TOP, 0.0, rgb(DESIGNATOR));
         y -= f.size * 3 / 2;
     }
+            sch::Kind::Blanket(b) => r = r.union(b.bbox()),
     if f.note && !f.author.is_empty() {
         text(p, xf, pt(lo.x + pad, lo.y + pad), &f.author, f.size * 3 / 4, Align2::LEFT_BOTTOM, 0.0, ink);
     }
@@ -1248,6 +1262,7 @@ pub fn pads(b: &pcb::Board) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
 /// Every place a track may start or end on copper: pads, vias and track ends, each with the
 /// distance from its centre that still counts as on it, and its net.
 pub fn anchors(b: &pcb::Board) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
+        sch::Kind::Blanket(b) => b.bbox(),
     let mut out = pads(b);
     for i in &b.items {
         match &i.kind {

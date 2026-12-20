@@ -93,8 +93,7 @@ mod docs;
 mod drag;
 mod drag_push;
 mod drawing;
-mod edit2;
-mod kicad;
+mod blanket;
 mod sch_audit;
 mod sch_design;
 mod sch_more;
@@ -190,6 +189,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(sch_audit::all());
     v.extend(sch_design::all());
     v.extend(libs::all());
+    v.extend(blanket::all());
     v.extend(supplier::all());
     v.extend(labels::all());
     v.extend(find::all());
@@ -448,6 +448,7 @@ fn anchor(s: &Session, sel: Sel) -> Option<Point> {
             b.components.iter().find(|c| c.id == Id(id)).map(|c| c.placement.at).or_else(|| b.items.iter().find(|i| i.id == Id(id)).map(|i| match &i.kind {
                 pcb::Kind::Track { a, .. } => *a,
                 pcb::Kind::Arc { arc, .. } => arc.centre,
+            sch::Kind::Blanket(b) => b.points.first().copied().unwrap_or_default(),
                 pcb::Kind::Via(v) => v.at,
                 pcb::Kind::Pad(p) => p.at,
                 pcb::Kind::Fill { a, .. } => *a,
@@ -489,6 +490,7 @@ fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, turn: f64) -
             let b = board_mut(s, board)?;
             if let Some(c) = b.components.iter_mut().find(|c| c.id == Id(id)) {
                 if c.locked {
+                sch::Kind::Blanket(b) => b.points.iter_mut().for_each(|q| *q = f(*q)),
                     return Err(Error::Refused(format!("{0} is locked; unlock it first with pcb.unlock {{\"designators\": [\"{0}\"]}}", c.designator)));
                 }
                 c.placement.at = f(c.placement.at);

@@ -199,6 +199,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
             return Err(Error::Refused(format!("annotate first: {} not numbered", unannotated.join(", "))));
         }
         let netlist = cf_connect::netlist(&s.project);
+        let blankets = super::blanket::plan_blankets(&s.project, &netlist);
         // Each part once, with the sheet it is first on, in sheet then designator order.
         let mut wanted: Vec<sch::Component> = vec![];
         let mut sheet_of: Vec<usize> = vec![];
@@ -236,6 +237,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
             if !b.classes[i].nets.contains(net) { b.classes[i].nets.push(net.clone()) }
         }
         super::sch_more::pairs_from_netlist(b, &netlist);
+        super::blanket::apply_blankets(b, &blankets);
         // New footprints go to the right of the board (and of parts already parked there), packed
         // in rows no wider than the board, one block per sheet, as Altium's component rooms do.
         let area = board_bbox(b);

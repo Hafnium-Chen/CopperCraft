@@ -137,6 +137,7 @@ fn sheet_geo(item: &sch::Item) -> Geo {
             _ => Geo::Boxed(sh.bbox()),
         },
         sch::Kind::TextFrame(sch::TextFrame { a, b, .. }) | sch::Kind::CompileMask { a, b } => Geo::Boxed(Rect::new(*a, *b)),
+        sch::Kind::Blanket(b) => Geo::Boxed(b.bbox()),
         sch::Kind::ParameterSet(p) => Geo::Boxed(Rect::new(p.at, Point::polar(p.at, 2_540_000, p.angle + 90.0)).inflate(1_016_000)),
     }
 }

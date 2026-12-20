@@ -308,6 +308,10 @@ fn objects(s: &Session, item: Sel) -> Vec<(Sel, Map<String, Value>)> {
                         "Parameter Set"
                     }
                     sch::Kind::CompileMask { .. } => "Compile Mask",
+                    sch::Kind::Blanket(b) => {
+                        m.insert("text".into(), json!(b.name));
+                        "Blanket"
+                    }
                 };
                 m.insert("kind".into(), json!(kind));
                 out.push((Sel::Sheet { sheet, id: i.id.0 }, m));

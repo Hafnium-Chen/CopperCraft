@@ -634,3 +634,4 @@ mod tests {
         assert_eq!(back.size, sheet.size);
     }
 }
+        Kind::Blanket(_) => "blankets",

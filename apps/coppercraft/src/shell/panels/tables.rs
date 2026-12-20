@@ -102,6 +102,7 @@ impl Shell {
                     sch::Kind::TextFrame(f) => (if f.note { "Note" } else { "Text Frame" }, f.text.lines().next().unwrap_or_default().to_string(), Some(f.a), None),
                     sch::Kind::ParameterSet(p) => ("Parameter Set", p.name.clone(), Some(p.at), None),
                     sch::Kind::CompileMask { a, .. } => ("Compile Mask", String::new(), Some(*a), None),
+                    sch::Kind::Blanket(b) => ("Blanket", b.name.clone(), b.points.first().copied(), None),
                 };
                 Row { sel: Sel::Sheet { sheet: si, id: i.id.0 }, kind, name, layer: String::new(), at, size: String::new(), value }
             })

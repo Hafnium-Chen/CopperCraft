@@ -542,6 +542,8 @@ const DRAWING_FILL: u32 = 0xE8F0FF;
 const NOTE_FILL: u32 = 0xFFF5A8;
 const NOTE_LINE: u32 = 0x8A7A00;
 const DIRECTIVE: u32 = 0xC00000;
+const BLANKET: u32 = 0x7FB2E5;
+const BLANKET_LINE: u32 = 0x1F5FA8;
 const MASK: u32 = 0xB0B0B0;
 const MASK_LINE: u32 = 0x808080;
 const PIN: u32 = 0x000000;
@@ -608,6 +610,7 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
             sch::Kind::TextFrame(f) => r = r.union(Rect::new(f.a, f.b)),
             sch::Kind::ParameterSet(p) => r.add(p.at),
             sch::Kind::CompileMask { a, b } => r = r.union(Rect::new(*a, *b)),
+            sch::Kind::Blanket(b) => r = r.union(b.bbox()),
         }
     }
     r
@@ -635,6 +638,19 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
             sch::Kind::Component(c) => component(v, c, room.labels(c)),
             sch::Kind::Shape(s) => sheet_shape(v, s),
             sch::Kind::TextFrame(f) => text_frame(v, f),
+            sch::Kind::Blanket(bl) => {
+                v.fill(&[&bl.points], BLANKET, 50);
+                for (a, b) in bl.dashes(2_540_000, 1_270_000) {
+                    v.polyline(&[a, b], thin, BLANKET_LINE, 255, false);
+                }
+                if let Some(&at) = bl.points.first() {
+                    let mut at = at + pt(762_000, -762_000);
+                    for line in std::iter::once(bl.name.clone()).filter(|n| !n.is_empty()).chain(bl.params.iter().map(|q| format!("{}={}", q.name, q.value))) {
+                        v.text(&line, at, NAME_H, 0.0, false, (0.0, 1.0), thin, BLANKET_LINE);
+                        at = at - pt(0, NAME_H * 3 / 2);
+                    }
+                }
+            }
             sch::Kind::CompileMask { a, b } => {
                 let r = [*a, pt(b.x, a.y), *b, pt(a.x, b.y)];
                 v.fill(&[&r], MASK, 60);
@@ -705,7 +721,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
             }
             sch::Kind::Text(t) => v.text(&cf_model::params::special(&t.text, &[&sheet.params]), t.at, t.size.max(1_270_000), t.angle, false, anchor(t.justify), thin, DESIGNATOR),
             sch::Kind::ParameterSet(p) => parameter_set(v, p, thin),
-            sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::CompileMask { .. } => {}
+            sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::CompileMask { .. } | sch::Kind::Blanket(_) => {}
         }
     }
     for q in sch::junction_points(sheet) {

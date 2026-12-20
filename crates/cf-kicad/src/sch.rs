@@ -43,6 +43,7 @@ fn sheet_points(s: &Sheet) -> Vec<Point> {
             Kind::Shape(_) | Kind::ParameterSet(_) => {}
             Kind::TextFrame(f) => v.extend([f.a, f.b]),
             Kind::CompileMask { a, b } => v.extend([*a, *b]),
+            Kind::Blanket(b) => v.extend(b.points.iter().copied()),
             Kind::HarnessConnector(c) => v.extend([c.at, Point { x: c.at.x + c.size.x, y: c.at.y - c.size.y }]),
             Kind::SignalHarness { points, .. } => v.extend(points),
         }
@@ -580,7 +581,7 @@ pub fn render_sheet(ctx: &mut Ctx, si: usize) -> Rendered {
                 let t = cf_model::sch::Text { at: p.at, text: lines.join("\n"), size: 1_270_000, angle: 0.0, justify: cf_model::sch::Justify::BottomLeft };
                 body = body.child(text_node(&t, &pt, Some(&seed)));
             }
-            Kind::CompileMask { .. } => {}
+            Kind::CompileMask { .. } | Kind::Blanket(_) => {}
             // KiCad has no signal harness; the entries' wires and labels already carry the nets.
             Kind::HarnessConnector(_) | Kind::SignalHarness { .. } => {}
         }
