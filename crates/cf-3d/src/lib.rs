@@ -25,6 +25,7 @@ pub enum What {
     Body(usize),
 }
 
+#[derive(Clone)]
 pub struct Piece {
     pub what: What,
     pub color: Rgb,
@@ -32,6 +33,7 @@ pub struct Piece {
 }
 
 /// A board ready to draw in 3D.
+#[derive(Clone)]
 pub struct Board3d {
     pub pieces: Vec<Piece>,
     /// One per component, in the board's component order.
@@ -149,15 +151,73 @@ pub fn radius(b: &Board3d) -> f64 {
     (b.bounds.diagonal() * 0.5).max(1.0) * 4.0
 }
 
-/// What a GPU needs to draw the board as the CPU rasterizer does: the view-projection matrix
+/// What a GPU needs to draw the board as the CPU rasterizer does (but lit from below too): the view-projection matrix
 /// (column-major) and the view, key-light and highlight directions.
 pub fn gpu_view(b: &Board3d, cam: &Camera, aspect: f64) -> ([[f32; 4]; 4], [[f32; 3]; 3]) {
     use solidcraft_viewport::vec::Vec3Ops;
     let view = cam.back();
-    let key = (view * 0.8 + Vec3::new(-0.3, 0.2, 0.6)).normalized().unwrap_or(view);
+    // The key light comes from above the face being looked at, so a flipped board's bottom is
+    // lit as its top is.
+    let up = if cam.pitch < 0.0 { -0.6 } else { 0.6 };
+    let key = (view * 0.8 + Vec3::new(-0.3, 0.2, up)).normalized().unwrap_or(view);
     let half = (key + view).normalized().unwrap_or(view);
     let f = |d: Vec3| [d.x as f32, d.y as f32, d.z as f32];
     (cam.view_proj(aspect, radius(b)).to_f32(), [f(view), f(key), f(half)])
+}
+
+/// The component (its index on the board) whose body the ray from `o` along `d` meets first.
+pub fn pick(b: &Board3d, o: Vec3, d: Vec3) -> Option<usize> {
+    let mut best: Option<(f64, usize)> = None;
+    for p in &b.pieces {
+        let What::Body(i) = p.what else { continue };
+        for t in &p.mesh.triangles {
+            let [a, b1, c] = t.map(|k| p.mesh.positions[k as usize]);
+            if let Some(t) = hit(o, d, a, b1, c)
+                && best.is_none_or(|(bt, _)| t < bt)
+            {
+                best = Some((t, i));
+            }
+        }
+    }
+    best.map(|(_, i)| i)
+}
+
+/// Where along the ray it meets the triangle (Moller and Trumbore), either side facing.
+fn hit(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f64> {
+    let (e1, e2) = (b - a, c - a);
+    let cross = |u: Vec3, v: Vec3| Vec3::new(u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x);
+    let dot = |u: Vec3, v: Vec3| u.x * v.x + u.y * v.y + u.z * v.z;
+    let pv = cross(d, e2);
+    let det = dot(e1, pv);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let s = o - a;
+    let u = dot(s, pv) / det;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = cross(s, e1);
+    let v = dot(d, q) / det;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    Some(dot(e2, q) / det).filter(|t| *t > 0.0)
+}
+
+/// The board with the bodies of the components in `sel` (board indices) lit in the selection
+/// colour, as Altium shows a selection in 3D. Meshes are shared, only colours change.
+pub fn highlighted(b: &Board3d, sel: &[usize]) -> Board3d {
+    let mut out = b.clone();
+    for p in &mut out.pieces {
+        if let What::Body(i) = p.what
+            && sel.contains(&i)
+        {
+            let mix = |c: u8, h: u8| (f64::from(c) * 0.45 + f64::from(h) * 0.55).round() as u8;
+            p.color = Rgb(mix(p.color.0, 120), mix(p.color.1, 200), mix(p.color.2, 255));
+        }
+    }
+    out
 }
 
 /// The point of the board's top face under the middle of the box, for orbiting about.

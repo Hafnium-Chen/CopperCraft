@@ -91,3 +91,31 @@ fn views_flip_and_render() {
         }
     }
 }
+
+#[test]
+fn a_click_from_above_picks_the_component_under_it_and_lights_only_it() {
+    let board = usb_board();
+    let b = build(&board, &NoModels);
+    let i = board.components.iter().position(|c| c.designator == "U1").expect("U1");
+    let at = board.components[i].placement.at;
+    let (x, y) = (at.x as f64 / 1e6, at.y as f64 / 1e6);
+    assert_eq!(pick(&b, Vec3::new(x, y, 50.0), Vec3::new(0.0, 0.0, -1.0)), Some(i));
+    // A ray past the board's edge meets no body.
+    assert_eq!(pick(&b, Vec3::new(-500.0, -500.0, 50.0), Vec3::new(0.0, 0.0, -1.0)), None);
+    let lit = highlighted(&b, &[i]);
+    for (p, q) in b.pieces.iter().zip(&lit.pieces) {
+        assert_eq!(p.color != q.color, p.what == What::Body(i), "{:?}", p.what);
+    }
+}
+
+#[test]
+fn generated_bodies_stand_at_their_package_heights() {
+    let board = usb_board();
+    let b = build(&board, &NoModels);
+    let top = b.thickness;
+    for (des, h) in [("U1", 1.1), ("J1", 3.2), ("SW1", 4.3), ("C1", 0.5), ("R1", 0.5)] {
+        let i = board.components.iter().position(|c| c.designator == des).unwrap_or_else(|| panic!("{des}"));
+        let z = b.pieces.iter().filter(|p| p.what == What::Body(i)).flat_map(|p| p.mesh.positions.iter().map(|v| v.z)).fold(f64::MIN, f64::max);
+        assert!((z - top - h).abs() < 0.06, "{des}: top at {z:.2} mm, expected {:.2}", top + h);
+    }
+}

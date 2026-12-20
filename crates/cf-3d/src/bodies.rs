@@ -209,6 +209,34 @@ impl Local {
     fn cuboid(&mut self, col: Rgb, x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64) {
         self.piece(col).cuboid(Vec3::new(x0.min(x1), y0.min(y1), z0), Vec3::new(x0.max(x1), y0.max(y1), z1));
     }
+    /// An upright cylinder at `c` (mm).
+    fn cylinder(&mut self, col: Rgb, c: (f64, f64), r: f64, z0: f64, z1: f64) {
+        let ring = geo::circle((c.0 * 1e6, c.1 * 1e6), r * 1e6);
+        self.piece(col).prism(&vec![vec![ring]], z0, z1);
+    }
+    /// A convex profile in (across, z), counter-clockwise, swept along X (`along_x`) or Y from
+    /// `a0` to `a1`, closed at both ends.
+    fn sweep(&mut self, col: Rgb, profile: &[(f64, f64)], a0: f64, a1: f64, along_x: bool) {
+        let (a0, a1) = (a0.min(a1), a0.max(a1));
+        let p = |u: f64, a: f64, z: f64| if along_x { Vec3::new(a, u, z) } else { Vec3::new(u, a, z) };
+        let b = self.piece(col);
+        let n = profile.len();
+        for k in 0..n {
+            let ((u, z), (u2, z2)) = (profile[k], profile[(k + 1) % n]);
+            let len = (u2 - u).hypot(z2 - z);
+            if len < 1e-9 {
+                continue;
+            }
+            let (nu, nz) = ((z2 - z) / len, -(u2 - u) / len);
+            b.quad(p(u, a0, z), p(u2, a0, z2), p(u2, a1, z2), p(u, a1, z), p(nu, 0.0, nz));
+        }
+        for (a, s) in [(a0, -1.0), (a1, 1.0)] {
+            for k in 1..n.saturating_sub(1) {
+                let (q0, q1, q2) = (profile[0], profile[k], profile[k + 1]);
+                b.tri(p(q0.0, a, q0.1), p(q1.0, a, q1.1), p(q2.0, a, q2.1), p(0.0, s, 0.0));
+            }
+        }
+    }
 }
 
 /// The generated body of a component in its footprint frame, mm, z up from the board face.
@@ -283,46 +311,119 @@ fn generate(c: &Component, h: f64) -> (Local, &'static str) {
         return (l, "origin");
     }
     let (mut x0, mut y0, mut x1, mut y1) = rect_mm(ext, shrink);
-    // Packages with gull-wing or J leads: the moulded body sits inside the leads' row, and the
-    // leads are drawn as tin feet over the pads.
-    let leaded = smd.len() >= 3 && th.is_empty() && !name.contains("USB") && !name.contains("SW");
+    let has = |s: &str| name.contains(s);
+    let no_leads = has("QFN") || has("DFN") || has("SON") || has("LGA") || has("BGA");
+    // Packages with gull-wing leads or pads under the edge: the moulded body sits inside the
+    // rows of pads, and each lead is drawn from the body's side down to its pad.
+    let leaded = smd.len() >= 3 && th.is_empty() && !has("USB") && !has("SW");
     if leaded {
         let pe = pad_ext;
         let (w, hgt) = (mm(pe.width()), mm(pe.height()));
         let inner: Rect = smd.iter().map(|p| p.at).collect();
-        // The leads run out along the axis where pad centres spread less across the body.
         let (iw, ih) = (mm(inner.width()), mm(inner.height()));
         let (cx, cy) = (mm(pe.min.x + pe.max.x) / 2.0, mm(pe.min.y + pe.max.y) / 2.0);
-        if ih >= iw * 0.98 && iw > 0.0 {
-            // Rows left and right: the body between them.
+        // A gull-wing pad is long the way its lead runs: most pads wider than tall means rows
+        // left and right.
+        let wide = smd.iter().filter(|p| pad_box(p).width() > pad_box(p).height()).count();
+        let four_sides = has("QFP") || has("QFN") || has("LGA") || has("BGA");
+        if four_sides {
+            (x0, y0, x1, y1) = rect_mm(if court.is_empty() { pe } else { court }, if court.is_empty() { 0.0 } else { 0.35 });
+            if !no_leads {
+                // A QFP's body stops short of its pad rings.
+                let inset = smd.iter().map(|p| mm(pad_box(p).width().max(pad_box(p).height()))).fold(0.0, f64::max) + 0.4;
+                (x0, y0, x1, y1) = (mm(pe.min.x) + inset, mm(pe.min.y) + inset, mm(pe.max.x) - inset, mm(pe.max.y) - inset);
+            }
+        } else if no_leads {
+            (x0, y0, x1, y1) = rect_mm(if court.is_empty() { pe } else { court }, if court.is_empty() { 0.0 } else { 0.35 });
+        } else if wide * 2 >= smd.len() && iw > 0.0 {
             let half = (iw / 2.0 - 0.35).max(0.4);
             (x0, x1, y0, y1) = (cx - half, cx + half, cy - hgt / 2.0 + 0.05, cy + hgt / 2.0 - 0.05);
         } else if ih > 0.0 {
             let half = (ih / 2.0 - 0.35).max(0.4);
             (x0, x1, y0, y1) = (cx - w / 2.0 + 0.05, cx + w / 2.0 - 0.05, cy - half, cy + half);
         }
-        if name.contains("QFN") || name.contains("DFN") || name.contains("QFP") {
-            (x0, y0, x1, y1) = rect_mm(if court.is_empty() { pe } else { court }, if court.is_empty() { 0.0 } else { 0.35 });
+        if no_leads {
+            // QFN and friends: a flat body with its pads showing as metal at the edges; an
+            // exposed pad underneath stays hidden.
+            l.cuboid(PLASTIC, x0, y0, 0.02, x1, y1, h);
+            for p in &smd {
+                let (px0, py0, px1, py1) = rect_mm(pad_box(p), 0.0);
+                let (pcx, pcy) = ((px0 + px1) / 2.0, (py0 + py1) / 2.0);
+                if pcx > x0 + 0.3 && pcx < x1 - 0.3 && pcy > y0 + 0.3 && pcy < y1 - 0.3 {
+                    continue;
+                }
+                l.cuboid(TIN, px0.max(x0 - 0.05), py0.max(y0 - 0.05), 0.0, px1.min(x1 + 0.05), py1.min(y1 + 0.05), 0.2);
+            }
+        } else {
+            l.cuboid(PLASTIC, x0, y0, 0.1, x1, y1, h);
+            let (t, knee) = (0.15, (h * 0.4).clamp(0.3, 0.8));
+            for p in &smd {
+                let (px0, py0, px1, py1) = rect_mm(pad_box(p), 0.0);
+                let (pcx, pcy) = ((px0 + px1) / 2.0, (py0 + py1) / 2.0);
+                // Which side of the body the pad is on: the lead runs out that way.
+                let side = if pcx < x0 { Some((true, -1.0)) } else if pcx > x1 { Some((true, 1.0)) } else if pcy < y0 { Some((false, -1.0)) } else if pcy > y1 { Some((false, 1.0)) } else { None };
+                let Some((along_x, sgn)) = side else {
+                    l.cuboid(TIN, px0, py0, 0.0, px1, py1, t);
+                    continue;
+                };
+                let (edge, outer, v0, v1, len) = if along_x {
+                    (if sgn < 0.0 { x0 } else { x1 }, if sgn < 0.0 { px0 } else { px1 }, py0, py1, px1 - px0)
+                } else {
+                    (if sgn < 0.0 { y0 } else { y1 }, if sgn < 0.0 { py0 } else { py1 }, px0, px1, py1 - py0)
+                };
+                let (vc, wv) = ((v0 + v1) / 2.0, (v1 - v0) * 0.6);
+                let (v0, v1) = (vc - wv / 2.0, vc + wv / 2.0);
+                let mut foot_in = outer - sgn * (len * 0.6).max(0.2);
+                if sgn * (foot_in - edge) < 2.0 * t {
+                    foot_in = edge + sgn * 2.0 * t;
+                }
+                let mut lead = |u0: f64, u1: f64, z0: f64, z1: f64| {
+                    if along_x { l.cuboid(TIN, u0, v0, z0, u1, v1, z1) } else { l.cuboid(TIN, v0, u0, z0, v1, u1, z1) }
+                };
+                lead(foot_in, outer - sgn * 0.05, 0.0, t);
+                lead(foot_in, foot_in + sgn * t, 0.0, knee + t);
+                lead(edge, foot_in + sgn * t, knee, knee + t);
+            }
         }
-        for p in &smd {
-            let b = pad_box(p);
-            let (px0, py0, px1, py1) = rect_mm(b, 0.05);
-            l.cuboid(TIN, px0, py0, 0.0, px1, py1, 0.15);
-        }
-        l.cuboid(PLASTIC, x0, y0, 0.05, x1, y1, h);
+        pin_one(&mut l, &ps, (x0, y0, x1, y1), h);
         return (l, from);
     }
-    let usb = name.contains("USB");
-    let sw = name.contains("SW_PUSH") || name.contains("TACT");
-    if usb {
-        // A metal shell over the pads' rows, open at the board edge side it faces.
+    let usb_c = has("USB_C") || has("USB-C") || has("TYPE-C") || has("TYPE_C");
+    let sw = has("SW_PUSH") || has("TACT") || has("SW-TACT");
+    if usb_c {
+        // A USB-C receptacle: a rounded metal shell lying on the board, its mouth facing away
+        // from the row of signal pads.
+        let pc = smd.iter().fold((0.0, 0.0), |a, p| (a.0 + mm(p.at.x), a.1 + mm(p.at.y)));
+        let n = smd.len().max(1) as f64;
+        let (dx, dy) = ((x0 + x1) / 2.0 - pc.0 / n, (y0 + y1) / 2.0 - pc.1 / n);
+        let along_x = dx.abs() > dy.abs();
+        let (u0, u1, a0, a1, sgn) = if along_x { (y0, y1, x0, x1, dx.signum()) } else { (x0, x1, y0, y1, dy.signum()) };
+        l.sweep(METAL, &stadium(u0, u1, 0.0, h), a0, a1, along_x);
+        let mouth = if sgn < 0.0 { a0 } else { a1 };
+        l.sweep(Rgb(16, 16, 18), &stadium(u0 + 0.35, u1 - 0.35, 0.35, h - 0.35), mouth - sgn * 0.6, mouth + sgn * 0.01, along_x);
+        // The tongue inside the mouth.
+        let (tc, tw) = ((u0 + u1) / 2.0, (u1 - u0) * 0.33);
+        l.sweep(Rgb(40, 40, 44), &[(tc - tw, h / 2.0 - 0.15), (tc + tw, h / 2.0 - 0.15), (tc + tw, h / 2.0 + 0.15), (tc - tw, h / 2.0 + 0.15)], mouth - sgn * 0.6, mouth + sgn * 0.02, along_x);
+        for p in &smd {
+            let (px0, py0, px1, py1) = rect_mm(pad_box(p), 0.1);
+            l.cuboid(TIN, px0, py0, 0.0, px1, py1, 0.12);
+        }
+    } else if has("USB") {
+        // Other USB sockets: a metal shell, open at the side away from the pads.
         l.cuboid(METAL, x0, y0, 0.0, x1, y1, h);
         l.cuboid(Rgb(20, 20, 22), x0 + 0.3, y1 - 0.01, 0.4, x1 - 0.3, y1 + 0.01, h - 0.4);
     } else if sw {
-        l.cuboid(METAL, x0, y0, 0.0, x1, y1, h * 0.8);
-        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-        let r = ((x1 - x0).min(y1 - y0) * 0.3).max(0.5);
-        l.cuboid(BUTTON, cx - r, cy - r, h * 0.8, cx + r, cy + r, h);
+        // A tact switch: a square base, its metal top plate and a round plunger.
+        let tc = if th.is_empty() { ((x0 + x1) / 2.0, (y0 + y1) / 2.0) } else {
+            let s = th.iter().fold((0.0, 0.0), |a, p| (a.0 + mm(p.at.x), a.1 + mm(p.at.y)));
+            (s.0 / th.len() as f64, s.1 / th.len() as f64)
+        };
+        let side = if has("6MM") || has("6X6") { 6.0 } else { (x1 - x0).min(y1 - y0) };
+        let (bx0, by0, bx1, by1) = (tc.0 - side / 2.0, tc.1 - side / 2.0, tc.0 + side / 2.0, tc.1 + side / 2.0);
+        let base = h * 0.6;
+        l.cuboid(PLASTIC, bx0, by0, 0.0, bx1, by1, base);
+        l.cuboid(METAL, bx0 + 0.1, by0 + 0.1, base, bx1 - 0.1, by1 - 0.1, base + 0.15);
+        l.cylinder(BUTTON, tc, side * 0.29, base + 0.15, h);
     } else {
         l.cuboid(PLASTIC, x0, y0, 0.0, x1, y1, h);
     }
@@ -332,6 +433,33 @@ fn generate(c: &Component, h: f64) -> (Local, &'static str) {
         l.cuboid(TIN, x - r, y - r, -1.5, x + r, y + r, 0.2);
     }
     (l, from)
+}
+
+/// A stadium (rounded ends left and right) from `u0` to `u1` and `z0` to `z1`, counter-clockwise.
+fn stadium(u0: f64, u1: f64, z0: f64, z1: f64) -> Vec<(f64, f64)> {
+    let r = ((z1 - z0) / 2.0).min((u1 - u0) / 2.0);
+    let zc = (z0 + z1) / 2.0;
+    let n = 10;
+    let mut out = vec![];
+    for (cu, a0) in [(u1 - r, -std::f64::consts::FRAC_PI_2), (u0 + r, std::f64::consts::FRAC_PI_2)] {
+        for i in 0..=n {
+            let a = a0 + std::f64::consts::PI * i as f64 / n as f64;
+            out.push((cu + r * a.cos(), zc + r * a.sin()));
+        }
+    }
+    out
+}
+
+/// A pin-1 mark on a package's top: a small dimple in the corner nearest pad 1.
+fn pin_one(l: &mut Local, ps: &[&pcb::Pad], (x0, y0, x1, y1): (f64, f64, f64, f64), h: f64) {
+    let Some(p) = ps.iter().find(|p| p.name == "1") else { return };
+    let (px, py) = (mm(p.at.x), mm(p.at.y));
+    let r = ((x1 - x0).min(y1 - y0) * 0.1).clamp(0.12, 0.5);
+    let m = r * 1.8;
+    let (cx, cy) = (if px < (x0 + x1) / 2.0 { x0 + m } else { x1 - m }, if py < (y0 + y1) / 2.0 { y0 + m } else { y1 - m });
+    if x1 - x0 > 4.0 * r && y1 - y0 > 4.0 * r {
+        l.cylinder(Rgb(78, 78, 84), (cx, cy), r, h, h + 0.01);
+    }
 }
 
 /// Altium's BODYCOLOR3D, a decimal BGR integer.

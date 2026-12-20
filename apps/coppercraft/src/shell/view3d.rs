@@ -10,6 +10,7 @@ use cf_3d::{Board3d, Camera};
 use egui::{Align2, Color32, FontId, Rect, Sense, TextureHandle, TextureOptions, Ui, pos2};
 
 use super::{DocKind, Shell};
+use cf_engine::Sel;
 
 mod gpu;
 
@@ -18,6 +19,8 @@ struct Board {
     cam: Option<Camera>,
     /// The scene and the edit count it was built at.
     built: Option<(u64, Arc<Board3d>)>,
+    /// The scene as drawn, with the selection lit, and the edits and selection it shows.
+    shown: Option<(u64, Arc<Board3d>)>,
     tex: Option<TextureHandle>,
     /// What the texture shows: camera, size and edit count; a change draws again.
     drawn: Option<(String, bool)>,
@@ -121,7 +124,20 @@ impl Shell {
             let Some(board) = self.session.project.boards.get(bi) else { return false };
             v.built = Some((edits, Arc::new(cf_3d::build(board, &cf_3d::NoModels))));
         }
-        let Some((_, b3)) = v.built.clone() else { return false };
+        let Some((_, built)) = v.built.clone() else { return false };
+        // The selected parts lit, keyed by the edit count and the selection.
+        let comps = &self.session.project.boards[bi].components;
+        let lit: Vec<usize> = comps.iter().enumerate().filter(|(_, c)| self.session.selection.contains(&Sel::Board { board: bi, id: c.id.0 })).map(|(i, _)| i).collect();
+        let scene = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (edits, &lit).hash(&mut h);
+            h.finish()
+        };
+        if v.shown.as_ref().is_none_or(|(k, _)| *k != scene) {
+            v.shown = Some((scene, if lit.is_empty() { built.clone() } else { Arc::new(cf_3d::highlighted(&built, &lit)) }));
+        }
+        let Some((_, b3)) = v.shown.clone() else { return false };
         // Fit to the part of the canvas no panel covers, centred there.
         let free = super::docking::uncovered().map(|f| f.intersect(rect)).filter(|f| f.width() > 80.0 && f.height() > 80.0).unwrap_or(rect);
         set_aspect(free.width() / free.height().max(1.0));
@@ -163,6 +179,22 @@ impl Shell {
                 cam.pan(f64::from(d.x), f64::from(d.y), h);
             }
         }
+        // A click picks the part under the cursor, as in 2D: Shift or Ctrl adds or removes it,
+        // a click on nothing clears. The selection is the board's, so 2D and the schematic follow.
+        let mut select: Option<Vec<Sel>> = None;
+        if resp.clicked_by(egui::PointerButton::Primary)
+            && let Some(at) = resp.interact_pointer_pos()
+        {
+            let (o, d) = cam.ray(f64::from(at.x - rect.min.x), f64::from(at.y - rect.min.y), f64::from(rect.width()), h);
+            let hit = cf_3d::pick(&b3, o, d).and_then(|i| comps.get(i)).map(|c| Sel::Board { board: bi, id: c.id.0 });
+            let mut sel: Vec<Sel> = if shift || ctrl { self.session.selection.clone() } else { vec![] };
+            match hit {
+                Some(s) if (shift || ctrl) && sel.contains(&s) => sel.retain(|x| *x != s),
+                Some(s) => sel.push(s),
+                None => {}
+            }
+            select = Some(sel);
+        }
         if let Some(hover) = resp.hover_pos() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
@@ -179,14 +211,14 @@ impl Shell {
         let started = std::time::Instant::now();
         let p = ui.painter_at(rect);
         let ppp = ui.ctx().pixels_per_point();
-        let key = format!("{:?} {:?} {edits}", (cam.target, cam.yaw, cam.pitch, cam.distance), rect.size());
+        let key = format!("{:?} {:?} {scene}", (cam.target, cam.yaw, cam.pitch, cam.distance), rect.size());
         let rs = s.rs.clone();
         let Some(v) = s.on.get_mut(&bi) else { return false };
         let Some(cam) = v.cam.as_ref() else { return false };
         let path = if let Some(rs) = rs {
             // On the GPU: the meshes go up once per board change, a new camera only redraws.
-            let g = v.gpu.get_or_insert_with(|| gpu::Gpu::new(&rs, &b3, edits));
-            g.set_scene(&b3, edits);
+            let g = v.gpu.get_or_insert_with(|| gpu::Gpu::new(&rs, &b3, scene));
+            g.set_scene(&b3, scene);
             let (w, hh) = ((rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32);
             backdrop(&p, rect);
             // Drawn every frame: the texture is the GPU's own and a redraw costs microseconds.
@@ -224,8 +256,12 @@ impl Shell {
         let Some(cam) = s.on.get(&bi).and_then(|v| v.cam.as_ref()) else { return true };
         let flipped = cam.pitch < 0.0;
         let side = if flipped { "Bottom side up" } else { "Top side up" };
-        let tip = format!("3D  {side}   Shift+right-drag orbit, right-drag pan, wheel zoom, 0 top view, V,B flip, 2 for 2D");
+        let tip = format!("3D  {side}   Click selects, Shift+right-drag orbit, right-drag pan, wheel zoom, 0 top view, V,B flip, 2 for 2D");
         p.text(pos2(free.min.x + 10.0, free.max.y - 10.0), Align2::LEFT_BOTTOM, tip, FontId::proportional(11.0), Color32::from_gray(0xB8));
+        drop(s);
+        if let Some(items) = select {
+            self.engine("edit.select", serde_json::json!({"items": items}));
+        }
         true
     }
 }
