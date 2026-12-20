@@ -51,3 +51,27 @@ fn a_clean_board_says_it_passed() {
     assert!(html.contains("DRC passed: 0 violations"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_clean_board_lists_the_rules_it_passed_and_a_board_with_every_rule_off_never_passes() {
+    let mut s = Session::default();
+    s.run("pcb.board.add", json!({"name": "T"})).unwrap();
+    let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
+    assert_eq!(drc["count"], 0);
+    let rules = drc["rules"].as_array().unwrap();
+    assert!(rules.len() >= 5, "a board with no rules still checks Altium's defaults: {rules:?}");
+    let dir = std::env::temp_dir().join(format!("cc-drc-clean-{}", std::process::id()));
+    let r = s.run("pcb.drc.report", json!({"board": 0, "path": dir})).unwrap();
+    let html = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
+    assert!(html.contains("DRC passed:") && html.contains("rule(s) checked"), "{html}");
+    assert!(html.contains("Clearance Constraint"), "clean rules are listed with 0");
+    // Every checked rule switched off: nothing was verified, so it must not say passed.
+    let off: Vec<_> = cf_drc::Rules::default().rule_set().into_iter().map(|mut r| { r.set_enabled(false); r }).collect();
+    s.project.boards[0].rules = off;
+    let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
+    assert!(drc["rules"].as_array().unwrap().is_empty());
+    let r = s.run("pcb.drc.report", json!({"board": 0, "path": dir})).unwrap();
+    let html = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
+    assert!(html.contains("No rules were checked") && !html.contains("DRC passed"), "{html}");
+    let _ = std::fs::remove_dir_all(dir);
+}

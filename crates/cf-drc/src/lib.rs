@@ -113,6 +113,40 @@ pub fn effective_rules(board: &Board) -> Vec<Rule> {
     out
 }
 
+/// The rules a run checks: [`effective_rules`] that are enabled and that the checker reads, as
+/// (rule kind, rule name). Empty only when the board turned every one of them off.
+pub fn evaluated_rules(board: &Board) -> Vec<(RuleKind, String)> {
+    effective_rules(board).iter().filter(|r| r.enabled() && r.get("DRCCHECK") != Some("FALSE") && checks(&r.kind())).map(|r| (r.kind(), r.name().to_string())).collect()
+}
+
+/// The violation kind a rule of `kind` reports, when it has one.
+pub fn violation_kind(kind: &RuleKind) -> Option<Kind> {
+    use RuleKind as K;
+    Some(match kind {
+        K::Clearance => Kind::Clearance,
+        K::ShortCircuit => Kind::Short,
+        K::Width => Kind::Width,
+        K::HoleSize => Kind::Hole,
+        K::MinimumAnnularRing => Kind::AnnularRing,
+        K::RoutingVias => Kind::ViaSize,
+        K::BoardOutlineClearance => Kind::EdgeClearance,
+        K::UnRoutedNet => Kind::Unrouted,
+        K::ComponentClearance => Kind::ComponentClearance,
+        K::SilkToSolderMaskClearance => Kind::SilkToSolderMask,
+        K::SilkToSilkClearance => Kind::SilkToSilk,
+        K::MinimumSolderMaskSliver => Kind::MaskSliver,
+        K::HoleToHoleClearance => Kind::HoleToHole,
+        K::NetAntennae => Kind::NetAntenna,
+        K::Height => Kind::Height,
+        K::ModifiedPolygon => Kind::UnpouredPolygon,
+        K::UnConnectedPin => Kind::UnconnectedPin,
+        K::RoutingLayers => Kind::RoutingLayer,
+        K::DiffPairsRouting => Kind::DiffPair,
+        K::MatchedLengths => Kind::MatchedLength,
+        _ => return None,
+    })
+}
+
 /// `0.3mm`: millimetres, at most three decimals.
 fn mm_str(c: Coord) -> String {
     let s = format!("{:.3}", to_mm(c));

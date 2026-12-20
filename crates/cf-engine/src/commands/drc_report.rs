@@ -133,18 +133,44 @@ pub fn summary(rows: &[Row]) -> Vec<(String, usize)> {
     rules
 }
 
+/// The rules a `pcb.drc` result says it checked, as report rule names; None for a result that
+/// does not say.
+pub fn evaluated(drc: &Value) -> Option<Vec<String>> {
+    let mut out: Vec<String> = vec![];
+    for r in drc.get("rules")?.as_array()? {
+        let c = rule_class(r["kind"].as_str().unwrap_or("?"));
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
+/// [`summary`] with every rule that was checked listed, the clean ones with 0.
+pub fn full_summary(rows: &[Row], evaluated: &[String]) -> Vec<(String, usize)> {
+    let mut rules: Vec<(String, usize)> = evaluated.iter().map(|r| (r.clone(), 0)).collect();
+    for (rule, n) in summary(rows) {
+        match rules.iter_mut().find(|q| q.0 == rule) {
+            Some(q) => q.1 = n,
+            None => rules.push((rule, n)),
+        }
+    }
+    rules
+}
+
 /// The report for a `pcb.drc` result: (html, rules as (class, count) in first-seen order).
 pub fn html(title: &str, board: &str, date: &str, drc: &Value) -> (String, Vec<(String, usize)>) {
     let list = rows(drc);
-    let rules = summary(&list);
+    let checked = evaluated(drc);
+    let rules = full_summary(&list, checked.as_deref().unwrap_or(&[]));
     let total = list.len();
     let mut h = String::new();
     h.push_str("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>Design Rule Verification Report</title>\n<style>\nbody{font-family:Segoe UI,Helvetica,Arial,sans-serif;margin:24px;color:#222}\nh1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:22px 0 6px}\ntable{border-collapse:collapse;min-width:520px}th,td{border:1px solid #bbb;padding:4px 10px;text-align:left;font-size:13px}\nth{background:#e8edf3}td.n{text-align:right}tr.bad td{background:#fdecea}tr.ok td{background:#eaf6ea}tr.warn td{background:#fff6dd}\n.meta{color:#555;font-size:13px}.pass{font-weight:600;color:#1a7f37}.fail{font-weight:600;color:#b42318}\n</style></head><body>\n");
     h.push_str("<h1>Design Rule Verification Report</h1>\n");
     h.push_str(&format!("<p class=\"meta\">Date: {}<br>Project: {}<br>Board: {}</p>\n", esc(date), esc(title), esc(board)));
-    h.push_str(&if total == 0 { "<p class=\"pass\">DRC passed: 0 violations</p>\n".to_string() } else { format!("<p class=\"fail\">DRC finished: {total} violation(s) in {} rule(s)</p>\n", rules.len()) });
+    h.push_str(&if total == 0 && checked.as_ref().is_some_and(|c| c.is_empty()) { "<p class=\"fail\">No rules were checked: every design rule is turned off, so nothing was verified</p>\n".to_string() } else if total == 0 { format!("<p class=\"pass\">DRC passed: {} rule(s) checked, 0 violations</p>\n", rules.len()) } else { format!("<p class=\"fail\">DRC finished: {total} violation(s) in {} rule(s)</p>\n", rules.len()) });
     h.push_str("<h2>Summary</h2>\n<table>\n<tr><th>Rule</th><th>Violations</th></tr>\n");
-    for (c, n) in &rules { h.push_str(&format!("<tr class=\"bad\"><td>{}</td><td class=\"n\">{n}</td></tr>\n", esc(c))); }
+    for (c, n) in &rules { h.push_str(&format!("<tr class=\"{}\"><td>{}</td><td class=\"n\">{n}</td></tr>\n", if *n == 0 { "ok" } else { "bad" }, esc(c))); }
     h.push_str(&format!("<tr class=\"{}\"><td><b>Total</b></td><td class=\"n\"><b>{total}</b></td></tr>\n</table>\n", if total == 0 { "ok" } else { "bad" }));
     if total > 0 {
         h.push_str("<h2>Violations</h2>\n<table>\n<tr><th>No.</th><th>Rule</th><th>Severity</th><th>Message</th><th>Objects</th><th>Location (mm)</th></tr>\n");

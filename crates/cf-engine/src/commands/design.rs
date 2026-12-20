@@ -390,7 +390,10 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         if !s.project.boards[a.board].rules.iter().any(|r| r.kind() == cf_model::pcb::RuleKind::ModifiedPolygon) {
             violations.extend(super::pour::stale_violations(s, a.board, &stale));
         }
-        Ok(json!({"count": violations.len(), "errors": errors, "violations": violations, "stale_pours": stale}))
+        // The rules this run checked (defaults stand in for kinds the board has no rule of), so a
+        // pass can say what it passed.
+        let rules: Vec<Value> = cf_drc::evaluated_rules(b).iter().map(|(k, name)| json!({"name": name, "kind": cf_drc::violation_kind(k).map_or_else(|| json!(k.name()), |v| json!(v))})).collect();
+        Ok(json!({"count": violations.len(), "errors": errors, "violations": violations, "stale_pours": stale, "rules": rules}))
     });
 
 cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .ccoutjob or Altium .OutJob file; default: Gerbers, drill, job file, readme and fab drawing PDF zipped; BOM, pick-and-place and assembly drawing PDF; schematic PDF) for a board into `dir` (default: the project's Project Outputs folder, as Altium does). `only` runs one container or output by name. A relative path is taken from the project's folder.", edits: false,

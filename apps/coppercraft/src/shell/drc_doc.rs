@@ -4,7 +4,7 @@
 //! here from the same rows the HTML report (`pcb.drc.report`) is written from.
 
 use super::{DocKind, Shell, panels::PART_DOC};
-use cf_engine::commands::drc_report::{Obj, Row, erc_rows, rows, summary};
+use cf_engine::commands::drc_report::{Obj, Row, erc_rows, evaluated, full_summary, rows};
 use cf_engine::Sel;
 use cf_model::geom::Point;
 use egui::{Color32, RichText, Sense, Ui, vec2};
@@ -24,6 +24,8 @@ pub(super) struct Report {
     pub rows: Vec<Row>,
     /// An Electrical Rules Check report of the project, not a board's DRC one.
     pub erc: bool,
+    /// The rules the run checked (empty for ERC, and when a run checked none).
+    pub evaluated: Vec<String>,
 }
 
 static OPEN: Mutex<Vec<Report>> = Mutex::new(vec![]);
@@ -81,6 +83,7 @@ impl Shell {
             date: cf_outjob::today(),
             rows: rows(drc),
             erc: false,
+            evaluated: evaluated(drc).unwrap_or_default(),
         };
         let i = open(|o| match o.iter().position(|r| r.board == board && !r.erc) {
             Some(i) => {
@@ -97,7 +100,7 @@ impl Shell {
 
     /// Tools > ERC: show the result `erc` (a `sch.erc` result) of the project in its tab.
     pub(super) fn er_open(&mut self, erc: &Value) {
-        let report = Report { board: 0, board_name: self.session.project.name.clone(), date: cf_outjob::today(), rows: erc_rows(erc), erc: true };
+        let report = Report { board: 0, board_name: self.session.project.name.clone(), date: cf_outjob::today(), rows: erc_rows(erc), erc: true, evaluated: vec![] };
         let i = open(|o| match o.iter().position(|r| r.erc) {
             Some(i) => {
                 o[i] = report;
@@ -189,7 +192,7 @@ impl Shell {
         let warn = Color32::from_rgb(0xB5, 0x7F, 0x00);
         let pass = Color32::from_rgb(0x2E, 0x9E, 0x4F);
         let total = report.rows.len();
-        let rules = summary(&report.rows);
+        let rules = full_summary(&report.rows, &report.evaluated);
         let mut jump = None;
         egui::ScrollArea::vertical().id_salt("drc-report").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(t.space_8, t.space_6);
@@ -198,8 +201,10 @@ impl Shell {
                 ui.set_width(w - 2.0 * t.space_16 - 2.0);
                 ui.label(RichText::new(if report.erc { "Electrical Rules Check Report" } else { "Design Rule Verification Report" }).size(t.font_heading).strong().color(t.text));
                 ui.label(RichText::new(format!("{}  ·  {}  ·  {} rule{}", report.board_name, report.date, rules.len(), if rules.len() == 1 { "" } else { "s" })).size(t.font_small).color(t.text_dim));
-                if total == 0 {
-                    ui.label(RichText::new(if report.erc { "ERC passed: 0 violations" } else { "DRC passed: 0 violations" }).strong().color(pass));
+                if total == 0 && !report.erc && rules.is_empty() {
+                    ui.label(RichText::new("No rules were checked: every design rule is turned off, so nothing was verified").strong().color(t.error));
+                } else if total == 0 {
+                    ui.label(RichText::new(if report.erc { "ERC passed: 0 violations".to_string() } else { format!("DRC passed: {} rule(s) checked, 0 violations", rules.len()) }).strong().color(pass));
                 } else {
                     ui.label(RichText::new(format!("{} finished: {total} violation(s) in {} rule(s)", if report.erc { "ERC" } else { "DRC" }, rules.len())).strong().color(t.error));
                 }
@@ -214,7 +219,7 @@ impl Shell {
                 for (rule, n) in &rules {
                     ui.label(RichText::new(rule).color(t.text));
                     ui.label(RichText::new("Whole board").color(t.text_dim));
-                    ui.label(RichText::new(n.to_string()).color(t.error));
+                    ui.label(RichText::new(n.to_string()).color(if *n == 0 { pass } else { t.error }));
                     ui.end_row();
                 }
                 ui.label(RichText::new("Total").strong().color(t.text));
@@ -222,7 +227,7 @@ impl Shell {
                 ui.label(RichText::new(total.to_string()).strong().color(if total == 0 { pass } else { t.error }));
                 ui.end_row();
             });
-            for (rule, n) in &rules {
+            for (rule, n) in rules.iter().filter(|r| r.1 > 0) {
                 ui.add_space(t.space_8);
                 egui::CollapsingHeader::new(RichText::new(format!("{rule}  ({n})")).strong().color(t.text)).id_salt(("drc-rule", report.board, rule)).default_open(true).show(ui, |ui| {
                     for (i, row) in report.rows.iter().enumerate().filter(|(_, r)| &r.rule == rule) {
@@ -269,7 +274,8 @@ mod tests {
         assert!(s.dr_is(tab) && s.docs[tab].name.starts_with("DRC Report"));
         let r = &reports()[0];
         assert_eq!(r.rows.len(), n, "the tab lists what pcb.drc found");
-        assert_eq!(summary(&r.rows).iter().map(|x| x.1).sum::<usize>(), n);
+        assert_eq!(full_summary(&r.rows, &r.evaluated).iter().map(|x| x.1).sum::<usize>(), n);
+        assert!(r.evaluated.len() >= 3, "the report lists every rule checked, clean ones too: {:?}", r.evaluated);
         // Running it again refreshes the one tab.
         s.dispatch("pcb.drc.run");
         assert_eq!(s.docs.iter().filter(|d| d.index >= DRC_DOC && d.index < DRC_DOC + 10).count(), 1);
