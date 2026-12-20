@@ -488,6 +488,10 @@ keys = "Z,B"
 command = "view.fit_board"
 
 [[bind]]
+[[bind]]
+keys = "Enter"
+command = "place.enter"
+
 keys = "Z,A"
 command = "view.zoom_fit"
 

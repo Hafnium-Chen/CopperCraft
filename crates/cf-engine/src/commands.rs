@@ -117,6 +117,7 @@ pub(crate) use frames::stamp as frame_stamp;
 mod stackup;
 mod stitch;
 mod stack_layer;
+pub(crate) use pour::follow as follow_pours;
 mod board_edit;
 mod vcs;
 

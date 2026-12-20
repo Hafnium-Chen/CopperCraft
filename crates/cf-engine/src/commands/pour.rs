@@ -1,5 +1,6 @@
-//! Polygon pours: add, edit, repour and remove. Pours are repoured only when asked (as in
-//! Altium); `pcb.drc` lists pours whose fill no longer matches the copper around them.
+//! Polygon pours: add, edit, repour and remove. Scripts repour only when they ask; the app sets
+//! `Session::follow_pours` so pours near an edit refill at once. `pcb.drc` lists pours whose fill
+//! no longer matches the copper around them.
 
 use super::{Len, P, board_mut, net_of};
 use crate::{Command, Error, Result, Session, params};
@@ -190,7 +191,6 @@ cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`: its `na
             p.remove_islands = r;
         }
         p.settings = settings;
-        item.origin = None;
         fill(b, Id(a.id))
     });
 
@@ -209,6 +209,80 @@ cmd!(PCB_POUR_REMOVE, "pcb.pour.remove", "Remove Pour", "Delete pour `id` and it
 /// Ids of pours whose fill is out of date, for pcb.drc.
 pub(crate) fn stale(s: &Session, board: usize) -> Vec<u64> {
     s.project.boards.get(board).map(|b| cf_pour::stale(b).into_iter().map(|i| i.0).collect()).unwrap_or_default()
+}
+
+/// Altium's "repour all dependent polygons after editing": after a command moves, adds or
+/// removes parts or copper, repour the poured pours whose outline comes near what changed.
+/// Pours never poured (no fill) stay as they are. `Session::follow_pours` turns it on.
+pub(crate) fn follow(before: &cf_model::Project, project: &mut cf_model::Project) -> Result<()> {
+    use cf_model::geom::Rect;
+    use std::collections::HashMap;
+    for (bi, b) in project.boards.iter_mut().enumerate() {
+        let Some(old) = before.boards.get(bi) else { continue };
+        if !b.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Pour(p) if !p.fill.is_empty())) {
+            continue;
+        }
+        let mut area = Rect::EMPTY;
+        fn comps(b: &pcb::Board) -> HashMap<Id, &pcb::Component> {
+            b.components.iter().map(|c| (c.id, c)).collect()
+        }
+        let (was, now) = (comps(old), comps(b));
+        for (id, c) in &now {
+            if was.get(id) != Some(c) {
+                area = area.union(super::align::body_box(c));
+                if let Some(w) = was.get(id) {
+                    area = area.union(super::align::body_box(w));
+                }
+            }
+        }
+        for (id, w) in &was {
+            if !now.contains_key(id) {
+                area = area.union(super::align::body_box(w));
+            }
+        }
+        fn copper(b: &pcb::Board) -> HashMap<Id, &pcb::Item> {
+            b.items.iter().filter(|i| !matches!(i.kind, pcb::Kind::Pour(_) | pcb::Kind::Text(_))).map(|i| (i.id, i)).collect()
+        }
+        let (was, now) = (copper(old), copper(b));
+        let ext = |i: &pcb::Item| -> Rect {
+            let pts = |v: &[cf_model::geom::Point]| v.iter().copied().collect::<Rect>();
+            match &i.kind {
+                pcb::Kind::Track { a, b, width, .. } => pts(&[*a, *b]).inflate(width / 2),
+                pcb::Kind::Arc { arc, width, .. } => arc.bbox().inflate(width / 2),
+                pcb::Kind::Via(v) => Rect::new(v.at, v.at).inflate(v.diameter / 2),
+                pcb::Kind::Pad(p) => Rect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2),
+                pcb::Kind::Fill { a, b, .. } => pts(&[*a, *b]),
+                pcb::Kind::Region { polygon, .. } => polygon.bbox(),
+                pcb::Kind::Pour(_) | pcb::Kind::Text(_) => Rect::EMPTY,
+            }
+        };
+        for (id, i) in &now {
+            if was.get(id) != Some(i) {
+                area = area.union(ext(i));
+                if let Some(w) = was.get(id) {
+                    area = area.union(ext(w));
+                }
+            }
+        }
+        for (id, w) in &was {
+            if !now.contains_key(id) {
+                area = area.union(ext(w));
+            }
+        }
+        if area == Rect::EMPTY {
+            continue;
+        }
+        // Clearances reach past the copper itself.
+        let area = area.inflate(cf_model::geom::mm(2.0));
+        let set = cf_pour::Settings::from_board(b);
+        for id in cf_pour::pour_ids(b) {
+            let near = b.items.iter().any(|i| i.id == id && matches!(&i.kind, pcb::Kind::Pour(p) if !p.fill.is_empty() && p.outline.iter().copied().collect::<Rect>().intersects(&area)));
+            if near {
+                cf_pour::repour(b, id, &set).map_err(|e| Error::Refused(format!("could not repour pour {} after the change: {e}", id.0)))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -261,6 +335,26 @@ mod tests {
     }
 
     #[test]
+    fn with_follow_pours_a_moved_part_takes_the_pour_with_it() {
+        for follow in [false, true] {
+            let mut s = led();
+            s.follow_pours = follow;
+            let id = s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": "top", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]})).unwrap()["id"].as_u64().unwrap();
+            let r1 = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap().id.0;
+            s.run("pcb.component.place", json!({"board": 0, "designator": "R1", "at": ["13mm", "6mm"]})).unwrap();
+            let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
+            assert_eq!(drc["stale_pours"], if follow { json!([]) } else { json!([id]) }, "follow {follow}: {drc}");
+            // One undo puts the part and the fill back together.
+            if follow {
+                s.run("edit.move", json!({"items": [{"in": "board", "board": 0, "id": r1}], "dx": "1mm", "dy": 0})).unwrap();
+                assert_eq!(s.run("pcb.drc", json!({"board": 0})).unwrap()["stale_pours"], json!([]));
+                s.undo();
+                assert_eq!(s.run("pcb.drc", json!({"board": 0})).unwrap()["stale_pours"], json!([]));
+            }
+        }
+    }
+
+    #[test]
     fn a_via_dropped_on_a_pour_stitches_it() {
         let mut s = led();
         s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]})).unwrap();
@@ -272,5 +366,57 @@ mod tests {
         // Off the copper it has no net, and the pour clears around it.
         let r = s.run("pcb.place.via", json!({"board": 0, "at": ["40mm", "2mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
         assert_eq!(r["net"], json!(null), "{r}");
+    }
+
+    #[test]
+    fn a_gnd_pad_in_a_gnd_pour_gets_spokes_in_the_fill_and_the_gerber() {
+        use cf_model::geom::{Coord, Point, pt};
+        let mut s = led();
+        s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": "top", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]})).unwrap();
+        let b = &s.project.boards[0];
+        let gnd = b.net("GND").unwrap();
+        let (fill, gap, spoke) = b.items.iter().find_map(|i| match &i.kind {
+            cf_model::pcb::Kind::Pour(p) => match cf_pour::Settings::from_board(b).with_pour(&p.settings).pads {
+                cf_pour::Connect::Relief { air_gap, conductor_width, .. } => Some((p.fill.clone(), air_gap, conductor_width)),
+                other => panic!("a new pour connects pads by relief, not {other:?}"),
+            },
+            _ => None,
+        }).unwrap();
+        let in_fill = |q: Point| fill.iter().any(|g| g.contains(q));
+        let files = cf_gerber::render(b, &cf_gerber::Options::default());
+        let (name, text) = files.iter().find(|(n, _)| n.ends_with("F_Cu.gbr")).unwrap();
+        let cu = cf_gerber::read::read_text(name, text);
+        let mut pads = 0;
+        for c in &b.components {
+            let xf = c.placement.xf();
+            for it in &c.footprint.items {
+                let cf_model::pcb::Kind::Pad(p) = &it.kind else { continue };
+                if p.net.or(it.net) != Some(gnd) || !matches!(p.layer, cf_model::pcb::Layer::Copper(0) | cf_model::pcb::Layer::MultiLayer) {
+                    continue;
+                }
+                pads += 1;
+                // A point in the pad's own frame, on the board.
+                let at = |x: f64, y: f64| xf.apply(p.at + pt(x as Coord, y as Coord).rotated(p.angle));
+                let (hx, hy, g) = (p.size.x as f64 / 2.0, p.size.y as f64 / 2.0, gap as f64);
+                let axes = [at(hx + g / 2.0, 0.0), at(-hx - g / 2.0, 0.0), at(0.0, hy + g / 2.0), at(0.0, -hy - g / 2.0)];
+                let spokes = axes.iter().filter(|q| in_fill(**q)).count();
+                assert!(spokes >= 2, "{}.{} has {spokes} spokes in the fill", c.designator, p.name);
+                for q in axes {
+                    assert_eq!(cu.dark_at(q), in_fill(q), "{}.{} spoke at {q:?}: Gerber and fill disagree", c.designator, p.name);
+                }
+                // Beside the pad, off the spokes, the air gap is empty in both.
+                let side = if p.shape == cf_model::pcb::PadShape::Round {
+                    let d = (hx + g / 2.0) * std::f64::consts::FRAC_1_SQRT_2;
+                    at(d, d)
+                } else {
+                    let off = hy.min(hx) * 0.6;
+                    assert!(off > spoke as f64 / 2.0 + 20_000.0, "{}.{} is too small to probe beside its spoke", c.designator, p.name);
+                    at(hx + g / 2.0, off)
+                };
+                assert!(!in_fill(side) && !cu.dark_at(side), "{}.{} air gap at {side:?}", c.designator, p.name);
+                assert!(cu.dark_at(at(0.0, 0.0)), "{}.{} itself", c.designator, p.name);
+            }
+        }
+        assert!(pads >= 1, "the LED board has a GND pad on top");
     }
 }

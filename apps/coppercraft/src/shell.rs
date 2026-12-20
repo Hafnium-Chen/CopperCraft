@@ -241,7 +241,7 @@ impl Shell {
         let mut keys = keys::Keys::new(presets::load(prefs::get().keymap));
         keys::bind_menus(&mut ui, &mut keys);
         let mut shell = Self {
-            session: Session::default(),
+            session: { let mut s = Session::default(); s.follow_pours = true; s },
             docs: vec![],
             active: 0,
             messages: vec!["CopperCraft started".into()],
@@ -317,6 +317,7 @@ impl Shell {
 
     /// Open a .ccprj (or a lone .ccsch or .ccpcb), or run a .json command script into a new project.
     fn open(&mut self, path: &std::path::Path) {
+        self.session.follow_pours = true;
         if gerber_doc::is_fab(path) {
             return self.gv_open(path.to_path_buf());
         }
@@ -356,6 +357,7 @@ impl Shell {
                 self.offer_recovery(Some(path));
                 // A folder opens its .ccprj; Recent lists the file.
                 self.home_opened(&cf_model::file::locate(path).unwrap_or_else(|_| path.to_path_buf()));
+                self.session.follow_pours = true;
             }
             Err(e) => {
                 self.messages.push(format!("could not open {}: {e}", path.display()));

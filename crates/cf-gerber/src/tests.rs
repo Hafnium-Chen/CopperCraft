@@ -1,5 +1,5 @@
 use super::*;
-use cf_geom::{Arc, Placement, Point, Polygon, mm, pt};
+use cf_geom::{Arc, Coord, Placement, Point, Polygon, mm, pt};
 use cf_model::Id;
 use cf_model::pcb::*;
 use std::collections::HashMap;
@@ -206,11 +206,11 @@ fn top_copper_geometry() {
             assert_eq!(p.defs[ap], "R,0.950000X0.800000");
         }
     }
-    // Through-hole pad on the top layer, and a region with a clear-polarity hole after its outline.
+    // Through-hole pad on the top layer, and a region whose hole joins its outline by a cut-in:
+    // one dark contour (3 + 3 hole points, the bridge's two ends and the way back, then closed).
     assert!(p.ev.iter().any(|e| matches!(e, Ev::Flash { x: 5_000_000, y: 15_000_000, .. })));
     let regions: Vec<_> = p.ev.iter().filter_map(|e| if let Ev::Region { pts, clear } = e { Some((pts.len(), *clear)) } else { None }).collect();
-    assert_eq!(regions, vec![(4, false), (4, true)]);
-    // Regions come first so the clear hole cannot erase later features.
+    assert_eq!(regions, vec![(10, false)]);
     assert!(matches!(p.ev[0], Ev::Region { clear: false, .. }));
     // Nothing from the bottom component lands on top.
     assert!(!p.ev.iter().any(|e| matches!(e, Ev::Flash { x: 19_000_000, .. })));
@@ -463,4 +463,23 @@ fn mechanical_layers_in_use_are_plotted_unless_left_out() {
     // A list plots only those layers.
     let f: HashMap<_, _> = render(&b, &Options { mechanical: Some(vec![9]), ..Options::default() }).into_iter().collect();
     assert!(!f.contains_key("demo-Mechanical_1.gbr") && f.contains_key("demo-V_Score.gbr"));
+}
+
+#[test]
+fn a_region_hole_erases_nothing_drawn_before_it() {
+    // A pour-like square with a hole, drawn after a smaller copper island inside that hole: the
+    // island must survive (clear polarity for the hole would erase it).
+    let sq = |c: Point, h: Coord| vec![pt(c.x - h, c.y - h), pt(c.x + h, c.y - h), pt(c.x + h, c.y + h), pt(c.x - h, c.y + h)];
+    let c = pt(mm(10.0), mm(10.0));
+    let mut b = Board { name: "h".into(), ..Default::default() };
+    b.items.push(item(Kind::Region { layer: Layer::Copper(0), polygon: Polygon::new(sq(c, mm(1.0))), kind: RegionKind::Copper }));
+    let holes = vec![sq(c, mm(2.0)), sq(pt(mm(4.0), mm(4.0)), mm(0.5)), sq(pt(mm(16.0), mm(10.0)), mm(0.5))];
+    b.items.push(item(Kind::Region { layer: Layer::Copper(0), polygon: Polygon { outline: sq(c, mm(8.0)), holes }, kind: RegionKind::Copper }));
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    let cu = &f["h-F_Cu.gbr"];
+    assert!(!cu.contains("%LPC*%"), "holes are cut-ins, not clear polarity");
+    let l = crate::read::read_text("h-F_Cu.gbr", cu);
+    for (p, want) in [(c, true), (pt(mm(11.5), mm(10.0)), false), (pt(mm(13.0), mm(10.0)), true), (pt(mm(4.0), mm(4.0)), false), (pt(mm(16.0), mm(10.0)), false), (pt(mm(17.0), mm(10.0)), true), (pt(mm(3.0), mm(17.0)), true), (pt(mm(19.0), mm(10.0)), false)] {
+        assert_eq!(l.dark_at(p), want, "{p:?}");
+    }
 }

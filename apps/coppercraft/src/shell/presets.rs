@@ -86,6 +86,7 @@ pub fn save_user(map: &Keymap) -> Result<(), String> {
 pub fn known_commands() -> HashSet<String> {
     let mut known: HashSet<String> = super::soon::BUILT.iter().map(|s| s.to_string()).collect();
     known.insert("place.backspace".into());
+    known.insert("place.enter".into());
     for src in [include_str!("../../ui/menus/schematic.txt"), include_str!("../../ui/menus/pcb.txt"), include_str!("../../ui/activebar/schematic.txt"), include_str!("../../ui/activebar/pcb.txt")] {
         for line in src.lines().filter(|l| !l.trim_start().starts_with('#')) {
             if let Some(id) = line.split_whitespace().last() {

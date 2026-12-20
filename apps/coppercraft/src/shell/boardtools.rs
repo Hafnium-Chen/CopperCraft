@@ -193,7 +193,7 @@ impl Shell {
         let (title, hint) = match &self.tool {
             Tool::Shape { rect: true, .. } => ("Board Shape", "Click two opposite corners"),
             Tool::Shape { .. } => ("Board Shape", "Click each corner; click the first again, or right click, to close"),
-            Tool::Pour { .. } => ("Polygon Pour", "Click each corner; click the first again, or right click, to pour"),
+            Tool::Pour { .. } => ("Polygon Pour", "Click each corner; click the first again, press Enter or right click to pour"),
             Tool::Arrange { .. } => ("Arrange Within Rectangle", "Select the parts first, then click two opposite corners of the area"),
             Tool::Text => ("String", "Click to place; Space rotates"),
             Tool::Hole => ("Hole", "Click to place a non-plated hole"),
@@ -201,6 +201,9 @@ impl Shell {
         };
         ui.strong(title);
         ui.weak(hint);
+        // A pour goes on the active layer, or the top layer when that is not copper (board_finish).
+        let coppers: Vec<(usize, &'static str)> = self.layers.iter().enumerate().filter(|(_, l)| matches!(l.id, pcb::Layer::Copper(_))).map(|(i, l)| (i, l.name)).collect();
+        let mut active = self.active_layer;
         let opts = &mut self.opts;
         egui::Grid::new("board_tool_props").num_columns(2).show(ui, |ui| {
             match &self.tool {
@@ -218,7 +221,12 @@ impl Shell {
                     });
                     ui.end_row();
                     ui.label("Layer");
-                    ui.label(format!("{layer} (the active layer)"));
+                    let shown = coppers.iter().find(|c| c.0 == active).or(coppers.first()).map_or(layer, |c| c.1);
+                    egui::ComboBox::from_id_salt("pour_layer").selected_text(shown).show_ui(ui, |ui| {
+                        for &(i, name) in &coppers {
+                            ui.selectable_value(&mut active, i, name);
+                        }
+                    });
                 }
                 Tool::Text => {
                     ui.label("Text");
@@ -238,6 +246,7 @@ impl Shell {
             }
             ui.end_row();
         });
+        self.active_layer = active;
         if matches!(self.tool, Tool::Pour { .. }) {
             self.pour_props(ui);
         }

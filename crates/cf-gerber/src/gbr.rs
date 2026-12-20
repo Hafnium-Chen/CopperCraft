@@ -1,6 +1,6 @@
 //! The RS-274X writer: apertures, flashes, draws, arcs and regions.
 
-use cf_geom::{Arc, Coord, Point, Polygon};
+use cf_geom::{Arc, Coord, Point, Polygon, pt, ring_area};
 use std::fmt::Write;
 
 /// An aperture, in nanometres.
@@ -174,9 +174,13 @@ impl Gerber {
                 if let Some(f) = func {
                     let _ = writeln!(self.body, "%TA.AperFunction,{f}*%");
                 }
+                // Holes join the outline by cut-ins, so the region is one contour that erases
+                // nothing else on the layer (clear polarity would also erase copper drawn
+                // earlier inside a hole: another pour, a region, a pad).
+                let (ring, left) = bridged(poly);
                 self.polarity(false);
-                self.contour(&poly.outline);
-                for h in poly.holes.iter().filter(|h| h.len() >= 3) {
+                self.contour(&ring);
+                for h in &left {
                     self.polarity(true);
                     self.contour(h);
                 }
@@ -250,4 +254,56 @@ impl Gerber {
         s.push_str("M02*\n");
         s
     }
+}
+
+/// `poly` as one contour: each hole is joined to the outline by a cut-in, a bridge drawn out and
+/// back along the same line (Gerber regions allow these). The outline runs counter-clockwise and
+/// the holes clockwise, so the bridged contour stays simple. Holes processed right to left, each
+/// bridged along a ray to the right from its rightmost point to the nearest edge already in the
+/// contour, which no unprocessed hole can lie across. Holes that find no edge (outside the
+/// outline: bad input) come back separately.
+pub(crate) fn bridged(poly: &Polygon) -> (Vec<Point>, Vec<Vec<Point>>) {
+    fn ring(r: &[Point], ccw: bool) -> Vec<Point> {
+        let mut r: Vec<Point> = r.to_vec();
+        r.dedup();
+        if r.len() > 1 && r.first() == r.last() {
+            r.pop();
+        }
+        if (ring_area(&r) > 0.0) != ccw {
+            r.reverse();
+        }
+        r
+    }
+    let mut out = ring(&poly.outline, true);
+    let mut holes: Vec<Vec<Point>> = poly.holes.iter().map(|h| ring(h, false)).filter(|h| h.len() >= 3).collect();
+    let right = |h: &Vec<Point>| (0..h.len()).max_by_key(|&i| (h[i].x, h[i].y)).unwrap_or(0);
+    holes.sort_by_key(|h| std::cmp::Reverse(h[right(h)].x));
+    let mut left = vec![];
+    for h in holes {
+        let m = right(&h);
+        let mp = h[m];
+        // The nearest crossing of the ray y = mp.y, x >= mp.x, over edges a -> b.
+        let mut best: Option<(f64, usize)> = None;
+        for i in 0..out.len() {
+            let (a, b) = (out[i], out[(i + 1) % out.len()]);
+            if (a.y <= mp.y) == (b.y <= mp.y) {
+                continue;
+            }
+            let x = a.x as f64 + (mp.y - a.y) as f64 * (b.x - a.x) as f64 / (b.y - a.y) as f64;
+            if x >= mp.x as f64 && best.is_none_or(|(bx, _)| x < bx) {
+                best = Some((x, i));
+            }
+        }
+        let Some((x, i)) = best else {
+            left.push(h);
+            continue;
+        };
+        let at = pt((x.round() as Coord).max(mp.x), mp.y);
+        let mut join = vec![at];
+        join.extend(h[m..].iter().chain(&h[..m]).copied());
+        join.push(mp);
+        join.push(at);
+        out.splice(i + 1..i + 1, join);
+    }
+    (out, left)
 }

@@ -58,6 +58,25 @@ pub struct Layer {
 }
 
 impl Layer {
+    /// Whether the fab would see copper (or ink) at `p`: the last object covering it decides,
+    /// dark or clear.
+    pub fn dark_at(&self, p: Point) -> bool {
+        let seg = |a: Point, b: Point| cf_geom::distance_to_segment(p, a, b);
+        let mut on = false;
+        for o in &self.objs {
+            let hit = match &o.geom {
+                Geom::Disc { at, d } => seg(*at, *at) <= *d as f64 / 2.0,
+                Geom::Stroke { width, pts } if pts.len() == 1 => seg(pts[0], pts[0]) <= *width as f64 / 2.0,
+                Geom::Stroke { width, pts } => pts.windows(2).any(|w| seg(w[0], w[1]) <= *width as f64 / 2.0),
+                Geom::Poly(ring) => cf_geom::ring_contains(ring, p),
+            };
+            if hit {
+                on = !o.clear;
+            }
+        }
+        on
+    }
+
     pub fn extent(&self) -> Rect {
         let mut r = Rect::EMPTY;
         for o in &self.objs {
@@ -870,10 +889,10 @@ mod tests {
         });
         let arc = arc.expect("the arc");
         assert_eq!((arc[0], *arc.last().unwrap()), (pt(mm(23.0), mm(10.0)), pt(mm(20.0), mm(13.0))));
-        // The via is a 0.8 mm disc; the region and its hole come back dark then clear.
+        // The via is a 0.8 mm disc; the region comes back dark with its hole empty.
         assert!(f.iter().any(|o| o.geom == Geom::Disc { at: pt(mm(25.0), mm(15.0)), d: mm(0.8) }));
-        assert!(f.iter().any(|o| !o.clear && matches!(&o.geom, Geom::Poly(p) if p.contains(&pt(mm(4.0), mm(1.0))))));
-        assert!(f.iter().any(|o| o.clear && matches!(&o.geom, Geom::Poly(p) if p.contains(&pt(mm(2.0), mm(1.5))))));
+        let l = layer(&v, "F_Cu.gbr");
+        assert!(l.dark_at(pt(mm(3.0), mm(1.2))) && !l.dark_at(pt(mm(1.6), mm(1.6))));
         let pth = &layer(&v, "-PTH.drl").objs;
         assert!(pth.contains(&Obj { geom: Geom::Disc { at: pt(mm(25.0), mm(15.0)), d: mm(0.4) }, clear: false }), "{pth:?}");
         assert!(pth.contains(&Obj { geom: Geom::Disc { at: pt(mm(5.0), mm(15.0)), d: mm(0.9) }, clear: false }), "{pth:?}");

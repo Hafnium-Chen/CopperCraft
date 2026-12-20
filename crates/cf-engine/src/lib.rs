@@ -76,6 +76,9 @@ pub struct Session {
     /// The Altium file the open project was imported from (`project.import_altium`), the default
     /// source for `export.altium`.
     pub altium_source: Option<std::path::PathBuf>,
+    /// Repour the poured pours near anything a command moves, adds or removes (Altium's "repour
+    /// all dependent polygons after editing"). The app turns it on; scripts repour when they ask.
+    pub follow_pours: bool,
 }
 
 /// Where pinned libraries are checked out, shared by every project: `COPPERCRAFT_LIBRARIES`, else
@@ -96,7 +99,7 @@ impl Default for Session {
 
 impl Session {
     pub fn new(project: Project) -> Session {
-        let mut s = Session { project, path: None, selection: vec![], undo: vec![], redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: cf_parts::Library::default(), project_parts: vec![], editing: vec![], part_files: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None };
+        let mut s = Session { project, path: None, selection: vec![], undo: vec![], redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: cf_parts::Library::default(), project_parts: vec![], editing: vec![], part_files: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, follow_pours: false };
         s.refresh_stamp();
         s
     }
@@ -236,7 +239,8 @@ impl Session {
             return (cmd.run)(self, params);
         }
         let (before, parts) = (self.project.clone(), self.editing.clone());
-        match (cmd.run)(self, params) {
+        let ran = (cmd.run)(self, params).and_then(|v| if self.follow_pours && !id.starts_with("pcb.pour.") { commands::follow_pours(&before, &mut self.project).map(|()| v) } else { Ok(v) });
+        match ran {
             Ok(v) => {
                 if self.project != before || self.editing != parts {
                     self.undo.push((cmd.title.to_string(), before, parts));

@@ -222,6 +222,8 @@ impl Shell {
                     self.keys.pending = None;
                     if c == "place.backspace" {
                         self.place_backspace();
+                    } else if c == "place.enter" {
+                        self.place_enter();
                     } else {
                         self.dispatch(&c);
                     }
@@ -354,6 +356,19 @@ impl Shell {
             Some(clip) if clip["kind"] == want => self.tool = super::tools::Tool::Paste { clip },
             Some(_) => self.messages.push(format!("Paste: the clipboard holds objects from the other editor, not a {want}")),
             None => self.messages.push("Paste: nothing copied yet (select objects and press Ctrl+C)".into()),
+        }
+    }
+
+    /// Enter: finish the wire, route, pour, board shape or lasso being drawn, as a right click does.
+    /// With nothing in progress it does nothing.
+    fn place_enter(&mut self) {
+        use super::tools::Tool;
+        let drawing = match &self.tool {
+            Tool::Wire { points } | Tool::Route { points, .. } | Tool::Pour { points } | Tool::Lasso { points } | Tool::Shape { points, rect: false } => !points.is_empty(),
+            _ => false,
+        };
+        if drawing {
+            self.cancel();
         }
     }
 
