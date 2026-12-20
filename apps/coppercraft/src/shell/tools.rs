@@ -236,11 +236,7 @@ impl Shell {
     }
 
     pub(super) fn show_panel(&mut self, panel: &str) {
-        if !self.open_panels.iter().any(|p| p == panel) {
-            self.open_panels.push(panel.into());
-        }
-        let dock = self.panel_dock(panel);
-        self.dock_tab[dock] = Some(panel.into());
+        self.dock_show(panel);
     }
 
     /// Esc: finish the wire or track in progress, else leave the tool, else clear the selection.

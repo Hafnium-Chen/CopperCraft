@@ -422,8 +422,18 @@ pub struct LayerLook {
     pub visible: bool,
 }
 
-/// Altium's default layer colours. Copper `n` between top and bottom is Mid-Layer `n`.
+/// The colour layer `l` is drawn in: the user's (Preferences > Layer Colors), else the default.
 pub fn layer_color(l: pcb::Layer, copper: usize) -> Color32 {
+    if crate::shell::prefs::layer_colors_changed()
+        && let Some(c) = crate::shell::prefs::layer_color(&layer_name(l, copper))
+    {
+        return rgb(c);
+    }
+    default_layer_color(l, copper)
+}
+
+/// Altium's default layer colours. Copper `n` between top and bottom is Mid-Layer `n`.
+pub fn default_layer_color(l: pcb::Layer, copper: usize) -> Color32 {
     use pcb::Layer::*;
     const MID: [u32; 8] = [0xBC8E00, 0x70DBFA, 0x00CC66, 0x9966FF, 0x00FFFF, 0x800080, 0xFF00FF, 0x808000];
     const PLANE: [u32; 4] = [0x008000, 0x800000, 0x808000, 0x008080];

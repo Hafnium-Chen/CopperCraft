@@ -541,7 +541,7 @@
 - Convert Cross-Junctions
 # Defaults
 - Primitives Defaults
-- Template
++ Template
 
 [prefs.pcb]
 # General
@@ -565,6 +565,6 @@
 # Reports
 - Report Options
 # Layer Colours
-- Layer Colours Table
++ Layer Colours Table
 # Grids
 + Snap Grid
