@@ -20,7 +20,7 @@ const SKIP: &[&str] = &[
     "help.getting_started", "view.workspace_panels.reset_panel_layout",
     "app.fabrication_outputs.nc_drill_files", "app.fabrication_outputs.test_point_report", "app.fabrication_outputs.ipc_2581_files",
     "app.assembly_outputs.generate_pick_and_place_files", "app.assembly_outputs.assembly_drawings",
-    "app.export.nc_drill_files", "app.export.netlist", "app.export.ipc_2581_files",
+    "app.export.nc_drill_files", "app.export.netlist", "app.export.ipc_2581_files", "app.export.step_3d",
 ];
 
 fn shell(kind: DocKind) -> Shell {

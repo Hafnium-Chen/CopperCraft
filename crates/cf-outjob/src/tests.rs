@@ -121,8 +121,8 @@ fn only_filters_and_placeholders_fail() {
     let rep = run(&job, &p, 0, &root, Some("Assembly")).unwrap();
     assert_eq!(rep.outputs.len(), 3);
     assert!(!root.join("Fab").exists());
-    job.containers[1].outputs.push(Output::new("3D", Kind::Step));
-    assert!(matches!(run(&job, &p, 0, &root, Some("Assembly")), Err(Error::Soon(k)) if k == "step"));
+    job.containers[1].outputs.push(Output::new("ODB", Kind::OdbPlusPlus));
+    assert!(matches!(run(&job, &p, 0, &root, Some("Assembly")), Err(Error::Soon(k)) if k == "odb_plus_plus"));
     assert!(matches!(run(&job, &p, 3, &root, None), Err(Error::NoBoard(3))));
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -338,6 +338,7 @@ pub const BUILT: &[&str] = &[
     "edit.origin.reset",
     "edit.jump.jump_to_component",
     "pcb.route.unroute.all",
+    "app.export.step_3d",
     "pcb.route.unroute.net",
     "pcb.route.unroute.connection",
     "pcb.route.unroute.component",

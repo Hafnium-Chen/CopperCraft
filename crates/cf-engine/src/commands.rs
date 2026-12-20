@@ -118,6 +118,7 @@ mod rules;
 mod harness;
 mod sheets;
 mod select;
+mod step;
 mod frames;
 pub(crate) use frames::stamp as frame_stamp;
 pub(crate) use pour::follow as follow_pours;
@@ -205,6 +206,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(board_edit::all());
     v
 }
+    v.extend(step::all());
 
 // ---- project
 

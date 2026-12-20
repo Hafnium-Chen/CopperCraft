@@ -11,6 +11,7 @@ impl Shell {
             "app.fabrication_outputs.nc_drill_files" | "app.export.nc_drill_files" => ("export.nc_drill", "dir"),
             "app.fabrication_outputs.test_point_report" => ("reports.test_point_report", "dir"),
             "app.fabrication_outputs.ipc_2581_files" | "app.export.ipc_2581_files" => ("export.ipc2581", "path"),
+            "app.export.step_3d" => ("export.step", "path"),
             "app.assembly_outputs.generate_pick_and_place_files" => ("export.pick_and_place", "dir"),
             "app.assembly_outputs.assembly_drawings" => ("export.pdf.assembly", "path"),
             "app.export.netlist" => ("export.netlist", "dir"),

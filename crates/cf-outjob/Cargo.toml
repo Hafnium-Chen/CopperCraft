@@ -11,6 +11,9 @@ cf-model = { path = "../cf-model" }
 cf-gerber = { path = "../cf-gerber" }
 cf-connect = { path = "../cf-connect" }
 cf-render = { path = "../cf-render" }
+cf-3d = { path = "../cf-3d" }
+# The mesh type cf-3d hands back, at the same pinned rev as cf-3d.
+cad-mesh = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

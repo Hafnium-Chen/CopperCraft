@@ -828,6 +828,8 @@ dependencies = [
 name = "cf-outjob"
 version = "0.1.0"
 dependencies = [
+ "cad-mesh",
+ "cf-3d",
  "cf-connect",
  "cf-engine",
  "cf-geom",

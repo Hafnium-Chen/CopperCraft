@@ -326,6 +326,11 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     place `TP-1.5` parts on those nets when the assembler tests boards.
     Panels (many boards on one sheet for the fab and the assembler), as in Altium: the panel is its own board document
     (`<name>.ccpcb`, listed in the project) holding Embedded Board Arrays of a board, drawn live from it, so edit the
+    STEP: `export.step {"board": 0}` writes the assembled board as one STEP file (AP214, mm, Z up, bottom face at z = 0): the
+    laminate with its holes and slots plus a coloured solid per fitted component, named by designator, for
+    checking fit in a mechanical CAD tool. Bodies match the 3D view (built from the footprint), so a part's own 3D
+    model is not exported yet. Optional `path` (a .step file or folder) and `variant`; default
+    `Project Outputs/<project>-3D.step`. Output jobs have it as kind `step`, under Documentation.
     single board, never the copies. `pcb.panel.new {"board": 0, "rows": 2, "cols": 3, "preset": "JLCPCB"}` makes
     `<board> Panel` (`name` to choose) and lays it out as `pcb.panel.auto` does; `"auto": false` gives one copy and no
     outline to arrange by hand. `pcb.panel.auto {"board": <panel>, rows, cols, ...}` lays a panel out (again): one array

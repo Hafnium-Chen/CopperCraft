@@ -121,6 +121,7 @@ fn generate(out: &Output, project: &Project, bi: usize, variant: Option<&str>, c
         Kind::AssemblyPdf => vec![(ctx.expand("{project}-Assembly.pdf"), crate::pdfs::assembly(project, bi, variant, &ctx.date, warnings).map_err(Error::Pdf)?)],
         Kind::FabDrawingPdf => vec![(ctx.expand("{project}-Fab-Drawing.pdf"), crate::pdfs::fab_drawing(project, bi, &ctx.date).map_err(Error::Pdf)?)],
         Kind::Ipc2581 => vec![(ctx.expand("{project}-IPC-2581C.xml"), crate::ipc2581::write(project, bi, variant, &crate::ipc2581::now(), warnings).map_err(Error::Ipc2581)?.into_bytes())],
+        Kind::Step => vec![(ctx.expand("{project}-3D.step"), crate::step::write(project, bi, variant, &crate::ipc2581::now(), warnings).map_err(Error::Step)?.into_bytes())],
         Kind::DrcReport | Kind::ErcReport | Kind::DesignCheck => match made(&out.kind) {
             Some(files) => files,
             None => return Err(Error::Soon(format!("{} (check reports are made by the outjob.run command)", out.kind.id()))),

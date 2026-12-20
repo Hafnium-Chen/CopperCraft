@@ -7,6 +7,7 @@ mod altium;
 mod fabnotes;
 pub mod jlc;
 pub mod ipc2581;
+pub mod step;
 mod outputs;
 pub mod pdfs;
 mod run;
@@ -15,6 +16,8 @@ mod xlsx;
 mod tests;
 #[cfg(test)]
 mod preview_tests;
+#[cfg(test)]
+mod step_tests;
 
 pub use altium::import_altium;
 pub use outputs::{bom_table, bom_xlsx, pnp_table};
@@ -54,6 +57,9 @@ pub enum Error {
     /// The IPC-2581 file could not be written; the message says what to fix.
     #[error("{0}")]
     Ipc2581(String),
+    /// The STEP file could not be written; the message says what to fix.
+    #[error("{0}")]
+    Step(String),
     /// A panel's embedded boards could not be flattened; the message says what to fix.
     #[error("{0}")]
     Panel(String),
@@ -329,7 +335,7 @@ impl Kind {
 
     /// Whether [`run`] can write this kind; the others fail with [`Error::Soon`].
     pub fn is_made(&self) -> bool {
-        !matches!(self, Kind::Step | Kind::OdbPlusPlus | Kind::Unsupported { .. })
+        !matches!(self, Kind::OdbPlusPlus | Kind::Unsupported { .. })
     }
 
     /// What the output is for, as Altium's OutJob editor groups outputs: Fabrication, Assembly,

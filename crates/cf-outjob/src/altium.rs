@@ -98,7 +98,7 @@ pub fn import_altium(text: &str) -> (OutJob, Vec<String>) {
                     warnings.push(format!("{gname} / {name}: Altium settings were kept but not mapped, defaults used"));
                 }
             }
-            if matches!(o.kind, Kind::Step | Kind::OdbPlusPlus) {
+            if matches!(o.kind, Kind::OdbPlusPlus) {
                 warnings.push(format!("{gname} / {name}: `{ty}` is not implemented yet"));
             }
             c.outputs.push(o);
