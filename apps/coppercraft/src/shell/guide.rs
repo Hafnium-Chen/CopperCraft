@@ -21,7 +21,7 @@ const STEPS: [(&str, &str, Context, &str); 11] = [
 ];
 
 /// "Place > Part" for a command in a menu tree.
-fn menu_path(nodes: &[outline::Node], command: &str) -> Option<Vec<String>> {
+pub(super) fn menu_path(nodes: &[outline::Node], command: &str) -> Option<Vec<String>> {
     nodes.iter().find_map(|n| {
         let label = n.label.trim_end_matches("...").to_string();
         if n.command.as_deref() == Some(command) {

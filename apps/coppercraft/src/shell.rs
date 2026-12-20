@@ -45,6 +45,7 @@ mod new_project;
 pub(crate) mod prefs;
 mod presets;
 mod tools;
+mod summary;
 
 use crate::view;
 use cf_engine::Session;
@@ -374,7 +375,8 @@ impl Shell {
                 Some(v)
             }
             Err(e) => {
-                self.messages.push(format!("{id}: {e}"));
+                let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
+                self.messages.push(format!("{title}: {e}"));
                 None
             }
         }
@@ -974,7 +976,6 @@ impl eframe::App for Shell {
 
 /// One line for Messages from a command's JSON result.
 fn short(v: &serde_json::Value) -> String {
-    let s = v.to_string();
-    if s.len() > 160 { format!("{}...", &s[..160]) } else { s }
+    summary::line(v)
 }
         self.jump_window(&ctx);

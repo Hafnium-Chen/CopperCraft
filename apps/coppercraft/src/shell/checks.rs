@@ -54,6 +54,15 @@ impl Shell {
         self.drc = Some((board, marks));
     }
 
+    /// Fix text from the engine with command ids turned into menu paths (or titles).
+    fn for_people(&self, text: &str) -> String {
+        super::summary::for_people(text, |id| {
+            let menu = super::summary::menu_id(id);
+            let path = super::guide::menu_path(&self.ui.pcb_menus, menu).or_else(|| super::guide::menu_path(&self.ui.sch_menus, menu));
+            path.map(|p| p.join(" > ")).or_else(|| self.session.command(id).map(|c| c.title.to_string()))
+        })
+    }
+
     /// Tools > Check Design for Fabrication: the verdict, then each failing check with its
     /// problems (click one with a location to jump there) and how to fix it.
     pub(super) fn run_check(&mut self, board: usize) {
@@ -64,13 +73,15 @@ impl Shell {
         self.messages.push(if v["ready"] == true { "  ready to order: every blocking check passes".into() } else { format!("  not ready to order: {blocking} blocking check(s) fail") });
         for c in failing {
             let warn = if c["blocking"] == true { "" } else { " (warning)" };
-            self.messages.push(format!("  {}{warn}: {} problem(s); fix: {}", c["name"].as_str().unwrap_or("?"), c["count"], c["fix"].as_str().unwrap_or("")));
+            let fix = self.for_people(c["fix"].as_str().unwrap_or(""));
+            self.messages.push(format!("  {}{warn}: {} problem(s); fix: {fix}", c["name"].as_str().unwrap_or("?"), c["count"]));
             let details: Vec<&serde_json::Value> = c["details"].as_array().into_iter().flatten().collect();
             for d in details.iter().take(10) {
                 if let Some(x) = d["at"]["x"].as_i64() {
                     self.msg_at.push((self.messages.len(), board, Point { x, y: d["at"]["y"].as_i64().unwrap_or(0) }));
                 }
-                self.messages.push(format!("    {}", d["message"].as_str().unwrap_or("")));
+                let fix = d["fix"].as_str().map(|f| format!("; fix: {}", self.for_people(f))).unwrap_or_default();
+                self.messages.push(format!("    {}{fix}", d["message"].as_str().unwrap_or("")));
             }
             if details.len() > 10 {
                 self.messages.push(format!("    and {} more", details.len() - 10));
@@ -84,7 +95,8 @@ impl Shell {
         let mut list: Vec<&serde_json::Value> = v["violations"].as_array().into_iter().flatten().collect();
         list.sort_by_key(|x| x["severity"] != "error");
         for x in &list {
-            self.messages.push(format!("  {} {}: {}", x["severity"].as_str().unwrap_or("?"), x["kind"].as_str().unwrap_or("?"), x["message"].as_str().unwrap_or("")));
+            let fix = x["fix"].as_str().map(|f| format!("; fix: {}", self.for_people(f))).unwrap_or_default();
+            self.messages.push(format!("  {} {}: {}{fix}", x["severity"].as_str().unwrap_or("?"), x["kind"].as_str().unwrap_or("?"), x["message"].as_str().unwrap_or("")));
         }
         if list.is_empty() {
             self.messages.push("  no violations".into());
