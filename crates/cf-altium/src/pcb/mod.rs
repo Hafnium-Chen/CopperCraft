@@ -43,7 +43,7 @@ pub use pads::{Pad, PadSizeShape};
 pub use prim::{Prim, Primitive};
 pub use props::{PropRec, PropRecord, RuleRecord};
 pub use record::{Record, Records};
-pub use regions::{Region, ShapeVertex, Vertex};
+pub use regions::{Region, Rigid, ShapeVertex, Vertex};
 pub use texts::Text;
 pub use tracks::Track;
 pub use units::{nm_to_units, units_to_nm};

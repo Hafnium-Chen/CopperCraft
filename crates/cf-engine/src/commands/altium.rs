@@ -50,7 +50,7 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
             _ => a.dir.clone(),
         };
         let r = cf_altium_import::writeback::export(&s.project, &source, &dir).map_err(|e| Error::Refused(format!("could not write the Altium files: {e}")))?;
-        Ok(json!({ "dir": dir, "files": r.files, "changed": r.changed, "added": r.added, "warnings": r.warnings }))
+        Ok(json!({ "dir": dir, "files": r.files, "changed": r.changed, "added": r.added, "deleted": r.deleted, "warnings": r.warnings }))
     });
 
 #[cfg(test)]

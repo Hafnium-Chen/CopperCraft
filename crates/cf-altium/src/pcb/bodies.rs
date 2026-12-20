@@ -6,7 +6,7 @@
 use super::layer::Layer;
 use super::prim::{Primitive, prim_type};
 use super::props::PropRecord;
-use super::regions::{OutlineView, ShapeVertex, Vertex, patch_vertex};
+use super::regions::{OutlineView, Rigid, ShapeVertex, Vertex, patch_vertex, transform_outline, with_props};
 use super::units::parse_length;
 
 prim_type!(Body, super::prim::kind::BODY, 0);
@@ -67,5 +67,16 @@ impl Body {
 
     pub fn set_vertex(&mut self, shape_based: bool, i: usize, x: f64, y: f64) -> bool {
         patch_vertex(self.0.sub_mut(0), shape_based, i, x, y)
+    }
+
+    /// Move the body outline rigidly, in place.
+    pub fn transform(&mut self, shape_based: bool, m: &Rigid) {
+        transform_outline(self.0.sub_mut(0), shape_based, m);
+    }
+
+    /// Replace the property string (model placement, heights, ...). Pairs keep their order.
+    pub fn set_props(&mut self, props: &PropRecord) {
+        let sub = with_props(self.0.sub(0), props);
+        self.0.replace_sub(0, &sub);
     }
 }

@@ -42,7 +42,24 @@ fn synthetic(path: &Path) {
     for (i, n) in [0u16, 1, 0xFFFF].into_iter().enumerate() {
         doc.tracks_mut().push(track(n, 1_000_000 * i as i32, 2_000_000));
     }
-    doc.write(path).unwrap();
+    // Unique ids of the three tracks, referred to by index.
+    let mut c = doc.to_compound();
+    let ids: Vec<u8> = (0..3).flat_map(|i| PropRecord::from_pairs(&[("PRIMITIVEINDEX", i.to_string()), ("PRIMITIVEOBJECTID", "Track".into()), ("UNIQUEID", format!("ID{i}"))]).raw().to_vec()).collect();
+    c.storages.push("/UniqueIDPrimitiveInformation".into());
+    c.streams.push(cf_altium::ole::Stream { path: "/UniqueIDPrimitiveInformation/Header".into(), data: 3u32.to_le_bytes().to_vec() });
+    c.streams.push(cf_altium::ole::Stream { path: "/UniqueIDPrimitiveInformation/Data".into(), data: ids });
+    c.write(path).unwrap();
+}
+
+/// (`PRIMITIVEOBJECTID`, `PRIMITIVEINDEX`, `UNIQUEID`) of every per-primitive information record.
+fn infos(doc: &PcbDoc) -> Vec<(String, i64, String)> {
+    let mut out = vec![];
+    for name in cf_altium_import::writeback::INDEXED {
+        if let Some(cf_altium::pcb::Data::Props(r)) = doc.streams.get(name) {
+            out.extend(r.items.iter().map(|p| (p.get("PRIMITIVEOBJECTID").unwrap_or_default(), p.get_i64("PRIMITIVEINDEX").unwrap_or(-1), p.get("UNIQUEID").unwrap_or_default())));
+        }
+    }
+    out
 }
 
 fn free_track(items: &mut [Item]) -> (&mut Item, u32) {
@@ -121,6 +138,26 @@ fn synthetic_track_move_round_trips() {
     assert_eq!(back.tracks()[1].net(), Some(0));
     let n = &back.tracks()[3];
     assert_eq!((n.x1(), n.y1(), n.x2(), n.y2(), n.width(), n.net(), n.component()), (0, 0, DU, DU, DU, Some(1), None));
+    let ids = infos(&back);
+    assert_eq!((ids.len(), ids[3].1), (4, 3), "the new track got a unique id entry");
+    assert!(ids[..3].iter().all(|(_, _, u)| *u != ids[3].2));
+
+    // delete the first track: the others close up and their unique ids follow
+    let b = &mut imp.project.boards[0];
+    b.items.retain(|i| !i.origin.as_ref().is_some_and(|o| o.stream == "Tracks6" && o.index == 0));
+    let r = cf_altium_import::writeback::export(&imp.project, &src, &dir.join("del")).unwrap();
+    assert_eq!(r.deleted.get("Tracks6"), Some(&1), "{:?}", r.warnings);
+    let back = PcbDoc::read(&dir.join("del/Board.PcbDoc")).unwrap();
+    let before = PcbDoc::from_bytes(&orig).unwrap();
+    assert_eq!(back.tracks().len(), 3);
+    assert_eq!(back.compound.stream("/Tracks6/Header"), Some(&3u32.to_le_bytes()[..]));
+    assert_eq!(back.tracks()[1].raw(), before.tracks()[2].raw(), "the third track closed up unchanged");
+    let got = infos(&back);
+    assert_eq!(got[..2], [("Track".to_string(), 0, "ID1".to_string()), ("Track".to_string(), 1, "ID2".to_string())]);
+    // the new track (now record 2) has a fresh unique id of its own
+    assert_eq!((got.len(), got[2].0.as_str(), got[2].1), (3, "Track", 2));
+    assert!(got[2].2.len() == 8 && got[2].2.bytes().all(|c| c.is_ascii_uppercase()));
+    assert_eq!(back.compound.stream("/UniqueIDPrimitiveInformation/Header"), Some(&3u32.to_le_bytes()[..]));
 
     // writing over the originals is refused
     assert!(cf_altium_import::writeback::export(&imp.project, &src, &dir.join("in")).is_err());
@@ -166,42 +203,209 @@ fn corpus_track_move_round_trips() {
     println!("edited export: 1 Tracks6 record changed, {} other files byte-identical", files.len() - 1);
 }
 
-/// Move one component of the local board by 10 mil: its Components6 record and primitives
-/// follow, and re-importing the result gives the moved component with the same footprint.
+/// Owner and raw bytes of every primitive record in the streams a component move touches.
+fn owned(doc: &PcbDoc) -> Vec<(&'static str, Vec<(Option<u16>, Vec<u8>)>)> {
+    use cf_altium::pcb::Primitive;
+    fn rows<P: Primitive + Record>(v: &[P]) -> Vec<(Option<u16>, Vec<u8>)> {
+        v.iter().map(|p| (p.component(), p.raw().to_vec())).collect()
+    }
+    vec![
+        ("Tracks6", rows(doc.tracks())),
+        ("Arcs6", rows(doc.arcs())),
+        ("Vias6", rows(doc.vias())),
+        ("Pads6", rows(doc.pads())),
+        ("Fills6", rows(doc.fills())),
+        ("Texts6", rows(doc.texts())),
+        ("Regions6", rows(doc.regions())),
+        ("ShapeBasedRegions6", rows(doc.shape_regions())),
+        ("ComponentBodies6", rows(doc.bodies())),
+        ("ShapeBasedComponentBodies6", rows(doc.shape_bodies())),
+    ]
+}
+
+/// Move one component of the local board by 10 mil: its Components6 record and every record
+/// it owns (pads, regions, 3D bodies, hidden designator and comment texts) follow, nothing else
+/// changes, and re-importing the result gives the moved component with the same footprint.
 #[test]
 fn corpus_component_move_round_trips() {
+    use cf_altium::pcb::Primitive;
     let Some(prj) = cf_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
     let mut imp = cf_altium_import::import(&prj).unwrap();
     let bi = imp.project.boards.iter().position(|b| b.components.iter().any(|c| c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_))))).expect("a board with components");
+    let file = imp.project.boards[bi].file.clone();
+    let src = prj.parent().unwrap().join(&file);
+    let orig = PcbDoc::read(&src).unwrap();
+    // The component with pads that owns the most records the model has no twin for.
     let b = &mut imp.project.boards[bi];
-    let ci = b.components.iter().position(|c| c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_)))).unwrap();
+    let extra = |c: u16| orig.regions().iter().filter(|r| r.component() == Some(c)).count() + orig.bodies().iter().filter(|r| r.component() == Some(c)).count() + orig.texts().iter().filter(|r| r.component() == Some(c)).count();
+    let ci = (0..b.components.len()).filter(|&c| b.components[c].footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_)))).max_by_key(|&c| extra(c as u16)).unwrap();
     b.components[ci].placement.at = b.components[ci].placement.at + pt(DX, -DX);
-    let file = b.file.clone();
     let (files, r) = cf_altium_import::writeback::render(&imp.project, &prj).unwrap();
+    assert!(r.warnings.is_empty(), "{} warnings", r.warnings.len());
     assert_eq!(r.changed.get("Components6"), Some(&1));
     assert!(r.changed.get("Pads6").copied().unwrap_or(0) >= 1);
     let bytes = &files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap().1;
     let doc = PcbDoc::from_bytes(bytes).unwrap();
+
+    // Raw records: the component's own changed (texts, regions and bodies by exactly 10 mil),
+    // every other record is byte for byte the same.
+    let mine = Some(ci as u16);
+    let mut moved = 0;
+    for ((s, a), (_, b)) in owned(&orig).into_iter().zip(owned(&doc)) {
+        assert_eq!(a.len(), b.len(), "{s} record count");
+        for ((oa, ra), (_, rb)) in a.iter().zip(&b) {
+            if *oa != mine {
+                assert!(ra == rb, "a {s} record of another component or the board changed");
+            } else if ra != rb {
+                moved += 1;
+            }
+        }
+    }
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+    for (t, u) in orig.texts().iter().zip(doc.texts()).filter(|(t, _)| t.component() == mine) {
+        assert!((u.x() - t.x() - DU).abs() <= 1 && (u.y() - t.y() + DU).abs() <= 1, "a text did not follow");
+    }
+    let du = f64::from(DU);
+    for (x, y) in orig.regions().iter().zip(doc.regions()).filter(|(t, _)| t.component() == mine) {
+        assert!(x.outline(false).iter().zip(y.outline(false)).all(|(p, q)| near(q.x - p.x, du) && near(q.y - p.y, -du)), "a region did not follow");
+    }
+    for (shape, (xs, ys)) in [(false, (orig.bodies(), doc.bodies())), (true, (orig.shape_bodies(), doc.shape_bodies()))] {
+        for (x, y) in xs.iter().zip(ys).filter(|(t, _)| t.component() == mine) {
+            assert!(x.outline(shape).iter().zip(y.outline(shape)).all(|(p, q)| near(q.x - p.x, du) && near(q.y - p.y, -du)), "a 3D body did not follow");
+            let at = |b: &cf_altium::pcb::Body, k: &str| b.props().get(k).and_then(|v| cf_altium::pcb::units::parse_length(&v));
+            if let (Some(a), Some(b)) = (at(x, "MODEL.2D.X"), at(y, "MODEL.2D.X")) {
+                assert_eq!(b - a, DU, "a 3D model did not follow");
+            }
+            assert_eq!(x.model_id(), y.model_id());
+        }
+    }
+
+    // Re-import: the moved component, same footprint, nobody else moved.
     let back = cf_altium_import::board(&mut cf_model::Project::new("back"), &doc, &file, &mut vec![]);
     let (want, got) = (&imp.project.boards[bi].components[ci], &back.components[ci]);
     assert_eq!(want.placement, got.placement, "the component moved");
-    let near = |a: cf_model::geom::Point, b: cf_model::geom::Point| (a.x - b.x).abs() <= 3 && (a.y - b.y).abs() <= 3;
+    let close = |a: cf_model::geom::Point, b: cf_model::geom::Point| (a.x - b.x).abs() <= 3 && (a.y - b.y).abs() <= 3;
     let mut checked = 0;
     for (x, y) in want.footprint.items.iter().zip(&got.footprint.items) {
         assert_eq!(x.origin, y.origin);
         let same = match (&x.kind, &y.kind) {
-            (Kind::Pad(a), Kind::Pad(b)) => near(a.at, b.at) && (a.angle - b.angle).abs() < 1e-6,
-            (Kind::Track { a, b, width, layer }, Kind::Track { a: a2, b: b2, width: w2, layer: l2 }) => near(*a, *a2) && near(*b, *b2) && width == w2 && layer == l2,
-            (Kind::Text(a), Kind::Text(b)) => near(a.at, b.at),
-            (Kind::Fill { a, b, .. }, Kind::Fill { a: a2, b: b2, .. }) => near(*a, *a2) && near(*b, *b2),
-            (Kind::Arc { arc, .. }, Kind::Arc { arc: a2, .. }) => near(arc.centre, a2.centre),
+            (Kind::Pad(a), Kind::Pad(b)) => close(a.at, b.at) && (a.angle - b.angle).abs() < 1e-6,
+            (Kind::Track { a, b, width, layer }, Kind::Track { a: a2, b: b2, width: w2, layer: l2 }) => close(*a, *a2) && close(*b, *b2) && width == w2 && layer == l2,
+            (Kind::Text(a), Kind::Text(b)) => close(a.at, b.at),
+            (Kind::Fill { a, b, .. }, Kind::Fill { a: a2, b: b2, .. }) => close(*a, *a2) && close(*b, *b2),
+            (Kind::Arc { arc, .. }, Kind::Arc { arc: a2, .. }) => close(arc.centre, a2.centre),
+            (Kind::Region { polygon: p, .. }, Kind::Region { polygon: q, .. }) => p.outline.iter().zip(&q.outline).all(|(a, b)| close(*a, *b)),
             _ => true,
         };
         assert!(same, "a footprint primitive did not follow the component");
         checked += 1;
     }
-    // every other component stays where it was
-    let moved = back.components.iter().zip(&imp.project.boards[bi].components).filter(|(a, b)| a.placement != b.placement).count();
-    assert_eq!(moved, 0);
-    println!("component move: {checked} footprint primitives followed, {} records changed, {} warnings", r.changed.values().sum::<usize>(), r.warnings.len());
+    assert_eq!(want.footprint.bodies.len(), got.footprint.bodies.len());
+    for (x, y) in want.footprint.bodies.iter().zip(&got.footprint.bodies) {
+        assert!(x.outline.iter().zip(&y.outline).all(|(a, b)| close(*a, *b)), "a body outline moved in the footprint");
+        if let (Some(a), Some(b)) = (x.placement, y.placement) {
+            assert!(close(a.offset, b.offset) && (a.angle - b.angle).abs() < 1e-6, "a 3D model moved in the footprint");
+        }
+        checked += 1;
+    }
+    let others = back.components.iter().zip(&imp.project.boards[bi].components).filter(|(a, b)| a.placement != b.placement).count();
+    assert_eq!(others, 0);
+    println!("component move: {moved} owned records changed, {checked} footprint objects followed, {} records reported", r.changed.values().sum::<usize>());
+}
+
+/// Delete a free track and one pad of a component from the local board: both records go, the
+/// records after them close up unchanged, Headers follow, and the per-primitive information
+/// streams drop the deleted ones and renumber the rest. Nothing else changes.
+#[test]
+fn corpus_delete_round_trips() {
+    use cf_altium::pcb::Primitive;
+    let Some(prj) = cf_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let mut imp = cf_altium_import::import(&prj).unwrap();
+    let bi = imp.project.boards.iter().position(|b| b.components.iter().any(|c| c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_))))).expect("a board with components");
+    let file = imp.project.boards[bi].file.clone();
+    let orig_bytes = std::fs::read(prj.parent().unwrap().join(&file)).unwrap();
+    let orig = PcbDoc::from_bytes(&orig_bytes).unwrap();
+    let streams = |s: &str| match s {
+        "Track" => orig.tracks().len(),
+        "Arc" => orig.arcs().len(),
+        "Via" => orig.vias().len(),
+        "Pad" => orig.pads().len(),
+        "Fill" => orig.fills().len(),
+        "Text" => orig.texts().len(),
+        "Region" => orig.regions().len(),
+        "ComponentBody" => orig.bodies().len(),
+        _ => usize::MAX,
+    };
+    // The information streams refer to primitives by their index in the stream.
+    let info = infos(&orig);
+    assert!(info.iter().all(|(o, k, _)| *k >= 0 && (*k as usize) < streams(o)), "an information record points past its stream");
+
+    let b = &mut imp.project.boards[bi];
+    let (_, t) = free_track(&mut b.items);
+    b.items.retain(|i| !i.origin.as_ref().is_some_and(|o| o.stream == "Tracks6" && o.index == t));
+    let c = b.components.iter_mut().find(|c| c.footprint.items.iter().filter(|i| matches!(i.kind, Kind::Pad(_))).count() > 1).expect("a component with two pads");
+    let pi = c.footprint.items.iter().position(|i| matches!(i.kind, Kind::Pad(_))).unwrap();
+    let p = c.footprint.items.remove(pi).origin.unwrap().index;
+    let (files, r) = cf_altium_import::writeback::render(&imp.project, &prj).unwrap();
+    assert!(r.warnings.is_empty() && r.changed.is_empty() && r.added.is_empty(), "{} warnings", r.warnings.len());
+    assert_eq!((r.deleted.get("Tracks6"), r.deleted.get("Pads6")), (Some(&1), Some(&1)));
+    let doc = PcbDoc::from_bytes(&files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap().1).unwrap();
+
+    let less = |v: Vec<Vec<u8>>, k: u32| v.into_iter().enumerate().filter(|(i, _)| *i != k as usize).map(|(_, r)| r).collect::<Vec<_>>();
+    let raws = |v: &[cf_altium::pcb::Track]| v.iter().map(|r| r.raw().to_vec()).collect::<Vec<_>>();
+    assert!(raws(doc.tracks()) == less(raws(orig.tracks()), t), "the tracks other than the deleted one are unchanged");
+    let praws = |v: &[cf_altium::pcb::Pad]| v.iter().map(|r| r.raw().to_vec()).collect::<Vec<_>>();
+    assert!(praws(doc.pads()) == less(praws(orig.pads()), p), "the pads other than the deleted one are unchanged");
+    assert!(doc.pads().iter().all(|x| x.component().is_none_or(|c| (c as usize) < doc.components().len())));
+    let want: Vec<(String, i64, String)> = info
+        .iter()
+        .filter(|(o, k, _)| !((o == "Track" && *k == i64::from(t)) || (o == "Pad" && *k == i64::from(p))))
+        .map(|(o, k, u)| {
+            let gone = if o == "Track" { i64::from(t) } else if o == "Pad" { i64::from(p) } else { i64::MAX };
+            (o.clone(), if *k > gone { k - 1 } else { *k }, u.clone())
+        })
+        .collect();
+    assert!(infos(&doc) == want, "information records follow the deletion");
+    for s in &doc.compound.streams {
+        let n = s.path.trim_start_matches('/').split('/').next().unwrap_or("");
+        if !["Tracks6", "Pads6"].contains(&n) && !cf_altium_import::writeback::INDEXED.contains(&n) {
+            assert!(orig.compound.stream(&s.path) == Some(&s.data[..]), "a stream that should not change did");
+        }
+    }
+    assert_eq!(doc.compound.stream("/Tracks6/Header"), Some(&((orig.tracks().len() - 1) as u32).to_le_bytes()[..]));
+    println!("delete: 1 track, 1 pad, {} information records before, {} after", info.len(), want.len());
+}
+
+/// A new track on the local board is appended free (no component, no polygon) and, when the
+/// file keeps unique ids for tracks, gets one that no other object has.
+#[test]
+fn corpus_new_track_gets_a_unique_id() {
+    use cf_altium::pcb::Primitive;
+    let Some(prj) = cf_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let mut imp = cf_altium_import::import(&prj).unwrap();
+    let bi = imp.project.boards.iter().position(|b| b.items.iter().any(|i| matches!(i.kind, Kind::Track { .. }) && i.origin.is_some())).expect("a board with tracks");
+    let file = imp.project.boards[bi].file.clone();
+    let orig = PcbDoc::read(&prj.parent().unwrap().join(&file)).unwrap();
+    let layer = imp.project.boards[bi].items.iter().find_map(|i| match i.kind {
+        Kind::Track { layer, .. } if i.origin.is_some() => Some(layer),
+        _ => None,
+    });
+    let new = Item { id: cf_model::Id(u64::MAX / 2), origin: None, net: None, kind: Kind::Track { layer: layer.unwrap(), a: pt(0, 0), b: pt(DX, DX), width: DX } };
+    imp.project.boards[bi].items.push(new);
+    let (files, r) = cf_altium_import::writeback::render(&imp.project, &prj).unwrap();
+    assert_eq!(r.added.get("Tracks6"), Some(&1), "{} warnings", r.warnings.len());
+    let doc = PcbDoc::from_bytes(&files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap().1).unwrap();
+    let n = orig.tracks().len();
+    assert_eq!(doc.tracks().len(), n + 1);
+    let t = &doc.tracks()[n];
+    assert_eq!((t.x1(), t.y1(), t.x2(), t.y2(), t.width(), t.net(), t.component(), t.polygon()), (0, 0, DU, DU, DU, None, None, None));
+    let (before, after) = (infos(&orig), infos(&doc));
+    let had = before.iter().any(|(o, _, _)| o == "Track");
+    assert_eq!(after.len(), before.len() + usize::from(had));
+    if had {
+        let (o, k, u) = after.last().unwrap();
+        assert_eq!((o.as_str(), *k), ("Track", n as i64));
+        assert!(u.len() == 8 && before.iter().all(|(_, _, v)| v != u), "the unique id is new");
+    }
+    println!("new track: unique id entry added: {had}");
 }

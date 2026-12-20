@@ -6,7 +6,8 @@
 //! file comes back byte for byte and a moved track changes only that track's bytes.
 //!
 //! Written back: tracks, arcs, vias, pads, fills and texts (position, size, layer, net), component
-//! moves and rotations (Components6 plus their primitives), and new free tracks, arcs and vias.
+//! moves and rotations (Components6 plus every record the component owns, 3D bodies and regions
+//! included), deleted primitives, and new free tracks, arcs and vias with fresh unique ids.
 //! Everything else that was edited is listed in [`Report::warnings`], never dropped silently.
 
 use crate::pcb::Ctx;
@@ -26,6 +27,7 @@ pub struct Report {
     /// Altium records changed or added, per stream (`Tracks6` -> 1).
     pub changed: BTreeMap<String, usize>,
     pub added: BTreeMap<String, usize>,
+    pub deleted: BTreeMap<String, usize>,
     pub warnings: Vec<String>,
 }
 
@@ -103,8 +105,9 @@ fn by_origin<'a>(b: &'a Board, file: &str) -> BTreeMap<(String, u32), (&'a Item,
         if let Some(Origin { file: f, stream, index }) = &it.origin
             && f == file
             && stream != "Board6"
+            // Pour cutouts reuse the origin of the track or arc they were made from.
+            && (stream == "Regions6" || !matches!(it.kind, Kind::Region { .. }))
         {
-            // Pour cutouts reuse the origin of the track they came from: the first (the track) wins.
             out.entry((stream.clone(), *index)).or_insert((it, pl));
         }
     };
@@ -343,6 +346,95 @@ fn put_component(rec: &mut PropRecord, old: Placement, pl: Placement) -> bool {
     true
 }
 
+/// `(x, y)` turned by `deg`, exactly for quarter turns.
+fn turn(x: f64, y: f64, deg: f64) -> (f64, f64) {
+    let d = norm(deg);
+    if d == 0.0 {
+        (x, y)
+    } else if d == 90.0 {
+        (-y, x)
+    } else if d == 180.0 {
+        (-x, -y)
+    } else if d == 270.0 {
+        (y, -x)
+    } else {
+        let (s, c) = d.to_radians().sin_cos();
+        (x * c - y * s, x * s + y * c)
+    }
+}
+
+/// A component move in Altium units: a board point through the old placement's frame into the
+/// new one, the same mapping the import and [`fields`] use for footprint primitives.
+#[derive(Clone, Copy)]
+struct Move {
+    old: Placement,
+    new: Placement,
+}
+
+impl Move {
+    fn p(&self, x: f64, y: f64) -> (f64, f64) {
+        let (o, n) = (self.old, self.new);
+        let (x, y) = turn(x - u(o.at.x), y - u(o.at.y), -o.rotation);
+        let x = if o.mirror != n.mirror { -x } else { x };
+        let (x, y) = turn(x, y, n.rotation);
+        (x + u(n.at.x), y + u(n.at.y))
+    }
+    /// A board angle of something drawn in the footprint (pads, arcs, model rotation).
+    fn angle(&self, a: f64) -> f64 {
+        let (o, n) = (self.old, self.new);
+        let d = a - o.rotation;
+        norm(if o.mirror != n.mirror { 180.0 - d } else { d } + n.rotation)
+    }
+}
+
+/// Records of a moved component that have no native twin to compare: regions and 3D bodies
+/// (both encodings), and designator or comment texts that are hidden. They move rigidly.
+fn carry(doc: &mut PcbDoc, ci: u16, m: Move, seen: &dyn Fn(u32) -> bool, report: &mut Report) {
+    let f = |x, y| m.p(x, y);
+    let angle = |a| m.angle(a);
+    let rigid = ap::Rigid { f: &f, angle: &angle, mirrors: m.old.mirror != m.new.mirror };
+    let count = |report: &mut Report, s: &str| *report.changed.entry(s.into()).or_default() += 1;
+    for (shape, s) in [(false, "Regions6"), (true, "ShapeBasedRegions6")] {
+        let rs = if shape { doc.shape_regions_mut() } else { doc.regions_mut() };
+        for r in rs.iter_mut().filter(|r| r.component() == Some(ci)) {
+            r.transform(shape, &rigid);
+            count(report, s);
+        }
+    }
+    for (shape, s) in [(false, "ComponentBodies6"), (true, "ShapeBasedComponentBodies6")] {
+        let bs = if shape { doc.shape_bodies_mut() } else { doc.bodies_mut() };
+        for b in bs.iter_mut().filter(|b| b.component() == Some(ci)) {
+            b.transform(shape, &rigid);
+            let mut props = b.props();
+            let len = |k: &str| props.get(k).and_then(|v| ap::units::parse_length(&v)).map(f64::from);
+            let at = (len("MODEL.2D.X"), len("MODEL.2D.Y"));
+            if let (Some(x), Some(y)) = at {
+                let (x, y) = m.p(x, y);
+                props.set("MODEL.2D.X", &fmt_mil(x.round() as i32));
+                props.set("MODEL.2D.Y", &fmt_mil(y.round() as i32));
+            }
+            if let Some(r) = props.get_f64("MODEL.2D.ROTATION") {
+                let like = props.get("MODEL.2D.ROTATION").unwrap_or_default();
+                props.set("MODEL.2D.ROTATION", &fmt_float(m.angle(r), &like));
+            }
+            b.set_props(&props);
+            count(report, s);
+        }
+    }
+    let dr = m.new.rotation - m.old.rotation;
+    for (i, t) in doc.texts_mut().iter_mut().enumerate() {
+        if t.component() == Some(ci) && !seen(i as u32) {
+            let (x, y) = m.p(f64::from(t.x()), f64::from(t.y()));
+            t.set_x(x.round() as i32);
+            t.set_y(y.round() as i32);
+            if dr != 0.0 {
+                t.set_rotation(norm(t.rotation() + dr));
+            }
+            count(report, "Texts6");
+        }
+    }
+}
+
 /// Patch `doc` so it matches `board`, recording what changed in `report`.
 fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut scratch = Project::new("reference");
@@ -350,29 +442,30 @@ fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report)
     let cv = Conv { cx: Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect() }, nets: doc.nets().len() };
     let warn = |report: &mut Report, msg: String| report.warnings.push(format!("{file}: {msg}"));
 
-    // Components first: their records, then their primitives follow through the comparison below.
+    let cur = by_origin(board, file);
+    let old = by_origin(&reference, file);
+    let seen = |i: u32| cur.contains_key(&("Texts6".to_string(), i));
+
+    // Components first: their records, then their primitives follow through the comparison below
+    // (or move rigidly in [`carry`] when they have no native twin).
     let refs: BTreeMap<u32, Placement> = reference.components.iter().filter_map(|c| Some((c.origin.as_ref()?.index, c.placement))).collect();
     for c in &board.components {
         let Some(o) = c.origin.as_ref().filter(|o| o.file == file && o.stream == "Components6") else { continue };
-        let Some(&old) = refs.get(&o.index) else { continue };
-        if old == c.placement {
+        let Some(&was) = refs.get(&o.index) else { continue };
+        if was == c.placement {
             continue;
         }
         let i = o.index as usize;
-        match doc.components_mut().get_mut(i).map(|rec| put_component(rec, old, c.placement)) {
+        match doc.components_mut().get_mut(i).map(|rec| put_component(rec, was, c.placement)) {
             Some(true) => {
                 *report.changed.entry("Components6".into()).or_default() += 1;
-                if !c.footprint.bodies.is_empty() {
-                    warn(report, format!("the 3D bodies of {} keep their old position (component bodies are not written back yet)", c.designator));
-                }
+                carry(doc, o.index as u16, Move { old: was, new: c.placement }, &seen, report);
             }
             Some(false) => warn(report, format!("{} moved to the other side; flipping a component is not written back yet", c.designator)),
             None => {}
         }
     }
 
-    let cur = by_origin(board, file);
-    let old = by_origin(&reference, file);
     let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
     for (key, &(it, pl)) in &cur {
         let Some(&(was, wpl)) = old.get(key) else { continue };
@@ -380,6 +473,10 @@ fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report)
             continue;
         }
         let stream = key.0.as_str();
+        // A footprint region that only rode along with its component was moved by `carry`.
+        if stream == "Regions6" && it.kind == was.kind && it.net == was.net {
+            continue;
+        }
         let net_unwritten = matches!(it.kind, Kind::Pad(_) | Kind::Text(_)) && it.net != was.net;
         if !STREAMS.contains(&stream) || net_unwritten || other_fields_differ(&it.kind, &was.kind) {
             *skipped.entry(stream.to_string()).or_default() += 1;
@@ -406,14 +503,105 @@ fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report)
     for (stream, n) in skipped {
         warn(report, format!("{n} edited {stream} objects are not written back yet (only position, size, layer and net of tracks, arcs, vias, fills, and position of pads and texts are)"));
     }
-    let gone: BTreeMap<&str, usize> = old.keys().filter(|k| !cur.contains_key(*k)).fold(BTreeMap::new(), |mut m, k| {
-        *m.entry(k.0.as_str()).or_default() += 1;
-        m
-    });
-    for (stream, n) in gone {
-        warn(report, format!("{n} {stream} objects deleted here are still in the Altium file (deleting is not written back yet)"));
+    // Deletions. A deleted component's records stay (removing it would renumber every primitive's
+    // component), and so do designator and comment texts, regions and pours.
+    let kept: std::collections::BTreeSet<u32> = board.components.iter().filter_map(|c| c.origin.as_ref().filter(|o| o.file == file).map(|o| o.index)).collect();
+    let lost: Vec<String> = reference.components.iter().filter(|c| c.origin.as_ref().is_some_and(|o| !kept.contains(&o.index))).map(|c| c.designator.clone()).collect();
+    if !lost.is_empty() {
+        warn(report, format!("deleted components are still in the Altium file ({}); deleting components is not written back yet", lost.join(", ")));
+    }
+    let lost: std::collections::BTreeSet<u16> = refs.keys().filter(|k| !kept.contains(k)).map(|&k| k as u16).collect();
+    let mut gone: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
+    for (stream, i) in old.keys().filter(|k| !cur.contains_key(*k)) {
+        let i = *i as usize;
+        let owner = owner_of(doc, stream, i);
+        let ok = STREAMS.contains(&stream.as_str()) && !owner.is_some_and(|c| lost.contains(&c)) && !(stream == "Texts6" && owner.is_some());
+        if ok {
+            gone.entry(stream.as_str()).or_default().push(i);
+        } else if !owner.is_some_and(|c| lost.contains(&c)) {
+            *stuck.entry(stream.as_str()).or_default() += 1;
+        }
+    }
+    for (stream, n) in stuck {
+        warn(report, format!("{n} {stream} objects deleted here are still in the Altium file (deleting these is not written back yet)"));
+    }
+    for (stream, idx) in gone {
+        *report.deleted.entry(stream.into()).or_default() += idx.len();
+        delete(doc, stream, &idx);
     }
     add_new(board, doc, &cv, report, file);
+}
+
+/// The component that owns record `i` of a primitive stream.
+fn owner_of(doc: &PcbDoc, stream: &str, i: usize) -> Option<u16> {
+    match stream {
+        "Tracks6" => doc.tracks().get(i)?.component(),
+        "Arcs6" => doc.arcs().get(i)?.component(),
+        "Vias6" => doc.vias().get(i)?.component(),
+        "Pads6" => doc.pads().get(i)?.component(),
+        "Fills6" => doc.fills().get(i)?.component(),
+        "Texts6" => doc.texts().get(i)?.component(),
+        "Regions6" => doc.regions().get(i)?.component(),
+        _ => None,
+    }
+}
+
+/// `PRIMITIVEOBJECTID` of a primitive stream in the per-primitive information streams.
+fn object_id(stream: &str) -> &'static str {
+    match stream {
+        "Tracks6" => "Track",
+        "Arcs6" => "Arc",
+        "Vias6" => "Via",
+        "Pads6" => "Pad",
+        "Fills6" => "Fill",
+        "Texts6" => "Text",
+        "Regions6" => "Region",
+        _ => "",
+    }
+}
+
+/// Streams that refer to primitives by (`PRIMITIVEOBJECTID`, `PRIMITIVEINDEX`).
+pub const INDEXED: [&str; 2] = ["UniqueIDPrimitiveInformation", "ExtendedPrimitiveInformation"];
+
+/// Remove records `idx` (sorted) of `stream` and renumber what refers to the ones after them.
+/// Header counts follow when the document is encoded.
+fn delete(doc: &mut PcbDoc, stream: &str, idx: &[usize]) {
+    let set: std::collections::BTreeSet<usize> = idx.iter().copied().collect();
+    fn remove_at<T>(v: &mut Vec<T>, set: &std::collections::BTreeSet<usize>) {
+        let mut k = 0;
+        v.retain(|_| {
+            k += 1;
+            !set.contains(&(k - 1))
+        });
+    }
+    match stream {
+        "Tracks6" => remove_at(doc.tracks_mut(), &set),
+        "Arcs6" => remove_at(doc.arcs_mut(), &set),
+        "Vias6" => remove_at(doc.vias_mut(), &set),
+        "Pads6" => remove_at(doc.pads_mut(), &set),
+        "Fills6" => remove_at(doc.fills_mut(), &set),
+        "Texts6" => remove_at(doc.texts_mut(), &set),
+        _ => return,
+    }
+    let obj = object_id(stream);
+    for name in INDEXED {
+        let Some(ap::Data::Props(recs)) = doc.streams.get_mut(name) else { continue };
+        recs.items.retain_mut(|r| {
+            if !r.get("PRIMITIVEOBJECTID").is_some_and(|o| o.eq_ignore_ascii_case(obj)) {
+                return true;
+            }
+            let Some(k) = r.get_i64("PRIMITIVEINDEX").and_then(|k| usize::try_from(k).ok()) else { return true };
+            if set.contains(&k) {
+                return false;
+            }
+            let before = set.range(..k).count();
+            if before > 0 {
+                r.set("PRIMITIVEINDEX", &(k - before).to_string());
+            }
+            true
+        });
+    }
 }
 
 /// Append free tracks, arcs and vias that have no Altium origin, cloned from an existing record of
@@ -469,8 +657,41 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
         for (k, v) in f.iter().enumerate() {
             put(doc, stream, n, k, *v);
         }
+        give_unique_id(doc, stream, n, file);
         *report.added.entry(stream.into()).or_default() += 1;
     }
+}
+
+/// Every unique id in the document (primitives and components).
+fn unique_ids(doc: &PcbDoc) -> std::collections::BTreeSet<String> {
+    let mut out: std::collections::BTreeSet<String> = doc.components().iter().filter_map(|c| c.get("UNIQUEID")).collect();
+    if let Some(ap::Data::Props(r)) = doc.streams.get("UniqueIDPrimitiveInformation") {
+        out.extend(r.items.iter().filter_map(|p| p.get("UNIQUEID")));
+    }
+    out
+}
+
+/// Eight capital letters, the form Altium gives every object. Derived from the file, stream,
+/// record and attempt so exporting twice gives the same bytes.
+fn letters(seed: &str, attempt: u32) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in seed.bytes().chain(attempt.to_le_bytes()) {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    (0..8).map(|k| char::from(b'A' + ((h >> (k * 8)) % 26) as u8)).collect()
+}
+
+/// Give new record `n` of `stream` its own unique id, the way Altium does, when the file keeps
+/// unique ids for that kind of primitive. The entry is a copy of an existing one for the kind.
+fn give_unique_id(doc: &mut PcbDoc, stream: &str, n: usize, file: &str) {
+    let obj = object_id(stream);
+    let taken = unique_ids(doc);
+    let Some(ap::Data::Props(r)) = doc.streams.get_mut("UniqueIDPrimitiveInformation") else { return };
+    let Some(mut rec) = r.items.iter().find(|p| p.get("PRIMITIVEOBJECTID").is_some_and(|o| o.eq_ignore_ascii_case(obj))).cloned() else { return };
+    let id = (0..).map(|k| letters(&format!("{file}/{stream}/{n}"), k)).find(|id| !taken.contains(id)).unwrap_or_default();
+    rec.set("PRIMITIVEINDEX", &n.to_string());
+    rec.set("UNIQUEID", &id);
+    r.items.push(rec);
 }
 
 #[cfg(test)]

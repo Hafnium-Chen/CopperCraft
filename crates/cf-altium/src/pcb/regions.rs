@@ -161,7 +161,71 @@ pub(crate) fn patch_vertex(sub: &mut [u8], shape_based: bool, i: usize, x: f64, 
     true
 }
 
+/// A rigid move of an outline: points through `f` (Altium units), arc angles through `angle`.
+/// `mirrors` says the move flips the outline over, so arcs swap their start and end.
+pub struct Rigid<'a> {
+    pub f: &'a dyn Fn(f64, f64) -> (f64, f64),
+    pub angle: &'a dyn Fn(f64) -> f64,
+    pub mirrors: bool,
+}
+
+/// Move every outline vertex, shape based arc centre and hole vertex of `sub` in place.
+pub(crate) fn transform_outline(sub: &mut [u8], shape_based: bool, m: &Rigid) {
+    let v = OutlineView(&*sub);
+    let (at, stored, holes) = (v.verts_at(), v.stored(shape_based), v.holes_at(shape_based));
+    if sub.len() < holes {
+        return;
+    }
+    let i32s = |sub: &mut [u8], o: usize| {
+        let (x, y) = (m.f)(f64::from(rd_i32(sub, o)), f64::from(rd_i32(sub, o + 4)));
+        wr(sub, o, &(x.round() as i32).to_le_bytes());
+        wr(sub, o + 4, &(y.round() as i32).to_le_bytes());
+    };
+    let f64s = |sub: &mut [u8], o: usize| {
+        let (x, y) = (m.f)(rd_f64(sub, o), rd_f64(sub, o + 8));
+        wr(sub, o, &x.to_le_bytes());
+        wr(sub, o + 8, &y.to_le_bytes());
+    };
+    for k in 0..stored {
+        if shape_based {
+            let o = at + k * SHAPE_STRIDE;
+            i32s(sub, o + 1);
+            i32s(sub, o + 9);
+            let (s, e) = ((m.angle)(rd_f64(sub, o + 21)), (m.angle)(rd_f64(sub, o + 29)));
+            let (s, e) = if m.mirrors { (e, s) } else { (s, e) };
+            wr(sub, o + 21, &s.to_le_bytes());
+            wr(sub, o + 29, &e.to_le_bytes());
+        } else {
+            f64s(sub, at + k * 16);
+        }
+    }
+    let mut p = holes;
+    while p + 4 <= sub.len() {
+        let n = rd_u32(sub, p) as usize;
+        p += 4;
+        if p + n * 16 > sub.len() {
+            return;
+        }
+        (0..n).for_each(|k| f64s(sub, p + k * 16));
+        p += n * 16;
+    }
+}
+
+/// `sub` with its property string replaced by `props`.
+pub(crate) fn with_props(sub: &[u8], props: &PropRecord) -> Vec<u8> {
+    let n = rd_u32(sub, 18) as usize;
+    let mut out = sub[..18.min(sub.len())].to_vec();
+    out.extend_from_slice(props.raw());
+    out.extend_from_slice(sub.get(22 + n..).unwrap_or(&[]));
+    out
+}
+
 impl Region {
+    /// Move the whole outline (and holes) rigidly, in place.
+    pub fn transform(&mut self, shape_based: bool, m: &Rigid) {
+        transform_outline(self.0.sub_mut(0), shape_based, m);
+    }
+
     fn view(&self) -> OutlineView<'_> {
         OutlineView(self.main())
     }
