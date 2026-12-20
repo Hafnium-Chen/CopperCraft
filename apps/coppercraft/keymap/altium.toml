@@ -512,7 +512,7 @@ context = "pcb"
 
 [[bind]]
 keys = "Ctrl+F"
-command = "pcb.layer.flip"
+command = "view.flip_board"
 context = "pcb"
 
 [[bind]]

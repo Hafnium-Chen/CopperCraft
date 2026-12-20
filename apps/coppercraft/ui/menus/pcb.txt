@@ -183,7 +183,7 @@ View
   2D Layout Mode                                view.2d_layout_mode
   3D Layout Mode                                view.3d_layout_mode
   Board Planning Mode                           view.board_planning_mode
-  Flip Board                                    pcb.layer.flip
+  Flip Board                                    view.flip_board
   Single Layer Mode                             pcb.view.single_layer_mode
   Switch Layer
     Next Signal Layer                           pcb.layer.next_signal
