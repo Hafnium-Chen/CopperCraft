@@ -274,7 +274,7 @@ impl Shell {
             Some(p) => match std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|t| cf_outjob::OutJob::parse(&t).map_err(|e| e.to_string())) {
                 Ok(j) => j,
                 Err(e) => {
-                    ui.colored_label(egui::Color32::from_rgb(0xE0, 0x6C, 0x6C), format!("{}: {e}", p.display()));
+                    ui.colored_label(solidcraft_theme::Tokens::get().error, format!("{}: {e}", p.display()));
                     cf_outjob::OutJob::default_fab(&self.session.project.name)
                 }
             },

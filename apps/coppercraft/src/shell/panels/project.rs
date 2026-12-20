@@ -248,9 +248,9 @@ impl Shell {
 /// The part's trust badge from its "Verified" parameter: text, colour and what it means.
 pub(super) fn trust_badge(v: Option<&str>) -> (&'static str, egui::Color32, &'static str) {
     match v.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("yes") => ("Verified", egui::Color32::from_rgb(0x5c, 0xb8, 0x5c), "Checked against the datasheet or the IPC standard"),
-        Some("reference-checked") => ("Reference-checked", egui::Color32::from_rgb(0xe0, 0xb0, 0x40), "Footprint compared with a reference library only, not the datasheet"),
-        _ => ("Unverified", egui::Color32::from_rgb(0xe0, 0x60, 0x50), "Not checked against a datasheet: check the footprint before ordering boards"),
+        Some("yes") => ("Verified", solidcraft_theme::Tokens::get().form_success, "Checked against the datasheet or the IPC standard"),
+        Some("reference-checked") => ("Reference-checked", solidcraft_theme::Tokens::get().warning, "Footprint compared with a reference library only, not the datasheet"),
+        _ => ("Unverified", solidcraft_theme::Tokens::get().error, "Not checked against a datasheet: check the footprint before ordering boards"),
     }
 }
 

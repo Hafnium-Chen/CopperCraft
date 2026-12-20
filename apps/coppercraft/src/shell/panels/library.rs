@@ -203,7 +203,7 @@ impl Shell {
             });
             match &self.pn.lib_out {
                 Some(Ok(t)) => drop(ui.weak(t)),
-                Some(Err(e)) => drop(ui.colored_label(Color32::LIGHT_RED, e)),
+                Some(Err(e)) => drop(ui.colored_label(solidcraft_theme::Tokens::get().error, e)),
                 None => {}
             }
         });

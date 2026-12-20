@@ -524,7 +524,7 @@ impl Shell {
                 ui.weak("Type a query and Apply");
             }
             Some(Err(e)) => {
-                ui.colored_label(egui::Color32::from_rgb(0xe0, 0x70, 0x60), e);
+                ui.colored_label(solidcraft_theme::Tokens::get().error, e);
             }
             Some(Ok(v)) => {
                 let n = v["selected"].as_u64().unwrap_or(0);

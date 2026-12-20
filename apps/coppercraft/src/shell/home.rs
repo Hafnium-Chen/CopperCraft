@@ -185,7 +185,7 @@ impl Shell {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.label(RichText::new("Copper").size(30.0).strong().color(Color32::from_gray(0xF2)));
+                    ui.label(RichText::new("Copper").size(30.0).strong().color(t.text));
                     ui.label(RichText::new("craft").size(30.0).strong().color(COPPER));
                 });
                 ui.label(RichText::new(format!("Schematic capture and PCB design  ·  Version {}", env!("CARGO_PKG_VERSION"))).color(t.file_dim));
@@ -195,7 +195,7 @@ impl Shell {
         if let Some(e) = &self.home.error {
             ui.horizontal(|ui| {
                 ui.add_space(margin);
-                ui.label(RichText::new(e).color(Color32::from_rgb(0xE0, 0x6C, 0x6C)));
+                ui.label(RichText::new(e).color(solidcraft_theme::Tokens::get().error));
             });
             ui.add_space(12.0);
         }
@@ -273,8 +273,8 @@ fn tile(ui: &mut egui::Ui, glyph: &str, title: &str, about: &str) -> bool {
     let p = ui.painter();
     p.rect(r, 6.0, if hover { t.file_rail_hover } else { t.file_surface }, Stroke::new(1.0, if hover { COPPER } else { t.file_border }), StrokeKind::Inside);
     let icon = Rect::from_center_size(pos2(r.left() + 30.0, r.center().y), Vec2::splat(22.0));
-    paint_glyph(p, icon, glyph, if hover { COPPER } else { Color32::from_gray(0xC8) });
-    p.text(pos2(r.left() + 56.0, r.top() + 19.0), Align2::LEFT_CENTER, title, FontId::proportional(14.0), Color32::from_gray(0xF0));
+    paint_glyph(p, icon, glyph, if hover { COPPER } else { t.icon });
+    p.text(pos2(r.left() + 56.0, r.top() + 19.0), Align2::LEFT_CENTER, title, FontId::proportional(14.0), t.text);
     let about = egui::WidgetText::from(RichText::new(about).size(12.0).color(t.file_dim)).into_galley(ui, Some(egui::TextWrapMode::Truncate), r.width() - 66.0, egui::TextStyle::Body);
     ui.painter().galley(pos2(r.left() + 56.0, r.top() + 31.0), about, t.file_dim);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
@@ -292,7 +292,7 @@ fn recent_row(ui: &mut egui::Ui, path: &Path) -> bool {
     let dir = path.parent().map(|d| d.display().to_string()).unwrap_or_default();
     let dir = if !home.is_empty() && dir.starts_with(&home) { format!("~{}", &dir[home.len()..]) } else { dir };
     paint_glyph(ui.painter(), Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), Vec2::splat(16.0)), "board", if missing { t.file_dim } else { COPPER });
-    let ink = if missing { t.file_dim } else { Color32::from_gray(0xEC) };
+    let ink = if missing { t.file_dim } else { t.text };
     ui.painter().text(pos2(r.left() + 34.0, r.top() + 13.0), Align2::LEFT_CENTER, if missing { format!("{name} (missing)") } else { name }, FontId::proportional(13.5), ink);
     let dir = egui::WidgetText::from(RichText::new(dir).size(11.5).color(t.file_dim)).into_galley(ui, Some(egui::TextWrapMode::Truncate), r.width() - 40.0, egui::TextStyle::Body);
     ui.painter().galley(pos2(r.left() + 34.0, r.top() + 22.0), dir, t.file_dim);
@@ -315,7 +315,7 @@ pub(super) fn shortcut_row(ui: &mut egui::Ui, keys: &[&str], what: &str) {
             let (r, _) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
             ui.painter().rect(r, 4.0, t.file_surface, Stroke::new(1.0, t.file_border), StrokeKind::Inside);
             ui.painter().line_segment([r.left_bottom() + vec2(3.0, -1.5), r.right_bottom() + vec2(-3.0, -1.5)], Stroke::new(1.0, t.file_border));
-            ui.painter().text(r.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, *k, font, Color32::from_gray(0xF0));
+            ui.painter().text(r.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, *k, font, t.text);
         }
         ui.add_space(8.0);
         ui.label(what);

@@ -347,14 +347,14 @@ impl Shell {
                     if !guessed.is_empty() {
                         s += &format!(". Pin types guessed from the names for pins {}", guessed.join(", "));
                     }
-                    ui.colored_label(Color32::from_rgb(0x3a, 0x9a, 0x5a), s);
+                    ui.colored_label(solidcraft_theme::Tokens::get().form_success, s);
                 }
                 Err(e) => {
-                    ui.colored_label(Color32::from_rgb(0xe0, 0x70, 0x60), e.to_string());
+                    ui.colored_label(solidcraft_theme::Tokens::get().error, e.to_string());
                 }
             }
             if let Some(s) = &w.status {
-                ui.colored_label(Color32::from_rgb(0xe0, 0x70, 0x60), s);
+                ui.colored_label(solidcraft_theme::Tokens::get().error, s);
             }
             ui.horizontal(|ui| {
                 if ui.add_enabled(built.is_ok(), egui::Button::new("Create")).clicked() {

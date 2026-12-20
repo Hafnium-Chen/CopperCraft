@@ -4,8 +4,8 @@
 //! preset (Altium, KiCad or the User preset, with a searchable, rebindable table), cross probing,
 //! the output folder, new sheets' paper and template, and the board layer colours. Every setting
 //! takes effect on OK or Apply. Dev: `COPPERCRAFT_PREFS=<page>` (general, autosave, keys,
-//! navigation, outputs, schematic, pcb, colors) opens the dialog on that page; dev runs never
-//! write the file.
+//! navigation, outputs, schematic, pcb, colors) opens the dialog on that page and
+//! `COPPERCRAFT_THEME=light` starts in the light theme; dev runs never write the file.
 
 use super::presets::{self, Preset};
 use super::Shell;
@@ -141,6 +141,10 @@ fn load() -> Prefs {
     // Dev hook: COPPERCRAFT_KEYMAP=altium|kicad|user picks the preset for this run.
     if let Some(k) = std::env::var("COPPERCRAFT_KEYMAP").ok().and_then(|k| Preset::from_id(&k)) {
         p.keymap = k;
+    }
+    // Dev hook: COPPERCRAFT_THEME=light|dark for this run.
+    if let Ok(t) = std::env::var("COPPERCRAFT_THEME") {
+        p.dark = t != "light";
     }
     p
 }
@@ -354,7 +358,7 @@ impl Shell {
                     p = Prefs::default();
                 }
                 if let Some(e) = &self.prefs_ui.error {
-                    ui.label(RichText::new(e).color(Color32::from_rgb(0xE0, 0x6C, 0x6C)));
+                    ui.label(RichText::new(e).color(solidcraft_theme::Tokens::get().error));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     apply |= ui.add_enabled(p != get() || self.prefs_ui.map_dirty, egui::Button::new("Apply")).clicked();
@@ -694,7 +698,7 @@ impl Shell {
             for &i in &conflicts {
                 let b = &map.bindings[i];
                 let what = self.label_of(&b.command).unwrap_or_else(|| super::keys::humanize(&b.command));
-                ui.label(RichText::new(format!("{} clashes with {what} ({}). Set will unbind it.", cf_keymap::chord_text(&b.keys).replace(',', ", "), match b.context { Context::Any => "all editors", Context::Schematic => "Schematic", Context::Pcb => "PCB" })).color(Color32::from_rgb(0xE0, 0xA0, 0x40)));
+                ui.label(RichText::new(format!("{} clashes with {what} ({}). Set will unbind it.", cf_keymap::chord_text(&b.keys).replace(',', ", "), match b.context { Context::Any => "all editors", Context::Schematic => "Schematic", Context::Pcb => "PCB" })).color(solidcraft_theme::Tokens::get().warning));
             }
             ui.horizontal(|ui| {
                 set = ui.add_enabled(!cap.strokes.is_empty(), egui::Button::new("Set")).clicked();

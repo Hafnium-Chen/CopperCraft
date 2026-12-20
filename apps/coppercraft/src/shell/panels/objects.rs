@@ -433,7 +433,7 @@ impl Shell {
         let warnings: Vec<String> = v["warnings"].as_array().into_iter().flatten().map(text).collect();
         let dnp: Vec<String> = v["not_fitted"].as_array().into_iter().flatten().map(text).collect();
         if !dnp.is_empty() {
-            ui.colored_label(egui::Color32::from_rgb(0xD0, 0x50, 0x40), format!("Not fitted (DNP) in this variant: {}", dnp.join(", ")));
+            ui.colored_label(solidcraft_theme::Tokens::get().error, format!("Not fitted (DNP) in this variant: {}", dnp.join(", ")));
         }
         if export {
             let (report, extra) = if self.pn.bom_pnp { ("pick_place", json!({"board": board, "units": if self.units_mm { "mm" } else { "mil" }})) } else { ("bill_of_materials", json!({"board": board, "group": !self.pn.bom_flat})) };
@@ -467,7 +467,7 @@ impl Shell {
             if !warnings.is_empty() {
                 ui.add_space(6.0);
                 for w in &warnings {
-                    ui.colored_label(egui::Color32::from_rgb(0xe0, 0xb0, 0x40), w);
+                    ui.colored_label(solidcraft_theme::Tokens::get().warning, w);
                 }
             }
         });

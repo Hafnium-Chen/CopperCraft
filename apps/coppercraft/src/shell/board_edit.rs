@@ -501,7 +501,7 @@ impl Shell {
             });
             go |= ui.button("Jump").clicked();
             if !s.msg.is_empty() {
-                ui.colored_label(Color32::from_rgb(0xE0, 0x80, 0x60), &s.msg);
+                ui.colored_label(solidcraft_theme::Tokens::get().error, &s.msg);
             }
         });
         self.be.jump_open &= open;
@@ -542,7 +542,7 @@ impl Shell {
                 reset = ui.button("Reset Origin").clicked();
             });
             if !s.msg.is_empty() {
-                ui.colored_label(Color32::from_rgb(0xE0, 0x80, 0x60), &s.msg);
+                ui.colored_label(solidcraft_theme::Tokens::get().error, &s.msg);
             }
         });
         if mm != self.units_mm {
@@ -626,7 +626,7 @@ impl Shell {
                 run = Some(("pcb.diff_pair.set", json!({"board": bi, "auto": true})));
             }
             if !s.msg.is_empty() {
-                ui.colored_label(Color32::from_rgb(0xE0, 0x80, 0x60), &s.msg);
+                ui.colored_label(solidcraft_theme::Tokens::get().error, &s.msg);
             }
         });
         self.be.pairs_open = open;

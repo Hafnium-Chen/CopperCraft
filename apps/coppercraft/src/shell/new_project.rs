@@ -5,7 +5,7 @@
 
 use super::{DocKind, Shell};
 use cf_engine::Session;
-use egui::{Color32, RichText};
+use egui::RichText;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -226,7 +226,7 @@ impl Shell {
             ui.label(RichText::new("The folder becomes a git repository, so every saved revision can be compared and restored.").color(t.form_dim).small());
             if let Some(e) = &d.error {
                 ui.add_space(6.0);
-                ui.label(RichText::new(e).color(Color32::from_rgb(0xE0, 0x6C, 0x6C)));
+                ui.label(RichText::new(e).color(solidcraft_theme::Tokens::get().error));
             }
             ui.add_space(12.0);
             ui.horizontal(|ui| {

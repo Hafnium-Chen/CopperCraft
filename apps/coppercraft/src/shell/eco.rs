@@ -6,7 +6,7 @@
 use super::{DocKind, Fit, Shell};
 use cf_engine::Session;
 use cf_model::pcb;
-use egui::{Color32, RichText};
+use egui::RichText;
 use serde_json::json;
 
 /// One line of the change list: action, object, detail.
@@ -116,7 +116,7 @@ impl Shell {
                         ui.label(object);
                         ui.label(detail);
                         let tick = |ui: &mut egui::Ui, on: bool| {
-                            ui.label(if on { RichText::new("OK").color(Color32::from_rgb(0x4C, 0xC2, 0x5A)) } else { RichText::new("") })
+                            ui.label(if on { RichText::new("OK").color(solidcraft_theme::Tokens::get().form_success) } else { RichText::new("") })
                         };
                         tick(ui, e.validated || e.done);
                         tick(ui, e.done);
@@ -128,7 +128,7 @@ impl Shell {
                 }
             });
             if let Some(err) = &e.error {
-                ui.colored_label(Color32::from_rgb(0xE0, 0x60, 0x50), err);
+                ui.colored_label(solidcraft_theme::Tokens::get().error, err);
             }
             ui.separator();
             ui.horizontal(|ui| {

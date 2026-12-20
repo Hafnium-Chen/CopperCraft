@@ -5,7 +5,7 @@
 
 use super::super::Shell;
 use cf_engine::Sel;
-use egui::{Color32, RichText, Ui};
+use egui::{RichText, Ui};
 use serde_json::{Value, json};
 
 const LIMIT: usize = 25;
@@ -69,7 +69,7 @@ impl Shell {
         let mut pick = None;
         match &self.pn.sup_result {
             None => drop(ui.weak("Type a manufacturer part number or a keyword and press Enter.")),
-            Some(Err(e)) => drop(ui.colored_label(Color32::LIGHT_RED, e)),
+            Some(Err(e)) => drop(ui.colored_label(solidcraft_theme::Tokens::get().error, e)),
             Some(Ok(v)) => {
                 let rows = v["results"].as_array().cloned().unwrap_or_default();
                 ui.weak(format!("{} result(s), {}", rows.len(), v["source"].as_str().unwrap_or("")));
@@ -84,7 +84,7 @@ impl Shell {
                         ui.horizontal_wrapped(|ui| {
                             ui.weak(format!("{}  stock {}  {}", s("manufacturer"), r["stock"], s("library")));
                             match r["in_library"].as_str() {
-                                Some(id) => drop(ui.colored_label(Color32::LIGHT_GREEN, format!("in library: {id}"))),
+                                Some(id) => drop(ui.colored_label(solidcraft_theme::Tokens::get().form_success, format!("in library: {id}"))),
                                 None if r["can_create"].as_bool() == Some(true) => drop(ui.weak("can create part")),
                                 None => drop(ui.weak("no generator for this package")),
                             }
@@ -121,7 +121,7 @@ impl Shell {
         }
         match &self.pn.sup_out {
             Some(Ok(t)) => drop(ui.weak(t)),
-            Some(Err(e)) => drop(ui.colored_label(Color32::LIGHT_RED, e)),
+            Some(Err(e)) => drop(ui.colored_label(solidcraft_theme::Tokens::get().error, e)),
             None => {}
         }
     }

@@ -590,7 +590,7 @@ impl Shell {
                     ui.label(format!("{} pins: {} left, {} right, {} top, {} bottom", sym.pins.len(), side(180.0), side(0.0), side(90.0), side(270.0)));
                 }
                 Err(e) if text.trim().is_empty() => drop(ui.weak(e)),
-                Err(e) => drop(ui.colored_label(Color32::from_rgb(0xE0, 0x60, 0x50), e)),
+                Err(e) => drop(ui.colored_label(solidcraft_theme::Tokens::get().error, e)),
             }
             if ui.add_enabled(made.is_ok(), egui::Button::new("Replace Symbol")).on_hover_text("Replace this part's symbol (part.symbol.from_pins)").clicked() {
                 apply = true;
@@ -650,7 +650,7 @@ impl Shell {
                     ui.small(format!("Used: {}", rec["dims"]));
                     ui.small(cf_parts::ipc::STANDARD);
                 }
-                Err(e) => drop(ui.colored_label(Color32::from_rgb(0xE0, 0x60, 0x50), e)),
+                Err(e) => drop(ui.colored_label(solidcraft_theme::Tokens::get().error, e)),
             }
             ui.horizontal(|ui| {
                 if ui.add_enabled(made.is_ok(), egui::Button::new("Generate")).on_hover_text("Replace this footprint (part.footprint.generate); the numbers are kept in the part for review").clicked() {
