@@ -981,6 +981,7 @@ dependencies = [
  "cf-connect",
  "cf-drc",
  "cf-engine",
+ "cf-gerber",
  "cf-keymap",
  "cf-mcp",
  "cf-model",

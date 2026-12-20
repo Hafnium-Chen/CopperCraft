@@ -311,12 +311,7 @@ pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
                 pad.angle = pl.angle(pad.angle);
             }
             pcb::Kind::Via(v) => v.at = pl.apply(v.at),
-            pcb::Kind::Text(t) => {
-                t.layer = side(t.layer);
-                t.at = pl.apply(t.at);
-                t.angle = (t.angle + pl.rotation).rem_euclid(360.0);
-                t.mirror ^= pl.mirror;
-            }
+            pcb::Kind::Text(t) => *t = pcb::Text { layer: side(t.layer), ..cf_gerber::font::placed_text(t, &pl) },
             pcb::Kind::Region { layer, polygon, .. } => {
                 *layer = side(*layer);
                 polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|q| *q = pl.apply(*q));
@@ -507,7 +502,7 @@ pub fn draw_board_prim(v: &mut View, k: &pcb::Kind, col: u32, alpha: u8) {
         }
         pcb::Kind::Text(t) => {
             let w = v.len(t.stroke);
-            v.text(&t.text, t.at, t.height, t.angle, t.mirror, (0.0, 0.0), w, col);
+            v.segments(&cf_gerber::font::board_text(t), w, col);
         }
     }
 }

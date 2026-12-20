@@ -37,15 +37,6 @@ struct Ctx {
     comp: Option<String>,
 }
 
-/// Whether text reads upside down: its reading direction in the world, seen from the side its
-/// glyphs face (mirrored text is read from the bottom), points into (90, 270] degrees.
-fn upside_down(t: &Text, xf: Xf) -> bool {
-    let dir = xf.p(pt(if t.mirror { -1_000_000 } else { 1_000_000 }, 0).rotated(t.angle)) - xf.p(Point::ZERO);
-    let x = if t.mirror != xf.mirror() { -dir.x } else { dir.x };
-    let a = (dir.y as f64).atan2(x as f64).to_degrees().rem_euclid(360.0).round();
-    a > 90.0 && a <= 270.0
-}
-
 /// Footprint frame to world.
 #[derive(Clone, Copy)]
 struct Xf(Option<Placement>);
@@ -299,18 +290,12 @@ impl Ctx {
         }
     }
 
-    /// Text that would read upside down (from the side it is meant to be read on) turns 180
-    /// degrees about its centre, so silk designators read like the board view shows them.
+    /// Text plots as stroke-font segments (see [`font::board_text`]), so silk designators read
+    /// like the board view shows them.
     fn text(&mut self, t: &Text, xf: Xf) {
-        let mut strokes = font::strokes(&t.text, t.height, t.mirror);
-        if upside_down(t, xf) {
-            let r: cf_geom::Rect = strokes.iter().flat_map(|(a, b)| [*a, *b]).collect();
-            let c2 = r.min + r.max;
-            strokes = strokes.into_iter().map(|(a, b)| (c2 - a, c2 - b)).collect();
-        }
-        for (a, b) in strokes {
-            let (a, b) = (xf.p(t.at + a.rotated(t.angle)), xf.p(t.at + b.rotated(t.angle)));
-            let func = if self.net.is_some() { "Conductor" } else { "NonConductor" };
+        let placed = xf.0.map_or_else(|| t.clone(), |pl| font::placed_text(t, &pl));
+        let func = if self.net.is_some() { "Conductor" } else { "NonConductor" };
+        for (a, b) in font::board_text(&placed) {
             self.put_as(t.layer, xf, Prim::Draw(a, b, t.stroke), func);
         }
     }

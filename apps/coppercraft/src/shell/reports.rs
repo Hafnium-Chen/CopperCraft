@@ -47,11 +47,6 @@ fn table(ui: &mut egui::Ui, id: &str, v: &Value) {
 }
 
 impl Shell {
-    /// The board the reports are for: the open one, else the first.
-    fn report_board(&self) -> usize {
-        self.board_index().or_else(|| self.docs.iter().find(|d| d.kind == DocKind::Pcb).map(|d| d.index)).unwrap_or(0)
-    }
-
     /// Commands this file owns; false for anything else.
     pub(super) fn reports_command(&mut self, command: &str) -> bool {
         match command {

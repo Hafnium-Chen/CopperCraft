@@ -568,11 +568,7 @@ fn primitives(b: &pcb::Board) -> Vec<(pcb::Layer, pcb::Kind, Option<pcb::NetId>)
                     pad.angle = pl.angle(pad.angle);
                 }
                 pcb::Kind::Via(v) => v.at = pl.apply(v.at),
-                pcb::Kind::Text(t) => {
-                    t.layer = side(t.layer);
-                    t.at = pl.apply(t.at);
-                    t.angle = (t.angle + pl.rotation).rem_euclid(360.0);
-                }
+                pcb::Kind::Text(t) => *t = pcb::Text { layer: side(t.layer), ..cf_gerber::font::placed_text(t, &pl) },
                 pcb::Kind::Region { layer, polygon, .. } => {
                     *layer = side(*layer);
                     polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|q| *q = pl.apply(*q));
@@ -972,7 +968,15 @@ fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color
         pcb::Kind::Region { polygon, .. } => {
             p.add(tess.map_or_else(|| Tess::polygons([polygon]).mesh(xf, c), |t| t.mesh(xf, c)));
         }
-        pcb::Kind::Text(t) => text(p, xf, text_centre(t), &t.text, t.height, Align2::CENTER_CENTER, upright(t.angle), c),
+        // The stroke font the Gerber plots, so bottom text shows mirrored and every text sits
+        // where the fab will print it.
+        pcb::Kind::Text(t) if xf.len(t.height) >= 2.0 => {
+            let stroke = Stroke::new(xf.len(t.stroke).max(1.0), c);
+            for (a, b) in cf_gerber::font::board_text(t) {
+                p.line_segment([xf.p(a), xf.p(b)], stroke);
+            }
+        }
+        pcb::Kind::Text(_) => {}
         pcb::Kind::Pour(pour) => {
             // The poured copper, with its clearance cutouts, a little darker than tracks so the
             // tracks and pads on top still read; then the outline that was drawn, dashed.
