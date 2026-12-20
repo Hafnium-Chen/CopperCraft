@@ -443,3 +443,24 @@ fn silk_over_a_pad_is_cleared_and_warned_about() {
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
     assert!(!f["demo-F_Silkscreen.gbr"].contains("%LPC*%") && silk_warnings(&b, &Options::default()).is_empty());
 }
+
+#[test]
+fn mechanical_layers_in_use_are_plotted_unless_left_out() {
+    let mut b = board();
+    let track = |layer, y| item(Kind::Track { layer, a: pt(0, mm(y)), b: pt(mm(5.0), mm(y)), width: mm(0.1) });
+    b.items.push(track(Layer::Mechanical(1), 1.0));
+    b.items.push(item(Kind::Text(Text { layer: Layer::Mechanical(1), at: pt(0, mm(2.0)), text: "25.00 MM".into(), height: mm(1.0), stroke: mm(0.1), angle: 0.0, mirror: false })));
+    b.items.push(track(Layer::VSCORE, 3.0));
+    b.items.push(track(Layer::OUTLINE_MARKS, 4.0));
+    // Altium's "Used On": every mechanical layer with something on it gets its own file.
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    let m1 = &f["demo-Mechanical_1.gbr"];
+    assert!(m1.contains("%TF.FileFunction,Other,Mechanical 1*%"), "{m1}");
+    assert!(parse(m1).ev.len() > 5, "the line and the dimension text's strokes");
+    assert!(f.contains_key("demo-V_Score.gbr") && f["demo-job.gbrjob"].contains("demo-Mechanical_1.gbr"));
+    // Mechanical 10 (outline marks) stays in the profile; unused layers get no file.
+    assert!(!f.contains_key("demo-Mechanical_10.gbr") && !f.contains_key("demo-Mechanical_2.gbr"));
+    // A list plots only those layers.
+    let f: HashMap<_, _> = render(&b, &Options { mechanical: Some(vec![9]), ..Options::default() }).into_iter().collect();
+    assert!(!f.contains_key("demo-Mechanical_1.gbr") && f.contains_key("demo-V_Score.gbr"));
+}

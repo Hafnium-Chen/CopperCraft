@@ -261,11 +261,11 @@ impl Shell {
             self.pn.outjob_dir = super::super::prefs::get().output_dir;
         }
         // The project's own .ccoutjob files (File > New > Output Job from Template), else the default job.
-        let dir = self.session.path.as_deref().map(|p| if p.is_dir() { p.to_path_buf() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() });
-        let mut files: Vec<std::path::PathBuf> = dir.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "ccoutjob")).collect();
-        files.sort();
+        let files = crate::shell::outjob_doc::list(crate::shell::outjob_doc::project_dir(self.session.path.as_deref()).as_deref());
         let pick_id = egui::Id::unique("outjob-pick");
-        let mut pick: Option<std::path::PathBuf> = ui.data(|d| d.get_temp::<Option<std::path::PathBuf>>(pick_id)).unwrap_or_else(|| files.first().cloned());
+        // A job opened from the Projects tree or just added from a template.
+        let asked = crate::shell::outjob_doc::take_pick();
+        let mut pick: Option<std::path::PathBuf> = asked.or_else(|| ui.data(|d| d.get_temp::<Option<std::path::PathBuf>>(pick_id)).unwrap_or_else(|| files.first().cloned()));
         if pick.as_ref().is_some_and(|p| !files.contains(p)) {
             pick = files.first().cloned();
         }

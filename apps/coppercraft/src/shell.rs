@@ -4,6 +4,7 @@
 
 mod accel;
 mod dev;
+mod doc_tabs;
 mod docking;
 mod icons;
 mod keys;
@@ -17,8 +18,8 @@ mod control;
 mod guide;
 mod release;
 mod remote;
-mod reports;
 mod jump;
+mod reports;
 mod rules_editor;
 mod sch_tools;
 mod sheet_frame;
@@ -36,6 +37,8 @@ mod board_props;
 mod boardpaste;
 mod stitching;
 mod dimtool;
+mod trackedit;
+mod selmore;
 mod aligndlg;
 mod panelize;
 mod outputs;
@@ -47,12 +50,13 @@ pub(crate) mod prefs;
 mod presets;
 mod tools;
 mod summary;
+mod outjob_doc;
 mod viewcmds;
 
 use crate::view;
 use cf_engine::Session;
 use cf_model::pcb;
-use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::json;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -272,6 +276,7 @@ impl Shell {
             bpaste: Default::default(),
             stitch: Default::default(),
             dimtool: Default::default(),
+            align: Default::default(),
             panel_dlg: Default::default(),
             live: None,
             rec: Default::default(),
@@ -340,7 +345,7 @@ impl Shell {
             Ok(s) => {
                 self.session = s;
                 self.messages.push(format!("opened {}", path.display()));
-                self.rebuild_docs();
+                self.pn_opened();
                 self.offer_recovery(Some(path));
                 // A folder opens its .ccprj; Recent lists the file.
                 self.home_opened(&cf_model::file::locate(path).unwrap_or_else(|_| path.to_path_buf()));
@@ -357,14 +362,15 @@ impl Shell {
     /// One document tab per sheet and per board.
     fn rebuild_docs(&mut self) {
         let mut docs: Vec<Doc> = self.pn_open_docs().into_iter().map(|(name, kind, i)| Doc::new(&name, kind, i)).collect();
-        // Keep the view of documents that are still there.
+        // Keep the view of documents that are still there, and the active one active.
         for d in &mut docs {
             if let Some(old) = self.docs.iter().find(|o| o.kind == d.kind && o.index == d.index) {
                 (d.zoom, d.centre, d.fit) = (old.zoom, old.centre, old.fit);
             }
         }
+        let was = self.docs.get(self.active).map(|d| (d.kind, d.index));
         self.docs = docs;
-        self.active = self.active.min(self.docs.len().saturating_sub(1));
+        self.active = was.and_then(|k| self.docs.iter().position(|d| (d.kind, d.index) == k)).unwrap_or(self.active.min(self.docs.len().saturating_sub(1)));
     }
 
     /// Run an engine command and report the outcome in Messages.
@@ -397,7 +403,7 @@ impl Shell {
         if command == "view.workspace_panels.reset_panel_layout" {
             return self.dock_reset();
         }
-        if self.pe_command(command) || self.file_command(command) {
+        if self.pe_command(command) || self.dt_command(command) || self.file_command(command) {
             return;
         }
         if self.tool_key(command) || self.board_clip_command(command) || self.clip_command(command) {
@@ -455,8 +461,11 @@ impl Shell {
             "pcb.design.classes" if self.kind() == DocKind::Pcb => return self.show_panel("view.panel.net_classes"),
             // File > New > Output Job from Template, Design > Import Rules from Template.
             c if c.starts_with("template.") => {
-                if let Some((kind, name)) = c["template.".len()..].split_once('.') {
-                    self.engine("project.add_template", json!({"kind": kind, "name": name, "board": board}));
+                if let Some((kind, name)) = c["template.".len()..].split_once('.')
+                    && let Some(v) = self.engine("project.add_template", json!({"kind": kind, "name": name, "board": board}))
+                    && kind == "outjob"
+                {
+                    self.opened_template(&v);
                 }
                 return;
             }
@@ -543,22 +552,6 @@ impl Shell {
         }
     }
 
-    fn doc_tabs(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            self.home_tab(ui);
-            for (i, d) in self.docs.iter().enumerate() {
-                icons::paint(ui.painter(), Rect::from_min_size(ui.cursor().min + vec2(0.0, 3.0), Vec2::splat(14.0)), if d.kind == DocKind::Schematic { "sheet" } else { "board" }, ui.visuals().text_color());
-                ui.add_space(16.0);
-                if ui.selectable_label(i == self.active && !self.home.active, &d.name).clicked() {
-                    self.active = i;
-                    self.home.active = false;
-                    self.tool = tools::Tool::Select;
-                }
-            }
-            self.variant_combo(ui);
-        });
-    }
-
     fn projects(&mut self, ui: &mut egui::Ui) {
         self.pn_projects(ui);
     }
@@ -603,7 +596,11 @@ impl Shell {
             self.msg_at.clear();
         }
         let mut go = None;
-        egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+        // The panel body already sits in a scroll area of unbounded height: keep this one to the
+        // visible part of the panel, or its stick-to-bottom fights the outer scroll (blank space
+        // above the last lines, text drawn over Clear).
+        let h = (ui.clip_rect().bottom() - ui.cursor().top() - 4.0).max(60.0);
+        egui::ScrollArea::vertical().id_salt("messages").max_height(h).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
             for (i, m) in self.messages.iter().enumerate() {
                 match self.msg_at.iter().find(|x| x.0 == i) {
                     // Messages with a place go there when clicked, as Altium's Messages panel does.
@@ -764,6 +761,9 @@ impl Shell {
                     }
                 }
                 if let Some(board) = project.boards.get(doc.index) {
+                    // A panel shows every copy of its Embedded Board Arrays, drawn from the child board.
+                    let flat = (!board.arrays.is_empty()).then(|| cf_model::panel::flatten(project, doc.index).ok()).flatten();
+                    let board = flat.as_ref().unwrap_or(board);
                     let shown = self.pn.board_view(board);
                     let key = {
                         use std::hash::{Hash, Hasher};
@@ -851,7 +851,6 @@ impl Shell {
             self.dispatch(&c);
         }
     }
-
 }
 
 fn grid(p: &egui::Painter, rect: Rect, doc: &Doc, step: f32, color: Color32, to_screen: &dyn Fn(&Doc, Pos2) -> Pos2) {
@@ -949,12 +948,16 @@ impl eframe::App for Shell {
         // The document tabs and layer tabs stay above and below the canvas; the panels float
         // over the canvas between them.
         egui::Panel::top("doc_tabs").show(ui, |ui| self.doc_tabs(ui));
-        if self.kind() == DocKind::Pcb {
+        let none = self.pn_none_open();
+        if self.kind() == DocKind::Pcb && !none {
             egui::Panel::bottom("layer_tabs").show(ui, |ui| self.layer_tabs(ui));
         }
         self.docks(ui, |this, ui, documents| {
             ui.scope_builder(egui::UiBuilder::new().max_rect(documents), |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                    if none {
+                        return this.dt_empty(ui);
+                    }
                     let t = std::time::Instant::now();
                     this.canvas(ui);
                     if let Some(f) = this.dev.fps.as_mut().filter(|_| this.dev.frame > 5) {
@@ -977,12 +980,17 @@ impl eframe::App for Shell {
         self.recovery(&ctx);
         self.edit_windows(&ctx);
         self.reports_windows(&ctx);
+        self.jump_window(&ctx);
+        self.view_windows(&ctx);
     }
+}
+
+/// The line under the name on the Home page.
+pub(crate) fn home_version_line() -> String {
+    format!("Schematic capture and PCB design  ·  Version {}", crate::version())
 }
 
 /// One line for Messages from a command's JSON result.
 fn short(v: &serde_json::Value) -> String {
     summary::line(v)
 }
-        self.jump_window(&ctx);
-        self.view_windows(&ctx);

@@ -28,7 +28,7 @@ pub const EXT: &str = "ccsheet";
 /// The template a sheet without one uses.
 pub const DEFAULT: &str = "Standard";
 /// Templates every project has; a project's own `templates/*.ccsheet` of the same name win.
-pub const BUILT_IN: [&str; 3] = [include_str!("../../../templates/sheets/Standard.ccsheet"), include_str!("../../../templates/sheets/Compact.ccsheet"), include_str!("../../../templates/sheets/Border.ccsheet")];
+pub const BUILT_IN: [&str; 5] = [include_str!("../../../templates/sheets/Standard.ccsheet"), include_str!("../../../templates/sheets/Compact.ccsheet"), include_str!("../../../templates/sheets/Border.ccsheet"), include_str!("../../../templates/sheets/AltiumBorder.ccsheet"), include_str!("../../../templates/sheets/None.ccsheet")];
 
 // ---- paper sizes
 

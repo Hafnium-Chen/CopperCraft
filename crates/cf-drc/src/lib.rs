@@ -1,10 +1,12 @@
 //! Design rule checks for a board: clearance, shorts, widths, holes, annular rings, board edge
-//! distance, unrouted connections, placement (fab.rs) and silk, mask and drill rules (mfg.rs). Units are integer nanometres, Y up.
+//! distance, unrouted connections, placement (fab.rs), silk, mask and drill rules (mfg.rs) and
+//! pour state, unconnected pins and routing layers (routing.rs). Units are integer nanometres, Y up.
 
 mod fab;
 mod geom;
 mod mfg;
 mod rats;
+mod routing;
 mod select;
 pub mod world;
 
@@ -87,7 +89,7 @@ pub fn checks(kind: &RuleKind) -> bool {
     CHECKED.contains(kind)
         || matches!(
             kind,
-            K::RoutingVias | K::ComponentClearance | K::SilkToSolderMaskClearance | K::SilkToSilkClearance | K::MinimumSolderMaskSliver | K::HoleToHoleClearance | K::NetAntennae | K::Height
+            K::RoutingVias | K::RoutingLayers | K::ModifiedPolygon | K::UnConnectedPin | K::ComponentClearance | K::SilkToSolderMaskClearance | K::SilkToSilkClearance | K::MinimumSolderMaskSliver | K::HoleToHoleClearance | K::NetAntennae | K::Height
         )
 }
 
@@ -194,6 +196,12 @@ pub enum Kind {
     NetAntenna,
     /// A component taller (or shorter) than its Height rule allows.
     Height,
+    /// A pour whose fill is out of date or missing (UnpouredPolygon).
+    UnpouredPolygon,
+    /// A pad on a net that nothing connects to (UnConnectedPin).
+    UnconnectedPin,
+    /// A track or arc on a layer its RoutingLayers rule does not allow.
+    RoutingLayer,
     /// A component's courtyard outside or overhanging the board outline. A warning: Altium has
     /// no such rule, and edge connectors often overhang on purpose.
     ComponentOffBoard,
@@ -298,6 +306,7 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     cx.edges(board);
     cx.fab(board);
     cx.mfg(board);
+    cx.routing(board);
     cx.out
 }
 
@@ -635,7 +644,8 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        let mut seen: HashSet<(Kind, ItemRef, ItemRef)> = HashSet::new();
+        // One violation per pair of items, at their closest pieces (a pour is many pieces).
+        let mut seen: HashMap<(Kind, ItemRef, ItemRef), (usize, f64)> = HashMap::new();
         let mut found = vec![];
         for layer in 0..self.n() {
             let mut idx: Vec<usize> = (0..self.objs.len()).filter(|&i| self.objs[i].layer == layer).collect();
@@ -687,11 +697,19 @@ impl<'a> Ctx<'a> {
                         (Kind::Clearance, format!("{}: {{a}} and {{b}} are {:.3} mm apart", label(r, &mm_str(gap.0)), to_mm(d.max(0.0).round() as Coord)))
                     };
                     let (ka, kb) = if oi.key <= oj.key { (oi.key.clone(), oj.key.clone()) } else { (oj.key.clone(), oi.key.clone()) };
-                    if !seen.insert((kind, ka.clone(), kb.clone())) {
-                        continue;
-                    }
                     let message = message.replace("{a}", &ka.to_string()).replace("{b}", &kb.to_string());
-                    found.push(Violation { kind, message, at, items: vec![ka, kb] });
+                    let v = Violation { kind, message, at, items: vec![ka.clone(), kb.clone()] };
+                    match seen.get_mut(&(kind, ka.clone(), kb.clone())) {
+                        Some((k, best)) if d < *best => {
+                            found[*k] = v;
+                            *best = d;
+                        }
+                        Some(_) => {}
+                        None => {
+                            seen.insert((kind, ka, kb), (found.len(), d));
+                            found.push(v);
+                        }
+                    }
                 }
             }
         }

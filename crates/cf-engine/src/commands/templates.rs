@@ -88,7 +88,7 @@ fn merge(board: &mut Vec<Rule>, rules: Vec<Rule>) -> (usize, usize) {
     (added, replaced)
 }
 
-cmd!(PROJECT_ADD_TEMPLATE, "project.add_template", "Add Template", "Add a built-in fab template to the project. `kind: \"outjob\"` copies an output job (JLCPCB or PCBWay: the BOM and pick-and-place columns, file names and zip layout that fab asks for) into the project folder as <name>.ccoutjob, for outjob.run `job`; save the project first. `kind: \"rules\"` imports design rules at a fab's minimums (\"JLCPCB 2-layer\", \"PCBWay 2-layer\") into board `board`, replacing rules of the same name, and records the template so design.check reports against it, silkscreen limits included. Each template names the page its numbers come from and the date they were checked.", edits: true,
+cmd!(PROJECT_ADD_TEMPLATE, "project.add_template", "Add Template", "Add a built-in fab template to the project. `kind: \"outjob\"` copies an output job (JLCPCB or PCBWay: the BOM and pick-and-place columns, file names and zip layout that fab asks for) into the project folder as <name>.ccoutjob, for outjob.run `job`; save the project first. `kind: \"rules\"` imports design rules at a fab's minimums (\"JLCPCB 2-layer\", \"PCBWay 2-layer\") into board `board`, replacing rules of the same name, refills the pours the new clearances made out of date, and records the template so design.check reports against it, silkscreen limits included. Each template names the page its numbers come from and the date they were checked.", edits: true,
     example: json!({"kind": "rules", "name": "JLCPCB 2-layer", "board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -114,10 +114,20 @@ cmd!(PROJECT_ADD_TEMPLATE, "project.add_template", "Add Template", "Add a built-
         let len = |k: &str| super::parse_len(head[k].as_str().unwrap_or("")).unwrap_or(0);
         let info = FabRules { name: t.name.into(), source: text("source"), checked: text("checked"), silk_min_width: len("silk_min_width"), silk_min_text_height: len("silk_min_text_height") };
         let b = board_mut(s, a.board)?;
+        let was_stale = cf_pour::stale(b);
         let (added, replaced) = merge(&mut b.rules, rules);
         b.fab.get_or_insert_with(Default::default).rules = Some(info.clone());
+        // New clearances change what a pour should look like: refill the pours that were up to
+        // date, so importing a fab's rules never leaves a clean board failing DRC. Pours that were
+        // already stale stay as the designer left them.
+        let set = cf_pour::Settings::from_board(b);
+        let repoured: Vec<_> = cf_pour::stale(b).into_iter().filter(|id| !was_stale.contains(id)).collect();
+        for &id in &repoured {
+            cf_pour::repour(b, id, &set).map_err(|e| Error::Refused(e.to_string()))?;
+        }
+        let repoured: Vec<u64> = repoured.iter().map(|id| id.0).collect();
         let limits: Vec<Value> = b.rules.iter().filter(|r| r.props().iter().any(|(k, v)| k.eq_ignore_ascii_case("COMMENT") && v.contains(&info.source))).map(|r| json!(r.name())).collect();
-        Ok(json!({"kind": "rules", "name": t.name, "source": info.source, "checked": info.checked, "added": added, "replaced": replaced, "rules": limits,
+        Ok(json!({"kind": "rules", "name": t.name, "source": info.source, "checked": info.checked, "added": added, "replaced": replaced, "rules": limits, "repoured": repoured,
             "silk_min_width": format!("{}mm", to_mm(info.silk_min_width)), "silk_min_text_height": format!("{}mm", to_mm(info.silk_min_text_height))}))
     });
 
@@ -172,6 +182,25 @@ mod tests {
                 assert!(rules.iter().all(|r| r.warnings().is_empty()), "{}", t.name);
             }
         }
+    }
+
+    /// JLCPCB's published soldermask bridge (0.10 mm, 1 oz green) holds the USB-C's 0.5 mm
+    /// pitch contacts: their webs are 0.10 mm at the default mask expansion.
+    #[test]
+    fn jlc_sliver_rule_passes_the_usb_c_contacts() {
+        use cf_model::geom::{Placement, mm, pt};
+        use cf_model::pcb::{Board, Component, Edge};
+        let t = TEMPLATES.iter().find(|t| t.name == "JLCPCB 2-layer").unwrap();
+        let mut rules = cf_model::rules::RuleSet::starter().rules;
+        super::merge(&mut rules, super::parse_rules(t).1);
+        let sliver = rules.iter().find(|r| r.kind() == cf_model::rules::RuleKind::MinimumSolderMaskSliver).unwrap();
+        assert_eq!(sliver.length("MINSOLDERMASKWIDTH").map(|l| l.0), Some(mm(0.1)));
+        let part = cf_parts::builtin().into_iter().find(|p| p.id == "USB-C-16P").unwrap();
+        let c = [pt(0, 0), pt(mm(30.0), 0), pt(mm(30.0), mm(30.0)), pt(0, mm(30.0))];
+        let comp = Component { id: cf_model::Id(1), origin: None, designator: "J1".into(), placement: Placement { at: pt(mm(15.0), mm(15.0)), rotation: 0.0, mirror: false }, footprint: part.footprint, params: vec![], unique_id: String::new(), locked: false };
+        let b = Board { outline: (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect(), components: vec![comp], rules, ..Default::default() };
+        let slivers: Vec<_> = cf_drc::check_rules(&b, &b.rules).into_iter().filter(|v| v.kind == cf_drc::Kind::MaskSliver).map(|v| v.message).collect();
+        assert!(slivers.is_empty(), "{slivers:#?}");
     }
 
     #[test]

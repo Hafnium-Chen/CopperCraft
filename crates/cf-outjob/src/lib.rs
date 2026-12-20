@@ -115,8 +115,15 @@ pub enum BomFormat {
 pub struct GerberSettings {
     /// File name stem; empty means the board name.
     pub stem: String,
-    /// Layers to write, by file suffix (`F_Cu`, `Edge_Cuts`); empty means all.
+    /// Layers to write, by file suffix (`F_Cu`, `Edge_Cuts`, `Mechanical_1`); empty means all.
     pub layers: Vec<String>,
+    /// Layers to leave out, by file suffix, after `layers` (`Mechanical_15` drops the courtyards).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
+    /// Mechanical layers to plot, by number; None (the default) plots every one in use, as
+    /// Altium's "Used On".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mechanical: Option<Vec<u8>>,
     pub mask_expansion_mm: f64,
     pub paste_expansion_mm: f64,
     pub profile_width_mm: f64,
@@ -124,7 +131,7 @@ pub struct GerberSettings {
 
 impl Default for GerberSettings {
     fn default() -> Self {
-        GerberSettings { stem: String::new(), layers: vec![], mask_expansion_mm: 0.05, paste_expansion_mm: 0.0, profile_width_mm: 0.1 }
+        GerberSettings { stem: String::new(), layers: vec![], exclude: vec![], mechanical: None, mask_expansion_mm: 0.05, paste_expansion_mm: 0.0, profile_width_mm: 0.1 }
     }
 }
 

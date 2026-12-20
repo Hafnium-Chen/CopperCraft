@@ -80,17 +80,17 @@ fn file_name(template: &str, default: &str, ctx: &Ctx) -> String {
 }
 
 fn gerber_files(board: &cf_model::pcb::Board, s: &crate::GerberSettings, ext: &[&str], filter_layers: bool) -> Vec<(String, Vec<u8>)> {
-    let opts = Options { stem: s.stem.clone(), mask_expansion: mm(s.mask_expansion_mm), paste_expansion: mm(s.paste_expansion_mm), profile_width: mm(s.profile_width_mm) };
+    let opts = Options { stem: s.stem.clone(), mask_expansion: mm(s.mask_expansion_mm), paste_expansion: mm(s.paste_expansion_mm), profile_width: mm(s.profile_width_mm), mechanical: s.mechanical.clone() };
     cf_gerber::render(board, &opts)
         .into_iter()
         .filter(|(name, _)| ext.iter().any(|e| name.ends_with(e)))
         .filter(|(name, _)| {
-            if !filter_layers || s.layers.is_empty() {
+            if !filter_layers {
                 return true;
             }
             let base = name.rsplit_once('.').map_or(name.as_str(), |x| x.0);
             let suffix = base.rsplit_once('-').map_or(base, |x| x.1);
-            s.layers.iter().any(|l| l == suffix)
+            (s.layers.is_empty() || s.layers.iter().any(|l| l == suffix)) && !s.exclude.iter().any(|l| l == suffix)
         })
         .map(|(n, t)| (n, t.into_bytes()))
         .collect()

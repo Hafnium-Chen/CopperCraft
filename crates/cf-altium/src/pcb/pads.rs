@@ -68,6 +68,17 @@ impl Pad {
         self.0.replace_sub(0, &v);
     }
 
+    /// Overwrite bytes of the size-and-shape block at `at`; false (nothing changed) when the pad
+    /// has no block that long.
+    pub fn patch_size_shape(&mut self, at: usize, bytes: &[u8]) -> bool {
+        let s = self.0.sub_mut(5);
+        let ok = s.len() >= at + bytes.len();
+        if ok {
+            s[at..at + bytes.len()].copy_from_slice(bytes);
+        }
+        ok
+    }
+
     /// The optional size-and-shape block (per layer sizes, hole shape, slot).
     pub fn size_and_shape(&self) -> Option<PadSizeShape<'_>> {
         let s = self.0.sub(5);

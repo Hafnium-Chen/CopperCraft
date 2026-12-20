@@ -4,12 +4,88 @@
 use cf_model::geom::{Coord, Point};
 use cf_model::{pcb, sch};
 use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, vec2};
+
 /// View > Show Hidden Pins: also draw the pins a symbol hides (power pins joined by name).
 pub static SHOW_HIDDEN_PINS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// View > Show Hidden Fields: also write a component's other parameters under it.
+pub static SHOW_HIDDEN_FIELDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// View > Show Net Colors: draw each wired net in its own colour.
+pub static SHOW_NET_COLORS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// View > Show Pad Numbers: the pad number inside each pad on the board.
 pub static SHOW_PAD_NUMBERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 /// View > Show Net Names: net names inside pads and vias and along tracks on the board.
 pub static SHOW_NET_NAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// A colour per item index for wires, equal for wires that touch (joined by a vertex or by one wire's
+/// end lying on another) or that share a net label or power port name. Other items get `None`.
+fn net_colors(sheet: &sch::Sheet) -> Vec<Option<Color32>> {
+    let wires: Vec<(usize, &Vec<Point>)> = sheet.items.iter().enumerate().filter_map(|(i, it)| if let sch::Kind::Wire { points } = &it.kind { Some((i, points)) } else { None }).collect();
+    let mut root: Vec<usize> = (0..wires.len()).collect();
+    fn find(r: &mut [usize], mut i: usize) -> usize {
+        while r[i] != i {
+            r[i] = r[r[i]];
+            i = r[i];
+        }
+        i
+    }
+    let ends = |w: &Vec<Point>| [w.first().copied(), w.last().copied()];
+    let on = |q: Point, w: &Vec<Point>| w.windows(2).any(|s| seg_dist(q, s[0], s[1]) < 1.0) || w.iter().any(|v| *v == q);
+    for a in 0..wires.len() {
+        for b in 0..wires.len() {
+            if a != b && ends(wires[a].1).into_iter().flatten().any(|q| on(q, wires[b].1)) {
+                let (ra, rb) = (find(&mut root, a), find(&mut root, b));
+                root[ra] = rb;
+            }
+        }
+    }
+    // Same-named labels and power ports join groups.
+    let mut named: std::collections::HashMap<String, usize> = Default::default();
+    let mut group_name: Vec<Option<String>> = vec![None; wires.len()];
+    for it in &sheet.items {
+        let (at, name) = match &it.kind {
+            sch::Kind::NetLabel(l) => (l.at, l.text.clone()),
+            sch::Kind::PowerPort(pp) => (pp.at, pp.net.clone()),
+            _ => continue,
+        };
+        if let Some(w) = wires.iter().position(|(_, pts)| on(at, pts)) {
+            match named.get(&name).copied() {
+                Some(o) => {
+                    let (ra, rb) = (find(&mut root, w), find(&mut root, o));
+                    root[ra] = rb;
+                }
+                None => {
+                    named.insert(name.clone(), w);
+                }
+            }
+            group_name[w] = Some(name);
+        }
+    }
+    let mut out = vec![None; sheet.items.len()];
+    for (k, (i, _)) in wires.iter().enumerate() {
+        let r = find(&mut root, k);
+        let key = (0..wires.len()).filter(|j| find(&mut root, *j) == r).find_map(|j| group_name[j].clone()).unwrap_or_else(|| format!("#{r}"));
+        let h = key.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+        let hue = (h % 360) as f32 / 360.0;
+        out[*i] = Some(hsv(hue, 0.85, 0.65));
+    }
+    out
+}
+
+fn hsv(h: f32, s: f32, v: f32) -> Color32 {
+    let i = (h * 6.0).floor();
+    let (f, p, q, t) = (h * 6.0 - i, v * (1.0 - s), v * (1.0 - s * (h * 6.0 - i)), v * (1.0 - s * (1.0 - (h * 6.0 - i))));
+    let (r, g, b) = match i as i32 % 6 {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    };
+    let _ = f;
+    Color32::from_rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
+}
 
 pub const NM_PER_MIL: f32 = 25_400.0;
 
@@ -89,7 +165,7 @@ fn text(p: &egui::Painter, xf: &Xf, at: Point, s: &str, size: Coord, anchor: Ali
     }
     // Font sizes snap to eighth octaves (within 4.5%): egui rasterizes glyphs and lays out text
     // per size, so a free size would redo every label on every frame of a zoom.
-    let px = 2f32.powf((px.log2() * 8.0).round() / 8.0);
+    let px = 2f32.powf((px.log2() * 8.0).round() / 8.0); if std::env::var_os("TXTDBG").is_some() { eprintln!("TXT {px} {} {:.3}", s.len(), p.ctx().fonts(|f| f.font_atlas_fill_ratio())); }
     let galley = laid_out(p, s, px, color);
     let pos = anchor.anchor_size(xf.p(at), galley.size()).min;
     if angle.rem_euclid(360.0) == 0.0 {
@@ -119,9 +195,11 @@ const DESIGNATOR: u32 = 0x000080;
 
 pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
     let w = xf.stroke(254_000, 1.0, rgb(WIRE));
-    for item in &sheet.items {
+    let colors = SHOW_NET_COLORS.load(std::sync::atomic::Ordering::Relaxed).then(|| net_colors(sheet));
+    for (idx, item) in sheet.items.iter().enumerate() {
         match &item.kind {
             sch::Kind::Wire { points } => {
+                let w = colors.as_ref().and_then(|c| c[idx]).map_or(w, |c| xf.stroke(254_000, 1.0, c));
                 p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), w));
             }
             sch::Kind::Bus { points } => {
@@ -139,7 +217,7 @@ pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
                 p.line_segment([c - vec2(r, r), c + vec2(r, r)], s);
                 p.line_segment([c - vec2(r, -r), c + vec2(r, -r)], s);
             }
-            sch::Kind::NetLabel(l) => text(p, xf, l.at, &l.text, 2_540_000, Align2::LEFT_BOTTOM, l.angle, rgb(LABEL)),
+            sch::Kind::NetLabel(l) => text(p, xf, l.at, &l.text, l.height(), Align2::LEFT_BOTTOM, l.angle, rgb(LABEL)),
             sch::Kind::PowerPort(pp) => power_port(p, xf, pp),
             sch::Kind::Port(port) => {
                 let a = xf.p(port.at);
@@ -166,7 +244,7 @@ pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
                 }
             }
             sch::Kind::HarnessConnector(c) => harness_connector(p, xf, c),
-            sch::Kind::Text(t) => text(p, xf, t.at, &t.text, t.size.max(1_270_000), anchor(t.justify), t.angle, rgb(DESIGNATOR)),
+            sch::Kind::Text(t) => text(p, xf, t.at, &cf_model::params::special(&t.text, &[&sheet.params]), t.size.max(1_270_000), anchor(t.justify), t.angle, rgb(DESIGNATOR)),
             sch::Kind::Shape(s) => sheet_shape(p, xf, s),
             sch::Kind::Component(c) => component(p, xf, c),
             sch::Kind::TextFrame(f) => text_frame(p, xf, f),
@@ -396,9 +474,23 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component) {
     }
     let (d, v) = sch::component_labels(c);
     let al = |a: (f64, f64)| Align2([if a.0 < 0.25 { egui::Align::Min } else if a.0 > 0.75 { egui::Align::Max } else { egui::Align::Center }, if a.1 < 0.25 { egui::Align::Max } else if a.1 > 0.75 { egui::Align::Min } else { egui::Align::Center }]);
-    text(p, xf, d.at, &d.text, 2_032_000, al(d.anchor), 0.0, rgb(DESIGNATOR));
+    text(p, xf, d.at, &d.text, d.size, al(d.anchor), d.angle, rgb(DESIGNATOR));
     if let Some(v) = v {
-        text(p, xf, v.at, &v.text, 2_032_000, al(v.anchor), 0.0, rgb(LABEL));
+        text(p, xf, v.at, &v.text, v.size, al(v.anchor), v.angle, rgb(LABEL));
+    }
+    // Visible parameters, each its own text as in Altium.
+    for (_, l) in cf_model::params::component_params(c) {
+        text(p, xf, l.at, &l.text, l.size, al(l.anchor), l.angle, rgb(LABEL));
+    }
+    if SHOW_HIDDEN_FIELDS.load(std::sync::atomic::Ordering::Relaxed) {
+        // The other parameters, in grey under the part (the model has no per-field visibility).
+        let bx = component_box(c);
+        let size = 1_270_000;
+        let mut y = bx.min.y - size * 2;
+        for q in c.params.iter().filter(|q| !q.value.is_empty() && !["designator", "comment"].contains(&q.name.to_ascii_lowercase().as_str())) {
+            text(p, xf, cf_model::geom::pt(bx.min.x, y), &format!("{}={}", q.name, q.value), size, Align2::LEFT_CENTER, 0.0, rgb(0x808080));
+            y -= size * 3 / 2;
+        }
     }
 }
 
@@ -704,8 +796,7 @@ fn bounds(k: &pcb::Kind, t: Option<&Tess>) -> cf_model::geom::Rect {
         pcb::Kind::Pad(p) => at(p.at, (p.size.x as f64).hypot(p.size.y as f64) as Coord / 2 + 1),
         pcb::Kind::Fill { a, b, .. } => Rect::new(*a, *b),
         pcb::Kind::Region { polygon, .. } => of(&polygon.outline),
-        // Text is laid out at draw time; allow its height per character either way.
-        pcb::Kind::Text(t) => at(text_centre(t), t.height * (t.text.chars().count() as Coord + 1)),
+        pcb::Kind::Text(t) => text_box(t),
         pcb::Kind::Pour(p) => of(&p.outline).union(t.map_or(Rect::EMPTY, |t| of(&t.pts))),
     }
 }
@@ -900,15 +991,11 @@ fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterat
     }
 }
 
-/// The middle of a board text as the Gerber plots it: `at` is the lower-left corner of the
-/// stroke font (glyphs 4 of 6 units wide, advancing 6), rotated by the text angle; mirrored text
-/// runs to the left of `at`.
-pub fn text_centre(t: &pcb::Text) -> Point {
-    let n = t.text.chars().count().max(1) as f64;
-    let w = t.height as f64 * ((n - 1.0) * 6.0 + 4.0) / 6.0;
-    let (dx, dy) = (if t.mirror { -w / 2.0 } else { w / 2.0 }, t.height as f64 / 2.0);
-    let (s, c) = t.angle.to_radians().sin_cos();
-    cf_model::geom::pt(t.at.x + (dx * c - dy * s).round() as Coord, t.at.y + (dx * s + dy * c).round() as Coord)
+/// The box a board text covers, from the same strokes the Gerber plots (`board_text`), grown by
+/// half the stroke width. Hit testing and selection use it, so they match what is drawn.
+pub fn text_box(t: &pcb::Text) -> cf_model::geom::Rect {
+    let r: cf_model::geom::Rect = cf_gerber::font::board_text(t).into_iter().flat_map(|(a, b)| [a, b]).collect();
+    if r.is_empty() { cf_model::geom::Rect::new(t.at, t.at) } else { r }.inflate(t.stroke / 2 + 1)
 }
 
 /// Text that would read upside down, at an angle in (90, 270], turns 180 about its centre.
@@ -1036,7 +1123,7 @@ pub fn sheet_item_box(item: &sch::Item) -> cf_model::geom::Rect {
         sch::Kind::Component(c) => component_box(c),
         sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points.iter().copied().collect(),
         sch::Kind::HarnessConnector(c) => cf_model::geom::Rect::new(c.at, c.at + cf_model::geom::pt(c.size.x, -c.size.y)),
-        sch::Kind::NetLabel(l) => cf_model::geom::Rect::new(l.at, l.at + cf_model::geom::pt(1_524_000 * l.text.len().max(1) as Coord, 2_540_000)),
+        sch::Kind::NetLabel(l) => cf_model::geom::Rect::new(l.at, l.at + cf_model::geom::pt(l.height() * 3 / 5 * l.text.len().max(1) as Coord, l.height())),
         sch::Kind::PowerPort(p) => {
             let tip = Point::polar(p.at, 5_080_000, p.angle);
             cf_model::geom::Rect::new(p.at, tip).inflate(2_540_000)
@@ -1112,10 +1199,9 @@ pub fn anchors(b: &pcb::Board) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
 /// A part's designator or comment text under `q` on a sheet, as `D:U1` or `C:U1`, for dragging it on its own.
 pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> {
     let hit = |l: &sch::LabelPlace| {
-        let (w, h) = (l.text.chars().count() as f64 * 0.6 * 2_032_000.0, 2_032_000.0);
-        let (x0, y0) = (l.at.x as f64 - l.anchor.0 * w, l.at.y as f64 - l.anchor.1 * h);
+        let r = sch::label_rect(l);
         let t = tol as f64;
-        (q.x as f64) >= x0 - t && (q.x as f64) <= x0 + w + t && (q.y as f64) >= y0 - t && (q.y as f64) <= y0 + h + t
+        !l.text.is_empty() && (q.x as f64) >= r.min.x as f64 - t && (q.x as f64) <= r.max.x as f64 + t && (q.y as f64) >= r.min.y as f64 - t && (q.y as f64) <= r.max.y as f64 + t
     };
     sheet.items.iter().rev().find_map(|i| {
         let sch::Kind::Component(c) = &i.kind else { return None };
@@ -1124,8 +1210,11 @@ pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> 
         let name = if c.part_count > 1 { format!("{}#{}", c.designator, c.part) } else { c.designator.clone() };
         if hit(&d) {
             Some(format!("D:{name}"))
+        } else if let Some(v) = v.filter(hit) {
+            Some(format!("C:{name}")).filter(|_| !v.text.is_empty())
         } else {
-            v.filter(hit).map(|_| format!("C:{name}"))
+            // A shown parameter: `P:<item id>|<parameter>`.
+            cf_model::params::component_params(c).into_iter().find(|(_, l)| hit(l)).map(|(n, _)| format!("P:{}|{n}", i.id.0))
         }
     })
 }
@@ -1200,7 +1289,7 @@ pub fn board_item_box(b: &pcb::Board, id: u64) -> Option<cf_model::geom::Rect> {
         pcb::Kind::Via(v) => cf_model::geom::Rect::new(v.at, v.at).inflate(v.diameter / 2),
         pcb::Kind::Pad(p) => cf_model::geom::Rect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2),
         pcb::Kind::Fill { a, b, .. } => cf_model::geom::Rect::new(*a, *b),
-        pcb::Kind::Text(t) => cf_model::geom::Rect::new(text_centre(t), text_centre(t)).inflate(t.height),
+        pcb::Kind::Text(t) => text_box(t),
         pcb::Kind::Region { polygon, .. } => polygon.bbox(),
         pcb::Kind::Pour(p) => p.outline.iter().copied().collect(),
     })
@@ -1331,5 +1420,24 @@ mod tests {
         // Track ends and the via are places a route may start, each with its net.
         let a = anchors(&b);
         assert!(a.contains(&(pt(10_000_000, 0), 125_000, vin)) && a.contains(&(pt(0, 5_000_000), 300_000, None)));
+    }
+    #[test]
+    fn the_text_hit_box_is_the_gerber_extent() {
+        // Free text at several angles, mirrored or not: the app's hit and selection box is the
+        // stroke extent the Gerber plots, grown by half the stroke, never the old centred guess.
+        for (angle, mirror) in [(0.0, false), (90.0, false), (180.0, false), (270.0, true), (30.0, true)] {
+            let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(5_000_000, 2_000_000), text: "R12".into(), height: 1_000_000, stroke: 150_000, angle, mirror };
+            let g: cf_model::geom::Rect = cf_gerber::font::board_text(&t).into_iter().flat_map(|(a, b)| [a, b]).collect();
+            let want = g.inflate(75_001);
+            assert_eq!(text_box(&t), want, "{angle} {mirror}");
+            assert_eq!(bounds(&pcb::Kind::Text(t.clone()), None), want);
+            let b = pcb::Board { items: vec![pcb::Item { id: cf_model::Id(7), origin: None, net: None, kind: pcb::Kind::Text(t) }], ..Default::default() };
+            assert_eq!(board_item_box(&b, 7), Some(want));
+        }
+        let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R12".into(), height: 600_000, stroke: 0, angle: 0.0, mirror: false };
+        // It starts at the anchor and is one glyph height tall; three glyphs run past two cells.
+        let r = text_box(&t);
+        assert_eq!((r.min, r.max.y), (pt(-1, -1), 600_001));
+        assert!((1_300_000..=1_800_000).contains(&r.max.x), "{r:?}");
     }
 }

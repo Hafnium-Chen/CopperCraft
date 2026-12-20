@@ -304,7 +304,7 @@ pub fn server(project: Option<&Path>, core_only: bool) -> Result<Server<Coppercr
     }
     let mut tools = CoppercraftTools::new(session);
     tools.core_only = core_only;
-    let info = Info { name: "coppercraft", title: "Coppercraft", version: env!("CARGO_PKG_VERSION"), max_line: 32 << 20 };
+    let info = Info { name: "coppercraft", title: "Coppercraft", version: match option_env!("COPPERCRAFT_VERSION") { Some(v) => v, None => env!("CARGO_PKG_VERSION") }, max_line: 32 << 20 };
     Ok(Server::new(info, tools))
 }
 
@@ -314,7 +314,7 @@ pub fn server_attached(port: Option<u16>, token: Option<&str>, core_only: bool) 
     let mut tools = CoppercraftTools::new(Session::default());
     tools.attached = Some(attach::Attached::new(port, token)?);
     tools.core_only = core_only;
-    let info = Info { name: "coppercraft", title: "Coppercraft", version: env!("CARGO_PKG_VERSION"), max_line: 32 << 20 };
+    let info = Info { name: "coppercraft", title: "Coppercraft", version: match option_env!("COPPERCRAFT_VERSION") { Some(v) => v, None => env!("CARGO_PKG_VERSION") }, max_line: 32 << 20 };
     Ok(Server::new(info, tools))
 }
 

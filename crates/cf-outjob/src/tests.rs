@@ -251,3 +251,23 @@ fn ipc2581_output_writes_one_xml() {
     assert_eq!(x.matches("<Component ").count(), p.boards[0].components.len());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn gerber_settings_leave_out_layers() {
+    let p = led_project();
+    let count = |name: &str, g: GerberSettings| {
+        let root = scratch(name);
+        let mut job = OutJob::new("t");
+        job.containers.push(Container { name: "A".into(), folder: "a".into(), zip: false, outputs: vec![Output::new("G", Kind::Gerber(g))], extra: Default::default() });
+        let files: Vec<String> = run(&job, &p, 0, &root, None).unwrap().outputs[0].files.clone();
+        let _ = std::fs::remove_dir_all(&root);
+        files
+    };
+    let all = count("all", GerberSettings::default());
+    let less = count("less", GerberSettings { exclude: vec!["F_Paste".into(), "B_Paste".into()], ..Default::default() });
+    assert_eq!(less.len() + 2, all.len());
+    assert!(!less.iter().any(|f| f.contains("Paste")) && all.iter().any(|f| f.ends_with("F_Paste.gbr")));
+    // No mechanical layers asked for: none of their files.
+    let none = count("nomech", GerberSettings { mechanical: Some(vec![]), ..Default::default() });
+    assert!(!none.iter().any(|f| f.contains("Mechanical_") || f.contains("V_Score")));
+}

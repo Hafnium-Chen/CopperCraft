@@ -29,6 +29,11 @@ pub fn child_of(p: &Project, sheet: usize, sel: &[Sel]) -> Option<usize> {
 
 impl Shell {
     pub(in crate::shell) fn sch_nav_command(&mut self, command: &str) -> bool {
+        // Edit > Parameter Manager and Tools > Parameter Manager open the panel.
+        if command == "edit.parameter_manager" || command == "sch.tools.parameter_manager" {
+            self.show_panel("view.panel.parameter_manager");
+            return true;
+        }
         let Some(sheet) = self.sheet_index() else { return false };
         match command {
             "sch.design.navigate_hierarchy.down_hierarchy" => self.nav_down(sheet),

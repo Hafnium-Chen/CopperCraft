@@ -290,15 +290,11 @@ command = "edit.select.all"
 keys = "Ctrl+R"
 command = "edit.rubber_stamp"
 
+# Ctrl+W (Cmd+W on macOS) closes the document, as in other Mac and Windows apps; P,W places a
+# wire and P,T routes.
 [[bind]]
 keys = "Ctrl+W"
-command = "sch.place.wire"
-context = "schematic"
-
-[[bind]]
-keys = "Ctrl+W"
-command = "pcb.route.interactive"
-context = "pcb"
+command = "window.close_document"
 
 [[bind]]
 keys = "Ctrl+H"
@@ -343,7 +339,7 @@ command = "view.refresh"
 
 [[bind]]
 keys = "Ctrl+F4"
-command = "app.close"
+command = "window.close_document"
 
 [[bind]]
 keys = "Ctrl+Tab"

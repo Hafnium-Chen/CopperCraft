@@ -1,6 +1,8 @@
 //! MCP attached to the open window: a tool call through `cf_mcp`'s attach mode lands in the
 //! running app (automated mode, its own control port and token), the app's design is what a
 //! screenshot then shows, and undo in the app takes it back. Skipped where no window can open.
+//! COPPERCRAFT_NO_PROMPT makes the run headless (`splash::headless`): the window opens off
+//! screen, never activates, and on macOS has no Dock icon, so the test never takes focus.
 
 use serde_json::{Value, json};
 use solidcraft_mcp_server::Tools;

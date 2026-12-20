@@ -68,6 +68,7 @@ fn fields(k: &RuleKind) -> Option<Vec<F>> {
     Some(match k {
         K::Clearance => vec![Choice("NETSCOPE", "Applies to", &["DifferentNets", "SameNet", "AnyNet"]), Len("GAP", "Minimum clearance")],
         K::ShortCircuit => vec![Bool("ALLOWED", "Allow short circuit")],
+        K::ModifiedPolygon => vec![Bool("ALLOWMODIFIED", "Allow modified polygons"), Bool("ALLOWSHELVED", "Allow shelved polygons")],
         K::Width => vec![Len("MINLIMIT", "Min width"), Len("PREFEREDWIDTH", "Preferred width"), Len("MAXLIMIT", "Max width")],
         K::RoutingVias => vec![
             Len("MINWIDTH", "Via diameter min"),

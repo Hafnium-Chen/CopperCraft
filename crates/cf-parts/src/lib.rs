@@ -263,7 +263,7 @@ fn tht(name: &str, at: Point, size: Coord, drill: Coord, square: bool) -> pcb::K
 /// running the full width of the pads, so it reads as one outline and survives the clipping. A
 /// polarised part (LED, diode) gets a cathode bar beside pad 1.
 fn chip(name: &str, pitch: f64, pad: (f64, f64), _body: (f64, f64), polarised: bool) -> Footprint {
-    let clear = (tidy::MASK_EXPANSION + tidy::SILK_TO_MASK + SILK / 2 + 2_000) as f64 / 1e6;
+    let clear = (tidy::MASK_EXPANSION + tidy::SILK_TO_MASK + SILK / 2 + 500) as f64 / 1e6;
     let by = pad.1 / 2.0 + clear;
     let bx = pitch / 2.0 + pad.0 / 2.0;
     let mut items = vec![item(1, smd("1", mms(-pitch / 2.0, 0.0), mms(pad.0, pad.1))), item(2, smd("2", mms(pitch / 2.0, 0.0), mms(pad.0, pad.1)))];

@@ -34,6 +34,22 @@ impl Shell {
                 self.engine("pcb.pour.repour", json!({"board": board}));
                 return true;
             }
+            "pcb.tools.convert.create_region_from_selected_primitives" | "pcb.tools.convert.create_board_cutout_from_selected_primitives" | "pcb.tools.convert.create_polygon_from_selected_primitives" | "pcb.tools.polygon_pours.repour_modified" | "pcb.tools.polygon_pours.shelve_selected" | "pcb.tools.polygon_pours.shelve_all_polygons" | "pcb.tools.polygon_pours.restore_all_polygons" => {
+                self.engine(command, json!({"board": board}));
+                return true;
+            }
+            "pcb.tools.polygon_pours.restore_selected" => {
+                // Shelved pours are not drawn, so they cannot be selected: restore them all, or list them.
+                let n = self.session.project.boards.get(board).map_or(0, |b| b.shelved.len());
+                match n {
+                    0 => self.messages.push("Restore Selected: no polygon pours are shelved".into()),
+                    _ => {
+                        let ids: Vec<u64> = self.session.project.boards[board].shelved.iter().map(|i| i.id.0).collect();
+                        self.engine("pcb.tools.polygon_pours.restore_selected", json!({"board": board, "ids": ids}));
+                    }
+                }
+                return true;
+            }
             _ => return false,
         };
         true
@@ -41,7 +57,7 @@ impl Shell {
 
     /// Where a board tool puts a point: shapes and pours on the grid, the rest as other tools.
     pub(super) fn board_tool_point(&self, raw: Point) -> Option<Point> {
-        matches!(self.tool, Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::Dimension { .. }).then(|| snap(raw, super::board_props::step()))
+        matches!(self.tool, Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::Dimension { .. } | Tool::Track { .. }).then(|| snap(raw, super::board_props::step()))
     }
 
     /// A click with a board tool. False when the tool is not one of these.

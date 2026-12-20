@@ -176,6 +176,14 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    (`"net": null` for no net); footprint pads take their nets from the schematic instead.
    **Ground pour (optional).** `pcb.pour.add {"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]}`
    fills at once (thermal spokes to GND pads); after moving copper run `pcb.pour.repour {"board": 0}` (pcb.drc lists `stale_pours`).
+   `pcb.tools.polygon_pours.repour_modified {"board": 0}` repours only the stale pours; `shelve_selected` / `shelve_all_polygons` put pours aside
+   (no copper, outline and settings kept) and `restore_selected {"ids": [..]}` / `restore_all_polygons` bring them back and refill them.
+   **Arcs, slots, frames, rooms (optional).** `pcb.place.arc.arc_edge {"start": [..], "end": [..], "layer": "top_silk"}` is a quarter arc through two points
+   (`"flip": true` for the other side); `pcb.place.arc.arc_any_angle {"centre", "start", "end"}` and `pcb.place.arc.full_circle {"centre", "radius"}`;
+   `pcb.place.keepout.arc` / `pcb.place.keepout.full_circle` make keepout bands; `pcb.place.slot {"at", "length", "width", "plated"}` is a routed slot;
+   `pcb.place.text_frame {"a", "b", "text"}` wraps text inside a rectangle; `pcb.place.room {"a", "b", "name"}` makes a named placement room.
+   `pcb.tools.convert.create_region_from_selected_primitives` / `create_board_cutout_from_selected_primitives` / `create_polygon_from_selected_primitives`
+   turn selected tracks and arcs forming a closed loop (or `"items": [ids]`) into a region, board cutout or filled pour; the originals stay.
    **Stitching and teardrops (optional, after routing).** `pcb.via_stitch {"board": 0, "net": "GND", "grid": "2.5mm"}` ties the net's
    pours on every layer together; `"area": [[x1, y1], [x2, y2]]` limits it to a rectangle, and null or missing `diameter`/`hole`
    use the net's via rule. `pcb.via_shield` fences a net with vias, `pcb.via_stitch.remove` takes stitching vias out again.
@@ -200,7 +208,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     `silk_to_silk` (silk of two parts, or free text, too close; SilkToSilkClearance), `mask_sliver` (a mask web between
     openings thinner than MinimumSolderMaskSliver, starter 0.05 mm), `hole_to_hole` (drills closer than
     HoleToHoleClearance edge to edge), `net_antenna` (a track end that reaches nothing on its net: route it on or
-    `edit.delete` the stub), `height` (a part's tallest 3D body outside its Height rule) and
+    `edit.delete` the stub), `height` (a part's tallest 3D body outside its Height rule), `unpoured_polygon`
+    (a pour never poured or out of date: `pcb.pour.repour`), `unconnected_pin` (only under an UnConnectedPin rule: a pad
+    on a net that no track, via or pour reaches), `routing_layer` (a track on a layer its RoutingLayers rule turns off) and
     `component_off_board` (a warning, not an error: a courtyard outside or overhanging the outline; edge connectors
     whose footprint marks the board edge with a Mechanical 14 line, like the starter USB-C, are not reported;
     design.check lists the rest under the non-blocking `courtyards_on_board`).
@@ -211,6 +221,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     built this way (pours, holes, text, design.check, outjob.run).
 11. **Save and output.** `project.save {"path": "led.ccprj"}`, then `export.gerbers {"board": 0, "dir": "gerbers"}` or
     `outjob.run {"board": 0, "dir": "Project Outputs"}` (Gerbers, drill, BOM and pick-and-place zipped).
+    Every mechanical layer with something on it gets its own Gerber (`Mechanical_1` for dimensions, `V_Score` for
+    Mechanical 9), as Altium's "Used On"; `export.gerbers {"mechanical": [1]}` plots only those, and an outjob's Gerber
+    settings take `layers` (file suffixes to keep), `exclude` (suffixes to drop, such as `Mechanical_15`) and `mechanical`.
     Say what the fab builds first: `pcb.stackup {"board": 0, "thickness": "1.6mm", "copper": "1oz", "finish": "ENIG", "mask": "green", "silk": "white"}`
     (`pcb.stackup {"board": 0}` alone shows it; the default is 1.6 mm, 1 oz, lead-free HASL, green, white).
     More copper layers: `pcb.stackup {"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, {"name": "PWR", "kind": "plane"}, "Bottom Layer"]}`
@@ -304,6 +317,8 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     Project > Version Control > Release, or Storage Manager > Releases.
     `project.save_as {"path": "copy/Copy.ccprj"}` copies the whole project folder (notes, datasheets, everything but
     git history and outputs) and starts a fresh repository there; the session then works on the copy.
+    `project.save_copy {"path": "snapshot/Snap.ccprj"}` writes the same copy but keeps the session on the original.
+    `project.add_existing_to_project {"path": "../other/Power.ccsch"}` copies the sheets and boards of another .ccsch, .ccpcb or .ccprj into this project; ids and names already in use are renumbered or renamed (Power becomes Power 2), and the result lists the new sheet and board indices.
     Undo is per step: `edit.history {}` lists the undo and redo titles, and `edit.undo {"steps": 3}` or
     `edit.redo {"steps": 1}` move several at once (results list the titles undone or redone).
 13. **Recover after a crash.** The app autosaves to `.coppercraft/autosave/` (ignored by git). When `project.open`
@@ -324,7 +339,6 @@ afterwards `pcb.drc`, `sch.erc` and `design.check` all pass. From a shell, save 
   {"command": "sch.place.part", "params": {"sheet": 0, "part": "CAP-0603", "at": ["1300mil", "800mil"], "rotation": 90, "value": "100n"}},
   {"command": "sch.place.part", "params": {"sheet": 0, "part": "RES-0603", "at": ["1700mil", "1200mil"], "value": "1k"}},
   {"command": "sch.place.part", "params": {"sheet": 0, "part": "LED-0603", "at": ["2300mil", "1200mil"], "value": "Green"}},
-    `project.save_copy {"path": "snapshot/Snap.ccprj"}` writes the same copy but keeps the session on the original.
   {"command": "sch.tools.annotate", "params": {}},
   {"command": "sch.place.power_port", "params": {"sheet": 0, "at": ["800mil", "1200mil"], "net": "VIN", "angle": 90}},
   {"command": "sch.place.power_port", "params": {"sheet": 0, "at": ["800mil", "500mil"], "net": "GND", "style": "power_ground", "angle": 270}},
@@ -384,6 +398,8 @@ Then save and make fab files:
 - Parameter Set: `sch.place.directives.parameter_set {sheet, at, params: {"ClassName": "Power"}, name?}` with its tip `at` on a wire. `ClassName` puts that net in a PCB net class on `pcb.update_from_schematic`; other parameters ride along in the netlist (`params`). The result names the `net`, or has a `warning` when the tip touches no wire. Edit parameters with `sch.set_property` (an empty value removes one).
 - Compile Mask: `sch.place.directives.compile_mask {sheet, a, b}` leaves every part wholly inside the box out of the netlist, ERC and the PCB (for a not-fitted option kept on the sheet). The result lists the masked `parts`; delete the mask to bring them back.
 - `sch.set_param` with `MPN`, `Manufacturer` or `Value` (any case) reaches the BOM.
+- Component parameters, as in the Properties panel: `sch.component.set_param {designator, name, value?, visible?, show_name?, new_name?, at?, size?, angle?, justify?}` adds or edits one (a new one needs `value`), shows it on the sheet (`visible: true` places a text under the part that moves and turns with it, `show_name` draws `Name: value`; `by: [dx, dy]` moves its text), or renames it. `Designator`, `Comment`, `Description` and `LibReference` are built in; a `Comment` of `=Value` shows the Value parameter. `sch.component.remove_param {designator, name}` deletes one. `sch.parameters.add_column {name, value?, designators?}` gives every part (or those listed) a parameter in one undo step, like Add Column in the Parameter Manager.
+- `sch.place.parameter {sheet, at, name, value?}` places a sheet parameter as text (`=Name`, which shows its value); give `value` to create or change the sheet parameter. Free text containing `=Name` alone shows the sheet's parameter too.
 
 ## Making a part that is not in the library
 
@@ -419,6 +435,8 @@ A part with several units (library id `OPAMP-DUAL-SOIC8`, a dual op-amp) is plac
 - `sch.labels.tidy {sheet?, designators?}` resets designator and value text to the clearest spot (clear of other text, part bodies and wires). New and moved parts tidy their own text automatically. Power-port and net-label text is not moved by it; the ERC warning `overlapping_text` reports every text that sits on another text, a part body or a wire, with the fix.
 - A multi-unit part is one BOM line per package (U1A and U1B count once).
 - PCB: `edit.align` (left, right, top, bottom, hcenter, vcenter, distribute_h, distribute_v), `pcb.lock` / `pcb.unlock` (locked parts refuse move, drag, align and rotate with the fix), and `pcb.arrange.within_rectangle {designators?, x, y, width, height, gap?}` (Tools > Component Placement > Arrange Within Rectangle; locked parts are skipped).
+- Track edits: `edit.move.break_track {board, item, at, to?}` splits a track at `at` into two joined tracks (`to` moves the new corner; refuses at an end), `edit.move.drag_track_end {board, at, to, tolerance?}` moves every same-layer track end at `at` to `to` so corners stay joined, and `edit.slice_tracks {board, a, b, layer?, gap?}` cuts every track the line a-b crosses (refuses when it crosses none). `edit.align` on the board aligns parts by their footprint box without designator and comment, as Altium does.
+- More board selection (Select adds, Deselect removes, `replace: true` starts afresh): `edit.select.lasso_select {board, points}` (objects wholly inside the shape), `edit.select.all_on_layer {board, layer}` / `edit.deselect.all_on_layer`, `edit.select.free_objects` / `edit.deselect.free_objects` (everything that is not a part), `edit.select.all_locked` / `edit.deselect.all_locked`, `edit.select.physical_connection {board, at | item}` (the run of touching tracks, arcs and vias, stopping at pads; pcb.select_connected goes by net instead), `edit.select.component_connections {board, designators?}` (the routing out of those parts' pads) and `edit.select.component_nets {board, designators?}` (everything on their nets). Without `designators` the last two use the selected parts.
 
 ## Hierarchy
 
@@ -439,8 +457,8 @@ A part with several units (library id `OPAMP-DUAL-SOIC8`, a dual op-amp) is plac
 - `library.search` lists the project's own parts first, then pinned libraries, then the built-ins. A project part with the same id as a built-in wins.
 - `library.import.kicad {symbols, footprints, out}`: `out` is one .cclib (default: the project's library). `coppercraft-cli lib import-kicad` writes `<symbol library name>.cclib`.
 - `symbols` and `footprints` of `library.import.kicad` may also be folders: KiCad's whole `SharedSupport/symbols` and `SharedSupport/footprints` import in one call (about 18000 parts, half a minute, a 50 MB .cclib, so give it an `out`). Symbols that name no footprint (Device:R) need `footprint`, or are listed in `skipped`. Multi-unit symbols, every pad shape, courtyard, silk, fab and the 3D model path come across; everything is Unverified with `source` recorded.
-- `part.create {symbol, footprint, id?, mpn?, out?}` binds one symbol (`file.kicad_sym:Name`, or a library part id) to one footprint you choose (a `.kicad_mod` file, or a library part id). It refuses, naming the pins, when a symbol pin has no pad.
 - `library.import.altium {files, out?, only?}` does the same for Altium: `files` are .SchLib, .PcbLib, .IntLib, .SchDoc, .PcbDoc or .PrjPcb (a project harvests every part placed in its sheets and board). Each symbol pairs with the footprint it names from the PcbLibs or boards given; a footprint placed many times is stored once. 3D models are left out (body outlines and heights are kept). `coppercraft-cli lib import-altium <files>... [--out x.cclib]` writes `<first file name>.cclib`.
+- `part.create {symbol, footprint, id?, mpn?, out?}` binds one symbol (`file.kicad_sym:Name`, or a library part id) to one footprint you choose (a `.kicad_mod` file, or a library part id). It refuses, naming the pins, when a symbol pin has no pad.
 - `library.update_from {library}` compares the project's parts with another .cclib (a path, or the name of a library listed in the project) and lists what is `changed` (and whether symbol, footprint, fields or verification differ), `new` and `same`. Nothing is copied until you send `apply: true` (and `add: true` to take the new parts too).
 - Team libraries live in git. `library.add {name, url, path, rev?}` clones (or fetches) the repository with system git into a cache shared by all projects (`~/Library/Application Support/Coppercraft/libraries/<name>` on macOS, `~/.local/share/Coppercraft/libraries/<name>` elsewhere; `COPPERCRAFT_LIBRARIES` overrides), checks out `rev` (default the latest) and pins the full commit in the .ccprj. `path` is the .cclib inside the repo. A bad url, a missing revision or a wrong path is refused with the fix (the error lists the .cclib files the repo does have). Its parts then show in `library.search`.
 - `library.update {name, rev?}` fetches and shows what would change (`changed`, `new`, `removed`, `used_by_design`) without moving anything; `apply: true` moves the pin and the checkout. `library.remove {name}` unpins (the cache stays). The cache is only for searching and placing new parts: the project's own .cclib holds every part the design uses, so a project opens without it.

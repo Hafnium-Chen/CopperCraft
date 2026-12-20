@@ -22,19 +22,27 @@ pub(super) fn line(v: &Value) -> String {
 fn fields(v: &Value, depth: usize) -> String {
     let Value::Object(m) = v else { return scalar(v) };
     let mut out = Vec::new();
+    // A summary the command wrote itself leads.
+    for k in ["summary", "message"] {
+        if let Some(t) = m.get(k).and_then(Value::as_str).filter(|t| !t.is_empty()) {
+            out.push(t.to_string());
+        }
+    }
     for (k, v) in m {
         let key = k.replace('_', " ");
-        match v {
-            Value::Null => {}
-            Value::Array(a) if a.is_empty() => {}
-            Value::Array(a) if a.len() <= 3 && a.iter().all(|x| !x.is_object() && !x.is_array()) => {
-                out.push(format!("{key} {}", a.iter().map(scalar).collect::<Vec<_>>().join(", ")))
-            }
-            Value::Array(a) => out.push(format!("{} {key}", a.len())),
-            Value::Object(o) if o.is_empty() => {}
-            Value::Object(_) if depth == 0 => out.push(format!("{key} ({})", fields(v, 1))),
-            Value::Object(o) => out.push(format!("{key} ({} fields)", o.len())),
-            Value::Bool(b) => out.push(format!("{key} {}", if *b { "yes" } else { "no" })),
+        let short_list = |a: &Vec<Value>| a.len() <= 3 && a.iter().all(|x| !x.is_object() && !x.is_array());
+        match (k.as_str(), v) {
+            ("summary" | "message", Value::String(_)) | (_, Value::Null) => {}
+            (_, Value::Array(a)) if a.is_empty() => {}
+            (_, Value::Object(o)) if o.is_empty() => {}
+            // Created objects by id: "created #12", "created #3, #4", "created 40".
+            ("id", Value::Number(n)) if depth == 0 => out.push(format!("created #{n}")),
+            ("ids" | "created", Value::Array(a)) if short_list(a) && a.iter().all(Value::is_number) => out.push(format!("created {}", a.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", "))),
+            ("ids" | "created", Value::Array(a)) => out.push(format!("created {}", a.len())),
+            (_, Value::Array(a)) if short_list(a) => out.push(format!("{key} {}", a.iter().map(scalar).collect::<Vec<_>>().join(", "))),
+            (_, Value::Array(a)) => out.push(format!("{} {key}", a.len())),
+            (_, Value::Object(_)) if depth == 0 => out.push(format!("{key} ({})", fields(v, 1))),
+            (_, Value::Object(o)) => out.push(format!("{key} ({} fields)", o.len())),
             _ => out.push(format!("{key} {}", scalar(v))),
         }
     }
@@ -63,7 +71,7 @@ const MENU_ID: &[(&str, &str)] = &[
     ("pcb.outline.rect", "pcb.design.board_shape.define_from_rectangle"),
     ("pcb.outline.polygon", "pcb.design.board_shape.redefine_board_shape"),
     ("sch.connect", "sch.place.wire"),
-    ("sch.place.no_erc", "sch.place.directives.generic_no_erc"),
+    ("sch.place.no_erc", "sch.place.directives.no_erc"),
     ("pcb.component.place", "edit.move.component"),
     ("pcb.route", "pcb.route.interactive"),
     ("pcb.pour.repour", "pcb.tools.repour_all"),
@@ -121,13 +129,13 @@ mod tests {
     fn fix_text_names_menus_not_command_ids() {
         let name = |id: &str| match super::menu_id(id) {
             "sch.place.wire" => Some("Place > Wire".to_string()),
-            "sch.place.directives.generic_no_erc" => Some("Place > Directives > Generic No ERC".to_string()),
+            "sch.place.directives.no_erc" => Some("Place > Directives > No ERC (P,V,N)".to_string()),
             "edit.move.component" => Some("Edit > Move > Component".to_string()),
             _ => None,
         };
         assert_eq!(
             for_people(r#"wire it with sch.connect {"from": "J1.CC1", ...}, or mark it unused with sch.place.no_erc {"pin": "J1.CC1"}"#, name),
-            "wire it with Place > Wire, or mark it unused with Place > Directives > Generic No ERC"
+            "wire it with Place > Wire, or mark it unused with Place > Directives > No ERC (P,V,N)"
         );
         assert_eq!(for_people("pcb.component.place each listed part inside the outline", name), "Edit > Move > Component each listed part inside the outline");
         assert_eq!(for_people("move it (pcb.component.place), or grow it.", name), "move it (Edit > Move > Component), or grow it.");
@@ -143,6 +151,10 @@ mod tests {
         assert_eq!(line(&json!({"board": {"name": "M", "layers": {"a": 1}}})), "board (layers (1 fields), name M)");
         assert_eq!(line(&json!({"path": "/a/very/long/folder/that/goes/on/and/on/forever/Project Outputs/Fab/M.zip"})), "path .../Fab/M.zip");
         assert_eq!(line(&json!({})), "done");
+        assert_eq!(line(&json!({"id": 12, "net": "GND"})), "created #12, net GND");
+        assert_eq!(line(&json!({"ids": [3, 4], "count": 2})), "count 2, created #3, #4");
+        assert_eq!(line(&json!({"created": [1, 2, 3, 4, 5]})), "created 5");
+        assert_eq!(line(&json!({"summary": "2 parts added", "added": 2})), "2 parts added, added 2");
         assert_eq!(line(&json!(null)), "done");
         assert!(!line(&json!({"x": "é".repeat(300)})).contains('{'));
         assert!(line(&json!({"x": "é".repeat(300)})).ends_with("..."));

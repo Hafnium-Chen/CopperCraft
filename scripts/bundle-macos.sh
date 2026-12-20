@@ -4,6 +4,7 @@
 #
 #   scripts/bundle-macos.sh            build, bundle, sign, install
 #   NO_INSTALL=1 scripts/bundle-macos.sh   skip the ~/Applications copy
+#   RELEASE=1 scripts/bundle-macos.sh      plain app icon, no version stamp
 #
 # The menus, keymap and splash art are compiled into the binary, so the bundle
 # needs no data files at run time. Resources holds the icon and brand assets.
@@ -16,8 +17,10 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
-version="$(awk '/^\[workspace.package\]/{w=1;next} /^\[/{w=0} w && /^version/{gsub(/[" ]/,"",$0); sub(/version=/,""); print; exit}' Cargo.toml)"
-[ -n "$version" ] || { echo "could not read [workspace.package] version from Cargo.toml" >&2; exit 1; }
+# Dev builds are versioned by build date and time; the app reads
+# COPPERCRAFT_VERSION at compile time (apps/coppercraft/build.rs).
+version="$(date +%Y.%m.%d.%H%M)"
+export COPPERCRAFT_VERSION="$version"
 
 cargo build --release -p coppercraft -p coppercraft-cli
 
@@ -28,7 +31,20 @@ brand="$root/apps/coppercraft/assets/brand"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/brand/png"
 cp "$target/release/coppercraft" "$target/release/coppercraft-cli" "$app/Contents/MacOS/"
-cp "$brand/Coppercraft.icns" "$app/Contents/Resources/"
+# Dev builds stamp the build date and time on the app icon so installed
+# copies can be told apart; releases use the committed icon as is.
+stamped=""
+if [ -z "${RELEASE:-}" ]; then
+  iconset="$(mktemp -d)/Coppercraft.iconset"
+  if python3 scripts/stamp_icon.py "$brand/png" "$version" "$iconset" &&
+     iconutil -c icns "$iconset" -o "$app/Contents/Resources/Coppercraft.icns"; then
+    stamped=1
+  else
+    echo "icon stamp failed, using the plain icon" >&2
+  fi
+  rm -rf "$(dirname "$iconset")"
+fi
+[ -n "$stamped" ] || cp "$brand/Coppercraft.icns" "$app/Contents/Resources/"
 cp "$brand"/*.svg "$brand/splash_render.png" "$app/Contents/Resources/brand/"
 cp "$brand"/png/*.png "$app/Contents/Resources/brand/png/"
 # One Finder icon per document type, made by scripts/doctype_icons.py.
@@ -111,6 +127,7 @@ if [ -z "${NO_INSTALL:-}" ]; then
   mkdir -p "$HOME/Applications"
   rm -rf "$dest"
   ditto "$app" "$dest"
+  touch "$dest" # Finder and the Dock cache icons by bundle date
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$dest" || true
   echo "installed $dest"
 fi

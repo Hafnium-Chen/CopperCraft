@@ -59,6 +59,7 @@ pub fn resistor(designator: &str, value: &str, at: Point, uid: &str) -> sch::Com
         params: vec![Param { name: "Value".into(), value: value.into() }, Param { name: "Tolerance".into(), value: "1%".into() }],
         footprints: vec!["R_0805".into()],
         unique_id: uid.into(),
+        shown: None,
     }
 }
 
@@ -71,7 +72,7 @@ pub fn wire(id: u64, a: Point, b: Point) -> sch::Item {
 }
 
 pub fn label(id: u64, at: Point, text: &str) -> sch::Item {
-    item(id, sch::Kind::NetLabel(sch::Label { at, text: text.into(), angle: 0.0 }))
+    item(id, sch::Kind::NetLabel(sch::Label { at, text: text.into(), angle: 0.0, size: 0 }))
 }
 
 /// Run kicad-cli and return its output, panicking on spawn failure only.

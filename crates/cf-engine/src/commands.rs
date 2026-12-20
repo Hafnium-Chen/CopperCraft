@@ -60,16 +60,20 @@ macro_rules! cmd {
 mod altium;
 mod areas;
 mod align;
+mod trackedit;
+mod selmore;
 mod dimension;
 mod paste_special;
 mod backanno;
 mod board;
 mod check;
 mod classes;
+mod comp_params;
 mod design;
 mod templates;
 mod designators;
 mod reset_designators;
+mod place_more;
 mod docs;
 mod drag;
 mod drawing;
@@ -82,9 +86,9 @@ pub mod supplier;
 pub mod library;
 mod net;
 mod objects;
+mod netreports;
 mod variants;
 mod paste;
-mod netreports;
 pub mod part;
 mod side;
 mod place;
@@ -92,6 +96,7 @@ mod pour;
 mod recover;
 mod history;
 mod save_as;
+mod add_existing;
 mod pcb_route;
 mod ipc2581;
 mod fab_outputs;
@@ -101,14 +106,14 @@ mod sch_route;
 mod rules;
 mod harness;
 mod sheets;
+mod select;
 mod frames;
 pub(crate) use frames::stamp as frame_stamp;
 mod stackup;
 mod stitch;
 mod stack_layer;
-mod select;
-mod vcs;
 mod board_edit;
+mod vcs;
 
 /// The box the selection fills (each object's extent, as Align uses), for View > Selected Objects;
 /// None when nothing is selected.
@@ -125,6 +130,8 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(fab_outputs::all());
     v.extend(areas::all());
     v.extend(align::all());
+    v.extend(trackedit::all());
+    v.extend(selmore::all());
     v.extend(dimension::all());
     v.extend(paste_special::all());
     v.extend(backanno::all());
@@ -133,9 +140,11 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(board::all());
     v.extend(check::all());
     v.extend(classes::all());
+    v.extend(comp_params::all());
     v.extend(templates::all());
     v.extend(designators::all());
     v.extend(reset_designators::all());
+    v.extend(place_more::all());
     v.extend(drag::all());
     v.extend(drawing::all());
     v.extend(edit2::all());
@@ -149,6 +158,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(net::all());
     v.extend(objects::all());
     v.extend(paste::all());
+    v.extend(netreports::all());
     v.extend(variants::all());
     v.extend(part::all());
     v.extend(side::all());
@@ -162,9 +172,10 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(vcs::all());
     v.extend(recover::all());
     v.extend(history::all());
-    v.extend(netreports::all());
     v.extend(save_as::all());
+    v.extend(add_existing::all());
     v.extend(sheets::all());
+    v.extend(select::all());
     v.extend(frames::all());
     v.extend(harness::all());
     v.extend(stackup::all());
@@ -175,7 +186,6 @@ pub fn all() -> Vec<&'static Command> {
 
 // ---- project
 
-    v.extend(select::all());
 cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the current one is closed without saving).", edits: false,
     example: json!({"name": "Demo"}),
     run: |s, v| {
@@ -511,7 +521,7 @@ cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label.", ed
         #[derive(Deserialize)]
         struct A { sheet: usize, at: P, text: String, #[serde(default)] angle: f64 }
         let a: A = params("sch.place.net_label", v)?;
-        push_sch(s, a.sheet, sch::Kind::NetLabel(sch::Label { at: a.at.pt(), text: a.text, angle: a.angle }))
+        push_sch(s, a.sheet, sch::Kind::NetLabel(sch::Label { at: a.at.pt(), text: a.text, angle: a.angle, size: 0 }))
     });
 
 cmd!(SCH_POWER, "sch.place.power_port", "Power Port", "Place a power port on net `net`.", edits: true,
@@ -741,7 +751,7 @@ mod tests {
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         let comp = |d: &str, y: i64| sch::Kind::Component(sch::Component {
             designator: d.into(), part: 1, part_count: 1, placement: Placement { at: pt(0, y), ..Default::default() }, symbol: Default::default(),
-            lib_ref: "RES".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(),
+            lib_ref: "RES".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None,
         });
         for (d, y) in [("R1", 0), ("R?", 10), ("R?", 20), ("C?", 0)] {
             push_sch(&mut s, 0, comp(d, y)).unwrap();

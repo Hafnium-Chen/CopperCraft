@@ -76,6 +76,14 @@ impl Shell {
         let mut ask_supplier = false;
         ui.horizontal(|ui| {
             let r = ui.add(egui::TextEdit::singleline(&mut self.opts.search).hint_text("Search library; Enter also searches suppliers").desired_width(ui.available_width() - 70.0));
+            // Focus the search when the panel comes into view (opened, or its tab picked), so
+            // typing searches straight away. Not at startup, where keys belong to the canvas.
+            let (seen, now) = (egui::Id::new("components-search-seen"), ui.ctx().cumulative_frame_nr());
+            let last = ui.data(|d| d.get_temp::<u64>(seen));
+            if last.map_or(now > 30, |l| now > l + 1) {
+                r.request_focus();
+            }
+            ui.data_mut(|d| d.insert_temp(seen, now));
             ask_supplier = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ui.add_enabled(self.pn.sup_job.is_none(), egui::Button::new("Supplier")).on_hover_text("Also search the JLC/LCSC catalogue for this text (only the text is sent)").clicked() {
                 ask_supplier = true;

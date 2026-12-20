@@ -101,7 +101,7 @@ cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. T
         }
         let symbol = part.unit(unit);
         let pins: Vec<Value> = symbol.pins.iter().map(|p| json!({"pin": p.number, "name": p.name, "at": placement.apply(p.hot())})).collect();
-        let comp = sch::Component { designator: designator.clone(), part: unit, part_count: units, placement, symbol, lib_ref: part.id, description: part.description, params: ps, footprints: vec![part.footprint.name], unique_id: String::new() };
+        let comp = sch::Component { designator: designator.clone(), part: unit, part_count: units, placement, symbol, lib_ref: part.id, description: part.description, params: ps, footprints: vec![part.footprint.name], unique_id: String::new(), shown: None };
         let mut out = push_sch(s, a.sheet, sch::Kind::Component(comp))?;
         // New text goes clear of what is already there.
         if let Some(id) = out["id"].as_u64() && let Some(sheet) = s.project.sheets.get_mut(a.sheet) {
@@ -261,6 +261,20 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
             b.components.push(pcb::Component { id, origin: None, designator: c.designator.clone(), placement: Placement { at, rotation: 0.0, mirror: false }, footprint: fp, params, unique_id: String::new(), locked: false });
             added.push(c.designator.clone());
         }
+        // Parameters follow the schematic part (as Altium's ECO does); ones set only on the PCB stay.
+        let mut params_changed = 0;
+        for comp in &mut b.components {
+            let Some(w) = wanted.iter().find(|w| w.designator == comp.designator) else { continue };
+            for p in w.params.iter().filter(|p| !p.name.starts_with('_')) {
+                match comp.params.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&p.name)) {
+                    Some(q) if q.value == p.value => continue,
+                    Some(q) => q.value = p.value.clone(),
+                    None => comp.params.push(p.clone()),
+                }
+                comp.origin = None;
+                params_changed += 1;
+            }
+        }
         let mut changed = 0;
         for comp in &mut b.components {
             for item in &mut comp.footprint.items {
@@ -274,7 +288,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
                 }
             }
         }
-        Ok(json!({"added": added, "removed": removed, "pads_changed": changed, "nets": netlist.nets.len(), "warnings": netlist.warnings}))
+        Ok(json!({"added": added, "removed": removed, "pads_changed": changed, "params_changed": params_changed, "nets": netlist.nets.len(), "warnings": netlist.warnings}))
     });
 
 cmd!(PCB_OUTLINE_RECT, "pcb.outline.rect", "Board Shape: Rectangle", "Make the board outline a rectangle from corner `a` to corner `b`, with optional rounded corners.", edits: true,
@@ -316,11 +330,11 @@ pub(crate) fn board_pad(b: &pcb::Board, r: &str) -> Result<(Point, pcb::Layer, O
     Ok((c.placement.apply(pad.at), layer, pad.net))
 }
 
-cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, Excellon drill files and a job file for a board into `dir`. A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false,
+cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, Excellon drill files and a job file for a board into `dir`. A relative `dir` is taken from the project's folder (or the working folder when unsaved). Every mechanical layer with objects on it gets its own file (Altium's \"Used On\"); `mechanical` lists the layer numbers to plot instead (`[]` for none).", edits: false,
     example: json!({"board": 0, "dir": "gerbers"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, dir: std::path::PathBuf, #[serde(default)] stem: String }
+        struct A { #[serde(default)] board: usize, dir: std::path::PathBuf, #[serde(default)] stem: String, #[serde(default)] mechanical: Option<Vec<u8>> }
         let a: A = params("export.gerbers", v)?;
         s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         // A panel's Gerbers cover every copy of its embedded boards.
@@ -333,7 +347,7 @@ cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, 
             (Some(p), true) => project_dir(p).join(&a.dir),
             _ => a.dir.clone(),
         };
-        let opts = cf_gerber::Options { stem: a.stem, ..Default::default() };
+        let opts = cf_gerber::Options { stem: a.stem, mechanical: a.mechanical, ..Default::default() };
         let files = cf_gerber::export(b, &dir, &opts).map_err(|e| Error::Refused(format!("could not write Gerbers: {e}")))?;
         let warnings = cf_gerber::silk_warnings(b, &opts);
         Ok(json!({"dir": dir, "files": files.iter().filter_map(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned()).collect::<Vec<_>>(), "warnings": warnings}))

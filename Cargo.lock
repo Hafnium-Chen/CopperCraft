@@ -711,6 +711,7 @@ dependencies = [
  "cf-geom",
  "cf-gerber",
  "cf-model",
+ "cf-pour",
  "serde",
  "serde_json",
 ]
@@ -1004,6 +1005,7 @@ dependencies = [
  "solidcraft-theme",
  "solidcraft-ui-kit",
  "solidcraft-ui-text",
+ "winit",
 ]
 
 [[package]]

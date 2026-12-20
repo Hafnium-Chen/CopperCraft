@@ -54,6 +54,10 @@ pub enum Tool {
     Dimension { points: Vec<Point> },
     /// Pads, arcs, origin, Select Net, Unroute and Edit Board Shape (shell/board_edit.rs).
     Edit(super::board_edit::Edit),
+    /// Break Track, Drag Track End, Slice Tracks and Move Component: the first pick (shell/trackedit.rs).
+    Track { op: super::trackedit::Op, from: Option<(Point, u64)> },
+    /// Lasso Select: the corners clicked so far (shell/selmore.rs).
+    Lasso { points: Vec<Point> },
 }
 
 /// Tool options the Properties panel edits, kept between uses.
@@ -177,6 +181,8 @@ impl Tool {
             Tool::Array { .. } => "Paste Array",
             Tool::StitchArea { .. } => "Stitching Area",
             Tool::Dimension { .. } => "Dimension",
+            Tool::Track { op, .. } => op.name(),
+            Tool::Lasso { .. } => "Lasso Select",
         }
     }
 }
@@ -195,7 +201,7 @@ impl Shell {
         if self.edit_tool(command) {
             return true;
         }
-        if self.tool_key(command) || self.board_tool(command) || self.pair_tool(command) || self.area_tool(command) || self.stitch_command(command) || self.dim_tool(command) || self.align_command(command) || self.panelize_command(command) || self.outputs_command(command) {
+        if self.tool_key(command) || self.board_tool(command) || self.pair_tool(command) || self.area_tool(command) || self.stitch_command(command) || self.dim_tool(command) || self.align_command(command) || self.panelize_command(command) || self.outputs_command(command) || self.track_command(command) || self.selmore_command(command) {
             return true;
         }
         let (sheet, board) = (self.sheet_index().is_some(), self.board_index().is_some());
@@ -244,19 +250,34 @@ impl Shell {
         self.dock_show(panel);
     }
 
-    /// Esc: finish the wire or track in progress, else leave the tool, else clear the selection.
-    fn cancel(&mut self) {
+    /// Esc, and a right click in a tool, as in Altium: the first ends what is in progress (the
+    /// track or wire chain, a shape's corners, a half-drawn arc or dimension) and keeps the tool;
+    /// the next leaves the tool. With the select tool Esc clears the selection.
+    pub(super) fn cancel(&mut self) {
+        use super::board_edit::Edit;
         if self.opts.carry != 0 {
             self.opts.carry = 0;
             self.opts.plain_move = false;
             (self.drag, self.drag_view) = (None, None);
             return;
         }
-        match &self.tool {
+        match self.tool.clone() {
             Tool::Wire { points } | Tool::Route { points, .. } if !points.is_empty() => self.finish(),
             Tool::Shape { points, rect: false } | Tool::Pour { points } if !points.is_empty() => self.board_finish(),
+            Tool::Shape { points, rect: true } if !points.is_empty() => self.tool = Tool::Shape { points: vec![], rect: true },
+            Tool::Arrange { corner: Some(_) } => self.tool = Tool::Arrange { corner: None },
+            Tool::DiffPair { from: Some(_) } => self.tool = Tool::DiffPair { from: None },
+            Tool::StitchArea { first: Some(_) } => self.tool = Tool::StitchArea { first: None },
+            Tool::Track { op, from: Some(_) } => self.tool = Tool::Track { op, from: None },
+            Tool::Lasso { points } if !points.is_empty() => self.lasso_finish(),
+            Tool::Dimension { points } if !points.is_empty() => {
+                self.dim_click(points[0], Click::Right);
+            }
             Tool::Area { points, .. } if !points.is_empty() => self.area_finish(),
             Tool::Reference { .. } => self.reference_done(None),
+            Tool::Edit(Edit::Arc { centre: Some(_), .. }) => self.tool = Tool::Edit(Edit::Arc { centre: None, start: None }),
+            Tool::Edit(Edit::Draw { kind, pts }) if !pts.is_empty() => self.tool = Tool::Edit(Edit::Draw { kind, pts: vec![] }),
+            Tool::Edit(Edit::Shape { held: Some(_) }) => self.tool = Tool::Edit(Edit::Shape { held: None }),
             Tool::Select => {
                 self.set_net_hl(None);
                 let _ = self.session.run("edit.select", json!({"items": []}));
@@ -290,7 +311,7 @@ impl Shell {
     /// Where the active tool would put something for a raw cursor point.
     fn tool_point(&self, raw: Point, tol: Coord) -> Point {
         match self.kind() {
-            DocKind::Schematic => snap(raw, super::prefs::sheet_grid()),
+            DocKind::Schematic => snap(raw, super::viewcmds::sheet_step()),
             DocKind::Pcb => self.board_tool_point(raw).unwrap_or_else(|| self.board_snap(raw, tol).0),
         }
     }
@@ -308,17 +329,21 @@ impl Shell {
             self.set_net_hl(name);
             return;
         }
+        // A right click is Esc in every tool but the select tool (where it is the context menu),
+        // and the array and stitching tools, which go back to their dialogs.
+        if click == Click::Right && (self.tool != Tool::Select || self.opts.carry != 0) && !matches!(self.tool, Tool::Array { .. } | Tool::StitchArea { first: None }) {
+            self.cancel();
+            return;
+        }
         if self.edit_tool_click(raw, self.tool_point(raw, tol), click, tol) {
             return;
         }
-        if self.board_tool_click(self.tool_point(raw, tol), click) || self.pair_tool_click(self.tool_point(raw, tol), click, tol) || self.area_tool_click(self.tool_point(raw, tol), click) || self.bpaste_click(self.tool_point(raw, tol), click) || self.stitch_click(self.tool_point(raw, tol), click) || self.dim_click(self.tool_point(raw, tol), click) {
+        if self.board_tool_click(self.tool_point(raw, tol), click) || self.pair_tool_click(self.tool_point(raw, tol), click, tol) || self.area_tool_click(self.tool_point(raw, tol), click) || self.bpaste_click(self.tool_point(raw, tol), click) || self.stitch_click(self.tool_point(raw, tol), click) || self.dim_click(self.tool_point(raw, tol), click) || self.track_click(raw, self.tool_point(raw, tol), click, tol) || self.lasso_click(raw, click) {
             return;
         }
         if click != Click::Left {
             if matches!(self.tool, Tool::Wire { .. } | Tool::Route { .. }) {
                 self.finish();
-            } else if click == Click::Right && self.tool != Tool::Select {
-                self.tool = Tool::Select;
             }
             return;
         }
@@ -329,7 +354,7 @@ impl Shell {
         let (sheet, board) = (self.sheet_index().unwrap_or(0), self.board_index().unwrap_or(0));
         match self.tool.clone() {
             Tool::Edit(_) => {}
-            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::Dimension { .. } => {}
+            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::Dimension { .. } | Tool::Track { .. } | Tool::Lasso { .. } => {}
             Tool::Select => {
                 let hit = self.pick_at(raw, tol);
                 if hit.is_none() {
@@ -455,7 +480,7 @@ impl Shell {
     }
 
     fn grid(&self) -> Coord {
-        if self.kind() == DocKind::Schematic { super::prefs::sheet_grid() } else { super::board_props::step() }
+        if self.kind() == DocKind::Schematic { super::viewcmds::sheet_step() } else { super::board_props::step() }
     }
 
     /// Move and Move Selection, as in Altium: the first click picks the object (or, with something
@@ -517,6 +542,10 @@ impl Shell {
     /// The command and params that move what is being dragged by `d`.
     fn drag_command(&self, d: Point) -> (&'static str, Value) {
         match &self.opts.drag_text {
+            Some(l) if self.kind() == DocKind::Schematic && l.starts_with("P:") => {
+                let (id, name) = l[2..].split_once('|').unwrap_or_default();
+                ("sch.component.set_param", json!({"sheet": self.sheet_index().unwrap_or(0), "id": id.parse::<u64>().unwrap_or(0), "name": name, "by": [d.x, d.y]}))
+            },
             Some(l) if self.kind() == DocKind::Schematic => {
                 let (des, unit) = l[2..].split_once('#').map_or((&l[2..], None), |(a, b)| (a, b.parse::<u32>().ok()));
                 ("sch.label.move", json!({"designator": des, "unit": unit, "which": if l.starts_with('C') { "comment" } else { "designator" }, "dx": d.x, "dy": d.y}))
@@ -620,6 +649,8 @@ impl Shell {
             Tool::Dimension { .. } => {
                 self.dim_draw(p, xf, at);
             }
+            Tool::Track { .. } => self.track_draw(p, xf, at),
+            Tool::Lasso { .. } => self.lasso_draw(p, xf, at),
             Tool::Route { .. } => {
                 self.live_draw(p, xf);
                 cross(Color32::WHITE);
@@ -793,6 +824,7 @@ impl Shell {
         for (name, v) in commit {
             self.engine("sch.set_param", json!({"sheet": sheet, "id": id, "name": name, "value": v}));
         }
+        self.pn_sch_params(ui, sheet, id);
     }
 
     /// Properties of one board object: the net (editable for tracks, vias and free pads) and its

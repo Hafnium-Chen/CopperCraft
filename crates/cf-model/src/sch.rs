@@ -256,6 +256,10 @@ pub struct Component {
     pub footprints: Vec<String>,
     /// Ties the schematic part to its board component (Altium's UniqueId).
     pub unique_id: String,
+    /// Which parameters draw on the sheet and where (Altium's visible parameters). None is the
+    /// automatic layout: designator above, comment below. With a list, exactly those draw.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<Vec<crate::params::ParamText>>,
 }
 
 /// A symbol drawn in its own frame: pins and graphics before the component's placement.
@@ -308,6 +312,23 @@ pub struct Label {
     pub at: Point,
     pub text: String,
     pub angle: f64,
+    /// Text height; 0 is the default ([`NET_LABEL_H`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub size: i64,
+}
+
+/// Default height of net label text.
+pub const NET_LABEL_H: i64 = 2_540_000;
+
+impl Label {
+    /// The height the label's text is drawn at.
+    pub fn height(&self) -> i64 {
+        if self.size > 0 { self.size } else { NET_LABEL_H }
+    }
+}
+
+fn is_zero(v: &i64) -> bool {
+    *v == 0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -573,6 +594,16 @@ pub struct LabelPlace {
     pub at: Point,
     /// (0, 0) bottom left ... (1, 1) top right, upright text.
     pub anchor: (f64, f64),
+    /// Text height and angle (upright: within -90..90 degrees).
+    pub size: i64,
+    pub angle: f64,
+}
+
+/// Text of a symbol turned with its part, kept readable as Altium does: text that would read
+/// upside down turns half a turn and keeps its anchor corner. Returns (angle, anchor).
+pub fn upright(angle: f64, anchor: (f64, f64)) -> (f64, (f64, f64)) {
+    let a = angle.rem_euclid(360.0);
+    if a > 90.5 && a <= 270.5 { (a - 180.0, (1.0 - anchor.0, 1.0 - anchor.1)) } else { (a, anchor) }
 }
 
 pub fn label_offset(c: &Component, name: &str) -> Point {
@@ -643,6 +674,15 @@ pub fn entry_look(ss: &SheetSymbol, e: &SheetEntry, text_h: i64) -> EntryLook {
 /// The designator and the comment (Value) of a placed component, upright and clear of its body
 /// and pins: above and below an IC, beside a small part standing on end. Dragged offsets apply.
 pub fn component_labels(c: &Component) -> (LabelPlace, Option<LabelPlace>) {
+    let d = label_offset(c, DESIGNATOR_OFFSET);
+    if let Some(shown) = &c.shown {
+        let find = |n: &str, off: Point| shown.iter().find(|t| t.name.eq_ignore_ascii_case(n)).and_then(|t| crate::params::shown_label(c, t)).map(|mut l| {
+            l.at = l.at + off;
+            l
+        });
+        let designator = find("Designator", d).unwrap_or(LabelPlace { text: String::new(), at: c.placement.at, anchor: (0.0, 0.0), size: LABEL_H, angle: 0.0 });
+        return (designator, find("Comment", label_offset(c, COMMENT_OFFSET)));
+    }
     let r = component_extent(c);
     let gap = 600_000;
     let beside = (c.placement.rotation.rem_euclid(180.0) - 90.0).abs() < 1.0 && c.symbol.pins.len() <= 3;
@@ -652,10 +692,9 @@ pub fn component_labels(c: &Component) -> (LabelPlace, Option<LabelPlace>) {
     } else {
         (Point { x: r.centre().x, y: r.max.y + gap }, (0.5, 0.0), Point { x: r.centre().x, y: r.min.y - gap }, (0.5, 1.0))
     };
-    let d = label_offset(c, DESIGNATOR_OFFSET);
     let k = label_offset(c, COMMENT_OFFSET);
-    let designator = LabelPlace { text: part_designator(c), at: dpos + d, anchor: danchor };
-    let comment = crate::param(&c.params, "Value").filter(|v| !v.is_empty()).map(|v| LabelPlace { text: v.to_string(), at: cpos + k, anchor: canchor });
+    let designator = LabelPlace { text: part_designator(c), at: dpos + d, anchor: danchor, size: LABEL_H, angle: 0.0 };
+    let comment = crate::params::comment(c).filter(|v| !v.is_empty()).map(|v| LabelPlace { text: v, at: cpos + k, anchor: canchor, size: LABEL_H, angle: 0.0 });
     (designator, comment)
 }
 
@@ -716,11 +755,32 @@ pub const LABEL_H: i64 = 2_032_000;
 
 /// The box a placed label covers, from the stroke font's average advance.
 pub fn label_rect(l: &LabelPlace) -> cf_geom::Rect {
-    text_rect(&l.text, l.at, l.anchor, LABEL_H, 0.0)
+    text_rect(&l.text, l.at, l.anchor, l.size, l.angle)
 }
 
+/// Helvetica advance widths for ASCII 32..=126 in 1/1000 em (Arial's are the same).
+const ADVANCE: [u16; 95] = [
+    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722,
+    667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
+];
+
+/// How wide `text` is in ems of an Arial-like font.
+pub fn text_ems(text: &str) -> f64 {
+    text.chars().map(|c| if (' '..='~').contains(&c) { f64::from(ADVANCE[c as usize - 32]) } else { 556.0 }).sum::<f64>() / 1000.0
+}
+
+/// Capitals stand this fraction of a font's em (Arial and Helvetica).
+pub const CAP: f64 = 0.716;
+
+/// A text size is a font height as Windows (and so Altium) gives it: the line, ascent plus
+/// descent, not the em. Arial's em is this fraction of it.
+pub const EM: f64 = 1.0 / 1.117;
+
+/// The box the capitals of `text` cover in a font of size `h`, anchored as drawn: `anchor` is the
+/// fraction of its width and capital height on `at`.
 fn text_rect(text: &str, at: Point, anchor: (f64, f64), h: i64, angle: f64) -> cf_geom::Rect {
-    let w = (text.chars().count() as f64 * 0.6 * h as f64) as i64;
+    let w = (text_ems(text) * EM * h as f64) as i64;
+    let h = (CAP * EM * h as f64) as i64;
     let (x0, y0) = (at.x - (anchor.0 * w as f64) as i64, at.y - (anchor.1 * h as f64) as i64);
     let turned = (angle.rem_euclid(180.0) - 90.0).abs() < 1.0;
     if turned {
@@ -773,12 +833,23 @@ pub fn sheet_texts(sheet: &Sheet) -> Vec<SheetText> {
         match &i.kind {
             Kind::Component(c) => {
                 let (d, v) = component_labels(c);
-                out.push(SheetText { what: part_designator(c), rect: label_rect(&d), item: i.id, label: 1 });
+                if !d.text.is_empty() {
+                    out.push(SheetText { what: part_designator(c), rect: label_rect(&d), item: i.id, label: 1 });
+                }
+                // The parameters an imported part shows are texts of its symbol.
+                let placed = c.shown.is_some();
+                for t in c.symbol.shapes.iter().filter_map(|s| if let Shape::Text(t) = s { Some(t) } else { None }).filter(|t| placed && !t.text.contains(".Designator") && !t.text.is_empty()) {
+                    let (angle, anchor) = upright(t.angle + c.placement.rotation, justify_anchor(t.justify));
+                    out.push(SheetText { what: format!("{} text {}", part_designator(c), t.text), rect: text_rect(&t.text, c.placement.apply(t.at), anchor, t.size.max(1_270_000), angle), item: i.id, label: 0 });
+                }
                 if let Some(v) = v {
                     out.push(SheetText { what: format!("{} value {}", part_designator(c), v.text), rect: label_rect(&v), item: i.id, label: 2 });
                 }
+                for (_, l) in crate::params::component_params(c) {
+                    out.push(SheetText { what: format!("{} parameter {}", part_designator(c), l.text), rect: label_rect(&l), item: i.id, label: 0 });
+                }
             }
-            Kind::NetLabel(l) => out.push(SheetText { what: format!("net label {}", l.text), rect: text_rect(&l.text, l.at, (0.0, 0.0), 2_540_000, l.angle), item: i.id, label: 0 }),
+            Kind::NetLabel(l) => out.push(SheetText { what: format!("net label {}", l.text), rect: text_rect(&l.text, l.at, (0.0, 0.0), l.height(), l.angle), item: i.id, label: 0 }),
             Kind::PowerPort(p) if p.show_net => {
                 let (at, below) = power_label(p);
                 out.push(SheetText { what: format!("power port {}", p.net), rect: text_rect(&p.net, at, (0.5, if below { 1.0 } else { 0.0 }), LABEL_H, 0.0), item: i.id, label: 3 });

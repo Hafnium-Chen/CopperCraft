@@ -64,8 +64,39 @@ pub fn logo_texture(ctx: &egui::Context) -> TextureHandle {
     ctx.load_texture("home-logo", egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), opts)
 }
 
-/// Window options: a centred borderless splash, or the editor window straight away.
+/// The window size of an automated run, the same on every machine so shots and `ui:x,y` clicks
+/// line up.
+const HEADLESS: Vec2 = vec2(1600.0, 1000.0);
+
+/// An automated run (COPPERCRAFT_SHOT, _SHOT_SPLASH, _CLICKS, _KEYS, _FPS, or COPPERCRAFT_NO_PROMPT
+/// other than 0): the window must never be seen or take focus. It opens borderless far off
+/// screen (a hidden window is never painted, so it could not take a screenshot), does not
+/// activate, and on macOS the app is an accessory: no Dock icon, no menu bar, never frontmost.
+pub fn headless() -> bool {
+    let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+    std::env::var("COPPERCRAFT_NO_PROMPT").is_ok_and(|v| !v.is_empty() && v != "0") || ["COPPERCRAFT_SHOT", "COPPERCRAFT_SHOT_SPLASH", "COPPERCRAFT_CLICKS", "COPPERCRAFT_KEYS", "COPPERCRAFT_FPS"].iter().any(|k| set(k))
+}
+
+/// Window options: a centred borderless splash, or the editor window straight away; an
+/// automated run gets an invisible, non-activating window ([`headless`]).
 pub fn native_options(splash: bool) -> eframe::NativeOptions {
+    if headless() {
+        let viewport = egui::ViewportBuilder::default()
+            .with_title("Coppercraft")
+            .with_inner_size(if splash { SPLASH } else { HEADLESS })
+            .with_position([-20_000.0, -20_000.0])
+            .with_decorations(false)
+            .with_active(false)
+            .with_taskbar(false);
+        #[cfg(target_os = "macos")]
+        let event_loop_builder: Option<eframe::EventLoopBuilderHook> = Some(Box::new(|b: &mut winit::event_loop::EventLoopBuilder<eframe::UserEvent>| {
+            use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+            b.with_activation_policy(ActivationPolicy::Accessory).with_default_menu(false).with_activate_ignoring_other_apps(false);
+        }));
+        #[cfg(not(target_os = "macos"))]
+        let event_loop_builder = None;
+        return eframe::NativeOptions { viewport, centered: false, persist_window: false, persistence_path: None, event_loop_builder, ..Default::default() };
+    }
     let viewport = egui::ViewportBuilder::default().with_title("Coppercraft").with_icon(icon());
     let viewport = if splash {
         viewport.with_inner_size(SPLASH).with_decorations(false).with_resizable(false).with_window_level(egui::WindowLevel::AlwaysOnTop)
@@ -149,7 +180,7 @@ fn paint_card(painter: &egui::Painter, rect: Rect, art: &Art, card: &Card<'_>, o
     let mut y = logo.bottom() + 26.0 * s;
     p.text(pos2(x, y), Align2::LEFT_TOP, "Schematic capture and PCB design", FontId::proportional(17.0 * s), dim);
     y += 28.0 * s;
-    p.text(pos2(x, y), Align2::LEFT_TOP, format!("Version {}", env!("CARGO_PKG_VERSION")), FontId::proportional(13.0 * s), dim.gamma_multiply(0.8));
+    p.text(pos2(x, y), Align2::LEFT_TOP, format!("Version {}", crate::version()), FontId::proportional(13.0 * s), dim.gamma_multiply(0.8));
 
     // Status and copyright along the bottom.
     let base = rect.bottom() - 30.0 * s;
@@ -254,6 +285,11 @@ impl Boot {
 
     /// Give the window its frame back and maximise it for the editor.
     fn grow(ctx: &egui::Context) {
+        if headless() {
+            // Stay borderless and off screen: no frame, no maximise, no focus.
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(HEADLESS));
+            return;
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
         ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(true));

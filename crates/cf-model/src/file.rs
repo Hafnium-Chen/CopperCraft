@@ -143,6 +143,8 @@ enum BoardLine {
     Component(pcb::Component),
     Item(pcb::Item),
     Array(pcb::EmbeddedBoard),
+    Room(pcb::Room),
+    Shelved(pcb::Item),
 }
 
 // ---- writing
@@ -231,6 +233,14 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     arrays.sort_by_key(|a| a.id);
     for a in arrays {
         doc.line("array", a)?;
+    }
+    for r in &board.rooms {
+        doc.line("room", r)?;
+    }
+    let mut shelved: Vec<&pcb::Item> = board.shelved.iter().collect();
+    shelved.sort_by_key(|i| i.id);
+    for i in shelved {
+        doc.line("shelved", i)?;
     }
     Ok(doc.0)
 }
@@ -467,6 +477,8 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             BoardLine::Component(v) => b.components.push(v),
             BoardLine::Item(v) => b.items.push(v),
             BoardLine::Array(v) => b.arrays.push(v),
+            BoardLine::Room(v) => b.rooms.push(v),
+            BoardLine::Shelved(v) => b.shelved.push(v),
         }
     }
     Ok(b)

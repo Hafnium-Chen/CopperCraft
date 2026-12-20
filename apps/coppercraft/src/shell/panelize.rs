@@ -83,11 +83,11 @@ fn ring(edges: &[Edge]) -> Vec<Point> {
 }
 
 impl Shell {
-    /// Place > Embedded Board Array/Panelize (lays out the open panel, or panels the open board)
-    /// and File > New > Panel... (always a new panel); false for anything else.
+    /// Place > Embedded Board Array/Panelize and Design > Panelization (lay out the open panel,
+    /// or panel the open board) and File > New > Panel... (always a new panel); false for anything else.
     pub(super) fn panelize_command(&mut self, command: &str) -> bool {
         let new = command == "app.new.panel";
-        if !new && (command != "pcb.place.embedded_board_array_panelize" || self.kind() != DocKind::Pcb) {
+        if !new && (!matches!(command, "pcb.place.embedded_board_array_panelize" | "pcb.design.panelization") || self.kind() != DocKind::Pcb) {
             return false;
         }
         let boards = &self.session.project.boards;

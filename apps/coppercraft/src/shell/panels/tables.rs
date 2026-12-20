@@ -242,7 +242,7 @@ impl Shell {
         for (si, sheet) in p.sheets.iter().enumerate() {
             for i in &sheet.items {
                 if let sch::Kind::Component(c) = &i.kind {
-                    for prm in &c.params {
+                    for prm in c.params.iter().filter(|x| !x.name.starts_with('_')) {
                         if !names.iter().any(|n| n.eq_ignore_ascii_case(&prm.name)) {
                             names.push(prm.name.clone());
                         }
@@ -251,10 +251,25 @@ impl Shell {
                 }
             }
         }
+        let mut add_column: Option<String> = None;
         ui.horizontal(|ui| {
             super::heading(ui, "Parameters", Some(names.len()));
             ui.weak(format!("{} components", rows.len()));
+            // Add Column: give every part a new parameter in one undo step.
+            let key = egui::Id::unique("pn_param_new_column");
+            let mut new: String = ui.data_mut(|d| d.get_temp(key)).unwrap_or_default();
+            let edit = ui.add(egui::TextEdit::singleline(&mut new).hint_text("New column").desired_width(90.0));
+            let go = ui.add_enabled(!new.trim().is_empty(), egui::Button::new("Add Column")).clicked()
+                || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !new.trim().is_empty());
+            if go {
+                add_column = Some(std::mem::take(&mut new));
+            }
+            ui.data_mut(|d| d.insert_temp(key, new));
         });
+        if let Some(name) = add_column.take() {
+            self.engine("sch.parameters.add_column", json!({"name": name.trim()}));
+            return;
+        }
         if rows.is_empty() {
             ui.weak("No components on the schematics yet");
             return;

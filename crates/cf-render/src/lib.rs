@@ -23,6 +23,12 @@ pub trait Canvas {
     fn ring(&mut self, c: Xy, r: f32, width: f32, rgb: u32);
     /// The thinnest line worth drawing.
     fn hairline(&self) -> f32;
+    /// `s` in a real font (Helvetica, which Arial matches width for width) `size` high, turned
+    /// `angle` degrees anticlockwise, `anchor` the fraction of its width and capital height on
+    /// `at`. `false` when the canvas has no font, and the stroke font is drawn instead.
+    fn font_text(&mut self, _s: &str, _at: Xy, _size: f32, _angle: f32, _anchor: (f32, f32), _rgb: u32) -> bool {
+        false
+    }
 }
 
 fn color(rgb: u32, alpha: u8) -> Color {
@@ -97,6 +103,10 @@ impl Canvas for pdf::Page {
     fn hairline(&self) -> f32 {
         0.15
     }
+    fn font_text(&mut self, s: &str, at: Xy, size: f32, angle: f32, anchor: (f32, f32), rgb: u32) -> bool {
+        self.text_turned(at, size, s, rgb, angle, anchor);
+        true
+    }
 }
 
 /// Maps document nanometres (Y up) onto a canvas: scaled, placed, and optionally seen from
@@ -170,14 +180,24 @@ impl<'a> View<'a> {
         self.canvas.stroke(&refs, false, width, rgb, 255);
     }
 
-    /// `text` `height` high at `at`, `anchor` the fraction of its width and height that sits on
-    /// `at` ((0, 0) bottom left, (0.5, 0.5) centre).
+    /// `text` in a font `height` high (its size as Altium gives it, a line high: the em is
+    /// [`sch::EM`] of it and capitals [`sch::CAP`] of the em, as in Arial) at `at`, `anchor` the
+    /// fraction of its width and capital height that sits on `at` ((0, 0) bottom left, (0.5, 0.5)
+    /// centre).
     #[allow(clippy::too_many_arguments)]
     pub fn text(&mut self, text: &str, at: Point, height: Coord, angle: f64, mirror: bool, anchor: (f64, f64), width: f32, rgb: u32) {
         if text.is_empty() {
             return;
         }
-        let segs = text_segments(text, at, height, angle, mirror, anchor);
+        // Upright text on a page that is not seen from below goes in the font, readable as Altium
+        // keeps it (turned half round when it would read upside down).
+        if !mirror && self.sx > 0.0 && self.sy > 0.0 && !text.contains('\n') {
+            let (a, an) = if upside_down(angle) { (angle - 180.0, (1.0 - anchor.0, 1.0 - anchor.1)) } else { (angle, anchor) };
+            if self.canvas.font_text(text, self.xy(at), self.len(height) * sch::EM as f32, a as f32, (an.0 as f32, an.1 as f32), rgb) {
+                return;
+            }
+        }
+        let segs = text_segments(text, at, (height as f64 * sch::CAP * sch::EM).round() as Coord, angle, mirror, anchor);
         self.segments(&segs, width, rgb);
     }
 }
@@ -658,7 +678,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
             }
             sch::Kind::NetLabel(l) => {
                 v.disc(l.at, 381_000, v.px(2.0), LABEL, 255);
-                v.text(&l.text, l.at + pt(0, 254_000), LABEL_H, l.angle, false, (0.0, 0.0), thin, LABEL);
+                v.text(&l.text, l.at + pt(0, 254_000), l.height(), l.angle, false, (0.0, 0.0), thin, LABEL);
             }
             sch::Kind::PowerPort(pp) => power_port(v, pp, thin),
             sch::Kind::Port(p) => {
@@ -680,7 +700,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                     v.text(&e.name, look.text_at, NAME_H, look.angle, false, look.anchor, thin, BODY_LINE);
                 }
             }
-            sch::Kind::Text(t) => v.text(&t.text, t.at, t.size.max(1_270_000), t.angle, false, anchor(t.justify), thin, DESIGNATOR),
+            sch::Kind::Text(t) => v.text(&cf_model::params::special(&t.text, &[&sheet.params]), t.at, t.size.max(1_270_000), t.angle, false, anchor(t.justify), thin, DESIGNATOR),
             sch::Kind::ParameterSet(p) => parameter_set(v, p, thin),
             sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::CompileMask { .. } => {}
         }
@@ -697,7 +717,7 @@ fn component(v: &mut View, c: &sch::Component) {
         match s {
             // The designator and comment are placed by `sch::component_labels`, clear of the pins.
             sch::Shape::Text(t) if t.text.contains(".Designator") => {}
-            sch::Shape::Text(t) => v.text(&t.text, f(t.at), t.size.max(1_270_000), c.placement.angle(t.angle), false, anchor(t.justify), thin, DESIGNATOR),
+            sch::Shape::Text(t) => v.text(&t.text, f(t.at), t.size.max(1_270_000), t.angle + c.placement.rotation, false, anchor(t.justify), thin, DESIGNATOR),
             _ => shape(v, s, &f),
         }
     }
@@ -727,9 +747,13 @@ fn component(v: &mut View, c: &sch::Component) {
         }
     }
     let (d, val) = sch::component_labels(c);
-    v.text(&d.text, d.at, NAME_H, 0.0, false, d.anchor, thin, DESIGNATOR);
+    v.text(&d.text, d.at, d.size, d.angle, false, d.anchor, thin, DESIGNATOR);
     if let Some(val) = val {
-        v.text(&val.text, val.at, NAME_H, 0.0, false, val.anchor, thin, LABEL);
+        v.text(&val.text, val.at, val.size, val.angle, false, val.anchor, thin, LABEL);
+    }
+    // Visible parameters, each its own text as in Altium.
+    for (_, l) in cf_model::params::component_params(c) {
+        v.text(&l.text, l.at, l.size, l.angle, false, l.anchor, thin, LABEL);
     }
 }
 

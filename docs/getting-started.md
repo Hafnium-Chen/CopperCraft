@@ -9,7 +9,7 @@ From an empty project to files a board house can make. The same steps are in the
    picks the paper size and title block.
 2. **Place parts.** Place > Part (`P, P`). Pick a part in the Components panel, then click on the
    sheet to drop it. Space rotates it, Esc stops placing.
-3. **Wire them up.** Place > Wire (`Ctrl+W` or `P, W`). Click a pin, click once at each corner,
+3. **Wire them up.** Place > Wire (`P, W`). Click a pin, click once at each corner,
    and finish on the other pin. Right-click or Esc ends the wire.
 4. **Send the design to the board.** Design > Update PCB Document (`D, U`). The footprints land
    beside the board, joined by thin lines (the ratsnest) that show what must connect.
@@ -17,7 +17,7 @@ From an empty project to files a board house can make. The same steps are in the
    (`D, B, D`) and click two opposite corners. This outline is the board the fab cuts out.
 6. **Place the parts on the board.** Drag each part inside the outline. To turn one, select it and
    press Space (Edit > Move > Rotate Selection). Short ratsnest lines make routing easier.
-7. **Route the tracks.** Route > Interactive Routing (`Ctrl+W` or `P, T`). Click a pad, click at
+7. **Route the tracks.** Route > Interactive Routing (`P, T`). Click a pad, click at
    each corner, and finish on the pad the ratsnest points to. The status bar counts what is
    still unrouted.
 8. **Pour copper.** Place > Polygon Pour (`P, G`). Choose the net (usually GND) in Properties,

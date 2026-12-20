@@ -148,38 +148,46 @@ const SHEETS: [(i64, i64); 18] = [
     (4200, 3200), (1100, 850), (1400, 850), (1700, 1100), (990, 790), (1540, 990), (2060, 1560), (3260, 2060), (4280, 3280),
 ];
 
-/// The sheet template: Altium's title block is our Standard (empty); with it off, just the Border.
+/// The sheet template: Altium's standard title block is our Standard (empty); without it (Altium
+/// leaves out a flag that is off) just Altium's border, or plain paper when BORDERON is off too, as
+/// the sheet's own template graphics are imported as items.
 fn template(head: Option<&Record>) -> String {
-    if head.and_then(|h| h.get_bool("TITLEBLOCKON")) == Some(false) { "Border".into() } else { String::new() }
+    let Some(h) = head else { return "Altium Border".into() };
+    let on = |k| h.get_bool(k) == Some(true);
+    if on("TITLEBLOCKON") {
+        String::new()
+    } else if on("BORDERON") {
+        "Altium Border".into()
+    } else {
+        "None".into()
+    }
 }
 
-/// The sheet size: Altium's standard sheets become our papers, anything else keeps its size.
+/// The sheet size, Altium's own: a standard sheet by `SHEETSTYLE` (turned to portrait by
+/// WORKSPACEORIENTATION=1) or the custom width and height, so the sheet's template graphics land
+/// on its border as they do in Altium.
 fn sheet_size(head: Option<&Record>) -> Point {
-    match head {
-        Some(h) if flag(h, "USECUSTOMSHEET") => pt(c(h, "CUSTOMX"), c(h, "CUSTOMY")),
-        Some(h) => {
-            // WORKSPACEORIENTATION=1 turns the standard sheet to portrait.
-            let portrait = int(h, "WORKSPACEORIENTATION") == 1;
-            let style = int(h, "SHEETSTYLE");
-            // A4..A0 and ANSI A..E are our papers in the same order (a little larger than Altium's,
-            // so everything stays on the sheet); Letter is ANSI A and Tabloid ANSI B.
-            let paper = match style {
-                0..=9 => Some(style as usize),
-                10 => Some(5),
-                12 => Some(6),
-                _ => None,
-            };
-            match paper {
-                Some(i) => cf_model::frame::paper_size(&cf_model::frame::PAPERS[i], if portrait { cf_model::frame::Orientation::Portrait } else { cf_model::frame::Orientation::Landscape }),
-                None => {
-                    let (w, ht) = SHEETS.get(style as usize).copied().unwrap_or(SHEETS[0]);
-                    let (w, ht) = if portrait { (ht, w) } else { (w, ht) };
-                    pt(mil(w as f64 * 10.0), mil(ht as f64 * 10.0))
-                }
-            }
-        }
-        None => cf_model::frame::paper_size(&cf_model::frame::PAPERS[0], cf_model::frame::Orientation::Landscape),
+    let Some(h) = head else { return pt(mil(11_500.0), mil(7_600.0)) };
+    if flag(h, "USECUSTOMSHEET") {
+        return pt(c(h, "CUSTOMX"), c(h, "CUSTOMY"));
     }
+    let (w, ht) = SHEETS.get(int(h, "SHEETSTYLE").max(0) as usize).copied().unwrap_or(SHEETS[0]);
+    let (w, ht) = if int(h, "WORKSPACEORIENTATION") == 1 { (ht, w) } else { (w, ht) };
+    pt(mil(w as f64 * 10.0), mil(ht as f64 * 10.0))
+}
+
+/// Altium's special strings: a text that is `=Name` shows the sheet's parameter Name, else the
+/// project's (names in any case), or `*` when there is none, as Altium does.
+fn special(t: &str, sheet: &[Param], project: &[Param], file: &str) -> String {
+    let Some(name) = t.strip_prefix('=').filter(|n| !n.is_empty() && !n.contains(' ')) else { return t.to_string() };
+    let find = |ps: &[Param]| ps.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| p.value.clone());
+    find(sheet).or_else(|| find(project)).or_else(|| name.eq_ignore_ascii_case("DocumentName").then(|| file.to_string())).unwrap_or_else(|| "*".into())
+}
+
+/// A text frame or note as text hanging from its top left corner.
+fn text_frame(r: &Record, fonts: &Fonts) -> Text {
+    let (a, b) = (at(r), corner(r));
+    Text { at: pt(a.x.min(b.x), a.y.max(b.y)), text: text(r, "TEXT").replace("~1", "\n"), size: fonts.size(r), angle: 0.0, justify: Justify::TopLeft }
 }
 
 pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<String>) -> Sheet {
@@ -196,6 +204,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     let name = file.trim_end_matches(".SchDoc").trim_end_matches(".schdoc").to_string();
     let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![], template: template(head) };
     let mut skipped = 0;
+    let mut templates = vec![];
     for (i, r) in objs.iter().enumerate() {
         // Children are read with their parents.
         if r.owner_index().is_some() {
@@ -205,13 +214,15 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
             continue;
         }
         let kind = match r.kind() {
-            Some(T::Component) => Kind::Component(component(objs, &children, i, &fonts, None)),
+            Some(T::Component) => {
+                Kind::Component(component(objs, &children, i, &fonts, None))
+            }
             Some(T::Wire) => Kind::Wire { points: vertices(r) },
             Some(T::Bus) => Kind::Bus { points: vertices(r) },
             Some(T::BusEntry) => Kind::BusEntry { a: at(r), b: corner(r) },
             Some(T::Junction) => Kind::Junction { at: at(r) },
             Some(T::NoErc) => Kind::NoErc { at: at(r) },
-            Some(T::NetLabel) => Kind::NetLabel(Label { at: at(r), text: text(r, "TEXT"), angle: int(r, "ORIENTATION") as f64 * 90.0 }),
+            Some(T::NetLabel) => Kind::NetLabel(Label { at: at(r), text: text(r, "TEXT"), angle: int(r, "ORIENTATION") as f64 * 90.0, size: fonts.size(r) }),
             Some(T::PowerPort) => Kind::PowerPort(PowerPort {
                 at: at(r),
                 net: text(r, "TEXT"),
@@ -247,15 +258,16 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                 Kind::SheetSymbol(SheetSymbol { at: at(r), size: pt(c(r, "XSIZE"), c(r, "YSIZE")), name: child_text(T::SheetName), file: child_text(T::FileName), entries })
             }
             Some(T::Label) => Kind::Text(Text { at: at(r), text: text(r, "TEXT"), size: fonts.size(r), angle: int(r, "ORIENTATION") as f64 * 90.0, justify: justify(int(r, "JUSTIFICATION")) }),
-            Some(T::TextFrame | T::Note) => {
-                let (a, b) = (at(r), corner(r));
-                Kind::Text(Text { at: pt(a.x.min(b.x), a.y.max(b.y)), text: text(r, "TEXT").replace("~1", "\n"), size: fonts.size(r), angle: 0.0, justify: Justify::TopLeft })
-            }
+            Some(T::TextFrame | T::Note) => Kind::Text(text_frame(r, &fonts)),
             Some(T::Parameter) => {
                 sh.params.push(Param { name: text(r, "NAME"), value: text(r, "TEXT") });
                 continue;
             }
-            Some(T::Sheet | T::Template | T::Designator | T::HarnessConnector | T::SignalHarness) => continue,
+            Some(T::Template) => {
+                templates.push(i);
+                continue;
+            }
+            Some(T::Sheet | T::Designator | T::HarnessConnector | T::SignalHarness) => continue,
             _ => match shape(r, &Frame::SHEET, &fonts) {
                 Some(s) => Kind::Shape(s),
                 None => {
@@ -265,6 +277,45 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
             },
         };
         sh.items.push(Item { id: id(project), origin: origin(file, "FileHeader", i), kind });
+    }
+    // The sheet's template (its own border and title block) is graphics owned by a template record.
+    for &t in &templates {
+        for &k in &children[t] {
+            let r = &objs[k];
+            let kind = match (r.kind(), shape(r, &Frame::SHEET, &fonts)) {
+                (Some(T::TextFrame | T::Note), _) => Kind::Text(text_frame(r, &fonts)),
+                (_, Some(s)) => Kind::Shape(s),
+                _ => {
+                    skipped += 1;
+                    continue;
+                }
+            };
+            sh.items.push(Item { id: id(project), origin: origin(file, "FileHeader", k), kind });
+        }
+    }
+    // Special strings (=Title) show their parameter's value.
+    for it in &mut sh.items {
+        match &mut it.kind {
+            Kind::Text(t) | Kind::Shape(Shape::Text(t)) => t.text = special(&t.text, &sh.params, &project.params, file),
+            // A part's own texts and `=Name` parameters naming none of its own (a title block
+            // drawn as a part) show the sheet's or the project's parameter.
+            Kind::Component(c) => {
+                let sheet: Vec<Param> = c.params.iter().chain(&sh.params).cloned().collect();
+                for s in &mut c.symbol.shapes {
+                    if let Shape::Text(t) = s {
+                        t.text = special(&t.text, &sheet, &project.params, file);
+                    }
+                }
+                let own: Vec<Param> = c.params.clone();
+                for p in &mut c.params {
+                    let named = p.value.strip_prefix('=').map(str::trim).unwrap_or("");
+                    if !named.is_empty() && cf_model::param(&own, named).is_none() && !cf_model::params::BUILT_IN.iter().any(|b| b.eq_ignore_ascii_case(named)) {
+                        p.value = special(&p.value, &sh.params, &project.params, file);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
     // Harness objects live in /FileHeader in old files and in /Additional in new ones.
     let extra = d.additional.as_ref().map(|a| a.records.get(1..).unwrap_or(&[])).unwrap_or(&[]);
@@ -350,17 +401,62 @@ mod tests {
     }
 
     #[test]
-    fn standard_sheets_become_our_papers_and_no_title_block_is_border() {
-        use cf_model::frame::{paper_size, Orientation, PAPERS};
-        assert_eq!(sheet_size(Some(&rec("|RECORD=31|SHEETSTYLE=1|"))), paper_size(&PAPERS[1], Orientation::Landscape));
-        assert_eq!(sheet_size(Some(&rec("|RECORD=31|SHEETSTYLE=0|WORKSPACEORIENTATION=1|"))), paper_size(&PAPERS[0], Orientation::Portrait));
-        assert_eq!(sheet_size(Some(&rec("|RECORD=31|SHEETSTYLE=10|"))), paper_size(&PAPERS[5], Orientation::Landscape));
-        assert_eq!(sheet_size(Some(&rec("|RECORD=31|SHEETSTYLE=12|"))), paper_size(&PAPERS[6], Orientation::Landscape));
-        // Legal stays Altium's own size.
+    fn sheets_keep_altium_sizes_and_only_the_altium_title_block_is_standard() {
+        assert_eq!(sheet_size(Some(&rec("|RECORD=31|SHEETSTYLE=0|"))), pt(mil(11_500.0), mil(7_600.0)));
+        assert_eq!(sheet_size(Some(&rec("|RECORD=31|SHEETSTYLE=0|WORKSPACEORIENTATION=1|"))), pt(mil(7_600.0), mil(11_500.0)));
         assert_eq!(sheet_size(Some(&rec("|RECORD=31|SHEETSTYLE=11|"))), pt(mil(14_000.0), mil(8_500.0)));
-        assert_eq!(template(Some(&rec("|RECORD=31|TITLEBLOCKON=F|BORDERON=T|"))), "Border");
+        assert_eq!(sheet_size(Some(&rec("|RECORD=31|USECUSTOMSHEET=T|CUSTOMX=1000|CUSTOMY=800|"))), pt(mil(10_000.0), mil(8_000.0)));
         assert_eq!(template(Some(&rec("|RECORD=31|TITLEBLOCKON=T|"))), "");
-        assert_eq!(template(Some(&rec("|RECORD=31|"))), "");
+        // Altium leaves out a false TITLEBLOCKON.
+        assert_eq!(template(Some(&rec("|RECORD=31|BORDERON=T|"))), "Altium Border");
+        assert_eq!(template(Some(&rec("|RECORD=31|"))), "None");
+    }
+
+    #[test]
+    fn special_strings_show_sheet_then_project_parameters() {
+        let p = |n: &str, v: &str| Param { name: n.into(), value: v.into() };
+        let (sheet, project) = (vec![p("Title", "Power")], vec![p("Title", "Board"), p("Revision", "B")]);
+        assert_eq!(special("=title", &sheet, &project, "a.SchDoc"), "Power");
+        assert_eq!(special("=Revision", &sheet, &project, "a.SchDoc"), "B");
+        assert_eq!(special("=DocumentName", &sheet, &project, "a.SchDoc"), "a.SchDoc");
+        assert_eq!(special("=Nothing", &sheet, &project, "a.SchDoc"), "*");
+        assert_eq!(special("x = 1", &sheet, &project, "a.SchDoc"), "x = 1");
+    }
+
+    /// A part's designator and comment are drawn where Altium shows them, with their font size,
+    /// and hidden ones are not drawn, also on a turned and mirrored part.
+    #[test]
+    fn imported_labels_stay_where_altium_put_them() {
+        let objs = vec![
+            rec("|RECORD=31|FONTIDCOUNT=2|SIZE1=10|FONTNAME1=Times New Roman|SIZE2=8|FONTNAME2=Arial|"),
+            rec("|RECORD=1|LOCATION.X=100|LOCATION.Y=200|ORIENTATION=1|CURRENTPARTID=1|"),
+            rec("|RECORD=34|OWNERINDEX=1|LOCATION.X=120|LOCATION.Y=230|FONTID=2|TEXT=R1|NAME=Designator|"),
+            rec("|RECORD=41|OWNERINDEX=1|LOCATION.X=120|LOCATION.Y=170|FONTID=2|NAME=Comment|TEXT=10k|"),
+            rec("|RECORD=41|OWNERINDEX=1|LOCATION.X=120|LOCATION.Y=150|FONTID=2|NAME=Value|TEXT=10k|ISHIDDEN=T|"),
+            rec("|RECORD=1|LOCATION.X=300|LOCATION.Y=200|CURRENTPARTID=1|"),
+            rec("|RECORD=34|OWNERINDEX=5|LOCATION.X=300|LOCATION.Y=230|FONTID=2|TEXT=TP1|NAME=Designator|ISHIDDEN=T|"),
+            rec("|RECORD=1|LOCATION.X=165|LOCATION.Y=220|ORIENTATION=2|ISMIRRORED=T|CURRENTPARTID=1|"),
+            rec("|RECORD=34|OWNERINDEX=7|LOCATION.X=175|LOCATION.Y=230|FONTID=2|TEXT=D1|NAME=Designator|ISMIRRORED=T|"),
+        ];
+        let mut children: Vec<Vec<usize>> = vec![vec![]; objs.len()];
+        for (i, r) in objs.iter().enumerate() {
+            if let Some(o) = r.owner_index() {
+                children[o].push(i);
+            }
+        }
+        let f = fonts(Some(&objs[0]));
+        let c = component(&objs, &children, 1, &f, None);
+        let (d, v) = component_labels(&c);
+        assert_eq!((d.text.as_str(), d.at, d.size, d.angle), ("R1", pt(mil(1200.0), mil(2300.0)), mil(80.0), 0.0));
+        let v = v.unwrap();
+        assert_eq!((v.text.as_str(), v.at), ("10k", pt(mil(1200.0), mil(1700.0))));
+        assert!(cf_model::params::component_params(&c).is_empty(), "the hidden Value is not drawn");
+        assert!(!c.symbol.shapes.iter().any(|s| matches!(s, Shape::Text(_))), "no texts baked into the symbol");
+        let tp = component(&objs, &children, 5, &f, None);
+        assert!(component_labels(&tp).0.text.is_empty());
+        // A turned and mirrored part's text still reads from where Altium anchors it.
+        let (d, _) = component_labels(&component(&objs, &children, 7, &f, None));
+        assert_eq!((d.at, d.angle, d.anchor), (pt(mil(1750.0), mil(2300.0)), 0.0, (0.0, 0.0)));
     }
 }
 
@@ -375,7 +471,15 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
     let mut params = vec![];
     let mut footprints: Vec<(bool, String)> = vec![];
     let mut designator = String::new();
-    let mut visible: Vec<(Point, String, i64, f64, Justify)> = vec![];
+    let mut shown = vec![];
+    let show = |o: &Record, name: String| cf_model::params::ParamText {
+        name,
+        at: f.p(at(o)),
+        size: fonts.size(o),
+        angle: f.angle(int(o, "ORIENTATION") as f64 * 90.0),
+        justify: justify(int(o, "JUSTIFICATION")),
+        show_name: flag(o, "SHOWNAME"),
+    };
     for &k in &children[i] {
         let o = &objs[k];
         let owner_part = int(o, "OWNERPARTID");
@@ -397,13 +501,13 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
             Some(T::Designator) => {
                 designator = text(o, "TEXT");
                 if !flag(o, "ISHIDDEN") {
-                    visible.push((at(o), ".Designator".into(), fonts.size(o), int(o, "ORIENTATION") as f64 * 90.0, justify(int(o, "JUSTIFICATION"))));
+                    shown.push(show(o, "Designator".into()));
                 }
             }
             Some(T::Parameter) => {
                 let (name, value) = (text(o, "NAME"), text(o, "TEXT"));
                 if !flag(o, "ISHIDDEN") && !value.is_empty() {
-                    visible.push((at(o), value.clone(), fonts.size(o), int(o, "ORIENTATION") as f64 * 90.0, justify(int(o, "JUSTIFICATION"))));
+                    shown.push(show(o, name.clone()));
                 }
                 params.push(Param { name, value });
             }
@@ -419,13 +523,6 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
             _ => {}
         }
     }
-    // A parameter shown as `=Name` displays another parameter's value.
-    for (q, mut t, size, angle, justify) in visible {
-        if let Some(name) = t.strip_prefix('=') {
-            t = cf_model::param(&params, name).unwrap_or(name).to_string();
-        }
-        symbol.shapes.push(Shape::Text(Text { at: f.p(q), text: t, size, angle: f.text_angle(angle), justify }));
-    }
     footprints.sort_by_key(|(current, _)| !current);
     Component {
         designator,
@@ -438,6 +535,7 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
         params,
         footprints: footprints.into_iter().map(|(_, n)| n).collect(),
         unique_id: text(r, "UNIQUEID"),
+        // Exactly the texts Altium shows, each where and as Altium draws it.
+        shown: Some(shown),
     }
-
 }

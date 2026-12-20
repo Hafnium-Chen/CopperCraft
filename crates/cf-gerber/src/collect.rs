@@ -14,6 +14,8 @@ pub struct Collected {
     pub mask: [Vec<Prim>; 2],
     pub paste: [Vec<Prim>; 2],
     pub edge: Vec<Prim>,
+    /// Mechanical layers by number (Mechanical 10, the outline marks, goes in `edge` instead).
+    pub mech: std::collections::BTreeMap<u8, Vec<Prim>>,
     pub drills: Vec<Drill>,
 }
 
@@ -25,6 +27,8 @@ enum Target {
     Paste(usize),
     /// The profile (Edge_Cuts) Gerber: [`Layer::OUTLINE_MARKS`].
     Edge,
+    /// A mechanical layer's own Gerber.
+    Mech(u8),
 }
 
 struct Ctx {
@@ -86,7 +90,7 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
         layers,
         mask_exp,
         paste_exp,
-        out: Collected { copper: vec![vec![]; n], silk: Default::default(), mask: Default::default(), paste: Default::default(), edge: vec![], drills: vec![] },
+        out: Collected { copper: vec![vec![]; n], silk: Default::default(), mask: Default::default(), paste: Default::default(), edge: vec![], mech: Default::default(), drills: vec![] },
         net: None,
         comp: None,
     };
@@ -223,6 +227,7 @@ impl Ctx {
             Layer::TopPaste => vec![Target::Paste(flip(0))],
             Layer::BottomPaste => vec![Target::Paste(flip(1))],
             l if l == Layer::OUTLINE_MARKS => vec![Target::Edge],
+            Layer::Mechanical(n) => vec![Target::Mech(n)],
             _ => vec![],
         }
     }
@@ -239,6 +244,7 @@ impl Ctx {
             Target::Mask(s) => &mut self.out.mask[s],
             Target::Paste(s) => &mut self.out.paste[s],
             Target::Edge => &mut self.out.edge,
+            Target::Mech(n) => self.out.mech.entry(n).or_default(),
         }
     }
 

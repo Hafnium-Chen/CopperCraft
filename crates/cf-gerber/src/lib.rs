@@ -35,11 +35,15 @@ pub struct Options {
     pub paste_expansion: Coord,
     /// Line width of the board profile.
     pub profile_width: Coord,
+    /// Mechanical layers to plot, by number. None plots every mechanical layer that has objects on
+    /// it (Altium's "Used On"). Mechanical 9 (V-score) is written as `V_Score`, the rest as
+    /// `Mechanical_<n>`; Mechanical 10 (outline marks) always goes in the profile.
+    pub mechanical: Option<Vec<u8>>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { stem: String::new(), mask_expansion: mm(0.05), paste_expansion: 0, profile_width: mm(0.1) }
+        Options { stem: String::new(), mask_expansion: mm(0.05), paste_expansion: 0, profile_width: mm(0.1), mechanical: None }
     }
 }
 
@@ -105,13 +109,14 @@ pub fn render(board: &Board, opts: &Options) -> Vec<(String, String)> {
         files.push((format!("{stem}-{}_Silkscreen.gbr", sides[s]), text, function, "Positive".into()));
     }
     push(&mut files, format!("{stem}-Edge_Cuts.gbr"), &c.edge, "Profile,NP".into(), "Positive");
-    // A panel's V-score lines (Mechanical 9), for the fab's scoring machine.
-    let scores: Vec<Prim> = board.items.iter().filter_map(|i| match &i.kind {
-        cf_model::pcb::Kind::Track { layer, a, b, width } if *layer == cf_model::pcb::Layer::VSCORE => Some(Prim::Draw(*a, *b, *width)),
-        _ => None,
-    }).collect();
-    if !scores.is_empty() {
-        push(&mut files, format!("{stem}-V_Score.gbr"), &scores, "Other,V-Score".into(), "Positive");
+    // Mechanical layers in use, or the ones asked for. A panel's V-score lines (Mechanical 9)
+    // get the name the fab's scoring machine looks for.
+    for (n, prims) in &c.mech {
+        if prims.is_empty() || opts.mechanical.as_ref().is_some_and(|l| !l.contains(n)) {
+            continue;
+        }
+        let (name, function) = if *n == 9 { ("V_Score".to_string(), "Other,V-Score".to_string()) } else { (format!("Mechanical_{n}"), format!("Other,Mechanical {n}")) };
+        push(&mut files, format!("{stem}-{name}.gbr"), prims, function, "Positive");
     }
 
     let mut out: Vec<(String, String)> = files.iter().map(|f| (f.0.clone(), f.1.clone())).collect();

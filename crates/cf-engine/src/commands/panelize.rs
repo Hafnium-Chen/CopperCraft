@@ -773,7 +773,9 @@ mod tests {
         let out = t.run("outjob.run", json!({"board": pi, "dir": "out"})).unwrap();
         let pnp = std::fs::read_dir(dir.join("out")).unwrap().flatten().flat_map(|d| walk(&d.path())).find(|p| p.to_string_lossy().ends_with("PnP.csv")).unwrap_or_else(|| panic!("{out}"));
         let text = std::fs::read_to_string(pnp).unwrap();
-        assert_eq!(text.lines().filter(|l| l.contains("mm\",\"")).count(), 6 * n, "{text}");
+        // A part row starts with its copy's designator (`R1_3`, quoted or not), whatever the columns.
+        let row = |l: &str| l.trim_start_matches('"').split(['"', ',']).next().is_some_and(|d| d.rsplit_once('_').is_some_and(|(a, k)| !a.is_empty() && k.parse::<u32>().is_ok()));
+        assert_eq!(text.lines().filter(|l| row(l)).count(), 6 * n, "{text}");
         assert!(text.contains("_6"));
         let drc = t.run("pcb.drc", json!({"board": pi})).unwrap();
         assert!(drc["count"].is_u64());

@@ -439,6 +439,9 @@ pub fn usb_c_16p() -> Part {
         pad("", mms(x, 2.6), mms(0.65, 0.65), 0.0, PadShape::Round, hole(0.65, None, false));
     }
     it.rect(-4.47, 3.65, 4.47, -3.65);
+    // The receptacle opening is the shell's front face (low Y): the board edge goes there, so the
+    // part may overhang the outline (Mechanical 14 marks it for DRC).
+    it.add(pcb::Kind::Track { layer: Layer::BOARD_EDGE, a: mms(-4.47, -3.65), b: mms(4.47, -3.65), width: mm(0.1) });
     let pins = [
         ("VBUS", "VBUS", Side::Left),
         ("CC1", "CC1", Side::Left),

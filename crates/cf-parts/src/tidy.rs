@@ -7,8 +7,8 @@ use cf_model::pcb::{self, Footprint, Item, Layer, Pad, PadShape};
 /// Solder mask opens this much around a pad by default.
 pub const MASK_EXPANSION: Coord = 50_000;
 /// Silk keeps this far from the mask opening (pad plus [`MASK_EXPANSION`]): the 0.15 mm
-/// SilkToSolderMaskClearance in every new board's starter rules, plus 10 um for rounding.
-pub const SILK_TO_MASK: Coord = 160_000;
+/// SilkToSolderMaskClearance in every new board's starter rules, plus 2 um for rounding.
+pub const SILK_TO_MASK: Coord = 152_000;
 /// IPC-7351 nominal courtyard excess around body and pads.
 pub const COURTYARD_EXCESS: Coord = 250_000;
 /// Courtyard line width.

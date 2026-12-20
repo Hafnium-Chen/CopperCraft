@@ -31,6 +31,9 @@ pub enum Edit {
     Pad,
     /// Arc (Center): the centre, then the start point (radius and start angle), then the end.
     Arc { centre: Option<Point>, start: Option<Point> },
+    /// Place > Arc (Edge, Any Angle), Full Circle, Slot, Keepout Arc and Circle, Text Frame and
+    /// Room: the points clicked so far.
+    Draw { kind: Draw, pts: Vec<Point> },
     Origin,
     SelectNet,
     UnrouteNet,
@@ -40,11 +43,77 @@ pub enum Edit {
     Shape { held: Option<(usize, bool)> },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Draw {
+    ArcEdge,
+    ArcAnyAngle,
+    FullCircle,
+    KeepoutArc,
+    KeepoutCircle,
+    Slot,
+    TextFrame,
+    Room,
+}
+
+impl Draw {
+    fn from_command(c: &str) -> Option<Draw> {
+        Some(match c {
+            "pcb.place.arc.arc_edge" => Draw::ArcEdge,
+            "pcb.place.arc.arc_any_angle" => Draw::ArcAnyAngle,
+            "pcb.place.arc.full_circle" => Draw::FullCircle,
+            "pcb.place.keepout.arc" => Draw::KeepoutArc,
+            "pcb.place.keepout.full_circle" => Draw::KeepoutCircle,
+            "pcb.place.slot" => Draw::Slot,
+            "pcb.place.text_frame" => Draw::TextFrame,
+            "pcb.place.room" => Draw::Room,
+            _ => return None,
+        })
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Draw::ArcEdge => "Arc (Edge)",
+            Draw::ArcAnyAngle => "Arc (Any Angle)",
+            Draw::FullCircle => "Full Circle",
+            Draw::KeepoutArc => "Keepout Arc",
+            Draw::KeepoutCircle => "Keepout Full Circle",
+            Draw::Slot => "Slot",
+            Draw::TextFrame => "Text Frame",
+            Draw::Room => "Room",
+        }
+    }
+
+    /// Clicks needed.
+    fn clicks(self) -> usize {
+        match self {
+            Draw::ArcAnyAngle | Draw::KeepoutArc => 3,
+            _ => 2,
+        }
+    }
+
+    fn hint(self, n: usize) -> &'static str {
+        match (self, n) {
+            (Draw::ArcEdge, 0) => "Click the start of the quarter arc",
+            (Draw::ArcEdge, _) => "Click the end (right click cancels)",
+            (Draw::ArcAnyAngle | Draw::KeepoutArc, 0) => "Click the centre",
+            (Draw::ArcAnyAngle | Draw::KeepoutArc, 1) => "Click the start (sets the radius)",
+            (Draw::ArcAnyAngle | Draw::KeepoutArc, _) => "Click the end; the arc runs counter-clockwise",
+            (Draw::FullCircle | Draw::KeepoutCircle, 0) => "Click the centre",
+            (Draw::FullCircle | Draw::KeepoutCircle, _) => "Click a point on the circle",
+            (Draw::Slot, 0) => "Click one end of the slot",
+            (Draw::Slot, _) => "Click the other end",
+            (Draw::TextFrame | Draw::Room, 0) => "Click the first corner",
+            (Draw::TextFrame | Draw::Room, _) => "Click the opposite corner",
+        }
+    }
+}
+
 impl Edit {
     pub fn name(&self) -> &'static str {
         match self {
             Edit::Pad => "Pad",
             Edit::Arc { .. } => "Arc (Center)",
+            Edit::Draw { kind, .. } => kind.name(),
             Edit::Origin => "Set Origin",
             Edit::SelectNet => "Select Net",
             Edit::UnrouteNet => "Unroute Net",
@@ -60,6 +129,7 @@ impl Edit {
             Edit::Arc { centre: None, .. } => "Click the centre",
             Edit::Arc { start: None, .. } => "Click the start (sets the radius)",
             Edit::Arc { .. } => "Click the end; the arc runs counter-clockwise",
+            Edit::Draw { kind, pts } => kind.hint(pts.len()),
             Edit::Origin => "Click where the origin goes",
             Edit::SelectNet => "Click copper on the net",
             Edit::UnrouteNet => "Click copper on the net to unroute",
@@ -157,6 +227,7 @@ impl Shell {
             "pcb.route.unroute.connection" => self.be_set_tool(Edit::UnrouteConnection),
             "pcb.route.unroute.component" => self.be_set_tool(Edit::UnrouteComponent),
             "pcb.place.pad" => self.be_set_tool(Edit::Pad),
+            _ if Draw::from_command(command).is_some() => self.be_set_tool(Edit::Draw { kind: Draw::from_command(command).unwrap_or(Draw::Room), pts: vec![] }),
             "pcb.place.arc" => self.be_set_tool(Edit::Arc { centre: None, start: None }),
             "pcb.design.board_options" => {
                 let o = self.be_board().and_then(|x| x.options.clone()).unwrap_or_default();
@@ -177,6 +248,29 @@ impl Shell {
     fn be_net_at(&self, raw: Point, tol: Coord) -> Option<String> {
         let b = self.be_board()?;
         view::copper_at(b, raw, tol).flatten().and_then(|n| b.net_name(n)).map(str::to_string)
+    }
+
+    /// The last click of a Draw tool: run its engine command.
+    fn draw_place(&mut self, b: usize, kind: Draw, pts: &[Point], layer: pcb::Layer, tol: Coord) {
+        let l = super::areas::layer_arg(layer);
+        let w = self.be.arc_width.clone();
+        let net = if layer.is_copper() { self.be_net_at(pts[0], tol) } else { None };
+        let pt2 = |q: Point| json!([q.x, q.y]);
+        let (id, p) = match (kind, pts) {
+            (Draw::ArcEdge, [a, e]) => ("pcb.place.arc.arc_edge", json!({"board": b, "layer": l, "start": pt2(*a), "end": pt2(*e), "width": w, "net": net})),
+            (Draw::ArcAnyAngle, [c, s, e]) => ("pcb.place.arc.arc_any_angle", json!({"board": b, "layer": l, "centre": pt2(*c), "start": pt2(*s), "end": pt2(*e), "width": w, "net": net})),
+            (Draw::FullCircle, [c, e]) => ("pcb.place.arc.full_circle", json!({"board": b, "layer": l, "centre": pt2(*c), "edge": pt2(*e), "width": w, "net": net})),
+            (Draw::KeepoutArc, [c, s, e]) => ("pcb.place.keepout.arc", json!({"board": b, "centre": pt2(*c), "radius": s.distance(*c).round() as Coord, "start": angle(*c, *s), "end": angle(*c, *e), "width": w})),
+            (Draw::KeepoutCircle, [c, e]) => ("pcb.place.keepout.full_circle", json!({"board": b, "centre": pt2(*c), "radius": e.distance(*c).round() as Coord, "width": w})),
+            (Draw::Slot, [a, e]) => {
+                let mid = pt((a.x + e.x) / 2, (a.y + e.y) / 2);
+                ("pcb.place.slot", json!({"board": b, "at": pt2(mid), "length": a.distance(*e).round() as Coord, "width": self.opts.hole, "angle": angle(*a, *e), "plated": false}))
+            }
+            (Draw::TextFrame, [a, e]) => ("pcb.place.text_frame", json!({"board": b, "a": pt2(*a), "b": pt2(*e), "text": self.opts.text, "height": self.opts.text_height, "layer": if layer == pcb::Layer::BottomOverlay { l } else { json!("top_silk") }})),
+            (Draw::Room, [a, e]) => ("pcb.place.room", json!({"board": b, "a": pt2(*a), "b": pt2(*e)})),
+            _ => return,
+        };
+        self.engine(id, p);
     }
 
     /// A click with one of these tools. False when the tool is not one.
@@ -212,6 +306,15 @@ impl Shell {
                 self.tool = Tool::Edit(Edit::Arc { centre: None, start: None });
             }
             Edit::Arc { .. } => {}
+            Edit::Draw { kind, mut pts } => {
+                pts.push(at);
+                if pts.len() < kind.clicks() {
+                    self.tool = Tool::Edit(Edit::Draw { kind, pts });
+                    return true;
+                }
+                self.draw_place(b, kind, &pts, layer, tol);
+                self.tool = Tool::Edit(Edit::Draw { kind, pts: vec![] });
+            }
             Edit::Origin => {
                 self.engine("pcb.board.options", json!({"board": b, "origin": [at.x, at.y]}));
                 self.tool = Tool::Select;
@@ -314,6 +417,34 @@ impl Shell {
                     _ => {}
                 }
             }
+            Edit::Draw { kind, pts } => {
+                cross(col);
+                let w = xf.len(len(&self.be.arc_width).unwrap_or(250_000)).max(1.0);
+                let st = Stroke::new(w.min(6.0), col);
+                match (kind, pts.as_slice()) {
+                    (Draw::ArcEdge, [a]) => {
+                        p.line_segment([xf.p(*a), c], Stroke::new(1.0, col));
+                    }
+                    (Draw::FullCircle | Draw::KeepoutCircle, [ce]) => { p.circle_stroke(xf.p(*ce), xf.len(at.distance(*ce) as Coord), st); }
+                    (Draw::ArcAnyAngle | Draw::KeepoutArc, [ce]) => {
+                        p.line_segment([xf.p(*ce), c], Stroke::new(1.0, col));
+                        p.circle_stroke(xf.p(*ce), xf.len(at.distance(*ce) as Coord), Stroke::new(1.0, col.gamma_multiply(0.5)));
+                    }
+                    (Draw::ArcAnyAngle | Draw::KeepoutArc, [ce, s]) => {
+                        let r = s.distance(*ce) as Coord;
+                        let arc = cf_model::geom::Arc::from_angles(*ce, r, angle(*ce, *s), angle(*ce, at));
+                        let q: Vec<egui::Pos2> = arc.flatten(r / 200 + 1).into_iter().map(|q| xf.p(q)).collect();
+                        p.add(egui::Shape::line(q, st));
+                    }
+                    (Draw::Slot, [a]) => {
+                        p.line_segment([xf.p(*a), c], Stroke::new(xf.len(len(&self.opts.hole).unwrap_or(1_000_000)).max(1.0), col.gamma_multiply(0.6)));
+                    }
+                    (Draw::TextFrame | Draw::Room, [a]) => {
+                        p.rect_stroke(egui::Rect::from_two_pos(xf.p(*a), c), 0.0, Stroke::new(1.0, col), egui::StrokeKind::Middle);
+                    }
+                    _ => {}
+                }
+            }
             Edit::Origin => {
                 cross(ORIGIN);
                 p.circle_stroke(c, 7.0, Stroke::new(1.5, ORIGIN));
@@ -390,7 +521,7 @@ impl Shell {
                 });
                 ui.end_row();
             }
-            Edit::Arc { .. } => {
+            Edit::Draw { .. } | Edit::Arc { .. } => {
                 ui.label("Width");
                 ui.text_edit_singleline(&mut s.arc_width);
                 ui.end_row();

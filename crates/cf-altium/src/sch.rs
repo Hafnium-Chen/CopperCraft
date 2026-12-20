@@ -151,6 +151,13 @@ impl Record {
         self.rebuild();
     }
 
+    /// Remove a field (and its `%UTF8%` duplicate) and re-encode this record only.
+    pub fn remove(&mut self, key: &str) {
+        let utf8_key = format!("%UTF8%{key}");
+        self.fields.retain(|(k, _)| !k.eq_ignore_ascii_case(key) && !k.eq_ignore_ascii_case(&utf8_key));
+        self.rebuild();
+    }
+
     /// The `RECORD` number as a typed enum, `None` for records without one (binary, header).
     pub fn kind(&self) -> Option<RecordType> {
         self.get_i64("RECORD").map(|n| RecordType::from_i32(n as i32))

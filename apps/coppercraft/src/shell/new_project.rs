@@ -75,14 +75,15 @@ pub(super) fn session_from(script: &Value) -> Result<Session, String> {
     Ok(s)
 }
 
-/// The template renamed to the project, or one empty sheet and a 50 x 50 mm board with rounded corners.
+/// The template renamed to the project, or one empty sheet and a board with no shape yet: Update
+/// PCB parks the parts at the origin, and Design > Board Shape > Define from Rectangle draws the
+/// outline around them (a preset 50 x 50 mm shape left them parked beside it).
 fn steps(name: &str, template: bool) -> Value {
     if !template {
         return json!([
             {"command": "project.new", "params": {"name": name}},
             {"command": "sch.sheet.add", "params": super::prefs::new_sheet("Main")},
             {"command": "pcb.board.add", "params": {"name": name}},
-            {"command": "pcb.outline.rect", "params": {"board": 0, "a": [0, 0], "b": ["50mm", "50mm"], "corner_radius": "2mm"}},
         ]);
     }
     let mut v = script(USB_LED_BOARD);
@@ -200,7 +201,7 @@ impl Shell {
             });
             ui.add_space(10.0);
             ui.label("Start from");
-            ui.radio_value(&mut d.template, false, "An empty project: one schematic sheet and a 50 x 50 mm two-layer board");
+            ui.radio_value(&mut d.template, false, "An empty project: one schematic sheet and a two-layer board (draw its shape once the parts are on it)");
             ui.radio_value(&mut d.template, true, "A template: USB-C 5 V input, 3.3 V LDO and an LED, placed and routed");
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -276,6 +277,7 @@ mod tests {
             }
             assert_eq!((s.project.sheets.len(), s.project.boards.len(), s.dirty), (1, 1, false));
             assert_eq!(dir.join("JLCPCB.ccoutjob").exists(), template, "the USB start brings its fab's output job");
+            assert_eq!(s.project.boards[0].outline.is_empty(), !template, "an empty start has no board shape until one is drawn");
             assert!(create(name, &dir, template, &SheetStyle::default()).is_err(), "a second project of the same name is refused");
         }
         assert!(create("a/b", &root.join("x"), false, &SheetStyle::default()).is_err());

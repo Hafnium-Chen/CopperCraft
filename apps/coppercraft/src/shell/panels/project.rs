@@ -16,6 +16,8 @@ enum Do {
     Remove(DocKind, usize),
     Add(DocKind),
     Save,
+    OutJob(std::path::PathBuf),
+    Command(&'static str),
 }
 
 impl Shell {
@@ -52,6 +54,38 @@ impl Shell {
         docs
     }
 
+    /// Close a sheet's or board's tab; the project keeps the document.
+    pub(in crate::shell) fn pn_close_doc(&mut self, kind: DocKind, i: usize) {
+        if let Some(id) = self.pn_doc_id(kind, i) {
+            self.pn.closed.insert(id);
+            self.rebuild_docs();
+        }
+    }
+
+    /// Close every sheet and board tab.
+    pub(in crate::shell) fn pn_close_all(&mut self) {
+        let p = &self.session.project;
+        self.pn.closed = p.sheets.iter().map(|s| s.id.0).chain(p.boards.iter().map(|b| b.id.0)).collect();
+        self.rebuild_docs();
+    }
+
+    /// A project that was just opened shows no tabs, as Altium's; the Projects tree opens them.
+    /// Automated runs (screenshots, tests) keep every tab open so `COPPERCRAFT_DOC` and the dev
+    /// hooks can pick one.
+    pub(in crate::shell) fn pn_opened(&mut self) {
+        self.pn.closed.clear();
+        if crate::shell::recovery::automated() {
+            self.rebuild_docs();
+        } else {
+            self.pn_close_all();
+        }
+    }
+
+    /// No document tab is open (the editor keeps the first document behind an empty page).
+    pub(in crate::shell) fn pn_none_open(&self) -> bool {
+        self.docs.iter().all(|d| d.index < super::PART_DOC && self.pn_doc_id(d.kind, d.index).is_some_and(|id| self.pn.closed.contains(&id)))
+    }
+
     fn pn_doc_id(&self, kind: DocKind, i: usize) -> Option<u64> {
         let p = &self.session.project;
         match kind {
@@ -63,16 +97,21 @@ impl Shell {
     pub(in crate::shell) fn pn_projects(&mut self, ui: &mut Ui) {
         let names = self.pn_names();
         let p = &self.session.project;
-        let docs: Vec<(String, DocKind, usize, String)> = p
+        let docs: Vec<(String, DocKind, usize, String, &str)> = p
             .sheets
             .iter()
             .enumerate()
             .map(|(i, s)| (names.sheets.get(i).cloned().unwrap_or_default(), DocKind::Schematic, i, s.name.clone(), "schematic"))
             .chain(p.boards.iter().enumerate().map(|(i, b)| (names.boards.get(i).cloned().unwrap_or_default(), DocKind::Pcb, i, b.name.clone(), if b.arrays.is_empty() { "pcb" } else { "panel" })))
             .collect();
-        let open = |kind, i| self.docs.iter().position(|d| d.kind == kind && d.index == i);
-        let open_count = self.docs.len();
+        let closed = |kind, i: usize| match kind {
+            DocKind::Schematic => p.sheets.get(i).map(|s| s.id.0),
+            DocKind::Pcb => p.boards.get(i).map(|b| b.id.0),
+        }
+        .is_none_or(|id| self.pn.closed.contains(&id));
+        let open = |kind, i| self.docs.iter().position(|d| d.kind == kind && d.index == i).filter(|_| !closed(kind, i));
         let mut todo = None;
+        let jobs = crate::shell::outjob_doc::list(crate::shell::outjob_doc::project_dir(self.session.path.as_deref()).as_deref());
         let title = format!("{}{}", names.project, if self.session.dirty { " *" } else { "" });
         let rename = &mut self.pn.renaming;
         let head = egui::CollapsingHeader::new(title).id_salt("pn_project").default_open(true).show(ui, |ui| {
@@ -105,7 +144,7 @@ impl Shell {
                                 *rename = Some((kind, i, name.clone()));
                                 ui.close();
                             }
-                            if ui.add_enabled(at.is_some() && open_count > 1, egui::Button::new("Close")).clicked() {
+                            if ui.add_enabled(at.is_some(), egui::Button::new("Close")).clicked() {
                                 todo = Some(Do::Close(kind, i));
                                 ui.close();
                             }
@@ -117,6 +156,23 @@ impl Shell {
                     });
                 }
             });
+            // Output Job files, under Settings as in Altium: a click opens one in Output Jobs.
+            if !jobs.is_empty() {
+                egui::CollapsingHeader::new("Settings").default_open(true).show(ui, |ui| {
+                    egui::CollapsingHeader::new("Output Job Files").default_open(true).show(ui, |ui| {
+                        for j in &jobs {
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                                icons::doc(ui.painter(), r, "outjob");
+                                let name = j.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                                if ui.selectable_label(false, name).on_hover_text("Open in the Output Jobs panel, where Run All writes the fab files").clicked() {
+                                    todo = Some(Do::OutJob(j.clone()));
+                                }
+                            });
+                        }
+                    });
+                });
+            }
             egui::CollapsingHeader::new("Libraries").show(ui, |ui| {
                 ui.weak("Pinned part libraries (git)");
             });
@@ -131,6 +187,14 @@ impl Shell {
                     todo = Some(Do::Add(DocKind::Pcb));
                     ui.close();
                 }
+                ui.menu_button("Output Job File", |ui| {
+                    for (label, id) in [("JLCPCB", "template.outjob.jlcpcb"), ("PCBWay", "template.outjob.pcbway")] {
+                        if ui.button(label).clicked() {
+                            todo = Some(Do::Command(id));
+                            ui.close();
+                        }
+                    }
+                });
             });
             if ui.button("Save Project").clicked() {
                 todo = Some(Do::Save);
@@ -146,12 +210,7 @@ impl Shell {
             Some(Do::Rename(DocKind::Pcb, i, name)) => {
                 self.engine("pcb.board.set", json!({"board": i, "name": name}));
             }
-            Some(Do::Close(kind, i)) => {
-                if let Some(id) = self.pn_doc_id(kind, i) {
-                    self.pn.closed.insert(id);
-                    self.rebuild_docs();
-                }
-            }
+            Some(Do::Close(kind, i)) => self.pn_close_doc(kind, i),
             Some(Do::Remove(DocKind::Schematic, i)) => {
                 self.engine("sch.sheet.remove", json!({"sheet": i}));
             }
@@ -160,6 +219,8 @@ impl Shell {
             }
             Some(Do::Add(kind)) => self.dispatch(if kind == DocKind::Schematic { "app.new.schematic" } else { "app.new.pcb" }),
             Some(Do::Save) => self.dispatch("app.save_project"),
+            Some(Do::OutJob(job)) => self.open_outjob(job),
+            Some(Do::Command(id)) => self.dispatch(id),
         }
     }
 
@@ -172,6 +233,7 @@ impl Shell {
         }
         if let Some(at) = self.docs.iter().position(|d| d.kind == kind && d.index == i) {
             self.active = at;
+            self.home.active = false;
         }
     }
 
@@ -188,6 +250,7 @@ impl Shell {
         let (footprint, bottom, locked, rot, at) = (c.footprint.name.clone(), c.placement.mirror, c.locked, c.placement.rotation, c.placement.at);
         let (x, y) = (self.pn_len(at.x), self.pn_len(at.y));
         let trust = trust_badge(cf_model::param(&c.params, "Verified"));
+        let params: Vec<(String, String)> = c.params.iter().filter(|p| !p.name.starts_with('_')).map(|p| (p.name.clone(), p.value.clone())).collect();
         let mut set: Option<(&str, Value)> = None;
         ui.add_space(6.0);
         ui.strong("Component");
@@ -229,6 +292,18 @@ impl Shell {
             ui.label(egui::RichText::new(text).color(color)).on_hover_text(tip);
             ui.end_row();
         });
+        // Parameters come from the schematic (Update PCB): shown read-only, edited on the schematic part.
+        if !params.is_empty() {
+            egui::CollapsingHeader::new(format!("Parameters ({})", params.len())).id_salt("pn_comp_params").default_open(true).show(ui, |ui| {
+                egui::Grid::new("pn_comp_params_grid").num_columns(2).striped(true).spacing(vec2(10.0, 2.0)).show(ui, |ui| {
+                    for (n, v) in &params {
+                        ui.weak(n.as_str());
+                        ui.label(v.as_str());
+                        ui.end_row();
+                    }
+                });
+            }).header_response.on_hover_text("From the schematic part; edit them there and run Update PCB");
+        }
         let Some((key, v)) = set else { return };
         let v = match key {
             "x" | "y" => match v.as_str().and_then(|t| self.pn_parse(t)) {

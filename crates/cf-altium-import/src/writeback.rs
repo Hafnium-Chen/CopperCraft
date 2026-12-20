@@ -8,16 +8,20 @@
 //! Written back: tracks, arcs, vias, pads, fills and texts (position, size, layer, net), component
 //! moves and rotations (Components6 plus every record the component owns, 3D bodies and regions
 //! included), deleted primitives, and new free tracks, arcs and vias with fresh unique ids.
+//! In a SchDoc: moved components with everything they own, designators and parameter values,
+//! wires, buses, junctions, net labels, power ports, ports and free texts (see `sch`).
 //! Everything else that was edited is listed in [`Report::warnings`], never dropped silently.
 
 use crate::pcb::Ctx;
 use crate::{Error, file_name};
 use cf_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRecord};
 use cf_model::geom::{Arc, Placement, Point, pt};
-use cf_model::pcb::{Board, Item, Kind, Layer, NetId};
+use cf_model::pcb::{Board, Item, Kind, Layer, NetId, PadShape};
 use cf_model::{Origin, Project};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+mod sch;
 
 /// What [`export`] wrote.
 #[derive(Debug, Clone, Default)]
@@ -41,7 +45,7 @@ fn io(path: &Path) -> impl Fn(std::io::Error) -> Error + '_ {
 
 /// Write `project` back as Altium files into `dir`, starting from the originals at `source` (a
 /// `.PrjPcb` with its documents, or one `.PcbDoc`/`.SchDoc`). Files whose design was not edited
-/// are copied unchanged; schematics are always copied unchanged. Refuses to write over `source`.
+/// are copied unchanged byte for byte. Refuses to write over `source`.
 pub fn export(project: &Project, source: &Path, dir: &Path) -> Result<Report, Error> {
     let src_dir = source.parent().unwrap_or(Path::new("."));
     if std::fs::canonicalize(dir).ok().is_some_and(|d| std::fs::canonicalize(src_dir).ok() == Some(d)) {
@@ -88,6 +92,15 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
                 write_board(board, &mut doc, &name, &mut report);
                 cf_altium::patch::pcb_doc(&doc, &bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?
             }
+            ("schdoc", _) => match project.sheets.iter().find(|s| s.file.eq_ignore_ascii_case(&name)) {
+                Some(sheet) => {
+                    let err = |e: cf_altium::Error| Error::Read { path: name.clone(), msg: e.to_string() };
+                    let mut doc = cf_altium::sch::SchDoc::from_compound(cf_altium::ole::Compound::from_bytes(&bytes).map_err(err)?).map_err(err)?;
+                    sch::write_sheet(project, sheet, &mut doc, &mut report);
+                    cf_altium::patch::sch_doc(&doc, &bytes).map_err(err)?
+                }
+                None => bytes,
+            },
             _ => bytes,
         };
         let rel = r.to_string_lossy().replace('\\', "/");
@@ -182,11 +195,30 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
         }
         Kind::Pad(p) => {
             let q = at(pl, p.at);
-            vec![u(q.x), u(q.y), pl.map_or(p.angle, |pl| pl.angle(p.angle))]
+            let (bs, bz) = p.bottom.unwrap_or((p.shape, p.size));
+            let hole = p.hole.as_ref();
+            vec![
+                u(q.x),
+                u(q.y),
+                pl.map_or(p.angle, |pl| pl.angle(p.angle)),
+                net,
+                lay(p.layer)?,
+                u(p.size.x),
+                u(p.size.y),
+                shape_code(p.shape),
+                corner(p.shape),
+                u(bz.x),
+                u(bz.y),
+                shape_code(bs),
+                hole.map_or(0.0, |h| u(h.diameter)),
+                f64::from(u8::from(hole.is_some_and(|h| h.plated))),
+                p.expansion.mask.map_or(UNSET, u),
+                p.expansion.paste.map_or(UNSET, u),
+            ]
         }
         Kind::Text(t) => {
             let q = at(pl, t.at);
-            vec![u(q.x), u(q.y), pl.map_or(t.angle, |pl| norm(t.angle + pl.rotation))]
+            vec![u(q.x), u(q.y), pl.map_or(t.angle, |pl| norm(t.angle + pl.rotation)), net, lay(t.layer)?, u(t.height), u(t.stroke)]
         }
         Kind::Fill { layer, a, b, angle } => {
             let (mut a, mut b, mut ang) = (*a, *b, *angle);
@@ -202,20 +234,29 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
     })
 }
 
-/// A copy of `k` with the fields [`fields`] covers reset to `like`'s, to tell whether anything
-/// else (pad size, text string, ...) was edited too.
+/// An expansion that follows the board rules.
+const UNSET: f64 = f64::MIN;
+
+/// Altium's pad shape byte (rounded rectangles are 9 in the per-layer block).
+fn shape_code(s: PadShape) -> f64 {
+    match s {
+        PadShape::Round => 1.0,
+        PadShape::Rect => 2.0,
+        PadShape::Octagon => 3.0,
+        PadShape::RoundRect(_) => 9.0,
+    }
+}
+
+fn corner(s: PadShape) -> f64 {
+    if let PadShape::RoundRect(r) = s { f64::from(r) } else { 0.0 }
+}
+
+/// Whether `k` differs from `like` in something [`fields`] (and the pad name) does not cover:
+/// a slot, a text string or mirror.
 fn other_fields_differ(k: &Kind, like: &Kind) -> bool {
     match (k, like) {
-        (Kind::Pad(a), Kind::Pad(b)) => {
-            let mut a = a.clone();
-            (a.at, a.angle) = (b.at, b.angle);
-            a != *b
-        }
-        (Kind::Text(a), Kind::Text(b)) => {
-            let mut a = a.clone();
-            (a.at, a.angle) = (b.at, b.angle);
-            a != *b
-        }
+        (Kind::Pad(a), Kind::Pad(b)) => a.hole.as_ref().and_then(|h| h.slot) != b.hole.as_ref().and_then(|h| h.slot),
+        (Kind::Text(a), Kind::Text(b)) => a.text != b.text || a.mirror != b.mirror,
         (Kind::Track { .. }, Kind::Track { .. }) | (Kind::Arc { .. }, Kind::Arc { .. }) | (Kind::Via(_), Kind::Via(_)) | (Kind::Fill { .. }, Kind::Fill { .. }) => false,
         _ => true,
     }
@@ -274,10 +315,51 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
         }
         "Pads6" => {
             let t = &mut doc.pads_mut()[i];
+            // The main record keeps rounded rectangles as round; the per-layer block (32 slots:
+            // top, 30 inner, bottom) has the real shape at 532 and corner radius at 564.
+            let main = |v: f64| if v == 9.0 { 1 } else { v as u8 };
             match k {
                 0 => t.set_x(iv),
                 1 => t.set_y(iv),
-                _ => t.set_rotation(v),
+                2 => t.set_rotation(v),
+                3 => set_net(t, v),
+                4 => t.set_layer_id(v as u8),
+                5 => {
+                    t.set_top_size_x(iv);
+                    t.set_mid_size_x(iv);
+                }
+                6 => {
+                    t.set_top_size_y(iv);
+                    t.set_mid_size_y(iv);
+                }
+                7 => {
+                    t.set_shapes(main(v), main(v), t.bottom_shape());
+                    t.patch_size_shape(532, &[v as u8; 31]);
+                }
+                8 => {
+                    t.patch_size_shape(564, &[v as u8; 32]);
+                }
+                9 => t.set_bottom_size_x(iv),
+                10 => t.set_bottom_size_y(iv),
+                11 => {
+                    t.set_shapes(t.top_shape(), t.mid_shape(), main(v));
+                    t.patch_size_shape(563, &[v as u8]);
+                }
+                12 => t.set_hole(iv),
+                13 => t.set_plated(v != 0.0),
+                // Expansion values (paste 86, mask 90) and modes (101, 102): 2 manual, 1 rules.
+                14 => {
+                    t.patch(102, &[if v == UNSET { 1 } else { 2 }]);
+                    if v != UNSET {
+                        t.patch(90, &iv.to_le_bytes());
+                    }
+                }
+                _ => {
+                    t.patch(101, &[if v == UNSET { 1 } else { 2 }]);
+                    if v != UNSET {
+                        t.patch(86, &iv.to_le_bytes());
+                    }
+                }
             }
         }
         "Texts6" => {
@@ -285,7 +367,11 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
             match k {
                 0 => t.set_x(iv),
                 1 => t.set_y(iv),
-                _ => t.set_rotation(v),
+                2 => t.set_rotation(v),
+                3 => set_net(t, v),
+                4 => t.set_layer_id(v as u8),
+                5 => t.set_height(iv),
+                _ => t.set_stroke_width(iv),
             }
         }
         "Fills6" => {
@@ -477,8 +563,7 @@ fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report)
         if stream == "Regions6" && it.kind == was.kind && it.net == was.net {
             continue;
         }
-        let net_unwritten = matches!(it.kind, Kind::Pad(_) | Kind::Text(_)) && it.net != was.net;
-        if !STREAMS.contains(&stream) || net_unwritten || other_fields_differ(&it.kind, &was.kind) {
+        if !STREAMS.contains(&stream) || other_fields_differ(&it.kind, &was.kind) {
             *skipped.entry(stream.to_string()).or_default() += 1;
             continue;
         }
@@ -489,10 +574,21 @@ fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report)
                 continue;
             }
         };
+        let i = key.1 as usize;
+        if stream == "Pads6" && (now[7] == 9.0 || now[11] == 9.0) && (now[7] != then[7] || now[8] != then[8] || now[11] != then[11]) && doc.pads()[i].prim().sub(5).len() < 596 {
+            warn(report, format!("Pads6 record {i} was not written back: this pad has no per-layer block to hold a rounded rectangle (make it rounded in Altium once, then edit it here)"));
+            continue;
+        }
         let mut any = false;
+        if let (Kind::Pad(a), Kind::Pad(b)) = (&it.kind, &was.kind)
+            && a.name != b.name
+        {
+            doc.pads_mut()[i].set_name(&a.name);
+            any = true;
+        }
         for (k, (a, b)) in now.iter().zip(&then).enumerate() {
             if a != b {
-                put(doc, stream, key.1 as usize, k, *a);
+                put(doc, stream, i, k, *a);
                 any = true;
             }
         }
@@ -501,7 +597,7 @@ fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report)
         }
     }
     for (stream, n) in skipped {
-        warn(report, format!("{n} edited {stream} objects are not written back yet (only position, size, layer and net of tracks, arcs, vias, fills, and position of pads and texts are)"));
+        warn(report, format!("{n} edited {stream} objects are not written back yet (pad slots, text strings and mirroring, and regions and pours are not)"));
     }
     // Deletions. A deleted component's records stay (removing it would renumber every primitive's
     // component), and so do designator and comment texts, regions and pours.

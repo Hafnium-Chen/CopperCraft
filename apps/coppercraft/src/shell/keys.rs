@@ -107,7 +107,7 @@ fn command_stroke(key: &str) -> Stroke {
 pub fn stroke_of(key: egui::Key, modifiers: &egui::Modifiers) -> Stroke {
     let mut s = Stroke::new(key_name(key));
     // Cmd+Tab belongs to the OS on macOS, so Tab chords use the physical Ctrl key.
-    // Elsewhere the physical Ctrl key and Cmd both count as Ctrl, so Altium users' Ctrl+W works on a Mac.
+    // Elsewhere the physical Ctrl key and Cmd both count as Ctrl, so Ctrl+S works on a Mac.
     s.ctrl = if key == egui::Key::Tab { modifiers.ctrl } else { modifiers.command || modifiers.ctrl };
     s.shift = modifiers.shift;
     s.alt = modifiers.alt;
@@ -313,6 +313,12 @@ impl Shell {
                 let on = !crate::view::SHOW_HIDDEN_PINS.fetch_xor(true, Relaxed);
                 self.messages.push(format!("Show Hidden Pins: {}", if on { "on" } else { "off" }));
             }
+            "view.show_hidden_fields" | "view.show_net_colors" => {
+                use std::sync::atomic::Ordering::Relaxed;
+                let (flag, name) = if command == "view.show_net_colors" { (&crate::view::SHOW_NET_COLORS, "Show Net Colors") } else { (&crate::view::SHOW_HIDDEN_FIELDS, "Show Hidden Fields") };
+                let on = !flag.fetch_xor(true, Relaxed);
+                self.messages.push(format!("{name}: {}", if on { "on" } else { "off" }));
+            }
             "edit.deselect.all" => {
                 let _ = self.session.run("edit.select", json!({"items": []}));
             }
@@ -402,10 +408,11 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_w_is_context_sensitive() {
+    fn ctrl_w_closes_the_document_everywhere() {
         let mut k = Keys::altium();
-        assert_eq!(resolves(&mut k, "Ctrl+W", Context::Schematic).as_deref(), Some("sch.place.wire"));
-        assert_eq!(resolves(&mut k, "Ctrl+W", Context::Pcb).as_deref(), Some("pcb.route.interactive"));
+        assert_eq!(resolves(&mut k, "Ctrl+W", Context::Schematic).as_deref(), Some("window.close_document"));
+        assert_eq!(resolves(&mut k, "Ctrl+W", Context::Pcb).as_deref(), Some("window.close_document"));
+        assert_eq!(resolves(&mut k, "Ctrl+F4", Context::Pcb).as_deref(), Some("window.close_document"));
         assert_eq!(resolves(&mut k, "Ctrl+Shift+L", Context::Pcb).as_deref(), Some("edit.align.align_left"));
     }
 

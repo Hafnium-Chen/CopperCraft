@@ -1,0 +1,191 @@
+//! Add Existing to Project: bring the sheets and boards of another Coppercraft file into this
+//! project. Ids the project already uses are renumbered, and so are names already taken.
+
+use crate::{Command, Error, params};
+use cf_model::{Id, Project};
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&PROJECT_ADD_EXISTING]
+}
+
+/// Every object id of a project: documents, their objects, footprint primitives and models.
+fn each_id(p: &mut Project, f: &mut impl FnMut(&mut Id)) {
+    for s in &mut p.sheets {
+        f(&mut s.id);
+        s.items.iter_mut().for_each(|i| f(&mut i.id));
+    }
+    for b in &mut p.boards {
+        f(&mut b.id);
+        for c in &mut b.components {
+            f(&mut c.id);
+            c.footprint.items.iter_mut().for_each(|i| f(&mut i.id));
+        }
+        b.items.iter_mut().chain(b.shelved.iter_mut()).for_each(|i| f(&mut i.id));
+        b.rooms.iter_mut().for_each(|r| f(&mut r.id));
+        b.arrays.iter_mut().for_each(|a| f(&mut a.id));
+    }
+    p.models.iter_mut().for_each(|m| f(&mut m.id));
+}
+
+/// A new name and file for a document whose name or file is in `taken` (lower case): `name 2`,
+/// `name 3`... with the file named after it. None when both are free.
+fn rename(name: &str, file: &str, ext: &str, taken: &HashSet<String>) -> Option<(String, String)> {
+    let free = |n: &str, f: &str| !taken.contains(&n.to_lowercase()) && !taken.contains(&f.to_lowercase());
+    if free(name, file) {
+        return None;
+    }
+    (2..).map(|k| format!("{name} {k}")).map(|n| (format!("{n}.{ext}"), n)).find(|(f, n)| free(n, f)).map(|(f, n)| (n, f))
+}
+
+/// Merge `inc` into `p`: ids `p` already uses get fresh ones (references to them follow), and
+/// sheets and boards whose name or file is taken are renamed. Returns how many ids changed.
+pub fn merge(p: &mut Project, mut inc: Project) -> usize {
+    let mut used = HashSet::new();
+    each_id(p, &mut |i| {
+        used.insert(i.0);
+    });
+    let mut top = 0;
+    each_id(&mut inc, &mut |i| top = top.max(i.0));
+    p.next_id = p.next_id.max(top + 1).max(used.iter().max().map_or(1, |m| m + 1));
+    let mut map: HashMap<u64, Id> = HashMap::new();
+    each_id(&mut inc, &mut |i| {
+        if used.contains(&i.0) {
+            *i = *map.entry(i.0).or_insert_with(|| p.new_id());
+        }
+    });
+    // Bodies point at models by id: follow the renumbering, and drop links to models that did
+    // not come along (a lone board file carries none).
+    let models: HashSet<Id> = inc.models.iter().map(|m| m.id).collect();
+    for c in inc.boards.iter_mut().flat_map(|b| b.components.iter_mut()) {
+        for body in &mut c.footprint.bodies {
+            body.model = body.model.map(|m| map.get(&m.0).copied().unwrap_or(m)).filter(|m| models.contains(m));
+        }
+    }
+    // Sheet symbols name their child by file, panels their boards by file or name.
+    let mut taken: HashSet<String> = p.sheets.iter().flat_map(|s| [s.name.to_lowercase(), s.file.to_lowercase()]).collect();
+    let mut files: HashMap<String, String> = HashMap::new();
+    for s in &mut inc.sheets {
+        if let Some((name, file)) = rename(&s.name, &s.file, "SchDoc", &taken) {
+            s.name = name;
+            files.insert(std::mem::replace(&mut s.file, file), s.file.clone());
+        }
+        taken.extend([s.name.to_lowercase(), s.file.to_lowercase()]);
+    }
+    for it in inc.sheets.iter_mut().flat_map(|s| s.items.iter_mut()) {
+        if let cf_model::sch::Kind::SheetSymbol(sym) = &mut it.kind
+            && let Some(f) = files.get(&sym.file)
+        {
+            sym.file = f.clone();
+        }
+    }
+    let mut taken: HashSet<String> = p.boards.iter().flat_map(|b| [b.name.to_lowercase(), b.file.to_lowercase()]).collect();
+    let mut boards: HashMap<String, String> = HashMap::new();
+    for b in &mut inc.boards {
+        if let Some((name, file)) = rename(&b.name, &b.file, "PcbDoc", &taken) {
+            boards.insert(std::mem::replace(&mut b.name, name), b.name.clone());
+            boards.insert(std::mem::replace(&mut b.file, file), b.file.clone());
+        }
+        taken.extend([b.name.to_lowercase(), b.file.to_lowercase()]);
+    }
+    for a in inc.boards.iter_mut().flat_map(|b| b.arrays.iter_mut()) {
+        if let Some(n) = boards.get(&a.child) {
+            a.child = n.clone();
+        }
+    }
+    for h in inc.harness_types {
+        if !p.harness_types.iter().any(|t| t.name == h.name) {
+            p.harness_types.push(h);
+        }
+    }
+    p.sheets.extend(inc.sheets);
+    p.boards.extend(inc.boards);
+    p.models.extend(inc.models);
+    map.len()
+}
+
+cmd!(PROJECT_ADD_EXISTING, "project.add_existing_to_project", "Add Existing to Project", "Add the sheets and boards of another Coppercraft file (`path`: a .ccsch, .ccpcb or .ccprj) to this project. They are copied in and saved with this project; the file itself is left alone. Ids and names this project already uses are renumbered or renamed (Power becomes Power 2).", edits: true,
+    example: json!({"path": "/path/to/other/Power.ccsch"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { path: PathBuf }
+        let a: A = params("project.add_existing_to_project", v)?;
+        let path = match s.path.as_deref().and_then(|p| cf_model::file::locate(p).ok()).and_then(|f| f.parent().map(|d| d.join(&a.path))) {
+            Some(p) if a.path.is_relative() => p,
+            _ => a.path.clone(),
+        };
+        let file = cf_model::file::locate(&path).map_err(|e| Error::Refused(e.to_string()))?;
+        if let Some(own) = s.path.as_deref().and_then(|p| cf_model::file::locate(p).ok())
+            && own.canonicalize().ok() == file.canonicalize().ok()
+        {
+            return Err(Error::Refused(format!("{} is this project's own file; pick another sheet, board or project", file.display())));
+        }
+        let inc = cf_model::file::open(&file).map_err(|e| Error::Refused(format!("could not open {}: {e}", file.display())))?;
+        if inc.sheets.is_empty() && inc.boards.is_empty() {
+            return Err(Error::Refused(format!("{} has no sheets or boards to add", file.display())));
+        }
+        let (s0, b0) = (s.project.sheets.len(), s.project.boards.len());
+        let renumbered = merge(&mut s.project, inc);
+        let sheets: Vec<usize> = (s0..s.project.sheets.len()).collect();
+        let boards: Vec<usize> = (b0..s.project.boards.len()).collect();
+        let names: Vec<&str> = s.project.sheets[s0..].iter().map(|d| d.name.as_str()).chain(s.project.boards[b0..].iter().map(|d| d.name.as_str())).collect();
+        Ok(json!({"sheets": sheets, "boards": boards, "names": names, "renumbered": renumbered}))
+    });
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use serde_json::json;
+
+    #[test]
+    fn add_existing_renumbers_colliding_ids_and_names() {
+        let dir = std::env::temp_dir().join(format!("cf-add-existing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // The other project: a sheet named Main with a wire, and a board.
+        let mut o = Session::default();
+        o.run("project.new", json!({"name": "Other"})).unwrap();
+        o.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        o.run("sch.place.wire", json!({"sheet": 0, "points": [[0, 0], ["100mil", 0]]})).unwrap();
+        o.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+        o.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], ["100mil", 0]], "width": "10mil"})).unwrap();
+        let other = dir.join("other").join("Other.ccprj");
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        o.run("project.save", json!({"path": other})).unwrap();
+
+        // This project uses the same ids and names.
+        let mut s = Session::default();
+        s.run("project.new", json!({"name": "Here"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[0, 0], ["200mil", 0]]})).unwrap();
+        s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+        let r = s.run("project.add_existing_to_project", json!({"path": other})).unwrap();
+        assert_eq!(r["sheets"], json!([1]));
+        assert_eq!(r["boards"], json!([1]));
+        assert!(r["renumbered"].as_u64().unwrap() > 0);
+        let p = &s.project;
+        assert_eq!((p.sheets[1].name.as_str(), p.boards[1].name.as_str()), ("Main 2", "Main 2"));
+        let mut ids = vec![];
+        ids.extend(p.sheets.iter().flat_map(|d| std::iter::once(d.id).chain(d.items.iter().map(|i| i.id))));
+        ids.extend(p.boards.iter().flat_map(|b| std::iter::once(b.id).chain(b.items.iter().map(|i| i.id))));
+        let n = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), n, "every id is unique after the merge");
+        assert!(ids.iter().all(|i| i.0 < p.next_id));
+        assert_eq!(p.sheets[1].items.len(), 1);
+        assert_eq!(p.boards[1].items.len(), 1);
+
+        // Its own file and a missing one are refused with the reason.
+        let here = dir.join("Here.ccprj");
+        s.run("project.save", json!({"path": here})).unwrap();
+        let e = s.run("project.add_existing_to_project", json!({"path": here})).unwrap_err().to_string();
+        assert!(e.contains("own file"), "{e}");
+        assert!(s.run("project.add_existing_to_project", json!({"path": dir.join("nope.ccsch")})).is_err());
+        assert_eq!(s.project.sheets.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

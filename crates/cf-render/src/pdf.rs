@@ -187,6 +187,22 @@ impl Page {
         let _ = writeln!(self.content, "BT {r:.3} {g:.3} {b:.3} rg /{font} {size:.2} Tf {x:.2} {:.2} Td {} Tj ET", at.1, pdf_string(s));
     }
 
+    /// Helvetica text turned `angle` degrees anticlockwise about `at`; `anchor` is the fraction of
+    /// its width and of its capital height that sits on `at` ((0, 0) the left end of the baseline).
+    pub fn text_turned(&mut self, at: Xy, size: f32, s: &str, colour: u32, angle: f32, anchor: (f32, f32)) {
+        if s.is_empty() {
+            return;
+        }
+        // Helvetica's capitals are 0.718 of its size.
+        let (dx, dy) = (-anchor.0 * text_width(s, size, false), -anchor.1 * size * 0.718);
+        let snap = |v: f32| if v.abs() < 1e-6 { 0.0 } else { v };
+        let (sn, cs) = angle.to_radians().sin_cos();
+        let (sn, cs) = (snap(sn), snap(cs));
+        let (x, y) = (at.0 + dx * cs - dy * sn, at.1 + dx * sn + dy * cs);
+        let (r, g, b) = rgb(colour);
+        let _ = writeln!(self.content, "BT {r:.3} {g:.3} {b:.3} rg /F1 {size:.2} Tf {cs:.4} {sn:.4} {:.4} {cs:.4} {x:.2} {y:.2} Tm {} Tj ET", -sn, pdf_string(s));
+    }
+
     /// Text turned 90 degrees anticlockwise, reading up the page.
     pub fn text_up(&mut self, at: Xy, size: f32, s: &str, colour: u32, align: f32) {
         let y = at.1 - align * text_width(s, size, false);
@@ -248,6 +264,17 @@ impl Doc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turned_text_sits_on_its_anchor() {
+        let mut p = Page::new(A4_PORTRAIT);
+        // Turned a quarter, centred on its capitals: the baseline starts half a cap height to the
+        // right of the point and half the width below it.
+        p.text_turned((100.0, 100.0), 10.0, "AB", 0, 90.0, (0.5, 0.5));
+        let w = text_width("AB", 10.0, false);
+        let want = format!("0.0000 1.0000 -1.0000 0.0000 {:.2} {:.2} Tm", 100.0 + 3.59, 100.0 - w / 2.0);
+        assert!(p.content.contains(&want), "{}", p.content);
+    }
 
     #[test]
     fn a_page_makes_a_well_formed_file() {

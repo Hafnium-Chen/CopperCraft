@@ -247,6 +247,8 @@ fn corpus_component_move_round_trips() {
     let bytes = &files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap().1;
     let doc = PcbDoc::from_bytes(bytes).unwrap();
 
+    let bodies = orig.bodies().iter().chain(orig.shape_bodies()).filter(|b| b.component() == Some(ci as u16)).count();
+    assert!(bodies > 0, "the moved component has 3D bodies to carry");
     // Raw records: the component's own changed (texts, regions and bodies by exactly 10 mil),
     // every other record is byte for byte the same.
     let mine = Some(ci as u16);
@@ -408,4 +410,154 @@ fn corpus_new_track_gets_a_unique_id() {
         assert!(u.len() == 8 && before.iter().all(|(_, _, v)| v != u), "the unique id is new");
     }
     println!("new track: unique id entry added: {had}");
+}
+
+/// Edit one pad of a component (size, shape, net, name) and one free text (height, stroke): only
+/// those two records change, and re-importing gives back exactly the edited pad and text.
+#[test]
+fn corpus_pad_and_text_edits_round_trip() {
+    use cf_model::pcb::PadShape;
+    let Some(prj) = cf_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let mut imp = cf_altium_import::import(&prj).unwrap();
+    let bi = imp.project.boards.iter().position(|b| b.components.iter().any(|c| c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_))))).expect("a board with components");
+    let file = imp.project.boards[bi].file.clone();
+    let orig = PcbDoc::read(&prj.parent().unwrap().join(&file)).unwrap();
+    let b = &mut imp.project.boards[bi];
+    let nets = b.nets.len() as u32;
+    let (ci, k) = b
+        .components
+        .iter()
+        .enumerate()
+        .find_map(|(ci, c)| c.footprint.items.iter().position(|i| matches!(&i.kind, Kind::Pad(p) if p.bottom.is_none() && matches!(p.shape, PadShape::Round | PadShape::Rect) && p.hole.as_ref().is_none_or(|h| h.slot.is_none()))).map(|k| (ci, k)))
+        .expect("a plain round or rectangular pad");
+    let item = &mut b.components[ci].footprint.items[k];
+    let pi = item.origin.as_ref().unwrap().index as usize;
+    let net = cf_model::pcb::NetId(item.net.map_or(0, |n| (n.0 + 1) % nets));
+    item.net = Some(net);
+    let Kind::Pad(p) = &mut item.kind else { unreachable!() };
+    p.net = Some(net);
+    p.size = p.size + pt(DX, DX);
+    p.shape = if p.shape == PadShape::Round { PadShape::Rect } else { PadShape::Round };
+    p.name = format!("{}X", p.name);
+    let want_pad = p.clone();
+    let ti = b.items.iter().position(|i| matches!(i.kind, Kind::Text(_)) && i.origin.as_ref().is_some_and(|o| o.stream == "Texts6"));
+    let mut want_text = None;
+    if let Some(ti) = ti
+        && let idx = b.items[ti].origin.as_ref().unwrap().index as usize
+        && let Kind::Text(t) = &mut b.items[ti].kind
+    {
+        t.height += DX;
+        t.stroke += DX / 10;
+        want_text = Some((idx, t.clone()));
+    }
+    let (files, r) = cf_altium_import::writeback::render(&imp.project, &prj).unwrap();
+    assert!(r.warnings.is_empty(), "{} warnings", r.warnings.len());
+    assert_eq!(r.changed.get("Pads6"), Some(&1));
+    assert_eq!(r.changed.get("Texts6").copied(), want_text.as_ref().map(|_| 1));
+    let doc = PcbDoc::from_bytes(&files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap().1).unwrap();
+    for ((s, a), (_, b)) in owned(&orig).into_iter().zip(owned(&doc)) {
+        let differ: Vec<usize> = (0..a.len()).filter(|&i| a[i].1 != b[i].1).collect();
+        let want = match s {
+            "Pads6" => vec![pi],
+            "Texts6" => want_text.iter().map(|(i, _)| *i).collect(),
+            _ => vec![],
+        };
+        assert_eq!(differ, want, "{s}: only the edited records change");
+    }
+    let back = cf_altium_import::board(&mut cf_model::Project::new("back"), &doc, &file, &mut vec![]);
+    let Kind::Pad(got) = &back.components[ci].footprint.items[k].kind else { panic!("the pad is still a pad") };
+    let close = |a: cf_model::geom::Point, b: cf_model::geom::Point| (a.x - b.x).abs() <= 3 && (a.y - b.y).abs() <= 3;
+    assert!(close(got.size, want_pad.size) && got.shape == want_pad.shape && got.net == want_pad.net && got.name == want_pad.name, "the pad came back as edited");
+    if let Some((i, t)) = want_text {
+        let got = back.items.iter().find_map(|it| match &it.kind {
+            Kind::Text(x) if it.origin.as_ref().is_some_and(|o| o.stream == "Texts6" && o.index as usize == i) => Some(x.clone()),
+            _ => None,
+        });
+        let got = got.expect("the text is still there");
+        assert!((got.height - t.height).abs() <= 3 && (got.stroke - t.stroke).abs() <= 3, "the text came back as edited");
+    }
+    println!("pad and text edits: {} records changed", r.changed.values().sum::<usize>());
+}
+
+#[test]
+fn corpus_sheet_edits_round_trip() {
+    use cf_altium::sch::SchDoc;
+    use cf_model::sch::Kind as S;
+    let Some(prj) = cf_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let src_dir = prj.parent().unwrap().to_path_buf();
+    let mut imp = cf_altium_import::import(&prj).unwrap();
+    let read = |bytes: &[u8]| SchDoc::from_compound(Compound::from_bytes(bytes).unwrap()).unwrap();
+    // Sheets may sit in folders below the project: find each original by its file name.
+    let (plain, _) = cf_altium_import::writeback::render(&imp.project, &prj).unwrap();
+    let rel = |name: &str| plain.iter().map(|(f, _)| f.clone()).find(|f| f.rsplit('/').next() == Some(name)).unwrap();
+    // A sheet with a part whose records are all text, a wire and a net label.
+    let mut pick = None;
+    for (si, sh) in imp.project.sheets.iter().enumerate() {
+        let orig = read(&std::fs::read(src_dir.join(rel(&sh.file))).unwrap());
+        let objs = orig.objects();
+        let owned = |i: usize| {
+            let mut out = vec![i];
+            let mut k = 0;
+            while k < out.len() {
+                let o = out[k];
+                out.extend(objs.iter().enumerate().filter(|(_, r)| r.owner_index() == Some(o)).map(|(j, _)| j));
+                k += 1;
+            }
+            out
+        };
+        let find = |f: &dyn Fn(&S) -> bool| sh.items.iter().position(|it| it.origin.as_ref().is_some_and(|o| o.stream == "FileHeader") && f(&it.kind));
+        let comp = sh.items.iter().position(|it| {
+            matches!(it.kind, S::Component(_)) && it.origin.as_ref().is_some_and(|o| owned(o.index as usize).iter().all(|&k| objs[k].is_text()))
+        });
+        if let (Some(c), Some(w), Some(l)) = (comp, find(&|k: &S| matches!(k, S::Wire { .. })), find(&|k: &S| matches!(k, S::NetLabel(_)))) {
+            let idx = |i: usize| sh.items[i].origin.as_ref().unwrap().index as usize;
+            let mut expect = owned(idx(c));
+            expect.extend([idx(w), idx(l)]);
+            pick = Some((si, c, w, l, expect));
+            break;
+        }
+    }
+    let Some((si, c, w, l, expect)) = pick else { panic!("no sheet with a part, a wire and a net label") };
+    let d = pt(2_540_000, -2_540_000);
+    let sh = &mut imp.project.sheets[si];
+    let file = sh.file.clone();
+    if let S::Component(p) = &mut sh.items[c].kind {
+        p.placement.at = p.placement.at + d;
+        p.designator.push('X');
+    }
+    if let S::Wire { points } = &mut sh.items[w].kind {
+        points.iter_mut().for_each(|q| *q = *q + d);
+    }
+    if let S::NetLabel(n) = &mut sh.items[l].kind {
+        n.at = n.at + d;
+        n.text.push('X');
+        n.angle = (n.angle + 90.0).rem_euclid(360.0);
+    }
+    let (files, r) = cf_altium_import::writeback::render(&imp.project, &prj).unwrap();
+    assert!(r.warnings.is_empty(), "{} warnings", r.warnings.len());
+    let out = &files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap().1;
+    let (orig, back) = (read(&std::fs::read(src_dir.join(rel(&file))).unwrap()), read(out));
+    assert_eq!(orig.objects().len(), back.objects().len());
+    let differ: Vec<usize> = (0..orig.objects().len()).filter(|&i| orig.objects()[i] != back.objects()[i]).collect();
+    assert!(differ.iter().all(|i| expect.contains(i)), "only the edited records change");
+    for i in [c, w, l] {
+        assert!(differ.contains(&(imp.project.sheets[si].items[i].origin.as_ref().unwrap().index as usize)));
+    }
+    assert_eq!(r.changed.get("FileHeader"), Some(&differ.len()));
+    assert!(orig.header.records[0] == back.header.records[0]);
+    // Read back, the sheet is the edited one.
+    let mut scratch = cf_model::Project::new("check");
+    scratch.params.clone_from(&imp.project.params);
+    let again = cf_altium_import::sheet(&mut scratch, &back, &file, &mut vec![]);
+    let edited = &imp.project.sheets[si];
+    assert_eq!(again.items.len(), edited.items.len());
+    for (a, b) in again.items.iter().zip(&edited.items) {
+        assert!(a.origin == b.origin && a.kind == b.kind, "re-imported sheet matches the edit");
+    }
+    for (f, bytes) in &files {
+        if f.rsplit('/').next() != Some(file.as_str()) {
+            assert!(std::fs::read(src_dir.join(f)).unwrap() == *bytes, "a file that was not edited changed");
+        }
+    }
+    println!("sheet edit: {} FileHeader records changed ({} owned by the part), re-import matches", differ.len(), expect.len() - 2);
 }

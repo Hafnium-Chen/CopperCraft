@@ -506,23 +506,12 @@ fn bodies(project: &mut Project, d: &PcbDoc, cx: &Ctx, frames: &[Frame], b: &mut
 /// Options6). Rules of a kind it leaves out keep guiding routing but get `DRCCHECK=FALSE`, so
 /// our DRC passes what Altium's passed. Indices are Altium's rule kind enumeration.
 fn batch_drc(d: &PcbDoc, rules: &mut [Rule]) {
-    const INDEX: &[(u32, RuleKind)] = &[
-        (0, RuleKind::Clearance),
-        (2, RuleKind::Width),
-        (11, RuleKind::RoutingVias),
-        (15, RuleKind::ShortCircuit),
-        (16, RuleKind::UnRoutedNet),
-        (19, RuleKind::MinimumAnnularRing),
-        (24, RuleKind::ComponentClearance),
-        (42, RuleKind::HoleSize),
-        (54, RuleKind::SilkToSolderMaskClearance),
-    ];
     let Some(data) = d.compound.stream("/Design Rule Checker Options6/Data") else { return };
     let text: String = data.iter().map(|&b| b as char).collect();
     let Some(set) = text.split(['|', '\0']).find_map(|kv| kv.strip_prefix("RULESETTOCHECK=")) else { return };
-    let checked: Vec<u32> = set.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+    let checked: Vec<u16> = set.split(',').filter_map(|n| n.trim().parse().ok()).collect();
     for r in rules.iter_mut() {
-        if INDEX.iter().any(|(i, k)| *k == r.kind() && !checked.contains(i)) {
+        if r.kind().rules6_code().is_some_and(|i| !checked.contains(&i)) {
             r.set("DRCCHECK", "FALSE");
         }
     }

@@ -20,9 +20,13 @@ pub enum Tool {
     Bus { points: Vec<Point> },
     BusEntry,
     Text,
+    /// Place > Parameter: a free parameter, typed as Name=Value.
+    Parameter,
     NoErc,
     /// Edit > Break Wire: each click cuts a gap in the wire under it.
     BreakWire,
+    /// Edit > Select / Deselect by box, line, connection or click (`AREAS`): click one corner or end, then the other.
+    Area { kind: usize, first: Option<Point> },
     SignalHarness { points: Vec<Point> },
     HarnessConnector,
     HarnessEntry,
@@ -54,6 +58,22 @@ const DIRS: [&str; 4] = ["down_right", "up_right", "up_left", "down_left"];
 const IOS: [&str; 4] = ["unspecified", "input", "output", "bidirectional"];
 const SIDES: [&str; 4] = ["right", "left", "top", "bottom"];
 const MIL: Coord = 25_400;
+
+/// Edit > Select and Deselect by area: the engine command, the status bar name and how it is picked
+/// (a box, a line, or a click on one object).
+const AREAS: &[(&str, &str, &str)] = &[
+    ("edit.select.inside_area", "Select Inside Area", "box"),
+    ("edit.select.outside_area", "Select Outside Area", "box"),
+    ("edit.select.touching_rectangle", "Select Touching Rectangle", "box"),
+    ("edit.select.touching_line", "Select Touching Line", "line"),
+    ("edit.select.connection", "Select Connection", "click"),
+    ("edit.select.toggle_selection", "Toggle Selection", "click"),
+    ("edit.deselect.inside_area", "Deselect Inside Area", "box"),
+    ("edit.deselect.outside_area", "Deselect Outside Area", "box"),
+    ("edit.deselect.touching_rectangle", "Deselect Touching Rectangle", "box"),
+    ("edit.deselect.touching_line", "Deselect Touching Line", "line"),
+    ("edit.deselect.toggle_selection", "Toggle Selection", "click"),
+];
 
 pub struct State {
     pub tool: Option<Tool>,
@@ -110,8 +130,10 @@ impl Tool {
             Tool::Bus { .. } => "Bus",
             Tool::BusEntry => "Bus Entry",
             Tool::Text => "Text String",
+            Tool::Parameter => "Parameter",
             Tool::NoErc => "No ERC",
             Tool::BreakWire => "Break Wire",
+            Tool::Area { kind, .. } => AREAS[*kind].1,
             Tool::SignalHarness { .. } => "Signal Harness",
             Tool::HarnessConnector => "Harness Connector",
             Tool::HarnessEntry => "Harness Entry",
@@ -141,6 +163,12 @@ impl Shell {
             "sch.place.bus" => Tool::Bus { points: vec![] },
             "sch.place.bus_entry" => Tool::BusEntry,
             "sch.place.text" => Tool::Text,
+            "sch.place.parameter" => {
+                if !self.st.text.contains('=') {
+                    self.st.text = "Parameter1=Value".into();
+                }
+                Tool::Parameter
+            }
             "sch.place.signal_harness" => Tool::SignalHarness { points: vec![] },
             "sch.place.harness_connector" => Tool::HarnessConnector,
             "sch.place.harness_entry" => Tool::HarnessEntry,
@@ -149,6 +177,7 @@ impl Shell {
             "sch.place.directives.net_class" => Tool::Draw { kind: DRAWS.iter().position(|d| d.0.ends_with("parameter_set")).unwrap_or(0), points: vec![] },
             c if DRAWS.iter().any(|d| d.0 == c) => Tool::Draw { kind: DRAWS.iter().position(|d| d.0 == c).unwrap_or(0), points: vec![] },
             "edit.break_wire" => Tool::BreakWire,
+            c if sheet && AREAS.iter().any(|a| a.0 == c) => Tool::Area { kind: AREAS.iter().position(|a| a.0 == c).unwrap_or(0), first: None },
             "edit.smart_paste" => Tool::SmartPaste,
             "edit.paste_array" if self.keys.clip.as_ref().is_some_and(|c| c["kind"] == "sheet") => Tool::PasteArray,
             "edit.paste_array" if sheet => {
@@ -267,7 +296,7 @@ impl Shell {
             self.st.tool = None;
             return false;
         };
-        let at = snap(raw, super::prefs::sheet_grid());
+        let at = snap(raw, super::viewcmds::sheet_step());
         if click == Click::Right || click == Click::Double {
             match tool {
                 Tool::Bus { points } if !points.is_empty() => {
@@ -344,6 +373,10 @@ impl Shell {
             Tool::Text => {
                 self.engine("sch.place.text", json!({"sheet": sheet, "at": [at.x, at.y], "text": self.st.text, "size": "100mil"}));
             }
+            Tool::Parameter => {
+                let (name, value) = self.st.text.split_once('=').unwrap_or((self.st.text.as_str(), ""));
+                self.engine("sch.place.parameter", json!({"sheet": sheet, "at": [at.x, at.y], "name": name.trim(), "value": value.trim()}));
+            }
             Tool::SignalHarness { mut points } => {
                 let at = self.harness_snap(sheet, at);
                 match points.last() {
@@ -372,6 +405,19 @@ impl Shell {
             },
             Tool::NoErc => {
                 self.engine("sch.place.no_erc", json!({"sheet": sheet, "at": [at.x, at.y]}));
+            }
+            Tool::Area { kind, first } => {
+                let (cmd, _, mode) = AREAS[kind];
+                match (first, mode) {
+                    (_, "click") => {
+                        self.engine(cmd, json!({"sheet": sheet, "at": [raw.x, raw.y]}));
+                    }
+                    (None, _) => self.st.tool = Some(Tool::Area { kind, first: Some(at) }),
+                    (Some(a), _) => {
+                        self.engine(cmd, json!({"sheet": sheet, "a": [a.x, a.y], "b": [at.x, at.y]}));
+                        self.st.tool = None;
+                    }
+                }
             }
             Tool::BreakWire => {
                 self.engine("edit.break_wire", json!({"sheet": sheet, "at": [raw.x, raw.y], "gap": "100mil"}));
@@ -465,7 +511,7 @@ impl Shell {
             }
         }
         if let (Some(raw), Some(tool)) = (raw, &self.st.tool) {
-            self.sch_tool_draw(p, &xf, tool, snap(raw, super::prefs::sheet_grid()));
+            self.sch_tool_draw(p, &xf, tool, snap(raw, super::viewcmds::sheet_step()));
         }
         true
     }
@@ -545,11 +591,27 @@ impl Shell {
                 cross();
                 p.text(c, Align2::LEFT_BOTTOM, &self.st.text, font, Color32::BLACK);
             }
+            Tool::Parameter => {
+                cross();
+                let value = self.st.text.split_once('=').map_or("", |x| x.1);
+                p.text(c, Align2::LEFT_BOTTOM, value, font, Color32::BLACK);
+            }
             Tool::NoErc => {
                 let s = xf.len(40 * MIL).max(4.0);
                 let red = Stroke::new(2.0, Color32::RED);
                 p.line_segment([c - vec2(s, s), c + vec2(s, s)], red);
                 p.line_segment([c - vec2(s, -s), c + vec2(s, -s)], red);
+            }
+            Tool::Area { kind, first } => {
+                cross();
+                if let Some(a) = first {
+                    let blue = Stroke::new(1.0, Color32::from_rgb(0x30, 0x60, 0xE0));
+                    if AREAS[*kind].2 == "line" {
+                        p.line_segment([xf.p(*a), c], blue);
+                    } else {
+                        p.rect_stroke(egui::Rect::from_two_pos(xf.p(*a), c), 0.0, blue, StrokeKind::Middle);
+                    }
+                }
             }
             Tool::BreakWire => {
                 let s = xf.len(50 * MIL).max(5.0);
@@ -639,6 +701,10 @@ impl Shell {
                     ui.label("Text");
                     ui.text_edit_singleline(&mut st.text);
                 }
+                Tool::Parameter => {
+                    ui.label("Name=Value");
+                    ui.text_edit_singleline(&mut st.text).on_hover_text("The sheet gets this parameter and the text shows its value");
+                }
                 Tool::Bus { .. } => {
                     ui.weak("Click corners, right click to finish. Name it with a net label like D[0..7]");
                 }
@@ -670,6 +736,15 @@ impl Shell {
                 }
                 Tool::NoErc => {
                     ui.weak("Click a pin end so ERC does not report it");
+                }
+                Tool::Area { kind, first } => {
+                    ui.weak(match (AREAS[kind].2, first.is_some()) {
+                        ("click", _) => "Click objects to pick them; Esc ends",
+                        ("line", false) => "Click where the line starts",
+                        ("line", true) => "Click where the line ends",
+                        (_, false) => "Click the first corner of the box",
+                        (_, true) => "Click the opposite corner",
+                    });
                 }
                 Tool::BreakWire => {
                     ui.weak("Click a wire to cut a 100 mil gap in it");

@@ -113,6 +113,32 @@ fn part_box(c: &pcb::Component) -> Rect {
     if r.is_empty() { Rect::new(Point::ZERO, Point::ZERO) } else { world_rect(&c.placement, r) }
 }
 
+/// A part's box for Align and Distribute, as Altium uses: every primitive of its footprint
+/// (pads, silk, courtyard, body outlines) but not its designator or comment text, on the board.
+pub(super) fn body_box(c: &pcb::Component) -> Rect {
+    let pl = &c.placement;
+    let mut r = Rect::EMPTY;
+    for i in &c.footprint.items {
+        r = r.union(match &i.kind {
+            pcb::Kind::Track { a, b, width, .. } => Rect::new(pl.apply(*a), pl.apply(*b)).inflate(width / 2),
+            pcb::Kind::Arc { arc, width, .. } => world_rect(pl, arc.bbox()).inflate(width / 2),
+            pcb::Kind::Pad(p) => world_rect(pl, cf_parts::tidy::pad_rect(p)),
+            pcb::Kind::Via(v) => Rect::new(pl.apply(v.at), pl.apply(v.at)).inflate(v.diameter / 2),
+            pcb::Kind::Fill { a, b, .. } => world_rect(pl, Rect::new(*a, *b)),
+            pcb::Kind::Region { polygon, .. } => world_rect(pl, polygon.bbox()),
+            pcb::Kind::Pour(p) => world_rect(pl, p.outline.iter().copied().collect()),
+            pcb::Kind::Text(_) => Rect::EMPTY,
+        });
+    }
+    if r.is_empty() { Rect::new(pl.at, pl.at) } else { r }
+}
+
+/// The box free board text covers, from the strokes the Gerber plots.
+pub(super) fn board_text_box(t: &pcb::Text) -> Rect {
+    let r: Rect = cf_gerber::font::board_text(t).into_iter().flat_map(|(a, b)| [a, b]).collect();
+    if r.is_empty() { Rect::new(t.at, t.at) } else { r.inflate(t.stroke / 2) }
+}
+
 /// The box a footprint text covers on the board, as the Gerber plots it.
 fn text_box(pl: &Placement, t: &pcb::Text, shown: &str) -> Rect {
     let r: Rect = cf_gerber::font::strokes(shown, t.height, t.mirror).into_iter().flat_map(|(a, b)| [a, b]).map(|p| pl.apply(t.at + p.rotated(t.angle))).collect();
@@ -252,5 +278,29 @@ mod tests {
         assert!(e.contains("top-left"), "{e}");
         let e = s.run("edit.align.position_component_text", json!({"board": 0, "designators": ["R9"], "designator": "top"})).unwrap_err().to_string();
         assert!(e.contains("R9"), "{e}");
+    }
+    #[test]
+    fn parts_align_by_their_footprint_box_not_their_origin() {
+        // R1 lies flat and R2 stands on end, so their origins and boxes disagree.
+        let mut s = board();
+        let ids: Vec<_> = s.project.boards[0].components.iter().map(|c| json!({"in": "board", "board": 0, "id": c.id.0})).collect();
+        let edge = |s: &Session, f: fn(cf_model::geom::Rect) -> i64| s.project.boards[0].components.iter().map(|c| f(super::body_box(c))).collect::<Vec<_>>();
+        s.run("edit.align", json!({"items": ids, "mode": "left"})).unwrap();
+        let l = edge(&s, |r| r.min.x);
+        assert_eq!(l[0], l[1]);
+        let o = &s.project.boards[0].components;
+        assert_ne!(o[0].placement.at.x, o[1].placement.at.x, "origins differ when the boxes line up");
+        s.run("edit.align", json!({"items": ids, "mode": "top"})).unwrap();
+        let t = edge(&s, |r| r.max.y);
+        assert_eq!(t[0], t[1]);
+        // The box leaves out the designator: it is the same with the text moved far away.
+        let c = s.project.boards[0].components[0].clone();
+        let mut far = c.clone();
+        for i in &mut far.footprint.items {
+            if let cf_model::pcb::Kind::Text(t) = &mut i.kind {
+                t.at = cf_model::geom::pt(mm(40.0), mm(40.0));
+            }
+        }
+        assert_eq!(super::body_box(&c), super::body_box(&far));
     }
 }

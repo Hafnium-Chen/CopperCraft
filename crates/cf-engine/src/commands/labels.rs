@@ -202,9 +202,9 @@ mod tests {
     fn tidy_clears_overlapping_part_text_and_erc_warns_before() {
         let mut s = Session::default();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
-        // R3 sits right under R1, so R1's value lands on R3's designator.
+        // R3 sits close under R1, so R1's value lands on R3's designator.
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "5.1k"})).unwrap();
-        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "800mil"], "designator": "R3", "value": "5.1k"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "850mil"], "designator": "R3", "value": "5.1k"})).unwrap();
         let kinds = |s: &mut Session| s.run("sch.erc", json!({})).unwrap().to_string();
         assert!(kinds(&mut s).contains("overlapping_text"), "{}", kinds(&mut s));
         let r = s.run("sch.labels.tidy", json!({})).unwrap();

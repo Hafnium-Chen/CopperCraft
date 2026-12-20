@@ -170,7 +170,8 @@ cmd!(EDIT_DUPLICATE, "edit.duplicate", "Duplicate", "Copy `items` (or the select
         Ok(json!({"duplicated": new.len(), "items": new}))
     });
 
-/// The box an object fills, for aligning. Parts and text count as their anchor point.
+/// The box an object fills, for aligning. A board part is its footprint without its designator
+/// and comment (as Altium aligns), board text its strokes; schematic parts and text their anchor.
 pub(super) fn extent(s: &Session, sel: Sel) -> Option<Rect> {
     let at = anchor(s, sel)?;
     let pts = |v: &[Point]| v.iter().copied().collect::<Rect>();
@@ -186,8 +187,7 @@ pub(super) fn extent(s: &Session, sel: Sel) -> Option<Rect> {
         Sel::Board { board, id } => {
             let b = s.project.boards.get(board)?;
             if let Some(c) = b.components.iter().find(|c| c.id == Id(id)) {
-                let r: Rect = c.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(Rect::new(c.placement.apply(p.at), c.placement.apply(p.at)).inflate(p.size.x.max(p.size.y) / 2)) } else { None }).fold(Rect::EMPTY, |a, r| a.union(r));
-                return Some(if r.is_empty() { Rect::new(at, at) } else { r });
+                return Some(super::align::body_box(c));
             }
             let Some(item) = b.items.iter().find(|i| i.id == Id(id)) else { return Some(Rect::new(at, at)) };
             Some(match &item.kind {
@@ -198,7 +198,7 @@ pub(super) fn extent(s: &Session, sel: Sel) -> Option<Rect> {
                 pcb::Kind::Fill { a, b, .. } => pts(&[*a, *b]),
                 pcb::Kind::Region { polygon, .. } => polygon.bbox(),
                 pcb::Kind::Pour(p) => pts(&p.outline),
-                pcb::Kind::Text(_) => Rect::new(at, at),
+                pcb::Kind::Text(t) => super::align::board_text_box(t),
             })
         }
     }
@@ -224,7 +224,7 @@ enum Mode {
     DistributeV,
 }
 
-cmd!(EDIT_ALIGN, "edit.align", "Align", "Line up `items` (or the selection). `mode` is left, right, top, bottom, hcenter (same vertical centre line), vcenter (same horizontal centre line), distribute_h or distribute_v (equal gaps between centres, ends stay put; needs 3 or more). Tracks, vias, pads and regions use their real extent; parts and text use their anchor point.", edits: true,
+cmd!(EDIT_ALIGN, "edit.align", "Align", "Line up `items` (or the selection). `mode` is left, right, top, bottom, hcenter (same vertical centre line), vcenter (same horizontal centre line), distribute_h or distribute_v (equal gaps between centres, ends stay put; needs 3 or more). Board objects use their real extent: a part its footprint box without the designator and comment, as Altium does; schematic parts and text use their anchor point.", edits: true,
     example: json!({"mode": "left"}),
     run: |s, v| {
         #[derive(Deserialize)]

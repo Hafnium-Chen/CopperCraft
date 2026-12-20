@@ -8,6 +8,7 @@ mod files;
 mod library;
 pub(super) use library::PartDrag;
 mod objects;
+mod params;
 mod partedit;
 pub(super) use partedit::PART_DOC;
 mod project;

@@ -37,6 +37,9 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # glue out of this crate.
 [target.'cfg(target_os = "macos")'.dependencies]
 fmv-macos-events = "0.2"
+# Automated runs start as an accessory app (no Dock icon, never frontmost); see `splash::headless`.
+# The workspace patch makes this the same winit that eframe uses.
+winit = { version = "0.30", default-features = false }
 
 [dev-dependencies]
 solidcraft-mcp-server = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }

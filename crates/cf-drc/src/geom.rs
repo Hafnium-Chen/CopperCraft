@@ -98,10 +98,14 @@ pub fn distance(a: &Geo, b: &Geo) -> (f64, Point) {
     }
     let mut d = best.0 - a.r - b.r;
     let mut at = pt(best.1.0.round() as i64, best.1.1.round() as i64);
-    let inside = (!a.rings.is_empty() && b.segs.first().is_some_and(|s| a.filled_contains(s.0))) || (!b.rings.is_empty() && a.segs.first().is_some_and(|s| b.filled_contains(s.0)));
-    if inside && d > 0.0 {
+    // One shape inside the other's fill: the marker goes on the inner shape (the middle of its
+    // own bounds), not on the outer one's first corner.
+    let b_in_a = !a.rings.is_empty() && b.segs.first().is_some_and(|s| a.filled_contains(s.0));
+    let a_in_b = !b.rings.is_empty() && a.segs.first().is_some_and(|s| b.filled_contains(s.0));
+    if (b_in_a || a_in_b) && d > 0.0 {
         d = 0.0;
-        at = a.segs.first().map_or(at, |s| s.0);
+        let c = if b_in_a { b.core } else { a.core };
+        at = pt((c.min.x + c.max.x) / 2, (c.min.y + c.max.y) / 2);
     }
     (d, at)
 }

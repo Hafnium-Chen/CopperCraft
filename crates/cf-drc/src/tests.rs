@@ -143,3 +143,20 @@ fn led_example_has_no_ratsnest() {
     s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
     assert!(ratsnest(&s.project.boards[0]).is_empty());
 }
+
+#[test]
+fn marker_sits_on_the_object_inside_a_copper_area_not_its_corner() {
+    let mut b = board();
+    let sq = |x0: f64, y0: f64, x1: f64, y1: f64| cf_geom::Polygon { outline: vec![pt(mm(x0), mm(y0)), pt(mm(x1), mm(y0)), pt(mm(x1), mm(y1)), pt(mm(x0), mm(y1))], holes: vec![] };
+    let region = |id: u64, p: cf_geom::Polygon| Item { id: Id(id), origin: None, net: n(0), kind: pcb::Kind::Region { layer: Layer::Copper(0), polygon: p, kind: pcb::RegionKind::Copper } };
+    // A track of net B inside net A's copper: the marker is on the track, not at (0, 0).
+    b.items = vec![region(1, sq(0.0, 0.0, 10.0, 10.0)), track(2, n(1), (4.0, 5.0), (6.0, 5.0), 0.2)];
+    let v = run(&b);
+    assert_eq!(kinds(&v), vec![Kind::Short]);
+    assert_eq!(v[0].at, pt(mm(5.0), mm(5.0)));
+    // A copper area of two pieces near a track: the marker is at the closer piece.
+    b.items = vec![region(1, sq(0.0, 0.0, 2.0, 2.0)), region(1, sq(8.0, 0.0, 10.0, 2.0)), track(2, n(1), (2.0, 2.25), (8.0, 2.15), 0.2)];
+    let v: Vec<_> = run(&b).into_iter().filter(|v| v.kind == Kind::Clearance).collect();
+    assert_eq!(v.len(), 1);
+    assert!(v[0].at.x > mm(7.0), "{:?}", v[0].at);
+}

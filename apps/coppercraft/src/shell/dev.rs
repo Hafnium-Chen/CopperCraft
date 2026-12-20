@@ -295,3 +295,45 @@ impl Shell {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{DocKind, Shell, tools::Tool};
+    use cf_model::pcb;
+
+    fn run(s: &mut Shell, clicks: &str) {
+        s.dev.clicks = clicks.split(';').map(str::to_string).collect();
+        s.dev_clicks();
+    }
+
+    fn tracks(s: &Shell) -> usize {
+        s.session.project.boards[0].items.iter().filter(|i| matches!(i.kind, pcb::Kind::Track { .. })).count()
+    }
+
+    #[test]
+    fn right_click_ends_the_track_then_leaves_the_tool() {
+        // No window: the shell is driven through the same click hook as COPPERCRAFT_CLICKS.
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        run(&mut s, "cmd:pcb.route.interactive;100,100;600,100");
+        assert!(matches!(&s.tool, Tool::Route { points, .. } if !points.is_empty()));
+        // The first right click keeps the track and waits for the next start, as Esc does.
+        run(&mut s, "r");
+        assert!(matches!(&s.tool, Tool::Route { points, .. } if points.is_empty()));
+        assert!(s.live.is_none() && tracks(&s) >= 1);
+        // The second leaves the tool.
+        run(&mut s, "r");
+        assert!(s.tool == Tool::Select);
+        // Esc twice does the same.
+        let before = tracks(&s);
+        run(&mut s, "cmd:pcb.route.interactive;100,300;600,300;k:Esc");
+        assert!(matches!(&s.tool, Tool::Route { points, .. } if points.is_empty()) && tracks(&s) > before);
+        run(&mut s, "k:Esc");
+        assert!(s.tool == Tool::Select);
+        // A right click halfway through a board shape rectangle drops the corner, then leaves.
+        run(&mut s, "cmd:pcb.design.board_shape.define_from_rectangle;100,100;r");
+        assert!(matches!(&s.tool, Tool::Shape { points, rect: true } if points.is_empty()));
+        run(&mut s, "r");
+        assert!(s.tool == Tool::Select);
+    }
+}

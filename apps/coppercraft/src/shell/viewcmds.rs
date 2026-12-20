@@ -17,8 +17,15 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 
 /// View > Grids > Toggle Visible Grid on a schematic.
 pub(super) static SHEET_GRID: AtomicBool = AtomicBool::new(true);
+/// View > Grids > Toggle Snap Grid on a schematic: off, objects follow the cursor freely.
+static SHEET_SNAP: AtomicBool = AtomicBool::new(true);
 /// View > Show Origin Marker: the board's user origin cross.
 pub(super) static ORIGIN_MARKER: AtomicBool = AtomicBool::new(true);
+
+/// The step schematic tools snap to: the sheet grid, or 1 nm with Toggle Snap Grid off.
+pub(super) fn sheet_step() -> Coord {
+    if SHEET_SNAP.load(Relaxed) { prefs::sheet_grid() } else { 1 }
+}
 
 /// A view command waiting for clicks on the canvas.
 #[derive(Clone, Copy, PartialEq)]
@@ -135,11 +142,10 @@ impl Shell {
                 let on = if pcb { super::board_props::toggle_visible() } else { !SHEET_GRID.fetch_xor(true, Relaxed) };
                 self.messages.push(format!("Visible grid {}", if on { "on" } else { "off" }));
             }
-            "view.grids.toggle_snap_grid" if pcb => {
-                let on = super::board_props::toggle_snap_grids();
+            "view.grids.toggle_snap_grid" => {
+                let on = if pcb { super::board_props::toggle_snap_grids() } else { !SHEET_SNAP.fetch_xor(true, Relaxed) };
                 self.messages.push(format!("Snap to grid {}", if on { "on" } else { "off" }));
             }
-            "view.grids.toggle_snap_grid" => self.messages.push("Toggle Snap Grid: schematic objects always snap to the sheet grid; choose a finer one with Set Snap Grid".into()),
             "view.grid_menu" | "view.grids.set_snap_grid" | "view.grids.set_global_snap_grid" => {
                 let mut v = vw();
                 v.grid_win = true;
@@ -173,6 +179,15 @@ impl Shell {
             "project.add_new_to_project.schematic" => self.add_document(DocKind::Schematic),
             "project.add_new_to_project.pcb" => self.add_document(DocKind::Pcb),
             "project.remove_from_project" => self.vw_remove_document(),
+            "project.add_existing_to_project" => {
+                let mut dlg = rfd::FileDialog::new().set_title("Sheet, board or project to add to this one").add_filter("Coppercraft document", &["ccsch", "ccpcb", "ccprj"]);
+                if let Some(dir) = self.session.path.as_deref().and_then(|p| p.parent()) {
+                    dlg = dlg.set_directory(dir);
+                }
+                if let Some(path) = dlg.pick_file() {
+                    self.engine("project.add_existing_to_project", json!({"path": path}));
+                }
+            }
             "project.project_options" => vw().options = true,
             "project.version_control.diff" => self.compare_start("HEAD"),
             "project.version_control.revert" => {
@@ -447,5 +462,18 @@ impl Shell {
             ui.label(egui::RichText::new("Parameters, variants and outputs are edited in Properties, Project > Variants and Output Jobs.").small());
         });
         vw().options = open;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sheet_snap_toggle_frees_the_cursor() {
+        assert_eq!(sheet_step(), prefs::sheet_grid());
+        SHEET_SNAP.store(false, Relaxed);
+        assert_eq!(sheet_step(), 1);
+        SHEET_SNAP.store(true, Relaxed);
     }
 }
