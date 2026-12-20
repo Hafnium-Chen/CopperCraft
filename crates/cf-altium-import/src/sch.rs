@@ -148,6 +148,40 @@ const SHEETS: [(i64, i64); 18] = [
     (4200, 3200), (1100, 850), (1400, 850), (1700, 1100), (990, 790), (1540, 990), (2060, 1560), (3260, 2060), (4280, 3280),
 ];
 
+/// The sheet template: Altium's title block is our Standard (empty); with it off, just the Border.
+fn template(head: Option<&Record>) -> String {
+    if head.and_then(|h| h.get_bool("TITLEBLOCKON")) == Some(false) { "Border".into() } else { String::new() }
+}
+
+/// The sheet size: Altium's standard sheets become our papers, anything else keeps its size.
+fn sheet_size(head: Option<&Record>) -> Point {
+    match head {
+        Some(h) if flag(h, "USECUSTOMSHEET") => pt(c(h, "CUSTOMX"), c(h, "CUSTOMY")),
+        Some(h) => {
+            // WORKSPACEORIENTATION=1 turns the standard sheet to portrait.
+            let portrait = int(h, "WORKSPACEORIENTATION") == 1;
+            let style = int(h, "SHEETSTYLE");
+            // A4..A0 and ANSI A..E are our papers in the same order (a little larger than Altium's,
+            // so everything stays on the sheet); Letter is ANSI A and Tabloid ANSI B.
+            let paper = match style {
+                0..=9 => Some(style as usize),
+                10 => Some(5),
+                12 => Some(6),
+                _ => None,
+            };
+            match paper {
+                Some(i) => cf_model::frame::paper_size(&cf_model::frame::PAPERS[i], if portrait { cf_model::frame::Orientation::Portrait } else { cf_model::frame::Orientation::Landscape }),
+                None => {
+                    let (w, ht) = SHEETS.get(style as usize).copied().unwrap_or(SHEETS[0]);
+                    let (w, ht) = if portrait { (ht, w) } else { (w, ht) };
+                    pt(mil(w as f64 * 10.0), mil(ht as f64 * 10.0))
+                }
+            }
+        }
+        None => cf_model::frame::paper_size(&cf_model::frame::PAPERS[0], cf_model::frame::Orientation::Landscape),
+    }
+}
+
 pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<String>) -> Sheet {
     let objs = d.objects();
     let mut children: Vec<Vec<usize>> = vec![vec![]; objs.len()];
@@ -158,18 +192,9 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     }
     let head = objs.iter().find(|r| r.kind() == Some(T::Sheet));
     let fonts = fonts(head);
-    let size = match head {
-        Some(h) if flag(h, "USECUSTOMSHEET") => pt(c(h, "CUSTOMX"), c(h, "CUSTOMY")),
-        Some(h) => {
-            let (w, ht) = SHEETS.get(int(h, "SHEETSTYLE") as usize).copied().unwrap_or(SHEETS[0]);
-            // WORKSPACEORIENTATION=1 turns the standard sheet to portrait.
-            let (w, ht) = if int(h, "WORKSPACEORIENTATION") == 1 { (ht, w) } else { (w, ht) };
-            pt(mil(w as f64 * 10.0), mil(ht as f64 * 10.0))
-        }
-        None => pt(mil(11_500.0), mil(7_600.0)),
-    };
+    let size = sheet_size(head);
     let name = file.trim_end_matches(".SchDoc").trim_end_matches(".schdoc").to_string();
-    let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![], template: String::new() };
+    let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![], template: template(head) };
     let mut skipped = 0;
     for (i, r) in objs.iter().enumerate() {
         // Children are read with their parents.
@@ -323,6 +348,20 @@ mod tests {
         assert_eq!((points.len(), name.as_str()), (2, "SPI0"));
         assert_eq!(points[1], pt(mil(2200.0), mil(1800.0)));
     }
+
+    #[test]
+    fn standard_sheets_become_our_papers_and_no_title_block_is_border() {
+        use cf_model::frame::{paper_size, Orientation, PAPERS};
+        assert_eq!(sheet_size(Some(&rec("|RECORD=31|SHEETSTYLE=1|"))), paper_size(&PAPERS[1], Orientation::Landscape));
+        assert_eq!(sheet_size(Some(&rec("|RECORD=31|SHEETSTYLE=0|WORKSPACEORIENTATION=1|"))), paper_size(&PAPERS[0], Orientation::Portrait));
+        assert_eq!(sheet_size(Some(&rec("|RECORD=31|SHEETSTYLE=10|"))), paper_size(&PAPERS[5], Orientation::Landscape));
+        assert_eq!(sheet_size(Some(&rec("|RECORD=31|SHEETSTYLE=12|"))), paper_size(&PAPERS[6], Orientation::Landscape));
+        // Legal stays Altium's own size.
+        assert_eq!(sheet_size(Some(&rec("|RECORD=31|SHEETSTYLE=11|"))), pt(mil(14_000.0), mil(8_500.0)));
+        assert_eq!(template(Some(&rec("|RECORD=31|TITLEBLOCKON=F|BORDERON=T|"))), "Border");
+        assert_eq!(template(Some(&rec("|RECORD=31|TITLEBLOCKON=T|"))), "");
+        assert_eq!(template(Some(&rec("|RECORD=31|"))), "");
+    }
 }
 
 /// Component record `i` with its children, drawing part `part` (default: the one placed).
@@ -400,4 +439,5 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
         footprints: footprints.into_iter().map(|(_, n)| n).collect(),
         unique_id: text(r, "UNIQUEID"),
     }
+
 }

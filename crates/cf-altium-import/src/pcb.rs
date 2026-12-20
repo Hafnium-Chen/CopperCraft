@@ -278,11 +278,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
     let comps = d.components();
     let mut frames = vec![];
     for (i, c) in comps.iter().enumerate() {
-        // Altium mirrors a bottom footprint top to bottom (y) and then rotates it; ours mirror
-        // left to right (x), which is the same as y turned half a turn.
-        let mirror = c.get("LAYER").is_some_and(|l| l.eq_ignore_ascii_case("BOTTOM"));
-        let rotation = num(c.get("ROTATION")) + if mirror { 180.0 } else { 0.0 };
-        let pl = Placement { at: pt(len(c.get("X")).unwrap_or(0), len(c.get("Y")).unwrap_or(0)), rotation: norm(rotation), mirror };
+        let pl = placement(c);
         frames.push(Frame { pl });
         let mut params = vec![];
         if let Some(v) = c.get("SOURCEDESCRIPTION").filter(|v| !v.is_empty()) {
@@ -613,6 +609,14 @@ fn fill_planes(b: &mut Board, made: &[Id], file: &str, warnings: &mut Vec<String
     }
 }
 
+/// Where a component sits. Altium mirrors a bottom footprint top to bottom (y) and then rotates
+/// it; ours mirror left to right (x), which is the same as y turned half a turn.
+fn placement(c: &PropRecord) -> Placement {
+    let mirror = c.get("LAYER").is_some_and(|l| l.eq_ignore_ascii_case("BOTTOM"));
+    let rotation = num(c.get("ROTATION")) + if mirror { 180.0 } else { 0.0 };
+    Placement { at: pt(len(c.get("X")).unwrap_or(0), len(c.get("Y")).unwrap_or(0)), rotation: norm(rotation), mirror }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -648,6 +652,17 @@ mod tests {
         let files = cf_gerber::render(&b, &cf_gerber::Options::default());
         let inner = files.iter().find(|(n, _)| n.contains("In1")).map(|(_, t)| t.as_str()).unwrap_or_default();
         assert!(inner.contains("G36") && inner.contains("%LPD*%"), "{:?}", files.iter().map(|f| &f.0).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_bottom_part_lands_where_altium_puts_it() {
+        let c = PropRecord::from_pairs(&[("X", "100mil"), ("Y", "200mil"), ("ROTATION", "90"), ("LAYER", "BOTTOM")]);
+        let pl = placement(&c);
+        assert_eq!((pl.rotation, pl.mirror), (270.0, true));
+        // Altium: pad 1 at (10, 5) mil in the footprint is flipped to (10, -5) and turned 90 degrees.
+        let at = pl.apply(pt(254_000, 127_000));
+        let want = pt(2_540_000 + 127_000, 5_080_000 + 254_000);
+        assert!((at.x - want.x).abs() <= 1 && (at.y - want.y).abs() <= 1, "{at:?}");
     }
 
     #[test]
