@@ -10,6 +10,9 @@
 //! filled from library.create_part params (an array makes them in turn) and the click
 //! `wizard:create` presses Create. `COPPERCRAFT_FPS=N` opens the first board, pans and zooms it
 //! for N frames, prints frame and canvas times (ms: mean, p50, p95, max) to stderr and exits.
+//! `ui:x,y` clicks the window at screen point x,y (logical points from the top left, so a
+//! button in a dialog) with real pointer events, `type:text` types into the focused field and
+//! `press:Enter` presses a key the same way; the steps after one wait until it has landed.
 //! The control channel replaces this later.
 
 use super::Shell;
@@ -27,6 +30,16 @@ pub struct Dev {
     pub shift: bool,
     pub frame: u32,
     pub fps: Option<Fps>,
+    /// A `ui:`, `type:` or `press:` step being played through raw input, and the frame it reached.
+    raw: Option<(Raw, u8)>,
+    /// The frame the last step finished on; the shot waits a few frames after it.
+    quiet: u32,
+}
+
+enum Raw {
+    Click(egui::Pos2),
+    Text(String),
+    Key(String),
 }
 
 /// A COPPERCRAFT_FPS run: frames left, and per frame the time since the last frame and the time
@@ -54,7 +67,7 @@ impl Dev {
         let keys = std::env::var("COPPERCRAFT_KEYS").map(|k| k.split(',').map(str::to_string).collect()).unwrap_or_default();
         let clicks = std::env::var("COPPERCRAFT_CLICKS").map(|k| k.split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
         let fps = std::env::var("COPPERCRAFT_FPS").ok().and_then(|n| n.parse().ok()).map(|n: u32| Fps { left: n, total: n, last: None, base: None, frames: vec![], canvas: vec![] });
-        Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, clicks, cursor: None, shift: false, frame: 0, fps }
+        Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, clicks, cursor: None, shift: false, frame: 0, fps, raw: None, quiet: 0 }
     }
 }
 
@@ -66,8 +79,22 @@ impl Shell {
             let (x, y) = s.split_once(',')?;
             Some(Point { x: mil(x.trim().parse().ok()?), y: mil(y.trim().parse().ok()?) })
         };
-        for c in std::mem::take(&mut self.dev.clicks) {
+        let mut steps = std::mem::take(&mut self.dev.clicks).into_iter();
+        while let Some(c) = steps.next() {
             let at = self.dev.cursor.unwrap_or_default();
+            let raw = if let Some(q) = c.strip_prefix("ui:") {
+                q.split_once(',').and_then(|(x, y)| Some(Raw::Click(egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?))))
+            } else if let Some(t) = c.strip_prefix("type:") {
+                Some(Raw::Text(t.to_string()))
+            } else {
+                c.strip_prefix("press:").map(|k| Raw::Key(k.trim().to_string()))
+            };
+            if let Some(raw) = raw {
+                // Played over the next frames by dev_raw_input; the rest wait for it.
+                self.dev.raw = Some((raw, 0));
+                self.dev.clicks = steps.collect();
+                return;
+            }
             if let Some(v) = c.strip_prefix("shift:") {
                 self.dev.shift = v.trim() == "on";
             } else if c == "wizard:create" {
@@ -191,9 +218,14 @@ impl Shell {
             }
             self.pn_dev();
             self.dev_clicks();
+        } else if self.dev.frame > 5 && self.dev.raw.is_none() && !self.dev.clicks.is_empty() {
+            self.dev_clicks();
         }
-        if self.dev.frame == 10
-            && let Some(path) = self.dev.shot.clone()
+        if self.dev.raw.is_some() || !self.dev.clicks.is_empty() {
+            self.dev.quiet = self.dev.frame;
+        }
+        if self.dev.frame >= 10.max(self.dev.quiet + 5)
+            && let Some(path) = self.dev.shot.take()
         {
             let ctx2 = ctx.clone();
             let save = move |img: std::sync::Arc<egui::ColorImage>| {
@@ -215,4 +247,35 @@ fn raw_key(ctx: &egui::Context, stroke: &str) {
     let has = |m: &str| mods.split('+').any(|x| x.eq_ignore_ascii_case(m));
     let modifiers = egui::Modifiers { ctrl: has("ctrl"), shift: has("shift"), alt: has("alt"), mac_cmd: false, command: !cfg!(target_os = "macos") && has("ctrl") };
     ctx.input_mut(|i| i.events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers }));
+}
+
+impl Shell {
+    /// Play a `ui:`, `type:` or `press:` step as raw input: move, press and release over three
+    /// frames for a click, one frame for text or a key, then a frame for the UI to answer.
+    pub(super) fn dev_raw_input(&mut self, raw: &mut egui::RawInput) {
+        let Some((step, n)) = self.dev.raw.as_mut() else { return };
+        let ev = &mut raw.events;
+        match (&*step, *n) {
+            (Raw::Click(p), 0) => ev.push(egui::Event::PointerMoved(*p)),
+            (Raw::Click(p), 1 | 2) => ev.push(egui::Event::PointerButton { pos: *p, button: egui::PointerButton::Primary, pressed: *n == 1, modifiers: egui::Modifiers::NONE }),
+            (Raw::Text(t), 0) => ev.push(egui::Event::Text(t.clone())),
+            (Raw::Key(k), 0) => {
+                let (mods, name) = k.rsplit_once('+').unwrap_or(("", k));
+                let has = |m: &str| mods.split('+').any(|x| x.eq_ignore_ascii_case(m));
+                if let Some(key) = egui::Key::from_name(name) {
+                    let modifiers = egui::Modifiers { ctrl: has("ctrl"), shift: has("shift"), alt: has("alt"), mac_cmd: has("cmd"), command: has("cmd") || (!cfg!(target_os = "macos") && has("ctrl")) };
+                    ev.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers });
+                    ev.push(egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers });
+                } else {
+                    eprintln!("COPPERCRAFT_CLICKS: no key {name}");
+                }
+            }
+            _ => {}
+        }
+        let last = if matches!(step, Raw::Click(_)) { 3 } else { 1 };
+        *n += 1;
+        if *n > last {
+            self.dev.raw = None;
+        }
+    }
 }
