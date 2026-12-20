@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod messages;
 pub mod autosave;
 pub mod commands;
 
@@ -236,7 +237,11 @@ impl Session {
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value> {
         let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
         if !cmd.edits {
-            return (cmd.run)(self, params);
+        // Each result gets a `message` sentence for the Messages panel (messages.rs).
+        let said = if messages::wants_params(id) { params.clone() } else { Value::Null };
+        let picked = params.get("items").and_then(Value::as_array).map_or(self.selection.len(), Vec::len);
+        let said = move |v: Value| messages::add(id, &said, picked, v);
+            return (cmd.run)(self, params).map(said);
         }
         let (before, parts) = (self.project.clone(), self.editing.clone());
         let ran = (cmd.run)(self, params).and_then(|v| if self.follow_pours && !id.starts_with("pcb.pour.") { commands::follow_pours(&before, &mut self.project).map(|()| v) } else { Ok(v) });
@@ -248,7 +253,7 @@ impl Session {
                     self.dirty = true;
                     self.edits += 1;
                 }
-                Ok(v)
+                Ok(said(v))
             }
             Err(e) => {
                 (self.project, self.editing) = (before, parts);
