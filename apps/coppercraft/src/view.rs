@@ -44,17 +44,22 @@ fn rgb(hex: u32) -> Color32 {
 thread_local! {
     /// Laid-out labels by text, size and colour. egui keeps a galley only while the last frame
     /// used it, so zooming back and forth would lay every label out again at each size step.
-    static GALLEYS: std::cell::RefCell<std::collections::HashMap<(String, u32, Color32), std::sync::Arc<egui::Galley>>> = Default::default();
+    static GALLEYS: std::cell::RefCell<std::collections::HashMap<(String, u32, u32, Color32), std::sync::Arc<egui::Galley>>> = Default::default();
+    /// How full egui's glyph atlas was at the last label: it only grows until egui wipes it.
+    static ATLAS_FILL: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
 }
 
 fn laid_out(p: &egui::Painter, s: &str, px: f32, color: Color32) -> std::sync::Arc<egui::Galley> {
     GALLEYS.with(|g| {
         let mut g = g.borrow_mut();
-        // A fresh start now and then bounds the memory; the next frames refill what is on screen.
-        if g.len() > 50_000 {
+        // A galley points into egui's glyph atlas, and egui wipes the atlas when it is nearly
+        // full: a kept galley would then draw whatever glyphs moved into its old spots.
+        let fill = p.ctx().fonts(|f| f.font_atlas_fill_ratio());
+        // A fresh start now and then also bounds the memory; the next frames refill what is on screen.
+        if fill < ATLAS_FILL.replace(fill) || g.len() > 50_000 {
             g.clear();
         }
-        let key = (s.to_string(), px.to_bits(), color);
+        let key = (s.to_string(), px.to_bits(), p.ctx().pixels_per_point().to_bits(), color);
         g.entry(key).or_insert_with(|| p.layout_no_wrap(s.to_string(), FontId::proportional(px), color)).clone()
     })
 }
