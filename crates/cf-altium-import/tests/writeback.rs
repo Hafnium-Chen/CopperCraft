@@ -623,6 +623,163 @@ fn corpus_designator_rename_and_text_string_round_trip() {
     println!("designator rename: {} designator texts, free text {}", want_texts.len(), want_free.is_some());
 }
 
+/// Through-hole pads with a different top and bottom: Altium stores the stacks by board side,
+/// the model by footprint side, so on a bottom part they swap on import, an untouched board comes
+/// back byte for byte, and flipping a part swaps Altium's stacks while the footprint stays put.
+#[test]
+fn corpus_through_hole_stacks_follow_the_side() {
+    use cf_altium::pcb::{Layer as AL, Pad, Primitive};
+    use cf_model::pcb::PadShape;
+    // Shape bytes as Altium stores them.
+    const ROUND: u8 = 1;
+    const RECT: u8 = 2;
+    let Some(prj) = cf_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let imp = cf_altium_import::import(&prj).unwrap();
+    let Some(b) = imp.project.boards.iter().find(|b| b.components.iter().any(|c| c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_))))) else { return };
+    let file = b.file.clone();
+    let bytes = std::fs::read(prj.parent().unwrap().join(&file)).unwrap();
+    let mut doc = PcbDoc::from_bytes(&bytes).unwrap();
+    let on_bottom = |doc: &PcbDoc, c: u16| doc.components()[c as usize].get("LAYER").is_some_and(|l| l.eq_ignore_ascii_case("BOTTOM"));
+    let plain = |p: &Pad| p.layer() == AL::MultiLayer && p.hole() > 0 && p.component().is_some() && p.prim().sub(5).get(532) != Some(&9);
+    let picks: Vec<(usize, bool)> = [true, false].into_iter().filter_map(|bottom| (0..doc.pads().len()).find(|&i| plain(&doc.pads()[i]) && on_bottom(&doc, doc.pads()[i].component().unwrap()) == bottom).map(|i| (i, bottom))).collect();
+    assert!(!picks.is_empty(), "a through-hole pad on a part");
+    // A rectangular top and a larger round bottom, as Altium stores them (board sides).
+    let mut small = vec![];
+    for &(i, _) in &picks {
+        let p = &mut doc.pads_mut()[i];
+        let (x, y) = (p.top_size_x(), p.top_size_y());
+        p.set_shapes(RECT, RECT, ROUND);
+        p.set_bottom_size_x(x + DU);
+        p.set_bottom_size_y(y + DU);
+        small.push(x);
+    }
+    let patched = cf_altium::patch::pcb_doc(&doc, &bytes).unwrap();
+    let path = scratch("stacks").join(&file);
+    std::fs::write(&path, &patched).unwrap();
+
+    let mut imp = cf_altium_import::import(&path).unwrap();
+    let model = |b: &cf_model::pcb::Board, i: usize| {
+        b.components.iter().enumerate().find_map(|(ci, c)| {
+            c.footprint.items.iter().find_map(|it| match &it.kind {
+                Kind::Pad(p) if it.origin.as_ref().is_some_and(|o| o.stream == "Pads6" && o.index as usize == i) => Some((ci, p.clone())),
+                _ => None,
+            })
+        })
+    };
+    let mut before = vec![];
+    for &(i, bottom) in &picks {
+        let (ci, p) = model(&imp.project.boards[0], i).expect("the pad is on its part");
+        let (top, under) = ((p.shape, p.size), p.bottom.expect("the stacks differ"));
+        // The footprint's top is the board's top on a top part and the board's bottom on a bottom part.
+        let (rect, round) = if bottom { (under, top) } else { (top, under) };
+        assert!(rect.0 == PadShape::Rect && round.0 == PadShape::Round && round.1.x > rect.1.x, "bottom part {bottom}: the stacks land on the right footprint sides");
+        before.push((ci, p));
+    }
+    let (files, r) = cf_altium_import::writeback::render(&imp.project, &path).unwrap();
+    assert!(r.warnings.is_empty() && r.changed.is_empty(), "{} warnings, {} streams changed", r.warnings.len(), r.changed.len());
+    assert!(files[0].1 == patched, "an untouched board comes back byte for byte");
+
+    for (ci, _) in &before {
+        let pl = &mut imp.project.boards[0].components[*ci].placement;
+        pl.mirror = !pl.mirror;
+    }
+    let (files, r) = cf_altium_import::writeback::render(&imp.project, &path).unwrap();
+    assert!(r.warnings.is_empty(), "{} warnings", r.warnings.len());
+    let out = PcbDoc::from_bytes(&files[0].1).unwrap();
+    for (k, &(i, _)) in picks.iter().enumerate() {
+        let p = &out.pads()[i];
+        assert_eq!((p.top_shape(), p.bottom_shape()), (ROUND, RECT), "the flipped pad's stacks swap board sides");
+        assert_eq!((p.top_size_x(), p.bottom_size_x()), (small[k] + DU, small[k]));
+    }
+    let back = cf_altium_import::board(&mut cf_model::Project::new("back"), &out, &file, &mut vec![]);
+    for (k, &(i, _)) in picks.iter().enumerate() {
+        let (_, p) = model(&back, i).unwrap();
+        let w = &before[k].1;
+        assert!(p.shape == w.shape && p.bottom.map(|b| b.0) == w.bottom.map(|b| b.0) && (p.size.x - w.size.x).abs() <= 3, "the footprint's own stacks are unchanged by the flip");
+    }
+    println!("through-hole stacks: {} pads (bottom part {}, top part {})", picks.len(), picks.iter().any(|p| p.1), picks.iter().any(|p| !p.1));
+}
+
+/// Pours on the local board: one vertex moved and the net changed, then a whole pour moved
+/// (one with arc edges when the board has one). The Polygons6 record is rewritten, the fill
+/// regions keep their shape (taking the new net, or moving with the pour), the report asks for a
+/// repour in Altium, and re-importing gives the edited pour.
+#[test]
+fn corpus_pour_edits_round_trip() {
+    use cf_altium::pcb::Primitive;
+    use cf_model::pcb::{NetId, Pour};
+    let Some(prj) = cf_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let src = cf_altium_import::import(&prj).unwrap();
+    let pours = |b: &cf_model::pcb::Board| -> Vec<(usize, u32)> {
+        b.items.iter().enumerate().filter_map(|(k, it)| match (&it.kind, &it.origin) {
+            (Kind::Pour(p), Some(o)) if o.stream == "Polygons6" && !p.fill.is_empty() => Some((k, o.index)),
+            _ => None,
+        }).collect()
+    };
+    let Some(bi) = src.project.boards.iter().position(|b| !pours(b).is_empty()) else { return };
+    let file = src.project.boards[bi].file.clone();
+    let bytes = std::fs::read(prj.parent().unwrap().join(&file)).unwrap();
+    let doc = PcbDoc::from_bytes(&bytes).unwrap();
+    let arcs = |pi: u32| doc.polygons()[pi as usize].pairs().iter().any(|(k, v)| k.starts_with("KIND") && v.trim() == "1");
+    let fills = |d: &PcbDoc, pi: u32| d.regions().iter().chain(d.shape_regions()).filter(|r| r.polygon() == Some(pi as u16)).map(|r| r.net()).collect::<Vec<_>>();
+    let pour = |b: &cf_model::pcb::Board, pi: u32| -> (Pour, Option<NetId>) {
+        b.items.iter().find_map(|it| match &it.kind {
+            Kind::Pour(p) if it.origin.as_ref().is_some_and(|o| o.stream == "Polygons6" && o.index == pi) => Some((p.clone(), it.net)),
+            _ => None,
+        }).expect("the pour is still there")
+    };
+    let list = pours(&src.project.boards[bi]);
+
+    // One vertex moved 10 mil up and right, and a new net, on a pour without arcs.
+    if let Some(&(k, pi)) = list.iter().find(|&&(_, pi)| !arcs(pi)) {
+        let mut imp = src.clone();
+        let it = &mut imp.project.boards[bi].items[k];
+        let n = doc.nets().len() as u32;
+        let to = NetId(it.net.map_or(0, |NetId(v)| (v + 1) % n));
+        it.net = Some(to);
+        let Kind::Pour(p) = &mut it.kind else { unreachable!() };
+        p.net = Some(to);
+        p.outline[1].x += DX;
+        p.outline[1].y += DX;
+        let want = p.clone();
+        let (files, r) = cf_altium_import::writeback::render(&imp.project, &prj).unwrap();
+        let regions = fills(&doc, pi).len();
+        assert_eq!(r.changed.get("Polygons6"), Some(&1));
+        assert_eq!(r.changed.values().sum::<usize>(), 1 + regions, "only the pour and its fill regions change");
+        assert!(r.warnings.len() == 1 && r.warnings[0].contains("repour"), "{} warnings", r.warnings.len());
+        let (_, out) = files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap();
+        let out = PcbDoc::from_bytes(out).unwrap();
+        for (j, rec) in out.polygons().iter().enumerate() {
+            assert!(j == pi as usize || rec.raw() == doc.polygons()[j].raw(), "other pours are untouched");
+        }
+        assert!(fills(&out, pi).iter().all(|&v| v == Some(to.0 as u16)) && fills(&out, pi).len() == regions, "the fill keeps its regions and takes the new net");
+        let back = cf_altium_import::board(&mut cf_model::Project::new("back"), &out, &file, &mut vec![]);
+        let (got, net) = pour(&back, pi);
+        assert_eq!(net, Some(to));
+        assert!(got.outline == want.outline, "the moved vertex comes back");
+        assert_eq!(got.fill.len(), want.fill.len());
+        println!("pour vertex and net: 1 Polygons6 record, {regions} fill regions renetted");
+    }
+
+    // A whole pour moved 10 mil right and 10 mil down, arcs and all.
+    let &(k, pi) = list.iter().find(|&&(_, pi)| arcs(pi)).unwrap_or(&list[0]);
+    let mut imp = src.clone();
+    let Kind::Pour(p) = &mut imp.project.boards[bi].items[k].kind else { unreachable!() };
+    let was = p.clone();
+    p.outline.iter_mut().for_each(|q| *q = pt(q.x + DX, q.y - DX));
+    let (files, r) = cf_altium_import::writeback::render(&imp.project, &prj).unwrap();
+    assert_eq!(r.changed.get("Polygons6"), Some(&1));
+    assert!(r.warnings.len() == 1 && r.warnings[0].contains("repour"), "{} warnings", r.warnings.len());
+    let (_, out) = files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap();
+    let out = PcbDoc::from_bytes(out).unwrap();
+    let back = cf_altium_import::board(&mut cf_model::Project::new("back"), &out, &file, &mut vec![]);
+    let (got, _) = pour(&back, pi);
+    let near = |a: &cf_model::geom::Point, b: &cf_model::geom::Point| (a.x - b.x - DX).abs() <= 3 && (a.y - b.y + DX).abs() <= 3;
+    assert!(got.outline.len() == was.outline.len() && got.outline.iter().zip(&was.outline).all(|(a, b)| near(a, b)), "the outline moved whole");
+    assert!(got.fill.len() == was.fill.len() && got.fill.iter().zip(&was.fill).all(|(a, b)| a.outline.len() == b.outline.len() && a.outline.iter().zip(&b.outline).all(|(a, b)| near(a, b))), "the fill moved with it");
+    println!("pour move: arcs {}, {} fill regions moved", arcs(pi), got.fill.len());
+}
+
 #[test]
 fn corpus_sheet_edits_round_trip() {
     use cf_altium::sch::SchDoc;

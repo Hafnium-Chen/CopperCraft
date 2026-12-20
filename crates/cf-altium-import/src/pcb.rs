@@ -340,6 +340,12 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
             pd.at = frames[c].p(pd.at);
             pd.angle = frames[c].angle(pd.angle);
             pd.layer = side(comp, pd.layer);
+            // Altium's top and bottom stacks are board sides; the model's are footprint sides.
+            if frames[c].pl.mirror
+                && let Some(bottom) = pd.bottom.replace((pd.shape, pd.size))
+            {
+                (pd.shape, pd.size) = bottom;
+            }
         }
         let netid = pd.net;
         put(&mut b, project, comp, "Pads6", i, netid, Kind::Pad(pd));

@@ -8,7 +8,8 @@
 //! Written back: tracks, arcs, vias, pads, fills and texts (position, size, layer, net, text
 //! string), component designators, comments, descriptions and locks, component moves, rotations
 //! and flips (Components6 plus every record the component owns, 3D bodies and regions included),
-//! deleted primitives, and new free tracks, arcs and vias with fresh unique ids.
+//! pours (net, name, order, island removal, a moved or reshaped outline; the fill stays as Altium
+//! poured it, so the report asks for a repour), deleted primitives, and new free tracks, arcs and vias with fresh unique ids.
 //! In a SchDoc: moved components with everything they own, designators and parameter values,
 //! wires, buses, junctions, net labels, power ports, ports and free texts (see `sch`).
 //! Everything else that was edited is listed in [`Report::warnings`], never dropped silently.
@@ -17,7 +18,7 @@ use crate::pcb::Ctx;
 use crate::{Error, file_name};
 use cf_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRecord};
 use cf_model::geom::{Arc, BoardPlacement, Placement, Point, pt};
-use cf_model::pcb::{Board, Item, Kind, Layer, NetId, PadShape};
+use cf_model::pcb::{Board, Item, Kind, Layer, NetId, PadShape, Pour};
 use cf_model::{Origin, Project};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -196,7 +197,9 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
         }
         Kind::Pad(p) => {
             let q = at(pl, p.at);
-            let (bs, bz) = p.bottom.unwrap_or((p.shape, p.size));
+            // The model's stacks are footprint sides; on a bottom part they land the other way up.
+            let (fp_top, fp_bottom) = ((p.shape, p.size), p.bottom.unwrap_or((p.shape, p.size)));
+            let ((ts, tz), (bs, bz)) = if pl.is_some_and(|pl| pl.mirror) { (fp_bottom, fp_top) } else { (fp_top, fp_bottom) };
             let hole = p.hole.as_ref();
             vec![
                 u(q.x),
@@ -204,10 +207,10 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
                 pl.map_or(p.angle, |pl| pl.angle(p.angle)),
                 net,
                 lay(p.layer)?,
-                u(p.size.x),
-                u(p.size.y),
-                shape_code(p.shape),
-                corner(p.shape),
+                u(tz.x),
+                u(tz.y),
+                shape_code(ts),
+                corner(ts),
                 u(bz.x),
                 u(bz.y),
                 shape_code(bs),
@@ -649,6 +652,146 @@ fn carry(doc: &mut PcbDoc, cv: &Conv, ci: u16, m: Move, seen: &dyn Fn(u32) -> bo
     }
 }
 
+/// The vertex number of an outline key (`VX12` with prefix `VX` is 12).
+fn vertex_no(key: &str, prefix: &str) -> Option<usize> {
+    key.strip_prefix(prefix).filter(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()))?.parse().ok()
+}
+
+const VERTEX_KEYS: [&str; 8] = ["VX", "VY", "KIND", "CX", "CY", "SA", "EA", "R"];
+
+/// Write an edited pour into its Polygons6 record `i`: net, name, pour order, island removal and
+/// outline. The fill stays as Altium poured it: it moves with a pour moved whole and takes a new
+/// net with it, and a warning asks for a repour in Altium whenever the outline or net changed.
+/// Returns whether anything was written.
+fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Pour, Option<NetId>), (was, was_net): (&Pour, Option<NetId>), file: &str, report: &mut Report) -> bool {
+    let name = &now.name;
+    let warn = |report: &mut Report, msg: String| report.warnings.push(format!("{file}: polygon {name} {msg}"));
+    if i >= doc.polygons().len() {
+        return false;
+    }
+    if now.layer != was.layer {
+        warn(report, "moved to another layer, which is not written back yet (change its layer in Altium)".into());
+        return false;
+    }
+    if now.settings != was.settings {
+        warn(report, "has its own pour settings, which are not written back yet (set them in Altium's polygon dialog)".into());
+    }
+    let (mut any, mut repour) = (false, None);
+    let mut renet = None;
+    let mut shift = None;
+    {
+        let rec = &mut doc.polygons_mut()[i];
+        if net != was_net {
+            match cv.net(net) {
+                None => warn(report, "is on a net that is new here, which is not written back (add the net in Altium first)".into()),
+                Some(v) => {
+                    if v < 0.0 {
+                        rec.remove("NET");
+                    } else {
+                        rec.set("NET", &(v as u32).to_string());
+                    }
+                    renet = Some(v);
+                    repour = Some("is on a new net");
+                }
+            }
+        }
+        if now.name != was.name {
+            if now.name.is_ascii() {
+                rec.set("NAME", &now.name);
+                any = true;
+            } else {
+                warn(report, "has a name with non ASCII letters, which is not written back".into());
+            }
+        }
+        if now.order != was.order {
+            rec.set("POURINDEX", &now.order.to_string());
+            any = true;
+        }
+        if now.remove_islands != was.remove_islands {
+            set_bool(rec, "REMOVEDEAD", now.remove_islands);
+            any = true;
+        }
+        if now.outline != was.outline && now.outline.len() >= 3 && !was.outline.is_empty() {
+            let n = rec.pairs().iter().filter_map(|(k, _)| vertex_no(k, "VX")).max().map_or(0, |m| m + 1);
+            let at = |rec: &PropRecord, k: usize| -> Option<(i32, i32)> {
+                Some((ap::units::parse_length(&rec.get(&format!("VX{k}"))?)?, ap::units::parse_length(&rec.get(&format!("VY{k}"))?)?))
+            };
+            let arc = |rec: &PropRecord, k: usize| rec.get_i64(&format!("KIND{k}")) == Some(1);
+            let d = (now.outline[0].x - was.outline[0].x, now.outline[0].y - was.outline[0].y);
+            let moved = now.outline.len() == was.outline.len() && now.outline.iter().zip(&was.outline).all(|(a, b)| (a.x - b.x, a.y - b.y) == d);
+            if moved {
+                // Moved whole: every vertex and arc centre shifts, arcs and all.
+                let du = (ap::nm_to_units(d.0), ap::nm_to_units(d.1));
+                for k in 0..n {
+                    let keys: &[(&str, i32)] = if arc(rec, k) { &[("VX", du.0), ("VY", du.1), ("CX", du.0), ("CY", du.1)] } else { &[("VX", du.0), ("VY", du.1)] };
+                    for &(key, by) in keys {
+                        let key = format!("{key}{k}");
+                        if let Some(v) = rec.get(&key).and_then(|v| ap::units::parse_length(&v)) {
+                            rec.set(&key, &fmt_mil(v + by));
+                        }
+                    }
+                }
+                shift = Some((f64::from(du.0), f64::from(du.1)));
+                repour = Some("moved (its fill moved with it)");
+            } else if (0..n).any(|k| arc(rec, k)) {
+                warn(report, "has arc edges, so only moving it whole is written back, not reshaping it (reshape it in Altium)".into());
+            } else {
+                // Reshaped: rewrite the vertex list, keeping the closing vertex when the file has one.
+                let closed = n > 1 && at(rec, 0).is_some() && at(rec, 0) == at(rec, n - 1);
+                let mut pts = now.outline.clone();
+                if closed {
+                    pts.push(pts[0]);
+                }
+                let line: Vec<(String, String)> = ["CX", "CY", "SA", "EA", "R"].iter().filter_map(|k| Some((k.to_string(), rec.get(&format!("{k}0"))?))).collect();
+                for (k, q) in pts.iter().enumerate() {
+                    let xy = (ap::nm_to_units(q.x), ap::nm_to_units(q.y));
+                    if k < n && at(rec, k) == Some(xy) {
+                        continue;
+                    }
+                    rec.set(&format!("VX{k}"), &fmt_mil(xy.0));
+                    rec.set(&format!("VY{k}"), &fmt_mil(xy.1));
+                    if k >= n {
+                        rec.set(&format!("KIND{k}"), "0");
+                        for (key, v) in &line {
+                            rec.set(&format!("{key}{k}"), v);
+                        }
+                    }
+                }
+                for k in pts.len()..n {
+                    for key in VERTEX_KEYS {
+                        rec.remove(&format!("{key}{k}"));
+                    }
+                }
+                repour = Some("changed shape (its fill is from before the edit)");
+            }
+        }
+        any |= repour.is_some();
+    }
+    let rigid_f = |x: f64, y: f64| shift.map_or((x, y), |(dx, dy)| (x + dx, y + dy));
+    let same = |a: f64| a;
+    let rigid = ap::Rigid { f: &rigid_f, angle: &same, mirrors: false };
+    for (shape, s) in [(false, "Regions6"), (true, "ShapeBasedRegions6")] {
+        let rs = if shape { doc.shape_regions_mut() } else { doc.regions_mut() };
+        let mut n = 0;
+        for r in rs.iter_mut().filter(|r| r.polygon() == Some(i as u16)) {
+            if let Some(v) = renet {
+                set_net(r, v);
+            }
+            if shift.is_some() {
+                r.transform(shape, &rigid);
+            }
+            n += usize::from(renet.is_some() || shift.is_some());
+        }
+        if n > 0 {
+            *report.changed.entry(s.into()).or_default() += n;
+        }
+    }
+    if let Some(why) = repour {
+        warn(report, format!("{why}: repour it in Altium (Tools > Polygon Pours > Repour All) before making outputs"));
+    }
+    any
+}
+
 /// Patch `doc` so it matches `board`, recording what changed in `report`.
 fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut scratch = Project::new("reference");
@@ -694,6 +837,14 @@ fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report)
         let stream = key.0.as_str();
         // A footprint region that only rode along with its component was moved by `carry`.
         if stream == "Regions6" && it.kind == was.kind && it.net == was.net {
+            continue;
+        }
+        if let (Kind::Pour(a), Kind::Pour(b)) = (&it.kind, &was.kind)
+            && stream == "Polygons6"
+        {
+            if write_pour(doc, &cv, key.1 as usize, (a, it.net), (b, was.net), file, report) {
+                *report.changed.entry(stream.into()).or_default() += 1;
+            }
             continue;
         }
         if !STREAMS.contains(&stream) || other_fields_differ(&it.kind, &was.kind) {
@@ -745,7 +896,7 @@ fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report)
         }
     }
     for (stream, n) in skipped {
-        warn(report, format!("{n} edited {stream} objects are not written back yet (pad slots, and regions and pours are not)"));
+        warn(report, format!("{n} edited {stream} objects are not written back yet (pad slots and free regions are not)"));
     }
     // Deletions. A deleted component's records stay (removing it would renumber every primitive's
     // component), and so do designator and comment texts, regions and pours.
