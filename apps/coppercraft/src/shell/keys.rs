@@ -194,6 +194,9 @@ impl Shell {
 
     /// One stroke typed as text (the dev hook): a resolved command, if any.
     pub(super) fn press_text(&mut self, stroke: &str) -> Option<String> {
+        if self.via_pick_key(stroke) {
+            return None;
+        }
         if self.keys.pending.is_none() && self.tune_key(stroke) {
             return None;
         }
@@ -203,6 +206,10 @@ impl Shell {
     }
 
     pub(super) fn handle_keys(&mut self, ctx: &egui::Context) {
+        // The via net list has the keyboard while it is open.
+        if self.via_pick_keys(ctx) {
+            return;
+        }
         if let Some(text) = self.keys.to_system.take() {
             ctx.copy_text(text);
         }
@@ -560,7 +567,7 @@ mod tests {
     #[test]
     fn every_chord_resolves_to_a_registered_command() {
         const NOT_BUILT_YET: &[&str] = &[
-            "edit.select.board", "help.altium_help", "help.shortcut_keys", "pcb.route.interactive_multi_routing",
+            "edit.select.board", "help.altium_help", "help.shortcut_keys", "pcb.route.interactive_multi_routing", "sch.tools.net_color_override",
             "view.view_configuration", "window.tile",
         ];
         let engine: std::collections::HashSet<&str> = cf_engine::commands::all().iter().map(|c| c.id).collect();

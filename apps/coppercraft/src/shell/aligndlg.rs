@@ -31,11 +31,13 @@ pub struct AlignDlg {
     ok: bool,
     /// Design > Netlist > Netlist Manager (netdlg.rs).
     pub(super) nets: super::netdlg::NetDlg,
+    /// Place > Via on two or more nets: the via waiting for its net (via_pick.rs).
+    pub(super) via: Option<super::via_pick::ViaPick>,
 }
 
 impl Default for AlignDlg {
     fn default() -> Self {
-        Self { win: None, h: Axis::Keep, v: Axis::Keep, designator: Some((0, 1)), comment: None, ok: false, nets: Default::default() }
+        Self { win: None, h: Axis::Keep, v: Axis::Keep, designator: Some((0, 1)), comment: None, ok: false, nets: Default::default(), via: None }
     }
 }
 

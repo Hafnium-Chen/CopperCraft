@@ -438,13 +438,8 @@ impl Shell {
                 self.tool = Tool::Select;
             }
             Tool::Via => {
-                // A via on a pad, via, track end or track takes that net; in the open it has none.
-                let net = match self.board_snap(raw, tol).1 {
-                    Some(net) => net,
-                    None => self.session.project.boards.get(board).and_then(|b| view::copper_at(b, at, 0).flatten().and_then(|n| b.net_name(n)).map(str::to_string)),
-                };
-                let p = json!({"board": board, "at": [at.x, at.y], "diameter": self.opts.via_diameter, "hole": self.opts.via_hole, "net": net});
-                self.engine("pcb.place.via", p);
+                // A via on copper of one net takes it, in the open none; on two or more nets a list asks.
+                self.via_place(board, at);
             }
         }
     }
@@ -493,6 +488,7 @@ impl Shell {
             super::board_props::draw_box(p, &xf, a, b);
         }
         self.edit_overlay(p, &xf);
+        self.via_pick_popup(&resp.ctx, p, &xf);
         if let (Some(raw), Tool::Route { .. }) = (raw, &self.tool) {
             self.live_move(self.tool_point(raw, tol));
         }
