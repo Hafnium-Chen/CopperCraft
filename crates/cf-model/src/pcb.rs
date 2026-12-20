@@ -30,6 +30,9 @@ impl Layer {
     /// Footprint courtyards (the area a part needs, body or pads plus 0.25 mm) live on Mechanical 15,
     /// as in Altium's IPC footprint wizard. A bottom-side part's courtyard is on the bottom.
     pub const COURTYARD: Layer = Layer::Mechanical(15);
+    /// A line on Mechanical 14 in a footprint marks where the board edge goes (the front of an
+    /// edge connector such as USB-C): such a part may overhang the outline.
+    pub const BOARD_EDGE: Layer = Layer::Mechanical(14);
 
     pub fn is_copper(self) -> bool {
         matches!(self, Layer::Copper(_) | Layer::Plane(_) | Layer::MultiLayer)
