@@ -45,18 +45,30 @@ thread_local! {
     /// Laid-out labels by text, size and colour. egui keeps a galley only while the last frame
     /// used it, so zooming back and forth would lay every label out again at each size step.
     static GALLEYS: std::cell::RefCell<std::collections::HashMap<(String, u32, u32, Color32), std::sync::Arc<egui::Galley>>> = Default::default();
-    /// How full egui's glyph atlas was at the last label: it only grows until egui wipes it.
-    static ATLAS_FILL: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    /// A small label laid out once per pass. egui drops its own galleys whenever it rebuilds
+    /// the glyph atlas (atlas full, new fonts, new text options), so a probe that comes back as a
+    /// different galley means the kept ones point into a stale atlas too.
+    static PROBE: std::cell::RefCell<(u64, Option<std::sync::Arc<egui::Galley>>)> = const { std::cell::RefCell::new((u64::MAX, None)) };
 }
 
 fn laid_out(p: &egui::Painter, s: &str, px: f32, color: Color32) -> std::sync::Arc<egui::Galley> {
     GALLEYS.with(|g| {
         let mut g = g.borrow_mut();
-        // A galley points into egui's glyph atlas, and egui wipes the atlas when it is nearly
-        // full: a kept galley would then draw whatever glyphs moved into its old spots.
-        let fill = p.ctx().fonts(|f| f.font_atlas_fill_ratio());
+        // A galley points into egui's glyph atlas, and egui rebuilds the atlas when it fills up
+        // or the fonts change: a kept galley would then draw whatever glyphs took its old spots.
         // A fresh start now and then also bounds the memory; the next frames refill what is on screen.
-        if fill < ATLAS_FILL.replace(fill) || g.len() > 50_000 {
+        let pass = p.ctx().cumulative_pass_nr();
+        let stale = PROBE.with(|probe| {
+            let mut probe = probe.borrow_mut();
+            if probe.0 == pass {
+                return false;
+            }
+            let now = p.layout_no_wrap("Ag".into(), FontId::proportional(13.0), Color32::WHITE);
+            let stale = !probe.1.as_ref().is_some_and(|old| std::sync::Arc::ptr_eq(old, &now));
+            *probe = (pass, Some(now));
+            stale
+        });
+        if stale || g.len() > 50_000 {
             g.clear();
         }
         let key = (s.to_string(), px.to_bits(), p.ctx().pixels_per_point().to_bits(), color);
