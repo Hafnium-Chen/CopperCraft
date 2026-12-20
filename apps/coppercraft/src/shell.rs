@@ -31,6 +31,7 @@ mod findbox;
 mod areas;
 mod board_edit;
 mod boardpaste;
+mod stitching;
 mod cross;
 mod live_route;
 mod home;
@@ -186,6 +187,8 @@ pub struct Shell {
     areas: areas::Areas,
     /// Paste Special and Paste Array on boards (shell/boardpaste.rs).
     bpaste: boardpaste::BoardPaste,
+    /// Teardrops and via stitching dialogs (shell/stitching.rs).
+    stitch: stitching::Stitching,
     /// The interactive route in progress.
     live: Option<live_route::Live>,
     /// Autosave, crash recovery and the unsaved-changes prompt (shell/recovery.rs).
@@ -246,6 +249,7 @@ impl Shell {
             cross: Default::default(),
             areas: Default::default(),
             bpaste: Default::default(),
+            stitch: Default::default(),
             live: None,
             rec: Default::default(),
             cmp: Default::default(),
@@ -972,6 +976,7 @@ impl eframe::App for Shell {
         self.eco_window(&ctx);
         self.pour_manager(&ctx);
         self.bpaste_window(&ctx);
+        self.stitch_window(&ctx);
         self.find_window(&ctx);
         self.file_menu_ui(&ctx);
         self.recovery(&ctx);

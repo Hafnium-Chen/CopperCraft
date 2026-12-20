@@ -103,7 +103,7 @@ impl Shell {
                 if let Some(cmd) = self.press_text(k) {
                     self.dispatch(&cmd);
                 }
-            } else if self.bpaste_dev(&c) {
+            } else if self.bpaste_dev(&c) || self.stitch_dev(&c) {
             } else if let Some((how, rest)) = c.split_once(':').filter(|(h, _)| *h == "drag" || *h == "hold") {
                 let Some((a, b)) = rest.split_once('>').and_then(|(a, b)| Some((point(a)?, point(b)?))) else { continue };
                 self.drag_begin(a, tol);

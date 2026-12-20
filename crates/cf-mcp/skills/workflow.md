@@ -160,6 +160,11 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    (`"net": null` for no net); footprint pads take their nets from the schematic instead.
    **Ground pour (optional).** `pcb.pour.add {"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]}`
    fills at once (thermal spokes to GND pads); after moving copper run `pcb.pour.repour {"board": 0}` (pcb.drc lists `stale_pours`).
+   **Stitching and teardrops (optional, after routing).** `pcb.via_stitch {"board": 0, "net": "GND", "grid": "2.5mm"}` ties the net's
+   pours on every layer together; `"area": [[x1, y1], [x2, y2]]` limits it to a rectangle, and null or missing `diameter`/`hole`
+   use the net's via rule. `pcb.via_shield` fences a net with vias, `pcb.via_stitch.remove` takes stitching vias out again.
+   `pcb.teardrops {"board": 0}` adds teardrops at vias and pads (`"action": "remove"` takes them away). In the app these are
+   Tools > Via Stitching/Shielding and Tools > Teardrops.
 10. **Check.** `pcb.drc {"board": 0}` must return `errors: 0` (each violation has a `severity`). Besides clearance and widths it reports
     `component_clearance` (courtyards of two parts on the same side overlap; ComponentClearance rule, default gap 0),
     `silk_to_solder_mask` (silkscreen on a pad's mask opening; SilkToSolderMaskClearance rule), `keep_out` and

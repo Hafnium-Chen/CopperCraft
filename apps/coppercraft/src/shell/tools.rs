@@ -48,6 +48,8 @@ pub enum Tool {
     Reference { cut: bool },
     /// Board Paste Array: the circle's centre once clicked (circular arrays).
     Array { clip: Value, center: Option<Point> },
+    /// Via stitching's area: the first corner once clicked (shell/stitching.rs).
+    StitchArea { first: Option<Point> },
     /// Pads, arcs, origin, Select Net, Unroute and Edit Board Shape (shell/board_edit.rs).
     Edit(super::board_edit::Edit),
 }
@@ -169,6 +171,7 @@ impl Tool {
             Tool::Edit(e) => e.name(),
             Tool::Reference { .. } => "Copy Reference",
             Tool::Array { .. } => "Paste Array",
+            Tool::StitchArea { .. } => "Stitching Area",
         }
     }
 }
@@ -187,7 +190,7 @@ impl Shell {
         if self.edit_tool(command) {
             return true;
         }
-        if self.tool_key(command) || self.board_tool(command) || self.pair_tool(command) || self.area_tool(command) {
+        if self.tool_key(command) || self.board_tool(command) || self.pair_tool(command) || self.area_tool(command) || self.stitch_command(command) {
             return true;
         }
         let (sheet, board) = (self.sheet_index().is_some(), self.board_index().is_some());
@@ -307,7 +310,7 @@ impl Shell {
         if self.edit_tool_click(raw, self.tool_point(raw, tol), click, tol) {
             return;
         }
-        if self.board_tool_click(self.tool_point(raw, tol), click) || self.pair_tool_click(self.tool_point(raw, tol), click, tol) || self.area_tool_click(self.tool_point(raw, tol), click) || self.bpaste_click(self.tool_point(raw, tol), click) {
+        if self.board_tool_click(self.tool_point(raw, tol), click) || self.pair_tool_click(self.tool_point(raw, tol), click, tol) || self.area_tool_click(self.tool_point(raw, tol), click) || self.bpaste_click(self.tool_point(raw, tol), click) || self.stitch_click(self.tool_point(raw, tol), click) {
             return;
         }
         if click != Click::Left {
@@ -325,7 +328,7 @@ impl Shell {
         let (sheet, board) = (self.sheet_index().unwrap_or(0), self.board_index().unwrap_or(0));
         match self.tool.clone() {
             Tool::Edit(_) => {}
-            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } => {}
+            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } => {}
             Tool::Select => {
                 let hit = self.pick_at(raw, tol);
                 if hit.is_none() {
@@ -599,6 +602,9 @@ impl Shell {
             Tool::Edit(_) => self.edit_tool_draw(p, xf, at),
             Tool::Reference { .. } | Tool::Array { .. } => {
                 self.bpaste_draw(p, xf, at);
+            }
+            Tool::StitchArea { .. } => {
+                self.stitch_draw(p, xf, at);
             }
             Tool::Route { .. } => {
                 self.live_draw(p, xf);
