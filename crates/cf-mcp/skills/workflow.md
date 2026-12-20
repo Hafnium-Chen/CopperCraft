@@ -170,7 +170,11 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    **Dimensions for the fab drawing (optional).** `pcb.place.dimension {"board": 0, "a": [0, 0], "b": ["25mm", 0], "offset": "-3mm"}`
    measures a to b and draws it on Mechanical 1 (`layer` for another non-copper layer): extension lines, arrows and the value.
    `direction` is horizontal, vertical or aligned (default: by how a and b line up), `unit` mm, mil or in. The pieces are plain
-   lines and text; the returned `ids` delete them together.
+   lines and text; the returned `ids` delete them together. `pcb.place.dimension.angular_dimension {"board": 0, "center": [0, 0],
+   "a": ["10mm", 0], "b": ["7mm", "7mm"], "radius": "8mm"}` measures counter-clockwise from the a leg to the b leg as an arc;
+   `pcb.place.dimension.radial_dimension {"board": 0, "center": [0, 0], "point": ["2mm", 0], "at": ["5mm", "3mm"]}` labels a
+   radius (`"diameter": true` for a diameter) on a leader to `at`; `pcb.place.dimension.leader_dimension {"board": 0, "points":
+   [[0, 0], ["4mm", "3mm"]], "text": "NO COPPER"}` points a note at the first point.
 10. **Check.** `pcb.drc {"board": 0}` must return `errors: 0` (each violation has a `severity`). Besides clearance and widths it reports
     `component_clearance` (courtyards of two parts on the same side overlap; ComponentClearance rule, default gap 0),
     `silk_to_solder_mask` (silkscreen on a pad's mask opening; SilkToSolderMaskClearance rule), `keep_out` and

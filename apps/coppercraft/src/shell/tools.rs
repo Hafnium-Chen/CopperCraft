@@ -50,7 +50,7 @@ pub enum Tool {
     Array { clip: Value, center: Option<Point> },
     /// Via stitching's area: the first corner once clicked (shell/stitching.rs).
     StitchArea { first: Option<Point> },
-    /// Linear Dimension: the measured points clicked so far (shell/dimtool.rs).
+    /// Place > Dimension: the points clicked so far (shell/dimtool.rs).
     Dimension { points: Vec<Point> },
     /// Pads, arcs, origin, Select Net, Unroute and Edit Board Shape (shell/board_edit.rs).
     Edit(super::board_edit::Edit),
@@ -174,7 +174,7 @@ impl Tool {
             Tool::Reference { .. } => "Copy Reference",
             Tool::Array { .. } => "Paste Array",
             Tool::StitchArea { .. } => "Stitching Area",
-            Tool::Dimension { .. } => "Linear Dimension",
+            Tool::Dimension { .. } => "Dimension",
         }
     }
 }
