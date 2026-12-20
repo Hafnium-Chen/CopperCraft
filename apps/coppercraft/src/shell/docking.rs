@@ -548,7 +548,7 @@ impl Shell {
     }
 }
 
-fn log_once(messages: &mut Vec<String>, m: String) {
+fn log_once(messages: &mut super::msgs::Msgs, m: String) {
     if messages.last() != Some(&m) {
         messages.push(m);
     }

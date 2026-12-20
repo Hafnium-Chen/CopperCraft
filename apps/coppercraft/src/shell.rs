@@ -8,6 +8,7 @@ mod doc_tabs;
 mod docking;
 mod icons;
 mod keys;
+mod msgs;
 mod native_menu;
 mod outline;
 mod panels;
@@ -153,7 +154,8 @@ pub struct Shell {
     session: Session,
     docs: Vec<Doc>,
     active: usize,
-    messages: Vec<String>,
+    messages: msgs::Msgs,
+    msg_view: msgs::View,
     layers: Vec<Layer>,
     active_layer: usize,
     units_mm: bool,
@@ -184,7 +186,6 @@ pub struct Shell {
     /// Violation markers from the last Design Rule Check, by board.
     drc: Option<(usize, Vec<cf_model::geom::Point>)>,
     /// Messages that point at a place: (message index, board, location).
-    msg_at: Vec<(usize, usize, cf_model::geom::Point)>,
     /// State of the panels in shell/panels.rs.
     pn: panels::State,
     /// Schematic placing tools beyond the basic ones (ports, sheet symbols, buses, text).
@@ -244,7 +245,8 @@ impl Shell {
             session: { let mut s = Session::default(); s.follow_pours = true; s },
             docs: vec![],
             active: 0,
-            messages: vec!["CopperCraft started".into()],
+            messages: { let mut m = msgs::Msgs::default(); m.push("CopperCraft started".into()); m },
+            msg_view: Default::default(),
             layers: default_layers(),
             active_layer: 0,
             units_mm: prefs::get().units_mm,
@@ -266,7 +268,6 @@ impl Shell {
             prop_buf: None,
             rats: None,
             drc: None,
-            msg_at: vec![],
             pn: Default::default(),
             st: Default::default(),
             net_hl: None,
@@ -387,13 +388,15 @@ impl Shell {
         match self.session.run(id, params) {
             Ok(v) => {
                 let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
-                self.messages.push(format!("{title}: {}", short(&v)));
+                let m = self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", short(&v));
+                m.source = title.to_string();
                 self.rebuild_docs();
                 Some(v)
             }
             Err(e) => {
                 let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
-                self.messages.push(format!("{title}: {e}"));
+                let m = self.messages.note(msgs::Sev::Error, msgs::Kind::General, "", e.to_string());
+                m.source = title.to_string();
                 None
             }
         }
@@ -406,6 +409,7 @@ impl Shell {
     /// Every menu item, tool and shortcut ends here. Shell-level commands run now; the rest are
     /// logged until the engine (day 8) owns them.
     pub fn dispatch(&mut self, command: &str) {
+        self.messages.source = self.label_of(command).unwrap_or_else(|| keys::humanize(command));
         if command.starts_with("view.panel.") {
             return self.dock_toggle(command);
         }
@@ -607,37 +611,6 @@ impl Shell {
                 }
                 ui.end_row();
             }
-    fn messages_panel(&mut self, ui: &mut egui::Ui) {
-        if ui.small_button("Clear").clicked() {
-            self.messages.clear();
-            self.msg_at.clear();
-        }
-        let mut go = None;
-        // The panel body already sits in a scroll area of unbounded height: keep this one to the
-        // visible part of the panel, or its stick-to-bottom fights the outer scroll (blank space
-        // above the last lines, text drawn over Clear).
-        let h = (ui.clip_rect().bottom() - ui.cursor().top() - 4.0).max(60.0);
-        egui::ScrollArea::vertical().id_salt("messages").max_height(h).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
-            for (i, m) in self.messages.iter().enumerate() {
-                match self.msg_at.iter().find(|x| x.0 == i) {
-                    // Messages with a place go there when clicked, as Altium's Messages panel does.
-                    Some(&(_, board, at)) => {
-                        let text = egui::RichText::new(m).monospace().color(ui.visuals().hyperlink_color);
-                        if ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_text("Go to it on the board").clicked() {
-                            go = Some((board, at));
-                        }
-                    }
-                    None => {
-                        ui.monospace(m);
-                    }
-                }
-            }
-        });
-        if let Some((board, at)) = go {
-            self.go_to(board, at);
-        }
-    }
-
     fn layer_tabs(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| ui.horizontal(|ui| {
             for (i, l) in self.layers.iter().enumerate() {
@@ -944,6 +917,9 @@ impl eframe::App for Shell {
                 self.active = i;
             }
         }
+        // Messages pushed outside a command belong to the active document.
+        self.messages.source.clear();
+        self.messages.doc = self.docs.get(self.active).map(|d| d.name.clone()).unwrap_or_default();
         self.dev_frame(&ctx);
         self.control_frame(&ctx);
         self.cross_frame();

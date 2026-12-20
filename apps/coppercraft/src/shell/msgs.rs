@@ -1,0 +1,510 @@
+//! The Messages panel as Altium shows it: a table of structured messages (class, document,
+//! source, text, time, number) that can be filtered, sorted, copied and cross probed.
+
+use super::Shell;
+use cf_model::geom::Point;
+use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, pos2, vec2};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sev {
+    Error,
+    Warning,
+    Info,
+}
+
+/// Where a message came from. DRC, ERC and Output rows have their own filter chips.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    General,
+    Drc,
+    Erc,
+    Output,
+}
+
+#[derive(Clone, Debug)]
+pub struct Msg {
+    pub no: u32,
+    pub sev: Sev,
+    pub kind: Kind,
+    /// The rule class of a DRC or ERC row, such as "Clearance Constraint".
+    pub rule: String,
+    pub doc: String,
+    pub source: String,
+    pub text: String,
+    /// The fix hint or longer explanation, shown in the tooltip and the detail strip.
+    pub detail: String,
+    /// Seconds since the epoch.
+    pub secs: u64,
+    /// Board index and place to cross probe to.
+    pub at: Option<(usize, Point)>,
+}
+
+impl Msg {
+    /// The Class column: the rule class in brackets for checks, else Error, Warning or Info.
+    pub fn class(&self) -> String {
+        if !self.rule.is_empty() && matches!(self.kind, Kind::Drc | Kind::Erc) {
+            return format!("[{}]", self.rule);
+        }
+        match self.sev {
+            Sev::Error => "Error",
+            Sev::Warning => "Warning",
+            Sev::Info => "Info",
+        }
+        .into()
+    }
+}
+
+#[derive(Default)]
+pub struct Msgs {
+    pub items: Vec<Msg>,
+    next: u32,
+    /// The command running now and the active document, filled in for plain pushes.
+    pub source: String,
+    pub doc: String,
+}
+
+/// An error or a warning by its wording; everything else is information.
+pub fn classify(text: &str) -> Sev {
+    let t = text.to_lowercase();
+    if t.starts_with("error") || t.contains("could not") || t.contains("cannot") || t.contains("failed") || t.contains("no such") {
+        Sev::Error
+    } else if t.contains("warning") {
+        Sev::Warning
+    } else {
+        Sev::Info
+    }
+}
+
+impl Msgs {
+    /// A plain message (the old `Vec<String>` API): classified by its wording, and attached to
+    /// the running command and active document. A line that starts with spaces continues the
+    /// one before it.
+    pub fn push(&mut self, text: String) {
+        let cont = text.starts_with(' ');
+        let text = text.trim().to_string();
+        let sev = classify(&text);
+        let (kind, source, doc) = match self.items.last().filter(|_| cont) {
+            Some(p) => (p.kind, p.source.clone(), p.doc.clone()),
+            None => (Kind::General, self.source.clone(), self.doc.clone()),
+        };
+        self.add(Msg { no: 0, sev, kind, rule: String::new(), doc, source, text, detail: String::new(), secs: 0, at: None });
+    }
+
+    pub fn extend(&mut self, lines: impl IntoIterator<Item = String>) {
+        for l in lines {
+            self.push(l);
+        }
+    }
+
+    /// A message with everything stated: class, rule, place.
+    pub fn add(&mut self, mut m: Msg) {
+        self.next += 1;
+        m.no = self.next;
+        m.secs = now();
+        if m.doc.is_empty() {
+            m.doc = self.doc.clone();
+        }
+        if m.source.is_empty() {
+            m.source = self.source.clone();
+        }
+        self.items.push(m);
+    }
+
+    /// A message of `sev` and `kind` from the running command.
+    pub fn note(&mut self, sev: Sev, kind: Kind, rule: &str, text: String) -> &mut Msg {
+        self.add(Msg { no: 0, sev, kind, rule: rule.into(), doc: String::new(), source: String::new(), text, detail: String::new(), secs: 0, at: None });
+        self.items.last_mut().unwrap()
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// The text of the newest message.
+    pub fn last(&self) -> Option<&String> {
+        self.items.last().map(|m| &m.text)
+    }
+
+    /// Drop the messages of one filter chip (see `CHIPS`); false when `chip` is not one.
+    pub fn clear_chip(&mut self, chip: usize) {
+        self.items.retain(|m| !in_chip(m, chip));
+    }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Seconds east of UTC, from `date +%z` once (no timezone crate, no unsafe).
+pub fn utc_offset() -> i64 {
+    static OFF: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| {
+        let out = std::process::Command::new("date").arg("+%z").output().ok().and_then(|o| String::from_utf8(o.stdout).ok()).unwrap_or_default();
+        let s = out.trim();
+        let (sign, d) = match s.split_at_checked(1) {
+            Some(("-", d)) => (-1, d),
+            Some(("+", d)) => (1, d),
+            _ => return 0,
+        };
+        match (d.get(..2).and_then(|h| h.parse::<i64>().ok()), d.get(2..4).and_then(|m| m.parse::<i64>().ok())) {
+            (Some(h), Some(m)) => sign * (h * 3600 + m * 60),
+            _ => 0,
+        }
+    })
+}
+
+/// "14:05:09" for a time of day `secs` (since the epoch) at `offset` seconds east of UTC.
+pub fn clock(secs: u64, offset: i64) -> String {
+    let t = (secs as i64 + offset).rem_euclid(86_400);
+    format!("{:02}:{:02}:{:02}", t / 3600, t % 3600 / 60, t % 60)
+}
+
+/// The filter chips, in order.
+pub const CHIPS: [&str; 6] = ["Errors", "Warnings", "Info", "DRC", "ERC", "Output"];
+
+fn in_chip(m: &Msg, chip: usize) -> bool {
+    match chip {
+        0 => m.sev == Sev::Error,
+        1 => m.sev == Sev::Warning,
+        2 => m.sev == Sev::Info,
+        3 => m.kind == Kind::Drc,
+        4 => m.kind == Kind::Erc,
+        _ => m.kind == Kind::Output,
+    }
+}
+
+/// The columns, in order.
+const COLS: [&str; 6] = ["Class", "Document", "Source", "Message", "Time", "No."];
+
+/// What the user has set on the table: chips, text filter, sort, widths, selection.
+pub struct View {
+    pub on: [bool; 6],
+    pub filter: String,
+    /// Column and ascending.
+    pub sort: (usize, bool),
+    pub widths: [f32; 6],
+    pub sel: Option<u32>,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        View { on: [true; 6], filter: String::new(), sort: (5, true), widths: [26.0, 72.0, 84.0, 0.0, 62.0, 36.0], sel: None }
+    }
+}
+
+impl View {
+    /// Whether `m` shows: its severity chip is on, and so is its DRC/ERC/Output chip, and it
+    /// contains the filter text in any column.
+    pub fn shows(&self, m: &Msg) -> bool {
+        let sev = self.on[match m.sev { Sev::Error => 0, Sev::Warning => 1, Sev::Info => 2 }];
+        let kind = match m.kind {
+            Kind::General => true,
+            Kind::Drc => self.on[3],
+            Kind::Erc => self.on[4],
+            Kind::Output => self.on[5],
+        };
+        let f = self.filter.trim().to_lowercase();
+        sev && kind && (f.is_empty() || [m.class(), m.doc.clone(), m.source.clone(), m.text.clone(), m.detail.clone()].iter().any(|s| s.to_lowercase().contains(&f)))
+    }
+
+    /// Indexes into `items` of the rows to show, in the chosen order.
+    pub fn order(&self, items: &[Msg]) -> Vec<usize> {
+        let mut v: Vec<usize> = (0..items.len()).filter(|&i| self.shows(&items[i])).collect();
+        let key = |m: &Msg| -> String {
+            match self.sort.0 {
+                0 => m.class().to_lowercase(),
+                1 => m.doc.to_lowercase(),
+                2 => m.source.to_lowercase(),
+                3 => m.text.to_lowercase(),
+                _ => format!("{:010}", m.no),
+            }
+        };
+        v.sort_by(|&a, &b| {
+            let o = key(&items[a]).cmp(&key(&items[b])).then(items[a].no.cmp(&items[b].no));
+            if self.sort.1 { o } else { o.reverse() }
+        });
+        v
+    }
+}
+
+fn icon(p: &egui::Painter, c: egui::Pos2, sev: Sev) {
+    match sev {
+        Sev::Error => {
+            p.circle_filled(c, 6.0, Color32::from_rgb(0xD8, 0x3A, 0x34));
+            let s = Stroke::new(1.5, Color32::WHITE);
+            p.line_segment([c + vec2(-2.5, -2.5), c + vec2(2.5, 2.5)], s);
+            p.line_segment([c + vec2(-2.5, 2.5), c + vec2(2.5, -2.5)], s);
+        }
+        Sev::Warning => {
+            p.add(egui::Shape::convex_polygon(vec![c + vec2(0.0, -6.5), c + vec2(6.5, 5.0), c + vec2(-6.5, 5.0)], Color32::from_rgb(0xE8, 0xB0, 0x20), Stroke::NONE));
+            p.line_segment([c + vec2(0.0, -2.0), c + vec2(0.0, 1.5)], Stroke::new(1.5, Color32::BLACK));
+            p.circle_filled(c + vec2(0.0, 3.5), 0.9, Color32::BLACK);
+        }
+        Sev::Info => {
+            p.circle_filled(c, 6.0, Color32::from_rgb(0x3A, 0x8E, 0xE0));
+            p.line_segment([c + vec2(0.0, -0.5), c + vec2(0.0, 3.0)], Stroke::new(1.5, Color32::WHITE));
+            p.circle_filled(c + vec2(0.0, -3.0), 0.9, Color32::WHITE);
+        }
+    }
+}
+
+const ROW: f32 = 20.0;
+
+impl Shell {
+    pub(super) fn messages_panel(&mut self, ui: &mut egui::Ui) {
+        // Chips with counts, the text filter and Clear.
+        let counts: Vec<usize> = (0..6).map(|c| self.messages.items.iter().filter(|m| in_chip(m, c)).count()).collect();
+        let narrow = ui.available_width() < 460.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.spacing_mut().button_padding.x = 3.0;
+            const SHORT: [&str; 6] = ["Err", "Warn", "Info", "DRC", "ERC", "Out"];
+            for (i, name) in CHIPS.iter().enumerate() {
+                let label = format!("{} {}", if narrow { SHORT[i] } else { *name }, counts[i]);
+                let r = ui.selectable_label(self.msg_view.on[i], egui::RichText::new(label).size(11.0));
+                if r.on_hover_text(*name).clicked() {
+                    self.msg_view.on[i] = !self.msg_view.on[i];
+                }
+            }
+            let w = (ui.available_width() - 44.0).max(40.0);
+            ui.add(egui::TextEdit::singleline(&mut self.msg_view.filter).hint_text("Filter").desired_width(w));
+            if ui.small_button("Clear").clicked() {
+                self.messages.clear();
+                self.msg_view.sel = None;
+            }
+        });
+        let avail = ui.available_width();
+        let total = avail.max(300.0);
+        // The Message column takes what the others leave.
+        // Time and No. only when there is room for them.
+        let wide = total >= 520.0;
+        let mut widths = self.msg_view.widths;
+        if !wide {
+            // A narrow panel keeps Class and Message; Document and Source are in the tooltip.
+            (widths[1], widths[2], widths[4], widths[5]) = (0.0, 0.0, 0.0, 0.0);
+            widths[0] = widths[0].max(140.0).min(total * 0.45);
+        }
+        let fixed: f32 = (0..6).filter(|&i| i != 3).map(|i| widths[i]).sum();
+        widths[3] = (total - fixed).max(120.0);
+        self.msg_view.widths[3] = widths[3];
+        let xs: Vec<f32> = widths.iter().scan(0.0, |x, w| { let s = *x; *x += w; Some(s) }).collect();
+        let off = utc_offset();
+
+        // Header: click to sort, drag the edge to resize.
+        let (hr, _) = ui.allocate_exact_size(vec2(total, ROW + 2.0), Sense::hover());
+        ui.painter().rect_filled(hr, 0.0, ui.visuals().widgets.inactive.bg_fill);
+        for (i, name) in COLS.iter().enumerate() {
+            if widths[i] == 0.0 {
+                continue;
+            }
+            let cell = Rect::from_min_size(hr.min + vec2(xs[i], 0.0), vec2(widths[i], hr.height()));
+            let r = ui.interact(cell.shrink2(vec2(3.0, 0.0)), ui.auto_id_with(("mh", i)), Sense::click());
+            if r.clicked() {
+                self.msg_view.sort = if self.msg_view.sort.0 == i { (i, !self.msg_view.sort.1) } else { (i, true) };
+            }
+            let col = if r.hovered() { ui.visuals().strong_text_color() } else { ui.visuals().text_color() };
+            ui.painter().with_clip_rect(cell).text(cell.left_center() + vec2(if i == 0 { 2.0 } else { 6.0 }, 0.0), Align2::LEFT_CENTER, if i == 0 && widths[0] < 60.0 { "" } else { *name }, FontId::proportional(12.0), col);
+            if self.msg_view.sort.0 == i {
+                let c = pos2(cell.right() - 10.0, cell.center().y);
+                let up = self.msg_view.sort.1;
+                let d = if up { -3.0 } else { 3.0 };
+                ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(0.0, d), c + vec2(-4.0, -d), c + vec2(4.0, -d)], col, Stroke::NONE));
+            }
+            if i != 3 && i != 5 {
+                let grip = Rect::from_min_size(pos2(cell.right() - 3.0, cell.top()), vec2(6.0, cell.height()));
+                let g = ui.interact(grip, ui.auto_id_with(("mg", i)), Sense::drag());
+                if g.hovered() || g.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                }
+                if g.dragged() {
+                    self.msg_view.widths[i] = (self.msg_view.widths[i] + g.drag_delta().x).clamp(22.0, 400.0);
+                }
+                ui.painter().line_segment([pos2(cell.right(), cell.top() + 3.0), pos2(cell.right(), cell.bottom() - 3.0)], Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color));
+            }
+        }
+
+        let order = self.msg_view.order(&self.messages.items);
+        let strip = if self.msg_view.sel.is_some() { 46.0 } else { 0.0 };
+        // The panel body already sits in a scroll area of unbounded height: keep this one to the
+        // visible part of the panel, or its stick-to-bottom fights the outer scroll (blank space
+        // above the last lines, text drawn over Clear).
+        let h = (ui.clip_rect().bottom() - ui.cursor().top() - 4.0 - strip).max(60.0);
+        let mut probe: Option<(usize, Point)> = None;
+        let mut clear: Option<usize> = None;
+        let mut clear_all = false;
+        let newest_last = self.msg_view.sort == (5, true) || self.msg_view.sort == (4, true);
+        egui::ScrollArea::vertical().id_salt("messages").max_height(h).auto_shrink([false, false]).stick_to_bottom(newest_last).show_rows(ui, ROW, order.len(), |ui, range| {
+            for &i in &order[range] {
+                let m = &self.messages.items[i];
+                let (r, resp) = ui.allocate_exact_size(vec2(total, ROW), Sense::click());
+                let sel = self.msg_view.sel == Some(m.no);
+                let bg = if sel { ui.visuals().selection.bg_fill } else if m.no % 2 == 0 { ui.visuals().faint_bg_color } else { Color32::TRANSPARENT };
+                ui.painter().rect_filled(r, 0.0, bg);
+                let p = ui.painter().with_clip_rect(r);
+                icon(&p, pos2(r.left() + 11.0, r.center().y), m.sev);
+                let txt = ui.visuals().text_color();
+                let cell = |col: usize, s: &str, extra: f32| {
+                    let c = Rect::from_min_size(r.min + vec2(xs[col], 0.0), vec2(widths[col] - 4.0, ROW));
+                    ui.painter().with_clip_rect(c).text(c.left_center() + vec2(extra, 0.0), Align2::LEFT_CENTER, s, FontId::proportional(12.0), txt);
+                };
+                if widths[0] >= 60.0 {
+                    cell(0, &m.class(), 22.0);
+                }
+                if widths[1] > 0.0 {
+                    cell(1, &m.doc, 6.0);
+                    cell(2, &m.source, 6.0);
+                }
+                cell(3, &m.text, 6.0);
+                if wide {
+                    cell(4, &clock(m.secs, off), 6.0);
+                    cell(5, &m.no.to_string(), 6.0);
+                }
+                let link = m.at.is_some();
+                let resp = if link { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+                let resp = resp.on_hover_ui(|ui| {
+                    ui.set_max_width(420.0);
+                    ui.label(format!("{}  {}  {}", m.class(), m.doc, m.source));
+                    ui.label(&m.text);
+                    if !m.detail.is_empty() {
+                        ui.label(egui::RichText::new(&m.detail).weak());
+                    }
+                    if link {
+                        ui.label(egui::RichText::new("Double-click to go to it").weak());
+                    }
+                });
+                if resp.clicked() || resp.secondary_clicked() {
+                    self.msg_view.sel = Some(m.no);
+                }
+                if resp.double_clicked() {
+                    probe = m.at;
+                }
+                resp.context_menu(|ui| {
+                    if ui.button("Clear All").clicked() {
+                        clear_all = true;
+                        ui.close();
+                    }
+                    ui.menu_button("Clear Class", |ui| {
+                        for (c, name) in CHIPS.iter().enumerate() {
+                            if ui.button(format!("{name} ({})", counts[c])).clicked() {
+                                clear = Some(c);
+                                ui.close();
+                            }
+                        }
+                    });
+                    ui.separator();
+                    if ui.button("Copy").clicked() {
+                        let d = if m.detail.is_empty() { String::new() } else { format!("\t{}", m.detail) };
+                        ui.ctx().copy_text(format!("{}\t{}\t{}\t{}\t{}\t{}{d}", m.class(), m.doc, m.source, m.text, clock(m.secs, off), m.no));
+                        ui.close();
+                    }
+                    if ui.add_enabled(m.at.is_some(), egui::Button::new("Cross Probe")).clicked() {
+                        probe = m.at;
+                        ui.close();
+                    }
+                });
+            }
+        });
+        // The chosen message in full, with its fix.
+        if let Some(m) = self.msg_view.sel.and_then(|n| self.messages.items.iter().find(|m| m.no == n)) {
+            egui::ScrollArea::vertical().id_salt("messages_detail").max_height(strip - 4.0).show(ui, |ui| {
+                ui.add(egui::Label::new(&m.text).wrap());
+                if !m.detail.is_empty() {
+                    ui.add(egui::Label::new(egui::RichText::new(&m.detail).weak()).wrap());
+                }
+            });
+        }
+        if clear_all {
+            self.messages.clear();
+            self.msg_view.sel = None;
+        }
+        if let Some(c) = clear {
+            self.messages.clear_chip(c);
+        }
+        if let Some((board, at)) = probe {
+            self.go_to(board, at);
+        }
+    }
+}
+
+/// The rule class a DRC violation kind belongs to: "clearance" is a Clearance Constraint.
+pub fn rule_class(kind: &str) -> String {
+    match kind {
+        "unrouted" => "Un-Routed Net Constraint".into(),
+        "short_circuit" | "short" => "Short-Circuit Constraint".into(),
+        k => format!("{} Constraint", super::keys::humanize(k)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msgs() -> Msgs {
+        let mut m = Msgs::default();
+        m.source = "Tools".into();
+        m.doc = "A.ccpcb".into();
+        m.push("could not open x: no such file".into());
+        m.push("opened y".into());
+        m.push("  warning: thin".into());
+        let d = m.note(Sev::Error, Kind::Drc, &rule_class("clearance"), "Track too close to pad".into());
+        d.at = Some((0, Point { x: 1, y: 2 }));
+        m.note(Sev::Warning, Kind::Erc, "Floating Pin", "U1.3 floats".into());
+        m
+    }
+
+    #[test]
+    fn plain_pushes_are_classified_and_numbered() {
+        let m = msgs();
+        let sev: Vec<Sev> = m.items.iter().map(|m| m.sev).collect();
+        assert_eq!(sev, [Sev::Error, Sev::Info, Sev::Warning, Sev::Error, Sev::Warning]);
+        assert_eq!(m.items.iter().map(|m| m.no).collect::<Vec<_>>(), [1, 2, 3, 4, 5]);
+        assert_eq!(m.items[0].source, "Tools");
+        assert_eq!(m.items[0].doc, "A.ccpcb");
+        assert_eq!(m.items[2].text, "warning: thin");
+        assert_eq!(m.items[3].class(), "[Clearance Constraint]");
+        assert_eq!(m.items[0].class(), "Error");
+        assert_eq!(m.last().unwrap(), "U1.3 floats");
+    }
+
+    #[test]
+    fn chips_text_filter_and_sort_pick_the_rows() {
+        let m = msgs();
+        let mut v = View::default();
+        assert_eq!(v.order(&m.items), [0, 1, 2, 3, 4]);
+        v.on[3] = false;
+        assert_eq!(v.order(&m.items), [0, 1, 2, 4]);
+        v.on[0] = false;
+        assert_eq!(v.order(&m.items), [1, 2, 4]);
+        v.on = [true; 6];
+        v.filter = "FLOAT".into();
+        assert_eq!(v.order(&m.items), [4]);
+        v.filter.clear();
+        v.sort = (5, false);
+        assert_eq!(v.order(&m.items), [4, 3, 2, 1, 0]);
+        v.sort = (0, true);
+        // The check rows sort by their bracketed rule, ahead of Error, Info, Warning.
+        assert_eq!(v.order(&m.items), [3, 4, 0, 1, 2]);
+    }
+
+    #[test]
+    fn clearing_a_class_keeps_the_rest() {
+        let mut m = msgs();
+        m.clear_chip(3);
+        assert_eq!(m.len(), 4);
+        m.clear_chip(0);
+        assert_eq!(m.items.iter().map(|m| m.no).collect::<Vec<_>>(), [2, 3, 5]);
+        m.clear();
+        assert_eq!(m.len(), 0);
+    }
+
+    #[test]
+    fn the_clock_reads_time_of_day() {
+        assert_eq!(clock(3 * 3600 + 5 * 60 + 9, 0), "03:05:09");
+        assert_eq!(clock(1800, 10 * 3600), "10:30:00");
+        assert_eq!(clock(1800, -3600), "23:30:00");
+    }
+}

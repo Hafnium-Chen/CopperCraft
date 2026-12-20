@@ -1,6 +1,7 @@
 //! Board checks in the editor: the live ratsnest, Design Rule Check with markers, and the
 //! fabrication outputs job.
 
+use super::msgs::{Kind, Sev, rule_class};
 use super::{DocKind, Shell};
 use crate::view;
 use cf_drc::Rat;
@@ -43,13 +44,14 @@ impl Shell {
         let mut marks = vec![];
         for x in v["violations"].as_array().into_iter().flatten() {
             let at = Point { x: x["at"]["x"].as_i64().unwrap_or(0), y: x["at"]["y"].as_i64().unwrap_or(0) };
-            self.msg_at.push((self.messages.len(), board, at));
-            let warn = if x["severity"] == "warning" { " (warning)" } else { "" };
-            self.messages.push(format!("  {}{warn}: {}", x["kind"].as_str().unwrap_or("?"), x["message"].as_str().unwrap_or("")));
+            let sev = if x["severity"] == "warning" { Sev::Warning } else { Sev::Error };
+            let m = self.messages.note(sev, Kind::Drc, &rule_class(x["kind"].as_str().unwrap_or("?")), x["message"].as_str().unwrap_or("").to_string());
+            m.at = Some((board, at));
+            m.source = "Design Rule Check".into();
             marks.push(at);
         }
         if marks.is_empty() {
-            self.messages.push("  no violations".into());
+            self.messages.note(Sev::Info, Kind::Drc, "", "No design rule violations".into()).source = "Design Rule Check".into();
         }
         self.drc = Some((board, marks));
     }
@@ -76,21 +78,26 @@ impl Shell {
         let checks: Vec<&serde_json::Value> = v["checks"].as_array().into_iter().flatten().collect();
         let failing: Vec<&&serde_json::Value> = checks.iter().filter(|c| c["ok"] != true).collect();
         let blocking = failing.iter().filter(|c| c["blocking"] == true).count();
-        self.messages.push(if v["ready"] == true { "  ready to order: every blocking check passes".into() } else { format!("  not ready to order: {blocking} blocking check(s) fail") });
+        let ready = v["ready"] == true;
+        let text = if ready { "Ready to order: every blocking check passes".to_string() } else { format!("Not ready to order: {blocking} blocking check(s) fail") };
+        self.messages.note(if ready { Sev::Info } else { Sev::Error }, Kind::Drc, "", text).source = "Check Design for Fabrication".into();
         for c in failing {
             let warn = if c["blocking"] == true { "" } else { " (warning)" };
             let fix = self.for_people(c["fix"].as_str().unwrap_or(""));
-            self.messages.push(format!("  {}{warn}: {} problem(s); fix: {fix}", c["name"].as_str().unwrap_or("?"), c["count"]));
+            let name = c["name"].as_str().unwrap_or("?").to_string();
+            let sev = if warn.is_empty() { Sev::Error } else { Sev::Warning };
+            let m = self.messages.note(sev, Kind::Drc, &name, format!("{name}: {} problem(s)", c["count"]));
+            m.detail = format!("Fix: {fix}");
+            m.source = "Check Design for Fabrication".into();
             let details: Vec<&serde_json::Value> = c["details"].as_array().into_iter().flatten().collect();
             for d in details.iter().take(10) {
-                if let Some(x) = d["at"]["x"].as_i64() {
-                    self.msg_at.push((self.messages.len(), board, Point { x, y: d["at"]["y"].as_i64().unwrap_or(0) }));
-                }
-                let fix = d["fix"].as_str().map(|f| format!("; fix: {}", self.for_people(f))).unwrap_or_default();
-                self.messages.push(format!("    {}{fix}", d["message"].as_str().unwrap_or("")));
+                let at = d["at"]["x"].as_i64().map(|x| (board, Point { x, y: d["at"]["y"].as_i64().unwrap_or(0) }));
+                let fix = d["fix"].as_str().map(|f| format!("Fix: {}", self.for_people(f))).unwrap_or_default();
+                let m = self.messages.note(sev, Kind::Drc, &name, d["message"].as_str().unwrap_or("").to_string());
+                (m.at, m.detail, m.source) = (at, fix, "Check Design for Fabrication".into());
             }
             if details.len() > 10 {
-                self.messages.push(format!("    and {} more", details.len() - 10));
+                self.messages.note(Sev::Info, Kind::Drc, &name, format!("and {} more", details.len() - 10)).source = "Check Design for Fabrication".into();
             }
         }
     }
@@ -102,10 +109,14 @@ impl Shell {
         list.sort_by_key(|x| x["severity"] != "error");
         for x in &list {
             let fix = x["fix"].as_str().map(|f| format!("; fix: {}", self.for_people(f))).unwrap_or_default();
-            self.messages.push(format!("  {} {}: {}{fix}", x["severity"].as_str().unwrap_or("?"), x["kind"].as_str().unwrap_or("?"), x["message"].as_str().unwrap_or("")));
+            let sev = if x["severity"] == "error" { Sev::Error } else { Sev::Warning };
+            let rule = super::keys::humanize(x["kind"].as_str().unwrap_or("?"));
+            let m = self.messages.note(sev, Kind::Erc, &rule, x["message"].as_str().unwrap_or("").to_string());
+            m.detail = fix.trim_start_matches("; ").to_string();
+            m.source = "Electrical Rules Check".into();
         }
         if list.is_empty() {
-            self.messages.push("  no violations".into());
+            self.messages.note(Sev::Info, Kind::Erc, "", "No electrical rule violations".into()).source = "Electrical Rules Check".into();
         }
     }
 
@@ -122,13 +133,13 @@ impl Shell {
         };
         let Some(v) = self.engine("outjob.run", json!({"board": board, "dir": dir})) else { return };
         for o in v["outputs"].as_array().into_iter().flatten() {
-            self.messages.push(format!("  {}: {}", o["output"].as_str().unwrap_or("?"), o["path"].as_str().unwrap_or("")));
+            self.messages.note(Sev::Info, Kind::Output, "", format!("{}: {}", o["output"].as_str().unwrap_or("?"), o["path"].as_str().unwrap_or(""))).source = "Fabrication Outputs".into();
             for f in o["files"].as_array().into_iter().flatten() {
-                self.messages.push(format!("    {}", f.as_str().unwrap_or("")));
+                self.messages.note(Sev::Info, Kind::Output, "", f.as_str().unwrap_or("").to_string()).source = "Fabrication Outputs".into();
             }
         }
         for w in v["warnings"].as_array().into_iter().flatten() {
-            self.messages.push(format!("  warning: {}", w.as_str().unwrap_or("")));
+            self.messages.note(Sev::Warning, Kind::Output, "", w.as_str().unwrap_or("").to_string()).source = "Fabrication Outputs".into();
         }
     }
 
