@@ -276,7 +276,7 @@ mod tests {
             let c = &s.project.boards[0].components[0];
             let i = super::designator_item(c).unwrap();
             let super::pcb::Kind::Text(t) = &c.footprint.items[i].kind else { panic!() };
-            super::text_box(&c.placement, t, &c.designator)
+            super::text_box(&c.placement.xf(), t, &c.designator)
         };
         let first = at(&s);
         // A track straight through the spot it picked.
