@@ -81,6 +81,39 @@ fn text_box(pl: &Placement, t: &Text, shown: &str) -> Rect {
     if r.is_empty() { Rect::new(pl.apply(t.at), pl.apply(t.at)) } else { r.inflate(t.stroke / 2) }
 }
 
+/// Does the segment `a`-`b` touch the rectangle `r`? (Liang-Barsky clip.)
+fn seg_hits(r: &Rect, a: cf_model::geom::Point, b: cf_model::geom::Point) -> bool {
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    for (p, q) in [(-dx, (a.x - r.min.x) as f64), (dx, (r.max.x - a.x) as f64), (-dy, (a.y - r.min.y) as f64), (dy, (r.max.y - a.y) as f64)] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 { t0 = t0.max(t) } else { t1 = t1.min(t) }
+            if t0 > t1 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Routing and vias on the board as (a, b, half width, on top, on bottom): copper a designator
+/// should not sit on, since silk over copper is clipped at the fab.
+fn copper(b: &Board) -> Vec<(cf_model::geom::Point, cf_model::geom::Point, Coord, bool, bool)> {
+    b.items
+        .iter()
+        .filter_map(|i| match &i.kind {
+            pcb::Kind::Track { layer, a, b, width } if matches!(layer, Layer::Copper(_)) => Some((*a, *b, width / 2, *layer == Layer::Copper(0), *layer != Layer::Copper(0))),
+            pcb::Kind::Via(v) => Some((v.at, v.at, v.diameter / 2, true, true)),
+            _ => None,
+        })
+        .collect()
+}
+
 fn overlaps(a: &Rect, b: &Rect) -> bool {
     a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y
 }
@@ -114,6 +147,7 @@ pub fn crowded(b: &Board) -> Vec<Value> {
 /// below, left, a step further out each round. Returns what moved and what found no spot.
 fn tidy(b: &mut Board, only: Option<&[String]>) -> (Vec<Value>, Vec<String>) {
     let ps = parts(b);
+    let cu = copper(b);
     let ring = super::check::outline_ring(b);
     let inside = |r: &Rect| ring.len() < 3 || [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)].iter().all(|p| ring_contains(&ring, *p));
     // Boxes of designators already settled, per side; the ones left alone count too.
@@ -149,6 +183,7 @@ fn tidy(b: &mut Board, only: Option<&[String]>) -> (Vec<Value>, Vec<String>) {
                     (pi == ci || p.top != top || !overlaps(r, &p.courtyard)) && p.pads.iter().all(|(pr, t_, b_)| !(if top { *t_ } else { *b_ }) || !overlaps(r, &pr.inflate(PAD_GAP)))
                 })
                 && placed.iter().all(|(o, side)| *side != top || !overlaps(r, &o.inflate(GAP)))
+                && cu.iter().all(|(a, b, hw, t_, b_)| !(if top { *t_ } else { *b_ }) || !seg_hits(&r.inflate(hw + 50_000), *a, *b))
         };
         let mut found = None;
         'search: for step in 0..4 {
@@ -225,5 +260,34 @@ mod tests {
         assert_eq!(r["still_crowded"], json!([]), "{r}");
         assert_eq!(r["no_room"], json!([]), "{r}");
         assert!(s.run("pcb.designators.tidy", json!({"designators": ["R9"]})).unwrap_err().to_string().contains("R9"));
+    }
+
+    #[test]
+    fn tidy_keeps_designators_off_routing() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["600mil", "2100mil"], "designator": "R1"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        s.run("pcb.component.place", json!({"board": 0, "designator": "R1", "at": ["10mm", "10mm"]})).unwrap();
+        s.run("pcb.designators.tidy", json!({})).unwrap();
+        let at = |s: &Session| {
+            let c = &s.project.boards[0].components[0];
+            let i = super::designator_item(c).unwrap();
+            let super::pcb::Kind::Text(t) = &c.footprint.items[i].kind else { panic!() };
+            super::text_box(&c.placement, t, &c.designator)
+        };
+        let first = at(&s);
+        // A track straight through the spot it picked.
+        let y = first.centre().y;
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[to_mm_str(first.min.x - 2_000_000), to_mm_str(y)], [to_mm_str(first.max.x + 2_000_000), to_mm_str(y)]], "width": "0.25mm"})).unwrap();
+        s.run("pcb.designators.tidy", json!({})).unwrap();
+        let after = at(&s);
+        assert!(after.min.y > y + 100_000 || after.max.y < y - 100_000, "{first:?} {after:?}");
+    }
+
+    fn to_mm_str(v: i64) -> String {
+        format!("{}mm", v as f64 / 1e6)
     }
 }
