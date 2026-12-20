@@ -124,7 +124,7 @@ fn sheet_geo(item: &sch::Item) -> Geo {
         sch::Kind::Component(c) => Geo::Boxed(component_box(c)),
         sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => Geo::Path(points.clone(), 0),
         sch::Kind::HarnessConnector(c) => Geo::Boxed(Rect::new(c.at, c.at + pt(c.size.x, -c.size.y))),
-        sch::Kind::NetLabel(l) => Geo::Boxed(Rect::new(l.at, l.at + pt(l.height() * 3 / 5 * l.text.len().max(1) as Coord, l.height()))),
+        sch::Kind::NetLabel(l) => Geo::Boxed(l.rect()),
         sch::Kind::PowerPort(p) => Geo::Boxed(Rect::new(p.at, Point::polar(p.at, 5_080_000, p.angle)).inflate(2_540_000)),
         sch::Kind::Junction { at: q } | sch::Kind::NoErc { at: q } => at(*q, 1_270_000),
         sch::Kind::BusEntry { a, b } => Geo::Path(vec![*a, *b], 0),

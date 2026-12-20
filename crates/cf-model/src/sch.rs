@@ -387,6 +387,27 @@ impl Label {
     pub fn height(&self) -> i64 {
         if self.size > 0 { self.size } else { NET_LABEL_H }
     }
+
+    /// How the text is drawn so it always reads left to right or bottom to top, as in Altium:
+    /// the angle it is drawn at (0 or 90) and its anchor as fractions of its width and height.
+    /// A label turned 180 (or 270) keeps its anchor point and runs to the left (or down)
+    /// from it, so a label on a left-facing pin stays clear of the part.
+    pub fn readable(&self) -> (f64, (f64, f64)) {
+        let a = self.angle.rem_euclid(360.0);
+        if (a - 180.0).abs() < 1.0 {
+            (0.0, (1.0, 0.0))
+        } else if (a - 270.0).abs() < 1.0 {
+            (90.0, (1.0, 0.0))
+        } else {
+            (a, (0.0, 0.0))
+        }
+    }
+
+    /// The box the label's text covers.
+    pub fn rect(&self) -> cf_geom::Rect {
+        let (angle, anchor) = self.readable();
+        text_rect(&self.text, self.at, anchor, self.height(), angle)
+    }
 }
 
 fn is_zero(v: &i64) -> bool {
@@ -788,7 +809,7 @@ impl LabelRoom {
                     boxes.extend(std::iter::once(d).chain(v).chain(shown).filter(|l| !l.text.is_empty()).map(|l| (addr(o), label_rect(&l))));
                 }
                 Kind::Wire { points } => segs.extend(points.windows(2).map(|w| (w[0], w[1]))),
-                Kind::NetLabel(l) => boxes.push((0, text_rect(&l.text, l.at, (0.0, 0.0), l.height(), l.angle))),
+                Kind::NetLabel(l) => boxes.push((0, l.rect())),
                 Kind::PowerPort(pp) => {
                     let mut b = cf_geom::Rect::new(pp.at, pp.at);
                     let (at, below) = power_label(pp);
@@ -1009,7 +1030,7 @@ pub fn sheet_texts(sheet: &Sheet) -> Vec<SheetText> {
                     out.push(SheetText { what: format!("{} parameter {}", part_designator(c), l.text), rect: label_rect(&l), item: i.id, label: 0 });
                 }
             }
-            Kind::NetLabel(l) => out.push(SheetText { what: format!("net label {}", l.text), rect: text_rect(&l.text, l.at, (0.0, 0.0), l.height(), l.angle), item: i.id, label: 0 }),
+            Kind::NetLabel(l) => out.push(SheetText { what: format!("net label {}", l.text), rect: l.rect(), item: i.id, label: 0 }),
             Kind::PowerPort(p) if p.show_net => {
                 let (at, below) = power_label(p);
                 out.push(SheetText { what: format!("power port {}", p.net), rect: text_rect(&p.net, at, (0.5, if below { 1.0 } else { 0.0 }), LABEL_H, 0.0), item: i.id, label: 3 });
