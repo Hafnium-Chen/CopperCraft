@@ -375,7 +375,10 @@ pub fn pour(board: &Board, id: Id, s: &Settings) -> Result<Vec<Polygon>, Error> 
     let mut fill = geo::op(&allowed, &geo::union(&gaps), OverlayRule::Difference);
     fill = geo::open(&fill, s.min_width as f64 / 2.0, tolf);
 
-    let mut spokes: Vec<Contour> = vec![];
+    // Every spoke's bar first. The allowed area and the fill are then cut to the bars' boxes in
+    // one pass each, so a spoke is clipped and tested against the few pieces near it instead of
+    // the whole board's polygons: per spoke, that cost made pours and DRC seconds long.
+    let mut bars: Vec<Contour> = vec![];
     for (c, k) in &reliefs {
         let Connect::Relief { spokes: n, angle, conductor_width, air_gap } = *k else { continue };
         for i in 0..n.max(1) {
@@ -384,9 +387,20 @@ pub fn pour(board: &Board, id: Id, s: &Settings) -> Result<Vec<Polygon>, Error> 
             let len = c.geo.reach(c.at, d) + air_gap as f64 + conductor_width as f64;
             let from = (c.at.x as f64, c.at.y as f64);
             let to = (from.0 + d.0 * len, from.1 + d.1 * len);
-            let Some(bar) = geo::bar(from, to, conductor_width as f64 / 2.0 - 2.0) else { continue };
-            let piece = geo::op(&geo::union(&[bar]), &allowed, OverlayRule::Intersect);
-            if piece.iter().any(|sh| geo::overlaps(sh, &fill)) {
+            bars.extend(geo::bar(from, to, conductor_width as f64 / 2.0 - 2.0));
+        }
+    }
+    let mut spokes: Vec<Contour> = vec![];
+    if !bars.is_empty() {
+        let boxes: Vec<geo::Bounds> = bars.iter().map(|b| geo::bounds(b).grow(1000)).collect();
+        let window = geo::union(&boxes.iter().map(geo::Bounds::contour).collect::<Vec<_>>());
+        let indexed = |s: Shapes| s.into_iter().map(|sh| (geo::bounds(sh.iter().flatten()), sh)).collect::<Vec<_>>();
+        let (near_allowed, near_fill) = (indexed(geo::op(&allowed, &window, OverlayRule::Intersect)), indexed(geo::op(&fill, &window, OverlayRule::Intersect)));
+        let near = |set: &[(geo::Bounds, geo::Shape)], b: &geo::Bounds| set.iter().filter(|(r, _)| r.meets(b)).map(|(_, sh)| sh.clone()).collect::<Shapes>();
+        for (bar, b) in bars.into_iter().zip(&boxes) {
+            let piece = geo::op(&geo::union(&[bar]), &near(&near_allowed[..], b), OverlayRule::Intersect);
+            let fill_here = near(&near_fill[..], b);
+            if piece.iter().any(|sh| geo::overlaps(sh, &fill_here)) {
                 spokes.extend(piece.into_iter().flatten());
             }
         }

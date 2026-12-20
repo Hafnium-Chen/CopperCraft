@@ -203,3 +203,32 @@ pub fn open(f: &Shapes, r: f64, tol: f64) -> Shapes {
 pub fn area(s: &Shape) -> f64 {
     s.iter().map(|c| signed_area(c)).sum()
 }
+
+/// An axis-aligned box on the integer grid.
+#[derive(Clone, Copy, Debug)]
+pub struct Bounds {
+    pub lo: Ip,
+    pub hi: Ip,
+}
+
+/// The box around some points.
+pub fn bounds<'a>(pts: impl IntoIterator<Item = &'a Ip>) -> Bounds {
+    let mut b = Bounds { lo: IntPoint::new(i64::MAX, i64::MAX), hi: IntPoint::new(i64::MIN, i64::MIN) };
+    for p in pts {
+        (b.lo.x, b.lo.y, b.hi.x, b.hi.y) = (b.lo.x.min(p.x), b.lo.y.min(p.y), b.hi.x.max(p.x), b.hi.y.max(p.y));
+    }
+    b
+}
+
+impl Bounds {
+    pub fn grow(self, d: i64) -> Self {
+        Bounds { lo: IntPoint::new(self.lo.x - d, self.lo.y - d), hi: IntPoint::new(self.hi.x + d, self.hi.y + d) }
+    }
+    pub fn meets(&self, o: &Bounds) -> bool {
+        self.lo.x <= o.hi.x && o.lo.x <= self.hi.x && self.lo.y <= o.hi.y && o.lo.y <= self.hi.y
+    }
+    /// The box as a counter-clockwise contour.
+    pub fn contour(&self) -> Contour {
+        vec![self.lo, IntPoint::new(self.hi.x, self.lo.y), self.hi, IntPoint::new(self.lo.x, self.hi.y)]
+    }
+}
