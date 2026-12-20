@@ -191,6 +191,7 @@ mod tests {
             ("usb_led_board", include_str!("../../../../examples/usb_led_board.json")),
             ("led-board", include_str!("../../../../examples/led-board/design.json")),
             ("usb-4layer", include_str!("../../../../examples/usb-4layer/design.json")),
+            ("rp2040-min", include_str!("../../../../examples/rp2040-min/design.json")),
         ] {
             let script: serde_json::Value = serde_json::from_str(text).unwrap();
             let steps: Vec<serde_json::Value> = script.as_array().unwrap().iter()
