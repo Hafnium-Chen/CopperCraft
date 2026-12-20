@@ -80,14 +80,67 @@ pub fn draw(ui: &mut egui::Ui, kind: &str) {
     }
 }
 
-/// The soon fields of a list-style panel in one header, closed by default, so they never crowd the panel.
-pub fn draw_collapsed(ui: &mut egui::Ui, kind: &str) {
+/// Section titles that Altium shows as the panel's toolbar row.
+fn is_toolbar(title: &str) -> bool {
+    matches!(title, "Toolbar" | "Search" | "View" | "Find Items Matching" | "Stackup")
+}
+
+/// One unbuilt toolbar control: a disabled button with a small Soon badge, as Altium lays it out.
+fn soon_button(ui: &mut egui::Ui, label: &str) {
+    let t = solidcraft_theme::Tokens::get();
+    let font = egui::FontId::proportional(t.font_label);
+    let galley = ui.painter().layout_no_wrap(label.into(), font, t.form_dim);
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(galley.size().x + 58.0, 22.0), egui::Sense::hover());
+    ui.painter().rect_stroke(r, t.radius_sm, egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color), egui::StrokeKind::Inside);
+    ui.painter().galley(egui::pos2(r.left() + 6.0, r.center().y - galley.size().y / 2.0), galley, t.form_dim);
+    soon::pill(ui, r.right() - 4.0, r.center().y);
+    resp.on_hover_text(format!("{label}: coming soon"));
+}
+
+/// The soon controls of a list-style panel where Altium has them: its toolbar row (first section)
+/// as disabled buttons with Soon badges, and every other section in the panel menu (three bars) at the row end.
+/// `skip` names sections drawn elsewhere (the Projects tree's go in the right-click menu).
+pub fn draw_toolbar(ui: &mut egui::Ui, kind: &str, skip: &[&str]) {
     let Some(k) = kinds().iter().find(|k| k.name == kind) else { return };
-    let n = k.sections.iter().flat_map(|s| &s.1).filter(|f| !f.1).count();
-    if n == 0 {
+    let soon_of = |s: &&(String, Vec<(String, bool)>)| !skip.contains(&s.0.as_str()) && s.1.iter().any(|f| !f.1);
+    let secs: Vec<&(String, Vec<(String, bool)>)> = k.sections.iter().filter(soon_of).collect();
+    if secs.is_empty() {
         return;
     }
-    egui::CollapsingHeader::new(egui::RichText::new(format!("Coming soon ({n})")).color(solidcraft_theme::Tokens::get().form_dim)).id_salt(("soon", kind)).default_open(false).show(ui, |ui| draw(ui, kind));
+    let (bar, rest) = if is_toolbar(&secs[0].0) { (Some(secs[0]), &secs[1..]) } else { (None, &secs[..]) };
+    let t = solidcraft_theme::Tokens::get();
+    ui.horizontal_wrapped(|ui| {
+        if let Some(b) = bar {
+            for (label, _) in b.1.iter().filter(|f| !f.1) {
+                soon_button(ui, label);
+            }
+        }
+        if !rest.is_empty() {
+            // Altium's panel menu: three bars at the right of the toolbar.
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+            let ink = if resp.hovered() { t.form_ink } else { t.form_dim };
+            for dy in [-4.0, 0.0, 4.0] {
+                ui.painter().line_segment([egui::pos2(r.center().x - 6.0, r.center().y + dy), egui::pos2(r.center().x + 6.0, r.center().y + dy)], egui::Stroke::new(1.5, ink));
+            }
+            egui::Popup::menu(&resp.on_hover_text("Panel menu")).show(|ui| {
+                let w = rest.iter().flat_map(|s| &s.1).filter(|f| !f.1).map(|f| soon::row_width(ui, &f.0, None, false)).fold(160.0, f32::max);
+                for (title, fields) in rest {
+                    if !title.is_empty() {
+                        ui.label(egui::RichText::new(title).strong().color(t.form_dim));
+                    }
+                    for (label, _) in fields.iter().filter(|f| !f.1) {
+                        soon::menu_row(ui, w, None, label, None, None, false);
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// The unbuilt entries of one section of a panel, for a context menu: `(label)` each.
+pub fn soon_entries(kind: &str, section: &str) -> Vec<&'static str> {
+    let Some(k) = kinds().iter().find(|k| k.name == kind) else { return vec![] };
+    k.sections.iter().filter(|s| s.0 == section).flat_map(|s| &s.1).filter(|f| !f.1).map(|f| f.0.as_str()).collect()
 }
 
 impl Shell {
@@ -141,7 +194,7 @@ impl Shell {
         match kind {
             Some(k) if k.starts_with("panel.") => {
                 if top {
-                    draw_collapsed(ui, k);
+                    draw_toolbar(ui, k, &["Project Tree"]);
                 }
             }
             // The board's own fields draw their Soon rows in place (board_props).

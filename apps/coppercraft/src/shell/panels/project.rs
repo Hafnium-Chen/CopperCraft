@@ -205,6 +205,14 @@ impl Shell {
         head.header_response.context_menu(|ui| {
             ui.menu_button("Add New to Project", |ui| {
                 if ui.button("Schematic").clicked() {
+            let soon = crate::shell::panel_fields::soon_entries("panel.projects", "Project Tree");
+            let w = soon.iter().map(|l| crate::shell::soon::row_width(ui, l, None, false)).fold(180.0, f32::max);
+            for l in &soon {
+                crate::shell::soon::menu_row(ui, w, None, l, None, None, false);
+            }
+            if !soon.is_empty() {
+                ui.separator();
+            }
                     todo = Some(Do::Add(DocKind::Schematic));
                     ui.close();
                 }
