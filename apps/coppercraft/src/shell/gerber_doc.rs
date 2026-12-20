@@ -32,13 +32,9 @@ struct Preview {
 
 struct State {
     open: Vec<Preview>,
-    /// Files a Preview button asked for, opened on the next frame.
-    pending: Vec<PathBuf>,
-    /// Fab output folders and zips from the last Output Job run.
-    offered: Vec<PathBuf>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { open: vec![], pending: vec![], offered: vec![] });
+static STATE: Mutex<State> = Mutex::new(State { open: vec![] });
 
 fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()))
@@ -61,34 +57,6 @@ pub(super) fn docs() -> Vec<(String, DocKind, usize)> {
 /// Window > Close All Documents.
 pub(super) fn close_all() {
     state(|s| s.open.clear());
-}
-
-/// Remember what an Output Job run wrote that the preview can show: zips, and folders holding
-/// Gerbers.
-pub(super) fn offer(run: &serde_json::Value) {
-    let mut found: Vec<PathBuf> = vec![];
-    for o in run.get("outputs").and_then(serde_json::Value::as_array).into_iter().flatten() {
-        let Some(dir) = o.get("path").and_then(serde_json::Value::as_str).map(PathBuf::from) else { continue };
-        let files: Vec<&str> = o.get("files").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
-        let p = files.iter().any(|f| read::is_fab_file(f)).then_some(dir);
-        if let Some(p) = p.filter(|p| !found.contains(p)) {
-            found.push(p);
-        }
-    }
-    state(|s| s.offered = found);
-}
-
-/// Preview buttons for what the last Output Job run wrote, under its results.
-pub(super) fn preview_buttons(ui: &mut Ui) {
-    let offered = state(|s| s.offered.clone());
-    for p in offered {
-        ui.horizontal(|ui| {
-            if ui.button("Preview").on_hover_text("Open the files as the fab will read them, layer by layer").clicked() {
-                state(|s| s.pending.push(p.clone()));
-            }
-            ui.weak(p.display().to_string());
-        });
-    }
 }
 
 impl Shell {
@@ -127,17 +95,8 @@ impl Shell {
         }
     }
 
-    /// Open what a Preview button asked for.
-    pub(super) fn gv_poll(&mut self) {
-        for p in state(|s| std::mem::take(&mut s.pending)) {
-            self.gv_open(p);
-        }
-    }
-
-    /// The canvas of a preview tab (first opening what a Preview button asked for). False when the
-    /// active tab is not one.
+    /// The canvas of a preview tab. False when the active tab is not one.
     pub(super) fn gv_canvas(&mut self, ui: &mut Ui) -> bool {
-        self.gv_poll();
         if !self.gv_is(self.active) {
             return false;
         }
@@ -309,17 +268,5 @@ mod tests {
         for f in ["Board.ccprj", "Board.ccpcb", "design.json", "Board.PcbDoc"] {
             assert!(!is_fab(Path::new(f)), "{f}");
         }
-    }
-
-    #[test]
-    fn an_output_job_run_offers_its_gerber_zip_and_folders_but_not_a_bom() {
-        let run = serde_json::json!({"outputs": [
-            {"container": "Fabrication", "output": "Gerber", "path": "/p/Project Outputs/Fab.zip", "files": ["b-F_Cu.gbr"]},
-            {"container": "Fabrication", "output": "Drill", "path": "/p/Project Outputs/Fab.zip", "files": ["b-PTH.drl"]},
-            {"container": "Gerbers", "output": "Gerber", "path": "/p/out", "files": ["b-F_Cu.gbr", "b-B_Cu.gbr"]},
-            {"container": "Assembly", "output": "BOM", "path": "/p/asm", "files": ["b-BOM.csv"]},
-        ]});
-        offer(&run);
-        assert_eq!(state(|s| s.offered.clone()), [PathBuf::from("/p/Project Outputs/Fab.zip"), PathBuf::from("/p/out")]);
     }
 }
