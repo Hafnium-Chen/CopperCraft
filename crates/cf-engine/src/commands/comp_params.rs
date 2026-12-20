@@ -305,7 +305,7 @@ mod tests {
     #[test]
     fn refusals_say_what_to_do() {
         let mut s = session();
-        let e = s.run("sch.component.set_param", json!({"designator": "R1", "name": "MPN", "visible": true})).unwrap_err().to_string();
+        let e = s.run("sch.component.set_param", json!({"designator": "R1", "name": "Approved", "visible": true})).unwrap_err().to_string();
         assert!(e.contains("give `value`"), "{e}");
         let e = s.run("sch.component.set_param", json!({"designator": "R9", "name": "MPN", "value": "x"})).unwrap_err().to_string();
         assert!(e.contains("no part R9"), "{e}");
