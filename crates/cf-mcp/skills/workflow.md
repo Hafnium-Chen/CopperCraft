@@ -87,7 +87,10 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    `project.variant.fit {"variant": "Lite", "designators": ["D1", "R5"], "fitted": false}`. `project.variant.set_active
    {"variant": "Lite"}` (null for the base design) picks the one the BOM, pick and place and output jobs build when
    none is named; the BOM then lists the variant's `not_fitted` parts apart. `project.variant.list`, `.rename` and
-   `.remove` manage them; `project.variant.exclude {"designators": ["J1"]}` fits parts in every variant. `reports.export_csv {"report": "bill_of_materials", "path": "bom.csv"}` writes a table to
+   `.remove` manage them; `project.variant.exclude {"designators": ["J1"]}` fits parts in every variant. A variant can also change a part instead of leaving it off:
+   `project.variant.set_param {"variant": "Lite", "designator": "R1", "name": "Value", "value": "4k7"}` (an empty value
+   removes the change), or `project.variant.alternate {"designator": "U2", "part": "<library id>"}` fits another library
+   part with the same footprint (its value and MPN go to that variant's BOM). `reports.export_csv {"report": "bill_of_materials", "path": "bom.csv"}` writes a table to
    CSV (also `pick_place` and `component_cross_reference`). `reports.component_cross_reference {}` lists every part
    with its sheet, footprint, whether it is on the board and whether it is fitted; `reports.report_project_hierarchy {}`
    returns the sheet tree; `reports.measure_distance {"a": [0, 0], "b": ["10mm", "5mm"]}` gives mm and mil.

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&LIST, &ADD, &RENAME, &REMOVE, &FIT, &EXCLUDE, &SET_ACTIVE, &CROSS_REFERENCE, &HIERARCHY, &MEASURE, &EXPORT_CSV]
+    vec![&LIST, &ADD, &RENAME, &REMOVE, &FIT, &EXCLUDE, &SET_ACTIVE, &SET_PARAM, &ALTERNATE, &CROSS_REFERENCE, &HIERARCHY, &MEASURE, &EXPORT_CSV]
 }
 
 /// A variant by name (any case) or index.
@@ -193,6 +193,85 @@ cmd!(SET_ACTIVE, "project.variant.set_active", "Active Variant", "Choose the var
         Ok(json!({"active": i.map(|i| s.project.variants[i].name.clone())}))
     });
 
+/// The variant `v` names, or the active one when it names none.
+fn variant_or_active(p: &Project, v: Option<&Value>) -> Result<usize> {
+    match v {
+        Some(x) => find(p, x),
+        None => p.variants.iter().position(|v| v.active).ok_or_else(|| Error::Refused("no variant is active: name one with `variant`, or choose one with project.variant.set_active".into())),
+    }
+}
+
+/// Refuse a designator the design does not have.
+fn known(p: &Project, d: &str) -> Result<()> {
+    if designators(p).iter().any(|x| x == d) {
+        return Ok(());
+    }
+    Err(Error::Refused(format!("no component {d} in the design (designators are case sensitive; annotate first if parts are still R?)")))
+}
+
+/// Set (or with an empty value remove) one parameter override; a part with overrides is fitted.
+fn set_override(var: &mut Variant, d: &str, name: &str, value: &str) {
+    var.overrides.retain(|(x, q)| !(x == d && q.name.eq_ignore_ascii_case(name)));
+    if !value.is_empty() {
+        var.overrides.push((d.to_string(), cf_model::Param { name: name.to_string(), value: value.to_string() }));
+        var.not_fitted.retain(|x| x != d);
+    }
+    var.overrides.sort_by_key(|(x, _)| designator_key(x));
+}
+
+cmd!(SET_PARAM, "project.variant.set_param", "Variant Parameter", "Give part `designator` a different parameter value in `variant` (default the active one), as Altium's Variant Management does: `name` such as Comment, Value or MPN, and `value`. An empty `value` removes the override, so the part's own value comes back. The part is fitted in that variant; the BOM of the variant shows the new value.", edits: true,
+    example: json!({"variant": "Lite", "designator": "R1", "name": "Value", "value": "4k7"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { variant: Option<Value>, designator: String, name: String, #[serde(default)] value: String }
+        let a: A = params("project.variant.set_param", v)?;
+        let i = variant_or_active(&s.project, a.variant.as_ref())?;
+        known(&s.project, &a.designator)?;
+        let name = a.name.trim();
+        if name.is_empty() || name.eq_ignore_ascii_case("designator") {
+            return Err(Error::Refused("`name` is the parameter to change, such as Comment, Value or MPN (a variant cannot change a designator)".into()));
+        }
+        let var = &mut s.project.variants[i];
+        set_override(var, &a.designator, name, a.value.trim());
+        Ok(variant_json(var))
+    });
+
+cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part `part` in place of `designator` in `variant` (default the active one): the variant's BOM takes that part's library reference, value, MPN and description. The footprint stays the same, so pick a part with the same footprint (a different value, tolerance or maker). `part: \"\"` goes back to the part itself.", edits: true,
+    example: json!({"variant": "Lite", "designator": "R1", "part": "RES-0603"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { variant: Option<Value>, designator: String, part: String }
+        let a: A = params("project.variant.alternate", v)?;
+        let i = variant_or_active(&s.project, a.variant.as_ref())?;
+        known(&s.project, &a.designator)?;
+        const NAMES: [&str; 5] = ["LibReference", "Value", "MPN", "Manufacturer", "Description"];
+        let part = a.part.trim();
+        if part.is_empty() {
+            let var = &mut s.project.variants[i];
+            for n in NAMES {
+                set_override(var, &a.designator, n, "");
+            }
+            return Ok(variant_json(var));
+        }
+        let lib = s.library.get(part).cloned().ok_or_else(|| Error::Refused(format!("no part `{part}` in the library (try library.search)")))?;
+        let own = s.project.sch_components().map(|(_, c)| c).find(|c| c.designator == a.designator).map(|c| c.footprints.first().cloned().unwrap_or_default());
+        let mut warning = None;
+        if let Some(fp) = own.filter(|fp| !fp.is_empty() && *fp != lib.footprint.name) {
+            warning = Some(format!("{part} has footprint {} but {} has {fp}: the board keeps {fp}, so check the alternate fits", lib.footprint.name, a.designator));
+        }
+        let value = cf_model::param(&lib.params, "Value").unwrap_or_default().to_string();
+        let maker = cf_model::param(&lib.params, "Manufacturer").unwrap_or_default().to_string();
+        let var = &mut s.project.variants[i];
+        for (n, val) in NAMES.iter().zip([lib.id.clone(), value, lib.mpn.clone(), maker, lib.description.clone()]) {
+            set_override(var, &a.designator, n, &val);
+        }
+        let mut r = variant_json(var);
+        if let Some(w) = warning {
+            r["warning"] = json!(w);
+        }
+        Ok(r)
+    });
+
 cmd!(CROSS_REFERENCE, "reports.component_cross_reference", "Component Cross Reference", "A table of every component in the schematic: designator, value, footprint, the sheet it is on, its library part, whether it is on a board yet and whether the active variant fits it, as `columns` and `rows` sorted by sheet then designator.", edits: false,
     example: json!({}),
     run: |s, _v| {
@@ -301,6 +380,28 @@ cmd!(EXPORT_CSV, "reports.export_csv", "Export Report to CSV", "Write a report t
 mod tests {
     use crate::Session;
     use serde_json::json;
+
+    #[test]
+    fn variant_parameters_and_alternates_reach_the_bom_values() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "10k"})).unwrap();
+        s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+        s.run("project.variant.fit", json!({"designators": "R1", "fitted": false})).unwrap();
+        let r = s.run("project.variant.set_param", json!({"designator": "R1", "name": "Value", "value": "4k7"})).unwrap();
+        assert_eq!(r["overrides"][0]["value"], "4k7", "{r}");
+        assert_eq!(r["not_fitted"].as_array().map(Vec::len), Some(0), "an override fits the part");
+        s.run("project.variant.set_param", json!({"designator": "R1", "name": "Value", "value": ""})).unwrap();
+        assert!(s.project.variants[0].overrides.is_empty(), "an empty value removes the override");
+        let r = s.run("project.variant.alternate", json!({"designator": "R1", "part": "RES-0603"})).unwrap();
+        assert!(r["overrides"].as_array().is_some_and(|o| o.iter().any(|x| x["name"] == "LibReference" && x["value"] == "RES-0603")), "{r}");
+        s.run("project.variant.alternate", json!({"designator": "R1", "part": ""})).unwrap();
+        assert!(s.project.variants[0].overrides.is_empty());
+        let e = s.run("project.variant.set_param", json!({"designator": "R9", "name": "Value", "value": "1"})).unwrap_err().to_string();
+        assert!(e.contains("no component R9"), "{e}");
+        let e = s.run("project.variant.alternate", json!({"designator": "R1", "part": "NOPE"})).unwrap_err().to_string();
+        assert!(e.contains("library.search"), "{e}");
+    }
 
     #[test]
     fn designators_sort_by_number() {

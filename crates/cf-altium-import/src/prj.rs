@@ -47,11 +47,27 @@ impl Prj {
                 if k.strip_prefix("Variation").is_some_and(|r| r.bytes().all(|c| c.is_ascii_digit()) && !r.is_empty()) {
                     let fields: Vec<(&str, &str)> = val.split('|').filter_map(|f| f.split_once('=')).collect();
                     let f = |name: &str| fields.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| *v);
-                    if f("Kind") == Some("1")
-                        && let Some(d) = f("Designator")
-                    {
-                        v.not_fitted.push(d.to_string());
+                    // Kind 1 is Not Fitted; Kind 2 fits an alternate part, named in AlternatePart.
+                    match (f("Kind"), f("Designator")) {
+                        (Some("1"), Some(d)) => v.not_fitted.push(d.to_string()),
+                        (Some("2"), Some(d)) => {
+                            if let Some(alt) = f("AlternatePart").map(str::trim).filter(|a| !a.is_empty()) {
+                                v.overrides.push((d.to_string(), Param { name: "LibReference".into(), value: alt.to_string() }));
+                            }
+                        }
+                        _ => {}
                     }
+                }
+            }
+            // Parameter variations: ParamVariationN holds ParameterName and VariantValue, and
+            // ParamDesignatorN (or a Designator field in the same line) names the part.
+            for (k, val) in kv {
+                let Some(n) = k.strip_prefix("ParamVariation").filter(|r| !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit())) else { continue };
+                let fields: Vec<(&str, &str)> = val.split('|').filter_map(|f| f.split_once('=')).collect();
+                let f = |name: &str| fields.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| *v);
+                let d = get(kv, &format!("ParamDesignator{n}")).or(f("Designator"));
+                if let (Some(d), Some(name), Some(value)) = (d, f("ParameterName"), f("VariantValue")) {
+                    v.overrides.push((d.to_string(), Param { name: name.into(), value: value.into() }));
                 }
             }
             p.variants.push(v);
@@ -75,5 +91,15 @@ mod tests {
         p.apply(&mut pr);
         assert_eq!(pr.variants[0].name, "Lite");
         assert_eq!(pr.variants[0].not_fitted, ["R5"]);
+    }
+
+    #[test]
+    fn alternate_parts_and_parameter_variations_become_overrides() {
+        let p = Prj::parse("[ProjectVariant1]\nDescription=Hi\nVariationCount=1\nVariation1=Designator=U2|UniqueId=\\X|Kind=2|AlternatePart=LM1117-3.3\nParamVariationCount=1\nParamVariation1=ParameterName=Comment|VariantValue=4k7\nParamDesignator1=R7\n");
+        let mut pr = Project::new("x");
+        p.apply(&mut pr);
+        let o: Vec<(&str, &str, &str)> = pr.variants[0].overrides.iter().map(|(d, q)| (d.as_str(), q.name.as_str(), q.value.as_str())).collect();
+        assert_eq!(o, [("U2", "LibReference", "LM1117-3.3"), ("R7", "Comment", "4k7")]);
+        assert!(pr.variants[0].not_fitted.is_empty());
     }
 }

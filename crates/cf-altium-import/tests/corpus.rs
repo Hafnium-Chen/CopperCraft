@@ -205,6 +205,30 @@ fn variant_bom_drops_exactly_the_not_fitted_parts() {
     }
 }
 
+/// The OutJob's named variant (Altium's VariantName) builds a BOM without exactly that variant's
+/// not-fitted parts: six in the corpus's assembly variant.
+#[test]
+fn outjob_variant_bom_leaves_out_its_dnp_parts() {
+    for prj in projects() {
+        let p = cf_altium_import::import(&prj).expect("import").project;
+        let Some(b) = p.boards.first() else { continue };
+        let dir = prj.parent().unwrap();
+        let jobs: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("OutJob"))).collect();
+        for f in jobs {
+            let text = String::from_utf8_lossy(&std::fs::read(&f).unwrap()).to_string();
+            let (job, _) = cf_outjob::import_altium(&text);
+            let Some(name) = job.variant.as_deref() else { continue };
+            let v = p.variants.iter().find(|v| v.name.eq_ignore_ascii_case(name)).expect("the OutJob's variant is one of the project's");
+            let s = cf_outjob::BomSettings { columns: vec!["Designator".into()], group: false, ..Default::default() };
+            let mut w = vec![];
+            let all = cf_outjob::bom_table(&p, b, None, &s, &mut w).1.len();
+            let fitted = cf_outjob::bom_table(&p, b, Some(&v.name), &s, &mut w).1.len();
+            println!("outjob variant: {all} parts, {fitted} fitted, {} not fitted", v.not_fitted.len());
+            assert_eq!((all - fitted, v.not_fitted.len()), (6, 6));
+        }
+    }
+}
+
 /// Designators, shown parameters and net labels of imported sheets keep clear of each other as
 /// they do in Altium: overlapping pairs of text boxes stay near zero.
 #[test]

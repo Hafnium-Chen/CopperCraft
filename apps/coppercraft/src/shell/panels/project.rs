@@ -18,6 +18,8 @@ enum Do {
     Save,
     OutJob(std::path::PathBuf),
     Command(&'static str),
+    /// Make a variant active (None: the base design, every part fitted).
+    Variant(Option<String>),
 }
 
 impl Shell {
@@ -113,6 +115,7 @@ impl Shell {
         let mut todo = None;
         let jobs = crate::shell::outjob_doc::list(crate::shell::outjob_doc::project_dir(self.session.path.as_deref()).as_deref());
         let title = format!("{}{}", names.project, if self.session.dirty { " *" } else { "" });
+        let variants: Vec<(String, bool, usize)> = p.variants.iter().map(|v| (v.name.clone(), v.active, v.not_fitted.len())).collect();
         let rename = &mut self.pn.renaming;
         let head = egui::CollapsingHeader::new(title).id_salt("pn_project").default_open(true).show(ui, |ui| {
             egui::CollapsingHeader::new("Source Documents").default_open(true).show(ui, |ui| {
@@ -173,6 +176,28 @@ impl Shell {
                     });
                 });
             }
+            // Variants, as Altium lists them under the project: the active one is bold, a click
+            // makes another active, and the right-click menu opens Variant Management.
+            let vh = egui::CollapsingHeader::new(format!("Variants ({})", variants.len())).id_salt("pn_variants").default_open(true).show(ui, |ui| {
+                let none_active = !variants.iter().any(|v| v.1);
+                let base = egui::RichText::new("[No Variations]");
+                if ui.selectable_label(none_active, if none_active { base.strong() } else { base }).on_hover_text("The base design: every part fitted").clicked() && !none_active {
+                    todo = Some(Do::Variant(None));
+                }
+                for (name, active, dnp) in &variants {
+                    let t = egui::RichText::new(name);
+                    let r = ui.selectable_label(*active, if *active { t.strong() } else { t }).on_hover_text(format!("{dnp} parts not fitted{}", if *active { " (active)" } else { ": click to make active" }));
+                    if r.clicked() && !*active {
+                        todo = Some(Do::Variant(Some(name.clone())));
+                    }
+                }
+            });
+            vh.header_response.context_menu(|ui| {
+                if ui.button("Variant Management...").clicked() {
+                    todo = Some(Do::Command("project.variants"));
+                    ui.close();
+                }
+            });
             egui::CollapsingHeader::new("Libraries").show(ui, |ui| {
                 ui.weak("Pinned part libraries (git)");
             });
@@ -221,6 +246,9 @@ impl Shell {
             Some(Do::Save) => self.dispatch("app.save_project"),
             Some(Do::OutJob(job)) => self.open_outjob(job),
             Some(Do::Command(id)) => self.dispatch(id),
+            Some(Do::Variant(v)) => {
+                self.engine("project.variant.set_active", json!({"variant": v}));
+            }
         }
     }
 

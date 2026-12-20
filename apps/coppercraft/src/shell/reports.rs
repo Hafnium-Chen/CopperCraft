@@ -19,6 +19,11 @@ pub(super) struct State {
     sel: usize,
     name: String,
     filter: String,
+    /// Variant Management: the part whose parameters are edited (variant, designator), the
+    /// override being typed per parameter, and the alternate part's library id.
+    cell: Option<(usize, String)>,
+    edits: std::collections::HashMap<String, String>,
+    alt: String,
     /// Measure Distance: the first point, and the second once it is clicked.
     measure: Option<(Option<Point>, Option<Point>)>,
 }
@@ -266,85 +271,159 @@ impl Shell {
         self.rep.xref &= open;
     }
 
+    /// Variant Management, as Altium's: parts as rows, variants as columns, each cell Fitted,
+    /// Not Fitted or Alternate; the part picked below edits its parameters in that variant.
     fn variants_window(&mut self, ctx: &egui::Context) {
         if !self.rep.variants {
             return;
         }
         let mut open = true;
         let mut run: Vec<(&str, Value)> = vec![];
+        let xref = self.session.run("reports.component_cross_reference", json!({})).unwrap_or_default();
         let project = &self.session.project;
         let r = &mut self.rep;
         r.sel = r.sel.min(project.variants.len().saturating_sub(1));
-        let xref = self.session.run("reports.component_cross_reference", json!({})).unwrap_or_default();
-        let project = &self.session.project;
-        egui::Window::new("Variants").open(&mut open).default_size([560.0, 420.0]).show(ctx, |ui| {
-            ui.weak("A variant is one build of the design with some parts left off (not fitted). The BOM and pick and place follow the active variant.");
+        egui::Window::new("Variant Management").open(&mut open).default_size([760.0, 520.0]).show(ctx, |ui| {
+            ui.weak("Each column is a variant: one build of the design. Set each part Fitted, Not Fitted (DNP) or Alternate (other parameters or another part). The BOM, pick and place and assembly drawing build the active variant unless an output job names another.");
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut r.name).hint_text("variant name").desired_width(160.0));
                 let name = r.name.trim().to_string();
-                if ui.add_enabled(!name.is_empty(), egui::Button::new("Add")).clicked() {
+                if ui.add_enabled(!name.is_empty(), egui::Button::new("Add Variant")).clicked() {
                     run.push(("project.variant.add", json!({"name": name})));
                     r.sel = project.variants.len();
                 }
-                let sel = project.variants.get(r.sel).map(|v| v.name.clone());
-                if let Some(sel) = sel {
-                    if ui.add_enabled(!name.is_empty(), egui::Button::new("Copy")).on_hover_text("Add a variant with the same not-fitted parts as the one shown").clicked() {
+                if let Some(sel) = project.variants.get(r.sel).map(|v| v.name.clone()) {
+                    if ui.add_enabled(!name.is_empty(), egui::Button::new("Copy")).on_hover_text(format!("Add a variant fitted like {sel}")).clicked() {
                         run.push(("project.variant.add", json!({"name": name, "from": sel})));
                         r.sel = project.variants.len();
                     }
-                    if ui.add_enabled(!name.is_empty(), egui::Button::new("Rename")).clicked() {
+                    if ui.add_enabled(!name.is_empty(), egui::Button::new("Rename")).on_hover_text(format!("Rename {sel}")).clicked() {
                         run.push(("project.variant.rename", json!({"variant": sel, "name": name})));
                     }
-                    if ui.button("Remove").clicked() {
+                    if ui.button("Remove").on_hover_text(format!("Remove {sel}")).clicked() {
                         run.push(("project.variant.remove", json!({"variant": sel})));
                     }
+                    if project.variants[r.sel].active {
+                        if ui.button("Use [No Variations]").clicked() {
+                            run.push(("project.variant.set_active", json!({"variant": null})));
+                        }
+                    } else if ui.button("Make Active").on_hover_text(format!("Show {sel} in the editors and build it in the BOM")).clicked() {
+                        run.push(("project.variant.set_active", json!({"variant": sel})));
+                    }
                 }
+                ui.add(egui::TextEdit::singleline(&mut r.filter).hint_text("filter parts").desired_width(100.0));
             });
             ui.separator();
             if project.variants.is_empty() {
-                ui.weak("No variants yet: type a name and press Add");
+                ui.weak("No variants yet: type a name and press Add Variant");
                 return;
             }
-            ui.horizontal_wrapped(|ui| {
-                for (i, v) in project.variants.iter().enumerate() {
-                    let label = if v.active { format!("{} (active)", v.name) } else { v.name.clone() };
-                    if ui.selectable_label(i == r.sel, label).clicked() {
-                        r.sel = i;
-                    }
-                }
-            });
-            let v = &project.variants[r.sel];
-            ui.horizontal(|ui| {
-                if v.active {
-                    if ui.button("Use [No Variations]").clicked() {
-                        run.push(("project.variant.set_active", json!({"variant": null})));
-                    }
-                } else if ui.button("Make Active").on_hover_text("Show this variant in the editors and build it in the BOM").clicked() {
-                    run.push(("project.variant.set_active", json!({"variant": v.name})));
-                }
-                ui.label(format!("{} of {} parts not fitted", v.not_fitted.len(), xref["rows"].as_array().map_or(0, Vec::len)));
-                ui.add(egui::TextEdit::singleline(&mut r.filter).hint_text("filter").desired_width(100.0));
-            });
-            ui.separator();
+            let rows: Vec<(String, String, String)> = xref["rows"].as_array().into_iter().flatten().map(|row| (text(&row[0]), text(&row[1]), text(&row[2]))).collect();
             let filter = r.filter.to_lowercase();
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                egui::Grid::new("variant_fit").striped(true).num_columns(4).spacing(vec2(14.0, 2.0)).show(ui, |ui| {
-                    for h in ["Fitted", "Designator", "Value", "Footprint"] {
+            let red = Color32::from_rgb(0xD0, 0x50, 0x40);
+            let alt = Color32::from_rgb(0xD8, 0xA0, 0x30);
+            egui::ScrollArea::both().id_salt("vm_grid").max_height(ui.available_height() * 0.6).auto_shrink([false, true]).show(ui, |ui| {
+                egui::Grid::new("variant_matrix").striped(true).num_columns(3 + project.variants.len()).spacing(vec2(12.0, 2.0)).show(ui, |ui| {
+                    for h in ["Designator", "Value", "Footprint"] {
                         ui.strong(h);
                     }
+                    for (i, v) in project.variants.iter().enumerate() {
+                        let t = egui::RichText::new(if v.active { format!("{} *", v.name) } else { v.name.clone() }).strong();
+                        if ui.selectable_label(i == r.sel, t).on_hover_text(format!("{} not fitted{}", v.not_fitted.len(), if v.active { ", active" } else { "" })).clicked() {
+                            r.sel = i;
+                            r.edits.clear();
+                        }
+                    }
                     ui.end_row();
-                    for row in xref["rows"].as_array().into_iter().flatten() {
-                        let (d, value, fp) = (text(&row[0]), text(&row[1]), text(&row[2]));
-                        if !filter.is_empty() && ![&d, &value, &fp].iter().any(|t| t.to_lowercase().contains(&filter)) {
+                    for (d, value, fp) in &rows {
+                        if !filter.is_empty() && ![d, value, fp].iter().any(|t| t.to_lowercase().contains(&filter)) {
                             continue;
                         }
-                        let mut fitted = !v.not_fitted.contains(&d);
-                        if ui.checkbox(&mut fitted, "").changed() {
-                            run.push(("project.variant.fit", json!({"variant": v.name, "designators": d, "fitted": fitted})));
+                        let picked = r.cell.as_ref().is_some_and(|(_, x)| x == d);
+                        if ui.selectable_label(picked, d.as_str()).on_hover_text("Edit this part's parameters in the selected variant").clicked() {
+                            r.cell = Some((r.sel, d.clone()));
+                            r.edits.clear();
                         }
-                        if fitted { ui.label(&d) } else { ui.label(egui::RichText::new(&d).strikethrough()) };
-                        ui.label(value);
-                        ui.label(fp);
+                        ui.label(value.as_str());
+                        ui.label(fp.as_str());
+                        for (i, v) in project.variants.iter().enumerate() {
+                            let dnp = v.not_fitted.contains(d);
+                            let overrides: Vec<&str> = v.overrides.iter().filter(|(x, _)| x == d).map(|(_, q)| q.name.as_str()).collect();
+                            let (now, color) = if dnp { ("Not Fitted", red) } else if overrides.is_empty() { ("Fitted", ui.visuals().text_color()) } else { ("Alternate", alt) };
+                            let mut pick = now;
+                            egui::ComboBox::from_id_salt(("vm_cell", i, d.as_str())).width(90.0).selected_text(egui::RichText::new(now).color(color)).show_ui(ui, |ui| {
+                                for o in ["Fitted", "Not Fitted", "Alternate"] {
+                                    ui.selectable_value(&mut pick, o, o);
+                                }
+                            });
+                            if pick == now {
+                                continue;
+                            }
+                            match pick {
+                                "Not Fitted" => run.push(("project.variant.fit", json!({"variant": v.name, "designators": d, "fitted": false}))),
+                                "Fitted" => {
+                                    if dnp {
+                                        run.push(("project.variant.fit", json!({"variant": v.name, "designators": d, "fitted": true})));
+                                    }
+                                    for n in &overrides {
+                                        run.push(("project.variant.set_param", json!({"variant": v.name, "designator": d, "name": n, "value": ""})));
+                                    }
+                                }
+                                _ => {
+                                    if dnp {
+                                        run.push(("project.variant.fit", json!({"variant": v.name, "designators": d, "fitted": true})));
+                                    }
+                                    r.sel = i;
+                                    r.cell = Some((i, d.clone()));
+                                    r.edits.clear();
+                                }
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
+            // The picked part in the selected variant: its own parameters beside the variant's.
+            let Some((_, d)) = r.cell.clone() else {
+                ui.separator();
+                ui.weak("Click a designator to edit its parameters in the selected variant (Alternate)");
+                return;
+            };
+            let v = &project.variants[r.sel];
+            let Some(c) = project.sch_components().map(|(_, c)| c).find(|c| c.designator == d) else { return };
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.strong(format!("{d} in {}", v.name));
+                if v.not_fitted.contains(&d) {
+                    ui.colored_label(red, "Not Fitted");
+                }
+                ui.add(egui::TextEdit::singleline(&mut r.alt).hint_text("alternate library part").desired_width(140.0));
+                if ui.add_enabled(!r.alt.trim().is_empty(), egui::Button::new("Use Alternate Part")).on_hover_text("Fit this library part instead (same footprint), with its value and MPN").clicked() {
+                    run.push(("project.variant.alternate", json!({"variant": v.name, "designator": d, "part": r.alt.trim()})));
+                }
+            });
+            let mut names: Vec<String> = c.params.iter().map(|p| p.name.clone()).filter(|n| !n.starts_with('_')).collect();
+            for (x, q) in &v.overrides {
+                if *x == d && !names.iter().any(|n| n.eq_ignore_ascii_case(&q.name)) {
+                    names.push(q.name.clone());
+                }
+            }
+            egui::ScrollArea::vertical().id_salt("vm_params").auto_shrink([false, true]).show(ui, |ui| {
+                egui::Grid::new("variant_params").striped(true).num_columns(3).spacing(vec2(12.0, 2.0)).show(ui, |ui| {
+                    ui.strong("Parameter");
+                    ui.strong("Part value");
+                    ui.strong(format!("Value in {}", v.name));
+                    ui.end_row();
+                    for n in &names {
+                        let own = cf_model::param(&c.params, n).unwrap_or("").to_string();
+                        let over = v.overrides.iter().find(|(x, q)| *x == d && q.name.eq_ignore_ascii_case(n)).map(|(_, q)| q.value.clone());
+                        ui.label(n.as_str());
+                        ui.weak(own.as_str());
+                        let buf = r.edits.entry(n.clone()).or_insert_with(|| over.clone().unwrap_or_default());
+                        let e = ui.add(egui::TextEdit::singleline(buf).hint_text("same as the part").desired_width(160.0));
+                        if e.lost_focus() && *buf != over.clone().unwrap_or_default() {
+                            run.push(("project.variant.set_param", json!({"variant": v.name, "designator": d, "name": n, "value": buf.trim()})));
+                        }
                         ui.end_row();
                     }
                 });
@@ -352,8 +431,13 @@ impl Shell {
         });
         self.rep.variants = open;
         for (id, params) in run {
-            if self.engine(id, params).is_some() && id != "project.variant.fit" && id != "project.variant.set_active" {
+            let ok = self.engine(id, params).is_some();
+            if ok && matches!(id, "project.variant.add" | "project.variant.rename" | "project.variant.remove") {
                 self.rep.name.clear();
+            }
+            if ok && id == "project.variant.alternate" {
+                self.rep.alt.clear();
+                self.rep.edits.clear();
             }
         }
     }
