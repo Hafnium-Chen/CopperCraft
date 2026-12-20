@@ -143,7 +143,13 @@ fn job_file(board: &Board, stem: &str, files: &[(String, String, String, String)
         let t = cf_geom::to_mm(l.thickness);
         stackup.push(match l.kind {
             K::Signal | K::Plane => serde_json::json!({"Type": "Copper", "Thickness": t, "Name": l.name}),
-            K::Dielectric => serde_json::json!({"Type": "Dielectric", "Thickness": t, "Material": if l.material.is_empty() { "FR4" } else { l.material.as_str() }, "Name": l.name}),
+            K::Dielectric => {
+                let mut d = serde_json::json!({"Type": "Dielectric", "Thickness": t, "Material": if l.material.is_empty() { "FR4" } else { l.material.as_str() }, "Name": l.name});
+                if let Some(dk) = l.dielectric_constant {
+                    d["DielectricConstant"] = dk.into();
+                }
+                d
+            }
             K::SolderMask => serde_json::json!({"Type": "SolderMask", "Color": fab.mask, "Thickness": t, "Name": l.name}),
             // Legend and paste are listed once a side, outside the stack loop.
             K::Overlay | K::Paste => continue,

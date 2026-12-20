@@ -48,6 +48,10 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    `rules.set {"name": "Power", "kind": "Clearance", "scope1": "InNetClass('Power')", "scope2": "All", "values": {"GAP": "0.3mm"}}`.
    `rules.import` / `rules.export` read and write Altium `.RUL` and native `.ccrules` files. DRC messages name
    the rule that failed, e.g. `Clearance (Power) 0.3mm: ...`.
+   Net classes group nets for such rules: `pcb.class.set {"board": 0, "name": "Power", "nets": ["GND", "VCC"]}`
+   (after Update PCB, so the nets exist; `add`, `remove` and `rename` change one; `pcb.class.delete` drops it).
+   To check a query before a rule uses it, `pcb.select.query {"board": 0, "query": "InNetClass('Power') and IsVia"}`
+   selects what it matches (the PCB Filter panel) and lists matching component pads as `pads`.
 7. **Update PCB.** `pcb.update_from_schematic {}` brings every component and net onto the board.
 8. **Place.** `pcb.component.place {"board": 0, "designator": "R1", "at": ["13mm", "10mm"], "rotation": 90}`
    (`"bottom": true` for the back side). Keep pads well inside the outline: DRC checks board edge clearance.
@@ -139,7 +143,11 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
 11. **Save and output.** `project.save {"path": "led.ccprj"}`, then `export.gerbers {"board": 0, "dir": "gerbers"}` or
     `outjob.run {"board": 0, "dir": "Project Outputs"}` (Gerbers, drill, BOM and pick-and-place zipped).
     Say what the fab builds first: `pcb.stackup {"board": 0, "thickness": "1.6mm", "copper": "1oz", "finish": "ENIG", "mask": "green", "silk": "white"}`
-    (`pcb.stackup {"board": 0}` alone shows it; the default is 1.6 mm, 1 oz, lead-free HASL, green, white). It goes into the
+    (`pcb.stackup {"board": 0}` alone shows it; the default is 1.6 mm, 1 oz, lead-free HASL, green, white).
+    One layer at a time (the Layer Stack Manager panel): `pcb.stackup.layer {"board": 0}` lists the rows, then
+    `pcb.stackup.layer {"board": 0, "layer": "Core", "thickness": "1.4mm", "dk": 4.6, "material": "FR-4"}` sets a
+    dielectric (by name or row number; `dk` is for impedance), and `{"layer": 0, "thickness": "2oz", "kind": "plane"}` a
+    copper layer. Thickness and Dk go into the job file (`DielectricConstant`) and the fab drawing's stackup table. The stackup also goes into the
     Gerber job file and a `readme.txt` in the Fab zip with a drill table. The zip uploads as is to JLCPCB or PCBWay
     (KiCad-style names, no spaces). The default job's Assembly folder has a generic BOM and pick-and-place file
     (Designator, Value, Footprint, X, Y, Rotation, Side). For a fab's own column names and file names, add its output

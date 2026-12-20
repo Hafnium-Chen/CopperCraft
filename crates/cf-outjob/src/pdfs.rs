@@ -536,7 +536,7 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
 
     p.text((px, top - 8.0), 10.0, "Stackup (top to bottom)", INK, true, 0.0);
     top -= 14.0;
-    let header: Vec<String> = ["Layer", "Type", "Material", "Thickness (mm)"].iter().map(|s| s.to_string()).collect();
+    let header: Vec<String> = ["Layer", "Type", "Material", "Thickness (mm)", "Dk"].iter().map(|s| s.to_string()).collect();
     let kind = |k: StackKind| match k {
         StackKind::Signal => "Copper",
         StackKind::Plane => "Copper plane",
@@ -550,10 +550,10 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
         .layers
         .iter()
         .filter(|l| l.kind != StackKind::Paste)
-        .map(|l| vec![l.name.clone(), kind(l.kind).into(), l.material.clone(), if l.thickness > 0 { fmt_mm(l.thickness) } else { String::new() }])
-        .chain(std::iter::once(vec!["Finished".into(), String::new(), String::new(), fmt_mm(b.thickness())]))
+        .map(|l| vec![l.name.clone(), kind(l.kind).into(), l.material.clone(), if l.thickness > 0 { fmt_mm(l.thickness) } else { String::new() }, l.dielectric_constant.map(|d| format!("{d:.2}")).unwrap_or_default()])
+        .chain(std::iter::once(vec!["Finished".into(), String::new(), String::new(), fmt_mm(b.thickness()), String::new()]))
         .collect();
-    table(&mut p, px, top, y, panel, 7.5, &header, &rows, &[false, false, false, true]);
+    table(&mut p, px, top, y, panel, 7.5, &header, &rows, &[false, false, false, true, true]);
     top -= (rows.len() as f32 + 1.0) * (7.5 * 1.3 + 2.0) + 14.0;
 
     p.text((px, top - 8.0), 10.0, "Notes", INK, true, 0.0);

@@ -154,7 +154,14 @@ fn file_list_and_headers() {
     assert!(f["demo-B_Cu.gbr"].contains("Copper,L2,Bot"));
     assert!(f["demo-Edge_Cuts.gbr"].contains("Profile,NP"));
     assert!(f["demo-F_Mask.gbr"].contains("Soldermask,Top") && f["demo-F_Mask.gbr"].contains("Negative"));
-    serde_json::from_str::<serde_json::Value>(&f["demo-job.gbrjob"]).unwrap();
+    let job = serde_json::from_str::<serde_json::Value>(&f["demo-job.gbrjob"]).unwrap();
+    // A dielectric with a Dk carries it into the job file, for the fab's impedance check.
+    let mut b = board();
+    b.stack.layers.push(cf_model::pcb::StackLayer { layer: None, name: "Core".into(), kind: cf_model::pcb::StackKind::Dielectric, thickness: 1_500_000, material: "FR-4".into(), dielectric_constant: Some(4.3) });
+    let f: HashMap<String, String> = render(&b, &Options::default()).into_iter().collect();
+    let job2 = serde_json::from_str::<serde_json::Value>(&f["demo-job.gbrjob"]).unwrap();
+    let dk = |j: &serde_json::Value| j["MaterialStackup"].as_array().unwrap().iter().find_map(|l| l["DielectricConstant"].as_f64());
+    assert_eq!(dk(&job2), Some(4.3), "{job}");
 }
 
 #[test]

@@ -67,7 +67,7 @@ fn default_fab_runs_on_led_board() {
         assert_eq!(pages(&b), count, "{n}");
     }
     let fab = String::from_utf8_lossy(&pdf("Fab Drawing")).into_owned();
-    for t in ["(Drill table)", "(Stackup \\(top to bottom\\))", "(Fabrication drawing)", "(PTH)", "HASL"] {
+    for t in ["(Drill table)", "(Stackup \\(top to bottom\\))", "(Dk)", "(Fabrication drawing)", "(PTH)", "HASL"] {
         assert!(fab.contains(t), "{t}");
     }
     let asm = String::from_utf8_lossy(&pdf("Assembly Drawing")).into_owned();

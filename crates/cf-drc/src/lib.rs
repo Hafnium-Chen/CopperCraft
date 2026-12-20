@@ -4,9 +4,11 @@
 mod fab;
 mod geom;
 mod rats;
+mod select;
 pub mod world;
 
 pub use rats::{Rat, ratsnest};
+pub use select::query;
 
 use cf_geom::{Arc, Coord, Placement, Point, Rect, mm, pt, to_mm};
 use cf_model::Id;

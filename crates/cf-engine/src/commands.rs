@@ -61,6 +61,7 @@ mod altium;
 mod backanno;
 mod board;
 mod check;
+mod classes;
 mod design;
 mod templates;
 mod designators;
@@ -89,6 +90,7 @@ mod sheets;
 mod frames;
 pub(crate) use frames::stamp as frame_stamp;
 mod stackup;
+mod stack_layer;
 mod vcs;
 
 pub fn all() -> Vec<&'static Command> {
@@ -102,6 +104,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(docs::all());
     v.extend(board::all());
     v.extend(check::all());
+    v.extend(classes::all());
     v.extend(templates::all());
     v.extend(designators::all());
     v.extend(drag::all());
@@ -127,6 +130,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(frames::all());
     v.extend(harness::all());
     v.extend(stackup::all());
+    v.extend(stack_layer::all());
     v
 }
 
