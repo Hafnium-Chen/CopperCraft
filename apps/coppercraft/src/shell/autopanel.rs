@@ -1,0 +1,111 @@
+//! Panels that come forward by themselves, from ui/panel_triggers.txt: Properties when a tool
+//! starts or something is selected, Messages when a check or output job reports errors. Each
+//! fires on the change, not every frame, so a tab the user picks afterwards stays picked.
+
+use super::Shell;
+use super::msgs::{Kind, Sev};
+use super::tools::Tool;
+
+const TRIGGERS: &str = include_str!("../../ui/panel_triggers.txt");
+
+#[derive(Debug, PartialEq)]
+enum When {
+    Tool { except: Vec<String> },
+    Select,
+    Errors { kinds: Vec<Kind> },
+}
+
+fn rules() -> Vec<(When, String)> {
+    TRIGGERS
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let (when, panel) = (f.next()?, f.next()?.to_string());
+            let rest = f.collect::<Vec<_>>().join(" ");
+            let list = |key: &str| rest.strip_prefix(key).map(|v| v.split(',').map(|s| s.trim().to_string()).collect::<Vec<_>>()).unwrap_or_default();
+            let when = match when {
+                "tool" => When::Tool { except: list("except=") },
+                "select" => When::Select,
+                "errors" => When::Errors {
+                    kinds: list("kinds=").iter().filter_map(|k| match k.as_str() {
+                        "drc" => Some(Kind::Drc),
+                        "erc" => Some(Kind::Erc),
+                        "output" => Some(Kind::Output),
+                        "general" => Some(Kind::General),
+                        _ => None,
+                    }).collect(),
+                },
+                _ => return None,
+            };
+            Some((when, panel))
+        })
+        .collect()
+}
+
+/// What the last frame saw, to fire on changes only.
+#[derive(Default)]
+pub struct Auto {
+    tool: bool,
+    selected: bool,
+    errors: usize,
+}
+
+impl Shell {
+    /// Once a frame: bring forward the panels whose trigger changed since the last frame.
+    pub(super) fn auto_panels(&mut self) {
+        let tool = self.tool != Tool::Select || self.st.tool.is_some();
+        let selected = !self.session.selection.is_empty();
+        let mut show = vec![];
+        for (when, panel) in rules() {
+            let fire = match &when {
+                When::Tool { except } => tool && !self.auto.tool && !except.iter().any(|e| e == self.tool.name()),
+                When::Select => selected && !self.auto.selected && !tool,
+                When::Errors { kinds } => self.messages.items.iter().filter(|m| m.sev == Sev::Error && kinds.contains(&m.kind)).count() > self.auto.errors,
+            };
+            if fire && !show.contains(&panel) {
+                show.push(panel);
+            }
+        }
+        let kinds: Vec<Kind> = rules().into_iter().flat_map(|(w, _)| if let When::Errors { kinds } = w { kinds } else { vec![] }).collect();
+        self.auto = Auto { tool, selected, errors: self.messages.items.iter().filter(|m| m.sev == Sev::Error && kinds.contains(&m.kind)).count() };
+        for p in show {
+            self.show_panel(&p);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::DocKind;
+
+    #[test]
+    fn triggers_parse_and_fire_once_on_each_change() {
+        let r = rules();
+        assert!(r.contains(&(When::Select, "view.panel.properties".into())));
+        assert!(r.iter().any(|(w, p)| matches!(w, When::Errors { kinds } if kinds.contains(&Kind::Drc)) && p == "view.panel.messages"));
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        let shown = |s: &mut Shell| {
+            s.auto_panels();
+            std::mem::take(&mut s.dock_requests).into_iter().filter_map(|r| if let super::super::docking::Request::Show(p) = r { Some(p) } else { None }).collect::<Vec<_>>()
+        };
+        shown(&mut s);
+        // A route tool brings Properties forward once, not every frame.
+        s.tool = Tool::Route { points: vec![], net: None, layer: 0 };
+        assert_eq!(shown(&mut s), vec!["view.panel.properties".to_string()]);
+        assert!(shown(&mut s).is_empty());
+        // Place Part is left to P,P (Components).
+        s.tool = Tool::Select;
+        shown(&mut s);
+        s.tool = Tool::PlacePart { part: "RES-0603".into(), rotation: 0.0 };
+        assert!(shown(&mut s).is_empty());
+        s.tool = Tool::Select;
+        shown(&mut s);
+        // New DRC errors open Messages.
+        s.messages.note(Sev::Error, Kind::Drc, "Clearance", "test".into());
+        assert_eq!(shown(&mut s), vec!["view.panel.messages".to_string()]);
+        assert!(shown(&mut s).is_empty());
+    }
+}

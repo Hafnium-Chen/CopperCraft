@@ -118,7 +118,7 @@ impl Shell {
                 self.wizard_create();
             } else if let Some(k) = c.strip_prefix("k:") {
                 if let Some(cmd) = self.press_text(k) {
-                    self.dispatch(&cmd);
+                    self.key_command(&cmd);
                 }
             } else if self.dock_dev(&c) || self.bpaste_dev(&c) || self.stitch_dev(&c) || self.dim_dev(&c) || self.align_dev(&c) || self.panelize_dev(&c) {
             } else if let Some((how, rest)) = c.split_once(':').filter(|(h, _)| *h == "drag" || *h == "hold") {
@@ -248,7 +248,7 @@ impl Shell {
                 if let Some(raw) = k.strip_prefix("key:") {
                     raw_key(ctx, raw);
                 } else if let Some(c) = self.press_text(&k) {
-                    self.dispatch(&c);
+                    self.key_command(&c);
                 }
             }
             self.pn_dev();

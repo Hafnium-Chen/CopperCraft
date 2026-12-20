@@ -203,6 +203,17 @@ impl Shell {
         if let Some(text) = self.keys.to_system.take() {
             ctx.copy_text(text);
         }
+        // Enter after Tab carries on with the paused tool (the field gives up the keyboard).
+        if self.opts.paused && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+            self.opts.paused = false;
+            ctx.memory_mut(|m| m.stop_text_input());
+            return;
+        }
+        // Tab while a tool runs pauses it, even when a field (the Components search after P,P) has the keyboard.
+        if !self.opts.paused && (self.tool_active() || self.st.tool.is_some()) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+            self.tab_pause();
+            return;
+        }
         if ctx.egui_wants_keyboard_input() || self.prefs_capturing() {
             return;
         }
@@ -242,13 +253,7 @@ impl Shell {
                 Outcome::Command(c) => {
                     self.keys.typed.clear();
                     self.keys.pending = None;
-                    if c == "place.backspace" {
-                        self.place_backspace();
-                    } else if c == "place.enter" {
-                        self.place_enter();
-                    } else {
-                        self.dispatch(&c);
-                    }
+                    self.key_command(&c);
                 }
                 Outcome::Pending(next) => {
                     self.keys.typed.push(label);
@@ -378,6 +383,48 @@ impl Shell {
             Some(clip) if clip["kind"] == want => self.tool = super::tools::Tool::Paste { clip },
             Some(_) => self.messages.push(format!("Paste: the clipboard holds objects from the other editor, not a {want}")),
             None => self.messages.push("Paste: nothing copied yet (select objects and press Ctrl+C)".into()),
+        }
+    }
+
+    /// A command from the keymap (or a dev hook's key): the keys that act on the tool in hand.
+    pub(super) fn key_command(&mut self, c: &str) {
+        match c {
+            "place.backspace" => self.place_backspace(),
+            "place.enter" => self.place_enter(),
+            "edit.properties" if self.lib_tab() => {}
+            "edit.properties" => self.tab_pause(),
+            c => self.dispatch(c),
+        }
+    }
+
+    /// Tab, as in Altium: a placing or routing tool pauses and Properties takes the keyboard for
+    /// what is being placed (what is typed there stays for the next ones). No tool: nothing.
+    /// With no tool, a selected track, arc or via grows to its run up to the pads
+    /// (edit.select.physical_connection), and a second Tab to the whole net (pcb.select_connected);
+    /// anything else selected opens Properties.
+    fn tab_pause(&mut self) {
+        use cf_engine::Sel;
+        use cf_model::pcb::Kind;
+        use std::collections::HashSet;
+        if self.tool_active() || self.st.tool.is_some() {
+            self.opts.paused = true;
+            self.dispatch("edit.properties");
+            return;
+        }
+        let sel = self.session.selection.clone();
+        let route = |s: &Sel| match *s {
+            Sel::Board { board, id } => self.session.project.boards.get(board).and_then(|b| b.items.iter().find(|i| i.id.0 == id)).is_some_and(|i| matches!(i.kind, Kind::Track { .. } | Kind::Arc { .. } | Kind::Via(_))),
+            _ => false,
+        };
+        match sel.first() {
+            None => {}
+            Some(&first @ Sel::Board { board, .. }) if sel.iter().all(route) => {
+                let _ = self.session.run("edit.select.physical_connection", json!({"board": board, "item": first, "replace": true}));
+                if self.session.selection.iter().collect::<HashSet<_>>() == sel.iter().collect::<HashSet<_>>() {
+                    self.engine("pcb.select_connected", json!({"item": first}));
+                }
+            }
+            Some(_) => self.dispatch("edit.properties"),
         }
     }
 

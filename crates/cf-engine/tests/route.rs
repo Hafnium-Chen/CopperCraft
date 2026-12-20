@@ -177,3 +177,86 @@ fn routes_cut_through_pours_and_avoid_keepouts() {
     assert!(cf_pour::stale(&s.project.boards[0]).is_empty());
     assert_clean(&s);
 }
+
+#[test]
+fn interactive_shove_pushes_two_parallel_tracks_and_undo_restores_them() {
+    let mut s = session();
+    s.project.boards[0].nets.push(Net { name: "C".into() });
+    // B runs along y = 10.3, C nested inside it along y = 10.8: both in the way of a straight A route.
+    part(&mut s, "U2", p(10.0, 13.0), 1, 1.0, false);
+    part(&mut s, "U3", p(20.0, 13.0), 1, 1.0, false);
+    part(&mut s, "U4", p(12.5, 13.0), 2, 1.0, false);
+    part(&mut s, "U5", p(17.5, 13.0), 2, 1.0, false);
+    track(&mut s, 1, &[p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)]);
+    track(&mut s, 2, &[p(12.5, 13.0), p(12.5, 11.5), p(13.2, 10.8), p(16.8, 10.8), p(17.5, 11.5), p(17.5, 13.0)]);
+    let before = s.project.clone();
+    let r = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": ["R2.1"], "mode": "shove"})).unwrap();
+    assert_eq!(r["moved"].as_array().map_or(0, |m| m.len()), 2, "both lines move: {r}");
+    for (a, b) in tracks(&s) {
+        let d = b - a;
+        assert!(d.x == 0 || d.y == 0 || d.x.abs() == d.y.abs(), "{a:?} -> {b:?} is not at 45 degrees");
+    }
+    assert_clean(&s);
+    s.run("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.boards, before.boards, "one undo step restores every pushed track");
+}
+
+#[test]
+fn interactive_shove_walks_around_a_pad_it_cannot_push() {
+    let mut s = session();
+    part(&mut s, "U1", p(15.0, 10.0), 1, 2.0, false);
+    let r = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": ["R2.1"], "mode": "shove"})).unwrap();
+    assert!(r["moved"].as_array().is_none_or(|m| m.is_empty()), "{r}");
+    assert!(tracks(&s).len() >= 3, "went around the pad: {:?}", tracks(&s));
+    assert_clean(&s);
+}
+
+fn b_line(s: &mut Session) -> Vec<u64> {
+    part(s, "U2", p(10.0, 13.0), 1, 1.0, false);
+    part(s, "U3", p(20.0, 13.0), 1, 1.0, false);
+    track(s, 1, &[p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)])
+}
+
+fn only_unfinished(s: &Session) {
+    let v = cf_drc::check(&s.project.boards[0]);
+    assert!(v.iter().all(|v| matches!(v.kind, cf_drc::Kind::Unrouted | cf_drc::Kind::NetAntenna)), "DRC: {:#?}", v.iter().map(|v| &v.message).collect::<Vec<_>>());
+}
+
+#[test]
+fn dragging_a_track_in_push_mode_pushes_its_neighbour_and_undoes_in_one_step() {
+    let mut s = session();
+    let line = b_line(&mut s);
+    let a = track(&mut s, 0, &[p(12.0, 8.0), p(18.0, 8.0)]);
+    let before = s.project.clone();
+    let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": a[0]}], "dx": 0, "dy": "2mm", "mode": "shove"})).unwrap();
+    assert_eq!(r["pushed"], json!(1), "{r}");
+    let moved = s.project.boards[0].items.iter().filter(|i| line.contains(&i.id.0)).any(|i| matches!(i.kind, Kind::Track { a, b, .. } if a.y > p(0.0, 10.3).y && b.y > p(0.0, 10.3).y && a.y == b.y));
+    assert!(moved, "the B line's long run moved up");
+    only_unfinished(&s);
+    s.run("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.boards, before.boards);
+}
+
+#[test]
+fn dragging_a_via_in_push_mode_pushes_its_neighbour() {
+    let mut s = session();
+    b_line(&mut s);
+    let id = s.project.new_id();
+    s.project.boards[0].items.push(Item { id, origin: None, net: Some(NetId(0)), kind: Kind::Via(cf_model::pcb::Via { at: p(15.0, 7.0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) }) });
+    let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": id.0}], "dx": 0, "dy": "3mm", "mode": "shove"})).unwrap();
+    assert_eq!(r["pushed"], json!(1), "{r}");
+    only_unfinished(&s);
+}
+
+#[test]
+fn dragging_into_a_pad_in_push_mode_is_refused_and_changes_nothing() {
+    let mut s = session();
+    part(&mut s, "U1", p(15.0, 10.0), 1, 1.0, false);
+    let a = track(&mut s, 0, &[p(12.0, 8.0), p(18.0, 8.0)]);
+    let before = s.project.clone();
+    let err = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": a[0]}], "dx": 0, "dy": "2mm", "mode": "shove"})).unwrap_err().to_string();
+    assert!(err.contains("U1.1") && err.contains("cannot be pushed"), "{err}");
+    assert_eq!(s.project, before);
+    // Without Push Obstacles the drag goes through as before (DRC shows the clash).
+    s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": a[0]}], "dx": 0, "dy": "2mm"})).unwrap();
+}

@@ -78,9 +78,9 @@ impl Shell {
             let r = ui.add(egui::TextEdit::singleline(&mut self.opts.search).hint_text("Search library; Enter also searches suppliers").desired_width(ui.available_width() - 70.0));
             // Focus the search when the panel comes into view (opened, or its tab picked), so
             // typing searches straight away. Not at startup, where keys belong to the canvas.
-            let (seen, now) = (egui::Id::new("components-search-seen"), ui.ctx().cumulative_frame_nr());
+            let (seen, now) = (egui::Id::unique("components-search-seen"), ui.ctx().cumulative_frame_nr());
             let last = ui.data(|d| d.get_temp::<u64>(seen));
-            if last.map_or(now > 30, |l| now > l + 1) {
+            if std::mem::take(&mut self.opts.search_focus) || last.map_or(now > 30, |l| now > l + 1) {
                 r.request_focus();
             }
             ui.data_mut(|d| d.insert_temp(seen, now));
@@ -309,6 +309,7 @@ impl Shell {
         let Some(lib) = self.session.library.get(part) else { return false };
         if self.pn.place_value.0 != lib.id {
             self.pn.place_value = (lib.id.clone(), default_value(lib));
+            self.pn.place_des.clear();
         }
         passive(&lib.prefix)
     }
@@ -320,7 +321,19 @@ impl Shell {
         (!v.is_empty()).then(|| v.to_string())
     }
 
-    /// Properties while placing a part on a sheet: the part, its value and the rotation.
+    /// The designator the next part is placed with, if one was typed (Tab while placing).
+    pub(in crate::shell) fn pn_place_designator(&mut self) -> Option<String> {
+        self.pn_place_sync();
+        let d = self.pn.place_des.trim();
+        (!d.is_empty()).then(|| d.to_string())
+    }
+
+    /// A part went down with the typed designator: the next one counts up from it (R10, R11).
+    pub(in crate::shell) fn pn_placed(&mut self) {
+        self.pn.place_des = next_designator(&self.pn.place_des);
+    }
+
+    /// Properties while placing a part on a sheet: the part, its designator, value and rotation.
     pub(in crate::shell) fn pn_place_props(&mut self, ui: &mut Ui) -> bool {
         if self.sheet_index().is_none() {
             return false;
@@ -328,14 +341,23 @@ impl Shell {
         let Tool::PlacePart { part, rotation } = &self.tool else { return false };
         let (part, rotation) = (part.clone(), *rotation);
         let is_passive = self.pn_place_sync();
+        let prefix = self.session.library.get(&part).map(|p| format!("{}?", p.prefix)).unwrap_or_default();
+        // Tab (paused) puts the cursor in the designator; picking a passive puts it in the value.
+        let focus = std::mem::take(&mut self.opts.focus);
         ui.strong("Place Part");
         egui::Grid::new("place_props").num_columns(2).show(ui, |ui| {
             ui.label("Part");
             ui.label(&part);
             ui.end_row();
+            ui.label("Designator");
+            let r = ui.add(egui::TextEdit::singleline(&mut self.pn.place_des).desired_width(120.0).hint_text(prefix));
+            if focus && self.opts.paused {
+                r.request_focus();
+            }
+            ui.end_row();
             ui.label("Value");
             let r = ui.add(egui::TextEdit::singleline(&mut self.pn.place_value.1).desired_width(120.0).hint_text(if is_passive { "10k, 100n, 4.7u" } else { "" }));
-            if std::mem::take(&mut self.opts.focus) {
+            if focus && !self.opts.paused {
                 r.request_focus();
             }
             ui.end_row();
@@ -345,6 +367,15 @@ impl Shell {
         });
         ui.weak("Click the sheet to place. The value shows on the sheet and goes into the BOM.");
         true
+    }
+}
+
+/// The designator after `d`: its trailing number plus one (R10 to R11); one with no number stays.
+fn next_designator(d: &str) -> String {
+    let head = d.trim_end_matches(|c: char| c.is_ascii_digit());
+    match d[head.len()..].parse::<u64>() {
+        Ok(n) => format!("{head}{}", n + 1),
+        Err(_) => d.to_string(),
     }
 }
 
@@ -360,5 +391,68 @@ mod tests {
         assert!(passive(&r.prefix));
         assert_eq!(trust(r).0, if r.verified.is_some() { "Verified" } else if r.checked_against.is_empty() { "Unverified" } else { "Reference-checked" });
         assert!(symbol_extent(&r.symbol).width() > 0 && footprint_extent(&r.footprint).width() > 1_000_000);
+    }
+
+    #[test]
+    fn place_part_puts_the_keyboard_in_the_components_search() {
+        // The panel is already on screen (the default layout), so only P,P's request focuses it.
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        s.active = s.docs.iter().position(|d| d.kind == crate::shell::DocKind::Schematic).expect("the new project has a sheet");
+        let frame = |s: &mut Shell| {
+            let mut focused = false;
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                s.pn_components(ui);
+                focused = ui.ctx().memory(|m| m.focused().is_some());
+            })
+            .textures_delta
+            .clear();
+            focused
+        };
+        for _ in 0..40 {
+            frame(&mut s);
+        }
+        assert!(!frame(&mut s), "nothing takes the keyboard by itself");
+        s.dispatch("sch.place.part");
+        assert!(matches!(s.tool, Tool::PlacePart { .. }));
+        frame(&mut s);
+        assert!(frame(&mut s), "the search has the keyboard after P,P");
+    }
+
+    #[test]
+    fn tab_pauses_placing_and_the_typed_designator_counts_up() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        s.active = s.docs.iter().position(|d| d.kind == crate::shell::DocKind::Schematic).expect("the new project has a sheet");
+        let props = |s: &mut Shell, events: Vec<egui::Event>| {
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                s.pn_place_props(ui);
+            })
+            .textures_delta
+            .clear();
+        };
+        // Tab with no tool does nothing.
+        s.key_command("edit.properties");
+        assert!(!s.opts.paused);
+        s.pick_part("RES-0603".into());
+        s.key_command("edit.properties");
+        assert!(s.opts.paused, "Tab pauses the placing tool");
+        props(&mut s, vec![]);
+        props(&mut s, vec![egui::Event::Text("R10".into())]);
+        assert_eq!(s.pn.place_des, "R10", "the designator field has the keyboard");
+        let mm = |m: i64| cf_model::geom::pt(m * 1_000_000, 50_000_000);
+        let tol = 250_000;
+        // The first click on the canvas carries on without placing; then R10 and R11 go down.
+        s.tool_click(mm(20), crate::shell::tools::Click::Left, tol);
+        assert!(!s.opts.paused);
+        let des = |s: &Shell| s.session.project.sheets[0].items.iter().filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some(c.designator.clone()) } else { None }).collect::<Vec<_>>();
+        let before = des(&s).len();
+        s.tool_click(mm(20), crate::shell::tools::Click::Left, tol);
+        s.tool_click(mm(40), crate::shell::tools::Click::Left, tol);
+        let d = des(&s);
+        assert_eq!(d.len(), before + 2);
+        assert!(d.contains(&"R10".to_string()) && d.contains(&"R11".to_string()), "{d:?}");
+        assert_eq!(next_designator("C9"), "C10");
+        assert_eq!(next_designator("R?"), "R?");
     }
 }

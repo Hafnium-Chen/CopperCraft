@@ -76,7 +76,7 @@ fn re_route(s: &mut Session, v: Value, cmd: &str) -> Result<Value> {
     Ok(r)
 }
 
-cmd!(RE_ROUTE, "pcb.route.re_route", "Re-Route", "Route a connection again: the run of tracks, arcs and vias joined to `item` (or the selected track) between two part pads is ripped up and pcb.route lays a new one on the same layer and width, through any `through` points, around other copper (`mode`: walkaround or shove). Returns `removed` ids and pcb.route's result. If the new route cannot be found nothing changes.", edits: true,
+cmd!(RE_ROUTE, "pcb.route.re_route", "Re-Route (Auto)", "Route a connection again: the run of tracks, arcs and vias joined to `item` (or the selected track) between two part pads is ripped up and pcb.route lays a new one on the same layer and width, through any `through` points, around other copper (`mode`: walkaround or shove). Returns `removed` ids and pcb.route's result. If the new route cannot be found nothing changes.", edits: true,
     example: json!({"board": 0, "item": 42}),
     run: |s, v| re_route(s, v, "pcb.route.re_route"));
 

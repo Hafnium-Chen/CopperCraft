@@ -84,6 +84,7 @@ mod reset_designators;
 mod place_more;
 mod docs;
 mod drag;
+mod drag_push;
 mod drawing;
 mod edit2;
 mod kicad;

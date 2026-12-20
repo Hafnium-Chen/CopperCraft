@@ -112,6 +112,8 @@ pub struct State {
     lib_hits: Option<(String, usize, Vec<usize>)>,
     /// The part being placed and the value it is placed with.
     place_value: (String, String),
+    /// The designator typed for the part being placed (empty: the prefix and `?`); it counts up.
+    place_des: String,
     /// The symbol and footprint editor.
     pub(in crate::shell) pe: partedit::PeState,
     /// PCB Filter: the query and what the last Apply found (or why it failed).

@@ -88,6 +88,10 @@ pub struct Opts {
     pub drag_text: Option<String>,
     /// Tab was pressed while placing: put the cursor in the tool's name field.
     pub focus: bool,
+    /// P,P: the Components search takes the keyboard on its next draw.
+    pub search_focus: bool,
+    /// Tab paused the tool to edit its Properties: Enter or a click on the canvas carries on.
+    pub paused: bool,
     /// Routing conflict mode, an index into live_route::MODES.
     pub route_mode: u8,
     /// Move Selection (M,S) is armed: the next drag moves objects without dragging their wires along.
@@ -96,6 +100,8 @@ pub struct Opts {
     pub carry: u8,
     /// Whether the live drag preview was drawn as a plain move.
     pub preview_plain: bool,
+    /// A drag offset whose push was refused: the preview keeps the last offset that worked.
+    pub drag_refused: Option<Point>,
     /// Shift is held over the canvas.
     pub shift: bool,
     /// Where a box selection on the board started (a drag that began on nothing).
@@ -104,7 +110,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), last_part: None, width_set: false, corner: 0, bottom: false, mirror: (false, false), corner_radius: "1mm".into(), pour_net: Some("GND".into()), text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, focus: false, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, boxsel: None }
+        Self { power_net: "GND".into(), label: "NET1".into(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), last_part: None, width_set: false, corner: 0, bottom: false, mirror: (false, false), corner_radius: "1mm".into(), pour_net: Some("GND".into()), text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, focus: false, search_focus: false, paused: false, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None }
     }
 }
 
@@ -217,6 +223,7 @@ impl Shell {
             "sch.place.part" | "pcb.place.component" if sheet || board => {
                 let part = self.opts.last_part.clone().or_else(|| self.session.library.parts.first().map(|p| p.id.clone()));
                 self.show_panel("view.panel.components");
+                self.opts.search_focus = true;
                 (self.opts.bottom, self.opts.mirror) = (false, (false, false));
                 match part {
                     Some(part) => Tool::PlacePart { part, rotation: 0.0 },
@@ -322,6 +329,10 @@ impl Shell {
 
     /// One click on the canvas at a raw document point.
     pub(super) fn tool_click(&mut self, raw: Point, click: Click, tol: Coord) {
+        // Paused by Tab: a click on the canvas carries on placing rather than placing.
+        if std::mem::take(&mut self.opts.paused) && click == Click::Left {
+            return;
+        }
         if click == Click::Ctrl {
             // Highlight the net under the cursor on every document; on nothing, or copper on no
             // net, clear it.
@@ -392,8 +403,9 @@ impl Shell {
                 self.engine("pcb.place.footprint", json!({"board": board, "part": part, "at": [at.x, at.y], "rotation": rotation, "bottom": self.opts.bottom}));
             }
             Tool::PlacePart { part, rotation } => {
-                let p = json!({"sheet": sheet, "part": part, "at": [at.x, at.y], "rotation": rotation, "value": self.pn_place_value()});
+                let p = json!({"sheet": sheet, "part": part, "at": [at.x, at.y], "rotation": rotation, "value": self.pn_place_value(), "designator": self.pn_place_designator()});
                 if let Some(id) = self.engine("sch.place.part", p).and_then(|v| v["id"].as_u64()) {
+                    self.pn_placed();
                     for (on, axis) in [(self.opts.mirror.0, "x"), (self.opts.mirror.1, "y")] {
                         if on {
                             self.engine("edit.mirror", json!({"items": [{"in": "sheet", "sheet": sheet, "id": id}], "axis": axis}));
@@ -533,6 +545,7 @@ impl Shell {
             (self.drag, self.drag_view) = (Some(start), None);
             return;
         }
+        self.opts.drag_refused = None;
         let hit = self.pick_at(start, tol);
         if hit.is_none() && self.board_index().is_some() {
             self.opts.boxsel = Some(start);
@@ -559,19 +572,24 @@ impl Shell {
             // Move Selection, or Shift held, moves the parts and leaves their wires behind.
             None if self.kind() == DocKind::Schematic && (self.opts.plain_move || self.opts.shift) => ("edit.move", json!({"dx": d.x, "dy": d.y})),
             None if self.kind() == DocKind::Schematic => ("sch.drag", json!({"dx": d.x, "dy": d.y})),
-            None => ("pcb.drag", json!({"dx": d.x, "dy": d.y})),
+            // Push Obstacles (Shift+R) also pushes other nets' copper aside while dragging.
+            None => ("pcb.drag", json!({"dx": d.x, "dy": d.y, "mode": super::live_route::MODES[self.opts.route_mode as usize % 4].1})),
         }
     }
 
     /// Release: one undoable drag that keeps wires and tracks connected.
     pub(super) fn drag_end(&mut self, end: Point) {
-        self.drag_view = None;
+        let good = self.drag_view.take().map(|v| v.0);
         if let Some(start) = self.opts.boxsel.take() {
             self.bp_box_select(start, end);
             return;
         }
         let Some(start) = self.drag.take() else { return };
-        let d = snap(end - start, self.grid());
+        let mut d = snap(end - start, self.grid());
+        // A push that could not be made: drop where the preview last worked.
+        if self.opts.drag_refused.take() == Some(d) {
+            d = good.unwrap_or(Point::ZERO);
+        }
         if d != Point::ZERO {
             let (cmd, params) = self.drag_command(d);
             self.engine(cmd, params);
@@ -585,18 +603,22 @@ impl Shell {
         let Some(start) = self.drag else { return };
         let d = snap(now - start, self.grid());
         let plain = self.opts.plain_move || self.opts.shift;
-        if self.drag_view.as_ref().is_some_and(|v| v.0 == d) && self.opts.preview_plain == plain {
+        if (self.drag_view.as_ref().is_some_and(|v| v.0 == d) || self.opts.drag_refused == Some(d)) && self.opts.preview_plain == plain {
             return;
         }
         self.opts.preview_plain = plain;
         if d == Point::ZERO {
-            self.drag_view = None;
+            (self.drag_view, self.opts.drag_refused) = (None, None);
             return;
         }
         let mut tmp = cf_engine::Session::new(self.session.project.clone());
         tmp.selection = self.session.selection.clone();
         let (cmd, params) = self.drag_command(d);
-        self.drag_view = tmp.run(cmd, params).ok().map(|_| (d, tmp.project));
+        match tmp.run(cmd, params) {
+            Ok(_) => (self.drag_view, self.opts.drag_refused) = (Some((d, tmp.project)), None),
+            // Keep showing the last offset that worked (Push Obstacles met a pad or the edge).
+            Err(_) => self.opts.drag_refused = Some(d),
+        }
     }
 
     fn draw_selection(&self, p: &egui::Painter, xf: &view::Xf) {

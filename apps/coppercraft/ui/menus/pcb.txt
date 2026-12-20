@@ -134,7 +134,7 @@ Edit
     Component                                   edit.move.component
     Drag Track End                              edit.move.drag_track_end
     Break Track                                 edit.move.break_track
-    Re-Route                                    edit.move.re_route
+    Re-Route (Auto)                             edit.move.re_route
     Move Selection by X, Y...                   edit.move.move_selection_by_x_y
     Bring To Front                              edit.move.bring_to_front
     Send To Back                                edit.move.send_to_back
@@ -498,7 +498,7 @@ Route
   Remove Loops                                  pcb.route.remove_loops
   Follow Selected Tracks                        pcb.route.follow_selected_tracks
   Set Routing Rules                             pcb.route.set_routing_rules
-  Re-Route                                      pcb.route.re_route
+  Re-Route (Auto)                               pcb.route.re_route
 Reports
   Board Information...                          reports.board_information
   Bill of Materials                             reports.bill_of_materials

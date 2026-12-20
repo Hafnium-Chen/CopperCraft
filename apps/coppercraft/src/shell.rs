@@ -3,6 +3,7 @@
 //! document, the layer tabs along the bottom. Drawn with our own glyphs, not Altium's artwork.
 
 mod accel;
+mod autopanel;
 mod dev;
 mod doc_tabs;
 mod docking;
@@ -163,6 +164,8 @@ pub struct Shell {
     active: usize,
     messages: msgs::Msgs,
     msg_view: msgs::View,
+    /// What the panels that come forward by themselves saw last frame (shell/autopanel.rs).
+    auto: autopanel::Auto,
     layers: Vec<Layer>,
     active_layer: usize,
     units_mm: bool,
@@ -254,6 +257,7 @@ impl Shell {
             active: 0,
             messages: { let mut m = msgs::Msgs::default(); m.push("CopperCraft started".into()); m },
             msg_view: Default::default(),
+            auto: Default::default(),
             layers: default_layers(),
             active_layer: 0,
             units_mm: prefs::get().units_mm,
@@ -621,6 +625,9 @@ impl Shell {
             self.sheet_props(ui);
             ui.add_space(8.0);
         }
+        if self.opts.paused {
+            ui.colored_label(ui.visuals().warn_fg_color, "Paused: Enter or a click on the canvas carries on");
+        }
         if !self.sch_tool_props(ui) && !self.pn_object_props(ui) {
             self.pn_component_props(ui);
             self.tool_properties(ui);
@@ -956,6 +963,7 @@ impl eframe::App for Shell {
         self.dev_frame(&ctx);
         self.control_frame(&ctx);
         self.cross_frame();
+        self.auto_panels();
         if !self.home.active {
             self.handle_keys(&ctx);
         }

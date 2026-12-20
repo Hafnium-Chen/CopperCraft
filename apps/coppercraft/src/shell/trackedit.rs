@@ -38,7 +38,7 @@ impl Op {
             Op::Slice => "Slice Tracks",
             Op::Component => "Move Component",
             Op::Physical => "Select Physical Connection",
-            Op::ReRoute => "Re-Route",
+            Op::ReRoute => "Re-Route (Auto)",
             Op::Reposition => "Reposition Selected Components",
         }
     }
@@ -66,7 +66,7 @@ impl Shell {
         let op = match command {
             "edit.move.break_track" => Op::Break,
             "edit.move.drag_track_end" => Op::DragEnd,
-            "edit.slice_tracks" => Op::Slice,
+            "edit.slice_tracks" | "pcb.route.slice_tracks" => Op::Slice,
             "edit.move.component" => Op::Component,
             "edit.select.physical_connection" => Op::Physical,
             "edit.move.re_route" | "pcb.route.re_route" => {
@@ -394,5 +394,22 @@ mod tests {
         s.tool_click(p(47.5, 37.5), super::Click::Left, tol);
         s.tool_click(p(57.5, 37.5), super::Click::Left, tol);
         assert_eq!(tracks(&s).len(), n + 1);
+    }
+
+    #[test]
+    fn tab_grows_a_selected_track_to_its_run_then_its_net() {
+        let mut s = shell();
+        let mm = |m: i64| m * 1_000_000;
+        s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[mm(10), mm(70)], [mm(20), mm(70)], [mm(20), mm(80)]], "width": "0.25mm", "net": "GND"})).unwrap();
+        s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[mm(60), mm(70)], [mm(70), mm(70)]], "width": "0.25mm", "net": "GND"})).unwrap();
+        let b = &s.session.project.boards[0];
+        let first = b.items.iter().find(|i| matches!(&i.kind, pcb::Kind::Track { a, .. } if (a.x, a.y) == (mm(10), mm(70)))).unwrap().id.0;
+        s.session.run("edit.select", json!({"items": [{"in": "board", "board": 0, "id": first}]})).unwrap();
+        // The first Tab takes the run up to its ends, the second every GND track.
+        s.key_command("edit.properties");
+        assert_eq!(s.session.selection.len(), 2);
+        s.key_command("edit.properties");
+        assert_eq!(s.session.selection.len(), 3);
+        assert!(s.tool == Tool::Select && !s.opts.paused);
     }
 }

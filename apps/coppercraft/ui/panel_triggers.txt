@@ -1,0 +1,9 @@
+# Panels that come to the front by themselves (shell/autopanel.rs). They never take the
+# keyboard; only P,P puts it in the Components search (shell/tools.rs).
+# when    panel                    detail
+# tool: a placing, routing or tuning tool starts (detail: tools left out, by their status name).
+tool      view.panel.properties    except=Place Part
+# select: the selection goes from nothing to something, with no tool running.
+select    view.panel.properties
+# errors: new error messages of these kinds (DRC, ERC and compile, output jobs).
+errors    view.panel.messages      kinds=drc,erc,output

@@ -37,7 +37,7 @@ fn layer_name(b: &pcb::Board, l: pcb::Layer) -> String {
 }
 
 /// What a blocker is, in words: "R3.1", "track 42 (GND)".
-fn name_of(b: &pcb::Board, r: &ItemRef) -> String {
+pub(super) fn name_of(b: &pcb::Board, r: &ItemRef) -> String {
     match r {
         ItemRef::Pad { designator, pad } => format!("{designator}.{pad}"),
         ItemRef::Part { designator, id } => {

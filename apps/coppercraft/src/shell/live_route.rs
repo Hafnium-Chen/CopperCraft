@@ -11,8 +11,9 @@ use cf_route::{Corner, InteractiveRoute, Mode, Moved, Options, Proposal, Start};
 use egui::{Color32, Stroke};
 use serde_json::{Value, json};
 
-/// Conflict modes, cycled with Shift+R: (mode, command value, status bar name).
-pub const MODES: [(Mode, &str, &str); 3] = [(Mode::Walkaround, "walkaround", "Walkaround"), (Mode::Shove, "shove", "Push Obstacles"), (Mode::Ignore, "ignore", "Ignore Obstacles")];
+/// Conflict modes, cycled with Shift+R as Altium does: (mode, command value, status bar name).
+/// Push walks around what cannot move (pads, locked parts, the board edge) and pushes the rest.
+pub const MODES: [(Mode, &str, &str); 4] = [(Mode::Walkaround, "walkaround", "Walkaround"), (Mode::Shove, "shove", "Push Obstacles"), (Mode::Stop, "stop", "Stop At First Obstacle"), (Mode::Ignore, "ignore", "Ignore Obstacles")];
 
 /// Corner styles in boardtools::CORNERS order, with their command values.
 const CORNER_IDS: [(Corner, &str); 4] = [(Corner::D45, "45"), (Corner::D90, "90"), (Corner::Arc45, "arc45"), (Corner::Any, "any")];
@@ -169,7 +170,7 @@ impl Shell {
         self.live_replay(stops);
     }
 
-    /// Shift+R: walkaround, push obstacles, ignore obstacles.
+    /// Shift+R: walkaround, push obstacles, stop at the first obstacle, ignore obstacles.
     pub(super) fn cycle_route_mode(&mut self) {
         self.opts.route_mode = (self.opts.route_mode + 1) % MODES.len() as u8;
         self.messages.push(format!("Routing conflict mode: {}", MODES[self.opts.route_mode as usize].2));

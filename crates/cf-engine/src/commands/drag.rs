@@ -19,6 +19,9 @@ struct DragArgs {
     t: Targets,
     dx: Len,
     dy: Len,
+    /// `shove` pushes other nets' tracks and vias out of the way (Push Obstacles).
+    #[serde(default)]
+    mode: Option<cf_route::Mode>,
 }
 
 /// Drop repeated points and the middles of straight runs.
@@ -200,60 +203,75 @@ fn drag_track(s: &mut Session, board: usize, id: u64, d: Point) -> Result<serde_
     Ok(json!({"moved": 1, "tracks_added": added}))
 }
 
-cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy keeping connections: track ends on moved pads, vias and tracks follow. One track alone slides square to itself, keeping its corners' angles.", edits: true,
+cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy keeping connections: track ends on moved pads, vias and tracks follow. One track alone slides square to itself, keeping its corners' angles. With `mode` \"shove\" (Push Obstacles) other nets' tracks and vias in the way are pushed aside, keeping the clearance rules; the drag is refused, naming it, when a pad, a part or the board edge is in the way.", edits: true,
     example: json!({"dx": "0.5mm", "dy": 0}),
     run: |s, v| {
         let a: DragArgs = params("pcb.drag", v)?;
         let d = pt(a.dx.0, a.dy.0);
         let items = targets(s, a.t)?;
-        if let [Sel::Board { board, id }] = items.as_slice()
-            && s.project.boards.get(*board).is_some_and(|b| b.items.iter().any(|i| i.id == Id(*id) && matches!(i.kind, pcb::Kind::Track { .. })))
-        {
-            return drag_track(s, *board, *id, d);
+        let boards: std::collections::BTreeSet<usize> = items.iter().filter_map(|i| if let Sel::Board { board, .. } = i { Some(*board) } else { None }).collect();
+        let before: Vec<_> = if a.mode == Some(cf_route::Mode::Shove) { boards.iter().map(|&b| (b, super::drag_push::snapshot(s, b))).collect() } else { vec![] };
+        let mut out = drag_board(s, &items, d)?;
+        let mut pushed = 0;
+        for (b, snap) in &before {
+            pushed += super::drag_push::push_changed(s, *b, snap)?;
         }
-        // Every point a track may be plugged into, before it moves.
-        let mut anchors: Vec<(usize, Point)> = vec![];
-        for sel in &items {
-            let Sel::Board { board, id } = *sel else { continue };
-            let Some(b) = s.project.boards.get(board) else { continue };
-            if let Some(c) = b.components.iter().find(|c| c.id == Id(id)) {
-                anchors.extend(c.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some((board, c.placement.apply(p.at))) } else { None }));
-            } else if let Some(i) = b.items.iter().find(|i| i.id == Id(id)) {
-                match &i.kind {
-                    pcb::Kind::Via(v) => anchors.push((board, v.at)),
-                    pcb::Kind::Pad(p) => anchors.push((board, p.at)),
-                    pcb::Kind::Track { a, b, .. } => anchors.extend([(board, *a), (board, *b)]),
-                    _ => {}
-                }
-            }
+        if !before.is_empty() {
+            out["pushed"] = json!(pushed);
         }
-        for sel in &items {
-            transform(s, *sel, &|p| p + d, 0.0)?;
-        }
-        let mut followed = 0;
-        let boards: std::collections::BTreeSet<usize> = anchors.iter().map(|e| e.0).collect();
-        for bi in boards {
-            let here: Vec<Point> = anchors.iter().filter(|e| e.0 == bi).map(|e| e.1).collect();
-            for item in &mut board_mut(s, bi)?.items {
-                if items.contains(&Sel::Board { board: bi, id: item.id.0 }) {
-                    continue;
-                }
-                if let pcb::Kind::Track { a, b, .. } = &mut item.kind {
-                    let mut hit = false;
-                    for end in [a, b] {
-                        if here.contains(end) {
-                            *end = *end + d;
-                            hit = true;
-                        }
-                    }
-                    if hit {
-                        followed += 1;
-                    }
-                }
-            }
-        }
-        Ok(json!({"moved": items.len(), "tracks_followed": followed}))
+        Ok(out)
     });
+
+/// Drag board `items` by `d`, keeping connections.
+fn drag_board(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Value> {
+    if let [Sel::Board { board, id }] = items
+        && s.project.boards.get(*board).is_some_and(|b| b.items.iter().any(|i| i.id == Id(*id) && matches!(i.kind, pcb::Kind::Track { .. })))
+    {
+        return drag_track(s, *board, *id, d);
+    }
+    // Every point a track may be plugged into, before it moves.
+    let mut anchors: Vec<(usize, Point)> = vec![];
+    for sel in items {
+        let Sel::Board { board, id } = *sel else { continue };
+        let Some(b) = s.project.boards.get(board) else { continue };
+        if let Some(c) = b.components.iter().find(|c| c.id == Id(id)) {
+            anchors.extend(c.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some((board, c.placement.apply(p.at))) } else { None }));
+        } else if let Some(i) = b.items.iter().find(|i| i.id == Id(id)) {
+            match &i.kind {
+                pcb::Kind::Via(v) => anchors.push((board, v.at)),
+                pcb::Kind::Pad(p) => anchors.push((board, p.at)),
+                pcb::Kind::Track { a, b, .. } => anchors.extend([(board, *a), (board, *b)]),
+                _ => {}
+            }
+        }
+    }
+    for sel in items {
+        transform(s, *sel, &|p| p + d, 0.0)?;
+    }
+    let mut followed = 0;
+    let boards: std::collections::BTreeSet<usize> = anchors.iter().map(|e| e.0).collect();
+    for bi in boards {
+        let here: Vec<Point> = anchors.iter().filter(|e| e.0 == bi).map(|e| e.1).collect();
+        for item in &mut board_mut(s, bi)?.items {
+            if items.contains(&Sel::Board { board: bi, id: item.id.0 }) {
+                continue;
+            }
+            if let pcb::Kind::Track { a, b, .. } = &mut item.kind {
+                let mut hit = false;
+                for end in [a, b] {
+                    if here.contains(end) {
+                        *end = *end + d;
+                        hit = true;
+                    }
+                }
+                if hit {
+                    followed += 1;
+                }
+            }
+        }
+    }
+    Ok(json!({"moved": items.len(), "tracks_followed": followed}))
+}
 
 #[cfg(test)]
 mod tests {
