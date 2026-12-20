@@ -304,6 +304,38 @@ fn tracks_cut_through_pours_which_repour_around_them() {
     assert_clean(&b);
 }
 
+fn moved_only(moved: Vec<Moved>) -> Proposal {
+    Proposal { net: None, tracks: vec![], arcs: vec![], vias: vec![], moved, blocked: vec![], reached: true, end: p(0.0, 0.0), layer: Layer::Copper(0) }
+}
+
+#[test]
+fn push_aside_moves_what_a_dragged_track_now_hits() {
+    let mut b = board();
+    pad(&mut b, 1, p(10.0, 13.0), 1.0);
+    pad(&mut b, 1, p(20.0, 13.0), 1.0);
+    let line = track(&mut b, 1, &[p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)]);
+    // An A track just dragged to y = 10, too close to the B line.
+    let dragged = track(&mut b, 0, &[p(12.0, 10.0), p(18.0, 10.0)]);
+    let moved = push_aside(&b, &dragged).expect("the B line has room to move");
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert_eq!(moved[0].ids(), line);
+    let mut out = b.clone();
+    let c = moved_only(moved);
+    c.apply(&mut out, &mut (next_id(&b)..).map(Id));
+    // The dragged track itself stays put.
+    assert!(out.items.iter().any(|i| i.id == dragged[0] && matches!(i.kind, Kind::Track { a, b, .. } if a == p(12.0, 10.0) && b == p(18.0, 10.0))));
+    let v = cf_drc::check(&out);
+    assert!(v.iter().all(unfinished), "{:#?}", v.iter().map(|v| &v.message).collect::<Vec<_>>());
+}
+
+#[test]
+fn push_aside_refuses_a_pad_in_the_way() {
+    let mut b = board();
+    let blocker = pad(&mut b, 1, p(15.0, 12.0), 1.0);
+    let dragged = track(&mut b, 0, &[p(12.0, 12.0), p(18.0, 12.0)]);
+    assert_eq!(push_aside(&b, &dragged), Err(Some(ItemRef::Item(blocker))));
+}
+
 #[test]
 fn pairs_come_from_net_names() {
     let mut b = board();

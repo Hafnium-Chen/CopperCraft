@@ -15,7 +15,7 @@ use std::collections::HashSet;
 /// How many times a failed push turns into a fixed obstacle before giving up on shoving.
 const ATTEMPTS: usize = 3;
 /// How deep a push may chain into further pushes.
-const DEPTH: usize = 3;
+pub(crate) const DEPTH: usize = 3;
 
 fn length(p: &[Point]) -> f64 {
     p.windows(2).map(|w| w[0].distance(w[1])).sum()
@@ -103,7 +103,7 @@ impl InteractiveRoute {
     }
 
     /// Push each victim clear of `walls`; on failure returns an item that would not move.
-    fn shove(&self, walls: &mut Vec<Wall>, victims: &[usize], done: &mut Pushed, stuck: &HashSet<usize>, depth: usize) -> Result<(), usize> {
+    pub(crate) fn shove(&self, walls: &mut Vec<Wall>, victims: &[usize], done: &mut Pushed, stuck: &HashSet<usize>, depth: usize) -> Result<(), usize> {
         for &it in victims {
             if done.items.contains(&it) {
                 continue;

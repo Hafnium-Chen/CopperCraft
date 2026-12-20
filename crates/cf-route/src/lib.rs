@@ -12,6 +12,7 @@ mod index;
 mod join;
 mod pair;
 mod pairck;
+mod push;
 mod search;
 mod shove;
 mod stitch;
@@ -25,6 +26,7 @@ pub use pairck::pair_geometry;
 pub use pair::{Pair, PairEnd, PairOptions, PairRoute, PairRules, net_length, pair_end, pair_rules, pairs, route_pair};
 pub use stitch::{Anchor, Teardrop, TeardropOptions, Teardrops, ViaSpec, preferred_via, shield, stitch, stitching_vias, teardrops};
 pub use tune::{Along, TuneOptions, Tuned, tune_length};
+pub use push::push_aside;
 
 use cf_drc::Info;
 use cf_drc::world::Shape;
