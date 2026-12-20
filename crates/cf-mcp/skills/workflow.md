@@ -269,7 +269,7 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     and its values from different names. Put a part's LCSC number in an `LCSC` parameter (`sch.set_param`);
     without one the BOM warns and the assembler matches by value and footprint; starter parts whose MPN maps to a
     confirmed JLCPCB number get the `LCSC` parameter when placed, and `design.check` lists the rest (check `lcsc`,
-    non-blocking, on a board with JLCPCB rules). Look numbers up at jlcpcb.com/parts by MPN. The JLCPCB job's CPL
+    non-blocking, on a board with JLCPCB rules; check `value`, also non-blocking, lists parts with no Value). Look numbers up at jlcpcb.com/parts by MPN. The JLCPCB job's CPL
     has `"jlcpcb": true`: Mid X/Y are the middle of each part's pads, rotations carry per-package offsets for
     SOT-23, SOIC/TSSOP, QFN, QFP, USB-C, JST and the like (rules in `cf-outjob/src/jlc.rs`, sourced from the
     JLCKicadTools community table because JLCPCB publishes none) and bottom parts are written `offset - rotation + 180`. The generic PnP prints each part's rotation as stored, Altium's number.
@@ -279,6 +279,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     Before ordering, read the zip back: `reports.fab_files {"path": "Project Outputs/<zip>"}` lists each file's
     function, side, object count and extent from the files themselves, and warns when the top copper, the outline or
     the drill file is missing. In the app, File > Open of the zip shows the same files layer by layer (Gerber preview).
+    outjob.run's `warnings` name the BOM lines an assembler will query: `no LCSC part for C2, C3` (set the LCSC
+    parameter only to a number checked on jlcpcb.com/parts for that MPN, never from memory) and `no Comment for J1`
+    (no Value parameter, so nothing to check the part against).
     PDFs for people: `export.pdf.schematic {}` (every sheet, vector), `export.pdf.assembly {"board": 0}` (top and,
     if any parts are there, bottom views with courtyards, designators and pin-1 dots, then a BOM table) and
     `export.pdf.fab_drawing {"board": 0}` (outline with dimensions, drill table, stackup, notes from the rules template).

@@ -139,8 +139,11 @@ pub fn bom_table(project: &Project, board: &Board, variant: Option<&str>, s: &Bo
         groups = all.iter().map(|l| vec![l]).collect();
     }
     let mut rows = vec![];
-    let mut no_lcsc = vec![];
+    let (mut no_lcsc, mut no_value) = (vec![], vec![]);
     for g in &groups {
+        if cell(g, "Value").trim().is_empty() {
+            no_value.push(cell(g, "Designator"));
+        }
         let mpns: std::collections::BTreeSet<&str> = g.iter().map(|l| param(&l.params, "MPN").unwrap_or("")).collect();
         if g.iter().any(|l| param(&l.params, "MPN").unwrap_or("").is_empty()) {
             let ds: Vec<&str> = g.iter().filter(|l| param(&l.params, "MPN").unwrap_or("").is_empty()).map(|l| l.designator.as_str()).collect();
@@ -159,7 +162,16 @@ pub fn bom_table(project: &Project, board: &Board, variant: Option<&str>, s: &Bo
         }).collect());
     }
     if !no_lcsc.is_empty() {
-        warnings.push(format!("no LCSC part number (set an LCSC parameter, or the assembler matches by value and footprint): {}", no_lcsc.join("; ")));
+        warnings.push(format!(
+            "no LCSC part for {}: JLC will query or skip these lines (set an LCSC parameter to the number checked on jlcpcb.com/parts for the part's MPN)",
+            no_lcsc.join("; ")
+        ));
+    }
+    if !no_value.is_empty() {
+        warnings.push(format!(
+            "no Comment for {}: the BOM line has no value, so the assembler cannot check the part (set a Value parameter, such as 10k or the part name)",
+            no_value.join("; ")
+        ));
     }
     (s.columns.iter().map(|c| split_column(c).0.to_string()).collect(), rows)
 }

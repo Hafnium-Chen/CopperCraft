@@ -409,6 +409,9 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
         };
         let report = cf_outjob::run(&job, project, a.board, &dir, a.only.as_deref()).map_err(|e| Error::Refused(e.to_string()))?;
         warnings.extend(report.warnings().map(String::from));
+        // The BOM and the assembly drawing find the same problems: say each once.
+        let mut seen = std::collections::HashSet::new();
+        warnings.retain(|w| seen.insert(w.clone()));
         let outputs: Vec<Value> = report.outputs.iter().map(|o| json!({"container": o.container, "output": o.output, "path": o.path, "files": o.files})).collect();
         Ok(json!({"outputs": outputs, "warnings": warnings}))
     });

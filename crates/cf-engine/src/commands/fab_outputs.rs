@@ -255,6 +255,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The JLC job names the BOM lines JLC cannot place: no LCSC part, or no value to check
+    /// against. Each problem is said once, though the BOM and the assembly drawing both find it.
+    #[test]
+    fn the_jlc_job_names_bom_lines_without_an_lcsc_part_or_a_value() {
+        let dir = std::env::temp_dir().join(format!("cf-lcsc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = Session::default();
+        s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+        s.run("project.save", json!({"path": dir.join("led.ccprj")})).unwrap();
+        // The LED board's J1 has no LCSC number; take its value away too, on the board and on the
+        // schematic (the BOM falls back to the schematic part), whatever the library gave it.
+        let strip = |params: &mut Vec<cf_model::Param>| params.retain(|p| !p.name.eq_ignore_ascii_case("Value") && !p.name.eq_ignore_ascii_case("LCSC"));
+        strip(&mut s.project.boards[0].components.iter_mut().find(|c| c.designator == "J1").unwrap().params);
+        for item in s.project.sheets.iter_mut().flat_map(|sh| sh.items.iter_mut()) {
+            if let cf_model::sch::Kind::Component(c) = &mut item.kind {
+                if c.designator == "J1" {
+                    strip(&mut c.params);
+                }
+            }
+        }
+        let job = format!("{}/../../templates/outjobs/JLCPCB.ccoutjob", env!("CARGO_MANIFEST_DIR"));
+        let r = s.run("outjob.run", json!({"dir": "out", "job": job})).unwrap();
+        let w: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        // Said once each, naming the designator; the wording may change.
+        let about = |key: &str| w.iter().filter(|m| m.contains(key)).copied().collect::<Vec<&str>>();
+        let lcsc = about("LCSC");
+        assert!(lcsc.len() == 1 && lcsc[0].contains("J1"), "{w:?}");
+        let value = about("Comment");
+        assert!(value.len() == 1 && value[0].contains("J1") && value[0].contains("Value"), "{w:?}");
+        // design.check lists the same part, without blocking.
+        let c = s.run("design.check", json!({"board": 0})).unwrap();
+        let v = c["checks"].as_array().unwrap().iter().find(|c| c["name"] == "value").unwrap_or_else(|| panic!("{c}"));
+        assert_eq!((v["blocking"].as_bool(), v["count"].as_u64()), (Some(false), Some(1)), "{v}");
+        assert!(v["details"][0].as_str().unwrap().starts_with("J1: no Value"), "{v}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A TP part's pad is reported with its net, position and side.
     #[test]
     fn a_test_point_part_is_reported() {
