@@ -242,6 +242,8 @@ mod tests {
         fn find(v: &[Value], key: &str, out: &mut Vec<String>) {
             for i in v {
                 if i.get("shortcut").and_then(Value::as_str) == Some(key) {
+                    // Never greyed out: a disabled key equivalent falls through to AppKit's own action.
+                    assert_eq!(i["enabled"], true, "{key} must stay enabled");
                     out.push(i["id"].as_str().unwrap_or_default().into());
                 }
                 if let Some(c) = i.get("children").and_then(Value::as_array) {
