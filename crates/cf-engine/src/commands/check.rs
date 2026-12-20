@@ -532,6 +532,9 @@ mod tests {
         assert_eq!(crowded["count"], 0, "{crowded}");
         let lcsc = r["checks"].as_array().unwrap().iter().find(|c| c["name"] == "lcsc").unwrap();
         assert_eq!(lcsc["count"], 0, "{lcsc}");
+        let value = r["checks"].as_array().unwrap().iter().find(|c| c["name"] == "value").unwrap();
+        assert_eq!(value["count"], 0, "{value}");
+        assert_eq!(value["blocking"], false, "{value}");
         s.run_script(&serde_json::Value::Array(steps[at..].to_vec())).unwrap();
         let files: Vec<std::path::PathBuf> = walk(&dir.join("Project Outputs"));
         let bom = std::fs::read_to_string(files.iter().find(|f| f.to_string_lossy().ends_with("BOM-JLCPCB.csv")).unwrap()).unwrap();

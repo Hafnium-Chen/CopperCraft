@@ -32,7 +32,10 @@ fn place(s: &mut Session, board: usize, part: &str, placement: BoardPlacement, d
             t.text = t.text.replace(".Designator", &designator);
         }
     }
-    b.components.push(pcb::Component { id, origin: None, designator: designator.clone(), placement, footprint: fp, params: part.params.clone(), unique_id: String::new(), locked: false });
+    let mut params = part.params.clone();
+    let value = part.default_value();
+    if !value.is_empty() && !params.iter().any(|p| p.name.eq_ignore_ascii_case("Value")) { params.push(cf_model::Param { name: "Value".into(), value }) }
+    b.components.push(pcb::Component { id, origin: None, designator: designator.clone(), placement, footprint: fp, params: params, unique_id: String::new(), locked: false });
     Ok(json!({"id": id.0, "designator": designator, "footprint": part.footprint.name}))
 }
 
@@ -40,6 +43,21 @@ fn place(s: &mut Session, board: usize, part: &str, placement: BoardPlacement, d
 mod tests {
     use crate::Session;
     use serde_json::json;
+
+    #[test]
+    fn library_parts_get_a_default_value_but_passives_stay_flagged() {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.place.footprint", json!({"part": "USB-C-16P", "at": ["5mm", "5mm"], "designator": "J1"})).unwrap();
+        s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["15mm", "5mm"], "designator": "R1"})).unwrap();
+        // A passive whose Value was cleared stays flagged: no default is invented for it.
+        s.project.boards[0].components.iter_mut().find(|c| c.designator == "R1").unwrap().params.retain(|p| !p.name.eq_ignore_ascii_case("Value"));
+        let v = s.run("design.check", json!({})).unwrap();
+        let value = v["checks"].as_array().unwrap().iter().find(|c| c["name"] == "value").unwrap();
+        let text = value["details"].to_string();
+        assert!(!text.contains("J1"), "{text}");
+        assert!(text.contains("R1"), "{text}");
+    }
 
     #[test]
     fn a_footprint_goes_on_the_board_alone() {

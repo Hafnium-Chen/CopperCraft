@@ -49,11 +49,12 @@ cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. T
         let a: A = params("sch.place.part", v)?;
         let part = s.library.get(&a.part).cloned().ok_or_else(|| Error::Refused(format!("no part `{}` in the library (try library.search)", a.part)))?;
         let mut ps = part.params.clone();
+        let has_value = ps.iter().any(|p| p.name.eq_ignore_ascii_case("Value") && !p.value.trim().is_empty());
         let mut set = |name: &str, value: String| match ps.iter_mut().find(|p| p.name.eq_ignore_ascii_case(name)) {
             Some(p) => p.value = value,
             None => ps.push(Param { name: name.into(), value }),
         };
-        if let Some(v) = a.value { set("Value", v) }
+        if let Some(v) = a.value { set("Value", v) } else if !has_value && !part.default_value().is_empty() { set("Value", part.default_value()) }
         for p in a.params { set(&p.name, p.value) }
         if !part.mpn.is_empty() { set("MPN", part.mpn.clone()) }
         set("Verified", part.trust().label().into());

@@ -143,6 +143,14 @@ impl Part {
     pub fn param(&self, name: &str) -> Option<&str> {
         cf_model::param(&self.params, name)
     }
+    /// What the BOM Comment shows when the user sets no Value: the part's own Value, else its MPN,
+    /// else its id. Resistors, capacitors and inductors get none (their value is the whole point,
+    /// so a missing one must stay flagged).
+    pub fn default_value(&self) -> String {
+        if let Some(v) = self.param("Value").filter(|v| !v.trim().is_empty()) { return v.to_string() }
+        if matches!(self.prefix.as_str(), "R" | "C" | "L") { return String::new() }
+        if !self.mpn.trim().is_empty() { self.mpn.clone() } else { self.id.clone() }
+    }
     /// Words a search matches: designator prefix, id, MPN, manufacturer, description, footprint
     /// name and parameter values (such as the Value). A word of one or two letters ("R", "C",
     /// "TI") must match the prefix or a whole word, so "R" finds resistors, not every part with an r.
