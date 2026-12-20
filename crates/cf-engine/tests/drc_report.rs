@@ -66,7 +66,7 @@ fn a_clean_board_lists_the_rules_it_passed_and_a_board_with_every_rule_off_never
     assert!(html.contains("DRC passed:") && html.contains("rule(s) checked"), "{html}");
     assert!(html.contains("Clearance Constraint"), "clean rules are listed with 0");
     // Every checked rule switched off: nothing was verified, so it must not say passed.
-    let off: Vec<_> = cf_drc::Rules::default().rule_set().into_iter().map(|mut r| { r.set_enabled(false); r }).collect();
+    let off: Vec<_> = cf_drc::Rules::default().rule_set().into_iter().chain([cf_model::pcb::Rule::new(cf_model::pcb::RuleKind::ComponentClearance, "CC", 1)]).map(|mut r| { r.set_enabled(false); r }).collect();
     s.project.boards[0].rules = off;
     let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
     assert!(drc["rules"].as_array().unwrap().is_empty());
