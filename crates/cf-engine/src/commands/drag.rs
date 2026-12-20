@@ -67,7 +67,7 @@ fn stretch(points: &mut Vec<Point>, first: bool, d: Point) {
     }
 }
 
-cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, dragging the ends of wires attached to moved pins and ports.", edits: true,
+cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, dragging the ends of wires attached to moved pins and ports, and of wires teed onto a moved wire, so the wires stay square.", edits: true,
     example: json!({"dx": "100mil", "dy": 0}),
     run: |s, v| {
         let a: DragArgs = params("sch.drag", v)?;
@@ -75,6 +75,7 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
         let items = targets(s, a.t)?;
         // Every connection point of what moves, before it moves.
         let mut ends: Vec<(usize, Point)> = vec![];
+        let mut segs: Vec<(usize, Point, Point)> = vec![];
         for sel in &items {
             let Sel::Sheet { sheet, id } = *sel else { continue };
             let Some(item) = s.project.sheets.get(sheet).and_then(|sh| sh.items.iter().find(|i| i.id == Id(id))) else { continue };
@@ -88,6 +89,7 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                     for q in [points[0], points[points.len() - 1]] {
                         ends.push((sheet, q));
                     }
+                    segs.extend(points.windows(2).map(|w| (sheet, w[0], w[1])));
                 }
                 _ => {}
             }
@@ -99,13 +101,16 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
         let sheets: std::collections::BTreeSet<usize> = ends.iter().map(|e| e.0).collect();
         for si in sheets {
             let here: Vec<Point> = ends.iter().filter(|e| e.0 == si).map(|e| e.1).collect();
+            // A wire teed onto the side of a moved wire follows it too (its end was on the old side).
+            let sides: Vec<(Point, Point)> = segs.iter().filter(|e| e.0 == si).map(|e| (e.1, e.2)).collect();
+            let held = |q: Point| here.contains(&q) || sides.iter().any(|(a, b)| cf_model::geom::distance_to_segment(q, *a, *b) < 1.0);
             for item in &mut sheet_mut(s, si)?.items {
                 if items.contains(&Sel::Sheet { sheet: si, id: item.id.0 }) {
                     continue;
                 }
                 let sch::Kind::Wire { points } = &mut item.kind else { continue };
                 let n = points.len();
-                let (first, last) = (here.contains(&points[0]), here.contains(&points[n - 1]));
+                let (first, last) = (held(points[0]), held(points[n - 1]));
                 if first && last {
                     points.iter_mut().for_each(|p| *p = *p + d);
                 } else if first || last {

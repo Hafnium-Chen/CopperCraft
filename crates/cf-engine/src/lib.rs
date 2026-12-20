@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 mod messages;
 pub mod autosave;
 pub mod commands;
+pub mod sch_snap;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

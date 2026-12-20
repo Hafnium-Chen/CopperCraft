@@ -1,0 +1,386 @@
+//! Schematic snapping as Altium's schematic editor does it, shared by the app and by tests: the
+//! snap grid, the electrical grid (the cursor jumps to a pin end, wire or port within range),
+//! where a part's origin goes so its pin ends land on the grid, the wire corner modes, and the
+//! offset of a drag whose grabbed point lands on the grid. Pure geometry: nothing here edits.
+
+use cf_model::geom::{Coord, Placement, Point, pt};
+use cf_model::{Id, sch};
+
+/// What the cursor jumped to on the electrical grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hot {
+    PinEnd,
+    /// A wire's end or corner.
+    WireEnd,
+    /// A point along a wire (a T joins there).
+    Wire,
+    /// A port, power port, net label, junction or sheet entry.
+    Object,
+}
+
+/// The nearest grid point.
+pub fn snap(p: Point, grid: Coord) -> Point {
+    if grid <= 1 {
+        return p;
+    }
+    let r = |v: Coord| (v as f64 / grid as f64).round() as Coord * grid;
+    pt(r(p.x), r(p.y))
+}
+
+/// Whether `p` is on the grid.
+pub fn on_grid(p: Point, grid: Coord) -> bool {
+    grid <= 1 || (p.x % grid == 0 && p.y % grid == 0)
+}
+
+/// The visible pin ends of a placed part (its own unit only).
+pub fn pin_ends(c: &sch::Component) -> impl Iterator<Item = Point> + '_ {
+    c.symbol.pins.iter().filter(|p| !p.hidden && (p.part == 0 || p.part == c.part)).map(|p| c.placement.apply(p.hot()))
+}
+
+/// Every electrical point of a sheet item: pin ends, wire ends and corners, port ends, the hot
+/// spots of power ports, net labels, junctions and sheet entries.
+pub fn item_points(i: &sch::Item) -> Vec<(Point, Hot)> {
+    match &i.kind {
+        sch::Kind::Component(c) => pin_ends(c).map(|p| (p, Hot::PinEnd)).collect(),
+        sch::Kind::Wire { points } => points.iter().map(|p| (*p, Hot::WireEnd)).collect(),
+        sch::Kind::Port(p) => cf_connect::port_ends(p).into_iter().map(|p| (p, Hot::Object)).collect(),
+        sch::Kind::PowerPort(p) => vec![(p.at, Hot::Object)],
+        sch::Kind::NetLabel(l) => vec![(l.at, Hot::Object)],
+        sch::Kind::Junction { at } => vec![(*at, Hot::Object)],
+        sch::Kind::SheetSymbol(ss) => ss.entries.iter().map(|e| (cf_connect::entry_point(ss, e), Hot::Object)).collect(),
+        _ => vec![],
+    }
+}
+
+/// The electrical hot spot within `range` of `raw`, skipping the items in `skip` (what is being
+/// moved). Points (pin ends, wire ends, ports) win over the side of a wire; on a wire's side the
+/// point slides along the wire to the grid, as a T joins on the grid.
+pub fn electrical(sheet: &sch::Sheet, raw: Point, range: Coord, grid: Coord, skip: &[Id]) -> Option<(Point, Hot)> {
+    if range <= 0 {
+        return None;
+    }
+    let items = || sheet.items.iter().filter(|i| !skip.contains(&i.id));
+    let near = items().flat_map(item_points).filter(|(p, _)| p.distance(raw) <= range as f64).min_by(|a, b| a.0.distance(raw).total_cmp(&b.0.distance(raw)));
+    if near.is_some() {
+        return near;
+    }
+    let mut best: Option<(Point, f64)> = None;
+    for i in items() {
+        let sch::Kind::Wire { points } = &i.kind else { continue };
+        for w in points.windows(2) {
+            let q = along(w[0], w[1], raw, grid);
+            let d = q.distance(raw);
+            if d <= range as f64 && best.is_none_or(|b| d < b.1) {
+                best = Some((q, d));
+            }
+        }
+    }
+    best.map(|b| (b.0, Hot::Wire))
+}
+
+/// The point of segment a-b nearest `raw`, moved along it to the grid when the segment is
+/// horizontal or vertical (and kept within the segment).
+fn along(a: Point, b: Point, raw: Point, grid: Coord) -> Point {
+    let g = grid.max(1);
+    let r = |v: Coord| (v as f64 / g as f64).round() as Coord * g;
+    if a.y == b.y {
+        return pt(r(raw.x).clamp(a.x.min(b.x), a.x.max(b.x)), a.y);
+    }
+    if a.x == b.x {
+        return pt(a.x, r(raw.y).clamp(a.y.min(b.y), a.y.max(b.y)));
+    }
+    let ab = b - a;
+    let t = ((raw - a).dot(ab) as f64 / ab.dot(ab) as f64).clamp(0.0, 1.0);
+    pt(a.x + (ab.x as f64 * t).round() as Coord, a.y + (ab.y as f64 * t).round() as Coord)
+}
+
+/// Where a tool puts something for a raw cursor point: the electrical hot spot in `range` (0 is
+/// off), else the nearest grid point.
+pub fn point(sheet: Option<&sch::Sheet>, raw: Point, grid: Coord, range: Coord) -> (Point, Option<Hot>) {
+    match sheet.and_then(|s| electrical(s, raw, range, grid, &[])) {
+        Some((p, h)) => (p, Some(h)),
+        None => (snap(raw, grid), None),
+    }
+}
+
+/// The first visible pin end of `symbol` (unit `unit`), relative to the origin, as placed.
+fn first_pin(symbol: &sch::Symbol, unit: u32, rotation: f64, mirror: bool) -> Option<Point> {
+    let pl = Placement { at: Point::ZERO, rotation, mirror };
+    symbol.pins.iter().find(|p| !p.hidden && (p.part == 0 || p.part == unit.max(1))).map(|p| pl.apply(p.hot()))
+}
+
+/// The origin that puts a part's pin ends on the grid with its body at `cursor` (a grid point):
+/// a symbol drawn with its origin off the pin grid is shifted by that offset, so it is the pins,
+/// not the origin, that land on the grid, as Altium holds a part by its pins.
+pub fn part_origin(symbol: &sch::Symbol, unit: u32, rotation: f64, mirror: bool, cursor: Point, grid: Coord) -> Point {
+    match first_pin(symbol, unit, rotation, mirror) {
+        Some(hot) if grid > 1 => cursor - (hot - snap(hot, grid)),
+        _ => cursor,
+    }
+}
+
+/// Wire and bus corner modes, as Shift+Space cycles them in Altium.
+pub const CORNERS: [&str; 5] = ["90 Degree Start", "90 Degree End", "45 Degree Start", "45 Degree End", "Any Angle"];
+
+/// The points after `a` of a wire to `b` in corner mode `mode` (an index into [`CORNERS`]).
+pub fn corner_path(a: Point, b: Point, mode: u8) -> Vec<Point> {
+    let d = b - a;
+    if d.x == 0 || d.y == 0 || mode as usize >= CORNERS.len() - 1 {
+        return vec![b];
+    }
+    let m = d.x.abs().min(d.y.abs());
+    let diag = pt(m * d.x.signum(), m * d.y.signum());
+    let corner = match mode {
+        0 => pt(b.x, a.y),
+        1 => pt(a.x, b.y),
+        2 => a + diag,
+        _ => b - diag,
+    };
+    if corner == b || corner == a { vec![b] } else { vec![corner, b] }
+}
+
+/// Whether every segment of the path is horizontal or vertical.
+pub fn orthogonal(points: &[Point]) -> bool {
+    points.windows(2).all(|w| w[0].x == w[1].x || w[0].y == w[1].y)
+}
+
+/// The point that is held when dragging the items `ids` from `press`: the pin end, wire end or
+/// port nearest the press, else the nearest item's anchor. A drag lands this point on the grid.
+pub fn grab_point(sheet: &sch::Sheet, ids: &[Id], press: Point) -> Point {
+    let moved = sheet.items.iter().filter(|i| ids.contains(&i.id));
+    let pts: Vec<Point> = moved.clone().flat_map(item_points).map(|p| p.0).collect();
+    let anchors: Vec<Point> = moved.filter_map(|i| anchor(i)).collect();
+    let best = |v: &[Point]| v.iter().copied().min_by(|a, b| a.distance(press).total_cmp(&b.distance(press)));
+    best(&pts).or_else(|| best(&anchors)).unwrap_or(press)
+}
+
+/// The reference point of an item without electrical points (text, graphics, directives).
+fn anchor(i: &sch::Item) -> Option<Point> {
+    Some(match &i.kind {
+        sch::Kind::Component(c) => c.placement.at,
+        sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => *points.first()?,
+        sch::Kind::NetLabel(l) => l.at,
+        sch::Kind::PowerPort(p) => p.at,
+        sch::Kind::Port(p) => p.at,
+        sch::Kind::Junction { at } | sch::Kind::NoErc { at } => *at,
+        sch::Kind::BusEntry { a, .. } => *a,
+        sch::Kind::SheetSymbol(x) => x.at,
+        sch::Kind::HarnessConnector(x) => x.at,
+        sch::Kind::Text(t) => t.at,
+        sch::Kind::Shape(sh) => sh.bbox().min,
+        sch::Kind::TextFrame(f) => f.a,
+        sch::Kind::ParameterSet(p) => p.at,
+        sch::Kind::CompileMask { a, .. } => *a,
+        sch::Kind::Blanket(b) => b.points.first().copied().unwrap_or_default(),
+    })
+}
+
+/// The offset of a drag of `ids` pressed at `press` with the cursor now at `now`: the grabbed
+/// point (see [`grab_point`]) lands on the electrical hot spot of what stays (within `range`),
+/// else on the grid. So a part that was off the grid comes onto it when moved.
+pub fn drag_offset(sheet: &sch::Sheet, ids: &[Id], press: Point, now: Point, grid: Coord, range: Coord) -> Point {
+    let held = grab_point(sheet, ids, press);
+    let want = held + (now - press);
+    let to = electrical(sheet, want, range, grid, ids).map_or_else(|| snap(want, grid), |h| h.0);
+    to - held
+}
+
+/// The point a rotation or mirror of `ids` turns about: the grid point nearest the middle of
+/// their electrical points, so pins on the grid stay on it (a quarter turn about a grid point
+/// maps the grid onto itself). With no grid, the middle itself.
+pub fn turn_point(sheet: &sch::Sheet, ids: &[Id], grid: Coord) -> Option<Point> {
+    let moved: Vec<&sch::Item> = sheet.items.iter().filter(|i| ids.contains(&i.id)).collect();
+    let mut pts: Vec<Point> = moved.iter().flat_map(|i| item_points(i)).map(|p| p.0).collect();
+    if pts.is_empty() {
+        pts = moved.iter().filter_map(|i| anchor(i)).collect();
+    }
+    let n = pts.len() as i64;
+    if n == 0 {
+        return None;
+    }
+    let sum = pts.iter().fold(pt(0, 0), |a, p| pt(a.x + p.x, a.y + p.y));
+    let mid = pt(sum.x / n, sum.y / n);
+    // A lone part turns about its pin end nearest the middle, which is on its pin grid even when
+    // that grid is offset from the sheet's.
+    if let [one] = moved.as_slice()
+        && let sch::Kind::Component(c) = &one.kind
+    {
+        return pin_ends(c).min_by(|a, b| a.distance(mid).total_cmp(&b.distance(mid))).or(Some(snap(mid, grid)));
+    }
+    Some(snap(mid, grid))
+}
+
+/// Parts with a pin end off the grid, by designator, with the first such pin end.
+pub fn off_grid_pins(sheet: &sch::Sheet, grid: Coord) -> Vec<(String, Point)> {
+    sheet
+        .items
+        .iter()
+        .filter_map(|i| match &i.kind {
+            sch::Kind::Component(c) => pin_ends(c).find(|p| !on_grid(*p, grid)).map(|p| (c.designator.clone(), p)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Session;
+    use serde_json::json;
+
+    const G: Coord = 2_540_000;
+    const MIL: Coord = 25_400;
+
+    fn session() -> Session {
+        let mut s = Session::new(cf_model::Project::default());
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s
+    }
+
+    /// A symbol whose origin is 30 mil off its pins (as imported symbols often are).
+    fn odd_symbol() -> sch::Symbol {
+        let pin = |n: &str, x: Coord| sch::Pin { number: n.into(), name: n.into(), at: pt(x, 30 * MIL), length: 0, angle: 0.0, electrical: sch::PinType::Passive, hidden: false, part: 0 };
+        sch::Symbol { pins: vec![pin("1", -130 * MIL), pin("2", 270 * MIL)], shapes: vec![] }
+    }
+
+    #[test]
+    fn a_placed_part_has_its_pin_ends_on_the_100_mil_grid() {
+        let mut s = session();
+        for (i, part) in ["RES-0603", "CAP-0603", "LED-0603"].iter().enumerate() {
+            let p = s.library.get(part).cloned().expect(part);
+            for rot in [0.0, 90.0, 180.0, 270.0] {
+                for mirror in [false, true] {
+                    let at = part_origin(&p.symbol, 1, rot, mirror, pt(G * (3 + 4 * i as Coord), G * (rot as Coord / 90 + 2)), G);
+                    s.run("sch.place.part", json!({"sheet": 0, "part": part, "at": [at.x, at.y], "rotation": rot, "mirror": mirror})).unwrap();
+                }
+            }
+        }
+        assert!(off_grid_pins(&s.project.sheets[0], G).is_empty(), "pins off the 100 mil grid: {:?}", off_grid_pins(&s.project.sheets[0], G));
+    }
+
+    #[test]
+    fn an_off_grid_symbol_lands_by_its_pins_not_its_origin() {
+        let sym = odd_symbol();
+        for rot in [0.0, 90.0, 180.0, 270.0] {
+            for mirror in [false, true] {
+                let at = part_origin(&sym, 1, rot, mirror, pt(10 * G, 5 * G), G);
+                let pl = Placement { at, rotation: rot, mirror };
+                for p in &sym.pins {
+                    assert!(on_grid(pl.apply(p.hot()), G), "rotation {rot} mirror {mirror}: pin {} at {:?}", p.number, pl.apply(p.hot()));
+                }
+                // The body stays within a grid step of the cursor.
+                assert!(at.distance(pt(10 * G, 5 * G)) < G as f64);
+            }
+        }
+    }
+
+    #[test]
+    fn the_electrical_grid_snaps_to_a_pin_end_within_range() {
+        let mut s = session();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [10 * G, 10 * G]})).unwrap();
+        let sh = &s.project.sheets[0];
+        let sch::Kind::Component(c) = &sh.items.last().unwrap().kind else { panic!() };
+        let end = pin_ends(c).next().unwrap();
+        // 30 mil away, inside the 40 mil range: on the pin end.
+        let near = end + pt(30 * MIL, -10 * MIL);
+        assert_eq!(electrical(sh, near, 40 * MIL, G, &[]), Some((end, Hot::PinEnd)));
+        assert_eq!(point(Some(sh), near, G, 40 * MIL).0, end);
+        // Out of range, or with the electrical grid off, the grid point.
+        assert_eq!(electrical(sh, end + pt(60 * MIL, 0), 40 * MIL, G, &[]), None);
+        assert_eq!(point(Some(sh), near, G, 0), (snap(near, G), None));
+    }
+
+    #[test]
+    fn the_electrical_grid_finds_a_wire_side_on_the_grid() {
+        let mut s = session();
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[0, 0], [10 * G, 0]]})).unwrap();
+        let sh = &s.project.sheets[0];
+        assert_eq!(electrical(sh, pt(3 * G + 20 * MIL, 25 * MIL), 40 * MIL, G, &[]), Some((pt(3 * G, 0), Hot::Wire)));
+        // Its end beats its side.
+        assert_eq!(electrical(sh, pt(10 * G - 30 * MIL, 0), 40 * MIL, G, &[]), Some((pt(10 * G, 0), Hot::WireEnd)));
+    }
+
+    #[test]
+    fn corner_modes() {
+        let (a, b) = (pt(0, 0), pt(5, 3));
+        assert_eq!(corner_path(a, b, 0), vec![pt(5, 0), b]);
+        assert_eq!(corner_path(a, b, 1), vec![pt(0, 3), b]);
+        assert_eq!(corner_path(a, b, 2), vec![pt(3, 3), b]);
+        assert_eq!(corner_path(a, b, 3), vec![pt(2, 0), b]);
+        assert_eq!(corner_path(a, b, 4), vec![b]);
+        assert_eq!(corner_path(a, pt(4, 4), 2), vec![pt(4, 4)]);
+        assert!(orthogonal(&[a, pt(5, 0), b]));
+    }
+
+    #[test]
+    fn a_drag_lands_the_grabbed_pin_on_the_grid() {
+        let mut s = session();
+        let id = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [10 * G + 30 * MIL, 10 * G + 10 * MIL]})).unwrap()["id"].as_u64().unwrap();
+        let sh = &s.project.sheets[0];
+        let ids = [Id(id)];
+        let held = grab_point(sh, &ids, pt(10 * G, 10 * G));
+        let d = drag_offset(sh, &ids, pt(10 * G, 10 * G), pt(13 * G + 7 * MIL, 12 * G - 3 * MIL), G, 0);
+        assert!(on_grid(held + d, G));
+        s.run("edit.move", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": d.x, "dy": d.y})).unwrap();
+        assert!(off_grid_pins(&s.project.sheets[0], G).is_empty());
+    }
+
+    #[test]
+    fn rotating_about_the_turn_point_keeps_pins_on_the_grid() {
+        let mut s = session();
+        let mut ids = vec![];
+        for (i, part) in ["RES-0603", "CAP-0603"].iter().enumerate() {
+            let at = part_origin(&s.library.get(part).unwrap().symbol, 1, 0.0, false, pt(G * (5 + 7 * i as Coord), 5 * G), G);
+            ids.push(Id(s.run("sch.place.part", json!({"sheet": 0, "part": part, "at": [at.x, at.y]})).unwrap()["id"].as_u64().unwrap()));
+        }
+        for one in [vec![ids[0]], ids.clone()] {
+            for _ in 0..4 {
+                let c = turn_point(&s.project.sheets[0], &one, G).unwrap();
+                let items: Vec<_> = one.iter().map(|i| json!({"in": "sheet", "sheet": 0, "id": i.0})).collect();
+                s.run("edit.rotate", json!({"items": items, "about": [c.x, c.y]})).unwrap();
+                assert!(off_grid_pins(&s.project.sheets[0], G).is_empty(), "after a rotation about {c:?}");
+                s.run("edit.mirror", json!({"items": items, "axis": "x", "about": [c.x, c.y]})).unwrap();
+                assert!(off_grid_pins(&s.project.sheets[0], G).is_empty(), "after a mirror about {c:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dragged_part_keeps_its_wires_orthogonal() {
+        let mut s = session();
+        let id = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [10 * G, 10 * G]})).unwrap()["id"].as_u64().unwrap();
+        let sh = &s.project.sheets[0];
+        let sch::Kind::Component(c) = &sh.items.iter().find(|i| i.id == Id(id)).unwrap().kind else { panic!() };
+        let ends: Vec<Point> = pin_ends(c).collect();
+        // A straight wire off each pin, and one with a corner.
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[ends[0].x, ends[0].y], [ends[0].x - 5 * G, ends[0].y]]})).unwrap();
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[ends[1].x, ends[1].y], [ends[1].x + 3 * G, ends[1].y], [ends[1].x + 3 * G, ends[1].y - 4 * G]]})).unwrap();
+        for d in [pt(2 * G, 3 * G), pt(-G, -2 * G), pt(0, G), pt(3 * G, 0)] {
+            s.run("sch.drag", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": d.x, "dy": d.y})).unwrap();
+            let sh = &s.project.sheets[0];
+            let sch::Kind::Component(c) = &sh.items.iter().find(|i| i.id == Id(id)).unwrap().kind else { panic!() };
+            let ends: Vec<Point> = pin_ends(c).collect();
+            for i in &sh.items {
+                if let sch::Kind::Wire { points } = &i.kind {
+                    assert!(orthogonal(points), "after dragging by {d:?}: {points:?}");
+                    assert!(ends.contains(&points[0]), "the wire stays on its pin");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_dragged_wire_takes_the_wires_teed_onto_it() {
+        let mut s = session();
+        let bar = s.run("sch.place.wire", json!({"sheet": 0, "points": [[0, 0], [10 * G, 0]]})).unwrap()["id"].as_u64().unwrap();
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[4 * G, 0], [4 * G, -5 * G]]})).unwrap();
+        s.run("sch.drag", json!({"items": [{"in": "sheet", "sheet": 0, "id": bar}], "dx": 0, "dy": 2 * G})).unwrap();
+        let tee = s.project.sheets[0].items.iter().find_map(|i| match &i.kind {
+            sch::Kind::Wire { points } if i.id != Id(bar) => Some(points.clone()),
+            _ => None,
+        });
+        let tee = tee.unwrap();
+        assert!(tee.contains(&pt(4 * G, 2 * G)), "the T follows the wire: {tee:?}");
+        assert!(orthogonal(&tee));
+    }
+}
