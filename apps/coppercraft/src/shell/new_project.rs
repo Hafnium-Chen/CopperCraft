@@ -64,7 +64,7 @@ fn steps(name: &str, template: bool) -> Value {
     if !template {
         return json!([
             {"command": "project.new", "params": {"name": name}},
-            {"command": "sch.sheet.add", "params": {"name": "Main"}},
+            {"command": "sch.sheet.add", "params": super::prefs::new_sheet("Main")},
             {"command": "pcb.board.add", "params": {"name": name}},
             {"command": "pcb.outline.rect", "params": {"board": 0, "a": [0, 0], "b": ["50mm", "50mm"], "corner_radius": "2mm"}},
         ]);
@@ -133,7 +133,7 @@ impl Shell {
         };
         let name = (1..).map(|n| format!("{base}{n}")).find(|n| !names.iter().any(|x| x.eq_ignore_ascii_case(n))).unwrap_or_default();
         let made = match kind {
-            DocKind::Schematic => self.engine("sch.sheet.add", json!({"name": name})).and_then(|v| v["sheet"].as_u64()),
+            DocKind::Schematic => self.engine("sch.sheet.add", super::prefs::new_sheet(&name)).and_then(|v| v["sheet"].as_u64()),
             DocKind::Pcb => self.engine("pcb.board.add", json!({"name": name})).and_then(|v| v["board"].as_u64()),
         };
         if let Some(i) = made

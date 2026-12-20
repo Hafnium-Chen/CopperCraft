@@ -252,7 +252,7 @@ impl Shell {
         let mut s = Session::default();
         let steps = json!([
             {"command": "project.new", "params": {"name": "Untitled"}},
-            {"command": "sch.sheet.add", "params": {"name": "Sheet1"}},
+            {"command": "sch.sheet.add", "params": prefs::new_sheet("Sheet1")},
             {"command": "pcb.board.add", "params": {"name": "PCB1"}},
         ]);
         s.run_script(&steps).expect("new project");
@@ -529,6 +529,10 @@ impl Shell {
             for (i, m) in self.messages.iter().enumerate() {
                 match self.msg_at.iter().find(|x| x.0 == i) {
                     // Messages with a place go there when clicked, as Altium's Messages panel does.
+        if self.docs[self.active].kind == DocKind::Schematic && self.session.selection.is_empty() {
+            self.sheet_props(ui);
+            ui.add_space(8.0);
+        }
                     Some(&(_, board, at)) => {
                         let text = egui::RichText::new(m).monospace().color(ui.visuals().hyperlink_color);
                         if ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_text("Go to it on the board").clicked() {

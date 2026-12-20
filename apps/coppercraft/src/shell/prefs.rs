@@ -21,11 +21,13 @@ pub struct Prefs {
     pub board_grid: Coord,
     pub autosave_secs: u64,
     pub keymap: Preset,
+    /// The paper new schematic sheets get, landscape: A4 or A3.
+    pub sheet_size: &'static str,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { units_mm: true, sheet_grid: super::tools::SHEET_GRID, board_grid: super::tools::BOARD_GRID, autosave_secs: 60, keymap: Preset::default() }
+        Self { units_mm: true, sheet_grid: super::tools::SHEET_GRID, board_grid: super::tools::BOARD_GRID, autosave_secs: 60, keymap: Preset::default(), sheet_size: "A4" }
     }
 }
 
@@ -41,6 +43,7 @@ const BOARD_GRIDS: [(Coord, &str); 9] = [
     (635_000, "25 mil"),
     (1_270_000, "50 mil"),
 ];
+const SHEET_SIZES: [(&str, &str); 2] = [("A4", "A4 landscape"), ("A3", "A3 landscape")];
 const AUTOSAVE: [(u64, &str); 5] = [(30, "30 seconds"), (60, "1 minute"), (120, "2 minutes"), (300, "5 minutes"), (600, "10 minutes")];
 
 static PREFS: RwLock<Option<Prefs>> = RwLock::new(None);
@@ -59,6 +62,11 @@ pub fn get() -> Prefs {
 
 pub fn sheet_grid() -> Coord {
     get().sheet_grid
+}
+
+/// The size and orientation `sch.sheet.add` gets for a new sheet named `name`.
+pub fn new_sheet(name: &str) -> serde_json::Value {
+    json!({"name": name, "size": get().sheet_size, "orientation": "landscape"})
 }
 
 pub fn board_grid() -> Coord {
@@ -97,6 +105,7 @@ fn load_file() -> Prefs {
         board_grid: pick("board_grid_nm", &BOARD_GRIDS.map(|g| g.0), d.board_grid),
         autosave_secs: v["autosave_seconds"].as_u64().filter(|s| AUTOSAVE.iter().any(|a| a.0 == *s)).unwrap_or(d.autosave_secs),
         keymap: v["keymap"].as_str().and_then(Preset::from_id).unwrap_or(d.keymap),
+        sheet_size: v["sheet_size"].as_str().and_then(|s| SHEET_SIZES.iter().find(|o| o.0 == s)).map_or(d.sheet_size, |o| o.0),
     }
 }
 
@@ -109,7 +118,7 @@ fn store(p: &Prefs) -> Result<(), String> {
         return Ok(());
     }
     let Some(f) = file() else { return Err("no app data folder to save preferences in".into()) };
-    let v = json!({"units": if p.units_mm { "mm" } else { "mil" }, "sheet_grid_nm": p.sheet_grid, "board_grid_nm": p.board_grid, "autosave_seconds": p.autosave_secs, "keymap": p.keymap.id(), "theme": "dark"});
+    let v = json!({"units": if p.units_mm { "mm" } else { "mil" }, "sheet_grid_nm": p.sheet_grid, "board_grid_nm": p.board_grid, "autosave_seconds": p.autosave_secs, "keymap": p.keymap.id(), "sheet_size": p.sheet_size, "theme": "dark"});
     std::fs::create_dir_all(f.parent().unwrap_or(std::path::Path::new("."))).and_then(|_| std::fs::write(&f, format!("{}\n", serde_json::to_string_pretty(&v).unwrap_or_default()))).map_err(|e| format!("could not save preferences: {e}"))
 }
 
@@ -125,7 +134,7 @@ enum Page {
 
 const TREE: [(&str, &[(Page, &str)]); 3] = [
     ("System", &[(Page::General, "General"), (Page::Autosave, "Autosave"), (Page::Keys, "Keyboard Shortcuts")]),
-    ("Schematic", &[(Page::Schematic, "Grids")]),
+    ("Schematic", &[(Page::Schematic, "Sheets and Grids")]),
     ("PCB Editor", &[(Page::Pcb, "Grids")]),
 ];
 
@@ -300,10 +309,18 @@ impl Shell {
                 });
             }
             Page::Schematic => {
-                title(ui, "Schematic Grids", "Parts, wires and labels snap to this grid. Part pins sit on 100 mil, so finer grids are for drawing and text.");
+                title(ui, "Schematic Sheets and Grids", "Parts, wires and labels snap to this grid. Part pins sit on 100 mil, so finer grids are for drawing and text. New sheets get this paper; change one sheet's in its Properties.");
                 egui::Grid::new("prefs-sch").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
                     ui.label("Snap grid");
                     choose(ui, "prefs-sheet-grid", &mut p.sheet_grid, &SHEET_GRIDS);
+                    ui.end_row();
+                    ui.label("New sheet paper");
+                    let shown = SHEET_SIZES.iter().find(|o| o.0 == p.sheet_size).map_or("", |o| o.1);
+                    egui::ComboBox::from_id_salt("prefs-sheet-size").selected_text(shown).width(160.0).show_ui(ui, |ui| {
+                        for (size, label) in SHEET_SIZES {
+                            ui.selectable_value(&mut p.sheet_size, size, label);
+                        }
+                    });
                     ui.end_row();
                 });
             }
