@@ -19,8 +19,23 @@ pub struct Dialog {
     /// The folder the project's own folder goes in.
     parent: String,
     template: bool,
+    sheet: SheetStyle,
     error: Option<String>,
     focus: bool,
+}
+
+/// The paper and title block every sheet of the new project starts with.
+pub struct SheetStyle {
+    pub paper: &'static str,
+    pub portrait: bool,
+    pub template: String,
+}
+
+impl Default for SheetStyle {
+    /// The paper from Preferences, landscape, with the Standard title block.
+    fn default() -> Self {
+        Self { paper: super::prefs::get().sheet_size, portrait: false, template: cf_model::frame::DEFAULT.into() }
+    }
 }
 
 /// ~/Documents/Coppercraft
@@ -80,7 +95,7 @@ fn steps(name: &str, template: bool) -> Value {
 
 /// Make `dir`, build the project in it, save `<name>.ccprj` and start version control.
 /// Returns the session, the project file and a note if version control could not start.
-pub(super) fn create(name: &str, dir: &Path, template: bool) -> Result<(Session, PathBuf, Option<String>), String> {
+pub(super) fn create(name: &str, dir: &Path, template: bool, sheet: &SheetStyle) -> Result<(Session, PathBuf, Option<String>), String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("Give the project a name.".into());
@@ -94,6 +109,8 @@ pub(super) fn create(name: &str, dir: &Path, template: bool) -> Result<(Session,
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
     let mut s = session_from(&steps(name, template))?;
+    let orientation = if sheet.portrait { "portrait" } else { "landscape" };
+    s.run("sch.sheet.template.apply", json!({"template": sheet.template, "size": sheet.paper, "orientation": orientation})).map_err(|e| e.to_string())?;
     s.run("project.save", json!({"path": file})).map_err(|e| e.to_string())?;
     for step in templates_after_save(if template { USB_LED_BOARD } else { "[]" }) {
         s.run("project.add_template", step["params"].clone()).map_err(|e| e.to_string())?;
@@ -109,7 +126,7 @@ impl Shell {
     pub(super) fn np_show(&mut self) {
         let parent = default_parent();
         let name = (1..).map(|n| format!("Board{n}")).find(|n| !parent.join(n).exists()).unwrap_or_default();
-        self.np = Dialog { open: true, name, parent: parent.display().to_string(), template: false, error: None, focus: true };
+        self.np = Dialog { open: true, name, parent: parent.display().to_string(), template: false, sheet: SheetStyle::default(), error: None, focus: true };
     }
 
     /// Replace the open project with `s`, show its first schematic and leave Home.
@@ -184,6 +201,26 @@ impl Shell {
             ui.label("Start from");
             ui.radio_value(&mut d.template, false, "An empty project: one schematic sheet and a 50 x 50 mm two-layer board");
             ui.radio_value(&mut d.template, true, "A template: USB-C 5 V input, 3.3 V LDO and an LED, placed and routed");
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                use cf_model::frame::{self, PAPERS};
+                ui.label("Sheets");
+                let label = |n: &str| PAPERS.iter().find(|p| p.name == n).map_or(n.to_string(), |p| p.label.to_string());
+                egui::ComboBox::from_id_salt("np-paper").selected_text(label(d.sheet.paper)).width(170.0).show_ui(ui, |ui| {
+                    for p in &PAPERS {
+                        ui.selectable_value(&mut d.sheet.paper, p.name, p.label);
+                    }
+                });
+                egui::ComboBox::from_id_salt("np-orient").selected_text(if d.sheet.portrait { "Portrait" } else { "Landscape" }).width(100.0).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut d.sheet.portrait, false, "Landscape");
+                    ui.selectable_value(&mut d.sheet.portrait, true, "Portrait");
+                });
+                egui::ComboBox::from_id_salt("np-template").selected_text(d.sheet.template.clone()).width(110.0).show_ui(ui, |ui| {
+                    for t in frame::templates(&Default::default()) {
+                        ui.selectable_value(&mut d.sheet.template, t.name.clone(), t.name);
+                    }
+                });
+            });
             ui.add_space(6.0);
             ui.label(RichText::new("The folder becomes a git repository, so every saved revision can be compared and restored.").color(t.form_dim).small());
             if let Some(e) = &d.error {
@@ -207,7 +244,7 @@ impl Shell {
             return;
         }
         let dir = Path::new(&self.np.parent).join(self.np.name.trim());
-        match create(&self.np.name, &dir, self.np.template) {
+        match create(&self.np.name, &dir, self.np.template, &self.np.sheet) {
             Ok((s, file, vcs)) => {
                 self.np.open = false;
                 self.np_use(s, format!("created {}", file.display()));
@@ -229,7 +266,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         for (name, template) in [("Blank", false), ("Usb Start", true)] {
             let dir = root.join(name);
-            let (s, file, vcs) = create(name, &dir, template).unwrap();
+            let (s, file, vcs) = create(name, &dir, template, &SheetStyle { paper: "A3", portrait: true, template: "Compact".into() }).unwrap();
+            assert!(s.project.sheets.iter().all(|x| x.template == "Compact" && (x.size.x, x.size.y) == (297_000_000, 420_000_000)), "every sheet takes the chosen paper");
             assert!(vcs.is_none(), "{vcs:?}");
             assert_eq!(file, dir.join(format!("{name}.ccprj")));
             for f in [format!("{name}.ccprj"), "Main.ccsch".into(), format!("{name}.ccpcb"), ".git".into()] {
@@ -237,9 +275,9 @@ mod tests {
             }
             assert_eq!((s.project.sheets.len(), s.project.boards.len(), s.dirty), (1, 1, false));
             assert_eq!(dir.join("JLCPCB.ccoutjob").exists(), template, "the USB start brings its fab's output job");
-            assert!(create(name, &dir, template).is_err(), "a second project of the same name is refused");
+            assert!(create(name, &dir, template, &SheetStyle::default()).is_err(), "a second project of the same name is refused");
         }
-        assert!(create("a/b", &root.join("x"), false).is_err());
+        assert!(create("a/b", &root.join("x"), false, &SheetStyle::default()).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
