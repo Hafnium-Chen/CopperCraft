@@ -1,22 +1,49 @@
-//! Editing an Output Job file: turn its outputs on or off, as the Enabled checkbox in Altium's
-//! OutJob editor, and change an output's settings, as its Configure dialog. The .ccoutjob is a project file, not part of the design, so this is not undoable.
+//! Editing an Output Job file, as Altium's OutJob editor: add, delete, rename, reorder and turn
+//! outputs on or off, and change an output's settings. The .ccoutjob is a project file, not part of
+//! the design, so these keep their own history: `outjob.undo` and `outjob.redo` step through the
+//! edits of one job file.
 
 use super::design::project_dir;
 use crate::{Command, Error, params};
+use cf_outjob::{Kind, OutJob};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&OUTJOB_ENABLE, &OUTJOB_CONFIGURE]
+    vec![&OUTJOB_ADD, &OUTJOB_DELETE, &OUTJOB_RENAME, &OUTJOB_MOVE, &OUTJOB_ENABLE, &OUTJOB_SET, &OUTJOB_UNDO, &OUTJOB_REDO]
+}
+
+/// One edit of a job file: (file, text before, text after, what it was).
+type Step = (PathBuf, String, String, String);
+
+/// The undo and redo lists of every job file edited in this run of the program.
+static HISTORY: Mutex<(Vec<Step>, Vec<Step>)> = Mutex::new((vec![], vec![]));
+
+fn history<R>(f: impl FnOnce(&mut (Vec<Step>, Vec<Step>)) -> R) -> R {
+    f(&mut HISTORY.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// The job file `job` names: relative paths are taken from the project folder.
+fn job_path(s: &crate::Session, job: &Path) -> PathBuf {
+    match s.path.as_deref() {
+        Some(p) if job.is_relative() => project_dir(p).join(job),
+        _ => job.to_path_buf(),
+    }
+}
+
+/// Read and parse a job file.
+fn read(path: &Path) -> Result<OutJob, Error> {
+    let text = std::fs::read_to_string(path).map_err(|e| Error::Refused(format!("could not read {}: {e} (add one with project.add_template)", path.display())))?;
+    OutJob::parse(&text).map_err(|e| Error::Refused(format!("{}: {e}", path.display())))
 }
 
 /// Read the job at `job` (relative to the project folder) and find `output` in it: "Container/Output"
 /// or a name only one container has. Returns the file, the job and the output's place.
-fn open(s: &crate::Session, job: &Path, output: &str) -> Result<(PathBuf, cf_outjob::OutJob, usize, usize), Error> {
-    let path = match s.path.as_deref() { Some(p) if job.is_relative() => project_dir(p).join(job), _ => job.to_path_buf() };
-    let text = std::fs::read_to_string(&path).map_err(|e| Error::Refused(format!("could not read {}: {e} (add one with project.add_template)", path.display())))?;
-    let job = cf_outjob::OutJob::parse(&text).map_err(|e| Error::Refused(format!("{}: {e}", path.display())))?;
+fn open(s: &crate::Session, job: &Path, output: &str) -> Result<(PathBuf, OutJob, usize, usize), Error> {
+    let path = job_path(s, job);
+    let job = read(&path)?;
     let want = output.trim();
     let (c_want, o_want) = want.split_once('/').map_or((None, want), |(c, o)| (Some(c.trim()), o.trim()));
     let found: Vec<(usize, usize)> = job.containers.iter().enumerate().flat_map(|(ci, c)| c.outputs.iter().enumerate().map(move |(oi, o)| (ci, oi, c, o)))
@@ -30,29 +57,136 @@ fn open(s: &crate::Session, job: &Path, output: &str) -> Result<(PathBuf, cf_out
     }
 }
 
-fn write(path: &Path, job: &cf_outjob::OutJob) -> Result<(), Error> {
-    std::fs::write(path, job.to_text()).map_err(|e| Error::Refused(format!("could not write {}: {e}", path.display())))
+/// Write the job and record the edit for `outjob.undo`.
+fn write(path: &Path, job: &OutJob, what: &str) -> Result<(), Error> {
+    let before = std::fs::read_to_string(path).unwrap_or_default();
+    let after = job.to_text();
+    std::fs::write(path, &after).map_err(|e| Error::Refused(format!("could not write {}: {e}", path.display())))?;
+    if before != after {
+        history(|(undo, redo)| {
+            undo.push((path.to_path_buf(), before, after, what.to_string()));
+            redo.retain(|x| x.0 != path);
+        });
+    }
+    Ok(())
 }
 
-cmd!(OUTJOB_ENABLE, "outjob.enable", "Enable Output", "Turn one output of an Output Job file on or off: a disabled output is skipped by outjob.run. `job` is the .ccoutjob (relative to the project folder), `output` is \"Container/Output\" or an output name that only one container has.", edits: false,
+fn full_name(job: &OutJob, ci: usize, oi: usize) -> String {
+    format!("{}/{}", job.containers[ci].name, job.containers[ci].outputs[oi].name)
+}
+
+#[derive(Deserialize)]
+struct One {
+    job: PathBuf,
+    output: String,
+}
+
+cmd!(OUTJOB_ADD, "outjob.output.add", "Add Output", "Add an output to an Output Job file, as Add New ... Output in Altium's OutJob editor. `kind` is one of gerber, nc_drill, gerber_job, fab_notes, fab_drawing_pdf, ipc2581, pick_and_place, assembly_pdf, schematic_pdf, bom, netlist, drc_report, erc_report, design_check; it starts with default settings (change them with outjob.output.set). It goes at the end of `container`, else of the container that already holds outputs of its group (Fabrication, Assembly, Documentation, Report, Validation), else of a new container named after the group. `name` defaults to the kind's usual name, numbered if taken. `job` is the .ccoutjob (relative to the project folder). outjob.undo takes it back out.", edits: false,
+    example: json!({"job": "JLCPCB.ccoutjob", "kind": "drc_report"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { job: PathBuf, kind: String, name: Option<String>, container: Option<String> }
+        let a: A = params("outjob.output.add", v)?;
+        let path = job_path(s, &a.job);
+        let mut job = read(&path)?;
+        let id = a.kind.trim().to_ascii_lowercase();
+        let kind = Kind::from_id(&id).ok_or_else(|| Error::Refused(format!("no output kind {}: use one of {}", a.kind, Kind::IDS.join(", "))))?;
+        if !kind.is_made() {
+            return Err(Error::Refused(format!("{id} outputs cannot be made yet: use one of {}", Kind::IDS.iter().filter(|k| Kind::from_id(k).is_some_and(|k| k.is_made())).copied().collect::<Vec<_>>().join(", "))));
+        }
+        let group = kind.category();
+        let ci = match &a.container {
+            Some(want) => job.containers.iter().position(|c| c.name.eq_ignore_ascii_case(want.trim())).ok_or_else(|| {
+                Error::Refused(format!("{} has no container {want}: use one of {}", path.display(), job.containers.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")))
+            })?,
+            None => match job.containers.iter().position(|c| c.outputs.iter().any(|o| o.kind.category() == group)) {
+                Some(ci) => ci,
+                None => {
+                    job.containers.push(cf_outjob::Container { name: group.into(), folder: format!("{group}/{{project}}-{{date}}"), zip: false, outputs: vec![], extra: Default::default() });
+                    job.containers.len() - 1
+                }
+            },
+        };
+        let base = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(kind.default_name()).to_string();
+        if base.contains('/') {
+            return Err(Error::Refused(format!("an output name cannot hold `/` ({base}): it separates the container from the output")));
+        }
+        let taken = |n: &str| job.containers[ci].outputs.iter().any(|o| o.name.eq_ignore_ascii_case(n));
+        let name = (1..).map(|i| if i == 1 { base.clone() } else { format!("{base} {i}") }).find(|n| !taken(n)).unwrap_or(base);
+        job.containers[ci].outputs.push(cf_outjob::Output::new(&name, kind));
+        let oi = job.containers[ci].outputs.len() - 1;
+        let full = full_name(&job, ci, oi);
+        write(&path, &job, &format!("Add {full}"))?;
+        Ok(json!({"job": path, "output": full, "kind": id, "group": group}))
+    });
+
+cmd!(OUTJOB_DELETE, "outjob.output.delete", "Delete Output", "Remove an output from an Output Job file. `output` is \"Container/Output\" or an output name only one container has; `job` is the .ccoutjob (relative to the project folder). outjob.undo puts it back.", edits: false,
+    example: json!({"job": "JLCPCB.ccoutjob", "output": "Documentation/Schematic"}),
+    run: |s, v| {
+        let a: One = params("outjob.output.delete", v)?;
+        let (path, mut job, ci, oi) = open(s, &a.job, &a.output)?;
+        let full = full_name(&job, ci, oi);
+        job.containers[ci].outputs.remove(oi);
+        write(&path, &job, &format!("Delete {full}"))?;
+        Ok(json!({"job": path, "deleted": full}))
+    });
+
+cmd!(OUTJOB_RENAME, "outjob.output.rename", "Rename Output", "Rename an output of an Output Job file. `output` is \"Container/Output\" or an output name only one container has, `name` the new name (unique in its container, no `/`); `job` is the .ccoutjob (relative to the project folder).", edits: false,
+    example: json!({"job": "JLCPCB.ccoutjob", "output": "Assembly/Bill of Materials", "name": "BOM"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { job: PathBuf, output: String, name: String }
+        let a: A = params("outjob.output.rename", v)?;
+        let (path, mut job, ci, oi) = open(s, &a.job, &a.output)?;
+        let name = a.name.trim();
+        if name.is_empty() || name.contains('/') {
+            return Err(Error::Refused(format!("`{name}` is not an output name: give a name with no `/`")));
+        }
+        if job.containers[ci].outputs.iter().enumerate().any(|(i, o)| i != oi && o.name.eq_ignore_ascii_case(name)) {
+            return Err(Error::Refused(format!("{} already has an output {name}: choose another name", job.containers[ci].name)));
+        }
+        let was = full_name(&job, ci, oi);
+        job.containers[ci].outputs[oi].name = name.into();
+        let now = full_name(&job, ci, oi);
+        write(&path, &job, &format!("Rename {was}"))?;
+        Ok(json!({"job": path, "was": was, "output": now}))
+    });
+
+cmd!(OUTJOB_MOVE, "outjob.output.move", "Move Output", "Move an output up or down in its container's list, as dragging it in Altium's OutJob editor: `by` -1 is up one, 1 down one; it stops at either end. `output` is \"Container/Output\" or an output name only one container has; `job` is the .ccoutjob (relative to the project folder).", edits: false,
+    example: json!({"job": "JLCPCB.ccoutjob", "output": "Fabrication/Drill", "by": -1}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { job: PathBuf, output: String, by: i64 }
+        let a: A = params("outjob.output.move", v)?;
+        let (path, mut job, ci, oi) = open(s, &a.job, &a.output)?;
+        let list = &mut job.containers[ci].outputs;
+        let to = (oi as i64 + a.by).clamp(0, list.len() as i64 - 1) as usize;
+        let o = list.remove(oi);
+        list.insert(to, o);
+        let full = full_name(&job, ci, to);
+        write(&path, &job, &format!("Move {full}"))?;
+        Ok(json!({"job": path, "output": full, "index": to}))
+    });
+
+cmd!(OUTJOB_ENABLE, "outjob.output.enable", "Enable Output", "Turn one output of an Output Job file on or off: a disabled output is skipped by outjob.run. `job` is the .ccoutjob (relative to the project folder), `output` is \"Container/Output\" or an output name that only one container has.", edits: false,
     example: json!({"job": "JLCPCB.ccoutjob", "output": "Assembly/Assembly Drawing", "enabled": false}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { job: PathBuf, output: String, enabled: bool }
-        let a: A = params("outjob.enable", v)?;
+        let a: A = params("outjob.output.enable", v)?;
         let (path, mut job, ci, oi) = open(s, &a.job, &a.output)?;
         job.containers[ci].outputs[oi].enabled = a.enabled;
-        write(&path, &job)?;
-        let c = &job.containers[ci];
-        Ok(json!({"job": path, "output": format!("{}/{}", c.name, c.outputs[oi].name), "enabled": a.enabled}))
+        let full = full_name(&job, ci, oi);
+        write(&path, &job, &format!("{} {full}", if a.enabled { "Enable" } else { "Disable" }))?;
+        Ok(json!({"job": path, "output": full, "enabled": a.enabled}))
     });
 
-cmd!(OUTJOB_CONFIGURE, "outjob.configure", "Configure Output", "Change an output's settings in an Output Job file, as its Configure dialog in Altium's OutJob editor: Gerber layers and expansions, BOM columns and grouping, pick and place units and columns, file names. `settings` holds only the values to change; the rest stay. `job` is the .ccoutjob (relative to the project folder), `output` is \"Container/Output\" or an output name only one container has. A wrong setting name is refused with the names that output has.", edits: false,
+cmd!(OUTJOB_SET, "outjob.output.set", "Set Output Settings", "Change an output's settings in an Output Job file, as its Configure dialog or the Properties panel in Altium's OutJob editor: Gerber layers and expansions, BOM columns and grouping, pick and place units and columns, file names. `settings` holds only the values to change; the rest stay. `job` is the .ccoutjob (relative to the project folder), `output` is \"Container/Output\" or an output name only one container has. A wrong setting name is refused with the names that output has.", edits: false,
     example: json!({"job": "JLCPCB.ccoutjob", "output": "Assembly/Pick and Place", "settings": {"units": "mil"}}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { job: PathBuf, output: String, settings: serde_json::Map<String, Value> }
-        let a: A = params("outjob.configure", v)?;
+        let a: A = params("outjob.output.set", v)?;
         let (path, mut job, ci, oi) = open(s, &a.job, &a.output)?;
         let o = &mut job.containers[ci].outputs[oi];
         let mut whole = serde_json::to_value(&o.kind).map_err(|e| Error::Refused(e.to_string()))?;
@@ -63,7 +197,7 @@ cmd!(OUTJOB_CONFIGURE, "outjob.configure", "Configure Output", "Change an output
         for (k, val) in &a.settings {
             now.insert(k.clone(), val.clone());
         }
-        let kind: cf_outjob::Kind = serde_json::from_value(whole).map_err(|e| Error::Refused(format!("{}: {e} (the settings are {})", o.name, known.join(", "))))?;
+        let kind: Kind = serde_json::from_value(whole).map_err(|e| Error::Refused(format!("{}: {e} (the settings are {})", o.name, known.join(", "))))?;
         // Settings are read with defaults, so a misspelt name would be dropped without a word: a
         // name must come back out, unless it was set to the empty value a file leaves out.
         let back = serde_json::to_value(&kind).map_err(|e| Error::Refused(e.to_string()))?;
@@ -72,59 +206,251 @@ cmd!(OUTJOB_CONFIGURE, "outjob.configure", "Configure Output", "Change an output
             return Err(Error::Refused(format!("{} has no setting {k}: use one of {}", o.name, known.join(", "))));
         }
         o.kind = kind;
-        let name = format!("{}/{}", job.containers[ci].name, job.containers[ci].outputs[oi].name);
-        write(&path, &job)?;
-        Ok(json!({"job": path, "output": name, "settings": back["settings"]}))
+        let full = full_name(&job, ci, oi);
+        write(&path, &job, &format!("Change {full}"))?;
+        Ok(json!({"job": path, "output": full, "settings": back["settings"]}))
     });
+
+/// Step one edit of `job` back (`undo`) or forward again.
+fn step(s: &crate::Session, job: &Path, undo: bool) -> Result<Value, Error> {
+    let path = job_path(s, job);
+    let found = history(|(u, r)| {
+        let from = if undo { &mut *u } else { &mut *r };
+        let i = from.iter().rposition(|x| x.0 == path)?;
+        Some(from.remove(i))
+    });
+    let word = if undo { "undo" } else { "redo" };
+    let Some((p, before, after, what)) = found else {
+        return Err(Error::Refused(format!("nothing to {word} in {}", path.display())));
+    };
+    let (want, put) = if undo { (&after, &before) } else { (&before, &after) };
+    let now = std::fs::read_to_string(&p).unwrap_or_default();
+    if now != *want {
+        return Err(Error::Refused(format!("{} was changed outside CopperCraft since \"{what}\", so it cannot {word} it: open the file again", p.display())));
+    }
+    std::fs::write(&p, put).map_err(|e| Error::Refused(format!("could not write {}: {e}", p.display())))?;
+    let mut out = json!({"job": p});
+    out[word] = json!(what);
+    history(|(u, r)| if undo { r.push((p, before, after, what)) } else { u.push((p, before, after, what)) });
+    Ok(out)
+}
+
+cmd!(OUTJOB_UNDO, "outjob.undo", "Undo Output Job Edit", "Take back the last edit of an Output Job file (outjob.output.add, delete, rename, move, enable, set). `job` is the .ccoutjob (relative to the project folder). Refused when the file changed outside CopperCraft since.", edits: false,
+    example: json!({"job": "JLCPCB.ccoutjob"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { job: PathBuf }
+        let a: A = params("outjob.undo", v)?;
+        step(s, &a.job, true)
+    });
+
+cmd!(OUTJOB_REDO, "outjob.redo", "Redo Output Job Edit", "Make again the last Output Job edit outjob.undo took back. `job` is the .ccoutjob (relative to the project folder).", edits: false,
+    example: json!({"job": "JLCPCB.ccoutjob"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { job: PathBuf }
+        let a: A = params("outjob.redo", v)?;
+        step(s, &a.job, false)
+    });
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// An HTML report page: a title, the project, board and date, a verdict and one table.
+/// `meta` is the project, board and date.
+fn page(title: &str, meta: [&str; 3], ok: bool, verdict: &str, head: &[&str], rows: &[(bool, Vec<String>)]) -> Vec<u8> {
+    let [project, board, date] = meta;
+    let mut h = format!("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>{t}</title>\n<style>\nbody{{font-family:Segoe UI,Helvetica,Arial,sans-serif;margin:24px;color:#222}}\nh1{{font-size:20px;margin:0 0 4px}}\ntable{{border-collapse:collapse;min-width:520px}}th,td{{border:1px solid #bbb;padding:4px 10px;text-align:left;font-size:13px;vertical-align:top}}\nth{{background:#e8edf3}}tr.bad td{{background:#fdecea}}tr.ok td{{background:#eaf6ea}}\n.meta{{color:#555;font-size:13px}}.pass{{font-weight:600;color:#1a7f37}}.fail{{font-weight:600;color:#b42318}}\n</style></head><body>\n<h1>{t}</h1>\n", t = esc(title));
+    h.push_str(&format!("<p class=\"meta\">Date: {}<br>Project: {}<br>Board: {}</p>\n", esc(date), esc(project), esc(board)));
+    h.push_str(&format!("<p class=\"{}\">{}</p>\n", if ok { "pass" } else { "fail" }, esc(verdict)));
+    if !rows.is_empty() {
+        h.push_str("<table>\n<tr>");
+        for c in head {
+            h.push_str(&format!("<th>{}</th>", esc(c)));
+        }
+        h.push_str("</tr>\n");
+        for (good, cells) in rows {
+            h.push_str(&format!("<tr class=\"{}\">", if *good { "ok" } else { "bad" }));
+            for c in cells {
+                h.push_str(&format!("<td>{}</td>", esc(c)));
+            }
+            h.push_str("</tr>\n");
+        }
+        h.push_str("</table>\n");
+    }
+    h.push_str("</body></html>\n");
+    h.into_bytes()
+}
+
+/// A check detail in words: a string, or an object's message.
+fn detail(v: &Value) -> String {
+    v.as_str().map(String::from).or_else(|| v.get("message").and_then(Value::as_str).map(String::from)).unwrap_or_else(|| v.to_string())
+}
+
+/// The files of the job's check reports (drc_report, erc_report, design_check) that `outjob.run`
+/// will write for board `board`, by kind id: only those enabled and chosen by `only`.
+pub(super) fn check_reports(s: &mut crate::Session, job: &OutJob, board: usize, only: Option<&str>) -> Result<std::collections::HashMap<&'static str, Vec<(String, Vec<u8>)>>, Error> {
+    let wanted: Vec<&'static str> = job.containers.iter().flat_map(|c| c.outputs.iter().map(move |o| (c, o)))
+        .filter(|(c, o)| o.enabled && only.is_none_or(|w| c.name.eq_ignore_ascii_case(w) || o.name.eq_ignore_ascii_case(w)))
+        .filter_map(|(_, o)| matches!(o.kind, Kind::DrcReport | Kind::ErcReport | Kind::DesignCheck).then(|| o.kind.id())).collect();
+    let mut out = std::collections::HashMap::new();
+    if wanted.is_empty() {
+        return Ok(out);
+    }
+    let name = super::design::output_name(s);
+    let board_name = s.project.boards.get(board).map(|b| b.name.clone()).ok_or_else(|| Error::Refused(format!("the project has no board {board} (it has {})", s.project.boards.len())))?;
+    let date = cf_outjob::today();
+    for id in wanted {
+        if out.contains_key(id) {
+            continue;
+        }
+        let file = match id {
+            "drc_report" => {
+                let drc = s.run("pcb.drc", json!({"board": board}))?;
+                (format!("{name}-DRC.html"), super::drc_report::html(&name, &board_name, &date, &drc).0.into_bytes())
+            }
+            "erc_report" => {
+                let erc = s.run("sch.erc", json!({}))?;
+                let list = erc["violations"].as_array().cloned().unwrap_or_default();
+                let rows: Vec<(bool, Vec<String>)> = list.iter().enumerate().map(|(i, x)| {
+                    let f = |k: &str| x.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                    (f("severity") != "error", vec![(i + 1).to_string(), if f("severity") == "error" { "Error".into() } else { "Warning".into() }, f("message"), f("fix")])
+                }).collect();
+                let errors = erc["errors"].as_u64().unwrap_or(0);
+                let verdict = if list.is_empty() { "ERC passed: no violations".to_string() } else { format!("ERC finished: {errors} error(s), {} warning(s)", list.len() as u64 - errors) };
+                (format!("{name}-ERC.html"), page("Electrical Rules Check Report", [&name, &board_name, &date], errors == 0, &verdict, &["No.", "Severity", "Message", "How to fix"], &rows))
+            }
+            _ => {
+                let check = s.run("design.check", json!({"board": board}))?;
+                let ready = check["ready"].as_bool().unwrap_or(false);
+                let rows: Vec<(bool, Vec<String>)> = check["checks"].as_array().into_iter().flatten().map(|c| {
+                    let ok = c["ok"].as_bool().unwrap_or(false);
+                    let details: Vec<String> = c["details"].as_array().into_iter().flatten().map(detail).collect();
+                    let what = if ok { "Passed".to_string() } else { format!("{} found", c["count"].as_u64().unwrap_or(details.len() as u64)) };
+                    (ok || !c["blocking"].as_bool().unwrap_or(true), vec![c["name"].as_str().unwrap_or("").to_string(), what, details.join("; "), if ok { String::new() } else { c["fix"].as_str().unwrap_or("").to_string() }])
+                }).collect();
+                let verdict = if ready { "Ready to order: every blocking check passes".to_string() } else { format!("Not ready to order: {} blocking check(s) fail", check["failing"].as_array().map_or(0, Vec::len)) };
+                (format!("{name}-Design-Check.html"), page("Design Check Report", [&name, &board_name, &date], ready, &verdict, &["Check", "Result", "Details", "How to fix"], &rows))
+            }
+        };
+        out.insert(id, vec![file]);
+    }
+    Ok(out)
+}
 
 #[cfg(test)]
 mod tests {
     use crate::Session;
     use serde_json::json;
 
-    #[test]
-    fn an_output_is_turned_off_in_the_file_and_a_wrong_name_lists_the_outputs() {
-        let dir = std::env::temp_dir().join(format!("cf-outjob-enable-{}", std::process::id()));
+    fn project(tag: &str) -> (std::path::PathBuf, Session) {
+        let dir = std::env::temp_dir().join(format!("cf-outjob-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = Session::default();
         s.run("pcb.board.add", json!({"name": "b"})).unwrap();
         s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
         s.run("project.add_template", json!({"kind": "outjob", "name": "JLCPCB"})).unwrap();
-        let job = cf_outjob::OutJob::parse(&std::fs::read_to_string(dir.join("JLCPCB.ccoutjob")).unwrap()).unwrap();
-        let (c, o) = (&job.containers[0].name, &job.containers[0].outputs[0].name);
-        let r = s.run("outjob.enable", json!({"job": "JLCPCB.ccoutjob", "output": format!("{c}/{o}"), "enabled": false})).unwrap();
+        (dir, s)
+    }
+
+    fn job(dir: &std::path::Path) -> cf_outjob::OutJob {
+        cf_outjob::OutJob::parse(&std::fs::read_to_string(dir.join("JLCPCB.ccoutjob")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn an_output_is_turned_off_in_the_file_and_a_wrong_name_lists_the_outputs() {
+        let (dir, mut s) = project("enable");
+        let before = job(&dir);
+        let (c, o) = (&before.containers[0].name, &before.containers[0].outputs[0].name);
+        let r = s.run("outjob.output.enable", json!({"job": "JLCPCB.ccoutjob", "output": format!("{c}/{o}"), "enabled": false})).unwrap();
         assert_eq!(r["enabled"], false);
-        let after = cf_outjob::OutJob::parse(&std::fs::read_to_string(dir.join("JLCPCB.ccoutjob")).unwrap()).unwrap();
+        let after = job(&dir);
         assert!(!after.containers[0].outputs[0].enabled);
-        assert_eq!(after.containers[0].outputs[1..], job.containers[0].outputs[1..]);
-        let err = s.run("outjob.enable", json!({"job": "JLCPCB.ccoutjob", "output": "Nope", "enabled": true})).unwrap_err().to_string();
+        assert_eq!(after.containers[0].outputs[1..], before.containers[0].outputs[1..]);
+        let err = s.run("outjob.output.enable", json!({"job": "JLCPCB.ccoutjob", "output": "Nope", "enabled": true})).unwrap_err().to_string();
         assert!(err.contains("no output Nope") && err.contains(&format!("{c}/{o}")), "{err}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn a_setting_changes_in_the_file_and_a_wrong_name_lists_the_settings() {
-        let dir = std::env::temp_dir().join(format!("cf-outjob-configure-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut s = Session::default();
-        s.run("pcb.board.add", json!({"name": "b"})).unwrap();
-        s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
-        s.run("project.add_template", json!({"kind": "outjob", "name": "JLCPCB"})).unwrap();
+        let (dir, mut s) = project("configure");
         let pnp = |dir: &std::path::Path| {
-            let job = cf_outjob::OutJob::parse(&std::fs::read_to_string(dir.join("JLCPCB.ccoutjob")).unwrap()).unwrap();
-            job.containers.iter().flat_map(|c| c.outputs.iter().map(move |o| (format!("{}/{}", c.name, o.name), o.kind.clone()))).find(|(_, k)| matches!(k, cf_outjob::Kind::PickAndPlace(_))).unwrap()
+            job(dir).containers.iter().flat_map(|c| c.outputs.iter().map(move |o| (format!("{}/{}", c.name, o.name), o.kind.clone()))).find(|(_, k)| matches!(k, cf_outjob::Kind::PickAndPlace(_))).unwrap()
         };
         let (name, _) = pnp(&dir);
-        let r = s.run("outjob.configure", json!({"job": "JLCPCB.ccoutjob", "output": name, "settings": {"units": "mil"}})).unwrap();
+        let r = s.run("outjob.output.set", json!({"job": "JLCPCB.ccoutjob", "output": name, "settings": {"units": "mil"}})).unwrap();
         assert_eq!(r["settings"]["units"], "mil");
         let cf_outjob::Kind::PickAndPlace(p) = pnp(&dir).1 else { unreachable!() };
         assert_eq!(p.units, cf_outjob::Units::Mil);
-        let err = s.run("outjob.configure", json!({"job": "JLCPCB.ccoutjob", "output": name, "settings": {"unitz": "mm"}})).unwrap_err().to_string();
+        let err = s.run("outjob.output.set", json!({"job": "JLCPCB.ccoutjob", "output": name, "settings": {"unitz": "mm"}})).unwrap_err().to_string();
         assert!(err.contains("no setting unitz") && err.contains("units"), "{err}");
-        let err = s.run("outjob.configure", json!({"job": "JLCPCB.ccoutjob", "output": name, "settings": {"units": "inch"}})).unwrap_err().to_string();
+        let err = s.run("outjob.output.set", json!({"job": "JLCPCB.ccoutjob", "output": name, "settings": {"units": "inch"}})).unwrap_err().to_string();
         assert!(err.contains("units"), "{err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn every_kind_id_makes_its_kind() {
+        for id in cf_outjob::Kind::IDS {
+            assert_eq!(cf_outjob::Kind::from_id(id).map(|k| k.id()), Some(id));
+        }
+    }
+
+    #[test]
+    fn outputs_are_added_renamed_moved_deleted_and_undone() {
+        let (dir, mut s) = project("rows");
+        let start = std::fs::read_to_string(dir.join("JLCPCB.ccoutjob")).unwrap();
+        // A validation output goes into a new Validation container; a second one is numbered.
+        let r = s.run("outjob.output.add", json!({"job": "JLCPCB.ccoutjob", "kind": "design_check"})).unwrap();
+        assert_eq!(r["output"], "Validation/Design Check");
+        let r = s.run("outjob.output.add", json!({"job": "JLCPCB.ccoutjob", "kind": "design_check"})).unwrap();
+        assert_eq!(r["output"], "Validation/Design Check 2");
+        // A fabrication output joins the container that has the fabrication outputs.
+        let fab = job(&dir).containers.iter().find(|c| c.outputs.iter().any(|o| o.kind.category() == "Fabrication")).unwrap().name.clone();
+        let r = s.run("outjob.output.add", json!({"job": "JLCPCB.ccoutjob", "kind": "gerber_job", "name": "Job 2"})).unwrap();
+        assert_eq!(r["output"], format!("{fab}/Job 2"));
+        let err = s.run("outjob.output.add", json!({"job": "JLCPCB.ccoutjob", "kind": "gerbers"})).unwrap_err().to_string();
+        assert!(err.contains("no output kind gerbers") && err.contains("drc_report"), "{err}");
+        let err = s.run("outjob.output.add", json!({"job": "JLCPCB.ccoutjob", "kind": "odb_plus_plus"})).unwrap_err().to_string();
+        assert!(err.contains("cannot be made yet"), "{err}");
+
+        s.run("outjob.output.rename", json!({"job": "JLCPCB.ccoutjob", "output": "Validation/Design Check 2", "name": "Order check"})).unwrap();
+        let err = s.run("outjob.output.rename", json!({"job": "JLCPCB.ccoutjob", "output": "Validation/Order check", "name": "Design Check"})).unwrap_err().to_string();
+        assert!(err.contains("already has an output Design Check"), "{err}");
+        let r = s.run("outjob.output.move", json!({"job": "JLCPCB.ccoutjob", "output": "Validation/Order check", "by": -1})).unwrap();
+        assert_eq!(r["index"], 0);
+        let names = |dir: &std::path::Path| job(dir).containers.iter().find(|c| c.name == "Validation").unwrap().outputs.iter().map(|o| o.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&dir), ["Order check", "Design Check"]);
+        s.run("outjob.output.delete", json!({"job": "JLCPCB.ccoutjob", "output": "Validation/Design Check"})).unwrap();
+        assert_eq!(names(&dir), ["Order check"]);
+
+        // Undo walks back to the template; redo walks forward again.
+        let r = s.run("outjob.undo", json!({"job": "JLCPCB.ccoutjob"})).unwrap();
+        assert_eq!(r["undo"], "Delete Validation/Design Check");
+        assert_eq!(names(&dir), ["Order check", "Design Check"]);
+        s.run("outjob.redo", json!({"job": "JLCPCB.ccoutjob"})).unwrap();
+        assert_eq!(names(&dir), ["Order check"]);
+        while s.run("outjob.undo", json!({"job": "JLCPCB.ccoutjob"})).is_ok() {}
+        assert_eq!(std::fs::read_to_string(dir.join("JLCPCB.ccoutjob")).unwrap(), start);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_check_reports_are_written_by_outjob_run() {
+        let (dir, mut s) = project("reports");
+        for kind in ["drc_report", "erc_report", "design_check"] {
+            s.run("outjob.output.add", json!({"job": "JLCPCB.ccoutjob", "kind": kind})).unwrap();
+        }
+        let r = s.run("outjob.run", json!({"job": "JLCPCB.ccoutjob", "only": "Validation"})).unwrap();
+        let files: Vec<String> = r["outputs"].as_array().unwrap().iter().flat_map(|o| o["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string())).collect();
+        assert_eq!(files.len(), 3, "{r}");
+        assert!(files.iter().any(|f| f.ends_with("-DRC.html")) && files.iter().any(|f| f.ends_with("-ERC.html")) && files.iter().any(|f| f.ends_with("-Design-Check.html")), "{files:?}");
+        let folder = std::path::PathBuf::from(r["outputs"][0]["path"].as_str().unwrap());
+        let html = std::fs::read_to_string(folder.join(files.iter().find(|f| f.ends_with("-Design-Check.html")).unwrap())).unwrap();
+        assert!(html.contains("Design Check Report") && html.contains("outline"), "{html}");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

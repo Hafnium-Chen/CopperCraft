@@ -96,7 +96,11 @@ fn gerber_files(board: &cf_model::pcb::Board, s: &crate::GerberSettings, ext: &[
         .collect()
 }
 
-fn generate(out: &Output, project: &Project, bi: usize, variant: Option<&str>, ctx: &Ctx, warnings: &mut Vec<String>) -> Result<Vec<(String, Vec<u8>)>> {
+/// Makes the files of the outputs this crate cannot make itself (the check reports, which need
+/// the engine's checks): `None` for a kind it does not make.
+pub type Made<'a> = dyn Fn(&Kind) -> Option<Vec<(String, Vec<u8>)>> + 'a;
+
+fn generate(out: &Output, project: &Project, bi: usize, variant: Option<&str>, ctx: &Ctx, warnings: &mut Vec<String>, made: &Made) -> Result<Vec<(String, Vec<u8>)>> {
     let board = &project.boards[bi];
     Ok(match &out.kind {
         Kind::Gerber(s) => gerber_files(board, s, &[".gbr"], true),
@@ -117,6 +121,10 @@ fn generate(out: &Output, project: &Project, bi: usize, variant: Option<&str>, c
         Kind::AssemblyPdf => vec![(ctx.expand("{project}-Assembly.pdf"), crate::pdfs::assembly(project, bi, variant, &ctx.date, warnings).map_err(Error::Pdf)?)],
         Kind::FabDrawingPdf => vec![(ctx.expand("{project}-Fab-Drawing.pdf"), crate::pdfs::fab_drawing(project, bi, &ctx.date).map_err(Error::Pdf)?)],
         Kind::Ipc2581 => vec![(ctx.expand("{project}-IPC-2581C.xml"), crate::ipc2581::write(project, bi, variant, &crate::ipc2581::now(), warnings).map_err(Error::Ipc2581)?.into_bytes())],
+        Kind::DrcReport | Kind::ErcReport | Kind::DesignCheck => match made(&out.kind) {
+            Some(files) => files,
+            None => return Err(Error::Soon(format!("{} (check reports are made by the outjob.run command)", out.kind.id()))),
+        },
         Kind::Unsupported { type_name } => return Err(Error::Soon(type_name.clone())),
         k => return Err(Error::Soon(k.id().into())),
     })
@@ -132,6 +140,11 @@ fn selected(c: &Container, o: &Output, only: Option<&str>) -> bool {
 /// output of that name. An enabled output that is not implemented yet fails with
 /// [`Error::Soon`] before anything is written for it.
 pub fn run(job: &OutJob, project: &Project, board_index: usize, out_root: &Path, only: Option<&str>) -> Result<Report> {
+    run_with(job, project, board_index, out_root, only, &|_| None)
+}
+
+/// [`run`], with `made` making the check reports.
+pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &Path, only: Option<&str>, made: &Made) -> Result<Report> {
     project.boards.get(board_index).ok_or(Error::NoBoard(board_index))?;
     // A panel's outputs cover every copy of its embedded boards.
     let flat = cf_model::panel::flatten_project(project, board_index).map_err(Error::Panel)?;
@@ -153,7 +166,7 @@ pub fn run(job: &OutJob, project: &Project, board_index: usize, out_root: &Path,
             // An output that names its own variant builds that one instead of the job's.
             let variant = o.variant.as_deref().or(variant);
             let ctx = Ctx { variant: variant.unwrap_or(""), date: ctx.date.clone(), ..ctx };
-            let files = generate(o, project, board_index, variant, &ctx, &mut warnings)?;
+            let files = generate(o, project, board_index, variant, &ctx, &mut warnings, made)?;
             generated.push((o, files, warnings));
         }
         let mut zip = None;

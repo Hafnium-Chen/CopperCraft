@@ -74,9 +74,13 @@ struct State {
     config: Option<Config>,
     /// The output picked in the table ("Container/Output"), for Properties.
     selected: Option<(PathBuf, String)>,
+    /// The open Rename window: job, output ("Container/Output") and the name as typed.
+    rename: Option<(PathBuf, String, String)>,
+    /// The board's Gerber layer names (`F_Cu`), for (edit count, board).
+    layers: Option<((u64, usize), Vec<String>)>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { open: vec![], board: 0, log: vec![], done: None, ready: None, config: None, selected: None });
+static STATE: Mutex<State> = Mutex::new(State { open: vec![], board: 0, log: vec![], done: None, ready: None, config: None, selected: None, rename: None, layers: None });
 
 fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()))
@@ -119,15 +123,23 @@ pub(super) fn log() -> Vec<String> {
 
 /// The editor's grouping of an output, as Altium's OutJob editor: what the output is for.
 pub(super) fn category(kind: &Kind) -> &'static str {
-    match kind {
-        Kind::Gerber(_) | Kind::NcDrill(_) | Kind::GerberJob(_) | Kind::FabNotes(_) | Kind::FabDrawingPdf | Kind::Ipc2581 | Kind::OdbPlusPlus => "Fabrication",
-        Kind::PickAndPlace(_) | Kind::AssemblyPdf => "Assembly",
-        Kind::SchematicPdf | Kind::Step => "Documentation",
-        Kind::Bom(_) | Kind::Netlist(_) | Kind::Unsupported { .. } => "Report",
-    }
+    kind.category()
 }
 
 const CATEGORIES: [&str; 5] = ["Fabrication", "Assembly", "Documentation", "Report", "Validation"];
+
+/// The outputs "Add New ... Output" offers in a category, as Altium's menu: the name, and the kind
+/// id `outjob.output.add` takes, or None for one not built yet (shown with a Soon badge).
+fn add_choices(category: &str) -> &'static [(&'static str, Option<&'static str>)] {
+    match category {
+        "Fabrication" => &[("Gerber Files", Some("gerber")), ("NC Drill Files", Some("nc_drill")), ("Gerber X2 Job File", Some("gerber_job")), ("Fabrication Notes", Some("fab_notes")), ("Fabrication Drawing", Some("fab_drawing_pdf")), ("IPC-2581 File", Some("ipc2581")), ("ODB++ Files", None)],
+        "Assembly" => &[("Pick and Place Files", Some("pick_and_place")), ("Assembly Drawing", Some("assembly_pdf"))],
+        "Documentation" => &[("Schematic Prints", Some("schematic_pdf")), ("PCB Prints", None), ("3D PDF", None)],
+        "Report" => &[("Bill of Materials", Some("bom")), ("Netlist", Some("netlist")), ("Net Length Report", None)],
+        "Validation" => &[("Design Rules Check", Some("drc_report")), ("Electrical Rules Check", Some("erc_report")), ("Design Check", Some("design_check"))],
+        _ => &[],
+    }
+}
 
 /// What an output is, in words (the raw id stays in its tooltip).
 fn kind_title(kind: &Kind) -> String {
@@ -145,6 +157,9 @@ fn kind_title(kind: &Kind) -> String {
         Kind::Step => "3D model (STEP)".into(),
         Kind::Bom(_) => "Bill of materials".into(),
         Kind::Netlist(_) => "Netlist".into(),
+        Kind::DrcReport => "Design rule check report (HTML)".into(),
+        Kind::ErcReport => "Electrical rule check report (HTML)".into(),
+        Kind::DesignCheck => "Design check report (HTML)".into(),
         Kind::Unsupported { type_name } => format!("{type_name} (CopperCraft cannot make this yet)"),
     }
 }
@@ -163,6 +178,9 @@ fn kind_icon(kind: &Kind) -> &'static str {
         Kind::Step => "polygon",
         Kind::Bom(_) => "table",
         Kind::Netlist(_) => "net",
+        Kind::DrcReport => "route",
+        Kind::ErcReport => "wire",
+        Kind::DesignCheck => "job",
         Kind::Unsupported { .. } => "select",
     }
 }
@@ -170,7 +188,7 @@ fn kind_icon(kind: &Kind) -> &'static str {
 /// What an output is made from, as Altium's Data Source column: the board file, or the whole project.
 fn data_source(kind: &Kind, board_file: &str) -> String {
     match kind {
-        Kind::SchematicPdf | Kind::Netlist(_) => "[Project]".into(),
+        Kind::SchematicPdf | Kind::Netlist(_) | Kind::ErcReport | Kind::DesignCheck => "[Project]".into(),
         Kind::Unsupported { .. } => "".into(),
         _ => board_file.into(),
     }
@@ -185,6 +203,7 @@ fn file_icon(p: &Path) -> &'static str {
         Some("drl" | "txt") if p.to_string_lossy().contains("drill") => "via",
         Some("step" | "stp") => "polygon",
         Some("xml" | "cvg") => "board",
+        Some("html" | "htm") => "job",
         _ => "text",
     }
 }
@@ -287,7 +306,7 @@ fn setting_label(key: &str) -> String {
     s + unit
 }
 
-/// The fields of the Configure window for an output's settings (as `outjob.configure` takes them).
+/// The fields of the Configure window for an output's settings (as `outjob.output.set` takes them).
 fn fields(settings: &Value) -> Vec<(String, Field, Value)> {
     let list = |a: &[Value]| a.iter().map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).collect::<Vec<_>>().join(", ");
     settings.as_object().into_iter().flatten().map(|(k, v)| {
@@ -306,7 +325,7 @@ fn fields(settings: &Value) -> Vec<(String, Field, Value)> {
     }).collect()
 }
 
-/// The value a field sends to `outjob.configure`.
+/// The value a field sends to `outjob.output.set`.
 fn field_value(f: &Field) -> Value {
     let parts = |s: &str| s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect::<Vec<_>>();
     match f {
@@ -318,7 +337,7 @@ fn field_value(f: &Field) -> Value {
     }
 }
 
-/// The settings that changed, for one `outjob.configure`.
+/// The settings that changed, for one `outjob.output.set`.
 fn changed(fields: &[(String, Field, Value)]) -> serde_json::Map<String, Value> {
     fields.iter().filter_map(|(k, f, was)| {
         let now = field_value(f);
@@ -327,13 +346,101 @@ fn changed(fields: &[(String, Field, Value)]) -> serde_json::Map<String, Value> 
     }).collect()
 }
 
-/// A setting's value as Properties shows it.
-fn field_text(f: &Field) -> String {
+/// One setting edited in place in Properties; returns the new value once an edit is finished (a
+/// drag let go, a field left), so each change is one `outjob.output.set` and one undo step.
+/// `layers` are the board's layer names for the layer pickers.
+fn prop_edit(ui: &mut Ui, salt: &str, key: &str, f: &Field, layers: &[String]) -> Option<Value> {
+    let id = egui::Id::unique(("oj-prop", salt, key));
     match f {
-        Field::Bool(b) => if *b { "Yes" } else { "No" }.into(),
-        Field::Num(n) => format!("{n}"),
-        Field::Text(s) | Field::Choice(s, _) | Field::Nums(s) | Field::Words(s) => if s.is_empty() { "(none)".into() } else { s.clone() },
+        Field::Bool(b) => {
+            let mut v = *b;
+            ui.checkbox(&mut v, "").changed().then(|| json!(v))
+        }
+        Field::Num(n) => {
+            let mut v = ui.data(|d| d.get_temp::<f64>(id)).unwrap_or(*n);
+            let mut d = egui::DragValue::new(&mut v).speed(0.01).max_decimals(3);
+            if key.ends_with("_mm") {
+                d = d.suffix(" mm");
+            }
+            let r = ui.add(d);
+            if r.changed() {
+                ui.data_mut(|d| d.insert_temp(id, v));
+            }
+            let busy = r.dragged() || r.has_focus();
+            let pending = ui.data(|d| d.get_temp::<f64>(id));
+            match pending {
+                Some(p) if !busy => {
+                    ui.data_mut(|d| d.remove::<f64>(id));
+                    (p != *n).then(|| json!(p))
+                }
+                _ => None,
+            }
+        }
+        Field::Choice(s, choices) => {
+            let mut pick = None;
+            egui::ComboBox::from_id_salt(id).selected_text(s.as_str()).show_ui(ui, |ui| {
+                for c in choices.iter() {
+                    if ui.selectable_label(s.as_str() == *c, *c).clicked() && s.as_str() != *c {
+                        pick = Some(json!(c));
+                    }
+                }
+            });
+            pick
+        }
+        Field::Words(s) if key == "layers" || key == "exclude" => {
+            let chosen: Vec<String> = s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect();
+            let shown = if chosen.is_empty() { if key == "layers" { "All layers".to_string() } else { "None".to_string() } } else { chosen.join(", ") };
+            let mut out = None;
+            egui::ComboBox::from_id_salt(id).selected_text(shown).width(150.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
+                if layers.is_empty() {
+                    ui.label("The board has no layers to plot yet");
+                }
+                for l in layers {
+                    let mut on = chosen.contains(l);
+                    if ui.checkbox(&mut on, l.as_str()).changed() {
+                        let mut next = chosen.clone();
+                        if on {
+                            next.push(l.clone());
+                        } else {
+                            next.retain(|x| x != l);
+                        }
+                        out = Some(json!(next));
+                    }
+                }
+            });
+            out
+        }
+        Field::Text(s) | Field::Nums(s) | Field::Words(s) => {
+            let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| s.clone());
+            let hint = if matches!(f, Field::Text(_)) { "default" } else { "comma separated" };
+            let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(150.0).hint_text(hint));
+            if r.changed() {
+                ui.data_mut(|d| d.insert_temp(id, text.clone()));
+            }
+            if r.lost_focus() {
+                ui.data_mut(|d| d.remove::<String>(id));
+                let now = match f {
+                    Field::Nums(_) => Field::Nums(text),
+                    Field::Words(_) => Field::Words(text),
+                    _ => Field::Text(text),
+                };
+                return (now != *f).then(|| field_value(&now));
+            }
+            None
+        }
     }
+}
+
+/// The layer names of a board's Gerber files: the part of each file name after its last '-'.
+fn gerber_layers(board: &cf_model::pcb::Board) -> Vec<String> {
+    cf_gerber::render(board, &cf_gerber::Options::default())
+        .into_iter()
+        .filter(|(n, _)| n.ends_with(".gbr"))
+        .map(|(n, _)| {
+            let base = n.rsplit_once('.').map_or(n.as_str(), |x| x.0);
+            base.rsplit_once('-').map_or(base, |x| x.1).to_string()
+        })
+        .collect()
 }
 
 fn human_size(n: u64) -> String {
@@ -370,6 +477,11 @@ enum Act {
     Configure(String),
     Go(Go),
     Preview(PathBuf),
+    /// Add an output of this kind id.
+    Add(String),
+    /// Move an output up (-1) or down (1).
+    Move(String, i64),
+    Delete(String),
 }
 
 /// A variant picker: `none` is the choice that names no variant. Returns the pick when it changes.
@@ -695,6 +807,25 @@ impl Shell {
                                 if rresp.double_clicked() {
                                     act = Some(Act::Configure(id.clone()));
                                 }
+                                rresp.context_menu(|ui| {
+                                    if ui.button("Configure...").clicked() {
+                                        act = Some(Act::Configure(id.clone()));
+                                    }
+                                    if ui.button("Rename...").clicked() {
+                                        state(|s| s.rename = Some((path.clone(), id.clone(), o.name.clone())));
+                                    }
+                                    ui.separator();
+                                    if ui.button("Move Up").clicked() {
+                                        act = Some(Act::Move(id.clone(), -1));
+                                    }
+                                    if ui.button("Move Down").clicked() {
+                                        act = Some(Act::Move(id.clone(), 1));
+                                    }
+                                    ui.separator();
+                                    if ui.button("Delete").clicked() {
+                                        act = Some(Act::Delete(id.clone()));
+                                    }
+                                });
                                 let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)));
                                 let ui = &mut rui;
                                 dot(ui, container_colour(ci));
@@ -730,13 +861,33 @@ impl Shell {
                                 });
                             }
                         }
-                        // Adding outputs is not built yet.
-                        let (r, _) = ui.allocate_exact_size(vec2(table_w, row_h), Sense::hover());
-                        let text = format!("Add New {cat} Output");
-                        let g = ui.painter().layout_no_wrap(text, egui::FontId::proportional(t.font_body), t.text_dim);
+                        // Add an output of this category, from a dropdown as Altium's.
+                        let (r, aresp) = ui.allocate_exact_size(vec2(table_w, row_h), Sense::click());
+                        let ink = if aresp.hovered() { t.text } else { t.text_dim };
+                        if aresp.hovered() {
+                            ui.painter().rect_filled(r, t.radius_sm, t.hover);
+                        }
                         let x = r.left() + 14.0 + 22.0 + t.space_8;
-                        ui.painter().galley(egui::pos2(x, r.center().y - g.size().y / 2.0), g.clone(), t.text_dim);
-                        super::soon::pill(ui, x + g.size().x + t.space_8 + 38.0, r.center().y);
+                        ui.painter().text(egui::pos2(r.left() + 14.0 + 11.0, r.center().y), egui::Align2::CENTER_CENTER, "+", egui::FontId::proportional(t.font_body + 2.0), ink);
+                        let g = ui.painter().layout_no_wrap(format!("Add New {cat} Output"), egui::FontId::proportional(t.font_body), ink);
+                        ui.painter().galley(egui::pos2(x, r.center().y - g.size().y / 2.0), g, ink);
+                        let aresp = aresp.on_hover_text(format!("Add a {} output to this job", cat.to_lowercase()));
+                        egui::Popup::menu(&aresp).show(|ui| {
+                            ui.set_min_width(200.0);
+                            for (label, kind) in add_choices(cat) {
+                                match kind {
+                                    Some(k) => {
+                                        if ui.button(*label).clicked() {
+                                            act = Some(Act::Add(k.to_string()));
+                                        }
+                                    }
+                                    None => {
+                                        let b = ui.add_enabled(false, egui::Button::new(*label));
+                                        super::soon::pill(ui, ui.max_rect().right() - t.space_4, b.rect.center().y);
+                                    }
+                                }
+                            }
+                        });
                     }
                 });
                 ui.add_space(t.space_16);
@@ -821,7 +972,7 @@ impl Shell {
         self.oj_config_window(ui.ctx());
         match act {
             Some(Act::Enable(output, on)) => {
-                self.engine("outjob.enable", json!({"job": path, "output": output, "enabled": on}));
+                self.engine("outjob.output.enable", json!({"job": path, "output": output, "enabled": on}));
             }
             Some(Act::Run(only)) => self.oj_run(Some(&path), only.as_deref()),
             Some(Act::Variant(output, variant)) => {
@@ -853,9 +1004,76 @@ impl Shell {
                 self.dock_show("view.panel.messages");
             }
             Some(Act::Preview(p)) => self.gv_open(p),
+            Some(Act::Add(kind)) => {
+                if let Some(o) = self.engine("outjob.output.add", json!({"job": path, "kind": kind})).and_then(|v| v["output"].as_str().map(String::from)) {
+                    state(|s| s.selected = Some((path.clone(), o)));
+                }
+            }
+            Some(Act::Move(output, by)) => {
+                self.engine("outjob.output.move", json!({"job": path, "output": output, "by": by}));
+            }
+            Some(Act::Delete(output)) => {
+                if self.engine("outjob.output.delete", json!({"job": path, "output": output})).is_some() {
+                    state(|s| s.selected = s.selected.take().filter(|(_, id)| *id != output));
+                }
+            }
             None => {}
         }
+        self.oj_rename_window(ui.ctx());
         true
+    }
+
+    /// Edit > Undo and Redo with an Output Job tab active: its own file's last change.
+    pub(super) fn oj_undo(&mut self, redo: bool) {
+        if let Some(path) = self.oj_active() {
+            self.engine(if redo { "outjob.redo" } else { "outjob.undo" }, json!({"job": path}));
+        }
+    }
+
+    /// The Rename window of one output.
+    fn oj_rename_window(&mut self, ctx: &egui::Context) {
+        let Some((job, output, mut name)) = state(|s| s.rename.clone()) else { return };
+        let t = solidcraft_theme::Tokens::get();
+        let (mut ok, mut cancel, mut open) = (false, false, true);
+        egui::Window::new("Rename Output").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(260.0));
+            if !r.has_focus() && !r.lost_focus() {
+                r.request_focus();
+            }
+            ok = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.add_space(t.space_8);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ok |= primary(ui, "OK", vec2(80.0, 0.0)).clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if ok {
+            match self.engine("outjob.output.rename", json!({"job": job, "output": output, "name": name.trim()})) {
+                Some(v) => state(|s| {
+                    s.rename = None;
+                    if let Some(now) = v["output"].as_str() {
+                        s.selected = Some((job.clone(), now.to_string()));
+                    }
+                }),
+                // Keep the window open so the name can be fixed; Messages says what is wrong.
+                None => state(|s| s.rename = Some((job, output, name))),
+            }
+        } else if cancel || !open {
+            state(|s| s.rename = None);
+        } else {
+            state(|s| s.rename = Some((job, output, name)));
+        }
+    }
+
+    /// The Gerber layer names of `board`, worked out again only after an edit.
+    fn oj_layers(&mut self, board: usize) -> Vec<String> {
+        let key = (self.session.edits, board);
+        if let Some(l) = state(|s| s.layers.as_ref().filter(|(k, _)| *k == key).map(|(_, l)| l.clone())) {
+            return l;
+        }
+        let l = self.session.project.boards.get(board).map(gerber_layers).unwrap_or_default();
+        state(|s| s.layers = Some((key, l.clone())));
+        l
     }
 
     /// Properties with an Output Job tab active: the selected output's settings, as Altium shows
@@ -865,7 +1083,11 @@ impl Shell {
         let t = solidcraft_theme::Tokens::get();
         let job = std::fs::read_to_string(&path).ok().and_then(|s| OutJob::parse(&s).ok());
         let sel = state(|s| s.selected.clone()).filter(|(p, _)| *p == path).map(|(_, id)| id);
+        let board = state(|s| s.board).min(self.session.project.boards.len().saturating_sub(1));
+        let layers = self.oj_layers(board);
         let mut shown = false;
+        let mut set: Option<(String, Value)> = None;
+        let mut enable: Option<bool> = None;
         if let (Some(job), Some(id)) = (&job, &sel) {
             for (c, o) in job.containers.iter().flat_map(|c| c.outputs.iter().map(move |o| (c, o))) {
                 if format!("{}/{}", c.name, o.name) != *id {
@@ -879,11 +1101,16 @@ impl Shell {
                 let list = fields(&settings);
                 egui::Grid::new("oj-props").num_columns(2).show(ui, |ui| {
                     ui.label("Enabled");
-                    ui.label(if o.enabled { "Yes" } else { "No" });
+                    let mut on = o.enabled;
+                    if ui.checkbox(&mut on, "").on_hover_text("Off skips this output when its container runs").changed() {
+                        enable = Some(on);
+                    }
                     ui.end_row();
                     for (k, f, _) in &list {
-                        ui.label(setting_label(k));
-                        ui.label(field_text(f));
+                        ui.label(setting_label(k)).on_hover_text(k.as_str());
+                        if let Some(v) = prop_edit(ui, id, k, f, &layers) {
+                            set = Some((k.clone(), v));
+                        }
                         ui.end_row();
                     }
                 });
@@ -900,6 +1127,16 @@ impl Shell {
         if !shown {
             ui.label("Nothing selected");
             ui.label(RichText::new("Click an output in the Output Job to see its settings here.").color(t.text_dim));
+        }
+        if let Some(id) = &sel {
+            if let Some(on) = enable {
+                self.engine("outjob.output.enable", json!({"job": path, "output": id, "enabled": on}));
+            }
+            if let Some((k, v)) = set {
+                let mut settings = serde_json::Map::new();
+                settings.insert(k, v);
+                self.engine("outjob.output.set", json!({"job": path, "output": id, "settings": settings}));
+            }
         }
     }
 
@@ -959,7 +1196,7 @@ impl Shell {
             let cfg = state(|s| s.config.take());
             if let Some(c) = cfg {
                 let settings = changed(&fields);
-                if !settings.is_empty() && self.engine("outjob.configure", json!({"job": c.job, "output": c.output, "settings": settings})).is_none() {
+                if !settings.is_empty() && self.engine("outjob.output.set", json!({"job": c.job, "output": c.output, "settings": settings})).is_none() {
                     // Keep the window open so the setting can be fixed; Messages says what is wrong.
                     state(|s| s.config = Some(Config { fields, ..c }));
                 }

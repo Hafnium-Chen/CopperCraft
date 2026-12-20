@@ -60,7 +60,6 @@ mod gerber_doc;
 mod libdoc;
 mod viewcmds;
 mod view3d;
-mod drc_doc;
 mod netdlg;
 
 use crate::view;
@@ -438,6 +437,8 @@ impl Shell {
         }
         let board = self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index).unwrap_or(0);
         match command {
+            // An Output Job tab undoes its own file's changes, not the design's.
+            "edit.undo" | "edit.redo" if self.oj_is(self.active) => return self.oj_undo(command == "edit.redo"),
             "edit.undo" | "edit.redo" | "sch.tools.annotate" | "sch.tools.annotate_schematic_quietly" => {
                 let id = if command.starts_with("sch.tools.annotate") { "sch.tools.annotate" } else { command };
                 self.engine(id, json!({}));
@@ -687,7 +688,7 @@ impl Shell {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
-        if self.dr_canvas(ui) || self.gv_canvas(ui) || self.pe_canvas(ui) || self.oj_canvas(ui) || self.v3_canvas(ui) {
+        if self.gv_canvas(ui) || self.pe_canvas(ui) || self.oj_canvas(ui) || self.v3_canvas(ui) {
             return;
         }
         let kind = self.kind();

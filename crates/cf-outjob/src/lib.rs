@@ -23,7 +23,7 @@ pub use outputs::{bom_table, bom_xlsx, pnp_table};
 pub fn xlsx_workbook(sheet: &str, header: &[String], rows: &[Vec<String>]) -> Result<Vec<u8>> {
     xlsx::workbook(sheet, header, rows, &["Quantity", "Qty", "Item #", "Item"])
 }
-pub use run::{OutputReport, Report, run, today};
+pub use run::{Made, OutputReport, Report, run, run_with, today};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -264,6 +264,12 @@ pub enum Kind {
     Step,
     Ipc2581,
     OdbPlusPlus,
+    /// The design rule check report (HTML), as Altium's Design Rules Check output.
+    DrcReport,
+    /// The electrical rules check report (HTML), as Altium's Electrical Rules Check output.
+    ErcReport,
+    /// The verdict of `design.check` on whether the board can be ordered (HTML).
+    DesignCheck,
     /// An Altium output with no equivalent here, kept by its type name.
     Unsupported { type_name: String },
 }
@@ -285,7 +291,79 @@ impl Kind {
             Kind::Step => "step",
             Kind::Ipc2581 => "ipc2581",
             Kind::OdbPlusPlus => "odb_plus_plus",
+            Kind::DrcReport => "drc_report",
+            Kind::ErcReport => "erc_report",
+            Kind::DesignCheck => "design_check",
             Kind::Unsupported { .. } => "unsupported",
+        }
+    }
+
+    /// The ids of every kind an output can be made with (`outjob.output.add`).
+    pub const IDS: [&'static str; 16] = [
+        "gerber", "nc_drill", "gerber_job", "fab_notes", "fab_drawing_pdf", "ipc2581", "odb_plus_plus", "pick_and_place", "assembly_pdf",
+        "schematic_pdf", "step", "bom", "netlist", "drc_report", "erc_report", "design_check",
+    ];
+
+    /// A kind with its default settings, from its id (`gerber`, `drc_report`).
+    pub fn from_id(id: &str) -> Option<Kind> {
+        Some(match id {
+            "gerber" => Kind::Gerber(GerberSettings::default()),
+            "nc_drill" => Kind::NcDrill(GerberSettings::default()),
+            "gerber_job" => Kind::GerberJob(GerberSettings::default()),
+            "fab_notes" => Kind::FabNotes(FabNotesSettings::default()),
+            "fab_drawing_pdf" => Kind::FabDrawingPdf,
+            "ipc2581" => Kind::Ipc2581,
+            "odb_plus_plus" => Kind::OdbPlusPlus,
+            "pick_and_place" => Kind::PickAndPlace(PnpSettings::default()),
+            "assembly_pdf" => Kind::AssemblyPdf,
+            "schematic_pdf" => Kind::SchematicPdf,
+            "step" => Kind::Step,
+            "bom" => Kind::Bom(BomSettings::default()),
+            "netlist" => Kind::Netlist(NetlistSettings::default()),
+            "drc_report" => Kind::DrcReport,
+            "erc_report" => Kind::ErcReport,
+            "design_check" => Kind::DesignCheck,
+            _ => return None,
+        })
+    }
+
+    /// Whether [`run`] can write this kind; the others fail with [`Error::Soon`].
+    pub fn is_made(&self) -> bool {
+        !matches!(self, Kind::Step | Kind::OdbPlusPlus | Kind::Unsupported { .. })
+    }
+
+    /// What the output is for, as Altium's OutJob editor groups outputs: Fabrication, Assembly,
+    /// Documentation, Report or Validation.
+    pub fn category(&self) -> &'static str {
+        match self {
+            Kind::Gerber(_) | Kind::NcDrill(_) | Kind::GerberJob(_) | Kind::FabNotes(_) | Kind::FabDrawingPdf | Kind::Ipc2581 | Kind::OdbPlusPlus => "Fabrication",
+            Kind::PickAndPlace(_) | Kind::AssemblyPdf => "Assembly",
+            Kind::SchematicPdf | Kind::Step => "Documentation",
+            Kind::Bom(_) | Kind::Netlist(_) | Kind::Unsupported { .. } => "Report",
+            Kind::DrcReport | Kind::ErcReport | Kind::DesignCheck => "Validation",
+        }
+    }
+
+    /// The name a new output of this kind gets, as Altium names them.
+    pub fn default_name(&self) -> &str {
+        match self {
+            Kind::Gerber(_) => "Gerber",
+            Kind::NcDrill(_) => "Drill",
+            Kind::GerberJob(_) => "Gerber Job",
+            Kind::FabNotes(_) => "Fab Notes",
+            Kind::FabDrawingPdf => "Fab Drawing",
+            Kind::Ipc2581 => "IPC-2581",
+            Kind::OdbPlusPlus => "ODB++",
+            Kind::PickAndPlace(_) => "Pick and Place",
+            Kind::AssemblyPdf => "Assembly Drawing",
+            Kind::SchematicPdf => "Schematic",
+            Kind::Step => "STEP",
+            Kind::Bom(_) => "Bill of Materials",
+            Kind::Netlist(_) => "Netlist",
+            Kind::DrcReport => "Design Rules Check",
+            Kind::ErcReport => "Electrical Rules Check",
+            Kind::DesignCheck => "Design Check",
+            Kind::Unsupported { type_name } => type_name,
         }
     }
 }

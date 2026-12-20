@@ -39,6 +39,8 @@ fn map_kind(type_name: &str) -> Option<Kind> {
         "pdf" | "schematicprint" | "pdfschematic" | "schprint" => Kind::SchematicPdf,
         "assemblydrawings" | "assemblydrawing" | "pcbprint" => Kind::AssemblyPdf,
         "exportstep" | "step" | "stepmodel" => Kind::Step,
+        "designrulescheck" | "drc" => Kind::DrcReport,
+        "electricalrulescheck" | "erc" => Kind::ErcReport,
         _ => return None,
     })
 }

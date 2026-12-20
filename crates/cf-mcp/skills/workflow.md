@@ -269,10 +269,15 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     layers TopLayer/BottomLayer, positions with their unit; any other `columns` list gives plain CSV). For a fab's own column names and file names, add its output
     job after saving: `project.add_template {"kind": "outjob", "name": "JLCPCB"}` (or `"PCBWay"`) writes `JLCPCB.ccoutjob`
     into the project folder; run it with `outjob.run {"board": 0, "dir": "Project Outputs", "job": "JLCPCB.ccoutjob"}`.
-    Turn one of its outputs off (or back on) with `outjob.enable {"job": "JLCPCB.ccoutjob", "output": "Assembly/Assembly Drawing", "enabled": false}`;
+    Turn one of its outputs off (or back on) with `outjob.output.enable {"job": "JLCPCB.ccoutjob", "output": "Assembly/Assembly Drawing", "enabled": false}`;
     a disabled output is skipped by outjob.run.
-    Change an output's settings with `outjob.configure {"job": "JLCPCB.ccoutjob", "output": "Assembly/Pick and Place", "settings": {"units": "mil"}}`
+    Change an output's settings with `outjob.output.set {"job": "JLCPCB.ccoutjob", "output": "Assembly/Pick and Place", "settings": {"units": "mil"}}`
     (only the values to change; a wrong name is refused with the names that output has).
+    Add an output with `outjob.output.add {"job": "JLCPCB.ccoutjob", "kind": "design_check"}` (kinds: gerber, nc_drill, gerber_job, fab_notes,
+    fab_drawing_pdf, ipc2581, pick_and_place, assembly_pdf, schematic_pdf, bom, netlist, drc_report, erc_report, design_check; it joins the
+    container of its group, or a new one named after the group). drc_report, erc_report and design_check write HTML check reports when the job runs.
+    `outjob.output.delete`, `outjob.output.rename {"name": ...}` and `outjob.output.move {"by": -1}` edit the list; `outjob.undo {"job": ...}`
+    and `outjob.redo` step through the edits of one job file.
     JLCPCB's BOM is Comment, Designator, Footprint, LCSC Part # and its CPL Designator, Mid X, Mid Y, Layer, Rotation;
     PCBWay's BOM carries Mfg Part # from `MPN`. A column written `Header=Source` (`LCSC Part #=LCSC`) takes its header
     and its values from different names. Put a part's LCSC number in an `LCSC` parameter (`sch.set_param`);

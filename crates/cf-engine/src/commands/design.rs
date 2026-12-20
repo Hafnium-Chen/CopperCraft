@@ -408,7 +408,10 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
                 }
             }
         };
-        let report = cf_outjob::run(&job, project, a.board, &dir, a.only.as_deref()).map_err(|e| Error::Refused(e.to_string()))?;
+        // The check reports need the engine's checks: make them first.
+        let reports = super::outjob_edit::check_reports(s, &job, a.board, a.only.as_deref())?;
+        let made = |k: &cf_outjob::Kind| reports.get(k.id()).cloned();
+        let report = cf_outjob::run_with(&job, project, a.board, &dir, a.only.as_deref(), &made).map_err(|e| Error::Refused(e.to_string()))?;
         warnings.extend(report.warnings().map(String::from));
         // The BOM and the assembly drawing find the same problems: say each once.
         let mut seen = std::collections::HashSet::new();
