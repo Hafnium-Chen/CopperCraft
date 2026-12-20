@@ -34,6 +34,28 @@ fn counts(b: &Board) -> BTreeMap<&'static str, usize> {
     m
 }
 
+/// Violations in Altium's saved DRC report for `board` (a `Design Rule Check - *.drc` under the
+/// project's outputs naming the board file), if there is one.
+fn altium_drc(board: &std::path::Path) -> Option<usize> {
+    let dir = board.parent()?;
+    let name = board.file_name()?.to_string_lossy().to_lowercase();
+    let outs = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir() && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("Project Outputs")));
+    for out in outs {
+        for e in std::fs::read_dir(&out).ok()?.flatten() {
+            let p = e.path();
+            if p.extension().is_none_or(|x| !x.eq_ignore_ascii_case("drc")) {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&std::fs::read(&p).ok()?).to_lowercase();
+            let names_board = text.lines().any(|l| l.starts_with("pcb file") && l.trim_end().replace('/', "\\").ends_with(&format!("\\{name}")));
+            if names_board && let Some(n) = text.lines().find_map(|l| l.strip_prefix("violations detected")?.trim_start_matches([' ', ':']).trim().parse().ok()) {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
 /// A pin as (designator, pad name).
 type Pin = (String, String);
 
@@ -79,8 +101,13 @@ fn pcb_counts_match_the_raw_records() {
         for x in &v {
             *by_kind.entry(format!("{:?}", x.kind)).or_default() += 1;
         }
-        println!("drc ran: {} violations {by_kind:?} {}", v.len(), if v.is_empty() { "pass" } else { "FAIL" });
-        assert!(v.is_empty(), "the board passes Altium's batch DRC, so it must pass ours");
+        // the local corpus passes Altium's batch DRC, so it must pass ours. Other sets
+        // (COPPERCRAFT_CORPUS_DRC=report) are held to Altium's own report where one was saved.
+        let altium = altium_drc(&f);
+        let strict = std::env::var("COPPERCRAFT_CORPUS_DRC").map_or(true, |m| m != "report");
+        let must = strict || altium == Some(0);
+        println!("drc ran: {} violations {by_kind:?} altium report {altium:?} {}", v.len(), if v.is_empty() { "pass" } else if must { "FAIL" } else { "not checked" });
+        assert!(v.is_empty() || !must, "the board passes Altium's batch DRC, so it must pass ours");
     }
 }
 
@@ -134,8 +161,13 @@ fn schematic_netlist_matches_the_board() {
             }
         }
         let pct = 100.0 * ok as f64 / pins.len().max(1) as f64;
-        println!("pins {} matched {} ({pct:.1}%) unnamed in schematic {} different net {} {}", pins.len(), ok, not_in_sch, differ, if ok == pins.len() { "pass" } else { "FAIL" });
-        assert_eq!(ok, pins.len(), "every PCB pin must be on its schematic net");
+        // An unannotated schematic (R?, C?) cannot match a board; outside the local corpus
+        // (COPPERCRAFT_CORPUS_DRC=report) it is reported, not failed.
+        let unannotated = p.sheets.iter().flat_map(|s| &s.items).filter(|i| matches!(&i.kind, cf_model::sch::Kind::Component(c) if c.designator.ends_with('?'))).count();
+        let must = unannotated == 0 || std::env::var("COPPERCRAFT_CORPUS_DRC").map_or(true, |m| m != "report");
+        let verdict = if ok == pins.len() { "pass" } else if must { "FAIL" } else { "not checked" };
+        println!("pins {} matched {} ({pct:.1}%) unnamed in schematic {} different net {} unannotated parts {unannotated} {verdict}", pins.len(), ok, not_in_sch, differ);
+        assert!(ok == pins.len() || !must, "every PCB pin must be on its schematic net");
     }
 }
 
