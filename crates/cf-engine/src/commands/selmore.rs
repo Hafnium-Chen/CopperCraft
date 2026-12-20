@@ -56,16 +56,16 @@ fn item_layer(k: &pcb::Kind) -> Option<pcb::Layer> {
 
 /// Copper that carries a connection: segments (an arc in short pieces) and a half width, or a
 /// pad's box. `layer` None means every copper layer.
-struct Piece {
-    sel: Option<Sel>,
-    layer: Option<pcb::Layer>,
-    segs: Vec<(Point, Point)>,
-    half: Coord,
-    pad: Option<Rect>,
+pub(super) struct Piece {
+    pub(super) sel: Option<Sel>,
+    pub(super) layer: Option<pcb::Layer>,
+    pub(super) segs: Vec<(Point, Point)>,
+    pub(super) half: Coord,
+    pub(super) pad: Option<Rect>,
 }
 
 impl Piece {
-    fn shares_layer(&self, o: &Piece) -> bool {
+    pub(super) fn shares_layer(&self, o: &Piece) -> bool {
         let multi = |l: Option<pcb::Layer>| l.is_none_or(|l| l == pcb::Layer::MultiLayer);
         multi(self.layer) || multi(o.layer) || self.layer == o.layer
     }
@@ -100,7 +100,7 @@ fn world_rect(pl: &cf_model::geom::Placement, r: Rect) -> Rect {
 
 /// Board routing (tracks, arcs, vias) and every pad, on board and in parts. Pads carry the
 /// designator of their part (empty for free pads).
-fn pieces(b: &pcb::Board, board: usize) -> Vec<(Piece, String)> {
+pub(super) fn pieces(b: &pcb::Board, board: usize) -> Vec<(Piece, String)> {
     let last = pcb::Layer::Copper(b.stack.copper_count().max(2).saturating_sub(1) as u8);
     let mut out = vec![];
     for i in &b.items {
