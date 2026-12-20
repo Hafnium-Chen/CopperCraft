@@ -12,7 +12,7 @@ const COPPER: Color32 = Color32::from_rgb(0xE8, 0x8D, 0x55);
 
 const EXAMPLES: [(&str, &str, &str); 2] = [
     ("LED Board", "A header, a resistor and an LED on a small two-layer board", new_project::LED_BOARD),
-    ("USB LED Board", "USB-C 5 V input, 3.3 V LDO, LED and button, routed with pours", new_project::USB_LED_BOARD),
+    ("USB LED Board", "USB-C, a 3.3 V LDO, an LED and a button, routed", new_project::USB_LED_BOARD),
 ];
 
 const SHORTCUTS: [(&[&str], &str); 5] = [
@@ -175,7 +175,8 @@ impl Shell {
         let width = full.clamp(640.0, 1180.0);
         let margin = ((full - width) / 2.0).max(24.0);
         let logo = self.home.logo.get_or_insert_with(|| crate::splash::logo_texture(ui.ctx())).id();
-        ui.add_space(40.0);
+        // Sit a little below the top on tall windows rather than hugging the tab bar.
+        ui.add_space((ui.available_height() * 0.1).clamp(40.0, 140.0));
         ui.horizontal(|ui| {
             ui.add_space(margin);
             ui.add(egui::Image::new((logo, Vec2::splat(64.0))));
