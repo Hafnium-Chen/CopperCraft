@@ -183,4 +183,23 @@ mod tests {
         s.run("sch.sheet.set", json!({"sheet": 0, "template": "Border"})).unwrap();
         assert_eq!(super::super::check::erc(&s.project).iter().filter(|e| e.kind == "under_title_block").count(), 0);
     }
+
+    /// Every example's schematic sits inside the border of its sheet and clear of the title block.
+    #[test]
+    fn examples_fit_their_sheets() {
+        for (name, text) in [
+            ("usb_led_board", include_str!("../../../../examples/usb_led_board.json")),
+            ("led-board", include_str!("../../../../examples/led-board/design.json")),
+        ] {
+            let script: serde_json::Value = serde_json::from_str(text).unwrap();
+            let steps: Vec<serde_json::Value> = script.as_array().unwrap().iter()
+                .take_while(|c| c["command"].as_str().is_some_and(|id| !id.starts_with("pcb.") && id != "project.save" && id != "outjob.run"))
+                .cloned().collect();
+            let mut s = Session::default();
+            s.run_script(&serde_json::Value::Array(steps)).unwrap();
+            let off: Vec<String> = super::super::check::erc(&s.project).iter()
+                .filter(|e| e.kind == "outside_sheet" || e.kind == "under_title_block").map(|e| e.message.clone()).collect();
+            assert!(off.is_empty(), "{name}: {off:#?}");
+        }
+    }
 }
