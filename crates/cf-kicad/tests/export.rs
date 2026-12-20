@@ -113,6 +113,8 @@ fn board() -> Board {
         cutouts: vec![],
         fab: None,
         arrays: vec![],
+        pairs: vec![],
+        options: None,
         nets: vec![Net { name: "GND".into() }, Net { name: "SIG".into() }],
         classes: vec![NetClass { name: "Power".into(), nets: vec!["GND".into()] }],
         rules: vec![
