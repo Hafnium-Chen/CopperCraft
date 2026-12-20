@@ -90,7 +90,6 @@ cmd!(SCH_HARNESS_ENTRY, "sch.place.harness_entry", "Harness Entry", "Add an entr
         }
         c.entries.push(sch::HarnessEntry { name: a.name, offset });
         let new_exit = cf_connect::harness::exit_point(c);
-        item.origin = None;
         // Growing moves the exit; a harness that ended on it follows.
         for i in &mut sh.items {
             if let sch::Kind::SignalHarness { points, .. } = &mut i.kind {

@@ -46,7 +46,6 @@ fn set_net(s: &mut Session, t: Targets, net: Option<String>) -> Result<serde_jso
             _ => {}
         }
         item.net = n;
-        item.origin = None;
         changed += 1;
     }
     Ok(json!({"changed": changed, "net": net}))

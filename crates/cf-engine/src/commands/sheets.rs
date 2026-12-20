@@ -240,7 +240,6 @@ cmd!(SCH_SHEET_ENTRY, "sch.place.sheet_entry", "Sheet Entry", "Add an entry to t
             return Err(Error::Refused(format!("offset is outside the symbol (0 to {limit} nm)")));
         }
         ss.entries.push(a.e.entry());
-        item.origin = None;
         Ok(json!({}))
     });
 
@@ -314,7 +313,6 @@ cmd!(SCH_SYNC_ENTRIES, "sch.design.synchronize_sheet_entries_and_ports", "Synchr
                     ss.entries.push(sch::SheetEntry { name: n.clone(), side, offset, io });
                     entries_added.push(json!({"sheet": si, "id": id.0, "name": n}));
                 }
-                item.origin = None;
             }
             if want_ports && !missing_ports.is_empty() {
                 // New ports go in a column at the left, below the ports already there.
@@ -586,7 +584,6 @@ cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property 
             },
             sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::BusEntry { .. } | sch::Kind::CompileMask { .. } => return Err(Error::Refused("wires, buses and compile masks have no properties to set; move or redraw them".into())),
         }
-        item.origin = None;
         Ok(json!({}))
     });
 

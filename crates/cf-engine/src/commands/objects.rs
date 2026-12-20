@@ -141,7 +141,6 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
                 item.net = n;
                 hit("net");
             }
-            item.origin = None;
             changed += 1;
         }
         if let Some((k, what, _)) = given.iter().find(|g| !g.2) {

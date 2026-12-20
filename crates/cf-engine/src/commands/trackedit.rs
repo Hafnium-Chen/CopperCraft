@@ -50,8 +50,8 @@ fn split(s: &mut Session, board: usize, id: Id, at: Point) -> crate::Result<Id> 
         *a = at;
     }
     second.id = new;
+    // The split-off piece is new; the original keeps its Altium record, now shorter.
     second.origin = None;
-    b.items[i].origin = None;
     b.items.insert(i + 1, second);
     Ok(new)
 }
@@ -119,7 +119,6 @@ cmd!(DRAG_TRACK_END, "edit.move.drag_track_end", "Drag Track End", "Move the tra
                     && (*p, *e) != before
                 {
                     moved.push(i.id.0);
-                    i.origin = None;
                 }
             }
         }

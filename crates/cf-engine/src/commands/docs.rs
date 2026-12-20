@@ -105,8 +105,9 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
         if c.locked && a.locked != Some(false) && (a.x.is_some() || a.y.is_some() || a.rotation.is_some() || bottom.is_some()) {
             return Err(Error::Refused(format!("{0} is locked; unlock it first (pcb.unlock or locked: false) before moving it", c.designator)));
         }
-        c.origin = None;
         if let Some(fp) = fp {
+            // A new footprint has none of the original's records: the component is new.
+            c.origin = None;
             replace_footprint(c, fp);
         }
         if let Some(d) = new {

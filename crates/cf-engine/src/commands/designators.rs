@@ -214,7 +214,6 @@ fn tidy(b: &mut Board, only: Option<&[String]>) -> (Vec<Value>, Vec<String>) {
         placed.push((target, top));
         moved.push(json!({"designator": c.designator, "at": [to_mm(target.min.x), to_mm(target.min.y)]}));
         c.footprint.items[k].kind = pcb::Kind::Text(t);
-        c.origin = None;
     }
     (moved, stuck)
 }

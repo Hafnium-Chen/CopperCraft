@@ -199,7 +199,6 @@ cmd!(PART_SUPPLIER_ATTACH, "part.supplier.attach", "Use Supplier Part", "Put a s
         }
         let item = super::sheet_mut(s, a.sheet)?.items.iter_mut().find(|i| i.id == Id(a.id)).ok_or_else(|| Error::Refused(format!("no item {} on sheet {}", a.id, a.sheet)))?;
         let sch::Kind::Component(c) = &mut item.kind else { return Err(Error::Refused(format!("item {} is not a component; select a placed part first", a.id))) };
-        item.origin = None;
         let mut set = vec![("MPN", a.mpn.trim().to_string()), ("LCSC", a.lcsc.trim().to_string())];
         set.extend(a.manufacturer.filter(|m| !m.is_empty()).map(|m| ("Manufacturer", m)));
         set.extend(a.datasheet.filter(|d| !d.is_empty() && !cf_model::param(&c.params, "Datasheet").is_some_and(|x| !x.is_empty())).map(|d| ("Datasheet", d)));

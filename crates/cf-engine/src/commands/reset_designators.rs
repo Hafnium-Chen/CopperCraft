@@ -28,7 +28,6 @@ fn reset(s: &mut Session, mut pick: impl FnMut(usize, usize, &sch::Component) ->
             let Some(new) = unnumbered(&c.designator) else { continue };
             if pick(si, i, c) {
                 changed.push(std::mem::replace(&mut c.designator, new));
-                item.origin = None;
             }
         }
     }

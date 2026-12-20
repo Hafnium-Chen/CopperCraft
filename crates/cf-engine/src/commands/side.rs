@@ -22,7 +22,6 @@ cmd!(PCB_FLIP, "pcb.flip", "Flip to Other Side", "Move components (`items`, or t
             let Sel::Board { board, id } = sel else { continue };
             if let Some(c) = board_mut(s, board)?.components.iter_mut().find(|c| c.id == Id(id)) {
                 c.placement.mirror = !c.placement.mirror;
-                c.origin = None;
                 flipped.push(json!({"designator": c.designator, "bottom": c.placement.mirror}));
             }
         }

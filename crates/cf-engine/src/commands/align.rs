@@ -179,7 +179,6 @@ fn place_text(c: &mut pcb::Component, comment: bool, cell: (i8, i8), gap: Coord)
     };
     let shift = pt(x, y) - tb.min;
     t.at = pl.unapply(pl.apply(t.at) + shift);
-    c.origin = None;
     true
 }
 

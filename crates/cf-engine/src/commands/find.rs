@@ -141,7 +141,6 @@ cmd!(EDIT_REPLACE_TEXT, "edit.replace_text", "Replace Text", "Replace `find` wit
         if !a.dry_run {
             for h in &hits {
                 let Some(item) = s.project.sheets[h.sheet].items.iter_mut().find(|i| i.id.0 == h.id) else { continue };
-                item.origin = None;
                 match &mut item.kind {
                     sch::Kind::Component(c) if h.field == "designator" => c.designator = h.becomes.clone(),
                     sch::Kind::Component(c) => super::sheets::set_param(&mut c.params, "Value", h.becomes.clone()),

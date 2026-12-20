@@ -36,7 +36,6 @@ cmd!(PCB_SWAP_PINS, "pcb.swap_pins", "Swap Pins", "Swap the nets of two pads of 
             let n = if pad.name == p0 { n1 } else if pad.name == p1 { n0 } else { continue };
             (pad.net, item.net) = (n, n);
         }
-        c.origin = None;
         let name = |n: Option<pcb::NetId>| n.and_then(|n| b.net_name(n)).unwrap_or("No Net").to_string();
         Ok(json!({"pins": a.pins, "nets": [name(n1), name(n0)]}))
     });
@@ -55,9 +54,9 @@ fn pad_nets(b: &pcb::Board, c: &pcb::Component) -> BTreeMap<String, Option<Strin
 }
 
 /// Every unit of the schematic part `designator`, mutably.
-fn units_mut<'a>(s: &'a mut Session, designator: &'a str) -> impl Iterator<Item = (&'a mut Option<cf_model::Origin>, &'a mut sch::Component)> + 'a {
+fn units_mut<'a>(s: &'a mut Session, designator: &'a str) -> impl Iterator<Item = &'a mut sch::Component> + 'a {
     s.project.sheets.iter_mut().flat_map(|sh| sh.items.iter_mut()).filter_map(move |i| match &mut i.kind {
-        sch::Kind::Component(c) if c.designator == designator => Some((&mut i.origin, c)),
+        sch::Kind::Component(c) if c.designator == designator => Some(c),
         _ => None,
     })
 }
@@ -99,7 +98,6 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
                 && let Some(n) = renamed.get(c.designator.as_str())
             {
                 c.designator = n.to_string();
-                item.origin = None;
             }
         }
         for (o, n) in &renames {
@@ -109,12 +107,11 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
         // 2. Footprints swapped on the board.
         for c in &b.components {
             let mut was = None;
-            for (origin, sc) in units_mut(s, &c.designator) {
+            for sc in units_mut(s, &c.designator) {
                 if sc.footprints.first() != Some(&c.footprint.name) {
                     was = was.or(sc.footprints.first().cloned());
                     sc.footprints.retain(|f| *f != c.footprint.name);
                     sc.footprints.insert(0, c.footprint.name.clone());
-                    *origin = None;
                 }
             }
             if let Some(w) = was {
@@ -180,7 +177,7 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
                 continue;
             }
             let ident: HashMap<String, (String, sch::PinType)> = symbol.pins.iter().map(|p| (p.number.clone(), (p.name.clone(), p.electrical))).collect();
-            for (origin, sc) in units_mut(s, &c.designator) {
+            for sc in units_mut(s, &c.designator) {
                 for p in &mut sc.symbol.pins {
                     if let Some(new) = to.get(&p.number)
                         && let Some((name, ty)) = ident.get(new)
@@ -188,7 +185,6 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
                         (p.number, p.name, p.electrical) = (new.clone(), name.clone(), *ty);
                     }
                 }
-                *origin = None;
             }
             let mut done: Vec<&String> = vec![];
             for (spot, new) in &to {

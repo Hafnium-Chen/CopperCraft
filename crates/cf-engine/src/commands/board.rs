@@ -248,7 +248,6 @@ cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item
         let l = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
         let item = b.items.iter_mut().find(|i| i.id == Id(a.id)).ok_or_else(|| Error::Refused(format!("no board item {} (inspect.list lists them)", a.id)))?;
         let pcb::Kind::Text(t) = &mut item.kind else { return Err(Error::Refused(format!("item {} is not text", a.id))) };
-        item.origin = None;
         if let Some(x) = a.text { t.text = x }
         if let Some(h) = a.height {
             t.height = h.0;
@@ -286,7 +285,6 @@ cmd!(PCB_TEXT_MOVE, "pcb.text.move", "Move Designator", "Move a component's desi
             let d = r - pl.rotation;
             t.angle = (if pl.mirror { 180.0 - d } else { d }).rem_euclid(360.0);
         }
-        c.origin = None;
         Ok(json!({"at": to}))
     });
 
