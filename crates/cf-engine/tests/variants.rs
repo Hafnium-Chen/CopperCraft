@@ -31,6 +31,14 @@ fn the_active_variant_drives_bom_and_pick_and_place() {
     assert_eq!((bom["variant"].clone(), bom["not_fitted"].clone()), (json!("No LED"), json!(["D1"])));
     let pnp = s.run("reports.pick_place", json!({})).unwrap();
     assert!(!designators(&pnp).contains(&"D1".to_string()));
+    let path = std::env::temp_dir().join(format!("cf-variant-bom-{}.csv", std::process::id()));
+    let r = s.run("reports.export_csv", json!({"path": path})).unwrap();
+    let csv = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(r["variant"], "No LED");
+    assert!(csv.starts_with("Designator") || csv.lines().next().unwrap().contains("Designator"), "{csv}");
+    assert!(!csv.contains("D1") && csv.lines().count() == r["rows"].as_u64().unwrap() as usize + 1, "{csv}");
+    assert!(s.run("reports.export_csv", json!({"report": "nope", "path": path})).unwrap_err().to_string().contains("bill_of_materials"));
     // "" asks for the base design whatever is active.
     assert!(designators(&s.run("reports.bill_of_materials", json!({"variant": ""})).unwrap()).contains(&"D1".to_string()));
     assert!(!s.project.fitted("D1") && s.project.fitted("R1"));

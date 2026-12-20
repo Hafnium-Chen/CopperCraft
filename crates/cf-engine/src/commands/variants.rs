@@ -2,14 +2,14 @@
 //! not tied to one board: component cross reference, project hierarchy and Measure Distance.
 
 use super::P;
-use crate::{Command, Error, Result, Session, params};
+use crate::{Command, Error, Result, params};
 use cf_model::{Project, Variant, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&LIST, &ADD, &RENAME, &REMOVE, &FIT, &SET_ACTIVE, &CROSS_REFERENCE, &HIERARCHY, &MEASURE]
+    vec![&LIST, &ADD, &RENAME, &REMOVE, &FIT, &SET_ACTIVE, &CROSS_REFERENCE, &HIERARCHY, &MEASURE, &EXPORT_CSV]
 }
 
 /// A variant by name (any case) or index.
@@ -163,7 +163,8 @@ cmd!(CROSS_REFERENCE, "reports.component_cross_reference", "Component Cross Refe
         let p = &s.project;
         let on_board = |d: &str| p.boards.iter().any(|b| b.components.iter().any(|c| c.designator == d));
         // One row per designator: a multi-part component lists every sheet its parts are on.
-        let mut rows: BTreeMap<(usize, (String, u64, String)), Vec<String>> = BTreeMap::new();
+        type Key = (usize, (String, u64, String));
+        let mut rows: BTreeMap<Key, Vec<String>> = BTreeMap::new();
         let mut seen: BTreeMap<String, (usize, (String, u64, String))> = BTreeMap::new();
         for (si, sheet) in p.sheets.iter().enumerate() {
             for item in &sheet.items {
@@ -224,6 +225,40 @@ cmd!(MEASURE, "reports.measure_distance", "Measure Distance", "The distance from
         let mm = |n: f64| (n / 1e3).round() / 1e3;
         let mil = |n: f64| (n / 25.4).round() / 1e3;
         Ok(json!({"distance_mm": mm(d), "dx_mm": mm(dx), "dy_mm": mm(dy), "distance_mil": mil(d), "dx_mil": mil(dx), "dy_mil": mil(dy), "distance": d.round() as i64}))
+    });
+
+
+cmd!(EXPORT_CSV, "reports.export_csv", "Export Report to CSV", "Write a report table to a CSV file that a spreadsheet opens: `report` is \"bill_of_materials\" (the default), \"pick_place\" or \"component_cross_reference\". The other params go to that report, so the BOM follows the active variant unless `variant` names another (\"\" for the base design). A relative `path` is taken from the project's folder (or the working folder when unsaved). Returns the path and the row count.", edits: false,
+    example: json!({"report": "bill_of_materials", "path": "bom.csv", "board": 0}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] report: Option<String>, path: std::path::PathBuf }
+        let a: A = params("reports.export_csv", v.clone())?;
+        let id = match a.report.as_deref().unwrap_or("bill_of_materials") {
+            "bill_of_materials" | "bom" => "reports.bill_of_materials",
+            "pick_place" | "pnp" => "reports.pick_place",
+            "component_cross_reference" | "cross_reference" => "reports.component_cross_reference",
+            r => return Err(Error::Refused(format!("there is no report `{r}`; use bill_of_materials, pick_place or component_cross_reference"))),
+        };
+        let mut sub = v;
+        if let Some(o) = sub.as_object_mut() {
+            o.remove("report");
+            o.remove("path");
+        }
+        let t = s.run(id, sub)?;
+        let field = |x: &Value| {
+            let s = x.as_str().map(str::to_string).unwrap_or_else(|| if x.is_null() { String::new() } else { x.to_string() });
+            if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
+        };
+        let line = |r: &Value| r.as_array().map(|r| r.iter().map(field).collect::<Vec<_>>().join(",")).unwrap_or_default() + "\n";
+        let rows = t["rows"].as_array().cloned().unwrap_or_default();
+        let csv: String = std::iter::once(&t["columns"]).chain(rows.iter()).map(line).collect();
+        let path = match (&s.path, a.path.is_relative()) {
+            (Some(p), true) => (if p.is_dir() { p.clone() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() }).join(&a.path),
+            _ => a.path.clone(),
+        };
+        std::fs::write(&path, csv).map_err(|e| Error::Refused(format!("could not write {}: {e} (pick a folder you can write to)", path.display())))?;
+        Ok(json!({"path": path, "rows": rows.len(), "variant": t["variant"]}))
     });
 
 #[cfg(test)]
