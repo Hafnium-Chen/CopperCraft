@@ -882,6 +882,7 @@ mod tests {
     #[test]
     fn jump_to_component_selects_the_part_on_a_sheet_and_on_the_board() {
         use super::super::{DocKind, Shell};
+        use serde_json::json;
         let mut s = Shell::new(&egui::Context::default(), None);
         for c in [("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "3000mil"], "designator": "R1"})), ("pcb.update_from_schematic", json!({}))] {
             let _ = s.session.run(c.0, c.1);
