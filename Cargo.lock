@@ -659,6 +659,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "cf-3d"
+version = "0.1.0"
+dependencies = [
+ "cad-mesh",
+ "cad-values",
+ "cf-engine",
+ "cf-geom",
+ "cf-gerber",
+ "cf-kicad",
+ "cf-model",
+ "cf-render",
+ "earcutr",
+ "i_overlay",
+ "serde_json",
+ "solidcraft-viewport",
+]
+
+[[package]]
 name = "cf-altium"
 version = "0.1.0"
 dependencies = [
@@ -982,6 +1000,7 @@ dependencies = [
 name = "coppercraft"
 version = "0.1.0"
 dependencies = [
+ "cf-3d",
  "cf-connect",
  "cf-drc",
  "cf-engine",

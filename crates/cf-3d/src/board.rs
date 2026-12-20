@@ -1,0 +1,309 @@
+//! The bare board in 3D: the outline extruded to the stackup thickness with its cutouts and
+//! holes, solder mask on both faces, copper under the mask, exposed copper in its finish, and
+//! silkscreen.
+
+use cad_mesh::Mesh;
+use cf_geom::{Coord, Point, pt};
+use cf_model::pcb::{self, Kind, Layer, RegionKind};
+use solidcraft_viewport::Rgb;
+
+use crate::geo::{self, Builder, Contour, Shapes, mm};
+
+/// What a piece of the board is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Material {
+    /// The laminate: its edges and the walls of unplated holes.
+    Core,
+    Mask,
+    /// Copper seen through the mask.
+    CoveredCopper,
+    /// Copper left bare by the mask, in the surface finish.
+    Finish,
+    /// The plating inside plated holes.
+    Plating,
+    Silk,
+}
+
+/// The board's colours from its fab spec.
+#[derive(Debug, Clone, Copy)]
+pub struct Look {
+    pub core: Rgb,
+    pub mask: Rgb,
+    pub covered: Rgb,
+    pub finish: Rgb,
+    pub silk: Rgb,
+}
+
+impl Look {
+    pub fn of(b: &pcb::Board) -> Look {
+        let fab = b.fab.clone().unwrap_or_else(|| pcb::FabSpec { finish: "HASL lead-free".into(), mask: "Green".into(), silk: "White".into(), rules: None });
+        let mask = match fab.mask.to_ascii_lowercase() {
+            m if m.contains("black") => Rgb(28, 30, 30),
+            m if m.contains("red") => Rgb(170, 28, 30),
+            m if m.contains("blue") => Rgb(20, 60, 150),
+            m if m.contains("white") => Rgb(236, 236, 232),
+            m if m.contains("yellow") => Rgb(220, 190, 30),
+            m if m.contains("purple") => Rgb(88, 40, 120),
+            m if m.contains("none") => Rgb(196, 170, 110),
+            _ => Rgb(26, 110, 52),
+        };
+        let lighter = |c: Rgb, k: f64| {
+            let f = |v: u8| (f64::from(v) + (255.0 - f64::from(v)) * k).round() as u8;
+            Rgb(f(c.0), f(c.1), f(c.2))
+        };
+        let finish = match fab.finish.to_ascii_lowercase() {
+            f if f.contains("enig") || f.contains("gold") => Rgb(226, 186, 92),
+            f if f.contains("osp") || f.contains("bare") => Rgb(206, 126, 76),
+            _ => Rgb(206, 208, 212),
+        };
+        let silk = match fab.silk.to_ascii_lowercase() {
+            s if s.contains("black") => Rgb(24, 24, 24),
+            s if s.contains("yellow") => Rgb(230, 210, 60),
+            _ => Rgb(246, 246, 242),
+        };
+        Look { core: Rgb(196, 178, 128), mask, covered: lighter(mask, 0.18), finish, silk }
+    }
+
+    pub fn colour(&self, m: Material) -> Rgb {
+        match m {
+            Material::Core => self.core,
+            Material::Mask => self.mask,
+            Material::CoveredCopper => self.covered,
+            Material::Finish | Material::Plating => self.finish,
+            Material::Silk => self.silk,
+        }
+    }
+}
+
+/// Heights of the layers over each face, mm: copper, then mask, then silk, each a little proud
+/// of the one below so nothing fights for the same depth.
+pub const COPPER: f64 = 0.035;
+pub const MASK: f64 = 0.015;
+pub const COVERED: f64 = 0.045;
+pub const SILK: f64 = 0.055;
+
+/// The board's flat shapes, nm.
+pub struct Flat {
+    /// The laminate: outline less cutouts and holes.
+    pub board: Shapes,
+    /// Every hole (drilled and slots), plated or not.
+    pub holes: Vec<(Contour, bool)>,
+    /// Per side (top, bottom): copper, mask openings and silk.
+    pub copper: [Shapes; 2],
+    pub openings: [Shapes; 2],
+    pub silk: [Shapes; 2],
+}
+
+fn outline(b: &pcb::Board) -> Vec<Point> {
+    let pts = cf_render::outline_points(b);
+    if pts.len() > 2 {
+        return pts;
+    }
+    let r = cf_render::board_extent(b);
+    if r.is_empty() {
+        return vec![pt(0, 0), pt(10_000_000, 0), pt(10_000_000, 10_000_000), pt(0, 10_000_000)];
+    }
+    let m = 2_000_000;
+    vec![pt(r.min.x - m, r.min.y - m), pt(r.max.x + m, r.min.y - m), pt(r.max.x + m, r.max.y + m), pt(r.min.x - m, r.max.y + m)]
+}
+
+/// The contours a primitive covers on its layer, `grow` wider all round.
+fn contours(k: &Kind, bottom_pad: bool, grow: Coord, out: &mut Vec<Contour>) {
+    let g = grow as f64;
+    match k {
+        Kind::Track { a, b, width, .. } => geo::capsule(*a, *b, *width as f64 / 2.0 + g, out),
+        Kind::Arc { arc, width, .. } => {
+            for w in arc.flatten(geo::TOL as Coord).windows(2) {
+                geo::capsule(w[0], w[1], *width as f64 / 2.0 + g, out);
+            }
+        }
+        Kind::Via(v) => out.push(geo::circle((v.at.x as f64, v.at.y as f64), v.diameter as f64 / 2.0 + g)),
+        Kind::Pad(p) => {
+            let (shape, size) = match p.bottom {
+                Some(b) if bottom_pad => b,
+                _ => (p.shape, p.size),
+            };
+            let size = pt(size.x + 2 * grow, size.y + 2 * grow);
+            out.push(geo::ring(&cf_render::pad_outline(p.at, p.angle, shape, size), true));
+        }
+        Kind::Fill { a, b, angle, .. } => {
+            let c = pt((a.x + b.x) / 2, (a.y + b.y) / 2);
+            let size = pt((b.x - a.x).abs() + 2 * grow, (b.y - a.y).abs() + 2 * grow);
+            out.push(geo::ring(&cf_render::pad_outline(c, *angle, pcb::PadShape::Rect, size), true));
+        }
+        Kind::Region { polygon, .. } => geo::polygon(&polygon.outline, &polygon.holes, out),
+        Kind::Pour(p) => p.fill.iter().for_each(|f| geo::polygon(&f.outline, &f.holes, out)),
+        Kind::Text(t) => {
+            for (a, b) in cf_gerber::font::board_text(t) {
+                geo::capsule(a, b, t.stroke as f64 / 2.0 + g, out);
+            }
+        }
+    }
+}
+
+/// A drilled hole's outline: a circle, or a slot `slot` long along the pad's angle.
+fn hole(at: Point, angle: f64, h: &pcb::Hole) -> Contour {
+    let r = h.diameter as f64 / 2.0;
+    match h.slot.filter(|s| *s > h.diameter) {
+        Some(s) => {
+            let half = (s - h.diameter) as f64 / 2.0;
+            let (sn, cs) = angle.to_radians().sin_cos();
+            let d = pt((half * cs).round() as Coord, (half * sn).round() as Coord);
+            let mut out = vec![];
+            geo::capsule(pt(at.x - d.x, at.y - d.y), pt(at.x + d.x, at.y + d.y), r, &mut out);
+            out.pop().unwrap_or_default()
+        }
+        None => geo::circle((at.x as f64, at.y as f64), r),
+    }
+}
+
+impl Flat {
+    pub fn of(b: &pcb::Board) -> Flat {
+        let copper = b.stack.copper_count().max(2);
+        let last = (copper - 1) as u8;
+        let expansion = cf_model::rules::board_wide(&b.rules, &pcb::RuleKind::SolderMaskExpansion).and_then(|r| r.length("EXPANSION")).map_or(0, |l| l.0);
+        let prims = cf_render::primitives(b);
+        let mut holes = vec![];
+        let mut cu: [Vec<Contour>; 2] = [vec![], vec![]];
+        let mut open: [Vec<Contour>; 2] = [vec![], vec![]];
+        let mut silk: [Vec<Contour>; 2] = [vec![], vec![]];
+        let side_of = |l: Layer| match l {
+            Layer::Copper(0) => Some(0),
+            Layer::Copper(n) if n == last => Some(1),
+            _ => None,
+        };
+        for k in &prims {
+            match k {
+                Kind::Pad(p) => {
+                    if let Some(h) = &p.hole {
+                        holes.push((hole(p.at, p.angle, h), h.plated));
+                    }
+                    let sides: &[usize] = match p.layer {
+                        Layer::MultiLayer => &[0, 1],
+                        l => match side_of(l) {
+                            Some(0) => &[0],
+                            Some(_) => &[1],
+                            None => &[],
+                        },
+                    };
+                    for &s in sides {
+                        if p.size.x > 0 && p.size.y > 0 {
+                            contours(k, s == 1, 0, &mut cu[s]);
+                            contours(k, s == 1, p.expansion.mask.unwrap_or(expansion), &mut open[s]);
+                        }
+                    }
+                }
+                Kind::Via(v) => {
+                    holes.push((geo::circle((v.at.x as f64, v.at.y as f64), v.hole as f64 / 2.0), true));
+                    let mut ends = [false; 2];
+                    for l in [v.from, v.to] {
+                        if let Some(s) = side_of(l) {
+                            ends[s] = true;
+                        }
+                    }
+                    if v.from == Layer::MultiLayer || v.to == Layer::MultiLayer || ends == [false; 2] {
+                        ends = [true; 2];
+                    }
+                    for (s, on) in ends.into_iter().enumerate() {
+                        if on {
+                            contours(k, false, 0, &mut cu[s]);
+                        }
+                    }
+                }
+                Kind::Region { kind: RegionKind::BoardCutout | RegionKind::Cutout | RegionKind::KeepOut, .. } => {}
+                _ => {
+                    let l = cf_render::layer_of(k);
+                    if let Some(s) = side_of(l) {
+                        contours(k, false, 0, &mut cu[s]);
+                    }
+                    match l {
+                        Layer::TopSolder => contours(k, false, 0, &mut open[0]),
+                        Layer::BottomSolder => contours(k, false, 0, &mut open[1]),
+                        Layer::TopOverlay => contours(k, false, 0, &mut silk[0]),
+                        Layer::BottomOverlay => contours(k, false, 0, &mut silk[1]),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let mut edge = vec![];
+        geo::polygon(&outline(b), &[], &mut edge);
+        let cut: Vec<Contour> = cf_render::cutout_points(b).iter().map(|c| geo::ring(c, true)).collect();
+        let drilled: Vec<Contour> = holes.iter().map(|(c, _)| c.clone()).collect();
+        let outline_shape = geo::minus(&geo::union(&edge), &geo::union(&cut));
+        let hole_shape = geo::union(&drilled);
+        let board = geo::minus(&outline_shape, &hole_shape);
+        let side = |cs: &[Contour]| geo::and(&geo::union(cs), &board);
+        let openings = [side(&open[0]), side(&open[1])];
+        let silk = [0, 1].map(|s| geo::minus(&side(&silk[s]), &openings[s]));
+        Flat { copper: [side(&cu[0]), side(&cu[1])], openings, silk, holes, board }
+    }
+}
+
+/// The bare board's meshes by material, in mm, the bottom face at z = 0 and the top at
+/// `thickness`.
+pub fn meshes(flat: &Flat, thickness: f64) -> Vec<(Material, Mesh)> {
+    let t = thickness;
+    let mut core = Builder::default();
+    // The laminate's faces are hidden under the mask everywhere but in mask openings off
+    // copper; its edge and unplated hole walls show.
+    core.prism(&flat.board, 0.0, t);
+    let mut plating = Builder::default();
+    for (c, plated) in &flat.holes {
+        if *plated {
+            // The barrel's inside, facing into the hole (material on its left going clockwise),
+            // 5 um inside the laminate's own hole wall so the two never share a depth.
+            if c.len() < 3 {
+                continue;
+            }
+            let n = c.len() as f64;
+            let (cx, cy) = (c.iter().map(|p| p.x as f64).sum::<f64>() / n, c.iter().map(|p| p.y as f64).sum::<f64>() / n);
+            let inset: Contour = c.iter().map(|p| {
+                let (dx, dy) = (p.x as f64 - cx, p.y as f64 - cy);
+                let k = (1.0 - 5_000.0 / dx.hypot(dy).max(10_000.0)).max(0.5);
+                geo::Ip::new((cx + dx * k).round() as i64, (cy + dy * k).round() as i64)
+            }).collect();
+            plating.ring_wall(&ring_ccw(inset, false), -COPPER, t + COPPER);
+        }
+    }
+    let mut mask = Builder::default();
+    let mut covered = Builder::default();
+    let mut finish = Builder::default();
+    let mut silk = Builder::default();
+    for s in 0..2 {
+        let up = s == 0;
+        let z = |d: f64| if up { t + d } else { -d };
+        let face_mask = geo::minus(&flat.board, &flat.openings[s]);
+        mask.flat(&face_mask, z(MASK), up);
+        let bare = geo::and(&flat.copper[s], &flat.openings[s]);
+        finish.prism(&bare, if up { t } else { -COPPER }, if up { t + COPPER } else { 0.0 });
+        let under = geo::minus(&flat.copper[s], &flat.openings[s]);
+        covered.flat(&under, z(COVERED), up);
+        silk.flat(&flat.silk[s], z(SILK), up);
+    }
+    let mut out = vec![];
+    for (m, b) in [(Material::Core, core), (Material::Mask, mask), (Material::CoveredCopper, covered), (Material::Finish, finish), (Material::Plating, plating), (Material::Silk, silk)] {
+        if !b.is_empty() {
+            out.push((m, b.mesh));
+        }
+    }
+    out
+}
+
+/// A contour turned to wind counter-clockwise or not.
+fn ring_ccw(mut c: Contour, ccw: bool) -> Contour {
+    let a: f64 = (0..c.len()).map(|i| {
+        let (p, q) = (c[i], c[(i + 1) % c.len()]);
+        p.x as f64 * q.y as f64 - q.x as f64 * p.y as f64
+    }).sum();
+    if (a > 0.0) != ccw {
+        c.reverse();
+    }
+    c
+}
+
+/// The board thickness in mm (1.6 mm when the stack says nothing).
+pub fn thickness(b: &pcb::Board) -> f64 {
+    let t = mm(b.thickness());
+    if t > 0.05 { t } else { 1.6 }
+}

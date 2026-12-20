@@ -10,7 +10,7 @@ pub mod sexpr;
 
 mod dru;
 mod layers;
-mod models;
+pub mod models;
 mod pcb;
 mod pro;
 mod sch;

@@ -47,3 +47,7 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# The 3D view draws on the CPU every frame it moves: keep its rasterizer fast in debug builds.
+[profile.dev.package.solidcraft-viewport]
+opt-level = 3
