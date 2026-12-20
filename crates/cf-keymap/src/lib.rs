@@ -296,7 +296,7 @@ mod tests {
         match cs.press(&km, s("P"), Context::Schematic) {
             Outcome::Pending(next) => {
                 assert!(["W", "N", "O"].iter().all(|k| next.iter().any(|n| n == k)), "{next:?}");
-                assert!(!next.contains(&"V".to_string()), "pcb-only key leaked: {next:?}");
+                assert!(!next.contains(&"G".to_string()), "pcb-only key leaked: {next:?}");
             }
             o => panic!("{o:?}"),
         }
