@@ -69,6 +69,7 @@ mod boardshape;
 mod planning;
 mod routeclean;
 mod libupdate;
+mod stdlib;
 mod fanout_more;
 mod nettools;
 mod convert;
@@ -163,6 +164,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(nettools::all());
     v.extend(convert::all());
     v.extend(padvia::all());
+    v.extend(stdlib::all());
     v.extend(netedit::all());
     v.extend(reroute::all());
     v.extend(dimension::all());

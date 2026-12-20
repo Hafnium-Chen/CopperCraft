@@ -198,7 +198,7 @@ impl Shell {
             if pins.is_empty() {
                 ui.weak("None. Add a git repository that holds a .cclib file.");
             }
-            for (i, hint) in ["Name", "Git url or path", "File in repo (parts.cclib)"].into_iter().enumerate() {
+            for (i, hint) in ["Name", "Git url or path", "File or folder in repo (parts.cclib, passives, .)"].into_iter().enumerate() {
                 ui.add(egui::TextEdit::singleline(&mut self.pn.lib_form[i]).hint_text(hint).desired_width(f32::INFINITY));
             }
             if ui.button("Add Library").clicked() {

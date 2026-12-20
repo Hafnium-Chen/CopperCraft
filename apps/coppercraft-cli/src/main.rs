@@ -21,6 +21,9 @@ const HELP: &str = "coppercraft-cli <command>
   lib import-altium <x.SchLib|x.PcbLib|x.IntLib|x.SchDoc|x.PcbDoc|x.PrjPcb>... [--out <library.cclib>] [--only <name>]...
         convert Altium libraries, or the parts placed in a design, into one unverified .cclib file
         (each footprint stored once; --out defaults to ./<first file name>.cclib; --only picks symbols)
+  lib generate --out <dir> [--only <prefix>]...
+        write CopperCraft's standard parts library (one .cclib per family, library.json, README)
+        into <dir>, generated from parameters so it rebuilds byte for byte (--only passives/ ...)
   merge-driver <base> <ours> <theirs>
         git's merge driver for .ccprj/.ccsch/.ccpcb: merges objects by id, writes <ours>
   mcp [--project <project>] [--core] [--attach [--port <port>]]
@@ -142,10 +145,23 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         }
         "lib" => {
             let sub = args.get(1).cloned().unwrap_or_default();
-            if sub != "import-kicad" && sub != "import-altium" {
-                return Err("lib takes a subcommand: lib import-kicad <symbols.kicad_sym> <footprints.pretty>... or lib import-altium <x.SchLib|x.PcbLib|x.IntLib|x.PrjPcb>... [--out <library.cclib>]".into());
+            if sub != "import-kicad" && sub != "import-altium" && sub != "generate" {
+                return Err("lib takes a subcommand: lib import-kicad <symbols.kicad_sym> <footprints.pretty>..., lib import-altium <x.SchLib|x.PcbLib|x.IntLib|x.PrjPcb>... [--out <library.cclib>] or lib generate --out <dir>".into());
             }
             let out = flag(&mut args, "--out");
+            if sub == "generate" {
+                let Some(out) = out else { return Err("lib generate needs --out <dir>, the folder to write the standard library into".into()) };
+                let mut only = Vec::new();
+                while let Some(o) = flag(&mut args, "--only") {
+                    only.push(o);
+                }
+                let r = Session::default().run("library.generate.standard", json!({"out": out, "only": only})).map_err(|e| e.to_string())?;
+                for f in r["manifest"]["files"].as_array().into_iter().flatten() {
+                    eprintln!("{:>5} parts {:>4} footprints  {}", f["parts"], f["footprints"], f["path"].as_str().unwrap_or_default());
+                }
+                println!("{}", r["out"].as_str().unwrap_or(&out));
+                return Ok(());
+            }
             let footprint = flag(&mut args, "--footprint");
             let mut only = Vec::new();
             while let Some(o) = flag(&mut args, "--only") {

@@ -171,13 +171,17 @@ impl Session {
         self.pinned.clear();
         for pin in self.project.libraries.clone().iter().filter(|l| !l.path.is_empty()) {
             let at = if pin.url.is_empty() { dir.join(&pin.path) } else { self.cache.join(&pin.name).join(&pin.path) };
-            if Some(&at) == own.as_ref() || !at.is_file() {
-                continue;
-            }
-            if let Ok(parts) = cf_parts::cclib::load(&at) {
-                for p in parts.into_iter().filter(|p| !builtin.contains(p)) {
-                    self.pinned.insert(p.id.clone(), (pin.name.clone(), at.clone()));
-                    self.library.parts.push(p);
+            // A pinned folder (`.` or `passives`) loads every .cclib under it.
+            let files = if !pin.url.is_empty() && commands::libs::is_folder(&pin.path) { cclib_files(&at) } else { vec![at] };
+            for at in files {
+                if Some(&at) == own.as_ref() || !at.is_file() {
+                    continue;
+                }
+                if let Ok(parts) = cf_parts::cclib::load(&at) {
+                    for p in parts.into_iter().filter(|p| !builtin.contains(p)) {
+                        self.pinned.insert(p.id.clone(), (pin.name.clone(), at.clone()));
+                        self.library.parts.push(p);
+                    }
                 }
             }
         }
@@ -320,4 +324,22 @@ impl Session {
 /// Parse a command's params into its own type, with a message that names the command.
 pub fn params<T: DeserializeOwned>(command: &str, v: Value) -> Result<T> {
     serde_json::from_value(v).map_err(|e| Error::Params { command: command.into(), msg: e.to_string() })
+}
+
+/// Every .cclib file under `dir` (not inside `.git`), in path order.
+fn cclib_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = vec![];
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() && e.file_name() != ".git" {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == cf_parts::cclib::EXT) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
 }

@@ -23,6 +23,7 @@ pub mod tidy;
 pub mod packages;
 pub mod devices;
 pub mod extra;
+pub mod stdlib;
 mod more;
 pub mod trust;
 pub mod datasheet;

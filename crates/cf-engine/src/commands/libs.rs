@@ -42,10 +42,15 @@ fn check_name(name: &str) -> Result<()> {
 
 fn check_path(path: &str) -> Result<()> {
     let p = Path::new(path);
-    if path.is_empty() || p.is_absolute() || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) || p.extension().is_none_or(|e| e != cf_parts::cclib::EXT) {
-        return Err(refuse(format!("`path` is the .cclib file inside the repository, such as \"parts.cclib\" or \"libs/team.cclib\", not `{path}`")));
+    if path.is_empty() || p.is_absolute() || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Err(refuse(format!("`path` is the .cclib file inside the repository (\"parts.cclib\", \"libs/team.cclib\"), a folder in it whose .cclib files all load (\"passives\"), or \".\" for every .cclib in it; not `{path}`")));
     }
     Ok(())
+}
+
+/// Whether a pin's `path` names a folder of libraries rather than one .cclib file.
+pub(crate) fn is_folder(path: &str) -> bool {
+    Path::new(path).extension().is_none_or(|e| e != cf_parts::cclib::EXT)
 }
 
 /// The checkout of `name`: cloned from `url` if missing, else fetched. Refuses a cache entry that came from another url.
@@ -75,13 +80,30 @@ fn resolve(dir: &Path, rev: Option<&str>) -> Result<String> {
     }
 }
 
-/// The library file as of a commit.
+/// The library file as of a commit; for a folder, every .cclib under it in path order.
 fn file_at(dir: &Path, rev: &str, path: &str) -> Result<Vec<cf_parts::Part>> {
-    let text = git(Some(dir), &["show", &format!("{rev}:{path}")]).map_err(|_| {
-        let found = git(Some(dir), &["ls-tree", "-r", "--name-only", rev]).unwrap_or_default().lines().filter(|l| l.ends_with(".cclib")).collect::<Vec<_>>().join(", ");
-        refuse(format!("the repository has no `{path}` at {}{}", &rev[..rev.len().min(10)], if found.is_empty() { "; it holds no .cclib file at all".to_string() } else { format!("; the .cclib files it has: {found}") }))
-    })?;
-    cf_parts::cclib::parse(&text).map_err(|e| refuse(format!("`{path}` is not a readable .cclib: {e}")))
+    let all = || git(Some(dir), &["ls-tree", "-r", "--name-only", rev]).unwrap_or_default().lines().filter(|l| l.ends_with(".cclib")).map(String::from).collect::<Vec<_>>();
+    let short = &rev[..rev.len().min(10)];
+    let files = if is_folder(path) {
+        let prefix = path.trim_end_matches('/');
+        let files: Vec<String> = all().into_iter().filter(|f| prefix == "." || f.starts_with(&format!("{prefix}/"))).collect();
+        if files.is_empty() {
+            let found = all().join(", ");
+            return Err(refuse(format!("the repository has no .cclib file under `{path}` at {short}{}", if found.is_empty() { "; it holds none at all".to_string() } else { format!("; the .cclib files it has: {found}") })));
+        }
+        files
+    } else {
+        vec![path.to_string()]
+    };
+    let mut parts = vec![];
+    for f in files {
+        let text = git(Some(dir), &["show", &format!("{rev}:{f}")]).map_err(|_| {
+            let found = all().join(", ");
+            refuse(format!("the repository has no `{f}` at {short}{}", if found.is_empty() { "; it holds no .cclib file at all".to_string() } else { format!("; the .cclib files it has: {found}") }))
+        })?;
+        parts.extend(cf_parts::cclib::parse(&text).map_err(|e| refuse(format!("`{f}` is not a readable .cclib: {e}")))?);
+    }
+    Ok(parts)
 }
 
 fn checkout(dir: &Path, rev: &str) -> Result<()> {
@@ -95,7 +117,7 @@ fn pin_of(s: &Session, name: &str) -> Result<LibraryPin> {
     })
 }
 
-cmd!(LIB_ADD, "library.add", "Add Library", "Pin a parts library kept in git: `url` (a git address or a local path) and `path` (the .cclib file inside it). It is cloned, or fetched, with system git into the cache shared by every project, checked out at `rev` (a commit, tag or branch; default the repository's latest) and pinned by commit in the project file. Its parts then show in library.search and sch.place.part. Refused with the fix when git cannot reach the url, the revision does not exist, or the file is not in the repository. Parts you place are copied into the project's own library on save, so the project opens without the cache.", edits: true,
+cmd!(LIB_ADD, "library.add", "Add Library", "Pin a parts library kept in git: `url` (a git address or a local path) and `path` (the .cclib file inside it, a folder whose .cclib files all load such as \"passives\", or \".\" for every .cclib in the repository). It is cloned, or fetched, with system git into the cache shared by every project, checked out at `rev` (a commit, tag or branch; default the repository's latest) and pinned by commit in the project file. Its parts then show in library.search and sch.place.part. Refused with the fix when git cannot reach the url, the revision does not exist, or the file is not in the repository. Parts you place are copied into the project's own library on save, so the project opens without the cache.", edits: true,
     example: json!({"name": "team-parts", "url": "https://git.example.com/team/parts.git", "path": "parts.cclib"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -213,6 +235,8 @@ mod tests {
         // Refusals say what to do.
         let e = s.run("library.add", json!({"name": "team", "url": root.join("nope.git"), "path": "parts.cclib"})).unwrap_err().to_string();
         assert!(e.contains("cannot clone") && e.contains("check the url"), "{e}");
+        let e = s.run("library.add", json!({"name": "team", "url": url, "path": "nofolder"})).unwrap_err().to_string();
+        assert!(e.contains("no .cclib file under") && e.contains("parts.cclib"), "{e}");
         let e = s.run("library.add", json!({"name": "team", "url": url, "path": "missing.cclib"})).unwrap_err().to_string();
         assert!(e.contains("parts.cclib"), "names the .cclib files that exist: {e}");
         let e = s.run("library.add", json!({"name": "team", "url": url, "path": "parts.cclib", "rev": "nothere"})).unwrap_err().to_string();
@@ -282,6 +306,33 @@ mod tests {
         assert!(s.library.get("TEAM-R3").is_none());
         let e = s.run("library.remove", json!({"name": "team"})).unwrap_err().to_string();
         assert!(e.contains("no pinned library"), "{e}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_folder_pins_every_library_under_it() {
+        let (root, work) = remote("folder");
+        let mut p = cf_parts::builtin().into_iter().find(|p| p.id == "CAP-0603").unwrap();
+        p.id = "TEAM-C1".into();
+        std::fs::create_dir_all(work.join("passives")).unwrap();
+        cf_parts::cclib::save(&work.join("passives/caps.cclib"), &[p]).unwrap();
+        sh(&work, &["add", "."]);
+        sh(&work, &["commit", "-q", "-m", "caps"]);
+        sh(&work, &["push", "-q", "origin", "HEAD:main"]);
+        let url = root.join("team.git").to_string_lossy().to_string();
+        let proj = root.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let mut s = Session::default();
+        s.cache = root.join("cache");
+        s.run("project.save", json!({"path": proj.join("p.ccprj")})).unwrap();
+        let r = s.run("library.add", json!({"name": "all", "url": url, "path": "."})).unwrap();
+        assert_eq!(r["parts"], 3, "{r}");
+        assert!(s.library.get("TEAM-C1").is_some() && s.library.get("TEAM-R1").is_some());
+        assert!(s.pinned["TEAM-C1"].1.ends_with("passives/caps.cclib"), "edits go back to the file the part came from");
+        let r = s.run("library.add", json!({"name": "passives", "url": url, "path": "passives"})).unwrap();
+        assert_eq!(r["parts"], 1, "{r}");
+        s.run("library.remove", json!({"name": "all"})).unwrap();
+        assert!(s.library.get("TEAM-C1").is_some() && s.library.get("TEAM-R1").is_none(), "only the folder's parts stay");
         std::fs::remove_dir_all(root).ok();
     }
 }
