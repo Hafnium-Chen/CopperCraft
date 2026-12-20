@@ -1,6 +1,7 @@
 //! Dev hook for agents and CI: `COPPERCRAFT_SHOT=out.png` saves one screenshot after a few frames
 //! and exits; `COPPERCRAFT_DOC=1` picks the document, `COPPERCRAFT_KEYS="P"` types keys first
-//! (comma separated strokes, e.g. "P,W" or "Ctrl+Q"). `COPPERCRAFT_CLICKS` then drives the canvas,
+//! (comma separated strokes, e.g. "P,W" or "Ctrl+Q"; `key:Ctrl+W` sends a raw key event with the
+//! physical Ctrl key and no Cmd, as a PC keyboard on a Mac would, through the normal key handling). `COPPERCRAFT_CLICKS` then drives the canvas,
 //! `;` separated, in document mils (Y up): `x,y` left click, `r` right click, `d` double click,
 //! `@x,y` moves the cursor only (for previews), `k:Esc` presses a key, `drag:x,y>x,y` drags with
 //! the select tool and `hold:x,y>x,y` stops before the release (to show the live drag), `c:x,y`
@@ -181,7 +182,9 @@ impl Shell {
         ctx.request_repaint();
         if self.dev.frame == 5 {
             for k in std::mem::take(&mut self.dev.keys) {
-                if let Some(c) = self.press_text(&k) {
+                if let Some(raw) = k.strip_prefix("key:") {
+                    raw_key(ctx, raw);
+                } else if let Some(c) = self.press_text(&k) {
                     self.dispatch(&c);
                 }
             }
@@ -201,4 +204,14 @@ impl Shell {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(save)));
         }
     }
+}
+
+/// Queue a raw key press such as "Ctrl+Shift+W" for this frame's key handling. Ctrl is the physical
+/// Ctrl key (not Cmd), so this checks the path a PC keyboard takes on a Mac. (Dev hook.)
+fn raw_key(ctx: &egui::Context, stroke: &str) {
+    let (mods, name) = stroke.rsplit_once('+').unwrap_or(("", stroke));
+    let Some(key) = egui::Key::from_name(name) else { return eprintln!("COPPERCRAFT_KEYS: no key {name}") };
+    let has = |m: &str| mods.split('+').any(|x| x.eq_ignore_ascii_case(m));
+    let modifiers = egui::Modifiers { ctrl: has("ctrl"), shift: has("shift"), alt: has("alt"), mac_cmd: false, command: !cfg!(target_os = "macos") && has("ctrl") };
+    ctx.input_mut(|i| i.events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers }));
 }
