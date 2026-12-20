@@ -315,6 +315,78 @@ fn corpus_component_move_round_trips() {
     println!("component move: {moved} owned records changed, {checked} footprint objects followed, {} records reported", r.changed.values().sum::<usize>());
 }
 
+/// Flip a top-side component to the bottom, as Altium's L key does (same rotation, mirrored): only
+/// its own records change, its layers swap sides, and the board reads back with the footprint
+/// unchanged in its own frame.
+#[test]
+fn corpus_component_flip_round_trips() {
+    use cf_altium::pcb::Primitive;
+    let Some(prj) = cf_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let mut imp = cf_altium_import::import(&prj).unwrap();
+    let has_pads = |c: &cf_model::pcb::Component| !c.placement.mirror && c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_)));
+    let bi = imp.project.boards.iter().position(|b| b.components.iter().any(has_pads)).expect("a board with a top-side component");
+    let file = imp.project.boards[bi].file.clone();
+    let orig = PcbDoc::read(&prj.parent().unwrap().join(&file)).unwrap();
+    let b = &mut imp.project.boards[bi];
+    let extra = |c: u16| orig.regions().iter().filter(|r| r.component() == Some(c)).count() + orig.bodies().iter().chain(orig.shape_bodies()).filter(|r| r.component() == Some(c)).count() + orig.texts().iter().filter(|r| r.component() == Some(c)).count();
+    let ci = (0..b.components.len()).filter(|&c| has_pads(&b.components[c])).max_by_key(|&c| extra(c as u16)).unwrap();
+    b.components[ci].placement.mirror = true;
+    let (files, r) = cf_altium_import::writeback::render(&imp.project, &prj).unwrap();
+    assert!(r.warnings.is_empty(), "{} warnings", r.warnings.len());
+    assert_eq!(r.changed.get("Components6"), Some(&1));
+    let bytes = &files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap().1;
+    let doc = PcbDoc::from_bytes(bytes).unwrap();
+    assert!(doc.components()[ci].get("LAYER").is_some_and(|l| l.eq_ignore_ascii_case("BOTTOM")), "the component is on the bottom");
+    let mine = Some(ci as u16);
+    let mut flipped = 0;
+    for ((s, a), (_, b)) in owned(&orig).into_iter().zip(owned(&doc)) {
+        assert_eq!(a.len(), b.len(), "{s} record count");
+        for ((oa, ra), (_, rb)) in a.iter().zip(&b) {
+            if *oa != mine {
+                assert!(ra == rb, "a {s} record of another component or the board changed");
+            } else if ra != rb {
+                flipped += 1;
+            }
+        }
+    }
+    let top = |l: cf_altium::pcb::Layer| matches!(l, cf_altium::pcb::Layer::Top | cf_altium::pcb::Layer::TopOverlay | cf_altium::pcb::Layer::TopPaste | cf_altium::pcb::Layer::TopSolder);
+    let on_top = |d: &PcbDoc| d.pads().iter().filter(|p| p.component() == mine && top(p.layer())).count() + d.texts().iter().filter(|t| t.component() == mine && top(t.layer())).count() + d.tracks().iter().filter(|t| t.component() == mine && top(t.layer())).count();
+    assert!(on_top(&orig) > 0 && on_top(&doc) == 0, "nothing of the flipped part is left on a top layer");
+    // Re-import: the same placement, and the footprint unchanged in its own frame.
+    let back = cf_altium_import::board(&mut cf_model::Project::new("back"), &doc, &file, &mut vec![]);
+    let (want, got) = (&imp.project.boards[bi].components[ci], &back.components[ci]);
+    assert_eq!(want.placement, got.placement, "the component flipped");
+    let close = |a: cf_model::geom::Point, b: cf_model::geom::Point| (a.x - b.x).abs() <= 3 && (a.y - b.y).abs() <= 3;
+    let turn = |a: f64, b: f64| ((a - b).rem_euclid(360.0) + 1e-6) % 360.0 < 2e-6;
+    let mut checked = 0;
+    for (x, y) in want.footprint.items.iter().zip(&got.footprint.items) {
+        assert_eq!(x.origin, y.origin);
+        let same = match (&x.kind, &y.kind) {
+            (Kind::Pad(a), Kind::Pad(b)) => close(a.at, b.at) && turn(a.angle, b.angle) && a.layer == b.layer && a.size == b.size && a.shape == b.shape,
+            (Kind::Track { a, b, width, layer }, Kind::Track { a: a2, b: b2, width: w2, layer: l2 }) => close(*a, *a2) && close(*b, *b2) && width == w2 && layer == l2,
+            (Kind::Text(a), Kind::Text(b)) => close(a.at, b.at) && turn(a.angle, b.angle) && a.mirror == b.mirror && a.layer == b.layer,
+            (Kind::Fill { a, b, layer, .. }, Kind::Fill { a: a2, b: b2, layer: l2, .. }) => close(*a, *a2) && close(*b, *b2) && layer == l2,
+            (Kind::Arc { arc, layer, .. }, Kind::Arc { arc: a2, layer: l2, .. }) => {
+                let span = |a: &cf_model::geom::Arc| if a.sweep < 0.0 { (a.start + a.sweep, -a.sweep) } else { (a.start, a.sweep) };
+                let ((s1, w1), (s2, w2)) = (span(arc), span(a2));
+                close(arc.centre, a2.centre) && arc.radius == a2.radius && layer == l2 && (w1 - w2).abs() < 1e-6 && (w1 >= 360.0 || turn(s1, s2))
+            }
+            (Kind::Region { polygon: p, layer, .. }, Kind::Region { polygon: q, layer: l2, .. }) => layer == l2 && p.outline.iter().zip(&q.outline).all(|(a, b)| close(*a, *b)),
+            _ => true,
+        };
+        assert!(same, "a footprint primitive changed in its own frame");
+        checked += 1;
+    }
+    assert_eq!(want.footprint.bodies.len(), got.footprint.bodies.len());
+    for (x, y) in want.footprint.bodies.iter().zip(&got.footprint.bodies) {
+        assert!(x.layer == y.layer && x.outline.iter().zip(&y.outline).all(|(a, b)| close(*a, *b)), "a body changed in the footprint");
+        checked += 1;
+    }
+    let others = back.components.iter().zip(&imp.project.boards[bi].components).filter(|(a, b)| a.placement != b.placement).count();
+    assert_eq!(others, 0);
+    println!("component flip: {flipped} owned records changed, {checked} footprint objects checked, {} records reported", r.changed.values().sum::<usize>());
+}
+
 /// Delete a free track and one pad of a component from the local board: both records go, the
 /// records after them close up unchanged, Headers follow, and the per-primitive information
 /// streams drop the deleted ones and renumber the rest. Nothing else changes.

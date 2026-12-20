@@ -235,6 +235,12 @@ impl Region {
         self.view().props()
     }
 
+    /// Replace the property string. Pairs keep their order.
+    pub fn set_props(&mut self, props: &PropRecord) {
+        let sub = with_props(self.0.sub(0), props);
+        self.0.replace_sub(0, &sub);
+    }
+
     pub fn vertex_count(&self) -> usize {
         self.view().vertex_count()
     }

@@ -23,6 +23,10 @@ impl Text {
         self.main().get(35).copied().unwrap_or(0) != 0
     }
 
+    pub fn set_mirrored(&mut self, mirrored: bool) {
+        self.patch(35, &[u8::from(mirrored)]);
+    }
+
     /// The narrow text string of subrecord 1.
     pub fn text(&self) -> String {
         let s = self.0.sub(1);

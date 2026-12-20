@@ -218,7 +218,8 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
         }
         Kind::Text(t) => {
             let q = at(pl, t.at);
-            vec![u(q.x), u(q.y), pl.map_or(t.angle, |pl| norm(t.angle + pl.rotation)), net, lay(t.layer)?, u(t.height), u(t.stroke)]
+            let mirror = t.mirror ^ pl.is_some_and(|pl| pl.mirror);
+            vec![u(q.x), u(q.y), pl.map_or(t.angle, |pl| norm(t.angle + pl.rotation)), net, lay(t.layer)?, u(t.height), u(t.stroke), f64::from(u8::from(mirror))]
         }
         Kind::Fill { layer, a, b, angle } => {
             let (mut a, mut b, mut ang) = (*a, *b, *angle);
@@ -252,11 +253,11 @@ fn corner(s: PadShape) -> f64 {
 }
 
 /// Whether `k` differs from `like` in something [`fields`] (and the pad name) does not cover:
-/// a slot, a text string or mirror.
+/// a slot or a text string.
 fn other_fields_differ(k: &Kind, like: &Kind) -> bool {
     match (k, like) {
         (Kind::Pad(a), Kind::Pad(b)) => a.hole.as_ref().and_then(|h| h.slot) != b.hole.as_ref().and_then(|h| h.slot),
-        (Kind::Text(a), Kind::Text(b)) => a.text != b.text || a.mirror != b.mirror,
+        (Kind::Text(a), Kind::Text(b)) => a.text != b.text,
         (Kind::Track { .. }, Kind::Track { .. }) | (Kind::Arc { .. }, Kind::Arc { .. }) | (Kind::Via(_), Kind::Via(_)) | (Kind::Fill { .. }, Kind::Fill { .. }) => false,
         _ => true,
     }
@@ -371,7 +372,8 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
                 3 => set_net(t, v),
                 4 => t.set_layer_id(v as u8),
                 5 => t.set_height(iv),
-                _ => t.set_stroke_width(iv),
+                6 => t.set_stroke_width(iv),
+                _ => t.set_mirrored(v != 0.0),
             }
         }
         "Fills6" => {
@@ -414,10 +416,12 @@ fn fmt_mil(units: i32) -> String {
     format!("{}mil", s.trim_end_matches('0').trim_end_matches('.'))
 }
 
-/// Move a Components6 record to `pl`; false (and nothing changed) for a side change.
-fn put_component(rec: &mut PropRecord, old: BoardPlacement, pl: BoardPlacement) -> bool {
+/// Move a Components6 record to `pl`, flipping it to the other side when its mirror changed.
+fn put_component(rec: &mut PropRecord, old: BoardPlacement, pl: BoardPlacement) {
     if old.mirror != pl.mirror {
-        return false;
+        let lower = rec.get("LAYER").is_some_and(|l| l.chars().any(|c| c.is_ascii_lowercase()));
+        let side = if pl.mirror { "BOTTOM" } else { "TOP" };
+        rec.set("LAYER", &if lower { side[..1].to_string() + &side[1..].to_ascii_lowercase() } else { side.to_string() });
     }
     if old.at.x != pl.at.x {
         rec.set("X", &fmt_mil(ap::nm_to_units(pl.at.x)));
@@ -429,7 +433,6 @@ fn put_component(rec: &mut PropRecord, old: BoardPlacement, pl: BoardPlacement) 
         let like = rec.get("ROTATION").unwrap_or_default();
         rec.set("ROTATION", &fmt_float(norm(pl.rotation), &like));
     }
-    true
 }
 
 /// `(x, y)` turned by `deg`, exactly for quarter turns.
@@ -473,17 +476,54 @@ impl Move {
     }
 }
 
+/// The Altium layer `l` becomes when its component changes side, `None` when it stays.
+fn flipped(cv: &Conv, l: AL) -> Option<AL> {
+    let m = cv.cx.layer(l);
+    let f = cv.cx.flip(m);
+    (f != m).then(|| cv.layer(f).map(|id| AL::from_id(id as u8))).flatten()
+}
+
+/// The `V7_LAYER` name of a layer that can change side.
+fn v7_name(l: AL) -> Option<String> {
+    Some(match l {
+        AL::Top => "TOP".into(),
+        AL::Bottom => "BOTTOM".into(),
+        AL::Mid(k) => format!("MID{k}"),
+        AL::TopOverlay => "TOPOVERLAY".into(),
+        AL::BottomOverlay => "BOTTOMOVERLAY".into(),
+        AL::TopPaste => "TOPPASTE".into(),
+        AL::BottomPaste => "BOTTOMPASTE".into(),
+        AL::TopSolder => "TOPSOLDER".into(),
+        AL::BottomSolder => "BOTTOMSOLDER".into(),
+        _ => return None,
+    })
+}
+
 /// Records of a moved component that have no native twin to compare: regions and 3D bodies
 /// (both encodings), and designator or comment texts that are hidden. They move rigidly.
-fn carry(doc: &mut PcbDoc, ci: u16, m: Move, seen: &dyn Fn(u32) -> bool, report: &mut Report) {
+fn carry(doc: &mut PcbDoc, cv: &Conv, ci: u16, m: Move, seen: &dyn Fn(u32) -> bool, report: &mut Report) {
     let f = |x, y| m.p(x, y);
     let angle = |a| m.angle(a);
-    let rigid = ap::Rigid { f: &f, angle: &angle, mirrors: m.old.mirror != m.new.mirror };
+    let flips = m.old.mirror != m.new.mirror;
+    let rigid = ap::Rigid { f: &f, angle: &angle, mirrors: flips };
+    // A flipped component's layers swap sides: the layer byte, and `V7_LAYER` when it is written.
+    let side = |props: &mut PropRecord, now: AL| -> Option<u8> {
+        let to = flipped(cv, props.get("V7_LAYER").and_then(|n| AL::from_v7_name(&n)).unwrap_or(now))?;
+        if props.get("V7_LAYER").is_some() {
+            props.set("V7_LAYER", &v7_name(to)?);
+        }
+        to.id()
+    };
     let count = |report: &mut Report, s: &str| *report.changed.entry(s.into()).or_default() += 1;
     for (shape, s) in [(false, "Regions6"), (true, "ShapeBasedRegions6")] {
         let rs = if shape { doc.shape_regions_mut() } else { doc.regions_mut() };
         for r in rs.iter_mut().filter(|r| r.component() == Some(ci)) {
             r.transform(shape, &rigid);
+            let mut props = r.props();
+            if flips && let Some(id) = side(&mut props, r.layer()) {
+                r.set_layer_id(id);
+                r.set_props(&props);
+            }
             count(report, s);
         }
     }
@@ -503,6 +543,9 @@ fn carry(doc: &mut PcbDoc, ci: u16, m: Move, seen: &dyn Fn(u32) -> bool, report:
                 let like = props.get("MODEL.2D.ROTATION").unwrap_or_default();
                 props.set("MODEL.2D.ROTATION", &fmt_float(m.angle(r), &like));
             }
+            if flips && let Some(id) = side(&mut props, b.layer()) {
+                b.set_layer_id(id);
+            }
             b.set_props(&props);
             count(report, s);
         }
@@ -515,6 +558,12 @@ fn carry(doc: &mut PcbDoc, ci: u16, m: Move, seen: &dyn Fn(u32) -> bool, report:
             t.set_y(y.round() as i32);
             if dr != 0.0 {
                 t.set_rotation(norm(t.rotation() + dr));
+            }
+            if flips {
+                t.set_mirrored(!t.mirrored());
+                if let Some(id) = flipped(cv, t.layer()).and_then(AL::id) {
+                    t.set_layer_id(id);
+                }
             }
             count(report, "Texts6");
         }
@@ -542,13 +591,10 @@ fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report)
             continue;
         }
         let i = o.index as usize;
-        match doc.components_mut().get_mut(i).map(|rec| put_component(rec, was, c.placement)) {
-            Some(true) => {
-                *report.changed.entry("Components6".into()).or_default() += 1;
-                carry(doc, o.index as u16, Move { old: was.xf(), new: c.placement.xf() }, &seen, report);
-            }
-            Some(false) => warn(report, format!("{} moved to the other side; flipping a component is not written back yet", c.designator)),
-            None => {}
+        if let Some(rec) = doc.components_mut().get_mut(i) {
+            put_component(rec, was, c.placement);
+            *report.changed.entry("Components6".into()).or_default() += 1;
+            carry(doc, &cv, o.index as u16, Move { old: was.xf(), new: c.placement.xf() }, &seen, report);
         }
     }
 
@@ -597,7 +643,7 @@ fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report)
         }
     }
     for (stream, n) in skipped {
-        warn(report, format!("{n} edited {stream} objects are not written back yet (pad slots, text strings and mirroring, and regions and pours are not)"));
+        warn(report, format!("{n} edited {stream} objects are not written back yet (pad slots, text strings, and regions and pours are not)"));
     }
     // Deletions. A deleted component's records stay (removing it would renumber every primitive's
     // component), and so do designator and comment texts, regions and pours.
