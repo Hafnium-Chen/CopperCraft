@@ -77,7 +77,9 @@ fn usb_hub_pairs_route_in_any_given_order() {
     legs.sort_by_key(|l| l[0]["from"].as_str().unwrap_or("").to_string());
     let routes: Vec<Value> = legs.iter().flat_map(|l| l.as_array().unwrap().clone()).collect();
     let mut s = Session::default();
-    s.run_script(&Value::Array(steps[..first].to_vec())).unwrap();
+    // The script saves early into the working folder; leave its saves out (part.save needs one).
+    let head: Vec<Value> = steps[..first].iter().filter(|c| c["command"] != "project.save" && c["command"] != "part.save").cloned().collect();
+    s.run_script(&Value::Array(head)).unwrap();
     let r = s.run("pcb.route.diff_pairs_all", json!({"board": 0, "routes": routes})).unwrap();
     eprintln!("order: {}", r["order"]);
     assert_eq!(r["routes"].as_array().unwrap().len(), 10, "{r:#}");
