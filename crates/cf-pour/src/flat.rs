@@ -56,12 +56,52 @@ impl Geo {
         }
     }
 
+    /// Lower left and upper right corners of the box around it.
+    pub fn bounds(&self) -> (Point, Point) {
+        match self {
+            Geo::Cap(a, b, r) => {
+                let r = r.ceil() as Coord;
+                (pt(a.x.min(b.x) - r, a.y.min(b.y) - r), pt(a.x.max(b.x) + r, a.y.max(b.y) + r))
+            }
+            Geo::Poly(rings) => {
+                let o = rings.first().map_or(&[][..], |o| &o[..]);
+                let lo = o.iter().fold(pt(Coord::MAX, Coord::MAX), |m, p| pt(m.x.min(p.x), m.y.min(p.y)));
+                let hi = o.iter().fold(pt(Coord::MIN, Coord::MIN), |m, p| pt(m.x.max(p.x), m.y.max(p.y)));
+                (lo, hi)
+            }
+        }
+    }
+
     /// How far the shape reaches from `c` along the unit direction `d`.
     pub fn reach(&self, c: Point, d: (f64, f64)) -> f64 {
         let along = |p: Point| (p.x - c.x) as f64 * d.0 + (p.y - c.y) as f64 * d.1;
         match self {
             Geo::Cap(a, b, r) => along(*a).max(along(*b)) + r,
             Geo::Poly(rings) => rings.first().map_or(0.0, |o| o.iter().map(|p| along(*p)).fold(0.0, f64::max)),
+        }
+    }
+}
+
+impl Cu {
+    /// Feed everything a pour reads from this object into `h`.
+    pub fn hash_into(&self, h: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        self.net.hash(h);
+        let role: u8 = match self.role {
+            Role::Copper => 0,
+            Role::Pad => 1,
+            Role::Via => 2,
+            Role::Hole(false) => 3,
+            Role::Hole(true) => 4,
+            Role::Cutout => 5,
+            Role::KeepOut => 6,
+        };
+        role.hash(h);
+        self.at.hash(h);
+        self.angle.to_bits().hash(h);
+        match &self.geo {
+            Geo::Cap(a, b, r) => (a, b, r.to_bits()).hash(h),
+            Geo::Poly(rings) => rings.hash(h),
         }
     }
 }

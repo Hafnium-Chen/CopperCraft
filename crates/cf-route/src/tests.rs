@@ -292,7 +292,7 @@ fn board_cutouts_are_obstacles() {
 fn tracks_cut_through_pours_which_repour_around_them() {
     let mut b = board();
     let id = Id(next_id(&b));
-    let pour = cf_model::pcb::Pour { name: "B".into(), layer: Layer::Copper(0), outline: square(p(15.0, 10.0), 4.0), net: Some(NetId(1)), order: 0, remove_islands: false, settings: Default::default(), fill: vec![] };
+    let pour = cf_model::pcb::Pour { name: "B".into(), layer: Layer::Copper(0), outline: square(p(15.0, 10.0), 4.0), net: Some(NetId(1)), order: 0, remove_islands: false, settings: Default::default(), fill: vec![], poured: 0 };
     b.items.push(Item { id, origin: None, net: Some(NetId(1)), kind: Kind::Pour(pour) });
     cf_pour::repour_all(&mut b).unwrap();
     let mut r = route(&b, Mode::Walkaround);

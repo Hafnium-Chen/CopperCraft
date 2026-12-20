@@ -125,7 +125,7 @@ cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled 
         let order = a.order.unwrap_or_else(|| b.items.iter().filter_map(|i| match &i.kind { pcb::Kind::Pour(p) => Some(p.order + 1), _ => None }).max().unwrap_or(0));
         let count = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pour(_))).count();
         let name = a.name.unwrap_or_else(|| format!("Polygon {}", count + 1));
-        let pour = pcb::Pour { name, layer, outline: outline(a.points)?, net, order, remove_islands: a.settings.remove_islands.unwrap_or(true), settings, fill: vec![] };
+        let pour = pcb::Pour { name, layer, outline: outline(a.points)?, net, order, remove_islands: a.settings.remove_islands.unwrap_or(true), settings, fill: vec![], poured: 0 };
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pour(pour) });
         fill(b, id)
     });
@@ -209,6 +209,49 @@ cmd!(PCB_POUR_REMOVE, "pcb.pour.remove", "Remove Pour", "Delete pour `id` and it
 /// Ids of pours whose fill is out of date, for pcb.drc.
 pub(crate) fn stale(s: &Session, board: usize) -> Vec<u64> {
     s.project.boards.get(board).map(|b| cf_pour::stale(b).into_iter().map(|i| i.0).collect()).unwrap_or_default()
+}
+
+/// Board `bi` flattened for checks ([`cf_model::panel::flatten`]), with each panel copy of a pour
+/// taken as current while its source pour on the embedded board is: a copy goes stale only with
+/// its source.
+pub(crate) fn flat_for_checks(project: &cf_model::Project, bi: usize) -> std::result::Result<pcb::Board, String> {
+    let mut flat = cf_model::panel::flatten(project, bi)?;
+    let Some(panel) = project.boards.get(bi) else { return Ok(flat) };
+    let mut k = panel.items.len();
+    let mut fresh = vec![];
+    for a in &panel.arrays {
+        let (_, child) = cf_model::panel::child(project, a)?;
+        let stale = cf_pour::stale(child);
+        for _ in cf_model::panel::copies(a) {
+            for (src, copy) in child.items.iter().zip(&flat.items[k.min(flat.items.len())..]) {
+                if matches!(src.kind, pcb::Kind::Pour(_)) && !stale.contains(&src.id) {
+                    fresh.push(copy.id);
+                }
+            }
+            k += child.items.len();
+        }
+    }
+    if !fresh.is_empty() {
+        cf_pour::restamp(&mut flat, &fresh);
+    }
+    Ok(flat)
+}
+
+/// pcb.drc's warning for each stale pour, shaped like a cf-drc violation, at the pour's first corner.
+pub(crate) fn stale_violations(s: &Session, board: usize, stale: &[u64]) -> Vec<Value> {
+    let Some(b) = s.project.boards.get(board) else { return vec![] };
+    stale.iter().filter_map(|&id| {
+        let it = b.items.iter().find(|i| i.id == Id(id))?;
+        let pcb::Kind::Pour(p) = &it.kind else { return None };
+        let at = p.outline.first().copied().unwrap_or_default();
+        Some(json!({
+            "kind": "pour_out_of_date",
+            "severity": "warning",
+            "message": format!("pour {} out of date (T,G,A or repour)", p.name),
+            "at": at,
+            "items": [{"item": id}],
+        }))
+    }).collect()
 }
 
 /// Altium's "repour all dependent polygons after editing": after a command moves, adds or
@@ -352,6 +395,92 @@ mod tests {
                 assert_eq!(s.run("pcb.drc", json!({"board": 0})).unwrap()["stale_pours"], json!([]));
             }
         }
+    }
+
+    /// pcb.drc compares the hashes stored on the pours and never pours: a part moved under a
+    /// pour makes that pour stale (one violation), silk text does not, and the hash survives a
+    /// save and load.
+    #[test]
+    fn drc_never_pours_and_only_copper_near_a_pour_makes_it_stale() {
+        let mut s = Session::default();
+        let script: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../../examples/usb_led_board.json")).unwrap();
+        // Up to the pours; the rest saves and writes outputs.
+        let upto = script.iter().position(|c| c["command"] == "pcb.drc").unwrap();
+        s.run_script(&json!(script[..upto])).unwrap();
+        let pours = cf_pour::pour_ids(&s.project.boards[0]);
+        assert_eq!(pours.len(), 2);
+        let drc = |s: &mut Session| {
+            let before = cf_pour::fills_poured();
+            let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
+            assert_eq!(cf_pour::fills_poured(), before, "pcb.drc poured a fill");
+            let stale: Vec<u64> = serde_json::from_value(drc["stale_pours"].clone()).unwrap();
+            let flagged = drc["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "unpoured_polygon" || v["kind"] == "pour_out_of_date").count();
+            assert_eq!(flagged, stale.len(), "one violation per stale pour: {drc}");
+            stale
+        };
+        assert_eq!(drc(&mut s), Vec::<u64>::new());
+
+        s.run("pcb.place.text", json!({"board": 0, "at": ["30mm", "26mm"], "text": "NOT COPPER", "height": "1mm"})).unwrap();
+        assert_eq!(drc(&mut s), Vec::<u64>::new(), "silk text made a pour stale");
+        let text = serde_json::to_string(&s.project.boards[0]).unwrap();
+        s.project.boards[0] = serde_json::from_str(&text).unwrap();
+        assert_eq!(drc(&mut s), Vec::<u64>::new(), "the hash did not survive a save and load");
+
+        // R3 is a top side 0603: the top pour goes stale, the bottom one does not.
+        s.run("pcb.component.place", json!({"board": 0, "designator": "R3", "at": ["30mm", "21.5mm"]})).unwrap();
+        assert_eq!(drc(&mut s), vec![pours[0].0]);
+        s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+        assert_eq!(drc(&mut s), Vec::<u64>::new());
+    }
+
+    /// An Altium polygon comes in with Altium's fill taken as current: pcb.drc reports no out of
+    /// date pour until copper near it changes.
+    #[test]
+    fn an_imported_pour_is_current_until_something_changes() {
+        use cf_altium::ole::Compound;
+        use cf_altium::pcb::{PcbDoc, PropRecord, Record, Region};
+        let dir = std::env::temp_dir().join(format!("cf-pour-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Board.PcbDoc");
+        let mut doc = PcbDoc::from_compound(Compound::default());
+        doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NAME", "Top Layer")]));
+        doc.nets_mut().push(PropRecord::from_pairs(&[("NAME", "GND")]));
+        doc.nets_mut().push(PropRecord::from_pairs(&[("NAME", "VCC")]));
+        let corners = [(0, 0), (1000, 0), (1000, 1000), (0, 1000)];
+        let mut poly: Vec<(String, String)> = vec![("LAYER".into(), "TOP".into()), ("NET".into(), "0".into()), ("NAME".into(), "GND".into())];
+        for (i, (x, y)) in corners.iter().enumerate() {
+            poly.push((format!("KIND{i}"), "0".into()));
+            poly.push((format!("VX{i}"), format!("{x}mil")));
+            poly.push((format!("VY{i}"), format!("{y}mil")));
+        }
+        doc.polygons_mut().push(PropRecord::from_pairs(&poly));
+        // Altium's fill: one region of polygon 0, 20 mil inside the outline (1 mil = 10000 units).
+        let mut sub = vec![1u8, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0];
+        sub.extend_from_slice(PropRecord::from_pairs(&[("V7_LAYER", "TOP"), ("KIND", "0")]).raw());
+        sub.extend_from_slice(&4u32.to_le_bytes());
+        for (x, y) in [(20.0, 20.0), (980.0, 20.0), (980.0, 980.0), (20.0, 980.0)] {
+            sub.extend_from_slice(&(x * 1e4f64).to_le_bytes());
+            sub.extend_from_slice(&(y * 1e4f64).to_le_bytes());
+        }
+        let mut raw = vec![11u8];
+        raw.extend_from_slice(&(sub.len() as u32).to_le_bytes());
+        raw.extend(sub);
+        doc.regions_mut().push(Region::from_raw(raw));
+        doc.to_compound().write(&path).unwrap();
+
+        let mut s = Session::default();
+        s.run("project.import_altium", json!({"path": path})).unwrap();
+        let b = &s.project.boards[0];
+        let fill = b.items.iter().find_map(|i| match &i.kind { cf_model::pcb::Kind::Pour(p) => Some(p.fill.len()), _ => None });
+        assert_eq!(fill, Some(1), "the pour came in with Altium's fill");
+        let out_of_date = |s: &mut Session| {
+            let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
+            drc["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "pour_out_of_date" || v["kind"] == "unpoured_polygon").count()
+        };
+        assert_eq!(out_of_date(&mut s), 0);
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "net": "VCC", "width": "10mil", "points": [["300mil", "500mil"], ["700mil", "500mil"]]})).unwrap();
+        assert_eq!(out_of_date(&mut s), 1);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
