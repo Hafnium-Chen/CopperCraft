@@ -361,7 +361,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         let (errs, warns): (Vec<_>, Vec<_>) = e.into_iter().partition(|x| x.severity == "error");
         checks.push(check("erc", true, errs.iter().map(|x| json!({"message": x.message, "fix": x.fix})).collect(), "run sch.erc for item ids; fix each violation in the schematic"));
 
-        let drc = cf_drc::check(b);
+        let drc = super::design::drc(p, b);
         let (unrouted, other): (Vec<_>, Vec<_>) = drc.into_iter().partition(|x| x.kind == cf_drc::Kind::Unrouted);
         let (keepouts, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind == cf_drc::Kind::KeepOut);
         let (lengths, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind == cf_drc::Kind::MatchedLength);

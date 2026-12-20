@@ -122,7 +122,8 @@ impl Shell {
         let edits = self.session.edits;
         if v.built.as_ref().is_none_or(|(e, _)| *e != edits) {
             let Some(board) = self.session.project.boards.get(bi) else { return false };
-            v.built = Some((edits, Arc::new(cf_3d::build(board, &cf_3d::NoModels))));
+            // Parts with a STEP model (embedded or a library path) show it; the rest get generated bodies.
+            v.built = Some((edits, Arc::new(cf_3d::build(board, &cf_models::StepModels::new(&self.session.project)))));
         }
         let Some((_, built)) = v.built.clone() else { return false };
         // The selected parts lit, keyed by the edit count and the selection.

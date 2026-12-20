@@ -246,6 +246,11 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    `pcb.table.list {"board": 0}` gives each table's `id`, `kind`, `at` and current `rows`; `pcb.table.move {"board": 0, "id": 120,
    "at": ["50mm", "30mm"]}` (or `dx`/`dy`, or a non-copper `layer`) moves one and `pcb.table.delete {"board": 0, "id": 120}` removes it.
    Tables on Mechanical 1 are drawn on the fab drawing PDF too.
+10. **Check.** (`pcb.drc.report {"board": 0}` writes the same result as an Altium-style HTML report, `Project Outputs/<project>-DRC.html`: a per-rule summary, then each violation with objects and location.) `pcb.drc {"board": 0}` must return `errors: 0` (each violation has a `severity`). Besides clearance and widths it reports
+    `component_clearance` (courtyards of two parts on the same side overlap, or the 3D bodies the 3D view shows, STEP
+    models where a part has one, touch: also a through-hole part's leads under the board against a bottom part;
+    ComponentClearance rule, default gap 0, vertical gap 0),
+    `silk_to_solder_mask` (silkscreen, text included, on a mask opening; SilkToSolderMaskClearance rule), `keep_out`,
     `silk_to_silk` (silk of two parts, or free text, too close; SilkToSilkClearance), `mask_sliver` (a mask web between
     openings thinner than MinimumSolderMaskSliver, starter 0.05 mm), `hole_to_hole` (drills closer than
     HoleToHoleClearance edge to edge), `net_antenna` (a track end that reaches nothing on its net: route it on or
@@ -256,7 +261,7 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     the minimum gap, or a net running apart from its partner for longer than the maximum uncoupled length: route it
     with `pcb.route.diff_pair`), `matched_length` (a net shorter than the longest under its MatchedLengths rule by
     more than the tolerance) and
-    `component_off_board` (a warning, not an error: a courtyard outside or overhanging the outline; edge connectors
+    `component_off_board` (a warning, not an error: a courtyard or 3D body outside or overhanging the outline; edge connectors
     whose footprint marks the board edge with a Mechanical 14 line, like the starter USB-C, are not reported;
     design.check lists the rest under the non-blocking `courtyards_on_board`). pcb.drc does not report acute corners;
     design.check warns (`acute_angles`, not blocking) where two tracks of one net meet at less than 90 degrees, an acid

@@ -4,6 +4,7 @@
 
 pub mod bodies;
 pub mod board;
+pub mod clearance;
 pub mod geo;
 
 use std::sync::Arc;

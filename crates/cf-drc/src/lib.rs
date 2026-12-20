@@ -3,6 +3,7 @@
 //! pour state, unconnected pins and routing layers (routing.rs), differential pairs and matched
 //! lengths (hispeed.rs). Units are integer nanometres, Y up.
 
+mod bodies;
 mod fab;
 mod geom;
 mod hispeed;
@@ -13,6 +14,7 @@ mod routing;
 mod select;
 pub mod world;
 
+pub use bodies::{BodyShape, body_clearance};
 pub use hispeed::{LengthGroup, Pair, diff_pairs, length_groups};
 pub use routing::acute_angles;
 pub use rats::{Rat, ratsnest};

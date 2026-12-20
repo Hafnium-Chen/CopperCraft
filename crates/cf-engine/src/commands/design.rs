@@ -355,7 +355,18 @@ cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, 
         Ok(json!({"dir": dir, "files": files.iter().filter_map(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned()).collect::<Vec<_>>(), "warnings": warnings}))
     });
 
-cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shorts, width, hole, annular ring, board edge clearance and unrouted nets. Returns the violations, among them one `pour_out_of_date` warning per pour whose fill no longer matches the copper around it (DRC never repours; `stale_pours` lists their ids for pcb.pour.repour).", edits: false,
+/// Every DRC check of `b` (a board of `p`, or its flattened panel), with Altium's Component
+/// Clearance in 3D: the bodies the 3D view shows (STEP models where a part has one) against each
+/// other and the board edge.
+pub(crate) fn drc(p: &cf_model::Project, b: &cf_model::pcb::Board) -> Vec<cf_drc::Violation> {
+    let mut found = cf_drc::check(b);
+    let bodies: Vec<cf_drc::BodyShape> = cf_3d::clearance::slabs(b, &cf_models::StepModels::new(p)).into_iter().map(|x| cf_drc::BodyShape { component: x.component, hull: x.hull, z: x.z }).collect();
+    let more = cf_drc::body_clearance(b, &bodies, &found);
+    found.extend(more);
+    found
+}
+
+cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shorts, width, hole, annular ring, board edge clearance, component clearance (courtyards, and the 3D bodies against each other and the board edge) and unrouted nets. Returns the violations, among them one `pour_out_of_date` warning per pour whose fill no longer matches the copper around it (DRC never repours; `stale_pours` lists their ids for pcb.pour.repour).", edits: false,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -365,7 +376,7 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         // On a panel: every copy, against its neighbours and the rails.
         let flat = super::pour::flat_for_checks(&s.project, a.board).map_err(Error::Refused)?;
         let b = &flat;
-        let found = cf_drc::check(b);
+        let found = drc(&s.project, b);
         let errors = found.iter().filter(|x| x.kind.severity() == "error").count();
         let mut violations: Vec<Value> = found.iter().map(|x| {
             let mut j = json!(x);

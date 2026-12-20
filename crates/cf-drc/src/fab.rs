@@ -16,26 +16,12 @@ impl Ctx<'_> {
     /// board edge (a [`Layer::BOARD_EDGE`] line, or a "PCB Edge" note as in KiCad's connectors)
     /// are meant to overhang it and are skipped.
     fn off_board(&mut self, board: &Board) {
-        let mut ring: Vec<Point> = vec![];
-        for e in &board.outline {
-            match e {
-                Edge::Line { a, .. } => ring.push(*a),
-                Edge::Arc { arc } => {
-                    let pts = arc.flatten(2000);
-                    ring.extend(&pts[..pts.len().saturating_sub(1)]);
-                }
-            }
-        }
+        let ring = outline_ring(board);
         if ring.len() < 3 {
             return;
         }
         for c in &board.components {
-            let marked = c.footprint.items.iter().any(|i| match &i.kind {
-                pcb::Kind::Track { layer, .. } => *layer == Layer::BOARD_EDGE,
-                pcb::Kind::Text(t) => t.text.to_ascii_lowercase().contains("pcb edge"),
-                _ => false,
-            });
-            let Some(yard) = courtyard(c).filter(|_| !marked) else { continue };
+            let Some(yard) = courtyard(c).filter(|_| !at_edge(c)) else { continue };
             let out: Vec<Point> = yard.iter().copied().filter(|p| !cf_geom::ring_contains(&ring, *p)).collect();
             // A notch in the outline can bite into a courtyard whose corners are all on the board.
             let notch = ring.iter().find(|p| cf_geom::ring_contains(&yard, **p) && !yard.iter().any(|q| q.distance(**p) < 2.0));
@@ -139,6 +125,31 @@ impl Ctx<'_> {
             }
         }
     }
+}
+
+/// The board outline as one ring of points (arcs flattened).
+pub(crate) fn outline_ring(board: &Board) -> Vec<Point> {
+    let mut ring: Vec<Point> = vec![];
+    for e in &board.outline {
+        match e {
+            Edge::Line { a, .. } => ring.push(*a),
+            Edge::Arc { arc } => {
+                let pts = arc.flatten(2000);
+                ring.extend(&pts[..pts.len().saturating_sub(1)]);
+            }
+        }
+    }
+    ring
+}
+
+/// The footprint marks the board edge (a [`Layer::BOARD_EDGE`] line, or a "PCB Edge" note as in
+/// KiCad's connectors): the part is meant to overhang it.
+pub(crate) fn at_edge(c: &Component) -> bool {
+    c.footprint.items.iter().any(|i| match &i.kind {
+        pcb::Kind::Track { layer, .. } => *layer == Layer::BOARD_EDGE,
+        pcb::Kind::Text(t) => t.text.to_ascii_lowercase().contains("pcb edge"),
+        _ => false,
+    })
 }
 
 /// A component's courtyard in world coordinates, shrunk by 1 um so touching courtyards do not

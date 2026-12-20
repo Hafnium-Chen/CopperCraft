@@ -24,6 +24,7 @@ cf-drc = { path = "../../crates/cf-drc" }
 cf-gerber = { path = "../../crates/cf-gerber" }
 cf-render = { path = "../../crates/cf-render" }
 cf-3d = { path = "../../crates/cf-3d" }
+cf-models = { path = "../../crates/cf-models" }
 cf-route = { path = "../../crates/cf-route" }
 cf-outjob = { path = "../../crates/cf-outjob" }
 cf-vcs = { path = "../../crates/cf-vcs" }

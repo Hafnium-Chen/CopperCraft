@@ -21,6 +21,7 @@ cad-values = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a
 
 [dev-dependencies]
 cf-engine = { path = "../cf-engine" }
+cf-parts = { path = "../cf-parts" }
 serde_json.workspace = true
 
 [lints]

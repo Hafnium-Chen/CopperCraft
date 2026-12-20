@@ -119,3 +119,47 @@ fn generated_bodies_stand_at_their_package_heights() {
         assert!((z - top - h).abs() < 0.06, "{des}: top at {z:.2} mm, expected {:.2}", top + h);
     }
 }
+
+/// The USB hub board's packages, placed from the library on a bare board.
+fn hub_parts() -> pcb::Board {
+    let mut s = cf_engine::Session::default();
+    let steps = serde_json::json!([
+        {"command": "project.new", "params": {"name": "Hub parts"}},
+        {"command": "pcb.board.add", "params": {"name": "Hub parts"}},
+        {"command": "pcb.outline.polygon", "params": {"board": 0, "points": [[0, 0], ["60mm", 0], ["60mm", "30mm"], [0, "30mm"]]}},
+        {"command": "pcb.place.footprint", "params": {"part": "XTAL-3225", "at": ["8mm", "8mm"], "designator": "Y1"}},
+        {"command": "pcb.place.footprint", "params": {"part": "XTAL-HC49-SMD", "at": ["22mm", "8mm"], "designator": "Y2"}},
+        {"command": "pcb.place.footprint", "params": {"part": "SOT-223", "at": ["38mm", "8mm"], "designator": "U1"}},
+        {"command": "pcb.place.footprint", "params": {"part": "TO-252", "at": ["50mm", "8mm"], "designator": "U2"}}
+    ]);
+    s.run_script(&steps).unwrap();
+    // The USB-A receptacle is in the standard library, not the built-in one.
+    s.library.add(cf_parts::stdlib::usb());
+    s.run("pcb.place.footprint", serde_json::json!({"part": "USB-A-RECEPTACLE-THT", "at": ["20mm", "17.5mm"], "rotation": 180, "designator": "J1"})).unwrap();
+    s.project.boards[0].clone()
+}
+
+#[test]
+fn hub_packages_get_their_own_bodies_at_their_heights() {
+    let board = hub_parts();
+    let b = build(&board, &NoModels);
+    let top = b.thickness + board::COPPER;
+    let z = |des: &str, f: fn(f64, f64) -> f64, from: f64| {
+        let i = board.components.iter().position(|c| c.designator == des).unwrap_or_else(|| panic!("{des}"));
+        b.pieces.iter().filter(|p| p.what == What::Body(i)).flat_map(|p| p.mesh.positions.iter().map(|v| v.z)).fold(from, f)
+    };
+    for (des, h) in [("Y1", 0.8), ("Y2", 4.0), ("U1", 1.7), ("U2", 2.3), ("J1", 5.7)] {
+        let hi = z(des, f64::max, f64::MIN);
+        assert!((hi - top - h).abs() < 0.06, "{des}: top at {:.2} mm above the board, expected {h:.2}", hi - top);
+    }
+    // The USB-A's contacts and shell tabs go through the board.
+    assert!(z("J1", f64::min, f64::MAX) < 0.0);
+    let src = |des: &str| b.bodies.iter().find(|x| x.designator == des).map(|x| x.source.clone()).unwrap();
+    assert!(matches!(src("Y1"), Source::Generated { .. }), "{:?}", src("Y1"));
+    // The SOT-223's body sits between its pins and its tab, clear of both pads' outer ends.
+    let i = board.components.iter().position(|c| c.designator == "U1").unwrap();
+    let plastic: Vec<&Piece> = b.pieces.iter().filter(|p| p.what == What::Body(i) && p.color == bodies::PLASTIC).collect();
+    let xs = plastic.iter().flat_map(|p| p.mesh.positions.iter().map(|v| v.x - 38.0));
+    let (lo, hi) = xs.fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)));
+    assert!(lo > -2.2 && hi < 2.2 && hi - lo > 3.0, "SOT-223 body from {lo:.2} to {hi:.2} mm");
+}
