@@ -64,6 +64,43 @@ pub enum Kind {
     Blanket(Blanket),
 }
 
+impl Kind {
+    /// Altium's name for the object kind, as Properties, Find Similar and the object lists show it.
+    pub fn title(&self) -> &'static str {
+        match self {
+            Kind::Component(_) => "Component",
+            Kind::Wire { .. } => "Wire",
+            Kind::Bus { .. } => "Bus",
+            Kind::BusEntry { .. } => "Bus Entry",
+            Kind::Junction { .. } => "Junction",
+            Kind::NetLabel(_) => "Net Label",
+            Kind::PowerPort(_) => "Power Port",
+            Kind::Port(_) => "Port",
+            Kind::SheetSymbol(_) => "Sheet Symbol",
+            Kind::NoErc { .. } => "No ERC",
+            Kind::Text(_) => "Text",
+            Kind::Shape(sh) => match sh {
+                Shape::Line { .. } => "Line",
+                Shape::Polyline { .. } => "Polyline",
+                Shape::Polygon { .. } => "Polygon",
+                Shape::Rect { .. } => "Rectangle",
+                Shape::RoundRect { .. } => "Round Rectangle",
+                Shape::Arc { .. } => "Arc",
+                Shape::Ellipse { .. } => "Ellipse",
+                Shape::Bezier { .. } => "Bezier",
+                Shape::Text(_) => "Text",
+            },
+            Kind::HarnessConnector(_) => "Harness Connector",
+            Kind::SignalHarness { .. } => "Signal Harness",
+            Kind::TextFrame(f) if f.note => "Note",
+            Kind::TextFrame(_) => "Text Frame",
+            Kind::ParameterSet(_) => "Parameter Set",
+            Kind::CompileMask { .. } => "Compile Mask",
+            Kind::Blanket(_) => "Blanket",
+        }
+    }
+}
+
 /// A polygon on the sheet (a rectangle is four points) carrying parameters for the nets inside.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Blanket {

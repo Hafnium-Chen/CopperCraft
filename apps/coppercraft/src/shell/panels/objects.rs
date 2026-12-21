@@ -59,23 +59,6 @@ fn sch_prop(key: &str) -> Option<&'static str> {
     })
 }
 
-/// sch.set_property props for a typed font: "Default", or a family with " Bold" or " Italic".
-fn font_props(text: &str) -> Value {
-    let mut t = text.trim().to_string();
-    let mut style = |w: &str| match t.to_ascii_lowercase().strip_suffix(&w.to_ascii_lowercase()) {
-        Some(rest) => {
-            t.truncate(rest.len());
-            true
-        }
-        None => false,
-    };
-    let italic = style(" italic");
-    let bold = style(" bold");
-    if t.is_empty() || t.eq_ignore_ascii_case("default") || t.eq_ignore_ascii_case("stroke") {
-        return json!({"font": "stroke"});
-    }
-    json!({"font": t, "bold": bold, "italic": italic})
-}
 
 impl Shell {
     /// Properties of one free track, arc, via or pad, editable. False when the selection is not one.
@@ -418,7 +401,7 @@ impl Shell {
         } else {
             // One sch.set_property per sheet: one undo step for each sheet the set covers.
             let props = match (key, sch_prop(key)) {
-                ("font", _) => font_props(text),
+                ("font", _) => Value::Object(crate::shell::font_pick::params(&coppercraft_model::pcb::TextFont::from_label(text), "")),
                 ("text_size", _) => match self.pn_parse(text) {
                     Some(nm) => json!({"size": nm}),
                     None => return self.messages.push(format!("`{text}` is not a length (try 10 or \"2.5mm\")")),
@@ -612,10 +595,4 @@ fn show_value(key: &str, v: &Value, mm: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn typed_fonts_become_set_property_props() {
-        assert_eq!(super::font_props("Default"), serde_json::json!({"font": "stroke"}));
-        assert_eq!(super::font_props("Inter Bold Italic"), serde_json::json!({"font": "Inter", "bold": true, "italic": true}));
-        assert_eq!(super::font_props(" liberation sans "), serde_json::json!({"font": "liberation sans", "bold": false, "italic": false}));
-    }
 }

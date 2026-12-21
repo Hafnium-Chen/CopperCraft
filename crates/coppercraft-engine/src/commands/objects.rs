@@ -268,10 +268,7 @@ fn objects(s: &Session, item: Sel, all_sheets: bool) -> Vec<(Sel, Map<String, Va
                 let Some(sh) = s.project.sheets.get(sheet) else { continue };
                 for i in &sh.items {
                     let mut m = Map::new();
-                    let font = |f: &pcb::TextFont| match f {
-                        pcb::TextFont::Stroke => "Default".to_string(),
-                        pcb::TextFont::TrueType { family, bold, italic } => format!("{family}{}{}", if *bold { " Bold" } else { "" }, if *italic { " Italic" } else { "" }),
-                    };
+                    let font = |f: &pcb::TextFont| f.label("Default");
                     let turn = |a: f64| json!(a.rem_euclid(360.0).round() as i64);
                     match &i.kind {
                         sch::Kind::NetLabel(l) => {
@@ -300,58 +297,21 @@ fn objects(s: &Session, item: Sel, all_sheets: bool) -> Vec<(Sel, Map<String, Va
                         }
                         _ => {}
                     }
-                    let kind = match &i.kind {
+                    match &i.kind {
                         sch::Kind::Component(c) => {
                             m.insert("lib_ref".into(), json!(c.lib_ref));
                             m.insert("value".into(), json!(param(&c.params, "Value").unwrap_or("")));
                             m.insert("footprint".into(), json!(c.footprints.first().cloned().unwrap_or_default()));
-                            "Component"
                         }
-                        sch::Kind::Wire { .. } => "Wire",
-                        sch::Kind::Bus { .. } => "Bus",
-                        sch::Kind::BusEntry { .. } => "Bus Entry",
-                        sch::Kind::Junction { .. } => "Junction",
-                        sch::Kind::NetLabel(l) => {
-                            m.insert("text".into(), json!(l.text));
-                            "Net Label"
+                        sch::Kind::NetLabel(sch::Label { text, .. }) | sch::Kind::PowerPort(sch::PowerPort { net: text, .. }) | sch::Kind::Port(sch::Port { name: text, .. }) | sch::Kind::Text(sch::Text { text, .. }) | sch::Kind::TextFrame(sch::TextFrame { text, .. }) => {
+                            m.insert("text".into(), json!(text));
                         }
-                        sch::Kind::PowerPort(p) => {
-                            m.insert("text".into(), json!(p.net));
-                            "Power Port"
+                        sch::Kind::HarnessConnector(sch::HarnessConnector { type_name: text, .. }) | sch::Kind::SignalHarness { name: text, .. } | sch::Kind::ParameterSet(sch::ParameterSet { name: text, .. }) | sch::Kind::Blanket(sch::Blanket { name: text, .. }) => {
+                            m.insert("text".into(), json!(text));
                         }
-                        sch::Kind::Port(p) => {
-                            m.insert("text".into(), json!(p.name));
-                            "Port"
-                        }
-                        sch::Kind::SheetSymbol(_) => "Sheet Symbol",
-                        sch::Kind::HarnessConnector(c) => {
-                            m.insert("text".into(), json!(c.type_name));
-                            "Harness Connector"
-                        }
-                        sch::Kind::SignalHarness { name, .. } => {
-                            m.insert("text".into(), json!(name));
-                            "Signal Harness"
-                        }
-                        sch::Kind::NoErc { .. } => "No ERC",
-                        sch::Kind::Text(t) => {
-                            m.insert("text".into(), json!(t.text));
-                            "Text"
-                        }
-                        sch::Kind::Shape(_) => "Shape",
-                        sch::Kind::TextFrame(f) => {
-                            m.insert("text".into(), json!(f.text));
-                            if f.note { "Note" } else { "Text Frame" }
-                        }
-                        sch::Kind::ParameterSet(p) => {
-                            m.insert("text".into(), json!(p.name));
-                            "Parameter Set"
-                        }
-                        sch::Kind::CompileMask { .. } => "Compile Mask",
-                        sch::Kind::Blanket(b) => {
-                            m.insert("text".into(), json!(b.name));
-                            "Blanket"
-                        }
-                    };
+                        _ => {}
+                    }
+                    let kind = i.kind.title();
                     m.insert("kind".into(), json!(kind));
                     out.push((Sel::Sheet { sheet, id: i.id.0 }, m));
                 }

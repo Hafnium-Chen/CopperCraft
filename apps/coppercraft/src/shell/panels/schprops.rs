@@ -2,7 +2,7 @@
 //! same kind at once. A field the selected objects disagree on shows `*`; setting it sets every
 //! one. Each edit is one sch.set_property call over all of them, so it is one undo step.
 
-use super::{cell, len_text};
+use super::{cell, len_text, with_unit};
 use crate::shell::Shell;
 use coppercraft_engine::Sel;
 use coppercraft_model::pcb::TextFont;
@@ -57,31 +57,6 @@ const JUSTIFY: &[(&str, &str)] = &[
     ("Top Centre", "\"top_centre\""),
     ("Top Right", "\"top_right\""),
 ];
-
-/// Altium's name for an item kind, as the Properties panel heads it.
-pub(in crate::shell) fn kind_title(k: &sch::Kind) -> &'static str {
-    match k {
-        sch::Kind::Component(_) => "Component",
-        sch::Kind::Wire { .. } => "Wire",
-        sch::Kind::Bus { .. } => "Bus",
-        sch::Kind::BusEntry { .. } => "Bus Entry",
-        sch::Kind::Junction { .. } => "Junction",
-        sch::Kind::NetLabel(_) => "Net Label",
-        sch::Kind::PowerPort(_) => "Power Port",
-        sch::Kind::Port(_) => "Port",
-        sch::Kind::SheetSymbol(_) => "Sheet Symbol",
-        sch::Kind::NoErc { .. } => "Generic No ERC",
-        sch::Kind::Text(_) => "Text",
-        sch::Kind::Shape(_) => "Drawing",
-        sch::Kind::HarnessConnector(_) => "Harness Connector",
-        sch::Kind::SignalHarness { .. } => "Signal Harness",
-        sch::Kind::TextFrame(f) if f.note => "Note",
-        sch::Kind::TextFrame(_) => "Text Frame",
-        sch::Kind::ParameterSet(_) => "Parameter Set",
-        sch::Kind::CompileMask { .. } => "Compile Mask",
-        sch::Kind::Blanket(_) => "Blanket",
-    }
-}
 
 /// The font of a text-like item, for the font picker.
 fn font_of(k: &sch::Kind) -> Option<&TextFont> {
@@ -249,11 +224,11 @@ impl Shell {
             ui.weak("Nothing selected");
             return;
         }
-        let title = kind_title(&items[0].kind);
-        if items.iter().any(|i| kind_title(&i.kind) != title) {
+        let title = items[0].kind.title();
+        if items.iter().any(|i| i.kind.title() != title) {
             let mut kinds: Vec<(&str, usize)> = vec![];
             for i in &items {
-                let k = kind_title(&i.kind);
+                let k = i.kind.title();
                 match kinds.iter_mut().find(|e| e.0 == k) {
                     Some(e) => e.1 += 1,
                     None => kinds.push((k, 1)),
@@ -352,14 +327,9 @@ impl Shell {
 }
 
 fn items_kind(p: &coppercraft_model::Project, sheet: usize, id: u64) -> Option<&'static str> {
-    p.sheets.get(sheet)?.items.iter().find(|i| i.id.0 == id).map(|i| kind_title(&i.kind))
+    p.sheets.get(sheet)?.items.iter().find(|i| i.id.0 == id).map(|i| i.kind.title())
 }
 
-/// A typed length: a bare number takes the panel's unit.
-fn with_unit(t: &str, mm: bool) -> String {
-    let t = t.trim();
-    if t.parse::<f64>().is_ok() { format!("{t}{}", if mm { "mm" } else { "mil" }) } else { t.to_string() }
-}
 
 #[cfg(test)]
 mod tests {
@@ -380,7 +350,5 @@ mod tests {
         assert_eq!(get("X"), MIXED);
         assert_eq!(get("Y"), "100mil");
         assert_eq!(get("Rotation"), "0");
-        assert_eq!(with_unit("2.5", true), "2.5mm");
-        assert_eq!(with_unit("100mil", true), "100mil");
     }
 }
