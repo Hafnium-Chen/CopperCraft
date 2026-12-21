@@ -190,7 +190,7 @@ pub fn set_pad_slot(p: &mut Pad, length: i32, rotation: f64) {
     }
 }
 
-fn utf16_64(s: &str) -> Vec<u8> {
+pub(crate) fn utf16_64(s: &str) -> Vec<u8> {
     let mut b: Vec<u8> = s.encode_utf16().take(31).flat_map(u16::to_le_bytes).collect();
     b.resize(64, 0);
     b

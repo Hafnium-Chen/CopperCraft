@@ -58,6 +58,22 @@ impl Text {
         Some((name, m[44] != 0, m[45] != 0))
     }
 
+    /// Makes the text TrueType in `font` (name, bold, italic), or stroke with `None` (the stroke
+    /// font and the stored font name are kept). False if the record is too short to hold a font.
+    pub fn set_true_type(&mut self, font: Option<(&str, bool, bool)>) -> bool {
+        if self.main().len() < 110 {
+            return false;
+        }
+        match font {
+            Some((name, bold, italic)) => {
+                self.patch(43, &[1, u8::from(bold), u8::from(italic)]);
+                self.patch(46, &super::build::utf16_64(name));
+            }
+            None => self.patch(43, &[0, 0, 0]),
+        }
+        true
+    }
+
     /// Index into WideStrings6 (the text's own UTF-16 copy), stored at offset 115 of the main
     /// subrecord. Equals the text's ordinal in the corpus files.
     pub fn wide_index(&self) -> Option<u32> {
@@ -78,5 +94,9 @@ mod tests {
         assert_eq!(t.true_type(), Some(("Arial".into(), true, false)));
         t.patch(43, &[2]);
         assert_eq!(t.true_type(), None, "barcode text");
+        assert!(t.set_true_type(Some(("JetBrains Mono", false, true))));
+        assert_eq!(t.true_type(), Some(("JetBrains Mono".into(), false, true)));
+        assert!(t.set_true_type(None));
+        assert_eq!(t.true_type(), None, "back to stroke");
     }
 }

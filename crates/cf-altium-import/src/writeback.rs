@@ -426,6 +426,14 @@ fn fmt_mil(units: i32) -> String {
 }
 
 /// Set the string of Texts6 record `i`: the narrow copy and its WideStrings6 twin.
+/// The Altium font of a text: (name, bold, italic) for TrueType, none for stroke.
+fn true_type(t: &cf_model::pcb::Text) -> Option<(&str, bool, bool)> {
+    match &t.font {
+        cf_model::pcb::TextFont::Stroke => None,
+        cf_model::pcb::TextFont::TrueType { family, bold, italic } => Some((family.as_str(), *bold, *italic)),
+    }
+}
+
 fn set_text_string(doc: &mut PcbDoc, i: usize, s: &str) {
     let narrow: String = s.chars().map(|c| if c.is_ascii() { c } else { '?' }).collect();
     let t = &mut doc.texts_mut()[i];
@@ -913,6 +921,15 @@ fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report)
                 }
             }
         }
+        if let (Kind::Text(a), Kind::Text(b)) = (&it.kind, &was.kind)
+            && a.font != b.font
+        {
+            if doc.texts_mut()[i].set_true_type(true_type(a)) {
+                any = true;
+            } else {
+                warn(report, format!("Texts6 record {i} font was not written back: the record is too short to hold a font"));
+            }
+        }
         for (k, (a, b)) in now.iter().zip(&then).enumerate() {
             if a != b {
                 put(doc, stream, i, k, *a);
@@ -1214,7 +1231,9 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, file: 
             let (s, role) = text_role(t, owner);
             let wide = doc.wide_strings().iter().map(|w| w.index() + 1).max().unwrap_or(0);
             doc.wide_strings_mut().push(build::wide_string(wide, &s));
-            doc.texts_mut().push(build::text(&s, wide, role));
+            let mut x = build::text(&s, wide, role);
+            x.set_true_type(true_type(t));
+            doc.texts_mut().push(x);
             doc.texts().len() - 1
         }
         _ => return Err("this kind of object is not written yet".into()),

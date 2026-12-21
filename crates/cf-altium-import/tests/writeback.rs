@@ -557,6 +557,7 @@ fn corpus_pad_and_text_edits_round_trip() {
     {
         t.height += DX;
         t.stroke += DX / 10;
+        t.font = cf_model::pcb::TextFont::TrueType { family: "JetBrains Mono".into(), bold: true, italic: false };
         want_text = Some((idx, t.clone()));
     }
     let (files, r) = cf_altium_import::writeback::render(&imp.project, &prj).unwrap();
@@ -584,6 +585,7 @@ fn corpus_pad_and_text_edits_round_trip() {
         });
         let got = got.expect("the text is still there");
         assert!((got.height - t.height).abs() <= 3 && (got.stroke - t.stroke).abs() <= 3, "the text came back as edited");
+        assert_eq!(got.font, t.font, "the text's font came back as edited");
     }
     println!("pad and text edits: {} records changed", r.changed.values().sum::<usize>());
 }
