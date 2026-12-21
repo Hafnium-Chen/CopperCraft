@@ -1050,12 +1050,12 @@ mod active_bar_tests {
         let frame = |time, events| {
             let mut result = (false, false);
             let mut centre = Pos2::ZERO;
-            let _ = ctx.run_ui(egui::RawInput { time: Some(time), events, ..Default::default() }, |ui| {
+            ctx.run_ui(egui::RawInput { time: Some(time), events, ..Default::default() }, |ui| {
                 let (rect, response) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
                 centre = rect.center();
                 let (held, opened) = active_bar_hold(ui, &response);
                 result = (result.0 || held, result.1 || opened);
-            });
+            }).drop_without_applying_deltas();
             (centre, result)
         };
         let (at, _) = frame(0.0, vec![]);
