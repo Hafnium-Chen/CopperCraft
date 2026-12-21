@@ -778,7 +778,7 @@ impl Shell {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui, over_panel: bool) {
-        if self.dr_canvas(ui) || self.gv_canvas(ui) || self.pe_canvas(ui) || self.oj_canvas(ui) || self.v3_canvas(ui) {
+        if self.dr_canvas(ui) || self.gv_canvas(ui, over_panel) || self.pe_canvas(ui, over_panel) || self.oj_canvas(ui) || self.v3_canvas(ui, over_panel) {
             return;
         }
         let kind = self.kind();
@@ -1062,7 +1062,7 @@ impl eframe::App for Shell {
         self.control_frame(&ctx);
         self.cross_frame();
         self.auto_panels();
-        if !self.home.active {
+        if !self.home.active && self.annotation.is_none() {
             self.handle_keys(&ctx);
         }
         self.native_menu_frame(&ctx);

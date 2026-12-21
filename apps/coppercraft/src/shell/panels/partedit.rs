@@ -574,7 +574,7 @@ impl Shell {
     }
 
     /// The canvas of a part document. False when the active document is not a part.
-    pub(in crate::shell) fn pe_canvas(&mut self, ui: &mut Ui) -> bool {
+    pub(in crate::shell) fn pe_canvas(&mut self, ui: &mut Ui, wheel_over_panel: bool) -> bool {
         let Some((part, symbol)) = self.pe_active() else { return false };
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let doc = &mut self.docs[self.active];
@@ -597,7 +597,7 @@ impl Shell {
             doc.centre -= vec2(resp.drag_delta().x, -resp.drag_delta().y) / doc.zoom;
         }
         let xf = view::Xf { screen: rect.center(), centre: doc.centre, zoom: doc.zoom };
-        if let Some(hover) = resp.hover_pos() {
+        if !wheel_over_panel && let Some(hover) = resp.hover_pos() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
                 let before = xf.world(hover);

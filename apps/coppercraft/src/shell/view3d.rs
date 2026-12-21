@@ -124,7 +124,7 @@ impl Shell {
     }
 
     /// Draws the active board in 3D when it is in 3D mode; false otherwise.
-    pub(super) fn v3_canvas(&mut self, ui: &mut Ui) -> bool {
+    pub(super) fn v3_canvas(&mut self, ui: &mut Ui, wheel_over_panel: bool) -> bool {
         let Some(bi) = self.v3_board() else { return false };
         let mut s = st();
         if !s.on.contains_key(&bi) {
@@ -230,7 +230,7 @@ impl Shell {
             let hit = coppercraft_3d::pick(&b3, o, d);
             eprintln!("3d-timing pick {:.2} ms ({})", t.elapsed().as_secs_f64() * 1000.0, if hit.is_some() { "hit" } else { "miss" });
         }
-        if let Some(hover) = resp.hover_pos() {
+        if !wheel_over_panel && let Some(hover) = resp.hover_pos() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
                 let a = anchor(cam, hover);
@@ -271,7 +271,7 @@ impl Shell {
             "gpu"
         } else {
             // Without wgpu, the CPU picture: at half resolution while it moves, sharp once it stops.
-            let rough = moving || ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO);
+            let rough = moving || (!wheel_over_panel && ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO));
             let scale = if rough { 0.5 } else { ppp.min(2.0) };
             let (w, hh) = ((rect.width() * scale).round().max(1.0) as usize, (rect.height() * scale).round().max(1.0) as usize);
             if v.drawn.as_ref().is_none_or(|(k, r)| *k != key || (*r && !rough)) || v.tex.is_none() {

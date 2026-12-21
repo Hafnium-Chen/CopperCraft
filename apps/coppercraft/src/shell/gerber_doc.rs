@@ -96,7 +96,7 @@ impl Shell {
     }
 
     /// The canvas of a preview tab. False when the active tab is not one.
-    pub(super) fn gv_canvas(&mut self, ui: &mut Ui) -> bool {
+    pub(super) fn gv_canvas(&mut self, ui: &mut Ui, wheel_over_panel: bool) -> bool {
         if !self.gv_is(self.active) {
             return false;
         }
@@ -180,7 +180,7 @@ impl Shell {
             Px::centred(c, f64::from(zoom * ppp) / f64::from(crate::view::NM_PER_MIL), (rect.width() * ppp) as u32, (rect.height() * ppp) as u32, bottom)
         };
         let mut scrolling = false;
-        if let Some(h) = resp.hover_pos() {
+        if !wheel_over_panel && let Some(h) = resp.hover_pos() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
                 scrolling = true;

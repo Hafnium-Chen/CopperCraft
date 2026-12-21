@@ -128,8 +128,11 @@ mod tests {
         assert_eq!((&*rows[0].before, &*rows[0].after), ("R?", "R2"));
         assert_eq!(shell.session.project, original);
 
-        let all = preview(&original, Scope::All).unwrap();
-        assert_eq!(all.len(), 2);
+        shell.dispatch(Scope::All.command());
+        let force = shell.annotation.take().expect("Force Annotate opens the same preview");
+        assert_eq!(force.scope, Scope::All);
+        assert_eq!(force.changes.unwrap().len(), 2);
+        assert_eq!(shell.session.project, original);
         shell.session.run(Scope::All.command(), json!({})).unwrap();
         assert_eq!(shell.session.project.sch_components().map(|(_, c)| c.designator.as_str()).collect::<Vec<_>>(), ["R1", "R2"]);
         shell.session.undo();

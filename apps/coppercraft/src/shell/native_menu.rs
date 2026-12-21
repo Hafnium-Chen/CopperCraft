@@ -213,6 +213,9 @@ impl Shell {
             }
             let chosen: Vec<String> = self.native.menu.as_mut().map(|(_, m)| m.events().into_iter().map(|(id, _)| id).collect()).unwrap_or_default();
             for id in chosen {
+                if self.annotation.is_some() && id != "app.exit" {
+                    continue;
+                }
                 if id == "window.close_document" {
                     *CMD_W.lock().unwrap() = Some((std::time::Instant::now(), true));
                 }

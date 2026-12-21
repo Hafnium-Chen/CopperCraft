@@ -414,7 +414,7 @@ impl Shell {
                     None => self.messages.push("Create Sheet Symbol From Sheet: every other sheet already has a sheet symbol".into()),
                 }
             }
-            "sch.tools.annotation.reset_schematic_designators" | "sch.tools.annotation.reset_duplicate_schematic_designators" | "sch.tools.annotation.force_annotate_all_schematics" => {
+            "sch.tools.annotation.reset_schematic_designators" | "sch.tools.annotation.reset_duplicate_schematic_designators" => {
                 self.engine(command, json!({}));
             }
             "sch.tools.reset_schematic_designators" => {

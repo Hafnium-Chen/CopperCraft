@@ -118,6 +118,8 @@ pub(super) struct Docking {
     save: bool,
     saved_revision: u64,
     script: Script,
+    wheel_started_on_panel: bool,
+    trackpad_gesture: bool,
     /// The theme the host last styled its cards for: it keeps the palette it captured.
     dark: bool,
     /// A panel a tool brought to the front of its tabs, and the tab it covered: that tab comes
@@ -258,7 +260,7 @@ pub(super) fn load_bytes(bytes: Option<&[u8]>, registry: &PanelRegistry) -> Pane
 impl Docking {
     pub(super) fn new(panels: &[super::outline::Node]) -> PanelResult<Self> {
         let registry = registry(panels);
-        let automated = recovery::automated() || std::env::vars_os().any(|(k, _)| { let k = k.to_string_lossy(); k.starts_with("COPPERCRAFT_") && k != "COPPERCRAFT_TIMING" });
+        let automated = cfg!(test) || recovery::automated() || std::env::vars_os().any(|(k, _)| { let k = k.to_string_lossy(); k.starts_with("COPPERCRAFT_") && k != "COPPERCRAFT_TIMING" });
         let saved = if automated { None } else { file().and_then(|f| std::fs::read(f).ok()) };
         let layout = load_bytes(saved.as_deref(), &registry).or_else(|_| default_layout(&registry))?;
         let service = LayoutService::new(registry.clone(), layout, HostCapabilities { native_windows: false, persistence: true, max_native_hosts: 0 })?;
@@ -289,7 +291,7 @@ impl Docking {
         let mut host = WorkspacePanelHost::new(options)?;
         host.set_float_on_empty_drop(true);
         let saved_revision = runtime.layout().inspect().revision;
-        Ok(Self { runtime, host, native: InAppNativeAdapter, store: DirectLayoutStore, registry, save: !automated, saved_revision, script: Script::default(), dark: solidcraft_theme::is_dark(), restore: None })
+        Ok(Self { runtime, host, native: InAppNativeAdapter, store: DirectLayoutStore, registry, save: !automated, saved_revision, script: Script::default(), wheel_started_on_panel: false, trackpad_gesture: false, dark: solidcraft_theme::is_dark(), restore: None })
     }
 
     fn apply(&mut self, models: &Models, mutations: Vec<Mutation>) -> PanelResult<LayoutReply> {
@@ -573,12 +575,32 @@ impl Shell {
             // Until the open panels have been laid out there is nothing to fit around yet.
             let laid_out = d.host.frame().filter(|f| !f.layout.sections.is_empty() || d.open().is_empty());
             FREE.set(laid_out.map(|f| free_area(capacity, f.layout.sections.iter().map(|s| egui_rect(s.outer)))));
-            let pointer = ui.input(|input| input.pointer.hover_pos());
-            let over_panel = laid_out.is_some_and(|f| {
-                pointer.is_some_and(|p| f.layout.sections.iter().any(|section| egui_rect(section.outer).contains(p)))
-            });
             if let Some(f) = documents.take() {
-                f(self, ui, viewport, over_panel);
+                // Panel content receives the wheel input after the documents have been drawn.
+                let (pointer, new_scroll) = ui.input(|i| {
+                    use egui::{MouseWheelSource::{Trackpad, Unknown, Wheel}, TouchPhase::{Cancel, End, Move, Start}};
+                    let mut starts = false;
+                    for event in &i.events {
+                        let egui::Event::MouseWheel { phase, source, .. } = *event else { continue };
+                        match (source, phase) {
+                            (Trackpad, Start) => { d.trackpad_gesture = true; starts = true; }
+                            (Trackpad, End | Cancel) => d.trackpad_gesture = false,
+                            (Wheel | Unknown, Start | Move) => { d.trackpad_gesture = false; starts = true; }
+                            // Some precise scroll devices report moves without a gesture start.
+                            (Trackpad, Move) if !d.trackpad_gesture => starts = true,
+                            _ => {}
+                        }
+                    }
+                    (i.pointer.hover_pos(), starts)
+                });
+                let over_panel = pointer.is_some_and(|p| {
+                    laid_out.is_some_and(|frame| frame.layout.sections.iter().any(|s| egui_rect(s.outer).contains(p)))
+                });
+                if new_scroll {
+                    d.wheel_started_on_panel = over_panel;
+                }
+                // egui can keep delivering smooth wheel delta after the pointer leaves a panel.
+                f(self, ui, viewport, over_panel || d.wheel_started_on_panel);
             }
             let Docking { runtime, host, native, store, .. } = &mut *d;
             let mut content = Bodies(self);
@@ -653,6 +675,52 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn wheel_over_a_dock_panel_does_not_zoom_the_document() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        let draw = |shell: &mut Shell, events| {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
+            let mut over_panel = false;
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
+                shell.docks(ui, |shell, ui, _, blocked| {
+                    over_panel = blocked;
+                    shell.canvas(ui, blocked);
+                });
+            });
+            out.textures_delta.clear();
+            over_panel
+        };
+        shell.dock_show("view.panel.projects");
+        draw(&mut shell, vec![]);
+        let frame = shell.docking.as_ref().unwrap().host.frame().unwrap();
+        let projects = InstanceId::new("view.panel.projects").unwrap();
+        let panel = egui_rect(frame.layout.sections.iter().find(|s| s.instance == projects).unwrap().outer).center();
+        let canvas = uncovered().unwrap().center();
+        let zoom = shell.docs[shell.active].zoom;
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 100.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(draw(&mut shell, vec![egui::Event::PointerMoved(panel), wheel.clone()]));
+        assert_eq!(shell.docs[shell.active].zoom, zoom);
+        assert!(draw(&mut shell, vec![egui::Event::PointerMoved(canvas)]));
+        assert_eq!(shell.docs[shell.active].zoom, zoom);
+        let precise = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 5.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Trackpad,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(!draw(&mut shell, vec![egui::Event::PointerMoved(canvas), precise]));
+        assert_ne!(shell.docs[shell.active].zoom, zoom);
+    }
 
     fn panels() -> Vec<super::super::outline::Node> {
         super::super::outline::Ui::load().panels
