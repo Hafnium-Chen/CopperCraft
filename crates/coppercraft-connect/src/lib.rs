@@ -1,14 +1,10 @@
 //! Schematic connectivity: which pins are joined, and what each net is called.
 //!
-//! Rules follow Altium's flat-design defaults: wires join where an end lands on another wire
-//! (or where a junction sits), pin ends join a wire only at its ends and corners (or under a
-//! junction), so a wire drawn across a symbol joins none of its pins; net labels and power ports
-//! name the wire they sit on, power ports and hidden power pins are global by name, and net
-//! labels and ports are global by name when the project has no sheet symbols. Sheet symbols
-//! make the design hierarchical: labels stay on their sheet and a sheet entry joins the port of
-//! the same name below it. The `NetIdentifierScope` project parameter (Automatic, Global or
-//! Hierarchical) overrides that. A net takes its name from a net label, else a power port, else
-//! a port, else a sheet entry, else `Net<Designator>_<pin>` of its first pin.
+//! Wires join where an end lands on another wire or where a junction sits. Pin ends join a
+//! wire at its ends, corners and junctions. Net labels and power ports name the wire they
+//! sit on. The project’s NetIdentifierScope controls whether labels, ports and power ports
+//! join across sheets. Hidden pins join globally by name. A net takes its name from a net
+//! label, then a power port, a port, a sheet entry, or the first pin.
 
 pub mod erc_options;
 pub mod harness;
@@ -103,14 +99,22 @@ pub enum NetScope {
     /// Net labels stay on their sheet; ports join the sheet entries of the symbol above them.
     /// Power ports stay global.
     Hierarchical,
+    /// Net labels stay on their sheet and only ports join by name, across every sheet. Power
+    /// ports stay global.
+    Flat,
+    /// As Hierarchical, but power ports stay on their sheet too; only ports and entries carry a
+    /// net between sheets.
+    StrictHierarchical,
 }
 
 impl NetScope {
     pub fn parse(s: &str) -> Option<NetScope> {
         match s.trim().to_ascii_lowercase().replace([' ', '_', '-'], "").as_str() {
             "automatic" | "auto" => Some(NetScope::Automatic),
-            "global" | "flat" => Some(NetScope::Global),
-            "hierarchical" | "stricthierarchical" => Some(NetScope::Hierarchical),
+            "global" => Some(NetScope::Global),
+            "flat" => Some(NetScope::Flat),
+            "hierarchical" => Some(NetScope::Hierarchical),
+            "stricthierarchical" => Some(NetScope::StrictHierarchical),
             _ => None,
         }
     }
@@ -119,6 +123,8 @@ impl NetScope {
             NetScope::Automatic => "Automatic",
             NetScope::Global => "Global",
             NetScope::Hierarchical => "Hierarchical",
+            NetScope::Flat => "Flat",
+            NetScope::StrictHierarchical => "Strict Hierarchical",
         }
     }
 }
@@ -128,22 +134,18 @@ pub fn net_scope(project: &Project) -> NetScope {
     coppercraft_model::param(&project.params, SCOPE_PARAM).and_then(NetScope::parse).unwrap_or_default()
 }
 
-/// `D[0..7]` -> D0..D7 (and `D[7..0]` -> D7..D0); a name without a range is itself.
-pub fn expand(name: &str) -> Vec<String> {
-    let range = name.find('[').and_then(|l| name[l..].find(']').map(|r| (l, l + r)));
-    if let Some((l, r)) = range
-        && let Some((a, b)) = name[l + 1..r].split_once("..")
-        && let (Ok(a), Ok(b)) = (a.trim().parse::<i64>(), b.trim().parse::<i64>())
-    {
-        let (pre, post) = (&name[..l], &name[r + 1..]);
-        let idx: Vec<i64> = if a <= b { (a..=b).collect() } else { (b..=a).rev().collect() };
-        return idx.into_iter().map(|i| format!("{pre}{i}{post}")).collect();
-    }
-    vec![name.to_string()]
+fn bus_range(name: &str) -> Option<(&str, i64, i64, &str)> {
+    let (prefix, rest) = name.split_once('[')?;
+    let (range, suffix) = rest.split_once(']')?;
+    let (first, last) = range.split_once("..")?;
+    Some((prefix, first.trim().parse().ok()?, last.trim().parse().ok()?, suffix))
 }
 
-fn is_bus_name(name: &str) -> bool {
-    expand(name).len() > 1 || (expand(name).first().is_some_and(|n| n != name))
+/// `D[0..7]` -> D0..D7 (and `D[7..0]` -> D7..D0); a name without a range is itself.
+pub fn expand(name: &str) -> Vec<String> {
+    let Some((prefix, first, last, suffix)) = bus_range(name) else { return vec![name.to_string()] };
+    let indices: Vec<_> = if first <= last { (first..=last).collect() } else { (last..=first).rev().collect() };
+    indices.into_iter().map(|index| format!("{prefix}{index}{suffix}")).collect()
 }
 
 pub(crate) fn on(p: Point, a: Point, b: Point) -> bool {
@@ -182,14 +184,20 @@ fn group(uf: &mut Uf, global: &mut HashMap<(Strength, String), usize>, key: (Str
     *global.entry(key).or_insert_with(|| uf.add())
 }
 
-/// Whether net labels stay on their sheet (the design has sheet symbols, or the scope says so).
-pub fn hierarchical(project: &Project) -> bool {
-    let has_symbols = project.sheets.iter().any(|s| s.items.iter().any(|i| matches!(i.kind, Kind::SheetSymbol(_))));
+/// Resolve Automatic using the original project defaults so existing designs keep their connectivity.
+fn effective_scope(project: &Project) -> NetScope {
     match net_scope(project) {
-        NetScope::Automatic => has_symbols,
-        NetScope::Global => false,
-        NetScope::Hierarchical => true,
+        NetScope::Automatic if project.sheets.iter().any(|sheet| {
+            sheet.items.iter().any(|item| matches!(item.kind, Kind::SheetSymbol(_)))
+        }) => NetScope::Hierarchical,
+        NetScope::Automatic => NetScope::Global,
+        explicit => explicit,
     }
+}
+
+/// Whether net labels stay on their sheet.
+pub fn hierarchical(project: &Project) -> bool {
+    effective_scope(project) != NetScope::Global
 }
 
 /// The project as the compiler sees it: objects wholly inside a compile mask left out.
@@ -210,10 +218,15 @@ pub fn netlist(project: &Project) -> Netlist {
     let mut psets: Vec<(usize, Vec<coppercraft_model::Param>)> = vec![];
     // Parameter sets whose tip sits on a blanket edge belong to the blanket, not to a net.
     let mut on_blanket: HashSet<usize> = HashSet::new();
-    let hier = hierarchical(project);
-    let hz = harness::analyse(project, hier);
+    let scope = effective_scope(project);
+    let local_labels = scope != NetScope::Global;
+    let global_ports = matches!(scope, NetScope::Flat | NetScope::Global);
+    let power_key = |si: usize, name: &str| {
+        if scope == NetScope::StrictHierarchical { format!("{si}/{name}") } else { name.to_string() }
+    };
+    let hz = harness::analyse_scoped(project, local_labels, global_ports);
     let mut harness_nodes: Vec<(usize, usize, String, usize)> = vec![]; // (sheet, item, entry, node)
-    let label_key = |si: usize, text: &str| if hier { format!("{si}/{text}") } else { text.to_string() };
+    let label_key = |si: usize, text: &str| if local_labels { format!("{si}/{text}") } else { text.to_string() };
     let mut uf = Uf(vec![]);
     let mut pins: Vec<(usize, PinRef)> = vec![];
     let mut names: Vec<(usize, Strength, String, usize)> = vec![];
@@ -277,7 +290,12 @@ pub fn netlist(project: &Project) -> Netlist {
                         let at = c.placement.apply(pin.hot());
                         if pin.hidden {
                             // Hidden power pins join the net named after them, as in Altium.
-                            let g = group(&mut uf, &mut global, (Strength::Power, pin.name.clone()));
+                            let key = if scope == NetScope::StrictHierarchical {
+                                (Strength::Power, format!("/{}", pin.name))
+                            } else {
+                                (Strength::Power, pin.name.clone())
+                            };
+                            let g = group(&mut uf, &mut global, key);
                             uf.join(n, g);
                             names.push((n, Strength::Power, pin.name.clone(), si));
                         }
@@ -298,7 +316,7 @@ pub fn netlist(project: &Project) -> Netlist {
                     let n = uf.add();
                     item_nodes.push((si, item.id, n));
                     names.push((n, Strength::Power, p.net.clone(), si));
-                    let g = group(&mut uf, &mut global, (Strength::Power, p.net.clone()));
+                    let g = group(&mut uf, &mut global, (Strength::Power, power_key(si, &p.net)));
                     uf.join(n, g);
                     points.push((n, p.at));
                 }
@@ -306,7 +324,7 @@ pub fn netlist(project: &Project) -> Netlist {
                     let n = uf.add();
                     port_nodes.push((si, item.id, n));
                     names.push((n, Strength::Port, p.name.clone(), si));
-                    if !hier || p.io == coppercraft_model::sch::PortIo::OffSheet {
+                    if global_ports || p.io == coppercraft_model::sch::PortIo::OffSheet {
                         let g = group(&mut uf, &mut global, (Strength::Port, p.name.clone()));
                         uf.join(n, g);
                     }
@@ -346,7 +364,7 @@ pub fn netlist(project: &Project) -> Netlist {
                 && powers.contains(l.text.as_str())
             {
                 let a = group(&mut uf, &mut global, (Strength::Label, label_key(si, &l.text)));
-                let b = group(&mut uf, &mut global, (Strength::Power, l.text.clone()));
+                let b = group(&mut uf, &mut global, (Strength::Power, power_key(si, &l.text)));
                 uf.join(a, b);
             }
         }
@@ -400,6 +418,25 @@ pub fn netlist(project: &Project) -> Netlist {
         }
     }
 
+    // Flat bus ports carry matching member nets across sheets even though their labels are local.
+    if scope == NetScope::Flat {
+        let mut bus_members = HashMap::new();
+        for (sheet, name, _, _) in &ports {
+            let Some((prefix, first, last, suffix)) = bus_range(name) else { continue };
+            let range = first.min(last)..=first.max(last);
+            for item in &project.sheets[*sheet].items {
+                let Kind::NetLabel(label) = &item.kind else { continue };
+                let Some(digits) = label.text.strip_prefix(prefix).and_then(|text| text.strip_suffix(suffix)) else { continue };
+                let Ok(index) = digits.parse::<i64>() else { continue };
+                if range.contains(&index) && digits == index.to_string() {
+                    let local = group(&mut uf, &mut global, (Strength::Label, label_key(*sheet, &label.text)));
+                    let shared = *bus_members.entry((name, index)).or_insert(local);
+                    uf.join(local, shared);
+                }
+            }
+        }
+    }
+
     // Hierarchy: a sheet entry is the port of the same name on the sheet below it. A bus entry
     // also joins each member net (D[0..7] -> D0..D7) of the two sheets.
     for (si, name, child) in &symbol_notes {
@@ -415,7 +452,7 @@ pub fn netlist(project: &Project) -> Netlist {
             }
             found = true;
             uf.join(*node, *pnode);
-            if is_bus_name(name) {
+            if bus_range(name).is_some() {
                 if !(*on_bus && *port_on_bus) {
                     warnings.push(format!("bus {name} between {} and {} is not drawn on a bus at both ends", project.sheets[*si].name, project.sheets[*child].name));
                 }
@@ -715,6 +752,71 @@ mod tests {
     }
 
     #[test]
+    fn flat_scope_joins_ports_only_and_strict_hierarchical_keeps_power_ports_local() {
+        let build = |scope: &str| {
+            let mut a = named("A");
+            place(&mut a, "RES-0603", "R1", (1000.0, 1000.0), 0.0);
+            wire(&mut a, &[(800.0, 1000.0), (600.0, 1000.0)]);
+            label(&mut a, "L", (600.0, 1000.0));
+            place(&mut a, "RES-0603", "R3", (1000.0, 2000.0), 0.0);
+            wire(&mut a, &[(800.0, 2000.0), (600.0, 2000.0)]);
+            port(&mut a, "P", (600.0, 2000.0));
+            place(&mut a, "RES-0603", "R5", (1000.0, 3000.0), 0.0);
+            wire(&mut a, &[(800.0, 3000.0), (600.0, 3000.0)]);
+            power(&mut a, "VCC", (600.0, 3000.0));
+            let mut b = named("B");
+            place(&mut b, "RES-0603", "R2", (1000.0, 1000.0), 0.0);
+            wire(&mut b, &[(800.0, 1000.0), (600.0, 1000.0)]);
+            label(&mut b, "L", (600.0, 1000.0));
+            place(&mut b, "RES-0603", "R4", (1000.0, 2000.0), 0.0);
+            wire(&mut b, &[(800.0, 2000.0), (600.0, 2000.0)]);
+            port(&mut b, "P", (600.0, 2000.0));
+            place(&mut b, "RES-0603", "R6", (1000.0, 3000.0), 0.0);
+            wire(&mut b, &[(800.0, 3000.0), (600.0, 3000.0)]);
+            power(&mut b, "VCC", (600.0, 3000.0));
+            let mut p = Project::new("t");
+            p.sheets = vec![a, b];
+            p.params.push(coppercraft_model::Param { name: SCOPE_PARAM.into(), value: scope.into() });
+            let n = netlist(&p);
+            // (label net spans both sheets, port net does, power net does)
+            (n.net_of("R1", "1") == n.net_of("R2", "1"), n.net_of("R3", "1") == n.net_of("R4", "1"), n.net_of("R5", "1") == n.net_of("R6", "1"))
+        };
+        assert_eq!(build("Global"), (true, true, true));
+        assert_eq!(build("Flat"), (false, true, true));
+        assert_eq!(build("Automatic"), (true, true, true));
+        assert_eq!(build("Hierarchical"), (false, false, true));
+        assert_eq!(build("Strict Hierarchical"), (false, false, false));
+    }
+
+    #[test]
+    fn strict_hierarchical_keeps_hidden_pins_global() {
+        let mut project = Project::new("Hidden supply");
+        project.params.push(coppercraft_model::Param {
+            name: SCOPE_PARAM.into(),
+            value: "Strict Hierarchical".into(),
+        });
+        for (name, hidden, visible) in [("A", "R1", "R3"), ("B", "R2", "R4")] {
+            let mut sheet = named(name);
+            place(&mut sheet, "RES-0603", hidden, (1000.0, 1000.0), 0.0);
+            let Kind::Component(component) = &mut sheet.items[0].kind else { unreachable!() };
+            let pin = component.symbol.pins.iter_mut().find(|pin| pin.number == "1").unwrap();
+            pin.hidden = true;
+            pin.name = "VCC".into();
+            place(&mut sheet, "RES-0603", visible, (1000.0, 2000.0), 0.0);
+            wire(&mut sheet, &[(800.0, 2000.0), (600.0, 2000.0)]);
+            power(&mut sheet, "VCC", (600.0, 2000.0));
+            project.sheets.push(sheet);
+        }
+
+        let nets = netlist(&project);
+        let hidden_net = nets.net_of("R1", "1").unwrap();
+        assert_eq!(nets.net_of("R2", "1").unwrap(), hidden_net);
+        assert_ne!(nets.net_of("R3", "1").unwrap(), hidden_net);
+        assert_ne!(nets.net_of("R4", "1").unwrap(), hidden_net);
+        assert_ne!(nets.net_of("R3", "1").unwrap(), nets.net_of("R4", "1").unwrap());
+    }
+
+    #[test]
     fn scope_decides_whether_labels_reach_other_sheets() {
         let mut a = named("A");
         place(&mut a, "RES-0603", "R1", (1000.0, 1000.0), 0.0);
@@ -726,7 +828,7 @@ mod tests {
         label(&mut b, "X", (600.0, 1000.0));
         let mut p = Project::new("t");
         p.sheets = vec![a, b];
-        // No sheet symbols: Automatic is flat, so X is one net.
+        // With no sheet symbols, Automatic uses Global, so X is one net.
         let n = netlist(&p);
         assert_eq!(n.get("X").unwrap().pins.len(), 2);
         // Hierarchical keeps each label on its sheet; the second net is named after its sheet.
@@ -738,8 +840,42 @@ mod tests {
         p.params[0].value = "Global".into();
         symbol(&mut p.sheets[0], "B", (3000.0, 3000.0), &[]);
         assert_eq!(netlist(&p).get("X").unwrap().pins.len(), 2);
-        assert_eq!(NetScope::parse("Strict Hierarchical"), Some(NetScope::Hierarchical));
+        assert_eq!(NetScope::parse("Strict Hierarchical"), Some(NetScope::StrictHierarchical));
+        assert_eq!(NetScope::parse("Flat"), Some(NetScope::Flat));
         assert_eq!(net_scope(&p), NetScope::Global);
+    }
+
+    #[test]
+    fn flat_bus_ports_join_only_the_matching_members() {
+        let mut project = Project::new("Flat bus ports");
+        for (name, port_name, parts) in [
+            ("A", "D[0..9223372036854775807]", ["R1", "R2"]),
+            ("B", "D[0..9223372036854775807]", ["R3", "R4"]),
+            ("C", "P", ["R5", "R6"]),
+        ] {
+            let mut sheet = named(name);
+            port(&mut sheet, port_name, (500.0, 600.0));
+            push(&mut sheet, Kind::Bus {
+                points: vec![pt(mil(600.0), mil(600.0)), pt(mil(600.0), mil(2100.0))],
+            });
+            for (designator, name, y) in [(parts[0], "D0", 1000.0), (parts[1], "D1", 2000.0)] {
+                place(&mut sheet, "RES-0603", designator, (1000.0, y), 0.0);
+                wire(&mut sheet, &[(800.0, y), (700.0, y)]);
+                label(&mut sheet, name, (700.0, y));
+                push(&mut sheet, Kind::BusEntry { a: pt(mil(700.0), mil(y)), b: pt(mil(600.0), mil(y - 100.0)) });
+            }
+            project.sheets.push(sheet);
+        }
+
+        project.params = vec![coppercraft_model::Param { name: SCOPE_PARAM.into(), value: "Flat".into() }];
+        let nets = netlist(&project);
+        let d0 = nets.net_of("R1", "1").unwrap();
+        let d1 = nets.net_of("R2", "1").unwrap();
+        assert_eq!(nets.net_of("R3", "1").unwrap(), d0);
+        assert_eq!(nets.net_of("R4", "1").unwrap(), d1);
+        assert_ne!(d0, d1);
+        assert_ne!(nets.net_of("R5", "1").unwrap(), d0);
+        assert_ne!(nets.net_of("R6", "1").unwrap(), d1);
     }
 
     #[test]

@@ -643,13 +643,13 @@ pub(crate) fn canonical(name: &str) -> String {
 
 // ---- net identifier scope
 
-cmd!(SCH_NET_SCOPE, "sch.set_net_scope", "Net Identifier Scope", "Choose how far net labels and ports reach, stored in the project. Automatic: global without sheet symbols, hierarchical with them. Global: labels and ports join by name on every sheet. Hierarchical: labels stay on their sheet and a port joins the sheet entry of the same name above it. Power ports are always global.", edits: true,
+cmd!(SCH_NET_SCOPE, "sch.set_net_scope", "Net Identifier Scope", "Choose how far net labels and ports reach, stored in the project. Automatic: Global without sheet symbols, Hierarchical with them. Global: labels and ports join by name on every sheet. Flat: labels stay on their sheet, ports join by name everywhere. Hierarchical: labels stay on their sheet and a port joins the sheet entry of the same name above it. Strict Hierarchical: as Hierarchical, and power ports stay on their sheet too. Power ports are global in every other scope. Hidden pins are global in all scopes.", edits: true,
     example: json!({"scope": "Hierarchical"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { scope: String }
         let a: A = params("sch.set_net_scope", v)?;
-        let scope = coppercraft_connect::NetScope::parse(&a.scope).ok_or_else(|| Error::Refused(format!("`{}` is not a scope (Automatic, Global or Hierarchical)", a.scope)))?;
+        let scope = coppercraft_connect::NetScope::parse(&a.scope).ok_or_else(|| Error::Refused(format!("`{}` is not a scope (Automatic, Flat, Global, Hierarchical or Strict Hierarchical)", a.scope)))?;
         set_param(&mut s.project.params, coppercraft_connect::SCOPE_PARAM, scope.name().into());
         Ok(json!({"scope": scope.name()}))
     });

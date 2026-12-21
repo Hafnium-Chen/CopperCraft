@@ -8,7 +8,7 @@ use coppercraft_model::sch::PinType;
 use coppercraft_model::{Project, param, pcb, sch};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub fn all() -> Vec<&'static Command> {
     vec![&SCH_ERC, &SCH_NO_ERC, &SCH_ERC_OPTIONS, &SCH_ERC_SET_LEVEL, &SCH_ERC_SET_MATRIX, &DESIGN_CHECK]
@@ -152,7 +152,16 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
     }
 
     // Driving: inputs need a driver, power-input nets need a source, two outputs fight.
-    let power_ports: Vec<&str> = p.sheets.iter().flat_map(|s| s.items.iter().filter_map(|i| if let sch::Kind::PowerPort(pp) = &i.kind { Some(pp.net.as_str()) } else { None })).collect();
+    let mut powered_nets = HashSet::new();
+    for (sheet, data) in p.sheets.iter().enumerate() {
+        for item in &data.items {
+            if matches!(item.kind, sch::Kind::PowerPort(_))
+                && let Some(net) = netlist.items.get(&(sheet, item.id))
+            {
+                powered_nets.insert(net.as_str());
+            }
+        }
+    }
     for net in &netlist.nets {
         let kinds: Vec<(&coppercraft_connect::PinRef, &PinInfo)> = net.pins.iter().filter_map(|r| pins.get(&(r.designator.clone(), r.pin.clone())).map(|pi| (r, pi))).collect();
         let has = |f: &dyn Fn(PinType) -> bool| kinds.iter().any(|(_, pi)| f(pi.kind));
@@ -161,7 +170,7 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
         if has(&|k| k == PinType::Input) && !has(&drives) && !has(&|k| k == PinType::Power) {
             out.push(ErcViolation { kind: "undriven_input", severity: "error", message: format!("net {}: inputs with nothing driving them", net.name), fix: "connect an output, a pull resistor or a connector pin to the net".into(), at: None, items: refs(&|k| k == PinType::Input) });
         }
-        if has(&|k| k == PinType::Power) && !has(&drives) && !power_ports.iter().any(|pp| *pp == net.name) {
+        if has(&|k| k == PinType::Power) && !has(&drives) && !powered_nets.contains(net.name.as_str()) {
             out.push(ErcViolation { kind: "power_without_source", severity: "error", message: format!("power net {}: power pins with no source", net.name), fix: "connect a regulator output, a connector or another supply to the net".into(), at: None, items: refs(&|k| k == PinType::Power) });
         }
         // Pin types sharing a net, by the connection matrix (Output with Output is the usual one).
@@ -634,6 +643,29 @@ mod tests {
         let erc = s.run("sch.erc", json!({})).unwrap();
         let row = erc["violations"].as_array().unwrap().iter().find(|r| r["kind"] == "pin_conflict").unwrap();
         assert_eq!(row["severity"], "fatal");
+    }
+
+    #[test]
+    fn erc_resolves_sources_by_compiled_net_for_local_power_ports() {
+        let mut session = Session::default();
+        for (sheet, name, designator) in [(0, "A", "R1"), (1, "B", "R2")] {
+            session.run("sch.sheet.add", json!({"name": name})).unwrap();
+            session.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": designator})).unwrap();
+            let sch::Kind::Component(component) = &mut session.project.sheets[sheet].items[0].kind else { unreachable!() };
+            component.symbol.pins.iter_mut().find(|pin| pin.number == "1").unwrap().electrical = PinType::Power;
+            session.run("sch.place.power_port", json!({"sheet": sheet, "at": ["800mil", "1000mil"], "net": "VCC"})).unwrap();
+        }
+        session.run("sch.set_net_scope", json!({"scope": "Strict Hierarchical"})).unwrap();
+        assert!(!kinds(&session.run("sch.erc", json!({})).unwrap()).iter().any(|kind| kind == "power_without_source"));
+
+        session.project.sheets[1].items.retain(|item| !matches!(item.kind, sch::Kind::PowerPort(_)));
+        session.run("sch.place.net_label", json!({"sheet": 1, "at": ["800mil", "1000mil"], "text": "VCC"})).unwrap();
+        let report = session.run("sch.erc", json!({})).unwrap();
+        let warnings: Vec<_> = report["violations"].as_array().unwrap().iter()
+            .filter(|result| result["kind"] == "power_without_source")
+            .collect();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0]["items"][0]["sheet"], 1);
     }
 
     #[test]

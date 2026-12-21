@@ -98,10 +98,15 @@ fn mm(p: Point) -> String {
 /// Group the harness connectors of `project` and find what is wrong. `hier` says whether net
 /// labels stay on their sheet (the same flag `netlist` works out).
 pub fn analyse(project: &Project, hier: bool) -> Harnesses {
+    let global_ports = !hier || crate::effective_scope(project) == crate::NetScope::Flat;
+    analyse_scoped(project, hier, global_ports)
+}
+
+pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports: bool) -> Harnesses {
     let mut u = U(vec![]);
     let mut keys: HashMap<String, usize> = HashMap::new();
     let mut key = |u: &mut U, k: String| *keys.entry(k).or_insert_with(|| u.add());
-    let label_key = |si: usize, t: &str| if hier { format!("L/{si}/{t}") } else { format!("L/{t}") };
+    let label_key = |si: usize, t: &str| if local_labels { format!("L/{si}/{t}") } else { format!("L/{t}") };
     let mut conns: Vec<(usize, usize, usize)> = vec![]; // (sheet, item, node)
     let mut out = Harnesses::default();
 
@@ -157,7 +162,7 @@ pub fn analyse(project: &Project, hier: bool) -> Harnesses {
                 Kind::NetLabel(l) => carry(&[l.at], vec![label_key(si, &l.text)], &mut u),
                 Kind::Port(p) => {
                     let mut ks = vec![format!("P/{si}/{}", p.name)];
-                    if !hier {
+                    if global_ports {
                         ks.push(format!("PG/{}", p.name));
                     }
                     carry(&crate::port_ends(p), ks, &mut u)
@@ -180,7 +185,7 @@ pub fn analyse(project: &Project, hier: bool) -> Harnesses {
                 let ks = match &item.kind {
                     Kind::Port(p) if crate::port_ends(p).iter().any(|q| q.distance(ex) < 1.0) => {
                         let mut ks = vec![format!("P/{si}/{}", p.name)];
-                        if !hier {
+                        if global_ports {
                             ks.push(format!("PG/{}", p.name));
                         }
                         ks
