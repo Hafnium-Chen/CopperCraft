@@ -638,7 +638,7 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
             Object::Line { a, b, .. } => out.push(Prim::Line { a: *a + o, b: *b + o, width: t.line_width, rgb: RULE }),
             Object::Rect { min, max, shade, .. } => {
                 let outline = *min == block.min && *max == block.max;
-                out.push(Prim::Rect { min: *min + o, max: *max + o, width: if outline { t.frame_width } else { t.line_width }, rgb: if outline { INK } else { RULE }, fill: shade.then_some(SHADE) });
+                out.push(Prim::Rect { min: *min + o, max: *max + o, width: if outline && t.frame_width > 0 { t.frame_width } else { t.line_width }, rgb: if outline { INK } else { RULE }, fill: shade.then_some(SHADE) });
             }
             Object::Text { at, text, size, justify, style, fit, .. } => {
                 let text = f.fill(text);
@@ -701,13 +701,13 @@ mod tests {
         assert_eq!(Fields::of(&p, 0).get("Revision"), Some("abc1234"));
         let prims = draw(&p, 0);
         let texts: Vec<&str> = prims.iter().filter_map(|q| if let Prim::Text { text, .. } = q { Some(text.as_str()) } else { None }).collect();
-        for want in ["Main", "abc1234", "Main.ccsch", "1 of 2", "TITLE", "1", "D"] {
+        for want in ["Main", "abc1234", "Main.ccsch", "1 of 2", "TITLE"] {
             assert!(texts.contains(&want), "{want} missing from {texts:?}");
         }
         // With no logo the company name fills the logo slot.
         assert!(prims.iter().any(|q| matches!(q, Prim::Logo { fallback, .. } if fallback == "Acme")));
         // A4 landscape: 5 zones across, 4 down, each labelled twice.
-        assert_eq!(texts.iter().filter(|t| **t == "5").count(), 2);
+        assert_eq!(texts.iter().filter(|t| **t == "5").count(), 0);
         assert!(!texts.contains(&"6") && !texts.contains(&"E"));
         // Everything lies on the paper.
         for q in &prims {
@@ -730,7 +730,7 @@ mod tests {
                     let paper_r = Rect::new(Point::ZERO, sheet.size);
                     let (_, _, inner) = areas(&sheet, &t).expect("has a drawing area");
                     let b = t.block();
-                    if t.name != "None" {
+                    if t.frame_width > 0 {
                         assert!(prims.iter().any(|q| matches!(q, Prim::Rect { min, max, width, .. } if *width > 0 && *min == inner.min && *max == inner.max)), "{what}: no border");
                     }
                     // The title block fits inside the border with room left to draw in.

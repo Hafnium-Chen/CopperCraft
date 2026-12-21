@@ -1,4 +1,4 @@
-{"format":"ccsheet 1","name":"CopperCraft","description":"The CopperCraft sheet: zone ticks and a narrow column of project details and revision history along the right edge.","margin":10000000,"strip":5000000,"zone":50000000,"frame_width":300000,"line_width":150000,"outer_width":150000,"zone_ticks":1500000}
+{"format":"ccsheet 1","name":"CopperCraft","description":"Project details and revision history in a narrow right-edge column, without a perimeter or reference grid.","margin":10000000,"strip":5000000,"zone":0,"frame_width":0,"line_width":150000,"outer_width":150000,"zone_ticks":1500000}
 {"rect":{"id":1,"min":{"x":-50000000,"y":0},"max":{"x":0,"y":150000000}}}
 {"logo":{"id":2,"min":{"x":-47000000,"y":137000000},"max":{"x":-3000000,"y":148000000}}}
 {"line":{"id":3,"a":{"x":-50000000,"y":135000000},"b":{"x":0,"y":135000000}}}
