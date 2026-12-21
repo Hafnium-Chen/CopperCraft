@@ -54,7 +54,7 @@ impl Ctx<'_> {
                 } else {
                     ("top", ["TOPLAYERPERMITTED", "TOPLAYER", "TOP"])
                 };
-                let banned = keys.into_iter().find_map(|key| rule.get(key).and_then(coppercraft_rules::parse_bool)) == Some(false);
+                let banned = keys.into_iter().find_map(|key| rule.get(key).and_then(coppercraft_rules::rule::parse_bool)) == Some(false);
                 if banned {
                     let message = format!("{}: {} is on the {side} side, which the rule does not permit; move it to the other side (pcb.component.flip)", label(rule, ""), c.designator);
                     found.push(Violation { kind: Kind::PermittedLayer, message, at, items: vec![ItemRef::Part { designator: c.designator.clone(), id: Id(0) }] });
