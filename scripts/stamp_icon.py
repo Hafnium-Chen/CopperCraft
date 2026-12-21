@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stamp the build version onto the app icon for a dev bundle.
 
-    stamp_icon.py PNG_DIR VERSION OUT.iconset
+    stamp_icon.py PNG_DIR VERSION OUT.iconset [--beta]
 
 PNG_DIR holds logo-<size>.png (16 to 1024 px, apps/coppercraft/assets/brand/png); VERSION is the
 dev version, 2026.12.20.1430. Every size gets a solid amber pill near the bottom with the stamp in
@@ -43,7 +43,7 @@ def label(version, size):
     return time or date
 
 
-def stamp(img, version):
+def stamp(img, version, beta=False):
     size = img.width
     img = img.convert("RGBA")
     d = ImageDraw.Draw(img)
@@ -54,6 +54,8 @@ def stamp(img, version):
         d.polygon([(a, size), (size, a), (size, a + w), (a + w, size)], fill=PILL)
         return img
     text = label(version, size)
+    if beta and size >= 256:
+        text = f"BETA {text}"
     max_w, max_h = size * 0.84, size * (0.15 if size >= 256 else 0.2)
     px = int(max_h * 0.78)
     while px > 6:
@@ -75,9 +77,10 @@ def stamp(img, version):
 
 
 def main():
-    if len(sys.argv) != 4:
+    beta = len(sys.argv) == 5 and sys.argv[-1] == "--beta"
+    if not beta and len(sys.argv) != 4:
         sys.exit(__doc__)
-    src, version, out = sys.argv[1:]
+    src, version, out = sys.argv[1:4]
     os.makedirs(out, exist_ok=True)
     best = {}
     for name, px in ICONSET:
@@ -89,7 +92,7 @@ def main():
             img = Image.open(path)
             if img.width != px:
                 img = img.resize((px, px), Image.LANCZOS)
-            best[px] = stamp(img, version)
+            best[px] = stamp(img, version, beta)
         best[px].save(os.path.join(out, name))
 
 

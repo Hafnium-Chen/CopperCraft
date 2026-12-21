@@ -5,6 +5,7 @@
 #   scripts/bundle-macos.sh            build, bundle, sign, install
 #   NO_INSTALL=1 scripts/bundle-macos.sh   skip the ~/Applications copy
 #   RELEASE=1 scripts/bundle-macos.sh      plain app icon, no version stamp
+#   BETA_DATE=2026.12.21.2102 scripts/bundle-macos.sh   dated beta bundle and icon
 #
 # The menus, keymap and splash art are compiled into the binary, so the bundle
 # needs no data files at run time. Resources holds the icon and brand assets.
@@ -22,10 +23,21 @@ cd "$root"
 version="${COPPERCRAFT_VERSION:-$(date +%Y.%m.%d.%H%M)}"
 export COPPERCRAFT_VERSION="$version"
 
-cargo build --release -p coppercraft -p coppercraft-cli
+display_name=CopperCraft
+bundle_name=Coppercraft
+if [ -n "${BETA_DATE:-}" ]; then
+  if [[ ! "$BETA_DATE" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{4}$ ]]; then
+    echo "BETA_DATE must be YYYY.MM.DD.HHMM" >&2
+    exit 1
+  fi
+  display_name="CopperCraft Beta"
+  bundle_name="$display_name $BETA_DATE"
+fi
+
+cargo build --locked --release -p coppercraft -p coppercraft-cli
 
 target="${CARGO_TARGET_DIR:-$root/target}"
-app="$target/Coppercraft.app"
+app="$target/$bundle_name.app"
 brand="$root/apps/coppercraft/assets/brand"
 
 rm -rf "$app"
@@ -34,15 +46,24 @@ cp "$target/release/coppercraft" "$target/release/coppercraft-cli" "$app/Content
 # Dev builds stamp the build date and time on the app icon so installed
 # copies can be told apart; releases use the committed icon as is.
 stamped=""
-if [ -z "${RELEASE:-}" ]; then
+if [ -z "${RELEASE:-}" ] || [ -n "${BETA_DATE:-}" ]; then
   iconset="$(mktemp -d)/Coppercraft.iconset"
-  if python3 scripts/stamp_icon.py "$brand/png" "$version" "$iconset" &&
+  icon_args=("$brand/png" "${BETA_DATE:-$version}" "$iconset")
+  if [ -n "${BETA_DATE:-}" ]; then
+    icon_args+=(--beta)
+  fi
+  if "${PYTHON:-python3}" scripts/stamp_icon.py "${icon_args[@]}" &&
      iconutil -c icns "$iconset" -o "$app/Contents/Resources/Coppercraft.icns"; then
     stamped=1
-  else
-    echo "icon stamp failed, using the plain icon" >&2
   fi
   rm -rf "$(dirname "$iconset")"
+  if [ -z "$stamped" ]; then
+    if [ -n "${BETA_DATE:-}" ]; then
+      echo "the beta icon could not be generated" >&2
+      exit 1
+    fi
+    echo "icon stamp failed, using the plain icon" >&2
+  fi
 fi
 [ -n "$stamped" ] || cp "$brand/Coppercraft.icns" "$app/Contents/Resources/"
 cp "$brand"/*.svg "$brand/splash_render.png" "$app/Contents/Resources/brand/"
@@ -92,8 +113,8 @@ cat >"$app/Contents/Info.plist" <<EOF
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>CopperCraft</string>
-  <key>CFBundleDisplayName</key><string>CopperCraft</string>
+  <key>CFBundleName</key><string>$display_name</string>
+  <key>CFBundleDisplayName</key><string>$display_name</string>
   <key>CFBundleIdentifier</key><string>com.coppercraft.app</string>
   <key>CFBundleExecutable</key><string>coppercraft</string>
   <key>CFBundleIconFile</key><string>Coppercraft</string>
@@ -123,7 +144,7 @@ codesign --verify --strict "$app"
 echo "built $app ($version)"
 
 if [ -z "${NO_INSTALL:-}" ]; then
-  dest="$HOME/Applications/Coppercraft.app"
+  dest="$HOME/Applications/$bundle_name.app"
   mkdir -p "$HOME/Applications"
   rm -rf "$dest"
   ditto "$app" "$dest"
