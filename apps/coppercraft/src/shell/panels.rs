@@ -89,6 +89,11 @@ pub struct State {
     git: Option<files::Git>,
     /// Text of the table cell being edited, by cell key.
     cells: HashMap<String, String>,
+    /// Parameter Manager: the filter text, the sorted column and its direction (true = ascending),
+    /// and the column being renamed with the name typed so far.
+    param_filter: String,
+    param_sort: Option<(usize, bool)>,
+    param_rename: Option<(String, String)>,
     /// Sheets and boards (by Id) whose tabs the user closed.
     closed: std::collections::HashSet<u64>,
     /// The document being renamed in the Projects tree, and the name typed so far.

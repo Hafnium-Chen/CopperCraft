@@ -23,12 +23,7 @@ fn find(p: &Project, v: &Value) -> Result<usize> {
     }
 }
 
-/// "R10" sorts after "R9".
-pub(crate) fn designator_key(d: &str) -> (String, u64, String) {
-    let prefix: String = d.chars().take_while(|c| !c.is_ascii_digit()).collect();
-    let digits: String = d[prefix.len()..].chars().take_while(char::is_ascii_digit).collect();
-    (prefix.clone(), digits.parse().unwrap_or(0), d[prefix.len() + digits.len()..].to_string())
-}
+use coppercraft_model::designator_key;
 
 /// Every designator in the schematic or on a board, sorted.
 fn designators(p: &Project) -> Vec<String> {

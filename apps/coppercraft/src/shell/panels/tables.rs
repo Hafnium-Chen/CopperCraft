@@ -6,13 +6,19 @@ use crate::shell::Shell;
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::{pcb, sch};
-use egui::{Ui, vec2};
+use egui::{Color32, Ui, vec2};
 use serde_json::json;
 
 /// Rows a table draws at most; the rest are counted.
 const MAX_ROWS: usize = 400;
-/// Sheet index, component id, designator and its parameters.
-type ParamRow = (usize, u64, String, Vec<(String, String)>);
+/// A Parameter Manager row: a component, or every unit of a multi-unit part (`unit`).
+struct ParamRow {
+    sheet: usize,
+    id: u64,
+    designator: String,
+    unit: bool,
+    params: Vec<(String, String)>,
+}
 
 /// One table row: what it is, and the values the columns show.
 struct Row {
@@ -236,7 +242,10 @@ impl Shell {
         }
     }
 
-    /// Components by parameters, across every sheet. Editing a cell runs sch.set_param.
+    /// Altium's Parameter Manager: one row per component (the units of a multi-unit part share
+    /// one row, as they share their parameters), one column per parameter. Columns fit their
+    /// text; a header click sorts, its right-click menu renames or removes the column on every
+    /// part. Editing a cell runs sch.set_param.
     pub(super) fn pn_parameters(&mut self, ui: &mut Ui) {
         let p = &self.session.project;
         let mut names: Vec<String> = vec![];
@@ -249,14 +258,21 @@ impl Shell {
                             names.push(prm.name.clone());
                         }
                     }
-                    rows.push((si, i.id.0, c.designator.clone(), c.params.iter().map(|x| (x.name.clone(), x.value.clone())).collect()));
+                    // A later unit of an annotated multi-unit part is already a row.
+                    let unit = c.part_count > 1 && !c.designator.ends_with('?');
+                    if unit && rows.iter().any(|r| r.unit && r.designator == c.designator) {
+                        continue;
+                    }
+                    let params = c.params.iter().map(|x| (x.name.clone(), x.value.clone())).collect();
+                    rows.push(ParamRow { sheet: si, id: i.id.0, designator: c.designator.clone(), unit, params });
                 }
             }
         }
+        let total = rows.len();
         let mut add_column: Option<String> = None;
         ui.horizontal(|ui| {
             super::heading(ui, "Parameters", Some(names.len()));
-            ui.weak(format!("{} components", rows.len()));
+            ui.add(egui::TextEdit::singleline(&mut self.pn.param_filter).hint_text("Filter").desired_width(120.0));
             // Add Column: give every part a new parameter in one undo step.
             let key = egui::Id::unique("pn_param_new_column");
             let mut new: String = ui.data_mut(|d| d.get_temp(key)).unwrap_or_default();
@@ -276,34 +292,110 @@ impl Shell {
             ui.weak("No components on the schematics yet");
             return;
         }
+        let text = |r: &ParamRow, col: usize| -> String {
+            match col {
+                0 => p.sheets[r.sheet].name.clone(),
+                1 => r.designator.clone(),
+                n => r.params.iter().find(|(k, _)| k.eq_ignore_ascii_case(&names[n - 2])).map(|(_, v)| v.clone()).unwrap_or_default(),
+            }
+        };
+        let filter = self.pn.param_filter.trim().to_lowercase();
+        if !filter.is_empty() {
+            rows.retain(|r| (0..names.len() + 2).any(|c| text(r, c).to_lowercase().contains(&filter)));
+        }
+        match self.pn.param_sort {
+            Some((1, _)) => rows.sort_by_cached_key(|r| coppercraft_model::designator_key(&r.designator)),
+            Some((col, _)) if col < names.len() + 2 => rows.sort_by_cached_key(|r| text(r, col).to_lowercase()),
+            _ => {}
+        }
+        if let Some((_, false)) = self.pn.param_sort {
+            rows.reverse();
+        }
+        if !filter.is_empty() {
+            ui.weak(format!("{} of {total} components", rows.len()));
+        }
+        // Each column as wide as its longest text, within reason.
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let width = |s: &str| ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x);
+        let heads: Vec<String> = ["Sheet".to_string(), "Designator".to_string()].into_iter().chain(names.iter().cloned()).collect();
+        let widths: Vec<f32> = (0..heads.len()).map(|c| rows.iter().take(MAX_ROWS).map(|r| width(&text(r, c))).fold(width(&heads[c]) + 14.0, f32::max).clamp(50.0, 320.0) + 8.0).collect();
         let mut changes = vec![];
+        let mut column: Option<(String, Option<String>)> = None;
         let mut cells = std::mem::take(&mut self.pn.cells);
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-            egui::Grid::new("params").striped(true).num_columns(names.len() + 2).spacing(vec2(10.0, 2.0)).show(ui, |ui| {
-                ui.strong("Sheet");
-                ui.strong("Designator");
-                for n in &names {
-                    ui.strong(n);
+            egui::Grid::new("params").striped(true).num_columns(heads.len()).spacing(vec2(10.0, 2.0)).show(ui, |ui| {
+                for (c, h) in heads.iter().enumerate() {
+                    let arrow = match self.pn.param_sort {
+                        Some((s, up)) if s == c => if up { " ^" } else { " v" },
+                        _ => "",
+                    };
+                    let r = ui.add_sized([widths[c], ui.spacing().interact_size.y], egui::Button::new(egui::RichText::new(format!("{h}{arrow}")).strong()).frame(false));
+                    if r.clicked() {
+                        self.pn.param_sort = match self.pn.param_sort {
+                            Some((s, true)) if s == c => Some((c, false)),
+                            Some((s, false)) if s == c => None,
+                            _ => Some((c, true)),
+                        };
+                    }
+                    if c >= 2 && !coppercraft_model::params::BUILT_IN.iter().any(|b| b.eq_ignore_ascii_case(h)) {
+                        r.context_menu(|ui| {
+                            let (old, typed) = self.pn.param_rename.get_or_insert_with(|| (h.clone(), h.clone()));
+                            if old != h {
+                                *old = h.clone();
+                                *typed = h.clone();
+                            }
+                            ui.horizontal(|ui| {
+                                let e = ui.add(egui::TextEdit::singleline(typed).desired_width(120.0));
+                                let go = ui.button("Rename Column").clicked() || (e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                                if go && typed.trim() != h {
+                                    column = Some((h.clone(), Some(typed.trim().to_string())));
+                                    ui.close();
+                                }
+                            });
+                            if ui.button("Remove Column").clicked() {
+                                column = Some((h.clone(), None));
+                                ui.close();
+                            }
+                        });
+                    }
                 }
                 ui.end_row();
-                for (si, id, des, params) in rows.iter().take(MAX_ROWS) {
-                    ui.label(p.sheets[*si].name.as_str());
-                    if let Some(v) = cell(ui, &mut cells, format!("p{si}.{id}.Designator"), des, 70.0) {
-                        changes.push((*si, *id, "Designator".to_string(), v));
+                for r in rows.iter().take(MAX_ROWS) {
+                    let (si, id) = (r.sheet, r.id);
+                    ui.add_sized([widths[0], ui.spacing().interact_size.y], egui::Label::new(p.sheets[si].name.as_str()).truncate());
+                    if let Some(v) = cell(ui, &mut cells, format!("p{si}.{id}.Designator"), &r.designator, widths[1]) {
+                        changes.push((r, "Designator".to_string(), v));
                     }
-                    for n in &names {
-                        let now = params.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.as_str()).unwrap_or("");
-                        if let Some(v) = cell(ui, &mut cells, format!("p{si}.{id}.{n}"), now, 90.0) {
-                            changes.push((*si, *id, n.clone(), v));
+                    for (n, name) in names.iter().enumerate() {
+                        if let Some(v) = cell(ui, &mut cells, format!("p{si}.{id}.{name}"), &text(r, n + 2), widths[n + 2]) {
+                            changes.push((r, name.clone(), v));
                         }
                     }
                     ui.end_row();
                 }
             });
+            if rows.len() > MAX_ROWS {
+                ui.weak(format!("Showing {MAX_ROWS} of {} rows", rows.len()));
+            }
         });
         self.pn.cells = cells;
-        for (sheet, id, name, value) in changes {
-            self.engine("sch.set_param", json!({"sheet": sheet, "id": id, "name": name, "value": value}));
+        // A multi-unit part's parameters go to every unit; its designator renames them all anyway.
+        let changes: Vec<serde_json::Value> = changes
+            .into_iter()
+            .map(|(r, name, value)| match r.unit && name != "Designator" {
+                true => json!({"designator": r.designator, "name": name, "value": value}),
+                false => json!({"sheet": r.sheet, "id": r.id, "name": name, "value": value}),
+            })
+            .collect();
+        for c in changes {
+            self.engine("sch.set_param", c);
+        }
+        if let Some((name, to)) = column {
+            self.pn.param_rename = None;
+            match to {
+                Some(to) => self.engine("sch.parameters.rename_column", json!({"name": name, "to": to})),
+                None => self.engine("sch.parameters.remove_column", json!({"name": name})),
+            };
         }
     }
 }

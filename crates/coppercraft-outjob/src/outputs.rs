@@ -17,12 +17,7 @@ fn csv_line(fields: &[String]) -> String {
     s
 }
 
-/// `R10` after `R2`: split at the first digit and compare the number.
-fn designator_key(d: &str) -> (String, u64, String) {
-    let at = d.find(|c: char| c.is_ascii_digit()).unwrap_or(d.len());
-    let digits: String = d[at..].chars().take_while(|c| c.is_ascii_digit()).collect();
-    (d[..at].to_string(), digits.parse().unwrap_or(0), d[at..].to_string())
-}
+use coppercraft_model::designator_key;
 
 /// The fitted components of the board with the variant's overrides applied.
 struct Line {

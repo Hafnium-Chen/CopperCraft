@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_COMPONENT_SET_PARAM, &SCH_COMPONENT_REMOVE_PARAM, &SCH_PLACE_PARAMETER, &SCH_PARAMS_ADD_COLUMN]
+    vec![&SCH_COMPONENT_SET_PARAM, &SCH_COMPONENT_REMOVE_PARAM, &SCH_PLACE_PARAMETER, &SCH_PARAMS_ADD_COLUMN, &SCH_PARAMS_REMOVE_COLUMN, &SCH_PARAMS_RENAME_COLUMN]
 }
 
 /// The sheet and item index of the part named by `sheet` and `id`, or by `designator`.
@@ -90,6 +90,24 @@ fn next_place(room: &sch::LabelRoom, c: &sch::Component, name: &str) -> ParamTex
 
 const BUILT_IN_HELP: &str = "Designator, Comment, Description and LibReference";
 
+/// Rename parameter `old` of `c` to `new`, with its text on the sheet. False when `c` has no `old`.
+fn rename_param(c: &mut sch::Component, old: &str, new: &str) -> bool {
+    let Some(p) = c.params.iter_mut().find(|p| p.name.eq_ignore_ascii_case(old)) else { return false };
+    p.name = new.to_string();
+    for t in c.shown.iter_mut().flatten().filter(|t| t.name.eq_ignore_ascii_case(old)) {
+        t.name = new.to_string();
+    }
+    true
+}
+
+/// A column the Parameter Manager may remove or rename: not empty, internal or built in.
+fn own_column(name: &str, what: &str) -> Result<()> {
+    if name.is_empty() || name.starts_with('_') || coppercraft_model::params::BUILT_IN.iter().any(|b| b.eq_ignore_ascii_case(name)) {
+        return Err(Error::Refused(format!("`{name}` cannot be {what}: {BUILT_IN_HELP} are built in (hide them with sch.component.set_param {{visible: false}}) and _ names are internal")));
+    }
+    Ok(())
+}
+
 cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Parameter", "Add or change a parameter of a schematic part, as in Altium's Properties panel. Name the part by `sheet` and `id` or by `designator`. `value` sets the value (a new name adds the parameter; `Designator` renames the part; a `Comment` of `=Value` shows the Value parameter). `new_name` renames the parameter. `visible` shows or hides it on the sheet; `show_name` draws `Name: value`; `at` (sheet point) or `by` (a move, e.g. [\"100mil\", 0]), `size`, `angle` and `justify` (bottom_left ... top_right) place its text. Parameters go to the BOM and to the footprint on Update PCB.", edits: true,
     example: json!({"designator": "R1", "name": "Tolerance", "value": "1%", "visible": true}),
     run: |s, v| {
@@ -142,12 +160,7 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
             if new.is_empty() || new.starts_with('_') || has(c, &new) || coppercraft_model::params::BUILT_IN.iter().any(|b| b.eq_ignore_ascii_case(&new)) {
                 return Err(Error::Refused(format!("cannot rename {name} to `{new}`: it is empty, internal or already a parameter of {}", c.designator)));
             }
-            if let Some(p) = c.params.iter_mut().find(|p| p.name.eq_ignore_ascii_case(&name)) {
-                p.name = new.clone();
-            }
-            for t in c.shown.iter_mut().flatten().filter(|t| t.name.eq_ignore_ascii_case(&name)) {
-                t.name = new.clone();
-            }
+            rename_param(c, &name, &new);
             name = new;
         }
         let places = a.show_name.is_some() || a.at.is_some() || a.by.is_some() || a.size.is_some() || a.angle.is_some() || a.justify.is_some();
@@ -267,6 +280,62 @@ cmd!(SCH_PARAMS_ADD_COLUMN, "sch.parameters.add_column", "Add Parameter Column",
         Ok(json!({"added": added, "name": name}))
     });
 
+cmd!(SCH_PARAMS_REMOVE_COLUMN, "sch.parameters.remove_column", "Remove Parameter Column", "Parameter Manager > Remove Column: delete the parameter `name` from every schematic part (or the `designators` listed), with its text on the sheet, in one undo step. Built-in parameters cannot be removed. Returns how many parts lost it.", edits: true,
+    example: json!({"name": "Tolerance"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { name: String, designators: Option<Vec<String>> }
+        let a: A = params("sch.parameters.remove_column", v)?;
+        let name = a.name.trim();
+        own_column(name, "removed")?;
+        let mut removed = 0;
+        for sheet in &mut s.project.sheets {
+            for it in &mut sheet.items {
+                let sch::Kind::Component(c) = &mut it.kind else { continue };
+                if a.designators.as_ref().is_some_and(|ds| !ds.iter().any(|d| d.eq_ignore_ascii_case(&c.designator))) || coppercraft_model::param(&c.params, name).is_none() {
+                    continue;
+                }
+                c.params.retain(|p| !p.name.eq_ignore_ascii_case(name));
+                if let Some(l) = &mut c.shown {
+                    l.retain(|t| !t.name.eq_ignore_ascii_case(name));
+                }
+                removed += 1;
+            }
+        }
+        if removed == 0 {
+            return Err(Error::Refused(format!("no part has `{name}`; check the spelling")));
+        }
+        Ok(json!({"removed": removed, "name": name}))
+    });
+
+cmd!(SCH_PARAMS_RENAME_COLUMN, "sch.parameters.rename_column", "Rename Parameter Column", "Parameter Manager > Rename Column: rename the parameter `name` to `to` on every schematic part that has it, keeping values and sheet texts, in one undo step. Refused when a part already has `to`, or for built-in parameters. Returns how many parts changed.", edits: true,
+    example: json!({"name": "Tolerance", "to": "Tol"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { name: String, to: String }
+        let a: A = params("sch.parameters.rename_column", v)?;
+        let (name, to) = (a.name.trim(), canonical(a.to.trim()));
+        own_column(name, "renamed")?;
+        own_column(&to, "a new column name")?;
+        let mut renamed = 0;
+        for sheet in &mut s.project.sheets {
+            for it in &mut sheet.items {
+                let sch::Kind::Component(c) = &mut it.kind else { continue };
+                if coppercraft_model::param(&c.params, name).is_none() {
+                    continue;
+                }
+                if !to.eq_ignore_ascii_case(name) && coppercraft_model::param(&c.params, &to).is_some() {
+                    return Err(Error::Refused(format!("{} already has `{to}`: remove one of the two columns first (sch.parameters.remove_column)", c.designator)));
+                }
+                renamed += rename_param(c, name, &to) as usize;
+            }
+        }
+        if renamed == 0 {
+            return Err(Error::Refused(format!("no part has `{name}`; check the spelling")));
+        }
+        Ok(json!({"renamed": renamed, "name": to}))
+    });
+
 #[cfg(test)]
 mod tests {
     use crate::Session;
@@ -366,6 +435,31 @@ mod tests {
         assert_eq!(d.text, "R7");
         assert_eq!(d.at, coppercraft_model::geom::pt(25_400_000, 33_020_000));
         assert_eq!(d.anchor, (0.5, 0.5));
+    }
+
+    #[test]
+    fn remove_and_rename_a_column_on_every_part() {
+        let mut s = session();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "1000mil"], "designator": "R2"})).unwrap();
+        s.run("sch.parameters.add_column", json!({"name": "Approved", "value": "no"})).unwrap();
+        s.run("sch.component.set_param", json!({"designator": "R1", "name": "Approved", "visible": true})).unwrap();
+        let r = s.run("sch.parameters.rename_column", json!({"name": "approved", "to": "Checked"})).unwrap();
+        assert_eq!(r["renamed"], 2, "{r}");
+        let vals: Vec<_> = s.project.sch_components().map(|(_, c)| coppercraft_model::param(&c.params, "Checked").map(str::to_string)).collect();
+        assert_eq!(vals, [Some("no".to_string()), Some("no".to_string())]);
+        assert_eq!(coppercraft_model::params::component_params(part(&s))[0].0, "Checked", "the sheet text follows");
+        let r = s.run("sch.parameters.remove_column", json!({"name": "Checked"})).unwrap();
+        assert_eq!(r["removed"], 2, "{r}");
+        assert!(s.project.sch_components().all(|(_, c)| coppercraft_model::param(&c.params, "Checked").is_none()));
+        assert!(coppercraft_model::params::component_params(part(&s)).is_empty(), "its text went too");
+        s.undo();
+        assert!(s.project.sch_components().all(|(_, c)| coppercraft_model::param(&c.params, "Checked").is_some()), "one undo step");
+        for (cmd, p) in [("sch.parameters.remove_column", json!({"name": "Designator"})), ("sch.parameters.rename_column", json!({"name": "Comment", "to": "X"})), ("sch.parameters.remove_column", json!({"name": "Nope"}))] {
+            assert!(s.run(cmd, p).is_err());
+        }
+        s.run("sch.component.set_param", json!({"designator": "R2", "name": "Tol", "value": "1%"})).unwrap();
+        let e = s.run("sch.parameters.rename_column", json!({"name": "Checked", "to": "Tol"})).unwrap_err().to_string();
+        assert!(e.contains("R2 already has"), "{e}");
     }
 
     #[test]

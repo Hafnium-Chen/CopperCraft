@@ -44,6 +44,13 @@ pub fn param<'a>(params: &'a [Param], name: &str) -> Option<&'a str> {
     params.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| p.value.as_str())
 }
 
+/// Sort key for designators so R2 comes before R10: the letters, then the number, then the rest.
+pub fn designator_key(d: &str) -> (String, u64, String) {
+    let cut = d.find(|c: char| c.is_ascii_digit()).unwrap_or(d.len());
+    let digits: String = d[cut..].chars().take_while(char::is_ascii_digit).collect();
+    (d[..cut].to_string(), digits.parse().unwrap_or(0), d.to_string())
+}
+
 /// A design variant: which designators are not fitted, and parameter overrides.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Variant {

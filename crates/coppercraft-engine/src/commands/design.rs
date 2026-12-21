@@ -248,12 +248,7 @@ fn footprint_bbox(f: &pcb::Footprint) -> Rect {
     }).collect()
 }
 
-/// Sort key for designators so R2 comes before R10: the letters, then the number.
-fn designator_key(d: &str) -> (String, u64, String) {
-    let cut = d.find(|c: char| c.is_ascii_digit()).unwrap_or(d.len());
-    let digits: String = d[cut..].chars().take_while(char::is_ascii_digit).collect();
-    (d[..cut].to_string(), digits.parse().unwrap_or(0), d.to_string())
-}
+use coppercraft_model::designator_key;
 
 fn board_bbox(b: &pcb::Board) -> Rect {
     b.outline.iter().flat_map(|e| match e {
