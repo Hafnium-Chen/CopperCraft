@@ -267,3 +267,22 @@ fn doc_names_match_what_save_writes() {
         assert!(dir.join(rel).is_file(), "{rel}");
     }
 }
+
+#[test]
+fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
+    let mut p = sample();
+    let text = |font: pcb::TextFont| pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "T".into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font });
+    let tt = pcb::TextFont::TrueType { family: "JetBrains Mono".into(), bold: false, italic: true };
+    for font in [pcb::TextFont::Stroke, tt.clone()] {
+        let id = p.new_id();
+        p.boards[0].items.push(pcb::Item { id, origin: None, net: None, kind: text(font) });
+    }
+    p.boards[0].options = Some(pcb::BoardOptions { text_font: pcb::TextFont::TrueType { family: "Inter".into(), bold: true, italic: false }, ..Default::default() });
+    let s = board_text(&p.boards[0]).unwrap();
+    let back = parse_board(&s, "").unwrap();
+    assert_eq!(back, p.boards[0]);
+    let lines: Vec<&str> = s.lines().filter(|l| l.contains("\"T\"")).collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines.iter().filter(|l| l.contains("\"font\"")).count() == 1, "stroke text writes no font: {lines:?}");
+    assert!(lines.iter().any(|l| l.contains("true_type") && l.contains("JetBrains Mono") && !l.contains("bold")), "{lines:?}");
+}

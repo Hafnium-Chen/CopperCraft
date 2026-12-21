@@ -209,11 +209,47 @@ fn default_stroke(height: Coord) -> Coord {
     (height * 3 / 20).max(mm(0.15))
 }
 
-cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on silkscreen (`top_silk`, `bottom_silk`) or copper (`top`, `bottom`). `at` is the text's lower left corner as seen from the top; bottom-side text is mirrored so it reads from below and still starts at `at`.", edits: true,
-    example: json!({"board": 0, "at": ["2mm", "2mm"], "text": "REV A", "layer": "top_silk", "height": "1mm", "rotation": 0}),
+/// The font a text command asks for: `font` is `"stroke"` or a bundled TrueType family
+/// (`cf_gerber::ttf::FAMILIES`), and `bold` / `italic` style a TrueType font. What is left out
+/// comes from `base` (the text's font now, or the board's default for new text).
+pub(crate) fn font_arg(base: &pcb::TextFont, font: Option<&str>, bold: Option<bool>, italic: Option<bool>) -> Result<pcb::TextFont> {
+    let families = cf_gerber::ttf::FAMILIES.join(", ");
+    let (family, b0, i0) = match (font.map(str::trim), base) {
+        (Some(f), _) if f.eq_ignore_ascii_case("stroke") => {
+            if bold == Some(true) || italic == Some(true) {
+                return Err(Error::Refused(format!("bold and italic are TrueType styles: give a TrueType font ({families})")));
+            }
+            return Ok(pcb::TextFont::Stroke);
+        }
+        (Some(f), base) => {
+            let family = cf_gerber::ttf::FAMILIES.iter().find(|x| x.eq_ignore_ascii_case(f)).ok_or_else(|| Error::Refused(format!("no font `{f}`: use \"stroke\" or one of {families}")))?;
+            let (b, i) = match base { pcb::TextFont::TrueType { bold, italic, .. } => (*bold, *italic), pcb::TextFont::Stroke => (false, false) };
+            (family.to_string(), b, i)
+        }
+        (None, pcb::TextFont::TrueType { family, bold, italic }) => (family.clone(), *bold, *italic),
+        (None, pcb::TextFont::Stroke) => {
+            if bold == Some(true) || italic == Some(true) {
+                return Err(Error::Refused(format!("bold and italic are TrueType styles: give a font too, e.g. \"font\": \"Inter\" ({families})")));
+            }
+            return Ok(pcb::TextFont::Stroke);
+        }
+    };
+    Ok(pcb::TextFont::TrueType { family, bold: bold.unwrap_or(b0), italic: italic.unwrap_or(i0) })
+}
+
+/// The width of `text` in `font` at `height`, as it will plot.
+pub(crate) fn text_width(text: &str, font: &pcb::TextFont, height: Coord) -> Coord {
+    match font {
+        pcb::TextFont::Stroke => cf_gerber::font::strokes(text, height, false).iter().flat_map(|(p, q)| [p.x, q.x]).max().unwrap_or(0),
+        pcb::TextFont::TrueType { family, bold, .. } => cf_gerber::ttf::advance(text, family, *bold, height),
+    }
+}
+
+cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on silkscreen (`top_silk`, `bottom_silk`) or copper (`top`, `bottom`). `at` is the text's lower left corner as seen from the top; bottom-side text is mirrored so it reads from below and still starts at `at`. `font` is `stroke` (single-line, the default unless the board's options set another) or a TrueType family (`Inter`, `JetBrains Mono`) with optional `bold` and `italic`; TrueType height is the whole letter cell, descenders included.", edits: true,
+    example: json!({"board": 0, "at": ["2mm", "2mm"], "text": "REV A", "layer": "top_silk", "height": "1mm", "rotation": 0, "font": "Inter", "bold": true}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, at: P, text: String, layer: Option<LayerArg>, height: Option<Len>, stroke: Option<Len>, #[serde(default)] rotation: f64, mirror: Option<bool> }
+        struct A { #[serde(default)] board: usize, at: P, text: String, layer: Option<LayerArg>, height: Option<Len>, stroke: Option<Len>, #[serde(default)] rotation: f64, mirror: Option<bool>, font: Option<String>, bold: Option<bool>, italic: Option<bool> }
         let a: A = params("pcb.place.text", v)?;
         if a.text.trim().is_empty() {
             return Err(Error::Refused("the text is empty".into()));
@@ -233,16 +269,18 @@ cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on si
         // Mirrored text grows left from its anchor; shift the anchor so `at` stays the lower left
         // corner as seen from the top, like unmirrored text.
         let angle = a.rotation.rem_euclid(360.0);
-        let width = cf_gerber::font::strokes(&a.text, height, false).iter().flat_map(|(p, q)| [p.x, q.x]).max().unwrap_or(0);
+        let base = b.options.as_ref().map(|o| o.text_font.clone()).unwrap_or_default();
+        let font = font_arg(&base, a.font.as_deref(), a.bold, a.italic)?;
+        let width = text_width(&a.text, &font, height);
         let at = if mirror { a.at.pt() + pt(width, 0).rotated(angle) } else { a.at.pt() };
-        push(s, a.board, None, pcb::Kind::Text(pcb::Text { layer: l, at, text: a.text, height, stroke, angle, mirror, font: Default::default() }))
+        push(s, a.board, None, pcb::Kind::Text(pcb::Text { layer: l, at, text: a.text, height, stroke, angle, mirror, font }))
     });
 
-cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item (by `id`): its text, height, layer, rotation or position.", edits: true,
-    example: json!({"board": 0, "id": 40, "text": "REV B", "height": "1.2mm"}),
+cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item (by `id`): its text, height, layer, rotation, position, or `font` (`stroke` or a TrueType family, with `bold` and `italic`).", edits: true,
+    example: json!({"board": 0, "id": 40, "text": "REV B", "height": "1.2mm", "font": "JetBrains Mono"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, id: u64, text: Option<String>, height: Option<Len>, layer: Option<LayerArg>, rotation: Option<f64>, at: Option<P> }
+        struct A { #[serde(default)] board: usize, id: u64, text: Option<String>, height: Option<Len>, layer: Option<LayerArg>, rotation: Option<f64>, at: Option<P>, font: Option<String>, bold: Option<bool>, italic: Option<bool> }
         let a: A = params("pcb.set_text", v)?;
         let b = board_mut(s, a.board)?;
         let l = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
@@ -256,6 +294,9 @@ cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item
         if let Some(l) = l { t.layer = l }
         if let Some(r) = a.rotation { t.angle = r.rem_euclid(360.0) }
         if let Some(p) = a.at { t.at = p.pt() }
+        if a.font.is_some() || a.bold.is_some() || a.italic.is_some() {
+            t.font = font_arg(&t.font, a.font.as_deref(), a.bold, a.italic)?;
+        }
         Ok(json!({}))
     });
 
@@ -376,6 +417,38 @@ mod tests {
         assert!(s.run("pcb.outline.polygon", json!({"points": [[0, 0], ["10mm", 0]]})).unwrap_err().to_string().contains("three"));
         assert!(s.run("pcb.outline.polygon", json!({"points": [[0, 0], ["2mm", 0], ["0", "2mm"]], "corner_radius": "3mm"})).unwrap_err().to_string().contains("radius"));
         assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn text_takes_a_truetype_font_and_the_boards_default() {
+        let mut s = board();
+        let tt = |f: &str, b: bool, i: bool| pcb::TextFont::TrueType { family: f.into(), bold: b, italic: i };
+        let font = |s: &Session, id: &serde_json::Value| match &s.project.boards[0].items.iter().find(|i| i.id.0 == id.as_u64().unwrap()).unwrap().kind {
+            pcb::Kind::Text(t) => t.font.clone(),
+            _ => panic!(),
+        };
+        let a = s.run("pcb.place.text", json!({"at": [0, 0], "text": "A"})).unwrap();
+        assert_eq!(font(&s, &a["id"]), pcb::TextFont::Stroke);
+        let b = s.run("pcb.place.text", json!({"at": [0, 0], "text": "B", "font": "inter", "bold": true})).unwrap();
+        assert_eq!(font(&s, &b["id"]), tt("Inter", true, false));
+        s.run("pcb.set_text", json!({"id": b["id"], "italic": true})).unwrap();
+        assert_eq!(font(&s, &b["id"]), tt("Inter", true, true));
+        s.run("pcb.set_text", json!({"id": b["id"], "font": "stroke"})).unwrap();
+        assert_eq!(font(&s, &b["id"]), pcb::TextFont::Stroke);
+        // Refused with the fix: unknown families name the bundled ones; bold needs TrueType.
+        let e = s.run("pcb.place.text", json!({"at": [0, 0], "text": "C", "font": "Arial"})).unwrap_err().to_string();
+        assert!(e.contains("Inter") && e.contains("JetBrains Mono"), "{e}");
+        assert!(s.run("pcb.place.text", json!({"at": [0, 0], "text": "C", "bold": true})).is_err());
+        // The board's default font goes to new text.
+        let o = s.run("pcb.board.options", json!({"text_font": "JetBrains Mono"})).unwrap();
+        assert_eq!(o["text_font"]["font"], "JetBrains Mono");
+        let c = s.run("pcb.place.text", json!({"at": [0, 0], "text": "C"})).unwrap();
+        assert_eq!(font(&s, &c["id"]), tt("JetBrains Mono", false, false));
+        // Mirrored TrueType text keeps `at` as its lower left corner seen from the top.
+        let d = s.run("pcb.place.text", json!({"at": ["5mm", 0], "text": "MM", "layer": "bottom_silk", "font": "Inter"})).unwrap();
+        let pcb::Kind::Text(t) = &s.project.boards[0].items.iter().find(|i| i.id.0 == d["id"].as_u64().unwrap()).unwrap().kind else { panic!() };
+        let r: cf_model::geom::Rect = cf_gerber::font::board_outline(t).iter().flat_map(|p| p.outline.clone()).collect();
+        assert!((r.min.x - mm(5.0)).abs() < mm(0.2), "{r:?}");
     }
 
     #[test]

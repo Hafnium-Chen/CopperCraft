@@ -295,15 +295,19 @@ cmd!(PLACE_ARC, "pcb.place.arc", "Arc", "Place an arc of track: `centre`, `radiu
     });
 
 fn options_json(o: &pcb::BoardOptions) -> Value {
-    json!({"origin": [o.origin.x, o.origin.y], "grid": o.grid, "units": o.mm.map(|m| if m { "mm" } else { "mil" })})
+    let font = match &o.text_font {
+        pcb::TextFont::Stroke => json!({"font": "stroke"}),
+        pcb::TextFont::TrueType { family, bold, italic } => json!({"font": family, "bold": bold, "italic": italic}),
+    };
+    json!({"origin": [o.origin.x, o.origin.y], "grid": o.grid, "units": o.mm.map(|m| if m { "mm" } else { "mil" }), "text_font": font})
 }
 
-cmd!(BOARD_OPTIONS, "pcb.board.options", "Board Options", "Set the board's user origin (coordinates are shown from it; Edit > Origin > Set), its snap `grid`, and its display `units` (mm or mil). Give `origin: null` (or Origin > Reset) to go back to the absolute origin. With nothing set it gives the current options.", edits: true,
+cmd!(BOARD_OPTIONS, "pcb.board.options", "Board Options", "Set the board's user origin (coordinates are shown from it; Edit > Origin > Set), its snap `grid`, its display `units` (mm or mil), and the `text_font` new text takes (`stroke` or a TrueType family such as `Inter`, with `text_bold` and `text_italic`). Give `origin: null` (or Origin > Reset) to go back to the absolute origin. With nothing set it gives the current options.", edits: true,
     example: json!({"board": 0, "origin": ["5mm", "5mm"], "grid": "0.5mm", "units": "mm"}),
     run: |s, v| {
         let reset = v.get("origin").is_some_and(Value::is_null);
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, origin: Option<P>, grid: Option<Len>, units: Option<String> }
+        struct A { #[serde(default)] board: usize, origin: Option<P>, grid: Option<Len>, units: Option<String>, text_font: Option<String>, text_bold: Option<bool>, text_italic: Option<bool> }
         let a: A = params("pcb.board.options", v)?;
         let mm = match a.units.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None => None,
@@ -330,6 +334,9 @@ cmd!(BOARD_OPTIONS, "pcb.board.options", "Board Options", "Set the board's user 
         }
         if mm.is_some() {
             o.mm = mm;
+        }
+        if a.text_font.is_some() || a.text_bold.is_some() || a.text_italic.is_some() {
+            o.text_font = super::board::font_arg(&o.text_font, a.text_font.as_deref(), a.text_bold, a.text_italic)?;
         }
         let out = options_json(o);
         if *o == pcb::BoardOptions::default() {

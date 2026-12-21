@@ -134,6 +134,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    (non-plated, in the NPTH drill file; `"plated": true, "net": "GND"` for a grounded one).
    Silkscreen text: `pcb.place.text {"board": 0, "at": [...], "text": "REV A", "height": "1mm"}` (`"layer": "bottom_silk"`
    is mirrored so it reads from below, and `at` is still its lower left corner as seen from the top; the stroke defaults to 15% of the height and at least 0.15 mm, which fabs print; `"top"`/`"bottom"` put it in copper); `pcb.set_text {"board": 0, "id": .., "text": ..}`.
+   Text is the single-line stroke font unless you give `"font": "Inter"` or `"JetBrains Mono"` (filled TrueType,
+   with `"bold"` / `"italic"`; its height is the whole letter cell, so capitals come out about 60% of it).
+   `pcb.board.options {"text_font": "Inter"}` makes a font the board's default for new text.
    After placing, `pcb.designators.tidy {"board": 0}` moves every designator to the nearest clear spot outside its courtyard
    (above, right, below, left, then the corners and along each side, up to 3 mm out, reading upwards where only that fits),
    off other parts' courtyards and pads, routing, other designators and the edge; `no_room` lists any it could not place
