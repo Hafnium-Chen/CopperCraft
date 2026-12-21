@@ -497,9 +497,9 @@ impl Shell {
     /// time, source and level; filter by level or text, copy what is shown, clear.
     pub(super) fn log_panel(&mut self, ui: &mut egui::Ui) {
         let counts: Vec<usize> = [Sev::Error, Sev::Warning, Sev::Info].iter().map(|&s| self.messages.items.iter().filter(|m| m.dest() == Dest::Log && m.sev == s).count()).collect();
-        let rows = self.log_view.rows(&self.messages.items);
         let off = utc_offset();
         let line = |m: &Msg| format!("{}\t{}\t{}\t{}", clock(m.secs, off), m.class(), m.source, m.text);
+        let mut copy = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             ui.spacing_mut().button_padding.x = 3.0;
@@ -510,14 +510,16 @@ impl Shell {
             }
             let w = (ui.available_width() - 90.0).max(40.0);
             ui.add(egui::TextEdit::singleline(&mut self.log_view.filter).hint_text("Filter").desired_width(w));
-            if ui.small_button("Copy").on_hover_text("Copy the lines shown").clicked() {
-                let text: Vec<String> = rows.iter().map(|&i| line(&self.messages.items[i])).collect();
-                ui.ctx().copy_text(text.join("\n"));
-            }
+            copy = ui.small_button("Copy").on_hover_text("Copy the lines shown").clicked();
             if ui.small_button("Clear").clicked() {
                 self.messages.clear(Dest::Log);
             }
         });
+        let rows = self.log_view.rows(&self.messages.items);
+        if copy {
+            let text: Vec<String> = rows.iter().map(|&i| line(&self.messages.items[i])).collect();
+            ui.ctx().copy_text(text.join("\n"));
+        }
         let h = (ui.clip_rect().bottom() - ui.cursor().top() - 4.0).max(60.0);
         egui::ScrollArea::vertical().id_salt("log").max_height(h).auto_shrink([false, false]).stick_to_bottom(true).show_rows(ui, ROW, rows.len(), |ui, range| {
             for &i in &rows[range] {
@@ -628,6 +630,29 @@ mod tests {
         m.note(Sev::Error, Kind::Drc, "", "x".into());
         m.clear(Dest::Log);
         assert_eq!((m.design_len(), m.len()), (1, 1));
+    }
+
+    #[test]
+    fn clearing_the_log_from_its_toolbar_keeps_design_messages() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.messages = msgs();
+        shell.messages.note(Sev::Info, Kind::Output, "", "gerbers: out/".into());
+        let frame = |shell: &mut Shell, events| {
+            let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(640.0, 400.0)));
+            ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| shell.log_panel(ui))
+        };
+        let first = frame(&mut shell, vec![]);
+        let clear = first.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == "Clear" => Some(text.pos + text.galley.rect.center().to_vec2()),
+            _ => None,
+        }).expect("the Log toolbar's Clear button");
+        frame(&mut shell, vec![egui::Event::PointerMoved(clear)]);
+        for pressed in [true, false] {
+            frame(&mut shell, vec![egui::Event::PointerButton { pos: clear, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE }]);
+        }
+        assert_eq!((shell.messages.len(), shell.messages.design_len()), (2, 2));
+        assert!(shell.log_view.rows(&shell.messages.items).is_empty());
     }
 
     #[test]
