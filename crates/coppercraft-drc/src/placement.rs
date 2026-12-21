@@ -3,12 +3,19 @@
 
 use super::*;
 
-/// A room's outline from its rule: the vertices `VX0`/`VY0`, `VX1`/`VY1`, ... Arc vertices are
-/// taken as corners. Empty when the rule has fewer than three.
+/// Modern polygon vertices or a documented Protel rectangular room.
 fn room_ring(rule: &Rule) -> Vec<Point> {
-    (0..)
+    let points: Vec<_> = (0..)
         .map_while(|i| Some(pt(rule.length(&format!("VX{i}"))?.0, rule.length(&format!("VY{i}"))?.0)))
-        .collect::<Vec<_>>()
+        .collect();
+    if points.len() >= 3 {
+        return points;
+    }
+    let coordinate = |name| rule.length(name).map(|length| length.0);
+    let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+        coordinate("REGION_X1"), coordinate("REGION_Y1"), coordinate("REGION_X2"), coordinate("REGION_Y2"),
+    ) else { return vec![] };
+    vec![pt(x1, y1), pt(x2, y1), pt(x2, y2), pt(x1, y2)]
 }
 
 impl Ctx<'_> {
@@ -42,9 +49,12 @@ impl Ctx<'_> {
             };
             let at = c.placement.at;
             if let Some(rule) = applicable(self.rules, &RuleKind::PermittedLayers, &info, None) {
-                let off = |keys: [&str; 2]| keys.iter().any(|k| rule.get(k).is_some_and(|v| v.eq_ignore_ascii_case("false")));
-                // unverified key: no corpus sample
-                let (side, banned) = if bottom { ("bottom", off(["BOTTOMLAYER", "BOTTOM"])) } else { ("top", off(["TOPLAYER", "TOP"])) };
+                let (side, keys) = if bottom {
+                    ("bottom", ["BOTTOMLAYERPERMITTED", "BOTTOMLAYER", "BOTTOM"])
+                } else {
+                    ("top", ["TOPLAYERPERMITTED", "TOPLAYER", "TOP"])
+                };
+                let banned = keys.into_iter().find_map(|key| rule.get(key).and_then(coppercraft_rules::parse_bool)) == Some(false);
                 if banned {
                     let message = format!("{}: {} is on the {side} side, which the rule does not permit; move it to the other side (pcb.component.flip)", label(rule, ""), c.designator);
                     found.push(Violation { kind: Kind::PermittedLayer, message, at, items: vec![ItemRef::Part { designator: c.designator.clone(), id: Id(0) }] });
@@ -67,7 +77,13 @@ impl Ctx<'_> {
                 let corners = [ext.min, pt(ext.max.x, ext.min.y), ext.max, pt(ext.min.x, ext.max.y)];
                 let inside = corners.iter().filter(|p| coppercraft_geom::ring_contains(&ring, **p)).count();
                 let confine_out = rule.get("CONFINEMENTSTYLE").is_some_and(|s| s.to_ascii_lowercase().contains("out"));
-                let (bad, what) = if confine_out { (inside > 0, "overlaps the keep-out room") } else { (inside < 4, "is not inside its room") };
+                let (bad, what) = if confine_out {
+                    let room_geo = Geo::polygon(vec![ring]);
+                    let extent_geo = Geo::polygon(vec![corners.to_vec()]);
+                    (geom::distance(&room_geo, &extent_geo).0 <= 0.0, "overlaps the keep-out room")
+                } else {
+                    (inside < 4, "is not inside its room")
+                };
                 if bad {
                     let message = format!("{}: {} {what}; move it (pcb.component.place) or change the room", label(rule, ""), c.designator);
                     found.push(Violation { kind: Kind::Room, message, at, items: vec![ItemRef::Part { designator: c.designator.clone(), id: Id(0) }] });
@@ -124,9 +140,21 @@ mod tests {
     }
 
     #[test]
+    fn legacy_room_fully_inside_a_pad_still_flags_keep_out() {
+        let mut rule = Rule::new(RuleKind::RoomDefinition, "Legacy", 1);
+        rule.set("CONFINEMENTSTYLE", "ConfineOut");
+        rule.set("REGION_X1", "4.9mm");
+        rule.set("REGION_Y1", "4.9mm");
+        rule.set("REGION_X2", "5.1mm");
+        rule.set("REGION_Y2", "5.1mm");
+        let b = board(vec![rule]);
+        assert_eq!(found(&b, Kind::Room).len(), 1);
+    }
+
+    #[test]
     fn a_part_on_a_side_the_rule_bans_is_flagged() {
         let mut r = Rule::new(RuleKind::PermittedLayers, "Layers", 1);
-        r.set("BOTTOMLAYER", "FALSE");
+        r.set("BOTTOMLAYERPERMITTED", "FALSE");
         let mut b = board(vec![r]);
         assert!(found(&b, Kind::PermittedLayer).is_empty());
         b.components[0].placement.mirror = true;
