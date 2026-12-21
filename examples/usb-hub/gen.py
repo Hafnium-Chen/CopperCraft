@@ -64,7 +64,7 @@ def noerc(des, number):
     cmd("sch.place.no_erc", pin=f"{des}.{number}")
 
 # Two-pin parts go in a grid of slots, upright: pin 1 at the bottom, pin 2 on top.
-slots = iter([(x, y) for y in (9400, 8000, 6600, 5200, 3800, 2400) for x in range(9600, 15200, 600)])
+slots = iter([(x, y) for y in (9400, 8000, 6600, 5200, 3800, 2400, 1000) for x in range(9600, 13800, 600)])
 def two_pin(p, des, value, top, bottom, **extra):
     x, y = next(slots)
     part(p, des, x, y, 90, value, **extra)
