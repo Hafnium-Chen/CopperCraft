@@ -1,7 +1,7 @@
 //! In-memory save baselines used by the editor's per-document markers.
 
 use crate::Session;
-use coppercraft_model::{Id, pcb, sch};
+use coppercraft_model::{Id, Project, pcb, sch};
 use coppercraft_parts::Part;
 use std::collections::HashMap;
 
@@ -11,6 +11,16 @@ pub(crate) struct Baseline {
     boards: HashMap<Id, pcb::Board>,
     parts: HashMap<String, Part>,
     revision: u64,
+}
+
+impl Baseline {
+    fn capture(&mut self, project: Option<&Project>) {
+        self.sheets = project.into_iter().flat_map(|project| &project.sheets)
+            .map(|sheet| (sheet.id, sheet.clone())).collect();
+        self.boards = project.into_iter().flat_map(|project| &project.boards)
+            .map(|board| (board.id, board.clone())).collect();
+        self.revision = self.revision.wrapping_add(1);
+    }
 }
 
 #[derive(Default)]
@@ -35,9 +45,13 @@ impl Session {
 
     pub(crate) fn record_saved_documents(&mut self) {
         if let Some(base) = &mut self.document_baseline {
-            base.sheets = self.project.sheets.iter().map(|sheet| (sheet.id, sheet.clone())).collect();
-            base.boards = self.project.boards.iter().map(|board| (board.id, board.clone())).collect();
-            base.revision = base.revision.wrapping_add(1);
+            base.capture(Some(&self.project));
+        }
+    }
+
+    pub(crate) fn restore_document_baseline(&mut self, saved: Option<&Project>) {
+        if let Some(base) = &mut self.document_baseline {
+            base.capture(saved);
         }
     }
 
