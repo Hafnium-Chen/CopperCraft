@@ -145,6 +145,8 @@ impl Shell {
             set_recent(&mut self.ui.sch_menus, &recent);
             set_recent(&mut self.ui.pcb_menus, &recent);
             self.fm.menu_built_from = Some(recent);
+            self.invalidate_native_menu();
+            ctx.request_repaint();
         }
         if self.fm.guide {
             self.getting_started(ctx);

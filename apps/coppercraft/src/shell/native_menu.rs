@@ -137,11 +137,38 @@ pub fn dump(bar: &MenuBar) -> Value {
     })
 }
 
+#[cfg(target_os = "macos")]
+struct InstalledMenu {
+    kind: DocKind,
+    _bar: solidcraft_ui_kit::window_chrome::native_menu::NativeMenu,
+    entries: solidcraft_ui_kit::window_chrome::native_menu::MenuTable,
+}
+
+#[cfg(target_os = "macos")]
+fn menu_events(ctx: &egui::Context) -> Vec<muda::MenuEvent> {
+    use std::sync::{Mutex, OnceLock, mpsc::{Receiver, sync_channel}};
+    static EVENTS: OnceLock<Mutex<Receiver<muda::MenuEvent>>> = OnceLock::new();
+
+    EVENTS.get_or_init(|| {
+        // Muda installs its process callback once. A temporary receiver owned by
+        // the old menu bar would disappear as soon as an editor changes.
+        let (sender, receiver) = sync_channel(64);
+        let ctx = ctx.clone();
+        muda::MenuEvent::set_event_handler(Some(move |event| {
+            let _ = sender.try_send(event);
+            ctx.request_repaint();
+        }));
+        Mutex::new(receiver)
+    }).lock().unwrap().try_iter().take(64).collect()
+}
+
 /// The system menu bar while it lives, and the document type it was built for.
 #[derive(Default)]
 pub struct Native {
     #[cfg(target_os = "macos")]
-    menu: Option<(DocKind, solidcraft_ui_kit::window_chrome::native_menu::NativeMenu)>,
+    menu: Option<InstalledMenu>,
+    #[cfg(target_os = "macos")]
+    changed: bool,
     dumped: bool,
     #[cfg(target_os = "macos")]
     can_update: Option<bool>,
@@ -151,6 +178,13 @@ impl Shell {
     /// Whether the system menu bar replaces the in-window one.
     pub(super) fn native_menu_on() -> bool {
         cfg!(target_os = "macos") && std::env::var_os("COPPERCRAFT_MENU").is_none()
+    }
+
+    pub(super) fn invalidate_native_menu(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.native.changed = true;
+        }
     }
 
     fn native_bar(&self, kind: DocKind) -> MenuBar {
@@ -197,21 +231,18 @@ impl Shell {
         }
         #[cfg(target_os = "macos")]
         {
-            use solidcraft_ui_kit::window_chrome::native_menu::NativeMenu;
+            use solidcraft_ui_kit::window_chrome::native_menu::{MenuTable, NativeMenu};
             if super::recovery::automated() || crate::splash::headless() {
                 return;
             }
             self.native.can_update.get_or_insert_with(coppercraft_macos_update::start);
-            let kind = self.kind();
-            if self.native.menu.as_ref().is_none_or(|(k, _)| *k != kind) {
-                // The old bar goes first: only one may be installed.
-                self.native.menu = None;
-                match NativeMenu::new(&self.native_bar(kind), ctx) {
-                    Ok(m) => self.native.menu = Some((kind, m)),
-                    Err(e) => self.messages.push(format!("menu bar: {e}")),
-                }
-            }
-            let chosen: Vec<String> = self.native.menu.as_mut().map(|(_, m)| m.events().into_iter().map(|(id, _)| id).collect()).unwrap_or_default();
+            // Resolve the queued keys with the bar that produced them before a tab
+            // switch or keymap change replaces its menu table.
+            let events = menu_events(ctx);
+            let chosen: Vec<String> = self.native.menu.as_ref().map(|menu| {
+                events.iter().filter_map(|event| menu.entries.find(event.id.as_ref()))
+                    .map(|(id, _)| id.to_owned()).collect()
+            }).unwrap_or_default();
             for id in chosen {
                 if self.annotation.is_some() && id != "app.exit" {
                     continue;
@@ -227,6 +258,22 @@ impl Shell {
                     }
                 } else {
                     self.dispatch(&id);
+                }
+            }
+            let kind = self.kind();
+            if self.native.changed || self.native.menu.as_ref().is_none_or(|menu| menu.kind != kind) {
+                // Only one AppKit menu may be installed. The event relay remains
+                // live while the native menu is dropped and replaced.
+                self.native.menu = None;
+                let bar = self.native_bar(kind);
+                let mut entries = MenuTable::default();
+                entries.layout(&bar);
+                match NativeMenu::new(&bar, ctx) {
+                    Ok(bar) => {
+                        self.native.menu = Some(InstalledMenu { kind, _bar: bar, entries });
+                        self.native.changed = false;
+                    }
+                    Err(error) => self.messages.push(format!("menu bar: {error}")),
                 }
             }
         }

@@ -200,6 +200,7 @@ impl Shell {
         self.keys.pending = None;
         self.keys.typed.clear();
         bind_menus(&mut self.ui, &mut self.keys);
+        self.invalidate_native_menu();
     }
 
     pub(super) fn context(&self) -> Context {
