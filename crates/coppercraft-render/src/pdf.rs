@@ -1,8 +1,10 @@
-//! A small vector PDF writer: pages of stroked and filled paths, circles, Liberation Sans text (Arial's metrics, a
-//! subset embedded so every reader shows the same glyphs) and PNG pictures. Coordinates are points
+//! A small vector PDF writer: pages of stroked and filled paths, circles, text in the bundled
+//! faces (`coppercraft_gerber::ttf::face` picks the face for a font name; subsets are embedded so
+//! every reader shows the same glyphs and the text copies and searches) and PNG pictures. Coordinates are points
 //! (1/72 inch), Y up from the bottom left of the page.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use coppercraft_gerber::ttf::Face;
 use std::fmt::Write;
 
 /// Points per millimetre.
@@ -28,6 +30,32 @@ pub struct Page {
     links: Vec<Link>,
     /// Notes readers show on hover (what Altium's Smart PDF embeds as component and net information).
     notes: Vec<Note>,
+    /// The faces the page's text uses, with the characters set in each (by PostScript name).
+    fonts: BTreeMap<&'static str, (Face, BTreeSet<char>)>,
+}
+
+/// A font as a sheet records it: a name (Times New Roman, Arial, ...), bold and italic. The face
+/// it draws in comes from `coppercraft_gerber::ttf::face`, the one mapping the canvas uses too.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Style {
+    pub family: String,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+impl Style {
+    pub fn new(family: &str, bold: bool, italic: bool) -> Style {
+        Style { family: family.into(), bold, italic }
+    }
+
+    /// Arial, the writer's own text (frame cells, tables).
+    pub fn sans(bold: bool) -> Style {
+        Style::new("Arial", bold, false)
+    }
+
+    fn face(&self) -> Face {
+        coppercraft_gerber::ttf::face(&self.family, self.bold, self.italic)
+    }
 }
 
 /// Where a link or bookmark goes.
@@ -87,20 +115,27 @@ fn rgb(c: u32) -> (f32, f32, f32) {
     (((c >> 16) & 0xFF) as f32 / 255.0, ((c >> 8) & 0xFF) as f32 / 255.0, (c & 0xFF) as f32 / 255.0)
 }
 
-/// Helvetica advance widths for ASCII 32..=126, in 1/1000 em.
-const HELVETICA: [u16; 95] = [
-    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722,
-    667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
-];
-
-/// The width of `s` in Helvetica at `size` points (bold runs about 5% wider).
+/// The width of `s` in Arial at `size` points.
 pub fn text_width(s: &str, size: f32, bold: bool) -> f32 {
-    let em: u32 = s.chars().map(|c| if (' '..='~').contains(&c) { u32::from(HELVETICA[c as usize - 32]) } else { 556 }).sum();
-    em as f32 / 1000.0 * size * if bold { 1.05 } else { 1.0 }
+    text_width_in(s, size, &Style::sans(bold))
 }
 
-/// `s` as a PDF string in WinAnsi: escaped, with characters it lacks spelled out or replaced.
+/// The width of `s` in `style` at `size` points.
+pub fn text_width_in(s: &str, size: f32, style: &Style) -> f32 {
+    let f = style.face();
+    crate::pdffont::advance(f.data, s) / 1000.0 * size * if f.synth_bold { 1.05 } else { 1.0 }
+}
+
+/// `s` as a PDF text string: a literal when it is ASCII or Latin-1, else UTF-16BE (with its mark).
 fn pdf_string(s: &str) -> String {
+    if s.chars().any(|c| (c as u32) > 0xFF) {
+        let mut o = String::from("<FEFF");
+        for u in s.encode_utf16() {
+            let _ = write!(o, "{u:04X}");
+        }
+        o.push('>');
+        return o;
+    }
     let mut o = String::from("(");
     for c in s.chars() {
         match c {
@@ -110,12 +145,9 @@ fn pdf_string(s: &str) -> String {
             }
             ' '..='~' => o.push(c),
             '\n' => o.push_str("\\r"),
-            'Ω' => o.push_str("Ohm"),
-            'µ' | 'μ' => o.push_str("\\265"),
-            '°' => o.push_str("\\260"),
-            '±' => o.push_str("\\261"),
-            '×' => o.push_str("\\327"),
-            '–' | '—' => o.push('-'),
+            c if (c as u32) >= 0xA0 => {
+                let _ = write!(o, "\\{:03o}", c as u32);
+            }
             _ => o.push('?'),
         }
     }
@@ -236,36 +268,61 @@ impl Page {
         self.stroke(&[&[a, b]], false, width, colour, 255);
     }
 
-    /// Liberation Sans (Arial's metrics, embedded) text with its baseline starting at `at`; `align` 0 left, 0.5 centred, 1 right.
+    /// Arial text (Liberation Sans) with its baseline starting at `at`; `align` 0 left, 0.5 centred, 1 right.
     pub fn text(&mut self, at: Xy, size: f32, s: &str, colour: u32, bold: bool, align: f32) {
-        if s.is_empty() {
-            return;
-        }
-        let x = at.0 - align * text_width(s, size, bold);
-        let (r, g, b) = rgb(colour);
-        let font = if bold { "F2" } else { "F1" };
-        if bold {
-            // The one embedded face drawn with a thin outline, so bold reads bold.
-            let _ = writeln!(self.content, "q {r:.3} {g:.3} {b:.3} RG {:.3} w 1 J 1 j BT {r:.3} {g:.3} {b:.3} rg 2 Tr /{font} {size:.2} Tf {x:.2} {:.2} Td {} Tj ET Q", size * 0.03, at.1, pdf_string(s));
-            return;
-        }
-        let _ = writeln!(self.content, "BT {r:.3} {g:.3} {b:.3} rg /{font} {size:.2} Tf {x:.2} {:.2} Td {} Tj ET", at.1, pdf_string(s));
+        self.text_in(at, size, s, colour, &Style::sans(bold), align);
     }
 
-    /// Liberation Sans text turned `angle` degrees anticlockwise about `at`; `anchor` is the fraction of
+    /// Text in `style` with its baseline starting at `at`; `align` 0 left, 0.5 centred, 1 right.
+    pub fn text_in(&mut self, at: Xy, size: f32, s: &str, colour: u32, style: &Style, align: f32) {
+        let x = at.0 - align * text_width_in(s, size, style);
+        self.show(s, size, colour, style, (1.0, 0.0), (x, at.1));
+    }
+
+    /// Arial text turned `angle` degrees anticlockwise about `at`; `anchor` is the fraction of
     /// its width and of its capital height that sits on `at` ((0, 0) the left end of the baseline).
     pub fn text_turned(&mut self, at: Xy, size: f32, s: &str, colour: u32, angle: f32, anchor: (f32, f32)) {
-        if s.is_empty() {
-            return;
-        }
-        // Helvetica's capitals are 0.718 of its size.
-        let (dx, dy) = (-anchor.0 * text_width(s, size, false), -anchor.1 * size * 0.718);
+        self.text_turned_in(at, size, s, colour, &Style::sans(false), angle, anchor);
+    }
+
+    /// [`Page::text_turned`] in `style`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_turned_in(&mut self, at: Xy, size: f32, s: &str, colour: u32, style: &Style, angle: f32, anchor: (f32, f32)) {
+        // Capitals stand 0.718 of the size, as Arial's do.
+        let (dx, dy) = (-anchor.0 * text_width_in(s, size, style), -anchor.1 * size * 0.718);
         let snap = |v: f32| if v.abs() < 1e-6 { 0.0 } else { v };
         let (sn, cs) = angle.to_radians().sin_cos();
         let (sn, cs) = (snap(sn), snap(cs));
         let (x, y) = (at.0 + dx * cs - dy * sn, at.1 + dx * sn + dy * cs);
+        self.show(s, size, colour, style, (cs, sn), (x, y));
+    }
+
+    /// Set `s` with its baseline starting at `at`, along the direction `(cos, sin)`. The text is
+    /// glyph ids in the face's subset; bold and italic the face lacks are drawn as an outline and
+    /// a slant.
+    fn show(&mut self, s: &str, size: f32, colour: u32, style: &Style, (cs, sn): (f32, f32), at: Xy) {
+        let s: String = s.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+        if s.is_empty() {
+            return;
+        }
+        let f = style.face();
+        let (_, used) = self.fonts.entry(f.ps_name).or_insert_with(|| (f, BTreeSet::new()));
+        used.extend(s.chars());
+        let tt = ttf_parser::Face::parse(f.data, 0).expect("bundled font parses");
+        let mut hex = String::from("<");
+        for c in s.chars() {
+            let _ = write!(hex, "{:04X}", crate::pdffont::glyph(&tt, c).unwrap_or(0));
+        }
+        hex.push('>');
+        let k = if f.synth_italic { 12.0f32.to_radians().tan() } else { 0.0 };
         let (r, g, b) = rgb(colour);
-        let _ = writeln!(self.content, "BT {r:.3} {g:.3} {b:.3} rg /F1 {size:.2} Tf {cs:.4} {sn:.4} {:.4} {cs:.4} {x:.2} {y:.2} Tm {} Tj ET", -sn, pdf_string(s));
+        let (x, y) = at;
+        let tm = format!("{cs:.4} {sn:.4} {:.4} {:.4} {x:.2} {y:.2} Tm", k * cs - sn, k * sn + cs);
+        if f.synth_bold {
+            let _ = writeln!(self.content, "q {r:.3} {g:.3} {b:.3} RG {:.3} w 1 J 1 j BT {r:.3} {g:.3} {b:.3} rg 2 Tr /{} {size:.2} Tf {tm} {hex} Tj ET Q", size * 0.03, f.ps_name);
+        } else {
+            let _ = writeln!(self.content, "BT {r:.3} {g:.3} {b:.3} rg /{} {size:.2} Tf {tm} {hex} Tj ET", f.ps_name);
+        }
     }
 
     /// A PNG fitted into the box at `at` (bottom left) of size `size`, centred and keeping its
@@ -301,12 +358,27 @@ impl Page {
         true
     }
 
-    /// Text turned 90 degrees anticlockwise, reading up the page.
+    /// Arial text turned 90 degrees anticlockwise, reading up the page.
     pub fn text_up(&mut self, at: Xy, size: f32, s: &str, colour: u32, align: f32) {
         let y = at.1 - align * text_width(s, size, false);
-        let (r, g, b) = rgb(colour);
-        let _ = writeln!(self.content, "BT {r:.3} {g:.3} {b:.3} rg /F1 {size:.2} Tf 0 1 -1 0 {:.2} {y:.2} Tm {} Tj ET", at.0, pdf_string(s));
+        self.show(s, size, colour, &Style::sans(false), (0.0, 1.0), (at.0, y));
     }
+}
+
+/// A ToUnicode CMap: the character each glyph id stands for, so text copies and searches.
+fn to_unicode(map: &[(u16, char)]) -> String {
+    let mut o = String::from("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n");
+    for chunk in map.chunks(100) {
+        let _ = writeln!(o, "{} beginbfchar", chunk.len());
+        for (g, c) in chunk {
+            let mut u = [0u16; 2];
+            let units: String = c.encode_utf16(&mut u).iter().map(|x| format!("{x:04X}")).collect();
+            let _ = writeln!(o, "<{g:04X}> <{units}>");
+        }
+        o.push_str("endbfchar\n");
+    }
+    o.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
+    o
 }
 
 fn deflate(b: &[u8]) -> Vec<u8> {
@@ -335,7 +407,55 @@ pub fn text(pdf: &[u8]) -> String {
         at = start + len;
     }
     out.extend_from_slice(&pdf[at..]);
-    String::from_utf8_lossy(&out).into_owned()
+    shown(&String::from_utf8_lossy(&out))
+}
+
+/// Page text written as glyph ids (`/Font size Tf ... <0041> Tj`) turned back into the strings
+/// it shows (`(A) Tj`), so a test can read what a page says.
+fn shown(content: &str) -> String {
+    let mut maps: BTreeMap<String, BTreeMap<u16, char>> = BTreeMap::new();
+    let mut out = String::new();
+    for line in content.split_inclusive('\n') {
+        let (Some(tf), Some(tj)) = (line.find(" Tf "), line.find("> Tj")) else {
+            out.push_str(line);
+            continue;
+        };
+        let (Some(name_at), Some(open)) = (line[..tf].rfind('/'), line[..tj].rfind('<')) else {
+            out.push_str(line);
+            continue;
+        };
+        let name = line[name_at + 1..].split(' ').next().unwrap_or("").to_string();
+        let map = maps.entry(name.clone()).or_insert_with(|| {
+            let found = ["Inter", "JetBrains Mono", "Liberation Sans", "Liberation Serif"].iter().flat_map(|f| (0..4).map(move |k| coppercraft_gerber::ttf::face(f, k & 1 == 1, k & 2 == 2))).find(|f| f.ps_name == name);
+            let mut m = BTreeMap::new();
+            if let Some(f) = found {
+                let tt = ttf_parser::Face::parse(f.data, 0).expect("bundled font parses");
+                for c in (0x20u32..0x2800).filter_map(char::from_u32) {
+                    if let Some(g) = tt.glyph_index(c) {
+                        m.entry(g.0).or_insert(c);
+                    }
+                }
+            }
+            m
+        });
+        let hex = &line[open + 1..tj];
+        let mut text = String::from("(");
+        for g in hex.as_bytes().chunks(4).filter_map(|c| u16::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok()) {
+            match map.get(&g) {
+                Some(c @ ('(' | ')' | '\\')) => {
+                    text.push('\\');
+                    text.push(*c);
+                }
+                Some(c) => text.push(*c),
+                None => text.push('?'),
+            }
+        }
+        text.push(')');
+        out.push_str(&line[..open]);
+        out.push_str(&text);
+        out.push_str(&line[tj + 1..]);
+    }
+    out
 }
 
 /// A PDF document: pages in order, plus the title its readers show.
@@ -393,9 +513,6 @@ fn outline_items(items: &[Bookmark], parent: usize, first: usize, page_obj: &dyn
     }
 }
 
-/// The embedded font's name: a subset tag and Liberation Sans.
-const FONT: &str = "CCSUBA+LiberationSans";
-
 impl Doc {
     pub fn new(title: &str) -> Doc {
         Doc { title: title.into(), pages: vec![], outline: vec![] }
@@ -403,8 +520,9 @@ impl Doc {
 
     /// The file's bytes: PDF 1.4, page streams compressed, with a cross-reference table.
     pub fn to_bytes(&self) -> Vec<u8> {
-        // Objects: 1 catalog, 2 page tree, 3 and 4 fonts, 5 info, then a page and its content each,
-        // then each picture and its soft mask.
+        // Objects: 1 catalog, 2 page tree, 3 the fonts' resource dictionary, 4 the procedure sets,
+        // 5 info, then a page and its content each, then each picture and its soft mask, the
+        // annotations and bookmarks, and last each font (five objects).
         let n = self.pages.len();
         let mut objs: Vec<String> = vec![];
         // Binary streams by object index: the dictionary is in `objs`, the bytes are written after it.
@@ -420,9 +538,9 @@ impl Doc {
             objs.push(format!("<< /Type /Catalog /Pages 2 0 R /Outlines {outline_root} 0 R /PageMode /UseOutlines >>"));
         }
         objs.push(format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")));
-        // Fonts 3 and 4 are filled in once the objects after them are numbered (the embedded font goes last).
+        // The font dictionary is filled in once the font objects after the rest are numbered.
         objs.push(String::new());
-        objs.push(String::new());
+        objs.push("[/PDF /Text /ImageC]".into());
         objs.push(format!("<< /Title {} /Producer (CopperCraft) >>", pdf_string(&self.title)));
         let mut next_image = 6 + 2 * n;
         let mut images = vec![];
@@ -454,7 +572,7 @@ impl Doc {
             }
             let annots_key = if refs.is_empty() { String::new() } else { format!(" /Annots [{refs}]") };
             objs.push(format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /ExtGState << {gs}>> /XObject << {xobjects}>> >> /Contents {} 0 R{annots_key} >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /Font 3 0 R /ProcSet 4 0 R /ExtGState << {gs}>> /XObject << {xobjects}>> >> /Contents {} 0 R{annots_key} >>",
                 p.width,
                 p.height,
                 7 + 2 * i
@@ -472,24 +590,36 @@ impl Doc {
             objs.push(format!("<< /Type /Outlines /First {} 0 R /Last {last} 0 R /Count {} >>", root + 1, outline_visible(&self.outline)));
             outline_items(&self.outline, root, root + 1, &page_obj, &mut objs);
         }
-        match crate::pdffont::subset(coppercraft_gerber::ttf::font_file("Liberation Sans", false)) {
-            Some(f) => {
-                let (file, desc) = (objs.len() + 1, objs.len() + 2);
-                let packed = deflate(&f.file);
-                bin.insert(objs.len(), packed.clone());
-                objs.push(format!("<< /Length {} /Length1 {} /Filter /FlateDecode >>", packed.len(), f.file.len()));
-                objs.push(format!("<< /Type /FontDescriptor /FontName /{FONT} /Flags 32 /FontBBox [{} {} {} {}] /ItalicAngle 0 /Ascent {} /Descent {} /CapHeight 716 /StemV 80 /FontFile2 {file} 0 R >>", f.bbox[0], f.bbox[1], f.bbox[2], f.bbox[3], f.ascent, f.descent));
-                let widths: Vec<String> = f.widths.iter().map(u32::to_string).collect();
-                let dict = format!("<< /Type /Font /Subtype /TrueType /BaseFont /{FONT} /FirstChar 32 /LastChar 255 /Widths [{}] /FontDescriptor {desc} 0 R /Encoding /WinAnsiEncoding >>", widths.join(" "));
-                // Bold is the same face drawn with an outline (see `Page::text`).
-                objs[2] = dict.clone();
-                objs[3] = dict;
-            }
-            None => {
-                objs[2] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into();
-                objs[3] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>".into();
+        // The fonts: each face's subset holds every character any page set in it.
+        let mut used: BTreeMap<&'static str, (Face, BTreeSet<char>)> = BTreeMap::new();
+        for p in &self.pages {
+            for (name, (f, chars)) in &p.fonts {
+                used.entry(name).or_insert_with(|| (*f, BTreeSet::new())).1.extend(chars);
             }
         }
+        let mut fonts = String::from("<< ");
+        for (j, (name, (face, chars))) in used.iter().enumerate() {
+            let mut chars = chars.clone();
+            chars.insert(' ');
+            let Some(e) = crate::pdffont::subset(face.data, &chars) else { continue };
+            let t0 = objs.len() + 1;
+            let base = format!("CCSU{}{}+{name}", (b'A' + (j / 26 % 26) as u8) as char, (b'A' + (j % 26) as u8) as char);
+            let _ = write!(fonts, "/{name} {t0} 0 R ");
+            let widths: String = e.widths.iter().map(|(g, w)| format!("{g} [{w}]")).collect::<Vec<_>>().join(" ");
+            let italic = name.contains("Italic");
+            let flags = 32 + if face.family == "Liberation Serif" { 2 } else { 0 } + if italic { 64 } else { 0 };
+            objs.push(format!("<< /Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /Identity-H /DescendantFonts [{} 0 R] /ToUnicode {} 0 R >>", t0 + 1, t0 + 4));
+            objs.push(format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{base} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /DW 1000 /W [{widths}] /CIDToGIDMap /Identity >>", t0 + 2));
+            objs.push(format!("<< /Type /FontDescriptor /FontName /{base} /Flags {flags} /FontBBox [{} {} {} {}] /ItalicAngle {} /Ascent {} /Descent {} /CapHeight 716 /StemV {} /FontFile2 {} 0 R >>", e.bbox[0], e.bbox[1], e.bbox[2], e.bbox[3], if italic { -12 } else { 0 }, e.ascent, e.descent, if name.contains("Bold") { 140 } else { 80 }, t0 + 3));
+            let packed = deflate(&e.file);
+            bin.insert(objs.len(), packed.clone());
+            objs.push(format!("<< /Length {} /Length1 {} /Filter /FlateDecode >>", packed.len(), e.file.len()));
+            let map = deflate(to_unicode(&e.unicode).as_bytes());
+            bin.insert(objs.len(), map.clone());
+            objs.push(format!("<< /Length {} /Filter /FlateDecode >>", map.len()));
+        }
+        fonts.push_str(">>");
+        objs[2] = fonts;
         let mut out = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
         let mut offsets = vec![];
         for (i, o) in objs.iter().enumerate() {
@@ -579,12 +709,61 @@ mod tests {
         let s = String::from_utf8_lossy(&b);
         assert!(s.starts_with("%PDF-1.4") && s.ends_with("%%EOF\n"));
         let s = text(&b);
-        assert!(s.contains("/A128 << /CA 0.502") && s.contains("(R1 10kOhm \\(1%\\)) Tj"), "{s}");
+        assert!(s.contains("/A128 << /CA 0.502") && s.contains("/LiberationSans-Bold ") && s.contains("/Subtype /Type0"), "{s}");
         // The xref offsets point at their objects.
         let xref: usize = s.rsplit("startxref\n").next().unwrap().lines().next().unwrap().parse().unwrap();
         assert!(b[xref..].starts_with(b"xref"));
         let tail = String::from_utf8_lossy(&b[xref..]);
         let first: usize = tail.lines().nth(3).unwrap()[..10].parse().unwrap();
         assert!(b[first..].starts_with(b"1 0 obj"));
+    }
+
+    /// The ToUnicode map of the first font in `pdf`: glyph id to text, for each `bfchar` pair.
+    fn unicode_map(pdf: &[u8]) -> std::collections::BTreeMap<u16, String> {
+        let text = text(pdf);
+        let at = text.find("beginbfchar").expect("a ToUnicode map");
+        let mut map = std::collections::BTreeMap::new();
+        let end = text[at..].find("endcmap").expect("a whole map") + at;
+        for line in text[at..end].lines().filter(|l| l.starts_with('<')) {
+            let (g, u) = line.split_once(' ').unwrap();
+            let units: Vec<u16> = u.trim_matches(|c| c == '<' || c == '>').as_bytes().chunks(4).map(|c| u16::from_str_radix(std::str::from_utf8(c).unwrap(), 16).unwrap()).collect();
+            map.insert(u16::from_str_radix(g.trim_matches(|c| c == '<' || c == '>'), 16).unwrap(), String::from_utf16(&units).unwrap());
+        }
+        map
+    }
+
+    #[test]
+    fn text_outside_ascii_maps_back_through_tounicode() {
+        let mut d = Doc::new("Unicode");
+        let mut p = Page::new(A4_PORTRAIT);
+        let times = Style::new("Times New Roman", false, false);
+        p.text_in((50.0, 50.0), 10.0, "10 k\u{3a9} \u{b1}5% 25\u{b0}C 4.7 \u{b5}F", 0, &times, 0.0);
+        d.pages.push(p);
+        let b = d.to_bytes();
+        let map = unicode_map(&b);
+        let face = ttf_parser::Face::parse(coppercraft_gerber::ttf::face("Times New Roman", false, false).data, 0).unwrap();
+        for c in ['\u{3a9}', '\u{b1}', '\u{b0}', '\u{b5}', 'k', '1'] {
+            let gid = face.glyph_index(c).unwrap().0;
+            assert_eq!(map.get(&gid).map(String::as_str), Some(c.to_string().as_str()), "{c:?} copies as itself");
+        }
+        // The page shows the glyph ids, in the face the sheet named (Times is Liberation Serif).
+        let s = text(&b);
+        assert!(s.contains("/LiberationSerif ") && s.contains("(10 k\u{3a9} \u{b1}5% 25\u{b0}C 4.7 \u{b5}F) Tj"), "{s}");
+        assert!(!s.contains("Helvetica"));
+    }
+
+    #[test]
+    fn each_text_draws_in_its_own_face_with_real_bold_and_italic() {
+        let mut p = Page::new(A4_PORTRAIT);
+        p.text_in((0.0, 0.0), 10.0, "A", 0, &Style::new("Times New Roman", true, true), 0.0);
+        p.text_in((0.0, 0.0), 10.0, "A", 0, &Style::new("Arial", true, false), 0.0);
+        p.text_in((0.0, 0.0), 10.0, "A", 0, &Style::new("Courier New", true, false), 0.0);
+        assert!(p.content.contains("/LiberationSerif-BoldItalic ") && p.content.contains("/LiberationSans-Bold "), "{}", p.content);
+        // The real faces need no outline or slant; a face the bundle lacks (mono bold) is emboldened.
+        let lines: Vec<&str> = p.content.lines().collect();
+        assert!(!lines[0].contains("2 Tr") && lines[0].contains("1.0000 0.0000 0.0000 1.0000 "), "{}", lines[0]);
+        assert!(!lines[1].contains("2 Tr"));
+        assert!(lines[2].contains("2 Tr"), "{}", lines[2]);
+        assert!(text_width_in("Wide", 10.0, &Style::new("Times New Roman", false, false)) < text_width_in("Wide", 10.0, &Style::new("Arial", false, false)));
     }
 }

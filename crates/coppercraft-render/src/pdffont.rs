@@ -1,17 +1,12 @@
-//! The font a PDF embeds: Liberation Sans (Arial's metrics, OFL) cut down to the characters the
-//! writer can emit, as a simple TrueType font in WinAnsi, so every viewer shows the same glyphs
-//! and the file does not depend on what is installed.
+//! The fonts a PDF embeds: a bundled face cut down to the characters the document uses, as a
+//! composite (Type0, Identity-H) TrueType font. Text is written as glyph ids, with a ToUnicode
+//! map, so any character the face has can be shown, and copied or searched as the text it is.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const REQUIRED: [&[u8; 4]; 10] = [b"cmap", b"head", b"hhea", b"hmtx", b"maxp", b"name", b"OS/2", b"post", b"glyf", b"loca"];
 /// The whole-file OpenType checksum after setting `head.checkSumAdjustment`.
 const SFNT_CHECKSUM: u32 = 0xB1B0AFBA;
-
-/// The characters the PDF writer emits: printable ASCII and the Latin-1 signs `pdf_string` keeps.
-fn kept() -> Vec<char> {
-    (' '..='~').chain(['\u{b5}', '\u{b0}', '\u{b1}', '\u{d7}']).collect()
-}
 
 fn u16_at(b: &[u8], at: usize) -> usize {
     usize::from(u16::from_be_bytes([b[at], b[at + 1]]))
@@ -29,11 +24,13 @@ fn checksum(b: &[u8]) -> u32 {
     })
 }
 
-/// A subset font file, plus the widths (1/1000 em) of the WinAnsi codes 32 to 255 (zero for the
-/// codes the subset lacks).
+/// A subset font file, with the width (1/1000 em) and the character of each glyph kept (glyph
+/// ids are the original face's, so text is written with the ids `glyph` gives).
 pub struct Embedded {
     pub file: Vec<u8>,
-    pub widths: Vec<u32>,
+    pub widths: Vec<(u16, u32)>,
+    /// The character each kept glyph stands for (the lowest, when several share a glyph).
+    pub unicode: Vec<(u16, char)>,
     /// FontBBox, Ascent, Descent in 1/1000 em.
     pub bbox: [i32; 4],
     pub ascent: i32,
@@ -69,8 +66,21 @@ fn closure(glyf: &[u8], loca: &[usize], mut ids: Vec<usize>) -> Vec<usize> {
     ids
 }
 
-/// Cut `font` down to the kept characters. None when the file is not a TrueType font.
-pub fn subset(font: &[u8]) -> Option<Embedded> {
+/// The glyph of `c` in `font`, if it has one.
+pub fn glyph(face: &ttf_parser::Face, c: char) -> Option<u16> {
+    face.glyph_index(c).map(|g| g.0)
+}
+
+/// The width of `s` in 1/1000 em, a missing character taking the width of the face's glyph 0.
+pub fn advance(font: &[u8], s: &str) -> f32 {
+    let Ok(face) = ttf_parser::Face::parse(font, 0) else { return 0.0 };
+    let upm = f32::from(face.units_per_em());
+    let sum: f32 = s.chars().filter(|c| *c != '\n' && *c != '\r').map(|c| f32::from(face.glyph_hor_advance(face.glyph_index(c).unwrap_or_default()).unwrap_or(0))).sum();
+    sum * 1000.0 / upm
+}
+
+/// Cut `font` down to `chars`. None when the file is not a TrueType font.
+pub fn subset(font: &[u8], chars: &BTreeSet<char>) -> Option<Embedded> {
     let face = ttf_parser::Face::parse(font, 0).ok()?;
     let n_tables = u16_at(font, 4);
     let mut tables: BTreeMap<[u8; 4], &[u8]> = BTreeMap::new();
@@ -88,7 +98,6 @@ pub fn subset(font: &[u8]) -> Option<Embedded> {
     let long = u16_at(head, 50) == 1;
     let count = face.number_of_glyphs() as usize;
     let loca: Vec<usize> = (0..=count).map(|i| if long { u32_at(loca_raw, 4 * i) } else { 2 * u16_at(loca_raw, 2 * i) }).collect();
-    let chars = kept();
     let mut ids = vec![0usize];
     ids.extend(chars.iter().filter_map(|c| face.glyph_index(*c).map(|g| usize::from(g.0))));
     let keep = closure(glyf, &loca, ids);
@@ -147,14 +156,20 @@ pub fn subset(font: &[u8]) -> Option<Embedded> {
     let field = head_offset? + 8;
     file[field..field + 4].copy_from_slice(&adjustment.to_be_bytes());
     let unit = |v: i32| (f64::from(v) * 1000.0 / f64::from(face.units_per_em())).round() as i32;
-    let mut widths = vec![0u32; 224];
+    let mut widths = vec![(0u16, unit(i32::from(face.glyph_hor_advance(ttf_parser::GlyphId(0)).unwrap_or(0))) as u32)];
+    let mut unicode: Vec<(u16, char)> = vec![];
     for c in chars {
-        if let Some(g) = face.glyph_index(c) {
-            widths[c as usize - 32] = unit(i32::from(face.glyph_hor_advance(g).unwrap_or(0))) as u32;
+        if let Some(g) = face.glyph_index(*c) {
+            if unicode.iter().all(|u| u.0 != g.0) {
+                unicode.push((g.0, *c));
+                widths.push((g.0, unit(i32::from(face.glyph_hor_advance(g).unwrap_or(0))) as u32));
+            }
         }
     }
+    widths.sort_unstable();
+    unicode.sort_unstable();
     let b = face.global_bounding_box();
-    Some(Embedded { file, widths, bbox: [unit(i32::from(b.x_min)), unit(i32::from(b.y_min)), unit(i32::from(b.x_max)), unit(i32::from(b.y_max))], ascent: unit(i32::from(face.ascender())), descent: unit(i32::from(face.descender())) })
+    Some(Embedded { file, widths, unicode, bbox: [unit(i32::from(b.x_min)), unit(i32::from(b.y_min)), unit(i32::from(b.x_max)), unit(i32::from(b.y_max))], ascent: unit(i32::from(face.ascender())), descent: unit(i32::from(face.descender())) })
 }
 
 #[cfg(test)]
@@ -162,16 +177,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_subset_parses_and_keeps_only_the_signs_it_needs() {
-        let font = coppercraft_gerber::ttf::font_file("Liberation Sans", false);
-        let e = subset(font).unwrap();
+    fn the_subset_parses_and_keeps_only_the_glyphs_it_was_asked_for() {
+        let font = coppercraft_gerber::ttf::face("Times New Roman", false, false).data;
+        let chars: BTreeSet<char> = "A \u{b5}\u{3a9}".chars().collect();
+        let e = subset(font, &chars).unwrap();
         assert!(e.file.len() < font.len() / 4, "{} of {}", e.file.len(), font.len());
         let face = ttf_parser::Face::parse(&e.file, 0).unwrap();
         let outline = |c: char| face.glyph_index(c).and_then(|g| face.outline_glyph(g, &mut Sink));
-        assert!(outline('A').is_some() && outline('\u{b5}').is_some(), "kept glyphs keep their outlines");
-        assert!(outline('\u{416}').is_none(), "other glyphs are empty");
-        assert_eq!(e.widths[usize::from(b'A') - 32], 667);
-        assert_eq!(e.widths[usize::from(b' ') - 32], 278);
+        assert!(outline('A').is_some() && outline('\u{b5}').is_some() && outline('\u{3a9}').is_some(), "kept glyphs keep their outlines");
+        assert!(outline('B').is_none(), "other glyphs are empty");
+        let gid = glyph(&face, 'A').unwrap();
+        assert_eq!(e.widths.iter().find(|w| w.0 == gid).unwrap().1, 722);
+        assert!(e.unicode.contains(&(gid, 'A')));
     }
 
     #[test]
