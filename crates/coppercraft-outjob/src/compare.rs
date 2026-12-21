@@ -690,12 +690,12 @@ mod tests {
         }
     }
 
-    fn edit(dir: &Path, pick: impl Fn(&str) -> bool, f: impl Fn(&str) -> String) -> usize {
+    fn edit(dir: &Path, pick: &impl Fn(&str) -> bool, f: &impl Fn(&str) -> String) -> usize {
         let mut n = 0;
         for e in std::fs::read_dir(dir).unwrap().flatten() {
             let p = e.path();
             if p.is_dir() {
-                n += edit(&p, &pick, &f);
+                n += edit(&p, pick, f);
             } else if pick(&p.file_name().unwrap().to_string_lossy()) {
                 std::fs::write(&p, f(&std::fs::read_to_string(&p).unwrap())).unwrap();
                 n += 1;
@@ -715,7 +715,7 @@ mod tests {
         assert!(rep.checks.iter().any(|c| c.kind == "gerber") && rep.checks.iter().any(|c| c.kind == "drill") && rep.checks.iter().any(|c| c.kind == "csv"), "{}", rep.text());
         assert!(rep.checks.iter().all(|c| !c.item.contains("LED")), "labels never carry the design name");
         // Move every flash in the top copper by 0.1 mm: the XOR is no longer zero.
-        let moved = edit(&b, |n| n.contains("F_Cu"), |t| t.lines().map(|l| if l.contains("D03*") && l.starts_with('X') { l.replacen('X', "X1", 1) } else { l.to_string() }).collect::<Vec<_>>().join("\n"));
+        let moved = edit(&b, &|n| n.contains("F_Cu"), &|t| t.lines().map(|l| if l.contains("D03*") && l.starts_with('X') { l.replacen('X', "X1", 1) } else { l.to_string() }).collect::<Vec<_>>().join("\n"));
         assert!(moved >= 1);
         let rep = compare(&a, &b, Tolerance::default()).unwrap();
         assert!(!rep.passed());
