@@ -460,11 +460,11 @@ mod tests {
         s.tool_click(pt(5 * G, 5 * G), Click::Left, TOL);
         s.tool_click(pt(8 * G, 9 * G), Click::Left, TOL);
         s.tool_click(pt(10 * G, 7 * G), Click::Left, TOL);
-        s.dispatch("place.backspace");
+        s.key_command("place.backspace");
         assert!(matches!(&s.tool, Tool::Wire { points } if points == &[pt(5 * G, 5 * G), pt(8 * G, 5 * G), pt(8 * G, 9 * G)]), "{:?}", s.tool);
-        s.dispatch("place.backspace");
+        s.key_command("place.backspace");
         assert!(matches!(&s.tool, Tool::Wire { points } if points == &[pt(5 * G, 5 * G)]), "{:?}", s.tool);
-        s.dispatch("place.backspace");
+        s.key_command("place.backspace");
         assert!(matches!(&s.tool, Tool::Wire { points } if points.is_empty()), "{:?}", s.tool);
         assert!(wires(&s).is_empty());
     }
