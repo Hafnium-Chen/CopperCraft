@@ -48,32 +48,7 @@ cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. T
         struct A { sheet: usize, part: String, at: P, #[serde(default)] rotation: f64, #[serde(default)] mirror: bool, designator: Option<String>, value: Option<String>, #[serde(default)] params: Vec<Param>, mpn: Option<String>, manufacturer: Option<String>, unit: Option<u32> }
         let a: A = params("sch.place.part", v)?;
         let part = s.library.get(&a.part).cloned().ok_or_else(|| Error::Refused(format!("no part `{}` in the library (try library.search)", a.part)))?;
-        let mut ps = part.params.clone();
-        let has_value = ps.iter().any(|p| p.name.eq_ignore_ascii_case("Value") && !p.value.trim().is_empty());
-        let mut set = |name: &str, value: String| match ps.iter_mut().find(|p| p.name.eq_ignore_ascii_case(name)) {
-            Some(p) => p.value = value,
-            None => ps.push(Param { name: name.into(), value }),
-        };
-        if let Some(v) = a.value { set("Value", v) } else if !has_value && !part.default_value().is_empty() { set("Value", part.default_value()) }
-        if !part.mpn.is_empty() { set("MPN", part.mpn.clone()) }
-        // What the caller gives wins over the library part's own.
-        for p in a.params { set(&p.name, p.value) }
-        if let Some(m) = a.mpn { set("MPN", m) }
-        if let Some(m) = a.manufacturer { set("Manufacturer", m) }
-        set("Verified", part.trust().label().into());
-        if !part.datasheet.is_empty() && !a_has_datasheet(&part) { set("Datasheet", part.datasheet.clone()) }
-        let value = ps.iter().find(|p| p.name.eq_ignore_ascii_case("Value")).map(|p| p.value.clone()).unwrap_or_default();
-        if !ps.iter().any(|p| p.name.eq_ignore_ascii_case("MPN") && !p.value.is_empty()) && let Some((maker, mpn)) = coppercraft_parts::mpn::mpn_for(&part.id, &value) {
-            ps.push(Param { name: "MPN".into(), value: mpn });
-            if !ps.iter().any(|p| p.name.eq_ignore_ascii_case("Manufacturer")) { ps.push(Param { name: "Manufacturer".into(), value: maker.into() }) }
-        }
-        if !ps.iter().any(|p| p.name.eq_ignore_ascii_case("LCSC") && !p.value.is_empty()) && let Some(mpn) = ps.iter().find(|p| p.name.eq_ignore_ascii_case("MPN")).map(|p| p.value.clone()) && let Some(c) = coppercraft_parts::lcsc::lcsc_for(&mpn) {
-            ps.retain(|p| !p.name.eq_ignore_ascii_case("LCSC"));
-            ps.push(Param { name: "LCSC".into(), value: c.into() });
-        }
-        if !part.manufacturer.is_empty() && !ps.iter().any(|p| p.name.eq_ignore_ascii_case("Manufacturer")) {
-            ps.push(Param { name: "Manufacturer".into(), value: part.manufacturer.clone() });
-        }
+        let ps = schematic_part_params(&part, a.value, a.params, a.mpn, a.manufacturer);
         let designator = a.designator.unwrap_or(format!("{}?", part.prefix));
         let placement = Placement { at: a.at.pt(), rotation: a.rotation, mirror: a.mirror };
         // A multi-unit part (a dual op-amp) places one unit at a time. Without `unit`, the next
@@ -100,6 +75,44 @@ cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. T
         out["pins"] = json!(pins);
         Ok(out)
     });
+
+/// Resolve the same component parameters for the placement preview and the committed part.
+pub fn schematic_part_params(part: &coppercraft_parts::Part, value: Option<String>, overrides: Vec<Param>, mpn: Option<String>, manufacturer: Option<String>) -> Vec<Param> {
+    let mut ps = part.params.clone();
+    let has_value = ps.iter().any(|p| p.name.eq_ignore_ascii_case("Value") && !p.value.trim().is_empty());
+    let mut set = |name: &str, value: String| match ps.iter_mut().find(|p| p.name.eq_ignore_ascii_case(name)) {
+        Some(p) => p.value = value,
+        None => ps.push(Param { name: name.into(), value }),
+    };
+    if let Some(v) = value {
+        set("Value", v);
+    } else if !has_value {
+        let default = part.default_value();
+        if !default.is_empty() {
+            set("Value", default);
+        }
+    }
+    if !part.mpn.is_empty() { set("MPN", part.mpn.clone()) }
+    // Caller values take precedence over the library fields.
+    for p in overrides { set(&p.name, p.value) }
+    if let Some(m) = mpn { set("MPN", m) }
+    if let Some(m) = manufacturer { set("Manufacturer", m) }
+    set("Verified", part.trust().label().into());
+    if !part.datasheet.is_empty() && !a_has_datasheet(part) { set("Datasheet", part.datasheet.clone()) }
+    let value = ps.iter().find(|p| p.name.eq_ignore_ascii_case("Value")).map(|p| p.value.as_str()).unwrap_or_default();
+    if !ps.iter().any(|p| p.name.eq_ignore_ascii_case("MPN") && !p.value.is_empty()) && let Some((maker, mpn)) = coppercraft_parts::mpn::mpn_for(&part.id, value) {
+        ps.push(Param { name: "MPN".into(), value: mpn });
+        if !ps.iter().any(|p| p.name.eq_ignore_ascii_case("Manufacturer")) { ps.push(Param { name: "Manufacturer".into(), value: maker.into() }) }
+    }
+    if !ps.iter().any(|p| p.name.eq_ignore_ascii_case("LCSC") && !p.value.is_empty()) && let Some(mpn) = ps.iter().find(|p| p.name.eq_ignore_ascii_case("MPN")) && let Some(c) = coppercraft_parts::lcsc::lcsc_for(&mpn.value) {
+        ps.retain(|p| !p.name.eq_ignore_ascii_case("LCSC"));
+        ps.push(Param { name: "LCSC".into(), value: c.into() });
+    }
+    if !part.manufacturer.is_empty() && !ps.iter().any(|p| p.name.eq_ignore_ascii_case("Manufacturer")) {
+        ps.push(Param { name: "Manufacturer".into(), value: part.manufacturer.clone() });
+    }
+    ps
+}
 
 /// The unit of `part` that sch.place.part puts down next for `designator` when none is given:
 /// the first unit of that designator not on a sheet yet. Unnumbered (`U?`) units pair up the way
@@ -144,7 +157,7 @@ cmd!(SCH_PART_SWITCH, "sch.part.switch", "Switch Part", "Show another unit of a 
             None => cur % units + 1,
             Some(Value::String(w)) if w.eq_ignore_ascii_case("next") => cur % units + 1,
             Some(Value::String(w)) if w.eq_ignore_ascii_case("previous") || w.eq_ignore_ascii_case("prev") => (cur + units - 2) % units + 1,
-            Some(u) => match u.as_u64().map(|n| n as u32).or_else(|| u.as_str().and_then(|t| t.trim().parse().ok())) {
+            Some(u) => match u.as_u64().and_then(|n| u32::try_from(n).ok()).or_else(|| u.as_str().and_then(|t| t.trim().parse().ok())) {
                 Some(n) if (1..=units).contains(&n) => n,
                 _ => return Err(Error::Refused(format!("`unit` is 1 to {units}, \"next\" or \"previous\", not {u}"))),
             },
@@ -153,7 +166,12 @@ cmd!(SCH_PART_SWITCH, "sch.part.switch", "Switch Part", "Show another unit of a 
             return Ok(json!({"sheet": sheet, "id": id, "unit": to, "designator": sch::part_designator(&comp), "unchanged": true}));
         }
         // A placed twin already showing that unit takes this one's.
-        let twin = (!comp.designator.ends_with('?')).then(|| s.project.sheets.iter().enumerate().find_map(|(i, sh)| sh.items.iter().find(|it| it.id.0 != id && matches!(&it.kind, sch::Kind::Component(c) if c.designator == comp.designator && c.lib_ref == comp.lib_ref && c.part == to)).map(|it| (i, it.id.0)))).flatten();
+        let twin = s.project.sheets.iter().enumerate().find_map(|(i, sh)| {
+            sh.items.iter().find(|it| it.id.0 != id && matches!(&it.kind, sch::Kind::Component(c) if c.designator == comp.designator && c.lib_ref == comp.lib_ref && c.part == to)).map(|it| (i, it.id.0))
+        });
+        if twin.is_some() && comp.designator.ends_with('?') {
+            return Err(Error::Refused(format!("annotate {} before swapping its unnumbered units", comp.designator)));
+        }
         let set = |s: &mut Session, sheet: usize, id: u64, u: u32| {
             if let Some(sch::Kind::Component(c)) = s.project.sheets[sheet].items.iter_mut().find(|it| it.id.0 == id).map(|it| &mut it.kind) {
                 c.part = u;
@@ -569,7 +587,23 @@ mod tests {
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["5000mil", "1000mil"], "designator": "R1"})).unwrap();
         assert!(s.run("sch.part.switch", json!({"designator": "R1"})).unwrap_err().to_string().contains("one unit only"));
         assert!(s.run("sch.part.switch", json!({"designator": "U1A", "unit": 3})).unwrap_err().to_string().contains("1 to 2"));
+        assert!(s.run("sch.part.switch", json!({"designator": "U1A", "unit": 4294967297_u64})).unwrap_err().to_string().contains("1 to 2"));
         assert!(s.run("sch.part.switch", json!({"designator": "U9A"})).unwrap_err().to_string().contains("no component U9A"));
+    }
+
+    #[test]
+    fn requires_annotation_to_swap_ambiguous_unnumbered_twins() {
+        use serde_json::json;
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        let place = |s: &mut Session, x| s.run("sch.place.part", json!({"sheet": 0, "part": "OPAMP-DUAL-SOIC8", "at": [x, "1000mil"]})).unwrap();
+        let first = place(&mut s, "1000mil");
+        let second = place(&mut s, "3000mil");
+        assert_eq!(first["unit"], 1);
+        assert_eq!(second["unit"], 2);
+        assert!(s.run("sch.part.switch", json!({"sheet": 0, "id": first["id"], "unit": 2})).unwrap_err().to_string().contains("annotate"));
+        let units: Vec<_> = s.project.sch_components().map(|(_, c)| c.part).collect();
+        assert_eq!(units, [1, 2]);
     }
 
     /// An unnamed project's outputs take the name it was saved under, not "Untitled".
