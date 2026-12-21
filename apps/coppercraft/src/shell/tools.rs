@@ -282,6 +282,7 @@ impl Shell {
             }
             _ => return false,
         };
+        self.opts.resume();
         self.tool = tool;
         true
     }
@@ -809,6 +810,8 @@ impl Shell {
 
     /// Start placing library part `id` (the Components panel, or `part:<id>` in dev clicks).
     pub(super) fn pick_part(&mut self, id: String) {
+        self.opts.resume();
+        self.st.tool = None;
         {
             // A board takes the footprint alone; anywhere else the part goes on a sheet.
             if self.sheet_index().is_none()

@@ -226,8 +226,8 @@ impl Shell {
             }
             c => {
                 // Choosing any other placing tool ends this one.
-                if c.contains(".place.") || c.starts_with("pcb.route") {
-                    self.st.tool = None;
+                if (c.contains(".place.") || c.starts_with("pcb.route")) && self.st.tool.take().is_some() {
+                    self.opts.resume();
                 }
                 return false;
             }
@@ -235,6 +235,7 @@ impl Shell {
         if !sheet {
             return false;
         }
+        self.opts.resume();
         self.tool = super::tools::Tool::Select;
         if tool == Tool::SheetSymbol {
             let me = self.docs[self.active].index;
@@ -986,6 +987,26 @@ mod tests {
         shell.dispatch("app.cancel");
         assert!(!shell.opts.paused);
         assert!(!shell.opts.focus);
+    }
+
+    #[test]
+    fn switching_from_a_paused_blanket_places_the_next_tool_on_its_first_click() {
+        use super::*;
+        for command in ["sch.place.port", "sch.place.net_label"] {
+            let mut shell = Shell::new(&egui::Context::default(), None);
+            let sheet = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+            shell.active = sheet;
+            let si = shell.sheet_index().unwrap();
+            shell.dispatch("sch.place.directives.blanket");
+            shell.key_command("edit.properties");
+            assert!(shell.opts.paused && shell.opts.focus);
+
+            shell.dispatch(command);
+            assert!(!shell.opts.paused && !shell.opts.focus, "{command}");
+            let before = shell.session.project.sheets[si].items.len();
+            shell.any_click(coppercraft_model::geom::pt(10 * MIL, 10 * MIL), Click::Left, MIL);
+            assert_eq!(shell.session.project.sheets[si].items.len(), before + 1, "{command}");
+        }
     }
 
     #[test]
