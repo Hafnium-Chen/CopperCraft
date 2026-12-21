@@ -706,7 +706,7 @@ mod tests {
         }
         // With no logo the company name fills the logo slot.
         assert!(prims.iter().any(|q| matches!(q, Prim::Logo { fallback, .. } if fallback == "Acme")));
-        // A4 landscape: 5 zones across, 4 down, each labelled twice.
+        // The default sheet omits the reference grid.
         assert_eq!(texts.iter().filter(|t| **t == "5").count(), 0);
         assert!(!texts.contains(&"6") && !texts.contains(&"E"));
         // Everything lies on the paper.
