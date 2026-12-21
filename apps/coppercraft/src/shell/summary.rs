@@ -21,6 +21,20 @@ pub(super) fn line(v: &Value) -> String {
     }
 }
 
+/// Whether a command's success belongs in Messages. Altium logs compile, ERC, DRC, ECO and
+/// output results, warnings and errors, and nothing for ordinary editing, so a command that
+/// edits the design (placement, moves, routing) stays out unless its result carries a warning.
+/// The result itself still goes back to whoever ran the command.
+pub(super) fn logs(edits: bool, v: &Value) -> bool {
+    let warned = |k: &str| match v.get(k) {
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n > 0.0),
+        Some(Value::String(t)) => !t.is_empty(),
+        _ => false,
+    };
+    !edits || warned("warnings") || warned("warning")
+}
+
 fn fields(v: &Value, depth: usize) -> String {
     let Value::Object(m) = v else { return scalar(v) };
     let mut out = Vec::new();
@@ -124,8 +138,21 @@ pub(super) fn for_people(text: &str, name: impl Fn(&str) -> Option<String>) -> S
 
 #[cfg(test)]
 mod tests {
-    use super::{for_people, line};
+    use super::{for_people, line, logs};
     use serde_json::json;
+
+    #[test]
+    fn ordinary_editing_stays_out_of_messages_but_checks_and_warnings_stay_in() {
+        use serde_json::json;
+        // Placement: an edit with a plain result.
+        assert!(!logs(true, &json!({"id": 12})));
+        assert!(!logs(true, &json!({"created": [1, 2], "warnings": []})));
+        // An edit that warns is still news.
+        assert!(logs(true, &json!({"id": 12, "warnings": ["R1 overlaps R2"]})));
+        assert!(logs(true, &json!({"warning": "snapped to the grid"})));
+        // Checks and outputs do not edit: their results are what Messages is for.
+        assert!(logs(false, &json!({"count": 9, "violations": []})));
+    }
 
     #[test]
     fn fix_text_names_menus_not_command_ids() {
