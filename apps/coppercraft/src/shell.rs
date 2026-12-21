@@ -176,6 +176,7 @@ fn sync_layers(layers: &mut Vec<Layer>, active: &mut usize, tabs: Vec<(pcb::Laye
 pub struct Shell {
     session: Session,
     docs: Vec<Doc>,
+    closed_part_tabs: Vec<(String, DocKind)>,
     document_changes: coppercraft_engine::DocumentChanges,
     document_change_revision: Option<(u64, u64)>,
     active: usize,
@@ -275,6 +276,7 @@ impl Shell {
         let mut shell = Self {
             session: { let mut s = Session::default(); s.follow_pours = true; s },
             docs: vec![],
+            closed_part_tabs: vec![],
             document_changes: Default::default(),
             document_change_revision: None,
             active: 0,
@@ -367,6 +369,8 @@ impl Shell {
     fn replace_project_session(&mut self, mut session: Session) {
         session.track_document_saves();
         self.session = session;
+        self.docs.clear();
+        self.closed_part_tabs.clear();
         self.document_change_revision = None;
         self.annotation = None;
         self.pn.fpm = None;
@@ -449,15 +453,26 @@ impl Shell {
     /// One document tab per sheet and per board.
     fn rebuild_docs(&mut self) {
         let mut docs: Vec<Doc> = self.pn_open_docs().into_iter().map(|(name, kind, i)| Doc::new(&name, kind, i)).collect();
-        // Keep the view of documents that are still there, and the active one active.
-        for d in &mut docs {
-            if let Some(old) = self.docs.iter().find(|o| o.kind == d.kind && o.index == d.index) {
-                (d.zoom, d.centre, d.fit) = (old.zoom, old.centre, old.fit);
+        let previous = |doc: &Doc| self.docs.iter().position(|old| {
+            old.kind == doc.kind && if old.index < panels::PART_DOC {
+                old.index == doc.index
+            } else {
+                doc.index >= panels::PART_DOC && old.name == doc.name
+            }
+        });
+        docs.sort_by_key(|doc| previous(doc).unwrap_or(usize::MAX));
+        let mut active = None;
+        for (i, doc) in docs.iter_mut().enumerate() {
+            if let Some(old_index) = previous(doc) {
+                let old = &self.docs[old_index];
+                (doc.zoom, doc.centre, doc.fit) = (old.zoom, old.centre, old.fit);
+                if old_index == self.active {
+                    active = Some(i);
+                }
             }
         }
-        let was = self.docs.get(self.active).map(|d| (d.kind, d.index));
         self.docs = docs;
-        self.active = was.and_then(|k| self.docs.iter().position(|d| (d.kind, d.index) == k)).unwrap_or(self.active.min(self.docs.len().saturating_sub(1)));
+        self.active = active.unwrap_or(self.active.min(self.docs.len().saturating_sub(1)));
     }
 
     /// Run an engine command and report the outcome in Messages.

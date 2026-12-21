@@ -286,15 +286,20 @@ impl Shell {
 
     /// Document tabs for the parts open in the editor: symbol and footprint each.
     pub(in crate::shell) fn pe_docs(&self) -> Vec<(String, DocKind, usize)> {
-        self.session.editing.iter().enumerate().flat_map(|(i, p)| [(format!("{} Symbol", p.id), DocKind::Schematic, PART_DOC + i), (format!("{} Footprint", p.id), DocKind::Pcb, PART_DOC + i)]).collect()
+        self.session.editing.iter().enumerate().flat_map(|(i, p)| {
+            [(DocKind::Schematic, "Symbol"), (DocKind::Pcb, "Footprint")].into_iter()
+                .filter(move |(kind, _)| !self.closed_part_tabs.iter().any(|(id, k)| id == &p.id && k == kind))
+                .map(move |(kind, suffix)| (format!("{} {suffix}", p.id), kind, PART_DOC + i))
+        }).collect()
     }
 
     /// Open a part for editing (`part.open` params) and show its symbol.
     pub(in crate::shell) fn pe_open(&mut self, params: Value) {
         match self.session.run("part.open", params) {
             Ok(v) => {
-                self.rebuild_docs();
                 let Some(id) = v["part"].as_str() else { return };
+                self.closed_part_tabs.retain(|(hidden, _)| hidden != id);
+                self.rebuild_docs();
                 // Messages names the part and its tabs, not the command's raw result.
                 let m = self.messages.note(super::super::msgs::Sev::Info, super::super::msgs::Kind::General, "", format!("opened {id} (its Symbol and Footprint tabs)"));
                 m.source = "Edit Component".into();
@@ -308,6 +313,11 @@ impl Shell {
     }
 
     fn pe_show(&mut self, id: &str, kind: DocKind) {
+        let was_hidden = self.closed_part_tabs.iter().any(|(hidden, k)| hidden == id && *k == kind);
+        if was_hidden {
+            self.closed_part_tabs.retain(|(hidden, k)| hidden != id || *k != kind);
+            self.rebuild_docs();
+        }
         if let Some(i) = self.session.editing.iter().position(|p| p.id == id)
             && let Some(d) = self.docs.iter().position(|d| d.index == PART_DOC + i && d.kind == kind)
         {
@@ -481,6 +491,7 @@ impl Shell {
                 }
             }
             "part.close" => {
+                self.closed_part_tabs.retain(|(id, _)| id != &part.id);
                 self.pe_run("part.close", json!({}));
                 self.active = self.docs.iter().position(|d| d.index < PART_DOC).unwrap_or(0);
             }

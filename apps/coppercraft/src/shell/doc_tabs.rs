@@ -4,7 +4,8 @@
 //! and only the active document keeps a tab of its own.
 
 use super::{DocKind, Shell, icons, panels::PART_DOC, tools};
-use egui::{Color32, Sense, Ui, Vec2};
+use egui::{Color32, Response, Sense, Ui, Vec2};
+use serde_json::json;
 
 /// The document types, by icon name (see [`icons::doc`]), with their grouped tab label.
 const TYPES: [(&str, &str); 8] = [("schematic", "Schematic"), ("pcb", "PCB"), ("panel", "Panel"), ("symbol", "Symbol"), ("footprint", "Footprint"), ("outjob", "Output Job"), ("gerber", "Gerber"), ("drc", "DRC Report")];
@@ -12,7 +13,54 @@ const TYPES: [(&str, &str); 8] = [("schematic", "Schematic"), ("pcb", "PCB"), ("
 /// What a click on the tabs asked for, done after they are drawn.
 enum Act {
     Show(usize),
-    Close(usize),
+    Close(CloseTabs, usize),
+    Move { from: usize, target: usize, after: bool },
+}
+
+#[derive(Clone, Copy)]
+enum CloseTabs { One, Others, All, Type }
+
+struct DragTab(usize);
+
+fn close_menu(resp: &Response, tab: usize, count: usize, same_type: usize, group: bool, act: &mut Option<Act>) {
+    resp.context_menu(|ui| {
+        let mut item = |label: &str, command, enabled| {
+            if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                *act = Some(Act::Close(command, tab));
+                ui.close();
+            }
+        };
+        if !group {
+            item("Close", CloseTabs::One, true);
+            item("Close Others", CloseTabs::Others, count > 1);
+        }
+        item("Close All", CloseTabs::All, count > 0);
+        if group {
+            item("Close Group", CloseTabs::Type, same_type > 0);
+        } else {
+            item("Close All of This Type", CloseTabs::Type, same_type > 1);
+        }
+    });
+}
+
+fn reorder_on_drop(resp: &Response, ui: &Ui, i: usize, horizontal: bool, act: &mut Option<Act>) {
+    resp.dnd_set_drag_payload(DragTab(i));
+    let Some(payload) = resp.dnd_hover_payload::<DragTab>() else { return };
+    if payload.0 == i {
+        return;
+    }
+    let pointer = ui.input(|input| input.pointer.interact_pos()).unwrap_or(resp.rect.center());
+    let rect = resp.rect;
+    let after = if horizontal { pointer.x > rect.center().x } else { pointer.y > rect.center().y };
+    let stroke = egui::Stroke::new(2.0, ui.visuals().selection.stroke.color);
+    if horizontal {
+        ui.painter().vline(if after { rect.right() } else { rect.left() }, rect.y_range(), stroke);
+    } else {
+        ui.painter().hline(rect.x_range(), if after { rect.bottom() } else { rect.top() }, stroke);
+    }
+    if resp.dnd_release_payload::<DragTab>().is_some() {
+        *act = Some(Act::Move { from: payload.0, target: i, after });
+    }
 }
 
 /// A folder tab: one shape with rounded top corners standing on the strip's bottom edge, holding
@@ -25,7 +73,8 @@ fn tab(ui: &mut Ui, icon: &str, name: &str, on: bool, fill: Color32, close: bool
     let galley = ui.painter().layout_no_wrap(name.to_string(), font, Color32::WHITE);
     let (pad, gap, x) = (10.0, 6.0, if close { 16.0 } else { 0.0 });
     let size = egui::vec2(pad + 16.0 + gap + galley.size().x + if close { gap + x } else { 0.0 } + pad, TAB_HEIGHT);
-    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+    let sense = if close { Sense::click_and_drag() } else { Sense::click() };
+    let (r, resp) = ui.allocate_exact_size(size, sense);
     let xr = egui::Rect::from_center_size(egui::pos2(r.max.x - pad - x / 2.0, r.center().y), Vec2::splat(x));
     let xresp = close.then(|| ui.interact(xr, resp.id.with("x"), Sense::click()).on_hover_text("Close (the project keeps the document)"));
     let hovered = resp.hovered() || xresp.as_ref().is_some_and(|x| x.hovered());
@@ -60,12 +109,13 @@ fn tab(ui: &mut Ui, icon: &str, name: &str, on: bool, fill: Color32, close: bool
 }
 
 /// A document in a grouped tab's list: icon, name and close button. Returns (shown, closed).
-fn row(ui: &mut Ui, icon: &str, name: &str, on: bool) -> (bool, bool) {
+fn row(ui: &mut Ui, icon: &str, name: &str, on: bool) -> (Response, bool, bool) {
     let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
     icons::doc(ui.painter(), r, icon_of(icon));
-    let shown = ui.selectable_label(on, name).clicked();
+    let response = ui.add(egui::Button::selectable(on, name).sense(Sense::click_and_drag()));
+    let shown = response.clicked();
     let closed = ui.add(egui::Button::new("x").small().frame(false)).on_hover_text("Close (the project keeps the document)").clicked();
-    (shown, closed)
+    (response, shown, closed)
 }
 
 /// The height of a document tab.
@@ -158,38 +208,49 @@ impl Shell {
                     if self.document_changed(doc.kind, doc.index) { format!("{} *", doc.name) } else { doc.name.clone() }
                 }).collect();
                 let width: f32 = labels.iter().map(|name| 64.0 + ui.painter().layout_no_wrap(name.clone(), font.clone(), Color32::WHITE).size().x).sum();
-                let mut pick = |(_, shown, closed): (egui::Response, bool, bool), i: usize| {
+                let count = types.len();
+                let mut draw_tab = |ui: &mut Ui, i: usize, sep: bool| {
+                    let (resp, shown, closed) = tab(ui, types[i], &labels[i], on(i), fill, true, sep);
                     if closed {
-                        act = Some(Act::Close(i));
+                        act = Some(Act::Close(CloseTabs::One, i));
                     } else if shown {
                         act = Some(Act::Show(i));
                     }
+                    reorder_on_drop(&resp, ui, i, true, &mut act);
+                    let same = types.iter().filter(|&&ty| ty == types[i]).count();
+                    close_menu(&resp, i, count, same, false, &mut act);
                 };
                 // Leave room for the variant list at the end of the row.
                 if width <= ui.available_width() - 160.0 {
-                    for (i, name) in labels.iter().enumerate() {
-                        let sep = !on(i) && !(i + 1 < self.docs.len() && on(i + 1));
-                        pick(tab(ui, types[i], name, on(i), fill, true, sep), i);
+                    for i in 0..count {
+                        let sep = !on(i) && !(i + 1 < count && on(i + 1));
+                        draw_tab(ui, i, sep);
                     }
                 } else {
-                    if let Some(name) = labels.get(self.active).filter(|_| !self.home.active) {
-                        pick(tab(ui, types[self.active], name, true, fill, true, false), self.active);
+                    if self.active < count && !self.home.active {
+                        draw_tab(ui, self.active, false);
                     }
                     for (ty, label) in TYPES {
-                        let of: Vec<usize> = (0..self.docs.len()).filter(|&i| types[i] == ty).collect();
+                        let of: Vec<usize> = (0..count).filter(|&i| types[i] == ty).collect();
                         if of.is_empty() {
                             continue;
                         }
                         let dirty = of.iter().any(|&i| self.document_changed(self.docs[i].kind, self.docs[i].index));
                         let marker = if dirty { " *" } else { "" };
-                        let (resp, ..) = tab(ui, ty, &format!("{label} ({}){marker} \u{25BE}", of.len()), false, fill, false, true);
+                        let (resp, ..) = tab(ui, ty, &format!("{label} ({}){marker} ▾", of.len()), false, fill, false, true);
                         let resp = resp.on_hover_text(format!("{} open {label} documents", of.len()));
+                        close_menu(&resp, of[0], count, of.len(), true, &mut act);
                         egui::Popup::menu(&resp).show(|ui| {
                             for &i in &of {
-                                ui.horizontal(|ui| match row(ui, ty, &labels[i], on(i)) {
-                                    (_, true) => act = Some(Act::Close(i)),
-                                    (true, _) => act = Some(Act::Show(i)),
-                                    _ => {}
+                                ui.horizontal(|ui| {
+                                    let (resp, shown, closed) = row(ui, ty, &labels[i], on(i));
+                                    if closed {
+                                        act = Some(Act::Close(CloseTabs::One, i));
+                                    } else if shown {
+                                        act = Some(Act::Show(i));
+                                    }
+                                    reorder_on_drop(&resp, ui, i, false, &mut act);
+                                    close_menu(&resp, i, count, of.len(), false, &mut act);
                                 });
                             }
                             if act.is_some() {
@@ -208,8 +269,81 @@ impl Shell {
                 self.home.active = false;
                 self.tool = tools::Tool::Select;
             }
-            Some(Act::Close(i)) => self.dt_close(i),
+            Some(Act::Close(what, i)) => self.dt_close_requested(what, i),
+            Some(Act::Move { from, target, after }) => self.dt_move(from, target, after),
             None => {}
+        }
+    }
+
+    fn dt_move(&mut self, from: usize, target: usize, after: bool) {
+        if from == target || from >= self.docs.len() || target >= self.docs.len() {
+            return;
+        }
+        let slot = target + usize::from(after);
+        let to = slot - usize::from(from < slot);
+        let doc = self.docs.remove(from);
+        self.docs.insert(to, doc);
+        self.active = if self.active == from {
+            to
+        } else {
+            let active = self.active - usize::from(from < self.active);
+            active + usize::from(to <= active)
+        };
+    }
+
+    fn dt_close_requested(&mut self, what: CloseTabs, i: usize) {
+        if self.pn_none_open() {
+            return;
+        }
+        let docs: Vec<_> = self.docs.iter().enumerate().filter(|(at, _)| match what {
+            CloseTabs::One => *at == i,
+            CloseTabs::Others => *at != i,
+            CloseTabs::All => true,
+            CloseTabs::Type => self.dt_type(*at) == self.dt_type(i),
+        }).map(|(_, doc)| (doc.kind, doc.index)).collect();
+        if self.dt_need_save(&docs) && !super::recovery::automated() {
+            self.guard(super::recovery::After::Tabs(docs));
+        } else {
+            self.dt_finish_close(docs);
+        }
+    }
+
+    pub(super) fn dt_need_save(&mut self, docs: &[(DocKind, usize)]) -> bool {
+        self.update_document_changes();
+        docs.iter().any(|&(kind, index)| {
+            self.document_changed(kind, index)
+                || self.session.editing.get(index.saturating_sub(PART_DOC)).is_some_and(|part| {
+                    index >= PART_DOC && self.closed_part_tabs.iter().any(|(id, k)| id == &part.id && self.document_changed(*k, index))
+                })
+        })
+    }
+
+    pub(super) fn dt_save_before_close(&mut self, docs: &[(DocKind, usize)]) {
+        self.update_document_changes();
+        if docs.iter().any(|&(kind, index)| index < PART_DOC && self.document_changed(kind, index)) {
+            self.dispatch("app.save_project");
+        }
+        let parts: std::collections::BTreeSet<_> = docs.iter().filter_map(|&(_, index)| {
+            let offset = index.checked_sub(PART_DOC)?;
+            let &(symbol, footprint) = self.document_changes.parts.get(offset)?;
+            let part = self.session.editing.get(offset)?;
+            (symbol || footprint).then(|| part.id.clone())
+        }).collect();
+        for part in parts {
+            if self.engine("part.save", json!({"part": part})).is_none() {
+                break;
+            }
+        }
+    }
+
+    pub(super) fn dt_finish_close(&mut self, mut docs: Vec<(DocKind, usize)>) {
+        // Side tabs use offsets into lists. Close higher offsets first so siblings
+        // still address the correct document after each tab strip rebuild.
+        docs.sort_by_key(|&(_, index)| std::cmp::Reverse(index));
+        for (kind, index) in docs {
+            if let Some(i) = self.docs.iter().position(|doc| doc.kind == kind && doc.index == index) {
+                self.dt_close(i);
+            }
         }
     }
 
@@ -224,8 +358,16 @@ impl Shell {
         } else if self.dr_is(i) {
             self.dr_close(i);
         } else if index >= PART_DOC {
-            self.active = i;
-            self.dispatch("part.close");
+            if let Some(part) = self.session.editing.get(index - PART_DOC) {
+                let id = part.id.clone();
+                if self.docs.iter().any(|doc| doc.index == index && doc.kind != kind) {
+                    self.closed_part_tabs.push((id, kind));
+                    self.rebuild_docs();
+                } else {
+                    self.closed_part_tabs.retain(|(part, _)| part != &id);
+                    self.engine("part.close", json!({"part": id}));
+                }
+            }
         } else {
             self.pn_close_doc(kind, index);
         }
@@ -239,15 +381,11 @@ impl Shell {
         match command {
             "window.close_document" => {
                 if !self.home.active && !self.pn_none_open() {
-                    self.dt_close(self.active);
+                    self.dt_close_requested(CloseTabs::One, self.active);
                 }
             }
             "app.close_all_documents" | "window.close_all_documents" => {
-                super::outjob_doc::close_all();
-                super::gerber_doc::close_all();
-                self.check_reports.clear();
-                self.pn_close_all();
-                self.home_show();
+                self.dt_close_requested(CloseTabs::All, self.active);
             }
             _ => return false,
         }
@@ -266,6 +404,23 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_a_tab_preserves_the_active_document_and_view_across_rebuilds() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.engine("sch.sheet.add", json!({"name": "Second"})).unwrap();
+        let from = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic && doc.index == 1).unwrap();
+        shell.active = from;
+        shell.docs[from].zoom = 0.42;
+        shell.dt_move(from, 0, false);
+        shell.rebuild_docs();
+        assert_eq!(shell.active, 0);
+        assert_eq!(shell.docs[0].index, 1);
+        assert_eq!(shell.docs[0].zoom, 0.42);
+        shell.dt_move(1, 0, false);
+        assert_eq!(shell.active, 1);
+        assert_eq!(shell.docs[1].index, 1);
+    }
 
     #[test]
     fn home_survives_closing_documents() {

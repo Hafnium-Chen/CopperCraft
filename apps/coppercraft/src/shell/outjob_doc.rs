@@ -120,11 +120,6 @@ pub(super) fn docs(dir: Option<&Path>) -> Vec<(String, DocKind, usize)> {
     })
 }
 
-/// Window > Close All Documents.
-pub(super) fn close_all() {
-    state(|s| s.open.clear());
-}
-
 /// What the last Run All or Generate wrote, for the Output Jobs panel too.
 pub(super) fn log() -> Vec<String> {
     state(|s| s.log.clone())

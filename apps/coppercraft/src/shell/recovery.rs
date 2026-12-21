@@ -3,7 +3,7 @@
 //! Save / Don't Save / Cancel before closing the window or the project, or opening another,
 //! with unsaved changes.
 
-use super::Shell;
+use super::{DocKind, Shell};
 use coppercraft_engine::autosave;
 use egui::ViewportCommand;
 use serde_json::json;
@@ -32,6 +32,8 @@ pub enum After {
     Close,
     /// Open this project instead.
     Open(PathBuf),
+    /// Close only the selected document tabs.
+    Tabs(Vec<(DocKind, usize)>),
 }
 
 #[derive(Clone, Copy)]
@@ -73,7 +75,12 @@ impl Shell {
     }
 
     fn finish_guard_if_ready(&mut self, ctx: &egui::Context) {
-        if (!self.session.dirty || automated()) && let Some(after) = self.rec.closing.take() {
+        let needs_save = match self.rec.closing.clone() {
+            Some(After::Tabs(docs)) => self.dt_need_save(&docs),
+            Some(_) => self.session.dirty,
+            None => return,
+        };
+        if (!needs_save || automated()) && let Some(after) = self.rec.closing.take() {
             self.carry_out(ctx, after);
         }
     }
@@ -122,6 +129,7 @@ impl Shell {
                 After::Window => "quitting",
                 After::Close => "closing it",
                 After::Open(_) => "opening another project",
+                After::Tabs(_) => "closing the selected tabs",
             };
             ask(ctx, "Save changes?", &format!("{name} has changes that are not saved. Save them before {doing}?"), &[("Save", Choice::Save), ("Don't Save", Choice::DontSave), ("Cancel", Choice::Cancel)])
         } else if let Some((path, p)) = &self.rec.offer {
@@ -138,14 +146,18 @@ impl Shell {
                 self.engine("project.recover", json!({"path": path, "discard": discard}));
             }
             Some(Choice::Save) => {
-                self.dispatch("app.save");
-                if !self.session.dirty && let Some(after) = self.rec.closing.take() {
-                    self.carry_out(ctx, after);
+                if let Some(After::Tabs(docs)) = self.rec.closing.clone() {
+                    self.dt_save_before_close(&docs);
+                } else {
+                    self.dispatch("app.save");
                 }
+                self.finish_guard_if_ready(ctx);
             }
             Some(Choice::DontSave) => {
-                autosave::clear(self.session.path.as_deref());
                 if let Some(after) = self.rec.closing.take() {
+                    if !matches!(after, After::Tabs(_)) {
+                        autosave::clear(self.session.path.as_deref());
+                    }
                     self.carry_out(ctx, after);
                 }
             }
@@ -166,6 +178,7 @@ impl Shell {
                 self.messages.push("closed the project".into());
             }
             After::Open(path) => self.open(&path),
+            After::Tabs(docs) => self.dt_finish_close(docs),
         }
     }
 

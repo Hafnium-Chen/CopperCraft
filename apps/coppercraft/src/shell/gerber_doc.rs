@@ -54,11 +54,6 @@ pub(super) fn docs() -> Vec<(String, DocKind, usize)> {
     state(|s| s.open.iter().enumerate().map(|(i, p)| (format!("{} (Gerber)", p.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), DocKind::Pcb, GERBER_DOC + i)).collect())
 }
 
-/// Window > Close All Documents.
-pub(super) fn close_all() {
-    state(|s| s.open.clear());
-}
-
 impl Shell {
     /// Open `path` (a zip, a folder or one file) in a preview tab, or show its tab if it is open.
     pub(super) fn gv_open(&mut self, path: PathBuf) {
