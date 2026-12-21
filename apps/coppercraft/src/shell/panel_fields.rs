@@ -14,7 +14,9 @@ pub const KINDS: &[&str] = &[
     "sch.document", "sch.component", "sch.wire", "sch.net_label", "sch.port", "sch.power_port", "sch.sheet_symbol", "sch.sheet_entry", "sch.text",
     "pcb.board", "pcb.component", "pcb.track", "pcb.arc", "pcb.via", "pcb.pad", "pcb.polygon", "pcb.region", "pcb.text",
     "panel.projects", "panel.messages", "panel.navigator", "panel.components", "panel.pcb", "panel.pcb_filter", "panel.layer_stack_manager",
-    "prefs.general", "prefs.autosave", "prefs.keys", "prefs.schematic", "prefs.pcb",
+    "prefs.general", "prefs.autosave", "prefs.keys", "prefs.pcb",
+    "prefs.schematic.general", "prefs.schematic.graphical_editing", "prefs.schematic.compiler", "prefs.schematic.autofocus",
+    "prefs.schematic.library_autozoom", "prefs.schematic.grids", "prefs.schematic.break_wire", "prefs.schematic.defaults",
 ];
 
 /// One kind: sections of (field, built).

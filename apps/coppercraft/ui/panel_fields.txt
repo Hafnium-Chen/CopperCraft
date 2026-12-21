@@ -518,29 +518,153 @@
 - Import From File
 - Export To File
 
-[prefs.schematic]
-# General
-- Pin Margin
-- Alpha Numeric Suffix
-- Orientation Display
-- Defaults
-# Grids
-+ Snap Grid
-- Visible Grid
-- Grid Style
-# Graphical Editing
-- Cursor Type
-- Auto Pan Options
-- Undo Depth
-- Clipboard Reference
-# Compiler
-- Net Identifier Scope
-- Auto-Junctions
-- Drag Orthogonal
+[prefs.schematic.general]
+# Options
+- Break Wires At Autojunctions
+- Optimize Wires & Buses
+- Components Cut Wires
+- Enable In-Place Editing
 - Convert Cross-Junctions
-# Defaults
-- Primitives Defaults
+- Display Cross-Overs
+- Pin Direction
+- Sheet Entry Direction
+- Port Direction
+- Unconnected Left To Right
+- Drag Orthogonal
+- Drag Step
+# Include With Clipboard
+- No-ERC Markers
+- Parameter Sets
+- Notes
+# Alpha Numeric Suffix
+- Alpha Numeric Suffix
+# Pin Margin
+- Name
+- Number
+# Auto-Increment During Placement
+- Primary
+- Secondary
+- Remove Leading Zeroes
+# Port Cross References
+- Sheet Style
+- Location Style
+# Default Blank Sheet Template or Size
++ Sheet Size
++ Orientation
 + Template
+
+[prefs.schematic.graphical_editing]
+# Options
+- Clipboard Reference
+- Add Template To Clipboard
+- Display Names Of Special Strings That Have No Value Set
+- Center Of Object
+- Object's Electrical Hot Spot
+- Auto Zoom
+- Single '\' Negation
+- Double Click Runs Interactive Properties
+- Mark Manual Parameters
+- Click Clears Selection
+- Shift Click To Select
+- Always Drag
+- Shift+Left-Drag Copies
+- Place Sheet Entries Automatically
+- Protect Locked Objects
+- Sheet Entries And Ports Use Harness Color
+- Reset Parts Designators On Paste
+- Net Color Override
+# Auto Pan Options
+- Style
+- Speed
+- Step Size
+- Shift Step Size
+# Color Options
+- Selections
+# Cursor
+- Cursor Type
+# Undo/Redo
+- Stack Size
+
+[prefs.schematic.compiler]
+# Errors & Warnings
+- Fatal Error
+- Error
+- Warning
+# Auto-Junctions
+- Display On Wires
+- Display On Buses
+- Size
+- Color
+# Manual Junctions Connection Status
+- Display
+- Size
+- Color
+# Compile Expansion
+- Designator
+- Bus Indices
+- Net Labels
+- Port Names
+- Sheet Number
+- Document Number
+
+[prefs.schematic.autofocus]
+# Dim Unconnected Objects On
+- Place
+- Move
+- Graphically Edit
+- Edit In Place
+- Dimming Level
+# Thicken Connected Objects On
+- Place
+- Move
+- Graphically Edit
+- Edit In Place
+- Delay
+# Zoom Connected Objects On
+- Place
+- Move
+- Graphically Edit
+- Edit In Place
+- Restrict To Non-Net Objects Only
+
+[prefs.schematic.library_autozoom]
+# Zoom Options
+- Do Not Change Zoom Between Components
+- Remember Last Zoom For Each Component
+- Center Each Component In Editor
+- Zoom Precision
+
+[prefs.schematic.grids]
+# Grid Options
++ Visible Grid
+- Grid Style
+- Grid Color
+# Imperial Grid Presets
++ Snap Grid
++ Electrical Grid
++ Electrical Grid Range
+# Metric Grid Presets
+- Metric Grid Presets
+
+[prefs.schematic.break_wire]
+# Cutting Length
+- Snap To Segment
+- Snap Grid Size Multiple
+- Fixed Length
+# Show Cutting Box
+- Show Cutting Box
+# Show Extremity Markers
+- Show Extremity Markers
+
+[prefs.schematic.defaults]
+# Units
+- Units
+# Primitives
+- Primitive List
+- Permanent
+- Save As
+- Load
+- Reset
 
 [prefs.pcb]
 # General

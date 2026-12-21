@@ -2,9 +2,10 @@
 //! and OK / Cancel / Apply. Stored as prefs.json in the app data folder. Covers the default units,
 //! the schematic and PCB snap grids, the autosave interval, the dark or light theme, the keyboard
 //! preset (Altium, KiCad or the User preset, with a searchable, rebindable table), cross probing,
-//! the output folder, new sheets' paper and template, and the board layer colours. Every setting
+//! the output folder, new sheets' paper and template, and the board layer colours. The Schematic
+//! branch has Altium's eight pages; settings not built yet show greyed with a Soon badge. Every setting
 //! takes effect on OK or Apply. Dev: `COPPERCRAFT_PREFS=<page>` (general, autosave, keys,
-//! navigation, outputs, schematic, pcb, colors) opens the dialog on that page and
+//! navigation, outputs, schematic, schematic.grids and the other schematic pages, pcb, colors) opens the dialog on that page and
 //! `COPPERCRAFT_THEME=light` starts in the light theme; dev runs never write the file.
 
 use super::presets::{self, Preset};
@@ -308,7 +309,8 @@ enum Page {
     Keys,
     Navigation,
     Outputs,
-    Schematic,
+    /// Schematic > one of Altium's eight schematic pages.
+    Sch(SchPage),
     Pcb,
     Colors,
 }
@@ -318,19 +320,57 @@ impl Page {
         match name {
             "autosave" => Page::Autosave,
             "keys" => Page::Keys,
-            "schematic" => Page::Schematic,
+            "schematic" => Page::Sch(SchPage::General),
             "pcb" => Page::Pcb,
             "colors" => Page::Colors,
             "navigation" => Page::Navigation,
             "outputs" => Page::Outputs,
-            _ => Page::General,
+            n => match n.strip_prefix("schematic.").and_then(|n| SCH_PAGES.iter().find(|s| s.1 == n)) {
+                Some(s) => Page::Sch(s.0),
+                None => Page::General,
+            },
         }
     }
 }
 
+/// Altium's schematic preference pages, in its order: (page, dev name, title).
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum SchPage {
+    General,
+    Graphical,
+    Compiler,
+    AutoFocus,
+    AutoZoom,
+    Grids,
+    BreakWire,
+    Defaults,
+}
+
+const SCH_PAGES: [(SchPage, &str, &str); 8] = [
+    (SchPage::General, "general", "General"),
+    (SchPage::Graphical, "graphical_editing", "Graphical Editing"),
+    (SchPage::Compiler, "compiler", "Compiler"),
+    (SchPage::AutoFocus, "autofocus", "AutoFocus"),
+    (SchPage::AutoZoom, "library_autozoom", "Library AutoZoom"),
+    (SchPage::Grids, "grids", "Grids"),
+    (SchPage::BreakWire, "break_wire", "Break Wire"),
+    (SchPage::Defaults, "defaults", "Defaults"),
+];
+
+/// The Schematic branch of the tree, from [`SCH_PAGES`].
+const SCH_TREE: [(Page, &str); 8] = {
+    let mut out = [(Page::General, ""); 8];
+    let mut i = 0;
+    while i < 8 {
+        out[i] = (Page::Sch(SCH_PAGES[i].0), SCH_PAGES[i].2);
+        i += 1;
+    }
+    out
+};
+
 const TREE: [(&str, &[(Page, &str)]); 3] = [
     ("System", &[(Page::General, "General"), (Page::Autosave, "Autosave"), (Page::Keys, "Keyboard Shortcuts"), (Page::Navigation, "Cross Probing"), (Page::Outputs, "Outputs")]),
-    ("Schematic", &[(Page::Schematic, "Sheets and Grids")]),
+    ("Schematic", &SCH_TREE),
     ("PCB Editor", &[(Page::Pcb, "Grids"), (Page::Colors, "Layer Colors")]),
 ];
 
@@ -438,7 +478,12 @@ impl Shell {
                 ui.vertical(|ui| {
                     ui.set_width(size.x - 230.0);
                     ui.set_min_height(size.y - 50.0);
-                    self.prefs_page(ui, &mut p);
+                    if matches!(self.prefs_ui.page, Page::Sch(_)) {
+                        // Altium's schematic pages are long; they scroll inside the dialog.
+                        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.prefs_page(ui, &mut p));
+                    } else {
+                        self.prefs_page(ui, &mut p);
+                    }
                 });
             });
             ui.separator();
@@ -517,22 +562,11 @@ impl Shell {
                     ui.end_row();
                 });
             }
-            Page::Schematic => {
-                title(ui, "Schematic Sheets and Grids", "Parts, wires and labels snap to this grid. Part pins sit on 100 mil, so finer grids are for drawing and text. New sheets get this paper; change one sheet's in its Properties.");
-                egui::Grid::new("prefs-sch").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
-                    ui.label("Snap grid");
-                    choose(ui, "prefs-sheet-grid", &mut p.sheet_grid, &SHEET_GRIDS);
-                    ui.end_row();
-                    ui.label("Visible grid");
-                    ui.checkbox(&mut p.sheet_grid_visible, "Draw the grid lines on sheets");
-                    ui.end_row();
-                    ui.label("Electrical grid");
-                    ui.checkbox(&mut p.elec_grid, "Jump to pin ends and wires nearby (Shift+E)");
-                    ui.end_row();
-                    ui.label("Electrical grid range");
-                    choose(ui, "prefs-elec-range", &mut p.elec_range, &ELEC_RANGES);
-                    ui.end_row();
-                    ui.label("New sheet paper");
+            Page::Sch(SchPage::General) => {
+                title(ui, "Schematic - General", "New sheets get this paper and title block; change one sheet's in its Properties.");
+                ui.label(RichText::new("Default Blank Sheet Template or Size").strong());
+                egui::Grid::new("prefs-sch-general").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+                    ui.label("Sheet Size");
                     let shown = frame::PAPERS.iter().find(|o| o.name == p.sheet_size).map_or("", |o| o.label);
                     egui::ComboBox::from_id_salt("prefs-sheet-size").selected_text(shown).width(220.0).show_ui(ui, |ui| {
                         for paper in &frame::PAPERS {
@@ -546,7 +580,7 @@ impl Shell {
                         ui.radio_value(&mut p.sheet_portrait, true, "Portrait");
                     });
                     ui.end_row();
-                    ui.label("Title block template");
+                    ui.label("Template");
                     let mut names: Vec<String> = frame::templates(&self.session.project).into_iter().map(|t| t.name).collect();
                     if !names.contains(&p.sheet_template) {
                         names.push(p.sheet_template.clone());
@@ -562,6 +596,27 @@ impl Shell {
                     ui.label(RichText::new("Built in: Standard, Compact and Border. A project's templates/*.ccsheet files are listed too; a sheet whose template the project lacks gets Standard.").color(t.form_dim).small());
                     ui.end_row();
                 });
+            }
+            Page::Sch(SchPage::Grids) => {
+                title(ui, "Schematic - Grids", "Parts, wires and labels snap to this grid. Part pins sit on 100 mil, so finer grids are for drawing and text.");
+                egui::Grid::new("prefs-sch").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+                    ui.label("Snap Grid");
+                    choose(ui, "prefs-sheet-grid", &mut p.sheet_grid, &SHEET_GRIDS);
+                    ui.end_row();
+                    ui.label("Visible Grid");
+                    ui.checkbox(&mut p.sheet_grid_visible, "Draw the grid lines on sheets");
+                    ui.end_row();
+                    ui.label("Electrical Grid");
+                    ui.checkbox(&mut p.elec_grid, "Jump to pin ends and wires nearby (Shift+E)");
+                    ui.end_row();
+                    ui.label("Electrical Grid Range");
+                    choose(ui, "prefs-elec-range", &mut p.elec_range, &ELEC_RANGES);
+                    ui.end_row();
+                });
+            }
+            Page::Sch(page) => {
+                let name = SCH_PAGES.iter().find(|s| s.0 == page).map_or("", |s| s.2);
+                title(ui, &format!("Schematic - {name}"), "Nothing on this page is built yet; these are the settings it will hold.");
             }
             Page::Pcb => {
                 title(ui, "PCB Editor Grids", "Parts, tracks, shapes and text snap to this grid on the board. Routing also snaps to pads.");
@@ -611,7 +666,7 @@ impl Shell {
             Page::General => "prefs.general",
             Page::Autosave => "prefs.autosave",
             Page::Keys => "prefs.keys",
-            Page::Schematic => "prefs.schematic",
+            Page::Sch(page) => return super::panel_fields::draw(ui, &format!("prefs.schematic.{}", SCH_PAGES.iter().find(|s| s.0 == page).map_or("", |s| s.1))),
             Page::Pcb | Page::Colors => "prefs.pcb",
             Page::Navigation | Page::Outputs => "",
         });
@@ -886,5 +941,16 @@ mod tests {
         assert!(!Prefs::default().sheet_grid_visible, "the schematic grid is off by default");
         assert!(!from_json(&json!({})).sheet_grid_visible);
         assert!(from_json(&json!({"sheet_grid_visible": true})).sheet_grid_visible, "turning it on is remembered");
+    }
+
+    #[test]
+    fn schematic_pages_follow_altium() {
+        let names: Vec<&str> = SCH_TREE.iter().map(|t| t.1).collect();
+        assert_eq!(names, ["General", "Graphical Editing", "Compiler", "AutoFocus", "Library AutoZoom", "Grids", "Break Wire", "Defaults"]);
+        for (page, dev, _) in SCH_PAGES {
+            assert!(Page::named(&format!("schematic.{dev}")) == Page::Sch(page), "COPPERCRAFT_PREFS=schematic.{dev} opens its page");
+            assert!(super::super::panel_fields::kind(&format!("prefs.schematic.{dev}")).is_some(), "panel_fields.txt has prefs.schematic.{dev}");
+        }
+        assert!(Page::named("schematic") == Page::Sch(SchPage::General), "Tools > Schematic Preferences opens General, as Altium does");
     }
 }
