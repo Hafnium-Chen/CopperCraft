@@ -640,7 +640,9 @@ mod tests {
         shell.messages.note(Sev::Info, Kind::Output, "", "gerbers: out/".into());
         let frame = |shell: &mut Shell, events| {
             let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(640.0, 400.0)));
-            ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| shell.log_panel(ui))
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| shell.log_panel(ui));
+            out.textures_delta.clear();
+            out
         };
         let first = frame(&mut shell, vec![]);
         let clear = first.shapes.iter().find_map(|shape| match &shape.shape {
