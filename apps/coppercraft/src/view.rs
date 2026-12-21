@@ -1811,6 +1811,21 @@ mod tests {
         assert_eq!(on.len(), 2, "on: two nets, two colours");
     }
 
+    #[test]
+    fn the_highlight_wins_over_net_colours() {
+        let mil = 25_400;
+        let sheet = sheet_of(vec![wire(1, pt(0, 0), pt(1000 * mil, 0)), wire(2, pt(0, 3000 * mil), pt(1000 * mil, 3000 * mil))]);
+        let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(0.0, 0.0), zoom: 0.02 };
+        let glow = Color32::from_rgba_unmultiplied(0, 0xB4, 0xFF, 130);
+        SHOW_NET_COLORS.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut cache = SheetCache::default();
+        cache.update(0, &sheet);
+        let shapes = scene(|p| sheet_glow(p, &xf, &cache, &sheet, &[1, 2], glow, 2.5));
+        SHOW_NET_COLORS.store(false, std::sync::atomic::Ordering::Relaxed);
+        let strokes: Vec<Color32> = shapes.iter().filter_map(|s| if let Shape::Path(path) = s { if let egui::epaint::ColorMode::Solid(c) = path.stroke.color { Some(c) } else { None } } else { None }).collect();
+        assert_eq!(strokes, vec![glow, glow], "net-coloured wires take the highlight colour");
+    }
+
     /// A part with one 3D body, a 2 mm square on Mechanical 13, and a Comment of 10k.
     fn bodied() -> pcb::Board {
         let body = pcb::Body { model: None, layer: pcb::Layer::Mechanical(13), outline: vec![pt(0, 0), pt(2_000_000, 0), pt(2_000_000, 2_000_000), pt(0, 2_000_000)], standoff: 0, height: 1_000_000, params: vec![], placement: None, origin: None };
