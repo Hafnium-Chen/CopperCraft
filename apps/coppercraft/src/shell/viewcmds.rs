@@ -122,6 +122,7 @@ impl Shell {
             },
             "view.refresh" => {
                 self.board_cache = Default::default();
+                self.sheet_cache = Default::default();
                 self.rats = None;
             }
             "view.full_screen" => vw().full_screen = true,

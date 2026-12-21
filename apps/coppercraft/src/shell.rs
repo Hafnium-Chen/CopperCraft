@@ -201,6 +201,7 @@ pub struct Shell {
     drag_view: Option<(coppercraft_model::geom::Point, coppercraft_model::Project)>,
     /// The active board, ready to draw; rebuilt when the design or the view filters change.
     board_cache: view::BoardCache,
+    sheet_cache: view::SheetCache,
     /// Designator and Value being edited in Properties, for one selected part.
     prop_buf: Option<((usize, u64), String, String)>,
     /// The last board the ratsnest was worked out for, and its connections.
@@ -291,6 +292,7 @@ impl Shell {
             drag: None,
             drag_view: None,
             board_cache: view::BoardCache::default(),
+            sheet_cache: view::SheetCache::default(),
             prop_buf: None,
             rats: None,
             drc: None,
@@ -352,6 +354,7 @@ impl Shell {
     }
 
     fn reset_project_references(&mut self) {
+        self.sheet_cache = Default::default();
         self.st.hierarchy_parents.clear();
         self.messages.clear(msgs::Dest::Messages);
         self.msg_view.sel = None;
@@ -834,7 +837,14 @@ impl Shell {
                 // The border and title block from the sheet's template, as the PDF draws them.
                 sheet_frame::paint(&p, &xf, project, doc.index);
                 if let Some(sheet) = project.sheets.get(doc.index) {
-                    view::sheet(&p, &view::Xf { screen: rect.center(), centre: doc.centre, zoom: doc.zoom }, sheet);
+                    let key = {
+                        use std::hash::{Hash, Hasher};
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        (self.session.edits, doc.index, sheet.id.0, sheet.items.len(), self.drag_view.as_ref().map(|v| (v.0.x, v.0.y))).hash(&mut h);
+                        h.finish()
+                    };
+                    self.sheet_cache.update(key, sheet);
+                    view::sheet_cached(&p, &xf, &self.sheet_cache, sheet);
                 }
             }
             DocKind::Pcb => {
