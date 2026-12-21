@@ -50,10 +50,13 @@ impl Level {
 /// Size of Altium's connection matrix.
 pub const SLOTS: usize = 17;
 
-/// Altium's untouched `[ERC Connection Matrix]` (`L1`..`L17` of a project file). Slots 1 to 8 are
-/// the pin types in `PinType` order (Input, IO, Output, Open Collector, Passive, HiZ, Open
-/// Emitter, Power); slot 12 is an unconnected pin; the rest are ports and sheet entries, whose
-/// order is not yet pinned down, so only the pin slots are checked.
+/// Altium's default connection matrix, as its documentation draws it (the "Connection Matrix"
+/// tab of Project Options, <https://www.altium.com/documentation/altium-designer/project-options-connection-matrix>,
+/// where the colours are the default levels: green No Report, yellow Warning, orange Error).
+/// Rows and columns, in the documentation's order: Input Pin, IO Pin, Output Pin, Open Collector
+/// Pin, Passive Pin, HiZ Pin, Open Emitter Pin, Power Pin, Input Port, Output Port, Bidirectional
+/// Port, Unspecified Port, Input Sheet Entry, Output Sheet Entry, Bidirectional Sheet Entry,
+/// Unspecified Sheet Entry, Unconnected. Only the pin slots are checked so far.
 pub const DEFAULT_MATRIX: [&str; SLOTS] = [
     "NNNNNNNNNNNWNNNWW",
     "NNWNNNNWWWNWNWNWN",
