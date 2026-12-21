@@ -2,7 +2,7 @@
 //! track ends follow pads, vias and tracks on a board; one track dragged on its own slides
 //! square to itself and its neighbours stretch along their own lines so corners keep their angle.
 
-use super::{Len, Targets, board_mut, sheet_mut, targets, transform};
+use super::{Len, P, Targets, board_mut, sheet_mut, targets, transform};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{Point, pt};
 use coppercraft_model::{Id, pcb, sch};
@@ -67,11 +67,42 @@ fn stretch(points: &mut Vec<Point>, first: bool, d: Point) {
     }
 }
 
-cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, dragging the ends of wires attached to moved pins and ports, and of wires teed onto a moved wire, so the wires stay square.", edits: true,
+#[derive(Deserialize)]
+struct SchDragArgs {
+    #[serde(flatten)]
+    t: Targets,
+    #[serde(default)]
+    dx: Option<Len>,
+    #[serde(default)]
+    dy: Option<Len>,
+    /// Turn counter-clockwise (degrees) about `about` instead of moving.
+    angle: Option<f64>,
+    /// Flip about `about`: "x" swaps left and right, "y" top and bottom.
+    mirror: Option<String>,
+    about: Option<P>,
+}
+
+cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, dragging the ends of wires attached to moved pins and ports, and of wires teed onto a moved wire, so the wires stay square. With `angle` (degrees counter-clockwise) or `mirror` (\"x\" swaps left and right, \"y\" top and bottom) about `about` it turns or flips them instead, the wires still following, as Space, X and Y do in the middle of an Altium drag.", edits: true,
     example: json!({"dx": "100mil", "dy": 0}),
     run: |s, v| {
-        let a: DragArgs = params("sch.drag", v)?;
-        let d = pt(a.dx.0, a.dy.0);
+        let a: SchDragArgs = params("sch.drag", v)?;
+        let c = a.about.map(P::pt).unwrap_or_default();
+        let (horiz, angle) = match a.mirror.as_deref() {
+            None => (None, a.angle.unwrap_or(0.0)),
+            Some("x") => (Some(true), 0.0),
+            Some("y") => (Some(false), 0.0),
+            Some(other) => return Err(Error::Refused(format!("mirror `{other}` is not x or y (x swaps left and right)"))),
+        };
+        if (a.angle.is_some() || horiz.is_some()) && a.about.is_none() {
+            return Err(Error::Refused("a turn or flip needs `about`, the point it turns about (the grabbed pin end)".into()));
+        }
+        let d = pt(a.dx.map_or(0, |l| l.0), a.dy.map_or(0, |l| l.0));
+        let f = move |p: Point| match horiz {
+            Some(true) => pt(2 * c.x - p.x, p.y) + d,
+            Some(false) => pt(p.x, 2 * c.y - p.y) + d,
+            None if angle != 0.0 => (p - c).rotated(angle) + c + d,
+            None => p + d,
+        };
         let items = targets(s, a.t)?;
         // Every connection point of what moves, before it moves.
         let mut ends: Vec<(usize, Point)> = vec![];
@@ -95,7 +126,16 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
             }
         }
         for sel in &items {
-            transform(s, *sel, &|p| p + d, 0.0)?;
+            transform(s, *sel, &f, angle)?;
+            // A flipped part flips its symbol too (Y is X plus a half turn), as edit.mirror does.
+            if let (Some(h), Sel::Sheet { sheet, id }) = (horiz, *sel)
+                && let Some(sch::Item { kind: sch::Kind::Component(comp), .. }) = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id))
+            {
+                comp.placement.mirror = !comp.placement.mirror;
+                if !h {
+                    comp.placement.rotation = (comp.placement.rotation + 180.0).rem_euclid(360.0);
+                }
+            }
         }
         let mut stretched = 0;
         let sheets: std::collections::BTreeSet<usize> = ends.iter().map(|e| e.0).collect();
@@ -111,10 +151,18 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                 let sch::Kind::Wire { points } = &mut item.kind else { continue };
                 let n = points.len();
                 let (first, last) = (held(points[0]), held(points[n - 1]));
-                if first && last {
+                if first && last && angle == 0.0 && horiz.is_none() {
                     points.iter_mut().for_each(|p| *p = *p + d);
                 } else if first || last {
-                    stretch(points, first, d);
+                    // Each held end goes where its point went (a turn moves each pin its own way).
+                    if first {
+                        let e = points[0];
+                        stretch(points, true, f(e) - e);
+                    }
+                    if last {
+                        let e = points[points.len() - 1];
+                        stretch(points, false, f(e) - e);
+                    }
                 } else {
                     continue;
                 }

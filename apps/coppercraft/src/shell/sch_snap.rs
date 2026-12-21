@@ -171,7 +171,12 @@ impl Shell {
                     _ => sch_snap::turn_point(sheet, &ids, viewcmds::sheet_step()).unwrap_or_default(),
                 };
                 let about = json!([about.x, about.y]);
+                // In a drag that keeps connections (Ctrl+drag) the wires follow the turn too.
+                let keep = held && self.ssnap.keep;
                 match command {
+                    "edit.rotate" if keep => self.engine("sch.drag", json!({"angle": 90, "about": about})),
+                    "edit.move.rotate_selection_clockwise" if keep => self.engine("sch.drag", json!({"angle": 270, "about": about})),
+                    "edit.mirror_x" | "edit.mirror_y" if keep => self.engine("sch.drag", json!({"mirror": &command[command.len() - 1..], "about": about})),
                     "edit.rotate" => self.engine("edit.rotate", json!({"angle": 90, "about": about})),
                     "edit.move.rotate_selection_clockwise" => self.engine("edit.rotate", json!({"angle": 270, "about": about})),
                     _ => self.engine("edit.mirror", json!({"axis": &command[command.len() - 1..], "about": about})),
@@ -368,6 +373,34 @@ mod tests {
         let c = part(&s, id);
         assert_eq!(c.placement.rotation, 90.0);
         assert!(sch_snap::pin_ends(&c).all(|p| sch_snap::on_grid(p, G)), "pins on the grid after turning while dragging");
+    }
+
+    #[test]
+    fn space_and_x_in_a_ctrl_drag_keep_the_wires_on_the_pins() {
+        let mut s = shell();
+        let id = odd_resistor(&mut s);
+        let sh = s.sheet_index().unwrap();
+        let ends: Vec<Point> = sch_snap::pin_ends(&part(&s, id)).collect();
+        for (e, dx) in [(ends[0], -4 * G), (ends[1], 4 * G)] {
+            s.session.run("sch.place.wire", json!({"sheet": sh, "points": [[e.x, e.y], [e.x + dx, e.y]]})).unwrap();
+        }
+        let body = mid(&part(&s, id));
+        s.opts.ctrl = true;
+        s.drag_begin(body, TOL);
+        s.drag_preview(body + pt(G, G));
+        s.dispatch("edit.rotate");
+        s.dispatch("edit.mirror_x");
+        s.drag_end(body + pt(2 * G, 3 * G));
+        s.opts.ctrl = false;
+        let c = part(&s, id);
+        assert_eq!(c.placement.rotation, 90.0);
+        let ends: Vec<Point> = sch_snap::pin_ends(&c).collect();
+        let w = wires(&s);
+        assert_eq!(w.len(), 2, "{w:?}");
+        for wire in &w {
+            assert!(sch_snap::orthogonal(wire), "square: {wire:?}");
+            assert!(ends.contains(&wire[0]) || ends.contains(&wire[wire.len() - 1]), "still on a pin: {wire:?} {ends:?}");
+        }
     }
 
     #[test]
