@@ -418,4 +418,8 @@ fn schematic_pdf_carries_component_and_net_hover_notes() {
     assert!(pdf.contains("/Subtype /Square"), "no hover notes");
     assert!(pdf.contains("Footprint: ") || pdf.contains("Library reference: "), "component notes lack the library data");
     assert!(pdf.contains("/T (Net "), "no net notes");
+    // Notes must not draw: no border, no colour, no appearance stream.
+    assert!(pdf.contains("/C [] /BS << /W 0 >>") && !pdf.contains("/AP"), "a note would change the rendered page");
+    // The bookmark tree has Components and Nets under each sheet.
+    assert!(pdf.contains("/Title (Components (") && pdf.contains("/Title (Nets ("));
 }
