@@ -1125,7 +1125,7 @@ impl Shell {
                 ui.end_row();
             }
             ui.label("Contents");
-            let pins = if part.units.is_empty() { part.symbol.pins.len() } else { part.units.iter().map(|u| u.pins.len()).sum() };
+            let pins = part.pins().count();
             ui.label(format!("{} pins in {} part{}, {} pads", pins, part.unit_count(), if part.unit_count() == 1 { "" } else { "s" }, part.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count()));
             ui.end_row();
         });

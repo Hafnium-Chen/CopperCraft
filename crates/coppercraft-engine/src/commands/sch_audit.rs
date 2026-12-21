@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&FIND_COMPONENT, &NUMBER_SHEETS, &FOOTPRINT_MANAGER, &FOOTPRINT_SET, &RULE_CHECK, &SWAP_PARTS, &RESET_UNIQUE_IDS]
+    vec![&FIND_COMPONENT, &NUMBER_SHEETS, &FOOTPRINT_MANAGER, &FOOTPRINT_SET, &FOOTPRINT_CANDIDATES, &RULE_CHECK, &SWAP_PARTS, &RESET_UNIQUE_IDS]
 }
 
 /// Every schematic component with where it is: (sheet index, item id, component).
@@ -105,6 +105,50 @@ cmd!(FOOTPRINT_MANAGER, "sch.tools.footprint_manager", "Footprint Manager", "The
         rows.sort_by(|a, b| a["designator"].as_str().cmp(&b["designator"].as_str()));
         let missing = rows.iter().filter(|r| r["footprint"] == "").count();
         Ok(json!({"count": rows.len(), "missing": missing, "rows": rows}))
+    });
+
+cmd!(FOOTPRINT_CANDIDATES, "sch.tools.footprint_manager.candidates", "Footprints That Fit", "The library footprints that could go on the components named in `designators`: its named pads are exactly their pin numbers (every unit of a multi-unit part; unnamed mounting pads do not count), so a resistor is offered two-pad footprints, never an IC. The current footprint comes first. `query` narrows them with library.search words, best match first. Returns `footprints` [{footprint, part (a library part that uses it), pads, current}]; give one to sch.tools.footprint_manager.set.", edits: false,
+    example: json!({"designators": ["R1"], "query": "0805"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { designators: Vec<String>, #[serde(default)] query: String }
+        let a: A = params("sch.tools.footprint_manager.candidates", v)?;
+        if a.designators.is_empty() {
+            return Err(Error::Refused("give `designators`, the components to find footprints for".into()));
+        }
+        // The pin numbers each footprint must carry: the library part's, else the placed symbols'.
+        let mut need: Vec<String> = vec![];
+        let mut current: Vec<String> = vec![];
+        for d in &a.designators {
+            let placed: Vec<&sch::Component> = comps(s).into_iter().map(|c| c.2).filter(|c| c.designator == *d).collect();
+            let Some(first) = placed.first() else { return Err(Error::Refused(format!("no component {d} in the schematic"))) };
+            let pins: Vec<String> = match s.library.get(&first.lib_ref) {
+                Some(part) => part.pins().map(|p| p.number.clone()).collect(),
+                None => placed.iter().flat_map(|c| c.symbol.pins.iter().map(|p| p.number.clone())).collect(),
+            };
+            need.extend(pins.into_iter().filter(|n| !n.is_empty()));
+            current.extend(placed.iter().map(|c| footprint_of(c).to_lowercase()));
+        }
+        need.sort();
+        need.dedup();
+        let mut seen = std::collections::HashSet::new();
+        let mut out: Vec<Value> = vec![];
+        for i in s.library.hits(&a.query) {
+            let part = &s.library.parts[i];
+            let fp = &part.footprint;
+            if fp.name.is_empty() || !seen.insert(fp.name.to_lowercase()) {
+                continue;
+            }
+            let pads: Vec<&str> = fp.items.iter().filter_map(|it| if let coppercraft_model::pcb::Kind::Pad(p) = &it.kind { Some(p.name.as_str()) } else { None }).collect();
+            if !need.iter().all(|n| pads.contains(&n.as_str())) || pads.iter().any(|p| !p.is_empty() && !need.iter().any(|n| n == p)) {
+                continue;
+            }
+            out.push(json!({"footprint": fp.name, "part": part.id, "pads": pads.len(), "current": current.contains(&fp.name.to_lowercase())}));
+        }
+        // The current footprint first; a stable sort keeps the search's order after it.
+        out.sort_by_key(|o| !o["current"].as_bool().unwrap_or(false));
+        let footprints = out;
+        Ok(json!({"count": footprints.len(), "pins": need.len(), "footprints": footprints}))
     });
 
 cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give components a footprint from the library: `footprint` is a footprint name some library part uses (library.search finds them), for the parts named in `designators` (every unit of each). Parts already on a board take the new footprint there too. Refuses a footprint no library has.", edits: true,
@@ -312,6 +356,17 @@ mod tests {
         assert_eq!(r1["footprint"], wide.as_str());
         assert!(s.run("sch.tools.footprint_manager.set", json!({"designators": ["R1"], "footprint": "NOPE-9"})).is_err());
         assert!(s.run("sch.tools.footprint_manager.set", json!({"designators": ["R99"], "footprint": wide})).is_err());
+        // Footprints that fit R1: two pads named 1 and 2, its current one first; a query narrows them.
+        let c = s.run("sch.tools.footprint_manager.candidates", json!({"designators": ["R1"]})).unwrap();
+        let list = c["footprints"].as_array().unwrap();
+        assert_eq!(list[0]["footprint"], wide.as_str());
+        assert_eq!(list[0]["current"], true);
+        let soic = s.library.parts.iter().find(|p| p.pins().count() == 8).unwrap().footprint.name.clone();
+        assert!(!list.iter().any(|f| f["footprint"] == soic.as_str()), "an eight-pad footprint is never offered for a resistor");
+        assert!(list.iter().any(|f| f["footprint"] == s.library.get("RES-0603").unwrap().footprint.name.as_str()));
+        let q = s.run("sch.tools.footprint_manager.candidates", json!({"designators": ["R1"], "query": "0603"})).unwrap();
+        assert!(q["footprints"].as_array().unwrap().iter().all(|f| f["footprint"].as_str().unwrap().contains("0603") || s.library.get(f["part"].as_str().unwrap()).unwrap().matches("0603")));
+        assert!(s.run("sch.tools.footprint_manager.candidates", json!({"designators": ["R99"]})).is_err());
         // Rule check: clear one footprint and the MPN of C1.
         for it in &mut s.project.sheets[1].items {
             if let coppercraft_model::sch::Kind::Component(c) = &mut it.kind {

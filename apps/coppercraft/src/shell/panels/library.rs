@@ -62,6 +62,16 @@ pub(super) fn footprint_extent(f: &pcb::Footprint) -> GRect {
     r.inflate(500_000)
 }
 
+/// A footprint drawn to fit a box of `size`, on the board colour, as the Components panel and
+/// the Footprint Manager show one.
+pub(in crate::shell) fn footprint_preview(ui: &mut Ui, fp: &pcb::Footprint, size: egui::Vec2) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 4.0, Color32::from_rgb(0x10, 0x14, 0x1c));
+    view::footprint_ghost(&p, &fit(rect, footprint_extent(fp)), fp, &Placement::default(), "");
+    r
+}
+
 /// A view transform that fits `ext` (nm) into `rect`.
 fn fit(rect: egui::Rect, ext: GRect) -> view::Xf {
     let mil = |c: i64| c as f32 / view::NM_PER_MIL;
@@ -268,18 +278,17 @@ impl Shell {
             for symbol in [true, false] {
                 ui.vertical(|ui| {
                     ui.weak(if symbol { "Symbol" } else { "Footprint" });
-                    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+                    let r = if symbol {
+                        let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+                        let p = ui.painter_at(rect);
+                        p.rect_filled(rect, 4.0, Color32::from_rgb(0xff, 0xfc, 0xf0));
+                        view::symbol_ghost(&p, &fit(rect, symbol_extent(&part.symbol)), &part.symbol, &Placement::default());
+                        r
+                    } else {
+                        footprint_preview(ui, &part.footprint, size)
+                    };
                     if r.on_hover_text(if symbol { "Double-click to edit the symbol" } else { "Double-click to edit the footprint" }).double_clicked() {
                         open = Some(symbol);
-                    }
-                    let p = ui.painter_at(rect);
-                    let pl = Placement::default();
-                    if symbol {
-                        p.rect_filled(rect, 4.0, Color32::from_rgb(0xff, 0xfc, 0xf0));
-                        view::symbol_ghost(&p, &fit(rect, symbol_extent(&part.symbol)), &part.symbol, &pl);
-                    } else {
-                        p.rect_filled(rect, 4.0, Color32::from_rgb(0x10, 0x14, 0x1c));
-                        view::footprint_ghost(&p, &fit(rect, footprint_extent(&part.footprint)), &part.footprint, &pl, "");
                     }
                 });
             }

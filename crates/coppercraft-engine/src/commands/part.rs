@@ -35,10 +35,6 @@ fn edit<'a>(s: &'a mut Session, id: &str) -> Result<&'a mut Part> {
 }
 
 /// Every pin of every unit (the one symbol of an ordinary part).
-fn all_pins(p: &Part) -> impl Iterator<Item = &sch::Pin> {
-    let units: &[sch::Symbol] = if p.units.is_empty() { std::slice::from_ref(&p.symbol) } else { &p.units };
-    units.iter().flat_map(|u| u.pins.iter())
-}
 
 /// Run `f` on unit `unit` (from 1; 1 for an ordinary part) of an open part's symbol. `symbol` is
 /// kept equal to the first unit, as the .cclib format and placing expect.
@@ -120,7 +116,7 @@ fn next_item_id(f: &pcb::Footprint) -> u64 {
 /// Pins with no pad of the same number and named pads with no pin, and the warning that names
 /// them (None when they match, or when the part has no pads yet).
 fn pin_pad_mismatch(p: &Part) -> (Vec<String>, Vec<String>, Option<String>) {
-    let pins: std::collections::BTreeSet<&str> = all_pins(p).map(|x| x.number.as_str()).collect();
+    let pins: std::collections::BTreeSet<&str> = p.pins().map(|x| x.number.as_str()).collect();
     let names: std::collections::BTreeSet<&str> = pads(&p.footprint).map(|x| x.name.as_str()).filter(|n| !n.is_empty()).collect();
     let order = |v: &mut Vec<String>| v.sort_by_key(|n| (n.parse::<u64>().unwrap_or(u64::MAX), n.clone()));
     let mut no_pad: Vec<String> = pins.iter().filter(|n| !names.contains(*n)).map(|n| n.to_string()).collect();
@@ -174,7 +170,7 @@ fn make_pad(name: String, at: Point, size: Point, shape: Option<&str>, hole: Opt
 }
 
 fn summary(p: &Part) -> Value {
-    json!({"part": p.id, "pins": all_pins(p).count(), "units": p.unit_count(), "shapes": p.symbol.shapes.len(), "pads": pads(&p.footprint).count(), "footprint": p.footprint.name, "verified": p.trust().label()})
+    json!({"part": p.id, "pins": p.pins().count(), "units": p.unit_count(), "shapes": p.symbol.shapes.len(), "pads": pads(&p.footprint).count(), "footprint": p.footprint.name, "verified": p.trust().label()})
 }
 
 cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symbol and footprint editor. Add pins (part.pin.add), body graphics (part.shape.add), pads (part.pad.add, part.pad.array) and silk, then part.save.", edits: true,
@@ -304,7 +300,7 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
         struct A { part: String, path: Option<std::path::PathBuf> }
         let a: A = params("part.save", v)?;
         let part = open_part(s, &a.part)?.clone();
-        if all_pins(&part).next().is_none() {
+        if part.pins().next().is_none() {
             return Err(Error::Refused(format!("`{}` has no pins; add some with part.pin.add before saving", part.id)));
         }
         if let Some(n) = part.units.iter().position(|u| u.pins.is_empty()) {
@@ -370,8 +366,8 @@ cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's sym
             (Some(_), Some(_)) => return Err(Error::Refused("give `side` or `angle`, not both".into())),
         };
         let p = edit(s, &a.part)?;
-        let number = a.number.unwrap_or_else(|| next_number(all_pins(p).map(|p| p.number.as_str())));
-        if all_pins(p).any(|q| q.number == number) {
+        let number = a.number.unwrap_or_else(|| next_number(p.pins().map(|p| p.number.as_str())));
+        if p.pins().any(|q| q.number == number) {
             return Err(Error::Refused(format!("`{}` already has pin {number}; give another `number` or change that pin with part.pin.set", p.id)));
         }
         let length = a.length.map_or(mm(5.08), |l| l.0);
@@ -387,7 +383,7 @@ cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's sym
             u.pins.push(pin);
             Ok(())
         })?;
-        Ok(json!({"pin": number, "pins": all_pins(p).count(), "unit": a.unit.unwrap_or(1)}))
+        Ok(json!({"pin": number, "pins": p.pins().count(), "unit": a.unit.unwrap_or(1)}))
     });
 
 cmd!(PART_PIN_SET, "part.pin.set", "Pin Properties", "Change one pin of an open part, found by its number (`pin`) on any unit: `number`, `name`, `type`, `at` (the electrical end), `side` (left, right, top, bottom) or `angle`, `length`, `hidden`. Only the fields you give change.", edits: true,
@@ -403,7 +399,7 @@ cmd!(PART_PIN_SET, "part.pin.set", "Pin Properties", "Change one pin of an open 
         let p = edit(s, &a.part)?;
         if let Some(n) = &a.number
             && *n != a.pin
-            && all_pins(p).any(|q| q.number == *n)
+            && p.pins().any(|q| q.number == *n)
         {
             return Err(Error::Refused(format!("`{}` already has pin {n}", p.id)));
         }
@@ -444,14 +440,14 @@ cmd!(PART_PIN_REMOVE, "part.pin.remove", "Delete Pin", "Remove a pin, by number,
         struct A { part: String, pin: String }
         let a: A = params("part.pin.remove", v)?;
         let p = edit(s, &a.part)?;
-        let n = all_pins(p).count();
+        let n = p.pins().count();
         let units = if p.units.is_empty() { std::slice::from_mut(&mut p.symbol) } else { &mut p.units[..] };
         units.iter_mut().for_each(|u| u.pins.retain(|q| q.number != a.pin));
         sync(p);
-        if all_pins(p).count() == n {
+        if p.pins().count() == n {
             return Err(Error::Refused(format!("`{}` has no pin {}", p.id, a.pin)));
         }
-        Ok(json!({"pins": all_pins(p).count()}))
+        Ok(json!({"pins": p.pins().count()}))
     });
 
 cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open part's symbol: `shape` line (a to b), rect (corners a and b, `filled` optional), arc (`centre`, `radius`, `start` and `end` angles counter-clockwise) or text (`text` at `at`, `size` default 50 mil, `angle`, `justify` such as middle_centre). Width defaults to 10 mil. `unit` (from 1) draws on that unit of a multi-unit part. Returns the shape's `index` for part.shape.remove.", edits: true,
@@ -756,8 +752,8 @@ cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Re
         p.footprint = fp;
         p.footprint_source = Some(record.clone());
         let (no_pad, no_pin, warning) = pin_pad_mismatch(p);
-        let mut out = json!({"footprint": p.footprint.name, "pads": count, "source": record, "pins_without_pads": no_pad, "pads_without_pins": if all_pins(p).next().is_some() { no_pin } else { vec![] }});
-        if let Some(w) = warning.filter(|_| all_pins(p).next().is_some()) {
+        let mut out = json!({"footprint": p.footprint.name, "pads": count, "source": record, "pins_without_pads": no_pad, "pads_without_pins": if p.pins().next().is_some() { no_pin } else { vec![] }});
+        if let Some(w) = warning.filter(|_| p.pins().next().is_some()) {
             out["warning"] = json!(w);
         }
         Ok(out)

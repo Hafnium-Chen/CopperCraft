@@ -1,5 +1,5 @@
 //! Schematic Tools and Design menu items that ask a question or show a table: Find Component,
-//! Footprint Manager, Swap Parts, Set Net Class, the component rule check, netlist files and the
+//! Swap Parts, Set Net Class, the component rule check, netlist files and the
 //! design rules editor. The work itself is engine commands (`sch_audit.rs`, `sch_design.rs`).
 
 use super::{DocKind, Shell};
@@ -20,12 +20,9 @@ struct Sx {
     ask: Option<Ask>,
     a: String,
     b: String,
-    /// Footprint Manager: open, and its rows (designator, part, value, footprint on file, footprint being typed).
-    fp_open: bool,
-    fp_rows: Vec<[String; 5]>,
 }
 
-static SX: Mutex<Sx> = Mutex::new(Sx { ask: None, a: String::new(), b: String::new(), fp_open: false, fp_rows: vec![] });
+static SX: Mutex<Sx> = Mutex::new(Sx { ask: None, a: String::new(), b: String::new() });
 
 const NETLISTS: &[(&str, &str, &str, bool)] = &[
     ("sch.design.netlist_for_project.protel", "protel", "NET", false),
@@ -49,10 +46,6 @@ impl Shell {
                 }
             }
             "sch.tools.set_net_color" => self.sx_ask(Ask::NetColor, ""),
-            "sch.tools.footprint_manager" => {
-                self.sx_refresh_footprints();
-                SX.lock().unwrap().fp_open = true;
-            }
             "sch.tools.annotation.number_schematic_sheets" | "sch.tools.reset_unique_identifiers" | "sch.design.make_schematic_library" | "sch.tools.mark_differential_pair_nets" => {
                 self.engine(command, json!({}));
             }
@@ -99,22 +92,11 @@ impl Shell {
         g.b.clear();
     }
 
-    fn sx_refresh_footprints(&mut self) {
-        let rows: Vec<[String; 5]> = match self.session.run("sch.tools.footprint_manager", json!({})) {
-            Ok(v) => v["rows"].as_array().map(|a| a.iter().map(|r| {
-                let s = |k: &str| r[k].as_str().unwrap_or("").to_string();
-                [s("designator"), s("part"), s("value"), s("footprint"), s("footprint")]
-            }).collect()).unwrap_or_default(),
-            Err(_) => vec![],
-        };
-        SX.lock().unwrap().fp_rows = rows;
-    }
-
-    /// The question windows and the Footprint Manager table.
+    /// The question windows.
     pub(super) fn sx_windows(&mut self, ctx: &egui::Context) {
-        let (ask, mut a, mut b, fp_open) = {
+        let (ask, mut a, mut b) = {
             let g = SX.lock().unwrap();
-            (g.ask, g.a.clone(), g.b.clone(), g.fp_open)
+            (g.ask, g.a.clone(), g.b.clone())
         };
         if let Some(kind) = ask {
             let (mut go, mut open) = (false, true);
@@ -145,40 +127,6 @@ impl Shell {
             }
             if go {
                 self.sx_run(kind, a.trim(), b.trim());
-            }
-        }
-        if fp_open {
-            let mut open = true;
-            let mut rows = SX.lock().unwrap().fp_rows.clone();
-            let mut set: Option<(String, String)> = None;
-            super::dialog::window(ctx, "Footprint Manager", super::dialog::Size::Large).open(&mut open).show(ctx, |ui| {
-                ui.weak("Type a footprint name from a library and press Set; parts already on a board take it there too.");
-                egui::ScrollArea::vertical().max_height((ui.available_height() - 40.0).max(80.0)).auto_shrink([false, false]).show(ui, |ui| {
-                    egui::Grid::new("footprint_manager").striped(true).show(ui, |ui| {
-                        for h in ["Designator", "Part", "Value", "Footprint", ""] {
-                            ui.strong(h);
-                        }
-                        ui.end_row();
-                        for r in rows.iter_mut() {
-                            ui.label(&r[0]);
-                            ui.label(&r[1]);
-                            ui.label(&r[2]);
-                            ui.text_edit_singleline(&mut r[4]);
-                            if r[4] != r[3] && ui.button("Set").clicked() {
-                                set = Some((r[0].clone(), r[4].clone()));
-                            }
-                            ui.end_row();
-                        }
-                    });
-                });
-            });
-            SX.lock().unwrap().fp_rows = rows;
-            if !open {
-                SX.lock().unwrap().fp_open = false;
-            }
-            if let Some((d, f)) = set {
-                self.engine("sch.tools.footprint_manager.set", json!({"designators": [d], "footprint": f}));
-                self.sx_refresh_footprints();
             }
         }
     }

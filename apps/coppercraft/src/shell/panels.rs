@@ -8,7 +8,7 @@ pub(super) use board::layer_looks;
 mod files;
 mod impedance;
 mod library;
-pub(super) use library::PartDrag;
+pub(super) use library::{PartDrag, footprint_preview};
 mod objects;
 mod params;
 mod partedit;
@@ -126,6 +126,8 @@ pub struct State {
     sup_job: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     sup_asked: String,
     sup_out: Option<Result<String, String>>,
+    /// Tools > Footprint Manager, while it is open.
+    pub fpm: Option<super::fp_manager::FpManager>,
     /// The last Components search: (query, library size, indices into `library.parts` in display order).
     lib_hits: Option<(String, usize, Vec<usize>)>,
     /// The part being placed and the value it is placed with.

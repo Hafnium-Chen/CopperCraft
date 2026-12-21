@@ -316,7 +316,7 @@ pub fn families() -> Vec<Family> {
 /// empty pads and a missing courtyard. Empty when the part passes.
 pub fn check(p: &Part) -> Vec<String> {
     let mut out = vec![];
-    let pins: Vec<&coppercraft_model::sch::Pin> = if p.units.is_empty() { p.symbol.pins.iter().collect() } else { p.units.iter().flat_map(|u| &u.pins).collect() };
+    let pins: Vec<&coppercraft_model::sch::Pin> = p.pins().collect();
     let pads: Vec<&Pad> = p.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(pad) = &i.kind { Some(pad) } else { None }).collect();
     let mut seen = std::collections::HashSet::new();
     for pin in &pins {

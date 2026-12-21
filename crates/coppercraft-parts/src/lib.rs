@@ -153,6 +153,11 @@ impl Part {
         if matches!(self.prefix.as_str(), "R" | "C" | "L") { return String::new() }
         if !self.mpn.trim().is_empty() { self.mpn.clone() } else { self.id.clone() }
     }
+    /// Every pin of every unit (the one symbol's pins for an ordinary part).
+    pub fn pins(&self) -> impl Iterator<Item = &coppercraft_model::sch::Pin> {
+        let units: &[coppercraft_model::sch::Symbol] = if self.units.is_empty() { std::slice::from_ref(&self.symbol) } else { &self.units };
+        units.iter().flat_map(|u| u.pins.iter())
+    }
     /// Words a search matches: designator prefix, id, MPN, manufacturer, description, footprint
     /// name and parameter values (such as the Value). A word of one or two letters ("R", "C",
     /// "TI") must match the prefix or a whole word, so "R" finds resistors, not every part with an r.
@@ -379,10 +384,6 @@ mod tests {
         assert!(nf, "values are never matched loosely");
     }
 
-    /// Every pin of every unit.
-    fn all_pins(p: &Part) -> Vec<coppercraft_model::sch::Pin> {
-        if p.units.is_empty() { p.symbol.pins.clone() } else { p.units.iter().flat_map(|u| u.pins.clone()).collect() }
-    }
 
     #[test]
     fn builtins_round_trip_and_line_up() {
@@ -390,21 +391,21 @@ mod tests {
         for p in &lib.parts {
             assert_eq!(&cclib::parse(&cclib::to_text(std::slice::from_ref(p))).unwrap()[0], p, "{}", p.id);
             // Every pin's connection point is on the 100 mil grid, so wires snap to it.
-            for pin in all_pins(p) {
+            for pin in p.pins() {
                 let h = pin.hot();
                 assert!(h.x % mil(100.0) == 0 && h.y % mil(100.0) == 0, "{} pin {} at {h:?}", p.id, pin.number);
             }
             // Every symbol pin has at least one pad of the same name (shield and USB-C A/B
             // duplicates share a name), and every pad belongs to a pin.
             let pads: Vec<&Pad> = p.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(pad) = &i.kind { Some(pad) } else { None }).collect();
-            for pin in all_pins(p) {
+            for pin in p.pins() {
                 assert!(pads.iter().any(|pad| pad.name == pin.number), "{} pin {}", p.id, pin.number);
             }
             for pad in pads.iter().filter(|pad| !pad.name.is_empty()) {
-                assert!(all_pins(p).iter().any(|pin| pin.number == pad.name), "{} pad {}", p.id, pad.name);
+                assert!(p.pins().any(|pin| pin.number == pad.name), "{} pad {}", p.id, pad.name);
             }
             let mut seen = std::collections::HashSet::new();
-            assert!(all_pins(p).iter().all(|pin| seen.insert(&pin.number)), "{} duplicate pin number", p.id);
+            assert!(p.pins().all(|pin| seen.insert(&pin.number)), "{} duplicate pin number", p.id);
             // Pads keep 0.1 mm apart.
             for (i, a) in pads.iter().enumerate() {
                 for b in pads[i + 1..].iter().filter(|b| a.name.is_empty() || a.name != b.name) {
