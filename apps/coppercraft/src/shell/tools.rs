@@ -214,7 +214,7 @@ impl Shell {
     }
 
     pub(super) fn board_index(&self) -> Option<usize> {
-        self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb && d.index < super::panels::PART_DOC).map(|d| d.index)
+        self.docs.get(self.active).filter(|d| d.kind == DocKind::Board && d.index < super::panels::PART_DOC).map(|d| d.index)
     }
 
     /// Commands the tools own. Returns false for anything else (and for a tool in the wrong editor).
@@ -245,14 +245,10 @@ impl Shell {
             "sch.place.manual_junction" if sheet => Tool::Junction,
             "sch.place.directives.no_erc" | "sch.place.directives.generic_no_erc" if sheet => Tool::NoErc,
             "sch.place.part" | "pcb.place.component" if sheet || board => {
-                let part = self.opts.last_part.clone().or_else(|| self.session.library.parts.first().map(|p| p.id.clone()));
                 self.show_panel("view.panel.components");
                 self.opts.search_focus = true;
                 (self.opts.bottom, self.opts.mirror) = (false, (false, false));
-                match part {
-                    Some(part) => Tool::PlacePart { part, rotation: 0.0 },
-                    None => return true,
-                }
+                Tool::Select
             }
             "pcb.route.interactive" | "pcb.place.interactive_routing" | "pcb.place.line" if board => Tool::Route { points: vec![], net: None, layer: 0 },
             "pcb.place.via" if board => Tool::Via,
@@ -349,7 +345,7 @@ impl Shell {
     fn tool_point(&self, raw: Point, tol: Coord) -> Point {
         match self.kind() {
             DocKind::Schematic => self.sch_point(raw),
-            DocKind::Pcb => self.board_tool_point(raw).unwrap_or_else(|| self.board_snap(raw, tol).0),
+            DocKind::Board => self.board_tool_point(raw).unwrap_or_else(|| self.board_snap(raw, tol).0),
         }
     }
 
@@ -1106,6 +1102,26 @@ fn track_under(b: &pcb::Board, q: Point, tol: Coord) -> Option<(Point, pcb::Laye
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn place_part_waits_for_an_explicit_component_choice() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        for previous in [None, Some("RES-0603".to_string())] {
+            shell.opts.last_part = previous;
+            shell.dispatch("sch.place.part");
+            assert_eq!(shell.tool, Tool::Select);
+            assert!(shell.opts.search_focus);
+            shell.pick_part("RES-0603".into());
+            assert!(matches!(&shell.tool, Tool::PlacePart { part, rotation } if part == "RES-0603" && *rotation == 0.0));
+        }
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Board).unwrap();
+        shell.dispatch("pcb.place.component");
+        assert_eq!(shell.tool, Tool::Select);
+        assert!(shell.opts.search_focus);
+        shell.pick_part("RES-0603".into());
+        assert!(matches!(shell.tool, Tool::PlacePart { .. }));
+    }
 
     #[test]
     fn power_presets_place_with_the_chosen_net_and_style() {
