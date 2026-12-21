@@ -128,7 +128,7 @@ impl Session {
         self.refresh_stamp();
     }
 
-    /// Changes on a project replacement, including a reload that reuses document and item IDs.
+    /// Changes when replacing or restoring a project snapshot that can reuse document and item IDs.
     pub fn project_generation(&self) -> u64 {
         self.project_generation
     }
@@ -292,6 +292,7 @@ impl Session {
         let (title, mut before, parts) = self.undo.pop()?;
         (before.stamp, before.templates) = (self.project.stamp.clone(), self.project.templates.clone());
         let now = (std::mem::replace(&mut self.project, before), std::mem::replace(&mut self.editing, parts));
+        self.project_generation = self.project_generation.wrapping_add(1);
         self.redo.push((title.clone(), now.0, now.1));
         self.dirty = true;
         self.edits += 1;
@@ -302,6 +303,7 @@ impl Session {
         let (title, mut after, parts) = self.redo.pop()?;
         (after.stamp, after.templates) = (self.project.stamp.clone(), self.project.templates.clone());
         let now = (std::mem::replace(&mut self.project, after), std::mem::replace(&mut self.editing, parts));
+        self.project_generation = self.project_generation.wrapping_add(1);
         self.undo.push((title.clone(), now.0, now.1));
         self.dirty = true;
         self.edits += 1;

@@ -233,6 +233,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn restoring_history_discards_stale_erc_results() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.engine("sch.sheet.add", json!({"name": "ERC target"})).unwrap();
+        for command in ["edit.undo", "edit.redo"] {
+            shell.messages.note(Sev::Error, Kind::Erc, "ERC", "Finding from the previous snapshot".into());
+            assert_eq!(shell.messages.design_len(), 1);
+            shell.engine(command, json!({})).unwrap();
+            assert_eq!(shell.messages.design_len(), 0, "{command}");
+        }
+    }
+
+    #[test]
     fn erc_without_coordinates_reopens_and_centres_its_referenced_sheet() {
         let mut s = Shell::new(&egui::Context::default(), None);
         let sheet = s.session.project.sheets.len();

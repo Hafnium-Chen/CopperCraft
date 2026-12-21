@@ -2,7 +2,7 @@
 
 use super::{P, push_sch};
 use crate::{Command, Error, params};
-use coppercraft_connect::erc_options::{ErcOptions, Level, slot};
+use coppercraft_connect::erc_options::{ErcOptions, Level, SLOTS, slot};
 use coppercraft_model::geom::{Point, distance_to_segment, ring_contains, to_mm};
 use coppercraft_model::sch::PinType;
 use coppercraft_model::{Project, param, pcb, sch};
@@ -79,10 +79,15 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
 
     // Designators: unannotated and duplicated.
     let mut seen: HashMap<(String, u32), Vec<SchRef>> = HashMap::new();
+    let mut units: BTreeMap<String, (u32, Vec<u32>, Point, SchRef)> = BTreeMap::new();
     for (si, sheet) in p.sheets.iter().enumerate() {
         for item in &sheet.items {
             let sch::Kind::Component(c) = &item.kind else { continue };
             let r = SchRef { sheet: si, id: item.id.0, pin: None };
+            if c.part_count > 1 && !c.designator.ends_with('?') {
+                let e = units.entry(c.designator.clone()).or_insert_with(|| (c.part_count, vec![], c.placement.at, r.clone()));
+                e.1.push(c.part);
+            }
             if c.designator.ends_with('?') || c.designator.is_empty() {
                 out.push(ErcViolation { kind: "unannotated", severity: "error", message: format!("{} is not numbered", if c.designator.is_empty() { "a component" } else { &c.designator }), fix: "run sch.tools.annotate {}".into(), at: Some(c.placement.at), items: vec![r] });
                 continue;
@@ -97,15 +102,10 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
     }
 
     // Units of a multi-unit part that are not on any sheet: their pins float.
-    let mut units: BTreeMap<String, (u32, Vec<u32>, Point)> = BTreeMap::new();
-    for (_, c) in p.sch_components().filter(|(_, c)| c.part_count > 1 && !c.designator.ends_with('?')) {
-        let e = units.entry(c.designator.clone()).or_insert((c.part_count, vec![], c.placement.at));
-        e.1.push(c.part);
-    }
-    for (d, (count, placed, at)) in units {
+    for (d, (count, placed, at, representative)) in units {
         let missing: Vec<String> = (1..=count).filter(|u| !placed.contains(u)).map(|u| format!("{d}{}", (b'A' + (u - 1) as u8) as char)).collect();
         if !missing.is_empty() {
-            out.push(ErcViolation { kind: "missing_unit", severity: "warning", message: format!("{} not placed (the other units of {d} are)", missing.join(", ")), fix: format!("place the unit with sch.place.part {{\"part\": ..., \"designator\": \"{d}\"}}, or ignore it if the unit is deliberately unused"), at: Some(at), items: vec![] });
+            out.push(ErcViolation { kind: "missing_unit", severity: "warning", message: format!("{} not placed (the other units of {d} are)", missing.join(", ")), fix: format!("place the unit with sch.place.part {{\"part\": ..., \"designator\": \"{d}\"}}, or ignore it if the unit is deliberately unused"), at: Some(at), items: vec![representative] });
         }
     }
 
@@ -169,17 +169,29 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
         if outputs.len() > 1 && let Some(severity) = opts.pins(PinType::Output, PinType::Output).report_code() {
             out.push(ErcViolation { kind: "output_conflict", severity, message: format!("net {}: {} outputs drive each other", net.name, outputs.len()), fix: "only one output per net: split the net or use open-collector pins".into(), at: None, items: outputs });
         }
-        let mut told: Vec<(PinType, PinType)> = vec![];
-        for (i, (ra, a)) in kinds.iter().enumerate() {
-            for (rb, b) in &kinds[i + 1..] {
-                let (x, y) = if slot(a.kind) <= slot(b.kind) { (a.kind, b.kind) } else { (b.kind, a.kind) };
-                if (x, y) == (PinType::Output, PinType::Output) || told.contains(&(x, y)) {
-                    continue;
-                }
-                let Some(severity) = opts.pins(x, y).report_code() else { continue };
-                told.push((x, y));
-                out.push(ErcViolation { kind: "pin_conflict", severity, message: format!("net {}: {:?} pin {}.{} and {:?} pin {}.{} should not share a net", net.name, a.kind, ra.designator, ra.pin, b.kind, rb.designator, rb.pin), fix: "change a pin's electrical type in the symbol if it is wrong, split the net, or set this pair to No Report with sch.erc.set_matrix".into(), at: None, items: vec![pref(&ra.designator, &ra.pin, a), pref(&rb.designator, &rb.pin, b)] });
+        // The first pin of each type covers unlike pairs. Same-type pairs need one more pin.
+        let mut representatives = [[None; 2]; SLOTS];
+        for (i, (_, pin)) in kinds.iter().enumerate() {
+            if let Some(rep) = representatives[slot(pin.kind)].iter_mut().find(|rep| rep.is_none()) {
+                *rep = Some(i);
             }
+        }
+        let mut pairs = Vec::new();
+        for (i, [first, second]) in representatives.iter().copied().enumerate() {
+            let Some(first) = first else { continue };
+            for other in second.into_iter().chain(representatives[i + 1..].iter().filter_map(|r| r[0])) {
+                pairs.push((first.min(other), first.max(other)));
+            }
+        }
+        pairs.sort_unstable();
+        for (i, j) in pairs {
+            let ((ra, a), (rb, b)) = (kinds[i], kinds[j]);
+            let (x, y) = if slot(a.kind) <= slot(b.kind) { (a.kind, b.kind) } else { (b.kind, a.kind) };
+            if (x, y) == (PinType::Output, PinType::Output) {
+                continue;
+            }
+            let Some(severity) = opts.pins(x, y).report_code() else { continue };
+            out.push(ErcViolation { kind: "pin_conflict", severity, message: format!("net {}: {:?} pin {}.{} and {:?} pin {}.{} should not share a net", net.name, a.kind, ra.designator, ra.pin, b.kind, rb.designator, rb.pin), fix: "change a pin's electrical type in the symbol if it is wrong, split the net, or set this pair to No Report with sch.erc.set_matrix".into(), at: None, items: vec![pref(&ra.designator, &ra.pin, a), pref(&rb.designator, &rb.pin, b)] });
         }
     }
     // A wire passing over a pin end it does not stop at leaves that pin unconnected (a pin joins
@@ -553,6 +565,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
 #[cfg(test)]
 mod tests {
     use crate::Session;
+    use coppercraft_model::sch::PinType;
     use serde_json::json;
 
     fn kinds(v: &serde_json::Value) -> Vec<String> {
