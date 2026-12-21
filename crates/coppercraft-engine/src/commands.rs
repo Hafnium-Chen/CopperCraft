@@ -433,10 +433,9 @@ pub(crate) fn board_mut(s: &mut Session, i: usize) -> Result<&mut pcb::Board> {
     s.project.boards.get_mut(i).ok_or_else(|| Error::Refused(format!("no board {i}")))
 }
 
-/// The point an object rotates about by default.
-fn anchor(s: &Session, sel: Sel) -> Option<Point> {
-    match sel {
-        Sel::Sheet { sheet, id } => s.project.sheets.get(sheet)?.items.iter().find(|i| i.id == Id(id)).map(|i| match &i.kind {
+/// The point a schematic item rotates about, and its Location in Properties.
+pub fn sch_anchor(i: &sch::Item) -> Point {
+    match &i.kind {
             sch::Kind::Component(c) => c.placement.at,
             sch::Kind::Wire { points } | sch::Kind::Bus { points } => points[0],
             sch::Kind::NetLabel(l) => l.at,
@@ -453,7 +452,13 @@ fn anchor(s: &Session, sel: Sel) -> Option<Point> {
             sch::Kind::ParameterSet(p) => p.at,
             sch::Kind::CompileMask { a, .. } => *a,
             sch::Kind::Blanket(b) => b.points.first().copied().unwrap_or_default(),
-        }),
+    }
+}
+
+/// The point an object rotates about by default.
+fn anchor(s: &Session, sel: Sel) -> Option<Point> {
+    match sel {
+        Sel::Sheet { sheet, id } => s.project.sheets.get(sheet)?.items.iter().find(|i| i.id == Id(id)).map(sch_anchor),
         Sel::Board { board, id } => {
             let b = s.project.boards.get(board)?;
             b.components.iter().find(|c| c.id == Id(id)).map(|c| c.placement.at).or_else(|| b.items.iter().find(|i| i.id == Id(id)).map(|i| match &i.kind {
@@ -472,7 +477,7 @@ fn anchor(s: &Session, sel: Sel) -> Option<Point> {
 }
 
 /// Apply a point map (and a rotation for angled objects) to one object.
-fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, turn: f64) -> Result<()> {
+pub(crate) fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, turn: f64) -> Result<()> {
     let spin = |a: &mut f64| *a = (*a + turn).rem_euclid(360.0);
     match sel {
         Sel::Sheet { sheet, id } => {

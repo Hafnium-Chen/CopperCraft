@@ -11,6 +11,7 @@ mod library;
 pub(super) use library::PartDrag;
 mod objects;
 mod params;
+mod schprops;
 mod partedit;
 pub(super) use partedit::{PART_DOC, PeTool};
 mod project;

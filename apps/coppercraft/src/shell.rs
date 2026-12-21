@@ -201,8 +201,6 @@ pub struct Shell {
     drag_view: Option<(coppercraft_model::geom::Point, coppercraft_model::Project)>,
     /// The active board, ready to draw; rebuilt when the design or the view filters change.
     board_cache: view::BoardCache,
-    /// Designator and Value being edited in Properties, for one selected part.
-    prop_buf: Option<((usize, u64), String, String)>,
     /// The last board the ratsnest was worked out for, and its connections.
     rats: Option<(pcb::Board, Vec<coppercraft_drc::Rat>)>,
     /// Violation markers from the last Design Rule Check, by board.
@@ -290,7 +288,6 @@ impl Shell {
             drag: None,
             drag_view: None,
             board_cache: view::BoardCache::default(),
-            prop_buf: None,
             rats: None,
             drc: None,
             pn: Default::default(),

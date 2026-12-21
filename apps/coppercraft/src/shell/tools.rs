@@ -892,64 +892,27 @@ impl Shell {
             self.board_properties(ui, board, id);
             return;
         }
-        if let [Sel::Sheet { sheet, id }] = self.session.selection.as_slice() {
-            let (sheet, id) = (*sheet, *id);
-            let text = self.session.project.sheets.get(sheet).and_then(|s| s.items.iter().find(|i| i.id.0 == id)).and_then(|i| match &i.kind {
-                sch::Kind::NetLabel(l) => Some(("Net Label", l.font.clone())),
-                sch::Kind::Text(t) => Some(("Text", t.font.clone())),
-                sch::Kind::TextFrame(f) => Some(("Text Frame", f.font.clone())),
-                _ => None,
-            });
-            if let Some((kind, font)) = text {
-                ui.strong(kind);
-                if let Some(f) = super::font_pick::picker_as(ui, "sch_text_font", &font, "Default", "The schematic's own font on screen, stroke letters in PDF") {
-                    // `font` first: it resets bold and italic, which then follow.
-                    for (name, value) in super::font_pick::params(&f, "") {
-                        self.engine("sch.set_property", json!({"sheet": sheet, "id": id, "name": name, "value": value}));
-                    }
-                }
-                return;
-            }
-        }
-        let one = match self.session.selection.as_slice() {
-            [Sel::Sheet { sheet, id }] => self.session.project.sheets.get(*sheet).and_then(|s| s.items.iter().find(|i| i.id.0 == *id)).and_then(|i| match &i.kind {
-                sch::Kind::Component(c) => Some((*sheet, *id, c.designator.clone(), coppercraft_model::param(&c.params, "Value").unwrap_or_default().to_string())),
-                _ => None,
-            }),
-            [] => {
+        let sel = self.session.selection.clone();
+        let sheet = match sel.first() {
+            None => {
                 ui.weak("Nothing selected");
                 return;
             }
-            many => {
-                ui.weak(format!("{} selected", many.len()));
+            Some(Sel::Sheet { sheet, .. }) => *sheet,
+            Some(_) => {
+                ui.weak(format!("{} selected", sel.len()));
                 return;
             }
         };
-        let Some((sheet, id, designator, value)) = one else {
-            ui.weak("1 selected");
+        let ids: Vec<u64> = sel.iter().filter_map(|s| match s {
+            Sel::Sheet { sheet: n, id } if *n == sheet => Some(*id),
+            _ => None,
+        }).collect();
+        if ids.len() != sel.len() {
+            ui.weak(format!("{} selected", sel.len()));
             return;
-        };
-        let key = (sheet, id);
-        if self.prop_buf.as_ref().is_none_or(|b| b.0 != key) {
-            self.prop_buf = Some((key, designator.clone(), value.clone()));
         }
-        let mut commit = vec![];
-        ui.strong("Component");
-        let buf = self.prop_buf.as_mut().unwrap();
-        egui::Grid::new("comp_props").num_columns(2).show(ui, |ui| {
-            for (name, edit, now) in [("Designator", &mut buf.1, &designator), ("Value", &mut buf.2, &value)] {
-                ui.label(name);
-                let r = ui.text_edit_singleline(edit);
-                if r.lost_focus() && edit != now {
-                    commit.push((name, edit.clone()));
-                }
-                ui.end_row();
-            }
-        });
-        for (name, v) in commit {
-            self.engine("sch.set_param", json!({"sheet": sheet, "id": id, "name": name, "value": v}));
-        }
-        self.pn_sch_params(ui, sheet, id);
+        self.pn_sch_props(ui, sheet, &ids);
     }
 
     /// Properties of one board object: the net (editable for tracks, vias and free pads) and its

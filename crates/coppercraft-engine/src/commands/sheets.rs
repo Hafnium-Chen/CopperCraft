@@ -471,7 +471,7 @@ fn val<T: serde::de::DeserializeOwned>(name: &str, v: &Value) -> Result<T> {
     serde_json::from_value(v.clone()).map_err(|e| Error::Refused(format!("`{name}`: {e}")))
 }
 
-cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, font, bold, italic. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, font, bold, italic. Text frame: text, size, border, fill, note, author, font, bold, italic. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, or any parameter name (Value, MPN, Manufacturer...). Several items at once: `ids` instead of `id`; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
+cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, font, bold, italic. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, font, bold, italic. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
     example: json!({"sheet": 0, "id": 12, "name": "text", "value": "SDA"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -490,11 +490,19 @@ cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property 
         }
         // `font` goes first: it resets bold and italic, which may follow.
         props.sort_by_key(|(n, _)| !n.eq_ignore_ascii_case("font"));
-        let sheet = sheet_mut(s, a.sheet)?;
         for id in &ids {
-            let item = sheet.items.iter_mut().find(|i| i.id == Id(*id)).ok_or_else(|| Error::Refused(format!("no item {id}")))?;
             for (name, value) in &props {
-                set_one(item, name, value)?;
+                let item = sheet_mut(s, a.sheet)?.items.iter_mut().find(|i| i.id == Id(*id)).ok_or_else(|| Error::Refused(format!("no item {id}")))?;
+                // `x` and `y` move any item so its Location (the point it turns about) lands there.
+                let axis = name.to_ascii_lowercase();
+                if axis == "x" || axis == "y" {
+                    let to = val::<Len>(&axis, value)?.0;
+                    let now = super::sch_anchor(item);
+                    let d = if axis == "x" { pt(to - now.x, 0) } else { pt(0, to - now.y) };
+                    super::transform(s, crate::Sel::Sheet { sheet: a.sheet, id: *id }, &|p| p + d, 0.0)?;
+                } else {
+                    set_one(item, name, value)?;
+                }
             }
         }
         Ok(json!({"items": ids.len()}))
@@ -567,8 +575,9 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 "size" => t.size = val::<Len>("size", val_)?.0,
                 "angle" => t.angle = val("angle", val_)?,
                 "at" => t.at = at_of(val_)?,
+                "justify" | "justification" => t.justify = val("justify", val_)?,
                 k if set_font(&mut t.font, k, val_)? => {}
-                _ => return Err(unknown("text", "text, size, angle, at, font, bold, italic")),
+                _ => return Err(unknown("text", "text, size, angle, at, justify, font, bold, italic")),
             },
             sch::Kind::Junction { at } | sch::Kind::NoErc { at } => match key.as_str() {
                 "at" => *at = at_of(val_)?,
@@ -580,6 +589,9 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                     other => other.to_string(),
                 };
                 match key.as_str() {
+                    "at" => c.placement.at = at_of(val_)?,
+                    "angle" | "rotation" => c.placement.rotation = val::<f64>("rotation", val_)?.rem_euclid(360.0),
+                    "mirror" | "mirrored" => c.placement.mirror = val("mirror", val_)?,
                     "designator" => c.designator = text,
                     "description" => c.description = text,
                     "footprint" => {
@@ -772,6 +784,14 @@ mod tests {
         assert!(e.contains("size"), "{e}");
         assert_eq!(s.undo.len(), undo + 1);
         assert!(s.run("sch.set_property", json!({"sheet": 0, "name": "text", "value": "x"})).unwrap_err().to_string().contains("ids"));
+        // Location: x and y move any item, keeping the other coordinate.
+        s.run("sch.set_property", json!({"sheet": 0, "ids": [text, label], "name": "x", "value": "500mil"})).unwrap();
+        let at = |s: &Session, id: u64| crate::commands::sch_anchor(s.project.sheets[0].items.iter().find(|i| i.id.0 == id).unwrap());
+        assert_eq!((at(&s, text).x, at(&s, label).x), (coppercraft_model::geom::mil(500.0), coppercraft_model::geom::mil(500.0)));
+        assert_eq!(at(&s, label).y, coppercraft_model::geom::mil(1200.0));
+        s.run("sch.set_property", json!({"sheet": 0, "id": r1, "props": {"rotation": 450, "mirror": true, "y": "300mil"}})).unwrap();
+        let sch::Kind::Component(c) = &s.project.sheets[0].items.iter().find(|i| i.id.0 == r1).unwrap().kind else { panic!() };
+        assert_eq!((c.placement.rotation, c.placement.mirror, c.placement.at.y), (90.0, true, coppercraft_model::geom::mil(300.0)));
         s.run("sch.place.directives.parameter_set", json!({"sheet": 0, "at": [0, 0], "params": {"ClassName": "Power"}})).unwrap();
         // The new bus placements exist and a sheet entry can be added to a symbol.
         s.run("sch.place.bus", json!({"sheet": 0, "points": [[0, 0], ["100mil", 0]]})).unwrap();
