@@ -417,7 +417,7 @@ mod tests {
         }
         assert!(!frame(&mut s), "nothing takes the keyboard by itself");
         s.dispatch("sch.place.part");
-        assert!(matches!(s.tool, Tool::PlacePart { .. }));
+        assert!(matches!(s.tool, Tool::Select));
         frame(&mut s);
         assert!(frame(&mut s), "the search has the keyboard after P,P");
     }

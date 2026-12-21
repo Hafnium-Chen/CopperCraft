@@ -214,7 +214,7 @@ impl Shell {
     }
 
     pub(super) fn board_index(&self) -> Option<usize> {
-        self.docs.get(self.active).filter(|d| d.kind == DocKind::Board && d.index < super::panels::PART_DOC).map(|d| d.index)
+        self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb && d.index < super::panels::PART_DOC).map(|d| d.index)
     }
 
     /// Commands the tools own. Returns false for anything else (and for a tool in the wrong editor).
@@ -345,7 +345,7 @@ impl Shell {
     fn tool_point(&self, raw: Point, tol: Coord) -> Point {
         match self.kind() {
             DocKind::Schematic => self.sch_point(raw),
-            DocKind::Board => self.board_tool_point(raw).unwrap_or_else(|| self.board_snap(raw, tol).0),
+            DocKind::Pcb => self.board_tool_point(raw).unwrap_or_else(|| self.board_snap(raw, tol).0),
         }
     }
 
@@ -1115,7 +1115,7 @@ mod tests {
             shell.pick_part("RES-0603".into());
             assert!(matches!(&shell.tool, Tool::PlacePart { part, rotation } if part == "RES-0603" && *rotation == 0.0));
         }
-        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Board).unwrap();
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
         shell.dispatch("pcb.place.component");
         assert_eq!(shell.tool, Tool::Select);
         assert!(shell.opts.search_focus);
