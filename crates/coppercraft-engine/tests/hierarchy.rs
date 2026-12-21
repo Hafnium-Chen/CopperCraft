@@ -61,6 +61,32 @@ fn synchronize_adds_missing_entries_and_ports() {
 }
 
 #[test]
+fn synchronize_updates_every_symbol_for_a_shared_child_in_one_run() {
+    let mut s = Session::default();
+    for name in ["Main", "Child"] {
+        s.run("sch.sheet.add", json!({"name": name})).unwrap();
+    }
+    let ids: Vec<_> = [("1000mil", "CLK", "input"), ("4000mil", "READY", "output")].into_iter().map(|(x, name, io)| {
+        s.run("sch.place.sheet_symbol", json!({
+            "sheet": 0, "at": [x, "3000mil"], "child_sheet": "Child",
+            "entries": [{"name": name, "offset": "200mil", "io": io}],
+        })).unwrap()["id"].clone()
+    }).collect();
+
+    let command = "sch.design.synchronize_sheet_entries_and_ports";
+    let result = s.run(command, json!({})).unwrap();
+    assert_eq!(result["ports_added"].as_array().unwrap().len(), 2, "{result}");
+    assert_eq!(result["entries_added"], json!([
+        {"sheet": 0, "id": ids[0], "name": "READY"},
+        {"sheet": 0, "id": ids[1], "name": "CLK"},
+    ]));
+    let report = s.run(command, json!({"report_only": true})).unwrap();
+    assert_eq!(report["unmatched"], json!([]), "{report}");
+    let repeat = s.run(command, json!({})).unwrap();
+    assert_eq!(repeat, json!({"ports_added": [], "entries_added": [], "unmatched": []}));
+}
+
+#[test]
 fn break_wire_cuts_a_net_in_two() {
     let mut s = Session::default();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();

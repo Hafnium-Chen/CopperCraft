@@ -278,6 +278,29 @@ cmd!(SCH_SYNC_ENTRIES, "sch.design.synchronize_sheet_entries_and_ports", "Synchr
             return Err(Error::Refused(format!("no sheet symbol {} (give `sheet` and the symbol's `id`)", a.id.unwrap_or(0))));
         }
         let (mut entries_added, mut ports_added) = (vec![], vec![]);
+        // Fill child sheets first so every symbol sees the same ports, even if another
+        // symbol for that child contributes a missing port later in the list.
+        if want_ports && !a.report_only {
+            for &(si, id, ci) in &symbols {
+                let Some(sch::Kind::SheetSymbol(ss)) = s.project.sheets[si].items.iter().find(|i| i.id == id).map(|i| &i.kind) else { continue };
+                let mut names = std::collections::BTreeSet::new();
+                let mut low = None;
+                for item in &s.project.sheets[ci].items {
+                    if let sch::Kind::Port(p) = &item.kind {
+                        names.insert(p.name.as_str());
+                        low = Some(low.map_or(p.at.y, |y: i64| y.min(p.at.y)));
+                    }
+                }
+                let missing: Vec<_> = ss.entries.iter().filter(|e| names.insert(e.name.as_str())).cloned().collect();
+                let low = low.unwrap_or(mil(4200.0));
+                // New ports go in a column at the left, below the ports already there.
+                for (k, e) in missing.into_iter().enumerate() {
+                    let at = pt(mil(1000.0), (low - mil(200.0) * (k as i64 + 1)).max(mil(200.0)));
+                    let r = push_sch(s, ci, sch::Kind::Port(sch::Port { at, name: e.name.clone(), io: e.io, width: mil(600.0), height: mil(100.0), vertical: false }))?;
+                    ports_added.push(json!({"sheet": ci, "id": r["id"], "name": e.name}));
+                }
+            }
+        }
         for (si, id, ci) in symbols {
             let ports: Vec<(String, sch::PortIo)> = {
                 let mut seen: Vec<(String, sch::PortIo)> = vec![];
@@ -292,12 +315,13 @@ cmd!(SCH_SYNC_ENTRIES, "sch.design.synchronize_sheet_entries_and_ports", "Synchr
             };
             let Some(sch::Kind::SheetSymbol(ss)) = s.project.sheets[si].items.iter().find(|i| i.id == id).map(|i| i.kind.clone()) else { continue };
             let missing_entries: Vec<_> = ports.iter().filter(|(n, _)| !ss.entries.iter().any(|e| e.name == *n)).cloned().collect();
-            let missing_ports: Vec<_> = ss.entries.iter().filter(|e| !ports.iter().any(|(n, _)| *n == e.name)).cloned().collect();
             for (n, _) in missing_entries.iter().filter(|_| a.report_only || !want_entries) {
                 unmatched.push(json!({"sheet": si, "id": id.0, "symbol": ss.name, "name": n, "problem": "port with no sheet entry"}));
             }
-            for e in missing_ports.iter().filter(|_| a.report_only || !want_ports) {
-                unmatched.push(json!({"sheet": si, "id": id.0, "symbol": ss.name, "name": e.name, "problem": "sheet entry with no port"}));
+            if a.report_only || !want_ports {
+                for e in ss.entries.iter().filter(|e| !ports.iter().any(|(n, _)| *n == e.name)) {
+                    unmatched.push(json!({"sheet": si, "id": id.0, "symbol": ss.name, "name": e.name, "problem": "sheet entry with no port"}));
+                }
             }
             if a.report_only {
                 continue;
@@ -312,15 +336,6 @@ cmd!(SCH_SYNC_ENTRIES, "sch.design.synchronize_sheet_entries_and_ports", "Synchr
                     ss.size.y = ss.size.y.max(offset + mil(200.0));
                     ss.entries.push(sch::SheetEntry { name: n.clone(), side, offset, io });
                     entries_added.push(json!({"sheet": si, "id": id.0, "name": n}));
-                }
-            }
-            if want_ports && !missing_ports.is_empty() {
-                // New ports go in a column at the left, below the ports already there.
-                let low = s.project.sheets[ci].items.iter().filter_map(|i| if let sch::Kind::Port(p) = &i.kind { Some(p.at.y) } else { None }).min().unwrap_or(mil(4200.0));
-                for (k, e) in missing_ports.iter().enumerate() {
-                    let at = pt(mil(1000.0), (low - mil(200.0) * (k as i64 + 1)).max(mil(200.0)));
-                    let r = push_sch(s, ci, sch::Kind::Port(sch::Port { at, name: e.name.clone(), io: e.io, width: mil(600.0), height: mil(100.0), vertical: false }))?;
-                    ports_added.push(json!({"sheet": ci, "id": r["id"], "name": e.name}));
                 }
             }
         }
