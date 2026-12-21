@@ -57,8 +57,8 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             units_mm: true,
-            sheet_grid: super::tools::SHEET_GRID,
-            board_grid: super::tools::BOARD_GRID,
+            sheet_grid: 635_000,
+            board_grid: 100_000,
             sheet_grid_visible: false,
             elec_grid: true,
             elec_range: 40 * 25_400,
@@ -924,7 +924,7 @@ mod tests {
     #[test]
     fn defaults_match_the_editor_grids() {
         let d = Prefs::default();
-        assert_eq!((grid_label(d.sheet_grid), grid_label(d.board_grid)), ("100mil".to_string(), "0.25mm".to_string()));
+        assert_eq!((grid_label(d.sheet_grid), grid_label(d.board_grid)), ("25mil".to_string(), "0.1mm".to_string()));
         assert!(SHEET_GRIDS.iter().any(|g| g.0 == d.sheet_grid) && BOARD_GRIDS.iter().any(|g| g.0 == d.board_grid) && AUTOSAVE.iter().any(|a| a.0 == d.autosave_secs));
     }
 

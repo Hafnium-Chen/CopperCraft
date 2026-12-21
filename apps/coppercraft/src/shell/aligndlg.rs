@@ -55,7 +55,7 @@ impl Shell {
         match command {
             "edit.align.align_to_grid" => {
                 // Board: the snap grid; schematic: the 100 mil connection grid.
-                let grid = if board.is_some() { super::prefs::board_grid() } else { 2_540_000 };
+                let grid = if board.is_some() { super::prefs::board_grid() } else { super::prefs::sheet_grid() };
                 self.engine("edit.align.align_to_grid", json!({"grid": grid}));
             }
             "edit.align.move_all_components_origin_to_grid" => {

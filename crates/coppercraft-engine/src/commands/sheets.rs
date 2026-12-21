@@ -123,13 +123,19 @@ fn find_sheet(s: &Session, v: &Value) -> Result<usize> {
     }
 }
 
-cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet symbol for `child_sheet` (index or name) with its top left corner at `at`. A sheet entry is made for each port on the child sheet (inputs and bidirectional ports on the left, outputs on the right); `size` defaults to fit them. Without `child_sheet`, give `name`, `file` and `entries` yourself.", edits: true,
+cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet symbol for `child_sheet` (index or name) with its top left corner at `at`. A sheet entry is made for each port on the child sheet (inputs and bidirectional ports on the left, outputs on the right); `size` defaults to fit them. Without `child_sheet`, give `name`, `file` and `entries` yourself. Set `create_child` to also create the named sheet in the same undo step.", edits: true,
     example: json!({"sheet": 0, "at": ["1600mil", "1400mil"], "child_sheet": "Power"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, at: P, size: Option<P>, name: Option<String>, file: Option<String>, child_sheet: Option<Value>, #[serde(default)] entries: Vec<EntryArgs> }
+        struct A { sheet: usize, at: P, size: Option<P>, name: Option<String>, file: Option<String>, child_sheet: Option<Value>, #[serde(default)] create_child: bool, #[serde(default)] entries: Vec<EntryArgs> }
         let a: A = params("sch.place.sheet_symbol", v)?;
+        if a.create_child && a.child_sheet.is_some() {
+            return Err(Error::Refused("choose either an existing child sheet or create a new one".into()));
+        }
         let (mut name, mut file) = (a.name.unwrap_or_default(), a.file.unwrap_or_default());
+        if a.create_child && file.is_empty() {
+            file = format!("{name}.SchDoc");
+        }
         let mut entries: Vec<sch::SheetEntry> = a.entries.into_iter().map(EntryArgs::entry).collect();
         if let Some(c) = &a.child_sheet {
             let ci = find_sheet(s, c)?;
@@ -167,6 +173,10 @@ cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet 
         let size = a.size.map(P::pt).unwrap_or_else(|| pt(mil(2000.0), mil((200.0 * (rows as f64 + 1.0)).max(800.0))));
         let n = entries.len();
         let r = push_sch(s, a.sheet, sch::Kind::SheetSymbol(sch::SheetSymbol { at: a.at.pt(), size, name, file, entries, ..Default::default() }))?;
+        if a.create_child {
+            let child = (SCH_SHEET_FROM_SYMBOL.run)(s, json!({"sheet": a.sheet, "id": r["id"]}))?;
+            return Ok(json!({"id": r["id"], "entries": n, "child_sheet": child["sheet"]}));
+        }
         Ok(json!({"id": r["id"], "entries": n}))
     });
 

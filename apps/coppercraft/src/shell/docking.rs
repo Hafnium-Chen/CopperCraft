@@ -504,7 +504,7 @@ impl Shell {
 
     /// Draw the documents over the whole window (`documents`), then the panel cards over them.
     /// [`uncovered`] then gives the part of the documents no panel covers.
-    pub(super) fn docks(&mut self, ui: &mut egui::Ui, documents: impl FnOnce(&mut Shell, &mut egui::Ui, egui::Rect)) {
+    pub(super) fn docks(&mut self, ui: &mut egui::Ui, documents: impl FnOnce(&mut Shell, &mut egui::Ui, egui::Rect, bool)) {
         let capacity = ui.available_rect_before_wrap();
         let mut d = match self.docking.take() {
             Some(d) => d,
@@ -517,7 +517,7 @@ impl Shell {
                 Err(e) => {
                     self.messages.push(format!("panels: {e}"));
                     FREE.set(Some(capacity));
-                    return documents(self, ui, capacity);
+                    return documents(self, ui, capacity, false);
                 }
             },
         };
@@ -573,8 +573,12 @@ impl Shell {
             // Until the open panels have been laid out there is nothing to fit around yet.
             let laid_out = d.host.frame().filter(|f| !f.layout.sections.is_empty() || d.open().is_empty());
             FREE.set(laid_out.map(|f| free_area(capacity, f.layout.sections.iter().map(|s| egui_rect(s.outer)))));
+            let pointer = ui.input(|input| input.pointer.hover_pos());
+            let over_panel = laid_out.is_some_and(|f| {
+                pointer.is_some_and(|p| f.layout.sections.iter().any(|section| egui_rect(section.outer).contains(p)))
+            });
             if let Some(f) = documents.take() {
-                f(self, ui, viewport);
+                f(self, ui, viewport, over_panel);
             }
             let Docking { runtime, host, native, store, .. } = &mut *d;
             let mut content = Bodies(self);
@@ -582,7 +586,7 @@ impl Shell {
             host.finish(ui, runtime, native, &mut services, store)
         })();
         if let Some(f) = documents.take() {
-            f(self, ui, viewport);
+            f(self, ui, viewport, false);
         }
         if let Err(e) = result {
             log_once(&mut self.messages, format!("panels: {e}"));

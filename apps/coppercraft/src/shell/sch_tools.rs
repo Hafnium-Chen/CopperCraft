@@ -270,6 +270,16 @@ impl Shell {
         true
     }
 
+    fn next_child_sheet_name(&self) -> String {
+        (1..).map(|index| format!("Sheet{index}")).find(|name| {
+            self.session.project.sheets.iter().all(|sheet| {
+                !sheet.name.eq_ignore_ascii_case(name)
+                    && !std::path::Path::new(&sheet.file).file_stem().and_then(|stem| stem.to_str())
+                        .is_some_and(|stem| stem.eq_ignore_ascii_case(name))
+            })
+        }).expect("finite sheet list")
+    }
+
     fn sch_finish_bus(&mut self) {
         if let Some(Tool::Bus { points }) = self.st.tool.replace(Tool::Bus { points: vec![] }) {
             let points = tidy(&points);
@@ -396,7 +406,10 @@ impl Shell {
                 Some(child) => {
                     self.engine("sch.place.sheet_symbol", json!({"sheet": sheet, "at": [at.x, at.y], "child_sheet": child}));
                 }
-                None => self.messages.push("a sheet symbol stands for another sheet: add one first (Projects, right click the project, Add New to Project > Schematic)".into()),
+                None => {
+                    let name = self.next_child_sheet_name();
+                    self.engine("sch.place.sheet_symbol", json!({"sheet": sheet, "at": [at.x, at.y], "name": name, "create_child": true}));
+                }
             },
             Tool::SheetEntry => match self.sch_symbol_at(sheet, raw) {
                 Some((id, side, offset)) => {
@@ -585,7 +598,8 @@ impl Shell {
             Tool::SheetSymbol => {
                 let r = egui::Rect::from_min_size(c, vec2(xf.len(1500 * MIL), xf.len(1000 * MIL)));
                 p.rect(r, 0.0, Color32::from_rgba_unmultiplied(0x80, 0xC0, 0x80, 0x50), Stroke::new(1.5, navy), StrokeKind::Inside);
-                let child = self.st.child.and_then(|i| self.session.project.sheets.get(i)).map_or("(no other sheet)", |s| s.name.as_str());
+                let child = self.st.child.and_then(|i| self.session.project.sheets.get(i))
+                    .map_or_else(|| format!("Create {}", self.next_child_sheet_name()), |s| s.name.clone());
                 p.text(r.min - vec2(0.0, 2.0), Align2::LEFT_BOTTOM, child, font, navy);
             }
             Tool::SheetEntry => {
@@ -764,8 +778,9 @@ impl Shell {
                 }
                 Tool::SheetSymbol => {
                     ui.label("Sheet");
-                    let now = st.child.and_then(|c| sheets.iter().find(|s| s.0 == c)).map_or("(none)", |s| s.1.as_str());
+                    let now = st.child.and_then(|c| sheets.iter().find(|s| s.0 == c)).map_or("Create child sheet", |s| s.1.as_str());
                     egui::ComboBox::from_id_salt("sch_child").selected_text(now).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut st.child, None, "Create child sheet");
                         for (i, name) in sheets.iter().filter(|s| Some(s.0) != me) {
                             ui.selectable_value(&mut st.child, Some(*i), name);
                         }
@@ -1014,6 +1029,24 @@ mod tests {
             shell.dispatch(command);
             assert_eq!(shell.sch_tool_name(), Some(name));
         }
+    }
+
+    #[test]
+    fn sheet_symbol_places_and_links_a_new_child_in_one_edit() {
+        use super::*;
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.dispatch("sch.place.sheet_symbol");
+        assert_eq!(shell.sch_tool_name(), Some("Sheet Symbol"));
+        assert!(shell.sch_tool_click(coppercraft_model::geom::pt(1000 * MIL, 2000 * MIL), Click::Left));
+        assert_eq!(shell.session.project.sheets.len(), 2);
+        let sch::Kind::SheetSymbol(symbol) = &shell.session.project.sheets[0].items[0].kind else {
+            panic!("no sheet symbol was placed")
+        };
+        assert_eq!(coppercraft_connect::child_sheet(&shell.session.project, symbol), Some(1));
+        shell.session.undo();
+        assert_eq!(shell.session.project.sheets.len(), 1);
+        assert!(shell.session.project.sheets[0].items.is_empty());
     }
 
     #[test]

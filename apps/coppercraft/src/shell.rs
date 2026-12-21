@@ -3,6 +3,7 @@
 //! document, the layer tabs along the bottom. Drawn with our own glyphs, not Altium's artwork.
 
 mod accel;
+mod annotation;
 mod autopanel;
 mod dev;
 mod doc_tabs;
@@ -252,6 +253,8 @@ pub struct Shell {
     /// The Home page tab (shell/home.rs) and File > New > Project (shell/new_project.rs).
     home: home::State,
     np: new_project::Dialog,
+    /// Schematic annotation preview.
+    annotation: Option<annotation::Annotation>,
     /// Tools > Preferences (shell/prefs.rs).
     prefs_ui: prefs::Dialog,
     /// Board editing tools and dialogs (shell/board_edit.rs).
@@ -319,6 +322,7 @@ impl Shell {
             fm: Default::default(),
             home: home::State::new(home::at_start(open.is_some())),
             np: Default::default(),
+            annotation: None,
             prefs_ui: Default::default(),
             be: Default::default(),
             rep: Default::default(),
@@ -358,6 +362,7 @@ impl Shell {
 
     fn replace_project_session(&mut self, session: Session) {
         self.session = session;
+        self.annotation = None;
         self.pn.fpm = None;
         self.session.follow_pours = true;
         self.reset_project_references();
@@ -506,9 +511,14 @@ impl Shell {
         match command {
             // An Output Job tab undoes its own file's changes, not the design's.
             "edit.undo" | "edit.redo" if self.oj_is(self.active) => return self.oj_undo(command == "edit.redo"),
-            "edit.undo" | "edit.redo" | "sch.tools.annotate" | "sch.tools.annotate_schematic_quietly" => {
-                let id = if command.starts_with("sch.tools.annotate") { "sch.tools.annotate" } else { command };
-                self.engine(id, json!({}));
+            "edit.undo" | "edit.redo" => {
+                self.engine(command, json!({}));
+                return;
+            }
+            "sch.tools.annotate" => return self.show_annotation(annotation::Scope::Unnumbered),
+            "sch.tools.annotation.force_annotate_all_schematics" => return self.show_annotation(annotation::Scope::All),
+            "sch.tools.annotate_schematic_quietly" => {
+                self.engine("sch.tools.annotate", json!({}));
                 return;
             }
             "sch.design.update_pcb" | "pcb.design.import_changes" => {
@@ -767,7 +777,7 @@ impl Shell {
         });
     }
 
-    fn canvas(&mut self, ui: &mut egui::Ui) {
+    fn canvas(&mut self, ui: &mut egui::Ui, over_panel: bool) {
         if self.dr_canvas(ui) || self.gv_canvas(ui) || self.pe_canvas(ui) || self.oj_canvas(ui) || self.v3_canvas(ui) {
             return;
         }
@@ -825,10 +835,10 @@ impl Shell {
         let to_screen = |doc: &Doc, w: Pos2| rect.center() + vec2(w.x - doc.centre.x, doc.centre.y - w.y) * doc.zoom;
         let to_world = |doc: &Doc, s: Pos2| doc.centre + vec2(s.x - rect.center().x, rect.center().y - s.y) / doc.zoom;
         // Ctrl+Shift+wheel while routing changes layer (and drops a via) instead of zooming.
-        let layer_wheel = matches!(self.tool, tools::Tool::Route { .. })
+        let layer_wheel = !over_panel && resp.hovered() && matches!(self.tool, tools::Tool::Route { .. })
             && ui.input(|i| i.modifiers.shift && (i.modifiers.ctrl || i.modifiers.command) && i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. })));
         if let Some(hover) = resp.hover_pos() {
-            let scroll = if layer_wheel { 0.0 } else { ui.input(|i| i.smooth_scroll_delta.y) };
+            let scroll = if over_panel || layer_wheel { 0.0 } else { ui.input(|i| i.smooth_scroll_delta.y) };
             if scroll != 0.0 {
                 let before = to_world(doc, hover);
                 doc.zoom = (doc.zoom * (1.0 + scroll * 0.002)).clamp(0.005, 50.0);
@@ -849,7 +859,8 @@ impl Shell {
                 let sheet = Rect::from_two_pos(to_screen(doc, pos2(0.0, 0.0)), to_screen(doc, pos2(size.x as f32 / view::NM_PER_MIL, size.y as f32 / view::NM_PER_MIL)));
                 p.rect_filled(sheet, 0.0, Color32::from_rgb(0xFF, 0xFC, 0xF8));
                 if prefs::sheet_grid_visible() {
-                    grid(&p, rect, doc, 100.0, Color32::from_gray(0xE4), &to_screen);
+                    let step = prefs::sheet_grid() as f32 / view::NM_PER_MIL;
+                    grid(&p, rect, doc, step, Color32::from_gray(0xE4), &to_screen);
                 }
                 // The border and title block from the sheet's template, as the PDF draws them.
                 sheet_frame::paint(&p, &xf, project, doc.index);
@@ -1063,6 +1074,7 @@ impl eframe::App for Shell {
         }
         self.new_project_dialog(&ctx);
         self.prefs_dialog(&ctx);
+        self.annotation_dialog(&ctx);
         if self.home_page(ui) {
             self.finish_key_save(&ctx);
             return;
@@ -1074,14 +1086,14 @@ impl eframe::App for Shell {
         if self.kind() == DocKind::Pcb && !none && !self.dr_is(self.active) {
             egui::Panel::bottom("layer_tabs").show(ui, |ui| self.layer_tabs(ui));
         }
-        self.docks(ui, |this, ui, documents| {
+        self.docks(ui, |this, ui, documents, over_panel| {
             ui.scope_builder(egui::UiBuilder::new().max_rect(documents), |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
                     if none {
                         return this.dt_empty(ui);
                     }
                     let t = std::time::Instant::now();
-                    this.canvas(ui);
+                    this.canvas(ui, over_panel);
                     if let Some(f) = this.dev.fps.as_mut().filter(|_| this.dev.frame > 5) {
                         f.canvas.push(t.elapsed().as_secs_f32() * 1000.0);
                     }

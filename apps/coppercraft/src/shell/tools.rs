@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 /// 100 mil, the schematic snap grid.
 pub const SHEET_GRID: Coord = 2_540_000;
 /// 0.25 mm, the board snap grid.
-pub const BOARD_GRID: Coord = 250_000;
+#[cfg(test)]
+const BOARD_GRID: Coord = 250_000;
 /// How near (in screen pixels) the cursor must be to pick an object or snap to a pad.
 const PICK_PX: f32 = 8.0;
 
