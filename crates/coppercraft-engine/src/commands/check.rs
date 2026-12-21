@@ -565,7 +565,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
 #[cfg(test)]
 mod tests {
     use crate::Session;
-    use coppercraft_model::sch::PinType;
+    use coppercraft_model::sch::{self, PinType};
     use serde_json::json;
 
     fn kinds(v: &serde_json::Value) -> Vec<String> {
