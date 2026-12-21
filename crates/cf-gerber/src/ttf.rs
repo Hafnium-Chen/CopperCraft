@@ -185,6 +185,15 @@ pub fn advance(text: &str, family: &str, bold: bool, height: Coord) -> Coord {
     (text.chars().filter(|c| *c != '\n' && *c != '\r').map(|c| glyph(family, bold, c).advance).sum::<f64>() * s).round() as Coord
 }
 
+/// The lines schematic text frame `f` shows in `width`: wrapped by the widths of its TrueType
+/// font, or by an average letter for the schematic default.
+pub fn frame_lines(f: &cf_model::sch::TextFrame, width: Coord) -> Vec<String> {
+    match &f.font {
+        cf_model::pcb::TextFont::TrueType { family, bold, .. } => cf_model::sch::wrap_by(&f.text, width, |s| advance(s, family, *bold, f.size)),
+        cf_model::pcb::TextFont::Stroke => cf_model::sch::wrap_text(&f.text, f.size, width),
+    }
+}
+
 /// The cell height (what [`outlines`] and [`placed`] take) whose capitals stand `cap` tall.
 pub fn cell_of_cap(family: &str, bold: bool, cap: Coord) -> Coord {
     let m = metrics(family, bold && has_bold(family));
@@ -220,6 +229,28 @@ pub fn placed(text: &str, family: &str, bold: bool, italic: bool, height: Coord,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truetype_frames_wrap_by_their_letters() {
+        let f = |family: &str| cf_model::sch::TextFrame {
+            text: "iiii iiii iiii WWWW WWWW WWWW".into(),
+            size: 1_000_000,
+            font: cf_model::pcb::TextFont::TrueType { family: family.into(), bold: false, italic: false },
+            a: Point::ZERO,
+            b: Point::ZERO,
+            border: true,
+            fill: false,
+            note: false,
+            author: String::new(),
+        };
+        let width = 6_000_000;
+        for family in FAMILIES {
+            let lines = frame_lines(&f(family), width);
+            assert!(lines.iter().all(|l| advance(l, family, false, 1_000_000) <= width), "{family}: {lines:?}");
+        }
+        // Narrow i's share a line in a proportional font.
+        assert!(frame_lines(&f("Inter"), width)[0].contains("iiii iiii"));
+    }
 
     #[test]
     fn counters_are_holes_and_dots_are_their_own_polygons() {

@@ -909,7 +909,7 @@ fn text_frame(v: &mut View, f: &sch::TextFrame) {
     }
     let pad = f.size / 3;
     let mut y = hi.y - pad;
-    for line in sch::wrap_text(&f.text, f.size, hi.x - lo.x - 2 * pad) {
+    for line in cf_gerber::ttf::frame_lines(f, hi.x - lo.x - 2 * pad) {
         if y - f.size < lo.y {
             break;
         }

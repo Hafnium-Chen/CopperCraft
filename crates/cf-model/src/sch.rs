@@ -224,12 +224,18 @@ pub fn bezier(points: &[Point]) -> Vec<Point> {
 /// The lines a text frame shows: its text word-wrapped to `width` for text `size` high
 /// (an average letter is 0.6 of the height wide). Blank lines stay.
 pub fn wrap_text(text: &str, size: i64, width: i64) -> Vec<String> {
-    let per = ((width as f64) / (size.max(1) as f64 * 0.6)).floor().max(1.0) as usize;
+    let per = ((width as f64) / (size.max(1) as f64 * 0.6)).floor().max(1.0) as i64;
+    wrap_by(text, per, |s| s.chars().count() as i64)
+}
+
+/// `text` word-wrapped so no line is wider than `width` as `measure` measures it (a single word
+/// wider than that gets a line of its own). Blank lines stay.
+pub fn wrap_by(text: &str, width: i64, measure: impl Fn(&str) -> i64) -> Vec<String> {
     let mut out = vec![];
     for para in text.split('\n') {
         let mut line = String::new();
         for word in para.split_whitespace() {
-            if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > per {
+            if !line.is_empty() && measure(&format!("{line} {word}")) > width {
                 out.push(std::mem::take(&mut line));
             }
             if !line.is_empty() {
