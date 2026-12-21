@@ -167,9 +167,9 @@ mod tests {
         s
     }
 
-    /// Hits in an Excellon file: one coordinate line per hole.
+    /// Each decoded drill feature counts once, including a slot with two endpoints.
     fn hits(drl: &str) -> usize {
-        drl.lines().filter(|l| l.starts_with('X')).count()
+        cf_gerber::read::read_text("holes.drl", drl).objs.len()
     }
 
     /// The USB LED board's fab drawing layer Gerber carries the drill table, and its counts are

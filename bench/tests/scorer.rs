@@ -40,12 +40,13 @@ fn the_scorer_takes_points_off() {
     let dir = temp("unrouted");
     let project = dir.join("board").join("board.ccprj");
     let steps: Vec<Value> = golden.as_array().unwrap().iter().filter(|s| !s["command"].as_str().unwrap().starts_with("pcb.route") && s["command"] != "pcb.place.line" && s["command"] != "pcb.place.via").cloned().collect();
-    scripted_agent(&Value::Array(steps), &project).unwrap();
+    let error = scripted_agent(&Value::Array(steps), &project).unwrap_err();
+    assert!(error.contains("validation failed"), "{error}");
     let sc = score(&spec, &project);
     assert_eq!(sc.nets_matched, sc.nets_total, "{}", sc.json());
     assert!(sc.drc_violations.unwrap() > 0 && !sc.ready, "{}", sc.json());
-    assert!(sc.fab_zip.is_some(), "{}", sc.json());
-    assert_eq!(sc.points, 60.0, "{}", sc.json());
+    assert!(sc.fab_zip.is_none(), "{}", sc.json());
+    assert_eq!(sc.points, 40.0, "{}", sc.json());
 
     // A reference net the board does not have (one pin moved to another net) costs its share.
     let mut wrong = Spec::load(&root().join("led")).unwrap();

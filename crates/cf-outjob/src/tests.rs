@@ -225,11 +225,13 @@ fn fab_templates_parse_and_run() {
     ] {
         let job = OutJob::parse(text).unwrap();
         assert_eq!(job.to_text(), text, "{name} is in canonical form");
+        assert!(job.stop_on_validation_errors);
         let root = scratch(name);
-        let rep = run(&job, &p, 0, &root, None).unwrap();
+        // The engine supplies check reports. This test exercises the assembly CSV outputs.
+        let rep = run(&job, &p, 0, &root, Some("Assembly")).unwrap();
         let read = |o: &crate::OutputReport| std::fs::read_to_string(o.path.join(&o.files[0])).unwrap();
-        let b = read(&rep.outputs[4]);
-        let c = read(&rep.outputs[5]);
+        let b = read(&rep.outputs[0]);
+        let c = read(&rep.outputs[1]);
         assert!(b.starts_with(bom) && b.lines().count() == 5, "{name}: {b}");
         assert!(c.starts_with(pnp) && c.lines().count() == 5, "{name}: {c}");
         assert!(c.contains("R1,"), "{c}");

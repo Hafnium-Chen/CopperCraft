@@ -27,7 +27,7 @@ fn the_jlc_zip_reads_back_as_the_board() {
     let job = OutJob::parse(include_str!("../../../templates/outjobs/JLCPCB.ccoutjob")).unwrap();
     let root = std::env::temp_dir().join(format!("cf-outjob-preview-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    run(&job, &p, 0, &root, None).unwrap();
+    run(&job, &p, 0, &root, Some("Fabrication")).unwrap();
     let mut found = vec![];
     zips(&root, &mut found);
     let zip = found.iter().find(|z| z.to_string_lossy().contains("Gerber") || found.len() == 1).unwrap_or_else(|| panic!("{found:?}"));

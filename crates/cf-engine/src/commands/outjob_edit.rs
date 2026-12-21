@@ -647,9 +647,11 @@ mod tests {
         let (dir, mut s) = project("reports");
         // The template stops on validation errors: this board has no outline, so nothing but the
         // reports is made, and the refusal names what failed.
-        let err = s.run("outjob.run", json!({"job": "JLCPCB.ccoutjob"})).unwrap_err().to_string();
-        assert!(err.contains("validation failed") && err.contains("design check") && err.contains("outline"), "{err}");
-        assert!(!dir.join("Project Outputs").join("Fabrication").exists());
+        for options in [json!({"job": "JLCPCB.ccoutjob"}), json!({"job": "JLCPCB.ccoutjob", "only": "Fabrication"})] {
+            let err = s.run("outjob.run", options).unwrap_err().to_string();
+            assert!(err.contains("validation failed") && err.contains("design check") && err.contains("outline"), "{err}");
+        }
+        assert!(!dir.join("Project Outputs/Fab").exists());
         assert!(std::fs::read_dir(dir.join("Project Outputs/Validation")).unwrap().flatten().any(|e| e.path().is_dir()), "the reports are written");
         // With the stop turned off the reports are made like any output.
         let text = std::fs::read_to_string(dir.join("JLCPCB.ccoutjob")).unwrap().replace("\"stop_on_validation_errors\": true", "\"stop_on_validation_errors\": false");
