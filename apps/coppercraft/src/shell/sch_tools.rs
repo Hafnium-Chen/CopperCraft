@@ -138,8 +138,22 @@ fn port_width(name: &str) -> Coord {
 /// "SIG1" -> "SIG2", "D" -> "D1": the next name after one is placed, as Altium increments them.
 pub(super) fn next_name(s: &str) -> String {
     let base = s.trim_end_matches(|c: char| c.is_ascii_digit());
-    let n: u64 = s[base.len()..].parse().unwrap_or(0);
-    format!("{base}{}", n + 1)
+    let mut digits = s.as_bytes()[base.len()..].to_vec();
+    let mut carry = true;
+    for digit in digits.iter_mut().rev() {
+        if *digit != b'9' {
+            *digit += 1;
+            carry = false;
+            break;
+        }
+        *digit = b'0';
+    }
+    let mut name = base.to_owned();
+    if carry {
+        name.push('1');
+    }
+    name.extend(digits.into_iter().map(char::from));
+    name
 }
 
 impl Tool {
@@ -1072,5 +1086,8 @@ mod tests {
         assert_eq!(super::next_name("SIG1"), "SIG2");
         assert_eq!(super::next_name("D"), "D1");
         assert_eq!(super::next_name("A9"), "A10");
+        assert_eq!(super::next_name("D009"), "D010");
+        assert_eq!(super::next_name("N18446744073709551615"), "N18446744073709551616");
+        assert_eq!(super::next_name("N999999999999999999999"), "N1000000000000000000000");
     }
 }
