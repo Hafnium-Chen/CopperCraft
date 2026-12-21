@@ -35,7 +35,7 @@ struct Cand {
 pub struct FpManager {
     /// Selected rows, by designator, and the row a Shift click extends from.
     sel: BTreeSet<String>,
-    anchor: Option<usize>,
+    anchor: Option<String>,
     /// Words narrowing the footprints, and the footprint picked among them.
     query: String,
     pick: Option<String>,
@@ -93,6 +93,7 @@ impl Shell {
         let mut rows = rows;
         rows.dedup_by(|a, b| a.designator == b.designator);
         let m = self.pn.fpm.as_mut().expect("open");
+        m.sel.retain(|designator| rows.iter().any(|row| &row.designator == designator));
         m.rows = Some((edits, rows.clone()));
         rows
     }
@@ -142,6 +143,8 @@ impl Shell {
         let (mut open, mut apply) = (true, false);
         let lib = &self.session.library;
         let m = self.pn.fpm.as_mut().expect("open");
+        let selection = m.sel.clone();
+        let query = m.query.clone();
         if m.pick.as_ref().is_none_or(|p| !cands.as_ref().is_ok_and(|c| c.iter().any(|c| &c.footprint == p))) {
             m.pick = cands.as_ref().ok().and_then(|c| c.first()).map(|c| c.footprint.clone());
         }
@@ -187,17 +190,17 @@ impl Shell {
                                 if bad { ui.colored_label(err, status) } else { ui.label(status) };
                                 ui.end_row();
                                 if hit {
-                                    if mods.shift && let Some(a) = m.anchor {
+                                    if mods.shift && let Some(a) = m.anchor.as_ref().and_then(|anchor| rows.iter().position(|row| &row.designator == anchor)) {
                                         let (lo, hi) = (a.min(i), a.max(i));
                                         m.sel.extend(rows[lo..=hi].iter().map(|r| r.designator.clone()));
                                     } else if mods.command || mods.ctrl {
                                         if !m.sel.remove(&r.designator) {
                                             m.sel.insert(r.designator.clone());
                                         }
-                                        m.anchor = Some(i);
+                                        m.anchor = Some(r.designator.clone());
                                     } else {
                                         m.sel = [r.designator.clone()].into();
-                                        m.anchor = Some(i);
+                                        m.anchor = Some(r.designator.clone());
                                     }
                                 }
                             }
@@ -231,7 +234,7 @@ impl Shell {
                         None => drop(footprint_preview(ui, &Default::default(), vec2(ui.available_width(), 200.0))),
                     }
                     ui.add_space(6.0);
-                    let can = !m.sel.is_empty() && m.pick.is_some();
+                    let can = !m.sel.is_empty() && m.pick.is_some() && m.sel == selection && m.query == query;
                     let tip = match (&m.pick, m.sel.len()) {
                         (Some(f), n) if n > 0 => format!("Give the {n} selected component(s) {f}; any already on a board change there too"),
                         _ => "Select components and a footprint first".into(),
