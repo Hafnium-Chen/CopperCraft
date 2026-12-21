@@ -822,7 +822,10 @@ impl Shell {
                     Some(part) if self.board_index().is_some() => view::footprint_ghost(p, xf, &part.footprint, &Placement { mirror: self.opts.bottom, ..pl }, &format!("{}?", part.prefix)),
                     Some(part) => {
                         if let Some(ghost) = self.pn_place_ghost(part, self.sch_part_placement(id, *rotation, at)) {
-                            view::component_ghost(p, xf, &ghost);
+                            let fallback = sch::Font::default();
+                            let pins = self.sheet_index().and_then(|i| self.session.project.sheets.get(i))
+                                .map_or(&fallback, |sheet| &sheet.system_font);
+                            view::component_ghost(p, xf, &ghost, pins);
                         }
                     }
                     None => {}

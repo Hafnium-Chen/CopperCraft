@@ -296,7 +296,7 @@ cmd!(SCH_SYNC_ENTRIES, "sch.design.synchronize_sheet_entries_and_ports", "Synchr
                 // New ports go in a column at the left, below the ports already there.
                 for (k, e) in missing.into_iter().enumerate() {
                     let at = pt(mil(1000.0), (low - mil(200.0) * (k as i64 + 1)).max(mil(200.0)));
-                    let r = push_sch(s, ci, sch::Kind::Port(sch::Port { at, name: e.name.clone(), io: e.io, width: mil(600.0), height: mil(100.0), vertical: false }))?;
+                    let r = push_sch(s, ci, sch::Kind::Port(sch::Port { at, name: e.name.clone(), io: e.io, width: mil(600.0), height: mil(100.0), vertical: false, ..Default::default() }))?;
                     ports_added.push(json!({"sheet": ci, "id": r["id"], "name": e.name}));
                 }
             }

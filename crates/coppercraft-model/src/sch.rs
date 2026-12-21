@@ -873,7 +873,7 @@ impl LabelRoom {
                     b.add(at);
                     boxes.push((0, b.inflate(500_000)));
                     if pp.show_net {
-                        boxes.push((0, text_rect(&pp.net, at, anchor, crate::sch_look::POWER_TEXT_H, 0.0)));
+                        boxes.push((0, text_rect(&pp.net, at, anchor, pp.font.height(crate::sch_look::POWER_TEXT_H), 0.0)));
                     }
                 }
                 Kind::Text(x) => boxes.push((0, text_rect(&x.text, x.at, justify_anchor(x.justify), x.size.max(1_270_000), x.angle))),
@@ -1085,7 +1085,7 @@ pub fn sheet_texts(sheet: &Sheet) -> Vec<SheetText> {
             Kind::NetLabel(l) => out.push(SheetText { what: format!("net label {}", l.text), rect: l.rect(), item: i.id, label: 0 }),
             Kind::PowerPort(p) if p.show_net => {
                 let (at, anchor) = crate::sch_look::power_label(p);
-                out.push(SheetText { what: format!("power port {}", p.net), rect: text_rect(&p.net, at, anchor, crate::sch_look::POWER_TEXT_H, 0.0), item: i.id, label: 3 });
+                out.push(SheetText { what: format!("power port {}", p.net), rect: text_rect(&p.net, at, anchor, p.font.height(crate::sch_look::POWER_TEXT_H), 0.0), item: i.id, label: 3 });
             }
             Kind::Text(t) => out.push(SheetText { what: format!("text {}", t.text), rect: text_rect(&t.text, t.at, justify_anchor(t.justify), t.size.max(1_270_000), t.angle), item: i.id, label: 0 }),
             _ => {}

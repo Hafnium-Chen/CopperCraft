@@ -1746,8 +1746,8 @@ pub fn symbol_ghost(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pl: &coppe
 }
 
 /// The part being placed on a sheet, drawn as it will land: body, pins, designator and comment.
-pub fn component_ghost(p: &egui::Painter, xf: &Xf, c: &sch::Component) {
-    component(p, xf, c, sch::component_labels(c));
+pub fn component_ghost(p: &egui::Painter, xf: &Xf, c: &sch::Component, pins: &sch::Font) {
+    component(p, xf, c, sch::component_labels(c), pins);
 }
 
 /// A footprint at `pl`, drawn faintly, for the place tool.
