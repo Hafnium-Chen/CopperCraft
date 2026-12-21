@@ -2,7 +2,7 @@
 //! and entries, buses and bus entries, text and No ERC markers, as Altium's Place menu has them.
 //! Each click runs the matching `sch.place.*` command.
 
-use super::tools::{Click, SHEET_GRID, tidy, xy};
+use super::tools::{Click, tidy, xy};
 use super::{DocKind, Shell};
 use crate::view;
 use coppercraft_engine::commands::{PASTE_ARRAY_LIMIT, paste_array_copies};
@@ -36,6 +36,14 @@ pub enum Tool {
     Draw { kind: usize, points: Vec<Point> },
     SmartPaste,
     PasteArray,
+}
+
+const ENTRY_MARGIN: Coord = 100 * MIL;
+
+fn entry_offset(at: Coord, length: Coord) -> Coord {
+    let step = super::viewcmds::sheet_step();
+    let offset = (at as f64 / step as f64).round() as Coord * step;
+    offset.clamp(ENTRY_MARGIN, (length - ENTRY_MARGIN).max(ENTRY_MARGIN))
 }
 
 impl Tool {
@@ -271,11 +279,19 @@ impl Shell {
     }
 
     fn next_child_sheet_name(&self) -> String {
+        let filename_matches = |file: &str, name: &str| {
+            std::path::Path::new(file).file_stem().and_then(|stem| stem.to_str())
+                .is_some_and(|stem| stem.eq_ignore_ascii_case(name))
+        };
         (1..).map(|index| format!("Sheet{index}")).find(|name| {
             self.session.project.sheets.iter().all(|sheet| {
                 !sheet.name.eq_ignore_ascii_case(name)
-                    && !std::path::Path::new(&sheet.file).file_stem().and_then(|stem| stem.to_str())
-                        .is_some_and(|stem| stem.eq_ignore_ascii_case(name))
+                    && !filename_matches(&sheet.file, name)
+                    && sheet.items.iter().all(|item| match &item.kind {
+                        sch::Kind::SheetSymbol(symbol) => !symbol.name.eq_ignore_ascii_case(name)
+                            && !filename_matches(&symbol.file, name),
+                        _ => true,
+                    })
             })
         }).expect("finite sheet list")
     }
@@ -338,8 +354,7 @@ impl Shell {
                 return None;
             }
             let (along, limit) = if matches!(c.side, sch::Side::Left | sch::Side::Right) { (top - raw.y, c.size.y) } else { (raw.x - l, c.size.x) };
-            let offset = (along as f64 / SHEET_GRID as f64).round() as Coord * SHEET_GRID;
-            Some((i.id.0, offset.clamp(SHEET_GRID, (limit - SHEET_GRID).max(SHEET_GRID))))
+            Some((i.id.0, entry_offset(along, limit)))
         })
     }
 
@@ -532,8 +547,7 @@ impl Shell {
                 return None;
             }
             let side = if raw.x - l <= r - raw.x { "left" } else { "right" };
-            let offset = ((top - raw.y) as f64 / SHEET_GRID as f64).round() as Coord * SHEET_GRID;
-            Some((i.id.0, side, offset.clamp(SHEET_GRID, (sym.size.y - SHEET_GRID).max(SHEET_GRID))))
+            Some((i.id.0, side, entry_offset(top - raw.y, sym.size.y)))
         })
     }
 
@@ -1036,17 +1050,23 @@ mod tests {
         use super::*;
         let mut shell = Shell::new(&egui::Context::default(), None);
         shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.session.run("sch.place.sheet_symbol", json!({
+            "sheet": 0, "at": ["4000mil", "2000mil"], "name": "Sheet2", "file": "Sheet2.SchDoc",
+        })).unwrap();
         shell.dispatch("sch.place.sheet_symbol");
         assert_eq!(shell.sch_tool_name(), Some("Sheet Symbol"));
         assert!(shell.sch_tool_click(coppercraft_model::geom::pt(1000 * MIL, 2000 * MIL), Click::Left));
         assert_eq!(shell.session.project.sheets.len(), 2);
-        let sch::Kind::SheetSymbol(symbol) = &shell.session.project.sheets[0].items[0].kind else {
+        let items = &shell.session.project.sheets[0].items;
+        let sch::Kind::SheetSymbol(orphan) = &items[0].kind else { panic!("missing original symbol") };
+        assert_eq!(coppercraft_connect::child_sheet(&shell.session.project, orphan), None);
+        let sch::Kind::SheetSymbol(symbol) = &items[1].kind else {
             panic!("no sheet symbol was placed")
         };
         assert_eq!(coppercraft_connect::child_sheet(&shell.session.project, symbol), Some(1));
         shell.session.undo();
         assert_eq!(shell.session.project.sheets.len(), 1);
-        assert!(shell.session.project.sheets[0].items.is_empty());
+        assert_eq!(shell.session.project.sheets[0].items.len(), 1);
     }
 
     #[test]

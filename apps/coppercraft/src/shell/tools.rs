@@ -10,7 +10,8 @@ use egui::{Align2, Color32, FontId, Shape, Stroke, StrokeKind};
 use serde_json::{Value, json};
 
 /// 100 mil, the schematic snap grid.
-pub const SHEET_GRID: Coord = 2_540_000;
+#[cfg(test)]
+const SHEET_GRID: Coord = 2_540_000;
 /// 0.25 mm, the board snap grid.
 #[cfg(test)]
 const BOARD_GRID: Coord = 250_000;
