@@ -583,7 +583,7 @@ fn no_lead(d: &mut Dims) -> Result<Footprint, String> {
         None | Some(Value::Null) => None,
         Some(v) => {
             let a: Vec<f64> = v.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
-            if a.len() != 2 || a.iter().any(|x| *x <= 0.0) {
+            if a.len() != 2 || a.iter().any(|x| !x.is_finite() || *x <= 0.0) {
                 return Err("`ep` is the exposed pad's nominal [width, height] in mm, such as [1.7, 1.7]".into());
             }
             d.note("ep", json!(a));
@@ -616,9 +616,14 @@ fn no_lead(d: &mut Dims) -> Result<Footprint, String> {
     // Keep the inner pad ends clear of the exposed pad.
     if let Some(e) = ep {
         let outer = c + len / 2.0;
-        let inner = (c - len / 2.0).max(e.0 / 2.0 + PAD_GAP);
-        if outer - inner < 0.2 {
-            return Err(format!("the exposed pad ({} mm wide) leaves no room for the leads; check `ep` and `body`", e.0));
+        let span = if dual { e.0 } else { e.0.max(e.1) };
+        let inner = (c - len / 2.0).max(span / 2.0 + PAD_GAP);
+        if e.0 > body_w.max || e.1 > body_l.max || outer - inner < 0.2 {
+            return Err(format!("the exposed pad ({} × {} mm) does not fit between the leads; check `ep` and the package dimensions", e.0, e.1));
+        }
+        // Cap the preview work when all supplied package dimensions are implausibly large.
+        if (e.0 / 1.6).ceil() * (e.1 / 1.6).ceil() > 10_000.0 {
+            return Err("the exposed pad requires too many paste windows; check the dimensions in mm".into());
         }
         (c, len) = ((outer + inner) / 2.0, outer - inner);
     }
@@ -787,6 +792,13 @@ mod tests {
         let e = generate("qfp", &json!({"pins": 32})).unwrap_err();
         assert!(e.contains("pitch"), "{e}");
         assert!(generate("dip", &json!({})).unwrap_err().contains("soic"));
+    }
+
+    #[test]
+    fn oversized_exposed_pad_height_is_rejected_before_building_paste_windows() {
+        let dims = json!({"pins": 16, "pitch": 0.5, "body": 3.0,
+            "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [1.7, 1e15]});
+        assert!(generate("qfn", &dims).unwrap_err().contains("does not fit"));
     }
 
     #[test]
