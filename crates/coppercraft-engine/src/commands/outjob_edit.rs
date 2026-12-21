@@ -456,7 +456,12 @@ pub(super) fn check_reports(s: &mut crate::Session, job: &OutJob, board: usize, 
         return Ok((out, failed));
     }
     let name = super::design::output_name(s);
-    let board_name = s.project.boards.get(board).map(|b| b.name.clone()).ok_or_else(|| Error::Refused(format!("the project has no board {board} (it has {})", s.project.boards.len())))?;
+    // Only the board checks need a board; a schematic-only project can still run its ERC.
+    let board_name = match s.project.boards.get(board).map(|b| b.name.clone()) {
+        Some(n) => n,
+        None if wanted.iter().all(|k| *k == "erc_report") => name.clone(),
+        None => return Err(Error::Refused(format!("the project has no board {board} (it has {})", s.project.boards.len()))),
+    };
     let date = coppercraft_outjob::today();
     for id in wanted {
         if out.contains_key(id) {
