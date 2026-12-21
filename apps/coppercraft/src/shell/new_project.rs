@@ -145,12 +145,12 @@ impl Shell {
 
     /// File > New > Schematic or PCB: the next free SheetN or PCBN, added to the open project.
     pub(super) fn add_document(&mut self, kind: DocKind) {
-        let p = &self.session.project;
-        let (base, names): (&str, Vec<&str>) = match kind {
-            DocKind::Schematic => ("Sheet", p.sheets.iter().map(|s| s.name.as_str()).collect()),
-            DocKind::Pcb => ("PCB", p.boards.iter().map(|b| b.name.as_str()).collect()),
+        let name = match kind {
+            DocKind::Schematic => self.next_schematic_name(),
+            DocKind::Pcb => (1..).map(|n| format!("PCB{n}")).find(|name| {
+                !self.session.project.boards.iter().any(|board| board.name.eq_ignore_ascii_case(name))
+            }).expect("finite board list"),
         };
-        let name = (1..).map(|n| format!("{base}{n}")).find(|n| !names.iter().any(|x| x.eq_ignore_ascii_case(n))).unwrap_or_default();
         let made = match kind {
             DocKind::Schematic => self.engine("sch.sheet.add", super::prefs::new_sheet(&name)).and_then(|v| v["sheet"].as_u64()),
             DocKind::Pcb => self.engine("pcb.board.add", json!({"name": name})).and_then(|v| v["board"].as_u64()),

@@ -278,7 +278,7 @@ impl Shell {
         true
     }
 
-    fn next_child_sheet_name(&self) -> String {
+    pub(super) fn next_schematic_name(&self) -> String {
         let filename_matches = |file: &str, name: &str| {
             std::path::Path::new(file).file_stem().and_then(|stem| stem.to_str())
                 .is_some_and(|stem| stem.eq_ignore_ascii_case(name))
@@ -432,7 +432,7 @@ impl Shell {
                     self.engine("sch.place.sheet_symbol", json!({"sheet": sheet, "at": [at.x, at.y], "child_sheet": child}));
                 }
                 None => {
-                    let name = self.next_child_sheet_name();
+                    let name = self.next_schematic_name();
                     self.engine("sch.place.sheet_symbol", json!({"sheet": sheet, "at": [at.x, at.y], "name": name, "file": format!("{name}.SchDoc")}));
                 }
             },
@@ -657,7 +657,7 @@ impl Shell {
                 let r = egui::Rect::from_min_size(c, vec2(xf.len(1500 * MIL), xf.len(1000 * MIL)));
                 p.rect(r, 0.0, Color32::from_rgba_unmultiplied(0x80, 0xC0, 0x80, 0x50), Stroke::new(1.5, navy), StrokeKind::Inside);
                 let child = self.st.child.and_then(|i| self.session.project.sheets.get(i))
-                    .map_or_else(|| self.next_child_sheet_name(), |s| s.name.clone());
+                    .map_or_else(|| self.next_schematic_name(), |s| s.name.clone());
                 p.text(r.min - vec2(0.0, 2.0), Align2::LEFT_BOTTOM, child, font, navy);
             }
             Tool::SheetEntry => {
@@ -1130,6 +1130,9 @@ mod tests {
         shell.session.undo();
         assert_eq!(shell.session.project.sheets.len(), 1);
         assert_eq!(shell.session.project.sheets[0].items.len(), 2);
+        shell.add_document(DocKind::Schematic);
+        let sch::Kind::SheetSymbol(symbol) = &shell.session.project.sheets[0].items[1].kind else { panic!("missing sheet symbol") };
+        assert_eq!(coppercraft_connect::child_sheet(&shell.session.project, symbol), None);
     }
 
     #[test]
