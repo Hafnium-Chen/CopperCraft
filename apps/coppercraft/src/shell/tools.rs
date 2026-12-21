@@ -233,7 +233,7 @@ impl Shell {
         if self.edit_tool(command) {
             return true;
         }
-        if self.tool_key(command) || self.board_tool(command) || self.pair_tool(command) || self.tune_tool(command) || self.area_tool(command) || self.stitch_command(command) || self.pad_array_command(command) || self.dim_tool(command) || self.align_command(command) || self.panelize_command(command) || self.outputs_command(command) || self.track_command(command) || self.selmore_command(command) {
+        if self.tool_key(command) || self.board_tool(command) || self.pair_tool(command) || self.tune_tool(command) || self.area_tool(command) || self.stitch_command(command) || self.pad_array_command(command) || self.dim_tool(command) || self.align_command(command) || self.panelize_command(command) || self.outputs_command(command) || self.track_command(command) || self.selmore_command(command) || self.part_action(command) {
             return true;
         }
         let (sheet, board) = (self.sheet_index().is_some(), self.board_index().is_some());
@@ -773,7 +773,7 @@ impl Shell {
                 let pl = Placement { at, rotation: *rotation, mirror: false };
                 match self.session.library.get(id) {
                     Some(part) if self.board_index().is_some() => view::footprint_ghost(p, xf, &part.footprint, &Placement { mirror: self.opts.bottom, ..pl }, &format!("{}?", part.prefix)),
-                    Some(part) => view::symbol_ghost(p, xf, &part.symbol, &self.sch_part_placement(id, *rotation, at)),
+                    Some(part) => view::symbol_ghost(p, xf, &part.unit(self.pn_place_unit(id)), &self.sch_part_placement(id, *rotation, at)),
                     None => {}
                 }
                 cross(if self.board_index().is_some() { Color32::WHITE } else { navy });

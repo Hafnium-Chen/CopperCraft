@@ -265,6 +265,8 @@ pub const BUILT: &[&str] = &[
     "edit.duplicate",
     "edit.rubber_stamp",
     "edit.mirror_x",
+    "edit.part_actions.next_part",
+    "edit.part_actions.previous_part",
     "edit.mirror_y",
     "edit.select.connected_copper",
     "edit.deselect.all",

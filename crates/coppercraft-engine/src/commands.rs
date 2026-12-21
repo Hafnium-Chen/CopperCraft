@@ -85,6 +85,7 @@ mod check;
 mod classes;
 mod comp_params;
 mod design;
+pub use design::next_unit;
 pub mod drc_report;
 mod templates;
 mod outjob_edit;

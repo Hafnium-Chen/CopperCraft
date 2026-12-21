@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_PLACE_PART, &SCH_CONNECT, &INSPECT_PINS, &DESIGN_NETLIST, &PCB_UPDATE, &PCB_OUTLINE_RECT, &LIB_SEARCH, &EXPORT_GERBERS, &PCB_DRC, &OUTJOB_RUN]
+    vec![&SCH_PLACE_PART, &SCH_PART_SWITCH, &SCH_CONNECT, &INSPECT_PINS, &DESIGN_NETLIST, &PCB_UPDATE, &PCB_OUTLINE_RECT, &LIB_SEARCH, &EXPORT_GERBERS, &PCB_DRC, &OUTJOB_RUN]
 }
 
 /// "R1.2" -> ("R1", "2").
@@ -78,29 +78,13 @@ cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. T
         let placement = Placement { at: a.at.pt(), rotation: a.rotation, mirror: a.mirror };
         // A multi-unit part (a dual op-amp) places one unit at a time. Without `unit`, the next
         // unit of this designator that is not on a sheet yet goes down.
-        let units = part.unit_count();
-        let placed: Vec<u32> = s.project.sch_components().filter(|(_, c)| c.designator == designator && c.lib_ref == part.id).map(|(_, c)| c.part).collect();
         let unit = match a.unit {
-            Some(u) if (1..=units).contains(&u) => u,
-            Some(u) => return Err(Error::Refused(format!("{} has {units} unit(s), not {u}", part.id))),
-            None if designator.ends_with('?') => {
-                // Unnumbered units pair up the way annotate will pair them.
-                let mut groups: Vec<Vec<u32>> = vec![];
-                for u in &placed {
-                    match groups.iter_mut().find(|g| !g.contains(u) && g.len() < units as usize) {
-                        Some(g) => g.push(*u),
-                        None => groups.push(vec![*u]),
-                    }
-                }
-                groups.iter().find(|g| g.len() < units as usize).and_then(|g| (1..=units).find(|u| !g.contains(u))).unwrap_or(1)
-            }
-            None => match (1..=units).find(|u| !placed.contains(u)) {
-                Some(u) => u,
-                None if designator.ends_with('?') => 1,
-                None => return Err(Error::Refused(format!("all {units} units of {designator} are already placed; give the next part another designator"))),
-            },
+            Some(u) if (1..=part.unit_count()).contains(&u) => u,
+            Some(u) => return Err(Error::Refused(format!("{} has {} unit(s), not {u}", part.id, part.unit_count()))),
+            None => next_unit(&s.project, &part, &designator).map_err(Error::Refused)?,
         };
-        if placed.contains(&unit) && !designator.ends_with('?') {
+        let units = part.unit_count();
+        if !designator.ends_with('?') && s.project.sch_components().any(|(_, c)| c.designator == designator && c.lib_ref == part.id && c.part == unit) {
             return Err(Error::Refused(format!("unit {unit} of {designator} is already placed")));
         }
         let symbol = part.unit(unit);
@@ -114,6 +98,75 @@ cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. T
         out["designator"] = json!(designator);
         out["unit"] = json!(unit);
         out["pins"] = json!(pins);
+        Ok(out)
+    });
+
+/// The unit of `part` that sch.place.part puts down next for `designator` when none is given:
+/// the first unit of that designator not on a sheet yet. Unnumbered (`U?`) units pair up the way
+/// annotate will pair them. Refused when every unit of a numbered designator is placed.
+pub fn next_unit(project: &coppercraft_model::Project, part: &coppercraft_parts::Part, designator: &str) -> std::result::Result<u32, String> {
+    let units = part.unit_count();
+    let placed: Vec<u32> = project.sch_components().filter(|(_, c)| c.designator == designator && c.lib_ref == part.id).map(|(_, c)| c.part).collect();
+    if designator.ends_with('?') {
+        let mut groups: Vec<Vec<u32>> = vec![];
+        for u in &placed {
+            match groups.iter_mut().find(|g| !g.contains(u) && g.len() < units as usize) {
+                Some(g) => g.push(*u),
+                None => groups.push(vec![*u]),
+            }
+        }
+        return Ok(groups.iter().find(|g| g.len() < units as usize).and_then(|g| (1..=units).find(|u| !g.contains(u))).unwrap_or(1));
+    }
+    (1..=units).find(|u| !placed.contains(u)).ok_or_else(|| format!("all {units} units of {designator} are already placed; give the next part another designator"))
+}
+
+cmd!(SCH_PART_SWITCH, "sch.part.switch", "Switch Part", "Show another unit of a placed multi-unit component (a dual op-amp's A or B), as Altium's Part Actions: name it by `sheet` and `id`, or by `designator` as drawn (\"U1A\"). `unit` is a number from 1, \"next\" (the default) or \"previous\", wrapping round. It keeps its place, rotation and parameters; wires stay where they are, so check the new pins meet them. When another placed component of the same designator already shows that unit, the two swap units.", edits: true,
+    example: json!({"designator": "U1A", "unit": "next"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { sheet: Option<usize>, id: Option<u64>, designator: Option<String>, #[serde(default)] unit: Option<Value> }
+        let a: A = params("sch.part.switch", v)?;
+        let (sheet, id) = match (a.sheet, a.id, &a.designator) {
+            (Some(sh), Some(id), _) => (sh, id),
+            (_, _, Some(d)) => s.project.sheets.iter().enumerate().find_map(|(i, sh)| sh.items.iter().find(|it| matches!(&it.kind, sch::Kind::Component(c) if sch::part_designator(c).eq_ignore_ascii_case(d))).map(|it| (i, it.id.0)))
+                .ok_or_else(|| Error::Refused(format!("no component {d} on any sheet; name a unit as drawn, such as U1A")))?,
+            _ => return Err(Error::Refused("name the component: `sheet` and `id`, or `designator` as drawn (\"U1A\")".into())),
+        };
+        let comp = s.project.sheets.get(sheet).and_then(|sh| sh.items.iter().find(|it| it.id.0 == id)).and_then(|it| match &it.kind { sch::Kind::Component(c) => Some(c.clone()), _ => None })
+            .ok_or_else(|| Error::Refused(format!("no component with id {id} on sheet {sheet}")))?;
+        let part = s.library.get(&comp.lib_ref).cloned().ok_or_else(|| Error::Refused(format!("{} came from library part `{}`, which no library has now; add that library to switch units", comp.designator, comp.lib_ref)))?;
+        let units = part.unit_count();
+        if units < 2 {
+            return Err(Error::Refused(format!("{} ({}) has one unit only; Switch Part is for multi-unit parts such as a dual op-amp", comp.designator, part.id)));
+        }
+        let cur = comp.part.clamp(1, units);
+        let to = match &a.unit {
+            None => cur % units + 1,
+            Some(Value::String(w)) if w.eq_ignore_ascii_case("next") => cur % units + 1,
+            Some(Value::String(w)) if w.eq_ignore_ascii_case("previous") || w.eq_ignore_ascii_case("prev") => (cur + units - 2) % units + 1,
+            Some(u) => match u.as_u64().map(|n| n as u32).or_else(|| u.as_str().and_then(|t| t.trim().parse().ok())) {
+                Some(n) if (1..=units).contains(&n) => n,
+                _ => return Err(Error::Refused(format!("`unit` is 1 to {units}, \"next\" or \"previous\", not {u}"))),
+            },
+        };
+        if to == cur {
+            return Ok(json!({"sheet": sheet, "id": id, "unit": to, "designator": sch::part_designator(&comp), "unchanged": true}));
+        }
+        // A placed twin already showing that unit takes this one's.
+        let twin = (!comp.designator.ends_with('?')).then(|| s.project.sheets.iter().enumerate().find_map(|(i, sh)| sh.items.iter().find(|it| it.id.0 != id && matches!(&it.kind, sch::Kind::Component(c) if c.designator == comp.designator && c.lib_ref == comp.lib_ref && c.part == to)).map(|it| (i, it.id.0)))).flatten();
+        let set = |s: &mut Session, sheet: usize, id: u64, u: u32| {
+            if let Some(sch::Kind::Component(c)) = s.project.sheets[sheet].items.iter_mut().find(|it| it.id.0 == id).map(|it| &mut it.kind) {
+                c.part = u;
+                c.part_count = units;
+                c.symbol = part.unit(u);
+            }
+        };
+        set(s, sheet, id, to);
+        let mut out = json!({"sheet": sheet, "id": id, "unit": to, "designator": sch::part_designator(&sch::Component { part: to, part_count: units, ..comp.clone() })});
+        if let Some((ts, tid)) = twin {
+            set(s, ts, tid, cur);
+            out["swapped_with"] = json!({"sheet": ts, "id": tid, "unit": cur});
+        }
         Ok(out)
     });
 
@@ -487,6 +540,37 @@ pub(super) fn project_dir(p: &std::path::Path) -> std::path::PathBuf {
 mod tests {
     use crate::Session;
     use coppercraft_model::pcb;
+
+    #[test]
+    fn a_placed_unit_switches_to_the_next_and_swaps_with_its_twin() {
+        use serde_json::json;
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        let a = s.run("sch.place.part", json!({"sheet": 0, "part": "OPAMP-DUAL-SOIC8", "at": ["1000mil", "1000mil"], "designator": "U1"})).unwrap();
+        assert_eq!(a["unit"], 1);
+        let part = s.library.get("OPAMP-DUAL-SOIC8").unwrap().clone();
+        assert_eq!(super::next_unit(&s.project, &part, "U1"), Ok(2), "the next click puts down U1B");
+        // Alone, U1A becomes U1B with unit B's pins, then wraps back.
+        let r = s.run("sch.part.switch", json!({"designator": "U1A"})).unwrap();
+        assert_eq!((r["unit"].as_u64(), r["designator"].as_str()), (Some(2), Some("U1B")), "{r}");
+        let pins = |s: &Session| s.project.sch_components().next().unwrap().1.symbol.pins.iter().map(|p| p.number.clone()).collect::<Vec<_>>();
+        assert!(pins(&s).contains(&"7".to_string()) && !pins(&s).contains(&"1".to_string()), "unit B's pins: {:?}", pins(&s));
+        assert_eq!(s.run("sch.part.switch", json!({"designator": "U1B", "unit": "previous"})).unwrap()["designator"], "U1A");
+        // With U1B placed too, switching U1A to B swaps the two.
+        let b = s.run("sch.place.part", json!({"sheet": 0, "part": "OPAMP-DUAL-SOIC8", "at": ["3000mil", "1000mil"], "designator": "U1"})).unwrap();
+        assert_eq!(b["unit"], 2);
+        assert!(super::next_unit(&s.project, &part, "U1").is_err(), "every unit of U1 is down");
+        let r = s.run("sch.part.switch", json!({"sheet": 0, "id": a["id"], "unit": 2})).unwrap();
+        assert_eq!(r["swapped_with"]["unit"], 1, "{r}");
+        let mut units: Vec<(u64, u32)> = s.project.sheets[0].items.iter().filter_map(|i| match &i.kind { coppercraft_model::sch::Kind::Component(c) => Some((i.id.0, c.part)), _ => None }).collect();
+        units.sort();
+        assert_eq!(units, vec![(a["id"].as_u64().unwrap(), 2), (b["id"].as_u64().unwrap(), 1)]);
+        // Refusals name the fix.
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["5000mil", "1000mil"], "designator": "R1"})).unwrap();
+        assert!(s.run("sch.part.switch", json!({"designator": "R1"})).unwrap_err().to_string().contains("one unit only"));
+        assert!(s.run("sch.part.switch", json!({"designator": "U1A", "unit": 3})).unwrap_err().to_string().contains("1 to 2"));
+        assert!(s.run("sch.part.switch", json!({"designator": "U9A"})).unwrap_err().to_string().contains("no component U9A"));
+    }
 
     /// An unnamed project's outputs take the name it was saved under, not "Untitled".
     #[test]

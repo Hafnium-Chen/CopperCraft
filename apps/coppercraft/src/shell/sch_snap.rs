@@ -91,7 +91,10 @@ impl Shell {
         let rotation = (rotation + if my { 180.0 } else { 0.0 }).rem_euclid(360.0);
         let mirror = mx != my;
         let at = match self.session.library.get(part) {
-            Some(p) => sch_snap::part_origin(&p.symbol, 1, rotation, mirror, at, viewcmds::sheet_step()),
+            Some(p) => {
+                let unit = self.pn_place_unit(part);
+                sch_snap::part_origin(&p.unit(unit), unit, rotation, mirror, at, viewcmds::sheet_step())
+            }
             None => at,
         };
         Placement { at, rotation, mirror }

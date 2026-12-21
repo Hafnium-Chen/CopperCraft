@@ -330,8 +330,51 @@ impl Shell {
     }
 
     /// A part went down with the typed designator: the next one counts up from it (R10, R11).
+    /// A multi-unit part keeps it until every unit is down (U1A, U1B, then U2).
     pub(in crate::shell) fn pn_placed(&mut self) {
+        let des = self.pn.place_des.trim().to_string();
+        if let Tool::PlacePart { part, .. } = &self.tool
+            && let Some(lib) = self.session.library.get(part)
+            && lib.unit_count() > 1
+            && !des.is_empty()
+            && coppercraft_engine::commands::next_unit(&self.session.project, lib, &des).is_ok()
+        {
+            return;
+        }
         self.pn.place_des = next_designator(&self.pn.place_des);
+    }
+
+    /// The unit of `part` the next click puts down (1 for an ordinary part), as sch.place.part picks it.
+    pub(in crate::shell) fn pn_place_unit(&self, part: &str) -> u32 {
+        let Some(lib) = self.session.library.get(part).filter(|l| l.unit_count() > 1) else { return 1 };
+        let des = match self.pn.place_des.trim() {
+            "" => format!("{}?", lib.prefix),
+            d => d.to_string(),
+        };
+        coppercraft_engine::commands::next_unit(&self.session.project, lib, &des).unwrap_or(1)
+    }
+
+    /// Edit > Part Actions > Next Part / Previous Part: the selected multi-unit components show
+    /// their next (or previous) unit, as Altium's Part Actions.
+    pub(in crate::shell) fn part_action(&mut self, command: &str) -> bool {
+        let which = match command {
+            "edit.part_actions.next_part" => "next",
+            "edit.part_actions.previous_part" => "previous",
+            _ => return false,
+        };
+        let Some(si) = self.sheet_index() else { return false };
+        let ids: Vec<u64> = self.session.selection.iter().filter_map(|s| match *s {
+            coppercraft_engine::Sel::Sheet { sheet, id } if sheet == si => Some(id),
+            _ => None,
+        }).filter(|id| self.session.project.sheets[si].items.iter().any(|it| it.id.0 == *id && matches!(&it.kind, sch::Kind::Component(c) if c.part_count > 1))).collect();
+        if ids.is_empty() {
+            self.messages.push("Part Actions: select a multi-unit component on this sheet first (such as U1A of a dual op-amp)".into());
+            return true;
+        }
+        for id in ids {
+            self.engine("sch.part.switch", serde_json::json!({"sheet": si, "id": id, "unit": which}));
+        }
+        true
     }
 
     /// Properties while placing a part on a sheet: the part, its designator, value and rotation.
@@ -346,10 +389,17 @@ impl Shell {
         // Tab (paused) puts the cursor in the designator; picking a passive puts it in the value.
         let focus = std::mem::take(&mut self.opts.focus);
         ui.strong("Place Part");
+        let units = self.session.library.get(&part).map(|l| l.unit_count()).unwrap_or(1);
+        let unit = self.pn_place_unit(&part);
         egui::Grid::new("place_props").num_columns(2).show(ui, |ui| {
             ui.label("Part");
             ui.label(&part);
             ui.end_row();
+            if units > 1 {
+                ui.label("Unit");
+                ui.label(format!("{} of {units} (each click places the next)", (b'A' + (unit.clamp(1, 26) - 1) as u8) as char));
+                ui.end_row();
+            }
             ui.label("Designator");
             let r = ui.add(egui::TextEdit::singleline(&mut self.pn.place_des).desired_width(120.0).hint_text(prefix));
             if focus && self.opts.paused {
@@ -364,6 +414,10 @@ impl Shell {
             ui.end_row();
             ui.label("Rotation");
             ui.label(format!("{rotation:.0} (Space)"));
+            ui.end_row();
+            let (mx, my) = self.opts.mirror;
+            ui.label("Mirror");
+            ui.label(match (mx, my) { (false, false) => "None (X, Y)".to_string(), (true, false) => "X (X, Y)".into(), (false, true) => "Y (X, Y)".into(), _ => "X and Y (X, Y)".into() });
             ui.end_row();
         });
         ui.weak("Click the sheet to place. The value shows on the sheet and goes into the BOM.");
@@ -392,6 +446,33 @@ mod tests {
         assert!(passive(&r.prefix));
         assert_eq!(trust(r).0, if r.verified.is_some() { "Verified" } else if r.checked_against.is_empty() { "Unverified" } else { "Reference-checked" });
         assert!(symbol_extent(&r.symbol).width() > 0 && footprint_extent(&r.footprint).width() > 1_000_000);
+    }
+
+    #[test]
+    fn a_dual_op_amp_places_its_units_under_one_designator_then_counts_up() {
+        use crate::shell::tools::Click;
+        use coppercraft_model::geom::pt;
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == crate::shell::DocKind::Schematic).expect("the new project has a sheet");
+        let si = s.sheet_index().unwrap();
+        s.pn_place("OPAMP-DUAL-SOIC8".into());
+        s.pn.place_des = "U1".into();
+        assert_eq!(s.pn_place_unit("OPAMP-DUAL-SOIC8"), 1);
+        let g = 2_540_000;
+        for (i, want) in [(0, "U1A"), (1, "U1B"), (2, "U2A")] {
+            s.tool_click(pt((10 + 20 * i) * g, 10 * g), Click::Left, 100_000);
+            let last = s.session.project.sheets[si].items.iter().rev().find_map(|it| match &it.kind { sch::Kind::Component(c) => Some(sch::part_designator(c)), _ => None }).unwrap();
+            assert_eq!(last, want);
+        }
+        assert_eq!(s.pn.place_des, "U2", "U2 has a unit left");
+        assert_eq!(s.pn_place_unit("OPAMP-DUAL-SOIC8"), 2, "the ghost shows unit B next");
+        // Part Actions on the selection: U1A shows unit B and U1B takes A.
+        let u1a = s.session.project.sheets[si].items.iter().find(|it| matches!(&it.kind, sch::Kind::Component(c) if sch::part_designator(c) == "U1A")).unwrap().id.0;
+        s.tool = Tool::Select;
+        s.session.selection = vec![coppercraft_engine::Sel::Sheet { sheet: si, id: u1a }];
+        assert!(s.part_action("edit.part_actions.next_part"));
+        let now = s.session.project.sheets[si].items.iter().find(|it| it.id.0 == u1a).and_then(|it| match &it.kind { sch::Kind::Component(c) => Some(sch::part_designator(c)), _ => None }).unwrap();
+        assert_eq!(now, "U1B");
     }
 
     #[test]

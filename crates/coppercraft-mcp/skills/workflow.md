@@ -572,6 +572,10 @@ Then save and make fab files:
 
 A part with several units (library id `OPAMP-DUAL-SOIC8`, a dual op-amp) is placed one unit at a time with `sch.place.part`. Without `unit`, the next unit that is not on a sheet yet goes down, so placing it twice with designator `U?` gives U?A and U?B. `sch.tools.annotate` numbers the units of one part together (U1A, U1B). Pins keep the package's numbers (`U1.1`, `U1.7`), the netlist and board see one part, and ERC warns `missing_unit` when a unit is not placed. Renaming one unit's designator renames them all.
 
+- With a numbered designator (`U1`), `sch.place.part` places the first unit of U1 that is not down yet, and refuses once every unit is placed (give the next part another designator). Asking for a `unit` that is already placed is refused too.
+- `sch.part.switch {sheet, id | designator: "U1A", unit?}` (Edit > Part Actions > Next Part / Previous Part) changes which unit a placed symbol shows. `unit` is a number, `"next"` (the default) or `"previous"`, and wraps around. If the other unit of the same part is already placed, the two swap so no unit appears twice. Returns `{sheet, id, unit, designator}`; a part with one unit is refused.
+- In the app, placing a multi-unit part from the Components panel keeps the designator while units remain (U1A, U1B, then U2A); Tab shows the unit that the next click places.
+
 ## Text overlap and placement helpers
 
 - `sch.labels.tidy {sheet?, designators?}` resets designator and value text to the clearest spot (clear of other text, part bodies and wires). New and moved parts tidy their own text automatically. Power-port and net-label text is not moved by it; the ERC warning `overlapping_text` reports every text that sits on another text, a part body or a wire, with the fix.

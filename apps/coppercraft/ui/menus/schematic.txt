@@ -119,6 +119,9 @@ Edit
   Mirror
     Mirror Horizontally                         edit.mirror_x
     Mirror Vertically                           edit.mirror_y
+  Part Actions
+    Next Part                                   edit.part_actions.next_part
+    Previous Part                               edit.part_actions.previous_part
   Align
     Align Left                                  edit.align.align_left
     Align Right                                 edit.align.align_right
