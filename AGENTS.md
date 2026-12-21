@@ -9,6 +9,8 @@ Guidance for AI agents working in this repository, and the rules that keep Coppe
 
 ## Working in this repo
 
+When several agents work at once (Claude and Codex), follow [docs/agent-workflow.md](docs/agent-workflow.md): own worktree and branch, `scripts/agents/check.sh` instead of cargo, a merge request reviewed by the other team, and the merge queue as the only full build and the only way into `main`.
+
 ```sh
 cargo build                       # whole workspace
 cargo test --workspace            # all tests
