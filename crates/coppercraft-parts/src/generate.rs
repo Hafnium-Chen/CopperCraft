@@ -589,7 +589,7 @@ pub const GENERATORS: &[(&str, &str)] = &[
     ("soic", "pins (8..16, even); pitch 1.27"),
     ("tssop", "pins (8..28, even)"),
     ("sot23", "pins (3, 5 or 6)"),
-    ("chip", "size (0402, 0603, 0805, 1206)"),
+    ("chip", "size (0201, 0402, 0603, 0805, 1206, 1210, 1812, 2010, 2512)"),
     ("pin_header", "rows (1 or 2), cols"),
     ("jst_ph", "pins (2..6)"),
     ("qfn", "pins (multiple of 4), pitch (mm), body (mm square), ep ([w, h] mm, optional)"),
@@ -622,8 +622,9 @@ pub fn footprint_for(generator: &str, p: &serde_json::Value) -> Result<Footprint
             n => return Err(format!("`sot23` takes 3, 5 or 6 pins, not {n}")),
         },
         "chip" => {
-            let size = p.get("size").and_then(|v| v.as_str().map(String::from).or_else(|| v.as_u64().map(|n| format!("{n:04}")))).ok_or("`chip` needs `size`: 0402, 0603, 0805 or 1206")?;
-            chip("R", &size).ok_or(format!("`chip` size `{size}` is not one of 0402, 0603, 0805, 1206"))?.footprint
+            // The IPC-7351B chip land from the same size table the standard library uses.
+            let size = p.get("size").and_then(|v| v.as_str().map(String::from).or_else(|| v.as_u64().map(|n| format!("{n:04}")))).ok_or("`chip` needs `size`: 0201 to 2512, such as 0603")?;
+            crate::ipc::generate("chip", &serde_json::json!({"size": size}))?.0
         }
         "pin_header" => {
             let (rows, cols) = (int("rows")?, int("cols")?);
