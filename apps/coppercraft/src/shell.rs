@@ -394,6 +394,7 @@ impl Shell {
         self.sheet_cache = Default::default();
         self.cross.netlist = None;
         self.st.hierarchy_parents.clear();
+        self.st.symbol_menu = None;
         self.pn.pe.sel = None;
         self.messages.clear(msgs::Dest::Messages);
         self.msg_view.sel = None;

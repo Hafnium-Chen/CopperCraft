@@ -108,6 +108,7 @@ pub struct State {
     entry_io: usize,
     /// The sheet a new sheet symbol stands for.
     child: Option<usize>,
+    pub(super) symbol_menu: Option<(coppercraft_model::Id, coppercraft_model::Id)>,
     /// For each visited child sheet, the symbol used to enter it.
     pub(super) hierarchy_parents: std::collections::HashMap<coppercraft_model::Id, coppercraft_model::Id>,
     text: String,
@@ -140,7 +141,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, blanket_pairs: false, blanket_imp: String::new(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, fit: true }
+        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, symbol_menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, blanket_pairs: false, blanket_imp: String::new(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, fit: true }
     }
 }
 
@@ -567,20 +568,16 @@ impl Shell {
             return;
         }
         let Some(document) = self.session.project.sheets.get(sheet) else { return };
-        let menu = resp.id.with("sheet_symbol_menu");
-        let replacement = self.session.project_replacement();
         if resp.secondary_clicked() {
             let target = raw.and_then(|at| document.items.iter().rev().find_map(|item| {
                 let sch::Kind::SheetSymbol(symbol) = &item.kind else { return None };
                 let corner = symbol.at + Point { x: symbol.size.x, y: -symbol.size.y };
                 coppercraft_model::geom::Rect::new(symbol.at, corner).contains(at).then_some(item.id)
             }));
-            resp.ctx.data_mut(|data| data.insert_temp(menu, target.map(|id| (replacement, document.id, id))));
+            self.st.symbol_menu = target.map(|id| (document.id, id));
         }
-        let Some((project_id, document_id, id)) = resp.ctx.data(|data| {
-            data.get_temp::<Option<(u64, coppercraft_model::Id, coppercraft_model::Id)>>(menu).flatten()
-        }) else { return };
-        if project_id != replacement || document_id != document.id {
+        let Some((document_id, id)) = self.st.symbol_menu else { return };
+        if document_id != document.id {
             return;
         }
         let Some(sch::Kind::SheetSymbol(symbol)) = document.items.iter().find(|item| item.id == id).map(|item| &item.kind) else { return };
