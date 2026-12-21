@@ -195,9 +195,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    parts (USB-C at 0.5 mm) need a smaller Clearance rule than the starter 10 mil, for example
    `rules.set {"name": "Clearance", "values": {"GAP": "0.15mm"}}` and a matching DiffPairsRouting gap. Each
    bend makes the outside track longer: the result gives both `lengths` and the `mismatch`. Add
-   `rules.set {"name": "Pair skew", "kind": "MatchedLengths", "scope1": "InAnyDifferentialPair", "values": {"TOLERANCE": "0.15mm", "WITHINDIFFPAIR": "true"}}`
+   `rules.set {"name": "Pair skew", "kind": "MatchedLengths", "scope1": "InAnyDifferentialPair", "values": {"TOLERANCE": "0.15mm", "CHECKNETSINDIFFPAIR": "true"}}`
    and design.check blocks (`matched_lengths`, message "pair USB: ...") when a pair's two nets are further apart than
-   that: one such rule checks each pair on its own. Without `WITHINDIFFPAIR` a MatchedLengths rule is a group (on a net
+   that: one such rule checks each pair on its own. Without `CHECKNETSINDIFFPAIR` a MatchedLengths rule is a group (on a net
    class or a bus): every net under it must be within the tolerance of the longest. A net can fall under both a skew
    rule and a group rule; both are checked, as in Altium; `diff_pairs` in its result
    lists every routed pair. It also warns (`diff_pair_geometry`, not blocking) when a pair's tracks are off the

@@ -96,7 +96,7 @@ fn fields(k: &RuleKind) -> Option<Vec<F>> {
         K::HoleToHoleClearance => vec![Len("GAP", "Hole to hole clearance")],
         K::NetAntennae => vec![Len("NETANTENNAETOLERANCE", "Net antennae tolerance")],
         K::ComponentClearance => vec![Len("GAP", "Minimum horizontal clearance")],
-        K::MatchedLengths => vec![Len("TOLERANCE", "Tolerance"), Bool("WITHINDIFFPAIR", "Within each differential pair (intra-pair skew)")],
+        K::MatchedLengths => vec![Len("TOLERANCE", "Tolerance"), Bool("CHECKNETSINDIFFPAIR", "Within each differential pair (intra-pair skew)")],
         K::Height => vec![Len("MINHEIGHT", "Min height"), Len("PREFHEIGHT", "Preferred height"), Len("MAXHEIGHT", "Max height")],
         _ => return None,
     })

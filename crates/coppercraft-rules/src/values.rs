@@ -280,9 +280,9 @@ values!(
     LengthLimits { min: Length = "MINLIMIT", max: Length = "MAXLIMIT" }
 );
 values!(
-    /// Matched Lengths (keys unverified). `within_pair` checks each differential pair's two nets
+    /// Matched Lengths (keys read from corpus Rules6 records: TOLERANCE, CHECKNETSINDIFFPAIR). `within_pair` checks each differential pair's two nets
     /// against each other (intra-pair skew) instead of every net in scope against the longest.
-    MatchedLengths { tolerance: Length = "TOLERANCE", within_pair: bool = "WITHINDIFFPAIR" }
+    MatchedLengths { tolerance: Length = "TOLERANCE", within_pair: bool = "CHECKNETSINDIFFPAIR" }
 );
 values!(
     /// Daisy Chain Stub Length (key unverified).
