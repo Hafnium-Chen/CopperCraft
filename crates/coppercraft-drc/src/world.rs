@@ -102,28 +102,19 @@ impl World {
     /// What the rules see of a new free track (`layer` is a position) or, with `layer` None, a
     /// through via, on `net`.
     pub fn info(&self, board: &Board, kind: ObjectKind, net: Option<NetId>, layer: Option<usize>, hole: Option<Coord>) -> Info {
-        let name = net.and_then(|n| board.net_name(n)).map(str::to_string);
-        let classes = name.as_ref().map_or_else(Vec::new, |n| board.classes.iter().filter(|c| c.nets.iter().any(|x| x == n)).map(|c| c.name.clone()).collect());
         let n = self.layers.len();
-        let layer = Some(match layer {
+        let layer = match layer {
             None => "MultiLayer".to_string(),
             Some(0) => "Top Layer".into(),
             Some(p) if p + 1 == n => "Bottom Layer".into(),
             Some(p) => format!("Mid-Layer {p}"),
-        });
-        Info { kind, net: name, classes, component: None, footprint: None, layer, polygon: None, name: None, hole }
+        };
+        free_copper_info(board, kind, net, layer, hole)
     }
 
     /// The clearance DRC asks between two objects on different nets.
     pub fn clearance(&self, a: &Info, b: &Info) -> Coord {
-        of_kind(&self.rules, &RuleKind::Clearance)
-            .into_iter()
-            .find(|r| {
-                let scope = r.get("NETSCOPE").map(<NetScope as coppercraft_rules::values::Field>::parse);
-                !matches!(scope, Some(Some(NetScope::SameNet))) && r.applies(a, Some(b))
-            })
-            .and_then(|r| r.length("GAP"))
-            .map_or(0, |l| l.0)
+        copper_clearance(&self.rules, a, b)
     }
 
     /// The clearance DRC asks between an object and the board edge.
@@ -154,6 +145,23 @@ impl World {
         let RuleValues::RoutingVias(v) = applicable(&self.rules, &RuleKind::RoutingVias, a, None)?.values() else { return None };
         Some((round10(v.width.or(v.min_width)?.0), round10(v.hole.or(v.min_hole)?.0)))
     }
+}
+
+pub(crate) fn free_copper_info(board: &Board, kind: ObjectKind, net: Option<NetId>, layer: String, hole: Option<Coord>) -> Info {
+    let name = net.and_then(|n| board.net_name(n)).map(str::to_string);
+    let classes = name.as_ref().map_or_else(Vec::new, |n| board.classes.iter().filter(|c| c.nets.iter().any(|x| x == n)).map(|c| c.name.clone()).collect());
+    Info { kind, net: name, classes, component: None, footprint: None, layer: Some(layer), polygon: None, name: None, hole }
+}
+
+pub(crate) fn copper_clearance(rules: &[Rule], a: &Info, b: &Info) -> Coord {
+    of_kind(rules, &RuleKind::Clearance)
+        .into_iter()
+        .find(|r| {
+            let scope = r.get("NETSCOPE").map(<NetScope as coppercraft_rules::values::Field>::parse);
+            !matches!(scope, Some(Some(NetScope::SameNet))) && r.applies(a, Some(b))
+        })
+        .and_then(|r| r.length("GAP"))
+        .map_or(0, |l| l.0)
 }
 
 /// The impedance-driven width used for new tracks and by the Width rule checker.

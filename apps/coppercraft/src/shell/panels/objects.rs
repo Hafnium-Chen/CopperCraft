@@ -349,8 +349,7 @@ impl Shell {
                     let board = matches!(sim.item, Sel::Board { .. });
                     let settable = if board { matches!(*key, "net" | "layer" | "width" | "diameter" | "hole") } else { *key == "font" || sch_prop(key).is_some() };
                     if settable {
-                        let now = show_value(key, v, mm);
-                        if let Some(t) = cell(ui, cells, format!("similar:{key}"), &now, 110.0) {
+                        if let Some(t) = cell(ui, cells, format!("similar:{key}"), "", 110.0) {
                             apply = Some((key.to_string(), t));
                         }
                     } else {

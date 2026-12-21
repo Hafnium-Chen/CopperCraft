@@ -246,6 +246,7 @@ impl Shell {
         }
         let rows = shared(&items, self.units_mm);
         let font = font_of(&items[0].kind).cloned();
+        let font_mixed = items.iter().any(|item| font_of(&item.kind) != font.as_ref());
         let targets: Vec<Sel> = selected.iter().map(|&(target, _)| target).collect();
         let key = format!("sch:{:?}:{}", targets[0], targets.len());
         let mm = self.units_mm;
@@ -303,7 +304,7 @@ impl Shell {
             // The font picker sits under General, as Altium's Font row.
             if !font_done && rows[0].section == "General" {
                 font_done = true;
-                if let Some(f) = super::super::font_pick::picker_as(ui, "sch_text_font", font.as_ref().unwrap(), "Default", "The schematic's own font on screen, stroke letters in PDF") {
+                if let Some(f) = super::super::font_pick::picker_mixed(ui, "sch_text_font", font.as_ref().unwrap(), "Default", "The schematic's own font on screen, stroke letters in PDF", font_mixed) {
                     set.push(("props".into(), Value::Object(super::super::font_pick::params(&f, ""))));
                 }
             }

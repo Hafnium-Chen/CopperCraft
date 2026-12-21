@@ -13,37 +13,45 @@ pub fn picker(ui: &mut egui::Ui, id: &str, now: &TextFont) -> Option<TextFont> {
 /// [`picker`] with its own name and hover for [`TextFont::Stroke`]: a schematic calls it
 /// "Default" (the sheet's own font on screen, stroke letters in PDF).
 pub fn picker_as(ui: &mut egui::Ui, id: &str, now: &TextFont, stroke: &str, stroke_hover: &str) -> Option<TextFont> {
+    picker_mixed(ui, id, now, stroke, stroke_hover, false)
+}
+
+/// A mixed selection has no common font until the user explicitly chooses one.
+pub(super) fn picker_mixed(ui: &mut egui::Ui, id: &str, now: &TextFont, stroke: &str, stroke_hover: &str, mixed: bool) -> Option<TextFont> {
     let mut out = now.clone();
-    let shown = match now {
+    let mut selected = false;
+    let shown = if mixed { "Mixed" } else { match now {
         TextFont::Stroke => stroke,
         TextFont::TrueType { family, .. } => family.as_str(),
-    };
+    }};
     ui.horizontal(|ui| {
         ui.label("Font");
         egui::ComboBox::from_id_salt(id).selected_text(shown).show_ui(ui, |ui| {
-            if ui.selectable_label(now.is_stroke(), stroke).on_hover_text(stroke_hover).clicked() {
+            if ui.selectable_label(!mixed && now.is_stroke(), stroke).on_hover_text(stroke_hover).clicked() {
                 out = TextFont::Stroke;
+                selected = true;
             }
             for f in coppercraft_gerber::ttf::FAMILIES {
-                let on = matches!(now, TextFont::TrueType { family, .. } if family.eq_ignore_ascii_case(f));
+                let on = !mixed && matches!(now, TextFont::TrueType { family, .. } if family.eq_ignore_ascii_case(f));
                 if ui.selectable_label(on, f).on_hover_text("TrueType: filled letters, as the font draws them").clicked() {
                     let (bold, italic) = match now {
-                        TextFont::TrueType { bold, italic, .. } => (*bold && coppercraft_gerber::ttf::has_bold(f), *italic),
-                        TextFont::Stroke => (false, false),
+                        TextFont::TrueType { bold, italic, .. } if !mixed => (*bold && coppercraft_gerber::ttf::has_bold(f), *italic),
+                        _ => (false, false),
                     };
                     out = TextFont::TrueType { family: f.to_string(), bold, italic };
+                    selected = true;
                 }
             }
         });
     });
-    if let TextFont::TrueType { family, bold, italic } = &mut out {
+    if (!mixed || selected) && let TextFont::TrueType { family, bold, italic } = &mut out {
         let can_bold = coppercraft_gerber::ttf::has_bold(family);
         ui.horizontal(|ui| {
             ui.add_enabled(can_bold, egui::Checkbox::new(bold, "Bold")).on_disabled_hover_text("This font has no bold face");
             ui.checkbox(italic, "Italic");
         });
     }
-    (out != *now).then_some(out)
+    ((mixed && selected) || out != *now).then_some(out)
 }
 
 /// The params `pcb.set_text` and `pcb.board.options` take for `f`, under `prefix` (`""` or

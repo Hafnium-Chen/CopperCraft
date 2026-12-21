@@ -262,13 +262,33 @@ impl<'a> Ctx<'a> {
         self.info(item, Xf(None), None)
     }
 
-    /// Track widths on each layer, the smallest gap between the two nets where they run side by
-    /// side, and how much of each net runs apart from the other.
+    /// Assign layers to the rule that routes them. A rule may cover multiple layers and
+    /// its uncoupled length limit then applies to those layers together.
     fn diff_pair(&mut self, board: &Board, p: &Pair) {
         let (pos, neg) = (runs(board, p.pos), runs(board, p.neg));
-        let Some(first) = pos.first().or(neg.first()) else { return };
-        let info = self.run_info(board, first);
-        let Some(rule) = applicable(self.rules, &RuleKind::DiffPairsRouting, &InPair { info: &info, pair: Some(&p.name) }, None) else { return };
+        let mut seen = HashSet::new();
+        let mut groups: Vec<(&Rule, HashMap<Layer, Coord>)> = vec![];
+        for run in pos.iter().chain(&neg) {
+            if !seen.insert(run.layer) {
+                continue;
+            }
+            let Some(layer) = self.layer_name(run.layer, false) else { continue };
+            let positive = world::free_copper_info(board, ObjectKind::Track, Some(p.pos), layer.clone(), None);
+            let negative = world::free_copper_info(board, ObjectKind::Track, Some(p.neg), layer, None);
+            let Some(rule) = applicable(self.rules, &RuleKind::DiffPairsRouting, &InPair { info: &positive, pair: Some(&p.name) }, None) else { continue };
+            let clearance = world::copper_clearance(self.rules, &positive, &negative);
+            if let Some((_, layers)) = groups.iter_mut().find(|(r, _)| std::ptr::eq(*r, rule)) {
+                layers.insert(run.layer, clearance);
+            } else {
+                groups.push((rule, HashMap::from([(run.layer, clearance)])));
+            }
+        }
+        for (rule, layers) in groups {
+            self.check_pair_rule(board, p, rule, &layers, (&pos, &neg));
+        }
+    }
+
+    fn check_pair_rule(&mut self, board: &Board, p: &Pair, rule: &Rule, layers: &HashMap<Layer, Coord>, (pos, neg): (&[Run], &[Run])) {
         let RuleValues::DiffPairsRouting(d) = rule.values() else { return };
         let tag = label(rule, "");
         let name = |n: NetId| board.net_name(n).unwrap_or("?").to_string();
@@ -280,7 +300,7 @@ impl<'a> Ctx<'a> {
             .unwrap_or_default();
         let profile = |layer: Layer| solutions.iter().find(|solution| solution.layer == layer);
         let mut found = vec![];
-        for r in pos.iter().chain(&neg) {
+        for r in pos.iter().chain(neg).filter(|r| layers.contains_key(&r.layer)) {
             let Some(lname) = self.layer_name(r.layer, false) else { continue };
             let (min, max) = match profile(r.layer) {
                 Some(solution) => (Some(solution.width - SLACK as Coord), Some(solution.width + SLACK as Coord)),
@@ -302,12 +322,15 @@ impl<'a> Ctx<'a> {
         let gaps = &d.gaps;
         let rule_max = gaps.max_gap.or(gaps.preferred_gap).or(gaps.min_gap).map_or(0.0, |l| l.0 as f64);
         let mut shortfall: Option<(f64, Violation)> = None;
-        for (mine, other, net) in [(&pos, &neg, p.pos), (&neg, &pos, p.neg)] {
+        for (mine, other, net) in [(pos, neg, p.pos), (neg, pos, p.neg)] {
             let mut apart: Option<(f64, &Run, f64)> = None;
             let mut total = 0.0;
-            for r in mine.iter() {
+            for r in mine {
+                let Some(&clearance) = layers.get(&r.layer) else { continue };
                 let profile_gap = profile(r.layer).and_then(|solution| solution.gap);
-                let max_gap = profile_gap.map_or(rule_max, |gap| gaps.max_gap.map_or(gap, |max| max.0.max(gap)) as f64);
+                let preferred = profile_gap.or(gaps.preferred_gap.or(gaps.min_gap).map(|length| length.0)).unwrap_or(0);
+                let max_gap = profile_gap.map_or(rule_max, |gap| gaps.max_gap.map_or(gap, |max| max.0.max(gap)) as f64)
+                    .max(preferred as f64).max(clearance as f64);
                 let min_gap = profile_gap.or(gaps.min_gap.map(|min| min.0)).map(|min| min as f64);
                 let (coupled, least) = r.coupled(other, max_gap);
                 if let (Some(min), Some((gap, at, other_id))) = (min_gap, least)
@@ -476,6 +499,7 @@ mod tests {
         let w = LayerWidths { min: Some(Length(mm(0.5))), preferred: Some(Length(mm(0.5))), max: Some(Length(mm(0.5))) };
         let gaps = DiffPairGaps { min_gap: Some(Length(mm(0.1))), max_gap: None, preferred_gap: Some(Length(mm(0.1))), max_uncoupled_length: Some(Length(mm(1.0))) };
         r.set_values(&RuleValues::DiffPairsRouting(DiffPairsRouting { gaps, layers: vec![("TOPLAYER".into(), w)] }));
+        r.set_scope1("OnLayer('Top Layer')");
         r.set("IMPEDANCEPROFILE", "90R");
         let mut b = board(r);
         (b.stack, b.impedance) = (stack, vec![profile]);
@@ -485,6 +509,13 @@ mod tests {
         assert!(kinds(&b).is_empty(), "{:?}", check(&b));
         // The second layer has no profile solution and uses its raw 0.1 mm gap.
         assert!(resolve(&b.stack, &b.impedance, "90R", Layer::Copper(1)).is_none());
+        let mut bottom = Rule::new(RuleKind::DiffPairsRouting, "Bottom pair", 2);
+        bottom.set_scope1("OnLayer('Bottom Layer')");
+        bottom.set_values(&RuleValues::DiffPairsRouting(DiffPairsRouting {
+            gaps: DiffPairGaps { min_gap: Some(Length(mm(0.1))), max_gap: None, preferred_gap: Some(Length(mm(0.1))), max_uncoupled_length: Some(Length(mm(1.0))) },
+            layers: vec![("BOTTOMLAYER".into(), LayerWidths { min: Some(Length(mm(0.5))), preferred: Some(Length(mm(0.5))), max: Some(Length(mm(0.5))) })],
+        }));
+        b.rules.push(bottom);
         let base = b.items.len();
         track(&mut b, 0, pt(mm(5.0), mm(5.0)), pt(mm(15.0), mm(5.0)), mm(0.5));
         track(&mut b, 1, pt(mm(5.0), mm(5.6)), pt(mm(15.0), mm(5.6)), mm(0.5));
@@ -506,6 +537,15 @@ mod tests {
         let pcb::Kind::Track { a, b: e, .. } = &mut close.items[1].kind else { unreachable!() };
         (a.y, e.y) = (mm(10.0) + pw + mm(0.15), mm(10.0) + pw + mm(0.15));
         assert!(check(&close).iter().any(|v| v.kind == Kind::DiffPair && v.message.contains("at least 0.200")), "{:?}", check(&close));
+        // Generic clearance can make the router widen the gap and it still counts as coupled.
+        let mut clear = b.clone();
+        let mut clearance = Rule::new(RuleKind::Clearance, "Top clearance", 1);
+        clearance.set_scope1("OnLayer('Top Layer')");
+        clearance.set("GAP", "0.23mm");
+        clear.rules.push(clearance);
+        let pcb::Kind::Track { a, b: e, .. } = &mut clear.items[1].kind else { unreachable!() };
+        (a.y, e.y) = (mm(10.0) + pw + mm(0.23), mm(10.0) + pw + mm(0.23));
+        assert!(kinds(&clear).is_empty(), "{:?}", check(&clear));
         // New track under a Width rule naming the profile starts at the solved width.
         let mut wr = Rule::new(RuleKind::Width, "Width", 1);
         wr.set("IMPEDANCEPROFILE", "90R");
