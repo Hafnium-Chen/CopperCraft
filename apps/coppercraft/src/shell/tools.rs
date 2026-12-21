@@ -21,7 +21,7 @@ pub enum Tool {
     Select,
     PlacePart { part: String, rotation: f64 },
     Wire { points: Vec<Point> },
-    Power { net: String },
+    Power { net: String, style: Option<sch::PowerStyle> },
     Label { text: String },
     Junction,
     /// No ERC: a click on a pin marks it as deliberately unconnected.
@@ -228,7 +228,19 @@ impl Shell {
         let (sheet, board) = (self.sheet_index().is_some(), self.board_index().is_some());
         let tool = match command {
             "sch.place.wire" if sheet => Tool::Wire { points: vec![] },
-            "sch.place.power_port" if sheet => Tool::Power { net: self.opts.power_net.clone() },
+            "sch.place.power_port" if sheet => Tool::Power { net: self.opts.power_net.clone(), style: None },
+            "sch.place.power.gnd" if sheet => Tool::Power { net: "GND".into(), style: Some(sch::PowerStyle::PowerGround) },
+            "sch.place.power.vcc" if sheet => Tool::Power { net: "VCC".into(), style: Some(sch::PowerStyle::Bar) },
+            "sch.place.power.plus_12" if sheet => Tool::Power { net: "+12".into(), style: Some(sch::PowerStyle::Bar) },
+            "sch.place.power.plus_5" if sheet => Tool::Power { net: "+5".into(), style: Some(sch::PowerStyle::Bar) },
+            "sch.place.power.plus_3v3" if sheet => Tool::Power { net: "+3.3".into(), style: Some(sch::PowerStyle::Bar) },
+            "sch.place.power.minus_5" if sheet => Tool::Power { net: "-5".into(), style: Some(sch::PowerStyle::Bar) },
+            "sch.place.power.arrow" if sheet => Tool::Power { net: self.opts.power_net.clone(), style: Some(sch::PowerStyle::Arrow) },
+            "sch.place.power.bar" if sheet => Tool::Power { net: self.opts.power_net.clone(), style: Some(sch::PowerStyle::Bar) },
+            "sch.place.power.wave" if sheet => Tool::Power { net: self.opts.power_net.clone(), style: Some(sch::PowerStyle::Wave) },
+            "sch.place.power.circle" if sheet => Tool::Power { net: self.opts.power_net.clone(), style: Some(sch::PowerStyle::Circle) },
+            "sch.place.power.signal_ground" if sheet => Tool::Power { net: "GND".into(), style: Some(sch::PowerStyle::SignalGround) },
+            "sch.place.power.earth" if sheet => Tool::Power { net: "GND".into(), style: Some(sch::PowerStyle::Earth) },
             "sch.place.net_label" if sheet => Tool::Label { text: self.opts.label.clone() },
             "sch.place.manual_junction" if sheet => Tool::Junction,
             "sch.place.directives.no_erc" | "sch.place.directives.generic_no_erc" if sheet => Tool::NoErc,
@@ -442,9 +454,10 @@ impl Shell {
                     self.pn_placed();
                 }
             }
-            Tool::Power { net } => {
-                let ground = net.to_uppercase().contains("GND");
-                let p = json!({"sheet": sheet, "at": [at.x, at.y], "net": net, "style": if ground { "power_ground" } else { "bar" }, "angle": self.sch_power_angle(ground)});
+            Tool::Power { net, style } => {
+                let style = style.unwrap_or(if net.to_uppercase().contains("GND") { sch::PowerStyle::PowerGround } else { sch::PowerStyle::Bar });
+                let ground = matches!(style, sch::PowerStyle::PowerGround | sch::PowerStyle::SignalGround | sch::PowerStyle::Earth);
+                let p = json!({"sheet": sheet, "at": [at.x, at.y], "net": net, "style": style, "angle": self.sch_power_angle(ground)});
                 self.engine("sch.place.power_port", p);
             }
             Tool::Label { text } => {
@@ -756,9 +769,9 @@ impl Shell {
                 }
                 cross(if self.board_index().is_some() { Color32::WHITE } else { navy });
             }
-            Tool::Power { net } => {
-                let ground = net.to_uppercase().contains("GND");
-                let style = if ground { sch::PowerStyle::PowerGround } else { sch::PowerStyle::Bar };
+            Tool::Power { net, style } => {
+                let style = style.unwrap_or(if net.to_uppercase().contains("GND") { sch::PowerStyle::PowerGround } else { sch::PowerStyle::Bar });
+                let ground = matches!(style, sch::PowerStyle::PowerGround | sch::PowerStyle::SignalGround | sch::PowerStyle::Earth);
                 view::power_port(p, xf, &sch::PowerPort { at, net: net.clone(), style, angle: self.sch_power_angle(ground), show_net: true, label: Default::default() });
             }
             Tool::Label { text } => {
@@ -817,7 +830,7 @@ impl Shell {
             let posture = self.route_posture();
             egui::Grid::new("tool_props").num_columns(2).show(ui, |ui| {
                 match &mut self.tool {
-                    Tool::Power { net } => {
+                    Tool::Power { net, .. } => {
                         ui.label("Net");
                         if net_name(ui, net, std::mem::take(&mut self.opts.focus)) {
                             self.opts.power_net = net.clone();
@@ -1124,7 +1137,7 @@ impl Shell {
     /// Name the net of the power port or net label being placed (the dropdown's pick).
     pub(super) fn pick_net(&mut self, name: &str) {
         match &mut self.tool {
-            Tool::Power { net } => (*net, self.opts.power_net) = (name.into(), name.into()),
+            Tool::Power { net, .. } => (*net, self.opts.power_net) = (name.into(), name.into()),
             Tool::Label { text } => (*text, self.opts.label) = (name.into(), name.into()),
             _ => {}
         }
