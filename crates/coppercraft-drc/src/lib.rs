@@ -11,6 +11,7 @@ mod hispeed;
 mod mfg;
 pub mod names;
 mod rats;
+mod parallel;
 mod placement;
 mod routing;
 mod smd;
@@ -100,7 +101,7 @@ pub fn checks(kind: &RuleKind) -> bool {
     CHECKED.contains(kind)
         || matches!(
             kind,
-            K::RoutingVias | K::RoutingLayers | K::DiffPairsRouting | K::MatchedLengths | K::Length | K::ViasUnderSmd | K::MaximumViaCount | K::RoomDefinition | K::PermittedLayers | K::SmdToCorner | K::SmdNeckDown | K::ModifiedPolygon | K::PolygonConnect | K::UnConnectedPin | K::ComponentClearance | K::SilkToSolderMaskClearance | K::SilkToSilkClearance | K::MinimumSolderMaskSliver | K::HoleToHoleClearance | K::NetAntennae | K::Height
+            K::RoutingVias | K::RoutingLayers | K::DiffPairsRouting | K::MatchedLengths | K::Length | K::ViasUnderSmd | K::MaximumViaCount | K::ParallelSegment | K::RoomDefinition | K::PermittedLayers | K::SmdToCorner | K::SmdNeckDown | K::ModifiedPolygon | K::PolygonConnect | K::UnConnectedPin | K::ComponentClearance | K::SilkToSolderMaskClearance | K::SilkToSilkClearance | K::MinimumSolderMaskSliver | K::HoleToHoleClearance | K::NetAntennae | K::Height
         )
 }
 
@@ -181,6 +182,7 @@ pub fn violation_kind(kind: &RuleKind) -> Option<Kind> {
         K::DiffPairsRouting => Kind::DiffPair,
         K::MatchedLengths => Kind::MatchedLength,
         K::Length => Kind::NetLength,
+        K::ParallelSegment => Kind::ParallelSegment,
         K::RoomDefinition => Kind::Room,
         K::PermittedLayers => Kind::PermittedLayer,
         K::SmdToCorner => Kind::SmdToCorner,
@@ -298,6 +300,8 @@ pub enum Kind {
     NetLength,
     /// A part outside the room its RoomDefinition rule keeps it in, or inside one it keeps it out of.
     Room,
+    /// Tracks on different nets running side by side closer than a ParallelSegment rule allows.
+    ParallelSegment,
     /// A part on a side its PermittedLayers rule bans.
     PermittedLayer,
     /// A track turning too soon after leaving an SMD pad (SMDToCorner).
@@ -418,6 +422,7 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     cx.routing(board);
     cx.vias();
     cx.placement(board);
+    cx.parallel();
     cx.smd_entry();
     cx.hispeed(board);
     names::rewrite(board, &mut cx.out);
