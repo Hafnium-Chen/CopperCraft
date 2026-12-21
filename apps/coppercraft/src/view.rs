@@ -18,7 +18,7 @@ pub static NET_OVERRIDE: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 pub static NET_COLOR_MAP: std::sync::Mutex<std::collections::BTreeMap<String, [u8; 3]>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// A junction dot's radius: twice the wire's width across, small as Altium draws them.
-pub const JUNCTION_R: Coord = 762_000;
+pub use coppercraft_model::sch_look::JUNCTION_R;
 
 /// Parse `#rrggbb`, `rrggbb` or a basic colour name.
 pub fn parse_colour(s: &str) -> Option<[u8; 3]> {
@@ -295,6 +295,7 @@ fn text_in(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb::TextFont, 
 // ---- schematic
 
 use coppercraft_render::sch_palette::*;
+use coppercraft_model::sch_look as look;
 
 pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
     let w = xf.stroke(254_000, 1.0, rgb(WIRE));
@@ -308,13 +309,13 @@ pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
                 p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), w));
             }
             sch::Kind::Bus { points } => {
-                p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), xf.stroke(762_000, 2.0, rgb(WIRE))));
+                p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), xf.stroke(look::BUS_W, 2.0, rgb(WIRE))));
             }
             sch::Kind::BusEntry { a, b } => {
                 p.line_segment([xf.p(*a), xf.p(*b)], w);
             }
             sch::Kind::Junction { at } => {
-                p.circle_filled(xf.p(*at), xf.len(JUNCTION_R).max(2.5), rgb(WIRE));
+                p.circle_filled(xf.p(*at), xf.len(look::JUNCTION_R).max(2.5), rgb(WIRE));
             }
             sch::Kind::NoErc { at } => {
                 let (c, r) = (xf.p(*at), xf.len(762_000));
@@ -332,28 +333,27 @@ pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
                 let a = xf.p(port.at);
                 let r = egui::Rect::from_min_size(a - vec2(0.0, xf.len(port.height) / 2.0), vec2(xf.len(port.width), xf.len(port.height)));
                 p.rect(r, 0.0, rgb(PORT_FILL), Stroke::new(1.0, rgb(PORT_LINE)), egui::StrokeKind::Middle);
-                text(p, xf, port.at + coppercraft_model::geom::pt(254_000, 0), &port.name, 2_032_000, Align2::LEFT_CENTER, 0.0, rgb(PORT_TEXT));
+                text(p, xf, port.at + coppercraft_model::geom::pt(look::TEXT_GAP, 0), &port.name, look::PORT_TEXT_H, Align2::LEFT_CENTER, 0.0, rgb(PORT_TEXT));
             }
             sch::Kind::SheetSymbol(s) => {
                 let r = egui::Rect::from_two_pos(xf.p(s.at), xf.p(s.at + coppercraft_model::geom::pt(s.size.x, -s.size.y)));
                 p.rect(r, 0.0, rgb(SHEET_FILL), Stroke::new(1.0, rgb(SHEET_LINE)), egui::StrokeKind::Middle);
-                text(p, xf, s.at, &s.name, 2_540_000, Align2::LEFT_BOTTOM, 0.0, rgb(SHEET_TEXT));
-                text(p, xf, s.at - coppercraft_model::geom::pt(0, s.size.y), &s.file, 2_032_000, Align2::LEFT_TOP, 0.0, rgb(SHEET_TEXT));
+                text(p, xf, s.at + coppercraft_model::geom::pt(0, look::TEXT_GAP), &s.name, look::SHEET_NAME_H, Align2::LEFT_BOTTOM, 0.0, rgb(SHEET_TEXT));
+                text(p, xf, s.at - coppercraft_model::geom::pt(0, s.size.y + look::TEXT_GAP), &s.file, look::SHEET_FILE_H, Align2::LEFT_TOP, 0.0, rgb(SHEET_TEXT));
                 for e in &s.entries {
-                    let look = sch::entry_look(s, e, 2_032_000);
-                    p.add(Shape::convex_polygon(look.outline.iter().map(|q| xf.p(*q)).collect(), rgb(ENTRY_FILL), Stroke::new(1.0, rgb(ENTRY_LINE))));
-                    let al = |f: f64| if f < 0.25 { egui::Align::Min } else if f > 0.75 { egui::Align::Max } else { egui::Align::Center };
-                    text(p, xf, look.text_at, &e.name, 2_032_000, Align2([al(look.anchor.0), al(look.anchor.1)]), look.angle, rgb(ENTRY_LINE));
+                    let el = sch::entry_look(s, e, look::ENTRY_TEXT_H);
+                    p.add(Shape::convex_polygon(el.outline.iter().map(|q| xf.p(*q)).collect(), rgb(ENTRY_FILL), Stroke::new(1.0, rgb(ENTRY_LINE))));
+                    text(p, xf, el.text_at, &e.name, look::ENTRY_TEXT_H, align(el.anchor), el.angle, rgb(ENTRY_LINE));
                 }
             }
             sch::Kind::SignalHarness { points, name } => {
-                p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), xf.stroke(1_524_000, 3.5, rgb(HARNESS))));
+                p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), xf.stroke(look::HARNESS_W, 3.5, rgb(HARNESS))));
                 if let Some(q) = points.first() {
                     text(p, xf, *q, name, 2_032_000, Align2::LEFT_BOTTOM, 0.0, rgb(HARNESS));
                 }
             }
             sch::Kind::HarnessConnector(c) => harness_connector(p, xf, c),
-            sch::Kind::Text(t) => text_in(p, xf, &t.font, t.at, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.size.max(1_270_000), anchor(t.justify), t.angle, rgb(DESIGNATOR)),
+            sch::Kind::Text(t) => text_in(p, xf, &t.font, t.at, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.size.max(look::TEXT_MIN_H), anchor(t.justify), t.angle, rgb(DESIGNATOR)),
             sch::Kind::Shape(s) => sheet_shape(p, xf, s),
             sch::Kind::Component(c) => component(p, xf, c, room.labels(c)),
             sch::Kind::TextFrame(f) => text_frame(p, xf, f),
@@ -380,7 +380,7 @@ pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
         }
     }
     for q in sch::junction_points(sheet) {
-        p.circle_filled(xf.p(q), xf.len(JUNCTION_R).max(2.5), rgb(WIRE));
+        p.circle_filled(xf.p(q), xf.len(look::JUNCTION_R).max(2.5), rgb(WIRE));
     }
 }
 
@@ -570,7 +570,7 @@ fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, f: &dyn Fn(Point) -> Point,
             // Text that would read upside down turns half a turn and keeps its anchor corner, as in Altium.
             let a = (t.angle + rot).rem_euclid(360.0);
             let (a, al) = if a > 90.5 && a <= 270.5 { (a - 180.0, anchor(t.justify).flipped_x().flipped_y()) } else { (a, anchor(t.justify)) };
-            text_in(p, xf, &t.font, f(t.at), &s, t.size.max(1_270_000), al, a, rgb(DESIGNATOR));
+            text_in(p, xf, &t.font, f(t.at), &s, t.size.max(look::TEXT_MIN_H), al, a, rgb(DESIGNATOR));
         }
     }
 }
@@ -586,25 +586,19 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::Label
     let hidden_too = SHOW_HIDDEN_PINS.load(std::sync::atomic::Ordering::Relaxed);
     for pin in c.symbol.pins.iter().filter(|pin| (!pin.hidden || hidden_too) && (pin.part == 0 || pin.part == c.part)) {
         let (a, b) = (f(pin.at), f(pin.hot()));
-        p.line_segment([xf.p(a), xf.p(b)], xf.stroke(254_000, 1.0, rgb(PIN)));
-        // Pin number beside the pin line, halfway along: above a horizontal pin, left of a vertical one.
-        let mid = Point { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-        if a.x == b.x {
-            text(p, xf, mid - coppercraft_model::geom::pt(508_000, 0), &pin.number, 1_524_000, Align2::RIGHT_CENTER, 0.0, rgb(PIN));
-        } else {
-            text(p, xf, mid, &pin.number, 1_524_000, Align2::CENTER_BOTTOM, 0.0, rgb(PIN));
-        }
+        p.line_segment([xf.p(a), xf.p(b)], xf.stroke(look::LINE_W, 1.0, rgb(PIN)));
+        let n = look::pin_number(a, b);
+        text(p, xf, n.at, &pin.number, look::PIN_NUMBER_H, align(n.anchor), 0.0, rgb(PIN));
         pin_name(p, xf, &c.symbol, pin, &c.placement);
     }
     let (d, v) = labels;
-    let al = |a: (f64, f64)| Align2([if a.0 < 0.25 { egui::Align::Min } else if a.0 > 0.75 { egui::Align::Max } else { egui::Align::Center }, if a.1 < 0.25 { egui::Align::Max } else if a.1 > 0.75 { egui::Align::Min } else { egui::Align::Center }]);
-    text(p, xf, d.at, &d.text, d.size, al(d.anchor), d.angle, rgb(DESIGNATOR));
+    text(p, xf, d.at, &d.text, d.size, align(d.anchor), d.angle, rgb(DESIGNATOR));
     if let Some(v) = v {
-        text(p, xf, v.at, &v.text, v.size, al(v.anchor), v.angle, rgb(PARAMETER));
+        text(p, xf, v.at, &v.text, v.size, align(v.anchor), v.angle, rgb(PARAMETER));
     }
     // Visible parameters, each its own text as in Altium.
     for (_, l) in coppercraft_model::params::component_params(c) {
-        text(p, xf, l.at, &l.text, l.size, al(l.anchor), l.angle, rgb(PARAMETER));
+        text(p, xf, l.at, &l.text, l.size, align(l.anchor), l.angle, rgb(PARAMETER));
     }
     if SHOW_HIDDEN_FIELDS.load(std::sync::atomic::Ordering::Relaxed) {
         // The parameters the part does not already draw, in grey under it.
@@ -619,34 +613,23 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::Label
 }
 
 pub fn power_port(p: &egui::Painter, xf: &Xf, pp: &sch::PowerPort) {
-    let s = xf.stroke(254_000, 1.0, rgb(POWER));
-    let dir = |l: f64, side: f64| {
-        let (sn, cs) = pp.angle.to_radians().sin_cos();
-        pp.at + coppercraft_model::geom::pt(((l * cs - side * sn) * 25_400.0) as Coord, ((l * sn + side * cs) * 25_400.0) as Coord)
-    };
-    p.line_segment([xf.p(pp.at), xf.p(dir(100.0, 0.0))], s);
-    let label_at;
-    match pp.style {
-        sch::PowerStyle::PowerGround | sch::PowerStyle::SignalGround | sch::PowerStyle::Earth => {
-            for (i, half) in [100.0, 65.0, 30.0].iter().enumerate() {
-                let l = 100.0 + i as f64 * 30.0;
-                p.line_segment([xf.p(dir(l, -half)), xf.p(dir(l, *half))], s);
-            }
-            label_at = dir(230.0, 0.0);
-        }
-        sch::PowerStyle::Circle => {
-            p.circle_stroke(xf.p(dir(125.0, 0.0)), xf.len(635_000), s);
-            label_at = dir(180.0, 0.0);
-        }
-        _ => {
-            p.line_segment([xf.p(dir(100.0, -100.0)), xf.p(dir(100.0, 100.0))], s);
-            label_at = dir(140.0, 0.0);
-        }
+    let s = xf.stroke(look::LINE_W, 1.0, rgb(POWER));
+    let l = look::power_port(pp);
+    for [a, b] in &l.lines {
+        p.line_segment([xf.p(*a), xf.p(*b)], s);
+    }
+    if let Some((c, r)) = l.ring {
+        p.circle_stroke(xf.p(c), xf.len(r), s);
     }
     if pp.show_net {
-        let below = (pp.angle.rem_euclid(360.0) - 270.0).abs() < 45.0;
-        text(p, xf, label_at + pp.label, &pp.net, 2_032_000, if below { Align2::CENTER_TOP } else { Align2::CENTER_BOTTOM }, 0.0, rgb(POWER));
+        text(p, xf, l.label, &pp.net, look::POWER_TEXT_H, align(l.anchor), 0.0, rgb(POWER));
     }
+}
+
+/// The egui alignment of a model anchor ((0, 0) bottom left, y up).
+fn align(a: (f64, f64)) -> Align2 {
+    let at = |f: f64, lo, hi| if f < 0.25 { lo } else if f > 0.75 { hi } else { egui::Align::Center };
+    Align2([at(a.0, egui::Align::Min, egui::Align::Max), at(a.1, egui::Align::Max, egui::Align::Min)])
 }
 
 // ---- board
@@ -1577,7 +1560,7 @@ pub fn inside(pts: &[Point], q: Point) -> bool {
 /// A pin's name inside the body with overbars (`~RESET`), as Altium draws it.
 fn pin_name(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pin: &sch::Pin, pl: &coppercraft_model::geom::Placement) {
     let Some(l) = sch::pin_label(symbol, pin, pl) else { return };
-    let size = 1_270_000;
+    let size = look::PIN_NAME_H;
     let px = xf.len(size);
     if px < 3.0 {
         return;

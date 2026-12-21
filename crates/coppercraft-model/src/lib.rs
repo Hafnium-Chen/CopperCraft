@@ -14,6 +14,7 @@ pub mod params;
 pub mod pcb;
 pub mod planning;
 pub mod sch;
+pub mod sch_look;
 
 pub use coppercraft_geom as geom;
 pub use coppercraft_rules as rules;

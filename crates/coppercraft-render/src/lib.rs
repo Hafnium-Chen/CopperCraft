@@ -613,6 +613,7 @@ pub mod sch_palette {
     }
 }
 use sch_palette::*;
+use coppercraft_model::sch_look as look;
 const NOTE_FILL: u32 = 0xFFF5A8;
 const NOTE_LINE: u32 = 0x8A7A00;
 const BLANKET: u32 = 0x7FB2E5;
@@ -621,11 +622,11 @@ const MASK: u32 = 0xB0B0B0;
 const MASK_LINE: u32 = 0x808080;
 /// The paper colour of a sheet picture.
 pub const SHEET_BG: u32 = 0xFFFCF8;
-/// Height of net labels and sheet names (100 mil); designators and values are 80 mil.
-const LABEL_H: Coord = 2_540_000;
-const NAME_H: Coord = 2_032_000;
-/// 10 mil, the thinnest schematic line drawn.
-const THIN: Coord = 254_000;
+/// Sheet names, and the smaller name text of harnesses and directives.
+const LABEL_H: Coord = look::SHEET_NAME_H;
+const NAME_H: Coord = look::SHEET_FILE_H;
+/// The thinnest schematic line drawn.
+const THIN: Coord = look::LINE_W;
 
 fn anchor(j: sch::Justify) -> (f64, f64) {
     use sch::Justify::*;
@@ -736,9 +737,9 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
     for item in &sheet.items {
         match &item.kind {
             sch::Kind::Wire { points } => v.polyline(points, thin, WIRE, 255, false),
-            sch::Kind::Bus { points } => v.polyline(points, (thin * 3.0).max(v.px(2.0)), WIRE, 255, false),
+            sch::Kind::Bus { points } => v.polyline(points, v.len(look::BUS_W).max(v.px(2.0)), WIRE, 255, false),
             sch::Kind::SignalHarness { points, name } => {
-                v.polyline(points, (thin * 6.0).max(v.px(4.0)), HARNESS, 255, false);
+                v.polyline(points, v.len(look::HARNESS_W).max(v.px(4.0)), HARNESS, 255, false);
                 if let Some(q) = points.first() {
                     v.text(name, *q + pt(0, 254_000), NAME_H, 0.0, false, (0.0, 0.0), thin, HARNESS);
                 }
@@ -763,44 +764,45 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                 v.disc(exit_point(c), 762_000, v.px(4.0), HARNESS, 255);
             }
             sch::Kind::BusEntry { a, b } => v.polyline(&[*a, *b], thin, WIRE, 255, false),
-            sch::Kind::Junction { at } => v.disc(*at, 762_000, v.px(2.5), WIRE, 255),
+            sch::Kind::Junction { at } => v.disc(*at, look::JUNCTION_R, v.px(2.5), WIRE, 255),
             sch::Kind::NoErc { at } => {
                 let d = 762_000;
                 v.polyline(&[*at - pt(d, d), *at + pt(d, d)], v.px(1.5), 0xFF0000, 255, false);
                 v.polyline(&[*at - pt(d, -d), *at + pt(d, -d)], v.px(1.5), 0xFF0000, 255, false);
             }
             sch::Kind::NetLabel(l) => {
-                v.disc(l.at, 381_000, v.px(2.0), NET_LABEL, 255);
-                v.text_in(&l.font, &l.text, l.at + pt(0, 254_000), l.height(), l.angle, (0.0, 0.0), thin, NET_LABEL);
+                // Upright, with its baseline on the hot spot, as the canvas draws it and `Label::rect` hits it.
+                let (angle, anchor) = l.readable();
+                v.text_in(&l.font, &l.text, l.at, l.height(), angle, anchor, thin, NET_LABEL);
             }
             sch::Kind::PowerPort(pp) => power_port(v, pp, thin),
             sch::Kind::Port(p) => {
                 let r = port_outline(p);
                 v.fill(&[&r], PORT_FILL, 255);
                 v.polyline(&r, thin, PORT_LINE, 255, true);
-                let (offset, angle) = if p.vertical { (pt(0, 254_000), 90.0) } else { (pt(254_000, 0), 0.0) };
-                v.text(&p.name, p.at + offset, 2_032_000, angle, false, (0.0, 0.5), thin, PORT_TEXT);
+                let (offset, angle) = if p.vertical { (pt(0, look::TEXT_GAP), 90.0) } else { (pt(look::TEXT_GAP, 0), 0.0) };
+                v.text(&p.name, p.at + offset, look::PORT_TEXT_H, angle, false, (0.0, 0.5), thin, PORT_TEXT);
             }
             sch::Kind::SheetSymbol(s) => {
                 let r = [s.at, s.at + pt(s.size.x, 0), s.at + pt(s.size.x, -s.size.y), s.at - pt(0, s.size.y)];
                 v.fill(&[&r], SHEET_FILL, 255);
                 v.polyline(&r, thin, SHEET_LINE, 255, true);
-                v.text(&s.name, s.at + pt(0, 254_000), LABEL_H, 0.0, false, (0.0, 0.0), thin, SHEET_TEXT);
-                v.text(&s.file, s.at - pt(0, s.size.y + 254_000), NAME_H, 0.0, false, (0.0, 1.0), thin, SHEET_TEXT);
+                v.text(&s.name, s.at + pt(0, look::TEXT_GAP), look::SHEET_NAME_H, 0.0, false, (0.0, 0.0), thin, SHEET_TEXT);
+                v.text(&s.file, s.at - pt(0, s.size.y + look::TEXT_GAP), look::SHEET_FILE_H, 0.0, false, (0.0, 1.0), thin, SHEET_TEXT);
                 for e in &s.entries {
-                    let look = sch::entry_look(s, e, NAME_H);
-                    v.fill(&[&look.outline], ENTRY_FILL, 255);
-                    v.polyline(&look.outline, thin, ENTRY_LINE, 255, true);
-                    v.text(&e.name, look.text_at, NAME_H, look.angle, false, look.anchor, thin, ENTRY_LINE);
+                    let el = sch::entry_look(s, e, look::ENTRY_TEXT_H);
+                    v.fill(&[&el.outline], ENTRY_FILL, 255);
+                    v.polyline(&el.outline, thin, ENTRY_LINE, 255, true);
+                    v.text(&e.name, el.text_at, look::ENTRY_TEXT_H, el.angle, false, el.anchor, thin, ENTRY_LINE);
                 }
             }
-            sch::Kind::Text(t) => v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.at, t.size.max(1_270_000), t.angle, anchor(t.justify), thin, DESIGNATOR),
+            sch::Kind::Text(t) => v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.at, t.size.max(look::TEXT_MIN_H), t.angle, anchor(t.justify), thin, DESIGNATOR),
             sch::Kind::ParameterSet(p) => parameter_set(v, p, thin),
             sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::CompileMask { .. } | sch::Kind::Blanket(_) => {}
         }
     }
     for q in sch::junction_points(sheet) {
-        v.disc(q, 1_016_000, v.px(2.5), WIRE, 255);
+        v.disc(q, look::JUNCTION_R, v.px(2.5), WIRE, 255);
     }
 }
 
@@ -811,24 +813,19 @@ fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPlace, Option<
         match s {
             // The designator and comment are placed by `sch::component_labels`, clear of the pins.
             sch::Shape::Text(t) if t.text.contains(".Designator") => {}
-            sch::Shape::Text(t) => v.text_in(&t.font, &t.text, f(t.at), t.size.max(1_270_000), t.angle + c.placement.rotation, anchor(t.justify), thin, DESIGNATOR),
+            sch::Shape::Text(t) => v.text_in(&t.font, &t.text, f(t.at), t.size.max(look::TEXT_MIN_H), t.angle + c.placement.rotation, anchor(t.justify), thin, DESIGNATOR),
             _ => shape(v, s, &f),
         }
     }
     for pin in c.symbol.pins.iter().filter(|p| !p.hidden && (p.part == 0 || p.part == c.part)) {
         let (a, b) = (f(pin.at), f(pin.hot()));
         v.polyline(&[a, b], thin, PIN, 255, false);
-        // The pin number halfway along: above a horizontal pin, left of a vertical one.
-        let mid = pt((a.x + b.x) / 2, (a.y + b.y) / 2);
-        if a.x == b.x {
-            v.text(&pin.number, mid - pt(508_000, 0), 1_524_000, 0.0, false, (1.0, 0.5), thin * 0.8, PIN);
-        } else {
-            v.text(&pin.number, mid + pt(0, 254_000), 1_524_000, 0.0, false, (0.5, 0.0), thin * 0.8, PIN);
-        }
+        let n = look::pin_number(a, b);
+        v.text(&pin.number, n.at, look::PIN_NUMBER_H, 0.0, false, n.anchor, thin * 0.8, PIN);
         if let Some(l) = sch::pin_label(&c.symbol, pin, &c.placement) {
-            v.text(&l.text, l.at, 1_270_000, l.angle, false, l.anchor, thin * 0.8, PIN);
+            v.text(&l.text, l.at, look::PIN_NAME_H, l.angle, false, l.anchor, thin * 0.8, PIN);
             if !l.bars.is_empty() {
-                let segs = text_segments(&l.text, l.at, 1_270_000, l.angle, false, l.anchor);
+                let segs = text_segments(&l.text, l.at, look::PIN_NAME_H, l.angle, false, l.anchor);
                 let r: Rect = segs.iter().flat_map(|(a, b)| [*a, *b]).collect();
                 // Along the text and above it: along x for flat text, up for rotated text.
                 let (lo, len) = if l.angle == 0.0 { (r.min.x as f64, r.width() as f64) } else { (r.min.y as f64, r.height() as f64) };
@@ -921,7 +918,7 @@ fn sheet_shape(v: &mut View, s: &sch::Shape) {
         sch::Shape::Polyline { points, width } => return v.polyline(points, w(v, *width), DRAWING, 255, false),
         sch::Shape::Bezier { points, width } => return v.polyline(&sch::bezier(points), w(v, *width), DRAWING, 255, false),
         sch::Shape::Arc { arc, width } => return v.polyline(&arc.flatten(25_400), w(v, *width), DRAWING, 255, false),
-        sch::Shape::Text(t) => return v.text_in(&t.font, &t.text, t.at, t.size.max(1_270_000), t.angle, anchor(t.justify), v.len(THIN).max(v.px(1.0)), DESIGNATOR),
+        sch::Shape::Text(t) => return v.text_in(&t.font, &t.text, t.at, t.size.max(look::TEXT_MIN_H), t.angle, anchor(t.justify), v.len(THIN).max(v.px(1.0)), DESIGNATOR),
     };
     if filled {
         v.fill(&[&ring], DRAWING_FILL, 255);
@@ -981,31 +978,14 @@ fn parameter_set(v: &mut View, p: &sch::ParameterSet, thin: f32) {
 }
 
 fn power_port(v: &mut View, pp: &sch::PowerPort, thin: f32) {
-    // `l` mils along the port's direction, `side` mils across it.
-    let dir = |l: f64, side: f64| {
-        let (sn, cs) = pp.angle.to_radians().sin_cos();
-        pp.at + pt(((l * cs - side * sn) * 25_400.0) as Coord, ((l * sn + side * cs) * 25_400.0) as Coord)
-    };
-    v.polyline(&[pp.at, dir(100.0, 0.0)], thin, POWER, 255, false);
-    let label_at = match pp.style {
-        sch::PowerStyle::PowerGround | sch::PowerStyle::SignalGround | sch::PowerStyle::Earth => {
-            for (i, half) in [100.0, 65.0, 30.0].iter().enumerate() {
-                let l = 100.0 + i as f64 * 30.0;
-                v.polyline(&[dir(l, -half), dir(l, *half)], thin, POWER, 255, false);
-            }
-            dir(230.0, 0.0)
-        }
-        sch::PowerStyle::Circle => {
-            v.ring(dir(125.0, 0.0), 635_000, thin, POWER);
-            dir(180.0, 0.0)
-        }
-        _ => {
-            v.polyline(&[dir(100.0, -100.0), dir(100.0, 100.0)], thin, POWER, 255, false);
-            dir(140.0, 0.0)
-        }
-    };
+    let l = look::power_port(pp);
+    for [a, b] in &l.lines {
+        v.polyline(&[*a, *b], thin, POWER, 255, false);
+    }
+    if let Some((c, r)) = l.ring {
+        v.ring(c, r, thin, POWER);
+    }
     if pp.show_net {
-        let below = (pp.angle.rem_euclid(360.0) - 270.0).abs() < 45.0;
-        v.text(&pp.net, label_at + pp.label, NAME_H, 0.0, false, (0.5, if below { 1.0 } else { 0.0 }), thin, POWER);
+        v.text(&pp.net, l.label, look::POWER_TEXT_H, 0.0, false, l.anchor, thin, POWER);
     }
 }
