@@ -361,12 +361,12 @@ impl Shell {
 
     fn replace_project_session(&mut self, session: Session) {
         self.session = session;
+        self.pn.fpm = None;
         self.session.follow_pours = true;
         self.reset_project_references();
     }
 
     fn reset_project_references(&mut self) {
-        self.pn.fpm = None;
         self.sheet_cache = Default::default();
         self.cross.netlist = None;
         self.st.hierarchy_parents.clear();

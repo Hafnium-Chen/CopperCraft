@@ -114,15 +114,21 @@ fn selected_footprint_parts<'a>(s: &'a Session, designators: &[String]) -> Resul
     }
     let placed = comps(s);
     designators.iter().map(|designator| {
-        let mut units = placed.iter().map(|(_, _, c)| *c).filter(|c| c.designator == *designator);
-        let Some(first) = units.next() else {
+        let units: Vec<_> = placed.iter().map(|(_, _, c)| *c).filter(|c| c.designator == *designator).collect();
+        let Some(&first) = units.first() else {
             return Err(Error::Refused(format!("no component {designator} in the schematic")));
         };
-        let pins = match s.library.get(&first.lib_ref) {
-            Some(part) => part.pins().map(|p| p.number.as_str()).filter(|name| !name.is_empty()).collect(),
-            None => std::iter::once(first).chain(units).flat_map(|c| c.symbol.pins.iter())
-                .map(|p| p.number.as_str()).filter(|name| !name.is_empty()).collect(),
-        };
+        let pin_names = |unit: &'a sch::Component| unit.symbol.pins.iter().filter(move |p| p.part == 0 || p.part == unit.part)
+            .map(|p| p.number.as_str()).filter(|name| !name.is_empty());
+        let mut pins: BTreeSet<_> = units.iter().flat_map(|unit| pin_names(unit)).collect();
+        if let Some(part) = s.library.get(&first.lib_ref) {
+            for (index, symbol) in part.units.iter().take(first.part_count as usize).enumerate() {
+                let number = index as u32 + 1;
+                if !units.iter().any(|unit| unit.part == number) {
+                    pins.extend(symbol.pins.iter().map(|p| p.number.as_str()).filter(|name| !name.is_empty()));
+                }
+            }
+        }
         Ok((first, pins))
     }).collect()
 }
@@ -408,6 +414,20 @@ mod tests {
         assert_eq!(choices["count"], 0);
         assert!(s.run("sch.tools.footprint_manager.set", json!({"designators": ["R1", "J1"], "footprint": footprint})).is_err());
         assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+    }
+
+    #[test]
+    fn footprint_compatibility_uses_placed_pins_when_the_library_changes() {
+        let mut s = two_resistors();
+        let mut library_part = s.library.get("RES-0603").unwrap().clone();
+        library_part.symbol.pins[1].number = "3".into();
+        s.library.add([library_part]);
+        assert_eq!(s.library.get("RES-0603").unwrap().symbol.pins[1].number, "3");
+
+        let wide = s.library.get("RES-0805").unwrap().footprint.name.clone();
+        let choices = s.run("sch.tools.footprint_manager.candidates", json!({"designators": ["R1"]})).unwrap();
+        assert!(choices["footprints"].as_array().unwrap().iter().any(|choice| choice["footprint"] == wide.as_str()));
+        assert!(s.run("sch.tools.footprint_manager.set", json!({"designators": ["R1"], "footprint": wide})).is_ok());
     }
 
     #[test]

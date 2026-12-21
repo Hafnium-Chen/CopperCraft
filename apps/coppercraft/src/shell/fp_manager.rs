@@ -33,6 +33,7 @@ struct Cand {
 
 #[derive(Default)]
 pub struct FpManager {
+    project_replacement: u64,
     /// Selected rows, by designator, and the row a Shift click extends from.
     sel: BTreeSet<String>,
     anchor: Option<String>,
@@ -50,10 +51,11 @@ impl Shell {
         if command != "sch.tools.footprint_manager" {
             return false;
         }
-        let mut m = FpManager::default();
-        // It starts from the components selected on the sheet, as Altium's does.
-        m.sel = self.selected_designators().into_iter().collect();
-        self.pn.fpm = Some(m);
+        self.pn.fpm = Some(FpManager {
+            project_replacement: self.session.project_replacement(),
+            sel: self.selected_designators().into_iter().collect(),
+            ..FpManager::default()
+        });
         true
     }
 
@@ -124,6 +126,10 @@ impl Shell {
     /// Set as Current: the picked footprint on every selected component.
     pub(super) fn fpm_apply(&mut self) {
         let Some(m) = &self.pn.fpm else { return };
+        if m.project_replacement != self.session.project_replacement() {
+            self.pn.fpm = None;
+            return;
+        }
         let Some(fp) = m.pick.clone() else { return };
         let ds: Vec<String> = m.sel.iter().cloned().collect();
         if let Some(v) = self.engine("sch.tools.footprint_manager.set", json!({"designators": ds, "footprint": fp})) {
@@ -134,7 +140,9 @@ impl Shell {
 
     /// The Footprint Manager window, while it is open.
     pub(super) fn fpm_window(&mut self, ctx: &egui::Context) {
-        if self.pn.fpm.is_none() {
+        let Some(m) = &self.pn.fpm else { return };
+        if m.project_replacement != self.session.project_replacement() {
+            self.pn.fpm = None;
             return;
         }
         let rows = self.fpm_rows();
@@ -280,5 +288,9 @@ mod tests {
         assert!(rows.iter().filter(|r| r.designator.starts_with('R')).all(|r| r.footprint == wide), "both changed, and the rows follow the edit");
         s.dispatch("edit.undo");
         assert!(s.fpm_rows().iter().any(|r| r.footprint != wide), "undo puts it back and the table follows");
+
+        s.session.run("project.new", json!({"name": "New project"})).unwrap();
+        s.fpm_apply();
+        assert!(s.pn.fpm.is_none());
     }
 }
