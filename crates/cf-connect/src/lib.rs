@@ -598,7 +598,7 @@ mod tests {
         let mut s = sch::Sheet::default();
         place(&mut s, "RES-0603", "R1", (1500.0, 1200.0), 0.0); // ends (1300,1200) (1700,1200)
         power(&mut s, "GND", (1300.0, 1200.0));
-        s.items.push(sch::Item { id: Id(50), origin: None, kind: Kind::NetLabel(sch::Label { at: pt(mil(1700.0), mil(1200.0)), text: "GND".into(), angle: 0.0, size: 0 }) });
+        s.items.push(sch::Item { id: Id(50), origin: None, kind: Kind::NetLabel(sch::Label { at: pt(mil(1700.0), mil(1200.0)), text: "GND".into(), angle: 0.0, size: 0, font: Default::default() }) });
         wire(&mut s, &[(1700.0, 1200.0), (1800.0, 1200.0)]);
         p.sheets.push(s);
         let n = netlist(&p);
@@ -634,7 +634,7 @@ mod tests {
         sheet.items.push(sch::Item { id: Id(sheet.items.len() as u64 + 1), origin: None, kind });
     }
     fn label(sheet: &mut sch::Sheet, text: &str, at: (f64, f64)) {
-        push(sheet, Kind::NetLabel(sch::Label { at: pt(mil(at.0), mil(at.1)), text: text.into(), angle: 0.0, size: 0 }));
+        push(sheet, Kind::NetLabel(sch::Label { at: pt(mil(at.0), mil(at.1)), text: text.into(), angle: 0.0, size: 0, font: Default::default() }));
     }
     fn port(sheet: &mut sch::Sheet, name: &str, at: (f64, f64)) {
         push(sheet, Kind::Port(sch::Port { at: pt(mil(at.0), mil(at.1)), name: name.into(), io: sch::PortIo::Bidirectional, width: mil(100.0), height: mil(100.0), vertical: false }));

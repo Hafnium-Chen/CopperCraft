@@ -5,6 +5,7 @@ use crate::{id, origin};
 use cf_altium::sch::{Record, RecordType as T, SchDoc, mil_e5_to_nm};
 use cf_model::geom::{Arc, Placement, Point, mil, pt};
 use cf_model::sch::*;
+use cf_model::pcb::TextFont;
 use cf_model::{Param, Project};
 
 fn c(r: &Record, k: &str) -> i64 {
@@ -65,18 +66,38 @@ impl Frame {
     }
 }
 
-pub(crate) struct Fonts(pub(crate) Vec<i64>);
+pub(crate) struct Fonts(Vec<(i64, TextFont)>);
 
-/// The font table of a sheet (or library) header record.
+/// The font table of a sheet (or library) header record: each font's size in points and its
+/// nearest bundled family ([`crate::family_of`]), bold and italic.
 pub(crate) fn fonts(head: Option<&Record>) -> Fonts {
-    Fonts(head.map(|h| (1..=int(h, "FONTIDCOUNT")).map(|i| h.get_i64(&format!("SIZE{i}")).unwrap_or(10)).collect()).unwrap_or_default())
+    Fonts(
+        head.map(|h| {
+            (1..=int(h, "FONTIDCOUNT"))
+                .map(|i| {
+                    let name = h.get_str(&format!("FONTNAME{i}")).unwrap_or_else(|| "Times New Roman".into());
+                    let style = |k: &str| h.get_bool(&format!("{k}{i}")).unwrap_or(false);
+                    (h.get_i64(&format!("SIZE{i}")).unwrap_or(10), TextFont::TrueType { family: crate::family_of(&name).into(), bold: style("BOLD"), italic: style("ITALIC") })
+                })
+                .collect()
+        })
+        .unwrap_or_default(),
+    )
 }
 
 impl Fonts {
+    fn entry(&self, r: &Record) -> Option<&(i64, TextFont)> {
+        self.0.get(int(r, "FONTID").max(1) as usize - 1)
+    }
+
     /// Text height for font `FONTID`: Altium sizes are points at 10 mil a unit, about 10 mil a point.
     fn size(&self, r: &Record) -> i64 {
-        let pts = self.0.get(int(r, "FONTID").max(1) as usize - 1).copied().unwrap_or(10);
-        mil(pts as f64 * 10.0)
+        mil(self.entry(r).map_or(10, |e| e.0) as f64 * 10.0)
+    }
+
+    /// The font `FONTID` names, so imported text keeps the width it had in Altium.
+    fn font(&self, r: &Record) -> TextFont {
+        self.entry(r).map(|e| e.1.clone()).unwrap_or_default()
     }
 }
 
@@ -123,7 +144,7 @@ fn shape(r: &Record, f: &Frame, fonts: &Fonts) -> Option<Shape> {
             let (rx, ry) = (c(r, "RADIUS"), r.coord("SECONDARYRADIUS").map(mil_e5_to_nm).unwrap_or(c(r, "RADIUS")));
             Shape::Ellipse { centre: f.p(at(r)), radius: if f.swaps() { pt(ry, rx) } else { pt(rx, ry) }, width: w, filled }
         }
-        T::Label => Shape::Text(Text { at: f.p(at(r)), text: text(r, "TEXT"), size: fonts.size(r), angle: f.text_angle(int(r, "ORIENTATION") as f64 * 90.0), justify: justify(int(r, "JUSTIFICATION")) }),
+        T::Label => Shape::Text(Text { at: f.p(at(r)), text: text(r, "TEXT"), size: fonts.size(r), angle: f.text_angle(int(r, "ORIENTATION") as f64 * 90.0), justify: justify(int(r, "JUSTIFICATION")), font: fonts.font(r) }),
         _ => return None,
     })
 }
@@ -187,7 +208,7 @@ fn special(t: &str, sheet: &[Param], project: &[Param], file: &str) -> String {
 /// A text frame or note as text hanging from its top left corner.
 fn text_frame(r: &Record, fonts: &Fonts) -> Text {
     let (a, b) = (at(r), corner(r));
-    Text { at: pt(a.x.min(b.x), a.y.max(b.y)), text: text(r, "TEXT").replace("~1", "\n"), size: fonts.size(r), angle: 0.0, justify: Justify::TopLeft }
+    Text { at: pt(a.x.min(b.x), a.y.max(b.y)), text: text(r, "TEXT").replace("~1", "\n"), size: fonts.size(r), angle: 0.0, justify: Justify::TopLeft, font: fonts.font(r) }
 }
 
 pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<String>) -> Sheet {
@@ -222,7 +243,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
             Some(T::BusEntry) => Kind::BusEntry { a: at(r), b: corner(r) },
             Some(T::Junction) => Kind::Junction { at: at(r) },
             Some(T::NoErc) => Kind::NoErc { at: at(r) },
-            Some(T::NetLabel) => Kind::NetLabel(Label { at: at(r), text: text(r, "TEXT"), angle: int(r, "ORIENTATION") as f64 * 90.0, size: fonts.size(r) }),
+            Some(T::NetLabel) => Kind::NetLabel(Label { at: at(r), text: text(r, "TEXT"), angle: int(r, "ORIENTATION") as f64 * 90.0, size: fonts.size(r), font: fonts.font(r) }),
             Some(T::PowerPort) => Kind::PowerPort(PowerPort {
                 at: at(r),
                 net: text(r, "TEXT"),
@@ -257,7 +278,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                     .collect();
                 Kind::SheetSymbol(SheetSymbol { at: at(r), size: pt(c(r, "XSIZE"), c(r, "YSIZE")), name: child_text(T::SheetName), file: child_text(T::FileName), entries })
             }
-            Some(T::Label) => Kind::Text(Text { at: at(r), text: text(r, "TEXT"), size: fonts.size(r), angle: int(r, "ORIENTATION") as f64 * 90.0, justify: justify(int(r, "JUSTIFICATION")) }),
+            Some(T::Label) => Kind::Text(Text { at: at(r), text: text(r, "TEXT"), size: fonts.size(r), angle: int(r, "ORIENTATION") as f64 * 90.0, justify: justify(int(r, "JUSTIFICATION")), font: fonts.font(r) }),
             Some(T::TextFrame | T::Note) => Kind::Text(text_frame(r, &fonts)),
             Some(T::Parameter) => {
                 sh.params.push(Param { name: text(r, "NAME"), value: text(r, "TEXT") });
@@ -413,6 +434,16 @@ mod tests {
 
     fn rec(s: &str) -> Record {
         Record::from_payload(0, format!("{s}\0").into_bytes())
+    }
+
+    #[test]
+    fn text_keeps_its_altium_font() {
+        let f = fonts(Some(&rec("|RECORD=31|FONTIDCOUNT=3|SIZE1=10|FONTNAME1=Times New Roman|SIZE2=8|FONTNAME2=Arial|BOLD2=T|SIZE3=9|FONTNAME3=Courier New|ITALIC3=T|")));
+        let tt = |family: &str, bold, italic| TextFont::TrueType { family: family.into(), bold, italic };
+        assert_eq!(f.font(&rec("|RECORD=4|FONTID=2|")), tt("Liberation Sans", true, false));
+        assert_eq!(f.font(&rec("|RECORD=4|FONTID=3|")), tt("JetBrains Mono", false, true));
+        assert_eq!((f.font(&rec("|RECORD=4|")), f.size(&rec("|RECORD=4|"))), (tt("Liberation Sans", false, false), mil(100.0)));
+        assert_eq!(fonts(None).font(&rec("|RECORD=4|")), TextFont::Stroke, "no font table: the schematic default");
     }
 
     /// A made-up SPI connector with two entries and a harness leaving it, in Altium's records.

@@ -393,7 +393,7 @@ mod tests {
         let mut a = named("A");
         connector(&mut a, "SPI", (1000.0, 2000.0), Side::Right, &["SCK"]);
         harness(&mut a, &[(2000.0, 1500.0), (2500.0, 1500.0)], "");
-        push(&mut a, Kind::NetLabel(sch::Label { at: pt(mil(2500.0), mil(1500.0)), text: "SPI0".into(), angle: 0.0, size: 0 }));
+        push(&mut a, Kind::NetLabel(sch::Label { at: pt(mil(2500.0), mil(1500.0)), text: "SPI0".into(), angle: 0.0, size: 0, font: Default::default() }));
         res(&mut a, "R1", (400.0, 1800.0));
         wire(&mut a, &[(600.0, 1800.0), (1000.0, 1800.0)]);
         let mut b = named("B");
