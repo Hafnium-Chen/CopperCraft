@@ -96,6 +96,7 @@ fn describe(id: &str, p: &Value, picked: usize, v: &Value) -> Option<String> {
         }
         "edit.paste" | "edit.paste_special" => format!("Pasted {}", items(num(&v["pasted"]))),
         "edit.paste_array" => format!("Pasted {} ({})", n(num(&v["copies"]), "copy", "copies"), items(num(&v["pasted"]))),
+        "sch.place.part" if v["designator"].is_string() => format!("Placed {} ({})", text(&v["designator"]), n(num(&v["pins"]), "pin", "pins")),
         "sch.tools.annotate" => match num(&v["annotated"]) {
             0 => "Every designator already has a number".into(),
             k => format!("Numbered {}", n(k, "designator", "designators")),
