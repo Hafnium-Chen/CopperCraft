@@ -839,7 +839,7 @@ mod tests {
         let items = vec![
             Kind::Component(part()),
             Kind::Wire { points: vec![pt(0, 0), pt(25_400_000, 0), pt(25_400_000, 12_700_000)] },
-            Kind::NetLabel(Label { at: pt(5_080_000, 0), text: "VIN".into(), angle: 0.0, size: 0 }),
+            Kind::NetLabel(Label { at: pt(5_080_000, 0), text: "VIN".into(), angle: 0.0, size: 0, font: Default::default() }),
             Kind::PowerPort(PowerPort { at: pt(0, 0), net: "GND".into(), style: PowerStyle::PowerGround, angle: 270.0, show_net: true, label: Point::ZERO }),
             Kind::Junction { at: pt(25_400_000, 0) },
         ];

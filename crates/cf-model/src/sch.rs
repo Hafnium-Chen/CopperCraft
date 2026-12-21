@@ -138,6 +138,9 @@ pub struct TextFrame {
     pub note: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub author: String,
+    /// The font: `Stroke` is the schematic's default look, or a bundled TrueType family.
+    #[serde(default, skip_serializing_if = "crate::pcb::TextFont::is_stroke")]
+    pub font: crate::pcb::TextFont,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -377,6 +380,9 @@ pub struct Label {
     /// Text height; 0 is the default ([`NET_LABEL_H`]).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub size: i64,
+    /// The font: `Stroke` is the schematic's default look, or a bundled TrueType family.
+    #[serde(default, skip_serializing_if = "crate::pcb::TextFont::is_stroke")]
+    pub font: crate::pcb::TextFont,
 }
 
 /// Default height of net label text.
@@ -516,6 +522,9 @@ pub struct Text {
     pub size: i64,
     pub angle: f64,
     pub justify: Justify,
+    /// The font: `Stroke` is the schematic's default look, or a bundled TrueType family.
+    #[serde(default, skip_serializing_if = "crate::pcb::TextFont::is_stroke")]
+    pub font: crate::pcb::TextFont,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

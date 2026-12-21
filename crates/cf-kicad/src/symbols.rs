@@ -390,7 +390,7 @@ mod tests {
         assert_eq!(kicad_special(".5 mm", true), ".5 mm");
         // A symbol's .Designator is dropped (KiCad draws the Reference field); its .Comment reads the value.
         let id = |p: Point| (mm(p.x), mm(p.y));
-        let text = |s: &str| Shape::Text(Text { at: Point::default(), text: s.into(), size: 0, angle: 0.0, justify: Justify::default() });
+        let text = |s: &str| Shape::Text(Text { at: Point::default(), text: s.into(), size: 0, angle: 0.0, justify: Justify::default(), font: Default::default() });
         assert!(shape_nodes(&text(".Designator"), &id, None).is_empty());
         assert!(shape_nodes(&text(".Comment"), &id, None)[0].to_text().contains("${VALUE}"));
         assert!(shape_nodes(&text("=Title"), &id, Some("s"))[0].to_text().contains("${TITLE}"));

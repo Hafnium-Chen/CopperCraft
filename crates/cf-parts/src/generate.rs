@@ -49,7 +49,7 @@ pub(crate) fn part(id: &str, prefix: &str, description: &str, value: &str, symbo
 }
 
 pub(crate) fn label(s: &mut Symbol, y_mil: f64) {
-    s.shapes.push(Shape::Text(Text { at: mils(0.0, y_mil), text: ".Designator".into(), size: mil(60.0), angle: 0.0, justify: Justify::BottomCentre }));
+    s.shapes.push(Shape::Text(Text { at: mils(0.0, y_mil), text: ".Designator".into(), size: mil(60.0), angle: 0.0, justify: Justify::BottomCentre, font: Default::default() }));
 }
 
 pub(crate) fn line(a: (f64, f64), b: (f64, f64)) -> Shape {
@@ -156,7 +156,7 @@ pub(crate) fn transistor_symbol(control: (&str, &str), upper: (&str, &str), lowe
         ],
         shapes,
     };
-    s.shapes.push(Shape::Text(Text { at: mils(160.0, 0.0), text: ".Designator".into(), size: mil(60.0), angle: 0.0, justify: Justify::BottomLeft }));
+    s.shapes.push(Shape::Text(Text { at: mils(160.0, 0.0), text: ".Designator".into(), size: mil(60.0), angle: 0.0, justify: Justify::BottomLeft, font: Default::default() }));
     s
 }
 

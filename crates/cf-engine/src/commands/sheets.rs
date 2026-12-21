@@ -452,7 +452,7 @@ cmd!(SCH_TEXT, "sch.place.text", "Text", "Place a text string.", edits: true,
         #[derive(Deserialize)]
         struct A { sheet: usize, at: P, text: String, size: Option<Len>, #[serde(default)] angle: f64 }
         let a: A = params("sch.place.text", v)?;
-        push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: a.text, size: a.size.map_or(mil(100.0), |l| l.0), angle: a.angle, justify: sch::Justify::BottomLeft }))
+        push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: a.text, size: a.size.map_or(mil(100.0), |l| l.0), angle: a.angle, justify: sch::Justify::BottomLeft, font: Default::default() }))
     });
 
 fn val<T: serde::de::DeserializeOwned>(name: &str, v: &Value) -> Result<T> {

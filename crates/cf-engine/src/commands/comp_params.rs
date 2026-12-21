@@ -236,7 +236,7 @@ cmd!(SCH_PLACE_PARAMETER, "sch.place.parameter", "Parameter", "Place a free para
             None => {}
         }
         let size = a.size.map_or(LABEL_H, |z| z.0).max(1);
-        let r = push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: format!("={name}"), size, angle: 0.0, justify: Justify::BottomLeft }))?;
+        let r = push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: format!("={name}"), size, angle: 0.0, justify: Justify::BottomLeft, font: Default::default() }))?;
         Ok(json!({"id": r["id"], "name": name}))
     });
 

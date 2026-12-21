@@ -570,7 +570,7 @@ pub fn render_sheet(ctx: &mut Ctx, si: usize) -> Rendered {
             // (in a rectangle when bordered), parameter sets as text, masks not at all.
             Kind::TextFrame(f) => {
                 let top_left = Point { x: f.a.x.min(f.b.x) + f.size / 3, y: f.a.y.max(f.b.y) - f.size / 3 - f.size };
-                let t = cf_model::sch::Text { at: top_left, text: cf_model::sch::wrap_text(&f.text, f.size, (f.a.x - f.b.x).abs() - f.size).join("\n"), size: f.size, angle: 0.0, justify: cf_model::sch::Justify::BottomLeft };
+                let t = cf_model::sch::Text { at: top_left, text: cf_model::sch::wrap_text(&f.text, f.size, (f.a.x - f.b.x).abs() - f.size).join("\n"), size: f.size, angle: 0.0, justify: cf_model::sch::Justify::BottomLeft, font: Default::default() };
                 body = body.child(text_node(&t, &pt, Some(&seed)));
                 if f.border || f.note {
                     body = body.children(shape_nodes(&cf_model::sch::Shape::Rect { a: f.a, b: f.b, width: 0, filled: false }, &pt, Some(&format!("{seed}/frame"))));
@@ -578,7 +578,7 @@ pub fn render_sheet(ctx: &mut Ctx, si: usize) -> Rendered {
             }
             Kind::ParameterSet(p) => {
                 let lines: Vec<String> = std::iter::once(p.name.clone()).filter(|n| !n.is_empty()).chain(p.params.iter().map(|q| format!("{}={}", q.name, q.value))).collect();
-                let t = cf_model::sch::Text { at: p.at, text: lines.join("\n"), size: 1_270_000, angle: 0.0, justify: cf_model::sch::Justify::BottomLeft };
+                let t = cf_model::sch::Text { at: p.at, text: lines.join("\n"), size: 1_270_000, angle: 0.0, justify: cf_model::sch::Justify::BottomLeft, font: Default::default() };
                 body = body.child(text_node(&t, &pt, Some(&seed)));
             }
             Kind::CompileMask { .. } | Kind::Blanket(_) => {}

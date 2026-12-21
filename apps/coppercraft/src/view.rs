@@ -257,6 +257,38 @@ fn text(p: &egui::Painter, xf: &Xf, at: Point, s: &str, size: Coord, anchor: Ali
     }
 }
 
+/// [`text`] in `font`: a TrueType family fills its glyph outlines, `Stroke` is the schematic's
+/// default font. Outlines are tessellated once per text and placement and kept.
+#[allow(clippy::too_many_arguments)]
+fn text_in(p: &egui::Painter, xf: &Xf, font: &cf_model::pcb::TextFont, at: Point, s: &str, size: Coord, anchor: Align2, angle: f64, color: Color32) {
+    let cf_model::pcb::TextFont::TrueType { family, bold, italic } = font else {
+        return text(p, xf, at, s, size, anchor, angle, color);
+    };
+    if xf.len(size) < 3.0 || s.is_empty() {
+        return;
+    }
+    let frac = |a: egui::Align| match a {
+        egui::Align::Min => 0.0,
+        egui::Align::Center => 0.5,
+        egui::Align::Max => 1.0,
+    };
+    // egui's y alignment runs top down; ours is the fraction of the capitals above the baseline.
+    let an: (f64, f64) = (frac(anchor.x()), 1.0 - frac(anchor.y()));
+    type Key = (String, String, bool, bool, Coord, Point, u64, u64, u64);
+    thread_local! {
+        static TTF: std::cell::RefCell<std::collections::HashMap<Key, std::rc::Rc<Tess>>> = Default::default();
+    }
+    let key: Key = (s.to_string(), family.clone(), *bold, *italic, size, at, angle.to_bits(), an.0.to_bits(), an.1.to_bits());
+    let tess = TTF.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() > 20_000 {
+            c.clear();
+        }
+        c.entry(key).or_insert_with(|| std::rc::Rc::new(Tess::polygons(&cf_gerber::ttf::placed(s, family, *bold, *italic, size, at, angle, an)))).clone()
+    });
+    p.add(tess.mesh(xf, color));
+}
+
 // ---- schematic
 
 const WIRE: u32 = 0x000080;
@@ -299,7 +331,7 @@ pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
             sch::Kind::NetLabel(l) => {
                 let (angle, anchor) = l.readable();
                 let align = if anchor.0 > 0.5 { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM };
-                text(p, xf, l.at, &l.text, l.height(), align, angle, rgb(LABEL))
+                text_in(p, xf, &l.font, l.at, &l.text, l.height(), align, angle, rgb(LABEL))
             }
             sch::Kind::PowerPort(pp) => power_port(p, xf, pp),
             sch::Kind::Port(port) => {
@@ -327,7 +359,7 @@ pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
                 }
             }
             sch::Kind::HarnessConnector(c) => harness_connector(p, xf, c),
-            sch::Kind::Text(t) => text(p, xf, t.at, &cf_model::params::special(&t.text, &[&sheet.params]), t.size.max(1_270_000), anchor(t.justify), t.angle, rgb(DESIGNATOR)),
+            sch::Kind::Text(t) => text_in(p, xf, &t.font, t.at, &cf_model::params::special(&t.text, &[&sheet.params]), t.size.max(1_270_000), anchor(t.justify), t.angle, rgb(DESIGNATOR)),
             sch::Kind::Shape(s) => sheet_shape(p, xf, s),
             sch::Kind::Component(c) => component(p, xf, c, room.labels(c)),
             sch::Kind::TextFrame(f) => text_frame(p, xf, f),
@@ -441,7 +473,7 @@ fn text_frame(p: &egui::Painter, xf: &Xf, f: &sch::TextFrame) {
         if y - f.size < lo.y {
             break;
         }
-        text(p, xf, pt(lo.x + pad, y), &line, f.size, Align2::LEFT_TOP, 0.0, rgb(DESIGNATOR));
+        text_in(p, xf, &f.font, pt(lo.x + pad, y), &line, f.size, Align2::LEFT_TOP, 0.0, rgb(DESIGNATOR));
         y -= f.size * 3 / 2;
     }
     if f.note && !f.author.is_empty() {
@@ -545,7 +577,7 @@ fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, f: &dyn Fn(Point) -> Point,
             // Text that would read upside down turns half a turn and keeps its anchor corner, as in Altium.
             let a = (t.angle + rot).rem_euclid(360.0);
             let (a, al) = if a > 90.5 && a <= 270.5 { (a - 180.0, anchor(t.justify).flipped_x().flipped_y()) } else { (a, anchor(t.justify)) };
-            text(p, xf, f(t.at), &s, t.size.max(1_270_000), al, a, rgb(DESIGNATOR));
+            text_in(p, xf, &t.font, f(t.at), &s, t.size.max(1_270_000), al, a, rgb(DESIGNATOR));
         }
     }
 }
@@ -1628,7 +1660,7 @@ mod tests {
     #[test]
     fn net_colors_group_touching_wires_and_same_named_labels() {
         let mil = 25_400;
-        let label = |id: u64, at: Point, t: &str| sch::Item { id: cf_model::Id(id), origin: None, kind: sch::Kind::NetLabel(sch::Label { at, text: t.into(), angle: 0.0, size: 0 }) };
+        let label = |id: u64, at: Point, t: &str| sch::Item { id: cf_model::Id(id), origin: None, kind: sch::Kind::NetLabel(sch::Label { at, text: t.into(), angle: 0.0, size: 0, font: Default::default() }) };
         let sheet = sheet_of(vec![
             wire(1, pt(0, 0), pt(1000 * mil, 0)),
             wire(2, pt(500 * mil, 0), pt(500 * mil, 500 * mil)), // starts on wire 1's side
@@ -1648,7 +1680,7 @@ mod tests {
     #[test]
     fn net_color_override_colours_only_the_named_net() {
         let mil = 25_400;
-        let label = |id: u64, at: Point, t: &str| sch::Item { id: cf_model::Id(id), origin: None, kind: sch::Kind::NetLabel(sch::Label { at, text: t.into(), angle: 0.0, size: 0 }) };
+        let label = |id: u64, at: Point, t: &str| sch::Item { id: cf_model::Id(id), origin: None, kind: sch::Kind::NetLabel(sch::Label { at, text: t.into(), angle: 0.0, size: 0, font: Default::default() }) };
         let sheet = sheet_of(vec![
             wire(1, pt(0, 0), pt(1000 * mil, 0)),
             wire(2, pt(0, 3000 * mil), pt(1000 * mil, 3000 * mil)),

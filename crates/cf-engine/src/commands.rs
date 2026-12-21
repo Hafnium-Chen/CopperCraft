@@ -576,7 +576,7 @@ cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label: `tex
         #[derive(Deserialize)]
         struct A { sheet: usize, at: P, text: String, #[serde(default)] angle: f64 }
         let a: A = params("sch.place.net_label", v)?;
-        push_sch(s, a.sheet, sch::Kind::NetLabel(sch::Label { at: a.at.pt(), text: a.text, angle: a.angle, size: 0 }))
+        push_sch(s, a.sheet, sch::Kind::NetLabel(sch::Label { at: a.at.pt(), text: a.text, angle: a.angle, size: 0, font: Default::default() }))
     });
 
 cmd!(SCH_POWER, "sch.place.power_port", "Power Port", "Place a power port on net `net`.", edits: true,

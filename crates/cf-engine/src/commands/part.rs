@@ -491,7 +491,7 @@ cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open 
                 if size <= 0 {
                     return Err(Error::Refused("text `size` must be more than 0, such as \"50mil\"".into()));
                 }
-                sch::Shape::Text(sch::Text { at: at.pt(), text: a.text.clone(), size, angle: a.angle.rem_euclid(360.0), justify: a.justify.unwrap_or_default() })
+                sch::Shape::Text(sch::Text { at: at.pt(), text: a.text.clone(), size, angle: a.angle.rem_euclid(360.0), justify: a.justify.unwrap_or_default(), font: Default::default() })
             }
             k => return Err(Error::Refused(format!("`{k}` is not a symbol shape (use line, rect, arc or text)"))),
         };

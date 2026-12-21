@@ -121,7 +121,7 @@ fn inductor_symbol() -> Symbol {
 
 fn marker_symbol(name: &str) -> Symbol {
     let mut s = Symbol { pins: vec![], shapes: vec![Shape::Ellipse { centre: mils(0.0, 0.0), radius: mils(40.0, 40.0), width: LINE, filled: false }] };
-    s.shapes.push(Shape::Text(cf_model::sch::Text { at: mils(0.0, 60.0), text: name.into(), size: mil(60.0), angle: 0.0, justify: cf_model::sch::Justify::BottomCentre }));
+    s.shapes.push(Shape::Text(cf_model::sch::Text { at: mils(0.0, 60.0), text: name.into(), size: mil(60.0), angle: 0.0, justify: cf_model::sch::Justify::BottomCentre, font: Default::default() }));
     s
 }
 

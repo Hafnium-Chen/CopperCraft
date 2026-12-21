@@ -865,7 +865,7 @@ impl Shell {
                 _ => {}
             },
             PeTool::Text => {
-                let t = sch::Text { at, text: st.text.clone(), size: 50 * MIL, angle: (st.pin_angle + 180.0) % 180.0, justify: sch::Justify::BottomLeft };
+                let t = sch::Text { at, text: st.text.clone(), size: 50 * MIL, angle: (st.pin_angle + 180.0) % 180.0, justify: sch::Justify::BottomLeft, font: Default::default() };
                 sym_text(p, xf, &t, ink);
             }
             PeTool::Pad | PeTool::ThPad => {

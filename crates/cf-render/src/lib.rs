@@ -203,6 +203,22 @@ impl<'a> View<'a> {
     }
 }
 
+impl View<'_> {
+    /// `text` as [`View::text`] sets it, unmirrored, in `font`: a TrueType family fills its glyph
+    /// outlines (the same in a PNG and a PDF), and `Stroke` is the schematic's default look.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_in(&mut self, font: &cf_model::pcb::TextFont, text: &str, at: Point, height: Coord, angle: f64, anchor: (f64, f64), width: f32, rgb: u32) {
+        let cf_model::pcb::TextFont::TrueType { family, bold, italic } = font else {
+            return self.text(text, at, height, angle, false, anchor, width, rgb);
+        };
+        for poly in cf_gerber::ttf::placed(text, family, *bold, *italic, height, at, angle, anchor) {
+            let mut rings: Vec<&[Point]> = vec![&poly.outline];
+            rings.extend(poly.holes.iter().map(Vec::as_slice));
+            self.fill(&rings, rgb, 255);
+        }
+    }
+}
+
 fn png_view(extent: Rect, size: u32, background: u32) -> Option<Pixmap> {
     let size = size.clamp(64, 4096) as f32;
     let (w, h) = (extent.width().max(1) as f32, extent.height().max(1) as f32);
@@ -711,7 +727,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
             }
             sch::Kind::NetLabel(l) => {
                 v.disc(l.at, 381_000, v.px(2.0), LABEL, 255);
-                v.text(&l.text, l.at + pt(0, 254_000), l.height(), l.angle, false, (0.0, 0.0), thin, LABEL);
+                v.text_in(&l.font, &l.text, l.at + pt(0, 254_000), l.height(), l.angle, (0.0, 0.0), thin, LABEL);
             }
             sch::Kind::PowerPort(pp) => power_port(v, pp, thin),
             sch::Kind::Port(p) => {
@@ -733,7 +749,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                     v.text(&e.name, look.text_at, NAME_H, look.angle, false, look.anchor, thin, BODY_LINE);
                 }
             }
-            sch::Kind::Text(t) => v.text(&cf_model::params::special(&t.text, &[&sheet.params]), t.at, t.size.max(1_270_000), t.angle, false, anchor(t.justify), thin, DESIGNATOR),
+            sch::Kind::Text(t) => v.text_in(&t.font, &cf_model::params::special(&t.text, &[&sheet.params]), t.at, t.size.max(1_270_000), t.angle, anchor(t.justify), thin, DESIGNATOR),
             sch::Kind::ParameterSet(p) => parameter_set(v, p, thin),
             sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::CompileMask { .. } | sch::Kind::Blanket(_) => {}
         }
@@ -750,7 +766,7 @@ fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPlace, Option<
         match s {
             // The designator and comment are placed by `sch::component_labels`, clear of the pins.
             sch::Shape::Text(t) if t.text.contains(".Designator") => {}
-            sch::Shape::Text(t) => v.text(&t.text, f(t.at), t.size.max(1_270_000), t.angle + c.placement.rotation, false, anchor(t.justify), thin, DESIGNATOR),
+            sch::Shape::Text(t) => v.text_in(&t.font, &t.text, f(t.at), t.size.max(1_270_000), t.angle + c.placement.rotation, anchor(t.justify), thin, DESIGNATOR),
             _ => shape(v, s, &f),
         }
     }
@@ -860,7 +876,7 @@ fn sheet_shape(v: &mut View, s: &sch::Shape) {
         sch::Shape::Polyline { points, width } => return v.polyline(points, w(v, *width), DRAWING, 255, false),
         sch::Shape::Bezier { points, width } => return v.polyline(&sch::bezier(points), w(v, *width), DRAWING, 255, false),
         sch::Shape::Arc { arc, width } => return v.polyline(&arc.flatten(25_400), w(v, *width), DRAWING, 255, false),
-        sch::Shape::Text(t) => return v.text(&t.text, t.at, t.size.max(1_270_000), t.angle, false, anchor(t.justify), v.len(THIN).max(v.px(1.0)), DESIGNATOR),
+        sch::Shape::Text(t) => return v.text_in(&t.font, &t.text, t.at, t.size.max(1_270_000), t.angle, anchor(t.justify), v.len(THIN).max(v.px(1.0)), DESIGNATOR),
     };
     if filled {
         v.fill(&[&ring], DRAWING_FILL, 255);
@@ -897,7 +913,7 @@ fn text_frame(v: &mut View, f: &sch::TextFrame) {
         if y - f.size < lo.y {
             break;
         }
-        v.text(&line, pt(lo.x + pad, y), f.size, 0.0, false, (0.0, 1.0), thin, DESIGNATOR);
+        v.text_in(&f.font, &line, pt(lo.x + pad, y), f.size, 0.0, (0.0, 1.0), thin, DESIGNATOR);
         y -= f.size * 3 / 2;
     }
     if f.note && !f.author.is_empty() {
