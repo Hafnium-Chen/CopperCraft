@@ -223,7 +223,7 @@ impl View<'_> {
         let coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } = font else {
             return self.text(text, at, height, angle, false, anchor, width, rgb);
         };
-        if self.sx > 0.0 && self.sy > 0.0 && !text.contains('\n') {
+        if self.sx > 0.0 && self.sy > 0.0 {
             let style = pdf::Style::new(family, *bold, *italic);
             let face = coppercraft_gerber::ttf::face(family, *bold, *italic);
             let metrics = coppercraft_gerber::ttf::em_metrics(&face);
@@ -233,7 +233,15 @@ impl View<'_> {
             } else {
                 (angle, anchor)
             };
-            if self.canvas.styled_text(text, self.xy(at), size, angle as f32, (anchor.0 as f32, anchor.1 as f32), rgb, &style) {
+            let anchor = (anchor.0 as f32, anchor.1 as f32);
+            let mut lines = text.lines().enumerate();
+            if let Some((_, first)) = lines.next()
+                && self.canvas.styled_text(first, self.xy(at), size, angle as f32, anchor, rgb, &style)
+            {
+                for (index, line) in lines {
+                    let position = at + pt(0, -(index as i64) * height).rotated(angle);
+                    self.canvas.styled_text(line, self.xy(position), size, angle as f32, anchor, rgb, &style);
+                }
                 return;
             }
         }
