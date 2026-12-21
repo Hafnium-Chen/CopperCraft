@@ -690,20 +690,6 @@ mod tests {
         }
     }
 
-    fn edit(dir: &Path, pick: &impl Fn(&str) -> bool, f: &impl Fn(&str) -> String) -> usize {
-        let mut n = 0;
-        for e in std::fs::read_dir(dir).unwrap().flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                n += edit(&p, pick, f);
-            } else if pick(&p.file_name().unwrap().to_string_lossy()) {
-                std::fs::write(&p, f(&std::fs::read_to_string(&p).unwrap())).unwrap();
-                n += 1;
-            }
-        }
-        n
-    }
-
     #[test]
     fn the_led_board_matches_itself_and_a_changed_copy_fails() {
         let (p, d) = led();
@@ -714,10 +700,31 @@ mod tests {
         assert!(rep.passed(), "{}", rep.text());
         assert!(rep.checks.iter().any(|c| c.kind == "gerber") && rep.checks.iter().any(|c| c.kind == "drill") && rep.checks.iter().any(|c| c.kind == "csv"), "{}", rep.text());
         assert!(rep.checks.iter().all(|c| !c.item.contains("LED")), "labels never carry the design name");
-        // Move every flash in the top copper by 0.1 mm: the XOR is no longer zero.
-        let moved = edit(&b, &|n| n.contains("F_Cu"), &|t| t.lines().map(|l| if l.contains("D03*") && l.starts_with('X') { l.replacen('X', "X1", 1) } else { l.to_string() }).collect::<Vec<_>>().join("\n"));
-        assert!(moved >= 1);
-        let rep = compare(&a, &b, Tolerance::default()).unwrap();
+        // Materialize the zipped fabrication outputs as files and move each top copper flash 0.1 mm.
+        let changed = d.join("changed");
+        let mut moved = 0;
+        for mut file in files(&b).unwrap() {
+            if ext(&file) == "gbr" {
+                let text = std::str::from_utf8(&file.bytes).unwrap();
+                if text.contains("%TF.FileFunction,Copper,L1,Top*%") {
+                    let shifted: Vec<String> = text.lines().map(|line| {
+                        if let Some((x, tail)) = line.strip_prefix('X').and_then(|coords| coords.split_once('Y'))
+                            && tail.ends_with("D03*")
+                        {
+                            moved += 1;
+                            return format!("X{}Y{tail}", x.parse::<i64>().unwrap() + 100_000);
+                        }
+                        line.to_owned()
+                    }).collect();
+                    file.bytes = shifted.join("\n").into_bytes();
+                }
+            }
+            let path = changed.join(&file.rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, &file.bytes).unwrap();
+        }
+        assert!(moved >= 1, "the fabricated top copper has flashes to move");
+        let rep = compare(&a, &changed, Tolerance::default()).unwrap();
         assert!(!rep.passed());
         assert!(rep.checks.iter().any(|c| c.kind == "gerber" && !c.ok), "{}", rep.text());
         let _ = std::fs::remove_dir_all(&d);

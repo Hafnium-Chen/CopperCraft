@@ -104,34 +104,38 @@ fn the_usb_4layer_pair_lengthened_together_keeps_its_skew_then_skew_tuning_evens
 }
 
 #[test]
-fn hub_pairs_tune_up_to_a_group_rule_over_every_downstream_port() {
-    let script: Value = serde_json::from_str(include_str!("../../../examples/usb-hub/design.json")).unwrap();
-    let dir = std::env::temp_dir().join(format!("coppercraft-hub-group-{}", std::process::id()));
-    let mut steps = script.as_array().unwrap().clone();
-    // The hub routed but not tuned, saving into a temp folder.
-    let end = steps.iter().position(|c| c["command"] == "pcb.route.tune_length").unwrap();
-    steps.truncate(end);
-    for c in steps.iter_mut().filter(|c| c["command"] == "project.save") {
-        c["params"]["path"] = json!(dir.join("usb-hub.ccprj"));
-    }
+fn four_pairs_tune_up_to_the_longest_net_in_the_group() {
+    use coppercraft_model::geom::{mm, pt};
     let mut s = Session::default();
-    s.run_script(&Value::Array(steps)).unwrap();
-    // Every downstream port to within 1 mm of the others, besides each pair's own skew rule.
-    let nets: Vec<String> = (1..=4).flat_map(|i| [format!("InNet('DN{i}_D+')"), format!("InNet('DN{i}_D-')")]).collect();
-    s.run("rules.set", json!({"name": "DN ports", "kind": "MatchedLengths", "scope1": nets.join(" or "), "values": {"TOLERANCE": "1mm"}})).unwrap();
-    // A pair with too little straight run for the bumps tries taller ones, then one trombone, as
-    // the refusal advises.
-    for p in ["DN1_D", "DN2_D", "DN3_D", "DN4_D"] {
-        let tries = [json!({"amplitude": "0.5mm"}), json!({"amplitude": "1mm"}), json!({"amplitude": "1mm", "style": "trombone"})];
-        let mut last = String::new();
-        let done = tries.iter().any(|t| {
-            let mut q = json!({"board": 0, "pair": p});
-            q.as_object_mut().unwrap().extend(t.as_object().unwrap().clone());
-            s.run("pcb.route.tune_length", q).map_err(|e| last = e.to_string()).is_ok()
-        });
-        assert!(done, "{p}: {last}");
+    s.run("pcb.board.add", json!({"name": "Four downstream pairs"})).unwrap();
+    let corners = [pt(0, 0), pt(mm(40.0), 0), pt(mm(40.0), mm(30.0)), pt(0, mm(30.0))];
+    s.project.boards[0].outline = (0..4).map(|i| pcb::Edge::Line { a: corners[i], b: corners[(i + 1) % 4] }).collect();
+    for pair in 1..=4 {
+        for (i, polarity) in ['+', '-'].into_iter().enumerate() {
+            let id = s.project.new_id();
+            let board = &mut s.project.boards[0];
+            let net = pcb::NetId(board.nets.len() as u32);
+            board.nets.push(pcb::Net { name: format!("DN{pair}_D{polarity}") });
+            let y = mm(f64::from(pair) * 5.0 + i as f64 * 0.5);
+            let length = mm(14.0 + f64::from(pair) + i as f64 * 0.25);
+            board.items.push(pcb::Item { id, origin: None, net: Some(net), kind: pcb::Kind::Track {
+                layer: pcb::Layer::Copper(0), a: pt(mm(5.0), y), b: pt(mm(5.0) + length, y), width: mm(0.2),
+            }});
+        }
     }
-    let left: Vec<String> = coppercraft_drc::check(&s.project.boards[0]).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::MatchedLength).map(|v| v.message).collect();
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(left.iter().all(|m| !m.contains("DN")), "{left:#?}");
+    let nets: Vec<String> = s.project.boards[0].nets.iter().map(|net| format!("InNet('{}')", net.name)).collect();
+    s.run("rules.set", json!({"name": "DN ports", "kind": "MatchedLengths", "scope1": nets.join(" or "), "values": {"TOLERANCE": "0.01mm"}})).unwrap();
+    let target = mm(18.25);
+    assert!(matched(&s) > 0);
+    for pair in 1..=4 {
+        let report = s.run("pcb.route.tune_length", json!({"pair": format!("DN{pair}_D"), "amplitude": "0.75mm"})).unwrap();
+        let tuned = report["tuned"].as_array().unwrap();
+        assert_eq!(tuned.len(), if pair == 4 { 1 } else { 2 });
+        assert!(tuned.iter().all(|result| result["target"].as_i64() == Some(target)));
+    }
+    let board = &s.project.boards[0];
+    for net in 0..board.nets.len() {
+        assert!((coppercraft_route::net_length(board, pcb::NetId(net as u32)) - target).abs() <= 1000);
+    }
+    assert_eq!(matched(&s), 0);
 }

@@ -156,8 +156,9 @@ mod tests {
         assert!(e.contains("Standard") && e.contains("Compact"), "{e}");
         assert!(s.run("sch.sheet.set", json!({"sheet": 0, "size": "A5"})).unwrap_err().to_string().contains("Letter"));
         s.run("sch.sheet.template.apply", json!({"template": "Standard", "size": "Tabloid", "company": "Acme", "params": [{"name": "Checked By", "value": "JS"}]})).unwrap();
-        assert!(s.project.sheets.iter().all(|x| x.template == "Standard" && x.size.x == 431_800_000));
+        assert!(s.project.sheets.iter().all(|x| x.template.is_empty() && x.size.x == 431_800_000));
         let f = s.run("sch.sheet.frame", json!({"sheet": 1})).unwrap();
+        assert_eq!(f["template"], "Standard");
         assert_eq!(f["fields"]["Company"], "Acme");
         assert_eq!(f["fields"]["CheckedBy"], "JS");
         assert_eq!(f["fields"]["Title"], "Power");
@@ -175,7 +176,9 @@ mod tests {
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.net_label", json!({"sheet": 0, "at": ["3000mil", "3000mil"], "text": "OK"})).unwrap();
         s.run("sch.place.net_label", json!({"sheet": 0, "at": ["-200mil", "3000mil"], "text": "OFF"})).unwrap();
-        s.run("sch.place.net_label", json!({"sheet": 0, "at": ["270mm", "125mm"], "text": "UNDER"})).unwrap();
+        let (_, block) = frame::drawing_area(&s.project, &s.project.sheets[0]).unwrap();
+        let at = [(block.min.x + block.max.x) / 2, (block.min.y + block.max.y) / 2];
+        s.run("sch.place.net_label", json!({"sheet": 0, "at": at, "text": "UNDER"})).unwrap();
         let v = super::super::check::erc(&s.project);
         let msgs: Vec<(&str, &str)> = v.iter().filter(|e| e.kind.contains("sheet") || e.kind.contains("title")).map(|e| (e.kind, e.message.as_str())).collect();
         assert_eq!(msgs, [("outside_sheet", "net label OFF on Main is outside the sheet border"), ("under_title_block", "net label UNDER on Main is under the title block")]);

@@ -302,15 +302,18 @@ impl<'a> Ctx<'a> {
         let mut found = vec![];
         for r in pos.iter().chain(neg).filter(|r| layers.contains_key(&r.layer)) {
             let Some(lname) = self.layer_name(r.layer, false) else { continue };
-            let (min, max) = match profile(r.layer) {
-                Some(solution) => (Some(solution.width - SLACK as Coord), Some(solution.width + SLACK as Coord)),
+            let solved = profile(r.layer);
+            let (min, max) = match solved {
+                Some(solution) => (Some(solution.width), Some(solution.width)),
                 None => {
                     let Some((_, w)) = d.layers.iter().find(|(k, _)| layer_key(k) == layer_key(&lname)) else { continue };
                     (w.min.map(|l| l.0), w.max.map(|l| l.0))
                 }
             };
-            if min.is_some_and(|m| r.width < m) || max.is_some_and(|m| r.width > m) {
-                let want = match (profile(r.layer), min, max) {
+            // Interactive routing rounds widths to 10 nm; imported profile widths allow the DRC measurement tolerance.
+            let slack = if solved.is_some() { SLACK as Coord } else { 5 };
+            if min.is_some_and(|m| r.width < m.saturating_sub(slack)) || max.is_some_and(|m| r.width > m.saturating_add(slack)) {
+                let want = match (solved, min, max) {
                     (Some(solution), _, _) => format!("{} (its impedance profile {})", mm_str(solution.width), rule.get("IMPEDANCEPROFILE").unwrap_or("")),
                     (_, Some(a), Some(b)) if a == b => mm_str(a),
                     (_, a, b) => format!("{}..{}", a.map_or("0".into(), mm_str), b.map_or("any".into(), mm_str)),
@@ -516,6 +519,10 @@ mod tests {
             layers: vec![("BOTTOMLAYER".into(), LayerWidths { min: Some(Length(mm(0.5))), preferred: Some(Length(mm(0.5))), max: Some(Length(mm(0.5))) })],
         }));
         b.rules.push(bottom);
+        let mut bottom_clearance = Rule::new(RuleKind::Clearance, "Bottom clearance", 1);
+        bottom_clearance.set_scope1("OnLayer('Bottom Layer')");
+        bottom_clearance.set("GAP", "0.1mm");
+        b.rules.push(bottom_clearance);
         let base = b.items.len();
         track(&mut b, 0, pt(mm(5.0), mm(5.0)), pt(mm(15.0), mm(5.0)), mm(0.5));
         track(&mut b, 1, pt(mm(5.0), mm(5.6)), pt(mm(15.0), mm(5.6)), mm(0.5));

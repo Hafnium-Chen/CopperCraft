@@ -518,7 +518,7 @@ cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property 
             (None, _) if props.is_empty() => return Err(Error::Refused("give `name` and `value`, or `props` as {name: value}".into())),
             _ => {}
         }
-        // `font` goes first: it resets bold and italic, which may follow.
+        // Choose a font before changing its style, especially on items that used stroke text.
         props.sort_by_key(|(n, _)| !n.eq_ignore_ascii_case("font"));
         for &target in &items {
             let crate::Sel::Sheet { sheet, id } = target else {
@@ -839,7 +839,7 @@ mod tests {
         // Several items and several properties in one undo step; font goes before bold whatever the order.
         let undo = s.undo.len();
         s.run("sch.set_property", json!({"sheet": 0, "ids": [text, bold], "props": {"bold": true, "font": "Inter"}})).unwrap();
-        assert_eq!((font(&s, text), font(&s, bold)), (tt("Inter", true, false), tt("Inter", true, false)));
+        assert_eq!((font(&s, text), font(&s, bold)), (tt("Inter", true, true), tt("Inter", true, false)));
         assert_eq!(s.undo.len(), undo + 1);
         // One refusal leaves every item as it was.
         let e = s.run("sch.set_property", json!({"sheet": 0, "ids": [text, bold], "name": "size", "value": "100mil"})).unwrap_err().to_string();

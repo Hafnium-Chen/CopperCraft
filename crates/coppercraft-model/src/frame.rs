@@ -151,11 +151,11 @@ pub struct Template {
 
 #[derive(Serialize, Deserialize)]
 struct Header {
+    format: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     coppercraft_logo: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     block_bounds: Option<Rect>,
-    format: String,
     name: String,
     #[serde(default)]
     description: String,
