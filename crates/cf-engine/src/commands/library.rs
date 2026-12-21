@@ -63,8 +63,17 @@ pub fn build_part(s: &Session, a: &Value) -> Result<(cf_parts::Part, Vec<String>
     } else {
         return Err(Error::Refused("give the symbol's pins: `pins` as [{number, name, type}] or `pins_csv` pasted from the datasheet".into()));
     };
+    let mut source = None;
     let footprint = match a.footprint {
         FootprintArg::Part(id) => s.library.get(&id).map(|p| p.footprint.clone()).ok_or_else(|| Error::Refused(format!("no library part `{id}` to take a footprint from (try library.search, or send {{\"generator\": \"soic\", \"pins\": 8}})")))?,
+        // Datasheet numbers through the IPC-7351B equations, as part.footprint.generate.
+        FootprintArg::Gen(v) if v.get("ipc").is_some() => {
+            let kind = v["ipc"].as_str().ok_or_else(|| Error::Refused(format!("`ipc` is a package kind: {}", cf_parts::ipc::KINDS.iter().map(|k| k.0).collect::<Vec<_>>().join(", "))))?;
+            let density = cf_parts::ipc::Density::parse(v.get("density").and_then(Value::as_str).unwrap_or("")).map_err(Error::Refused)?;
+            let (fp, record) = cf_parts::ipc::generate_at(kind, v.get("dims").unwrap_or(&Value::Null), density).map_err(Error::Refused)?;
+            source = Some(record);
+            fp
+        }
         FootprintArg::Gen(v) => {
             let g = v.get("generator").and_then(Value::as_str).ok_or_else(|| Error::Refused(format!("`footprint` is {{\"generator\": name, ...params}} or a library part id; generators: {}", cf_parts::generate::GENERATORS.iter().map(|g| g.0).collect::<Vec<_>>().join(", "))))?;
             cf_parts::generate::footprint_for(g, &v).map_err(Error::Refused)?
@@ -75,11 +84,14 @@ pub fn build_part(s: &Session, a: &Value) -> Result<(cf_parts::Part, Vec<String>
         Some(Params::List(l)) => l,
         Some(Params::Map(m)) => m.into_iter().map(|(name, value)| Param { name, value }).collect(),
     };
-    let part = make::make_part(Recipe { id: a.id, mpn: a.mpn, manufacturer: a.manufacturer, description: a.description, value: a.value, prefix: a.prefix, datasheet: a.datasheet, params, pins, footprint }).map_err(Error::Refused)?;
+    let mut part = make::make_part(Recipe { id: a.id, mpn: a.mpn, manufacturer: a.manufacturer, description: a.description, value: a.value, prefix: a.prefix, datasheet: a.datasheet, params, pins, footprint }).map_err(Error::Refused)?;
+    if source.is_some() {
+        part.footprint_source = source;
+    }
     Ok((part, guessed))
 }
 
-cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is not in the library (an MCU, a connector, any IC) and add it to the project's library (<project>.cclib beside the .ccprj), where library.search and sch.place.part find it. Give the pins as a table (`pins`, or `pins_csv` pasted from the datasheet) and the footprint as a generator (`{\"generator\": \"soic\", \"pins\": 8}`; soic, tssop, sot23, chip, pin_header, jst_ph, qfn, dfn, qfp) or the id of a library part to copy it from. Refused when pin numbers and pad names differ; the error lists which. Save the project first.", edits: false,
+cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is not in the library (an MCU, a connector, any IC) and add it to the project's library (<project>.cclib beside the .ccprj), where library.search and sch.place.part find it. Give the pins as a table (`pins`, or `pins_csv` pasted from the datasheet) and the footprint as a generator (`{\"generator\": \"soic\", \"pins\": 8}`; soic, tssop, sot23, chip, pin_header, jst_ph, qfn, dfn, qfp) or the id of a library part to copy it from. With the datasheet's package numbers, give `{\"ipc\": kind, \"dims\": {...}, \"density\": \"B\"}` instead: the IPC-7351B equations of part.footprint.generate (chip, soic, tssop, msop, sot23, sot223, qfn, dfn, qfp, header, bga; ranges as [min, max] in mm). Refused when pin numbers and pad names differ; the error lists which. Save the project first.", edits: false,
     example: json!({"mpn": "ATTINY85-20SU", "manufacturer": "Microchip", "description": "8-bit AVR MCU, 8 KB flash, SOIC-8", "prefix": "U", "datasheet": "https://ww1.microchip.com/downloads/en/DeviceDoc/ATtiny25-45-85-DataSheet-DS40002196G.pdf",
         "pins": [{"number": "1", "name": "PB5", "type": "bidir"}, {"number": "2", "name": "PB3", "type": "bidir"}, {"number": "3", "name": "PB4", "type": "bidir"}, {"number": "4", "name": "GND", "type": "power_in"},
                  {"number": "5", "name": "PB0", "type": "bidir"}, {"number": "6", "name": "PB1", "type": "bidir"}, {"number": "7", "name": "PB2", "type": "bidir"}, {"number": "8", "name": "VCC", "type": "power_in"}],
@@ -309,9 +321,10 @@ cmd!(LIB_IMPORT_PINS, "library.import_pins", "Import Pin Table", "Parse a pin ta
         Ok(json!({"pins": pins, "count": pins.len(), "guessed": guessed}))
     });
 
-cmd!(LIB_FOOTPRINTS, "library.footprints", "Footprint Generators", "List the footprint generators library.create_part knows and the params each takes.", edits: false,
+cmd!(LIB_FOOTPRINTS, "library.footprints", "Footprint Generators", "List the footprint generators library.create_part knows and the params each takes: the quick ones (`generator`) and the IPC-7351B ones from datasheet numbers (`ipc`, with the `dims` they read and an example).", edits: false,
     example: json!({}),
-    run: |_, _| Ok(Value::Array(cf_parts::generate::GENERATORS.iter().map(|(n, p)| json!({"generator": n, "params": p})).collect())));
+    run: |_, _| Ok(Value::Array(cf_parts::generate::GENERATORS.iter().map(|(n, p)| json!({"generator": n, "params": p}))
+        .chain(cf_parts::ipc::KINDS.iter().map(|(k, d, ex)| json!({"ipc": k, "dims": d, "example": serde_json::from_str::<Value>(ex).unwrap_or(Value::Null)}))).collect())));
 
 /// Which kind of part id a verification change may touch: only parts kept in the project's library can change.
 fn project_part(s: &Session, id: &str) -> Result<cf_parts::Part> {
@@ -504,6 +517,34 @@ mod tests {
         let mut t = Session::default();
         t.run("project.open", json!({"path": d.join("mk.ccprj")})).unwrap();
         assert!(t.library.get("ATTINY85-20SU").is_some());
+    }
+
+    /// A QFN from its datasheet numbers: the IPC equations make the land pattern, the exposed pad
+    /// becomes a pin, the numbers used are kept with the part, and it places and reaches the board.
+    #[test]
+    fn a_qfn_made_from_datasheet_numbers_places_on_the_board() {
+        let d = dir("ipcqfn");
+        let mut s = Session::default();
+        s.run("project.new", json!({"name": "Q"})).unwrap();
+        s.run("project.save", json!({"path": d.join("q.ccprj")})).unwrap();
+        let pins: String = (1..=36).map(|n| format!("{n}, P{n}, bidir\n")).collect();
+        let dims = json!({"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [3.6, 3.8]});
+        let r = s.run("library.create_part", json!({"mpn": "TEST-QFN36", "manufacturer": "Test", "description": "QFN-36 6x6", "pins_csv": pins, "footprint": {"ipc": "qfn", "dims": dims}})).unwrap();
+        assert_eq!((r["pins"].as_u64(), r["pads"].as_u64()), (Some(37), Some(37)), "{r}");
+        let part = s.library.get("TEST-QFN36").unwrap();
+        let src = part.footprint_source.clone().unwrap();
+        assert!(src["standard"].as_str().unwrap().contains("IPC-7351B"), "{src}");
+        assert_eq!(src["dims"]["body"], json!([5.9, 6.1]));
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "TEST-QFN36", "at": ["4000mil", "3000mil"], "designator": "U1"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        let c = s.project.boards[0].components.iter().find(|c| c.designator == "U1").unwrap();
+        assert_eq!(c.footprint.items.iter().filter(|i| matches!(i.kind, cf_model::pcb::Kind::Pad(_))).count(), 37);
+        let e = s.run("library.create_part", json!({"mpn": "TEST-QFN36B", "pins_csv": "1, A", "footprint": {"ipc": "qfn", "dims": {"pins": 36}}})).unwrap_err().to_string();
+        assert!(e.contains("pitch"), "a QFN needs its pitch: {e}");
+        let list = s.run("library.footprints", json!({})).unwrap();
+        assert!(list.as_array().unwrap().iter().any(|g| g["ipc"] == "qfn" && g["example"]["pins"] == 16));
     }
 
     /// The project's library holds every part the design uses, is listed in the .ccprj, and a
