@@ -9,7 +9,7 @@ use coppercraft_model::geom::Coord;
 use coppercraft_model::pcb;
 use egui::{Ui, vec2};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The open Find Similar Objects window.
 pub struct Similar {
@@ -17,6 +17,7 @@ pub struct Similar {
     props: Map<String, Value>,
     same: BTreeSet<String>,
     different: BTreeSet<String>,
+    drafts: BTreeMap<String, String>,
     count: usize,
     /// Look on every schematic sheet, not just the reference object's (Altium's Open Documents).
     all_sheets: bool,
@@ -292,7 +293,7 @@ impl Shell {
                 let item = self.session.selection.first().copied();
                 let props = v["props"].as_object().cloned().unwrap_or_default();
                 if let Some(item) = item {
-                    self.pn.similar = Some(Similar { item, props, same: same.iter().map(|s| s.to_string()).collect(), different: BTreeSet::new(), count: v["count"].as_u64().unwrap_or(0) as usize, all_sheets: false });
+                    self.pn.similar = Some(Similar { item, props, same: same.iter().map(|s| s.to_string()).collect(), different: BTreeSet::new(), drafts: BTreeMap::new(), count: v["count"].as_u64().unwrap_or(0) as usize, all_sheets: false });
                 }
             }
             Err(e) => self.messages.push(format!("Find Similar Objects: {e}")),
@@ -309,7 +310,6 @@ impl Shell {
         let Some(sim) = &mut self.pn.similar else { return };
         let mm = self.units_mm;
         let (mut open, mut changed, mut select, mut apply) = (true, false, false, None::<(String, String)>);
-        let cells = &mut self.pn.cells;
         crate::shell::dialog::window(ctx, "Find Similar Objects", crate::shell::dialog::Size::Medium).id(egui::Id::unique("pn_find_similar")).open(&mut open).show(ctx, |ui| {
             ui.weak("Choose how each property should compare with the reference object.");
             egui::Grid::new("pn_similar").num_columns(4).spacing(vec2(10.0, 3.0)).striped(true).show(ui, |ui| {
@@ -349,8 +349,10 @@ impl Shell {
                     let board = matches!(sim.item, Sel::Board { .. });
                     let settable = if board { matches!(*key, "net" | "layer" | "width" | "diameter" | "hole") } else { *key == "font" || sch_prop(key).is_some() };
                     if settable {
-                        if let Some(t) = cell(ui, cells, format!("similar:{key}"), "", 110.0) {
-                            apply = Some((key.to_string(), t));
+                        let draft = sim.drafts.entry(key.to_string()).or_default();
+                        let edit = ui.add(egui::TextEdit::singleline(draft).desired_width(110.0).id_salt(("similar_value", key)));
+                        if edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                            apply = Some((key.to_string(), std::mem::take(draft)));
                         }
                     } else {
                         ui.label("");
