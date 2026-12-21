@@ -5,6 +5,7 @@
 use super::tools::{Click, SHEET_GRID, tidy, xy};
 use super::{DocKind, Shell};
 use crate::view;
+use coppercraft_engine::commands::{PASTE_ARRAY_LIMIT, paste_array_copies};
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::sch;
 use egui::{Align2, Color32, FontId, Shape, Stroke, StrokeKind, Ui, vec2};
@@ -469,6 +470,9 @@ impl Shell {
                 }
                 self.engine("edit.smart_paste", p);
             }
+            Tool::PasteArray if paste_array_copies(self.st.count as usize, self.st.cols as usize).is_none() => {
+                self.messages.push(format!("Paste Array supports up to {PASTE_ARRAY_LIMIT} copies. Reduce the rows or columns in Properties."));
+            }
             Tool::PasteArray => match self.keys.clip.clone() {
                 Some(clip) => {
                     let (step, col_step) = self.array_steps(&clip);
@@ -673,11 +677,15 @@ impl Shell {
                 }
             }
             Tool::PasteArray if self.keys.clip.is_some() => {
-                let clip = self.keys.clip.as_ref().unwrap_or(&serde_json::Value::Null);
-                let (step, col_step) = self.array_steps(clip);
-                array::draw(p, xf, &array::boxes(clip), &array::spots(at, self.st.count, step, self.st.cols, col_step));
-                let n = self.st.count * self.st.cols.max(1);
-                p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, format!("{n} copies"), font, navy);
+                let copies = paste_array_copies(self.st.count as usize, self.st.cols as usize);
+                if let (Some(n), Some(clip)) = (copies, self.keys.clip.as_ref()) {
+                    let (step, col_step) = self.array_steps(clip);
+                    array::draw(p, xf, &array::boxes(clip), &array::spots(at, self.st.count, step, self.st.cols, col_step));
+                    p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, format!("{n} copies"), font, navy);
+                } else {
+                    cross();
+                    p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, format!("Limit: {PASTE_ARRAY_LIMIT} copies"), font, solidcraft_theme::Tokens::get().error);
+                }
             }
             Tool::SmartPaste | Tool::PasteArray => {
                 cross();
@@ -869,7 +877,7 @@ impl Shell {
                     }
                     let before = (st.step, st.col_step);
                     ui.label("Rows");
-                    ui.add(egui::DragValue::new(&mut st.count).range(1..=500));
+                    ui.add(egui::DragValue::new(&mut st.count).range(1..=PASTE_ARRAY_LIMIT as u32));
                     ui.end_row();
                     ui.label("Row step (mil)");
                     ui.horizontal(|ui| {
@@ -892,7 +900,11 @@ impl Shell {
                     ui.label("Text increment");
                     ui.add(egui::DragValue::new(&mut st.increment));
                     ui.end_row();
-                    ui.weak("Click where the first copy goes");
+                    if paste_array_copies(st.count as usize, st.cols as usize).is_some() {
+                        ui.weak("Click where the first copy goes");
+                    } else {
+                        ui.colored_label(solidcraft_theme::Tokens::get().error, format!("Use up to {PASTE_ARRAY_LIMIT} copies in total"));
+                    }
                 }
             }
             ui.end_row();

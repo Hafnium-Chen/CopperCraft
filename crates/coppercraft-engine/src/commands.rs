@@ -112,6 +112,7 @@ mod objects;
 mod netreports;
 mod variants;
 mod paste;
+pub use paste::{PASTE_ARRAY_LIMIT, paste_array_copies};
 pub mod part;
 pub mod part_fp;
 mod side;

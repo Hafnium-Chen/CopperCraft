@@ -20,11 +20,11 @@ fn clip_of(v: Value) -> Result<Clip> {
 }
 
 /// "D0" -> "D3" for `by` 3, keeping zero padding ("A07" -> "A08"); names without a number stay.
-fn bump(name: &str, by: i64) -> String {
+fn bump(name: &str, by: i128) -> String {
     let base = name.trim_end_matches(|c: char| c.is_ascii_digit());
     let digits = &name[base.len()..];
     match digits.parse::<i64>() {
-        Ok(n) if by != 0 => format!("{base}{:0w$}", (n + by).max(0), w = digits.len()),
+        Ok(n) if by != 0 => format!("{base}{:0w$}", (i128::from(n) + by).max(0), w = digits.len()),
         _ => name.to_string(),
     }
 }
@@ -110,7 +110,14 @@ cmd!(SMART_PASTE, "edit.smart_paste", "Smart Paste", "Paste names as a column of
         Ok(json!({"pasted": ids.len(), "as": kind, "names": names, "ids": ids}))
     });
 
-cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from edit.copy `count` times: the first copy's middle lands on `at` and each next one `step` further ([dx, dy], default 100mil down). Names that end in a number (net labels, ports, power ports, text) go up by `increment` per copy (default 1, 0 keeps them), so D0 becomes D1, D2...; parts get `R?` designators (annotate after). `columns` (default 1) repeats that column `column_step` further each time ([dx, dy], default 100mil right), as the columns and rows of Altium's Smart Paste array; names count down each column first. Works on sheets and boards. For a circular array give `center`: copy k goes round it by k times `angle` degrees (default 360 / count, counter-clockwise) and turns with it unless `rotate` is false; `step` is then ignored.", edits: true,
+pub const PASTE_ARRAY_LIMIT: usize = 500;
+
+/// Validated copy count shared by the engine and the canvas preview.
+pub fn paste_array_copies(rows: usize, columns: usize) -> Option<usize> {
+    rows.checked_mul(columns).filter(|&copies| (1..=PASTE_ARRAY_LIMIT).contains(&copies))
+}
+
+cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from edit.copy `count` times: the first copy's middle lands on `at` and each next one `step` further ([dx, dy], default 100mil down). Names that end in a number (net labels, ports, power ports, text) go up by `increment` per copy (default 1, 0 keeps them), so D0 becomes D1, D2...; parts get `R?` designators (annotate after). `columns` (default 1) repeats that column `column_step` further each time ([dx, dy], default 100mil right), as the columns and rows of Altium's Smart Paste array; names count down each column first. Maximum 500 total copies. Works on sheets and boards. For a circular array give `center`: copy k goes round it by k times `angle` degrees (default 360 / count, counter-clockwise) and turns with it unless `rotate` is false; `step` is then ignored.", edits: true,
     example: json!({"clipboard": {"kind": "sheet", "at": [0, 0], "sheet_items": []}, "at": ["2000mil", "3000mil"], "count": 8, "step": [0, "-100mil"], "sheet": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -119,9 +126,9 @@ cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from e
         fn first() -> usize { 1 }
         fn yes() -> bool { true }
         let a: A = params("edit.paste_array", v)?;
-        if a.count == 0 || a.columns == 0 || a.count * a.columns > 500 {
-            return Err(Error::Refused(format!("`count` times `columns` must be from 1 to 500 (got {} x {})", a.count, a.columns)));
-        }
+        let Some(copies) = paste_array_copies(a.count, a.columns) else {
+            return Err(Error::Refused(format!("`count` times `columns` must be from 1 to {PASTE_ARRAY_LIMIT} (got {} x {})", a.count, a.columns)));
+        };
         if a.columns > 1 && a.center.is_some() {
             return Err(Error::Refused("a circular array (`center`) has no `columns`".into()));
         }
@@ -130,10 +137,10 @@ cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from e
         let across = a.column_step.map_or(pt(mil(100.0), 0), P::pt);
         let target = if clip.kind == "board" { a.board } else { a.sheet }.unwrap_or(0);
         let mut all = vec![];
-        for k in 0..a.count * a.columns {
+        for k in 0..copies {
             let (col, row) = (k / a.count, k % a.count);
             let mut c = clip.clone();
-            let by = a.increment * k as i64;
+            let by = i128::from(a.increment) * k as i128;
             for i in &mut c.sheet_items {
                 match &mut i.kind {
                     sch::Kind::NetLabel(l) => l.text = bump(&l.text, by),
@@ -154,12 +161,14 @@ cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from e
             all.extend(new);
         }
         s.selection = all.clone();
-        Ok(json!({"pasted": all.len(), "copies": a.count * a.columns, "items": all}))
+        Ok(json!({"pasted": all.len(), "copies": copies, "items": all}))
     });
 
 #[cfg(test)]
 mod tests {
-    use super::bump;
+    use super::{bump, paste_array_copies};
+    use crate::Session;
+    use serde_json::json;
 
     #[test]
     fn names_count_up_keeping_their_padding() {
@@ -167,5 +176,15 @@ mod tests {
         assert_eq!(bump("A07", 1), "A08");
         assert_eq!(bump("SIG", 2), "SIG");
         assert_eq!(bump("D5", 0), "D5");
+    }
+
+    #[test]
+    fn oversized_arrays_are_refused_before_the_clipboard_is_read() {
+        let mut s = Session::default();
+        assert_eq!(paste_array_copies(50, 10), Some(500));
+        for (rows, columns) in [(0, 2), (50, 11), (usize::MAX, 2)] {
+            let error = s.run("edit.paste_array", json!({"clipboard": {}, "at": [0, 0], "count": rows, "columns": columns})).unwrap_err();
+            assert!(error.to_string().contains("must be from 1 to 500"), "{error}");
+        }
     }
 }
