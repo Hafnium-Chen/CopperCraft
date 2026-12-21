@@ -594,6 +594,7 @@ mod tests {
 
     #[test]
     fn no_erc_on_a_blanket_edge_waives_only_the_pins_inside() {
+        use super::{Project, erc};
         let mut s = crate::Session::default();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         for (name, x) in [("R1", "1600mil"), ("R2", "3600mil")] {

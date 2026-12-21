@@ -281,6 +281,7 @@ mod tests {
 
     #[test]
     fn a_blanket_respects_an_explicit_pair_for_the_same_two_nets() {
+        use super::{Plan, apply_blankets, pcb};
         let mut board = pcb::Board::default();
         board.pairs.push(pcb::DiffPair { name: "Named USB".into(), positive: "USB_P".into(), negative: "USB_N".into() });
         let plan = Plan {
