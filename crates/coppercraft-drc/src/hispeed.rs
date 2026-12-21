@@ -245,15 +245,24 @@ impl<'a> Ctx<'a> {
         let RuleValues::DiffPairsRouting(d) = rule.values() else { return };
         let tag = label(rule, "");
         let name = |n: NetId| board.net_name(n).unwrap_or("?").to_string();
+        // A rule that names an impedance profile asks for the width and gap that profile solves
+        // to on each layer (Altium's impedance-driven rule), not its own numbers.
+        let profile = |l: pcb::Layer| rule.get("IMPEDANCEPROFILE").and_then(|n| coppercraft_model::impedance::resolve(&board.stack, &board.impedance, n, l));
         let mut found = vec![];
         for r in pos.iter().chain(&neg) {
             let Some(lname) = self.layer_name(r.layer, false) else { continue };
-            let Some((_, w)) = d.layers.iter().find(|(k, _)| layer_key(k) == layer_key(&lname)) else { continue };
-            let (min, max) = (w.min.map(|l| l.0), w.max.map(|l| l.0));
+            let (min, max) = match profile(r.layer) {
+                Some((pw, _)) => (Some(pw - SLACK as Coord), Some(pw + SLACK as Coord)),
+                None => {
+                    let Some((_, w)) = d.layers.iter().find(|(k, _)| layer_key(k) == layer_key(&lname)) else { continue };
+                    (w.min.map(|l| l.0), w.max.map(|l| l.0))
+                }
+            };
             if min.is_some_and(|m| r.width < m) || max.is_some_and(|m| r.width > m) {
-                let want = match (min, max) {
-                    (Some(a), Some(b)) if a == b => mm_str(a),
-                    (a, b) => format!("{}..{}", a.map_or("0".into(), mm_str), b.map_or("any".into(), mm_str)),
+                let want = match (profile(r.layer), min, max) {
+                    (Some((pw, _)), _, _) => format!("{} (its impedance profile {})", mm_str(pw), rule.get("IMPEDANCEPROFILE").unwrap_or("")),
+                    (_, Some(a), Some(b)) if a == b => mm_str(a),
+                    (_, a, b) => format!("{}..{}", a.map_or("0".into(), mm_str), b.map_or("any".into(), mm_str)),
                 };
                 let message = format!("{tag}: pair {}: item {} on {lname} is {:.3} mm wide; the pair's tracks there must be {want}", p.name, r.id.0, to_mm(r.width));
                 found.push(Violation { kind: Kind::DiffPair, message, at: r.mid(), items: vec![ItemRef::Item(r.id)] });
@@ -285,7 +294,9 @@ impl<'a> Ctx<'a> {
                 found.push(Violation { kind: Kind::DiffPair, message, at: r.mid(), items: vec![ItemRef::Item(r.id)] });
             }
         }
-        if let (Some(min), Some((g, at))) = (gaps.min_gap.map(|l| l.0 as f64), least)
+        // The profile's gap on the pair's first layer, else the rule's minimum.
+        let min_gap = profile(first.layer).and_then(|p| p.1).map(|g| g as f64).or(gaps.min_gap.map(|l| l.0 as f64));
+        if let (Some(min), Some((g, at))) = (min_gap, least)
             && g + SLACK < min
         {
             let message = format!("{tag}: pair {}: {} and {} are {} apart; the gap must be at least {}", p.name, name(p.pos), name(p.neg), mm3(g.max(0.0)), mm3(min));
@@ -393,6 +404,47 @@ mod tests {
         let v: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::DiffPair).collect();
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].message.contains("USB_P runs"), "{}", v[0].message);
+    }
+
+    #[test]
+    fn a_rule_naming_an_impedance_profile_takes_its_width_and_gap() {
+        use coppercraft_model::impedance::{resolve, ImpedanceProfile};
+        use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer};
+        let cu = |n: u8, kind| StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{}", n + 1), kind, thickness: 35_000, material: "Copper".into(), dielectric_constant: None };
+        let diel = StackLayer { layer: None, name: "Diel".into(), kind: StackKind::Dielectric, thickness: 200_000, material: "FR-4".into(), dielectric_constant: Some(4.3) };
+        let stack = LayerStack { layers: vec![cu(0, StackKind::Signal), diel, cu(1, StackKind::Plane)] };
+        let profile = ImpedanceProfile { name: "90R".into(), differential: true, target: 90.0, gap: Some(mm(0.2)), ..Default::default() };
+        let (pw, pg) = resolve(&stack, std::slice::from_ref(&profile), "90R", Layer::Copper(0)).expect("solves on the top layer");
+        assert_eq!(pg, Some(mm(0.2)));
+        // The rule's own numbers (0.5 mm wide, 0.1 mm gap) give way to the profile's.
+        let mut r = Rule::new(RuleKind::DiffPairsRouting, "DiffPairsRouting", 1);
+        let w = LayerWidths { min: Some(Length(mm(0.5))), preferred: Some(Length(mm(0.5))), max: Some(Length(mm(0.5))) };
+        let gaps = DiffPairGaps { min_gap: Some(Length(mm(0.1))), max_gap: Some(Length(mm(1.0))), preferred_gap: Some(Length(mm(0.1))), max_uncoupled_length: None };
+        r.set_values(&RuleValues::DiffPairsRouting(DiffPairsRouting { gaps, layers: vec![("TOPLAYER".into(), w)] }));
+        r.set("IMPEDANCEPROFILE", "90R");
+        let mut b = board(r);
+        (b.stack, b.impedance) = (stack, vec![profile]);
+        let pitch = pw + mm(0.2);
+        track(&mut b, 0, pt(mm(5.0), mm(10.0)), pt(mm(25.0), mm(10.0)), pw);
+        track(&mut b, 1, pt(mm(5.0), mm(10.0) + pitch), pt(mm(25.0), mm(10.0) + pitch), pw);
+        assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+        // At the rule's own 0.5 mm the pair is now the wrong width, named after the profile.
+        let mut wide = b.clone();
+        let pcb::Kind::Track { width, .. } = &mut wide.items[0].kind else { unreachable!() };
+        *width = mm(0.5);
+        assert!(check(&wide).iter().any(|v| v.kind == Kind::DiffPair && v.message.contains("impedance profile 90R")), "{:?}", check(&wide));
+        // 0.15 mm apart passes the rule's 0.1 mm but not the profile's 0.2 mm.
+        let mut close = b.clone();
+        let pcb::Kind::Track { a, b: e, .. } = &mut close.items[1].kind else { unreachable!() };
+        (a.y, e.y) = (mm(10.0) + pw + mm(0.15), mm(10.0) + pw + mm(0.15));
+        assert!(check(&close).iter().any(|v| v.kind == Kind::DiffPair && v.message.contains("at least 0.200")), "{:?}", check(&close));
+        // New track under a Width rule naming the profile starts at the solved width.
+        let mut wr = Rule::new(RuleKind::Width, "Width", 1);
+        wr.set("IMPEDANCEPROFILE", "90R");
+        b.rules.push(wr);
+        let world = crate::world::World::new(&b);
+        let info = world.info(&b, ObjectKind::Track, Some(NetId(0)), Some(0), None);
+        assert_eq!(world.width_on(&info, 0), Some((pw + 5).div_euclid(10) * 10));
     }
 
     #[test]

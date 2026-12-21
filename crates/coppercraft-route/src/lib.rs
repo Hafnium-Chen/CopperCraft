@@ -336,7 +336,7 @@ impl InteractiveRoute {
         let probe = ix.world.info(board, ObjectKind::Via, net, None, None);
         let via = opts.via.or_else(|| ix.world.preferred_via(&probe)).unwrap_or((mm(0.6), mm(0.3)));
         let via_info = ix.world.info(board, ObjectKind::Via, net, None, Some(via.1));
-        let width = opts.width.or_else(|| ix.world.preferred_width(&infos[layer])).unwrap_or(mm(0.25));
+        let width = opts.width.or_else(|| ix.world.width_on(&infos[layer], layer)).unwrap_or(mm(0.25));
         let head = Head { end: at, reached: true, ..Default::default() };
         let mut ends: HashMap<(Layer, Point), Vec<usize>> = HashMap::new();
         let mut vias_at: HashMap<Point, Vec<usize>> = HashMap::new();
@@ -443,7 +443,7 @@ impl InteractiveRoute {
         self.vias.push(via.clone());
         self.layer = next;
         if self.opts.width.is_none()
-            && let Some(wd) = self.ix.world.preferred_width(&self.infos[next])
+            && let Some(wd) = self.ix.world.width_on(&self.infos[next], next)
         {
             self.width = wd;
         }

@@ -116,7 +116,7 @@ fn rules_with(w: &World, board: &Board, pair: &Pair, l: usize) -> PairRules {
             }
         }
     }
-    let width = round10(width.or_else(|| w.preferred_width(&ip)).unwrap_or(mm(0.25)));
+    let width = round10(width.or_else(|| w.width_on(&ip, l)).unwrap_or(mm(0.25)));
     let gap = round10(gap.unwrap_or(0)).max(w.clearance(&ip, &inn));
     // A "within each pair" MatchedLengths rule is the pair's skew limit; else the group rule's.
     let ml = coppercraft_model::rules::of_kind(&w.rules, &RuleKind::MatchedLengths);
@@ -136,6 +136,10 @@ pub(crate) fn limits(w: &World, board: &Board, pair: &Pair, l: usize) -> ((Coord
     let q = InPair { info: &ip, pair: &pair.name };
     let lname: String = ip.layer().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     let (mut wr, mut gr) = ((pr.width, pr.width), (pr.gap, pr.gap));
+    // A solved impedance profile fixes the width; its gap is the least the pair may run at.
+    if pr.solved {
+        return (wr, (gr.0, gr.1.max(max_gap_of(w, &q).unwrap_or(gr.1))));
+    }
     if let Some(r) = applicable(&w.rules, &RuleKind::DiffPairsRouting, &q, None)
         && let RuleValues::DiffPairsRouting(d) = r.values()
     {
@@ -145,6 +149,14 @@ pub(crate) fn limits(w: &World, board: &Board, pair: &Pair, l: usize) -> ((Coord
         gr = (d.gaps.min_gap.map(|v| v.0).unwrap_or(gr.0).min(pr.gap), d.gaps.max_gap.map(|v| v.0).unwrap_or(gr.1).max(pr.gap));
     }
     (wr, gr)
+}
+
+/// The DiffPairsRouting rule's own max gap for what `q` sees of a pair.
+fn max_gap_of(w: &World, q: &InPair) -> Option<Coord> {
+    match applicable(&w.rules, &RuleKind::DiffPairsRouting, q, None).map(|r| r.values()) {
+        Some(RuleValues::DiffPairsRouting(d)) => d.gaps.max_gap.map(|v| v.0),
+        _ => None,
+    }
 }
 
 /// The DiffPairsRouting rule's MaxUncoupledLength for the pair on copper layer `l`: how far the

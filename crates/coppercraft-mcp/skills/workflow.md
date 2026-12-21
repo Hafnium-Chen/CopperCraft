@@ -182,7 +182,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    **Differential pairs (USB D+/D-).** Route both nets together with `pcb.route.diff_pair {"from": "J1", "to": "U1"}`:
    two tracks side by side at the DiffPairsRouting rule's width and gap, going around other copper as one, with
    short stubs into the pads. A rule with an `IMPEDANCEPROFILE` property (a blanket's "90R diff") routes at the
-   width and gap that profile solves to on the layer instead. Pairs are found from net names (D+/D-, USB_P/USB_N, DP/DN); name one with `pair`
+   width and gap that profile solves to on the layer instead, and DRC checks the pair against those: tracks at the
+   profile width, never closer than its gap. A Width rule naming a profile starts interactive routes (P,T) at the
+   width it solves to on the current layer, and switching layers mid-route takes that layer's width. Pairs are found from net names (D+/D-, USB_P/USB_N, DP/DN); name one with `pair`
    ("D") or `nets` (["D+", "D-"]), or give the pads, positive first (`"from": ["J1.A6", "J1.A7"]`). Route the pair
    first, before other tracks crowd it; `through` points steer it. Several pairs (a hub's ports) go in one
    `pcb.route.diff_pairs_all {"routes": [{"from": "J1", "to": "U1"}, {"from": "J2", "to": "U1"}]}`: each entry takes
