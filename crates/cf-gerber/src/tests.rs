@@ -321,7 +321,11 @@ fn slots_rotated_pads_and_roundrects() {
     b.items.push(pad("3", pt(mm(30.0), mm(10.0)), Layer::Copper(0), PadShape::RoundRect(50), pt(mm(2.0), mm(1.0)), None));
     b.items.push(pad("4", pt(mm(40.0), mm(10.0)), Layer::Copper(0), PadShape::Octagon, pt(mm(2.0), mm(2.0)), None));
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
-    assert!(f["s-NPTH.drl"].contains("X9.0Y10.0G85X11.0Y10.0"));
+    assert!(f["s-NPTH.drl"].contains("G00X9.0Y10.0\nM15\nG01X11.0Y10.0\nM16\nG05\n"), "routed slot");
+    assert!(!f["s-NPTH.drl"].contains("G85"));
+    // And it reads back as the same slot.
+    let back = crate::read::read_text("s-NPTH.drl", &f["s-NPTH.drl"]);
+    assert!(back.objs.iter().any(|o| matches!(&o.geom, crate::read::Geom::Stroke { pts, .. } if pts.len() == 2 && pts[0].x == 9_000_000 && pts[1].x == 11_000_000)), "slot read back");
     let cu = &f["s-F_Cu.gbr"];
     let p = parse(cu);
     assert!(cu.contains("%AMRR"), "round rect macro");

@@ -626,10 +626,19 @@ mod tests {
         let (top, bottom) = (flashes("F_Cu.gbr"), flashes("B_Cu.gbr"));
         let mm = |s: &str| (s.parse::<f64>().unwrap() * 1e6).round() as i64;
         let mut hits = 0;
-        for line in get("-PTH.drl").lines().filter(|l| l.starts_with('X')) {
-            // A slot `XaYaG85XbYb` is flashed at its middle.
-            let pts: Vec<(i64, i64)> = line.split("G85").map(|p| { let (x, y) = p[1..].split_once('Y').unwrap(); (mm(x), mm(y)) }).collect();
-            let at = (pts.iter().map(|p| p.0).sum::<i64>() / pts.len() as i64, pts.iter().map(|p| p.1).sum::<i64>() / pts.len() as i64);
+        let mut start: Option<(i64, i64)> = None;
+        for line in get("-PTH.drl").lines().filter(|l| l.starts_with('X') || l.starts_with("G00") || l.starts_with("G01")) {
+            // A routed slot (`G00` to its start, `G01` to its end) is flashed at its middle.
+            let xy = |p: &str| -> (i64, i64) { let (x, y) = p.split_once('Y').unwrap(); (mm(&x[1..]), mm(y)) };
+            let at = if let Some(r) = line.strip_prefix("G00") {
+                start = Some(xy(r));
+                continue;
+            } else if let Some(r) = line.strip_prefix("G01") {
+                let (a, b) = (start.take().expect("G01 without G00"), xy(r));
+                ((a.0 + b.0) / 2, (a.1 + b.1) / 2)
+            } else {
+                xy(line)
+            };
             for (side, pads) in [("top", &top), ("bottom", &bottom)] {
                 assert!(pads.iter().any(|p| (p.0 - at.0).abs() <= 5_000 && (p.1 - at.1).abs() <= 5_000), "plated hole {line} has no pad on the {side}");
             }

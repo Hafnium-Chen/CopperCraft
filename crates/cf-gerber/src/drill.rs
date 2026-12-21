@@ -51,7 +51,8 @@ fn file(drills: &[&Drill], function: &str) -> String {
                     let _ = writeln!(s, "X{}Y{}", mm(d.at.x), mm(d.at.y));
                 }
                 Some((a, b)) => {
-                    let _ = writeln!(s, "X{}Y{}G85X{}Y{}", mm(a.x), mm(a.y), mm(b.x), mm(b.y));
+                    // Routed form, as KiCad writes it: move, tool down, cut to the end, tool up, back to drilling.
+                    let _ = writeln!(s, "G00X{}Y{}\nM15\nG01X{}Y{}\nM16\nG05", mm(a.x), mm(a.y), mm(b.x), mm(b.y));
                 }
             }
         }
