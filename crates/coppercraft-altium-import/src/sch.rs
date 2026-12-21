@@ -66,13 +66,17 @@ impl Frame {
     }
 }
 
-pub(crate) struct Fonts(Vec<(i64, TextFont)>);
+pub(crate) struct Fonts {
+    table: Vec<(i64, TextFont)>,
+    system: i64,
+}
 
 /// The font table of a sheet (or library) header record: each font's size in points and its
 /// nearest bundled family ([`crate::family_of`]), bold and italic.
 pub(crate) fn fonts(head: Option<&Record>) -> Fonts {
-    Fonts(
-        head.map(|h| {
+    Fonts {
+        system: head.map_or(1, |h| int(h, "SYSTEMFONT").max(1)),
+        table: head.map(|h| {
             (1..=int(h, "FONTIDCOUNT"))
                 .map(|i| {
                     let name = h.get_str(&format!("FONTNAME{i}")).unwrap_or_else(|| "Times New Roman".into());
@@ -82,12 +86,12 @@ pub(crate) fn fonts(head: Option<&Record>) -> Fonts {
                 .collect()
         })
         .unwrap_or_default(),
-    )
+    }
 }
 
 impl Fonts {
     fn entry(&self, r: &Record) -> Option<&(i64, TextFont)> {
-        self.0.get(int(r, "FONTID").max(1) as usize - 1)
+        self.table.get(int(r, "FONTID").max(1) as usize - 1)
     }
 
     /// Text height for font `FONTID`: Altium sizes are points at 10 mil a unit, about 10 mil a point.
@@ -103,7 +107,8 @@ impl Fonts {
     /// Font `n` of the table (1-based) with its height, as the model stores it on ports, power
     /// ports, sheet symbols and the sheet's system font.
     fn nth(&self, n: i64) -> coppercraft_model::sch::Font {
-        self.0.get((n.max(1) - 1) as usize).map(|e| coppercraft_model::sch::Font { size: mil(e.0 as f64 * 10.0), face: e.1.clone() }).unwrap_or_default()
+        let n = if n > 0 { n } else { self.system };
+        self.table.get((n - 1) as usize).map(|e| coppercraft_model::sch::Font { size: mil(e.0 as f64 * 10.0), face: e.1.clone() }).unwrap_or_default()
     }
 
     /// The font record `r` names in field `key` (`FONTID`, or `TEXTFONTID` on sheet entries).
@@ -222,6 +227,18 @@ fn text_frame(r: &Record, fonts: &Fonts) -> Text {
     Text { at: pt(a.x.min(b.x), a.y.max(b.y)), text: text(r, "TEXT").replace("~1", "\n"), size: fonts.size(r), angle: 0.0, justify: Justify::TopLeft, font: fonts.font(r) }
 }
 
+fn regular_port(r: &Record, fonts: &Fonts) -> Port {
+    Port {
+        at: at(r),
+        name: text(r, "NAME"),
+        io: port_io(int(r, "IOTYPE")),
+        width: c(r, "WIDTH"),
+        height: c(r, "HEIGHT"),
+        vertical: (4..=7).contains(&int(r, "STYLE")),
+        font: fonts.nth(r.get_i64("TEXTFONTID").or_else(|| r.get_i64("FONTID")).unwrap_or(0)),
+    }
+}
+
 pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<String>) -> Sheet {
     let objs = d.objects();
     let mut children: Vec<Vec<usize>> = vec![vec![]; objs.len()];
@@ -234,7 +251,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     let fonts = fonts(head);
     let size = sheet_size(head);
     let name = file.trim_end_matches(".SchDoc").trim_end_matches(".schdoc").to_string();
-    let system_font = fonts.nth(head.map_or(1, |h| int(h, "SYSTEMFONT")));
+    let system_font = fonts.nth(0);
     let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![], template: template(head), system_font };
     let mut skipped = 0;
     let mut templates = vec![];
@@ -265,15 +282,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                 label: Default::default(),
                 font: fonts.of(r, "FONTID"),
             }),
-            Some(T::Port) => Kind::Port(Port {
-                at: at(r),
-                name: text(r, "NAME"),
-                io: port_io(int(r, "IOTYPE")),
-                width: c(r, "WIDTH"),
-                height: c(r, "HEIGHT"),
-                vertical: (4..=7).contains(&int(r, "STYLE")),
-                font: fonts.of(r, "FONTID"),
-            }),
+            Some(T::Port) => Kind::Port(regular_port(r, &fonts)),
             Some(T::SheetSymbol) => {
                 let kids = &children[i];
                 let child = |t: T| kids.iter().map(|&k| &objs[k]).find(|k| k.kind() == Some(t));
@@ -473,6 +482,38 @@ mod tests {
         assert_eq!(f.of(&rec("|RECORD=16|TEXTFONTID=1|"), "TEXTFONTID"), Font { size: mil(100.0), face: f.nth(1).face.clone() });
         assert_eq!(f.of(&rec("|RECORD=17|"), "FONTID"), f.nth(1), "no FONTID: font 1, as Altium");
         assert!(fonts(None).of(&rec("|RECORD=18|FONTID=2|"), "FONTID").is_default());
+    }
+
+    #[test]
+    fn imported_ports_keep_explicit_fonts_and_inherit_the_sheet_system_font() {
+        use coppercraft_altium::{ole::{Compound, Stream}, sch::RecordStream};
+
+        let records = vec![
+            rec("|HEADER=Protel for Windows - Schematic Capture Binary File Version 5.0|"),
+            rec("|RECORD=31|FONTIDCOUNT=2|SIZE1=10|FONTNAME1=Arial|SIZE2=8|FONTNAME2=Courier New|ITALIC2=T|SYSTEMFONT=2|"),
+            rec("|RECORD=18|NAME=Named|TEXTFONTID=1|FONTID=2|"),
+            rec("|RECORD=18|NAME=Legacy|FONTID=1|"),
+            rec("|RECORD=18|NAME=Default|TEXTFONTID=0|"),
+            rec("|RECORD=17|TEXT=VCC|"),
+        ];
+        let stream = RecordStream { records, trailing: vec![] }.encode().unwrap();
+        let doc = SchDoc::from_compound(Compound {
+            streams: vec![Stream { path: "/FileHeader".into(), data: stream }],
+            ..Compound::default()
+        }).unwrap();
+        let sheet = sheet(&mut Project::new("Test"), &doc, "Main.SchDoc", &mut vec![]);
+        assert_eq!(sheet.system_font.size, mil(80.0));
+        let ports: Vec<_> = sheet.items.iter().filter_map(|item| match &item.kind {
+            Kind::Port(port) => Some((port.name.as_str(), &port.font)),
+            _ => None,
+        }).collect();
+        let sans = Font { size: mil(100.0), face: TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false } };
+        assert_eq!(ports, [("Named", &sans), ("Legacy", &sans), ("Default", &sheet.system_font)]);
+        let power = sheet.items.iter().find_map(|item| match &item.kind {
+            Kind::PowerPort(port) => Some(&port.font),
+            _ => None,
+        }).unwrap();
+        assert_eq!(power, &sheet.system_font);
     }
 
     /// A made-up SPI connector with two entries and a harness leaving it, in Altium's records.

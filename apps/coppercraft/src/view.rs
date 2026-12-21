@@ -1721,7 +1721,7 @@ fn pin_name(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pin: &sch::Pin, pl
         return;
     }
     let w = match &font.face {
-        coppercraft_model::pcb::TextFont::TrueType { family, bold, .. } => xf.len(coppercraft_gerber::ttf::advance(&l.text, family, *bold, size)),
+        coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => xf.len(coppercraft_gerber::ttf::advance_styled(&l.text, family, *bold, *italic, size)),
         coppercraft_model::pcb::TextFont::Stroke => p.layout_no_wrap(l.text.clone(), FontId::proportional(px), rgb(PIN)).size().x,
     };
     let (u, n) = if l.angle == 0.0 { (egui::vec2(1.0, 0.0), egui::vec2(0.0, -1.0)) } else { (egui::vec2(0.0, -1.0), egui::vec2(-1.0, 0.0)) };
