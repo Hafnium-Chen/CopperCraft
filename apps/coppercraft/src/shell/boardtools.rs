@@ -301,10 +301,12 @@ impl Shell {
             }
             _ if (self.drag.is_some() && self.opts.drag_text.is_none()) || (board.is_some() && command == "pcb.layer.flip") => {
                 // While a drag is held (or on a selection, for L), act on the selection.
+                let preview_at = self.drag.zip(self.drag_view.as_ref()).map(|(start, preview)| start + preview.0);
                 let has_parts = board.and_then(|b| self.session.project.boards.get(b)).is_some_and(|b| self.session.selection.iter().any(|s| matches!(s, Sel::Board { id, .. } if b.components.iter().any(|c| c.id.0 == *id))));
                 match command {
-                    "edit.rotate" => {
-                        self.engine("edit.rotate", json!({}));
+                    "edit.rotate" | "edit.move.rotate_selection_clockwise" => {
+                        let angle = if command == "edit.rotate" { 90 } else { 270 };
+                        self.engine("edit.rotate", json!({"angle": angle}));
                     }
                     "pcb.layer.flip" if has_parts => {
                         self.engine("pcb.flip", json!({}));
@@ -318,6 +320,11 @@ impl Shell {
                     _ => return false,
                 }
                 self.drag_view = None;
+                self.opts.drag_refused = None;
+                if let Some(at) = preview_at {
+                    // Canvas painting precedes the next pointer frame.
+                    self.drag_preview(at);
+                }
             }
             _ => return false,
         }
@@ -325,3 +332,32 @@ impl Shell {
     }
 }
 
+
+#[cfg(test)]
+mod rotation_tests {
+    use super::*;
+    use coppercraft_model::geom::{mm, pt};
+
+    #[test]
+    fn rotating_a_held_footprint_keeps_the_current_drag_preview() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == super::super::DocKind::Pcb).unwrap();
+        let start = pt(mm(20.0), mm(20.0));
+        let end = pt(mm(25.0), mm(25.0));
+        let id = shell.session.run("pcb.place.footprint", json!({
+            "board": 0, "part": "RES-0603", "at": [start.x, start.y], "designator": "R1",
+        })).unwrap()["id"].as_u64().unwrap();
+        shell.session.run("edit.select", json!({"items": [Sel::Board { board: 0, id }]})).unwrap();
+        shell.drag = Some(start);
+        shell.opts.plain_move = true;
+
+        shell.drag_preview(end);
+        assert_eq!(shell.drag_view.as_ref().unwrap().1.boards[0].components[0].placement.at, end);
+        shell.dispatch("edit.rotate");
+        let preview = shell.drag_view.as_ref().unwrap().1.boards[0].components[0].placement.clone();
+        assert_eq!(preview.at, end);
+        assert_eq!(preview.rotation, 90.0);
+        shell.drag_end(end);
+        assert_eq!(shell.session.project.boards[0].components[0].placement, preview);
+    }
+}

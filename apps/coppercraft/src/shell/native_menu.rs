@@ -268,6 +268,7 @@ impl Shell {
                     self.dispatch(&id);
                 }
             }
+            self.sync_recent_menus();
             let kind = self.kind();
             if self.native.changed || self.native.menu.as_ref().is_none_or(|menu| menu.kind != kind) {
                 // Only one AppKit menu may be installed. The event relay remains

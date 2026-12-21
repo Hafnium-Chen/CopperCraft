@@ -212,6 +212,9 @@ impl Shell {
         ctx.request_repaint();
         self.dev.frame += 1;
         if self.dev.frame == 2 {
+            if std::env::var_os("COPPERCRAFT_HOME").is_none() {
+                self.home.active = false;
+            }
             if std::env::var_os("COPPERCRAFT_DOC").is_none()
                 && let Some(i) = self.docs.iter().position(|d| d.kind == super::DocKind::Pcb)
             {
@@ -370,6 +373,10 @@ impl Shell {
     /// Runs from App::logic, which eframe calls instead of the ui while the window is hidden or
     /// occluded: a shot run asks for the ui to run anyway, and says once if it has stalled.
     pub fn dev_logic(&mut self, ctx: &egui::Context) {
+        if self.dev.fps.as_ref().is_some_and(|fps| fps.left > 0) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            ctx.request_repaint();
+        }
         if self.dev.shot.is_none() {
             return;
         }
