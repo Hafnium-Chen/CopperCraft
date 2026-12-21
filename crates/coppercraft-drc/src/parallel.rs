@@ -29,7 +29,7 @@ impl Constraint {
 /// Integer direction and line offset are shared by every collinear segment on a copper layer.
 type TrackLine = (usize, i128, i128, i128);
 
-fn projected_interval(layer: usize, a: Point, b: Point, start: f64, end: f64) -> (TrackLine, (f64, f64)) {
+fn track_line(layer: usize, a: Point, b: Point) -> (TrackLine, bool) {
     let (mut x, mut y) = (i128::from(b.x) - i128::from(a.x), i128::from(b.y) - i128::from(a.y));
     let (mut divisor, mut remainder) = (x.abs(), y.abs());
     while remainder != 0 {
@@ -42,14 +42,17 @@ fn projected_interval(layer: usize, a: Point, b: Point, start: f64, end: f64) ->
         (x, y) = (-x, -y);
     }
     let offset = x * i128::from(a.y) - y * i128::from(a.x);
+    ((layer, x, y, offset), forward)
+}
+
+fn projected_interval((_, x, y, _): TrackLine, a: Point, forward: bool, start: f64, end: f64) -> (f64, f64) {
     let unit = (x as f64, y as f64);
     let origin = (unit.0 * a.x as f64 + unit.1 * a.y as f64) / unit.0.hypot(unit.1);
-    let interval = if forward { (origin + start, origin + end) } else { (origin - end, origin - start) };
-    ((layer, x, y, offset), interval)
+    if forward { (origin + start, origin + end) } else { (origin - end, origin - start) }
 }
 
 struct Finding {
-    intervals: BTreeMap<TrackLine, Vec<(f64, f64)>>,
+    intervals: BTreeMap<(TrackLine, TrackLine), Vec<(f64, f64)>>,
     min_space: f64,
     at: Point,
     items: Vec<ItemRef>,
@@ -134,8 +137,10 @@ impl Ctx<'_> {
                     items: vec![],
                 });
                 finding.min_space = finding.min_space.min(space);
-                let (line, overlap) = projected_interval(a.layer, p, q, start, end);
-                finding.intervals.entry(line).or_default().push(overlap);
+                let (a_line, forward) = track_line(a.layer, p, q);
+                let (b_line, _) = track_line(b.layer, r, s);
+                let overlap = projected_interval(a_line, p, forward, start, end);
+                finding.intervals.entry((a_line, b_line)).or_default().push(overlap);
                 for item in [&a.key, &b.key] {
                     if !finding.items.contains(item) {
                         finding.items.push(item.clone());
@@ -228,6 +233,21 @@ mod compatibility_tests {
         assert!(results[0].contains("run parallel for 16mm"), "{results:?}");
         b.rules[0].set("LIMIT", "16.5mm");
         assert!(found(&b).is_empty());
+    }
+
+    #[test]
+    fn distinct_parallel_runs_count_on_both_sides_regardless_of_net_order() {
+        let mut b = board(track(2, 1, (5.0, 10.5), (21.0, 10.5)));
+        b.items.push(track(3, 1, (5.0, 9.5), (21.0, 9.5)));
+        b.rules[0].set("LIMIT", "20mm");
+        for _ in 0..2 {
+            let results = found(&b);
+            assert_eq!(results.len(), 1);
+            assert!(results[0].contains("run parallel for 32mm"), "{results:?}");
+            for item in &mut b.items {
+                item.net = item.net.map(|net| NetId(1 - net.0));
+            }
+        }
     }
 
     #[test]
