@@ -110,17 +110,26 @@ impl Ctx<'_> {
                         .then_some((index, constraint))
                 }) else { continue };
 
-                let ((p, q), (r, s)) = (a.geo.segs[0], b.geo.segs[0]);
-                let (dx, dy) = ((q.x - p.x) as f64, (q.y - p.y) as f64);
-                let len = dx.hypot(dy);
-                if len == 0.0 {
+                let ((a0, a1), (b0, b1)) = (a.geo.segs[0], b.geo.segs[0]);
+                if a0 == a1 || b0 == b1 {
                     continue;
                 }
+                let (a_line, a_forward) = track_line(a.layer, a0, a1);
+                let (b_line, b_forward) = track_line(b.layer, b0, b1);
+                let (lines, forward, p, q, r, s) = if a_line <= b_line {
+                    ((a_line, b_line), a_forward, a0, a1, b0, b1)
+                } else {
+                    ((b_line, a_line), b_forward, b0, b1, a0, a1)
+                };
+                let (dx, dy) = (q.x as f64 - p.x as f64, q.y as f64 - p.y as f64);
+                let len = dx.hypot(dy);
+                let other_len = r.distance(s);
                 let (ux, uy) = (dx / len, dy / len);
-                let along = |t: Point| (t.x - p.x) as f64 * ux + (t.y - p.y) as f64 * uy;
-                let across = |t: Point| -(t.x - p.x) as f64 * uy + (t.y - p.y) as f64 * ux;
+                let along = |t: Point| (t.x as f64 - p.x as f64) * ux + (t.y as f64 - p.y as f64) * uy;
+                let across = |t: Point| -(t.x as f64 - p.x as f64) * uy + (t.y as f64 - p.y as f64) * ux;
                 let (o1, o2) = (across(r), across(s));
-                if (o1 - o2).abs() > 2000.0 {
+                // Apply the angular error over the longer segment, regardless of projection axis.
+                if (o1 - o2).abs() * (len / other_len).max(1.0) > 2000.0 {
                     continue;
                 }
                 let start = along(r).min(along(s)).max(0.0);
@@ -137,10 +146,8 @@ impl Ctx<'_> {
                     items: vec![],
                 });
                 finding.min_space = finding.min_space.min(space);
-                let (a_line, forward) = track_line(a.layer, p, q);
-                let (b_line, _) = track_line(b.layer, r, s);
-                let overlap = projected_interval(a_line, p, forward, start, end);
-                finding.intervals.entry((a_line, b_line)).or_default().push(overlap);
+                let overlap = projected_interval(lines.0, p, forward, start, end);
+                finding.intervals.entry(lines).or_default().push(overlap);
                 for item in [&a.key, &b.key] {
                     if !finding.items.contains(item) {
                         finding.items.push(item.clone());
@@ -248,6 +255,17 @@ mod compatibility_tests {
                 item.net = item.net.map(|net| NetId(1 - net.0));
             }
         }
+    }
+
+    #[test]
+    fn near_parallel_tolerance_is_symmetric_for_unequal_track_lengths() {
+        let mut b = board(track(2, 1, (5.0, 10.5), (6.0, 10.501)));
+        b.rules[0].set("LIMIT", "0.5mm");
+        assert!(found(&b).is_empty());
+        for item in &mut b.items {
+            item.net = item.net.map(|net| NetId(1 - net.0));
+        }
+        assert!(found(&b).is_empty());
     }
 
     #[test]
