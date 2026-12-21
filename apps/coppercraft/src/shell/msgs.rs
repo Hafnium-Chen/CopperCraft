@@ -219,6 +219,7 @@ fn in_chip(m: &Msg, chip: usize) -> bool {
 
 /// The columns, in order.
 const COLS: [&str; 7] = ["Class", "Document", "Source", "Message", "Time", "Date", "No."];
+const DATE_WIDTH: f32 = 84.0;
 
 /// What the user has set on the table: chips, text filter, sort, widths, selection.
 pub struct View {
@@ -232,7 +233,7 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        View { on: [true; 5], filter: String::new(), sort: (6, true), widths: [26.0, 72.0, 84.0, 0.0, 62.0, 84.0, 36.0], sel: None }
+        View { on: [true; 5], filter: String::new(), sort: (6, true), widths: [26.0, 72.0, 84.0, 0.0, 62.0, DATE_WIDTH, 36.0], sel: None }
     }
 }
 
@@ -318,19 +319,16 @@ impl Shell {
                 self.msg_view.sel = None;
             }
         });
-        let avail = ui.available_width();
-        let total = avail.max(300.0);
-        // The Message column takes what the others leave.
-        // Time, Date and No. only when there is room for them.
+        let total = ui.available_width();
         let wide = total >= 520.0;
         let mut widths = self.msg_view.widths;
         if !wide {
-            // A narrow panel keeps Class and Message; Document and Source are in the tooltip.
-            (widths[1], widths[2], widths[4], widths[5], widths[6]) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            // Keep the severity icon, message and date at the default dock width.
+            (widths[1], widths[2], widths[4], widths[5], widths[6]) = (0.0, 0.0, 0.0, DATE_WIDTH, 0.0);
             widths[0] = 24.0;
         }
         let fixed: f32 = (0..COLS.len()).filter(|&i| i != 3).map(|i| widths[i]).sum();
-        widths[3] = (total - fixed).max(120.0);
+        widths[3] = (total - fixed).max(if wide { 120.0 } else { 0.0 });
         self.msg_view.widths[3] = widths[3];
         let xs: Vec<f32> = widths.iter().scan(0.0, |x, w| { let s = *x; *x += w; Some(s) }).collect();
         let off = utc_offset();
@@ -355,7 +353,7 @@ impl Shell {
                 let d = if up { -3.0 } else { 3.0 };
                 ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(0.0, d), c + vec2(-4.0, -d), c + vec2(4.0, -d)], col, Stroke::NONE));
             }
-            if i != 3 && i != 6 {
+            if i != 3 && i != 6 && wide {
                 let grip = Rect::from_min_size(pos2(cell.right() - 3.0, cell.top()), vec2(6.0, cell.height()));
                 let g = ui.interact(grip, ui.auto_id_with(("mg", i)), Sense::drag());
                 if g.hovered() || g.dragged() {
@@ -399,12 +397,14 @@ impl Shell {
                     cell(1, &m.doc, 6.0);
                     cell(2, &m.source, 6.0);
                 }
-                cell(3, &m.text, 6.0);
+                if widths[3] > 4.0 {
+                    cell(3, &m.text, 6.0);
+                }
                 if wide {
                     cell(4, &clock(m.secs, off), 6.0);
-                    cell(5, &date(m.secs, off), 6.0);
                     cell(6, &m.no.to_string(), 6.0);
                 }
+                cell(5, &date(m.secs, off), 6.0);
                 let link = m.at.is_some();
                 let resp = if link { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
                 let resp = resp.on_hover_ui(|ui| {
@@ -707,5 +707,23 @@ mod tests {
         assert_eq!(date(0, -3600), "1969-12-31");
         assert_eq!(date(0, 0), "1970-01-01");
         assert_eq!(date(86_399, 3600), "1970-01-02");
+    }
+
+    #[test]
+    fn messages_paint_the_date_column_at_default_dock_width() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.messages = msgs();
+        let expected = date(shell.messages.items[3].secs, utc_offset());
+        let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(280.0, 400.0)));
+        let out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| shell.messages_panel(ui));
+        for value in ["Date", expected.as_str()] {
+            assert!(out.shapes.iter().any(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == value => {
+                    shape.clip_rect.contains_rect(text.galley.rect.translate(text.pos.to_vec2()))
+                }
+                _ => false,
+            }), "{value} should be fully visible in the Messages panel");
+        }
     }
 }
