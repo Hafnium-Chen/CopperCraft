@@ -125,7 +125,7 @@ mod tests {
         use crate::geom::pt;
         use crate::sch::{Item, Kind, Sheet, sheet_texts};
 
-        let pp = PowerPort { at: pt(500_000, 100_000), net: "GND".into(), style: PowerStyle::Earth, angle: 270.0, show_net: true, label: pt(300_000, 400_000) };
+        let pp = PowerPort { at: pt(500_000, 100_000), net: "GND".into(), style: PowerStyle::Earth, angle: 270.0, show_net: true, label: pt(300_000, 400_000), ..Default::default() };
         let look = power_port(&pp);
         let sheet = Sheet { items: vec![Item { id: Id(1), origin: None, kind: Kind::PowerPort(pp) }], ..Default::default() };
         let labels = sheet_texts(&sheet);
