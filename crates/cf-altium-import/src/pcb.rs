@@ -245,14 +245,11 @@ fn owner(comp: Option<u16>, count: usize) -> Option<usize> {
     comp.map(usize::from).filter(|&c| c < count)
 }
 
-/// An Altium TrueType font as the nearest bundled family: monospaced names (Courier,
-/// Consolas, anything "Mono" or "Code") draw in JetBrains Mono, every other in Inter, keeping
-/// bold and italic. Stroke and barcode text stay stroke.
+/// An Altium TrueType font as the nearest bundled family ([`crate::family_of`]), keeping bold
+/// and italic. Stroke and barcode text stay stroke.
 fn font_of(tt: Option<(String, bool, bool)>) -> cf_model::pcb::TextFont {
     let Some((name, bold, italic)) = tt else { return Default::default() };
-    let n = name.to_ascii_lowercase();
-    let mono = ["mono", "courier", "consol", "code", "lucida console", "fixed"].iter().any(|k| n.contains(k));
-    cf_model::pcb::TextFont::TrueType { family: if mono { "JetBrains Mono" } else { "Inter" }.into(), bold, italic }
+    cf_model::pcb::TextFont::TrueType { family: crate::family_of(&name).into(), bold, italic }
 }
 
 pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>) -> Board {
@@ -721,7 +718,8 @@ mod font_tests {
     fn altium_fonts_map_to_the_nearest_bundled_family() {
         let tt = |f: &str, b, i| TextFont::TrueType { family: f.into(), bold: b, italic: i };
         assert_eq!(super::font_of(None), TextFont::Stroke);
-        assert_eq!(super::font_of(Some(("Arial".into(), true, false))), tt("Inter", true, false));
+        assert_eq!(super::font_of(Some(("Arial".into(), true, false))), tt("Liberation Sans", true, false));
+        assert_eq!(super::font_of(Some(("Inter".into(), false, false))), tt("Inter", false, false));
         assert_eq!(super::font_of(Some(("Courier New".into(), false, true))), tt("JetBrains Mono", false, true));
         assert_eq!(super::font_of(Some(("Consolas".into(), false, false))), tt("JetBrains Mono", false, false));
     }

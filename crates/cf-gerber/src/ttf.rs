@@ -14,12 +14,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// The bundled families, in the order the font picker lists them. An unknown family draws in
-/// the first.
-pub const FAMILIES: [&str; 2] = ["Inter", "JetBrains Mono"];
+/// the first. Liberation Sans has Arial's metrics, so text imported from Arial keeps its width.
+pub const FAMILIES: [&str; 3] = ["Inter", "JetBrains Mono", "Liberation Sans"];
 
 static INTER: &[u8] = include_bytes!("../fonts/Inter-Regular.ttf");
 static INTER_BOLD: &[u8] = include_bytes!("../fonts/Inter-Bold.ttf");
 static MONO: &[u8] = include_bytes!("../fonts/JetBrainsMono-Regular.ttf");
+static LIBERATION: &[u8] = include_bytes!("../fonts/LiberationSans-Regular.ttf");
 
 /// Slant of synthesised italics, in degrees (the bundled fonts carry no italic faces).
 const ITALIC_DEG: f64 = 12.0;
@@ -27,7 +28,7 @@ const ITALIC_DEG: f64 = 12.0;
 /// within a few microns of the true curve.
 const CURVE_STEPS: usize = 8;
 
-/// Whether the family has a bold face of its own. The mono family does not, and its bold draws
+/// Whether the family has a bold face of its own. Only Inter does; the others' bold draws
 /// regular.
 pub fn has_bold(family: &str) -> bool {
     family_index(family) == 0
@@ -41,7 +42,8 @@ fn data(family: &str, bold: bool) -> &'static [u8] {
     match (family_index(family), bold) {
         (0, false) => INTER,
         (0, true) => INTER_BOLD,
-        _ => MONO,
+        (1, _) => MONO,
+        _ => LIBERATION,
     }
 }
 
@@ -52,11 +54,13 @@ struct Glyph {
     advance: f64,
 }
 
-/// Font metrics in font units: the cell's ascender and (negative) descender.
+/// Font metrics in font units: the cell's ascender and (negative) descender, and the height of
+/// the capitals.
 #[derive(Clone, Copy)]
 struct Metrics {
     ascender: f64,
     descender: f64,
+    cap: f64,
 }
 
 struct Flatten {
@@ -107,7 +111,8 @@ thread_local! {
 
 fn metrics(family: &str, bold: bool) -> Metrics {
     let face = ttf_parser::Face::parse(data(family, bold), 0).expect("bundled font parses");
-    Metrics { ascender: face.ascender() as f64, descender: face.descender() as f64 }
+    let ascender = face.ascender() as f64;
+    Metrics { ascender, descender: face.descender() as f64, cap: face.capital_height().map_or(ascender * 0.7, f64::from) }
 }
 
 fn glyph(family: &str, bold: bool, c: char) -> Glyph {
@@ -180,6 +185,32 @@ pub fn advance(text: &str, family: &str, bold: bool, height: Coord) -> Coord {
     (text.chars().filter(|c| *c != '\n' && *c != '\r').map(|c| glyph(family, bold, c).advance).sum::<f64>() * s).round() as Coord
 }
 
+/// Outlines of `text` set as schematic text is: `height` the cell, `anchor` the fraction of the
+/// advance width and of the capital height that sits on `at` ((0, 0) the left end of the
+/// baseline, (0.5, 0.5) the middle of the capitals), turned `angle` degrees counter-clockwise,
+/// and turned half round when it would read upside down (as Altium keeps it). Further lines
+/// stack one cell below the first.
+#[allow(clippy::too_many_arguments)]
+pub fn placed(text: &str, family: &str, bold: bool, italic: bool, height: Coord, at: Point, angle: f64, anchor: (f64, f64)) -> Vec<Polygon> {
+    let a = angle.rem_euclid(360.0);
+    let (angle, anchor) = if a > 90.0 && a <= 270.0 { (angle - 180.0, (1.0 - anchor.0, 1.0 - anchor.1)) } else { (angle, anchor) };
+    let m = metrics(family, bold && has_bold(family));
+    let s = height as f64 / (m.ascender - m.descender).max(1.0);
+    let (base, cap) = (-m.descender * s, m.cap * s);
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let mut out = Vec::new();
+    for (k, line) in text.lines().enumerate() {
+        let w = advance(line, family, bold, height) as f64;
+        let (dx, dy) = (-anchor.0 * w, -(base + anchor.1 * cap) - k as f64 * height as f64);
+        let at = |p: &Point| {
+            let (x, y) = (p.x as f64 + dx, p.y as f64 + dy);
+            at + pt((x * cos - y * sin).round() as Coord, (x * sin + y * cos).round() as Coord)
+        };
+        out.extend(outlines(line, family, bold, italic, height, false).iter().map(|p| Polygon { outline: p.outline.iter().map(at).collect(), holes: p.holes.iter().map(|h| h.iter().map(at).collect()).collect() }));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,5 +235,24 @@ mod tests {
         let up: cf_geom::Rect = outlines("I", "Inter", false, false, 1_000_000, false).iter().flat_map(|p| p.outline.clone()).collect();
         assert!(it.max.x > up.max.x);
         assert_eq!(outlines("A", "Nope", true, false, 1_000_000, false), outlines("A", "inter", true, false, 1_000_000, false));
+    }
+
+    #[test]
+    fn placed_text_sits_on_its_anchor_and_reads_upright() {
+        let bbox = |p: &[Polygon]| p.iter().flat_map(|p| p.outline.clone()).collect::<cf_geom::Rect>();
+        let at = pt(10_000_000, 5_000_000);
+        // Left end of the baseline: capitals rise from `at` to the cap height and no further.
+        let h = bbox(&placed("H", "Liberation Sans", false, false, 2_540_000, at, 0.0, (0.0, 0.0)));
+        let top = bbox(&placed("H", "Liberation Sans", false, false, 2_540_000, at, 0.0, (0.0, 1.0)));
+        assert!((h.min.y - at.y).abs() < 5_000 && (top.max.y - at.y).abs() < 50_000 && h.height() > 1_400_000, "{h:?} {top:?}");
+        // Centred, and turned half round it stays where it was (it reads the same way up).
+        let c = bbox(&placed("H", "Liberation Sans", false, false, 2_540_000, at, 0.0, (0.5, 0.5)));
+        let u = bbox(&placed("H", "Liberation Sans", false, false, 2_540_000, at, 180.0, (0.5, 0.5)));
+        assert!(((c.min.x + c.max.x) / 2 - at.x).abs() < 120_000 && (c.min.x - u.min.x).abs() < 5 && (c.max.y - u.max.y).abs() < 5, "{c:?} {u:?}");
+        // A quarter turn stands the text up, reading bottom to top.
+        let v = bbox(&placed("HHH", "Liberation Sans", false, false, 2_540_000, at, 90.0, (0.0, 0.0)));
+        assert!(v.height() > v.width() && v.min.y >= at.y - 5_000 && v.max.x <= at.x + 5_000, "{v:?}");
+        // Arial's metrics: a 10 point line of capitals is as wide in Liberation Sans as in Arial.
+        assert!((advance("HELLO", "Liberation Sans", false, 1_117_000) - 3_279_000).abs() < 30_000, "{}", advance("HELLO", "Liberation Sans", false, 1_117_000));
     }
 }

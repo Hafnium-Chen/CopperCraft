@@ -94,3 +94,18 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
 pub(crate) fn id(p: &mut Project) -> Id {
     p.new_id()
 }
+
+/// The bundled font family nearest an Altium font name: monospaced names (Courier, Consolas,
+/// anything "Mono" or "Code") are JetBrains Mono, Inter is Inter, and every other (Arial, Times
+/// New Roman, Segoe UI, ...) is Liberation Sans, which has Arial's widths, so imported text keeps
+/// the room it had in Altium.
+pub(crate) fn family_of(name: &str) -> &'static str {
+    let n = name.to_ascii_lowercase();
+    if ["mono", "courier", "consol", "code", "lucida console", "fixed"].iter().any(|k| n.contains(k)) {
+        "JetBrains Mono"
+    } else if n.starts_with("inter") {
+        "Inter"
+    } else {
+        "Liberation Sans"
+    }
+}
