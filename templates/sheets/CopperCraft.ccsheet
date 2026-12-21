@@ -1,45 +1,27 @@
-{"format":"ccsheet 1","name":"CopperCraft","description":"Project details and revision history in a narrow right-edge column, without a perimeter or reference grid.","margin":10000000,"strip":5000000,"zone":0,"frame_width":0,"line_width":150000,"outer_width":150000,"zone_ticks":1500000}
-{"rect":{"id":1,"min":{"x":-50000000,"y":0},"max":{"x":0,"y":150000000}}}
-{"logo":{"id":2,"min":{"x":-47000000,"y":137000000},"max":{"x":-3000000,"y":148000000}}}
-{"line":{"id":3,"a":{"x":-50000000,"y":135000000},"b":{"x":0,"y":135000000}}}
-{"text":{"id":4,"at":{"x":-48000000,"y":133000000},"text":"Title","size":1100000,"justify":"middle_left","style":"label","fit":46000000}}
-{"text":{"id":5,"at":{"x":-48000000,"y":129000000},"text":"{Title}","size":2000000,"justify":"middle_left","style":"strong","fit":46000000}}
-{"line":{"id":6,"a":{"x":-50000000,"y":126000000},"b":{"x":0,"y":126000000}}}
-{"text":{"id":7,"at":{"x":-48000000,"y":124000000},"text":"Project","size":1100000,"justify":"middle_left","style":"label","fit":46000000}}
-{"text":{"id":8,"at":{"x":-48000000,"y":120000000},"text":"{ProjectName}","size":2000000,"justify":"middle_left","style":"value","fit":46000000}}
-{"line":{"id":9,"a":{"x":-50000000,"y":117000000},"b":{"x":0,"y":117000000}}}
-{"text":{"id":10,"at":{"x":-48000000,"y":115000000},"text":"Number","size":1100000,"justify":"middle_left","style":"label","fit":46000000}}
-{"text":{"id":11,"at":{"x":-48000000,"y":111000000},"text":"{DocumentNumber}","size":2000000,"justify":"middle_left","style":"value","fit":46000000}}
-{"line":{"id":12,"a":{"x":-50000000,"y":108000000},"b":{"x":0,"y":108000000}}}
-{"text":{"id":13,"at":{"x":-48000000,"y":106000000},"text":"Revision","size":1100000,"justify":"middle_left","style":"label","fit":46000000}}
-{"text":{"id":14,"at":{"x":-48000000,"y":102000000},"text":"{Revision}","size":2000000,"justify":"middle_left","style":"value","fit":46000000}}
-{"line":{"id":15,"a":{"x":-50000000,"y":99000000},"b":{"x":0,"y":99000000}}}
-{"text":{"id":16,"at":{"x":-48000000,"y":97000000},"text":"Size","size":1100000,"justify":"middle_left","style":"label","fit":46000000}}
-{"text":{"id":17,"at":{"x":-48000000,"y":93000000},"text":"{Size}","size":2000000,"justify":"middle_left","style":"value","fit":46000000}}
-{"line":{"id":18,"a":{"x":-50000000,"y":90000000},"b":{"x":0,"y":90000000}}}
-{"text":{"id":19,"at":{"x":-48000000,"y":88000000},"text":"Sheet","size":1100000,"justify":"middle_left","style":"label","fit":46000000}}
-{"text":{"id":20,"at":{"x":-48000000,"y":84000000},"text":"{SheetNumber} of {SheetTotal}","size":2000000,"justify":"middle_left","style":"value","fit":46000000}}
-{"line":{"id":21,"a":{"x":-50000000,"y":81000000},"b":{"x":0,"y":81000000}}}
-{"text":{"id":22,"at":{"x":-48000000,"y":79000000},"text":"Drawn by","size":1100000,"justify":"middle_left","style":"label","fit":46000000}}
-{"text":{"id":23,"at":{"x":-48000000,"y":75000000},"text":"{DrawnBy}","size":2000000,"justify":"middle_left","style":"value","fit":46000000}}
-{"line":{"id":24,"a":{"x":-50000000,"y":72000000},"b":{"x":0,"y":72000000}}}
-{"text":{"id":25,"at":{"x":-48000000,"y":70000000},"text":"Checked by","size":1100000,"justify":"middle_left","style":"label","fit":46000000}}
-{"text":{"id":26,"at":{"x":-48000000,"y":66000000},"text":"{CheckedBy}","size":2000000,"justify":"middle_left","style":"value","fit":46000000}}
-{"line":{"id":27,"a":{"x":-50000000,"y":63000000},"b":{"x":0,"y":63000000}}}
-{"text":{"id":28,"at":{"x":-48000000,"y":61000000},"text":"Date","size":1100000,"justify":"middle_left","style":"label","fit":46000000}}
-{"text":{"id":29,"at":{"x":-48000000,"y":57000000},"text":"{Date}","size":2000000,"justify":"middle_left","style":"value","fit":46000000}}
-{"line":{"id":30,"a":{"x":-50000000,"y":54000000},"b":{"x":0,"y":54000000}}}
-{"text":{"id":31,"at":{"x":-48000000,"y":52000000},"text":"File","size":1100000,"justify":"middle_left","style":"label","fit":46000000}}
-{"text":{"id":32,"at":{"x":-48000000,"y":48000000},"text":"{DocumentName}","size":2000000,"justify":"middle_left","style":"value","fit":46000000}}
-{"line":{"id":33,"a":{"x":-50000000,"y":45000000},"b":{"x":0,"y":45000000}}}
-{"text":{"id":34,"at":{"x":-48000000,"y":43000000},"text":"Rev {Rev1}  {Rev1Date}  {Rev1By}","size":1500000,"justify":"middle_left","style":"value","fit":46000000}}
-{"text":{"id":35,"at":{"x":-48000000,"y":40000000},"text":"Description","size":1100000,"justify":"middle_left","style":"label","fit":46000000}}
-{"text":{"id":36,"at":{"x":-48000000,"y":35000000},"text":"{Rev1Note}","size":1500000,"justify":"middle_left","style":"value","fit":46000000}}
-{"line":{"id":37,"a":{"x":-50000000,"y":30000000},"b":{"x":0,"y":30000000}}}
-{"text":{"id":38,"at":{"x":-48000000,"y":28000000},"text":"Rev {Rev2}  {Rev2Date}  {Rev2By}","size":1500000,"justify":"middle_left","style":"value","fit":46000000}}
-{"text":{"id":39,"at":{"x":-48000000,"y":25000000},"text":"Description","size":1100000,"justify":"middle_left","style":"label","fit":46000000}}
-{"text":{"id":40,"at":{"x":-48000000,"y":20000000},"text":"{Rev2Note}","size":1500000,"justify":"middle_left","style":"value","fit":46000000}}
-{"line":{"id":41,"a":{"x":-50000000,"y":15000000},"b":{"x":0,"y":15000000}}}
-{"text":{"id":42,"at":{"x":-48000000,"y":13000000},"text":"Rev {Rev3}  {Rev3Date}  {Rev3By}","size":1500000,"justify":"middle_left","style":"value","fit":46000000}}
-{"text":{"id":43,"at":{"x":-48000000,"y":10000000},"text":"Description","size":1100000,"justify":"middle_left","style":"label","fit":46000000}}
-{"text":{"id":44,"at":{"x":-48000000,"y":5000000},"text":"{Rev3Note}","size":1500000,"justify":"middle_left","style":"value","fit":46000000}}
+{"format":"ccsheet 1","name":"CopperCraft","description":"Quiet project details and revision history, set as an open right-edge column without a perimeter or reference grid.","margin":10000000,"strip":5000000,"zone":0,"frame_width":0,"line_width":150000,"outer_width":150000,"zone_ticks":1500000}
+{"line":{"id":1,"a":{"x":-50000000,"y":0},"b":{"x":-50000000,"y":0}}}
+{"logo":{"id":2,"min":{"x":-50000000,"y":140000000},"max":{"x":0,"y":150000000}}}
+{"text":{"id":5,"at":{"x":-50000000,"y":132000000},"text":"{Title}","size":3200000,"justify":"middle_left","style":"strong","fit":50000000}}
+{"text":{"id":7,"at":{"x":-50000000,"y":122000000},"text":"Project","size":1100000,"justify":"middle_left","style":"label","fit":48000000}}
+{"text":{"id":8,"at":{"x":-50000000,"y":118000000},"text":"{ProjectName}","size":1900000,"justify":"middle_left","style":"value","fit":48000000}}
+{"text":{"id":10,"at":{"x":-50000000,"y":109000000},"text":"Document","size":1100000,"justify":"middle_left","style":"label","fit":48000000}}
+{"text":{"id":11,"at":{"x":-50000000,"y":105000000},"text":"{DocumentNumber}","size":1900000,"justify":"middle_left","style":"value","fit":48000000}}
+{"text":{"id":13,"at":{"x":-50000000,"y":97000000},"text":"Revision","size":1100000,"justify":"middle_left","style":"label","fit":22000000}}
+{"text":{"id":14,"at":{"x":-50000000,"y":93000000},"text":"{Revision}","size":1800000,"justify":"middle_left","style":"value","fit":22000000}}
+{"text":{"id":16,"at":{"x":-24000000,"y":97000000},"text":"Size / sheet","size":1100000,"justify":"middle_left","style":"label","fit":24000000}}
+{"text":{"id":17,"at":{"x":-24000000,"y":93000000},"text":"{Size}  ·  {SheetNumber} / {SheetTotal}","size":1600000,"justify":"middle_left","style":"value","fit":24000000}}
+{"text":{"id":22,"at":{"x":-50000000,"y":84000000},"text":"Drawn by","size":1100000,"justify":"middle_left","style":"label","fit":22000000}}
+{"text":{"id":23,"at":{"x":-50000000,"y":80000000},"text":"{DrawnBy}","size":1600000,"justify":"middle_left","style":"value","fit":22000000}}
+{"text":{"id":25,"at":{"x":-24000000,"y":84000000},"text":"Checked by","size":1100000,"justify":"middle_left","style":"label","fit":24000000}}
+{"text":{"id":26,"at":{"x":-24000000,"y":80000000},"text":"{CheckedBy}","size":1600000,"justify":"middle_left","style":"value","fit":24000000}}
+{"text":{"id":28,"at":{"x":-50000000,"y":71000000},"text":"Date","size":1100000,"justify":"middle_left","style":"label","fit":48000000}}
+{"text":{"id":29,"at":{"x":-50000000,"y":67000000},"text":"{Date}","size":1600000,"justify":"middle_left","style":"value","fit":48000000}}
+{"text":{"id":31,"at":{"x":-50000000,"y":59000000},"text":"File","size":1100000,"justify":"middle_left","style":"label","fit":48000000}}
+{"text":{"id":32,"at":{"x":-50000000,"y":55000000},"text":"{DocumentName}","size":1600000,"justify":"middle_left","style":"value","fit":48000000}}
+{"text":{"id":33,"at":{"x":-50000000,"y":43000000},"text":"Revision history","size":1100000,"justify":"middle_left","style":"label","fit":48000000}}
+{"text":{"id":34,"at":{"x":-50000000,"y":37000000},"text":"{Rev1}  {Rev1Date}  {Rev1By}","size":1400000,"justify":"middle_left","style":"value","fit":48000000}}
+{"text":{"id":36,"at":{"x":-50000000,"y":33000000},"text":"{Rev1Note}","size":1400000,"justify":"middle_left","style":"value","fit":48000000}}
+{"text":{"id":38,"at":{"x":-50000000,"y":23000000},"text":"{Rev2}  {Rev2Date}  {Rev2By}","size":1400000,"justify":"middle_left","style":"value","fit":48000000}}
+{"text":{"id":40,"at":{"x":-50000000,"y":19000000},"text":"{Rev2Note}","size":1400000,"justify":"middle_left","style":"value","fit":48000000}}
+{"text":{"id":42,"at":{"x":-50000000,"y":9000000},"text":"{Rev3}  {Rev3Date}  {Rev3By}","size":1400000,"justify":"middle_left","style":"value","fit":48000000}}
+{"text":{"id":44,"at":{"x":-50000000,"y":5000000},"text":"{Rev3Note}","size":1400000,"justify":"middle_left","style":"value","fit":48000000}}
