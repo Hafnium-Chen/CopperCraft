@@ -117,13 +117,14 @@ fn gerber_files(board: &coppercraft_model::pcb::Board, s: &crate::GerberSettings
 /// the engine's checks): `None` for a kind it does not make.
 pub type Made<'a> = dyn Fn(&Kind) -> Option<Vec<(String, Vec<u8>)>> + 'a;
 
-fn generate(out: &Output, project: &Project, bi: usize, variant: Option<&str>, ctx: &Ctx, warnings: &mut Vec<String>, made: &Made) -> Result<Vec<(String, Vec<u8>)>> {
+fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant: Option<&str>, ctx: &Ctx, warnings: &mut Vec<String>, made: &Made) -> Result<Vec<(String, Vec<u8>)>> {
+    let bi = board_index.unwrap_or(0);
     let board = &project.boards[bi];
     Ok(match &out.kind {
         Kind::Gerber(s) => gerber_files(board, s, &[".gbr"], true),
         Kind::NcDrill(s) => gerber_files(board, s, &[".drl"], false),
         Kind::GerberJob(s) => gerber_files(board, s, &[".gbrjob"], false),
-        Kind::Bom(s) => vec![(file_name(&s.file, if s.format == crate::BomFormat::Xlsx { "{project}-BOM.xlsx" } else { "{project}-BOM.csv" }, ctx), outputs::bom(project, board, variant, s, warnings)?)],
+        Kind::Bom(s) => vec![(file_name(&s.file, if s.format == crate::BomFormat::Xlsx { "{project}-BOM.xlsx" } else { "{project}-BOM.csv" }, ctx), outputs::bom(project, board_index.map(|_| board), variant, s, warnings)?)],
         Kind::PickAndPlace(s) => vec![(file_name(&s.file, "{project}-PnP.csv", ctx), outputs::pnp(project, board, variant, s, warnings).into_bytes())],
         Kind::Netlist(s) => vec![(file_name(&s.file, &format!("{{project}}-netlist.{}", s.format.extension()), ctx), outputs::netlist(project, s, warnings).into_bytes())],
         Kind::FabNotes(s) => {
@@ -211,7 +212,7 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
                 others.insert(bi, coppercraft_model::panel::flatten_project(whole, bi).map_err(Error::Panel)?);
             }
             let from = if bi == board_index { project } else { &others[&bi] };
-            let files = generate(o, from, bi, variant, &ctx, &mut warnings, made)?;
+            let files = generate(o, from, (!boardless).then_some(bi), variant, &ctx, &mut warnings, made)?;
             generated.push((o, files, warnings));
         }
         let mut zip = None;

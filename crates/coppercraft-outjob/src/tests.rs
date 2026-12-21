@@ -181,6 +181,27 @@ fn bom_warns_about_missing_mpn() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn only_boardless_bom_uses_schematic_parts() {
+    let mut project = led_project();
+    let root = scratch("bom-source");
+    let designator = project.sch_components().next().unwrap().1.designator.clone();
+    project.boards.push(coppercraft_model::pcb::Board { name: "Empty".into(), ..Default::default() });
+    let mut job = OutJob::default_fab(&project.name);
+    let bom = job.containers.iter_mut().flat_map(|c| &mut c.outputs)
+        .find(|o| matches!(o.kind, Kind::Bom(_))).unwrap();
+    bom.kind = Kind::Bom(BomSettings { format: BomFormat::Csv, ..Default::default() });
+    let read_bom = |project: &coppercraft_model::Project, board| {
+        let report = run(&job, project, board, &root, Some("Bill of Materials")).unwrap();
+        let output = &report.outputs[0];
+        std::fs::read_to_string(output.path.join(&output.files[0])).unwrap()
+    };
+    assert_eq!(read_bom(&project, project.boards.len() - 1).lines().count(), 1);
+    project.boards.clear();
+    assert!(read_bom(&project, 0).lines().skip(1).any(|line| line.contains(&designator)));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 const SAMPLE: &str = "[OutputJobFile]\nVersion=1.0\nName=Board Release\n\n\
 [OutputGroup1]\nName=Fabrication Outputs\nDescription=\nTargetOutputMedium=Folder Structure\n\
 OutputType1=Gerber\nOutputName1=Gerber Files\nOutputDocumentPath1=Board.PcbDoc\nOutputEnabled1=1\n\
@@ -329,6 +350,16 @@ fn hierarchical_schematic_pdf_numbers_sheets_in_hierarchy_order() {
     assert!(title("Top") < title("Mcu") && title("Mcu") < title("Power"));
     assert!(pdf.contains("/Title (Top) /Parent") && pdf.contains("/Count 2"), "Top holds both child sheets");
     assert_eq!(pdf.matches("/Subtype /Link").count(), 2, "{pdf}");
+
+    // Sibling sheets can have independent ports with the same name. Off-sheet connectors
+    // join across the hierarchy even when no component pin is attached to that connection.
+    s.project = p;
+    for sheet in [0, 2] {
+        s.run("sch.place.port", json!({"sheet":sheet, "name":"RESET", "at":["500mil","500mil"]})).unwrap();
+        s.run("sch.place.port", json!({"sheet":sheet, "name":"SYNC", "io":"off_sheet", "vertical":true, "at":["900mil","500mil"]})).unwrap();
+    }
+    let pdf = coppercraft_render::pdf::text(&crate::pdfs::schematic(&s.project, "2026-12-21").unwrap());
+    assert_eq!(pdf.matches("/Subtype /Link").count(), 4, "expected two sheet links and two SYNC links");
 }
 
 #[test]

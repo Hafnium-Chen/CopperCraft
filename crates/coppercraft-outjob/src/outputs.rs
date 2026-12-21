@@ -32,14 +32,14 @@ struct Line {
     description: String,
 }
 
-fn lines(project: &Project, board: &Board, variant: Option<&str>, warnings: &mut Vec<String>) -> Vec<Line> {
+fn lines(project: &Project, board: Option<&Board>, variant: Option<&str>, warnings: &mut Vec<String>) -> Vec<Line> {
     let var = variant.and_then(|v| project.variants.iter().find(|x| x.name == v));
     if let (Some(v), None) = (variant, var) {
         warnings.push(format!("variant `{v}` is not in the project: building the base design"));
     }
     let mut out: Vec<Line> = vec![];
-    // A board with no parts yet: the bill comes from the schematic, one line per part.
-    if board.components.is_empty() && project.sch_components().next().is_some() {
+    // A project without a board takes its bill from the schematic, one line per part.
+    let Some(board) = board else {
         let mut seen = std::collections::BTreeSet::new();
         for (_, k) in project.sch_components() {
             if !seen.insert(k.designator.clone()) {
@@ -70,7 +70,7 @@ fn lines(project: &Project, board: &Board, variant: Option<&str>, warnings: &mut
         }
         out.sort_by_key(|l| designator_key(&l.designator));
         return out;
-    }
+    };
     for c in &board.components {
         if var.is_some_and(|v| v.not_fitted.contains(&c.designator)) {
             continue;
@@ -138,8 +138,8 @@ fn cell(l: &[&Line], column: &str) -> String {
     }
 }
 
-pub(crate) fn bom(project: &Project, board: &Board, variant: Option<&str>, s: &BomSettings, warnings: &mut Vec<String>) -> Result<Vec<u8>> {
-    let (columns, rows) = bom_table(project, board, variant, s, warnings);
+pub(crate) fn bom(project: &Project, board: Option<&Board>, variant: Option<&str>, s: &BomSettings, warnings: &mut Vec<String>) -> Result<Vec<u8>> {
+    let (columns, rows) = bom_table_from_lines(lines(project, board, variant, warnings), s, warnings);
     if s.format == BomFormat::Xlsx {
         return crate::xlsx::workbook("Bill of Materials", &columns, &rows, &["Quantity", "Qty", "Item #", "Item"]);
     }
@@ -148,13 +148,16 @@ pub(crate) fn bom(project: &Project, board: &Board, variant: Option<&str>, s: &B
 
 /// The BOM as an .xlsx workbook (the table `bom_table` builds).
 pub fn bom_xlsx(project: &Project, board: &Board, variant: Option<&str>, s: &BomSettings, warnings: &mut Vec<String>) -> Result<Vec<u8>> {
-    bom(project, board, variant, &BomSettings { format: BomFormat::Xlsx, ..s.clone() }, warnings)
+    bom(project, Some(board), variant, &BomSettings { format: BomFormat::Xlsx, ..s.clone() }, warnings)
 }
 
 /// The bill of materials as a table: the settings' columns, then one row per line (grouped by value
 /// and footprint when `s.group`). Problems such as missing MPNs go to `warnings`.
 pub fn bom_table(project: &Project, board: &Board, variant: Option<&str>, s: &BomSettings, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Vec<String>>) {
-    let all = lines(project, board, variant, warnings);
+    bom_table_from_lines(lines(project, Some(board), variant, warnings), s, warnings)
+}
+
+fn bom_table_from_lines(all: Vec<Line>, s: &BomSettings, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Vec<String>>) {
     let mut groups: Vec<Vec<&Line>> = vec![];
     if s.group {
         let by = if s.group_by.is_empty() { BomSettings::default_group_by() } else { s.group_by.clone() };
@@ -234,7 +237,7 @@ pub(crate) fn pnp(project: &Project, board: &Board, variant: Option<&str>, s: &P
 /// The pick-and-place (centroid) table: designator, value, package, centre X/Y in `s.units`,
 /// rotation and side, one row per fitted component.
 pub fn pnp_table(project: &Project, board: &Board, variant: Option<&str>, s: &PnpSettings, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Vec<String>>) {
-    let all = lines(project, board, variant, warnings);
+    let all = lines(project, Some(board), variant, warnings);
     let unit = |c| match s.units {
         Units::Mm => to_mm(c),
         Units::Mil => to_mil(c),

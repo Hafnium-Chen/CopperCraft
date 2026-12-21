@@ -38,6 +38,9 @@ pub struct Netlist {
     /// highlighting a net on the sheets.
     #[serde(skip)]
     pub items: BTreeMap<(usize, coppercraft_model::Id), String>,
+    /// Ports in the same compiled connection share a group, even without component pins.
+    #[serde(skip)]
+    pub port_groups: BTreeMap<(usize, coppercraft_model::Id), usize>,
     /// Parameters given to nets by parameter set directives, by net name (`ClassName` puts a
     /// net in that PCB net class).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -220,6 +223,7 @@ pub fn netlist(project: &Project) -> Netlist {
     let mut entries: Vec<(usize, usize, String, usize, bool)> = vec![]; // (sheet, child, name, node, on bus)
     let mut symbol_notes: Vec<(usize, String, Option<usize>)> = vec![];
     let mut item_nodes: Vec<(usize, coppercraft_model::Id, usize)> = vec![];
+    let mut port_nodes = Vec::new();
 
     for (si, sheet) in project.sheets.iter().enumerate() {
         // Every connectable thing on this sheet: (node, kind of contact).
@@ -299,7 +303,7 @@ pub fn netlist(project: &Project) -> Netlist {
                 }
                 Kind::Port(p) => {
                     let n = uf.add();
-                    item_nodes.push((si, item.id, n));
+                    port_nodes.push((si, item.id, n));
                     names.push((n, Strength::Port, p.name.clone(), si));
                     if !hier || p.io == coppercraft_model::sch::PortIo::OffSheet {
                         let g = group(&mut uf, &mut global, (Strength::Port, p.name.clone()));
@@ -497,7 +501,8 @@ pub fn netlist(project: &Project) -> Netlist {
         out.push(Net { name: unique, pins });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
-    let items = item_nodes.into_iter().filter_map(|(si, id, n)| Some(((si, id), root_name.get(&uf.find(n))?.clone()))).collect();
+    let port_groups = port_nodes.iter().map(|&(si, id, n)| ((si, id), uf.find(n))).collect();
+    let items = item_nodes.into_iter().chain(port_nodes).filter_map(|(si, id, n)| Some(((si, id), root_name.get(&uf.find(n))?.clone()))).collect();
     let mut params: BTreeMap<String, Vec<coppercraft_model::Param>> = BTreeMap::new();
     for (n, ps) in psets {
         match root_name.get(&uf.find(n)) {
@@ -506,7 +511,7 @@ pub fn netlist(project: &Project) -> Netlist {
             None => warnings.push(format!("a parameter set ({}) touches no net; put its tip on a wire", ps.iter().map(|p| format!("{}={}", p.name, p.value)).collect::<Vec<_>>().join(", "))),
         }
     }
-    Netlist { nets: out, warnings, items, params }
+    Netlist { nets: out, warnings, items, port_groups, params }
 }
 
 #[cfg(test)]

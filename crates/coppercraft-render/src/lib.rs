@@ -657,10 +657,7 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
                 r.add(Point::polar(p.at, 5_842_000, p.angle));
             }
             sch::Kind::Junction { at } | sch::Kind::NoErc { at } => r.add(*at),
-            sch::Kind::Port(p) => {
-                r.add(p.at);
-                r.add(p.at + pt(p.width, 0));
-            }
+            sch::Kind::Port(p) => port_outline(p).into_iter().for_each(|q| r.add(q)),
             sch::Kind::SheetSymbol(s) => {
                 r.add(s.at);
                 r.add(s.at + pt(s.size.x, -s.size.y));
@@ -682,6 +679,14 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
         }
     }
     r
+}
+
+/// The port body used by the renderer and by PDF link annotations.
+pub fn port_outline(p: &sch::Port) -> [Point; 4] {
+    let half = p.height / 2;
+    [pt(0, half), pt(p.width, half), pt(p.width, -half), pt(0, -half)].map(|q| {
+        p.at + if p.vertical { pt(-q.y, q.x) } else { q }
+    })
 }
 
 pub fn sheet_png(sheet: &sch::Sheet, size: u32) -> Result<Vec<u8>, String> {
@@ -769,10 +774,11 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
             }
             sch::Kind::PowerPort(pp) => power_port(v, pp, thin),
             sch::Kind::Port(p) => {
-                let r = [p.at + pt(0, p.height / 2), p.at + pt(p.width, p.height / 2), p.at + pt(p.width, -p.height / 2), p.at - pt(0, p.height / 2)];
+                let r = port_outline(p);
                 v.fill(&[&r], PORT_FILL, 255);
                 v.polyline(&r, thin, PORT_LINE, 255, true);
-                v.text(&p.name, p.at + pt(254_000, 0), 2_032_000, 0.0, false, (0.0, 0.5), thin, PORT_TEXT);
+                let (offset, angle) = if p.vertical { (pt(0, 254_000), 90.0) } else { (pt(254_000, 0), 0.0) };
+                v.text(&p.name, p.at + offset, 2_032_000, angle, false, (0.0, 0.5), thin, PORT_TEXT);
             }
             sch::Kind::SheetSymbol(s) => {
                 let r = [s.at, s.at + pt(s.size.x, 0), s.at + pt(s.size.x, -s.size.y), s.at - pt(0, s.size.y)];

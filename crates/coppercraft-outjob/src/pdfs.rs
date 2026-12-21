@@ -241,8 +241,14 @@ impl Aff {
 struct Marks {
     parts: Vec<(String, String, Rect)>,
     nets: Vec<(String, Rect)>,
-    ports: Vec<(String, Rect)>,
+    ports: Vec<PortMark>,
     symbols: Vec<(usize, Rect, Vec<(String, Point)>)>,
+}
+
+struct PortMark {
+    name: String,
+    rect: Rect,
+    group: Option<usize>,
 }
 
 fn marks(project: &Project, si: usize, nets: &coppercraft_connect::Netlist) -> Marks {
@@ -264,10 +270,8 @@ fn marks(project: &Project, si: usize, nets: &coppercraft_connect::Netlist) -> M
                 }
             }
             Kind::Port(p) => {
-                let [a, b] = coppercraft_connect::port_ends(p);
-                let r = [a, b].into_iter().collect::<Rect>();
-                let r = if p.vertical { Rect::new(r.min - Point { x: p.height / 2, y: 0 }, r.max + Point { x: p.height / 2, y: 0 }) } else { Rect::new(r.min - Point { x: 0, y: p.height / 2 }, r.max + Point { x: 0, y: p.height / 2 }) };
-                m.ports.push((p.name.clone(), r));
+                let r = coppercraft_render::port_outline(p).into_iter().collect();
+                m.ports.push(PortMark { name: p.name.clone(), rect: r, group: nets.port_groups.get(&(si, it.id)).copied() });
                 if let Some(n) = net {
                     m.nets.push((n, r));
                 }
@@ -286,7 +290,7 @@ fn marks(project: &Project, si: usize, nets: &coppercraft_connect::Netlist) -> M
 
 /// Bookmarks (a tree of sheets, each with its parts and nets) and clickable links: a sheet symbol
 /// opens its sheet, its entries and that sheet's ports open each other, and a port with no
-/// parent symbol opens the next sheet with a port of its name.
+/// parent symbol opens the next sheet with a port on the same compiled connection.
 fn navigation(project: &Project, order: &[usize], maps: &[Option<Aff>], doc: &mut Doc) {
     let nets = coppercraft_connect::netlist(project);
     let all: Vec<Marks> = order.iter().map(|&si| marks(project, si, &nets)).collect();
@@ -296,7 +300,7 @@ fn navigation(project: &Project, order: &[usize], maps: &[Option<Aff>], doc: &mu
     let page_top = |p: usize| Dest::Page { page: p, at: None };
     // Where a port or entry named `name` is on page `p`: its page position.
     let port_dest = |p: usize, name: &str| -> Dest {
-        match all[p].ports.iter().find(|x| x.0 == name).and_then(|x| top(p, x.1)) {
+        match all[p].ports.iter().find(|port| port.name == name).and_then(|port| top(p, port.rect)) {
             Some(at) => Dest::Page { page: p, at: Some(at) },
             None => page_top(p),
         }
@@ -315,16 +319,19 @@ fn navigation(project: &Project, order: &[usize], maps: &[Option<Aff>], doc: &mu
                 links[p].push((lo, hi, port_dest(cp, name)));
             }
         }
-        for (name, r) in &m.ports {
-            // A sheet entry above, if some symbol stands for this sheet; else the next sheet with this port.
+        for port in &m.ports {
+            let name = &port.name;
             let parent = all.iter().enumerate().find_map(|(pp, pm)| {
                 pm.symbols.iter().find(|s| page_of.get(&s.0) == Some(&p) && s.2.iter().any(|e| &e.0 == name)).map(|s| (pp, s.2.iter().find(|e| &e.0 == name).map(|e| e.1)))
             });
             let to = match parent {
                 Some((pp, Some(at))) => maps[pp].map(|am| Dest::Page { page: pp, at: Some(am.at(at)) }),
-                _ => (1..order.len()).map(|k| (p + k) % order.len()).find(|&q| all[q].ports.iter().any(|x| &x.0 == name)).map(|q| port_dest(q, name)),
+                _ => port.group.and_then(|group| (1..order.len()).map(|k| (p + k) % order.len()).find_map(|q| {
+                    let target = all[q].ports.iter().find(|other| other.group == Some(group))?;
+                    Some(Dest::Page { page: q, at: top(q, target.rect) })
+                })),
             };
-            if let (Some(to), Some((lo, hi))) = (to, corner(p, *r)) {
+            if let (Some(to), Some((lo, hi))) = (to, corner(p, port.rect)) {
                 links[p].push((lo, hi, to));
             }
         }
