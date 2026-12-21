@@ -2,3 +2,7 @@ target/
 /usb_led_board/
 /usb-4layer/
 apps/coppercraft/assets/brand/render/out/
+
+# Local fabrication and assembly exports
+/Project Outputs/
+/crates/coppercraft-engine/Project Outputs/
