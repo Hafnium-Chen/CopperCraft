@@ -29,3 +29,31 @@ cmd!(EDIT_HISTORY, "edit.history", "Undo History", "List the changes that can be
         let (undo, redo) = s.history();
         Ok(json!({"undo": undo, "redo": redo}))
     });
+
+
+#[cfg(test)]
+mod bounded_tests {
+    use crate::{Session, UNDO_LIMIT};
+    use serde_json::json;
+
+    #[test]
+    fn long_scripts_keep_recent_undo_and_redo_without_retaining_every_snapshot() {
+        let mut session = Session::default();
+        let count = UNDO_LIMIT + 10;
+        let commands: Vec<_> = (0..count).map(|i| json!({
+            "command": "sch.sheet.add", "params": {"name": format!("Sheet {i}")}
+        })).collect();
+        session.run_script(&json!(commands)).unwrap();
+        assert_eq!(session.history().0.len(), UNDO_LIMIT);
+        for _ in 0..UNDO_LIMIT {
+            session.undo().unwrap();
+        }
+        assert!(session.undo().is_none());
+        assert_eq!(session.project.sheets.len(), 10);
+        for _ in 0..UNDO_LIMIT {
+            session.redo().unwrap();
+        }
+        assert_eq!(session.project.sheets.len(), count);
+        assert_eq!(session.history().0.len(), UNDO_LIMIT);
+    }
+}
