@@ -8,8 +8,12 @@
 //! Ctrl+clicks (net highlight), `view:x,y,zoom` centres the view (zoom in px per mil) and
 //! `shift:on` / `shift:off` holds Shift for the clicks after it (`ctrl:on` / `ctrl:off` Ctrl, for box selection), `cmd:<id>` runs a menu command by id, `part:<id>` picks a part as the Components panel does, `doc:N` switches tab, `net:<name>` names the power port or net label being placed (its dropdown), `value:<text>` sets the selected component's Value as its Properties field does, `save:<path>` saves the project there, `eco:validate`, `eco:execute` and `eco:close` press the change order's buttons, `remote:push`, `remote:pull`, `remote:ours` and `remote:theirs` press Storage Manager's (open it with COPPERCRAFT_PANELS), `release:<name>` makes a release there, `dock:<panel>:<left|right|bottom|float|other panel>` drags a panel there by its header (`hold:` stops before the release; see shell/docking.rs). `COPPERCRAFT_WIZARD=params.json` opens Design > Make Part
 //! filled from library.create_part params (an array makes them in turn) and the click
-//! `wizard:create` presses Create. `COPPERCRAFT_FPS=N` opens the first board, pans and zooms it
-//! for N frames, prints frame and canvas times (ms: mean, p50, p95, max) to stderr and exits.
+//! `wizard:create` presses Create. `COPPERCRAFT_FPS=N` opens the first board (or the tab
+//! `COPPERCRAFT_DOC` names), pans and zooms it for N frames, prints frame and canvas times (ms:
+//! mean, p50, p95, max) to stderr and exits. `COPPERCRAFT_FPS_MODE=select` instead clicks a
+//! different point of the view each frame and `drag` drags what is at `COPPERCRAFT_FPS_AT=x,y`
+//! (mils, default the view centre) a little further each frame without dropping it; both also
+//! print the time of the click or drag step itself ("op ms").
 //! `ui:x,y` clicks the window at screen point x,y (logical points from the top left, so a
 //! button in a dialog) with real pointer events, `dbl:x,y` double-clicks there, `type:text` types into the focused field and
 //! `press:Enter` presses a key the same way; the steps after one wait until it has landed.
@@ -70,6 +74,10 @@ pub struct Fps {
     base: Option<(egui::Pos2, f32)>,
     frames: Vec<f32>,
     pub canvas: Vec<f32>,
+    /// `pan`, `select` or `drag` (COPPERCRAFT_FPS_MODE).
+    mode: String,
+    /// The time of each frame's click or drag step.
+    op: Vec<f32>,
 }
 
 fn stats(v: &mut [f32]) -> String {
@@ -85,7 +93,16 @@ impl Dev {
     pub fn from_env() -> Self {
         let keys = std::env::var("COPPERCRAFT_KEYS").map(|k| k.split(',').map(str::to_string).collect()).unwrap_or_default();
         let clicks = std::env::var("COPPERCRAFT_CLICKS").map(|k| k.split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
-        let fps = std::env::var("COPPERCRAFT_FPS").ok().and_then(|n| n.parse().ok()).map(|n: u32| Fps { left: n, total: n, last: None, base: None, frames: vec![], canvas: vec![] });
+        let fps = std::env::var("COPPERCRAFT_FPS").ok().and_then(|n| n.parse().ok()).map(|n: u32| Fps {
+            left: n,
+            total: n,
+            last: None,
+            base: None,
+            frames: vec![],
+            canvas: vec![],
+            mode: std::env::var("COPPERCRAFT_FPS_MODE").unwrap_or_else(|_| "pan".into()),
+            op: vec![],
+        });
         Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, clicks, cursor: None, shift: false, ctrl: false, frame: 0, fps, raw: None, quiet: 0, clicked: None, start: None, last_ui: None, held: false, warned: false }
     }
 }
@@ -187,13 +204,17 @@ impl Shell {
     }
 
     /// One frame of a COPPERCRAFT_FPS run: from frame 5, pan in a circle while zooming in and out
-    /// about the fitted view.
+    /// about the fitted view, or click or drag in it (COPPERCRAFT_FPS_MODE).
     fn fps_frame(&mut self, ctx: &egui::Context) {
         let Some(f) = self.dev.fps.as_mut().filter(|f| f.left > 0) else { return };
+        // The run's window sits off screen: keep eframe painting it, as a shot run does.
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         ctx.request_repaint();
         self.dev.frame += 1;
         if self.dev.frame == 2 {
-            if let Some(i) = self.docs.iter().position(|d| d.kind == super::DocKind::Pcb) {
+            if std::env::var_os("COPPERCRAFT_DOC").is_none()
+                && let Some(i) = self.docs.iter().position(|d| d.kind == super::DocKind::Pcb)
+            {
                 self.active = i;
             }
             return;
@@ -207,13 +228,70 @@ impl Shell {
         }
         let Some(doc) = self.docs.get_mut(self.active) else { return };
         let (c, z) = *f.base.get_or_insert((doc.centre, doc.zoom));
-        // Pan a circle of 300 px about the fitted view while zooming between 1x and 8x of it.
-        let t = (f.total - f.left) as f32 / 60.0;
-        doc.zoom = z * 8f32.powf(0.5 - 0.5 * (t * 0.8).cos());
-        doc.centre = c + egui::vec2(t.cos(), t.sin()) * 300.0 / doc.zoom;
+        let k = f.total - f.left;
+        let mode = f.mode.clone();
         f.left -= 1;
-        if f.left == 0 {
-            eprintln!("fps frames {} frame ms {} canvas ms {}", f.frames.len(), stats(&mut f.frames), stats(&mut f.canvas));
+        let tol = (8.0 / z * crate::view::NM_PER_MIL) as coppercraft_model::geom::Coord;
+        let at = |q: egui::Pos2| Point { x: mil(q.x as f64), y: mil(q.y as f64) };
+        let timed = |this: &mut Self, step: &dyn Fn(&mut Self)| {
+            let t = std::time::Instant::now();
+            step(this);
+            if let Some(f) = this.dev.fps.as_mut() {
+                f.op.push(t.elapsed().as_secs_f32() * 1000.0);
+            }
+        };
+        match mode.as_str() {
+            // Click a 10 by 10 spread of points over the middle of the view, one a frame.
+            "select" => {
+                let q = c + egui::vec2((k % 10) as f32 - 4.5, (k / 10 % 10) as f32 - 4.5) * 50.0 / z;
+                timed(self, &|s| s.any_click(at(q), Click::Left, tol));
+            }
+            // Press on the object, then move it a further 50 mil each frame, back and forth.
+            "drag" => {
+                let from = std::env::var("COPPERCRAFT_FPS_AT").ok().and_then(|v| {
+                    let (x, y) = v.split_once(',')?;
+                    Some(egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?))
+                });
+                let from = from.unwrap_or(c);
+                if k == 0 {
+                    self.drag_begin(at(from), tol);
+                    if self.drag.is_none() {
+                        eprintln!("fps drag: nothing to drag at {:.0},{:.0} mil", from.x, from.y);
+                    }
+                }
+                let step = (k % 40) as f32;
+                let to = from + egui::vec2(50.0 * if step < 20.0 { step } else { 40.0 - step }, 0.0);
+                timed(self, &|s| s.drag_preview(at(to)));
+            }
+            _ => {
+                let Some(doc) = self.docs.get_mut(self.active) else { return };
+                // Pan a circle of 300 px about the fitted view while zooming between 1x and 8x of it.
+                let t = k as f32 / 60.0;
+                doc.zoom = z * 8f32.powf(0.5 - 0.5 * (t * 0.8).cos());
+                doc.centre = c + egui::vec2(t.cos(), t.sin()) * 300.0 / doc.zoom;
+            }
+        }
+        if self.dev.fps.as_ref().is_some_and(|f| f.left == 0) {
+            // Leave nothing behind: a drag is never dropped.
+            (self.drag, self.drag_view) = (None, None);
+            let why = if self.home.active {
+                " (the Home page was showing)"
+            } else if self.pn_none_open() {
+                " (no document was open)"
+            } else {
+                ""
+            };
+            let kind = self.docs.get(self.active).map(|d| format!("{:?}", d.kind)).unwrap_or_default();
+            let Some(f) = self.dev.fps.as_mut() else { return };
+            let canvas = stats(&mut f.canvas);
+            eprintln!(
+                "fps {} {kind} frames {} frame ms {} canvas ms {canvas}{} op ms {}",
+                f.mode,
+                f.frames.len(),
+                stats(&mut f.frames),
+                if canvas == "none" { why } else { "" },
+                stats(&mut f.op)
+            );
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
