@@ -114,11 +114,23 @@ pub(super) fn insert(s: &mut Session, clip: Clip, delta: Point, target: usize) -
         }
         k => return Err(Error::Refused(format!("this is not a CopperCraft clipboard (kind `{k}`); use the JSON edit.copy returned"))),
     }
+    let out_of_range = std::cell::Cell::new(false);
+    let translate = |p: Point| {
+        if let (Some(x), Some(y)) = (p.x.checked_add(delta.x), p.y.checked_add(delta.y)) {
+            pt(x, y)
+        } else {
+            out_of_range.set(true);
+            p
+        }
+    };
     for &sel in &out {
-        match transform(s, sel, &|p| p + delta, 0.0) {
+        match transform(s, sel, &translate, 0.0) {
             // Fills cannot rotate yet; a move never rotates, so this is only a guard.
             Ok(()) | Err(Error::Soon(_)) => {}
             Err(e) => return Err(e),
+        }
+        if out_of_range.get() {
+            return Err(Error::Refused("the pasted object goes beyond the coordinate range; move the paste point or reduce the array step".into()));
         }
     }
     Ok(out)

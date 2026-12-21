@@ -477,7 +477,7 @@ impl Shell {
                 Some(clip) => {
                     let (step, col_step) = self.array_steps(&clip);
                     let Some((step, across)) = array::steps_nm(step, col_step) else {
-                        self.messages.push("Paste Array step is outside the coordinate range. Reduce the step in Properties.");
+                        self.messages.push("Paste Array step is outside the coordinate range. Reduce the step in Properties.".to_string());
                         return true;
                     };
                     let p = json!({"sheet": sheet, "clipboard": clip, "at": [at.x, at.y], "count": self.st.count, "step": [step.x, step.y], "columns": self.st.cols, "column_step": [across.x, across.y], "increment": self.st.increment});

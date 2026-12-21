@@ -137,8 +137,27 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
         for si in sheets {
             let here: Vec<Point> = ends.iter().filter(|e| e.0 == si).map(|e| e.1).collect();
             // A wire teed onto the side of a moved wire follows it too (its end was on the old side).
-            let sides: Vec<(Point, Point)> = segs.iter().filter(|e| e.0 == si).map(|e| (e.1, e.2)).collect();
-            let held = |q: Point| here.contains(&q) || sides.iter().any(|(a, b)| coppercraft_model::geom::distance_to_segment(q, *a, *b) < 1.0);
+            let mut sides: Vec<(Point, Point)> = segs.iter().filter(|e| e.0 == si).map(|e| (e.1, e.2)).collect();
+            let held = |q: Point, sides: &[(Point, Point)]| here.contains(&q) || sides.iter().any(|(a, b)| coppercraft_model::geom::distance_to_segment(q, *a, *b) < 1.0);
+            let wires: Vec<_> = s.project.sheets[si].items.iter().filter_map(|item| match &item.kind {
+                sch::Kind::Wire { points } if points.len() >= 2 && !items.contains(&Sel::Sheet { sheet: si, id: item.id.0 }) => Some((item.id, points)),
+                _ => None,
+            }).collect();
+            let mut moving_wires = std::collections::HashSet::new();
+            // A wire with both ends held moves as a whole. Add its original sides before
+            // editing any wires so a branch attached to that wire follows it too.
+            loop {
+                let before = moving_wires.len();
+                for &(id, points) in &wires {
+                    if !moving_wires.contains(&id) && held(points[0], &sides) && held(points[points.len() - 1], &sides) {
+                        moving_wires.insert(id);
+                        sides.extend(points.windows(2).map(|w| (w[0], w[1])));
+                    }
+                }
+                if moving_wires.len() == before {
+                    break;
+                }
+            }
             for item in &mut sheet_mut(s, si)?.items {
                 if items.contains(&Sel::Sheet { sheet: si, id: item.id.0 }) {
                     continue;
@@ -148,8 +167,8 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                 if n < 2 {
                     continue;
                 }
-                let (first, last) = (held(points[0]), held(points[n - 1]));
-                if first && last {
+                let (first, last) = (held(points[0], &sides), held(points[n - 1], &sides));
+                if moving_wires.contains(&item.id) {
                     points.iter_mut().for_each(|p| *p = f(*p));
                 } else if first || last {
                     let end = if first { points[0] } else { points[n - 1] };
@@ -428,6 +447,27 @@ mod tests {
         let item = s.project.sheets[0].items.iter().find(|i| Some(i.id.0) == wire["id"].as_u64()).unwrap();
         let sch::Kind::Wire { points } = &item.kind else { panic!("expected the wire") };
         assert_eq!(points.as_slice(), [b, a]);
+    }
+
+    #[test]
+    fn turning_an_implicitly_moved_wire_keeps_its_tee_connected() {
+        use coppercraft_model::geom::mil;
+
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        let a = [mil(1000.0), mil(1000.0)];
+        let b = [mil(2000.0), mil(1000.0)];
+        let first = s.run("sch.place.port", json!({"sheet": 0, "at": a, "name": "A"})).unwrap();
+        let last = s.run("sch.place.port", json!({"sheet": 0, "at": b, "name": "B"})).unwrap();
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [a, b]})).unwrap();
+        let tee = s.run("sch.place.wire", json!({"sheet": 0, "points": [["1250mil", "1000mil"], ["1250mil", "1800mil"]]})).unwrap();
+        let items = [first["id"].clone(), last["id"].clone()].map(|id| json!({"in": "sheet", "sheet": 0, "id": id}));
+        s.run("sch.drag", json!({"items": items, "angle": 90, "about": ["1500mil", "1000mil"]})).unwrap();
+        let item = s.project.sheets[0].items.iter().find(|i| Some(i.id.0) == tee["id"].as_u64()).unwrap();
+        let sch::Kind::Wire { points } = &item.kind else { panic!("expected the tee") };
+        assert_eq!(points[0], pt(mil(1500.0), mil(750.0)));
+        assert_eq!(*points.last().unwrap(), pt(mil(1250.0), mil(1800.0)));
+        assert!(square(&s));
     }
 
     /// Every wire leg is horizontal or vertical.

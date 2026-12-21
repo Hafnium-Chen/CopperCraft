@@ -208,4 +208,16 @@ mod tests {
         })).unwrap_err();
         assert!(error.to_string().contains("beyond the coordinate range"), "{error}");
     }
+
+    #[test]
+    fn an_out_of_range_object_rolls_back_the_entire_array() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.place.net_label", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "text": "TEST"})).unwrap();
+        let before = s.project.clone();
+        let clipboard = json!({"kind": "sheet", "at": [0, 0], "sheet_items": before.sheets[0].items});
+        let error = s.run("edit.paste_array", json!({"clipboard": clipboard, "at": [0, 0], "count": 1, "columns": 2, "column_step": [i64::MAX - 1, 0]})).unwrap_err();
+        assert!(error.to_string().contains("pasted object goes beyond the coordinate range"), "{error}");
+        assert_eq!(s.project, before);
+    }
 }

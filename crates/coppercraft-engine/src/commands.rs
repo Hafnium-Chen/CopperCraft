@@ -526,9 +526,16 @@ fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, turn: f64) -
                 }
                 pcb::Kind::Fill { a, b, angle, .. } => {
                     // A fill is a rectangle turned by `angle` about its middle: move the middle, turn the angle.
-                    let mid = pt((a.x + b.x) / 2, (a.y + b.y) / 2);
-                    let d = f(mid) - mid;
-                    (*a, *b) = (*a + d, *b + d);
+                    let half = |a: i64, b: i64| ((i128::from(a) + i128::from(b)) / 2) as i64;
+                    let mid = pt(half(a.x, b.x), half(a.y, b.y));
+                    let to = f(mid);
+                    let dx = i128::from(to.x) - i128::from(mid.x);
+                    let dy = i128::from(to.y) - i128::from(mid.y);
+                    let shift = |p: Point| Some(pt(i64::try_from(i128::from(p.x) + dx).ok()?, i64::try_from(i128::from(p.y) + dy).ok()?));
+                    let (Some(start), Some(end)) = (shift(*a), shift(*b)) else {
+                        return Err(Error::Refused("the moved fill goes beyond the coordinate range".into()));
+                    };
+                    (*a, *b) = (start, end);
                     spin(angle);
                 }
                 pcb::Kind::Dimension(d) => d.map(f, turn),
