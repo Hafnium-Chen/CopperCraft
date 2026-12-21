@@ -244,6 +244,7 @@ mod tests {
     use coppercraft_model::geom::{Coord, pt};
     use coppercraft_model::sch;
 
+    // Keep the geometry fixtures spaced at 100 mil. Assert snapping using the editor preference.
     const G: Coord = 2_540_000;
     const MIL: Coord = 25_400;
     const TOL: Coord = 100_000;
@@ -291,7 +292,7 @@ mod tests {
         s.tool_click(pt(10 * G + 37 * MIL, 8 * G - 41 * MIL), Click::Left, TOL);
         let c = sheet(&s).items.iter().find_map(|i| if let sch::Kind::Component(c) = &i.kind { Some(c.clone()) } else { None }).expect("placed");
         assert_eq!((c.placement.rotation, c.placement.mirror), (90.0, true), "Space and X while placing are kept");
-        assert!(sch_snap::off_grid_pins(sheet(&s), G).is_empty(), "pins off the grid: {:?}", sch_snap::off_grid_pins(sheet(&s), G));
+        assert!(sch_snap::off_grid_pins(sheet(&s), super::super::prefs::sheet_grid()).is_empty(), "pins off the grid: {:?}", sch_snap::off_grid_pins(sheet(&s), super::super::prefs::sheet_grid()));
     }
 
     #[test]
@@ -338,7 +339,8 @@ mod tests {
         s.tool_click(pt(4 * G, -5 * G), Click::Left, TOL);
         s.tool_click(pt(4 * G + 20 * MIL, -15 * MIL), Click::Left, TOL);
         assert_eq!(wires(&s).len(), 2, "the wire ended on the other wire");
-        assert!(sch::junction_points(sheet(&s)).contains(&pt(4 * G, 0)));
+        let expected = super::super::tools::snap(pt(4 * G + 20 * MIL, 0), super::super::prefs::sheet_grid());
+        assert!(sch::junction_points(sheet(&s)).contains(&expected));
     }
 
     #[test]
@@ -354,7 +356,7 @@ mod tests {
         s.drag_end(body + pt(2 * G + 13 * MIL, 3 * G - 22 * MIL));
         s.opts.ctrl = false;
         let ends: Vec<Point> = sch_snap::pin_ends(&part(&s, id)).collect();
-        assert!(ends.iter().all(|p| sch_snap::on_grid(*p, G)), "the drag put the pins on the grid: {ends:?}");
+        assert!(ends.iter().all(|p| sch_snap::on_grid(*p, super::super::prefs::sheet_grid())), "the drag put the pins on the grid: {ends:?}");
         let w = wires(&s);
         assert!(sch_snap::orthogonal(&w[0]) && ends.contains(&w[0][0]), "the wire followed, square: {w:?}");
         // A plain drag moves the part alone.
@@ -376,7 +378,7 @@ mod tests {
         s.drag_end(body + pt(G + 10 * MIL, -7 * MIL));
         let c = part(&s, id);
         assert_eq!(c.placement.rotation, 90.0);
-        assert!(sch_snap::pin_ends(&c).all(|p| sch_snap::on_grid(p, G)), "pins on the grid after turning while dragging");
+        assert!(sch_snap::pin_ends(&c).all(|p| sch_snap::on_grid(p, super::super::prefs::sheet_grid())), "pins on the grid after turning while dragging");
     }
 
     #[test]
@@ -420,7 +422,7 @@ mod tests {
         s.session.run("edit.select", json!({"items": ids})).unwrap();
         for c in ["edit.rotate", "edit.mirror_y", "edit.rotate", "edit.mirror_x"] {
             s.dispatch(c);
-            assert!(sch_snap::off_grid_pins(sheet(&s), G).is_empty(), "after {c}");
+            assert!(sch_snap::off_grid_pins(sheet(&s), super::super::prefs::sheet_grid()).is_empty(), "after {c}");
         }
     }
 
