@@ -32,44 +32,6 @@ fn erc_target(project: &Project, violation: &serde_json::Value) -> Option<(Id, P
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn erc_without_coordinates_reopens_and_centres_its_referenced_sheet() {
-        let mut s = Shell::new(&egui::Context::default(), None);
-        let sheet = s.session.project.sheets.len();
-        s.session.run("sch.sheet.add", json!({"name": "Cross-probe target"})).unwrap();
-        s.session.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "designator": "R1", "at": ["1000mil", "1000mil"]})).unwrap();
-        let second = s.session.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "designator": "R2", "at": ["2000mil", "1000mil"]})).unwrap();
-        s.session.run("sch.set_param", json!({"sheet": sheet, "id": second["id"], "name": "Designator", "value": "R1"})).unwrap();
-        let erc = s.session.run("sch.erc", json!({})).unwrap();
-        let duplicate = erc["violations"].as_array().unwrap().iter().find(|v| v["kind"] == "duplicate_designator").unwrap();
-        assert!(duplicate["at"].is_null());
-        let (target, at) = erc_target(&s.session.project, duplicate).expect("the duplicate references its components");
-        let sheet_doc = &s.session.project.sheets[sheet];
-        let item = sheet_doc.items.iter().find(|i| Some(i.id.0) == duplicate["items"][0]["id"].as_u64()).unwrap();
-        assert_eq!(target, sheet_doc.id);
-        assert_eq!(at, view::sheet_item_box(item).centre());
-
-        let sch::Kind::Component(c) = &item.kind else { panic!("expected a resistor") };
-        let pin = &c.symbol.pins[0];
-        let pin_ref = json!({"items": [{"sheet": sheet, "id": item.id.0, "pin": format!("{}.{}", c.designator, pin.number)}]});
-        assert_eq!(erc_target(&s.session.project, &pin_ref), Some((target, c.placement.apply(pin.hot()))));
-
-        s.rebuild_docs();
-        assert!(s.docs.iter().any(|d| d.kind == DocKind::Schematic && d.index == sheet));
-        s.pn_close_doc(DocKind::Schematic, sheet);
-        assert!(!s.docs.iter().any(|d| d.kind == DocKind::Schematic && d.index == sheet));
-        s.go_to_sheet(target, at);
-        let doc = &s.docs[s.active];
-        assert_eq!((doc.kind, doc.index), (DocKind::Schematic, sheet));
-        assert_eq!(doc.centre, pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL));
-        assert!(doc.zoom >= 3.0 && doc.fit.is_none());
-    }
-}
-
 /// The ratsnest of `b`, worked out again only when the board differs from the cached one.
 pub fn rats<'a>(cache: &'a mut Option<(pcb::Board, Vec<Rat>)>, b: &pcb::Board) -> &'a [Rat] {
     if cache.as_ref().is_none_or(|c| c.0 != *b) {
@@ -263,5 +225,43 @@ impl Shell {
         d.centre = pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL);
         d.zoom = d.zoom.max(3.0);
         d.fit = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn erc_without_coordinates_reopens_and_centres_its_referenced_sheet() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        let sheet = s.session.project.sheets.len();
+        s.session.run("sch.sheet.add", json!({"name": "Cross-probe target"})).unwrap();
+        s.session.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "designator": "R1", "at": ["1000mil", "1000mil"]})).unwrap();
+        let second = s.session.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "designator": "R2", "at": ["2000mil", "1000mil"]})).unwrap();
+        s.session.run("sch.set_param", json!({"sheet": sheet, "id": second["id"], "name": "Designator", "value": "R1"})).unwrap();
+        let erc = s.session.run("sch.erc", json!({})).unwrap();
+        let duplicate = erc["violations"].as_array().unwrap().iter().find(|v| v["kind"] == "duplicate_designator").unwrap();
+        assert!(duplicate["at"].is_null());
+        let (target, at) = erc_target(&s.session.project, duplicate).expect("the duplicate references its components");
+        let sheet_doc = &s.session.project.sheets[sheet];
+        let item = sheet_doc.items.iter().find(|i| Some(i.id.0) == duplicate["items"][0]["id"].as_u64()).unwrap();
+        assert_eq!(target, sheet_doc.id);
+        assert_eq!(at, view::sheet_item_box(item).centre());
+
+        let sch::Kind::Component(c) = &item.kind else { panic!("expected a resistor") };
+        let pin = &c.symbol.pins[0];
+        let pin_ref = json!({"items": [{"sheet": sheet, "id": item.id.0, "pin": format!("{}.{}", c.designator, pin.number)}]});
+        assert_eq!(erc_target(&s.session.project, &pin_ref), Some((target, c.placement.apply(pin.hot()))));
+
+        s.rebuild_docs();
+        assert!(s.docs.iter().any(|d| d.kind == DocKind::Schematic && d.index == sheet));
+        s.pn_close_doc(DocKind::Schematic, sheet);
+        assert!(!s.docs.iter().any(|d| d.kind == DocKind::Schematic && d.index == sheet));
+        s.go_to_sheet(target, at);
+        let doc = &s.docs[s.active];
+        assert_eq!((doc.kind, doc.index), (DocKind::Schematic, sheet));
+        assert_eq!(doc.centre, pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL));
+        assert!(doc.zoom >= 3.0 && doc.fit.is_none());
     }
 }

@@ -133,8 +133,7 @@ impl Shell {
 
     /// Replace the open project with `s`, show its first schematic and leave Home.
     pub(super) fn np_use(&mut self, s: Session, note: String) {
-        self.session = s;
-        self.session.follow_pours = true;
+        self.replace_project_session(s);
         self.pn = Default::default();
         self.docs.clear();
         self.rebuild_docs();

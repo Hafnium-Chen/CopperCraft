@@ -122,7 +122,11 @@ impl Shell {
             "command.run" => {
                 let id = p["id"].as_str().ok_or("`id` is required, e.g. \"pcb.route\"")?;
                 let params = if p["params"].is_null() { json!({}) } else { p["params"].clone() };
+                let replaces_project = Self::replaces_project(id, &params);
                 let r = self.session.run(id, params);
+                if r.is_ok() && replaces_project {
+                    self.clear_design_findings();
+                }
                 let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
                 match &r {
                     Ok(v) => self.messages.push(format!("Agent: {title}: {}", super::short(v))),
@@ -132,7 +136,14 @@ impl Shell {
                 r.map_err(|e| e.to_string())
             }
             "command.script" => {
+                let replaces_project = p["steps"].as_array().into_iter().flatten().any(|step| {
+                    step["command"].as_str().is_some_and(|id| Self::replaces_project(id, &step["params"]))
+                });
                 let r = self.session.run_script(&p["steps"]);
+                // A failing script can still have replaced the project in an earlier step.
+                if replaces_project {
+                    self.clear_design_findings();
+                }
                 self.rebuild_docs();
                 match r {
                     Ok(out) => {

@@ -6,10 +6,10 @@
 use super::{DocKind, Shell, panels::PART_DOC};
 use coppercraft_engine::commands::drc_report::{Obj, Row, erc_rows, evaluated, full_summary, rows};
 use coppercraft_engine::Sel;
+use coppercraft_model::Id;
 use coppercraft_model::geom::Point;
 use egui::{Color32, RichText, Sense, Ui, vec2};
 use serde_json::{Value, json};
-use std::sync::Mutex;
 
 /// Report tabs use indices from here up: above the part editor's, below the Gerber preview's.
 pub(super) const DRC_DOC: usize = PART_DOC + PART_DOC / 8;
@@ -26,36 +26,21 @@ pub(super) struct Report {
     pub erc: bool,
     /// The rules the run checked (empty for ERC, and when a run checked none).
     pub evaluated: Vec<String>,
+    /// Map an ERC row's sheet index at report time to its stable ID.
+    sheet_ids: Vec<Id>,
 }
 
-static OPEN: Mutex<Vec<Report>> = Mutex::new(vec![]);
-
-fn open<R>(f: impl FnOnce(&mut Vec<Report>) -> R) -> R {
-    f(&mut OPEN.lock().unwrap_or_else(|e| e.into_inner()))
-}
-
-/// The tabs of the open reports.
-pub(super) fn docs() -> Vec<(String, DocKind, usize)> {
-    open(|o| o.iter().enumerate().map(|(i, r)| (if r.erc { format!("ERC Report ({})", r.board_name) } else { format!("DRC Report ({})", r.board_name) }, DocKind::Pcb, DRC_DOC + i)).collect())
-}
-
-/// Window > Close All Documents.
-pub(super) fn close_all() {
-    open(|o| o.clear());
-}
-
-/// The reports open now, for tests and the project panel.
-#[cfg(test)]
-pub(super) fn reports() -> Vec<Report> {
-    open(|o| o.clone())
-}
-
-/// The objects of a violation as selections on board `board`.
-fn selection(s: &Shell, board: usize, row: &Row) -> Vec<Sel> {
+/// The objects of a violation as selections in the current project.
+fn selection(s: &Shell, report: &Report, row: &Row) -> Vec<Sel> {
     let mut out: Vec<Sel> = row.objs.iter().filter_map(|o| match o {
-        Obj::Sheet { sheet, id } => Some(Sel::Sheet { sheet: *sheet, id: *id }),
+        Obj::Sheet { sheet, id } => {
+            let sheet_id = *report.sheet_ids.get(*sheet)?;
+            let sheet = s.session.project.sheets.iter().position(|sh| sh.id == sheet_id)?;
+            s.session.project.sheets[sheet].items.iter().any(|item| item.id.0 == *id).then_some(Sel::Sheet { sheet, id: *id })
+        }
         _ => None,
     }).collect();
+    let board = report.board;
     let Some(b) = s.session.project.boards.get(board) else { return out };
     for o in &row.objs {
         let id = match o {
@@ -74,6 +59,14 @@ fn selection(s: &Shell, board: usize, row: &Row) -> Vec<Sel> {
 }
 
 impl Shell {
+    /// The tabs of the open reports.
+    pub(super) fn dr_docs(&self) -> impl Iterator<Item = (String, DocKind, usize)> + '_ {
+        self.check_reports.iter().enumerate().map(|(i, r)| {
+            let kind = if r.erc { "ERC" } else { "DRC" };
+            (format!("{kind} Report ({})", r.board_name), DocKind::Pcb, DRC_DOC + i)
+        })
+    }
+
     /// Show the report of the check `drc` (a `pcb.drc` result) on `board` in its tab, opening the
     /// tab or refreshing it.
     pub(super) fn dr_open(&mut self, board: usize, drc: &Value) {
@@ -84,33 +77,33 @@ impl Shell {
             rows: rows(drc),
             erc: false,
             evaluated: evaluated(drc).unwrap_or_default(),
+            sheet_ids: vec![],
         };
-        let i = open(|o| match o.iter().position(|r| r.board == board && !r.erc) {
-            Some(i) => {
-                o[i] = report;
-                i
-            }
-            None => {
-                o.push(report);
-                o.len() - 1
-            }
-        });
-        self.dr_show(i);
+        self.add_check_report(report);
     }
 
     /// Tools > ERC: show the result `erc` (a `sch.erc` result) of the project in its tab.
     pub(super) fn er_open(&mut self, erc: &Value) {
-        let report = Report { board: 0, board_name: self.session.project.name.clone(), date: coppercraft_outjob::today(), rows: erc_rows(erc), erc: true, evaluated: vec![] };
-        let i = open(|o| match o.iter().position(|r| r.erc) {
-            Some(i) => {
-                o[i] = report;
-                i
-            }
-            None => {
-                o.push(report);
-                o.len() - 1
-            }
-        });
+        let report = Report {
+            board: 0,
+            board_name: self.session.project.name.clone(),
+            date: coppercraft_outjob::today(),
+            rows: erc_rows(erc),
+            erc: true,
+            evaluated: vec![],
+            sheet_ids: self.session.project.sheets.iter().map(|s| s.id).collect(),
+        };
+        self.add_check_report(report);
+    }
+
+    fn add_check_report(&mut self, report: Report) {
+        let i = self.check_reports.iter().position(|r| r.erc == report.erc && (r.erc || r.board == report.board))
+            .unwrap_or(self.check_reports.len());
+        if i == self.check_reports.len() {
+            self.check_reports.push(report);
+        } else {
+            self.check_reports[i] = report;
+        }
         self.dr_show(i);
     }
 
@@ -127,9 +120,10 @@ impl Shell {
     /// hold violations. A click shows the report tab.
     pub(super) fn dr_badges(&mut self, ui: &mut Ui) {
         let t = solidcraft_theme::Tokens::get();
-        let list: Vec<(usize, String, usize)> = open(|o| o.iter().enumerate().map(|(i, r)| (i, if r.erc { "ERC" } else { "DRC" }.to_string(), r.rows.len())).collect());
         let mut show = None;
-        for (i, name, n) in list {
+        for (i, report) in self.check_reports.iter().enumerate() {
+            let name = if report.erc { "ERC" } else { "DRC" };
+            let n = report.rows.len();
             ui.separator();
             let colour = if n == 0 { Color32::from_rgb(0x2E, 0x9E, 0x4F) } else { t.error };
             let resp = ui.add(egui::Label::new(RichText::new(format!("{name}: {n}")).monospace().color(colour)).sense(Sense::click())).on_hover_text(format!("{n} violation(s) in the last {name} run. Click to open the report"));
@@ -144,33 +138,37 @@ impl Shell {
 
     /// Whether the tab at `i` is a report.
     pub(super) fn dr_is(&self, i: usize) -> bool {
-        self.docs.get(i).is_some_and(|d| d.index >= DRC_DOC && d.index - DRC_DOC < open(|o| o.len()))
+        self.docs.get(i).is_some_and(|d| d.index >= DRC_DOC && d.index - DRC_DOC < self.check_reports.len())
     }
 
     /// Close the report tab at `i`.
     pub(super) fn dr_close(&mut self, i: usize) {
-        if let Some(k) = self.docs.get(i).and_then(|d| d.index.checked_sub(DRC_DOC)) {
-            open(|o| (k < o.len()).then(|| o.remove(k)));
+        if let Some(k) = self.docs.get(i).and_then(|d| d.index.checked_sub(DRC_DOC)).filter(|&k| k < self.check_reports.len()) {
+            self.check_reports.remove(k);
             self.rebuild_docs();
         }
     }
 
     /// Go to a violation: its board's tab, centred on it, with its objects selected.
-    pub(super) fn dr_jump(&mut self, board: usize, row: &Row, erc: bool) {
-        let items = selection(self, board, row);
-        if erc {
-            // The sheet of its first object, centred on the violation when it has a place.
-            let Some(Obj::Sheet { sheet, .. }) = row.objs.first() else { return };
-            let Some(id) = self.session.project.sheets.get(*sheet).map(|s| s.id) else { return };
-            if row.located {
+    fn dr_jump(&mut self, report: &Report, row: &Row) {
+        let items = selection(self, report, row);
+        if report.erc {
+            // Resolve the report's original sheet IDs before using any saved coordinates.
+            let Some(&Sel::Sheet { sheet, .. }) = items.first() else { return };
+            let id = self.session.project.sheets[sheet].id;
+            let original = match row.objs.first() {
+                Some(Obj::Sheet { sheet, .. }) => report.sheet_ids.get(*sheet),
+                _ => None,
+            };
+            if row.located && original == Some(&id) {
                 self.go_to_sheet(id, Point { x: row.x, y: row.y });
             } else {
-                self.pn_open_doc(DocKind::Schematic, *sheet);
+                self.pn_open_doc(DocKind::Schematic, sheet);
             }
             self.engine("edit.select", json!({"items": items}));
             return;
         }
-        self.go_to(board, Point { x: row.x, y: row.y });
+        self.go_to(report.board, Point { x: row.x, y: row.y });
         self.engine("edit.select", json!({"items": items}));
     }
 
@@ -179,7 +177,7 @@ impl Shell {
         if !self.dr_is(self.active) {
             return false;
         }
-        let Some(report) = open(|o| o.get(self.docs[self.active].index - DRC_DOC).cloned()) else { return false };
+        let Some(report) = self.check_reports.get(self.docs[self.active].index - DRC_DOC).cloned() else { return false };
         let t = solidcraft_theme::Tokens::get();
         let full = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full, 0.0, t.file_background);
@@ -240,7 +238,7 @@ impl Shell {
             }
         });
         if let Some(i) = jump {
-            self.dr_jump(report.board, &report.rows[i], report.erc);
+            self.dr_jump(&report, &report.rows[i]);
         }
         true
     }
@@ -253,7 +251,6 @@ mod tests {
 
     #[test]
     fn running_the_check_opens_the_report_tab_with_pcb_drc_counts_and_a_click_selects_the_objects() {
-        close_all();
         let mut s = Shell::new(&egui::Context::default(), None);
         let script: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/usb_led_board.json")).unwrap()).unwrap();
         // Up to the save: the rest writes the project and its outputs into the working folder.
@@ -271,7 +268,7 @@ mod tests {
         let tab = s.docs.iter().position(|d| d.index >= DRC_DOC && d.index < DRC_DOC + 10).expect("a report tab opened");
         assert_eq!(s.active, tab, "the report is the active document");
         assert!(s.dr_is(tab) && s.docs[tab].name.starts_with("DRC Report"));
-        let r = &reports()[0];
+        let r = s.check_reports[0].clone();
         assert_eq!(r.rows.len(), n, "the tab lists what pcb.drc found");
         assert_eq!(full_summary(&r.rows, &r.evaluated).iter().map(|x| x.1).sum::<usize>(), n);
         assert!(r.evaluated.len() >= 3, "the report lists every rule checked, clean ones too: {:?}", r.evaluated);
@@ -284,23 +281,23 @@ mod tests {
         assert!(s.drc.is_none() && s.dr_is(tab), "marks gone, report kept");
         // Clicking a violation goes to the board and selects what it names.
         let row = r.rows.iter().find(|x| !x.objs.is_empty()).expect("a violation names objects").clone();
-        s.dr_jump(0, &row, false);
+        s.dr_jump(&r, &row);
         assert!(s.docs[s.active].kind == DocKind::Pcb && !s.dr_is(s.active), "back on the board");
         assert!(!s.session.selection.is_empty(), "its objects are selected");
         // Closing the tab releases the report.
         let tab = s.docs.iter().position(|d| d.index >= DRC_DOC && d.index < DRC_DOC + 10).unwrap();
         s.active = tab;
         s.dt_command("window.close_document");
-        assert!(reports().is_empty());
+        assert!(s.check_reports.is_empty());
     }
 
     #[test]
     fn running_erc_opens_a_report_tab_with_named_objects_and_a_click_selects_them() {
-        close_all();
         let mut s = Shell::new(&egui::Context::default(), None);
+        let sheet = s.session.project.sheets.len();
         s.session.run("sch.sheet.add", json!({"name": "A"})).unwrap();
-        s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
-        s.session.run("sch.place.part", json!({"sheet": 0, "part": "CAP-0603", "at": ["1000mil", "2000mil"]})).unwrap();
+        s.session.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.session.run("sch.place.part", json!({"sheet": sheet, "part": "CAP-0603", "at": ["1000mil", "2000mil"]})).unwrap();
         s.rebuild_docs();
         s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic).expect("the sheet has a tab");
         let want = s.session.run("sch.erc", json!({})).unwrap();
@@ -313,11 +310,20 @@ mod tests {
         let tab = s.docs.iter().position(|d| d.index >= DRC_DOC && d.index < DRC_DOC + 10).expect("a report tab opened");
         assert_eq!(s.active, tab);
         assert!(s.docs[tab].name.starts_with("ERC Report"));
-        let r = reports()[0].clone();
+        let r = s.check_reports[0].clone();
         assert!(r.erc && r.rows.len() == n, "the tab lists what sch.erc found");
         let row = r.rows.iter().find(|x| !x.objs.is_empty()).expect("a violation names objects").clone();
-        s.dr_jump(0, &row, true);
-        assert!(s.docs[s.active].kind == DocKind::Schematic, "back on the sheet");
+        let id = s.session.project.sheets[sheet].id;
+        s.engine("sch.sheet.remove", json!({"sheet": 0})).unwrap();
+        s.dr_jump(&r, &row);
+        let d = &s.docs[s.active];
+        assert!(d.kind == DocKind::Schematic && s.session.project.sheets[d.index].id == id, "back on the original sheet after it was renumbered");
         assert!(!s.session.selection.is_empty(), "its objects are selected");
+
+        s.messages.push("Log entry from the previous project".into());
+        s.new_project();
+        assert!(s.check_reports.is_empty());
+        assert_eq!(s.messages.design_len(), 0);
+        assert_eq!(s.messages.last().map(String::as_str), Some("Log entry from the previous project"));
     }
 }

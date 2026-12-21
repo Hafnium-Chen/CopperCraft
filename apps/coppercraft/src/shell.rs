@@ -207,6 +207,7 @@ pub struct Shell {
     rats: Option<(pcb::Board, Vec<coppercraft_drc::Rat>)>,
     /// Violation markers from the last Design Rule Check, by board.
     drc: Option<(usize, Vec<coppercraft_model::geom::Point>)>,
+    check_reports: Vec<drc_doc::Report>,
     /// Messages that point at a place: (message index, board, location).
     /// State of the panels in shell/panels.rs.
     pn: panels::State,
@@ -293,6 +294,7 @@ impl Shell {
             prop_buf: None,
             rats: None,
             drc: None,
+            check_reports: vec![],
             pn: Default::default(),
             st: Default::default(),
             ssnap: Default::default(),
@@ -339,9 +341,26 @@ impl Shell {
         s.run_script(&steps).expect("new project");
         s.reset_history();
         s.dirty = false;
-        self.session = s;
-        self.session.follow_pours = true;
+        self.replace_project_session(s);
         self.rebuild_docs();
+    }
+
+    fn replace_project_session(&mut self, session: Session) {
+        self.session = session;
+        self.session.follow_pours = true;
+        self.clear_design_findings();
+    }
+
+    fn clear_design_findings(&mut self) {
+        self.messages.clear(msgs::Dest::Messages);
+        self.msg_view.sel = None;
+        self.check_reports.clear();
+        self.drc = None;
+    }
+
+    fn replaces_project(command: &str, params: &serde_json::Value) -> bool {
+        matches!(command, "project.new" | "project.open" | "project.import_altium")
+            || (command == "project.recover" && params["discard"] != true)
     }
 
     /// Open a .ccprj (or a lone .ccsch or .ccpcb), or run a .json command script into a new project.
@@ -379,8 +398,7 @@ impl Shell {
         };
         match result {
             Ok(s) => {
-                self.session = s;
-                self.session.follow_pours = true;
+                self.replace_project_session(s);
                 // The document name, as the tab shows it: the .ccprj file, or the project a script builds.
                 let name = self.session.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| self.session.project.name.clone());
                 // A script that leaves parts open in the part editor names them too.
@@ -416,8 +434,12 @@ impl Shell {
 
     /// Run an engine command and report the outcome in Messages.
     fn engine(&mut self, id: &str, params: serde_json::Value) -> Option<serde_json::Value> {
+        let replaces_project = Self::replaces_project(id, &params);
         match self.session.run(id, params) {
             Ok(v) => {
+                if replaces_project {
+                    self.clear_design_findings();
+                }
                 let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
                 let m = self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", short(&v));
                 m.source = title.to_string();
