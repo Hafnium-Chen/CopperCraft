@@ -630,7 +630,7 @@ cmd!(PCB_ROUTE_DIFF_PAIRS_ALL, "pcb.route.diff_pairs_all", "Route Differential P
         }
     });
 
-cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Lengthen a routed net with meanders (bumps to one side of its straight tracks) until it reaches a length, keeping the clearance rules. Give a `pair` (\"D\") to bring its shorter net up to the longer one, or a `net` with a `target` length or a net to `match_to` (a net of a pair matches its partner by default). `amplitude` is how far a bump stands out, `spacing` the space between its legs. Without a target, a net under a MatchedLengths rule is brought up to the longest net of that rule. Give an `item` (a track id) to put the bumps on that track only, from the point `from` towards `to` on it (both default to its ends) and to one `side` (\"left\" or \"right\" of its direction), as the app's tuning tool does; then the result may stop short of the target when the bumps do not fit. An `item` with a `pair` tunes both nets of the pair together on that track and the partner's track beside it, keeping the gap (Interactive Diff Pair Length Tuning); an `item` with `match_to` its partner evens the pair (skew tuning). `style` is \"accordion\" (square bumps), \"trombone\" (one wide U, as high as needed) or \"sawtooth\" (triangles).", edits: true,
+cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Lengthen a routed net with meanders (bumps to one side of its straight tracks) until it reaches a length, keeping the clearance rules. Give a `pair` (\"D\") to bring its shorter net up to the longer one (both up to the longest of a MatchedLengths group over several pairs when there is one), or a `net` with a `target` length or a net to `match_to` (a net of a pair matches its partner by default). `amplitude` is how far a bump stands out, `spacing` the space between its legs. Without a target, a net under a MatchedLengths rule is brought up to the longest net of that rule. Give an `item` (a track id) to put the bumps on that track only, from the point `from` towards `to` on it (both default to its ends) and to one `side` (\"left\" or \"right\" of its direction), as the app's tuning tool does; then the result may stop short of the target when the bumps do not fit. An `item` with a `pair` tunes both nets of the pair together on that track and the partner's track beside it, keeping the gap (Interactive Diff Pair Length Tuning); an `item` with `match_to` its partner evens the pair (skew tuning). `style` is \"accordion\" (square bumps), \"trombone\" (one wide U, as high as needed) or \"sawtooth\" (triangles).", edits: true,
     example: json!({"board": 0, "pair": "D", "amplitude": "0.5mm", "spacing": "0.3mm", "style": "accordion"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -705,7 +705,11 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
                         if lp == 0 || ln == 0 {
                             return Err(Error::Refused(format!("route both nets of pair {} first (pcb.route.diff_pair)", pr.name)));
                         }
-                        jobs.push(if lp < ln { (pr.pos, ln) } else { (pr.neg, lp) });
+                        // Up to the longer of the two, or to the longest net of a group rule over
+                        // several pairs (all USB ports matched) when that is longer still.
+                        let group = [pr.pos, pr.neg].into_iter().filter_map(|n| groups.iter().find(|g| g.pair.is_none() && g.nets.iter().any(|x| x.0 == n)).map(|g| g.target())).max().unwrap_or(0);
+                        let target = lp.max(ln).max(group);
+                        jobs.extend([(pr.pos, target), (pr.neg, target)].into_iter().filter(|&(n, t)| len(n) < t));
                     }
                 }
                 pair = Some(pr);

@@ -206,7 +206,8 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    through a via with no partner via beside it. A USB-C receptacle has D+ and D- twice (A6/B6, A7/B7): the command ties the extra pads
    in under the connector (`join_duplicates`, default on), on the same layer where there is room, else through a via
    pair on the other outer layer; `ties` in the result lists them and their length counts. To fix a mismatch, `pcb.route.tune_length {"pair": "D"}` adds accordion bumps to the
-   shorter net until it matches the longer one (or `{"net": "D+", "target": "22mm"}`, or `"match_to": "CLK"`);
+   shorter net until it matches the longer one; when a group MatchedLengths rule covers several pairs (every USB
+   port to the same length), both nets go up to that group's longest net (or `{"net": "D+", "target": "22mm"}`, or `"match_to": "CLK"`);
    `amplitude` (bump height, default 4x the width) and `spacing` (gap between bumps, default 3x the width) are
    optional. It only adds length, keeps every bump inside clearance and refuses when there is not enough straight
    track to fit the length; then run design.check again to see `matched: true`. A `net` with no target is brought
