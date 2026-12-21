@@ -1,0 +1,126 @@
+//! Via rules: ViasUnderSMD (no via inside an SMD pad) and MaximumViaCount (at most N vias on a
+//! net).
+
+use super::*;
+
+impl Ctx<'_> {
+    pub(crate) fn vias(&mut self) {
+        self.vias_under_smd();
+        self.max_via_count();
+    }
+
+    /// Vias whose copper overlaps an SMD pad, where the rule does not allow it (ALLOWED false).
+    fn vias_under_smd(&mut self) {
+        if of_kind(self.rules, &RuleKind::ViasUnderSmd).is_empty() {
+            return;
+        }
+        let mut seen: HashSet<(usize, usize)> = HashSet::new();
+        let mut found = vec![];
+        for v in &self.objs {
+            let vi = &self.infos[v.info];
+            if vi.kind != ObjectKind::Via {
+                continue;
+            }
+            for p in &self.objs {
+                let pi = &self.infos[p.info];
+                if !p.is_pad || pi.has_hole() || p.layer != v.layer || !v.geo.bbox.intersects(&p.geo.bbox) {
+                    continue;
+                }
+                let Some(rule) = applicable(self.rules, &RuleKind::ViasUnderSmd, vi, Some(pi)) else { continue };
+                if rule.get("ALLOWED").is_some_and(|a| a.eq_ignore_ascii_case("true")) || !seen.insert((v.owner, p.owner)) {
+                    continue;
+                }
+                if distance(&v.geo, &p.geo).0 >= 0.0 {
+                    continue;
+                }
+                let c = v.geo.core;
+                let message = format!("{}: via {} lies under SMD {}; move the via out from under the pad, or allow vias under SMD", label(rule, ""), v.key, p.key);
+                found.push(Violation { kind: Kind::ViaUnderSmd, message, at: pt((c.min.x + c.max.x) / 2, (c.min.y + c.max.y) / 2), items: vec![v.key.clone(), p.key.clone()] });
+            }
+        }
+        self.out.extend(found);
+    }
+
+    /// Nets with more vias than their MaximumViaCount rule's LIMIT.
+    fn max_via_count(&mut self) {
+        if of_kind(self.rules, &RuleKind::MaximumViaCount).is_empty() {
+            return;
+        }
+        let mut per_net: Vec<(NetId, Vec<usize>)> = vec![];
+        let mut counted: HashSet<usize> = HashSet::new();
+        for (i, o) in self.objs.iter().enumerate() {
+            let (Some(net), ObjectKind::Via) = (o.net, self.infos[o.info].kind) else { continue };
+            if !counted.insert(o.owner) {
+                continue;
+            }
+            match per_net.iter_mut().find(|(n, _)| *n == net) {
+                Some((_, list)) => list.push(i),
+                None => per_net.push((net, vec![i])),
+            }
+        }
+        let mut found = vec![];
+        for (net, list) in per_net {
+            let first = &self.objs[list[0]];
+            let Some(rule) = applicable(self.rules, &RuleKind::MaximumViaCount, &self.infos[first.info], None) else { continue };
+            let Some(limit) = rule.get("LIMIT").and_then(|v| v.trim().parse::<usize>().ok()) else { continue };
+            if list.len() <= limit {
+                continue;
+            }
+            let name = self.board.net_name(net).unwrap_or("?");
+            let c = self.objs[list[limit]].geo.core;
+            let message = format!("{}: net {name} has {} vias, the rule allows {limit}; remove {} or raise the limit", label(rule, ""), list.len(), list.len() - limit);
+            let items = list.iter().map(|&i| self.objs[i].key.clone()).collect();
+            found.push(Violation { kind: Kind::ViaCount, message, at: pt((c.min.x + c.max.x) / 2, (c.min.y + c.max.y) / 2), items });
+        }
+        self.out.extend(found);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn board(rules: Vec<Rule>) -> Board {
+        let c = [pt(0, 0), pt(mm(20.0), 0), pt(mm(20.0), mm(20.0)), pt(0, mm(20.0))];
+        let outline = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
+        Board { outline, nets: vec![Net { name: "A".into() }], rules, ..Default::default() }
+    }
+
+    fn via(id: u64, x: f64, y: f64) -> Item {
+        Item { id: Id(id), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Via(Via { at: pt(mm(x), mm(y)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) }) }
+    }
+
+    fn found(b: &Board, kind: Kind) -> Vec<String> {
+        check(b).into_iter().filter(|v| v.kind == kind).map(|v| v.message).collect()
+    }
+
+    #[test]
+    fn a_via_inside_an_smd_pad_breaks_a_rule_that_forbids_it() {
+        let mut rule = Rule::new(RuleKind::ViasUnderSmd, "ViasUnderSMD", 1);
+        rule.set("ALLOWED", "FALSE");
+        let mut b = board(vec![rule]);
+        let pad = Pad { name: "1".into(), at: pt(mm(10.0), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.5), mm(1.5)), bottom: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
+        b.items.push(Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pad(pad) });
+        b.items.push(via(2, 5.0, 5.0));
+        assert!(found(&b, Kind::ViaUnderSmd).is_empty());
+        b.items.push(via(3, 10.0, 10.0));
+        let v = found(&b, Kind::ViaUnderSmd);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("lies under SMD"), "{}", v[0]);
+        b.rules[0].set("ALLOWED", "TRUE");
+        assert!(found(&b, Kind::ViaUnderSmd).is_empty());
+    }
+
+    #[test]
+    fn a_net_with_more_vias_than_the_limit_is_flagged() {
+        let mut rule = Rule::new(RuleKind::MaximumViaCount, "MaximumViaCount", 1);
+        rule.set("LIMIT", "2");
+        let mut b = board(vec![rule]);
+        b.items = vec![via(1, 3.0, 3.0), via(2, 6.0, 3.0)];
+        assert!(found(&b, Kind::ViaCount).is_empty());
+        b.items.push(via(3, 9.0, 3.0));
+        let v = found(&b, Kind::ViaCount);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("net A has 3 vias, the rule allows 2"), "{}", v[0]);
+    }
+}

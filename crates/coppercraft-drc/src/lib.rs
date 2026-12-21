@@ -12,6 +12,7 @@ mod mfg;
 pub mod names;
 mod rats;
 mod routing;
+mod vias;
 mod select;
 pub mod world;
 
@@ -97,7 +98,7 @@ pub fn checks(kind: &RuleKind) -> bool {
     CHECKED.contains(kind)
         || matches!(
             kind,
-            K::RoutingVias | K::RoutingLayers | K::DiffPairsRouting | K::MatchedLengths | K::Length | K::ModifiedPolygon | K::PolygonConnect | K::UnConnectedPin | K::ComponentClearance | K::SilkToSolderMaskClearance | K::SilkToSilkClearance | K::MinimumSolderMaskSliver | K::HoleToHoleClearance | K::NetAntennae | K::Height
+            K::RoutingVias | K::RoutingLayers | K::DiffPairsRouting | K::MatchedLengths | K::Length | K::ViasUnderSmd | K::MaximumViaCount | K::ModifiedPolygon | K::PolygonConnect | K::UnConnectedPin | K::ComponentClearance | K::SilkToSolderMaskClearance | K::SilkToSilkClearance | K::MinimumSolderMaskSliver | K::HoleToHoleClearance | K::NetAntennae | K::Height
         )
 }
 
@@ -178,6 +179,8 @@ pub fn violation_kind(kind: &RuleKind) -> Option<Kind> {
         K::DiffPairsRouting => Kind::DiffPair,
         K::MatchedLengths => Kind::MatchedLength,
         K::Length => Kind::NetLength,
+        K::ViasUnderSmd => Kind::ViaUnderSmd,
+        K::MaximumViaCount => Kind::ViaCount,
         _ => return None,
     })
 }
@@ -287,6 +290,10 @@ pub enum Kind {
     MatchedLength,
     /// A net's routed length outside its Length rule's minimum or maximum.
     NetLength,
+    /// A via inside an SMD pad where the ViasUnderSMD rule forbids it.
+    ViaUnderSmd,
+    /// A net with more vias than its MaximumViaCount rule allows.
+    ViaCount,
     /// Two tracks meeting at less than 90 degrees (an acid trap). Advice from [`acute_angles`] for
     /// design.check; DRC does not report it.
     AcuteAngle,
@@ -395,6 +402,7 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     cx.fab(board);
     cx.mfg(board);
     cx.routing(board);
+    cx.vias();
     cx.hispeed(board);
     names::rewrite(board, &mut cx.out);
     cx.out
