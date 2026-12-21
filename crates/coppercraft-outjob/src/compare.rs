@@ -3,7 +3,7 @@
 //! pick-and-place CSV as rows, netlists as nets. A report holds only counts and pass/fail, never
 //! names, values or pictures from the files, so it is safe to run on a customer corpus.
 
-use coppercraft_gerber::read::{Geom, Kind, Layer, read_text};
+use coppercraft_gerber::read::{Geom, Kind, Layer, X2, read_text_with_x2};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay::{Overlay, ShapeType};
 use i_overlay::core::overlay_rule::OverlayRule;
@@ -433,49 +433,75 @@ fn unmatched<T: Ord>(a: &[T], b: &[T]) -> usize {
     n + (a.len() - i) + (b.len() - j)
 }
 
-/// Aperture definitions, with their D codes dropped and numbers normalised, sorted.
-fn apertures(text: &str) -> Vec<String> {
-    let mut out: Vec<String> = text.split('%').filter_map(|c| c.trim().strip_suffix('*')?.strip_prefix("ADD")).map(|d| {
-        let body = d.trim_start_matches(|c: char| c.is_ascii_digit());
-        let (shape, args) = body.split_once(',').unwrap_or((body, ""));
+type Attributes = BTreeMap<String, String>;
+
+fn aperture_attributes(x2: &X2) -> Vec<(String, &Attributes)> {
+    let mut definitions: Vec<_> = x2.apertures.iter().map(|(definition, attrs)| {
+        let (shape, args) = definition.split_once(',').unwrap_or((definition, ""));
         let nums: Vec<String> = args.split('X').map(|n| n.parse::<f64>().map_or(n.to_string(), |v| format!("{v:.6}"))).collect();
-        format!("{shape},{}", nums.join("X"))
+        (format!("{shape},{}", nums.join("X")), attrs)
     }).collect();
-    out.sort();
-    out
+    definitions.sort();
+    definitions
 }
 
-/// X2 attribute commands: file ones (minus what changes on every export) and object ones.
-fn attributes(text: &str) -> (Vec<String>, Vec<String>) {
-    let (mut file, mut object) = (vec![], vec![]);
-    for c in text.split('%').map(str::trim).filter_map(|c| c.strip_suffix('*')) {
-        if let Some(a) = c.strip_prefix("TF.") {
-            let name = a.split(',').next().unwrap_or("");
-            if !matches!(name, "GenerationSoftware" | "CreationDate" | "ProjectId" | "MD5") {
-                file.push(c.to_string());
+fn file_attributes(x2: &X2) -> Vec<(&str, &str)> {
+    x2.file.iter().filter(|(name, _)| !matches!(name.as_str(), ".GenerationSoftware" | ".CreationDate" | ".ProjectId" | ".MD5"))
+        .map(|(name, value)| (name.as_str(), value.as_str())).collect()
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum ObjectGeometry {
+    Disc(i64, i64, i64),
+    Stroke(i64, Vec<(i64, i64)>),
+    Polygon(Vec<(i64, i64)>),
+}
+
+fn object_attributes<'a>(layer: &Layer, x2: &'a X2) -> Vec<(bool, ObjectGeometry, &'a Attributes)> {
+    let pairs = |points: &[coppercraft_geom::Point]| points.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>();
+    let mut records: Vec<_> = x2.objects.iter().map(|(index, attrs)| {
+        let obj = &layer.objs[*index];
+        let geometry = match &obj.geom {
+            Geom::Disc { at, d } => ObjectGeometry::Disc(at.x, at.y, *d),
+            Geom::Stroke { width, pts } => {
+                let points = pairs(pts);
+                let reverse = points.iter().rev().copied().collect::<Vec<_>>();
+                ObjectGeometry::Stroke(*width, points.min(reverse))
             }
-        } else if c.starts_with("TO.") || c.starts_with("TA.") {
-            object.push(c.to_string());
-        }
-    }
-    file.sort();
-    object.sort();
-    (file, object)
+            Geom::Poly(pts) => {
+                let mut points = pairs(pts);
+                if points.len() > 1 && points.first() == points.last() {
+                    points.pop();
+                }
+                if let Some((index, _)) = points.iter().enumerate().min_by_key(|(_, point)| **point) {
+                    points.rotate_left(index);
+                }
+                let mut reverse = points.clone();
+                if let Some((_, tail)) = reverse.split_first_mut() {
+                    tail.reverse();
+                }
+                ObjectGeometry::Polygon(points.min(reverse))
+            }
+        };
+        (obj.clear, geometry, attrs)
+    }).collect();
+    records.sort();
+    records
 }
 
 fn fabs(rep: &mut Report, a: &[File], b: &[File], tol: Tolerance) {
-    let load = |v: &[File]| -> Vec<(String, String, Layer)> {
+    let load = |v: &[File]| -> Vec<(String, X2, Layer)> {
         let mut seen: BTreeMap<String, usize> = BTreeMap::new();
         v.iter().filter(|f| coppercraft_gerber::read::is_fab_file(&base(f))).map(|f| {
             let text = String::from_utf8_lossy(&f.bytes).into_owned();
-            let l = read_text(&f.rel, &text);
+            let (l, x2) = read_text_with_x2(&f.rel, &text);
             let mut key = format!("{:?} {:?} {:?}{}", l.kind, l.side, l.copper, if l.function.contains("NonPlated") { " NonPlated" } else { "" });
             let n = seen.entry(key.clone()).or_default();
             *n += 1;
             if *n > 1 {
                 key = format!("{key} #{n}");
             }
-            (key, text, l)
+            (key, x2, l)
         }).collect()
     };
     let (la, lb) = (load(a), load(b));
@@ -500,11 +526,12 @@ fn fabs(rep: &mut Report, a: &[File], b: &[File], tol: Tolerance) {
             continue;
         }
         let xor = xor_mm2(x, y);
-        let (pa, pb) = (apertures(ta), apertures(tb));
+        let (pa, pb) = (aperture_attributes(ta), aperture_attributes(tb));
         let ad = unmatched(&pa, &pb);
-        let ((fa, oa), (fb, ob)) = (attributes(ta), attributes(tb));
-        let (fd, od) = (unmatched(&fa, &fb), unmatched(&oa, &ob));
-        rep.add("gerber", key.clone(), format!("XOR {xor:.6} mm2, apertures {} / {} (unmatched {ad}), file attributes unmatched {fd}, object attributes {} / {} (unmatched {od})", pa.len(), pb.len(), oa.len(), ob.len()), xor <= tol.xor_mm2 && ad == 0 && fd == 0 && od == 0);
+        let fd = unmatched(&file_attributes(ta), &file_attributes(tb));
+        let (oa, ob) = (object_attributes(x, ta), object_attributes(y, tb));
+        let od = unmatched(&oa, &ob);
+        rep.add("gerber", key.clone(), format!("XOR {xor:.6} mm2, apertures with attributes {} / {} (unmatched {ad}), file attributes unmatched {fd}, attributed objects {} / {} (unmatched {od})", pa.len(), pb.len(), oa.len(), ob.len()), xor <= tol.xor_mm2 && ad == 0 && fd == 0 && od == 0);
     }
     for (key, _, x) in left {
         rep.add(if x.kind == Kind::Drill { "drill" } else { "gerber" }, key.clone(), "no such layer in ours", false);
@@ -592,24 +619,47 @@ fn csv(rep: &mut Report, item: &str, ours: &[u8], reference: &[u8]) {
     rep.add("csv", item, detail, a.len() == b.len() && headers && diffs.is_empty());
 }
 
-/// Protel 2 netlist: `( NET` blocks of `designator-pin` lines. Returns (net, sorted pins) sorted.
-pub fn protel_nets(text: &str) -> Vec<(String, Vec<String>)> {
+/// Protel 2 netlist net names and sorted connections. Component records are skipped.
+fn protel_nets(bytes: &[u8]) -> Option<Vec<(String, Vec<String>)>> {
     let mut nets = vec![];
-    let mut lines = text.lines().map(str::trim);
-    while let Some(l) = lines.next() {
-        if l == "(" {
-            let name = lines.next().unwrap_or("").to_string();
-            let mut pins: Vec<String> = lines.by_ref().take_while(|l| *l != ")").map(|l| l.split_whitespace().next().unwrap_or("").to_string()).collect();
+    let mut lines = std::str::from_utf8(bytes).ok()?.trim_start_matches('\u{feff}').lines().map(str::trim);
+    while let Some(line) = lines.next() {
+        let close = match line {
+            "" => continue,
+            "[" => "]",
+            "(" => ")",
+            _ => return None,
+        };
+        let mut records = Vec::new();
+        loop {
+            let line = lines.next()?;
+            if line == close {
+                break;
+            }
+            if matches!(line, "[" | "]" | "(" | ")") {
+                return None;
+            }
+            records.push(line);
+        }
+        if close == ")" {
+            let (name, pins) = records.split_first()?;
+            if name.is_empty() {
+                return None;
+            }
+            let mut pins: Vec<String> = pins.iter().filter_map(|pin| pin.split_whitespace().next().map(str::to_string)).collect();
             pins.sort();
-            nets.push((name, pins));
+            nets.push((name.to_string(), pins));
         }
     }
     nets.sort();
-    nets
+    Some(nets)
 }
 
 fn netlist(rep: &mut Report, item: &str, ours: &[u8], reference: &[u8]) {
-    let (a, b) = (protel_nets(&String::from_utf8_lossy(ours)), protel_nets(&String::from_utf8_lossy(reference)));
+    let (Some(a), Some(b)) = (protel_nets(ours), protel_nets(reference)) else {
+        rep.add("netlist", item, "malformed Protel netlist", false);
+        return;
+    };
     let d = unmatched(&a, &b);
     let pins = |n: &[(String, Vec<String>)]| n.iter().map(|x| x.1.len()).sum::<usize>();
     rep.add("netlist", item, format!("nets {} / {}, pin connections {} / {}, unmatched nets {d}", a.len(), b.len(), pins(&a), pins(&b)), d == 0 && !a.is_empty());
@@ -702,10 +752,32 @@ mod tests {
         assert!(!rep.checks[3].ok && rep.checks[3].detail.contains("unmatched nets 2"), "{:?}", rep.checks[3]);
         netlist(&mut rep, "n2", net.as_bytes(), net.as_bytes());
         assert!(rep.checks[4].ok);
-        let ap = apertures("%ADD10C,0.250*%\n%ADD11R,1.0X0.5*%\n");
-        assert_eq!(ap, apertures("%ADD99R,1X0.50*%%ADD12C,0.25*%"));
-        let (f, o) = attributes("%TF.FileFunction,Copper,L1,Top*%\n%TF.CreationDate,2020*%\n%TO.P,R1,1*%\n");
-        assert_eq!((f.len(), o.len()), (1, 1));
+        netlist(&mut rep, "n3", net.as_bytes(), net.trim_end().trim_end_matches(')').as_bytes());
+        assert!(!rep.checks[5].ok);
+        let (_, a) = read_text_with_x2("a.gbr", "%ADD10C,0.250*%\n%ADD11R,1.0X0.5*%");
+        let (_, b) = read_text_with_x2("b.gbr", "%ADD99R,1X0.50*%%ADD12C,0.25*%");
+        assert_eq!(aperture_attributes(&a), aperture_attributes(&b));
+        let (_, x2) = read_text_with_x2("a.gbr", "%TF.FileFunction,Copper,L1,Top*%\n%TF.CreationDate,2020*%");
+        assert_eq!(file_attributes(&x2).len(), 1);
+    }
+
+    #[test]
+    fn gerber_checks_which_objects_and_apertures_have_each_attribute() {
+        let prefix = "%FSLAX46Y46*%%MOMM*%%TA.AperFunction,ViaPad*%%ADD10C,0.25*%%TD*%%TA.AperFunction,SMDPad*%%ADD11C,0.25*%%TD*%";
+        let contents = format!("{prefix}D10*%TO.N,NET_A*%X0Y0D03*D11*%TO.N,NET_B*%X1000000Y0D03*%TD*%M02*");
+        let ours = File { rel: "copper.gtl".into(), bytes: contents.as_bytes().to_vec() };
+        let swapped = |first: &str, second: &str| {
+            let bytes = contents.replace(first, "PLACEHOLDER").replace(second, first).replace("PLACEHOLDER", second).into_bytes();
+            File { rel: ours.rel.clone(), bytes }
+        };
+        for altered in [swapped("NET_A", "NET_B"), swapped("ViaPad", "SMDPad"), swapped("D10*", "D11*")] {
+            let mut report = Report::default();
+            fabs(&mut report, std::slice::from_ref(&ours), &[altered], Tolerance::default());
+            assert!(!report.passed(), "{:?}", report.checks);
+        }
+        let mut report = Report::default();
+        fabs(&mut report, std::slice::from_ref(&ours), std::slice::from_ref(&ours), Tolerance::default());
+        assert!(report.passed(), "{:?}", report.checks);
     }
 
     #[test]

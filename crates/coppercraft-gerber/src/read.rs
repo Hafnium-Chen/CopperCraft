@@ -3,7 +3,7 @@
 //! the fab will see, not the board they came from.
 
 use coppercraft_geom::{Coord, Point, Rect, pt};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 /// One drawn object. Strokes have round ends; arcs are already flattened.
@@ -55,6 +55,16 @@ pub struct Layer {
     pub objs: Vec<Obj>,
     /// Lines the reader skipped as not understood, for the warning list.
     pub skipped: usize,
+}
+
+/// X2 attributes recorded with the definitions or drawn objects to which they apply.
+#[derive(Debug, Default)]
+pub struct X2 {
+    pub file: BTreeMap<String, String>,
+    /// Aperture definition (without its D code) and its effective attributes.
+    pub apertures: Vec<(String, BTreeMap<String, String>)>,
+    /// Index into the layer geometry and its effective TO and aperture TA attributes.
+    pub objects: Vec<(usize, BTreeMap<String, String>)>,
 }
 
 impl Layer {
@@ -158,11 +168,22 @@ pub fn is_fab_file(name: &str) -> bool {
 
 /// Read one file's text: Excellon when it looks like a drill file, else Gerber.
 pub fn read_text(name: &str, text: &str) -> Layer {
+    read_text_inner(name, text, None)
+}
+
+/// Read a fabrication layer and capture the X2 metadata of a Gerber file.
+pub fn read_text_with_x2(name: &str, text: &str) -> (Layer, X2) {
+    let mut attributes = X2::default();
+    let layer = read_text_inner(name, text, Some(&mut attributes));
+    (layer, attributes)
+}
+
+fn read_text_inner(name: &str, text: &str, x2: Option<&mut X2>) -> Layer {
     let drill = text.lines().take(40).any(|l| {
         let l = l.trim();
         l == "M48" || l.starts_with("; #@! TF.FileFunction,Plated") || l.starts_with("; #@! TF.FileFunction,NonPlated")
     });
-    let (objs, function, skipped) = if drill { excellon(text) } else { gerber(text) };
+    let (objs, function, skipped) = if drill { excellon(text) } else { gerber(text, x2) };
     let function = if function.is_empty() && drill { "Plated".to_string() } else { function };
     let (kind, side, copper) = classify(name, &function);
     Layer { name: name.to_string(), function, kind, side, copper, objs, skipped }
@@ -351,7 +372,7 @@ fn eval(e: &str, vars: &HashMap<u32, f64>) -> f64 {
     expr(&t, &mut 0, vars)
 }
 
-struct Gb {
+struct Gb<'a> {
     /// Nanometres per coordinate unit.
     unit: f64,
     /// Nanometres per unit of aperture sizes (mm or inch).
@@ -370,9 +391,13 @@ struct Gb {
     objs: Vec<Obj>,
     function: String,
     skipped: usize,
+    x2: Option<&'a mut X2>,
+    aperture_attributes: BTreeMap<String, String>,
+    attributes_by_aperture: HashMap<u32, BTreeMap<String, String>>,
+    object_attributes: BTreeMap<String, String>,
 }
 
-impl Gb {
+impl Gb<'_> {
     fn coord(&self, s: &str) -> Coord {
         let neg = s.starts_with('-');
         let digits = s.trim_start_matches(['-', '+']);
@@ -396,6 +421,14 @@ impl Gb {
     }
 
     fn push(&mut self, geom: Geom, clear: bool) {
+        if let Some(x2) = &mut self.x2 {
+            let aperture = self.cur_ap.and_then(|d| self.attributes_by_aperture.get(&d));
+            if !self.object_attributes.is_empty() || aperture.is_some() {
+                let mut attributes = self.object_attributes.clone();
+                attributes.extend(aperture.into_iter().flat_map(|values| values.iter()).map(|(name, value)| (format!("TA{name}"), value.clone())));
+                x2.objects.push((self.objs.len(), attributes));
+            }
+        }
         self.objs.push(Obj { geom, clear: clear != self.clear });
     }
 
@@ -482,7 +515,7 @@ impl Gb {
                     let w = ((od - id) / 2.0).max(1.0);
                     let mut ring = circle_poly(ctr, (od + id) / 2.0, 48, 0.0);
                     ring.push(ring[0]);
-                    self.objs.push(Obj { geom: Geom::Stroke { width: w.round() as Coord, pts: ring }, clear: self.clear });
+                    self.push(Geom::Stroke { width: w.round() as Coord, pts: ring }, false);
                 }
                 _ => self.skipped += 1,
             }
@@ -654,6 +687,7 @@ impl Gb {
                 self.clear = true;
             } else if let Some(f) = cmd.strip_prefix("TF.FileFunction,") {
                 self.function = f.to_string();
+                self.attribute(cmd);
             } else if let Some(def) = cmd.strip_prefix("ADD") {
                 let n: String = def.chars().take_while(char::is_ascii_digit).collect();
                 let rest = &def[n.len()..];
@@ -669,18 +703,48 @@ impl Gb {
                 };
                 if let Ok(n) = n.parse() {
                     self.aps.insert(n, ap);
+                    if let Some(x2) = &mut self.x2 {
+                        x2.apertures.push((rest.to_string(), self.aperture_attributes.clone()));
+                        if self.aperture_attributes.is_empty() {
+                            self.attributes_by_aperture.remove(&n);
+                        } else {
+                            self.attributes_by_aperture.insert(n, self.aperture_attributes.clone());
+                        }
+                    }
                 }
-            } else if cmd.starts_with('T') || cmd.starts_with("IP") || cmd.starts_with("OF") || cmd.starts_with("IN") || cmd.starts_with("LN") || cmd.starts_with("AS") || cmd.starts_with("SF") || cmd.starts_with("MI") || cmd.starts_with("IR") {
-                // Attributes and obsolete image parameters: nothing to draw.
+            } else if cmd.starts_with('T') {
+                self.attribute(cmd);
+            } else if cmd.starts_with("IP") || cmd.starts_with("OF") || cmd.starts_with("IN") || cmd.starts_with("LN") || cmd.starts_with("AS") || cmd.starts_with("SF") || cmd.starts_with("MI") || cmd.starts_with("IR") {
+                // Obsolete image parameters: nothing to draw.
             } else {
                 // Step and repeat, mirroring, scaling and anything newer: counted, not drawn.
                 self.skipped += 1;
             }
         }
     }
+
+    fn attribute(&mut self, cmd: &str) {
+        let Some(x2) = &mut self.x2 else { return };
+        let (name, value) = cmd.split_once(',').unwrap_or((cmd, ""));
+        if let Some(name) = name.strip_prefix("TF") {
+            x2.file.insert(name.to_string(), value.to_string());
+        } else if let Some(name) = name.strip_prefix("TA") {
+            self.aperture_attributes.insert(name.to_string(), value.to_string());
+        } else if let Some(name) = name.strip_prefix("TO") {
+            self.object_attributes.insert(format!("TO{name}"), value.to_string());
+        } else if let Some(name) = name.strip_prefix("TD") {
+            if name.is_empty() {
+                self.aperture_attributes.clear();
+                self.object_attributes.clear();
+            } else {
+                self.aperture_attributes.remove(name);
+                self.object_attributes.remove(&format!("TO{name}"));
+            }
+        }
+    }
 }
 
-fn gerber(text: &str) -> (Vec<Obj>, String, usize) {
+fn gerber(text: &str, x2: Option<&mut X2>) -> (Vec<Obj>, String, usize) {
     let mut g = Gb {
         unit: 1.0,
         size: 1_000_000.0,
@@ -698,6 +762,10 @@ fn gerber(text: &str) -> (Vec<Obj>, String, usize) {
         objs: Vec::new(),
         function: String::new(),
         skipped: 0,
+        x2,
+        aperture_attributes: BTreeMap::new(),
+        attributes_by_aperture: HashMap::new(),
+        object_attributes: BTreeMap::new(),
     };
     g.set_units(false);
     let mut rest = text;
