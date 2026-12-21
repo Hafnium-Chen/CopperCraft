@@ -127,6 +127,7 @@ pub fn effective_rules(board: &Board) -> Vec<Rule> {
         r.set("CONNECTSTYLE", "Relief");
         r.set("RELIEFENTRIES", "4");
         r.set("RELIEFCONDUCTORWIDTH", coppercraft_rules::format_length(254_000));
+        r.set("AIRGAPWIDTH", coppercraft_rules::format_length(254_000));
         out.push(r);
     }
     // Altium's defaults for the manufacturing rules a fab order cares about: a board with none

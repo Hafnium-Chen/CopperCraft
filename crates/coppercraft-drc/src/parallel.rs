@@ -78,13 +78,13 @@ impl Ctx<'_> {
                 if pairs.contains(&(net_a, net_b)) {
                     continue;
                 }
-                let Some((rule_index, _)) = rules.iter().enumerate().find(|(_, rule)| {
-                    rule.applies(&self.infos[a.info], Some(&self.infos[b.info]))
+                let layer_distance = a.layer.abs_diff(b.layer);
+                let Some((rule_index, constraint)) = rules.iter().zip(&constraints).enumerate().find_map(|(index, (rule, constraint))| {
+                    let constraint = (*constraint)?;
+                    (layer_distance == usize::from(constraint.adjacent)
+                        && rule.applies(&self.infos[a.info], Some(&self.infos[b.info])))
+                        .then_some((index, constraint))
                 }) else { continue };
-                let Some(constraint) = constraints[rule_index] else { continue };
-                if a.layer.abs_diff(b.layer) != usize::from(constraint.adjacent) {
-                    continue;
-                }
 
                 let ((p, q), (r, s)) = (a.geo.segs[0], b.geo.segs[0]);
                 let (dx, dy) = ((q.x - p.x) as f64, (q.y - p.y) as f64);
@@ -205,8 +205,14 @@ mod compatibility_tests {
         *layer = Layer::Copper(1);
         let mut b = board(other);
         assert!(found(&b).is_empty());
-        b.rules[0].set("LAYERKIND", "AdjacentLayers");
-        assert_eq!(found(&b).len(), 1);
+        let mut adjacent = Rule::new(RuleKind::ParallelSegment, "Adjacent", 2);
+        adjacent.set("LAYERKIND", "AdjacentLayers");
+        adjacent.set("GAP", "1mm");
+        adjacent.set("LIMIT", "10mm");
+        b.rules.push(adjacent);
+        let violations = found(&b);
+        assert_eq!(violations.len(), 1);
+        assert!(violations[0].contains("Adjacent"));
         b.pairs.push(pcb::DiffPair { name: "Pair".into(), positive: "A".into(), negative: "B".into() });
         assert!(found(&b).is_empty());
     }

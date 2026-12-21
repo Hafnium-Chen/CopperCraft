@@ -147,6 +147,16 @@ mod tests {
     }
 
     #[test]
+    fn default_thermal_gap_does_not_follow_board_clearance() {
+        let mut b = board();
+        let mut clearance = Rule::new(RuleKind::Clearance, "Wide clearance", 1);
+        clearance.set("GAP", "1mm");
+        b.rules.push(clearance);
+        coppercraft_pour::repour_all(&mut b).unwrap();
+        assert!(connects(&b).is_empty(), "{:?}", connects(&b));
+    }
+
+    #[test]
     fn scoped_component_thermal_overrides_board_wide_direct_connect() {
         let mut b = board();
         let pad = b.items.pop().unwrap();
