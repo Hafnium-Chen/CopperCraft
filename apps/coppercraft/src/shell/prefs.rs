@@ -974,7 +974,8 @@ mod tests {
     fn schematic_grid_controls_show_current_settings_and_both_preset_groups() {
         let ctx = egui::Context::default();
         let mut prefs = Prefs::default();
-        let out = ctx.run_ui(egui::RawInput::default(), |ui| schematic_grid_controls(ui, &mut prefs));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| schematic_grid_controls(ui, &mut prefs));
+        out.textures_delta.clear();
         let labels: Vec<_> = out.shapes.iter().filter_map(|shape| match &shape.shape {
             egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
             _ => None,
