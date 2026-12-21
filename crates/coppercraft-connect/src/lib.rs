@@ -10,6 +10,7 @@
 //! Hierarchical) overrides that. A net takes its name from a net label, else a power port, else
 //! a port, else a sheet entry, else `Net<Designator>_<pin>` of its first pin.
 
+pub mod erc_options;
 pub mod harness;
 
 use coppercraft_model::Project;

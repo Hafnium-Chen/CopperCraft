@@ -2,6 +2,7 @@
 
 use super::{P, push_sch};
 use crate::{Command, Error, params};
+use coppercraft_connect::erc_options::{ErcOptions, Level, slot};
 use coppercraft_model::geom::{Point, distance_to_segment, ring_contains, to_mm};
 use coppercraft_model::sch::PinType;
 use coppercraft_model::{Project, param, pcb, sch};
@@ -10,7 +11,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_ERC, &SCH_NO_ERC, &DESIGN_CHECK]
+    vec![&SCH_ERC, &SCH_NO_ERC, &SCH_ERC_OPTIONS, &SCH_ERC_SET_LEVEL, &SCH_ERC_SET_MATRIX, &DESIGN_CHECK]
 }
 
 /// A schematic item a violation points at.
@@ -67,6 +68,7 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
         _ => None,
     })).collect();
     let waived = |pi: &PinInfo| no_erc.iter().any(|(s, at)| *s == pi.sheet && at.distance(pi.at) < 1.0);
+    let opts = ErcOptions::from_params(&p.params);
     let pref = |d: &str, n: &str, pi: &PinInfo| SchRef { sheet: pi.sheet, id: pi.id, pin: Some(format!("{d}.{n}")) };
 
     // Designators: unannotated and duplicated.
@@ -156,9 +158,22 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
         if has(&|k| k == PinType::Power) && !has(&drives) && !power_ports.iter().any(|pp| *pp == net.name) {
             out.push(ErcViolation { kind: "power_without_source", severity: "error", message: format!("power net {}: power pins with no source", net.name), fix: "connect a regulator output, a connector or another supply to the net".into(), at: None, items: refs(&|k| k == PinType::Power) });
         }
+        // Pin types sharing a net, by the connection matrix (Output with Output is the usual one).
         let outputs = refs(&|k| k == PinType::Output);
-        if outputs.len() > 1 {
+        if outputs.len() > 1 && opts.pins(PinType::Output, PinType::Output) != Level::NoReport {
             out.push(ErcViolation { kind: "output_conflict", severity: "error", message: format!("net {}: {} outputs drive each other", net.name, outputs.len()), fix: "only one output per net: split the net or use open-collector pins".into(), at: None, items: outputs });
+        }
+        let mut told: Vec<(PinType, PinType)> = vec![];
+        for (i, (ra, a)) in kinds.iter().enumerate() {
+            for (rb, b) in &kinds[i + 1..] {
+                let (x, y) = if slot(a.kind) <= slot(b.kind) { (a.kind, b.kind) } else { (b.kind, a.kind) };
+                if (x, y) == (PinType::Output, PinType::Output) || opts.pins(x, y) == Level::NoReport || told.contains(&(x, y)) {
+                    continue;
+                }
+                told.push((x, y));
+                let sev = if opts.pins(x, y) == Level::Warning { "warning" } else { "error" };
+                out.push(ErcViolation { kind: "pin_conflict", severity: sev, message: format!("net {}: {:?} pin {}.{} and {:?} pin {}.{} should not share a net", net.name, a.kind, ra.designator, ra.pin, b.kind, rb.designator, rb.pin), fix: "change a pin's electrical type in the symbol if it is wrong, split the net, or set this pair to No Report with sch.erc.set_matrix".into(), at: None, items: vec![pref(&ra.designator, &ra.pin, a), pref(&rb.designator, &rb.pin, b)] });
+            }
         }
     }
     // A wire passing over a pin end it does not stop at leaves that pin unconnected (a pin joins
@@ -214,6 +229,15 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
         let short = w.starts_with("net ") && w.contains(" also named ");
         out.push(ErcViolation { kind: if short { "net_short" } else { "netlist" }, severity: if short { "error" } else { "warning" }, message: w.clone(), fix: "give each net one name".into(), at: None, items: vec![] });
     }
+    // Error levels from Project Options: a level set for a kind replaces the built-in one.
+    out.retain_mut(|v| match opts.levels.get(v.kind) {
+        None => true,
+        Some(Level::NoReport) => false,
+        Some(l) => {
+            v.severity = if *l == Level::Warning { "warning" } else { "error" };
+            true
+        }
+    });
     out
 }
 
@@ -243,6 +267,54 @@ fn erc_json(p: &Project, v: &[ErcViolation]) -> Value {
 cmd!(SCH_ERC, "sch.erc", "Electrical Rules Check", "Check the schematic: unnumbered or repeated designators, pins connected to nothing, nets with a single pin, inputs and power pins nobody drives, outputs fighting. Each violation names the items and how to fix it.", edits: false,
     example: json!({}),
     run: |s, _| Ok(erc_json(&s.project, &erc(&s.project))));
+
+cmd!(SCH_ERC_OPTIONS, "sch.erc.options", "ERC Options", "Show the ERC options: the pin connection matrix (pairs of pin types that are reported, as `W` warning, `E` error, `F` fatal, `N` no report) and the level set for each kind of violation.", edits: false,
+    example: json!({}),
+    run: |s, _| {
+        let o = ErcOptions::from_params(&s.project.params);
+        let pins = ["Input", "IO", "Output", "Open Collector", "Passive", "HiZ", "Open Emitter", "Power"];
+        let rows: Vec<String> = o.matrix.iter().take(8).map(|r| r.iter().take(8).map(|l| l.name().chars().next().unwrap_or('N')).collect()).collect();
+        Ok(json!({"pin_types": pins, "matrix": rows, "levels": o.levels.iter().map(|(k, l)| (k.clone(), l.name())).collect::<BTreeMap<_, _>>()}))
+    });
+
+cmd!(SCH_ERC_SET_LEVEL, "sch.erc.set_level", "Set ERC Level", "Choose how a kind of ERC violation is reported (`kind` as in sch.erc output, `level`: No Report, Warning, Error or Fatal Error). No Report hides it.", edits: true,
+    example: json!({"kind": "single_pin_net", "level": "Warning"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { kind: String, level: String }
+        let a: A = params("sch.erc.set_level", v)?;
+        let level = Level::parse(&a.level).ok_or_else(|| Error::Refused(format!("`{}` is not a level (No Report, Warning, Error or Fatal Error)", a.level)))?;
+        let mut o = ErcOptions::from_params(&s.project.params);
+        o.levels.insert(a.kind.clone(), level);
+        o.store(&mut s.project.params);
+        Ok(json!({"kind": a.kind, "level": level.name()}))
+    });
+
+cmd!(SCH_ERC_SET_MATRIX, "sch.erc.set_matrix", "Set ERC Connection Matrix Cell", "Choose how two pin types sharing a net are reported (`a`, `b`: Input, IO, Output, Open Collector, Passive, HiZ, Open Emitter or Power; `level`: No Report, Warning, Error or Fatal Error).", edits: true,
+    example: json!({"a": "Output", "b": "Power", "level": "No Report"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { a: String, b: String, level: String }
+        let a: A = params("sch.erc.set_matrix", v)?;
+        let pin = |n: &str| -> Result<PinType, Error> {
+            Ok(match n.trim().to_ascii_lowercase().replace([' ', '_', '/', '-'], "").as_str() {
+                "input" => PinType::Input,
+                "io" | "bidirectional" => PinType::Io,
+                "output" => PinType::Output,
+                "opencollector" => PinType::OpenCollector,
+                "passive" => PinType::Passive,
+                "hiz" => PinType::HiZ,
+                "openemitter" => PinType::OpenEmitter,
+                "power" => PinType::Power,
+                _ => return Err(Error::Refused(format!("`{n}` is not a pin type (Input, IO, Output, Open Collector, Passive, HiZ, Open Emitter, Power)"))),
+            })
+        };
+        let level = Level::parse(&a.level).ok_or_else(|| Error::Refused(format!("`{}` is not a level (No Report, Warning, Error or Fatal Error)", a.level)))?;
+        let mut o = ErcOptions::from_params(&s.project.params);
+        o.set_pins(pin(&a.a)?, pin(&a.b)?, level);
+        o.store(&mut s.project.params);
+        Ok(json!({"a": a.a, "b": a.b, "level": level.name()}))
+    });
 
 cmd!(SCH_NO_ERC, "sch.place.no_erc", "Generic No ERC", "Mark a pin as deliberately unconnected (`pin`: \"J1.SBU1\") or place the marker at `at` on `sheet`, so ERC does not report it.", edits: true,
     example: json!({"pin": "J1.SBU1"}),
@@ -480,6 +552,28 @@ mod tests {
 
     fn kinds(v: &serde_json::Value) -> Vec<String> {
         v["violations"].as_array().unwrap().iter().map(|x| x["kind"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn erc_levels_and_the_connection_matrix_come_from_the_project() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"]})).unwrap();
+        let sev = |s: &mut Session, kind: &str| s.run("sch.erc", json!({})).unwrap()["violations"].as_array().unwrap().iter().find(|x| x["kind"] == kind).map(|x| x["severity"].as_str().unwrap().to_string());
+        assert_eq!(sev(&mut s, "unannotated").as_deref(), Some("error"));
+        s.run("sch.erc.set_level", json!({"kind": "unannotated", "level": "Warning"})).unwrap();
+        assert_eq!(sev(&mut s, "unannotated").as_deref(), Some("warning"));
+        s.run("sch.erc.set_level", json!({"kind": "unannotated", "level": "No Report"})).unwrap();
+        assert_eq!(sev(&mut s, "unannotated"), None);
+        assert!(s.run("sch.erc.set_level", json!({"kind": "unannotated", "level": "loud"})).is_err());
+        let m = s.run("sch.erc.options", json!({})).unwrap();
+        assert_eq!(m["matrix"][2].as_str(), Some("NWEENEEE"), "{m}");
+        s.run("sch.erc.set_matrix", json!({"a": "Output", "b": "Power", "level": "No Report"})).unwrap();
+        let m = s.run("sch.erc.options", json!({})).unwrap();
+        assert_eq!(m["matrix"][2].as_str(), Some("NWEENEEN"), "{m}");
+        assert_eq!(m["matrix"][7].as_str(), Some("NWNENEEN"), "{m}");
+        assert_eq!(m["levels"]["unannotated"], "No Report");
+        assert!(s.run("sch.erc.set_matrix", json!({"a": "Nope", "b": "Power", "level": "Error"})).is_err());
     }
 
     #[test]

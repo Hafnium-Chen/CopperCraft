@@ -1,0 +1,203 @@
+//! ERC options of a project: Altium's connection matrix and the level each kind of violation is
+//! reported at (Project Options, Error Reporting and Connection Matrix tabs).
+//!
+//! The matrix is stored in the project as the parameter `ErcMatrix` (17 rows joined by `|`) and
+//! each level as `ErcLevel.<kind>`; a project with neither has Altium's defaults.
+
+use coppercraft_model::sch::PinType;
+use coppercraft_model::{Param, param};
+use serde::Serialize;
+use std::collections::BTreeMap;
+
+/// How a violation is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    NoReport,
+    Warning,
+    Error,
+    Fatal,
+}
+
+impl Level {
+    pub fn parse(s: &str) -> Option<Level> {
+        match s.trim().to_ascii_lowercase().replace([' ', '_', '-'], "").as_str() {
+            "noreport" | "none" | "n" => Some(Level::NoReport),
+            "warning" | "w" => Some(Level::Warning),
+            "error" | "e" => Some(Level::Error),
+            "fatalerror" | "fatal" | "f" => Some(Level::Fatal),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Level::NoReport => "No Report",
+            Level::Warning => "Warning",
+            Level::Error => "Error",
+            Level::Fatal => "Fatal Error",
+        }
+    }
+    fn letter(self) -> char {
+        match self {
+            Level::NoReport => 'N',
+            Level::Warning => 'W',
+            Level::Error => 'E',
+            Level::Fatal => 'F',
+        }
+    }
+}
+
+/// Size of Altium's connection matrix.
+pub const SLOTS: usize = 17;
+
+/// Altium's untouched `[ERC Connection Matrix]` (`L1`..`L17` of a project file). Slots 1 to 8 are
+/// the pin types in `PinType` order (Input, IO, Output, Open Collector, Passive, HiZ, Open
+/// Emitter, Power); slot 12 is an unconnected pin; the rest are ports and sheet entries, whose
+/// order is not yet pinned down, so only the pin slots are checked.
+pub const DEFAULT_MATRIX: [&str; SLOTS] = [
+    "NNNNNNNNNNNWNNNWW",
+    "NNWNNNNWWWNWNWNWN",
+    "NWEENEEEENEWNEEWN",
+    "NNENNNWEENNWNENWN",
+    "NNNNNNNNNNNNNNNNN",
+    "NNENNNNEENNWNENWN",
+    "NNEWNNWEENNWNENWN",
+    "NWEENEENEEENNEENN",
+    "NWEENEEEENEWNEEWW",
+    "NWNNNNNENNEWNNEWN",
+    "NNENNNNEEENWNENWN",
+    "WWWWNWWNWWWNWWWNN",
+    "NNNNNNNNNNNWNNNWW",
+    "NWEENEEEENEWNEEWW",
+    "NNENNNNEEENWNENWW",
+    "WWWWNWWNWWWNWWWNW",
+    "WNNNNNNNWNNNWWWWN",
+];
+
+/// The matrix slot of a pin type.
+pub fn slot(t: PinType) -> usize {
+    match t {
+        PinType::Input => 0,
+        PinType::Io => 1,
+        PinType::Output => 2,
+        PinType::OpenCollector => 3,
+        PinType::Passive => 4,
+        PinType::HiZ => 5,
+        PinType::OpenEmitter => 6,
+        PinType::Power => 7,
+    }
+}
+
+pub const MATRIX_PARAM: &str = "ErcMatrix";
+pub const LEVEL_PREFIX: &str = "ErcLevel.";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ErcOptions {
+    pub matrix: [[Level; SLOTS]; SLOTS],
+    /// Levels set for a kind of violation; kinds not listed keep their own default.
+    pub levels: BTreeMap<String, Level>,
+}
+
+impl Default for ErcOptions {
+    fn default() -> Self {
+        ErcOptions::from_rows(&DEFAULT_MATRIX.map(String::from)).unwrap_or_else(|| unreachable!("the default matrix is well formed"))
+    }
+}
+
+impl ErcOptions {
+    fn from_rows(rows: &[String]) -> Option<ErcOptions> {
+        if rows.len() != SLOTS {
+            return None;
+        }
+        let mut matrix = [[Level::NoReport; SLOTS]; SLOTS];
+        for (i, row) in rows.iter().enumerate() {
+            let cells: Vec<char> = row.chars().collect();
+            if cells.len() != SLOTS {
+                return None;
+            }
+            for (j, c) in cells.into_iter().enumerate() {
+                matrix[i][j] = Level::parse(&c.to_string())?;
+            }
+        }
+        Some(ErcOptions { matrix, levels: BTreeMap::new() })
+    }
+
+    /// The options stored in a project's parameters (defaults for whatever is missing or unreadable).
+    pub fn from_params(params: &[Param]) -> ErcOptions {
+        let mut o = param(params, MATRIX_PARAM)
+            .and_then(|m| ErcOptions::from_rows(&m.split('|').map(str::to_string).collect::<Vec<_>>()))
+            .unwrap_or_default();
+        for p in params {
+            if let Some(kind) = p.name.strip_prefix(LEVEL_PREFIX)
+                && let Some(l) = Level::parse(&p.value)
+            {
+                o.levels.insert(kind.to_string(), l);
+            }
+        }
+        o
+    }
+
+    /// Writes the options into a project's parameters, leaving out what is at its default.
+    pub fn store(&self, params: &mut Vec<Param>) {
+        params.retain(|p| !p.name.eq_ignore_ascii_case(MATRIX_PARAM) && !p.name.to_ascii_lowercase().starts_with(&LEVEL_PREFIX.to_ascii_lowercase()));
+        let rows: Vec<String> = self.matrix.iter().map(|r| r.iter().map(|l| l.letter()).collect()).collect();
+        if rows.iter().map(String::as_str).ne(DEFAULT_MATRIX) {
+            params.push(Param { name: MATRIX_PARAM.into(), value: rows.join("|") });
+        }
+        for (k, l) in &self.levels {
+            params.push(Param { name: format!("{LEVEL_PREFIX}{k}"), value: l.name().into() });
+        }
+    }
+
+    /// What two pin types on one net are reported as.
+    pub fn pins(&self, a: PinType, b: PinType) -> Level {
+        self.matrix[slot(a)][slot(b)]
+    }
+
+    /// Sets a matrix cell (both halves: the matrix stays symmetric).
+    pub fn set_pins(&mut self, a: PinType, b: PinType, l: Level) {
+        self.matrix[slot(a)][slot(b)] = l;
+        self.matrix[slot(b)][slot(a)] = l;
+    }
+
+    /// The level a kind of violation is reported at: the one set for it, else `default`.
+    pub fn level(&self, kind: &str, default: Level) -> Level {
+        self.levels.get(kind).copied().unwrap_or(default)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_matrix_is_symmetric_and_altiums() {
+        let o = ErcOptions::default();
+        for i in 0..SLOTS {
+            for j in 0..SLOTS {
+                assert_eq!(o.matrix[i][j], o.matrix[j][i], "slot {i},{j}");
+            }
+        }
+        assert_eq!(o.pins(PinType::Output, PinType::Output), Level::Error);
+        assert_eq!(o.pins(PinType::Output, PinType::Power), Level::Error);
+        assert_eq!(o.pins(PinType::Output, PinType::Io), Level::Warning);
+        assert_eq!(o.pins(PinType::Input, PinType::Output), Level::NoReport);
+        assert_eq!(o.pins(PinType::Passive, PinType::Output), Level::NoReport);
+    }
+
+    #[test]
+    fn options_round_trip_through_project_parameters_and_defaults_store_nothing() {
+        let mut params = vec![];
+        ErcOptions::default().store(&mut params);
+        assert!(params.is_empty());
+        let mut o = ErcOptions::default();
+        o.set_pins(PinType::Output, PinType::Power, Level::NoReport);
+        o.levels.insert("unconnected_pin".into(), Level::Warning);
+        o.store(&mut params);
+        let back = ErcOptions::from_params(&params);
+        assert_eq!(back, o);
+        assert_eq!(back.pins(PinType::Power, PinType::Output), Level::NoReport);
+        assert_eq!(back.level("unconnected_pin", Level::Error), Level::Warning);
+        assert_eq!(back.level("single_pin_net", Level::Error), Level::Error);
+    }
+}
