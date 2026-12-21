@@ -898,6 +898,25 @@ impl Shell {
             self.board_properties(ui, board, id);
             return;
         }
+        if let [Sel::Sheet { sheet, id }] = self.session.selection.as_slice() {
+            let (sheet, id) = (*sheet, *id);
+            let text = self.session.project.sheets.get(sheet).and_then(|s| s.items.iter().find(|i| i.id.0 == id)).and_then(|i| match &i.kind {
+                sch::Kind::NetLabel(l) => Some(("Net Label", l.font.clone())),
+                sch::Kind::Text(t) => Some(("Text", t.font.clone())),
+                sch::Kind::TextFrame(f) => Some(("Text Frame", f.font.clone())),
+                _ => None,
+            });
+            if let Some((kind, font)) = text {
+                ui.strong(kind);
+                if let Some(f) = super::font_pick::picker_as(ui, "sch_text_font", &font, "Default", "The schematic's own font on screen, stroke letters in PDF") {
+                    // `font` first: it resets bold and italic, which then follow.
+                    for (name, value) in super::font_pick::params(&f, "") {
+                        self.engine("sch.set_property", json!({"sheet": sheet, "id": id, "name": name, "value": value}));
+                    }
+                }
+                return;
+            }
+        }
         let one = match self.session.selection.as_slice() {
             [Sel::Sheet { sheet, id }] => self.session.project.sheets.get(*sheet).and_then(|s| s.items.iter().find(|i| i.id.0 == *id)).and_then(|i| match &i.kind {
                 sch::Kind::Component(c) => Some((*sheet, *id, c.designator.clone(), cf_model::param(&c.params, "Value").unwrap_or_default().to_string())),

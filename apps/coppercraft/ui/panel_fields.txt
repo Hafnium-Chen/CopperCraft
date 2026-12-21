@@ -144,7 +144,7 @@
 [sch.text]
 # General
 - Text
-- Font
++ Font
 - Colour
 - Justification
 # Location
