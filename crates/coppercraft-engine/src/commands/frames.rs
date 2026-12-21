@@ -176,7 +176,7 @@ mod tests {
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.net_label", json!({"sheet": 0, "at": ["3000mil", "3000mil"], "text": "OK"})).unwrap();
         s.run("sch.place.net_label", json!({"sheet": 0, "at": ["-200mil", "3000mil"], "text": "OFF"})).unwrap();
-        let (_, block) = frame::drawing_area(&s.project, &s.project.sheets[0]).unwrap();
+        let (_, block) = coppercraft_model::frame::drawing_area(&s.project, &s.project.sheets[0]).unwrap();
         let at = [(block.min.x + block.max.x) / 2, (block.min.y + block.max.y) / 2];
         s.run("sch.place.net_label", json!({"sheet": 0, "at": at, "text": "UNDER"})).unwrap();
         let v = super::super::check::erc(&s.project);
