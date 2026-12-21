@@ -194,7 +194,7 @@ mod tests {
     #[test]
     fn the_embedded_font_keeps_required_tables_and_valid_checksums() {
         let input = coppercraft_gerber::ttf::font_file("Liberation Sans", false);
-        let e = subset(input).unwrap();
+        let e = subset(input, &"AΩ".chars().collect()).unwrap();
         let count = u16_at(&e.file, 4);
         let records = &e.file[12..12 + count * 16];
         for tag in REQUIRED {
