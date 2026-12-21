@@ -486,7 +486,12 @@ impl InteractiveRoute {
 
     fn describe(&self, k: Key, walls: &[Wall]) -> String {
         match k {
-            Key::Ob(i) => self.ix.obs[i].key.as_ref().map_or_else(|| "the board edge".to_string(), |k| k.to_string()),
+            Key::Ob(i) => {
+                let ob = &self.ix.obs[i];
+                // Name the net too: "item 712 (USB_DN1_P)" says which route is in the way.
+                let net = ob.net.and_then(|n| self.board.net_name(n)).map(|n| format!(" ({n})")).unwrap_or_default();
+                ob.key.as_ref().map_or_else(|| "the board edge".to_string(), |k| format!("{k}{net}"))
+            }
             Key::Wall(i) => format!("moved copper on {}", walls[i].layer.map_or("every layer".to_string(), |l| format!("{:?}", self.ix.world.layers[l]))),
         }
     }

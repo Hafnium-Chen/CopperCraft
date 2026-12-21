@@ -377,7 +377,11 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
         for p in &list {
             // Already connected: a track of the net ends on the pad centre.
             if work.items.iter().any(|i| i.net == Some(net) && matches!(i.kind, pcb::Kind::Track { a, b, .. } if a == p.at || b == p.at)) {
-                skipped.push(json!({"pad": p.name, "why": "already has a track"}));
+                // Once per name: a connector's two GND pads are one line, not two the same.
+                let row = json!({"pad": p.name, "why": "already has a track"});
+                if !skipped.contains(&row) {
+                    skipped.push(row);
+                }
                 continue;
             }
             let mut done = None;
