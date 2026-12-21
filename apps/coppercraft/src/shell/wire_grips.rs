@@ -130,10 +130,11 @@ mod tests {
         let target = pt(13 * G, 2 * G);
         let to = xf.p(target);
         let mut frame = |events| {
-            let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), events, ..Default::default() }, |ui| {
-                let response = ui.interact(rect, egui::Id::new("fast grip drag"), egui::Sense::click_and_drag());
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), events, ..Default::default() }, |ui| {
+                let response = ui.interact(rect, egui::Id::unique("fast grip drag"), egui::Sense::click_and_drag());
                 shell.tool_frame(&response, ui.painter(), xf);
             });
+            output.textures_delta.clear();
         };
         let button = |pos, pressed| egui::Event::PointerButton {
             pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
