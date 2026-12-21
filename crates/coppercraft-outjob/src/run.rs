@@ -125,7 +125,7 @@ fn generate(out: &Output, project: &Project, bi: usize, variant: Option<&str>, c
         Kind::GerberJob(s) => gerber_files(board, s, &[".gbrjob"], false),
         Kind::Bom(s) => vec![(file_name(&s.file, if s.format == crate::BomFormat::Xlsx { "{project}-BOM.xlsx" } else { "{project}-BOM.csv" }, ctx), outputs::bom(project, board, variant, s, warnings)?)],
         Kind::PickAndPlace(s) => vec![(file_name(&s.file, "{project}-PnP.csv", ctx), outputs::pnp(project, board, variant, s, warnings).into_bytes())],
-        Kind::Netlist(s) => vec![(file_name(&s.file, "{project}-netlist.txt", ctx), outputs::netlist(project, s, warnings).into_bytes())],
+        Kind::Netlist(s) => vec![(file_name(&s.file, &format!("{{project}}-netlist.{}", s.format.extension()), ctx), outputs::netlist(project, s, warnings).into_bytes())],
         Kind::FabNotes(s) => {
             let files = coppercraft_gerber::render(board, &Options { stem: s.stem.clone(), ..Options::default() });
             vec![(file_name(&s.file, "readme.txt", ctx), crate::fabnotes::readme(board, &files).into_bytes())]
@@ -163,6 +163,18 @@ pub fn run(job: &OutJob, project: &Project, board_index: usize, out_root: &Path,
 
 /// [`run`], with `made` making the check reports.
 pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &Path, only: Option<&str>, made: &Made) -> Result<Report> {
+    // A project with no board yet still makes its schematic outputs (BOM, netlist, PDF, ERC) on a
+    // blank board.
+    let blank;
+    let boardless = project.boards.is_empty() && board_index == 0;
+    let project = if boardless {
+        let mut p = project.clone();
+        p.boards.push(coppercraft_model::pcb::Board { name: project.name.clone(), ..Default::default() });
+        blank = p;
+        &blank
+    } else {
+        project
+    };
     project.boards.get(board_index).ok_or(Error::NoBoard(board_index))?;
     // A panel's outputs cover every copy of its embedded boards.
     let flat = coppercraft_model::panel::flatten_project(project, board_index).map_err(Error::Panel)?;
@@ -187,6 +199,10 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
             // An output that names its own variant builds that one instead of the job's.
             let variant = o.variant.as_deref().or(variant);
             let ctx = Ctx { variant: variant.unwrap_or(""), date: ctx.date.clone(), ..ctx };
+            if boardless && !matches!(o.kind, Kind::Bom(_) | Kind::Netlist(_) | Kind::SchematicPdf | Kind::ErcReport) {
+                generated.push((o, vec![], vec!["needs a board, and the project has none yet".into()]));
+                continue;
+            }
             let bi = match o.source.as_deref().filter(|n| o.kind.from_board() && !n.is_empty()) {
                 Some(n) => whole.boards.iter().position(|b| b.name == n).ok_or_else(|| Error::NoSource(o.name.clone(), n.into()))?,
                 None => board_index,

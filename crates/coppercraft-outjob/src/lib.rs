@@ -251,8 +251,45 @@ impl PnpSettings {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NetlistSettings {
-    /// File name template; empty means `{project}-netlist.txt`.
+    /// File name template; empty means `{project}-netlist` with the format's extension.
     pub file: String,
+    #[serde(skip_serializing_if = "is_default_netlist_format")]
+    pub format: NetlistFormat,
+}
+
+fn is_default_netlist_format(f: &NetlistFormat) -> bool {
+    *f == NetlistFormat::Text
+}
+
+/// The netlist file formats, as Altium's Netlist output offers them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NetlistFormat {
+    /// Each net with its pins, as plain text.
+    #[default]
+    Text,
+    /// Altium's Protel 2 netlist: a block per component, then a block per net.
+    Protel2,
+    /// PADS-PCB ASCII (`*PADS-PCB*`, `*PART*`, `*NET*`).
+    Pads,
+    /// Telesis (`$PACKAGES`, `$NETS`).
+    Telesis,
+    /// A KiCad netlist (`.net`, s-expression).
+    KiCad,
+}
+
+impl NetlistFormat {
+    pub const ALL: [NetlistFormat; 5] = [NetlistFormat::Text, NetlistFormat::Protel2, NetlistFormat::Pads, NetlistFormat::Telesis, NetlistFormat::KiCad];
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            NetlistFormat::Text => "txt",
+            NetlistFormat::Protel2 => "NET",
+            NetlistFormat::Pads => "asc",
+            NetlistFormat::Telesis => "tel",
+            NetlistFormat::KiCad => "net",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

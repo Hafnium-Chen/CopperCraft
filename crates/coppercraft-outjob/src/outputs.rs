@@ -38,6 +38,39 @@ fn lines(project: &Project, board: &Board, variant: Option<&str>, warnings: &mut
         warnings.push(format!("variant `{v}` is not in the project: building the base design"));
     }
     let mut out: Vec<Line> = vec![];
+    // A board with no parts yet: the bill comes from the schematic, one line per part.
+    if board.components.is_empty() && project.sch_components().next().is_some() {
+        let mut seen = std::collections::BTreeSet::new();
+        for (_, k) in project.sch_components() {
+            if !seen.insert(k.designator.clone()) {
+                continue;
+            }
+            let mut params = k.params.clone();
+            if let Some(v) = var {
+                if v.not_fitted.contains(&k.designator) {
+                    continue;
+                }
+                for (d, p) in &v.overrides {
+                    if *d == k.designator {
+                        match params.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&p.name)) {
+                            Some(q) => q.value = p.value.clone(),
+                            None => params.push(p.clone()),
+                        }
+                    }
+                }
+            }
+            if ["DNP", "Do Not Populate"].iter().any(|n| param(&params, n).is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "yes" | "true" | "1" | "dnp"))) {
+                continue;
+            }
+            if param(&params, "Value").is_none() {
+                let value = param(&params, "Comment").map_or_else(|| k.lib_ref.clone(), str::to_string);
+                params.push(Param { name: "Value".into(), value });
+            }
+            out.push(Line { designator: k.designator.clone(), params, footprint: k.footprints.first().cloned().unwrap_or_default(), description: k.description.clone() });
+        }
+        out.sort_by_key(|l| designator_key(&l.designator));
+        return out;
+    }
     for c in &board.components {
         if var.is_some_and(|v| v.not_fitted.contains(&c.designator)) {
             continue;
@@ -234,14 +267,96 @@ pub fn pnp_table(project: &Project, board: &Board, variant: Option<&str>, s: &Pn
     (head, rows)
 }
 
-pub(crate) fn netlist(project: &Project, _s: &NetlistSettings, warnings: &mut Vec<String>) -> String {
+/// What a netlist says about each part: designator, footprint, value.
+fn netlist_parts(project: &Project) -> Vec<(String, String, String)> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut parts: Vec<(String, String, String)> = vec![];
+    for (_, k) in project.sch_components() {
+        if !seen.insert(k.designator.clone()) {
+            continue;
+        }
+        let value = param(&k.params, "Value").or_else(|| param(&k.params, "Comment")).map_or_else(|| k.lib_ref.clone(), str::to_string);
+        parts.push((k.designator.clone(), k.footprints.first().cloned().unwrap_or_default(), value));
+    }
+    parts.sort_by_key(|p| designator_key(&p.0));
+    parts
+}
+
+pub(crate) fn netlist(project: &Project, s: &NetlistSettings, warnings: &mut Vec<String>) -> String {
+    use crate::NetlistFormat;
     let nl = coppercraft_connect::netlist(project);
     warnings.extend(nl.warnings.iter().cloned());
+    let parts = netlist_parts(project);
+    // Nets with at least one pin, in name order.
+    let nets: Vec<&coppercraft_connect::Net> = nl.nets.iter().filter(|n| !n.pins.is_empty()).collect();
     let mut out = String::new();
-    for n in &nl.nets {
-        let _ = writeln!(out, "{}", n.name);
-        for p in &n.pins {
-            let _ = writeln!(out, "  {}-{}", p.designator, p.pin);
+    match s.format {
+        NetlistFormat::Text => {
+            for n in &nl.nets {
+                let _ = writeln!(out, "{}", n.name);
+                for p in &n.pins {
+                    let _ = writeln!(out, "  {}-{}", p.designator, p.pin);
+                }
+            }
+        }
+        NetlistFormat::Protel2 => {
+            for (d, fp, v) in &parts {
+                let _ = write!(out, "[\n{d}\n{fp}\n{v}\n\n\n\n]\n");
+            }
+            for n in &nets {
+                let _ = writeln!(out, "(\n{}", n.name);
+                for p in &n.pins {
+                    let _ = writeln!(out, "{}-{}", p.designator, p.pin);
+                }
+                out.push_str(")\n");
+            }
+        }
+        NetlistFormat::Pads => {
+            out.push_str("*PADS-PCB*\n*PART*\n");
+            for (d, fp, _) in &parts {
+                let _ = writeln!(out, "{d} {}", if fp.is_empty() { "NONE" } else { fp });
+            }
+            out.push_str("\n*NET*\n");
+            for n in &nets {
+                let _ = write!(out, "*SIGNAL* {}", n.name.replace(' ', "_"));
+                for (i, p) in n.pins.iter().enumerate() {
+                    out.push_str(if i % 6 == 0 { "\n" } else { " " });
+                    let _ = write!(out, "{}.{}", p.designator, p.pin);
+                }
+                out.push('\n');
+            }
+            out.push_str("\n*END*\n");
+        }
+        NetlistFormat::Telesis => {
+            out.push_str("$PACKAGES\n");
+            for (d, fp, v) in &parts {
+                let _ = writeln!(out, "'{}' ! '{}' ; {d}", if fp.is_empty() { "NONE" } else { fp }, v.replace('\'', ""));
+            }
+            out.push_str("$NETS\n");
+            for n in &nets {
+                let _ = write!(out, "'{}' ; ", n.name);
+                for (i, p) in n.pins.iter().enumerate() {
+                    let _ = write!(out, "{}{}.{}", if i == 0 { "" } else { ", " }, p.designator, p.pin);
+                }
+                out.push('\n');
+            }
+            out.push_str("$END\n");
+        }
+        NetlistFormat::KiCad => {
+            let q = |t: &str| format!("\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\""));
+            let _ = writeln!(out, "(export (version D)\n  (design (source {}) (tool \"CopperCraft\"))\n  (components", q(&project.name));
+            for (d, fp, v) in &parts {
+                let _ = writeln!(out, "    (comp (ref {}) (value {}) (footprint {}))", q(d), q(v), q(fp));
+            }
+            out.push_str("  )\n  (nets\n");
+            for (i, n) in nets.iter().enumerate() {
+                let _ = write!(out, "    (net (code {}) (name {})", i + 1, q(&n.name));
+                for p in &n.pins {
+                    let _ = write!(out, "\n      (node (ref {}) (pin {}))", q(&p.designator), q(&p.pin));
+                }
+                out.push_str(")\n");
+            }
+            out.push_str("  )\n)\n");
         }
     }
     out

@@ -329,3 +329,53 @@ fn hierarchical_schematic_pdf_numbers_sheets_in_hierarchy_order() {
     assert!(pdf.contains("/Title (Top) /Parent") && pdf.contains("/Count 2"), "Top holds both child sheets");
     assert_eq!(pdf.matches("/Subtype /Link").count(), 2, "{pdf}");
 }
+
+#[test]
+fn netlist_formats_list_every_part_and_net() {
+    let p = led_project();
+    let parts: Vec<String> = p.sch_components().map(|(_, k)| k.designator.clone()).collect();
+    assert!(!parts.is_empty());
+    for f in NetlistFormat::ALL {
+        let mut w = vec![];
+        let s = outputs::netlist(&p, &NetlistSettings { format: f, ..Default::default() }, &mut w);
+        for d in &parts {
+            assert!(s.contains(d.as_str()), "{f:?} lacks {d}");
+        }
+    }
+    let mut w = vec![];
+    let protel = outputs::netlist(&p, &NetlistSettings { format: NetlistFormat::Protel2, ..Default::default() }, &mut w);
+    assert!(protel.starts_with("[\n") && protel.contains("\n]\n(\n") && protel.trim_end().ends_with(')'), "{protel}");
+    let kicad = outputs::netlist(&p, &NetlistSettings { format: NetlistFormat::KiCad, ..Default::default() }, &mut w);
+    assert!(kicad.starts_with("(export (version D)") && kicad.contains("(node (ref \""), "{kicad}");
+    assert!(outputs::netlist(&p, &NetlistSettings { format: NetlistFormat::Pads, ..Default::default() }, &mut w).starts_with("*PADS-PCB*\n*PART*\n"));
+    assert!(outputs::netlist(&p, &NetlistSettings { format: NetlistFormat::Telesis, ..Default::default() }, &mut w).contains("$NETS\n"));
+    let mut by_ext = NetlistFormat::ALL.map(|f| f.extension());
+    by_ext.sort_unstable();
+    assert_eq!(by_ext, ["NET", "asc", "net", "tel", "txt"]);
+}
+
+/// A project with no board yet still gets its bill of materials and netlist from the schematic,
+/// and its board outputs say they need a board instead of failing the run.
+#[test]
+fn a_project_without_a_board_makes_its_schematic_outputs() {
+    let mut p = led_project();
+    let parts = p.sch_components().count();
+    p.boards.clear();
+    let root = scratch("noboard");
+    let mut job = OutJob::new("t");
+    job.containers.push(Container {
+        name: "A".into(),
+        folder: "a".into(),
+        zip: false,
+        outputs: vec![Output::new("BOM", Kind::Bom(BomSettings { group: false, ..Default::default() })), Output::new("Nets", Kind::Netlist(NetlistSettings { format: NetlistFormat::KiCad, ..Default::default() })), Output::new("G", Kind::Gerber(GerberSettings::default()))],
+        extra: Default::default(),
+    });
+    let rep = run(&job, &p, 0, &root, None).unwrap();
+    let bom = rep.outputs.iter().find(|o| o.output == "BOM").unwrap();
+    let text = std::fs::read_to_string(bom.path.join(&bom.files[0])).unwrap();
+    assert_eq!(text.lines().count(), parts + 1, "{text}");
+    assert!(rep.outputs.iter().find(|o| o.output == "Nets").unwrap().files[0].ends_with(".net"));
+    let g = rep.outputs.iter().find(|o| o.output == "G").unwrap();
+    assert!(g.files.is_empty() && g.warnings.iter().any(|w| w.contains("needs a board")), "{g:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
