@@ -124,7 +124,7 @@ impl Shell {
                 let params = if p["params"].is_null() { json!({}) } else { p["params"].clone() };
                 let previous_generation = self.session.project_generation();
                 let r = self.session.run(id, params);
-                self.refresh_design_findings(previous_generation);
+                self.refresh_project_references(previous_generation);
                 let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
                 match &r {
                     Ok(v) => self.messages.push(format!("Agent: {title}: {}", super::short(v))),
@@ -137,7 +137,7 @@ impl Shell {
                 let previous_generation = self.session.project_generation();
                 let r = self.session.run_script(&p["steps"]);
                 // A failing script can still have replaced the project in an earlier step.
-                self.refresh_design_findings(previous_generation);
+                self.refresh_project_references(previous_generation);
                 self.rebuild_docs();
                 match r {
                     Ok(out) => {

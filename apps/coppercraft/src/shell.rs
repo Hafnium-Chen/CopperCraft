@@ -348,19 +348,20 @@ impl Shell {
     fn replace_project_session(&mut self, session: Session) {
         self.session = session;
         self.session.follow_pours = true;
-        self.clear_design_findings();
+        self.reset_project_references();
     }
 
-    fn clear_design_findings(&mut self) {
+    fn reset_project_references(&mut self) {
+        self.st.hierarchy_parents.clear();
         self.messages.clear(msgs::Dest::Messages);
         self.msg_view.sel = None;
         self.check_reports.clear();
         self.drc = None;
     }
 
-    fn refresh_design_findings(&mut self, previous_generation: u64) {
+    fn refresh_project_references(&mut self, previous_generation: u64) {
         if self.session.project_generation() != previous_generation {
-            self.clear_design_findings();
+            self.reset_project_references();
         }
     }
 
@@ -437,7 +438,7 @@ impl Shell {
     fn engine(&mut self, id: &str, params: serde_json::Value) -> Option<serde_json::Value> {
         let previous_generation = self.session.project_generation();
         let result = self.session.run(id, params);
-        self.refresh_design_findings(previous_generation);
+        self.refresh_project_references(previous_generation);
         match result {
             Ok(v) => {
                 let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
