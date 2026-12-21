@@ -1127,6 +1127,7 @@ mod sheet_cache_tests {
         fn project(name: &str) -> (Session, coppercraft_model::Id) {
             let mut session = Session::default();
             session.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+            session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["200mil", 0], "designator": "R1"})).unwrap();
             let wire = session.run("sch.place.wire", json!({"sheet": 0, "points": [[0, 0], ["1000mil", 0]]})).unwrap();
             session.run("sch.place.net_label", json!({"sheet": 0, "at": [0, 0], "text": name})).unwrap();
             (session, coppercraft_model::Id(wire["id"].as_u64().unwrap()))

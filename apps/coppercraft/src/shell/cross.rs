@@ -117,7 +117,7 @@ impl Shell {
     pub(super) fn sheet_netlist(&mut self) -> &coppercraft_connect::Netlist {
         let edits = self.session.edits;
         if self.cross.netlist.as_ref().is_none_or(|n| n.0 != edits) {
-            self.cross.netlist = Some((edits, coppercraft_connect::netlist(&coppercraft_connect::compiled(&self.session.project))));
+            self.cross.netlist = Some((edits, coppercraft_connect::netlist(&self.session.project)));
         }
         &self.cross.netlist.as_ref().expect("just set").1
     }

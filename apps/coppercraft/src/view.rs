@@ -117,12 +117,35 @@ fn net_colors(sheet: &sch::Sheet, nets: &SheetNets, auto: bool, over: &std::coll
     sheet.items.iter().map(|i| if matches!(i.kind, sch::Kind::Wire { .. }) { nets.of(i.id).and_then(colour) } else { None }).collect()
 }
 
-/// The colour of the coloured wire that `at` lies on, for a junction dot.
-fn colour_at(sheet: &sch::Sheet, colors: &[Option<Color32>], at: Point) -> Option<Color32> {
-    sheet.items.iter().zip(colors).find_map(|(i, c)| match &i.kind {
-        sch::Kind::Wire { points } if c.is_some() && points.windows(2).any(|s| seg_dist(at, s[0], s[1]) < 1.0) => *c,
-        _ => None,
-    })
+/// Give compiled junctions the colour of the connected wire at that point.
+fn junction_colours(sheet: &sch::Sheet, raw_junctions: &[Point], colors: &[Option<Color32>]) -> std::collections::HashMap<Point, Color32> {
+    use coppercraft_model::geom::{Rect, RectGrid};
+    let masked = sch::masked(sheet);
+    let filtered;
+    let automatic = if masked.is_empty() {
+        raw_junctions
+    } else {
+        let mut compiled = sheet.clone();
+        compiled.items.retain(|item| !masked.contains(&item.id));
+        filtered = sch::junction_points(&compiled);
+        &filtered
+    };
+    let explicit = sheet.items.iter().filter(|item| !masked.contains(&item.id)).filter_map(|item| {
+        if let sch::Kind::Junction { at } = item.kind { Some(at) } else { None }
+    });
+    let mut segments = vec![];
+    for (item, color) in sheet.items.iter().zip(colors) {
+        if let (sch::Kind::Wire { points }, Some(color)) = (&item.kind, *color) {
+            segments.extend(points.windows(2).map(|pair| (pair[0], pair[1], color)));
+        }
+    }
+    let grid = RectGrid::from_entries(10_160_000, segments.iter().enumerate()
+        .map(|(index, &(a, b, _))| (index, Rect::new(a, b))).collect());
+    automatic.iter().copied().chain(explicit).filter_map(|at| {
+        let color = grid.candidates_at(at).map(|index| segments[index])
+            .find_map(|(a, b, color)| (seg_dist(at, a, b) < 1.0).then_some(color))?;
+        Some((at, color))
+    }).collect()
 }
 
 fn hsv(h: f32, s: f32, v: f32) -> Color32 {
@@ -349,7 +372,7 @@ pub struct SheetCache {
     labels: Vec<Option<(sch::LabelPlace, Option<sch::LabelPlace>)>>,
     junctions: Vec<Point>,
     colors: Option<Vec<Option<Color32>>>,
-    junction_colours: std::collections::BTreeMap<Point, Color32>,
+    junction_colours: std::collections::HashMap<Point, Color32>,
     /// Where each item draws, or `None` for one that is always drawn.
     boxes: Vec<Option<coppercraft_model::geom::Rect>>,
 }
@@ -390,24 +413,15 @@ impl SheetCache {
             let compiled = match compiled {
                 Some(compiled) => compiled,
                 None => {
-                    preview = coppercraft_connect::netlist(&coppercraft_connect::compiled(project));
+                    preview = coppercraft_connect::netlist(project);
                     &preview
                 }
             };
             net_colors(sheet, &SheetNets { items: &compiled.items, sheet: index }, auto, &over)
         });
-        self.junction_colours.clear();
-        if let Some(colours) = self.colors.as_deref() {
-            let explicit = sheet.items.iter().filter_map(|item| match item.kind {
-                sch::Kind::Junction { at } => Some(at),
-                _ => None,
-            });
-            for at in self.junctions.iter().copied().chain(explicit) {
-                if let Some(colour) = colour_at(sheet, colours, at) {
-                    self.junction_colours.insert(at, colour);
-                }
-            }
-        }
+        self.junction_colours = self.colors.as_deref().map_or_else(Default::default, |colors| {
+            junction_colours(sheet, &self.junctions, colors)
+        });
         self.boxes = sheet.items.iter().map(sheet_cull_box).collect();
         true
     }
@@ -1776,6 +1790,20 @@ mod tests {
         sch::Item { id: coppercraft_model::Id(id), origin: None, kind: sch::Kind::NetLabel(sch::Label { at, text: t.into(), angle: 0.0, size: 0, font: Default::default() }) }
     }
 
+    fn net_pin(id: u64, at: Point, designator: &str) -> sch::Item {
+        let library = coppercraft_parts::Library::default();
+        let part = library.get("RES-0603").unwrap();
+        let pin = part.symbol.pins.iter().find(|pin| pin.number == "1").unwrap();
+        let mut symbol = part.symbol.clone();
+        symbol.pins.retain(|pin| pin.number == "1");
+        sch::Item { id: coppercraft_model::Id(id), origin: None, kind: sch::Kind::Component(sch::Component {
+            designator: designator.to_string(), part: 1, part_count: 1,
+            placement: coppercraft_model::geom::Placement { at: at - pin.hot(), rotation: 0.0, mirror: false },
+            symbol, lib_ref: String::new(), description: String::new(), params: vec![], footprints: vec![],
+            unique_id: String::new(), shown: None,
+        }) }
+    }
+
     /// The netlist of a one-sheet project holding `sheet`.
     fn nets_of(sheet: &sch::Sheet) -> coppercraft_connect::Netlist {
         coppercraft_connect::netlist(&coppercraft_model::Project { sheets: vec![sheet.clone()], ..Default::default() })
@@ -1805,6 +1833,8 @@ mod tests {
             label(5, pt(0, 3000 * mil), "SIG"),
             label(6, pt(0, 6000 * mil), "SIG"), // same name, so wire 4 joins wire 3
             label(7, pt(0, 0), "CLK"),
+            net_pin(8, pt(0, 0), "R1"),
+            net_pin(9, pt(0, 3000 * mil), "R2"),
         ]);
         let n = nets_of(&sheet);
         let c = net_colors(&sheet, &SheetNets { items: &n.items, sheet: 0 }, true, &Default::default());
@@ -1823,6 +1853,8 @@ mod tests {
             wire(2, pt(0, 3000 * mil), pt(1000 * mil, 3000 * mil)),
             label(3, pt(0, 3000 * mil), "SIG"),
             label(4, pt(0, 0), "CLK"),
+            net_pin(5, pt(0, 0), "R1"),
+            net_pin(6, pt(0, 3000 * mil), "R2"),
         ]);
         let n = nets_of(&sheet);
         let nets = SheetNets { items: &n.items, sheet: 0 };
@@ -1847,6 +1879,8 @@ mod tests {
             wire(3, pt(0, 3000 * mil), pt(1000 * mil, 3000 * mil)),
             label(4, pt(0, 0), "CLK"),
             label(5, pt(0, 3000 * mil), "SIG"),
+            net_pin(6, pt(0, 0), "R1"),
+            net_pin(7, pt(0, 3000 * mil), "R2"),
         ]);
         let project = coppercraft_model::Project { sheets: vec![sheet.clone()], ..Default::default() };
         let mut cache = SheetCache::default();
@@ -1856,9 +1890,28 @@ mod tests {
             assert!(cache.update(0, &project, 0, None));
             let shapes = scene(|p| sheet_cached(p, &xf, &cache, &sheet));
             SHOW_NET_COLORS.store(false, std::sync::atomic::Ordering::Relaxed);
-            let mut lines: Vec<Color32> = shapes.iter().filter_map(|s| if let Shape::Path(path) = s { if let egui::epaint::ColorMode::Solid(c) = path.stroke.color { Some(c) } else { None } } else { None }).collect();
+            let lines_to_match = [
+                [xf.p(pt(0, 0)), xf.p(pt(1000 * mil, 0))],
+                [xf.p(pt(500 * mil, 0)), xf.p(pt(500 * mil, 500 * mil))],
+                [xf.p(pt(0, 3000 * mil)), xf.p(pt(1000 * mil, 3000 * mil))],
+            ];
+            let mut lines: Vec<Color32> = shapes.iter().filter_map(|shape| {
+                let Shape::Path(path) = shape else { return None };
+                if let egui::epaint::ColorMode::Solid(color) = path.stroke.color
+                    && lines_to_match.iter().any(|points| path.points.as_slice() == points)
+                {
+                    return Some(color);
+                }
+                None
+            }).collect();
             lines.dedup();
-            let dots: Vec<Color32> = shapes.iter().filter_map(|s| if let Shape::Circle(c) = s { Some(c.fill) } else { None }).collect();
+            let dots: Vec<Color32> = shapes.iter().filter_map(|shape| {
+                if let Shape::Circle(circle) = shape && circle.center == xf.p(pt(500 * mil, 0)) {
+                    Some(circle.fill)
+                } else {
+                    None
+                }
+            }).collect();
             (lines, dots)
         };
         let (lines, dots) = draw(false);
@@ -1866,6 +1919,29 @@ mod tests {
         let (lines, dots) = draw(true);
         assert_eq!(lines.len(), 2, "on: two nets, two colours");
         assert_eq!(dots, vec![lines[0]], "the junction takes its net's colour");
+    }
+
+    #[test]
+    fn a_junction_hidden_from_the_compiler_has_no_net_colour() {
+        let mil = 25_400;
+        let joint = pt(500 * mil, 0);
+        let sheet = sheet_of(vec![
+            wire(1, pt(0, 0), pt(1000 * mil, 0)),
+            wire(2, pt(500 * mil, -500 * mil), pt(500 * mil, 500 * mil)),
+            label(3, pt(0, 0), "CLK"),
+            label(4, pt(500 * mil, 500 * mil), "SIG"),
+            net_pin(5, pt(0, 0), "R1"),
+            net_pin(6, pt(500 * mil, 500 * mil), "R2"),
+            sch::Item { id: coppercraft_model::Id(7), origin: None, kind: sch::Kind::Junction { at: joint } },
+            sch::Item { id: coppercraft_model::Id(8), origin: None, kind: sch::Kind::CompileMask {
+                a: joint - pt(10 * mil, 10 * mil), b: joint + pt(10 * mil, 10 * mil),
+            } },
+        ]);
+        let nets = nets_of(&sheet);
+        let colours = net_colors(&sheet, &SheetNets { items: &nets.items, sheet: 0 }, true, &Default::default());
+        assert!(colours[0].is_some() && colours[1].is_some());
+        assert_ne!(colours[0], colours[1]);
+        assert!(!junction_colours(&sheet, &sch::junction_points(&sheet), &colours).contains_key(&joint));
     }
 
     #[test]
