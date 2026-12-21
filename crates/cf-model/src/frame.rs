@@ -122,6 +122,9 @@ pub fn paper_of(size: Point) -> Option<&'static Paper> {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Template {
+    /// Use the bundled CopperCraft mark when no project logo is set.
+    #[serde(default)]
+    pub coppercraft_logo: bool,
     pub name: String,
     #[serde(default)]
     pub description: String,
@@ -144,6 +147,8 @@ pub struct Template {
 
 #[derive(Serialize, Deserialize)]
 struct Header {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    coppercraft_logo: bool,
     format: String,
     name: String,
     #[serde(default)]
@@ -218,20 +223,27 @@ impl Object {
 }
 
 impl Template {
+    /// Resolve the logo without adding bundled assets to project data.
+    pub fn logo<'a>(&self, project_logo: &'a [u8]) -> &'a [u8] {
+        if !project_logo.is_empty() { project_logo }
+        else if self.coppercraft_logo { include_bytes!("../../../apps/coppercraft/assets/brand/png/logo-mono-256.png") }
+        else { &[] }
+    }
+
     pub fn parse(text: &str, path: &str) -> Result<Template, Error> {
         let (h, mut objects): (Header, Vec<Object>) = parse_doc(text, FORMAT, path)?;
         if h.name.trim().is_empty() {
             return Err(format_err(format!("{path}: the template has no name")));
         }
         objects.sort_by_key(Object::id);
-        Ok(Template { name: h.name, description: h.description, margin: h.margin, strip: h.strip, zone: h.zone, frame_width: h.frame_width, line_width: h.line_width, outer_width: h.outer_width, zone_ticks: h.zone_ticks, objects })
+        Ok(Template { coppercraft_logo: h.coppercraft_logo, name: h.name, description: h.description, margin: h.margin, strip: h.strip, zone: h.zone, frame_width: h.frame_width, line_width: h.line_width, outer_width: h.outer_width, zone_ticks: h.zone_ticks, objects })
     }
 
     /// The template as its canonical text.
     pub fn to_text(&self) -> Result<String, Error> {
         let mut doc = Doc::default();
         let t = self.clone();
-        doc.header(&Header { format: FORMAT.into(), name: t.name, description: t.description, margin: t.margin, strip: t.strip, zone: t.zone, frame_width: t.frame_width, line_width: t.line_width, outer_width: t.outer_width, zone_ticks: t.zone_ticks })?;
+        doc.header(&Header { coppercraft_logo: t.coppercraft_logo, format: FORMAT.into(), name: t.name, description: t.description, margin: t.margin, strip: t.strip, zone: t.zone, frame_width: t.frame_width, line_width: t.line_width, outer_width: t.outer_width, zone_ticks: t.zone_ticks })?;
         let mut objects = self.objects.clone();
         objects.sort_by_key(Object::id);
         for o in &objects {
@@ -585,6 +597,13 @@ pub fn draw(project: &Project, index: usize) -> Vec<Prim> {
     draw_with(sheet, &t, &Fields::of(project, index))
 }
 
+/// Resolve a sheet's effective template and its logo using the same fallback as drawing.
+pub fn sheet_logo(project: &Project, index: usize) -> &[u8] {
+    project.sheets.get(index)
+        .and_then(|sheet| template(project, &sheet.template).or_else(|| template(project, DEFAULT)))
+        .map_or(project.logo.as_slice(), |t| t.logo(&project.logo))
+}
+
 /// A sheet's frame from template `t` with fields `f`.
 pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
     let Some((_, outer, inner)) = areas(sheet, t) else { return vec![] };
@@ -787,5 +806,25 @@ mod tests {
     fn zone_letters_skip_i_and_o() {
         let l: Vec<String> = (0..16).map(zone_letter).collect();
         assert_eq!(l.join(""), "ABCDEFGHJKLMNPQR");
+    }
+}
+
+#[cfg(test)]
+mod logo_tests {
+    use super::*;
+
+    #[test]
+    fn bundled_logo_is_opt_in_and_project_logo_wins() {
+        let copper = template(&Project::default(), "CopperCraft").unwrap();
+        assert!(copper.logo(&[]).starts_with(b"\x89PNG"));
+        assert_eq!(copper.logo(b"uploaded"), b"uploaded");
+        let roundtrip = Template::parse(&copper.to_text().unwrap(), "test").unwrap();
+        assert!(roundtrip.coppercraft_logo);
+        let mut custom = copper.clone();
+        custom.coppercraft_logo = false;
+        assert!(custom.logo(&[]).is_empty());
+        assert_eq!(custom.logo(b"uploaded"), b"uploaded");
+        let legacy = copper.to_text().unwrap().replace("\"coppercraft_logo\":true,", "");
+        assert!(!Template::parse(&legacy, "test").unwrap().coppercraft_logo);
     }
 }

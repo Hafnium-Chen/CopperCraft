@@ -237,7 +237,7 @@ fn framed_sheet(project: &Project, i: usize, prims: &[cf_model::frame::Prim]) ->
     // The project's logo in its slot, or the company name when there is none.
     for (a, b, fallback, cap, width) in logos {
         let (lo, hi) = ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)));
-        if !p.png(&project.logo, lo, (hi.0 - lo.0, hi.1 - lo.1)) {
+        if !p.png(cf_model::frame::sheet_logo(project, i), lo, (hi.0 - lo.0, hi.1 - lo.1)) {
             texts.push((fallback, ((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0), cap, (0.5, 0.5), true, cf_model::frame::INK, width));
         }
     }

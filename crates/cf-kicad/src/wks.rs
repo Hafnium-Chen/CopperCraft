@@ -74,6 +74,7 @@ fn text(s: &str, at: (Coord, Coord), corner: &str, size: Coord, bold: bool, anch
 /// The drawing sheet for template `t` on paper `size`, with `logo` (PNG bytes, may be empty) in
 /// the logo slot.
 pub fn worksheet(t: &Template, size: Point, logo: &[u8]) -> String {
+    let logo = t.logo(logo);
     let m = mm(t.margin);
     let mut root = node("kicad_wks").child(node("version").int(20231118)).child(node("generator").str("coppercraft")).child(
         node("setup")

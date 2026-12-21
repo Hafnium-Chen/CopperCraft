@@ -32,7 +32,7 @@ pub(super) fn paint(p: &Painter, xf: &Xf, project: &Project, sheet: usize) {
             Prim::Text { text, at, height, anchor, bold, rgb: c, fit } => label(p, xf, &text, at, height, anchor, bold, rgb(c), fit),
             Prim::Logo { min, max, fallback } => {
                 let r = Rect::from_two_pos(xf.p(min), xf.p(max));
-                if !logo(p, r, &project.logo) {
+                if !logo(p, r, cf_model::frame::sheet_logo(project, sheet)) {
                     let h = ((max.y - min.y) / 5).min(3_000_000);
                     let c = cf_model::geom::pt((min.x + max.x) / 2, (min.y + max.y) / 2);
                     label(p, xf, &fallback, c, h, (0.5, 0.5), true, rgb(cf_model::frame::INK), max.x - min.x);

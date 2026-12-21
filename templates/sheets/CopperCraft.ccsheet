@@ -1,4 +1,4 @@
-{"format":"ccsheet 1","name":"CopperCraft","description":"An open right-edge column with a prominent sheet title and compact project details.","margin":10000000,"strip":5000000,"zone":0,"frame_width":0,"line_width":150000,"outer_width":150000,"zone_ticks":1500000}
+{"format":"ccsheet 1","coppercraft_logo":true,"name":"CopperCraft","description":"An open right-edge column with a prominent sheet title and compact project details.","margin":10000000,"strip":5000000,"zone":0,"frame_width":0,"line_width":150000,"outer_width":150000,"zone_ticks":1500000}
 {"line":{"id":1,"a":{"x":-50000000,"y":0},"b":{"x":-50000000,"y":0}}}
 {"line":{"id":2,"a":{"x":0,"y":150000000},"b":{"x":0,"y":150000000}}}
 {"text":{"id":3,"at":{"x":-50000000,"y":143000000},"text":"{Title}","size":4200000,"justify":"middle_left","style":"strong","fit":50000000}}
