@@ -1079,6 +1079,7 @@ impl eframe::App for Shell {
         if !self.home.active && self.annotation.is_none() {
             self.handle_keys(&ctx);
         }
+        self.sync_recent_menus();
         self.native_menu_frame(&ctx);
         if !Self::native_menu_on() || (!self.home.active && self.kind() == DocKind::Schematic) {
             egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));

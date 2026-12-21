@@ -27,7 +27,11 @@ const RECENT: &str = "app.recent_projects.open.";
 
 /// Whether `command` is one of the Recent Projects entries this module adds to the menus.
 pub fn is_recent_entry(command: &str) -> bool {
-    command.starts_with(RECENT)
+    recent_entry_index(command).is_some()
+}
+
+pub(super) fn recent_entry_index(command: &str) -> Option<usize> {
+    command.strip_prefix(RECENT)?.parse().ok()
 }
 
 fn node(label: String, command: Option<String>) -> outline::Node {
@@ -121,7 +125,7 @@ impl Shell {
             "edit.undo_history" => self.fm.history = !self.fm.history,
             "help.getting_started" => self.fm.guide = !self.fm.guide,
             c if is_recent_entry(c) => {
-                let path = c[RECENT.len()..].parse::<usize>().ok().and_then(|i| self.home.recent().get(i).cloned());
+                let path = recent_entry_index(c).and_then(|i| self.home.recent().get(i).cloned());
                 if let Some(path) = path {
                     self.guard(After::Open(path));
                 }
@@ -138,16 +142,18 @@ impl Shell {
         }
     }
 
-    /// Once a frame: keep the Recent Projects menus current and draw the Undo History window.
-    pub(super) fn file_menu_ui(&mut self, ctx: &egui::Context) {
+    /// Refresh menu data even when Home is the active tab.
+    pub(super) fn sync_recent_menus(&mut self) {
         if self.fm.menu_built_from.as_deref() != Some(self.home.recent()) {
             let recent = self.home.recent().to_vec();
             set_recent(&mut self.ui.sch_menus, &recent);
             set_recent(&mut self.ui.pcb_menus, &recent);
             self.fm.menu_built_from = Some(recent);
             self.invalidate_native_menu();
-            ctx.request_repaint();
         }
+    }
+
+    pub(super) fn file_menu_ui(&mut self, ctx: &egui::Context) {
         if self.fm.guide {
             self.getting_started(ctx);
         }

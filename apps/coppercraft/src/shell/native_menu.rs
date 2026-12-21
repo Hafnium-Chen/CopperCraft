@@ -142,6 +142,7 @@ struct InstalledMenu {
     kind: DocKind,
     _bar: solidcraft_ui_kit::window_chrome::native_menu::NativeMenu,
     entries: solidcraft_ui_kit::window_chrome::native_menu::MenuTable,
+    recent: Vec<std::path::PathBuf>,
 }
 
 #[cfg(target_os = "macos")]
@@ -239,12 +240,19 @@ impl Shell {
             // Resolve the queued keys with the bar that produced them before a tab
             // switch or keymap change replaces its menu table.
             let events = menu_events(ctx);
-            let chosen: Vec<String> = self.native.menu.as_ref().map(|menu| {
+            let chosen: Vec<_> = self.native.menu.as_ref().map(|menu| {
                 events.iter().filter_map(|event| menu.entries.find(event.id.as_ref()))
-                    .map(|(id, _)| id.to_owned()).collect()
+                    .map(|(id, _)| {
+                        let recent = super::file_menu::recent_entry_index(id).and_then(|i| menu.recent.get(i)).cloned();
+                        (id.to_owned(), recent)
+                    }).collect()
             }).unwrap_or_default();
-            for id in chosen {
+            for (id, recent) in chosen {
                 if self.annotation.is_some() && id != "app.exit" {
+                    continue;
+                }
+                if let Some(path) = recent {
+                    self.guard(super::recovery::After::Open(path));
                     continue;
                 }
                 if id == "window.close_document" {
@@ -270,7 +278,7 @@ impl Shell {
                 entries.layout(&bar);
                 match NativeMenu::new(&bar, ctx) {
                     Ok(bar) => {
-                        self.native.menu = Some(InstalledMenu { kind, _bar: bar, entries });
+                        self.native.menu = Some(InstalledMenu { kind, _bar: bar, entries, recent: self.home.recent().to_vec() });
                         self.native.changed = false;
                     }
                     Err(error) => self.messages.push(format!("menu bar: {error}")),
