@@ -74,30 +74,32 @@ struct File {
 /// Every file under `dir`, with the contents of zip files listed as if they were folders.
 fn files(dir: &Path) -> Result<Vec<File>, String> {
     fn walk(d: &Path, root: &Path, out: &mut Vec<File>) -> Result<(), String> {
-        let mut entries: Vec<_> = std::fs::read_dir(d).map_err(|e| format!("cannot read {}: {e}", d.display()))?.flatten().map(|e| e.path()).collect();
+        let mut entries: Vec<_> = std::fs::read_dir(d).map_err(|_| "cannot open directory")?
+            .map(|entry| entry.map(|entry| entry.path()).map_err(|_| "cannot read directory entry"))
+            .collect::<Result<_, _>>()?;
         entries.sort();
         for p in entries {
             let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().to_string();
             if p.is_dir() {
                 walk(&p, root, out)?;
             } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
-                let mut z = zip::ZipArchive::new(std::fs::File::open(&p).map_err(|e| e.to_string())?).map_err(|e| format!("a zip file in {} cannot be read: {e}", root.display()))?;
+                let mut z = zip::ZipArchive::new(std::fs::File::open(&p).map_err(|_| "cannot open ZIP archive")?).map_err(|_| "cannot read ZIP archive")?;
                 for i in 0..z.len() {
-                    let mut e = z.by_index(i).map_err(|e| e.to_string())?;
+                    let mut e = z.by_index(i).map_err(|_| "cannot read ZIP entry")?;
                     if e.is_file() {
                         let mut bytes = vec![];
-                        std::io::Read::read_to_end(&mut e, &mut bytes).map_err(|e| e.to_string())?;
+                        std::io::Read::read_to_end(&mut e, &mut bytes).map_err(|_| "cannot read ZIP entry contents")?;
                         out.push(File { rel: format!("{rel}/{}", e.name().unwrap_or_default()), bytes });
                     }
                 }
             } else {
-                out.push(File { rel, bytes: std::fs::read(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))? });
+                out.push(File { rel, bytes: std::fs::read(&p).map_err(|_| "cannot read file")? });
             }
         }
         Ok(())
     }
     if !dir.is_dir() {
-        return Err(format!("{} is not a folder", dir.display()));
+        return Err("not a folder".into());
     }
     let mut out = vec![];
     walk(dir, dir, &mut out)?;
@@ -133,7 +135,8 @@ fn pair<'a>(a: &[&'a File], b: &[&'a File]) -> (Vec<(&'a File, &'a File)>, usize
 /// Compare two folders. Returns an error only when a folder cannot be read; differences are in
 /// the report.
 pub fn compare(ours: &Path, reference: &Path, tol: Tolerance) -> Result<Report, String> {
-    let (a, b) = (files(ours)?, files(reference)?);
+    let a = files(ours).map_err(|error| format!("ours: {error}"))?;
+    let b = files(reference).map_err(|error| format!("reference: {error}"))?;
     Ok(compare_files(&a, &b, tol))
 }
 
@@ -208,7 +211,7 @@ fn pgm(bytes: &[u8]) -> Option<Gray> {
     (pixels.len() == width.checked_mul(height)?).then(|| Gray(width, height, pixels.to_vec()))
 }
 
-fn raster_pages(dir: &Path) -> Result<Vec<Gray>, String> {
+fn raster_pages(dir: &Path, expected_count: usize) -> Result<Vec<Gray>, String> {
     let entries = std::fs::read_dir(dir).map_err(|_| "could not list raster pages")?;
     let mut pages = Vec::new();
     for entry in entries {
@@ -225,14 +228,18 @@ fn raster_pages(dir: &Path) -> Result<Vec<Gray>, String> {
         return Err("PDF produced no raster pages".into());
     }
     pages.sort_unstable_by_key(|(number, _)| *number);
-    pages.into_iter().enumerate().map(|(index, (number, path))| {
+    let images: Vec<Gray> = pages.into_iter().enumerate().map(|(index, (number, path))| {
         let expected = index + 1;
         if number != expected {
             return Err(format!("PDF raster page {expected} is missing or duplicated"));
         }
         let bytes = std::fs::read(path).map_err(|_| format!("could not read PDF raster page {number}"))?;
         pgm(&bytes).ok_or_else(|| format!("malformed PDF raster page {number}"))
-    }).collect()
+    }).collect::<Result<_, _>>()?;
+    if images.len() != expected_count {
+        return Err(format!("PDF raster contains {} pages; expected {expected_count}", images.len()));
+    }
+    Ok(images)
 }
 
 /// Rasterise every page of a PDF with poppler's `pdftoppm`.
@@ -251,6 +258,14 @@ fn rasterise(pdf: &[u8], dpi: u32) -> Result<Vec<Gray>, String> {
     let result = (|| {
         let input = dir.join("in.pdf");
         std::fs::write(&input, pdf).map_err(|_| "could not write the PDF for rasterisation")?;
+        let info = std::process::Command::new("pdfinfo").env("LC_ALL", "C").arg(&input).output()
+            .map_err(|_| "could not run pdfinfo (poppler)")?;
+        if !info.status.success() {
+            return Err("pdfinfo could not read the PDF".into());
+        }
+        let expected = String::from_utf8_lossy(&info.stdout).lines()
+            .find_map(|line| line.strip_prefix("Pages:")?.trim().parse::<usize>().ok())
+            .filter(|&pages| pages > 0).ok_or("PDF page count is missing or zero")?;
         let output = std::process::Command::new("pdftoppm").args(["-r", &dpi.to_string(), "-gray"])
             .arg(input).arg(dir.join("p")).output()
             .map_err(|error| if error.kind() == std::io::ErrorKind::NotFound {
@@ -261,7 +276,7 @@ fn rasterise(pdf: &[u8], dpi: u32) -> Result<Vec<Gray>, String> {
         if !output.status.success() {
             return Err("pdftoppm could not read the PDF".into());
         }
-        raster_pages(&dir)
+        raster_pages(&dir, expected)
     })();
     let _ = std::fs::remove_dir_all(dir);
     result
@@ -471,6 +486,11 @@ fn fabs(rep: &mut Report, a: &[File], b: &[File], tol: Tolerance) {
             continue;
         };
         let (_, tb, y) = left.remove(i);
+        if x.skipped != 0 || y.skipped != 0 {
+            let kind = if x.kind == Kind::Drill { "drill" } else { "gerber" };
+            rep.add(kind, key.clone(), format!("unsupported operations {} / {}", x.skipped, y.skipped), false);
+            continue;
+        }
         if x.kind == Kind::Drill {
             let (ha, hb) = (holes(x), holes(y));
             let d = unmatched(&ha, &hb);
@@ -494,36 +514,63 @@ fn fabs(rep: &mut Report, a: &[File], b: &[File], tol: Tolerance) {
 // ---------------------------------------------------------------------------------------------
 // CSV and netlists
 
-/// Parse CSV with quoted fields.
-pub fn csv_rows(text: &str) -> Vec<Vec<String>> {
-    let (mut rows, mut row, mut cell, mut quoted) = (vec![], vec![], String::new(), false);
+/// Parse CSV with quoted fields, retaining explicitly empty records.
+fn csv_rows(bytes: &[u8]) -> Result<Vec<Vec<String>>, &'static str> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Field { Start, Bare, Quoted, Closed }
+
+    let text = std::str::from_utf8(bytes).map_err(|_| "CSV is not UTF-8")?;
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut cell = String::new();
+    let mut field = Field::Start;
     let mut chars = text.trim_start_matches('\u{feff}').chars().peekable();
-    while let Some(c) = chars.next() {
-        match (c, quoted) {
-            ('"', true) if chars.peek() == Some(&'"') => {
+    while let Some(character) = chars.next() {
+        match (field, character) {
+            (Field::Quoted, '"') if chars.peek() == Some(&'"') => {
                 cell.push('"');
                 chars.next();
             }
-            ('"', _) => quoted = !quoted,
-            (',', false) => row.push(std::mem::take(&mut cell)),
-            ('\r', false) => {}
-            ('\n', false) => {
+            (Field::Quoted, '"') => field = Field::Closed,
+            (Field::Quoted, character) => cell.push(character),
+            (Field::Start, '"') => field = Field::Quoted,
+            (_, ',') => {
                 row.push(std::mem::take(&mut cell));
-                rows.push(std::mem::take(&mut row));
+                field = Field::Start;
             }
-            _ => cell.push(c),
+            (_, '\r' | '\n') => {
+                if character == '\r' && chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                if field != Field::Start || !row.is_empty() {
+                    row.push(std::mem::take(&mut cell));
+                    rows.push(std::mem::take(&mut row));
+                }
+                field = Field::Start;
+            }
+            (Field::Closed, _) | (Field::Bare, '"') => return Err("malformed CSV quoted field"),
+            (_, character) => {
+                cell.push(character);
+                field = Field::Bare;
+            }
         }
     }
-    if !cell.is_empty() || !row.is_empty() {
+    if field == Field::Quoted {
+        return Err("unterminated CSV quoted field");
+    }
+    if field != Field::Start || !row.is_empty() {
         row.push(cell);
         rows.push(row);
     }
-    rows.retain(|r| !(r.len() == 1 && r[0].is_empty()));
-    rows
+    Ok(rows)
 }
 
 fn csv(rep: &mut Report, item: &str, ours: &[u8], reference: &[u8]) {
-    let (a, b) = (csv_rows(&String::from_utf8_lossy(ours)), csv_rows(&String::from_utf8_lossy(reference)));
+    let (a, b) = match (csv_rows(ours), csv_rows(reference)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(error), _) => return rep.add("csv", item, format!("ours: {error}"), false),
+        (_, Err(error)) => return rep.add("csv", item, format!("reference: {error}"), false),
+    };
     let a_cols = a.iter().map(Vec::len).max().unwrap_or(0);
     let b_cols = b.iter().map(Vec::len).max().unwrap_or(0);
     let cols = a_cols.max(b_cols);
@@ -670,17 +717,29 @@ mod tests {
     }
 
     #[test]
+    fn csv_preserves_explicitly_empty_and_rejects_incomplete_quoted_records() {
+        let mut report = Report::default();
+        csv(&mut report, "csv 1", b"A\n\"\"\n", b"A\n");
+        assert!(!report.passed());
+        let mut report = Report::default();
+        csv(&mut report, "csv 1", b"A\n\"unterminated", b"A\nunterminated");
+        assert!(!report.passed());
+        assert!(report.checks[0].detail.contains("unterminated"));
+    }
+
+    #[test]
     fn raster_page_reader_rejects_empty_malformed_and_missing_pages() {
         let dir = std::env::temp_dir().join(format!("coppercraft-raster-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(raster_pages(&dir).err().unwrap().contains("no raster pages"));
+        assert!(raster_pages(&dir, 2).err().unwrap().contains("no raster pages"));
         std::fs::write(dir.join("p-1.pgm"), b"P5\n# comment\n1 1\n255\n\x20").unwrap();
         std::fs::write(dir.join("p-2.pgm"), b"P5\n1 1\n255\n").unwrap();
-        assert!(raster_pages(&dir).err().unwrap().contains("malformed PDF raster page 2"));
+        assert!(raster_pages(&dir, 2).err().unwrap().contains("malformed PDF raster page 2"));
         std::fs::rename(dir.join("p-2.pgm"), dir.join("p-3.pgm")).unwrap();
-        assert!(raster_pages(&dir).err().unwrap().contains("page 2 is missing"));
+        assert!(raster_pages(&dir, 2).err().unwrap().contains("page 2 is missing"));
         std::fs::remove_file(dir.join("p-3.pgm")).unwrap();
-        let pages = raster_pages(&dir).unwrap();
+        assert!(raster_pages(&dir, 2).err().unwrap().contains("expected 2"));
+        let pages = raster_pages(&dir, 1).unwrap();
         assert_eq!(pages[0].2, [0x20]);
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(pgm(b"P5\n999999999999999999 999999999999999999\n255\n").is_none());
