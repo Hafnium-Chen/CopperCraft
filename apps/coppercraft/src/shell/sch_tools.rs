@@ -161,6 +161,11 @@ impl Shell {
 
     /// Menu and Active Bar commands for these tools. Esc and other tools end them.
     pub(super) fn sch_tool_command(&mut self, command: &str) -> bool {
+        let command = match command {
+            "sch.place.text_frame" => "sch.place.drawing_tools.text_frame",
+            "sch.place.note" => "sch.place.drawing_tools.note",
+            other => other,
+        };
         if self.sch_nav_command(command) {
             return true;
         }
@@ -916,6 +921,17 @@ fn draw_params(kind: usize, pts: &[Point], st: &State) -> Option<serde_json::Val
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn active_bar_text_frame_and_note_start_their_drawing_tools() {
+        use super::*;
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        for (command, name) in [("sch.place.text_frame", "Text Frame"), ("sch.place.note", "Note")] {
+            shell.dispatch(command);
+            assert_eq!(shell.sch_tool_name(), Some(name));
+        }
+    }
+
     #[test]
     fn ports_fit_their_names() {
         use super::{MIL, port_width};
