@@ -129,7 +129,18 @@ impl Wizard {
             Value::String(s) => s.clone(),
             v => v.to_string(),
         };
-        Wizard { kind: kind.into(), cells: coppercraft_parts::ipc::fields(kind).iter().map(|f| (*f, ex.get(*f).map(text).unwrap_or_default())).collect(), density: Default::default() }
+        use crate::shell::part_wizard::{EP_FIELDS, ep_axis_text};
+        let mut cells = Vec::new();
+        for &key in coppercraft_parts::ipc::fields(kind) {
+            if key == "ep" {
+                cells.extend(EP_FIELDS.iter().enumerate().map(|(axis, &(key, _))| {
+                    (key, ep_axis_text(ex.get("ep"), axis))
+                }));
+            } else {
+                cells.push((key, ex.get(key).map(text).unwrap_or_default()));
+            }
+        }
+        Wizard { kind: kind.into(), cells, density: Default::default() }
     }
 
     /// The typed numbers as `dims`: "0.4, 1.27" is a range, one number a basic size, blank left out.
@@ -137,7 +148,7 @@ impl Wizard {
         let mut m = serde_json::Map::new();
         for (k, t) in &self.cells {
             let t = t.trim();
-            if t.is_empty() {
+            if t.is_empty() || matches!(*k, "ep_w" | "ep_h") {
                 continue;
             }
             let num = |x: f64| if x.fract() == 0.0 && x.abs() < 1e9 { json!(x as i64) } else { json!(x) };
@@ -148,6 +159,10 @@ impl Wizard {
                 Some(v @ [_, ..]) => json!(v.iter().map(|x| num(*x)).collect::<Vec<_>>()),
                 _ => json!(t),
             });
+        }
+        let text = |key| self.cells.iter().find(|(k, _)| *k == key).map(|(_, t)| t.as_str()).unwrap_or_default();
+        if let Some(ep) = crate::shell::part_wizard::exposed_pad(text("ep_w"), text("ep_h")) {
+            m.insert("ep".into(), ep);
         }
         Value::Object(m)
     }
@@ -919,7 +934,11 @@ impl Shell {
             });
             egui::Grid::new("wizard_dims").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
                 for (k, t) in &mut w.cells {
-                    ui.label(*k).on_hover_text(coppercraft_parts::ipc::describe(k));
+                    if let Some((_, label)) = crate::shell::part_wizard::EP_FIELDS.iter().find(|(key, _)| key == k) {
+                        ui.label(*label);
+                    } else {
+                        ui.label(*k).on_hover_text(coppercraft_parts::ipc::describe(k));
+                    }
                     ui.add(egui::TextEdit::singleline(t).desired_width(140.0).hint_text("default"));
                     ui.end_row();
                 }
@@ -1424,6 +1443,20 @@ fn pad<'a>(part: &'a coppercraft_parts::Part, name: &str) -> Option<&'a pcb::Pad
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exposed_pad_axes_accept_independent_ranges() {
+        let mut wizard = Wizard::new("dfn");
+        assert_eq!(wizard.dims()["ep"], json!([0.9, 1.6]));
+        for (key, text) in &mut wizard.cells {
+            match *key {
+                "ep_w" => *text = "0.8, 1.0".into(),
+                "ep_h" => *text = "1.4, 1.6".into(),
+                _ => {}
+            }
+        }
+        assert_eq!(wizard.dims()["ep"], json!([0.9, 1.5]));
+    }
 
     #[test]
     fn picking_finds_pins_shapes_and_pads() {

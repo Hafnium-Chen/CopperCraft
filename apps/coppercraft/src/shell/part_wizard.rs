@@ -26,8 +26,7 @@ fn ipc_choice(kind: &str) -> Option<usize> {
     coppercraft_parts::ipc::KINDS.iter().position(|k| k.0 == kind)
 }
 
-/// A form value as the generators read it: "0.3, 0.5" is [min, max] (or an exposed pad's
-/// [w, h]), a chip size code (0603) text, a whole number an integer, any other number a float, anything else text.
+/// A form value as the generators read it: a range, a number, or text such as a chip size code.
 fn dim_value(t: &str) -> Value {
     if t.contains(',') {
         let nums: Vec<f64> = t.split(',').filter_map(|x| x.trim().parse().ok()).collect();
@@ -55,6 +54,33 @@ fn dim_text(v: &Value) -> String {
     }
 }
 
+pub(super) const EP_FIELDS: [(&str, &str); 2] = [
+    ("ep_w", "Exposed pad W (D2)"),
+    ("ep_h", "Exposed pad H (E2)"),
+];
+
+pub(super) fn ep_axis_text(ep: Option<&Value>, axis: usize) -> String {
+    ep.and_then(|v| v.get(axis)).map(dim_text).unwrap_or_default()
+}
+
+/// The generators take nominal [width, height] in mm. Each form field accepts one
+/// dimension or its tolerance range. Invalid or incomplete input reaches generator validation.
+pub(super) fn exposed_pad(width: &str, height: &str) -> Option<Value> {
+    if width.trim().is_empty() && height.trim().is_empty() {
+        return None;
+    }
+    let nominal = |text: &str| -> Value {
+        let numbers = text.split(',').map(|s| s.trim().parse::<f64>().ok()).collect::<Vec<_>>();
+        let valid = |v: f64| v.is_finite() && v > 0.0;
+        match numbers.as_slice() {
+            [Some(v)] if valid(*v) => json!(v),
+            [Some(lo), Some(hi)] if valid(*lo) && valid(*hi) && lo <= hi => json!(lo.midpoint(*hi)),
+            _ => Value::Null,
+        }
+    };
+    Some(Value::Array(vec![nominal(width), nominal(height)]))
+}
+
 /// The fields a choice shows: key, label, default. IPC kinds show their dims and a density level.
 fn fields_of(i: usize) -> Vec<(&'static str, String, String)> {
     let (name, _, ipc) = choice(i);
@@ -62,7 +88,16 @@ fn fields_of(i: usize) -> Vec<(&'static str, String, String)> {
         return gen_fields(name).iter().map(|(k, l, d)| (*k, (*l).to_string(), (*d).to_string())).collect();
     }
     let ex: Value = coppercraft_parts::ipc::KINDS.iter().find(|k| k.0 == name).and_then(|k| serde_json::from_str(k.2).ok()).unwrap_or_default();
-    let mut v: Vec<_> = coppercraft_parts::ipc::fields(name).iter().map(|k| (*k, k.replace('_', " "), ex.get(*k).map(dim_text).unwrap_or_default())).collect();
+    let mut v = Vec::new();
+    for &key in coppercraft_parts::ipc::fields(name) {
+        if key == "ep" {
+            v.extend(EP_FIELDS.iter().enumerate().map(|(axis, &(key, label))| {
+                (key, label.into(), ep_axis_text(ex.get("ep"), axis))
+            }));
+        } else {
+            v.push((key, key.replace('_', " "), ex.get(key).map(dim_text).unwrap_or_default()));
+        }
+    }
     v.push(("density", "density".into(), "B".into()));
     v
 }
@@ -74,8 +109,8 @@ fn gen_fields(g: &str) -> &'static [(&'static str, &'static str, &'static str)] 
         "jst_ph" => &[("pins", "Pins", "2")],
         "chip" => &[("size", "Size", "0603")],
         "pin_header" => &[("rows", "Rows", "1"), ("cols", "Pins per row", "4")],
-        "qfn" => &[("pins", "Pins", "16"), ("pitch", "Pitch mm", "0.5"), ("body", "Body mm", "3"), ("ep_w", "Exposed pad W", ""), ("ep_h", "Exposed pad H", "")],
-        "dfn" => &[("pins", "Pins", "8"), ("pitch", "Pitch mm", "0.5"), ("body_w", "Body W mm", "3"), ("body_h", "Body H mm", "3"), ("ep_w", "Exposed pad W", ""), ("ep_h", "Exposed pad H", "")],
+        "qfn" => &[("pins", "Pins", "16"), ("pitch", "Pitch mm", "0.5"), ("body", "Body mm", "3"), ("ep_w", "Exposed pad W (D2)", ""), ("ep_h", "Exposed pad H (E2)", "")],
+        "dfn" => &[("pins", "Pins", "8"), ("pitch", "Pitch mm", "0.5"), ("body_w", "Body W mm", "3"), ("body_h", "Body H mm", "3"), ("ep_w", "Exposed pad W (D2)", ""), ("ep_h", "Exposed pad H (E2)", "")],
         "qfp" => &[("pins", "Pins", "44"), ("pitch", "Pitch mm", "0.8"), ("body", "Body mm", "10"), ("lead_span", "Lead span mm", "")],
         _ => &[],
     }
@@ -222,7 +257,13 @@ impl Wizard {
                 w.generator = i;
                 w.reset_vals();
                 for (k, val) in fp.get("dims").and_then(Value::as_object).into_iter().flatten() {
-                    w.vals.insert(k.clone(), dim_text(val));
+                    if k == "ep" {
+                        for (axis, &(key, _)) in EP_FIELDS.iter().enumerate() {
+                            w.vals.insert(key.into(), ep_axis_text(Some(val), axis));
+                        }
+                    } else {
+                        w.vals.insert(k.clone(), dim_text(val));
+                    }
                 }
                 if let Some(d) = fp.get("density").and_then(Value::as_str) {
                     w.vals.insert("density".into(), d.into());
@@ -263,9 +304,12 @@ impl Wizard {
             let mut dims = serde_json::Map::new();
             for (k, _, _) in fields_of(self.generator) {
                 let t = self.vals.get(k).map(|s| s.trim()).unwrap_or("");
-                if !t.is_empty() && k != "density" {
+                if !t.is_empty() && !matches!(k, "density" | "ep_w" | "ep_h") {
                     dims.insert(k.into(), dim_value(t));
                 }
+            }
+            if let Some(ep) = self.ep() {
+                dims.insert("ep".into(), ep);
             }
             fp.insert("ipc".into(), json!(self.generator_name()));
             fp.insert("dims".into(), Value::Object(dims));
@@ -287,10 +331,14 @@ impl Wizard {
             }
             fp.insert((*k).into(), t.parse::<f64>().map(|n| json!(n)).unwrap_or_else(|_| json!(t)));
         }
-        let num = |k: &str| self.vals.get(k).and_then(|s| s.trim().parse::<f64>().ok());
-        if let (Some(w), Some(h)) = (num("ep_w"), num("ep_h")) {
-            fp.insert("ep".into(), json!([w, h]));
+        if let Some(ep) = self.ep() {
+            fp.insert("ep".into(), ep);
         }
+    }
+
+    fn ep(&self) -> Option<Value> {
+        let text = |k| self.vals.get(k).map(String::as_str).unwrap_or_default();
+        exposed_pad(text("ep_w"), text("ep_h"))
     }
 }
 
@@ -522,7 +570,7 @@ impl Shell {
                     let ipc = w.is_ipc();
                     for (k, label, _) in fields_of(w.generator) {
                         let l = ui.label(label);
-                        if ipc {
+                        if ipc && !matches!(k, "ep_w" | "ep_h") {
                             l.on_hover_text(coppercraft_parts::ipc::describe(k));
                         }
                         let t = w.vals.entry(k.into()).or_default();
@@ -533,6 +581,9 @@ impl Shell {
                     }
                 });
                 ui.weak(if w.is_ipc() { "From the datasheet's package drawing, in mm. Ranges as min, max (0.3, 0.5). IPC-7351B, density A most, B nominal, C least." } else { choice(w.generator).1 });
+                if !w.is_ipc() && matches!(w.generator_name(), "qfn" | "dfn") {
+                    ui.weak("Exposed pad dimensions in mm. Enter a nominal size or a min, max range.");
+                }
 
                 let ui = &mut cols[1];
                 ui.strong("Pins");
@@ -618,6 +669,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use coppercraft_model::geom::{mm, pt};
 
     #[test]
     fn form_values_read_as_datasheet_numbers() {
@@ -637,7 +689,7 @@ mod tests {
         assert_eq!((w.mpn.as_str(), w.manufacturer.as_str(), w.generator_name()), ("USB2514B-I/M2", "Microchip Tech", "qfn"));
         assert_eq!((w.vals["pins"].as_str(), w.vals["body"].as_str()), ("36", "6"));
         assert!(w.params.contains("LCSC = C220679"));
-        for (k, v) in [("pitch", "0.5"), ("body", "5.9, 6.1"), ("lead_len", "0.3, 0.5"), ("lead_w", "0.18, 0.3"), ("ep", "3.7, 3.7")] {
+        for (k, v) in [("pitch", "0.5"), ("body", "5.9, 6.1"), ("lead_len", "0.3, 0.5"), ("lead_w", "0.18, 0.3"), ("ep_w", "3.6, 3.8"), ("ep_h", "3.6, 3.8")] {
             w.vals.insert(k.into(), v.into());
         }
         w.pins = PIN_HEADER.to_string() + &(1..=36).map(|n| format!("{n}, P{n}, bidir\n")).collect::<String>();
@@ -649,11 +701,21 @@ mod tests {
         assert_eq!(part.param("LCSC"), Some("C220679"));
         // The form reads its own params back.
         let back = Wizard::from_params(&p);
-        assert_eq!((back.generator_name(), back.vals["ep"].as_str()), ("qfn", "3.7, 3.7"));
+        assert_eq!(back.generator_name(), "qfn");
+        assert_eq!(back.vals["ep_w"], "3.7");
+        assert_eq!(back.vals["ep_h"], "3.7");
+        assert_eq!(p["footprint"]["dims"]["ep"], json!([3.7, 3.7]));
+        assert!(part.footprint.items.iter().any(|item| matches!(&item.kind,
+            pcb::Kind::Pad(p) if p.name == "37" && p.size == pt(mm(3.7), mm(3.7)))));
         // A quick generator still works.
         let mut q = Wizard::default();
         q.generator = coppercraft_parts::ipc::KINDS.len();
         q.reset_vals();
         assert_eq!(q.params()["footprint"]["generator"], "soic");
+        q.generator = coppercraft_parts::ipc::KINDS.len() + GENERATORS.iter().position(|g| g.0 == "qfn").unwrap();
+        q.reset_vals();
+        q.vals.insert("ep_w".into(), "1.4, 1.6".into());
+        q.vals.insert("ep_h".into(), "1.3".into());
+        assert_eq!(q.params()["footprint"]["ep"], json!([1.5, 1.3]));
     }
 }
