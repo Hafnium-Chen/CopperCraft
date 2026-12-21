@@ -379,11 +379,12 @@ cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's sym
         let at = Point::polar(hot, length, angle + 180.0);
         let name = if a.name.is_empty() { number.clone() } else { a.name };
         let pin = sch::Pin { number: number.clone(), name, at, length, angle: angle.rem_euclid(360.0), electrical, hidden: a.hidden, part: 0 };
-        on_unit(p, a.unit, |u| {
+        let index = on_unit(p, a.unit, |u| {
+            let index = u.pins.len();
             u.pins.push(pin);
-            Ok(())
+            Ok(index)
         })?;
-        Ok(json!({"pin": number, "pins": p.pins().count(), "unit": a.unit.unwrap_or(1)}))
+        Ok(json!({"pin": number, "pins": p.pins().count(), "unit": a.unit.unwrap_or(1), "index": index}))
     });
 
 /// The index of a pin in one unit. A table row supplies both its index and expected number.
