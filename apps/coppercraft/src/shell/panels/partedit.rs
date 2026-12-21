@@ -725,7 +725,7 @@ impl Shell {
                     for (u, pin) in &pins {
                         let n = &pin.number;
                         for (key, now, w) in [("number", n.clone(), 60.0), ("name", pin.name.clone(), 110.0)] {
-                            if let Some(v) = self.pe_cell(ui, &format!("pins.{n}.{key}"), &now, w) {
+                            if let Some(v) = super::cell(ui, &mut self.pn.pe.cells, format!("pins.{n}.{key}"), &now, w) {
                                 set = Some((n.clone(), json!({key: v})));
                             }
                         }
@@ -742,7 +742,7 @@ impl Shell {
                         if ui.checkbox(&mut show, "").changed() {
                             set = Some((n.clone(), json!({"hidden": !show})));
                         }
-                        if let Some(v) = self.pe_cell(ui, &format!("pins.{n}.length"), &mil_num(pin.length), 50.0) {
+                        if let Some(v) = super::cell(ui, &mut self.pn.pe.cells, format!("pins.{n}.length"), &mil_num(pin.length), 50.0) {
                             set = Some((n.clone(), json!({"length": format!("{v}mil")})));
                         }
                         egui::ComboBox::from_id_salt(("pe_pins_side", n)).width(60.0).selected_text(side(pin.angle)).show_ui(ui, |ui| {
@@ -1071,23 +1071,9 @@ impl Shell {
         }
     }
 
-    /// A text field that runs `apply` with the new text on Enter or when it loses focus.
+    /// A text field that gives the new text on Enter or when it loses focus (panels::cell).
     fn pe_field(&mut self, ui: &mut Ui, key: &str, now: &str) -> Option<String> {
-        self.pe_cell(ui, key, now, 110.0)
-    }
-
-    /// pe_field at a given width, for the cells of a table.
-    fn pe_cell(&mut self, ui: &mut Ui, key: &str, now: &str, width: f32) -> Option<String> {
-        let buf = self.pn.pe.cells.entry(key.to_string()).or_insert_with(|| now.to_string());
-        let r = ui.add(egui::TextEdit::singleline(buf).desired_width(width));
-        if r.lost_focus() {
-            let v = self.pn.pe.cells.remove(key).unwrap_or_default();
-            return (v != now).then_some(v);
-        }
-        if !r.has_focus() {
-            *self.pn.pe.cells.get_mut(key).expect("just added") = now.to_string();
-        }
-        None
+        super::cell(ui, &mut self.pn.pe.cells, key.to_string(), now, 110.0)
     }
 
     /// Properties for the part editor: the selected pin, shape or pad, else the part and the tool.
