@@ -25,8 +25,6 @@ const SHORTCUTS: [(&[&str], &str); 5] = [
 ];
 
 pub struct State {
-    /// The Home tab is in the tab bar.
-    pub tab: bool,
     /// The Home tab is the one shown.
     pub active: bool,
     recent: Vec<PathBuf>,
@@ -36,7 +34,7 @@ pub struct State {
 
 impl State {
     pub fn new(show: bool) -> Self {
-        Self { tab: show, active: show, recent: load_recent(), logo: None, error: None }
+        Self { active: show, recent: load_recent(), logo: None, error: None }
     }
 
     /// Recent projects, newest first.
@@ -109,23 +107,15 @@ impl Shell {
 
     /// The Home tab at the start of the document tabs.
     pub(super) fn home_tab(&mut self, ui: &mut egui::Ui) {
-        if !self.home.tab {
-            return;
-        }
         let r = ui.selectable_label(self.home.active, "Home");
         if r.clicked() {
             self.home.active = true;
-        }
-        if ui.small_button("x").on_hover_text("Close Home (File > Home opens it again)").clicked() {
-            self.home.tab = false;
-            self.home.active = false;
         }
         ui.separator();
     }
 
     /// File > Home.
     pub(super) fn home_show(&mut self) {
-        self.home.tab = true;
         self.home.active = true;
     }
 

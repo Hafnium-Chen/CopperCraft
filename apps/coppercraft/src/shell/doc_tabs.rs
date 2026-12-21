@@ -203,6 +203,9 @@ impl Shell {
         } else {
             self.pn_close_doc(kind, index);
         }
+        if self.pn_none_open() {
+            self.home_show();
+        }
     }
 
     /// Window menu and close shortcuts: close the active document, or all of them.
@@ -218,6 +221,7 @@ impl Shell {
                 super::gerber_doc::close_all();
                 self.check_reports.clear();
                 self.pn_close_all();
+                self.home_show();
             }
             _ => return false,
         }
@@ -230,5 +234,31 @@ impl Shell {
         let r = ui.available_rect_before_wrap();
         ui.painter().rect_filled(r, 0.0, t.file_background);
         ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "Open a document from the Projects panel", egui::FontId::proportional(14.0), ui.visuals().weak_text_color());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn home_survives_closing_documents() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.home_show();
+        let open = shell.docs.len();
+        assert!(!shell.pn_none_open());
+        assert!(shell.dt_command("window.close_document"));
+        assert!(shell.home.active);
+        assert_eq!(shell.docs.len(), open);
+
+        shell.home.active = false;
+        for _ in 0..open {
+            assert!(shell.dt_command("window.close_document"));
+            if shell.home.active {
+                break;
+            }
+        }
+        assert!(shell.home.active);
+        assert!(shell.pn_none_open());
     }
 }

@@ -118,7 +118,7 @@ pub fn stroke_of(key: egui::Key, modifiers: &egui::Modifiers) -> Stroke {
     let mut s = Stroke::new(key_name(key));
     // Cmd+Tab belongs to the OS on macOS, so Tab chords use the physical Ctrl key.
     // Elsewhere the physical Ctrl key and Cmd both count as Ctrl, so Ctrl+S works on a Mac.
-    s.ctrl = if key == egui::Key::Tab { modifiers.ctrl } else { modifiers.command || modifiers.ctrl };
+    s.ctrl = if key == egui::Key::Tab { modifiers.ctrl } else { modifiers.command || modifiers.ctrl || modifiers.mac_cmd };
     s.shift = modifiers.shift;
     s.alt = modifiers.alt;
     s
@@ -234,7 +234,25 @@ impl Shell {
             self.tab_pause();
             return;
         }
-        if ctx.egui_wants_keyboard_input() || self.prefs_capturing() {
+        if self.prefs_capturing() {
+            return;
+        }
+        if ctx.egui_wants_keyboard_input() {
+            // A project can still be saved while the keyboard is in an editor field.
+            let context = self.context();
+            let active = self.tool_active();
+            let map = if self.pe_symbol_active() { &self.keys.symbol } else { &self.keys.map };
+            let save = ctx.input(|input| {
+                strokes_in(&input.events).into_iter().filter(|stroke| stroke.ctrl).find_map(|stroke| {
+                    match ChordState::default().press_in(map, stroke, context, active) {
+                        Outcome::Command(command) if matches!(command.as_str(), "app.save" | "app.save_all" | "app.save_project") => Some(command),
+                        _ => None,
+                    }
+                })
+            });
+            if let Some(command) = save {
+                self.key_command(&command);
+            }
             return;
         }
         let mut strokes = Vec::new();
@@ -599,6 +617,19 @@ mod tests {
         }
         let mut k = Keys::altium();
         assert_eq!(resolves(&mut k, "Ctrl+Shift+L", Context::Pcb).as_deref(), Some("edit.align.align_left"));
+    }
+
+    #[test]
+    fn macos_command_s_resolves_to_save_for_both_editors() {
+        use super::super::presets::{Preset, builtin};
+        let modifiers = egui::Modifiers { mac_cmd: true, ..Default::default() };
+        let stroke = stroke_of(egui::Key::S, &modifiers).to_string();
+        for preset in [Preset::Altium, Preset::KiCad] {
+            let mut keys = Keys::new(builtin(preset));
+            for context in [Context::Schematic, Context::Pcb] {
+                assert_eq!(resolves(&mut keys, &stroke, context).as_deref(), Some("app.save"));
+            }
+        }
     }
 
     #[test]

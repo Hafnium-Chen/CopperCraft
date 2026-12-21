@@ -455,52 +455,60 @@ impl Shell {
         let Some(mut p) = self.prefs_ui.draft.take() else { return };
         let t = solidcraft_theme::Tokens::get();
         let (mut ok, mut cancel, mut apply, mut open) = (false, false, false, true);
-        let size = super::dialog::Size::Large.of(ctx) - egui::vec2(24.0, 24.0);
-        super::dialog::window(ctx, "Preferences", super::dialog::Size::Large).open(&mut open).show(ctx, |ui| {
-            ui.horizontal_top(|ui| {
-                // The category tree.
-                ui.allocate_ui_with_layout(egui::vec2(200.0, size.y - 50.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.set_width(200.0);
+        let bounds = ctx.content_rect();
+        let size = super::dialog::Size::Large;
+        let max_height = (bounds.height() - 48.0).max(1.0);
+        super::dialog::window(ctx, "Preferences", size)
+            .constrain_to(bounds)
+            .min_height((size.of(ctx).y * 0.5).min(max_height))
+            .max_height(max_height)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                let body_height = (ui.available_height() - 42.0).max(1.0);
+                let category_width = 200.0_f32.min(ui.available_width() * 0.32);
+                ui.horizontal_top(|ui| {
                     egui::Frame::NONE.fill(t.file_surface).corner_radius(4.0).inner_margin(8.0).show(ui, |ui| {
-                        ui.set_min_size(egui::vec2(184.0, size.y - 66.0));
-                        for (group, pages) in TREE {
-                            egui::CollapsingHeader::new(RichText::new(group).strong()).default_open(true).show(ui, |ui| {
-                                for (page, label) in pages {
-                                    if ui.selectable_label(self.prefs_ui.page == *page, *label).clicked() {
-                                        self.prefs_ui.page = *page;
-                                    }
+                        ui.set_width((category_width - 16.0).max(1.0));
+                        egui::ScrollArea::vertical()
+                            .id_salt("prefs_categories")
+                            .max_height((body_height - 16.0).max(1.0))
+                            .min_scrolled_height(0.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for (group, pages) in TREE {
+                                    egui::CollapsingHeader::new(RichText::new(group).strong()).default_open(true).show(ui, |ui| {
+                                        for (page, label) in pages {
+                                            if ui.selectable_label(self.prefs_ui.page == *page, *label).clicked() {
+                                                self.prefs_ui.page = *page;
+                                            }
+                                        }
+                                    });
                                 }
                             });
-                        }
                     });
+                    ui.separator();
+                    egui::ScrollArea::both()
+                        .id_salt("prefs_page")
+                        .max_height(body_height)
+                        .min_scrolled_height(0.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| self.prefs_page(ui, &mut p));
                 });
                 ui.separator();
-                ui.vertical(|ui| {
-                    ui.set_width(size.x - 230.0);
-                    ui.set_min_height(size.y - 50.0);
-                    if matches!(self.prefs_ui.page, Page::Sch(_)) {
-                        // Altium's schematic pages are long; they scroll inside the dialog.
-                        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.prefs_page(ui, &mut p));
-                    } else {
-                        self.prefs_page(ui, &mut p);
+                ui.horizontal(|ui| {
+                    if ui.button("Set To Defaults").on_hover_text("Defaults for this dialog; nothing is used until OK or Apply").clicked() {
+                        p = Prefs::default();
                     }
+                    if let Some(e) = &self.prefs_ui.error {
+                        ui.label(RichText::new(e).color(solidcraft_theme::Tokens::get().error));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        apply |= ui.add_enabled(p != get() || self.prefs_ui.map_dirty, egui::Button::new("Apply")).clicked();
+                        cancel |= ui.button("Cancel").clicked();
+                        ok |= ui.add(egui::Button::new(RichText::new("OK").strong()).fill(t.accent)).clicked();
+                    });
                 });
             });
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("Set To Defaults").on_hover_text("Defaults for this dialog; nothing is used until OK or Apply").clicked() {
-                    p = Prefs::default();
-                }
-                if let Some(e) = &self.prefs_ui.error {
-                    ui.label(RichText::new(e).color(solidcraft_theme::Tokens::get().error));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    apply |= ui.add_enabled(p != get() || self.prefs_ui.map_dirty, egui::Button::new("Apply")).clicked();
-                    cancel |= ui.button("Cancel").clicked();
-                    ok |= ui.add(egui::Button::new(RichText::new("OK").strong()).fill(t.accent)).clicked();
-                });
-            });
-        });
         if ok || apply {
             self.prefs_apply(p.clone());
             solidcraft_theme::apply(ctx);
@@ -915,6 +923,24 @@ mod tests {
         let d = Prefs::default();
         assert_eq!((grid_label(d.sheet_grid), grid_label(d.board_grid)), ("100mil".to_string(), "0.25mm".to_string()));
         assert!(SHEET_GRIDS.iter().any(|g| g.0 == d.sheet_grid) && BOARD_GRIDS.iter().any(|g| g.0 == d.board_grid) && AUTOSAVE.iter().any(|a| a.0 == d.autosave_secs));
+    }
+
+    #[test]
+    fn long_preferences_pages_fit_after_the_viewport_shrinks() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        for height in [760.0, 340.0] {
+            let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, height));
+            for page in ["keys", "schematic.graphical_editing", "colors"] {
+                shell.prefs_show_page(page);
+                for _ in 0..2 {
+                    let input = egui::RawInput { screen_rect: Some(bounds), ..Default::default() };
+                    let _ = ctx.run_ui(input, |ui| shell.prefs_dialog(ui.ctx()));
+                }
+                let rect = ctx.memory(|memory| memory.area_rect(egui::Id::new("Preferences"))).unwrap();
+                assert!(bounds.expand(1.0).contains_rect(rect), "{page}: {rect:?} outside {bounds:?}");
+            }
+        }
     }
 
     #[test]

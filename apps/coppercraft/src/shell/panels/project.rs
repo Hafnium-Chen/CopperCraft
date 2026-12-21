@@ -281,7 +281,12 @@ impl Shell {
             Some(Do::Rename(DocKind::Pcb, i, name)) => {
                 self.engine("pcb.board.set", json!({"board": i, "name": name}));
             }
-            Some(Do::Close(kind, i)) => self.pn_close_doc(kind, i),
+            Some(Do::Close(kind, i)) => {
+                self.pn_close_doc(kind, i);
+                if self.pn_none_open() {
+                    self.home_show();
+                }
+            }
             Some(Do::Remove(DocKind::Schematic, i)) => {
                 self.engine("sch.sheet.remove", json!({"sheet": i}));
             }
