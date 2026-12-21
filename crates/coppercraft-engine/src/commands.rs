@@ -611,7 +611,7 @@ cmd!(SCH_POWER, "sch.place.power_port", "Power Port", "Place a power port on net
         #[derive(Deserialize)]
         struct A { sheet: usize, at: P, net: String, #[serde(default)] style: sch::PowerStyle, #[serde(default)] angle: f64 }
         let a: A = params("sch.place.power_port", v)?;
-        push_sch(s, a.sheet, sch::Kind::PowerPort(sch::PowerPort { at: a.at.pt(), net: a.net, style: a.style, angle: a.angle, show_net: true, label: Point::ZERO }))
+        push_sch(s, a.sheet, sch::Kind::PowerPort(sch::PowerPort { at: a.at.pt(), net: a.net, style: a.style, angle: a.angle, show_net: true, label: Point::ZERO, ..Default::default() }))
     });
 
 cmd!(SCH_JUNCTION, "sch.place.manual_junction", "Manual Junction", "Place a junction dot.", edits: true,

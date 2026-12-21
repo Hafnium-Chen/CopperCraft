@@ -743,7 +743,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
     let room = sch::LabelRoom::new(sheet);
     for item in &sheet.items {
         match &item.kind {
-            sch::Kind::Component(c) => component(v, c, room.labels(c)),
+            sch::Kind::Component(c) => component(v, c, room.labels(c), &sheet.system_font),
             sch::Kind::Shape(s) => sheet_shape(v, s),
             sch::Kind::TextFrame(f) => text_frame(v, f),
             sch::Kind::Blanket(bl) => {
@@ -814,19 +814,20 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                 v.fill(&[&r], PORT_FILL, 255);
                 v.polyline(&r, thin, PORT_LINE, 255, true);
                 let (offset, angle) = if p.vertical { (pt(0, look::TEXT_GAP), 90.0) } else { (pt(look::TEXT_GAP, 0), 0.0) };
-                v.text(&p.name, p.at + offset, look::PORT_TEXT_H, angle, false, (0.0, 0.5), thin, PORT_TEXT);
+                v.text_in(&p.font.face, &p.name, p.at + offset, p.font.height(look::PORT_TEXT_H), angle, (0.0, 0.5), thin, PORT_TEXT);
             }
             sch::Kind::SheetSymbol(s) => {
                 let r = [s.at, s.at + pt(s.size.x, 0), s.at + pt(s.size.x, -s.size.y), s.at - pt(0, s.size.y)];
                 v.fill(&[&r], SHEET_FILL, 255);
                 v.polyline(&r, thin, SHEET_LINE, 255, true);
-                v.text(&s.name, s.at + pt(0, look::TEXT_GAP), look::SHEET_NAME_H, 0.0, false, (0.0, 0.0), thin, SHEET_TEXT);
-                v.text(&s.file, s.at - pt(0, s.size.y + look::TEXT_GAP), look::SHEET_FILE_H, 0.0, false, (0.0, 1.0), thin, SHEET_TEXT);
+                v.text_in(&s.name_font.face, &s.name, s.at + pt(0, look::TEXT_GAP), s.name_font.height(look::SHEET_NAME_H), 0.0, (0.0, 0.0), thin, SHEET_TEXT);
+                v.text_in(&s.file_font.face, &s.file, s.at - pt(0, s.size.y + look::TEXT_GAP), s.file_font.height(look::SHEET_FILE_H), 0.0, (0.0, 1.0), thin, SHEET_TEXT);
                 for e in &s.entries {
-                    let el = sch::entry_look(s, e, look::ENTRY_TEXT_H);
+                    let h = e.font.height(look::ENTRY_TEXT_H);
+                    let el = sch::entry_look(s, e, h);
                     v.fill(&[&el.outline], ENTRY_FILL, 255);
                     v.polyline(&el.outline, thin, ENTRY_LINE, 255, true);
-                    v.text(&e.name, el.text_at, look::ENTRY_TEXT_H, el.angle, false, el.anchor, thin, ENTRY_LINE);
+                    v.text_in(&e.font.face, &e.name, el.text_at, h, el.angle, el.anchor, thin, ENTRY_LINE);
                 }
             }
             sch::Kind::Text(t) => v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.at, t.size.max(look::TEXT_MIN_H), t.angle, anchor(t.justify), thin, DESIGNATOR),
@@ -839,7 +840,16 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
     }
 }
 
-fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPlace, Option<sch::LabelPlace>)) {
+/// The box `text` covers when drawn in `font`.
+fn text_box(font: &coppercraft_model::pcb::TextFont, text: &str, at: Point, height: Coord, angle: f64, anchor: (f64, f64)) -> Rect {
+    match font {
+        coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => coppercraft_gerber::ttf::placed(text, family, *bold, *italic, height, at, angle, anchor).iter().flat_map(|p| p.outline.iter().copied()).collect(),
+        coppercraft_model::pcb::TextFont::Stroke => text_segments(text, at, height, angle, false, anchor).iter().flat_map(|(a, b)| [*a, *b]).collect(),
+    }
+}
+
+/// `pins` is the sheet's system font, which pin names and numbers are drawn in.
+fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPlace, Option<sch::LabelPlace>), pins: &sch::Font) {
     let f = |q: Point| c.placement.apply(q);
     let thin = v.len(THIN).max(v.px(1.0));
     for s in &c.symbol.shapes {
@@ -854,12 +864,12 @@ fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPlace, Option<
         let (a, b) = (f(pin.at), f(pin.hot()));
         v.polyline(&[a, b], thin, PIN, 255, false);
         let n = look::pin_number(a, b);
-        v.text(&pin.number, n.at, look::PIN_NUMBER_H, 0.0, false, n.anchor, thin * 0.8, PIN);
+        v.text_in(&pins.face, &pin.number, n.at, pins.height(look::PIN_NUMBER_H), 0.0, n.anchor, thin * 0.8, PIN);
         if let Some(l) = sch::pin_label(&c.symbol, pin, &c.placement) {
-            v.text(&l.text, l.at, look::PIN_NAME_H, l.angle, false, l.anchor, thin * 0.8, PIN);
+            let h = pins.height(look::PIN_NAME_H);
+            v.text_in(&pins.face, &l.text, l.at, h, l.angle, l.anchor, thin * 0.8, PIN);
             if !l.bars.is_empty() {
-                let segs = text_segments(&l.text, l.at, look::PIN_NAME_H, l.angle, false, l.anchor);
-                let r: Rect = segs.iter().flat_map(|(a, b)| [*a, *b]).collect();
+                let r = text_box(&pins.face, &l.text, l.at, h, l.angle, l.anchor);
                 // Along the text and above it: along x for flat text, up for rotated text.
                 let (lo, len) = if l.angle == 0.0 { (r.min.x as f64, r.width() as f64) } else { (r.min.y as f64, r.height() as f64) };
                 let off = if l.angle == 0.0 { r.max.y as f64 + 300_000.0 } else { r.min.x as f64 - 300_000.0 };
@@ -1019,6 +1029,6 @@ fn power_port(v: &mut View, pp: &sch::PowerPort, thin: f32) {
         v.ring(c, r, thin, POWER);
     }
     if pp.show_net {
-        v.text(&pp.net, l.label, look::POWER_TEXT_H, 0.0, false, l.anchor, thin, POWER);
+        v.text_in(&pp.font.face, &pp.net, l.label, pp.font.height(look::POWER_TEXT_H), 0.0, l.anchor, thin, POWER);
     }
 }

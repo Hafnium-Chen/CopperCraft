@@ -483,17 +483,18 @@ fn sheet_items(
                 let a = xf.p(port.at);
                 let r = egui::Rect::from_min_size(a - vec2(0.0, xf.len(port.height) / 2.0), vec2(xf.len(port.width), xf.len(port.height)));
                 p.rect(r, 0.0, fill_rgb(PORT_FILL), Stroke::new(1.0 + glow_px(), rgb(PORT_LINE)), egui::StrokeKind::Middle);
-                text(p, xf, port.at + coppercraft_model::geom::pt(look::TEXT_GAP, 0), &port.name, look::PORT_TEXT_H, Align2::LEFT_CENTER, 0.0, rgb(PORT_TEXT));
+                text_in(p, xf, &port.font.face, port.at + coppercraft_model::geom::pt(look::TEXT_GAP, 0), &port.name, port.font.height(look::PORT_TEXT_H), Align2::LEFT_CENTER, 0.0, rgb(PORT_TEXT));
             }
             sch::Kind::SheetSymbol(s) => {
                 let r = egui::Rect::from_two_pos(xf.p(s.at), xf.p(s.at + coppercraft_model::geom::pt(s.size.x, -s.size.y)));
                 p.rect(r, 0.0, fill_rgb(SHEET_FILL), Stroke::new(1.0 + glow_px(), rgb(SHEET_LINE)), egui::StrokeKind::Middle);
-                text(p, xf, s.at + coppercraft_model::geom::pt(0, look::TEXT_GAP), &s.name, look::SHEET_NAME_H, Align2::LEFT_BOTTOM, 0.0, rgb(SHEET_TEXT));
-                text(p, xf, s.at - coppercraft_model::geom::pt(0, s.size.y + look::TEXT_GAP), &s.file, look::SHEET_FILE_H, Align2::LEFT_TOP, 0.0, rgb(SHEET_TEXT));
+                text_in(p, xf, &s.name_font.face, s.at + coppercraft_model::geom::pt(0, look::TEXT_GAP), &s.name, s.name_font.height(look::SHEET_NAME_H), Align2::LEFT_BOTTOM, 0.0, rgb(SHEET_TEXT));
+                text_in(p, xf, &s.file_font.face, s.at - coppercraft_model::geom::pt(0, s.size.y + look::TEXT_GAP), &s.file, s.file_font.height(look::SHEET_FILE_H), Align2::LEFT_TOP, 0.0, rgb(SHEET_TEXT));
                 for e in &s.entries {
-                    let el = sch::entry_look(s, e, look::ENTRY_TEXT_H);
+                    let h = e.font.height(look::ENTRY_TEXT_H);
+                    let el = sch::entry_look(s, e, h);
                     p.add(Shape::convex_polygon(el.outline.iter().map(|q| xf.p(*q)).collect(), fill_rgb(ENTRY_FILL), Stroke::new(1.0 + glow_px(), rgb(ENTRY_LINE))));
-                    text(p, xf, el.text_at, &e.name, look::ENTRY_TEXT_H, align(el.anchor), el.angle, rgb(ENTRY_LINE));
+                    text_in(p, xf, &e.font.face, el.text_at, &e.name, h, align(el.anchor), el.angle, rgb(ENTRY_LINE));
                 }
             }
             sch::Kind::SignalHarness { points, name } => {
@@ -505,7 +506,7 @@ fn sheet_items(
             sch::Kind::HarnessConnector(c) => harness_connector(p, xf, c),
             sch::Kind::Text(t) => text_in(p, xf, &t.font, t.at, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.size.max(look::TEXT_MIN_H), anchor(t.justify), t.angle, rgb(DESIGNATOR)),
             sch::Kind::Shape(s) => sheet_shape(p, xf, s),
-            sch::Kind::Component(c) => component(p, xf, c, cache.labels.get(idx).cloned().flatten().unwrap_or_else(|| sch::component_labels(c))),
+            sch::Kind::Component(c) => component(p, xf, c, cache.labels.get(idx).cloned().flatten().unwrap_or_else(|| sch::component_labels(c)), &sheet.system_font),
             sch::Kind::TextFrame(f) => text_frame(p, xf, f),
             sch::Kind::ParameterSet(ps) => parameter_set(p, xf, ps),
             sch::Kind::Blanket(bl) => {
@@ -723,7 +724,8 @@ fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, f: &dyn Fn(Point) -> Point,
     }
 }
 
-fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::LabelPlace, Option<sch::LabelPlace>)) {
+/// `pins` is the sheet's system font, which pin names and numbers are drawn in.
+fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::LabelPlace, Option<sch::LabelPlace>), pins: &sch::Font) {
     let f = |q: Point| c.placement.apply(q);
     for s in &c.symbol.shapes {
         // The designator and comment are placed by `sch::component_labels`, clear of the pins.
@@ -736,8 +738,8 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::Label
         let (a, b) = (f(pin.at), f(pin.hot()));
         p.line_segment([xf.p(a), xf.p(b)], xf.stroke(look::LINE_W, 1.0, rgb(PIN)));
         let n = look::pin_number(a, b);
-        text(p, xf, n.at, &pin.number, look::PIN_NUMBER_H, align(n.anchor), 0.0, rgb(PIN));
-        pin_name(p, xf, &c.symbol, pin, &c.placement);
+        text_in(p, xf, &pins.face, n.at, &pin.number, pins.height(look::PIN_NUMBER_H), align(n.anchor), 0.0, rgb(PIN));
+        pin_name(p, xf, &c.symbol, pin, &c.placement, pins);
     }
     let (d, v) = labels;
     text(p, xf, d.at, &d.text, d.size, align(d.anchor), d.angle, rgb(DESIGNATOR));
@@ -770,7 +772,7 @@ pub fn power_port(p: &egui::Painter, xf: &Xf, pp: &sch::PowerPort) {
         p.circle_stroke(xf.p(c), xf.len(r), s);
     }
     if pp.show_net {
-        text(p, xf, l.label, &pp.net, look::POWER_TEXT_H, align(l.anchor), 0.0, rgb(POWER));
+        text_in(p, xf, &pp.font.face, l.label, &pp.net, pp.font.height(look::POWER_TEXT_H), align(l.anchor), 0.0, rgb(POWER));
     }
 }
 
@@ -1706,19 +1708,22 @@ pub fn inside(pts: &[Point], q: Point) -> bool {
 }
 
 /// A pin's name inside the body with overbars (`~RESET`), as Altium draws it.
-fn pin_name(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pin: &sch::Pin, pl: &coppercraft_model::geom::Placement) {
+fn pin_name(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pin: &sch::Pin, pl: &coppercraft_model::geom::Placement, font: &sch::Font) {
     let Some(l) = sch::pin_label(symbol, pin, pl) else { return };
-    let size = look::PIN_NAME_H;
+    let size = font.height(look::PIN_NAME_H);
     let px = xf.len(size);
     if px < 3.0 {
         return;
     }
     let anchor = if l.anchor.0 == 0.0 { Align2::LEFT_CENTER } else { Align2::RIGHT_CENTER };
-    text(p, xf, l.at, &l.text, size, anchor, l.angle, rgb(PIN));
+    text_in(p, xf, &font.face, l.at, &l.text, size, anchor, l.angle, rgb(PIN));
     if l.bars.is_empty() {
         return;
     }
-    let w = p.layout_no_wrap(l.text.clone(), FontId::proportional(px), rgb(PIN)).size().x;
+    let w = match &font.face {
+        coppercraft_model::pcb::TextFont::TrueType { family, bold, .. } => xf.len(coppercraft_gerber::ttf::advance(&l.text, family, *bold, size)),
+        coppercraft_model::pcb::TextFont::Stroke => p.layout_no_wrap(l.text.clone(), FontId::proportional(px), rgb(PIN)).size().x,
+    };
     let (u, n) = if l.angle == 0.0 { (egui::vec2(1.0, 0.0), egui::vec2(0.0, -1.0)) } else { (egui::vec2(0.0, -1.0), egui::vec2(-1.0, 0.0)) };
     let start = xf.p(l.at) - u * (l.anchor.0 as f32 * w) + n * (px * 0.55);
     for (a, b) in &l.bars {
@@ -1736,7 +1741,7 @@ pub fn symbol_ghost(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pl: &coppe
     }
     for pin in symbol.pins.iter().filter(|pin| !pin.hidden && pin.part <= 1) {
         p.line_segment([xf.p(f(pin.at)), xf.p(f(pin.hot()))], xf.stroke(254_000, 1.0, rgb(PIN)));
-        pin_name(p, xf, symbol, pin, pl);
+        pin_name(p, xf, symbol, pin, pl, &sch::Font::default());
     }
 }
 
@@ -2028,7 +2033,7 @@ mod tests {
         let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(0.0, 0.0), zoom: 1.0 };
         let texts = |c: &sch::Component, on: bool| {
             SHOW_HIDDEN_FIELDS.store(on, std::sync::atomic::Ordering::Relaxed);
-            let n = scene(|p| component(p, &xf, c, sch::component_labels(c))).iter().filter(|s| matches!(s, Shape::Text(_))).count();
+            let n = scene(|p| component(p, &xf, c, sch::component_labels(c), &sch::Font::default())).iter().filter(|s| matches!(s, Shape::Text(_))).count();
             SHOW_HIDDEN_FIELDS.store(false, std::sync::atomic::Ordering::Relaxed);
             n
         };

@@ -832,7 +832,7 @@ impl Shell {
             Tool::Power { net, style } => {
                 let style = style.unwrap_or(if net.to_uppercase().contains("GND") { sch::PowerStyle::PowerGround } else { sch::PowerStyle::Bar });
                 let ground = matches!(style, sch::PowerStyle::PowerGround | sch::PowerStyle::SignalGround | sch::PowerStyle::Earth);
-                view::power_port(p, xf, &sch::PowerPort { at, net: net.clone(), style, angle: self.sch_power_angle(ground), show_net: true, label: Default::default() });
+                view::power_port(p, xf, &sch::PowerPort { at, net: net.clone(), style, angle: self.sch_power_angle(ground), show_net: true, label: Default::default(), ..Default::default() });
             }
             Tool::Label { text } => {
                 cross(navy);

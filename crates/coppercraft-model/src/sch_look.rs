@@ -112,7 +112,7 @@ mod tests {
 
     #[test]
     fn a_ground_hangs_its_name_below() {
-        let pp = PowerPort { at: Point::ZERO, net: "GND".into(), style: PowerStyle::PowerGround, angle: 270.0, show_net: true, label: Point::ZERO };
+        let pp = PowerPort { at: Point::ZERO, net: "GND".into(), style: PowerStyle::PowerGround, angle: 270.0, show_net: true, label: Point::ZERO, ..Default::default() };
         let l = power_port(&pp);
         assert_eq!(l.lines.len(), 4);
         assert_eq!(l.anchor, (0.5, 1.0));

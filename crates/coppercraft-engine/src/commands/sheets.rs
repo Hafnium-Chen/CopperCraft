@@ -111,7 +111,7 @@ cmd!(SCH_PORT, "sch.place.port", "Port", "Place a port named `name`. `io` is uns
             return Err(Error::Refused("a port needs a name".into()));
         }
         let (width, height) = (a.width.map_or(mil(1000.0), |l| l.0), a.height.map_or(mil(100.0), |l| l.0));
-        push_sch(s, a.sheet, sch::Kind::Port(sch::Port { at: a.at.pt(), name: a.name, io: a.io, width, height, vertical: a.vertical }))
+        push_sch(s, a.sheet, sch::Kind::Port(sch::Port { at: a.at.pt(), name: a.name, io: a.io, width, height, vertical: a.vertical, ..Default::default() }))
     });
 
 /// The sheet index for a `child_sheet` given as an index or a name.
@@ -156,7 +156,7 @@ cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet 
                 for (n, io) in seen {
                     let (side, slot) = if io == sch::PortIo::Output { (sch::Side::Right, &mut right) } else { (sch::Side::Left, &mut left) };
                     *slot += 1;
-                    entries.push(sch::SheetEntry { name: n, side, offset: mil(200.0 * *slot as f64), io });
+                    entries.push(sch::SheetEntry { name: n, side, offset: mil(200.0 * *slot as f64), io, ..Default::default() });
                 }
             }
         }
@@ -166,7 +166,7 @@ cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet 
         let rows = entries.iter().filter(|e| e.side == sch::Side::Left).count().max(entries.iter().filter(|e| e.side == sch::Side::Right).count());
         let size = a.size.map(P::pt).unwrap_or_else(|| pt(mil(2000.0), mil((200.0 * (rows as f64 + 1.0)).max(800.0))));
         let n = entries.len();
-        let r = push_sch(s, a.sheet, sch::Kind::SheetSymbol(sch::SheetSymbol { at: a.at.pt(), size, name, file, entries }))?;
+        let r = push_sch(s, a.sheet, sch::Kind::SheetSymbol(sch::SheetSymbol { at: a.at.pt(), size, name, file, entries, ..Default::default() }))?;
         Ok(json!({"id": r["id"], "entries": n}))
     });
 
@@ -197,7 +197,7 @@ cmd!(SCH_SHEET_FROM_SYMBOL, "sch.design.create_sheet_from_symbol", "Create Sheet
             let slot = if out { &mut r } else { &mut l };
             *slot += 1;
             let at = pt(mil(if out { 3000.0 } else { 1000.0 }), mil(4000.0 - 200.0 * *slot as f64));
-            push_sch(s, child, sch::Kind::Port(sch::Port { at, name: e.name.clone(), io: e.io, width: mil(600.0), height: mil(100.0), vertical: false }))?;
+            push_sch(s, child, sch::Kind::Port(sch::Port { at, name: e.name.clone(), io: e.io, width: mil(600.0), height: mil(100.0), vertical: false, ..Default::default() }))?;
         }
         Ok(json!({"sheet": child, "ports": ss.entries.len()}))
     });
@@ -220,7 +220,7 @@ fn left() -> sch::Side {
 }
 impl EntryArgs {
     fn entry(self) -> sch::SheetEntry {
-        sch::SheetEntry { name: self.name, side: self.side, offset: self.offset.0, io: self.io }
+        sch::SheetEntry { name: self.name, side: self.side, offset: self.offset.0, io: self.io, ..Default::default() }
     }
 }
 
@@ -334,7 +334,7 @@ cmd!(SCH_SYNC_ENTRIES, "sch.design.synchronize_sheet_entries_and_ports", "Synchr
                     let last = ss.entries.iter().filter(|e| e.side == side).map(|e| e.offset).max().unwrap_or(0);
                     let offset = last + mil(200.0);
                     ss.size.y = ss.size.y.max(offset + mil(200.0));
-                    ss.entries.push(sch::SheetEntry { name: n.clone(), side, offset, io });
+                    ss.entries.push(sch::SheetEntry { name: n.clone(), side, offset, io, ..Default::default() });
                     entries_added.push(json!({"sheet": si, "id": id.0, "name": n}));
                 }
             }

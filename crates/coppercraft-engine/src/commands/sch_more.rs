@@ -22,7 +22,7 @@ cmd!(OFF_SHEET_CONNECTOR, "sch.place.off_sheet_connector", "Off Sheet Connector"
             return Err(Error::Refused("an off sheet connector needs a `name`; connectors with the same name join".into()));
         }
         let width = a.width.map_or(mil(600.0), |l| l.0);
-        push_sch(s, a.sheet, sch::Kind::Port(sch::Port { at: a.at.pt(), name: a.name, io: sch::PortIo::OffSheet, width, height: mil(100.0), vertical: a.vertical }))
+        push_sch(s, a.sheet, sch::Kind::Port(sch::Port { at: a.at.pt(), name: a.name, io: sch::PortIo::OffSheet, width, height: mil(100.0), vertical: a.vertical, ..Default::default() }))
     });
 
 cmd!(ELLIPTICAL_ARC, "sch.place.drawing_tools.elliptical_arc", "Elliptical Arc", "Draw part of an ellipse: `centre`, `radius` as [rx, ry], from angle `start` to angle `end` in degrees counter-clockwise (defaults 0 to 90). It is only drawing, drawn as Bezier curves. `width` defaults to 10mil.", edits: true,

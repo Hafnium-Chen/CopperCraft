@@ -99,6 +99,17 @@ impl Fonts {
     fn font(&self, r: &Record) -> TextFont {
         self.entry(r).map(|e| e.1.clone()).unwrap_or_default()
     }
+
+    /// Font `n` of the table (1-based) with its height, as the model stores it on ports, power
+    /// ports, sheet symbols and the sheet's system font.
+    fn nth(&self, n: i64) -> coppercraft_model::sch::Font {
+        self.0.get((n.max(1) - 1) as usize).map(|e| coppercraft_model::sch::Font { size: mil(e.0 as f64 * 10.0), face: e.1.clone() }).unwrap_or_default()
+    }
+
+    /// The font record `r` names in field `key` (`FONTID`, or `TEXTFONTID` on sheet entries).
+    fn of(&self, r: &Record, key: &str) -> coppercraft_model::sch::Font {
+        self.nth(int(r, key))
+    }
 }
 
 fn justify(n: i64) -> Justify {
@@ -223,7 +234,8 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     let fonts = fonts(head);
     let size = sheet_size(head);
     let name = file.trim_end_matches(".SchDoc").trim_end_matches(".schdoc").to_string();
-    let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![], template: template(head) };
+    let system_font = fonts.nth(head.map_or(1, |h| int(h, "SYSTEMFONT")));
+    let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![], template: template(head), system_font };
     let mut skipped = 0;
     let mut templates = vec![];
     for (i, r) in objs.iter().enumerate() {
@@ -251,6 +263,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                 angle: int(r, "ORIENTATION") as f64 * 90.0,
                 show_net: r.get_bool("SHOWNETNAME").unwrap_or(true),
                 label: Default::default(),
+                font: fonts.of(r, "FONTID"),
             }),
             Some(T::Port) => Kind::Port(Port {
                 at: at(r),
@@ -259,10 +272,13 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                 width: c(r, "WIDTH"),
                 height: c(r, "HEIGHT"),
                 vertical: (4..=7).contains(&int(r, "STYLE")),
+                font: fonts.of(r, "FONTID"),
             }),
             Some(T::SheetSymbol) => {
                 let kids = &children[i];
-                let child_text = |t: T| kids.iter().map(|&k| &objs[k]).find(|k| k.kind() == Some(t)).map(|k| text(k, "TEXT")).unwrap_or_default();
+                let child = |t: T| kids.iter().map(|&k| &objs[k]).find(|k| k.kind() == Some(t));
+                let child_text = |t: T| child(t).map(|k| text(k, "TEXT")).unwrap_or_default();
+                let child_font = |t: T| child(t).map(|k| fonts.of(k, "FONTID")).unwrap_or_default();
                 let entries = kids
                     .iter()
                     .map(|&k| &objs[k])
@@ -274,9 +290,10 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                         // (500000 puts an entry on the 50 mil half step).
                         offset: mil(int(e, "DISTANCEFROMTOP") as f64 * 100.0) + int(e, "DISTANCEFROMTOP_FRAC1") * 254 / 100,
                         io: port_io(int(e, "IOTYPE")),
+                        font: fonts.of(e, "TEXTFONTID"),
                     })
                     .collect();
-                Kind::SheetSymbol(SheetSymbol { at: at(r), size: pt(c(r, "XSIZE"), c(r, "YSIZE")), name: child_text(T::SheetName), file: child_text(T::FileName), entries })
+                Kind::SheetSymbol(SheetSymbol { at: at(r), size: pt(c(r, "XSIZE"), c(r, "YSIZE")), name: child_text(T::SheetName), file: child_text(T::FileName), entries, name_font: child_font(T::SheetName), file_font: child_font(T::FileName) })
             }
             Some(T::Label) => Kind::Text(Text { at: at(r), text: text(r, "TEXT"), size: fonts.size(r), angle: int(r, "ORIENTATION") as f64 * 90.0, justify: justify(int(r, "JUSTIFICATION")), font: fonts.font(r) }),
             Some(T::TextFrame | T::Note) => Kind::Text(text_frame(r, &fonts)),
@@ -444,6 +461,18 @@ mod tests {
         assert_eq!(f.font(&rec("|RECORD=4|FONTID=3|")), tt("JetBrains Mono", false, true));
         assert_eq!((f.font(&rec("|RECORD=4|")), f.size(&rec("|RECORD=4|"))), (tt("Liberation Sans", false, false), mil(100.0)));
         assert_eq!(fonts(None).font(&rec("|RECORD=4|")), TextFont::Stroke, "no font table: the schematic default");
+    }
+
+    /// Ports, power ports, sheet symbols and entries keep the font their record names, and pins
+    /// the sheet's system font; with no font table they keep the default look.
+    #[test]
+    fn port_and_pin_fonts_come_from_the_table() {
+        let f = fonts(Some(&rec("|RECORD=31|FONTIDCOUNT=2|SIZE1=10|FONTNAME1=Times New Roman|SIZE2=8|FONTNAME2=Arial|BOLD2=T|")));
+        let tt = |family: &str, bold| TextFont::TrueType { family: family.into(), bold, italic: false };
+        assert_eq!(f.of(&rec("|RECORD=18|FONTID=2|"), "FONTID"), Font { size: mil(80.0), face: tt("Liberation Sans", true) });
+        assert_eq!(f.of(&rec("|RECORD=16|TEXTFONTID=1|"), "TEXTFONTID"), Font { size: mil(100.0), face: f.nth(1).face.clone() });
+        assert_eq!(f.of(&rec("|RECORD=17|"), "FONTID"), f.nth(1), "no FONTID: font 1, as Altium");
+        assert!(fonts(None).of(&rec("|RECORD=18|FONTID=2|"), "FONTID").is_default());
     }
 
     /// A made-up SPI connector with two entries and a harness leaving it, in Altium's records.

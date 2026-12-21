@@ -587,7 +587,7 @@ mod tests {
         sheet.items.push(sch::Item {
             id: Id(sheet.items.len() as u64 + 1),
             origin: None,
-            kind: Kind::PowerPort(PowerPort { at: pt(mil(at.0), mil(at.1)), net: net.into(), style: PowerStyle::Bar, angle: 90.0, show_net: true, label: Default::default() }),
+            kind: Kind::PowerPort(PowerPort { at: pt(mil(at.0), mil(at.1)), net: net.into(), style: PowerStyle::Bar, angle: 90.0, show_net: true, label: Default::default(), ..Default::default() }),
         });
     }
 
@@ -680,15 +680,15 @@ mod tests {
         push(sheet, Kind::NetLabel(sch::Label { at: pt(mil(at.0), mil(at.1)), text: text.into(), angle: 0.0, size: 0, font: Default::default() }));
     }
     fn port(sheet: &mut sch::Sheet, name: &str, at: (f64, f64)) {
-        push(sheet, Kind::Port(sch::Port { at: pt(mil(at.0), mil(at.1)), name: name.into(), io: sch::PortIo::Bidirectional, width: mil(100.0), height: mil(100.0), vertical: false }));
+        push(sheet, Kind::Port(sch::Port { at: pt(mil(at.0), mil(at.1)), name: name.into(), io: sch::PortIo::Bidirectional, width: mil(100.0), height: mil(100.0), vertical: false, ..Default::default() }));
     }
     fn named(name: &str) -> sch::Sheet {
         sch::Sheet { name: name.into(), file: format!("{name}.SchDoc"), ..Default::default() }
     }
     /// A sheet symbol for `child` with its top left at `at`; entries at 200 mil steps down the left.
     fn symbol(sheet: &mut sch::Sheet, child: &str, at: (f64, f64), entries: &[&str]) {
-        let entries = entries.iter().enumerate().map(|(i, n)| sch::SheetEntry { name: (*n).into(), side: sch::Side::Left, offset: mil(200.0 * (i as f64 + 1.0)), io: sch::PortIo::Bidirectional }).collect();
-        push(sheet, Kind::SheetSymbol(sch::SheetSymbol { at: pt(mil(at.0), mil(at.1)), size: pt(mil(1000.0), mil(1000.0)), name: child.into(), file: format!("{child}.SchDoc"), entries }));
+        let entries = entries.iter().enumerate().map(|(i, n)| sch::SheetEntry { name: (*n).into(), side: sch::Side::Left, offset: mil(200.0 * (i as f64 + 1.0)), io: sch::PortIo::Bidirectional, ..Default::default() }).collect();
+        push(sheet, Kind::SheetSymbol(sch::SheetSymbol { at: pt(mil(at.0), mil(at.1)), size: pt(mil(1000.0), mil(1000.0)), name: child.into(), file: format!("{child}.SchDoc"), entries, ..Default::default() }));
     }
 
     /// R1.2 -> parent wire -> sheet entry SIG -> child port SIG -> wire -> R2.1.

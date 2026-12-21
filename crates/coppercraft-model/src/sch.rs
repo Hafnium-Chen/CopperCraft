@@ -19,6 +19,31 @@ pub struct Sheet {
     /// default.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub template: String,
+    /// The sheet's system font, which pin names and numbers are drawn in (Altium's Document
+    /// Options > System Font); the default is the schematic's stroke look.
+    #[serde(default, skip_serializing_if = "Font::is_default")]
+    pub system_font: Font,
+}
+
+/// A text's font and height as a schematic object records it; the default (size 0, stroke) draws
+/// the object's usual look from [`crate::sch_look`].
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Font {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub size: i64,
+    #[serde(default, skip_serializing_if = "crate::pcb::TextFont::is_stroke")]
+    pub face: crate::pcb::TextFont,
+}
+
+impl Font {
+    pub fn is_default(&self) -> bool {
+        *self == Font::default()
+    }
+
+    /// The text height: the recorded size, else `default`.
+    pub fn height(&self, default: i64) -> i64 {
+        if self.size > 0 { self.size } else { default }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -439,7 +464,7 @@ pub enum PowerStyle {
     Earth,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct PowerPort {
     pub at: Point,
     pub net: String,
@@ -449,6 +474,9 @@ pub struct PowerPort {
     /// Where the net name sits, as a move from its usual spot (`sch.labels.tidy` sets it).
     #[serde(default, skip_serializing_if = "label_unmoved")]
     pub label: Point,
+    /// The font of its text.
+    #[serde(default, skip_serializing_if = "Font::is_default")]
+    pub font: Font,
 }
 
 fn label_unmoved(p: &Point) -> bool {
@@ -467,7 +495,7 @@ pub enum PortIo {
     OffSheet,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Port {
     pub at: Point,
     pub name: String,
@@ -476,9 +504,12 @@ pub struct Port {
     pub height: i64,
     /// Horizontal ports connect at either end; vertical ones at top or bottom.
     pub vertical: bool,
+    /// The font of its text.
+    #[serde(default, skip_serializing_if = "Font::is_default")]
+    pub font: Font,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct SheetSymbol {
     /// Top-left corner, as Altium places them.
     pub at: Point,
@@ -486,24 +517,33 @@ pub struct SheetSymbol {
     pub name: String,
     pub file: String,
     pub entries: Vec<SheetEntry>,
+    /// The fonts of its name and file name.
+    #[serde(default, skip_serializing_if = "Font::is_default")]
+    pub name_font: Font,
+    #[serde(default, skip_serializing_if = "Font::is_default")]
+    pub file_font: Font,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
+    #[default]
     Left,
     Right,
     Top,
     Bottom,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct SheetEntry {
     pub name: String,
     pub side: Side,
     /// Distance from the symbol's top (left/right sides) or left edge (top/bottom).
     pub offset: i64,
     pub io: PortIo,
+    /// The font of its text.
+    #[serde(default, skip_serializing_if = "Font::is_default")]
+    pub font: Font,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

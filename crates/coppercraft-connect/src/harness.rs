@@ -346,9 +346,9 @@ mod tests {
         wire(&mut top, &[(600.0, 1800.0), (1000.0, 1800.0)]);
         // The harness runs to the left edge of a sheet symbol, where the entry SPI0 sits.
         harness(&mut top, &[(2000.0, 1500.0), (3000.0, 1500.0)], "");
-        push(&mut top, Kind::SheetSymbol(SheetSymbol { at: pt(mil(3000.0), mil(1700.0)), size: pt(mil(1000.0), mil(1000.0)), name: "Child".into(), file: "Child.SchDoc".into(), entries: vec![SheetEntry { name: "SPI0".into(), side: Side::Left, offset: mil(200.0), io: PortIo::Bidirectional }] }));
+        push(&mut top, Kind::SheetSymbol(SheetSymbol { at: pt(mil(3000.0), mil(1700.0)), size: pt(mil(1000.0), mil(1000.0)), name: "Child".into(), file: "Child.SchDoc".into(), entries: vec![SheetEntry { name: "SPI0".into(), side: Side::Left, offset: mil(200.0), io: PortIo::Bidirectional, ..Default::default() }], ..Default::default() }));
         let mut child = named("Child");
-        push(&mut child, Kind::Port(sch::Port { at: pt(mil(500.0), mil(1000.0)), name: "SPI0".into(), io: PortIo::Bidirectional, width: mil(100.0), height: mil(100.0), vertical: false }));
+        push(&mut child, Kind::Port(sch::Port { at: pt(mil(500.0), mil(1000.0)), name: "SPI0".into(), io: PortIo::Bidirectional, width: mil(100.0), height: mil(100.0), vertical: false, ..Default::default() }));
         harness(&mut child, &[(600.0, 1000.0), (1000.0, 1000.0)], "");
         connector(&mut child, "SPI", (1000.0, 1500.0), Side::Left, &["SCK", "MOSI"]); // exit (1000,1000); entries at x=2000
         res(&mut child, "R2", (2400.0, 1300.0));
@@ -375,14 +375,14 @@ mod tests {
         res(&mut top, "R1", (400.0, 1800.0));
         wire(&mut top, &[(600.0, 1800.0), (1000.0, 1800.0)]);
         harness(&mut top, &[(2000.0, 1500.0), (3000.0, 1500.0)], "");
-        push(&mut top, Kind::SheetSymbol(SheetSymbol { at: pt(mil(3000.0), mil(1700.0)), size: pt(mil(1000.0), mil(1000.0)), name: "Child".into(), file: "Child.SchDoc".into(), entries: vec![SheetEntry { name: "SPI0".into(), side: Side::Left, offset: mil(200.0), io: PortIo::Bidirectional }] }));
+        push(&mut top, Kind::SheetSymbol(SheetSymbol { at: pt(mil(3000.0), mil(1700.0)), size: pt(mil(1000.0), mil(1000.0)), name: "Child".into(), file: "Child.SchDoc".into(), entries: vec![SheetEntry { name: "SPI0".into(), side: Side::Left, offset: mil(200.0), io: PortIo::Bidirectional, ..Default::default() }], ..Default::default() }));
         let mut child = named("Child");
         connector(&mut child, "SPI", (1000.0, 1500.0), Side::Left, &["SCK"]);
         if let Kind::HarnessConnector(c) = &mut child.items[0].kind {
             c.exit = Some(mil(300.0));
             assert_eq!(exit_point(c), pt(mil(1000.0), mil(1200.0)));
         }
-        push(&mut child, Kind::Port(sch::Port { at: pt(mil(900.0), mil(1200.0)), name: "SPI0".into(), io: PortIo::Bidirectional, width: mil(100.0), height: mil(100.0), vertical: false }));
+        push(&mut child, Kind::Port(sch::Port { at: pt(mil(900.0), mil(1200.0)), name: "SPI0".into(), io: PortIo::Bidirectional, width: mil(100.0), height: mil(100.0), vertical: false, ..Default::default() }));
         res(&mut child, "R2", (2400.0, 1300.0));
         wire(&mut child, &[(2000.0, 1300.0), (2200.0, 1300.0)]);
         let mut p = Project::new("t");
