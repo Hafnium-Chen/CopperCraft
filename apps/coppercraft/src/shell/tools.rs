@@ -533,7 +533,10 @@ impl Shell {
         if let Some(cur) = raw.filter(|_| self.opts.boxsel.is_some()) {
             self.box_frame(p, &xf, cur);
         }
-        self.draw_selection(p, &xf);
+        // Hover highlight, as Altium's: the object the select tool would pick, when nothing is
+        // being dragged or boxed.
+        let hover = raw.filter(|_| self.tool == Tool::Select && self.drag.is_none() && self.opts.boxsel.is_none() && self.opts.carry == 0 && resp.hovered());
+        self.draw_selection(p, &xf, hover, tol);
         self.edit_overlay(p, &xf);
         self.via_pick_popup(&resp.ctx, p, &xf);
         self.pair_offer_popup(&resp.ctx, p, &xf);
@@ -681,11 +684,38 @@ impl Shell {
         }
     }
 
-    fn draw_selection(&self, p: &egui::Painter, xf: &view::Xf) {
+    fn draw_selection(&self, p: &egui::Painter, xf: &view::Xf, hover: Option<Point>, tol: Coord) {
         let (sheet, board) = (self.sheet_index(), self.board_index());
         let project = self.drag_view.as_ref().map_or(&self.session.project, |v| &v.1);
         let stroke = Stroke::new(1.5, Color32::from_rgb(0x00, 0xB4, 0xFF));
-        for sel in self.box_live().unwrap_or(&self.session.selection) {
+        let selection = self.box_live().unwrap_or(&self.session.selection);
+        // Sheet objects light up along their own lines, text and bodies; wires show a grip at
+        // each vertex.
+        if let Some(sh) = sheet.and_then(|s| project.sheets.get(s)) {
+            let s = sheet.unwrap_or_default();
+            let ids: Vec<u64> = selection.iter().filter_map(|q| match *q {
+                Sel::Sheet { sheet: k, id } if k == s => Some(id),
+                _ => None,
+            }).collect();
+            if let Some(h) = hover.and_then(|q| view::pick_sheet(sh, q, tol)).filter(|h| !ids.contains(h)) {
+                view::sheet_glow(p, xf, &self.sheet_cache, sh, &[h], Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 60), 2.0);
+            }
+            view::sheet_glow(p, xf, &self.sheet_cache, sh, &ids, Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 130), 2.5);
+            for i in sh.items.iter().filter(|i| ids.contains(&i.id.0)) {
+                let grips: &[Point] = match &i.kind {
+                    sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points,
+                    _ => &[],
+                };
+                for q in grips {
+                    let r = egui::Rect::from_center_size(xf.p(*q), egui::vec2(6.0, 6.0));
+                    p.rect(r, 0.0, Color32::WHITE, Stroke::new(1.0, Color32::from_rgb(0x00, 0x78, 0xD4)), StrokeKind::Middle);
+                }
+            }
+        }
+        for sel in selection {
+            if matches!(sel, Sel::Sheet { .. }) {
+                continue;
+            }
             let min_r = (2.0 / xf.zoom * view::NM_PER_MIL) as Coord;
             let rings = match *sel {
                 Sel::Sheet { sheet: s, id } if Some(s) == sheet => project.sheets.get(s).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).and_then(|i| view::sheet_item_outline(i, min_r)),

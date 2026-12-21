@@ -195,12 +195,48 @@ impl Xf {
         Point { x: (m.x * NM_PER_MIL) as Coord, y: (m.y * NM_PER_MIL) as Coord }
     }
     fn stroke(&self, width: Coord, min: f32, c: Color32) -> Stroke {
-        Stroke::new(self.len(width).max(min), c)
+        let extra = GLOW.get().map_or(0.0, |g| g.1);
+        Stroke::new(self.len(width).max(min) + extra, c)
     }
 }
 
+thread_local! {
+    /// While set, sheet objects draw in this colour with strokes this many pixels wider: the
+    /// selection and hover highlight, which follows each object's own lines.
+    static GLOW: std::cell::Cell<Option<(Color32, f32)>> = const { std::cell::Cell::new(None) };
+}
+
 fn rgb(hex: u32) -> Color32 {
+    if let Some((c, _)) = GLOW.get() {
+        return c;
+    }
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+/// A light body fill: while highlighting, a faint wash of the highlight colour, so a selected
+/// part's body tints instead of going solid.
+fn fill_rgb(hex: u32) -> Color32 {
+    match GLOW.get() {
+        Some((c, _)) => Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), c.a() / 4),
+        None => rgb(hex),
+    }
+}
+
+/// How many pixels wider strokes are while drawing a highlight.
+fn glow_px() -> f32 {
+    GLOW.get().map_or(0.0, |g| g.1)
+}
+
+/// The sheet objects `ids` drawn again in `color` (translucent) with strokes `widen` pixels
+/// wider, over the sheet: the selection or hover highlight, shaped as each object is.
+#[allow(clippy::too_many_arguments)]
+pub fn sheet_glow(p: &egui::Painter, xf: &Xf, cache: &SheetCache, sheet: &sch::Sheet, ids: &[u64], color: Color32, widen: f32) {
+    if ids.is_empty() {
+        return;
+    }
+    GLOW.set(Some((color, widen)));
+    sheet_items(p, xf, cache, sheet, Some(ids));
+    GLOW.set(None);
 }
 
 thread_local! {
@@ -346,14 +382,25 @@ impl SheetCache {
 /// Draw a sheet from a cache built from it; items whose box is outside the painter's clip
 /// rectangle are skipped.
 pub fn sheet_cached(p: &egui::Painter, xf: &Xf, cache: &SheetCache, sheet: &sch::Sheet) {
+    let view = sheet_items(p, xf, cache, sheet, None);
+    for q in cache.junctions.iter().filter(|q| view.contains(**q)) {
+        p.circle_filled(xf.p(*q), xf.len(look::JUNCTION_R).max(2.5), rgb(WIRE));
+    }
+}
+
+fn sheet_items(
+    p: &egui::Painter, xf: &Xf, cache: &SheetCache, sheet: &sch::Sheet, highlight_ids: Option<&[u64]>,
+) -> coppercraft_model::geom::Rect {
     let w = xf.stroke(254_000, 1.0, rgb(WIRE));
     // The minimum screen stroke size and junction radius remain visible at low zoom.
-    let margin = xf.len(look::JUNCTION_R.max(1_270_000)).max(4.0);
+    let margin = xf.len(look::JUNCTION_R.max(1_270_000)).max(4.0) + glow_px();
     let clip = p.clip_rect().expand(margin);
     let view: coppercraft_model::geom::Rect = [xf.world(clip.left_top()), xf.world(clip.right_bottom())].into_iter().collect();
-    let colors = cache.colors.as_ref();
+    let colors = if highlight_ids.is_none() { cache.colors.as_ref() } else { None };
     for (idx, item) in sheet.items.iter().enumerate() {
-        if cache.boxes.get(idx).copied().flatten().is_some_and(|b| !b.intersects(&view)) {
+        if highlight_ids.is_some_and(|ids| !ids.contains(&item.id.0))
+            || cache.boxes.get(idx).copied().flatten().is_some_and(|b| !b.intersects(&view))
+        {
             continue;
         }
         match &item.kind {
@@ -385,17 +432,17 @@ pub fn sheet_cached(p: &egui::Painter, xf: &Xf, cache: &SheetCache, sheet: &sch:
             sch::Kind::Port(port) => {
                 let a = xf.p(port.at);
                 let r = egui::Rect::from_min_size(a - vec2(0.0, xf.len(port.height) / 2.0), vec2(xf.len(port.width), xf.len(port.height)));
-                p.rect(r, 0.0, rgb(PORT_FILL), Stroke::new(1.0, rgb(PORT_LINE)), egui::StrokeKind::Middle);
+                p.rect(r, 0.0, fill_rgb(PORT_FILL), Stroke::new(1.0 + glow_px(), rgb(PORT_LINE)), egui::StrokeKind::Middle);
                 text(p, xf, port.at + coppercraft_model::geom::pt(look::TEXT_GAP, 0), &port.name, look::PORT_TEXT_H, Align2::LEFT_CENTER, 0.0, rgb(PORT_TEXT));
             }
             sch::Kind::SheetSymbol(s) => {
                 let r = egui::Rect::from_two_pos(xf.p(s.at), xf.p(s.at + coppercraft_model::geom::pt(s.size.x, -s.size.y)));
-                p.rect(r, 0.0, rgb(SHEET_FILL), Stroke::new(1.0, rgb(SHEET_LINE)), egui::StrokeKind::Middle);
+                p.rect(r, 0.0, fill_rgb(SHEET_FILL), Stroke::new(1.0 + glow_px(), rgb(SHEET_LINE)), egui::StrokeKind::Middle);
                 text(p, xf, s.at + coppercraft_model::geom::pt(0, look::TEXT_GAP), &s.name, look::SHEET_NAME_H, Align2::LEFT_BOTTOM, 0.0, rgb(SHEET_TEXT));
                 text(p, xf, s.at - coppercraft_model::geom::pt(0, s.size.y + look::TEXT_GAP), &s.file, look::SHEET_FILE_H, Align2::LEFT_TOP, 0.0, rgb(SHEET_TEXT));
                 for e in &s.entries {
                     let el = sch::entry_look(s, e, look::ENTRY_TEXT_H);
-                    p.add(Shape::convex_polygon(el.outline.iter().map(|q| xf.p(*q)).collect(), rgb(ENTRY_FILL), Stroke::new(1.0, rgb(ENTRY_LINE))));
+                    p.add(Shape::convex_polygon(el.outline.iter().map(|q| xf.p(*q)).collect(), fill_rgb(ENTRY_FILL), Stroke::new(1.0 + glow_px(), rgb(ENTRY_LINE))));
                     text(p, xf, el.text_at, &e.name, look::ENTRY_TEXT_H, align(el.anchor), el.angle, rgb(ENTRY_LINE));
                 }
             }
@@ -414,7 +461,7 @@ pub fn sheet_cached(p: &egui::Painter, xf: &Xf, cache: &SheetCache, sheet: &sch:
             sch::Kind::Blanket(bl) => {
                 p.add(Shape::convex_polygon(bl.points.iter().map(|q| xf.p(*q)).collect(), Color32::from_rgba_unmultiplied(0x7F, 0xB2, 0xE5, 70), Stroke::NONE));
                 for (a, b) in bl.dashes(2_540_000, 1_270_000) {
-                    p.line_segment([xf.p(a), xf.p(b)], Stroke::new(1.2, rgb(0x1F5FA8)));
+                    p.line_segment([xf.p(a), xf.p(b)], Stroke::new(1.2 + glow_px(), rgb(0x1F5FA8)));
                 }
                 // The label stacks above the top-left corner, outside the area, so it never lands on
                 // the nets and labels the blanket covers (Y is up).
@@ -428,13 +475,11 @@ pub fn sheet_cached(p: &egui::Painter, xf: &Xf, cache: &SheetCache, sheet: &sch:
             }
             sch::Kind::CompileMask { a, b } => {
                 let r = egui::Rect::from_two_pos(xf.p(*a), xf.p(*b));
-                p.rect(r, 0.0, Color32::from_rgba_unmultiplied(0xB0, 0xB0, 0xB0, 60), Stroke::new(1.0, rgb(0x808080)), egui::StrokeKind::Middle);
+                p.rect(r, 0.0, Color32::from_rgba_unmultiplied(0xB0, 0xB0, 0xB0, 60), Stroke::new(1.0 + glow_px(), rgb(0x808080)), egui::StrokeKind::Middle);
             }
         }
     }
-    for q in cache.junctions.iter().filter(|q| view.contains(**q)) {
-        p.circle_filled(xf.p(*q), xf.len(look::JUNCTION_R).max(2.5), rgb(WIRE));
-    }
+    view
 }
 
 /// Everything placed on a sheet, for Fit All Objects.
@@ -529,7 +574,7 @@ fn text_frame(p: &egui::Painter, xf: &Xf, f: &sch::TextFrame) {
 fn parameter_set(p: &egui::Painter, xf: &Xf, ps: &sch::ParameterSet) {
     use coppercraft_model::geom::pt;
     let tip = Point::polar(ps.at, 2_540_000, ps.angle + 90.0);
-    p.line_segment([xf.p(ps.at), xf.p(tip)], Stroke::new(1.0, rgb(DIRECTIVE)));
+    p.line_segment([xf.p(ps.at), xf.p(tip)], Stroke::new(1.0 + glow_px(), rgb(DIRECTIVE)));
     let d = 762_000;
     p.add(Shape::convex_polygon([tip, tip + pt(d, d), tip + pt(0, 2 * d), tip - pt(d, -d)].map(|q| xf.p(q)).to_vec(), rgb(DIRECTIVE), Stroke::NONE));
     let mut at = tip + pt(2 * d, 2 * d);
@@ -543,9 +588,9 @@ fn parameter_set(p: &egui::Painter, xf: &Xf, ps: &sch::ParameterSet) {
 /// entry edge with its name inside, and a square where the signal harness leaves.
 fn harness_connector(p: &egui::Painter, xf: &Xf, c: &sch::HarnessConnector) {
     use coppercraft_connect::harness::{entry_point, entry_side, exit_point};
-    let line = Stroke::new(1.0, rgb(HARNESS));
+    let line = Stroke::new(1.0 + glow_px(), rgb(HARNESS));
     let r = egui::Rect::from_two_pos(xf.p(c.at), xf.p(c.at + coppercraft_model::geom::pt(c.size.x, -c.size.y)));
-    p.rect(r, 0.0, rgb(HARNESS_FILL), line, egui::StrokeKind::Middle);
+    p.rect(r, 0.0, fill_rgb(HARNESS_FILL), line, egui::StrokeKind::Middle);
     text(p, xf, c.at, &c.type_name, 2_540_000, Align2::LEFT_BOTTOM, 0.0, rgb(HARNESS));
     let inward = match entry_side(c) {
         sch::Side::Left => (1.0, 0.0),
@@ -605,7 +650,7 @@ fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, f: &dyn Fn(Point) -> Point,
         }
         sch::Shape::Rect { a, b, width, filled } | sch::Shape::RoundRect { a, b, width, filled, .. } => {
             let pts = [*a, coppercraft_model::geom::pt(b.x, a.y), *b, coppercraft_model::geom::pt(a.x, b.y)].map(|q| xf.p(f(q)));
-            let body = if *filled { rgb(BODY_LINE) } else { rgb(BODY_FILL) };
+            let body = if *filled { rgb(BODY_LINE) } else { fill_rgb(BODY_FILL) };
             p.add(Shape::convex_polygon(pts.to_vec(), body, edge(*width)));
         }
         sch::Shape::Arc { arc, width } => {
@@ -616,7 +661,7 @@ fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, f: &dyn Fn(Point) -> Point,
                 let t = i as f64 / 32.0 * std::f64::consts::TAU;
                 xf.p(f(*centre + coppercraft_model::geom::pt((radius.x as f64 * t.cos()) as Coord, (radius.y as f64 * t.sin()) as Coord)))
             }).collect();
-            p.add(Shape::convex_polygon(pts, if *filled { rgb(BODY_FILL) } else { Color32::TRANSPARENT }, edge(*width)));
+            p.add(Shape::convex_polygon(pts, if *filled { fill_rgb(BODY_FILL) } else { Color32::TRANSPARENT }, edge(*width)));
         }
         sch::Shape::Text(t) => {
             let s = t.text.replace(".Designator", designator);
@@ -1627,7 +1672,7 @@ fn pin_name(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pin: &sch::Pin, pl
     let (u, n) = if l.angle == 0.0 { (egui::vec2(1.0, 0.0), egui::vec2(0.0, -1.0)) } else { (egui::vec2(0.0, -1.0), egui::vec2(-1.0, 0.0)) };
     let start = xf.p(l.at) - u * (l.anchor.0 as f32 * w) + n * (px * 0.55);
     for (a, b) in &l.bars {
-        p.line_segment([start + u * (*a as f32 * w), start + u * (*b as f32 * w)], egui::Stroke::new(1.0, rgb(PIN)));
+        p.line_segment([start + u * (*a as f32 * w), start + u * (*b as f32 * w)], egui::Stroke::new(1.0 + glow_px(), rgb(PIN)));
     }
 }
 
@@ -1701,7 +1746,7 @@ mod tests {
             _ => None,
         }).expect("symbol ellipse path");
         assert!(matches!(&path.stroke.color, egui::epaint::ColorMode::Solid(c) if *c == rgb(BODY_LINE)));
-        assert_eq!(path.fill, rgb(BODY_FILL));
+        assert_eq!(path.fill, fill_rgb(BODY_FILL));
     }
 
     #[test]
