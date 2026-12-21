@@ -703,7 +703,7 @@ mod tests {
         assert_eq!(Fields::of(&p, 0).get("Revision"), Some("abc1234"));
         let prims = draw(&p, 0);
         let texts: Vec<&str> = prims.iter().filter_map(|q| if let Prim::Text { text, .. } = q { Some(text.as_str()) } else { None }).collect();
-        for want in ["Main", "abc1234", "Main.ccsch", "A4  |  1 / 2", "PROJECT"] {
+        for want in ["Main", "abc1234", "Main.ccsch", "A4  |  1 / 2", "DOCUMENT"] {
             assert!(texts.contains(&want), "{want} missing from {texts:?}");
         }
         // With no logo the company name fills the logo slot.
@@ -711,7 +711,7 @@ mod tests {
         // The default sheet omits the reference grid.
         assert_eq!(texts.iter().filter(|t| **t == "5").count(), 0);
         assert!(!texts.contains(&"6") && !texts.contains(&"E"));
-        assert!(!prims.iter().any(|q| matches!(q, Prim::Line { .. })));
+        assert_eq!(prims.iter().filter(|q| matches!(q, Prim::Line { .. })).count(), 1);
         // Everything lies on the paper.
         for q in &prims {
             if let Prim::Line { a, b, .. } = q {
