@@ -716,7 +716,8 @@ mod tests {
         shell.messages = msgs();
         let expected = date(shell.messages.items[3].secs, utc_offset());
         let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(280.0, 400.0)));
-        let out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| shell.messages_panel(ui));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| shell.messages_panel(ui));
+        out.textures_delta.clear();
         for value in ["Date", expected.as_str()] {
             assert!(out.shapes.iter().any(|shape| match &shape.shape {
                 egui::Shape::Text(text) if text.galley.job.text == value => {
