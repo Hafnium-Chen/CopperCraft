@@ -130,7 +130,7 @@ pub fn worksheet(t: &Template, size: Point, logo: &[u8]) -> String {
         root = match o {
             Object::Line { a, b, .. } => root.child(line(at(*a), at(*b), "rbcorner", t.line_width)),
             Object::Rect { min, max, .. } => {
-                let width = if *min == block.min && *max == block.max { t.frame_width } else { t.line_width };
+                let width = if *min == block.min && *max == block.max && t.frame_width > 0 { t.frame_width } else { t.line_width };
                 root.child(node("rect").child(node("name").str("")).child(xy("start", at(*max).0, at(*min).1, "rbcorner")).child(xy("end", at(*min).0, at(*max).1, "rbcorner")).child(node("linewidth").num(mm(width))))
             }
             Object::Text { at: p, text: s, size, justify, style, .. } => {

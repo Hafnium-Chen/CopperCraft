@@ -122,7 +122,7 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
             if !(area.contains(b.min) && area.contains(b.max)) {
                 out.push(ErcViolation { kind: "outside_sheet", severity: "warning", message: format!("{what} on {} is outside the sheet border", sheet.name), fix: "move it inside the border (edit.move), or give the sheet a bigger paper with sch.sheet.set {\"size\": \"A3\"}".into(), at: Some(b.centre()), items: vec![r] });
             } else if !block.is_empty() && b.intersects(&block) {
-                out.push(ErcViolation { kind: "under_title_block", severity: "warning", message: format!("{what} on {} is under the title block", sheet.name), fix: "move it out of the bottom right corner (edit.move), or pick a smaller title block with sch.sheet.set {\"template\": \"Compact\"}".into(), at: Some(b.centre()), items: vec![r] });
+                out.push(ErcViolation { kind: "under_title_block", severity: "warning", message: format!("{what} on {} is under the title block", sheet.name), fix: "move it clear of the sheet title block (edit.move), or pick a smaller title block with sch.sheet.set {\"template\": \"Compact\"}".into(), at: Some(b.centre()), items: vec![r] });
             }
         }
     }

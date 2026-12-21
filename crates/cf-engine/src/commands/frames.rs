@@ -175,7 +175,7 @@ mod tests {
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.net_label", json!({"sheet": 0, "at": ["3000mil", "3000mil"], "text": "OK"})).unwrap();
         s.run("sch.place.net_label", json!({"sheet": 0, "at": ["-200mil", "3000mil"], "text": "OFF"})).unwrap();
-        s.run("sch.place.net_label", json!({"sheet": 0, "at": ["270mm", "25mm"], "text": "UNDER"})).unwrap();
+        s.run("sch.place.net_label", json!({"sheet": 0, "at": ["270mm", "125mm"], "text": "UNDER"})).unwrap();
         let v = super::super::check::erc(&s.project);
         let msgs: Vec<(&str, &str)> = v.iter().filter(|e| e.kind.contains("sheet") || e.kind.contains("title")).map(|e| (e.kind, e.message.as_str())).collect();
         assert_eq!(msgs, [("outside_sheet", "net label OFF on Main is outside the sheet border"), ("under_title_block", "net label UNDER on Main is under the title block")]);
