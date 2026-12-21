@@ -198,6 +198,10 @@ pub fn clock(secs: u64, offset: i64) -> String {
     format!("{:02}:{:02}:{:02}", t / 3600, t % 3600 / 60, t % 60)
 }
 
+fn date(secs: u64, offset: i64) -> String {
+    coppercraft_outjob::date_from_epoch_days((secs as i64 + offset).div_euclid(86_400))
+}
+
 /// The filter chips, in order.
 pub const CHIPS: [&str; 5] = ["Errors", "Warnings", "Info", "DRC", "ERC"];
 
@@ -214,7 +218,7 @@ fn in_chip(m: &Msg, chip: usize) -> bool {
 }
 
 /// The columns, in order.
-const COLS: [&str; 6] = ["Class", "Document", "Source", "Message", "Time", "No."];
+const COLS: [&str; 7] = ["Class", "Document", "Source", "Message", "Time", "Date", "No."];
 
 /// What the user has set on the table: chips, text filter, sort, widths, selection.
 pub struct View {
@@ -222,13 +226,13 @@ pub struct View {
     pub filter: String,
     /// Column and ascending.
     pub sort: (usize, bool),
-    pub widths: [f32; 6],
+    pub widths: [f32; COLS.len()],
     pub sel: Option<u32>,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { on: [true; 5], filter: String::new(), sort: (5, true), widths: [26.0, 72.0, 84.0, 0.0, 62.0, 36.0], sel: None }
+        View { on: [true; 5], filter: String::new(), sort: (6, true), widths: [26.0, 72.0, 84.0, 0.0, 62.0, 84.0, 36.0], sel: None }
     }
 }
 
@@ -256,6 +260,7 @@ impl View {
                 1 => m.doc.to_lowercase(),
                 2 => m.source.to_lowercase(),
                 3 => m.text.to_lowercase(),
+                4 | 5 => format!("{:020}", m.secs),
                 _ => format!("{:010}", m.no),
             }
         };
@@ -316,15 +321,15 @@ impl Shell {
         let avail = ui.available_width();
         let total = avail.max(300.0);
         // The Message column takes what the others leave.
-        // Time and No. only when there is room for them.
+        // Time, Date and No. only when there is room for them.
         let wide = total >= 520.0;
         let mut widths = self.msg_view.widths;
         if !wide {
             // A narrow panel keeps Class and Message; Document and Source are in the tooltip.
-            (widths[1], widths[2], widths[4], widths[5]) = (0.0, 0.0, 0.0, 0.0);
+            (widths[1], widths[2], widths[4], widths[5], widths[6]) = (0.0, 0.0, 0.0, 0.0, 0.0);
             widths[0] = 24.0;
         }
-        let fixed: f32 = (0..6).filter(|&i| i != 3).map(|i| widths[i]).sum();
+        let fixed: f32 = (0..COLS.len()).filter(|&i| i != 3).map(|i| widths[i]).sum();
         widths[3] = (total - fixed).max(120.0);
         self.msg_view.widths[3] = widths[3];
         let xs: Vec<f32> = widths.iter().scan(0.0, |x, w| { let s = *x; *x += w; Some(s) }).collect();
@@ -350,7 +355,7 @@ impl Shell {
                 let d = if up { -3.0 } else { 3.0 };
                 ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(0.0, d), c + vec2(-4.0, -d), c + vec2(4.0, -d)], col, Stroke::NONE));
             }
-            if i != 3 && i != 5 {
+            if i != 3 && i != 6 {
                 let grip = Rect::from_min_size(pos2(cell.right() - 3.0, cell.top()), vec2(6.0, cell.height()));
                 let g = ui.interact(grip, ui.auto_id_with(("mg", i)), Sense::drag());
                 if g.hovered() || g.dragged() {
@@ -372,7 +377,7 @@ impl Shell {
         let mut probe: Option<(usize, Point)> = None;
         let mut clear: Option<usize> = None;
         let mut clear_all = false;
-        let newest_last = self.msg_view.sort == (5, true) || self.msg_view.sort == (4, true);
+        let newest_last = matches!(self.msg_view.sort, (4..=6, true));
         egui::ScrollArea::vertical().id_salt("messages").max_height(h).auto_shrink([false, false]).stick_to_bottom(newest_last).show_rows(ui, ROW, order.len(), |ui, range| {
             for &i in &order[range] {
                 let m = &self.messages.items[i];
@@ -397,13 +402,15 @@ impl Shell {
                 cell(3, &m.text, 6.0);
                 if wide {
                     cell(4, &clock(m.secs, off), 6.0);
-                    cell(5, &m.no.to_string(), 6.0);
+                    cell(5, &date(m.secs, off), 6.0);
+                    cell(6, &m.no.to_string(), 6.0);
                 }
                 let link = m.at.is_some();
                 let resp = if link { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
                 let resp = resp.on_hover_ui(|ui| {
                     ui.set_max_width(420.0);
                     ui.label(format!("{}  {}  {}", m.class(), m.doc, m.source));
+                    ui.weak(format!("{} {}", date(m.secs, off), clock(m.secs, off)));
                     ui.label(&m.text);
                     if !m.detail.is_empty() {
                         ui.label(egui::RichText::new(&m.detail).weak());
@@ -434,7 +441,7 @@ impl Shell {
                     ui.separator();
                     if ui.button("Copy").clicked() {
                         let d = if m.detail.is_empty() { String::new() } else { format!("\t{}", m.detail) };
-                        ui.ctx().copy_text(format!("{}\t{}\t{}\t{}\t{}\t{}{d}", m.class(), m.doc, m.source, m.text, clock(m.secs, off), m.no));
+                        ui.ctx().copy_text(format!("{}\t{}\t{}\t{}\t{}\t{}\t{}{d}", m.class(), m.doc, m.source, m.text, clock(m.secs, off), date(m.secs, off), m.no));
                         ui.close();
                     }
                     if ui.add_enabled(m.at.is_some(), egui::Button::new("Cross Probe")).clicked() {
@@ -607,7 +614,7 @@ mod tests {
         v.filter = "FLOAT".into();
         assert_eq!(v.order(&m.items), [4]);
         v.filter.clear();
-        v.sort = (5, false);
+        v.sort = (6, false);
         assert_eq!(v.order(&m.items), [4, 3]);
         v.sort = (0, true);
         // The check rows sort by their bracketed rule.
@@ -693,5 +700,12 @@ mod tests {
         assert_eq!(clock(3 * 3600 + 5 * 60 + 9, 0), "03:05:09");
         assert_eq!(clock(1800, 10 * 3600), "10:30:00");
         assert_eq!(clock(1800, -3600), "23:30:00");
+    }
+
+    #[test]
+    fn the_message_date_uses_the_same_local_day_as_the_clock() {
+        assert_eq!(date(0, -3600), "1969-12-31");
+        assert_eq!(date(0, 0), "1970-01-01");
+        assert_eq!(date(86_399, 3600), "1970-01-02");
     }
 }

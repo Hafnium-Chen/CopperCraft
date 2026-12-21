@@ -26,7 +26,7 @@ pub use outputs::{bom_table, bom_xlsx, pnp_table};
 pub fn xlsx_workbook(sheet: &str, header: &[String], rows: &[Vec<String>]) -> Result<Vec<u8>> {
     xlsx::workbook(sheet, header, rows, &["Quantity", "Qty", "Item #", "Item"])
 }
-pub use run::{Made, OutputReport, Report, run, run_with, today};
+pub use run::{Made, OutputReport, Report, date_from_epoch_days, run, run_with, today};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
