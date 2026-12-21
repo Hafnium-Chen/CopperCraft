@@ -55,7 +55,7 @@ pub struct Msg {
     /// Board index and place to cross probe to.
     pub at: Option<(usize, Point)>,
     /// Sheet index and place to cross probe to on the schematic (ERC rows).
-    pub sch: Option<(usize, Point)>,
+    pub sch: Option<(coppercraft_model::Id, Point)>,
 }
 
 impl Msg {
@@ -375,7 +375,7 @@ impl Shell {
         // above the last lines, text drawn over Clear).
         let h = (ui.clip_rect().bottom() - ui.cursor().top() - 4.0 - strip).max(60.0);
         let mut probe: Option<(usize, Point)> = None;
-        let mut probe_sheet: Option<(usize, Point)> = None;
+        let mut probe_sheet: Option<(coppercraft_model::Id, Point)> = None;
         let mut clear: Option<usize> = None;
         let mut clear_all = false;
         let newest_last = matches!(self.msg_view.sort, (4..=6, true));

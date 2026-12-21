@@ -6,9 +6,69 @@ use super::{DocKind, Shell};
 use crate::view;
 use coppercraft_drc::Rat;
 use coppercraft_model::geom::Point;
-use coppercraft_model::pcb;
+use coppercraft_model::{Id, Project, pcb, sch};
 use egui::{Color32, Stroke, pos2};
 use serde_json::json;
+
+/// A point from ERC itself, or the first referenced pin or object's location.
+fn erc_target(project: &Project, violation: &serde_json::Value) -> Option<(Id, Point)> {
+    let exact = violation["at"]["x"].as_i64().zip(violation["at"]["y"].as_i64())
+        .map(|(x, y)| Point { x, y });
+    violation["items"].as_array()?.iter().find_map(|r| {
+        let sheet = project.sheets.get(r["sheet"].as_u64()? as usize)?;
+        if let Some(at) = exact {
+            return Some((sheet.id, at));
+        }
+        let id = Id(r["id"].as_u64()?);
+        let item = sheet.items.iter().find(|i| i.id == id)?;
+        if let (sch::Kind::Component(c), Some(pin)) = (&item.kind, r["pin"].as_str())
+            && let Some(number) = pin.strip_prefix(c.designator.as_str()).and_then(|s| s.strip_prefix('.'))
+            && let Some(pin) = c.symbol.pins.iter().find(|p| p.number == number && (p.part == 0 || p.part == c.part))
+        {
+            return Some((sheet.id, c.placement.apply(pin.hot())));
+        }
+        let bounds = view::sheet_item_box(item);
+        (!bounds.is_empty()).then(|| (sheet.id, bounds.centre()))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn erc_without_coordinates_reopens_and_centres_its_referenced_sheet() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        let sheet = s.session.project.sheets.len();
+        s.session.run("sch.sheet.add", json!({"name": "Cross-probe target"})).unwrap();
+        s.session.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "designator": "R1", "at": ["1000mil", "1000mil"]})).unwrap();
+        let second = s.session.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "designator": "R2", "at": ["2000mil", "1000mil"]})).unwrap();
+        s.session.run("sch.set_param", json!({"sheet": sheet, "id": second["id"], "name": "Designator", "value": "R1"})).unwrap();
+        let erc = s.session.run("sch.erc", json!({})).unwrap();
+        let duplicate = erc["violations"].as_array().unwrap().iter().find(|v| v["kind"] == "duplicate_designator").unwrap();
+        assert!(duplicate["at"].is_null());
+        let (target, at) = erc_target(&s.session.project, duplicate).expect("the duplicate references its components");
+        let sheet_doc = &s.session.project.sheets[sheet];
+        let item = sheet_doc.items.iter().find(|i| Some(i.id.0) == duplicate["items"][0]["id"].as_u64()).unwrap();
+        assert_eq!(target, sheet_doc.id);
+        assert_eq!(at, view::sheet_item_box(item).centre());
+
+        let sch::Kind::Component(c) = &item.kind else { panic!("expected a resistor") };
+        let pin = &c.symbol.pins[0];
+        let pin_ref = json!({"items": [{"sheet": sheet, "id": item.id.0, "pin": format!("{}.{}", c.designator, pin.number)}]});
+        assert_eq!(erc_target(&s.session.project, &pin_ref), Some((target, c.placement.apply(pin.hot()))));
+
+        s.rebuild_docs();
+        assert!(s.docs.iter().any(|d| d.kind == DocKind::Schematic && d.index == sheet));
+        s.pn_close_doc(DocKind::Schematic, sheet);
+        assert!(!s.docs.iter().any(|d| d.kind == DocKind::Schematic && d.index == sheet));
+        s.go_to_sheet(target, at);
+        let doc = &s.docs[s.active];
+        assert_eq!((doc.kind, doc.index), (DocKind::Schematic, sheet));
+        assert_eq!(doc.centre, pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL));
+        assert!(doc.zoom >= 3.0 && doc.fit.is_none());
+    }
+}
 
 /// The ratsnest of `b`, worked out again only when the board differs from the cached one.
 pub fn rats<'a>(cache: &'a mut Option<(pcb::Board, Vec<Rat>)>, b: &pcb::Board) -> &'a [Rat] {
@@ -142,15 +202,12 @@ impl Shell {
             let fix = x["fix"].as_str().map(|f| format!("; fix: {}", self.for_people(f))).unwrap_or_default();
             let sev = if level.blocking() { Sev::Error } else { Sev::Warning };
             let rule = super::keys::humanize(x["kind"].as_str().unwrap_or("?"));
+            let target = erc_target(&self.session.project, x);
             let message = coppercraft_engine::commands::drc_report::erc_message(x);
             let m = self.messages.note(sev, Kind::Erc, &rule, message);
             m.detail = fix.trim_start_matches("; ").to_string();
             m.source = "Electrical Rules Check".into();
-            // Where the violation is, so a double-click in Messages zooms the schematic to it.
-            let sheet = x["items"][0]["sheet"].as_u64();
-            if let (Some(sheet), Some(px), Some(py)) = (sheet, x["at"]["x"].as_i64(), x["at"]["y"].as_i64()) {
-                m.sch = Some((sheet as usize, Point { x: px, y: py }));
-            }
+            m.sch = target;
         }
         if list.is_empty() {
             self.messages.note(Sev::Info, Kind::Erc, "", "No electrical rule violations".into()).source = "Electrical Rules Check".into();
@@ -185,17 +242,20 @@ impl Shell {
         self.messages.set_doc_from(from, &self.board_doc(board));
     }
 
-    /// Show board `board` centred on `at`, zoomed in enough to see the spot.
-    /// Show the schematic sheet with `at` (the sheet's own coordinates) in the middle.
-    pub(super) fn go_to_sheet(&mut self, sheet: usize, at: Point) {
-        let Some(i) = self.docs.iter().position(|d| d.kind == DocKind::Schematic && d.index == sheet) else { return };
-        self.active = i;
-        let d = &mut self.docs[i];
+    /// Show the schematic sheet with `at` in the middle, reopening its tab if needed.
+    pub(super) fn go_to_sheet(&mut self, id: Id, at: Point) {
+        let Some(sheet) = self.session.project.sheets.iter().position(|sheet| sheet.id == id) else {
+            self.messages.push("The ERC result refers to a removed sheet. Run ERC again.".into());
+            return;
+        };
+        self.pn_open_doc(DocKind::Schematic, sheet);
+        let Some(d) = self.docs.get_mut(self.active).filter(|d| d.kind == DocKind::Schematic && d.index == sheet) else { return };
         d.centre = pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL);
         d.zoom = d.zoom.max(3.0);
         d.fit = None;
     }
 
+    /// Show board `board` centred on `at`, zoomed in enough to see the spot.
     pub(super) fn go_to(&mut self, board: usize, at: Point) {
         let Some(i) = self.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == board) else { return };
         self.active = i;

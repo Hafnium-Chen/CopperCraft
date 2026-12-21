@@ -161,14 +161,11 @@ impl Shell {
         if erc {
             // The sheet of its first object, centred on the violation when it has a place.
             let Some(Obj::Sheet { sheet, .. }) = row.objs.first() else { return };
-            let Some(i) = self.docs.iter().position(|d| d.kind == DocKind::Schematic && d.index == *sheet) else { return };
-            self.active = i;
-            self.home.active = false;
+            let Some(id) = self.session.project.sheets.get(*sheet).map(|s| s.id) else { return };
             if row.located {
-                let d = &mut self.docs[i];
-                d.centre = egui::pos2(row.x as f32 / crate::view::NM_PER_MIL, row.y as f32 / crate::view::NM_PER_MIL);
-                d.zoom = d.zoom.max(3.0);
-                d.fit = None;
+                self.go_to_sheet(id, Point { x: row.x, y: row.y });
+            } else {
+                self.pn_open_doc(DocKind::Schematic, *sheet);
             }
             self.engine("edit.select", json!({"items": items}));
             return;

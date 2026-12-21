@@ -300,7 +300,7 @@ impl Shell {
     }
 
     /// Show a document, opening its tab again if it was closed.
-    fn pn_open_doc(&mut self, kind: DocKind, i: usize) {
+    pub(in crate::shell) fn pn_open_doc(&mut self, kind: DocKind, i: usize) {
         if let Some(id) = self.pn_doc_id(kind, i)
             && self.pn.closed.remove(&id)
         {
