@@ -563,7 +563,7 @@ fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, f: &dyn Fn(Point) -> Point,
                 let t = i as f64 / 32.0 * std::f64::consts::TAU;
                 xf.p(f(*centre + coppercraft_model::geom::pt((radius.x as f64 * t.cos()) as Coord, (radius.y as f64 * t.sin()) as Coord)))
             }).collect();
-            p.add(Shape::convex_polygon(pts, if *filled { rgb(BODY_FILL) } else { Color32::TRANSPARENT }, line(*width)));
+            p.add(Shape::convex_polygon(pts, if *filled { rgb(BODY_FILL) } else { Color32::TRANSPARENT }, edge(*width)));
         }
         sch::Shape::Text(t) => {
             let s = t.text.replace(".Designator", designator);
@@ -1648,6 +1648,19 @@ mod tests {
 
     fn sheet_of(items: Vec<sch::Item>) -> sch::Sheet {
         sch::Sheet { items, ..Default::default() }
+    }
+
+    #[test]
+    fn symbol_ellipse_uses_the_body_outline_color() {
+        let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(0.0, 0.0), zoom: 1.0 };
+        let ellipse = sch::Shape::Ellipse { centre: pt(0, 0), radius: pt(2_540_000, 1_270_000), width: 254_000, filled: true };
+        let shapes = scene(|p| shape(p, &xf, &ellipse, &|q| q, 0.0, ""));
+        let path = shapes.iter().find_map(|s| match s {
+            Shape::Path(path) => Some(path),
+            _ => None,
+        }).expect("symbol ellipse path");
+        assert!(matches!(&path.stroke.color, egui::epaint::ColorMode::Solid(c) if *c == rgb(BODY_LINE)));
+        assert_eq!(path.fill, rgb(BODY_FILL));
     }
 
     #[test]
