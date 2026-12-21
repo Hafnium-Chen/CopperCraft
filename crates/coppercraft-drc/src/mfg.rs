@@ -324,8 +324,7 @@ impl Ctx<'_> {
     /// fall that far short of what it should reach.
     fn antennae(&mut self) {
         const CELL: Coord = 1_000_000;
-        let cell = |p: Point| (p.x.div_euclid(CELL), p.y.div_euclid(CELL));
-        let mut grid: HashMap<(usize, i64, i64), Vec<usize>> = HashMap::new();
+        let mut grids = HashMap::new();
         // The free ends of each track or arc: points one of its segments ends on an odd number of times.
         let mut ends: HashMap<(usize, usize), Vec<(Point, u32)>> = HashMap::new();
         let mut widths: HashMap<usize, Coord> = HashMap::new();
@@ -333,12 +332,7 @@ impl Ctx<'_> {
             if o.net.is_none() {
                 continue;
             }
-            let (lo, hi) = (cell(o.geo.bbox.min), cell(o.geo.bbox.max));
-            for x in lo.0..=hi.0 {
-                for y in lo.1..=hi.1 {
-                    grid.entry((o.layer, x, y)).or_default().push(i);
-                }
-            }
+            grids.entry(o.layer).or_insert_with(|| coppercraft_geom::RectGrid::new(CELL)).insert(i, o.geo.bbox);
             if matches!(self.infos[o.info].kind, ObjectKind::Track | ObjectKind::Arc) {
                 widths.insert(o.owner, (2.0 * o.geo.r).round() as Coord);
                 let list = ends.entry((o.owner, o.layer)).or_default();
@@ -374,10 +368,11 @@ impl Ctx<'_> {
                 // The end's round cap is copper too: it joins whatever it overlaps.
                 let probe = Geo::capsule(p, p, widths[&owner]);
                 let reach = probe.bbox.inflate(tolerance.ceil() as Coord + 1);
-                let (lo, hi) = (cell(reach.min), cell(reach.max));
-                let joined = (lo.0..=hi.0).flat_map(|x| (lo.1..=hi.1).map(move |y| (layer, x, y))).filter_map(|k| grid.get(&k)).flatten().any(|&j| {
-                    let o = &self.objs[j];
-                    o.owner != owner && o.net == net && distance(&probe, &o.geo).0 <= TOUCH + tolerance
+                let joined = grids.get(&layer).is_some_and(|grid| {
+                    grid.any_candidate(reach, |j, _| {
+                        let o = &self.objs[j];
+                        o.owner != owner && o.net == net && distance(&probe, &o.geo).0 <= TOUCH + tolerance
+                    })
                 });
                 if joined {
                     continue;

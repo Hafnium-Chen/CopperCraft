@@ -804,72 +804,11 @@ pub fn component_labels(c: &Component) -> (LabelPlace, Option<LabelPlace>) {
 pub struct LabelRoom {
     /// Each box with the address of the part it belongs to (0 for other objects, wires included),
     /// so a part's own boxes are skipped.
-    boxes: Buckets,
+    boxes: coppercraft_geom::RectGrid,
 }
 
-/// Boxes in a uniform grid, so asking what meets a small box looks at the few boxes near it
-/// instead of every box on the sheet. A box spanning many cells goes on a list every query reads.
-struct Buckets {
-    boxes: Vec<(usize, coppercraft_geom::Rect)>,
-    cells: std::collections::HashMap<(i64, i64), Vec<u32>>,
-    wide: Vec<u32>,
-}
-
-impl Buckets {
-    /// 400 mil: a part, its text and a wire stub land in one or a few cells.
-    const CELL: i64 = 10_160_000;
-    const MAX_CELLS: i64 = 64;
-
-    fn span(r: coppercraft_geom::Rect) -> (i64, i64, i64, i64) {
-        let c = |v: i64| v.div_euclid(Self::CELL);
-        (c(r.min.x), c(r.min.y), c(r.max.x), c(r.max.y))
-    }
-
-    fn cells_in((x0, y0, x1, y1): (i64, i64, i64, i64)) -> i64 {
-        (x1 - x0 + 1).saturating_mul(y1 - y0 + 1)
-    }
-
-    fn new(boxes: Vec<(usize, coppercraft_geom::Rect)>) -> Buckets {
-        let (mut cells, mut wide) = (std::collections::HashMap::<(i64, i64), Vec<u32>>::new(), vec![]);
-        // An empty box meets nothing, so it is left out.
-        for (i, (_, r)) in boxes.iter().enumerate().filter(|(_, (_, r))| !r.is_empty()) {
-            let (x0, y0, x1, y1) = Self::span(*r);
-            if Self::cells_in((x0, y0, x1, y1)) > Self::MAX_CELLS {
-                wide.push(i as u32);
-                continue;
-            }
-            for x in x0..=x1 {
-                for y in y0..=y1 {
-                    cells.entry((x, y)).or_default().push(i as u32);
-                }
-            }
-        }
-        Buckets { boxes, cells, wide }
-    }
-
-    /// Whether any box passing `keep` meets `r`. Boxes in several cells may be looked at twice,
-    /// which an `any` does not mind.
-    fn any(&self, r: coppercraft_geom::Rect, keep: impl Fn(usize) -> bool) -> bool {
-        let hit = |i: &u32| {
-            let (o, b) = self.boxes[*i as usize];
-            keep(o) && rects_meet(r, b)
-        };
-        if r.is_empty() {
-            return false;
-        }
-        let (x0, y0, x1, y1) = Self::span(r);
-        if Self::cells_in((x0, y0, x1, y1)) > Self::MAX_CELLS {
-            return self.boxes.iter().any(|(o, b)| keep(*o) && rects_meet(r, *b));
-        }
-        self.wide.iter().any(hit) || (x0..=x1).any(|x| (y0..=y1).any(|y| self.cells.get(&(x, y)).is_some_and(|v| v.iter().any(hit))))
-    }
-
-    /// The owners of the boxes that might hold `q`, each once.
-    fn at(&self, q: Point) -> impl Iterator<Item = usize> + '_ {
-        let cell = (q.x.div_euclid(Self::CELL), q.y.div_euclid(Self::CELL));
-        self.wide.iter().chain(self.cells.get(&cell).into_iter().flatten()).map(|i| self.boxes[*i as usize].0)
-    }
-}
+/// 400 mil: a part, its text and a wire stub land in one or a few cells.
+const SHEET_GRID_CELL: i64 = 10_160_000;
 
 fn addr(c: &Component) -> usize {
     std::ptr::from_ref(c) as usize
@@ -901,14 +840,14 @@ impl LabelRoom {
                 _ => {}
             }
         }
-        LabelRoom { boxes: Buckets::new(boxes) }
+        LabelRoom { boxes: coppercraft_geom::RectGrid::from_entries(SHEET_GRID_CELL, boxes) }
     }
 
     /// Whether `r` (a text box of `c`) keeps clear of the wires, the other parts and their text,
     /// and the labels and texts of the sheet.
     pub fn clear(&self, c: &Component, r: coppercraft_geom::Rect) -> bool {
         let (me, m) = (addr(c), shrink(r, 100_000));
-        !self.boxes.any(m, |o| o != me)
+        !self.boxes.any_candidate(m, |owner, bounds| owner != me && rects_meet(m, bounds))
     }
 
     /// [`component_labels`] for a part of this sheet: automatic text (no `shown` list) that would
@@ -982,10 +921,10 @@ pub fn junction_points(sheet: &Sheet) -> Vec<Point> {
     cands.sort_by_key(|p| (p.x, p.y));
     cands.dedup();
     // Only segments whose box holds a point can end on it or pass through it.
-    let near = Buckets::new(segs.iter().enumerate().map(|(i, (a, b))| (i, seg_box(*a, *b))).collect());
+    let near = coppercraft_geom::RectGrid::from_entries(SHEET_GRID_CELL, segs.iter().enumerate().map(|(i, (a, b))| (i, seg_box(*a, *b))).collect());
     let mut out = vec![];
     for q in cands {
-        let mine = || near.at(q).map(|i| segs[i]);
+        let mine = || near.candidates_at(q).map(|i| segs[i]);
         // A pin end only joins a wire that ends or turns on it, so a wire passing a lone pin end
         // makes no dot (coppercraft-connect follows the same rule).
         if !mine().any(|(a, b)| a == q || b == q) {
@@ -1202,10 +1141,10 @@ mod tests {
         // A wire long enough to span many grid cells, with tees part way along, one on each side
         // of zero, and one exactly on a cell edge.
         let long = (pt(-40_000 * M, 0), pt(40_000 * M, 0));
-        let s = wires(&[long, (pt(-1_234 * M, 0), pt(-1_234 * M, 500 * M)), (pt(800 * M, 0), pt(800 * M, -500 * M)), (pt(Buckets::CELL * 3, 0), pt(Buckets::CELL * 3, 100 * M))]);
+        let s = wires(&[long, (pt(-1_234 * M, 0), pt(-1_234 * M, 500 * M)), (pt(800 * M, 0), pt(800 * M, -500 * M)), (pt(SHEET_GRID_CELL * 3, 0), pt(SHEET_GRID_CELL * 3, 100 * M))]);
         let mut got = junction_points(&s);
         got.sort_by_key(|p| p.x);
-        assert_eq!(got, vec![pt(-1_234 * M, 0), pt(800 * M, 0), pt(Buckets::CELL * 3, 0)]);
+        assert_eq!(got, vec![pt(-1_234 * M, 0), pt(800 * M, 0), pt(SHEET_GRID_CELL * 3, 0)]);
         // A corner of two wires is not a junction; a third wire at the corner makes one.
         let corner = wires(&[(pt(0, 0), pt(100 * M, 0)), (pt(100 * M, 0), pt(100 * M, 100 * M))]);
         assert!(junction_points(&corner).is_empty());
@@ -1216,14 +1155,14 @@ mod tests {
     #[test]
     fn buckets_meet_what_a_full_scan_meets() {
         let r = |x0: i64, y0: i64, x1: i64, y1: i64| coppercraft_geom::Rect::new(pt(x0, y0), pt(x1, y1));
-        let c = Buckets::CELL;
+        let c = SHEET_GRID_CELL;
         let boxes = vec![(1, r(0, 0, c / 2, c / 2)), (2, r(-3 * c, -3 * c, -2 * c, -2 * c)), (3, r(-100 * c, 5 * c, 100 * c, 5 * c + 2)), (4, coppercraft_geom::Rect::EMPTY)];
-        let b = Buckets::new(boxes.clone());
+        let b = coppercraft_geom::RectGrid::from_entries(c, boxes.clone());
         let queries = [r(c / 4, c / 4, c, c), r(-2 * c - 5, -2 * c - 5, -c, -c), r(50 * c, 5 * c, 50 * c + 10, 5 * c + 1), r(c / 2, 0, c, c), r(-1000 * c, -1000 * c, 1000 * c, 1000 * c), r(7 * c, 7 * c, 8 * c, 8 * c)];
         for q in queries {
             for skip in 0..5 {
                 let full = boxes.iter().any(|(o, x)| *o != skip && rects_meet(q, *x));
-                assert_eq!(b.any(q, |o| o != skip), full, "{q:?} skipping {skip}");
+                assert_eq!(b.any_candidate(q, |id, bounds| id != skip && rects_meet(q, bounds)), full, "{q:?} skipping {skip}");
             }
         }
     }

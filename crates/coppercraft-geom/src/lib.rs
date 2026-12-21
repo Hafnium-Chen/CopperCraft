@@ -5,6 +5,9 @@
 use serde::{Deserialize, Serialize};
 use std::ops::{Add, Mul, Neg, Sub};
 
+mod rect_grid;
+pub use rect_grid::RectGrid;
+
 /// A length in nanometres.
 pub type Coord = i64;
 
