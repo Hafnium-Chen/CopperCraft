@@ -241,7 +241,7 @@ pub(crate) fn font_arg(base: &pcb::TextFont, font: Option<&str>, bold: Option<bo
 pub(crate) fn text_width(text: &str, font: &pcb::TextFont, height: Coord) -> Coord {
     match font {
         pcb::TextFont::Stroke => coppercraft_gerber::font::strokes(text, height, false).iter().flat_map(|(p, q)| [p.x, q.x]).max().unwrap_or(0),
-        pcb::TextFont::TrueType { family, bold, .. } => coppercraft_gerber::ttf::advance(text, family, *bold, height),
+        pcb::TextFont::TrueType { family, bold, italic } => coppercraft_gerber::ttf::advance_styled(text, family, *bold, *italic, height),
     }
 }
 
@@ -449,6 +449,25 @@ mod tests {
         let pcb::Kind::Text(t) = &s.project.boards[0].items.iter().find(|i| i.id.0 == d["id"].as_u64().unwrap()).unwrap().kind else { panic!() };
         let r: coppercraft_model::geom::Rect = coppercraft_gerber::font::board_outline(t).iter().flat_map(|p| p.outline.clone()).collect();
         assert!((r.min.x - mm(5.0)).abs() < mm(0.2), "{r:?}");
+    }
+
+    #[test]
+    fn mirrored_text_uses_the_true_italic_face_advance() {
+        let mut session = board();
+        let family = "Liberation Serif";
+        let text = "AAA";
+        let height = mm(1.0);
+        let italic = coppercraft_gerber::ttf::advance_styled(text, family, false, true, height);
+        assert_ne!(italic, coppercraft_gerber::ttf::advance(text, family, false, height));
+
+        let result = session.run("pcb.place.text", json!({
+            "at": ["5mm", 0], "text": text, "layer": "bottom_silk",
+            "font": family, "italic": true, "height": "1mm"
+        })).unwrap();
+        let item = session.project.boards[0].items.iter().find(|item| item.id.0 == result["id"].as_u64().unwrap()).unwrap();
+        let pcb::Kind::Text(placed) = &item.kind else { panic!("expected board text") };
+        assert!(placed.mirror);
+        assert_eq!(placed.at, pt(mm(5.0) + italic, 0));
     }
 
     #[test]
