@@ -441,6 +441,7 @@ impl Shell {
         use std::collections::HashSet;
         if self.tool_active() || self.st.tool.is_some() {
             self.opts.paused = true;
+            self.opts.focus = true;
             self.dispatch("edit.properties");
             return;
         }

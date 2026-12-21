@@ -675,6 +675,13 @@ impl Shell {
         ui.strong(tool.name());
         let sheets: Vec<(usize, String)> = self.session.project.sheets.iter().enumerate().map(|(i, s)| (i, s.name.clone())).collect();
         let me = self.sheet_index();
+        // Tab while placing puts the keyboard in the first text field (Tab again walks the rest).
+        let mut focus = std::mem::take(&mut self.opts.focus);
+        let mut first = |r: egui::Response| {
+            if std::mem::take(&mut focus) {
+                r.request_focus();
+            }
+        };
         let st = &mut self.st;
         egui::Grid::new("sch_tool_props").num_columns(2).show(ui, |ui| {
             let io = |ui: &mut Ui, id: &str, v: &mut usize| {
@@ -786,7 +793,7 @@ impl Shell {
                     }
                     if id.ends_with("blanket") {
                         ui.label("Name");
-                        ui.text_edit_singleline(&mut st.pset_name);
+                        first(ui.text_edit_singleline(&mut st.pset_name));
                         ui.end_row();
                         ui.label("Net class");
                         ui.text_edit_singleline(&mut st.pset_class);
@@ -800,7 +807,7 @@ impl Shell {
                     }
                     if id.ends_with("parameter_set") {
                         ui.label("Name");
-                        ui.text_edit_singleline(&mut st.pset_name);
+                        first(ui.text_edit_singleline(&mut st.pset_name));
                         ui.end_row();
                         ui.label("Net class");
                         ui.text_edit_singleline(&mut st.pset_class);
@@ -930,6 +937,23 @@ mod tests {
             shell.dispatch(command);
             assert_eq!(shell.sch_tool_name(), Some(name));
         }
+    }
+
+    #[test]
+    fn tab_while_placing_a_blanket_types_its_name() {
+        use super::*;
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.dispatch("sch.place.directives.blanket");
+        shell.key_command("edit.properties");
+        assert!(shell.opts.paused, "Tab pauses the blanket tool");
+        for events in [vec![], vec![egui::Event::Text("USB 90R".into())]] {
+            let _ = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                shell.sch_tool_props(ui);
+            });
+        }
+        assert_eq!(shell.st.pset_name, "USB 90R", "the Name field has the keyboard");
     }
 
     #[test]
