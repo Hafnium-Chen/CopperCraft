@@ -48,6 +48,8 @@ impl Shell {
         let before = self.messages.items.last().map_or(0, |m| m.no);
         let routing = matches!(self.tool, super::tools::Tool::Route { .. });
         let wiring = self.kind() == super::DocKind::Schematic && self.wiring();
+        use super::tools::Tool;
+        let placing = matches!(self.tool, Tool::PlacePart { .. } | Tool::Power { .. } | Tool::Label { .. } | Tool::Paste { .. });
         self.key_command(command);
         // The keys that act on the tool in hand (Backspace, Enter while placing) need no pill.
         if !super::prefs::get().key_feedback || command.starts_with("place.") {
@@ -63,6 +65,8 @@ impl Shell {
         let (title, summary) = match command {
             "edit.rotate" if routing => ("Flip Corner".to_string(), Some(self.route_posture())),
             "edit.cycle_corner_mode" if routing => ("Corner Mode".to_string(), Some(self.route_posture())),
+            // While placing, Space turns what is on the cursor: nothing selected is rotated.
+            "edit.rotate" if placing => ("Rotate".to_string(), None),
             "edit.rotate" if wiring => ("Flip Corner".to_string(), Some(coppercraft_engine::sch_snap::CORNERS[self.ssnap.corner as usize].to_string())),
             "edit.cycle_corner_mode" if wiring => ("Corner Mode".to_string(), Some(coppercraft_engine::sch_snap::CORNERS[self.ssnap.corner as usize].to_string())),
             // A summary that already starts with the title ("Copy: 3 objects") is not said twice.
@@ -187,6 +191,17 @@ mod tests {
                 assert_eq!(k.text, Some(s.route_posture()));
             }
         }
+    }
+
+    #[test]
+    fn space_while_placing_says_rotate_not_rotate_selection() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        if !super::super::prefs::get().key_feedback {
+            return;
+        }
+        s.tool = super::super::tools::Tool::Power { net: "GND".into(), style: None };
+        s.key_run("edit.rotate", "Space");
+        assert_eq!(s.keys.toast.clone().unwrap().title, "Rotate");
     }
 
     #[test]
