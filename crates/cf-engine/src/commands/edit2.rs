@@ -437,7 +437,10 @@ mod tests {
             c.placement.at = pt((i as i64 % 4) * 4_000_000, (i as i64 / 4) * 4_000_000);
         }
         let r = s.run("pcb.arrange.by_sheet", json!({"board": 0})).unwrap();
+        let msg = r["message"].as_str().unwrap();
+        assert!(msg.starts_with("Arranged ") && msg.contains("room(s), one per sheet"), "{msg}");
         assert_eq!(r["moved"], 8);
+        assert!(msg.ends_with("every part was placed"), "{msg}");
         assert_eq!(r["rooms_made"], json!(["Power", "Logic"]));
         let b = &s.project.boards[0];
         let room = |n: &str| -> Rect { b.rooms.iter().find(|r| r.name == n).unwrap().outline.iter().copied().collect() };
@@ -716,9 +719,11 @@ cmd!(PCB_ARRANGE_SHEET, "pcb.arrange.by_sheet", "Arrange By Sheet", "Tools > Com
             next_x += w + 5_000_000;
         }
         let (mut moved, mut made) = (0, vec![]);
+        let mut placed_ids: Vec<u64> = vec![];
         for (name, rect, new_room, moves) in plans {
             for (sel, d) in &moves {
                 transform(s, *sel, &|p| p + *d, 0.0)?;
+                if let Sel::Board { id, .. } = sel { placed_ids.push(*id) }
             }
             moved += moves.len();
             if new_room {
@@ -727,7 +732,19 @@ cmd!(PCB_ARRANGE_SHEET, "pcb.arrange.by_sheet", "Arrange By Sheet", "Tools > Com
                 made.push(name);
             }
         }
-        Ok(json!({"moved": moved, "rooms_made": made, "sheets": groups.len()}))
+        // Parts left where they were: locked, or not drawn on any sheet.
+        let left: Vec<String> = s.project.boards[a.board].components.iter().filter(|c| !placed_ids.contains(&c.id.0)).map(|c| c.designator.clone()).collect();
+        let mut message = format!("Arranged {moved} part(s) into {} room(s), one per sheet", groups.len());
+        if !made.is_empty() {
+            message += &format!(" ({} new)", made.len());
+        }
+        if left.is_empty() {
+            message += "; every part was placed";
+        } else {
+            let shown: Vec<&str> = left.iter().take(6).map(String::as_str).collect();
+            message += &format!("; {} part(s) left where they were (locked, or not on any sheet): {}{}", left.len(), shown.join(", "), if left.len() > 6 { ", ..." } else { "" });
+        }
+        Ok(json!({"moved": moved, "rooms_made": made, "sheets": groups.len(), "left": left, "message": message}))
     });
 
 cmd!(PCB_ARRANGE_RECTANGLE, "pcb.arrange.within_rectangle", "Arrange Within Rectangle", "Tools > Component Placement > Arrange Within Rectangle: pack parts (`designators`, or the selection) into rows inside a rectangle (`x`, `y` is the bottom left corner, `width`, `height`), largest first, with `gap` between them (default 2mm, room for the designators). With no rectangle, the area the parts cover now is used. Locked parts stay put and are skipped. Refuses when the parts do not fit.", edits: true,
