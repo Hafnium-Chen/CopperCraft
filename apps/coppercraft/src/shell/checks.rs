@@ -146,6 +146,11 @@ impl Shell {
             let m = self.messages.note(sev, Kind::Erc, &rule, message);
             m.detail = fix.trim_start_matches("; ").to_string();
             m.source = "Electrical Rules Check".into();
+            // Where the violation is, so a double-click in Messages zooms the schematic to it.
+            let sheet = x["items"][0]["sheet"].as_u64();
+            if let (Some(sheet), Some(px), Some(py)) = (sheet, x["at"]["x"].as_i64(), x["at"]["y"].as_i64()) {
+                m.sch = Some((sheet as usize, Point { x: px, y: py }));
+            }
         }
         if list.is_empty() {
             self.messages.note(Sev::Info, Kind::Erc, "", "No electrical rule violations".into()).source = "Electrical Rules Check".into();
@@ -181,6 +186,16 @@ impl Shell {
     }
 
     /// Show board `board` centred on `at`, zoomed in enough to see the spot.
+    /// Show the schematic sheet with `at` (the sheet's own coordinates) in the middle.
+    pub(super) fn go_to_sheet(&mut self, sheet: usize, at: Point) {
+        let Some(i) = self.docs.iter().position(|d| d.kind == DocKind::Schematic && d.index == sheet) else { return };
+        self.active = i;
+        let d = &mut self.docs[i];
+        d.centre = pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL);
+        d.zoom = d.zoom.max(3.0);
+        d.fit = None;
+    }
+
     pub(super) fn go_to(&mut self, board: usize, at: Point) {
         let Some(i) = self.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == board) else { return };
         self.active = i;

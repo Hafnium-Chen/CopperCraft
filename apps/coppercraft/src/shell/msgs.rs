@@ -54,6 +54,8 @@ pub struct Msg {
     pub secs: u64,
     /// Board index and place to cross probe to.
     pub at: Option<(usize, Point)>,
+    /// Sheet index and place to cross probe to on the schematic (ERC rows).
+    pub sch: Option<(usize, Point)>,
 }
 
 impl Msg {
@@ -108,7 +110,7 @@ impl Msgs {
             Some(p) => (p.kind, p.source.clone(), p.doc.clone()),
             None => (Kind::General, self.source.clone(), self.doc.clone()),
         };
-        self.add(Msg { no: 0, sev, kind, rule: String::new(), doc, source, text, detail: String::new(), secs: 0, at: None });
+        self.add(Msg { no: 0, sev, kind, rule: String::new(), doc, source, text, detail: String::new(), secs: 0, at: None, sch: None });
     }
 
     pub fn extend(&mut self, lines: impl IntoIterator<Item = String>) {
@@ -134,7 +136,7 @@ impl Msgs {
     /// A message of `sev` and `kind` from the running command.
     pub fn note(&mut self, sev: Sev, kind: Kind, rule: &str, text: String) -> &mut Msg {
         let text = if rule.is_empty() { text } else { drop_rule_prefix(text) };
-        self.add(Msg { no: 0, sev, kind, rule: rule.into(), doc: String::new(), source: String::new(), text, detail: String::new(), secs: 0, at: None });
+        self.add(Msg { no: 0, sev, kind, rule: rule.into(), doc: String::new(), source: String::new(), text, detail: String::new(), secs: 0, at: None, sch: None });
         self.items.last_mut().unwrap()
     }
 
@@ -373,6 +375,7 @@ impl Shell {
         // above the last lines, text drawn over Clear).
         let h = (ui.clip_rect().bottom() - ui.cursor().top() - 4.0 - strip).max(60.0);
         let mut probe: Option<(usize, Point)> = None;
+        let mut probe_sheet: Option<(usize, Point)> = None;
         let mut clear: Option<usize> = None;
         let mut clear_all = false;
         let newest_last = matches!(self.msg_view.sort, (4..=6, true));
@@ -405,7 +408,7 @@ impl Shell {
                     cell(6, &m.no.to_string(), 6.0);
                 }
                 cell(5, &date(m.secs, off), 6.0);
-                let link = m.at.is_some();
+                let link = m.at.is_some() || m.sch.is_some();
                 let resp = if link { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
                 let resp = resp.on_hover_ui(|ui| {
                     ui.set_max_width(420.0);
@@ -424,6 +427,7 @@ impl Shell {
                 }
                 if resp.double_clicked() {
                     probe = m.at;
+                    probe_sheet = m.sch;
                 }
                 resp.context_menu(|ui| {
                     if ui.button("Clear All").clicked() {
@@ -444,8 +448,9 @@ impl Shell {
                         ui.ctx().copy_text(format!("{}\t{}\t{}\t{}\t{}\t{}\t{}{d}", m.class(), m.doc, m.source, m.text, clock(m.secs, off), date(m.secs, off), m.no));
                         ui.close();
                     }
-                    if ui.add_enabled(m.at.is_some(), egui::Button::new("Cross Probe")).clicked() {
+                    if ui.add_enabled(m.at.is_some() || m.sch.is_some(), egui::Button::new("Cross Probe")).clicked() {
                         probe = m.at;
+                        probe_sheet = m.sch;
                         ui.close();
                     }
                 });
@@ -469,6 +474,9 @@ impl Shell {
         }
         if let Some((board, at)) = probe {
             self.go_to(board, at);
+        }
+        if let Some((sheet, at)) = probe_sheet {
+            self.go_to_sheet(sheet, at);
         }
     }
 }
