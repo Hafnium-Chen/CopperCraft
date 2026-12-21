@@ -1,0 +1,41 @@
+# The USB2514B pin table (Microchip USB2514B/M2 QFN-36 datasheet, 6x6 mm, 0.5 mm pitch, EP = VSS).
+TABLE = """number, name, type, side
+31,USBDP_UP,io,left
+30,USBDM_UP,io,left
+2,USBDP_DN1,io,left
+1,USBDM_DN1,io,left
+4,USBDP_DN2,io,left
+3,USBDM_DN2,io,left
+7,USBDP_DN3,io,left
+6,USBDM_DN3,io,left
+9,USBDP_DN4,io,left
+8,USBDM_DN4,io,left
+33,XTALIN,in,right
+32,XTALOUT,out,right
+26,RESET_N,in,right
+27,VBUS_DET,in,right
+11,TEST,in,right
+24,SCL/CFG_SEL0,in,right
+22,SDA/NON_REM1,io,right
+25,HS_IND/CFG_SEL1,io,right
+28,SUSP_IND/LOCAL_PWR,io,right
+13,OCS1_N,in,right
+17,OCS2_N,in,right
+19,OCS3_N,in,right
+21,OCS4_N,in,right
+12,PRTPWR1,out,right
+16,PRTPWR2,out,right
+18,PRTPWR3,out,right
+20,PRTPWR4,out,right
+14,CRFILT,passive,right
+34,PLLFILT,passive,right
+35,RBIAS,passive,right
+5,VDDA33,power,top
+10,VDDA33,power,top
+29,VDDA33,power,top
+36,VDDA33,power,top
+15,VDD33,power,top
+23,VDD33,power,top
+37,VSS,power,bottom
+"""
+DIMS = {"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [3.6, 3.8]}
