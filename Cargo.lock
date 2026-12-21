@@ -1378,6 +1378,7 @@ dependencies = [
  "coppercraft-outjob",
  "coppercraft-parts",
  "coppercraft-pour",
+ "coppercraft-render",
  "coppercraft-route",
  "coppercraft-vcs",
  "i_overlay",
@@ -1521,6 +1522,7 @@ dependencies = [
  "coppercraft-geom",
  "coppercraft-gerber",
  "coppercraft-model",
+ "flate2",
  "tiny-skia",
 ]
 
