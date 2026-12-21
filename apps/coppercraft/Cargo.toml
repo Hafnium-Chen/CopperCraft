@@ -37,6 +37,9 @@ earcutr = "0.4"
 rstar = "0.12"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { workspace = true, features = ["x11"] }
+
 # Files that Finder, Open With and the Dock ask the app to open. Keeps the unsafe Objective-C
 # glue out of this crate.
 [target.'cfg(target_os = "macos")'.dependencies]
