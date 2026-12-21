@@ -83,7 +83,7 @@ impl Ctx<'_> {
         let mut seen: HashSet<(usize, Id)> = HashSet::new();
         for item in &board.items {
             let pcb::Kind::Pour(p) = &item.kind else { continue };
-            let (Some(net), false) = (p.net, p.fill.is_empty()) else { continue };
+            let (Some(net), false) = (p.net.or(item.net), p.fill.is_empty()) else { continue };
             let Some(pos) = self.cu_pos(p.layer) else { continue };
             let s = base.with_pour(&p.settings);
             let outline = Polygon::new(p.outline.clone());
@@ -94,7 +94,7 @@ impl Ctx<'_> {
                     continue;
                 }
                 let Some(rule) = applicable(self.rules, &RuleKind::PolygonConnect, info, None) else { continue };
-                let connect = if info.kind == ObjectKind::Via { s.vias } else { s.pads };
+                let connect = coppercraft_pour::polygon_connection(&s, &p.settings, Some(rule), info.kind == ObjectKind::Via);
                 let Connect::Relief { spokes, conductor_width, air_gap, .. } = connect else { continue };
                 if spokes == 0 || !seen.insert((o.owner, item.id)) || !bounds.inflate(air_gap + conductor_width).intersects(&o.geo.bbox) {
                     continue;
@@ -106,21 +106,18 @@ impl Ctx<'_> {
                     continue;
                 }
                 let inside: Vec<bool> = ring.iter().map(|q| p.fill.iter().any(|f| f.contains(*q))).collect();
-                if inside.iter().all(|&b| b) {
-                    continue; // joined all the way round: the pour overlapped the pad, not a relief
-                }
                 let good = spokes_at_least(&inside, step, conductor_width);
                 if good >= spokes as usize {
                     continue;
                 }
                 let net_name = info.net.clone().unwrap_or_default();
-                let message = format!(
-                    "{}: {} on {net_name} joins pour {} with {good} thermal spoke(s) of at least {}, the rule asks for {spokes}; clear room around the pad, or relax the rule's entries",
-                    label(rule, ""),
-                    o.key,
-                    if p.name.is_empty() { item.id.0.to_string() } else { format!("{:?}", p.name) },
-                    mm_str(conductor_width),
-                );
+                let pour_name = if p.name.is_empty() { item.id.0.to_string() } else { format!("{:?}", p.name) };
+                let message = if inside.iter().all(|&b| b) {
+                    format!("{}: {} on {net_name} joins pour {pour_name} directly; the rule asks for {spokes} thermal spokes", label(rule, ""), o.key)
+                } else {
+                    format!("{}: {} on {net_name} joins pour {pour_name} with {good} thermal spoke(s) of at least {}, the rule asks for {spokes}; clear room around the pad, or relax the rule's entries",
+                        label(rule, ""), o.key, mm_str(conductor_width))
+                };
                 let c = o.geo.core;
                 found.push(Violation { kind: Kind::PolygonConnect, message, at: pt((c.min.x + c.max.x) / 2, (c.min.y + c.max.y) / 2), items: vec![o.key.clone(), ItemRef::Item(item.id)] });
             }
@@ -147,6 +144,36 @@ mod tests {
 
     fn connects(b: &Board) -> Vec<Violation> {
         check(b).into_iter().filter(|v| v.kind == Kind::PolygonConnect).collect()
+    }
+
+    #[test]
+    fn scoped_component_thermal_overrides_board_wide_direct_connect() {
+        let mut b = board();
+        let pad = b.items.pop().unwrap();
+        b.components.push(pcb::Component {
+            id: Id(20), origin: None, designator: "R1".into(),
+            placement: Default::default(),
+            footprint: pcb::Footprint { name: "Custom".into(), items: vec![pad], ..Default::default() },
+            params: vec![], unique_id: String::new(), locked: false,
+        });
+        let mut direct = Rule::new(RuleKind::PolygonConnect, "Default direct", 10);
+        direct.set("CONNECTSTYLE", "Direct");
+        b.rules.push(direct);
+        coppercraft_pour::repour_all(&mut b).unwrap();
+        assert!(connects(&b).is_empty());
+
+        let mut thermal = Rule::new(RuleKind::PolygonConnect, "R1 relief", 1);
+        thermal.set_scope1("InComponent('R1')");
+        thermal.set("CONNECTSTYLE", "Relief");
+        thermal.set("RELIEFENTRIES", "4");
+        b.rules.push(thermal);
+        assert_eq!(coppercraft_pour::stale(&b), [Id(1)]);
+        let violations = connects(&b);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(violations[0].message.contains("R1 relief") && violations[0].message.contains("directly"));
+        coppercraft_pour::repour_all(&mut b).unwrap();
+        assert!(connects(&b).is_empty(), "{:?}", connects(&b));
+        assert!(coppercraft_pour::stale(&b).is_empty());
     }
 
     #[test]

@@ -37,6 +37,8 @@ pub struct Cu {
     pub angle: f64,
     /// The board item index for free items, to skip the pour itself.
     pub item: Option<usize>,
+    /// Owning component and source item indexes for footprint primitives.
+    pub footprint_item: Option<(usize, usize)>,
 }
 
 impl Geo {
@@ -153,9 +155,13 @@ pub fn flatten(board: &Board, tol: Coord) -> Vec<Cu> {
     for (i, item) in board.items.iter().enumerate() {
         f.item(item, Xf(None), Some(i));
     }
-    for comp in &board.components {
-        for item in &comp.footprint.items {
+    for (component, comp) in board.components.iter().enumerate() {
+        for (index, item) in comp.footprint.items.iter().enumerate() {
+            let start = f.out.len();
             f.item(item, Xf(Some(comp.placement.xf())), None);
+            for copper in &mut f.out[start..] {
+                copper.footprint_item = Some((component, index));
+            }
         }
     }
     f.out
@@ -237,7 +243,7 @@ impl Flat<'_> {
     fn put(&mut self, l: Layer, xf: Xf, net: Option<NetId>, geo: Geo, role: Role, item: Option<usize>) {
         let role = if l == Layer::KeepOut { Role::KeepOut } else { role };
         for layer in self.targets(l, xf.mirror()) {
-            self.out.push(Cu { layer, net, geo: geo.clone(), role, at: Point::ZERO, angle: 0.0, item });
+            self.out.push(Cu { layer, net, geo: geo.clone(), role, at: Point::ZERO, angle: 0.0, item, footprint_item: None });
         }
     }
 
@@ -257,11 +263,11 @@ impl Flat<'_> {
                 let at = xf.p(v.at);
                 if let (Some(a), Some(b)) = (cu_pos(self.layers, v.from), cu_pos(self.layers, v.to)) {
                     for layer in a.min(b)..=a.max(b) {
-                        self.out.push(Cu { layer, net, geo: Geo::Cap(at, at, v.diameter as f64 / 2.0), role: Role::Via, at, angle: 0.0, item: idx });
+                        self.out.push(Cu { layer, net, geo: Geo::Cap(at, at, v.diameter as f64 / 2.0), role: Role::Via, at, angle: 0.0, item: idx, footprint_item: None });
                     }
                 }
                 for layer in 0..self.n() {
-                    self.out.push(Cu { layer, net, geo: Geo::Cap(at, at, v.hole as f64 / 2.0), role: Role::Hole(true), at, angle: 0.0, item: idx });
+                    self.out.push(Cu { layer, net, geo: Geo::Cap(at, at, v.hole as f64 / 2.0), role: Role::Hole(true), at, angle: 0.0, item: idx, footprint_item: None });
                 }
             }
             Kind::Pad(p) => self.pad(p, net, xf, idx),
@@ -316,7 +322,7 @@ impl Flat<'_> {
             let (shape, size) = if p + 1 == n && n > 1 { pad.bottom.unwrap_or((pad.shape, pad.size)) } else { (pad.shape, pad.size) };
             let layer = if xf.mirror() { n - 1 - p } else { p };
             if let Some(geo) = pad_geo(at, angle, shape, size) {
-                self.out.push(Cu { layer, net, geo, role: Role::Pad, at, angle, item: idx });
+                self.out.push(Cu { layer, net, geo, role: Role::Pad, at, angle, item: idx, footprint_item: None });
             }
         }
         if let Some(h) = &pad.hole {
@@ -329,7 +335,7 @@ impl Flat<'_> {
                 None => (at, at),
             };
             for layer in 0..n {
-                self.out.push(Cu { layer, net, geo: Geo::Cap(a, b, r), role: Role::Hole(h.plated), at, angle, item: idx });
+                self.out.push(Cu { layer, net, geo: Geo::Cap(a, b, r), role: Role::Hole(h.plated), at, angle, item: idx, footprint_item: None });
             }
         }
     }

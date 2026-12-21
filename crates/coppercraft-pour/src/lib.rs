@@ -9,7 +9,8 @@ mod geo;
 
 use coppercraft_geom::{Coord, Point, Polygon, mil, mm};
 use coppercraft_model::Id;
-use coppercraft_model::pcb::{Board, Edge, Kind, Layer, PourConnect, PourSettings, RegionKind, Rule, RuleKind};
+use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, PourConnect, PourSettings, RegionKind, Rule, RuleKind};
+use coppercraft_model::rules::{ObjectInfo, ObjectKind, of_kind, values::{ConnectStyle, RuleValues}};
 use flat::{Cu, Role};
 use geo::{Contour, Shapes};
 use i_overlay::core::overlay_rule::OverlayRule;
@@ -78,28 +79,32 @@ impl Settings {
     /// (of several, the board-wide one with the best priority).
     pub fn from_board(board: &Board) -> Settings {
         let mut s = Settings::default();
-        use coppercraft_model::rules::{board_wide, values::ConnectStyle, values::RuleValues};
+        use coppercraft_model::rules::board_wide;
         if let Some(gap) = board_wide(&board.rules, &RuleKind::Clearance).and_then(|r| r.length("GAP")) {
             s.clearance = gap.0;
         }
-        if let Some(RuleValues::PolygonConnect(p)) = board_wide(&board.rules, &RuleKind::PolygonConnect).map(Rule::values) {
-            s.pads = match p.style {
-                Some(ConnectStyle::Direct) => Connect::Direct,
-                Some(ConnectStyle::NoConnect) => Connect::None,
-                _ => Connect::Relief {
-                    spokes: p.entries.map_or(4, |e| e.clamp(0, 255) as u8),
-                    // Altium's 45 degree relief puts the spokes on the diagonals.
-                    angle: if p.angle.is_some_and(|a| (a - 45.0).abs() < 0.5) { 45.0 } else { 0.0 },
-                    conductor_width: p.conductor_width.map_or(s.clearance, |l| l.0),
-                    air_gap: p.air_gap.map_or(s.clearance, |l| l.0),
-                },
-            };
+        if let Some(rule) = board_wide(&board.rules, &RuleKind::PolygonConnect).filter(|rule| rule.queries().0.is_all()) {
+            s.pads = Connect::from_rule(rule, s.clearance).unwrap_or(s.pads);
         }
         s
     }
 }
 
 impl Connect {
+    fn from_rule(rule: &Rule, clearance: Coord) -> Option<Connect> {
+        let RuleValues::PolygonConnect(p) = rule.values() else { return None };
+        Some(match p.style {
+            Some(ConnectStyle::Direct) => Connect::Direct,
+            Some(ConnectStyle::NoConnect) => Connect::None,
+            _ => Connect::Relief {
+                spokes: p.entries.map_or(4, |e| e.clamp(0, 255) as u8),
+                angle: if p.angle.is_some_and(|a| (a - 45.0).abs() < 0.5) { 45.0 } else { 0.0 },
+                conductor_width: p.conductor_width.map_or(clearance, |l| l.0),
+                air_gap: p.air_gap.map_or(clearance, |l| l.0),
+            },
+        })
+    }
+
     fn from_model(c: PourConnect) -> Connect {
         match c {
             PourConnect::Direct => Connect::Direct,
@@ -129,6 +134,94 @@ impl Settings {
         s.vias = o.vias.map_or(s.vias, Connect::from_model);
         s
     }
+}
+
+/// Connection style for a target with the effective pour settings already applied.
+pub fn polygon_connection(settings: &Settings, overrides: &PourSettings, rule: Option<&Rule>, via: bool) -> Connect {
+    let (explicit, fallback) = if via { (overrides.vias, settings.vias) } else { (overrides.pads, settings.pads) };
+    if explicit.is_some() {
+        return fallback;
+    }
+    // Keep the default direct via connection unless a rule explicitly scopes a via.
+    rule.filter(|rule| !via || !rule.queries().0.is_all())
+        .and_then(|rule| Connect::from_rule(rule, settings.clearance))
+        .unwrap_or(fallback)
+}
+
+struct ThermalScope<'a> {
+    source: &'a Item,
+    component: Option<&'a Component>,
+    net: Option<&'a str>,
+    classes: Vec<String>,
+    layer: String,
+}
+
+impl ObjectInfo for ThermalScope<'_> {
+    fn kind(&self) -> ObjectKind {
+        if matches!(self.source.kind, Kind::Via(_)) { ObjectKind::Via } else { ObjectKind::Pad }
+    }
+
+    fn net(&self) -> Option<&str> { self.net }
+    fn net_classes(&self) -> &[String] { &self.classes }
+    fn component(&self) -> Option<&str> { self.component.map(|component| component.designator.as_str()) }
+    fn footprint(&self) -> Option<&str> { self.component.map(|component| component.footprint.name.as_str()) }
+    fn layer(&self) -> Option<&str> { Some(&self.layer) }
+
+    fn name(&self) -> Option<&str> {
+        if let Kind::Pad(pad) = &self.source.kind { Some(&pad.name) } else { None }
+    }
+
+    fn has_hole(&self) -> bool {
+        matches!(&self.source.kind, Kind::Via(_) | Kind::Pad(coppercraft_model::pcb::Pad { hole: Some(_), .. }))
+    }
+
+    fn number(&self, property: &str) -> Option<f64> {
+        if property.eq_ignore_ascii_case("HoleDiameter")
+            || property.eq_ignore_ascii_case("HoleSize")
+        {
+            match &self.source.kind {
+                Kind::Via(via) => Some(via.hole as f64),
+                Kind::Pad(pad) => pad.hole.as_ref().map(|hole| hole.diameter as f64),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    }
+}
+
+fn connection_for(board: &Board, c: &Cu, layers: &[Layer], settings: &Settings, overrides: &PourSettings, rules: &[&Rule]) -> Connect {
+    let via = match c.role {
+        Role::Pad => false,
+        Role::Via => true,
+        _ => return Connect::Direct,
+    };
+    let selected = if rules.is_empty() {
+        None
+    } else {
+        let component = c.footprint_item.map(|(index, _)| &board.components[index]);
+        let source = match (component, c.footprint_item, c.item) {
+            (Some(owner), Some((_, index)), _) => Some(&owner.footprint.items[index]),
+            (_, _, Some(index)) => Some(&board.items[index]),
+            _ => None,
+        };
+        source.and_then(|source| {
+            let net = c.net.and_then(|net| board.net_name(net));
+            let classes = net.map_or_else(Vec::new, |name| board.classes.iter()
+                .filter(|class| class.nets.iter().any(|member| member == name))
+                .map(|class| class.name.clone()).collect());
+            let layer = match &source.kind {
+                Kind::Via(_) | Kind::Pad(coppercraft_model::pcb::Pad { layer: Layer::MultiLayer, .. }) => "MultiLayer".into(),
+                Kind::Pad(coppercraft_model::pcb::Pad { layer: Layer::Plane(id), .. }) => format!("Internal Plane {id}"),
+                _ if c.layer == 0 => "Top Layer".into(),
+                _ if c.layer + 1 == layers.len() => "Bottom Layer".into(),
+                _ => format!("Mid-Layer {}", c.layer),
+            };
+            let scope = ThermalScope { source, component, net, classes, layer };
+            rules.iter().copied().find(|rule| rule.applies(&scope, None))
+        })
+    };
+    polygon_connection(settings, overrides, selected, via)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,7 +385,10 @@ fn stamp(board: &Board, idx: usize, s: &Settings, cu: &[Cu]) -> Option<u64> {
         Connect::Relief { conductor_width, air_gap, .. } => conductor_width + air_gap,
         _ => 0,
     };
-    let reach = s.clearance.max(relief(s.pads)).max(relief(s.vias)) + 2 * tol + 1000;
+    let rules = of_kind(&board.rules, &RuleKind::PolygonConnect);
+    let reach = rules.iter().filter_map(|rule| Connect::from_rule(rule, s.clearance)).map(relief)
+        .fold(s.clearance.max(relief(s.pads)).max(relief(s.vias)), Coord::max)
+        .saturating_add(2 * tol + 1000);
     let (mut lo, mut hi) = (Point { x: Coord::MAX, y: Coord::MAX }, Point { x: Coord::MIN, y: Coord::MIN });
     for q in &p.outline {
         (lo.x, lo.y, hi.x, hi.y) = (lo.x.min(q.x), lo.y.min(q.y), hi.x.max(q.x), hi.y.max(q.y));
@@ -305,6 +401,13 @@ fn stamp(board: &Board, idx: usize, s: &Settings, cu: &[Cu]) -> Option<u64> {
             continue;
         }
         c.hash_into(&mut h);
+        if c.net.is_some() && c.net == p.net.or(item.net) && matches!(c.role, Role::Pad | Role::Via) {
+            let connection = connection_for(board, c, &layers, &s, &p.settings, &rules);
+            let baseline = if c.role == Role::Pad { s.pads } else { s.vias };
+            if connection != baseline {
+                format!("{connection:?}").hash(&mut h);
+            }
+        }
     }
     Some(h.finish().max(1))
 }
@@ -344,12 +447,9 @@ pub fn pour(board: &Board, id: Id, s: &Settings) -> Result<Vec<Polygon>, Error> 
     let mut obstacles: Vec<Contour> = vec![];
     let mut reliefs: Vec<(&Cu, Connect)> = vec![];
     let mut own: Vec<Contour> = vec![];
+    let rules = of_kind(&board.rules, &RuleKind::PolygonConnect);
     for c in &cu {
-        let connect = match c.role {
-            Role::Pad => s.pads,
-            Role::Via => s.vias,
-            _ => Connect::Direct,
-        };
+        let connect = if same(c) { connection_for(board, c, &layers, s, &p.settings, &rules) } else { Connect::Direct };
         match c.role {
             Role::Cutout => c.geo.grown(0.0, tolf, &mut obstacles),
             Role::KeepOut => c.geo.grown(clear, tolf, &mut obstacles),
