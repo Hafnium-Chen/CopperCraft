@@ -186,5 +186,8 @@ mod tests {
         let pairs = &s.project.boards[0].pairs;
         assert_eq!(pairs.len(), 1, "{pairs:?}");
         assert_eq!((pairs[0].name.as_str(), pairs[0].positive.as_str(), pairs[0].negative.as_str()), ("USB", "DP", "DN"));
+        s.project.sheets[0].items.retain(|i| !matches!(i.kind, coppercraft_model::sch::Kind::ParameterSet(_)));
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        assert!(s.project.boards[0].pairs.is_empty());
     }
 }

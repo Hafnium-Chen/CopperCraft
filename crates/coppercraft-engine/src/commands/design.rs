@@ -299,14 +299,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         for n in &netlist.nets {
             if b.net(&n.name).is_none() { b.nets.push(pcb::Net { name: n.name.clone() }) }
         }
-        // Parameter sets with a ClassName put their net in that net class.
-        for (net, ps) in &netlist.params {
-            let Some(class) = coppercraft_model::param(ps, "ClassName").filter(|c| !c.is_empty()) else { continue };
-            let i = b.classes.iter().position(|c| c.name == class).unwrap_or_else(|| { b.classes.push(pcb::NetClass { name: class.into(), nets: vec![] }); b.classes.len() - 1 });
-            if !b.classes[i].nets.contains(net) { b.classes[i].nets.push(net.clone()) }
-        }
-        super::sch_more::pairs_from_netlist(b, &netlist);
-        super::blanket::apply_blankets(b, &blankets);
+        super::blanket::update_schematic_constraints(b, &netlist, &blankets);
         // New footprints go to the right of the board (and of parts already parked there), packed
         // in rows no wider than the board, one block per sheet, as Altium's component rooms do.
         let area = board_bbox(b);

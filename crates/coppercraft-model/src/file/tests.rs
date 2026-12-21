@@ -369,3 +369,18 @@ fn restacking_an_already_layered_sheet_has_a_deterministic_round_trip() {
     assert_eq!(ids, [3, 5, 2, 4, 6, 1]);
     assert_eq!(sheet_text(&restored).unwrap(), saved);
 }
+
+
+#[test]
+fn pcb_round_trips_schematic_constraint_ownership() {
+    let mut board = pcb::Board::default();
+    let text = board_text(&board).unwrap();
+    assert!(!text.contains("schematic_constraints"));
+    assert!(parse_board(&text, "legacy.ccpcb").unwrap().schematic_constraints.is_empty());
+    board.schematic_constraints = pcb::SchematicConstraints {
+        pairs: vec![pcb::DiffPair { name: "USB".into(), positive: "USB_P".into(), negative: "USB_N".into() }],
+        members: vec![pcb::NetClass { name: "HighSpeed".into(), nets: vec!["USB_P".into(), "USB_N".into()] }],
+    };
+    let text = board_text(&board).unwrap();
+    assert_eq!(parse_board(&text, "board.ccpcb").unwrap().schematic_constraints, board.schematic_constraints);
+}

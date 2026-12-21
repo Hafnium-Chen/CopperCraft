@@ -161,6 +161,8 @@ struct BoardHeader {
     id: Id,
     name: String,
     file: String,
+    #[serde(default, skip_serializing_if = "pcb::SchematicConstraints::is_empty")]
+    schematic_constraints: pcb::SchematicConstraints,
 }
 
 #[derive(Deserialize)]
@@ -231,7 +233,7 @@ fn sheet_text(sheet: &sch::Sheet) -> Result<String, Error> {
 
 fn board_text(board: &pcb::Board) -> Result<String, Error> {
     let mut doc = Doc::default();
-    doc.header(&BoardHeader { format: BOARD_FORMAT.into(), id: board.id, name: board.name.clone(), file: board.file.clone() })?;
+    doc.header(&BoardHeader { format: BOARD_FORMAT.into(), id: board.id, name: board.name.clone(), file: board.file.clone(), schematic_constraints: board.schematic_constraints.clone() })?;
     for l in &board.stack.layers {
         doc.line("stack", l)?;
     }
@@ -525,7 +527,7 @@ fn parse_sheet(text: &str, path: &str) -> Result<sch::Sheet, Error> {
 
 fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
     let (h, lines): (BoardHeader, Vec<BoardLine>) = parse_doc(text, BOARD_FORMAT, path)?;
-    let mut b = pcb::Board { id: h.id, name: h.name, file: h.file, ..Default::default() };
+    let mut b = pcb::Board { id: h.id, name: h.name, file: h.file, schematic_constraints: h.schematic_constraints, ..Default::default() };
     for l in lines {
         match l {
             BoardLine::Stack(v) => b.stack.layers.push(v),

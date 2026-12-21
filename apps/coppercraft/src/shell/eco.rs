@@ -68,8 +68,27 @@ fn preview(s: &Session, board: usize, back: bool) -> Result<Vec<Change>, String>
             }
         }
     }
+    for (before, after, action) in [
+        (old, new, "Remove Differential Pair"),
+        (new, old, "Add Differential Pair"),
+    ] {
+        for pair in before.pairs.iter().filter(|pair| !after.pairs.contains(pair)) {
+            out.push((action.into(), pair.name.clone(), format!("{} / {}", pair.positive, pair.negative)));
+        }
+    }
+    for (before, after, action) in [
+        (old, new, "Remove Net from Class"),
+        (new, old, "Add Net to Class"),
+    ] {
+        for class in &before.classes {
+            let other = after.classes.iter().find(|c| c.name == class.name);
+            for net in class.nets.iter().filter(|net| other.is_none_or(|c| !c.nets.contains(net))) {
+                out.push((action.into(), class.name.clone(), net.clone()));
+            }
+        }
+    }
     let order = |a: &str| ["Remove Component", "Add Component", "Add Net", "Change Pad Net"].iter().position(|x| *x == a).unwrap_or(9);
-    out.sort_by(|a, b| order(&a.0).cmp(&order(&b.0)).then(a.1.cmp(&b.1)));
+    out.sort_by(|a, b| order(&a.0).cmp(&order(&b.0)).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
     Ok(out)
 }
 

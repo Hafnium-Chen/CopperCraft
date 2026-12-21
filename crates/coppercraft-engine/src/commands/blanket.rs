@@ -170,20 +170,57 @@ pub fn plan_blankets(project: &Project, netlist: &coppercraft_connect::Netlist) 
     out
 }
 
+/// Refresh schematic-owned pair definitions and class memberships on every ECO.
+pub(super) fn update_schematic_constraints(
+    board: &mut pcb::Board,
+    netlist: &coppercraft_connect::Netlist,
+    plans: &[Plan],
+) {
+    let previous = std::mem::take(&mut board.schematic_constraints);
+    board.pairs.retain(|pair| !previous.pairs.contains(pair));
+    for member in previous.members {
+        if let Some(class) = board.classes.iter_mut().find(|c| c.name == member.name) {
+            class.nets.retain(|net| !member.nets.contains(net));
+        }
+    }
+
+    let board_pairs = board.pairs.len();
+    let board_member_count: Vec<_> = board.classes.iter().map(|class| class.nets.len()).collect();
+    for (net, params) in &netlist.params {
+        let Some(class) = coppercraft_model::param(params, "ClassName").filter(|name| !name.is_empty()) else { continue };
+        add_class_members(board, class, std::iter::once(net));
+    }
+    super::sch_more::pairs_from_netlist(board, netlist);
+    apply_blankets(board, plans);
+
+    board.schematic_constraints = pcb::SchematicConstraints {
+        pairs: board.pairs[board_pairs..].to_vec(),
+        members: board.classes.iter().enumerate().filter_map(|(i, class)| {
+            let nets = &class.nets[board_member_count.get(i).copied().unwrap_or(0)..];
+            (!nets.is_empty()).then(|| pcb::NetClass { name: class.name.clone(), nets: nets.to_vec() })
+        }).collect(),
+    };
+}
+
+fn add_class_members<'a>(board: &mut pcb::Board, name: &str, nets: impl IntoIterator<Item = &'a String>) {
+    let i = board.classes.iter().position(|class| class.name == name).unwrap_or_else(|| {
+        board.classes.push(pcb::NetClass { name: name.into(), nets: vec![] });
+        board.classes.len() - 1
+    });
+    let class = &mut board.classes[i];
+    for net in nets {
+        if !class.nets.contains(net) {
+            class.nets.push(net.clone());
+        }
+    }
+}
+
 /// What Update PCB does for every blanket: nets into its class, diff pairs, an impedance profile and
 /// rules scoped to the class.
 pub fn apply_blankets(b: &mut pcb::Board, plans: &[Plan]) {
     for Plan { class, nets, pairs_on, impedance, diff_imp } in plans {
         if let Some(class) = class {
-            let i = b.classes.iter().position(|c| &c.name == class).unwrap_or_else(|| {
-                b.classes.push(pcb::NetClass { name: class.clone(), nets: vec![] });
-                b.classes.len() - 1
-            });
-            for n in nets {
-                if !b.classes[i].nets.contains(n) {
-                    b.classes[i].nets.push(n.clone());
-                }
-            }
+            add_class_members(b, class, nets);
         }
         if *pairs_on {
             let mut sides: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
@@ -277,6 +314,19 @@ mod tests {
         let b = &s.project.boards[0];
         assert_eq!((b.classes.len(), b.pairs.len(), b.impedance.len()), (1, 2, 1));
         assert_eq!(b.rules.iter().filter(|r| r.name() == "HighSpeed width").count(), 1);
+
+        // Removing the blanket withdraws its constraints, and leaves PCB-owned entries in place.
+        let b = &mut s.project.boards[0];
+        use coppercraft_model::{pcb, sch};
+        b.pairs.push(pcb::DiffPair { name: "Manual Pair".into(), positive: "X_P".into(), negative: "X_N".into() });
+        b.classes[0].nets.push("SLOW".into());
+        s.project.sheets[0].items.retain(|i| !matches!(i.kind, sch::Kind::Blanket(_)));
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        let b = &s.project.boards[0];
+        assert_eq!(b.pairs.len(), 1);
+        assert_eq!(b.pairs[0].name, "Manual Pair");
+        assert_eq!(b.classes[0].nets, ["SLOW"]);
+        assert!(b.schematic_constraints.is_empty());
     }
 
     #[test]
