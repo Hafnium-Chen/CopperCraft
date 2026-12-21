@@ -411,3 +411,11 @@ fn a_project_without_a_board_makes_its_schematic_outputs() {
     assert!(g.files.is_empty() && g.warnings.iter().any(|w| w.contains("needs a board")), "{g:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn schematic_pdf_carries_component_and_net_hover_notes() {
+    let pdf = coppercraft_render::pdf::text(&crate::pdfs::schematic(&led_project(), "2026-12-21").unwrap());
+    assert!(pdf.contains("/Subtype /Square"), "no hover notes");
+    assert!(pdf.contains("Footprint: ") || pdf.contains("Library reference: "), "component notes lack the library data");
+    assert!(pdf.contains("/T (Net "), "no net notes");
+}

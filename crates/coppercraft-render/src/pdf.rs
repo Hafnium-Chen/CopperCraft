@@ -26,6 +26,8 @@ pub struct Page {
     images: Vec<Image>,
     /// Clickable areas.
     links: Vec<Link>,
+    /// Notes readers show on hover (what Altium's Smart PDF embeds as component and net information).
+    notes: Vec<Note>,
 }
 
 /// Where a link or bookmark goes.
@@ -41,6 +43,14 @@ pub enum Dest {
 pub struct Link {
     pub rect: (f32, f32, f32, f32),
     pub to: Dest,
+}
+
+/// A hover note over a rectangle: a title (the designator or net name) and lines of text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Note {
+    pub rect: (f32, f32, f32, f32),
+    pub title: String,
+    pub text: String,
 }
 
 /// An entry of the reader's bookmark pane (PDF outline).
@@ -99,6 +109,7 @@ fn pdf_string(s: &str) -> String {
                 o.push(c);
             }
             ' '..='~' => o.push(c),
+            '\n' => o.push_str("\\r"),
             'Ω' => o.push_str("Ohm"),
             'µ' | 'μ' => o.push_str("\\265"),
             '°' => o.push_str("\\260"),
@@ -259,6 +270,11 @@ impl Page {
 
     /// A PNG fitted into the box at `at` (bottom left) of size `size`, centred and keeping its
     /// shape; false when it does not decode. Pictures over 1000 pixels are sampled down.
+    /// A hover note over the rectangle with these corners (any order).
+    pub fn note(&mut self, a: Xy, b: Xy, title: &str, text: &str) {
+        self.notes.push(Note { rect: (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)), title: title.into(), text: text.into() });
+    }
+
     /// A clickable rectangle (corners in any order) that jumps to `to`.
     pub fn link(&mut self, a: Xy, b: Xy, to: Dest) {
         self.links.push(Link { rect: (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)), to });
@@ -396,7 +412,7 @@ impl Doc {
         let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 6 + 2 * i)).collect();
         let page_obj = |i: usize| 6 + 2 * i;
         let n_images: usize = self.pages.iter().map(|p| p.images.len() * 2).sum();
-        let n_links: usize = self.pages.iter().map(|p| p.links.len()).sum();
+        let n_links: usize = self.pages.iter().map(|p| p.links.len() + p.notes.len()).sum();
         let outline_root = 6 + 2 * n + n_images + n_links;
         if self.outline.is_empty() {
             objs.push("<< /Type /Catalog /Pages 2 0 R >>".into());
@@ -428,6 +444,11 @@ impl Doc {
                     d => format!("/Dest {}", dest(d, &page_obj)),
                 };
                 annots.push(format!("<< /Type /Annot /Subtype /Link /Rect [{:.2} {:.2} {:.2} {:.2}] /Border [0 0 0] {target} >>", l.rect.0, l.rect.1, l.rect.2, l.rect.3));
+                let _ = write!(refs, "{next_annot} 0 R ");
+                next_annot += 1;
+            }
+            for n in &p.notes {
+                annots.push(format!("<< /Type /Annot /Subtype /Square /Rect [{:.2} {:.2} {:.2} {:.2}] /T {} /Contents {} /C [] /BS << /W 0 >> /F 4 >>", n.rect.0, n.rect.1, n.rect.2, n.rect.3, pdf_string(&n.title), pdf_string(&n.text)));
                 let _ = write!(refs, "{next_annot} 0 R ");
                 next_annot += 1;
             }
