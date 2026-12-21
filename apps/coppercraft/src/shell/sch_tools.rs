@@ -1131,8 +1131,12 @@ mod tests {
         assert_eq!(shell.session.project.sheets.len(), 1);
         assert_eq!(shell.session.project.sheets[0].items.len(), 2);
         shell.add_document(DocKind::Schematic);
-        let sch::Kind::SheetSymbol(symbol) = &shell.session.project.sheets[0].items[1].kind else { panic!("missing sheet symbol") };
-        assert_eq!(coppercraft_connect::child_sheet(&shell.session.project, symbol), None);
+        assert_eq!(shell.session.project.sheets.len(), 2);
+        assert_eq!(shell.session.project.sheets[1].name, "Sheet4");
+        for item in &shell.session.project.sheets[0].items {
+            let sch::Kind::SheetSymbol(symbol) = &item.kind else { panic!("missing sheet symbol") };
+            assert_eq!(coppercraft_connect::child_sheet(&shell.session.project, symbol), None);
+        }
     }
 
     #[test]
