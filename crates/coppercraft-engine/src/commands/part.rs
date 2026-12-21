@@ -314,10 +314,7 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
         if path.extension().is_none_or(|e| e != coppercraft_parts::cclib::EXT) {
             return Err(Error::Refused(format!("`path` is a library file ending in .cclib, not {}", path.display())));
         }
-        let pinned = s.pinned.get(&part.id).filter(|(_, f)| *f == path).map(|(n, _)| n.clone());
-        if let Some(name) = &pinned {
-            super::libs::verify_pinned_file(s, name, &path)?;
-        }
+        let pinned = super::libs::pinned_write_destination(s, &path)?;
         // Parts in the file that name the same footprint share it: they take this copy too.
         let shared: Vec<Part> = super::part_fp::sharing(&path, &part.id, &part.footprint.name).into_iter().filter(|q| q.footprint != part.footprint).map(|mut q| {
             q.footprint = part.footprint.clone();

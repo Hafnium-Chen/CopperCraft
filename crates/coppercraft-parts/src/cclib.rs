@@ -159,9 +159,15 @@ pub fn load(path: &Path) -> Result<Vec<Part>, Error> {
 
 /// Write a library file, replacing any older one (through a temporary name, so a crash leaves the old file).
 pub fn save(path: &Path, parts: &[Part]) -> Result<(), Error> {
-    let tmp = path.with_extension("cclib.tmp");
-    std::fs::write(&tmp, to_text(parts))?;
-    std::fs::rename(&tmp, path)?;
+    use std::io::Write;
+
+    let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    if let Ok(metadata) = path.metadata() {
+        tmp.as_file().set_permissions(metadata.permissions())?;
+    }
+    tmp.write_all(to_text(parts).as_bytes())?;
+    tmp.persist(path).map_err(|error| error.error)?;
     Ok(())
 }
 
@@ -178,6 +184,21 @@ pub fn merge_into(path: &Path, parts: impl IntoIterator<Item = Part>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_does_not_open_a_predictable_temporary_path() {
+        let folder = tempfile::tempdir().unwrap();
+        let library = folder.path().join("parts.cclib");
+        let other = folder.path().join("keep.txt");
+        std::fs::write(&other, "unchanged").unwrap();
+        std::os::unix::fs::symlink(&other, library.with_extension("cclib.tmp")).unwrap();
+
+        save(&library, &[]).unwrap();
+
+        assert_eq!(std::fs::read_to_string(other).unwrap(), "unchanged");
+        assert!(load(&library).unwrap().is_empty());
+    }
 
     /// The built-ins plus five more 0402 resistors on the shared footprint.
     fn lib() -> Vec<Part> {

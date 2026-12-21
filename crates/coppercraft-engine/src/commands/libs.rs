@@ -158,12 +158,39 @@ fn check_local_file(dir: &Path, path: &Path) -> Result<()> {
     }
 }
 
-pub(super) fn verify_pinned_file(s: &Session, name: &str, path: &Path) -> Result<()> {
-    let pin = pin_of(s, name)?;
-    check_name(&pin.name)?;
-    let dir = s.cache.join(&pin.name);
-    verify_checkout(&dir, &pin.name, &pin.url)?;
-    check_local_file(&dir, path)
+fn resolve_destination(path: &Path) -> std::io::Result<PathBuf> {
+    for ancestor in path.ancestors() {
+        match ancestor.canonicalize() {
+            Ok(resolved) => return Ok(resolved.join(path.strip_prefix(ancestor).expect("ancestor of path"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no existing directory"))
+}
+
+/// Resolve ownership of an explicit save destination by checkout path, even for a new part ID.
+pub(super) fn pinned_write_destination(s: &Session, path: &Path) -> Result<Option<String>> {
+    let absolute = std::path::absolute(path).map_err(|e| refuse(format!("cannot locate library file: {e}")))?;
+    let resolved = resolve_destination(&absolute).map_err(|e| refuse(format!("cannot locate library file {}: {e}", path.display())))?;
+    for pin in s.project.libraries.iter().filter(|pin| !pin.url.is_empty()) {
+        check_name(&pin.name)?;
+        let dir = std::path::absolute(s.cache.join(&pin.name)).map_err(|e| refuse(format!("cannot locate library checkout: {e}")))?;
+        let Ok(root) = dir.canonicalize() else { continue };
+        if !absolute.starts_with(&dir) && !resolved.starts_with(&root) {
+            continue;
+        }
+        check_path(&pin.path)?;
+        verify_checkout(&dir, &pin.name, &pin.url)?;
+        check_local_file(&dir, &absolute)?;
+        let scope = root.join(&pin.path);
+        let inside = if is_folder(&pin.path) { resolved.starts_with(&scope) } else { resolved == scope };
+        if !inside {
+            return Err(refuse(format!("library file {} is outside the path pinned by {}", path.display(), pin.name)));
+        }
+        return Ok(Some(pin.name.clone()));
+    }
+    Ok(None)
 }
 
 /// The .cclib file in pinned library `name`'s checkout that a new part goes into: the pinned file,
@@ -612,6 +639,12 @@ mod tests {
         let err = s.run("library.create_part", part).unwrap_err().to_string();
         assert!(err.contains("different repository"), "{err}");
         assert!(!checkout.join("wrong.cclib").exists());
+        s.run("part.new", json!({"id": "EXPLICIT-PART", "prefix": "U"})).unwrap();
+        s.run("part.pin.add", json!({"part": "EXPLICIT-PART", "at": [0, 0]})).unwrap();
+        let explicit = checkout.join("explicit.cclib");
+        let err = s.run("part.save", json!({"part": "EXPLICIT-PART", "path": explicit})).unwrap_err().to_string();
+        assert!(err.contains("different repository"), "{err}");
+        assert!(!explicit.exists());
         std::fs::remove_dir_all(root).ok();
     }
 
