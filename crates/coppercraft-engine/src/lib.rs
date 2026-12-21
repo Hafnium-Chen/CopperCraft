@@ -49,6 +49,7 @@ pub enum Sel {
 
 pub struct Session {
     pub project: Project,
+    project_generation: u64,
     pub path: Option<std::path::PathBuf>,
     pub selection: Vec<Sel>,
     undo: Vec<(String, Project, Vec<coppercraft_parts::Part>)>,
@@ -101,7 +102,7 @@ impl Default for Session {
 
 impl Session {
     pub fn new(project: Project) -> Session {
-        let mut s = Session { project, path: None, selection: vec![], undo: vec![], redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: coppercraft_parts::Library::default(), project_parts: vec![], editing: vec![], part_files: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, follow_pours: false };
+        let mut s = Session { project, project_generation: 0, path: None, selection: vec![], undo: vec![], redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: coppercraft_parts::Library::default(), project_parts: vec![], editing: vec![], part_files: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, follow_pours: false };
         s.refresh_stamp();
         s
     }
@@ -117,6 +118,7 @@ impl Session {
     /// Swap in another project, keeping the library; history and selection start over.
     pub fn replace(&mut self, project: Project, path: Option<std::path::PathBuf>) {
         self.project = project;
+        self.project_generation = self.project_generation.wrapping_add(1);
         self.path = path;
         self.altium_source = None;
         self.load_project_parts();
@@ -124,6 +126,11 @@ impl Session {
         self.dirty = false;
         self.reset_history();
         self.refresh_stamp();
+    }
+
+    /// Changes on a project replacement, including a reload that reuses document and item IDs.
+    pub fn project_generation(&self) -> u64 {
+        self.project_generation
     }
 
     /// The project's own library: `<project>.cclib` beside the `.ccprj`, once it has a path.
@@ -248,7 +255,7 @@ impl Session {
         if !cmd.edits {
             return (cmd.run)(self, params).map(said);
         }
-        let (before, parts) = (self.project.clone(), self.editing.clone());
+        let (before, parts, generation) = (self.project.clone(), self.editing.clone(), self.project_generation);
         let ran = (cmd.run)(self, params).and_then(|v| if self.follow_pours && !id.starts_with("pcb.pour.") { commands::follow_pours(&before, &mut self.project).map(|()| v) } else { Ok(v) });
         match ran {
             Ok(v) => {
@@ -262,6 +269,7 @@ impl Session {
             }
             Err(e) => {
                 (self.project, self.editing) = (before, parts);
+                self.project_generation = generation;
                 Err(e)
             }
         }

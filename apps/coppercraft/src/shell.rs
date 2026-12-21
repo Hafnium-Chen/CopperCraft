@@ -358,9 +358,10 @@ impl Shell {
         self.drc = None;
     }
 
-    fn replaces_project(command: &str, params: &serde_json::Value) -> bool {
-        matches!(command, "project.new" | "project.open" | "project.import_altium")
-            || (command == "project.recover" && params["discard"] != true)
+    fn refresh_design_findings(&mut self, previous_generation: u64) {
+        if self.session.project_generation() != previous_generation {
+            self.clear_design_findings();
+        }
     }
 
     /// Open a .ccprj (or a lone .ccsch or .ccpcb), or run a .json command script into a new project.
@@ -434,12 +435,11 @@ impl Shell {
 
     /// Run an engine command and report the outcome in Messages.
     fn engine(&mut self, id: &str, params: serde_json::Value) -> Option<serde_json::Value> {
-        let replaces_project = Self::replaces_project(id, &params);
-        match self.session.run(id, params) {
+        let previous_generation = self.session.project_generation();
+        let result = self.session.run(id, params);
+        self.refresh_design_findings(previous_generation);
+        match result {
             Ok(v) => {
-                if replaces_project {
-                    self.clear_design_findings();
-                }
                 let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
                 let m = self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", short(&v));
                 m.source = title.to_string();

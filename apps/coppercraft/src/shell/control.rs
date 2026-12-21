@@ -122,11 +122,9 @@ impl Shell {
             "command.run" => {
                 let id = p["id"].as_str().ok_or("`id` is required, e.g. \"pcb.route\"")?;
                 let params = if p["params"].is_null() { json!({}) } else { p["params"].clone() };
-                let replaces_project = Self::replaces_project(id, &params);
+                let previous_generation = self.session.project_generation();
                 let r = self.session.run(id, params);
-                if r.is_ok() && replaces_project {
-                    self.clear_design_findings();
-                }
+                self.refresh_design_findings(previous_generation);
                 let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
                 match &r {
                     Ok(v) => self.messages.push(format!("Agent: {title}: {}", super::short(v))),
@@ -136,14 +134,10 @@ impl Shell {
                 r.map_err(|e| e.to_string())
             }
             "command.script" => {
-                let replaces_project = p["steps"].as_array().into_iter().flatten().any(|step| {
-                    step["command"].as_str().is_some_and(|id| Self::replaces_project(id, &step["params"]))
-                });
+                let previous_generation = self.session.project_generation();
                 let r = self.session.run_script(&p["steps"]);
                 // A failing script can still have replaced the project in an earlier step.
-                if replaces_project {
-                    self.clear_design_findings();
-                }
+                self.refresh_design_findings(previous_generation);
                 self.rebuild_docs();
                 match r {
                     Ok(out) => {
@@ -159,5 +153,27 @@ impl Shell {
             "project.get" => Ok(json!({"project": self.session.project, "path": self.session.path, "dirty": self.session.dirty})),
             m => Err(format!("unknown method `{m}`: the window answers command.run, command.script and project.get")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::msgs::{Kind, Sev};
+
+    #[test]
+    fn only_a_script_that_replaces_the_project_clears_findings() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.messages.note(Sev::Error, Kind::Erc, "Pin", "a design finding".into());
+        shell.messages.push("Log from the active project".into());
+        let fail = json!({"command": "unknown_test_command"});
+        let replace = json!({"command": "project.new", "params": {"name": "Replacement"}});
+
+        assert!(shell.control_request("command.script", &json!({"steps": [&fail, &replace]})).is_err());
+        assert_eq!(shell.messages.design_len(), 1);
+        assert!(shell.control_request("command.script", &json!({"steps": [&replace, &fail]})).is_err());
+        assert_eq!(shell.session.project.name, "Replacement");
+        assert_eq!(shell.messages.design_len(), 0);
+        assert!(shell.messages.items.iter().any(|m| m.text == "Log from the active project"));
     }
 }
