@@ -315,17 +315,18 @@ mod tests {
         assert_eq!((b.classes.len(), b.pairs.len(), b.impedance.len()), (1, 2, 1));
         assert_eq!(b.rules.iter().filter(|r| r.name() == "HighSpeed width").count(), 1);
 
-        // Removing the blanket withdraws its constraints, and leaves PCB-owned entries in place.
-        let b = &mut s.project.boards[0];
-        use coppercraft_model::{pcb, sch};
-        b.pairs.push(pcb::DiffPair { name: "Manual Pair".into(), positive: "X_P".into(), negative: "X_N".into() });
-        b.classes[0].nets.push("SLOW".into());
+        // Recreating an identical pair and member in the PCB editor makes those entries PCB-owned.
+        s.run("pcb.diff_pair.delete", json!({"name": "USB_D"})).unwrap();
+        s.run("pcb.diff_pair.set", json!({"name": "USB_D", "positive": "USB_D_P", "negative": "USB_D_N"})).unwrap();
+        s.run("pcb.class.set", json!({"name": "HighSpeed", "remove": ["USB_D_P"]})).unwrap();
+        s.run("pcb.class.set", json!({"name": "HighSpeed", "add": ["USB_D_P", "SLOW"]})).unwrap();
+        use coppercraft_model::sch;
         s.project.sheets[0].items.retain(|i| !matches!(i.kind, sch::Kind::Blanket(_)));
         s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
         let b = &s.project.boards[0];
         assert_eq!(b.pairs.len(), 1);
-        assert_eq!(b.pairs[0].name, "Manual Pair");
-        assert_eq!(b.classes[0].nets, ["SLOW"]);
+        assert_eq!(b.pairs[0].name, "USB_D");
+        assert_eq!(b.classes[0].nets, ["SLOW", "USB_D_P"]);
         assert!(b.schematic_constraints.is_empty());
     }
 

@@ -87,6 +87,18 @@ fn preview(s: &Session, board: usize, back: bool) -> Result<Vec<Change>, String>
             }
         }
     }
+    for rule in &new.rules {
+        let before = old.rules.iter().find(|r| r.name() == rule.name());
+        if before != Some(rule) {
+            let action = if before.is_some() { "Update Rule" } else { "Add Rule" };
+            out.push((action.into(), rule.name().into(), rule.scope1().into()));
+        }
+    }
+    for profile in &new.impedance {
+        if !old.impedance.contains(profile) {
+            out.push(("Add Impedance Profile".into(), profile.name.clone(), format!("{} Ω", profile.target)));
+        }
+    }
     let order = |a: &str| ["Remove Component", "Add Component", "Add Net", "Change Pad Net"].iter().position(|x| *x == a).unwrap_or(9);
     out.sort_by(|a, b| order(&a.0).cmp(&order(&b.0)).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
     Ok(out)

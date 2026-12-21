@@ -92,7 +92,9 @@ cmd!(EDIT_NETS, "pcb.design.netlist.edit_nets", "Edit Nets", "Change the board's
                 return Err(Error::Refused(format!("the board already has a net {new}: to merge {old} into it, move the pads with `pads` and delete {old}")));
             }
             b.nets[id.0 as usize].name = new.clone();
-            for n in b.classes.iter_mut().flat_map(|c| c.nets.iter_mut()).chain(b.pairs.iter_mut().flat_map(|p| [&mut p.positive, &mut p.negative])) {
+            let classes = b.classes.iter_mut().chain(b.schematic_constraints.members.iter_mut());
+            let pairs = b.pairs.iter_mut().chain(b.schematic_constraints.pairs.iter_mut());
+            for n in classes.flat_map(|c| c.nets.iter_mut()).chain(pairs.flat_map(|p| [&mut p.positive, &mut p.negative])) {
                 if *n == *old {
                     *n = new.clone();
                 }
@@ -125,10 +127,13 @@ cmd!(EDIT_NETS, "pcb.design.netlist.edit_nets", "Edit Nets", "Change the board's
             each_net(b, |n| *n = n.and_then(|x| map.get(x.0 as usize).copied().flatten()));
             let names: BTreeSet<String> = gone.iter().map(|g| b.nets[g.0 as usize].name.clone()).collect();
             b.nets.retain(|n| !names.contains(&n.name));
-            for c in &mut b.classes {
+            for c in b.classes.iter_mut().chain(b.schematic_constraints.members.iter_mut()) {
                 c.nets.retain(|n| !names.contains(n));
             }
-            b.pairs.retain(|p| !names.contains(&p.positive) && !names.contains(&p.negative));
+            b.schematic_constraints.members.retain(|c| !c.nets.is_empty());
+            let keep = |p: &pcb::DiffPair| !names.contains(&p.positive) && !names.contains(&p.negative);
+            b.pairs.retain(keep);
+            b.schematic_constraints.pairs.retain(keep);
         }
         Ok(json!({"nets": b.nets.len(), "added": a.add.len(), "renamed": a.rename.len(), "pads": a.pads.len(), "deleted": gone.len()}))
     });

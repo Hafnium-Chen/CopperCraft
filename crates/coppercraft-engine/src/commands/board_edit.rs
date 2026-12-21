@@ -450,6 +450,7 @@ cmd!(PAIR_SET, "pcb.diff_pair.set", "Differential Pairs Editor", "Define a diffe
                     Some(d) => (d.positive, d.negative) = (p, n),
                     None => b.pairs.push(pcb::DiffPair { name: name.clone(), positive: p, negative: n }),
                 }
+                b.schematic_constraints.pairs.retain(|p| !p.name.eq_ignore_ascii_case(&name));
                 added.push(name);
             }
             (None, None) => {}
@@ -469,7 +470,8 @@ cmd!(PAIR_DELETE, "pcb.diff_pair.delete", "Delete Differential Pair", "Remove a 
             let have: Vec<&str> = b.pairs.iter().map(|d| d.name.as_str()).collect();
             return Err(Error::Refused(format!("no pair {} in the editor; it has {}", a.name, if have.is_empty() { "none".into() } else { have.join(", ") })));
         };
-        b.pairs.remove(i);
+        let pair = b.pairs.remove(i);
+        b.schematic_constraints.pairs.retain(|p| p.name != pair.name);
         Ok(json!({"pairs": pair_list(b)}))
     });
 

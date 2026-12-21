@@ -42,6 +42,8 @@ cmd!(PCB_CLASS_SET, "pcb.class.set", "Net Class", "Create net class `name` or ch
                 b.classes.len() - 1
             }
         };
+        let original_name = b.classes[i].name.clone();
+        let replace = a.nets.is_some() || a.rename.is_some();
         if let Some(r) = a.rename.map(|r| r.trim().to_string()) {
             if r.is_empty() || b.classes.iter().enumerate().any(|(j, c)| j != i && c.name.eq_ignore_ascii_case(&r)) {
                 return Err(Error::Refused(format!("cannot rename {name} to \"{r}\": the name is empty or another class has it")));
@@ -52,14 +54,18 @@ cmd!(PCB_CLASS_SET, "pcb.class.set", "Net Class", "Create net class `name` or ch
         if let Some(n) = a.nets {
             c.nets = n;
         }
-        for n in a.add {
-            if !c.nets.contains(&n) {
-                c.nets.push(n);
+        for n in &a.add {
+            if !c.nets.contains(n) {
+                c.nets.push(n.clone());
             }
         }
         c.nets.retain(|n| !a.remove.contains(n));
         c.nets.sort();
         c.nets.dedup();
+        if let Some(owned) = b.schematic_constraints.members.iter_mut().find(|owned| owned.name == original_name) {
+            owned.nets.retain(|n| !replace && !a.add.contains(n) && !a.remove.contains(n));
+        }
+        b.schematic_constraints.members.retain(|owned| !owned.nets.is_empty());
         Ok(json!({"name": c.name, "nets": c.nets}))
     });
 
@@ -76,6 +82,7 @@ cmd!(PCB_CLASS_DELETE, "pcb.class.delete", "Delete Net Class", "Delete net class
             let have: Vec<_> = b.classes.iter().map(|c| c.name.as_str()).collect();
             return Err(Error::Refused(format!("no net class {} (the board has: {})", a.name, if have.is_empty() { "none".into() } else { have.join(", ") })));
         }
+        b.schematic_constraints.members.retain(|c| !c.name.eq_ignore_ascii_case(&a.name));
         Ok(describe(b))
     });
 
