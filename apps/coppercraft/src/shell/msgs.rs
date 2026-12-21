@@ -12,7 +12,7 @@ pub enum Sev {
     Info,
 }
 
-/// Where a message came from. DRC, ERC and Output rows have their own filter chips.
+/// Where a message came from. DRC and ERC rows have their own filter chips.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     General,
@@ -199,7 +199,7 @@ pub fn clock(secs: u64, offset: i64) -> String {
 }
 
 /// The filter chips, in order.
-pub const CHIPS: [&str; 6] = ["Errors", "Warnings", "Info", "DRC", "ERC", "Output"];
+pub const CHIPS: [&str; 5] = ["Errors", "Warnings", "Info", "DRC", "ERC"];
 
 fn in_chip(m: &Msg, chip: usize) -> bool {
     match chip {
@@ -209,7 +209,7 @@ fn in_chip(m: &Msg, chip: usize) -> bool {
         // Only the violations count; the summary rows that say what ran are Info.
         3 => m.kind == Kind::Drc && m.sev != Sev::Info,
         4 => m.kind == Kind::Erc && m.sev != Sev::Info,
-        _ => m.kind == Kind::Output,
+        _ => false,
     }
 }
 
@@ -218,7 +218,7 @@ const COLS: [&str; 6] = ["Class", "Document", "Source", "Message", "Time", "No."
 
 /// What the user has set on the table: chips, text filter, sort, widths, selection.
 pub struct View {
-    pub on: [bool; 6],
+    pub on: [bool; 5],
     pub filter: String,
     /// Column and ascending.
     pub sort: (usize, bool),
@@ -228,7 +228,7 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        View { on: [true; 6], filter: String::new(), sort: (5, true), widths: [26.0, 72.0, 84.0, 0.0, 62.0, 36.0], sel: None }
+        View { on: [true; 5], filter: String::new(), sort: (5, true), widths: [26.0, 72.0, 84.0, 0.0, 62.0, 36.0], sel: None }
     }
 }
 
@@ -241,7 +241,7 @@ impl View {
             Kind::General => true,
             Kind::Drc => self.on[3],
             Kind::Erc => self.on[4],
-            Kind::Output => self.on[5],
+            Kind::Output => true,
         };
         let f = self.filter.trim().to_lowercase();
         m.dest() == Dest::Messages && sev && kind && (f.is_empty() || [m.class(), m.doc.clone(), m.source.clone(), m.text.clone(), m.detail.clone()].iter().any(|s| s.to_lowercase().contains(&f)))
@@ -293,12 +293,12 @@ const ROW: f32 = 20.0;
 impl Shell {
     pub(super) fn messages_panel(&mut self, ui: &mut egui::Ui) {
         // Chips with counts, the text filter and Clear.
-        let counts: Vec<usize> = (0..6).map(|c| self.messages.items.iter().filter(|m| m.dest() == Dest::Messages && in_chip(m, c) && !(matches!(c, 3 | 4) && m.sev == Sev::Info)).count()).collect();
+        let counts: Vec<usize> = (0..5).map(|c| self.messages.items.iter().filter(|m| m.dest() == Dest::Messages && in_chip(m, c) && !(matches!(c, 3 | 4) && m.sev == Sev::Info)).count()).collect();
         let narrow = ui.available_width() < 460.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             ui.spacing_mut().button_padding.x = 3.0;
-            const SHORT: [&str; 6] = ["Err", "Warn", "Info", "DRC", "ERC", "Out"];
+            const SHORT: [&str; 5] = ["Err", "Warn", "Info", "DRC", "ERC"];
             for (i, name) in CHIPS.iter().enumerate() {
                 let label = format!("{} {}", if narrow { SHORT[i] } else { *name }, counts[i]);
                 let r = ui.selectable_label(self.msg_view.on[i], egui::RichText::new(label).size(11.0));
@@ -598,10 +598,10 @@ mod tests {
         assert_eq!(v.order(&m.items), [3, 4]);
         v.on[3] = false;
         assert_eq!(v.order(&m.items), [4]);
-        v.on = [true; 6];
+        v.on = [true; 5];
         v.on[0] = false;
         assert_eq!(v.order(&m.items), [4]);
-        v.on = [true; 6];
+        v.on = [true; 5];
         v.filter = "FLOAT".into();
         assert_eq!(v.order(&m.items), [4]);
         v.filter.clear();
