@@ -319,11 +319,20 @@ impl Shell {
     /// designator and value typed while placing (Tab), or `R?` and the library's value.
     pub(in crate::shell) fn pn_place_ghost(&self, part: &coppercraft_parts::Part, placement: Placement) -> Option<sch::Component> {
         let typed = self.pn.place_value.0 == part.id;
-        let designator = Some(self.pn.place_des.trim()).filter(|d| typed && !d.is_empty()).map_or_else(|| format!("{}?", part.prefix), str::to_string);
+        let designator = self.preview_designator(part);
         let unit = coppercraft_engine::commands::next_unit(&self.session.project, part, &designator).ok()?;
         let value = Some(self.pn.place_value.1.trim()).filter(|v| typed && !v.is_empty()).map(str::to_string);
         let params = coppercraft_engine::commands::schematic_part_params(part, value, vec![], None, None);
         Some(sch::Component { designator, part: unit, part_count: part.unit_count(), placement, symbol: part.unit(unit), lib_ref: part.id.clone(), description: part.description.clone(), params, footprints: vec![part.footprint.name.clone()], unique_id: String::new(), shown: None })
+    }
+
+    fn preview_designator(&self, part: &coppercraft_parts::Part) -> String {
+        let typed = self.pn.place_des.trim();
+        if self.pn.place_value.0 == part.id && !typed.is_empty() {
+            typed.to_string()
+        } else {
+            format!("{}?", part.prefix)
+        }
     }
 
     /// The value the part being placed on a sheet gets (None keeps the library's).
@@ -358,15 +367,11 @@ impl Shell {
     /// The unit of `part` the next click puts down (1 for an ordinary part), as sch.place.part picks it.
     pub(in crate::shell) fn pn_place_unit(&self, part: &str) -> u32 {
         let Some(lib) = self.session.library.get(part).filter(|l| l.unit_count() > 1) else { return 1 };
-        let des = match self.pn.place_des.trim() {
-            "" => format!("{}?", lib.prefix),
-            d => d.to_string(),
-        };
+        let des = self.preview_designator(lib);
         coppercraft_engine::commands::next_unit(&self.session.project, lib, &des).unwrap_or(1)
     }
 
-    /// Edit > Part Actions > Next Part / Previous Part: the selected multi-unit components show
-    /// their next (or previous) unit, as Altium's Part Actions.
+    /// Edit > Part Actions > Next Part / Previous Part changes the selected multi-unit component.
     pub(in crate::shell) fn part_action(&mut self, command: &str) -> bool {
         let which = match command {
             "edit.part_actions.next_part" => "next",
@@ -378,13 +383,11 @@ impl Shell {
             coppercraft_engine::Sel::Sheet { sheet, id } if sheet == si => Some(id),
             _ => None,
         }).filter(|id| self.session.project.sheets[si].items.iter().any(|it| it.id.0 == *id && matches!(&it.kind, sch::Kind::Component(c) if c.part_count > 1))).collect();
-        if ids.is_empty() {
-            self.messages.push("Part Actions: select a multi-unit component on this sheet first (such as U1A of a dual op-amp)".into());
+        let [id] = ids.as_slice() else {
+            self.messages.push("Part Actions: select one multi-unit component on this sheet (such as U1A of a dual op-amp)".into());
             return true;
-        }
-        for id in ids {
-            self.engine("sch.part.switch", serde_json::json!({"sheet": si, "id": id, "unit": which}));
-        }
+        };
+        self.engine("sch.part.switch", serde_json::json!({"sheet": si, "id": id, "unit": which}));
         true
     }
 
@@ -574,9 +577,22 @@ mod tests {
         let ghost = s.pn_place_ghost(&part, Placement { at: mm(50), ..Default::default() }).unwrap();
         assert_eq!(ghost.part, 2);
         assert_eq!(coppercraft_model::params::comment(&ghost).as_deref(), Some("Low noise input"));
+        assert_eq!(s.pn_place_unit(&part.id), 2);
+        s.pn.place_value.0 = "RES-0603".into();
+        assert_eq!(s.pn_place_unit(&part.id), 1, "dragging a different part must ignore the old designator");
+        s.pn.place_value.0 = part.id.clone();
         s.tool_click(mm(50), crate::shell::tools::Click::Left, 250_000);
         let placed = s.session.project.sch_components().last().unwrap().1;
         assert_eq!((placed.part, &placed.symbol), (ghost.part, &ghost.symbol));
         assert_eq!(coppercraft_model::params::comment(placed), coppercraft_model::params::comment(&ghost));
+
+        let sheet = s.sheet_index().unwrap();
+        s.session.selection = s.session.project.sheets[sheet].items.iter().filter_map(|item| {
+            matches!(&item.kind, sch::Kind::Component(_)).then_some(coppercraft_engine::Sel::Sheet { sheet, id: item.id.0 })
+        }).collect();
+        assert_eq!(s.session.selection.len(), 2);
+        let edits = s.session.edits;
+        assert!(s.part_action("edit.part_actions.next_part"));
+        assert_eq!(s.session.edits, edits, "a two-unit selection must not swap twice");
     }
 }
