@@ -5,5 +5,5 @@
 tool      view.panel.properties    except=Place Part
 # select: the selection goes from nothing to something, with no tool running.
 select    view.panel.properties
-# errors: new error messages of these kinds (DRC, ERC and compile, output jobs).
-errors    view.panel.messages      kinds=drc,erc,output
+# errors: new error messages of these kinds (DRC, ERC and compile; outputs go to the Log).
+errors    view.panel.messages      kinds=drc,erc

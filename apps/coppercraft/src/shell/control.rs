@@ -125,11 +125,7 @@ impl Shell {
                 let r = self.session.run(id, params);
                 let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
                 match &r {
-                    Ok(v) => {
-                        if super::summary::logs(self.session.command(id).is_some_and(|c| c.edits), v) {
-                            self.messages.push(format!("Agent: {title}: {}", super::short(v)));
-                        }
-                    }
+                    Ok(v) => self.messages.push(format!("Agent: {title}: {}", super::short(v))),
                     Err(e) => self.messages.push(format!("Agent: {id}: {e}")),
                 }
                 self.rebuild_docs();

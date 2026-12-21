@@ -176,6 +176,7 @@ pub struct Shell {
     active: usize,
     messages: msgs::Msgs,
     msg_view: msgs::View,
+    log_view: msgs::LogView,
     /// What the panels that come forward by themselves saw last frame (shell/autopanel.rs).
     auto: autopanel::Auto,
     layers: Vec<Layer>,
@@ -270,6 +271,7 @@ impl Shell {
             active: 0,
             messages: { let mut m = msgs::Msgs::default(); m.push("CopperCraft started".into()); m },
             msg_view: Default::default(),
+            log_view: Default::default(),
             auto: Default::default(),
             layers: default_layers(),
             active_layer: 0,
@@ -416,13 +418,9 @@ impl Shell {
     fn engine(&mut self, id: &str, params: serde_json::Value) -> Option<serde_json::Value> {
         match self.session.run(id, params) {
             Ok(v) => {
-                let command = self.session.command(id);
-                let title = command.map(|c| c.title).unwrap_or(id);
-                // Ordinary editing is not a Messages event (see `summary::logs`).
-                if summary::logs(command.is_some_and(|c| c.edits), &v) {
-                    let m = self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", short(&v));
-                    m.source = title.to_string();
-                }
+                let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
+                let m = self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", short(&v));
+                m.source = title.to_string();
                 self.rebuild_docs();
                 Some(v)
             }

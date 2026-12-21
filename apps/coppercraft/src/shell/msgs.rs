@@ -21,6 +21,23 @@ pub enum Kind {
     Output,
 }
 
+/// The panel a message belongs to. Messages holds what is wrong with the design (ERC and DRC
+/// violations, as Altium's does); everything else the app says, from command results and
+/// placements to exports, file and agent activity, goes to the Log panel. This is the one place
+/// that decides.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Dest {
+    Messages,
+    Log,
+}
+
+pub fn route(kind: Kind) -> Dest {
+    match kind {
+        Kind::Drc | Kind::Erc => Dest::Messages,
+        Kind::General | Kind::Output => Dest::Log,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Msg {
     pub no: u32,
@@ -40,6 +57,10 @@ pub struct Msg {
 }
 
 impl Msg {
+    pub fn dest(&self) -> Dest {
+        route(self.kind)
+    }
+
     /// The Class column: the rule class in brackets for checks, else Error, Warning or Info.
     pub fn class(&self) -> String {
         if !self.rule.is_empty() && matches!(self.kind, Kind::Drc | Kind::Erc) {
@@ -117,8 +138,9 @@ impl Msgs {
         self.items.last_mut().unwrap()
     }
 
-    pub fn clear(&mut self) {
-        self.items.clear();
+    /// Clear one panel's messages and leave the other's.
+    pub fn clear(&mut self, dest: Dest) {
+        self.items.retain(|m| m.dest() != dest);
     }
 
     /// Set the document of every message from index `from` on (a check names its own document).
@@ -132,6 +154,11 @@ impl Msgs {
         self.items.len()
     }
 
+    /// How many messages are design messages (the Messages panel's rows).
+    pub fn design_len(&self) -> usize {
+        self.items.iter().filter(|m| m.dest() == Dest::Messages).count()
+    }
+
     /// The text of the newest message.
     pub fn last(&self) -> Option<&String> {
         self.items.last().map(|m| &m.text)
@@ -139,7 +166,7 @@ impl Msgs {
 
     /// Drop the messages of one filter chip (see `CHIPS`); false when `chip` is not one.
     pub fn clear_chip(&mut self, chip: usize) {
-        self.items.retain(|m| !in_chip(m, chip));
+        self.items.retain(|m| m.dest() != Dest::Messages || !in_chip(m, chip));
     }
 }
 
@@ -217,7 +244,7 @@ impl View {
             Kind::Output => self.on[5],
         };
         let f = self.filter.trim().to_lowercase();
-        sev && kind && (f.is_empty() || [m.class(), m.doc.clone(), m.source.clone(), m.text.clone(), m.detail.clone()].iter().any(|s| s.to_lowercase().contains(&f)))
+        m.dest() == Dest::Messages && sev && kind && (f.is_empty() || [m.class(), m.doc.clone(), m.source.clone(), m.text.clone(), m.detail.clone()].iter().any(|s| s.to_lowercase().contains(&f)))
     }
 
     /// Indexes into `items` of the rows to show, in the chosen order.
@@ -266,7 +293,7 @@ const ROW: f32 = 20.0;
 impl Shell {
     pub(super) fn messages_panel(&mut self, ui: &mut egui::Ui) {
         // Chips with counts, the text filter and Clear.
-        let counts: Vec<usize> = (0..6).map(|c| self.messages.items.iter().filter(|m| in_chip(m, c) && !(matches!(c, 3 | 4) && m.sev == Sev::Info)).count()).collect();
+        let counts: Vec<usize> = (0..6).map(|c| self.messages.items.iter().filter(|m| m.dest() == Dest::Messages && in_chip(m, c) && !(matches!(c, 3 | 4) && m.sev == Sev::Info)).count()).collect();
         let narrow = ui.available_width() < 460.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
@@ -282,7 +309,7 @@ impl Shell {
             let w = (ui.available_width() - 44.0).max(40.0);
             ui.add(egui::TextEdit::singleline(&mut self.msg_view.filter).hint_text("Filter").desired_width(w));
             if ui.small_button("Clear").clicked() {
-                self.messages.clear();
+                self.messages.clear(Dest::Messages);
                 self.msg_view.sel = None;
             }
         });
@@ -427,7 +454,7 @@ impl Shell {
             });
         }
         if clear_all {
-            self.messages.clear();
+            self.messages.clear(Dest::Messages);
             self.msg_view.sel = None;
         }
         if let Some(c) = clear {
@@ -436,6 +463,83 @@ impl Shell {
         if let Some((board, at)) = probe {
             self.go_to(board, at);
         }
+    }
+}
+
+/// What the Log panel shows: a level filter, a text filter and the selected row.
+pub struct LogView {
+    /// Error, Warning, Info.
+    pub on: [bool; 3],
+    pub filter: String,
+}
+
+impl Default for LogView {
+    fn default() -> Self {
+        LogView { on: [true; 3], filter: String::new() }
+    }
+}
+
+impl LogView {
+    /// Indexes into `items` of the Log rows to show, oldest first.
+    pub fn rows(&self, items: &[Msg]) -> Vec<usize> {
+        let f = self.filter.trim().to_lowercase();
+        (0..items.len())
+            .filter(|&i| {
+                let m = &items[i];
+                m.dest() == Dest::Log && self.on[match m.sev { Sev::Error => 0, Sev::Warning => 1, Sev::Info => 2 }] && (f.is_empty() || m.text.to_lowercase().contains(&f) || m.source.to_lowercase().contains(&f))
+            })
+            .collect()
+    }
+}
+
+impl Shell {
+    /// The Log panel: command results, exports and output jobs, file and agent activity, with
+    /// time, source and level; filter by level or text, copy what is shown, clear.
+    pub(super) fn log_panel(&mut self, ui: &mut egui::Ui) {
+        let counts: Vec<usize> = [Sev::Error, Sev::Warning, Sev::Info].iter().map(|&s| self.messages.items.iter().filter(|m| m.dest() == Dest::Log && m.sev == s).count()).collect();
+        let rows = self.log_view.rows(&self.messages.items);
+        let off = utc_offset();
+        let line = |m: &Msg| format!("{}\t{}\t{}\t{}", clock(m.secs, off), m.class(), m.source, m.text);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.spacing_mut().button_padding.x = 3.0;
+            for (i, name) in ["Error", "Warning", "Info"].iter().enumerate() {
+                if ui.selectable_label(self.log_view.on[i], egui::RichText::new(format!("{name} {}", counts[i])).size(11.0)).clicked() {
+                    self.log_view.on[i] = !self.log_view.on[i];
+                }
+            }
+            let w = (ui.available_width() - 90.0).max(40.0);
+            ui.add(egui::TextEdit::singleline(&mut self.log_view.filter).hint_text("Filter").desired_width(w));
+            if ui.small_button("Copy").on_hover_text("Copy the lines shown").clicked() {
+                let text: Vec<String> = rows.iter().map(|&i| line(&self.messages.items[i])).collect();
+                ui.ctx().copy_text(text.join("\n"));
+            }
+            if ui.small_button("Clear").clicked() {
+                self.messages.clear(Dest::Log);
+            }
+        });
+        let h = (ui.clip_rect().bottom() - ui.cursor().top() - 4.0).max(60.0);
+        egui::ScrollArea::vertical().id_salt("log").max_height(h).auto_shrink([false, false]).stick_to_bottom(true).show_rows(ui, ROW, rows.len(), |ui, range| {
+            for &i in &rows[range] {
+                let m = &self.messages.items[i];
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+                if m.no % 2 == 0 {
+                    ui.painter().rect_filled(r, 0.0, ui.visuals().faint_bg_color);
+                }
+                let p = ui.painter().with_clip_rect(r);
+                icon(&p, pos2(r.left() + 11.0, r.center().y), m.sev);
+                let txt = ui.visuals().text_color();
+                p.text(pos2(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, clock(m.secs, off), FontId::monospace(11.0), txt);
+                let text = if m.source.is_empty() { m.text.clone() } else { format!("{}: {}", m.source, m.text) };
+                p.text(pos2(r.left() + 88.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(12.0), txt);
+                resp.on_hover_text(&m.text).context_menu(|ui| {
+                    if ui.button("Copy").clicked() {
+                        ui.ctx().copy_text(line(m));
+                        ui.close();
+                    }
+                });
+            }
+        });
     }
 }
 
@@ -490,20 +594,40 @@ mod tests {
     fn chips_text_filter_and_sort_pick_the_rows() {
         let m = msgs();
         let mut v = View::default();
-        assert_eq!(v.order(&m.items), [0, 1, 2, 3, 4]);
+        // Only the design messages (the DRC and ERC rows) are Messages rows.
+        assert_eq!(v.order(&m.items), [3, 4]);
         v.on[3] = false;
-        assert_eq!(v.order(&m.items), [0, 1, 2, 4]);
+        assert_eq!(v.order(&m.items), [4]);
+        v.on = [true; 6];
         v.on[0] = false;
-        assert_eq!(v.order(&m.items), [1, 2, 4]);
+        assert_eq!(v.order(&m.items), [4]);
         v.on = [true; 6];
         v.filter = "FLOAT".into();
         assert_eq!(v.order(&m.items), [4]);
         v.filter.clear();
         v.sort = (5, false);
-        assert_eq!(v.order(&m.items), [4, 3, 2, 1, 0]);
+        assert_eq!(v.order(&m.items), [4, 3]);
         v.sort = (0, true);
-        // The check rows sort by their bracketed rule, ahead of Error, Info, Warning.
-        assert_eq!(v.order(&m.items), [3, 4, 0, 1, 2]);
+        // The check rows sort by their bracketed rule.
+        assert_eq!(v.order(&m.items), [3, 4]);
+    }
+
+    #[test]
+    fn design_messages_and_everything_else_route_to_their_own_panel() {
+        assert_eq!(route(Kind::Drc), Dest::Messages);
+        assert_eq!(route(Kind::Erc), Dest::Messages);
+        assert_eq!(route(Kind::General), Dest::Log);
+        assert_eq!(route(Kind::Output), Dest::Log);
+        let mut m = msgs();
+        m.note(Sev::Info, Kind::Output, "", "gerbers: out/".into());
+        assert_eq!(m.design_len(), 2);
+        assert_eq!(m.len(), 6);
+        // Clearing Messages leaves the Log and the other way round.
+        m.clear(Dest::Messages);
+        assert_eq!((m.design_len(), m.len()), (0, 4));
+        m.note(Sev::Error, Kind::Drc, "", "x".into());
+        m.clear(Dest::Log);
+        assert_eq!((m.design_len(), m.len()), (1, 1));
     }
 
     #[test]
@@ -512,9 +636,10 @@ mod tests {
         m.clear_chip(3);
         assert_eq!(m.len(), 4);
         m.clear_chip(0);
-        assert_eq!(m.items.iter().map(|m| m.no).collect::<Vec<_>>(), [2, 3, 5]);
-        m.clear();
-        assert_eq!(m.len(), 0);
+        // The Error chip is Messages' own: the Log's error line stays.
+        assert_eq!(m.items.iter().map(|m| m.no).collect::<Vec<_>>(), [1, 2, 3, 5]);
+        m.clear(Dest::Messages);
+        assert_eq!(m.len(), 3);
     }
 
     #[test]

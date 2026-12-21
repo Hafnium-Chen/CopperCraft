@@ -491,6 +491,7 @@ impl Shell {
             "view.panel.projects" => self.projects(ui),
             "view.panel.properties" => self.properties(ui),
             "view.panel.messages" => self.messages_panel(ui),
+            "view.panel.log" => self.log_panel(ui),
             "view.panel.components" => self.pn_components(ui),
             "view.panel.manufacturer_part_search" => self.pn_supplier(ui),
             other => {
