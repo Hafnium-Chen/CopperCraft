@@ -597,7 +597,7 @@ impl Shell {
         self.opts.drag_text = self.board_index().and_then(|b| self.session.project.boards.get(b)).and_then(|b| view::designator_at(b, start, tol));
         // A selected wire's vertex grip drags that vertex alone.
         if self.opts.drag_text.is_none() {
-            self.opts.drag_text = self.grip_at(start, tol);
+            self.opts.drag_text = self.grip_at(start, tol).or_else(|| self.segment_at(start, tol));
         }
         if self.opts.drag_text.is_none() && let Some(sh) = self.sheet_index().and_then(|i| self.session.project.sheets.get(i)) {
             self.opts.drag_text = view::sch_label_at(sh, start, tol);
@@ -629,6 +629,9 @@ impl Shell {
     fn drag_command(&self, d: Point) -> (&'static str, Value) {
         if let Some((id, index)) = self.held_grip() {
             return ("sch.wire.vertex", json!({"sheet": self.sheet_index().unwrap_or(0), "id": id, "index": index, "by": [d.x, d.y]}));
+        }
+        if let Some((id, index)) = self.held_segment() {
+            return ("sch.wire.vertex", json!({"sheet": self.sheet_index().unwrap_or(0), "id": id, "index": index, "segment": true, "by": [d.x, d.y]}));
         }
         match &self.opts.drag_text {
             Some(l) if self.kind() == DocKind::Schematic && l.starts_with("P:") => {
