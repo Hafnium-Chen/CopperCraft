@@ -350,6 +350,15 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
             out["warning"] = json!(format!("pins with no pad: {} (add pads, or the board will have nothing to route them to)", missing.join(", ")));
         }
         s.record_saved_part(&part);
+        if s.document_baseline.is_some() && !shared.is_empty() {
+            let saved_file = path.canonicalize().unwrap_or(path);
+            for affected in &shared {
+                let source = s.part_files.get(&affected.id).cloned().or_else(|| s.project_lib_path());
+                if source.is_some_and(|source| source.canonicalize().unwrap_or(source) == saved_file) {
+                    s.record_saved_part(affected);
+                }
+            }
+        }
         Ok(out)
     });
 
