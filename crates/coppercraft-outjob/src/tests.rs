@@ -66,14 +66,14 @@ fn default_fab_runs_on_led_board() {
         assert!(b.starts_with(b"%PDF-1.4") && b.ends_with(b"%%EOF\n"), "{n}");
         assert_eq!(pages(&b), count, "{n}");
     }
-    let fab = String::from_utf8_lossy(&pdf("Fab Drawing")).into_owned();
+    let fab = coppercraft_render::pdf::text(&pdf("Fab Drawing"));
     for t in ["(Drill table)", "(Stackup \\(top to bottom\\))", "(Dk)", "(Fabrication drawing)", "(PTH)", "HASL"] {
         assert!(fab.contains(t), "{t}");
     }
-    let asm = String::from_utf8_lossy(&pdf("Assembly Drawing")).into_owned();
+    let asm = coppercraft_render::pdf::text(&pdf("Assembly Drawing"));
     assert!(asm.contains("(Bill of materials)") && asm.contains("(R1)") && asm.contains("(2 of 2)"), "assembly text");
     // The schematic is printed on the sheet's own paper with its template's title block.
-    let sch = String::from_utf8_lossy(&pdf("Schematic")).into_owned();
+    let sch = coppercraft_render::pdf::text(&pdf("Schematic"));
     let size = p.sheets[0].size;
     let media = format!("/MediaBox [0 0 {:.2} {:.2}]", to_mm_f(size.x), to_mm_f(size.y));
     // The template's labels are cased as its author wrote them, so compare without case.
@@ -314,7 +314,7 @@ fn hierarchical_schematic_pdf_numbers_sheets_in_hierarchy_order() {
     assert_eq!(coppercraft_model::frame::Fields::of(&p, 0).get("SheetNumber"), Some("3"));
     assert_eq!(coppercraft_model::frame::Fields::of(&p, 1).get("SheetNumber"), Some("1"));
     p.sheets[0].size = coppercraft_model::geom::Point::default();
-    let pdf = String::from_utf8_lossy(&crate::pdfs::schematic(&p, "2026-12-21").unwrap()).into_owned();
+    let pdf = coppercraft_render::pdf::text(&crate::pdfs::schematic(&p, "2026-12-21").unwrap());
     let pages: Vec<&str> = pdf.split("endstream").filter(|c| c.contains(" of 3)")).collect();
     assert_eq!(pages.len(), 3);
     for (k, name) in ["Top", "Mcu", "Power"].iter().enumerate() {

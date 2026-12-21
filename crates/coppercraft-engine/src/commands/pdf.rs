@@ -112,14 +112,14 @@ mod tests {
             let path = std::path::PathBuf::from(r["path"].as_str().unwrap());
             assert!(path.ends_with(format!("Project Outputs/{}-{file}.pdf", s.project.name)), "{path:?}");
             assert_eq!(r["pages"], pages, "{cmd}");
-            let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+            let text = coppercraft_render::pdf::text(&std::fs::read(&path).unwrap());
             assert!(text.starts_with("%PDF-") && text.contains(&format!("({short})")), "{cmd}: revision {short}");
         }
         // A Revision parameter wins over the commit, and a path names the file.
         s.project.params.push(coppercraft_model::Param { name: "Revision".into(), value: "B".into() });
         let r = s.run("export.pdf.fab_drawing", json!({"path": "docs/fab.pdf"})).unwrap();
         assert!(r["path"].as_str().unwrap().ends_with("docs/fab.pdf"));
-        assert!(String::from_utf8_lossy(&std::fs::read(dir.join("docs/fab.pdf")).unwrap()).contains("(B) Tj"));
+        assert!(coppercraft_render::pdf::text(&std::fs::read(dir.join("docs/fab.pdf")).unwrap()).contains("(B) Tj"));
         assert!(s.run("export.pdf.assembly", json!({"board": 4})).unwrap_err().to_string().contains("no board 4"));
         let _ = std::fs::remove_dir_all(&dir);
     }

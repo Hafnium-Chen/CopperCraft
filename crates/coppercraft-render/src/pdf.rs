@@ -288,6 +288,35 @@ impl Page {
     }
 }
 
+fn deflate(b: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut e = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::default());
+    let _ = e.write_all(b);
+    e.finish().unwrap_or_default()
+}
+
+/// The file as text with its compressed page streams inflated, for reading what a page says.
+pub fn text(pdf: &[u8]) -> String {
+    use std::io::Read;
+    let key: &[u8] = b"/Filter /FlateDecode >>\nstream\n";
+    let mut out = vec![];
+    let mut at = 0;
+    while let Some(i) = pdf[at..].windows(key.len()).position(|w| w == key) {
+        let head = at + i;
+        let start = head + key.len();
+        // `/Length n` sits just before the filter.
+        let dict_start = pdf[..head].windows(2).rposition(|w| w == b"<<").unwrap_or(0);
+        let len: usize = String::from_utf8_lossy(&pdf[dict_start..head]).split("/Length ").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse().ok()).unwrap_or(0);
+        out.extend_from_slice(&pdf[at..start]);
+        let mut inflated = vec![];
+        let _ = flate2::read::ZlibDecoder::new(&pdf[start..(start + len).min(pdf.len())]).read_to_end(&mut inflated);
+        out.extend_from_slice(&inflated);
+        at = start + len;
+    }
+    out.extend_from_slice(&pdf[at..]);
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// A PDF document: pages in order, plus the title its readers show.
 #[derive(Debug, Clone, Default)]
 pub struct Doc {
@@ -354,6 +383,8 @@ impl Doc {
         // then each picture and its soft mask.
         let n = self.pages.len();
         let mut objs: Vec<String> = vec![];
+        // Binary streams by object index: the dictionary is in `objs`, the bytes are written after it.
+        let mut bin: std::collections::BTreeMap<usize, Vec<u8>> = Default::default();
         let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 6 + 2 * i)).collect();
         let page_obj = |i: usize| 6 + 2 * i;
         let n_images: usize = self.pages.iter().map(|p| p.images.len() * 2).sum();
@@ -398,7 +429,9 @@ impl Doc {
                 p.height,
                 7 + 2 * i
             ));
-            objs.push(format!("<< /Length {} >>\nstream\n{}\nendstream", p.content.len() + 1, p.content));
+            let packed = deflate(format!("{}\n", p.content).as_bytes());
+            bin.insert(objs.len(), packed.clone());
+            objs.push(format!("<< /Length {} /Filter /FlateDecode >>", packed.len()));
         }
         objs.extend(images);
         objs.extend(annots);
@@ -413,7 +446,13 @@ impl Doc {
         let mut offsets = vec![];
         for (i, o) in objs.iter().enumerate() {
             offsets.push(out.len());
-            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+            out.extend_from_slice(format!("{} 0 obj\n{o}", i + 1).as_bytes());
+            if let Some(b) = bin.get(&i) {
+                out.extend_from_slice(b"\nstream\n");
+                out.extend_from_slice(b);
+                out.extend_from_slice(b"\nendstream");
+            }
+            out.extend_from_slice(b"\nendobj\n");
         }
         let xref = out.len();
         let mut t = format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1);
@@ -491,6 +530,7 @@ mod tests {
         let b = d.to_bytes();
         let s = String::from_utf8_lossy(&b);
         assert!(s.starts_with("%PDF-1.4") && s.ends_with("%%EOF\n"));
+        let s = text(&b);
         assert!(s.contains("/A128 << /CA 0.502") && s.contains("(R1 10kOhm \\(1%\\)) Tj"), "{s}");
         // The xref offsets point at their objects.
         let xref: usize = s.rsplit("startxref\n").next().unwrap().lines().next().unwrap().parse().unwrap();

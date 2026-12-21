@@ -27,6 +27,7 @@ i_overlay = "9.3"
 
 [dev-dependencies]
 coppercraft-altium = { path = "../coppercraft-altium" }
+coppercraft-render = { path = "../coppercraft-render" }
 zip.workspace = true
 
 [lints]
