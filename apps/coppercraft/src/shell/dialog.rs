@@ -202,10 +202,12 @@ impl Size {
 }
 
 /// A dialog window of a standard size class. Every dialog is built with this (a test checks), so
-/// size, centring and resizing are the same everywhere.
+/// size, centring and resizing are the same everywhere. Dialogs sit on the Foreground layer, so the
+/// canvas's floating Active Bar (also Foreground, but older) never paints over one.
 pub fn window<'a>(ctx: &egui::Context, title: impl Into<egui::WidgetText>, size: Size) -> egui::Window<'a> {
     let s = size.of(ctx);
     egui::Window::new(title)
+        .order(egui::Order::Foreground)
         .collapsible(false)
         .resizable(true)
         .default_size(s)

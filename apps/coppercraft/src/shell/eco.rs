@@ -104,47 +104,53 @@ impl Shell {
         let (mut open, mut validate, mut execute, mut close, mut annotate) = (true, false, false, false, false);
         let e = &self.eco;
         super::dialog::window(ctx, "Engineering Change Order", super::dialog::Size::Large).id(egui::Id::unique("eco")).open(&mut open).fade_in(false).show(ctx, |ui| {
-            ui.label(RichText::new("Modifications").strong());
-            // The table fills the dialog down to the buttons, however few rows it has.
-            // The error line and its Annotate button sit under the table too.
-            let rows = (ui.available_height() - 48.0 - if e.error.is_some() { 64.0 } else { 0.0 }).max(80.0);
-            egui::ScrollArea::vertical().max_height(rows).min_scrolled_height(rows).auto_shrink([false, false]).show(ui, |ui| {
-                egui::Grid::new("eco_grid").striped(true).num_columns(5).min_col_width(60.0).show(ui, |ui| {
-                    for h in ["Action", "Affected Object", "Detail", "Check", "Done"] {
-                        ui.label(RichText::new(h).strong());
-                    }
-                    ui.end_row();
-                    for (action, object, detail) in &e.changes {
-                        ui.label(action);
-                        ui.label(object);
-                        ui.label(detail);
-                        let tick = |ui: &mut egui::Ui, on: bool| {
-                            ui.label(if on { RichText::new("OK").color(solidcraft_theme::Tokens::get().form_success) } else { RichText::new("") })
-                        };
-                        tick(ui, e.validated || e.done);
-                        tick(ui, e.done);
-                        ui.end_row();
+            // The buttons, the error line and its Annotate button are laid out first, from the
+            // bottom up, and the table takes exactly the height left above them. Nothing asks for
+            // more than the window has, so the dialog keeps its size class whether it lists two
+            // changes or two hundred (a table sized from available_height grew the window a little
+            // every frame until the screen edge stopped it).
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                ui.horizontal(|ui| {
+                    let can = e.error.is_none() && !e.changes.is_empty() && !e.done;
+                    validate = ui.add_enabled(can, egui::Button::new("Validate Changes")).clicked();
+                    execute = ui.add_enabled(can, egui::Button::new("Execute Changes")).clicked();
+                    close = ui.button("Close").clicked();
+                    if e.done {
+                        ui.label(if e.back { "Changes executed. The schematic now matches the board." } else { "Changes executed. New footprints are packed to the right of the board." });
                     }
                 });
-                if e.changes.is_empty() && e.error.is_none() {
-                    ui.label(if e.back { "The schematic already matches the PCB: nothing to change." } else { "The PCB already matches the schematic: nothing to change." });
+                ui.separator();
+                if let Some(err) = &e.error {
+                    if err.starts_with("annotate first") {
+                        annotate = ui.button("Annotate").on_hover_text("Number the parts (Tools > Annotate), then refresh this list").clicked();
+                    }
+                    ui.colored_label(solidcraft_theme::Tokens::get().error, err);
                 }
-            });
-            if let Some(err) = &e.error {
-                ui.colored_label(solidcraft_theme::Tokens::get().error, err);
-                if err.starts_with("annotate first") {
-                    annotate = ui.button("Annotate").on_hover_text("Number the parts (Tools > Annotate), then refresh this list").clicked();
-                }
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
-                let can = e.error.is_none() && !e.changes.is_empty() && !e.done;
-                validate = ui.add_enabled(can, egui::Button::new("Validate Changes")).clicked();
-                execute = ui.add_enabled(can, egui::Button::new("Execute Changes")).clicked();
-                close = ui.button("Close").clicked();
-                if e.done {
-                    ui.label(if e.back { "Changes executed. The schematic now matches the board." } else { "Changes executed. New footprints are packed to the right of the board." });
-                }
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.label(RichText::new("Modifications").strong());
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        egui::Grid::new("eco_grid").striped(true).num_columns(5).min_col_width(60.0).show(ui, |ui| {
+                            for h in ["Action", "Affected Object", "Detail", "Check", "Done"] {
+                                ui.label(RichText::new(h).strong());
+                            }
+                            ui.end_row();
+                            for (action, object, detail) in &e.changes {
+                                ui.label(action);
+                                ui.label(object);
+                                ui.label(detail);
+                                let tick = |ui: &mut egui::Ui, on: bool| {
+                                    ui.label(if on { RichText::new("OK").color(solidcraft_theme::Tokens::get().form_success) } else { RichText::new("") })
+                                };
+                                tick(ui, e.validated || e.done);
+                                tick(ui, e.done);
+                                ui.end_row();
+                            }
+                        });
+                        if e.changes.is_empty() && e.error.is_none() {
+                            ui.label(if e.back { "The schematic already matches the PCB: nothing to change." } else { "The PCB already matches the schematic: nothing to change." });
+                        }
+                    });
+                });
             });
         });
         if annotate {
