@@ -153,7 +153,7 @@ impl Shell {
             } else if let Some(path) = c.strip_prefix("save:") {
                 self.engine("project.save", serde_json::json!({"path": path.trim()}));
             } else if let Some(id) = c.strip_prefix("part:") {
-                self.pick_part(id.trim().to_string());
+                self.pn_place(id.trim().to_string());
             } else if let Some(n) = c.strip_prefix("doc:").and_then(|n| n.trim().parse::<usize>().ok()).filter(|n| *n < self.docs.len()) {
                 self.active = n;
             } else if let Some(n) = c.strip_prefix("net:") {
