@@ -214,7 +214,6 @@ impl Shell {
                     self.engine("project.save_copy", json!({"path": path}));
                 }
             }
-            "app.close_all_documents" => self.pn_close_all(),
             "app.recent_documents.clear_recent_documents" => self.home.clear_recent(),
             "app.import.altium" => {
                 if let Some(path) = crate::shell::dialog::FileDialog::new().set_title("Altium project or document to import").add_filter("Altium design", &["PrjPcb", "SchDoc", "PcbDoc"]).pick_file() {

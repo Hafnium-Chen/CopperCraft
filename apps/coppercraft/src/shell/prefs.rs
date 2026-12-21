@@ -935,7 +935,8 @@ mod tests {
                 shell.prefs_show_page(page);
                 for _ in 0..2 {
                     let input = egui::RawInput { screen_rect: Some(bounds), ..Default::default() };
-                    let _ = ctx.run_ui(input, |ui| shell.prefs_dialog(ui.ctx()));
+                    let mut output = ctx.run_ui(input, |ui| shell.prefs_dialog(ui.ctx()));
+                    output.textures_delta.clear();
                 }
                 let rect = ctx.memory(|memory| memory.area_rect(egui::Id::new("Preferences"))).unwrap();
                 assert!(bounds.expand(1.0).contains_rect(rect), "{page}: {rect:?} outside {bounds:?}");

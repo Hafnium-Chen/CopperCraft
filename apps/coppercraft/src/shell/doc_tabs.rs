@@ -216,7 +216,7 @@ impl Shell {
                     self.dt_close(self.active);
                 }
             }
-            "window.close_all_documents" => {
+            "app.close_all_documents" | "window.close_all_documents" => {
                 super::outjob_doc::close_all();
                 super::gerber_doc::close_all();
                 self.check_reports.clear();
@@ -258,6 +258,12 @@ mod tests {
                 break;
             }
         }
+        assert!(shell.home.active);
+        assert!(shell.pn_none_open());
+
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.home.active = false;
+        shell.dispatch("app.close_all_documents");
         assert!(shell.home.active);
         assert!(shell.pn_none_open());
     }
