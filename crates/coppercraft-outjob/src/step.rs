@@ -109,7 +109,7 @@ fn solid_breps(d: &mut Data, name: &str, m: &cad_mesh::Mesh) -> Vec<usize> {
                 hi[k] = hi[k].max(p[k]);
             }
         }
-        (0..3).any(|k| hi[k] - lo[k] < 1e-6)
+        (0..3).any(|k| hi[k] - lo[k] < 1e-4)
     };
     if groups.len() <= 1 {
         let corners: Vec<[f64; 3]> = m.triangles.iter().flatten().map(|&i| { let p = m.positions[i as usize]; [p.x, p.y, p.z] }).collect();
