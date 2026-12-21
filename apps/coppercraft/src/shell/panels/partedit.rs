@@ -92,6 +92,8 @@ pub(in crate::shell) struct PeState {
     pub wizard: Option<Wizard>,
     /// The pasted pin table of Symbol From Pins, while its window is open.
     pub pin_table: Option<String>,
+    /// The Component Pin Editor window is open.
+    pub pin_editor: bool,
     /// Draw the datasheet land pattern over the footprint (part.compare_land_pattern).
     pub land: bool,
     /// The unit (from 1) of a multi-unit part shown in the symbol tab, as Altium's Part A, Part B.
@@ -156,6 +158,7 @@ impl Default for PeState {
             cells: Default::default(),
             wizard: None,
             pin_table: None,
+            pin_editor: false,
             land: false,
             unit: 1,
             text: "Text".into(),
@@ -191,6 +194,9 @@ fn seg_dist(q: Point, a: Point, b: Point) -> f64 {
 fn unit_symbol(part: &coppercraft_parts::Part, unit: u32) -> &sch::Symbol {
     part.units.get(unit.max(1) as usize - 1).unwrap_or(&part.symbol)
 }
+
+/// The pin types part.pin.add and part.pin.set take, as the Type lists offer them.
+const PIN_TYPES: [&str; 8] = ["in", "out", "bidir", "power", "passive", "open_collector", "open_emitter", "hiz"];
 
 /// A unit's letter, as in U1A: 1 is A.
 fn unit_letter(unit: u32) -> char {
@@ -408,6 +414,18 @@ impl Shell {
             "part.pins" => {
                 let sym = self.pe_active().map(|(p, _)| p.symbol.clone()).unwrap_or_default();
                 self.pn.pe.pin_table = Some(if sym.pins.is_empty() { String::new() } else { coppercraft_parts::pintable::table_of(&sym) });
+            }
+            "part.pin_editor" => self.pn.pe.pin_editor = true,
+            // Add in the Component Pin Editor: a passive pin on the shown unit, on the left
+            // below its lowest left pin (or at the left of an empty symbol).
+            "part.pin_editor.add" => {
+                let unit = self.pn.pe.unit.min(part.unit_count());
+                let left: Vec<Point> = unit_symbol(&part, unit).pins.iter().filter(|p| p.angle == 180.0).map(|p| p.hot()).collect();
+                let at = left.iter().min_by_key(|p| p.y).map_or(pt(-400 * MIL, 0), |p| pt(p.x, p.y - 100 * MIL));
+                let params = self.pe_unit(&part, json!({"at": [mils(at.x), mils(at.y)], "side": "left", "type": "passive"}));
+                if let Some(v) = self.pe_run("part.pin.add", params) {
+                    self.pn.pe.sel = v["pin"].as_str().map(|n| PeSel::Pin(n.into()));
+                }
             }
             "part.pins.apply" => {
                 if let Some(t) = self.pn.pe.pin_table.clone()
@@ -679,11 +697,106 @@ impl Shell {
         self.pe_toolbar(ui, rect, symbol, &part);
         if symbol {
             self.pe_pin_table(ui.ctx(), rect);
+            self.pe_pin_editor(ui.ctx(), &part);
         } else {
             self.pe_wizard(ui.ctx(), rect);
         }
         self.lib_overlay(ui, rect, &part, symbol);
         true
+    }
+
+    /// The Component Pin Editor: every pin of every unit in one table, as Altium's. A cell
+    /// applies on Enter or when it loses focus (part.pin.set), so each change is one undo step.
+    fn pe_pin_editor(&mut self, ctx: &egui::Context, part: &coppercraft_parts::Part) {
+        if !self.pn.pe.pin_editor {
+            return;
+        }
+        let mut open = true;
+        let (mut set, mut remove, mut add, mut pick) = (None, None, false, None);
+        crate::shell::dialog::window(ctx, "Component Pin Editor", crate::shell::dialog::Size::Medium).open(&mut open).show(ctx, |ui| {
+            let units = part.unit_count();
+            let pins: Vec<(u32, sch::Pin)> = (1..=units).flat_map(|u| unit_symbol(part, u).pins.iter().map(move |p| (u, p.clone()))).collect();
+            egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
+                egui::Grid::new("pe_pin_editor").striped(true).num_columns(9).show(ui, |ui| {
+                    for h in ["Designator", "Name", "Type", "Owner", "Show", "Length (mil)", "Points", "Pad", ""] {
+                        ui.weak(h);
+                    }
+                    ui.end_row();
+                    for (u, pin) in &pins {
+                        let n = &pin.number;
+                        for (key, now, w) in [("number", n.clone(), 60.0), ("name", pin.name.clone(), 110.0)] {
+                            if let Some(v) = self.pe_cell(ui, &format!("pins.{n}.{key}"), &now, w) {
+                                set = Some((n.clone(), json!({key: v})));
+                            }
+                        }
+                        let now = coppercraft_parts::pin_type_name(pin.electrical);
+                        egui::ComboBox::from_id_salt(("pe_pins_type", n)).width(90.0).selected_text(now).show_ui(ui, |ui| {
+                            for t in PIN_TYPES {
+                                if ui.selectable_label(now == t, t).clicked() {
+                                    set = Some((n.clone(), json!({"type": t})));
+                                }
+                            }
+                        });
+                        ui.label(if units > 1 { unit_letter(*u).to_string() } else { String::new() });
+                        let mut show = !pin.hidden;
+                        if ui.checkbox(&mut show, "").changed() {
+                            set = Some((n.clone(), json!({"hidden": !show})));
+                        }
+                        if let Some(v) = self.pe_cell(ui, &format!("pins.{n}.length"), &mil_num(pin.length), 50.0) {
+                            set = Some((n.clone(), json!({"length": format!("{v}mil")})));
+                        }
+                        egui::ComboBox::from_id_salt(("pe_pins_side", n)).width(60.0).selected_text(side(pin.angle)).show_ui(ui, |ui| {
+                            for a in [0.0, 90.0, 180.0, 270.0] {
+                                if ui.selectable_label(pin.angle == a, side(a)).clicked() {
+                                    set = Some((n.clone(), json!({"angle": a})));
+                                }
+                            }
+                        });
+                        // The footprint pad this pin lands on, by name, as Altium's pin-to-pad map.
+                        if pad(part, n).is_some() { ui.label("yes") } else { ui.colored_label(solidcraft_theme::Tokens::get().error, "none") }.on_hover_text("A pad of the same name in the footprint");
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Select").on_hover_text("Select it on the symbol").clicked() {
+                                pick = Some((*u, n.clone()));
+                            }
+                            if ui.small_button("Remove").clicked() {
+                                remove = Some(n.clone());
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Add").on_hover_text("A new pin on the shown part, below the lowest left pin (part.pin.add)").clicked() {
+                    add = true;
+                }
+                ui.weak(format!("{} pins. Each change applies at once and undoes with Ctrl+Z.", pins.len()));
+            });
+        });
+        self.pn.pe.pin_editor = open;
+        if let Some((n, mut p)) = set {
+            p["pin"] = json!(n);
+            let new = p["number"].as_str().map(str::to_string);
+            if self.pe_run("part.pin.set", p).is_some()
+                && let Some(m) = new
+                && self.pn.pe.sel == Some(PeSel::Pin(n))
+            {
+                self.pn.pe.sel = Some(PeSel::Pin(m));
+            }
+        }
+        if let Some(n) = remove
+            && self.pe_run("part.pin.remove", json!({"pin": n})).is_some()
+            && self.pn.pe.sel == Some(PeSel::Pin(n))
+        {
+            self.pn.pe.sel = None;
+        }
+        if add {
+            self.pe_command("part.pin_editor.add");
+        }
+        if let Some((u, n)) = pick {
+            self.pn.pe.unit = u;
+            self.pn.pe.sel = Some(PeSel::Pin(n));
+        }
     }
 
     /// The Symbol From Pins window: paste a datasheet pin table, see the box symbol, apply it.
@@ -910,6 +1023,9 @@ impl Shell {
                             }
                         }
                         ui.separator();
+                        if symbol && ui.button("Pins").on_hover_text("Component Pin Editor: every pin in a table to edit").clicked() {
+                            chosen = Some("part.pin_editor");
+                        }
                         if symbol && ui.button("From Pins").on_hover_text("Lay out a box symbol from a pasted pin table").clicked() {
                             chosen = Some("part.pins");
                         }
@@ -957,8 +1073,13 @@ impl Shell {
 
     /// A text field that runs `apply` with the new text on Enter or when it loses focus.
     fn pe_field(&mut self, ui: &mut Ui, key: &str, now: &str) -> Option<String> {
+        self.pe_cell(ui, key, now, 110.0)
+    }
+
+    /// pe_field at a given width, for the cells of a table.
+    fn pe_cell(&mut self, ui: &mut Ui, key: &str, now: &str, width: f32) -> Option<String> {
         let buf = self.pn.pe.cells.entry(key.to_string()).or_insert_with(|| now.to_string());
-        let r = ui.add(egui::TextEdit::singleline(buf).desired_width(110.0));
+        let r = ui.add(egui::TextEdit::singleline(buf).desired_width(width));
         if r.lost_focus() {
             let v = self.pn.pe.cells.remove(key).unwrap_or_default();
             return (v != now).then_some(v);
@@ -1011,7 +1132,7 @@ impl Shell {
                     ui.label("Type");
                     let now = coppercraft_parts::pin_type_name(pin.electrical);
                     egui::ComboBox::from_id_salt("pe_pin_type").selected_text(now).show_ui(ui, |ui| {
-                        for t in ["in", "out", "bidir", "power", "passive", "open_collector", "open_emitter", "hiz"] {
+                        for t in PIN_TYPES {
                             if ui.selectable_label(now == t, t).clicked() {
                                 set = Some(json!({"type": t}));
                             }
@@ -1308,5 +1429,23 @@ mod tests {
         assert_ne!(pick(amp, true, out_b, 10 * MIL, 1), Some(PeSel::Pin("7".into())));
         assert_eq!((unit_letter(1), unit_letter(2)), ('A', 'B'));
         assert_eq!(snap(pt(74 * MIL, -26 * MIL), 50 * MIL), pt(50 * MIL, -50 * MIL));
+    }
+
+    #[test]
+    fn the_component_pin_editor_adds_pins_down_the_left_and_removes_them() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.dispatch("app.new.library.schematic_library");
+        s.dispatch("part.pin_editor");
+        assert!(s.pn.pe.pin_editor);
+        s.dispatch("part.pin_editor.add");
+        s.dispatch("part.pin_editor.add");
+        let pins = |s: &Shell| s.pe_active().unwrap().0.symbol.pins.iter().map(|p| (p.number.clone(), p.hot(), p.angle)).collect::<Vec<_>>();
+        let got = pins(&s);
+        assert_eq!(got.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["1", "2"]);
+        assert_eq!((got[0].1, got[1].1), (pt(-400 * MIL, 0), pt(-400 * MIL, -100 * MIL)), "the second goes below the first");
+        assert!(got.iter().all(|p| p.2 == 180.0), "both point left");
+        assert_eq!(s.pn.pe.sel, Some(PeSel::Pin("2".into())), "the new pin is selected");
+        s.dispatch("edit.delete");
+        assert_eq!(pins(&s).len(), 1);
     }
 }
