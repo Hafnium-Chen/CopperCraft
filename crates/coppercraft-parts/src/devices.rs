@@ -119,10 +119,9 @@ fn inductor_symbol() -> Symbol {
     s
 }
 
-fn marker_symbol(name: &str) -> Symbol {
-    let mut s = Symbol { pins: vec![], shapes: vec![Shape::Ellipse { centre: mils(0.0, 0.0), radius: mils(40.0, 40.0), width: LINE, filled: false }] };
-    s.shapes.push(Shape::Text(coppercraft_model::sch::Text { at: mils(0.0, 60.0), text: name.into(), size: mil(60.0), angle: 0.0, justify: coppercraft_model::sch::Justify::BottomCentre, font: Default::default() }));
-    s
+fn fiducial_symbol() -> Symbol {
+    // The placed component designator already labels this circle.
+    Symbol { pins: vec![], shapes: vec![Shape::Ellipse { centre: mils(0.0, 0.0), radius: mils(40.0, 40.0), width: LINE, filled: false }] }
 }
 
 fn symmetrical(n: usize) -> Symbol {
@@ -177,7 +176,7 @@ fn generics() -> Vec<Part> {
     for d in [1.5, 2.0] {
         v.push(part(&format!("TP-{d}"), "TP", &format!("Test point, {d} mm SMD pad"), "", ic_symbol(&[("TP", "1", Side::Left)]), pk::test_point(d)));
     }
-    v.push(part("FIDUCIAL-1MM", "FID", "Fiducial, 1 mm pad with 2 mm mask opening", "", marker_symbol("FID"), pk::fiducial()));
+    v.push(part("FIDUCIAL-1MM", "FID", "Fiducial, 1 mm pad with 2 mm mask opening", "", fiducial_symbol(), pk::fiducial()));
     v
 }
 

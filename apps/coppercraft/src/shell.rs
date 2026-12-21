@@ -934,7 +934,8 @@ impl Shell {
         let mut chosen: Option<String> = None;
         let bar = if self.kind() == DocKind::Schematic { &self.ui.sch_bar } else if self.plan_on() { &self.ui.plan_bar } else { &self.ui.pcb_bar };
         let (keys, context) = (&self.keys, self.context());
-        let width = bar.len() as f32 * 28.0 + 8.0;
+        let groups = bar.iter().filter(|group| group.children.len() > 1).count();
+        let width = bar.len() as f32 * 28.0 + groups as f32 * 14.0 + 8.0;
         egui::Area::new(egui::Id::unique("active_bar"))
             .fixed_pos(pos2(canvas.center().x - width / 2.0, canvas.top() + 6.0))
             .fade_in(false)
@@ -957,8 +958,10 @@ impl Shell {
                             if r.clicked() {
                                 chosen = Some(cmd);
                             }
-                            // Right-click opens the group's other tools, as on the Active Bar.
-                            r.context_menu(|ui| {
+                            if tools.len() < 2 {
+                                continue;
+                            }
+                            let mut variants = |ui: &mut egui::Ui| {
                                 soon_heading(ui, &group.label);
                                 for t in &tools {
                                     let c = t.command.as_deref().unwrap_or_default();
@@ -967,7 +970,12 @@ impl Shell {
                                         ui.close();
                                     }
                                 }
-                            });
+                            };
+                            // The arrow is a discoverable alternative to right-clicking the tool.
+                            r.context_menu(&mut variants);
+                            let arrow = ui.add_sized([12.0, 26.0], egui::Button::new("▾").frame(false))
+                                .on_hover_text(format!("{} tools", group.label));
+                            egui::Popup::menu(&arrow).show(&mut variants);
                         }
                     });
                 });

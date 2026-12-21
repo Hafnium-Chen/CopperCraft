@@ -73,7 +73,18 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
         sch::Kind::NoErc { at } => Some((si, at)),
         _ => None,
     })).collect();
-    let waived = |pi: &PinInfo| no_erc.iter().any(|(s, at)| *s == pi.sheet && at.distance(pi.at) < 1.0);
+    let blanket_waivers: Vec<_> = p.sheets.iter().enumerate().flat_map(|(sheet, sch)| {
+        let no_erc = &no_erc;
+        sch.items.iter().filter_map(move |item| {
+            let sch::Kind::Blanket(blanket) = &item.kind else { return None };
+            no_erc.iter().any(|(s, at)| *s == sheet && super::blanket::on_edge(blanket, *at))
+                .then_some((sheet, blanket))
+        })
+    }).collect();
+    let waived = |pi: &PinInfo| {
+        no_erc.iter().any(|(s, at)| *s == pi.sheet && at.distance(pi.at) < 1.0)
+            || blanket_waivers.iter().any(|(s, blanket)| *s == pi.sheet && blanket.contains(pi.at))
+    };
     let opts = ErcOptions::from_params(&p.params);
     let pref = |d: &str, n: &str, pi: &PinInfo| SchRef { sheet: pi.sheet, id: pi.id, pin: Some(format!("{d}.{n}")) };
 
@@ -342,7 +353,7 @@ cmd!(SCH_ERC_SET_MATRIX, "sch.erc.set_matrix", "Set ERC Connection Matrix Cell",
         Ok(json!({"a": a.a, "b": a.b, "level": level.name()}))
     });
 
-cmd!(SCH_NO_ERC, "sch.place.no_erc", "Generic No ERC", "Mark a pin as deliberately unconnected (`pin`: \"J1.SBU1\") or place the marker at `at` on `sheet`, so ERC does not report it.", edits: true,
+cmd!(SCH_NO_ERC, "sch.place.no_erc", "Generic No ERC", "Mark a pin as deliberately unconnected (`pin`: \"J1.SBU1\") or place the marker at `at` on `sheet`, so ERC does not report it. On a blanket edge it suppresses unconnected and single-pin violations for pins inside that blanket.", edits: true,
     example: json!({"pin": "J1.SBU1"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -579,6 +590,28 @@ mod tests {
 
     fn kinds(v: &serde_json::Value) -> Vec<String> {
         v["violations"].as_array().unwrap().iter().map(|x| x["kind"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn no_erc_on_a_blanket_edge_waives_only_the_pins_inside() {
+        let mut s = crate::Session::default();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        for (name, x) in [("R1", "1600mil"), ("R2", "3600mil")] {
+            s.run("sch.place.part", json!({
+                "sheet": 0, "at": [x, "1500mil"], "part": "RES-0603", "designator": name,
+            })).unwrap();
+        }
+        s.run("sch.place.directives.blanket", json!({"sheet": 0, "a": ["1000mil", "1000mil"], "b": ["2200mil", "2000mil"]})).unwrap();
+        let has_unconnected = |designator: &str, project: &Project| erc(project).iter().any(|violation| {
+            violation.kind == "unconnected_pin" && violation.items.iter().any(|item| {
+                item.pin.as_deref().and_then(|pin| pin.split_once('.')).is_some_and(|(name, _)| name == designator)
+            })
+        });
+        assert!(has_unconnected("R1", &s.project));
+        assert!(has_unconnected("R2", &s.project));
+        s.run("sch.place.no_erc", json!({"sheet": 0, "at": ["1000mil", "1500mil"]})).unwrap();
+        assert!(!has_unconnected("R1", &s.project));
+        assert!(has_unconnected("R2", &s.project));
     }
 
     #[test]

@@ -594,6 +594,7 @@ mod tests {
         close("TP-1.5", "1", (0.0, 0.0, 1.5, 1.5));
         close("TP-2", "1", (0.0, 0.0, 2.0, 2.0));
         let fid = lib.get("FIDUCIAL-1MM").unwrap();
+        assert!(matches!(fid.symbol.shapes.as_slice(), [Shape::Ellipse { .. }]));
         let fp = fid.footprint.items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).unwrap();
         assert_eq!((fp.size.x, fp.expansion.mask), (mm(1.0), Some(mm(0.5))));
         close("LED-PLCC2", "1", (-1.5, 0.0, 1.5, 2.6));

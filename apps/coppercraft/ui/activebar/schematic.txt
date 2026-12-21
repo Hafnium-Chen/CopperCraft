@@ -59,6 +59,7 @@ Directives
   Blanket                                       sch.place.directives.blanket icon=net
   Compile Mask                                  sch.place.directives.compile_mask icon=net
   Generic No ERC                                sch.place.directives.generic_no_erc icon=net
+  Net Class                                     sch.place.directives.net_class icon=net
 Drawing Tools
   Line                                          sch.place.drawing_tools.line icon=text
   Arc                                           sch.place.drawing_tools.arc icon=text

@@ -221,6 +221,13 @@ impl Tool {
     }
 }
 
+fn power_style(net: &str, style: Option<sch::PowerStyle>) -> sch::PowerStyle {
+    style.unwrap_or_else(|| {
+        if net.to_ascii_uppercase().contains("GND") { sch::PowerStyle::PowerGround } else { sch::PowerStyle::Bar }
+    })
+}
+
+
 impl Shell {
     pub(super) fn sheet_index(&self) -> Option<usize> {
         self.docs.get(self.active).filter(|d| d.kind == DocKind::Schematic && d.index < super::panels::PART_DOC).map(|d| d.index)
@@ -465,7 +472,7 @@ impl Shell {
                 }
             }
             Tool::Power { net, style } => {
-                let style = style.unwrap_or(if net.to_uppercase().contains("GND") { sch::PowerStyle::PowerGround } else { sch::PowerStyle::Bar });
+                let style = power_style(&net, style);
                 let ground = matches!(style, sch::PowerStyle::PowerGround | sch::PowerStyle::SignalGround | sch::PowerStyle::Earth);
                 let p = json!({"sheet": sheet, "at": [at.x, at.y], "net": net, "style": style, "angle": self.sch_power_angle(ground)});
                 self.engine("sch.place.power_port", p);
@@ -835,7 +842,7 @@ impl Shell {
                 cross(if self.board_index().is_some() { Color32::WHITE } else { navy });
             }
             Tool::Power { net, style } => {
-                let style = style.unwrap_or(if net.to_uppercase().contains("GND") { sch::PowerStyle::PowerGround } else { sch::PowerStyle::Bar });
+                let style = power_style(net, *style);
                 let ground = matches!(style, sch::PowerStyle::PowerGround | sch::PowerStyle::SignalGround | sch::PowerStyle::Earth);
                 view::power_port(p, xf, &sch::PowerPort { at, net: net.clone(), style, angle: self.sch_power_angle(ground), show_net: true, label: Default::default(), ..Default::default() });
             }
@@ -896,11 +903,25 @@ impl Shell {
             let posture = self.route_posture();
             egui::Grid::new("tool_props").num_columns(2).show(ui, |ui| {
                 match &mut self.tool {
-                    Tool::Power { net, .. } => {
+                    Tool::Power { net, style } => {
                         ui.label("Net");
                         if net_name(ui, net, std::mem::take(&mut self.opts.focus)) {
                             self.opts.power_net = net.clone();
                         }
+                        ui.end_row();
+                        ui.label("Style");
+                        use sch::PowerStyle::*;
+                        let styles = [
+                            (None, "Automatic"), (Some(Bar), "Bar"), (Some(Arrow), "Arrow"),
+                            (Some(Circle), "Circle"), (Some(Wave), "Wave"), (Some(PowerGround), "Power Ground"),
+                            (Some(SignalGround), "Signal Ground"), (Some(Earth), "Earth"),
+                        ];
+                        let name = styles.iter().find(|(candidate, _)| *candidate == *style).map_or("Automatic", |(_, name)| *name);
+                        egui::ComboBox::from_id_salt("power_port_style").selected_text(name).show_ui(ui, |ui| {
+                            for (value, label) in styles {
+                                ui.selectable_value(style, value, label);
+                            }
+                        });
                     }
                     Tool::Label { text } => {
                         ui.label("Net Name");

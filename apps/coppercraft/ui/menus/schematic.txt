@@ -236,6 +236,15 @@ Place
   Wire                                          sch.place.wire
   Net Label                                     sch.place.net_label
   Power Port                                    sch.place.power_port
+  Power Port Presets
+    GND                                         sch.place.power.gnd
+    VCC                                         sch.place.power.vcc
+    +12 V                                       sch.place.power.plus_12
+    +5 V                                        sch.place.power.plus_5
+    +3.3 V                                      sch.place.power.plus_3v3
+    -5 V                                        sch.place.power.minus_5
+    Signal Ground                               sch.place.power.signal_ground
+    Earth                                       sch.place.power.earth
   Port                                          sch.place.port
   Off Sheet Connector                           sch.place.off_sheet_connector
   Part...                                       sch.place.part

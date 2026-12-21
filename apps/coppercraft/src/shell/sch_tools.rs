@@ -52,7 +52,7 @@ fn entry_offset(at: Coord, length: Coord, step: Coord) -> Coord {
 
 impl Tool {
     pub(super) fn has_directive_name_field(&self) -> bool {
-        matches!(self, Self::Draw { kind, .. } if matches!(DRAWS[*kind].0, "sch.place.directives.blanket" | "sch.place.directives.parameter_set"))
+        matches!(self, Self::Draw { kind, .. } if matches!(DRAWS[*kind].0, "sch.place.directives.blanket" | "sch.place.directives.parameter_set" | "sch.place.directives.net_class"))
     }
 }
 
@@ -70,6 +70,7 @@ const DRAWS: [(&str, &str, usize); 16] = [
     ("sch.place.drawing_tools.text_frame", "Text Frame", 2),
     ("sch.place.drawing_tools.note", "Note", 2),
     ("sch.place.directives.parameter_set", "Parameter Set", 1),
+    ("sch.place.directives.net_class", "Net Class", 1),
     ("sch.place.directives.compile_mask", "Compile Mask", 2),
     ("sch.place.drawing_tools.elliptical_arc", "Elliptical Arc", 3),
     ("sch.place.off_sheet_connector", "Off Sheet Connector", 1),
@@ -227,8 +228,6 @@ impl Shell {
             "sch.place.harness_connector" => Tool::HarnessConnector,
             "sch.place.harness_entry" => Tool::HarnessEntry,
             "sch.place.directives.no_erc" | "sch.place.directives.generic_no_erc" | "sch.place.no_erc" => Tool::NoErc,
-            // A Net Class directive is a parameter set whose parameter is ClassName.
-            "sch.place.directives.net_class" => Tool::Draw { kind: DRAWS.iter().position(|d| d.0.ends_with("parameter_set")).unwrap_or(0), points: vec![] },
             c if DRAWS.iter().any(|d| d.0 == c) => Tool::Draw { kind: DRAWS.iter().position(|d| d.0 == c).unwrap_or(0), points: vec![] },
             "edit.break_wire" => Tool::BreakWire,
             c if sheet && AREAS.iter().any(|a| a.0 == c) => Tool::Area { kind: AREAS.iter().position(|a| a.0 == c).unwrap_or(0), first: None },
@@ -330,7 +329,17 @@ impl Shell {
         if let Some(p) = draw_params(kind, &points, &self.st) {
             let mut p = p;
             p["sheet"] = json!(sheet);
-            self.engine(DRAWS[kind].0, p);
+            let command = DRAWS[kind].0;
+            let engine = if command.ends_with(".net_class") {
+                if self.st.pset_class.trim().is_empty() {
+                    self.messages.push("Enter the net class name in Properties before placing it.".into());
+                    return;
+                }
+                "sch.place.directives.parameter_set"
+            } else {
+                command
+            };
+            self.engine(engine, p);
         }
     }
 
@@ -894,6 +903,11 @@ impl Shell {
                         ui.add(egui::TextEdit::singleline(&mut st.blanket_imp).hint_text("90R diff, or 50R"));
                         ui.end_row();
                     }
+                    if id.ends_with("net_class") {
+                        ui.label("Net Class");
+                        first(ui.text_edit_singleline(&mut st.pset_class));
+                        ui.end_row();
+                    }
                     if id.ends_with("parameter_set") {
                         ui.label("Name");
                         first(ui.text_edit_singleline(&mut st.pset_name));
@@ -905,7 +919,7 @@ impl Shell {
                     ui.weak(match DRAWS[kind].2 {
                         0 => "Click points, right click to finish (a Bezier takes 4, 7, 10... points)",
                         1 if id.ends_with("off_sheet_connector") => "Click where the connector goes: same-named connectors on any sheet are one net",
-                        1 if id.ends_with("differential_pair") => "Click a wire of the net: it becomes this side of the pair on the PCB",
+                        1 if id.ends_with("differential_pair") => "Place on a wire or the perimeter of a blanket",
                         1 => "Click a wire: its net goes in this net class on the PCB",
                         3 if id.ends_with("elliptical_arc") => "Click the centre, the corner of the radii box, then the end of the arc (counter-clockwise from the right)",
                         3 => "Click the centre, the start, then the end (counter-clockwise)",
@@ -1011,6 +1025,7 @@ fn draw_params(kind: usize, pts: &[Point], st: &State) -> Option<serde_json::Val
             json!({"centre": xy1(*o), "radius": [rx as Coord, ry as Coord], "start": 0, "end": end})
         }
         ("off_sheet_connector", [at]) => json!({"at": xy1(*at), "name": st.port.trim()}),
+        ("net_class", [at]) => json!({"at": xy1(*at), "name": "Net Class", "params": {"ClassName": st.pset_class.trim()}}),
         ("differential_pair", [at]) => json!({"at": xy1(*at), "name": st.pset_name.trim(), "polarity": if st.pair_neg { "negative" } else { "positive" }}),
         ("arc", [o, a, b]) => json!({"centre": xy1(*o), "radius": o.distance(*a).round() as Coord, "start": deg(*o, *a), "end": deg(*o, *b)}),
         ("parameter_set", [at]) => {
@@ -1021,7 +1036,10 @@ fn draw_params(kind: usize, pts: &[Point], st: &State) -> Option<serde_json::Val
             p
         }
         ("blanket", [a, b]) => {
-            let mut p = json!({"a": xy1(*a), "b": xy1(*b), "name": st.pset_name.trim(), "differential_pairs": st.blanket_pairs});
+            let mut p = json!({"a": xy1(*a), "b": xy1(*b), "name": st.pset_name.trim()});
+            if st.blanket_pairs {
+                p["differential_pairs"] = json!(true);
+            }
             if !st.pset_class.trim().is_empty() {
                 p["class"] = json!(st.pset_class.trim());
             }

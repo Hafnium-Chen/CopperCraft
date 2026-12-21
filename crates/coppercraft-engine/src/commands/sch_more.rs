@@ -65,12 +65,21 @@ fn ellipse_bezier(c: Point, rx: i64, ry: i64, start: f64, sweep: f64) -> Vec<Poi
     out
 }
 
-cmd!(DIFF_PAIR_DIRECTIVE, "sch.place.directives.differential_pair", "Differential Pair", "Mark a net as one side of a differential pair: place the directive with its tip `at` a point on a wire of the net. `name` is the pair (both nets use the same name), `polarity` is positive or negative. Updating the PCB then creates the pair, so it routes as two coupled tracks. Returns `net` when the tip touches one.", edits: true,
+cmd!(DIFF_PAIR_DIRECTIVE, "sch.place.directives.differential_pair", "Differential Pair", "Mark a net as one side of a differential pair: place the directive with its tip `at` a point on a wire of the net. `name` is the pair (both nets use the same name), `polarity` is positive or negative. Updating the PCB then creates the pair, so it routes as two coupled tracks. Returns `net` when the tip touches one. On a blanket edge, it pairs the enclosed _P/_N nets instead.", edits: true,
     example: json!({"sheet": 0, "at": ["1000mil", "1000mil"], "name": "USB", "polarity": "positive"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { sheet: usize, at: P, name: String, polarity: String }
         let a: A = params("sch.place.directives.differential_pair", v)?;
+        let at = a.at.pt();
+        if super::blanket::on_blanket_edge(&s.project, a.sheet, at) {
+            return push_sch(s, a.sheet, sch::Kind::ParameterSet(sch::ParameterSet {
+                at,
+                angle: 0.0,
+                name: "Differential Pair".into(),
+                params: vec![Param { name: "DifferentialPairs".into(), value: "True".into() }],
+            }));
+        }
         let pol = match a.polarity.to_ascii_lowercase().as_str() {
             "positive" | "+" | "p" => "Positive",
             "negative" | "-" | "n" => "Negative",
@@ -80,7 +89,7 @@ cmd!(DIFF_PAIR_DIRECTIVE, "sch.place.directives.differential_pair", "Differentia
             return Err(Error::Refused("give the pair a `name`; its positive and negative nets share it".into()));
         }
         let ps = vec![Param { name: "DifferentialPair".into(), value: a.name }, Param { name: "Polarity".into(), value: pol.into() }];
-        let mut out = push_sch(s, a.sheet, sch::Kind::ParameterSet(sch::ParameterSet { at: a.at.pt(), angle: 0.0, name: String::new(), params: ps }))?;
+        let mut out = push_sch(s, a.sheet, sch::Kind::ParameterSet(sch::ParameterSet { at, angle: 0.0, name: String::new(), params: ps }))?;
         let netlist = coppercraft_connect::netlist(&s.project);
         let id = coppercraft_model::Id(out["id"].as_u64().unwrap_or(0));
         match super::drawing::touching_net(s, a.sheet, id, &netlist) {

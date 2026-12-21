@@ -15,7 +15,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&BLANKET]
 }
 
-cmd!(BLANKET, "sch.place.directives.blanket", "Blanket", "Place a blanket: a dashed, tinted area (corners `a` and `b`, or a polygon through `points`) that gives its settings to every net with a wire or label inside it. `class` puts those nets in that PCB net class (`ClassName`); `differential_pairs` true pairs the nets named like `X_P`/`X_N` (also `+`/`-`, `_DP`/`_DN`) inside it; `impedance` is a target such as \"90R diff\" (add `diff` for a differential pair, \"50R\" for single ended). `params` adds any other parameters. Design > Update PCB then makes the net class, the diff pairs, an impedance profile and a Width and DiffPairsRouting rule scoped to the class. Returns the nets found inside.", edits: true,
+cmd!(BLANKET, "sch.place.directives.blanket", "Blanket", "Place a blanket: a dashed, tinted area (corners `a` and `b`, or a polygon through `points`) that gives its settings to every net with a pin, wire or net identifier inside it. Place it without parameters if you intend to add directives to its edge. `class` puts those nets in that PCB net class (`ClassName`); `differential_pairs` true pairs the nets named like `X_P`/`X_N` (also `+`/`-`, `_DP`/`_DN`) inside it; `impedance` is a target such as \"90R diff\" (add `diff` for a differential pair, \"50R\" for single ended). `params` adds any other parameters. Design > Update PCB then makes the net class, the diff pairs, an impedance profile and a Width and DiffPairsRouting rule scoped to the class. Returns the nets found inside.", edits: true,
     example: json!({"sheet": 0, "a": ["1000mil", "1000mil"], "b": ["4000mil", "3000mil"], "name": "HighSpeed 90R", "class": "HighSpeed", "differential_pairs": true, "impedance": "90R diff"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -60,9 +60,6 @@ cmd!(BLANKET, "sch.place.directives.blanket", "Blanket", "Place a blanket: a das
         for (name, val) in a.params {
             put(&name, val.as_str().map_or_else(|| val.to_string(), str::to_string));
         }
-        if ps.is_empty() {
-            return Err(Error::Refused("give the blanket something to apply: `class`, `differential_pairs`, `impedance` or `params`".into()));
-        }
         let mut out = push_sch(s, a.sheet, sch::Kind::Blanket(sch::Blanket { points, name: a.name, params: ps }))?;
         let netlist = coppercraft_connect::netlist(&s.project);
         let id = coppercraft_model::Id(out["id"].as_u64().unwrap_or(0));
@@ -80,6 +77,16 @@ pub fn nets_in(project: &Project, netlist: &coppercraft_connect::Netlist, sheet:
     let Some(sch::Kind::Blanket(bl)) = sh.items.iter().find(|i| i.id == id).map(|i| &i.kind) else { return Default::default() };
     let mut out = BTreeSet::new();
     for it in &sh.items {
+        if let sch::Kind::Component(component) = &it.kind {
+            for pin in &component.symbol.pins {
+                if (pin.part == 0 || pin.part == component.part)
+                    && bl.contains(component.placement.apply(pin.hot()))
+                    && let Some(net) = netlist.net_of(&component.designator, &pin.number)
+                {
+                    out.insert(net.into());
+                }
+            }
+        }
         let inside = match &it.kind {
             sch::Kind::Wire { points } => points.iter().any(|p| bl.contains(*p)),
             sch::Kind::NetLabel(l) => bl.contains(l.at),
@@ -94,16 +101,21 @@ pub fn nets_in(project: &Project, netlist: &coppercraft_connect::Netlist, sheet:
     out
 }
 
-/// `(base, true when it is the positive side)` for a net named like a pair side.
 /// True when `at` lies on the outline of a blanket on `sheet` (a Parameter Set there belongs to it).
 pub(super) fn on_blanket_edge(project: &Project, sheet: usize, at: Point) -> bool {
     let Some(sh) = project.sheets.get(sheet) else { return false };
     sh.items.iter().any(|i| match &i.kind {
-        sch::Kind::Blanket(bl) => (0..bl.points.len()).any(|k| coppercraft_model::geom::distance_to_segment(at, bl.points[k], bl.points[(k + 1) % bl.points.len()]) < 1.0),
+        sch::Kind::Blanket(bl) => on_edge(bl, at),
         _ => false,
     })
 }
 
+pub(super) fn on_edge(blanket: &sch::Blanket, at: Point) -> bool {
+    let points = &blanket.points;
+    (0..points.len()).any(|i| coppercraft_model::geom::distance_to_segment(at, points[i], points[(i + 1) % points.len()]) < 1.0)
+}
+
+/// `(base, true when it is the positive side)` for a net named like a pair side.
 fn pair_side(net: &str) -> Option<(String, bool)> {
     let up = net.to_ascii_uppercase();
     for (p, n) in [("_P", "_N"), ("_DP", "_DN"), ("_POS", "_NEG"), ("+", "-")] {
@@ -132,12 +144,15 @@ pub fn plan_blankets(project: &Project, netlist: &coppercraft_connect::Netlist) 
         for item in &sheet.items {
             let sch::Kind::Blanket(bl) = &item.kind else { continue };
             // A Parameter Set whose tip sits on the blanket's edge adds its parameters (the inline ones win).
-            let n = bl.points.len();
             let mut all = bl.params.clone();
+            let mut edge_pairs = false;
+            let enabled = |value: &str| matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "yes" | "1");
             for other in &sheet.items {
                 if let sch::Kind::ParameterSet(ps) = &other.kind
-                    && (0..n).any(|i| coppercraft_model::geom::distance_to_segment(ps.at, bl.points[i], bl.points[(i + 1) % n]) < 1.0)
+                    && on_edge(bl, ps.at)
                 {
+                    edge_pairs |= coppercraft_model::param(&ps.params, "DifferentialPairs").is_some_and(enabled)
+                        || coppercraft_model::param(&ps.params, "DifferentialPair").is_some_and(|value| !value.trim().is_empty());
                     all.extend(ps.params.iter().filter(|q| !bl.params.iter().any(|b| b.name.eq_ignore_ascii_case(&q.name))).cloned());
                 }
             }
@@ -147,7 +162,7 @@ pub fn plan_blankets(project: &Project, netlist: &coppercraft_connect::Netlist) 
             out.push(Plan {
                 class: get("ClassName").map(str::to_string).or_else(|| (!bl.name.trim().is_empty()).then(|| bl.name.trim().to_string())),
                 nets: nets_in(project, netlist, si, item.id),
-                pairs_on: get("DifferentialPairs").map(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "yes" | "1")).unwrap_or(diff_imp),
+                pairs_on: edge_pairs || get("DifferentialPairs").map(enabled).unwrap_or(diff_imp),
                 impedance,
                 diff_imp,
             });
@@ -234,7 +249,11 @@ mod tests {
             s.run("sch.place.wire", json!({"sheet": 0, "points": [[w0, y], [w1, y]]})).unwrap();
             s.run("sch.place.net_label", json!({"sheet": 0, "at": [w0, y], "text": name})).unwrap();
         }
-        let r = s.run("sch.place.directives.blanket", json!({"sheet": 0, "a": ["1000mil", "800mil"], "b": ["3000mil", "2700mil"], "name": "HighSpeed 90R", "class": "HighSpeed", "differential_pairs": true, "impedance": "90R diff"})).unwrap();
+        let r = s.run("sch.place.directives.blanket", json!({"sheet": 0, "a": ["1000mil", "800mil"], "b": ["3000mil", "2700mil"], "name": "HighSpeed 90R", "class": "HighSpeed", "differential_pairs": false, "impedance": "90R diff"})).unwrap();
+        let edge = s.run("sch.place.directives.differential_pair", json!({
+            "sheet": 0, "at": ["1000mil", "2100mil"], "name": "", "polarity": "positive",
+        })).unwrap();
+        assert!(edge.get("warning").is_none());
         let nets: Vec<&str> = r["nets"].as_array().unwrap().iter().filter_map(|n| n.as_str()).collect();
         assert_eq!(nets.len(), 4, "{nets:?}");
         assert!(!nets.contains(&"SLOW"));
