@@ -78,7 +78,6 @@ mod netedit;
 mod reroute;
 pub mod via_net;
 mod dim_object;
-mod dimension;
 mod paste_special;
 mod backanno;
 mod board;
