@@ -350,8 +350,10 @@ impl Shell {
                     let settable = if board { matches!(*key, "net" | "layer" | "width" | "diameter" | "hole") } else { *key == "font" || sch_prop(key).is_some() };
                     if settable {
                         let draft = sim.drafts.entry(key.to_string()).or_default();
-                        let edit = ui.add(egui::TextEdit::singleline(draft).desired_width(110.0).id_salt(("similar_value", key)));
-                        if edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                        let id = ui.make_persistent_id(("similar_value", key));
+                        let focused = ui.memory(|memory| memory.has_focus(id));
+                        let edit = ui.add(egui::TextEdit::singleline(draft).desired_width(110.0).id(id));
+                        if focused && edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
                             apply = Some((key.to_string(), std::mem::take(draft)));
                         }
                     } else {
