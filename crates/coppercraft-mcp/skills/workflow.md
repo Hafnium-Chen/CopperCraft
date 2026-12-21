@@ -36,7 +36,7 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    Check with `design.netlist {}`. A pin left open on purpose (USB D+/D-, SBU, an NC pin) gets
    `sch.place.no_erc {"pin": "J1.SBU1"}`; then `sch.erc {}` must return `count: 0` (it reports unnumbered or
    repeated designators, open pins, single-pin nets and undriven power, each with a `fix`).
-- ERC options (Project Options): `sch.erc.options {}` shows the pin connection matrix and levels; `sch.erc.set_matrix {a, b, level}` changes how two pin types on one net are reported (Altium defaults, `pin_conflict`); `sch.erc.set_level {kind, level}` sets a violation kind to No Report, Warning or Error.
+- ERC options (Project Options): `sch.erc.options {}` shows the pin connection matrix and levels; `sch.erc.set_matrix {a, b, level}` changes how two pin types on one net are reported (Altium defaults, `pin_conflict`); `sch.erc.set_level {kind, level}` sets a violation kind to No Report, Warning, Error or Fatal Error. `sch.erc` reports Fatal Error as `fatal` and counts it as a blocking error.
    Starter parts get an orderable MPN and Manufacturer from their value when placed (resistors `"5.1k"`,
    capacitors `"1u"`, LEDs `"Red"`, LDOs `"3.3V"`); for anything else give `mpn` (and `manufacturer`) to
    `sch.place.part`, or set it later by designator: `sch.set_param {"designator": "C1", "name": "MPN", "value": "CL10C180JB8NNNC"}`.

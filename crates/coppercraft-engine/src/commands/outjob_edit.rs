@@ -477,11 +477,14 @@ pub(super) fn check_reports(s: &mut crate::Session, job: &OutJob, board: usize, 
                 (format!("{name}-DRC.html"), super::drc_report::html(&name, &board_name, &date, &drc).0.into_bytes())
             }
             "erc_report" => {
+                use coppercraft_connect::erc_options::Level;
+
                 let erc = s.run("sch.erc", json!({}))?;
                 let list = erc["violations"].as_array().cloned().unwrap_or_default();
                 let rows: Vec<(bool, Vec<String>)> = list.iter().enumerate().map(|(i, x)| {
                     let f = |k: &str| x.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-                    (f("severity") != "error", vec![(i + 1).to_string(), if f("severity") == "error" { "Error".into() } else { "Warning".into() }, f("message"), f("fix")])
+                    let level = x["severity"].as_str().and_then(Level::parse).unwrap_or(Level::Warning);
+                    (!level.blocking(), vec![(i + 1).to_string(), level.name().into(), f("message"), f("fix")])
                 }).collect();
                 let errors = erc["errors"].as_u64().unwrap_or(0);
                 if errors > 0 {

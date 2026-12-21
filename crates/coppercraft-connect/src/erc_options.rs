@@ -37,6 +37,20 @@ impl Level {
             Level::Fatal => "Fatal Error",
         }
     }
+    /// Severity in ERC output. No Report suppresses the violation.
+    pub fn report_code(self) -> Option<&'static str> {
+        match self {
+            Level::NoReport => None,
+            Level::Warning => Some("warning"),
+            Level::Error => Some("error"),
+            Level::Fatal => Some("fatal"),
+        }
+    }
+
+    pub fn blocking(self) -> bool {
+        matches!(self, Level::Error | Level::Fatal)
+    }
+
     fn letter(self) -> char {
         match self {
             Level::NoReport => 'N',

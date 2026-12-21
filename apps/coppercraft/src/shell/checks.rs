@@ -129,15 +129,21 @@ impl Shell {
 
     /// Tools > ERC: every schematic violation goes to Messages, errors first.
     pub(super) fn run_erc(&mut self) {
+        use coppercraft_connect::erc_options::Level;
+
         let from = self.messages.len();
         let Some(v) = self.engine("sch.erc", json!({})) else { return };
-        let mut list: Vec<&serde_json::Value> = v["violations"].as_array().into_iter().flatten().collect();
-        list.sort_by_key(|x| x["severity"] != "error");
-        for x in &list {
+        let mut list: Vec<_> = v["violations"].as_array().into_iter().flatten().map(|x| {
+            let level = x["severity"].as_str().and_then(Level::parse).unwrap_or(Level::Warning);
+            (x, level)
+        }).collect();
+        list.sort_by_key(|(_, level)| !level.blocking());
+        for &(x, level) in &list {
             let fix = x["fix"].as_str().map(|f| format!("; fix: {}", self.for_people(f))).unwrap_or_default();
-            let sev = if x["severity"] == "error" { Sev::Error } else { Sev::Warning };
+            let sev = if level.blocking() { Sev::Error } else { Sev::Warning };
             let rule = super::keys::humanize(x["kind"].as_str().unwrap_or("?"));
-            let m = self.messages.note(sev, Kind::Erc, &rule, x["message"].as_str().unwrap_or("").to_string());
+            let message = coppercraft_engine::commands::drc_report::erc_message(x);
+            let m = self.messages.note(sev, Kind::Erc, &rule, message);
             m.detail = fix.trim_start_matches("; ").to_string();
             m.source = "Electrical Rules Check".into();
         }

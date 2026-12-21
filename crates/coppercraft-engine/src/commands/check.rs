@@ -26,12 +26,18 @@ pub struct SchRef {
 #[derive(Debug, Clone, Serialize)]
 pub struct ErcViolation {
     pub kind: &'static str,
-    /// `error` stops the board being ready; `warning` is worth a look.
+    /// `error` and `fatal` block fabrication readiness; `warning` is advisory.
     pub severity: &'static str,
     pub message: String,
     pub fix: String,
     pub at: Option<Point>,
     pub items: Vec<SchRef>,
+}
+
+impl ErcViolation {
+    fn blocking(&self) -> bool {
+        matches!(self.severity, "error" | "fatal")
+    }
 }
 
 struct PinInfo {
@@ -160,19 +166,19 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
         }
         // Pin types sharing a net, by the connection matrix (Output with Output is the usual one).
         let outputs = refs(&|k| k == PinType::Output);
-        if outputs.len() > 1 && opts.pins(PinType::Output, PinType::Output) != Level::NoReport {
-            out.push(ErcViolation { kind: "output_conflict", severity: "error", message: format!("net {}: {} outputs drive each other", net.name, outputs.len()), fix: "only one output per net: split the net or use open-collector pins".into(), at: None, items: outputs });
+        if outputs.len() > 1 && let Some(severity) = opts.pins(PinType::Output, PinType::Output).report_code() {
+            out.push(ErcViolation { kind: "output_conflict", severity, message: format!("net {}: {} outputs drive each other", net.name, outputs.len()), fix: "only one output per net: split the net or use open-collector pins".into(), at: None, items: outputs });
         }
         let mut told: Vec<(PinType, PinType)> = vec![];
         for (i, (ra, a)) in kinds.iter().enumerate() {
             for (rb, b) in &kinds[i + 1..] {
                 let (x, y) = if slot(a.kind) <= slot(b.kind) { (a.kind, b.kind) } else { (b.kind, a.kind) };
-                if (x, y) == (PinType::Output, PinType::Output) || opts.pins(x, y) == Level::NoReport || told.contains(&(x, y)) {
+                if (x, y) == (PinType::Output, PinType::Output) || told.contains(&(x, y)) {
                     continue;
                 }
+                let Some(severity) = opts.pins(x, y).report_code() else { continue };
                 told.push((x, y));
-                let sev = if opts.pins(x, y) == Level::Warning { "warning" } else { "error" };
-                out.push(ErcViolation { kind: "pin_conflict", severity: sev, message: format!("net {}: {:?} pin {}.{} and {:?} pin {}.{} should not share a net", net.name, a.kind, ra.designator, ra.pin, b.kind, rb.designator, rb.pin), fix: "change a pin's electrical type in the symbol if it is wrong, split the net, or set this pair to No Report with sch.erc.set_matrix".into(), at: None, items: vec![pref(&ra.designator, &ra.pin, a), pref(&rb.designator, &rb.pin, b)] });
+                out.push(ErcViolation { kind: "pin_conflict", severity, message: format!("net {}: {:?} pin {}.{} and {:?} pin {}.{} should not share a net", net.name, a.kind, ra.designator, ra.pin, b.kind, rb.designator, rb.pin), fix: "change a pin's electrical type in the symbol if it is wrong, split the net, or set this pair to No Report with sch.erc.set_matrix".into(), at: None, items: vec![pref(&ra.designator, &ra.pin, a), pref(&rb.designator, &rb.pin, b)] });
             }
         }
     }
@@ -232,11 +238,10 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
     // Error levels from Project Options: a level set for a kind replaces the built-in one.
     out.retain_mut(|v| match opts.levels.get(v.kind) {
         None => true,
-        Some(Level::NoReport) => false,
-        Some(l) => {
-            v.severity = if *l == Level::Warning { "warning" } else { "error" };
+        Some(l) => l.report_code().is_some_and(|severity| {
+            v.severity = severity;
             true
-        }
+        }),
     });
     out
 }
@@ -255,7 +260,7 @@ pub fn describe(p: &Project, r: &SchRef) -> String {
 }
 
 fn erc_json(p: &Project, v: &[ErcViolation]) -> Value {
-    let errors = v.iter().filter(|x| x.severity == "error").count();
+    let errors = v.iter().filter(|x| x.blocking()).count();
     let list: Vec<Value> = v.iter().map(|x| {
         let mut j = json!(x);
         j["objects"] = json!(x.items.iter().map(|r| describe(p, r)).collect::<Vec<_>>());
@@ -430,8 +435,8 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         checks.push(check("outline", true, if b.outline.is_empty() { vec![json!("the board has no outline")] } else { vec![] }, "pcb.outline.rect or pcb.outline.polygon"));
 
         let e = erc(p);
-        let (errs, warns): (Vec<_>, Vec<_>) = e.into_iter().partition(|x| x.severity == "error");
-        checks.push(check("erc", true, errs.iter().map(|x| json!({"message": x.message, "fix": x.fix})).collect(), "run sch.erc for item ids; fix each violation in the schematic"));
+        let (errs, warns): (Vec<_>, Vec<_>) = e.into_iter().partition(ErcViolation::blocking);
+        checks.push(check("erc", true, errs.iter().map(|x| json!({"message": x.message, "fix": x.fix, "severity": x.severity})).collect(), "run sch.erc for item ids; fix each violation in the schematic"));
 
         let drc = super::design::drc(p, b);
         let (unrouted, other): (Vec<_>, Vec<_>) = drc.into_iter().partition(|x| x.kind == coppercraft_drc::Kind::Unrouted);
@@ -563,6 +568,8 @@ mod tests {
         assert_eq!(sev(&mut s, "unannotated").as_deref(), Some("error"));
         s.run("sch.erc.set_level", json!({"kind": "unannotated", "level": "Warning"})).unwrap();
         assert_eq!(sev(&mut s, "unannotated").as_deref(), Some("warning"));
+        s.run("sch.erc.set_level", json!({"kind": "unannotated", "level": "Fatal Error"})).unwrap();
+        assert_eq!(sev(&mut s, "unannotated").as_deref(), Some("fatal"));
         s.run("sch.erc.set_level", json!({"kind": "unannotated", "level": "No Report"})).unwrap();
         assert_eq!(sev(&mut s, "unannotated"), None);
         assert!(s.run("sch.erc.set_level", json!({"kind": "unannotated", "level": "loud"})).is_err());
@@ -574,6 +581,46 @@ mod tests {
         assert_eq!(m["matrix"][7].as_str(), Some("NWNENEEN"), "{m}");
         assert_eq!(m["levels"]["unannotated"], "No Report");
         assert!(s.run("sch.erc.set_matrix", json!({"a": "Nope", "b": "Power", "level": "Error"})).is_err());
+    }
+
+    #[test]
+    fn the_matrix_severity_is_applied_to_connected_outputs_and_blocks_fab_when_fatal() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        for (designator, x) in [("R1", "1000mil"), ("R2", "2000mil")] {
+            s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, "1000mil"], "designator": designator})).unwrap();
+        }
+        s.run("sch.connect", json!({"sheet": 0, "from": "R1.2", "to": "R2.1"})).unwrap();
+        for item in &mut s.project.sheets[0].items {
+            let sch::Kind::Component(c) = &mut item.kind else { continue };
+            let pin = if c.designator == "R1" { "2" } else { "1" };
+            c.symbol.pins.iter_mut().find(|p| p.number == pin).unwrap().electrical = PinType::Output;
+        }
+        s.run("sch.erc.set_level", json!({"kind": "unconnected_pin", "level": "No Report"})).unwrap();
+
+        for (level, code, errors) in [("Warning", "warning", 0), ("Fatal Error", "fatal", 1)] {
+            s.run("sch.erc.set_matrix", json!({"a": "Output", "b": "Output", "level": level})).unwrap();
+            let erc = s.run("sch.erc", json!({})).unwrap();
+            let row = erc["violations"].as_array().unwrap().iter().find(|r| r["kind"] == "output_conflict").unwrap();
+            assert_eq!(row["severity"], code);
+            assert_eq!(erc["errors"], errors);
+            let design = s.run("design.check", json!({})).unwrap();
+            let check = design["checks"].as_array().unwrap().iter().find(|r| r["name"] == "erc").unwrap();
+            assert_eq!(check["count"], errors);
+        }
+        s.run("sch.erc.set_matrix", json!({"a": "Output", "b": "Output", "level": "No Report"})).unwrap();
+        assert!(!kinds(&s.run("sch.erc", json!({})).unwrap()).contains(&"output_conflict".to_string()));
+
+        let r2 = s.project.sheets[0].items.iter_mut().find_map(|item| match &mut item.kind {
+            sch::Kind::Component(c) if c.designator == "R2" => Some(c),
+            _ => None,
+        }).unwrap();
+        r2.symbol.pins.iter_mut().find(|p| p.number == "1").unwrap().electrical = PinType::Power;
+        s.run("sch.erc.set_matrix", json!({"a": "Output", "b": "Power", "level": "Fatal Error"})).unwrap();
+        let erc = s.run("sch.erc", json!({})).unwrap();
+        let row = erc["violations"].as_array().unwrap().iter().find(|r| r["kind"] == "pin_conflict").unwrap();
+        assert_eq!(row["severity"], "fatal");
     }
 
     #[test]

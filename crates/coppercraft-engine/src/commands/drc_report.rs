@@ -110,7 +110,7 @@ pub fn erc_rows(erc: &Value) -> Vec<Row> {
         out.push(Row {
             rule: erc_rule(x["kind"].as_str().unwrap_or("?")),
             warning: x["severity"] == "warning",
-            message: format!("{}{fix}", x["message"].as_str().unwrap_or("")),
+            message: erc_message(x) + &fix,
             objects: x["objects"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("; "),
             objs,
             x: x["at"]["x"].as_i64().unwrap_or(0),
@@ -119,6 +119,12 @@ pub fn erc_rows(erc: &Value) -> Vec<Row> {
         });
     }
     out
+}
+
+/// Keep fatal rows distinct in the app's error-class report and Messages panel.
+pub fn erc_message(violation: &Value) -> String {
+    let message = violation["message"].as_str().unwrap_or("");
+    if violation["severity"] == "fatal" { format!("Fatal Error: {message}") } else { message.to_string() }
 }
 
 /// Violations per rule, in the order the rules first appear.
