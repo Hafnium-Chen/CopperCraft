@@ -456,15 +456,16 @@ pub(super) fn check_reports(s: &mut crate::Session, job: &OutJob, board: usize, 
         return Ok((out, failed));
     }
     let name = super::design::output_name(s);
-    // Only the board checks need a board; a schematic-only project can still run its ERC.
+    // The runner skips board-only outputs for the default board in a schematic-only project.
+    let boardless = s.project.boards.is_empty() && board == 0;
     let board_name = match s.project.boards.get(board).map(|b| b.name.clone()) {
         Some(n) => n,
-        None if wanted.iter().all(|k| *k == "erc_report") => name.clone(),
+        None if boardless => name.clone(),
         None => return Err(Error::Refused(format!("the project has no board {board} (it has {})", s.project.boards.len()))),
     };
     let date = coppercraft_outjob::today();
     for id in wanted {
-        if out.contains_key(id) {
+        if (boardless && id != "erc_report") || out.contains_key(id) {
             continue;
         }
         let file = match id {
@@ -517,11 +518,17 @@ mod tests {
     use serde_json::json;
 
     fn project(tag: &str) -> (std::path::PathBuf, Session) {
+        project_with_board(tag, true)
+    }
+
+    fn project_with_board(tag: &str, with_board: bool) -> (std::path::PathBuf, Session) {
         let dir = std::env::temp_dir().join(format!("coppercraft-outjob-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = Session::default();
-        s.run("pcb.board.add", json!({"name": "b"})).unwrap();
+        if with_board {
+            s.run("pcb.board.add", json!({"name": "b"})).unwrap();
+        }
         s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
         s.run("project.add_template", json!({"kind": "outjob", "name": "JLCPCB"})).unwrap();
         (dir, s)
@@ -668,6 +675,25 @@ mod tests {
         let folder = std::path::PathBuf::from(r["outputs"][0]["path"].as_str().unwrap());
         let html = std::fs::read_to_string(folder.join(files.iter().find(|f| f.ends_with("-Design-Check.html")).unwrap())).unwrap();
         assert!(html.contains("Design Check Report") && html.contains("outline"), "{html}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_boardless_job_writes_erc_and_pdf_with_board_checks_enabled() {
+        let (dir, mut s) = project_with_board("boardless", false);
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        let report = s.run("outjob.run", json!({"job": "JLCPCB.ccoutjob"})).unwrap();
+        let outputs = report["outputs"].as_array().unwrap();
+        let files: Vec<&str> = outputs.iter().flat_map(|o| o["files"].as_array().unwrap())
+            .map(|f| f.as_str().unwrap()).collect();
+        assert!(files.iter().any(|f| f.ends_with("-ERC.html")), "{report}");
+        assert!(files.iter().any(|f| f.ends_with("-Schematic.pdf")), "{report}");
+        assert!(!files.iter().any(|f| f.ends_with("-DRC.html") || f.ends_with("-Design-Check.html")), "{report}");
+        assert!(report["warnings"].as_array().unwrap().iter().any(|w| {
+            w.as_str() == Some("needs a board, and the project has none yet")
+        }), "{report}");
+        let error = s.run("outjob.run", json!({"job": "JLCPCB.ccoutjob", "board": 1})).unwrap_err();
+        assert!(error.to_string().contains("no board 1"), "{error}");
         std::fs::remove_dir_all(&dir).ok();
     }
 }
