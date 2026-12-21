@@ -1861,11 +1861,11 @@ mod tests {
         let sheet = sheet_of(vec![wire(1, pt(0, 0), pt(1000 * mil, 0)), wire(2, pt(0, 3000 * mil), pt(1000 * mil, 3000 * mil))]);
         let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(0.0, 0.0), zoom: 0.02 };
         let glow = Color32::from_rgba_unmultiplied(0, 0xB4, 0xFF, 130);
-        SHOW_NET_COLORS.store(true, std::sync::atomic::Ordering::Relaxed);
-        let mut cache = SheetCache::default();
-        cache.update(0, &sheet);
+        let cache = SheetCache {
+            colors: Some(vec![Some(Color32::RED), Some(Color32::GREEN)]),
+            ..Default::default()
+        };
         let shapes = scene(|p| sheet_glow(p, &xf, &cache, &sheet, &[1, 2], glow, 2.5));
-        SHOW_NET_COLORS.store(false, std::sync::atomic::Ordering::Relaxed);
         let strokes: Vec<Color32> = shapes.iter().filter_map(|s| if let Shape::Path(path) = s { if let egui::epaint::ColorMode::Solid(c) = path.stroke.color { Some(c) } else { None } } else { None }).collect();
         assert_eq!(strokes, vec![glow, glow], "net-coloured wires take the highlight colour");
     }

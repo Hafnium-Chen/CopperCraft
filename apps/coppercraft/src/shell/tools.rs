@@ -512,14 +512,17 @@ impl Shell {
         if self.tool == Tool::Select {
             if resp.drag_started_by(egui::PointerButton::Primary)
                 && self.opts.carry == 0
-                && let Some(start) = resp.interact_pointer_pos().map(|s| xf.world(s))
+                && let Some(start) = resp.ctx.input(|i| i.pointer.press_origin()).map(|s| xf.world(s))
             {
                 self.drag_begin(start, tol);
             }
             if resp.drag_stopped_by(egui::PointerButton::Primary) && self.opts.carry == 0 {
                 match raw {
                     Some(end) => self.drag_end(end),
-                    None => (self.drag, self.drag_view, self.opts.boxsel) = (None, None, None),
+                    None => {
+                        (self.drag, self.drag_view, self.opts.boxsel) = (None, None, None);
+                        (self.opts.drag_text, self.opts.drag_refused) = (None, None);
+                    }
                 }
             }
         }
@@ -593,6 +596,7 @@ impl Shell {
 
     /// Press on an object to drag it (and the rest of the selection, if it was selected).
     pub(super) fn drag_begin(&mut self, start: Point, tol: Coord) {
+        self.opts.drag_refused = None;
         // A component's designator drags on its own, as in Altium.
         self.opts.drag_text = self.board_index().and_then(|b| self.session.project.boards.get(b)).and_then(|b| view::designator_at(b, start, tol));
         // A selected wire's vertex grip drags that vertex alone.
@@ -606,7 +610,6 @@ impl Shell {
             (self.drag, self.drag_view) = (Some(start), None);
             return;
         }
-        self.opts.drag_refused = None;
         let mut hit = self.pick_at(start, tol);
         // Inside a pour, away from its edge, is open canvas for a box (as for a click on empty space).
         if let Some(Sel::Board { board, id }) = hit && self.session.project.boards.get(board).is_some_and(|b| super::boxsel::pour_inside(b, id, start, tol)) {
@@ -696,10 +699,14 @@ impl Shell {
         }
     }
 
-    fn draw_selection(&self, p: &egui::Painter, xf: &view::Xf, hover: Option<Point>, tol: Coord) {
+    fn draw_selection(&mut self, p: &egui::Painter, xf: &view::Xf, hover: Option<Point>, tol: Coord) {
         let (sheet, board) = (self.sheet_index(), self.board_index());
         let project = self.drag_view.as_ref().map_or(&self.session.project, |v| &v.1);
         let stroke = Stroke::new(1.5, Color32::from_rgb(0x00, 0xB4, 0xFF));
+        if let Some((index, sheet)) = sheet.and_then(|index| project.sheets.get(index).map(|sheet| (index, sheet))) {
+            let key = self.sheet_cache_key(index, sheet);
+            self.sheet_cache.update(key, sheet);
+        }
         let selection = self.box_live().unwrap_or(&self.session.selection);
         // Sheet objects light up along their own lines, text and bodies; wires show a grip at
         // each vertex.

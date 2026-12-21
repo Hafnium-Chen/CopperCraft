@@ -3,7 +3,7 @@
 //! something else or the grid. A drag on a segment of the one selected wire moves that segment
 //! square to itself, its neighbours stretching to follow.
 
-use super::{Shell, prefs, viewcmds};
+use super::{Shell, prefs, view, viewcmds};
 use coppercraft_engine::Sel;
 use coppercraft_engine::sch_snap;
 use coppercraft_model::Id;
@@ -16,10 +16,17 @@ const TAG: &str = "V:";
 const SEG: &str = "S:";
 
 impl Shell {
-    /// The selected wires, buses and harnesses of the active sheet in `project`, with their vertices.
-    fn grip_wires<'a>(&self, sheet: &'a sch::Sheet) -> Vec<(u64, &'a [Point])> {
+    fn grip_ids(&self) -> Vec<u64> {
         let si = self.sheet_index();
-        let ids: Vec<u64> = self.session.selection.iter().filter_map(|s| match *s { Sel::Sheet { sheet, id } if Some(sheet) == si => Some(id), _ => None }).collect();
+        self.session.selection.iter().filter_map(|s| match *s {
+            Sel::Sheet { sheet, id } if Some(sheet) == si => Some(id),
+            _ => None,
+        }).collect()
+    }
+
+    /// The selected wires, buses and harnesses of the active sheet, with their vertices.
+    fn grip_wires<'a>(&self, sheet: &'a sch::Sheet) -> Vec<(u64, &'a [Point])> {
+        let ids = self.grip_ids();
         sheet.items.iter().filter(|i| ids.contains(&i.id.0)).filter_map(|i| match &i.kind {
             sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => Some((i.id.0, points.as_slice())),
             _ => None,
@@ -29,7 +36,8 @@ impl Shell {
     /// A press at `start` on a vertex grip of a selected wire: the drag label that holds it.
     pub(super) fn grip_at(&self, start: Point, tol: Coord) -> Option<String> {
         let sheet = self.session.project.sheets.get(self.sheet_index()?)?;
-        self.grip_wires(sheet).into_iter().find_map(|(id, pts)| pts.iter().position(|q| q.distance(start) <= tol as f64).map(|i| format!("{TAG}{id}|{i}")))
+        let grip = view::grip_at(sheet, &self.grip_ids(), start, tol)?;
+        Some(format!("{TAG}{}|{}", grip.id, grip.index))
     }
 
     /// A press at `start` on a segment of the one selected wire, bus or harness (off its grips):
@@ -40,7 +48,11 @@ impl Shell {
         if self.session.selection.len() != 1 {
             return None;
         }
-        pts.windows(2).position(|w| coppercraft_model::geom::distance_to_segment(start, w[0], w[1]) <= tol as f64).map(|i| format!("{SEG}{id}|{i}"))
+        pts.windows(2).enumerate()
+            .map(|(index, segment)| (index, coppercraft_model::geom::distance_to_segment(start, segment[0], segment[1])))
+            .filter(|(_, distance)| *distance <= tol as f64)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(index, _)| format!("{SEG}{id}|{index}"))
     }
 
     /// The wire id and vertex index of the grip being dragged.
@@ -98,6 +110,43 @@ mod tests {
         let pts = s.session.project.sheets[sheet].items.iter().find_map(|i| match &i.kind { sch::Kind::Wire { points } if i.id.0 == id => Some(points.clone()), _ => None }).unwrap();
         assert_eq!(pts, vec![pt(0, 0), pt(12 * G, 2 * G), pt(10 * G, 5 * G)]);
         assert_eq!(s.opts.drag_text, None);
+    }
+
+    #[test]
+    fn a_fast_canvas_drag_uses_the_pointer_press_grip() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        let sheet = shell.sheet_index().unwrap();
+        let original = [pt(0, 0), pt(10 * G, 0), pt(10 * G, 5 * G)];
+        let id = shell.session.run("sch.place.wire", json!({
+            "sheet": sheet, "points": original.map(|point| [point.x, point.y]),
+        })).unwrap()["id"].as_u64().unwrap();
+        shell.session.selection = vec![Sel::Sheet { sheet, id }];
+
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let xf = view::Xf { screen: rect.center(), centre: egui::Pos2::ZERO, zoom: 0.1 };
+        let from = xf.p(original[1]);
+        let target = pt(13 * G, 2 * G);
+        let to = xf.p(target);
+        let mut frame = |events| {
+            let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), events, ..Default::default() }, |ui| {
+                let response = ui.interact(rect, egui::Id::new("fast grip drag"), egui::Sense::click_and_drag());
+                shell.tool_frame(&response, ui.painter(), xf);
+            });
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![]);
+        frame(vec![egui::Event::PointerMoved(from), button(from, true)]);
+        frame(vec![egui::Event::PointerMoved(to)]);
+        frame(vec![button(to, false)]);
+        let points = shell.session.project.sheets[sheet].items.iter().find_map(|item| match &item.kind {
+            sch::Kind::Wire { points } if item.id.0 == id => Some(points),
+            _ => None,
+        }).unwrap();
+        assert_eq!(points.as_slice(), [original[0], target, original[2]]);
     }
 
     #[test]
