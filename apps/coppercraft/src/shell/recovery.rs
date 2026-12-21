@@ -67,6 +67,11 @@ impl Shell {
         self.rec.closing = Some(after);
     }
 
+    /// Quitting waits on the unsaved-changes prompt (or has passed it and the window is closing).
+    pub(super) fn quitting(&self) -> bool {
+        matches!(self.rec.closing, Some(After::Window)) || self.rec.may_close
+    }
+
     /// Once a frame, after everything else is drawn.
     pub(super) fn recovery(&mut self, ctx: &egui::Context) {
         if (!self.session.dirty || automated()) && let Some(after) = self.rec.closing.take() {
@@ -92,7 +97,6 @@ impl Shell {
 
         if ctx.input(|i| i.viewport().close_requested()) && self.session.dirty && !self.rec.may_close && !super::native_menu::close_swallowed() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.exit = false;
             self.rec.closing = Some(After::Window);
         }
         let choice = if let Some(after) = &self.rec.closing {
@@ -190,5 +194,21 @@ fn ago(t: u64) -> String {
         s if s < 90 * 60 => format!("{} minutes ago", s / 60),
         s if s < 36 * 3600 => format!("{} hours ago", s / 3600),
         s => format!("{} days ago", s / 86400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Shell;
+
+    /// Cmd+Q and File > Exit ask about unsaved changes, as the window's close button does.
+    #[test]
+    fn quitting_with_changes_asks_first() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.session.dirty = true;
+        assert!(!s.quitting());
+        s.dispatch("app.exit");
+        assert!(s.quitting(), "app.exit waits for Save / Don't Save / Cancel");
+        assert!(!s.rec.may_close, "the window may not close before the answer");
     }
 }

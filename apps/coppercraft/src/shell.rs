@@ -185,7 +185,6 @@ pub struct Shell {
     keys: keys::Keys,
     native: native_menu::Native,
     dev: dev::Dev,
-    exit: bool,
     ui: outline::Ui,
     /// Open panels by command id, and the shown tab of each dock.
     open_panels: Vec<String>,
@@ -279,7 +278,6 @@ impl Shell {
             keys,
             native: Default::default(),
             dev: dev::Dev::from_env(),
-            exit: false,
             ui,
             open_panels: ["projects", "navigator", "properties", "components", "messages"].iter().map(|p| format!("view.panel.{p}")).collect(),
             dock_tab: [None, None, None],
@@ -559,7 +557,8 @@ impl Shell {
             "pcb.layer.next_signal" if self.kind() == DocKind::Pcb => self.active_layer = (self.active_layer + 1) % self.layers.len(),
             "window.next_document" => self.active = (self.active + 1) % self.docs.len(),
             "window.previous_document" => self.active = (self.active + self.docs.len() - 1) % self.docs.len(),
-            "app.exit" => self.exit = true,
+            // Cmd+Q, File > Exit and the Dock's Quit close the window as its red button does.
+            "app.exit" => self.guard(recovery::After::Window),
             // Outside a tool, Properties shows the selection's properties.
             "edit.properties" => self.show_panel("view.panel.properties"),
             // Outside routing, the corner mode is set for the next track.
@@ -1011,9 +1010,6 @@ impl eframe::App for Shell {
         }
         if viewcmds::status_shown() {
             egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        }
-        if self.exit {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.new_project_dialog(&ctx);
         self.prefs_dialog(&ctx);

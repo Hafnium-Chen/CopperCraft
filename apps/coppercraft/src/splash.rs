@@ -388,7 +388,10 @@ impl Boot {
                         }
                     }
                 }
-                fmv_macos_events::Event::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                fmv_macos_events::Event::Quit => match &mut self.shell {
+                    Some(shell) => shell.dispatch("app.exit"),
+                    None => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                },
                 _ => {}
             }
         }
