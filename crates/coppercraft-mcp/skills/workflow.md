@@ -87,7 +87,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    `from`/`to` copper layers, free pads `at`, `angle`, `name`, `shape`, `plated` and `layer` (pads without a hole).
    Find objects like one you have: `edit.find_similar {"item": {...}, "same": ["kind", "net", "width"]}` returns
    and selects every match (keys: kind, net, layer, width, diameter, hole, size, footprint, comment, side on a
-   board; kind, lib_ref, value, footprint, text on a sheet), so `pcb.items.set` with no `items` then edits them all.
+   board; kind, lib_ref, value, footprint, text, description, rotation, style, io, font, text_size on a sheet, with
+   `all_sheets: true` to look on every sheet), so `pcb.items.set` with no `items` then edits them all; on a sheet
+   pass the returned ids to `sch.set_property {sheet, ids, props}`.
    Read the parts list with `reports.bill_of_materials {"board": 0, "group": true}` and the placement file with
    `reports.pick_place {"board": 0, "units": "mm"}`; both return `{columns, rows, warnings}` as data.
    Variants (builds with some parts left off): `project.variant.add {"name": "Lite", "active": true}`, then

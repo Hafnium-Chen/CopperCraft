@@ -547,7 +547,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 _ => return Err(unknown("sheet symbol", "name, file, width, height, at")),
             },
             sch::Kind::HarnessConnector(c) => match key.as_str() {
-                "type" | "name" | "type_name" => c.type_name = val("type", val_)?,
+                "type" | "name" | "type_name" | "text" => c.type_name = val("type", val_)?,
                 "side" => c.side = val("side", val_)?,
                 "width" => c.size.x = val::<Len>("width", val_)?.0,
                 "height" => c.size.y = val::<Len>("height", val_)?.0,
@@ -612,7 +612,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 _ => return Err(unknown("text frame", "text, size, border, fill, note, author, font, bold, italic")),
             },
             sch::Kind::ParameterSet(p) => match key.as_str() {
-                "name" => p.name = val("name", val_)?,
+                "name" | "text" => p.name = val("name", val_)?,
                 "angle" => p.angle = val("angle", val_)?,
                 "at" => p.at = at_of(val_)?,
                 // Any other name is one of its parameters; an empty value removes it.
@@ -628,7 +628,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 }
             },
             sch::Kind::Blanket(bl) => match key.as_str() {
-                "name" => bl.name = val("name", val_)?,
+                "name" | "text" => bl.name = val("name", val_)?,
                 // Any other name is one of its parameters; an empty value removes it.
                 _ => {
                     let text: String = match val_ {
