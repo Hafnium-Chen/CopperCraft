@@ -27,6 +27,7 @@ impl Ctx<'_> {
                     continue;
                 }
                 let Some(rule) = applicable(self.rules, &RuleKind::ViasUnderSmd, vi, Some(pi)) else { continue };
+                // unverified key: no corpus sample
                 if rule.get("ALLOWED").is_some_and(|a| a.eq_ignore_ascii_case("true")) || !seen.insert((v.owner, p.owner)) {
                     continue;
                 }
@@ -62,6 +63,7 @@ impl Ctx<'_> {
         for (net, list) in per_net {
             let first = &self.objs[list[0]];
             let Some(rule) = applicable(self.rules, &RuleKind::MaximumViaCount, &self.infos[first.info], None) else { continue };
+            // unverified key: no corpus sample
             let Some(limit) = rule.get("LIMIT").and_then(|v| v.trim().parse::<usize>().ok()) else { continue };
             if list.len() <= limit {
                 continue;

@@ -43,6 +43,7 @@ impl Ctx<'_> {
             let at = c.placement.at;
             if let Some(rule) = applicable(self.rules, &RuleKind::PermittedLayers, &info, None) {
                 let off = |keys: [&str; 2]| keys.iter().any(|k| rule.get(k).is_some_and(|v| v.eq_ignore_ascii_case("false")));
+                // unverified key: no corpus sample
                 let (side, banned) = if bottom { ("bottom", off(["BOTTOMLAYER", "BOTTOM"])) } else { ("top", off(["TOPLAYER", "TOP"])) };
                 if banned {
                     let message = format!("{}: {} is on the {side} side, which the rule does not permit; move it to the other side (pcb.component.flip)", label(rule, ""), c.designator);

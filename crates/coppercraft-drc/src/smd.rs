@@ -36,6 +36,7 @@ impl Ctx<'_> {
                 }
                 let (a, b) = t.geo.segs[0];
                 if neck && let Some(rule) = applicable(self.rules, &RuleKind::SmdNeckDown, ti, None)
+                    // unverified key: no corpus sample
                     && let Some(percent) = rule.get("PERCENT").and_then(|v| v.trim().parse::<f64>().ok())
                     && seen.insert((p.owner, t.owner, true))
                 {
@@ -52,6 +53,7 @@ impl Ctx<'_> {
                     }
                 }
                 if corner && let Some(rule) = applicable(self.rules, &RuleKind::SmdToCorner, ti, None)
+                    // unverified key: no corpus sample
                     && let Some(min) = rule.length("DISTANCE").map(|l| l.0)
                     && seen.insert((p.owner, t.owner, false))
                 {

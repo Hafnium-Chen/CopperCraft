@@ -243,6 +243,7 @@ impl<'a> Ctx<'a> {
             let info = self.run_info(board, longest);
             let Some(rule) = applicable(self.rules, &RuleKind::Length, &info, None) else { continue };
             let len: f64 = rs.iter().map(|r| r.len).sum();
+            // unverified key: no corpus sample
             let (min, max) = (rule.length("MINLIMIT").map(|l| l.0 as f64), rule.length("MAXLIMIT").map(|l| l.0 as f64));
             let name = board.net_name(net).unwrap_or("?");
             let msg = match (min, max) {
