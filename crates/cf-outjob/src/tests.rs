@@ -76,7 +76,7 @@ fn default_fab_runs_on_led_board() {
     let sch = String::from_utf8_lossy(&pdf("Schematic")).into_owned();
     let size = p.sheets[0].size;
     let media = format!("/MediaBox [0 0 {:.2} {:.2}]", to_mm_f(size.x), to_mm_f(size.y));
-    assert!(sch.contains(&media) && sch.contains("(TITLE)") && sch.contains("(1 of 1)"), "schematic frame {media}");
+    assert!(sch.contains(&media) && sch.contains("(PROJECT)") && sch.contains("1 / 1"), "schematic frame {media}");
     let mut readme = String::new();
     z.by_name("readme.txt").unwrap().read_to_string(&mut readme).unwrap();
     assert!(readme.contains("DRILL TABLE") && readme.contains("HASL") && readme.contains("F_Cu"), "{readme}");

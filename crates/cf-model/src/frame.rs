@@ -701,7 +701,7 @@ mod tests {
         assert_eq!(Fields::of(&p, 0).get("Revision"), Some("abc1234"));
         let prims = draw(&p, 0);
         let texts: Vec<&str> = prims.iter().filter_map(|q| if let Prim::Text { text, .. } = q { Some(text.as_str()) } else { None }).collect();
-        for want in ["Main", "abc1234", "Main.ccsch", "1 of 2", "TITLE"] {
+        for want in ["Main", "abc1234", "Main.ccsch", "A4  ·  1 / 2", "PROJECT"] {
             assert!(texts.contains(&want), "{want} missing from {texts:?}");
         }
         // With no logo the company name fills the logo slot.
@@ -756,7 +756,7 @@ mod tests {
         p.sheets.push(Sheet { name: "Power".into(), file: "Power.ccsch".into(), size: pt(mm(420.0), mm(297.0)), ..Default::default() });
         p.sheets[0].params.extend([("Title", "Power supply"), ("Number", "DOC-7"), ("Drawn By", "AD"), ("Checked By", "JS")].map(|(n, v)| crate::Param { name: n.into(), value: v.into() }));
         let texts: Vec<String> = draw(&p, 0).into_iter().filter_map(|q| if let Prim::Text { text, .. } = q { Some(text) } else { None }).collect();
-        for want in ["Power supply", "DOC-7", "abc1234", "A3", "1 of 1", "AD", "JS", "2026-12-20", "Power.ccsch", "Lamp", "First issue", "TITLE", "DRAWN BY", "DESCRIPTION"] {
+        for want in ["Power supply", "DOC-7", "abc1234", "A3  ·  1 / 1", "AD", "JS", "2026-12-20", "Power.ccsch", "Lamp", "First issue", "DRAWN BY", "REVISION HISTORY"] {
             assert!(texts.iter().any(|t| t == want), "{want} missing from {texts:?}");
         }
         assert!(texts.iter().any(|t| t.contains("2026-11-01")));
