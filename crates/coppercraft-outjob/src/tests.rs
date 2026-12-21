@@ -398,10 +398,13 @@ fn hierarchical_schematic_pdf_numbers_sheets_in_hierarchy_order() {
     let links = annotations("/Subtype /Link");
     let named_notes = annotations("/T (Net SYNC)");
     assert_eq!(links.len(), 4);
-    assert_eq!(named_notes.len(), 2);
-    // Each of the last two links is a SYNC port on its own page.
-    for (link, note) in links[2..].iter().zip(&named_notes) {
-        assert!(link[2] < note[0] || note[2] < link[0] || link[3] < note[1] || note[3] < link[1]);
+    assert_eq!(named_notes.len(), 4);
+    // Each of the last two links is a SYNC port on its own page. The accompanying
+    // port and pin hover regions must both leave the link clickable.
+    for (link, notes) in links[2..].iter().zip(named_notes.chunks_exact(2)) {
+        for note in notes {
+            assert!(link[2] < note[0] || note[2] < link[0] || link[3] < note[1] || note[3] < link[1]);
+        }
     }
 }
 
