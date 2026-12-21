@@ -501,7 +501,8 @@ impl Shell {
         use std::collections::HashSet;
         if self.tool_active() || self.st.tool.is_some() {
             self.opts.paused = true;
-            self.opts.focus = self.st.tool.as_ref().is_some_and(super::sch_tools::Tool::has_directive_name_field);
+            self.opts.focus = matches!(self.tool, super::tools::Tool::PlacePart { .. })
+                || self.st.tool.as_ref().is_some_and(super::sch_tools::Tool::has_directive_name_field);
             self.dispatch("edit.properties");
             return;
         }

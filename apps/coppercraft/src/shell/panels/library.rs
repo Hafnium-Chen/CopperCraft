@@ -166,6 +166,7 @@ impl Shell {
         if let Some(id) = edit_fp {
             self.lib_edit_footprint(&id);
         } else if let Some(id) = place {
+            ui.ctx().memory_mut(|memory| memory.stop_text_input());
             self.pn_place(id);
         }
         if self.pn.sup_job.is_some() || self.pn.sup_result.is_some() {
@@ -304,13 +305,11 @@ impl Shell {
     }
 
     /// Start placing `id`. The part is in hand, so Properties comes forward with its placement
-    /// fields, as in Altium; a passive on a sheet gets its Value ready to type (Tab does too).
+    /// fields. Tab gives the Properties editor the keyboard while placement is paused.
     pub(in crate::shell) fn pn_place(&mut self, id: String) {
         self.pn.lib_pick = Some(id.clone());
         self.pick_part(id);
-        if self.pn_place_sync() && self.sheet_index().is_some() {
-            self.opts.focus = true;
-        }
+        self.pn_place_sync();
         if matches!(self.tool, Tool::PlacePart { .. }) {
             self.show_panel("view.panel.properties");
         }
@@ -412,7 +411,7 @@ impl Shell {
         let (part, rotation) = (part.clone(), *rotation);
         let is_passive = self.pn_place_sync();
         let prefix = self.session.library.get(&part).map(|p| format!("{}?", p.prefix)).unwrap_or_default();
-        // Tab (paused) puts the cursor in the designator; picking a passive puts it in the value.
+        // Tab gives the paused placement's designator the keyboard.
         let focus = std::mem::take(&mut self.opts.focus);
         ui.strong("Place Part");
         let units = self.session.library.get(&part).map(|l| l.unit_count()).unwrap_or(1);
@@ -433,10 +432,7 @@ impl Shell {
             }
             ui.end_row();
             ui.label("Value");
-            let r = ui.add(egui::TextEdit::singleline(&mut self.pn.place_value.1).desired_width(120.0).hint_text(if is_passive { "10k, 100n, 4.7u" } else { "" }));
-            if focus && !self.opts.paused {
-                r.request_focus();
-            }
+            ui.add(egui::TextEdit::singleline(&mut self.pn.place_value.1).desired_width(120.0).hint_text(if is_passive { "10k, 100n, 4.7u" } else { "" }));
             ui.end_row();
             ui.label("Rotation");
             ui.label(format!("{rotation:.0} (Space)"));
@@ -446,7 +442,7 @@ impl Shell {
             ui.label(match (mx, my) { (false, false) => "None (X, Y)".to_string(), (true, false) => "X (X, Y)".into(), (false, true) => "Y (X, Y)".into(), _ => "X and Y (X, Y)".into() });
             ui.end_row();
         });
-        ui.weak("Click the sheet to place. The value shows on the sheet and goes into the BOM.");
+        ui.weak("Click the sheet to place. Press Tab to edit placement properties.");
         true
     }
 }
@@ -472,6 +468,26 @@ mod tests {
         assert!(passive(&r.prefix));
         assert_eq!(trust(r).0, if r.verified.is_some() { "Verified" } else if r.checked_against.is_empty() { "Unverified" } else { "Reference-checked" });
         assert!(symbol_extent(&r.symbol).width() > 0 && footprint_extent(&r.footprint).width() > 1_000_000);
+    }
+
+    #[test]
+    fn space_rotates_a_passive_started_from_the_components_panel() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == crate::shell::DocKind::Schematic).unwrap();
+        shell.set_keymap(crate::shell::presets::builtin(crate::shell::presets::Preset::Altium));
+        shell.pn_place("RES-0603".into());
+        ctx.run_ui(Default::default(), |ui| { shell.pn_place_props(ui); }).drop_without_applying_deltas();
+
+        let event = egui::Event::Key { key: egui::Key::Space, physical_key: Some(egui::Key::Space),
+            pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        ctx.run_ui(egui::RawInput { events: vec![event], ..Default::default() }, |ui| {
+            shell.handle_keys(ui.ctx());
+        }).drop_without_applying_deltas();
+        assert!(matches!(shell.tool, Tool::PlacePart { rotation, .. } if rotation == 90.0));
+        shell.tool_click(coppercraft_model::geom::pt(50_800_000, 50_800_000), crate::shell::tools::Click::Left, 100_000);
+        let placed = shell.session.project.sch_components().last().unwrap().1;
+        assert_eq!(placed.placement.rotation, 90.0);
     }
 
     #[test]

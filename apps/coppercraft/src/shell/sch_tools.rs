@@ -271,11 +271,7 @@ impl Shell {
         self.opts.resume();
         self.tool = super::tools::Tool::Select;
         if tool == Tool::SheetSymbol {
-            let me = self.docs[self.active].index;
-            let n = self.session.project.sheets.len();
-            if self.st.child.is_none_or(|c| c == me || c >= n) {
-                self.st.child = (0..n).find(|&i| i != me);
-            }
+            self.st.child = None;
         }
         self.st.tool = Some(tool);
         true
@@ -436,7 +432,7 @@ impl Shell {
                 }
                 None => {
                     let name = self.next_child_sheet_name();
-                    self.engine("sch.place.sheet_symbol", json!({"sheet": sheet, "at": [at.x, at.y], "name": name, "create_child": true}));
+                    self.engine("sch.place.sheet_symbol", json!({"sheet": sheet, "at": [at.x, at.y], "name": name, "file": format!("{name}.SchDoc")}));
                 }
             },
             Tool::SheetEntry => match self.sch_symbol_at(sheet, raw) {
@@ -564,6 +560,44 @@ impl Shell {
         })
     }
 
+    /// Act on the symbol under the right-click, independently of the canvas selection.
+    pub(super) fn sch_sheet_symbol_menu(&mut self, resp: &egui::Response, raw: Option<Point>) {
+        let Some(sheet) = self.sheet_index() else { return };
+        if self.tool_active() || self.st.tool.is_some() {
+            return;
+        }
+        let Some(document) = self.session.project.sheets.get(sheet) else { return };
+        let menu = resp.id.with("sheet_symbol_menu");
+        let replacement = self.session.project_replacement();
+        if resp.secondary_clicked() {
+            let target = raw.and_then(|at| document.items.iter().rev().find_map(|item| {
+                let sch::Kind::SheetSymbol(symbol) = &item.kind else { return None };
+                let corner = symbol.at + Point { x: symbol.size.x, y: -symbol.size.y };
+                coppercraft_model::geom::Rect::new(symbol.at, corner).contains(at).then_some(item.id)
+            }));
+            resp.ctx.data_mut(|data| data.insert_temp(menu, target.map(|id| (replacement, document.id, id))));
+        }
+        let Some((project_id, document_id, id)) = resp.ctx.data(|data| {
+            data.get_temp::<Option<(u64, coppercraft_model::Id, coppercraft_model::Id)>>(menu).flatten()
+        }) else { return };
+        if project_id != replacement || document_id != document.id {
+            return;
+        }
+        let Some(sch::Kind::SheetSymbol(symbol)) = document.items.iter().find(|item| item.id == id).map(|item| &item.kind) else { return };
+        let unlinked = coppercraft_connect::child_sheet(&self.session.project, symbol).is_none();
+        let mut create = false;
+        resp.context_menu(|ui| {
+            ui.weak(&symbol.name);
+            if ui.add_enabled(unlinked, egui::Button::new("Create Sheet From Sheet Symbol")).clicked() {
+                create = true;
+                ui.close();
+            }
+        });
+        if create {
+            self.engine("sch.design.create_sheet_from_symbol", json!({"sheet": sheet, "id": id.0}));
+        }
+    }
+
     /// Canvas input and preview while one of these tools is active. Returns false when none is,
     /// so the normal tools run instead.
     pub(super) fn sch_tool_frame(&mut self, resp: &egui::Response, p: &egui::Painter, xf: view::Xf) -> bool {
@@ -626,7 +660,7 @@ impl Shell {
                 let r = egui::Rect::from_min_size(c, vec2(xf.len(1500 * MIL), xf.len(1000 * MIL)));
                 p.rect(r, 0.0, Color32::from_rgba_unmultiplied(0x80, 0xC0, 0x80, 0x50), Stroke::new(1.5, navy), StrokeKind::Inside);
                 let child = self.st.child.and_then(|i| self.session.project.sheets.get(i))
-                    .map_or_else(|| format!("Create {}", self.next_child_sheet_name()), |s| s.name.clone());
+                    .map_or_else(|| self.next_child_sheet_name(), |s| s.name.clone());
                 p.text(r.min - vec2(0.0, 2.0), Align2::LEFT_BOTTOM, child, font, navy);
             }
             Tool::SheetEntry => {
@@ -805,9 +839,9 @@ impl Shell {
                 }
                 Tool::SheetSymbol => {
                     ui.label("Sheet");
-                    let now = st.child.and_then(|c| sheets.iter().find(|s| s.0 == c)).map_or("Create child sheet", |s| s.1.as_str());
+                    let now = st.child.and_then(|c| sheets.iter().find(|s| s.0 == c)).map_or("Unlinked symbol", |s| s.1.as_str());
                     egui::ComboBox::from_id_salt("sch_child").selected_text(now).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut st.child, None, "Create child sheet");
+                        ui.selectable_value(&mut st.child, None, "Unlinked symbol");
                         for (i, name) in sheets.iter().filter(|s| Some(s.0) != me) {
                             ui.selectable_value(&mut st.child, Some(*i), name);
                         }
@@ -1068,7 +1102,7 @@ mod tests {
     }
 
     #[test]
-    fn sheet_symbol_places_and_links_a_new_child_in_one_edit() {
+    fn sheet_symbol_stays_unlinked_until_the_child_is_created_explicitly() {
         use super::*;
         let mut shell = Shell::new(&egui::Context::default(), None);
         shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
@@ -1078,17 +1112,27 @@ mod tests {
         shell.dispatch("sch.place.sheet_symbol");
         assert_eq!(shell.sch_tool_name(), Some("Sheet Symbol"));
         assert!(shell.sch_tool_click(coppercraft_model::geom::pt(1000 * MIL, 2000 * MIL), Click::Left));
-        assert_eq!(shell.session.project.sheets.len(), 2);
+        assert_eq!(shell.session.project.sheets.len(), 1);
         let items = &shell.session.project.sheets[0].items;
         let sch::Kind::SheetSymbol(orphan) = &items[0].kind else { panic!("missing original symbol") };
         assert_eq!(coppercraft_connect::child_sheet(&shell.session.project, orphan), None);
         let sch::Kind::SheetSymbol(symbol) = &items[1].kind else {
             panic!("no sheet symbol was placed")
         };
+        assert_eq!(coppercraft_connect::child_sheet(&shell.session.project, symbol), None);
+        assert_ne!(symbol.name, orphan.name);
+        let id = items[1].id.0;
+        shell.session.run("sch.place.sheet_entry", json!({
+            "sheet": 0, "id": id, "name": "ENABLE", "side": "left", "offset": "200mil", "io": "input",
+        })).unwrap();
+        shell.session.run("sch.design.create_sheet_from_symbol", json!({"sheet": 0, "id": id})).unwrap();
+        let sch::Kind::SheetSymbol(symbol) = &shell.session.project.sheets[0].items[1].kind else { panic!("missing sheet symbol") };
         assert_eq!(coppercraft_connect::child_sheet(&shell.session.project, symbol), Some(1));
+        let sch::Kind::Port(port) = &shell.session.project.sheets[1].items[0].kind else { panic!("missing child port") };
+        assert_eq!((port.name.as_str(), port.io), ("ENABLE", sch::PortIo::Input));
         shell.session.undo();
         assert_eq!(shell.session.project.sheets.len(), 1);
-        assert_eq!(shell.session.project.sheets[0].items.len(), 1);
+        assert_eq!(shell.session.project.sheets[0].items.len(), 2);
     }
 
     #[test]
