@@ -348,11 +348,13 @@ impl Shell {
         self.rebuild_docs();
     }
 
-    fn sheet_cache_key(&self, index: usize, sheet: &coppercraft_model::sch::Sheet) -> u64 {
+    fn sheet_cache_key(
+        edits: u64, index: usize, sheet: &coppercraft_model::sch::Sheet,
+        preview: Option<(coppercraft_model::geom::Point, bool)>,
+    ) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        let drag = self.drag_view.as_ref().map(|(delta, _)| (delta.x, delta.y, self.opts.preview_plain));
-        (self.session.edits, index, sheet.id.0, sheet.items.len(), drag).hash(&mut hasher);
+        (edits, index, sheet.id.0, sheet.items.len(), preview).hash(&mut hasher);
         hasher.finish()
     }
 
@@ -846,7 +848,8 @@ impl Shell {
                 // The border and title block from the sheet's template, as the PDF draws them.
                 sheet_frame::paint(&p, &xf, project, doc.index);
                 if let Some(sheet) = project.sheets.get(doc.index) {
-                    let key = self.sheet_cache_key(doc.index, sheet);
+                    let preview = self.drag_view.as_ref().map(|(delta, _)| (*delta, self.opts.preview_plain));
+                    let key = Self::sheet_cache_key(self.session.edits, doc.index, sheet, preview);
                     self.sheet_cache.update(key, sheet);
                     view::sheet_cached(&p, &xf, &self.sheet_cache, sheet);
                 }

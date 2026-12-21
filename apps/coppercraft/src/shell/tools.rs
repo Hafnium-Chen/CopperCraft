@@ -704,7 +704,8 @@ impl Shell {
         let project = self.drag_view.as_ref().map_or(&self.session.project, |v| &v.1);
         let stroke = Stroke::new(1.5, Color32::from_rgb(0x00, 0xB4, 0xFF));
         if let Some((index, sheet)) = sheet.and_then(|index| project.sheets.get(index).map(|sheet| (index, sheet))) {
-            let key = self.sheet_cache_key(index, sheet);
+            let preview = self.drag_view.as_ref().map(|(delta, _)| (*delta, self.opts.preview_plain));
+            let key = Self::sheet_cache_key(self.session.edits, index, sheet, preview);
             self.sheet_cache.update(key, sheet);
         }
         let selection = self.box_live().unwrap_or(&self.session.selection);
