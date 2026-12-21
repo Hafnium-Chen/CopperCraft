@@ -1123,6 +1123,27 @@ mod sheet_cache_tests {
     use super::*;
 
     #[test]
+    fn net_colours_use_the_replacement_project_with_equal_edit_counts() {
+        fn project(name: &str) -> (Session, coppercraft_model::Id) {
+            let mut session = Session::default();
+            session.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+            let wire = session.run("sch.place.wire", json!({"sheet": 0, "points": [[0, 0], ["1000mil", 0]]})).unwrap();
+            session.run("sch.place.net_label", json!({"sheet": 0, "at": [0, 0], "text": name})).unwrap();
+            (session, coppercraft_model::Id(wire["id"].as_u64().unwrap()))
+        }
+
+        let (first, first_wire) = project("FIRST");
+        let (second, second_wire) = project("SECOND");
+        assert_eq!(first.edits, second.edits);
+        assert_eq!(first_wire, second_wire);
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        for (session, wire, name) in [(first, first_wire, "FIRST"), (second, second_wire, "SECOND")] {
+            shell.replace_project_session(session);
+            assert_eq!(shell.sheet_netlist().items.get(&(0, wire)).map(String::as_str), Some(name));
+        }
+    }
+
+    #[test]
     fn same_sheet_cache_key_rebuilds_after_session_replacement() {
         let mut shell = Shell::new(&egui::Context::default(), None);
         let project = coppercraft_model::Project {
