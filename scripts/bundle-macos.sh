@@ -25,6 +25,8 @@ export COPPERCRAFT_VERSION="$version"
 
 display_name=CopperCraft
 bundle_name=Coppercraft
+short_version="$version"
+bundle_version="$version"
 if [ -n "${BETA_DATE:-}" ]; then
   if [[ ! "$BETA_DATE" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{4}$ ]]; then
     echo "BETA_DATE must be YYYY.MM.DD.HHMM" >&2
@@ -32,12 +34,19 @@ if [ -n "${BETA_DATE:-}" ]; then
   fi
   display_name="CopperCraft Beta"
   bundle_name="$display_name $BETA_DATE"
+  short_version="${BETA_DATE%.*}"
+  bundle_version="$short_version"
+  if [[ "$version" =~ ^"$BETA_DATE"\.([1-9][0-9]*)$ ]]; then
+    # Encode the increasing CI run ID in macOS's three-part build version.
+    build_id="${BASH_REMATCH[1]}"
+    bundle_version="$((build_id / 10000 + 1)).$((build_id / 100 % 100)).$((build_id % 100))"
+  fi
 fi
 
 cargo build --locked --release -p coppercraft -p coppercraft-cli
 
 target="${CARGO_TARGET_DIR:-$root/target}"
-app="$target/$bundle_name.app"
+app="${BUNDLE_OUTPUT_DIR:-$target}/$bundle_name.app"
 brand="$root/apps/coppercraft/assets/brand"
 
 rm -rf "$app"
@@ -120,8 +129,9 @@ cat >"$app/Contents/Info.plist" <<EOF
   <key>CFBundleIconFile</key><string>Coppercraft</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleShortVersionString</key><string>$version</string>
-  <key>CFBundleVersion</key><string>$version</string>
+  <key>CFBundleShortVersionString</key><string>$short_version</string>
+  <key>CFBundleVersion</key><string>$bundle_version</string>
+  <key>CopperCraftBuildVersion</key><string>$version</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
