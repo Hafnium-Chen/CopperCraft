@@ -29,6 +29,9 @@ pub struct World {
     pub edges: Vec<(Point, Point)>,
     /// Keepout regions and board cutout regions: no copper inside.
     pub keepouts: Vec<KeepOut>,
+    /// The layer stack and impedance profiles, for rules that name a profile.
+    pub stack: coppercraft_model::pcb::LayerStack,
+    pub impedance: Vec<coppercraft_model::impedance::ImpedanceProfile>,
 }
 
 /// An area copper must stay out of.
@@ -85,7 +88,7 @@ impl World {
         let cx = Ctx::flatten(board, &[]);
         let objs = cx.objs.into_iter().map(|o| Copper { layer: o.layer, net: o.net, key: o.key, is_pad: o.is_pad, info: o.info, shape: o.geo }).collect();
         let keepouts = keepouts(board, &cx.layers);
-        World { layers: cx.layers, objs, infos: cx.infos, rules: effective_rules(board), edges: edge_segs(board), keepouts }
+        World { layers: cx.layers, objs, infos: cx.infos, rules: effective_rules(board), edges: edge_segs(board), keepouts, stack: board.stack.clone(), impedance: board.impedance.clone() }
     }
 
     /// Position of a copper layer in the stack (top is 0).
@@ -132,6 +135,18 @@ impl World {
     pub fn preferred_width(&self, a: &Info) -> Option<Coord> {
         let RuleValues::Width(w) = applicable(&self.rules, &RuleKind::Width, a, None)?.values() else { return None };
         w.limits.preferred.or(w.limits.min).map(|l| round10(l.0))
+    }
+
+    /// The width for new track on copper layer position `l`: the width the Width rule's impedance
+    /// profile solves to there (Altium's impedance-driven width), else its preferred width.
+    pub fn width_on(&self, a: &Info, l: usize) -> Option<Coord> {
+        let r = applicable(&self.rules, &RuleKind::Width, a, None)?;
+        if let (Some(name), Some(&layer)) = (r.get("IMPEDANCEPROFILE"), self.layers.get(l))
+            && let Some((w, _)) = coppercraft_model::impedance::resolve(&self.stack, &self.impedance, name, layer)
+        {
+            return Some(round10(w));
+        }
+        self.preferred_width(a)
     }
 
     /// The preferred via (diameter, hole) for an object, from its RoutingVias rule.

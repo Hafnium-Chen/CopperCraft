@@ -183,7 +183,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    **Differential pairs (USB D+/D-).** Route both nets together with `pcb.route.diff_pair {"from": "J1", "to": "U1"}`:
    two tracks side by side at the DiffPairsRouting rule's width and gap, going around other copper as one, with
    short stubs into the pads. A rule with an `IMPEDANCEPROFILE` property (a blanket's "90R diff") routes at the
-   width and gap that profile solves to on the layer instead. Pairs are found from net names (D+/D-, USB_P/USB_N, DP/DN); name one with `pair`
+   width and gap that profile solves to on the layer instead, and DRC checks the pair against those: tracks at the
+   profile width, never closer than its gap. A Width rule naming a profile starts interactive routes (P,T) at the
+   width it solves to on the current layer, and switching layers mid-route takes that layer's width. Pairs are found from net names (D+/D-, USB_P/USB_N, DP/DN); name one with `pair`
    ("D") or `nets` (["D+", "D-"]), or give the pads, positive first (`"from": ["J1.A6", "J1.A7"]`). Route the pair
    first, before other tracks crowd it; `through` points steer it. Several pairs (a hub's ports) go in one
    `pcb.route.diff_pairs_all {"routes": [{"from": "J1", "to": "U1"}, {"from": "J2", "to": "U1"}]}`: each entry takes
@@ -207,7 +209,8 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    through a via with no partner via beside it. A USB-C receptacle has D+ and D- twice (A6/B6, A7/B7): the command ties the extra pads
    in under the connector (`join_duplicates`, default on), on the same layer where there is room, else through a via
    pair on the other outer layer; `ties` in the result lists them and their length counts. To fix a mismatch, `pcb.route.tune_length {"pair": "D"}` adds accordion bumps to the
-   shorter net until it matches the longer one (or `{"net": "D+", "target": "22mm"}`, or `"match_to": "CLK"`);
+   shorter net until it matches the longer one; when a group MatchedLengths rule covers several pairs (every USB
+   port to the same length), both nets go up to that group's longest net (or `{"net": "D+", "target": "22mm"}`, or `"match_to": "CLK"`);
    `amplitude` (bump height, default 4x the width) and `spacing` (gap between bumps, default 3x the width) are
    optional. It only adds length, keeps every bump inside clearance and refuses when there is not enough straight
    track to fit the length; then run design.check again to see `matched: true`. A `net` with no target is brought
