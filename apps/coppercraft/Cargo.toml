@@ -44,6 +44,7 @@ eframe = { workspace = true, features = ["x11"] }
 # glue out of this crate.
 [target.'cfg(target_os = "macos")'.dependencies]
 fmv-macos-events = "0.2"
+coppercraft-macos-update = { path = "../../crates/coppercraft-macos-update" }
 # Automated runs start as an accessory app (no Dock icon, never frontmost); see `splash::headless`.
 # The workspace patch makes this the same winit that eframe uses.
 winit = { version = "0.30", default-features = false }

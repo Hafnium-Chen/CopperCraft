@@ -1257,6 +1257,7 @@ dependencies = [
  "coppercraft-engine",
  "coppercraft-gerber",
  "coppercraft-keymap",
+ "coppercraft-macos-update",
  "coppercraft-mcp",
  "coppercraft-model",
  "coppercraft-models",
@@ -1442,6 +1443,13 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "coppercraft-macos-update"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

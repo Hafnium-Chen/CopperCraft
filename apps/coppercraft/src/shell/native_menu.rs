@@ -143,6 +143,8 @@ pub struct Native {
     #[cfg(target_os = "macos")]
     menu: Option<(DocKind, solidcraft_ui_kit::window_chrome::native_menu::NativeMenu)>,
     dumped: bool,
+    #[cfg(target_os = "macos")]
+    can_update: Option<bool>,
 }
 
 impl Shell {
@@ -153,7 +155,16 @@ impl Shell {
 
     fn native_bar(&self, kind: DocKind) -> MenuBar {
         let (menus, ctx) = if kind == DocKind::Schematic { (&self.ui.sch_menus, Context::Schematic) } else { (&self.ui.pcb_menus, Context::Pcb) };
-        bar(menus, &self.keys, ctx)
+        let bar = bar(menus, &self.keys, ctx);
+        #[cfg(target_os = "macos")]
+        let bar = {
+            let mut bar = bar;
+            if self.native.can_update == Some(true) {
+                bar.app.push(Item::action("app.check_updates", "Check for Updates…", ""));
+            }
+            bar
+        };
+        bar
     }
 
     /// Once a frame: dev dump, then (macOS) rebuild the menus when the document type changes and
@@ -190,6 +201,8 @@ impl Shell {
             if super::recovery::automated() || crate::splash::headless() {
                 return;
             }
+            coppercraft_macos_update::set_dirty(self.session.dirty);
+            self.native.can_update.get_or_insert_with(coppercraft_macos_update::start);
             let kind = self.kind();
             if self.native.menu.as_ref().is_none_or(|(k, _)| *k != kind) {
                 // The old bar goes first: only one may be installed.
@@ -204,7 +217,9 @@ impl Shell {
                 if id == "window.close_document" {
                     *CMD_W.lock().unwrap() = Some((std::time::Instant::now(), true));
                 }
-                if super::keys::is_save_shortcut(&id) {
+                if id == "app.check_updates" {
+                    coppercraft_macos_update::check();
+                } else if super::keys::is_save_shortcut(&id) {
                     if !self.prefs_capturing() {
                         self.queue_key_save(ctx, id, None);
                     }

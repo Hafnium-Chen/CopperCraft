@@ -44,17 +44,27 @@ if [ -n "${BETA_DATE:-}" ]; then
   fi
 fi
 
+# Sparkle uses the bundle identifier and filename to replace the installed app.
+# Keep its on-disk name stable while showing the beta date in the product UI.
+if [ -n "${BETA_FEED_URL:-}" ]; then
+  test -n "${BETA_DATE:-}"
+  test -n "${SPARKLE_PUBLIC_KEY:-}"
+  test -d "${SPARKLE_DIR:?set the verified Sparkle directory}/Sparkle.framework"
+  bundle_name=Coppercraft
+fi
+
 target="${CARGO_TARGET_DIR:-$root/target}"
 build=(cargo build --locked --release -p coppercraft -p coppercraft-cli)
 if [ "${UNIVERSAL:-0}" = 1 ]; then
-  arm=aarch64-apple-darwin
-  intel=x86_64-apple-darwin
-  rustup target add "$arm" "$intel"
-  "${build[@]}" --target "$arm"
-  "${build[@]}" --target "$intel"
-else
-  "${build[@]}"
+  case "$(uname -m)" in
+    x86_64) other=aarch64-apple-darwin ;;
+    arm64) other=x86_64-apple-darwin ;;
+    *) echo "Universal packaging requires a Mac" >&2; exit 1 ;;
+  esac
+  rustup target add "$other"
+  "${build[@]}" --target "$other"
 fi
+"${build[@]}"
 app="${BUNDLE_OUTPUT_DIR:-$target}/$bundle_name.app"
 brand="$root/apps/coppercraft/assets/brand"
 
@@ -62,7 +72,7 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/brand/png"
 for executable in coppercraft coppercraft-cli; do
   if [ "${UNIVERSAL:-0}" = 1 ]; then
-    lipo -create "$target/$arm/release/$executable" "$target/$intel/release/$executable" \
+    lipo -create "$target/release/$executable" "$target/$other/release/$executable" \
       -output "$app/Contents/MacOS/$executable"
     lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$executable"
   else
@@ -163,6 +173,20 @@ $utis  </array>
 </dict>
 </plist>
 EOF
+if [ -n "${BETA_FEED_URL:-}" ]; then
+  mkdir -p "$app/Contents/Frameworks"
+  ditto "$SPARKLE_DIR/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
+  if [ -n "${BETA_FEED_TOKEN:-}" ]; then
+    printf '%s' "$BETA_FEED_TOKEN" >"$app/Contents/Resources/BetaFeedToken"
+  fi
+  plist="$app/Contents/Info.plist"
+  plutil -insert SUFeedURL -string "$BETA_FEED_URL" "$plist"
+  plutil -insert SUPublicEDKey -string "$SPARKLE_PUBLIC_KEY" "$plist"
+  plutil -insert SUVerifyUpdateBeforeExtraction -bool YES "$plist"
+  plutil -insert SURequireSignedFeed -bool YES "$plist"
+  plutil -insert SUEnableAutomaticChecks -bool YES "$plist"
+  plutil -insert SUAutomaticallyUpdate -bool YES "$plist"
+fi
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 
 codesign --force --sign - "$app/Contents/MacOS/coppercraft-cli"
