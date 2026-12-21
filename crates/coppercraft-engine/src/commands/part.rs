@@ -386,11 +386,19 @@ cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's sym
         Ok(json!({"pin": number, "pins": p.pins().count(), "unit": a.unit.unwrap_or(1)}))
     });
 
-cmd!(PART_PIN_SET, "part.pin.set", "Pin Properties", "Change one pin of an open part, found by its number (`pin`) on any unit: `number`, `name`, `type`, `at` (the electrical end), `side` (left, right, top, bottom) or `angle`, `length`, `hidden`. Only the fields you give change.", edits: true,
+/// The index of a pin in one unit. A table row supplies both its index and expected number.
+fn pin_row(symbol: &sch::Symbol, number: &str, index: Option<usize>) -> Option<usize> {
+    match index {
+        Some(index) => symbol.pins.get(index).filter(|pin| pin.number == number).map(|_| index),
+        None => symbol.pins.iter().position(|pin| pin.number == number),
+    }
+}
+
+cmd!(PART_PIN_SET, "part.pin.set", "Pin Properties", "Change one pin of an open part, found by its number (`pin`) on any unit: `number`, `name`, `type`, `at` (the electrical end), `side` (left, right, top, bottom) or `angle`, `length`, `hidden`. Supply a 1-based unit and optional 0-based index to address a specific pin row. Only the fields you give change.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pin": "1", "name": "A", "type": "passive"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, pin: String, number: Option<String>, name: Option<String>, #[serde(rename = "type")] kind: Option<String>, at: Option<P>, angle: Option<f64>, side: Option<String>, length: Option<Len>, hidden: Option<bool> }
+        struct A { part: String, pin: String, number: Option<String>, name: Option<String>, #[serde(rename = "type")] kind: Option<String>, at: Option<P>, angle: Option<f64>, side: Option<String>, length: Option<Len>, hidden: Option<bool>, unit: Option<u32>, index: Option<usize> }
         let mut a: A = params("part.pin.set", v)?;
         let electrical = a.kind.as_deref().map(pin_type).transpose()?;
         if let Some(angle) = a.side.as_deref().map(side_angle).transpose()? {
@@ -404,48 +412,65 @@ cmd!(PART_PIN_SET, "part.pin.set", "Pin Properties", "Change one pin of an open 
             return Err(Error::Refused(format!("`{}` already has pin {n}", p.id)));
         }
         let id = p.id.clone();
-        let units = if p.units.is_empty() { std::slice::from_mut(&mut p.symbol) } else { &mut p.units[..] };
-        let pin = units.iter_mut().flat_map(|u| u.pins.iter_mut()).find(|q| q.number == a.pin).ok_or_else(|| Error::Refused(format!("`{id}` has no pin {} (part.get lists them)", a.pin)))?;
-        // Keep the electrical end still unless `at` moves it.
-        let hot = a.at.map_or(pin.hot(), P::pt);
-        let out = a.angle.unwrap_or(pin.angle);
-        if let Some(l) = a.length {
-            pin.length = l.0;
+        if a.index.is_some() && a.unit.is_none() {
+            return Err(Error::Refused("give a unit when selecting a pin by index".into()));
         }
-        if a.at.is_some() || a.angle.is_some() || a.length.is_some() {
-            pin.angle = out.rem_euclid(360.0);
-            pin.at = Point::polar(hot, pin.length, out + 180.0);
-        }
-        if let Some(n) = a.number {
-            pin.number = n;
-        }
-        if let Some(n) = a.name {
-            pin.name = n;
-        }
-        if let Some(e) = electrical {
-            pin.electrical = e;
-        }
-        if let Some(h) = a.hidden {
-            pin.hidden = h;
-        }
-        let number = pin.number.clone();
-        sync(p);
+        let unit = a.unit.unwrap_or_else(|| p.units.iter().position(|unit| pin_row(unit, &a.pin, None).is_some()).map_or(1, |i| i as u32 + 1));
+        let number = on_unit(p, Some(unit), |symbol| {
+            let index = pin_row(symbol, &a.pin, a.index).ok_or_else(|| Error::Refused(format!("{id} has no matching pin {} on unit {unit}", a.pin)))?;
+            let pin = &mut symbol.pins[index];
+            // Keep the electrical end still unless `at` moves it.
+            let hot = a.at.map_or(pin.hot(), P::pt);
+            let out = a.angle.unwrap_or(pin.angle);
+            if let Some(l) = a.length {
+                pin.length = l.0;
+            }
+            if a.at.is_some() || a.angle.is_some() || a.length.is_some() {
+                pin.angle = out.rem_euclid(360.0);
+                pin.at = Point::polar(hot, pin.length, out + 180.0);
+            }
+            if let Some(n) = a.number {
+                pin.number = n;
+            }
+            if let Some(n) = a.name {
+                pin.name = n;
+            }
+            if let Some(e) = electrical {
+                pin.electrical = e;
+            }
+            if let Some(h) = a.hidden {
+                pin.hidden = h;
+            }
+            Ok(pin.number.clone())
+        })?;
         Ok(json!({"pin": number}))
     });
 
-cmd!(PART_PIN_REMOVE, "part.pin.remove", "Delete Pin", "Remove a pin, by number, from an open part's symbol.", edits: true,
+cmd!(PART_PIN_REMOVE, "part.pin.remove", "Delete Pin", "Remove a pin from an open part. Give the pin number and a 1-based unit and optional 0-based index for a specific row. Without a unit, remove that pin number from all units.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pin": "2"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, pin: String }
+        struct A { part: String, pin: String, unit: Option<u32>, index: Option<usize> }
         let a: A = params("part.pin.remove", v)?;
         let p = edit(s, &a.part)?;
-        let n = p.pins().count();
-        let units = if p.units.is_empty() { std::slice::from_mut(&mut p.symbol) } else { &mut p.units[..] };
-        units.iter_mut().for_each(|u| u.pins.retain(|q| q.number != a.pin));
-        sync(p);
-        if p.pins().count() == n {
-            return Err(Error::Refused(format!("`{}` has no pin {}", p.id, a.pin)));
+        if let Some(unit) = a.unit {
+            let id = p.id.clone();
+            on_unit(p, Some(unit), |symbol| {
+                let index = pin_row(symbol, &a.pin, a.index).ok_or_else(|| Error::Refused(format!("{id} has no matching pin {} on unit {unit}", a.pin)))?;
+                symbol.pins.remove(index);
+                Ok(())
+            })?;
+        } else {
+            if a.index.is_some() {
+                return Err(Error::Refused("give a unit when selecting a pin by index".into()));
+            }
+            let n = p.pins().count();
+            let units = if p.units.is_empty() { std::slice::from_mut(&mut p.symbol) } else { &mut p.units[..] };
+            units.iter_mut().for_each(|u| u.pins.retain(|q| q.number != a.pin));
+            sync(p);
+            if p.pins().count() == n {
+                return Err(Error::Refused(format!("{} has no pin {}", p.id, a.pin)));
+            }
         }
         Ok(json!({"pins": p.pins().count()}))
     });
@@ -830,6 +855,27 @@ mod tests {
         let placed = s.run("sch.place.part", json!({"sheet": 0, "part": "HDR4", "at": ["1000mil", "1000mil"]})).unwrap();
         assert!(placed["pins"].as_array().unwrap().len() == 4, "{placed}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shared_pin_numbers_can_be_edited_and_removed_by_unit_and_row() {
+        let mut s = Session::default();
+        s.run("part.new", json!({"id": "SHARED", "prefix": "U"})).unwrap();
+        s.run("part.pin.add", json!({"part": "SHARED", "at": [0, 0], "number": "1", "name": "Common"})).unwrap();
+        s.run("part.unit.add", json!({"part": "SHARED"})).unwrap();
+        let part = open_part(&mut s, "SHARED").unwrap();
+        part.units[1].pins = vec![part.units[0].pins[0].clone(), part.units[0].pins[0].clone()];
+        s.run("part.pin.set", json!({"part": "SHARED", "pin": "1", "unit": 2, "index": 1, "name": "Second row"})).unwrap();
+        let part = open_part(&mut s, "SHARED").unwrap();
+        assert_eq!(part.units[0].pins[0].name, "Common");
+        assert_eq!(part.units[1].pins[0].name, "Common");
+        assert_eq!(part.units[1].pins[1].name, "Second row");
+
+        assert!(s.run("part.pin.remove", json!({"part": "SHARED", "pin": "9", "unit": 2, "index": 1})).is_err());
+        s.run("part.pin.remove", json!({"part": "SHARED", "pin": "1", "unit": 2, "index": 1})).unwrap();
+        let part = open_part(&mut s, "SHARED").unwrap();
+        assert_eq!(part.units.iter().map(|unit| unit.pins.len()).collect::<Vec<_>>(), [1, 1]);
+        assert_eq!(part.symbol, part.units[0]);
     }
 
     #[test]

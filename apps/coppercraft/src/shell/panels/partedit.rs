@@ -401,7 +401,7 @@ impl Shell {
             }
             "edit.rotate" => self.pn.pe.pin_angle = (self.pn.pe.pin_angle + 90.0) % 360.0,
             "edit.delete" | "edit.clear" => match self.pn.pe.sel.take() {
-                Some(PeSel::Pin(n)) => drop(self.pe_run("part.pin.remove", json!({"pin": n}))),
+                Some(PeSel::Pin(n)) => drop(self.pe_run("part.pin.remove", self.pe_unit(&part, json!({"pin": n})))),
                 Some(PeSel::Shape(i)) => drop(self.pe_run("part.shape.remove", self.pe_unit(&part, json!({"index": i})))),
                 Some(PeSel::Pad(n)) => drop(self.pe_run("part.pad.remove", json!({"pad": n}))),
                 Some(PeSel::Item(id)) => drop(self.pe_run("part.item.remove", json!({"ids": [id]}))),
@@ -715,40 +715,40 @@ impl Shell {
         let (mut set, mut remove, mut add, mut pick) = (None, None, false, None);
         crate::shell::dialog::window(ctx, "Component Pin Editor", crate::shell::dialog::Size::Medium).open(&mut open).show(ctx, |ui| {
             let units = part.unit_count();
-            let pins: Vec<(u32, sch::Pin)> = (1..=units).flat_map(|u| unit_symbol(part, u).pins.iter().map(move |p| (u, p.clone()))).collect();
+            let pins: Vec<_> = (1..=units).flat_map(|u| unit_symbol(part, u).pins.iter().enumerate().map(move |(index, pin)| (u, index, pin))).collect();
             egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
                 egui::Grid::new("pe_pin_editor").striped(true).num_columns(9).show(ui, |ui| {
                     for h in ["Designator", "Name", "Type", "Owner", "Show", "Length (mil)", "Points", "Pad", ""] {
                         ui.weak(h);
                     }
                     ui.end_row();
-                    for (u, pin) in &pins {
+                    for (u, index, pin) in &pins {
                         let n = &pin.number;
                         for (key, now, w) in [("number", n.clone(), 60.0), ("name", pin.name.clone(), 110.0)] {
-                            if let Some(v) = super::cell(ui, &mut self.pn.pe.cells, format!("pins.{n}.{key}"), &now, w) {
-                                set = Some((n.clone(), json!({key: v})));
+                            if let Some(v) = super::cell(ui, &mut self.pn.pe.cells, format!("pins.{u}.{index}.{key}"), &now, w) {
+                                set = Some((*u, *index, n.clone(), json!({key: v})));
                             }
                         }
                         let now = coppercraft_parts::pin_type_name(pin.electrical);
-                        egui::ComboBox::from_id_salt(("pe_pins_type", n)).width(90.0).selected_text(now).show_ui(ui, |ui| {
+                        egui::ComboBox::from_id_salt(("pe_pins_type", u, index)).width(90.0).selected_text(now).show_ui(ui, |ui| {
                             for t in PIN_TYPES {
                                 if ui.selectable_label(now == t, t).clicked() {
-                                    set = Some((n.clone(), json!({"type": t})));
+                                    set = Some((*u, *index, n.clone(), json!({"type": t})));
                                 }
                             }
                         });
                         ui.label(if units > 1 { unit_letter(*u).to_string() } else { String::new() });
                         let mut show = !pin.hidden;
                         if ui.checkbox(&mut show, "").changed() {
-                            set = Some((n.clone(), json!({"hidden": !show})));
+                            set = Some((*u, *index, n.clone(), json!({"hidden": !show})));
                         }
-                        if let Some(v) = super::cell(ui, &mut self.pn.pe.cells, format!("pins.{n}.length"), &mil_num(pin.length), 50.0) {
-                            set = Some((n.clone(), json!({"length": format!("{v}mil")})));
+                        if let Some(v) = super::cell(ui, &mut self.pn.pe.cells, format!("pins.{u}.{index}.length"), &mil_num(pin.length), 50.0) {
+                            set = Some((*u, *index, n.clone(), json!({"length": format!("{v}mil")})));
                         }
-                        egui::ComboBox::from_id_salt(("pe_pins_side", n)).width(60.0).selected_text(side(pin.angle)).show_ui(ui, |ui| {
+                        egui::ComboBox::from_id_salt(("pe_pins_side", u, index)).width(60.0).selected_text(side(pin.angle)).show_ui(ui, |ui| {
                             for a in [0.0, 90.0, 180.0, 270.0] {
                                 if ui.selectable_label(pin.angle == a, side(a)).clicked() {
-                                    set = Some((n.clone(), json!({"angle": a})));
+                                    set = Some((*u, *index, n.clone(), json!({"angle": a})));
                                 }
                             }
                         });
@@ -759,7 +759,7 @@ impl Shell {
                                 pick = Some((*u, n.clone()));
                             }
                             if ui.small_button("Remove").clicked() {
-                                remove = Some(n.clone());
+                                remove = Some((*u, *index, n.clone()));
                             }
                         });
                         ui.end_row();
@@ -774,18 +774,22 @@ impl Shell {
             });
         });
         self.pn.pe.pin_editor = open;
-        if let Some((n, mut p)) = set {
+        if let Some((u, index, n, mut p)) = set {
             p["pin"] = json!(n);
+            p["unit"] = json!(u);
+            p["index"] = json!(index);
             let new = p["number"].as_str().map(str::to_string);
             if self.pe_run("part.pin.set", p).is_some()
                 && let Some(m) = new
+                && self.pn.pe.unit.min(part.unit_count()) == u
                 && self.pn.pe.sel == Some(PeSel::Pin(n))
             {
                 self.pn.pe.sel = Some(PeSel::Pin(m));
             }
         }
-        if let Some(n) = remove
-            && self.pe_run("part.pin.remove", json!({"pin": n})).is_some()
+        if let Some((u, index, n)) = remove
+            && self.pe_run("part.pin.remove", json!({"pin": n, "unit": u, "index": index})).is_some()
+            && self.pn.pe.unit.min(part.unit_count()) == u
             && self.pn.pe.sel == Some(PeSel::Pin(n))
         {
             self.pn.pe.sel = None;
@@ -1098,14 +1102,14 @@ impl Shell {
         });
         ui.add_space(8.0);
         match self.pn.pe.sel.clone() {
-            Some(PeSel::Pin(n)) if let Some(pin) = part.units.iter().chain([&part.symbol]).flat_map(|u| &u.pins).find(|p| p.number == n) => {
+            Some(PeSel::Pin(n)) if let Some(pin) = unit_symbol(&part, self.pn.pe.unit.min(part.unit_count())).pins.iter().find(|p| p.number == n) => {
                 ui.strong(format!("Pin {n}"));
                 let mut set = None;
                 let hot = pin.hot();
                 egui::Grid::new("pe_pin").num_columns(2).show(ui, |ui| {
                     for (label, key, now) in [("Number", "number", pin.number.clone()), ("Name", "name", pin.name.clone()), ("X (mil)", "x", mil_num(hot.x)), ("Y (mil)", "y", mil_num(hot.y)), ("Length (mil)", "length", mil_num(pin.length))] {
                         ui.label(label);
-                        if let Some(v) = self.pe_field(ui, &format!("pin.{n}.{key}"), &now) {
+                        if let Some(v) = self.pe_field(ui, &format!("pin.{}.{n}.{key}", self.pn.pe.unit), &now) {
                             set = Some(match key {
                                 "x" => json!({"at": [format!("{v}mil"), mils(hot.y)]}),
                                 "y" => json!({"at": [mils(hot.x), format!("{v}mil")]}),
@@ -1144,7 +1148,7 @@ impl Shell {
                 if let Some(mut p) = set {
                     p["pin"] = json!(n);
                     let new = p["number"].as_str().map(str::to_string);
-                    if self.pe_run("part.pin.set", p).is_some()
+                    if self.pe_run("part.pin.set", self.pe_unit(&part, p)).is_some()
                         && let Some(m) = new
                     {
                         self.pn.pe.sel = Some(PeSel::Pin(m));
