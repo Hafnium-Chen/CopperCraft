@@ -450,3 +450,18 @@ context = "pcb"
 keys = "Alt+3"
 command = "view.3d_layout_mode"
 context = "pcb"
+
+# Physical Control alias shared with the Altium profile.
+[[bind]]
+keys = "Ctrl+W"
+command = "sch.place.wire"
+context = "schematic"
+
+[[bind]]
+keys = "Ctrl+W"
+command = "pcb.route.interactive"
+context = "pcb"
+
+[[bind]]
+keys = "Ctrl+F4"
+command = "window.close_document"

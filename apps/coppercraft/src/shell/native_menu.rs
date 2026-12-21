@@ -23,7 +23,7 @@ const CMD_W_WINDOW: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Remember a Cmd/Ctrl+W in this frame's raw input (the key reached us, not the menu).
 pub(super) fn note_cmd_w(events: &[egui::Event]) {
-    let w = events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::W, pressed: true, modifiers, .. } if modifiers.command || modifiers.ctrl || modifiers.mac_cmd));
+    let w = events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::W, pressed: true, modifiers, .. } if modifiers.mac_cmd));
     if w {
         *CMD_W.lock().unwrap() = Some((std::time::Instant::now(), false));
     }
@@ -48,6 +48,10 @@ fn built(command: &str) -> bool {
 
 /// The key equivalent for a command's one-stroke shortcut, such as "Cmd+Shift+S" or "F5".
 fn accelerator(keys: &Keys, command: &str, ctx: Context, used: &mut Vec<String>) -> Option<String> {
+    if command == "window.close_document" {
+        used.push("Cmd+W".into());
+        return Some("Cmd+W".into());
+    }
     let b = keys.map.bindings.iter().filter(|b| b.command == command && (b.context == ctx || b.context == Context::Any)).find(|b| b.keys.len() == 1)?;
     let s = &b.keys[0];
     let mut key = s.to_string();
@@ -59,7 +63,7 @@ fn accelerator(keys: &Keys, command: &str, ctx: Context, used: &mut Vec<String>)
     let key = key.to_ascii_uppercase();
     let function = key.len() >= 2 && key.starts_with('F') && key[1..].parse::<u8>().is_ok_and(|n| (1..=12).contains(&n));
     let plain = key.len() == 1 && key.chars().all(|c| c.is_ascii_alphanumeric());
-    if !(function || plain) || (!function && !s.ctrl) || (s.ctrl && RESERVED.contains(&key.as_str())) {
+    if (s.ctrl && key == "W") || !(function || plain) || (!function && !s.ctrl) || (s.ctrl && RESERVED.contains(&key.as_str())) {
         return None;
     }
     let mut out = String::new();

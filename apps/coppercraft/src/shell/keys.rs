@@ -111,6 +111,10 @@ fn command_stroke(key: &str) -> Stroke {
 
 /// The stroke a key press makes.
 pub fn stroke_of(key: egui::Key, modifiers: &egui::Modifiers) -> Stroke {
+    // Keep the platform close gesture distinct from physical Control wiring.
+    if key == egui::Key::W && modifiers.mac_cmd && !modifiers.shift && !modifiers.alt {
+        return "Ctrl+F4".parse().expect("close shortcut");
+    }
     let mut s = Stroke::new(key_name(key));
     // Cmd+Tab belongs to the OS on macOS, so Tab chords use the physical Ctrl key.
     // Elsewhere the physical Ctrl key and Cmd both count as Ctrl, so Ctrl+S works on a Mac.
@@ -576,10 +580,12 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_w_closes_the_document_everywhere() {
+    fn physical_ctrl_w_starts_wiring_and_cmd_w_closes() {
         let mut k = Keys::altium();
-        assert_eq!(resolves(&mut k, "Ctrl+W", Context::Schematic).as_deref(), Some("window.close_document"));
-        assert_eq!(resolves(&mut k, "Ctrl+W", Context::Pcb).as_deref(), Some("window.close_document"));
+        assert_eq!(resolves(&mut k, &stroke_of(egui::Key::W, &egui::Modifiers::CTRL).to_string(), Context::Schematic).as_deref(), Some("sch.place.wire"));
+        assert_eq!(resolves(&mut k, &stroke_of(egui::Key::W, &egui::Modifiers::CTRL).to_string(), Context::Pcb).as_deref(), Some("pcb.route.interactive"));
+        let cmd = egui::Modifiers { mac_cmd: true, command: true, ..Default::default() };
+        assert_eq!(resolves(&mut k, &stroke_of(egui::Key::W, &cmd).to_string(), Context::Schematic).as_deref(), Some("window.close_document"));
         assert_eq!(resolves(&mut k, "Ctrl+F4", Context::Pcb).as_deref(), Some("window.close_document"));
         assert_eq!(resolves(&mut k, "Ctrl+Shift+L", Context::Pcb).as_deref(), Some("edit.align.align_left"));
     }
