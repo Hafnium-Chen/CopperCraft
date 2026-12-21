@@ -239,10 +239,12 @@ mod tests {
         let text = worksheet(&t, pt(nm(297.0), nm(210.0)), &[]);
         let parsed = crate::sexpr::parse(&text).unwrap();
         assert_eq!(parsed.head(), Some("kicad_wks"));
-        for want in ["${TITLE}", "${REVISION}", "${ISSUE_DATE}", "${COMMENT1}", "${COMMENT2}", "${#} of ${##}", "${FILENAME}", "${SIZE}", "${REV1DATE}", "${COMPANY}", "\"TITLE\"", "\"D\"", "\"5\""] {
+        for want in ["${TITLE}", "${REVISION}", "${ISSUE_DATE}", "${COMMENT1}", "${COMMENT2}", "${#} of ${##}", "${FILENAME}", "${SIZE}", "${REV1DATE}", "${COMPANY}", "\"TITLE\""] {
             assert!(text.contains(want), "{want} missing");
         }
-        assert!(!text.contains("\"6\"") && !text.contains("\"E\""));
+        for zone in ["\"1\"", "\"5\"", "\"A\"", "\"D\""] {
+            assert!(!text.contains(zone), "unexpected reference label {zone}");
+        }
         assert_eq!(var("Rev1 Note"), "${REV1NOTE}");
         assert_eq!(var("Drawn By"), "${COMMENT2}");
 
