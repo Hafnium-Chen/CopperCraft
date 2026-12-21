@@ -1,13 +1,11 @@
-{"format":"ccsheet 1","coppercraft_logo":true,"name":"CopperCraft","description":"An open right-edge column with a prominent sheet title and compact project details.","margin":10000000,"strip":5000000,"zone":0,"frame_width":0,"line_width":150000,"outer_width":150000,"zone_ticks":1500000}
-{"line":{"id":1,"a":{"x":-50000000,"y":0},"b":{"x":-50000000,"y":0}}}
-{"line":{"id":2,"a":{"x":0,"y":150000000},"b":{"x":0,"y":150000000}}}
+{"format":"ccsheet 1","coppercraft_logo":true,"block_bounds":{"min":{"x":-50000000,"y":0},"max":{"x":0,"y":150000000}},"name":"CopperCraft","description":"An open right-edge column with a prominent sheet title and compact project details.","margin":10000000,"strip":5000000,"zone":0,"frame_width":0,"line_width":150000,"outer_width":150000,"zone_ticks":1500000}
 {"text":{"id":3,"at":{"x":-50000000,"y":143000000},"text":"{Title}","size":4200000,"justify":"middle_left","style":"strong","fit":50000000}}
 {"text":{"id":4,"at":{"x":-50000000,"y":135500000},"text":"{ProjectName}","size":2250000,"justify":"middle_left","style":"value","fit":50000000}}
 {"line":{"id":5,"a":{"x":-50000000,"y":129000000},"b":{"x":-38000000,"y":129000000}}}
 {"text":{"id":6,"at":{"x":-50000000,"y":122000000},"text":"Document","size":1300000,"justify":"middle_left","style":"label","fit":25000000}}
 {"text":{"id":7,"at":{"x":-22000000,"y":122000000},"text":"Revision","size":1300000,"justify":"middle_left","style":"label","fit":22000000}}
-{"text":{"id":8,"at":{"x":-50000000,"y":117500000},"text":"{DocumentNumber}","size":2049999,"justify":"middle_left","style":"value","fit":25000000}}
-{"text":{"id":9,"at":{"x":-22000000,"y":117500000},"text":"{Revision}","size":2049999,"justify":"middle_left","style":"value","fit":22000000}}
+{"text":{"id":8,"at":{"x":-50000000,"y":117500000},"text":"{DocumentNumber}","size":2050000,"justify":"middle_left","style":"value","fit":25000000}}
+{"text":{"id":9,"at":{"x":-22000000,"y":117500000},"text":"{Revision}","size":2050000,"justify":"middle_left","style":"value","fit":22000000}}
 {"text":{"id":10,"at":{"x":-50000000,"y":109000000},"text":"Drawn by","size":1300000,"justify":"middle_left","style":"label","fit":25000000}}
 {"text":{"id":11,"at":{"x":-22000000,"y":109000000},"text":"Checked by","size":1300000,"justify":"middle_left","style":"label","fit":22000000}}
 {"text":{"id":12,"at":{"x":-50000000,"y":104500000},"text":"{DrawnBy}","size":2000000,"justify":"middle_left","style":"value","fit":25000000}}

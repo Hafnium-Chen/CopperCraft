@@ -6,6 +6,7 @@
 //! frame's measures, then one line per title block object (`line`, `rect`, `text`, `logo`),
 //! sorted by id. Object coordinates are nanometres from the bottom right corner of the drawing
 //! border, so they are zero or negative in x and zero or positive in y.
+//! The optional header `block_bounds` reserves space without drawing an outline.
 //!
 //! Text may hold fields in braces, filled in when the frame is drawn ([`Fields`]):
 //! `{Title}`, `{DocumentNumber}`, `{Revision}`, `{DrawnBy}`, `{CheckedBy}`, `{Company}`, `{Date}`,
@@ -125,6 +126,9 @@ pub struct Template {
     /// Use the bundled CopperCraft mark when no project logo is set.
     #[serde(default)]
     pub coppercraft_logo: bool,
+    /// Space reserved for the title block, relative to the drawing border's bottom right.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_bounds: Option<Rect>,
     pub name: String,
     #[serde(default)]
     pub description: String,
@@ -149,6 +153,8 @@ pub struct Template {
 struct Header {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     coppercraft_logo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    block_bounds: Option<Rect>,
     format: String,
     name: String,
     #[serde(default)]
@@ -234,14 +240,14 @@ impl Template {
             return Err(format_err(format!("{path}: the template has no name")));
         }
         objects.sort_by_key(Object::id);
-        Ok(Template { coppercraft_logo: h.coppercraft_logo, name: h.name, description: h.description, margin: h.margin, strip: h.strip, zone: h.zone, frame_width: h.frame_width, line_width: h.line_width, outer_width: h.outer_width, zone_ticks: h.zone_ticks, objects })
+        Ok(Template { coppercraft_logo: h.coppercraft_logo, block_bounds: h.block_bounds, name: h.name, description: h.description, margin: h.margin, strip: h.strip, zone: h.zone, frame_width: h.frame_width, line_width: h.line_width, outer_width: h.outer_width, zone_ticks: h.zone_ticks, objects })
     }
 
     /// The template as its canonical text.
     pub fn to_text(&self) -> Result<String, Error> {
         let mut doc = Doc::default();
         let t = self.clone();
-        doc.header(&Header { coppercraft_logo: t.coppercraft_logo, format: FORMAT.into(), name: t.name, description: t.description, margin: t.margin, strip: t.strip, zone: t.zone, frame_width: t.frame_width, line_width: t.line_width, outer_width: t.outer_width, zone_ticks: t.zone_ticks })?;
+        doc.header(&Header { coppercraft_logo: t.coppercraft_logo, block_bounds: t.block_bounds, format: FORMAT.into(), name: t.name, description: t.description, margin: t.margin, strip: t.strip, zone: t.zone, frame_width: t.frame_width, line_width: t.line_width, outer_width: t.outer_width, zone_ticks: t.zone_ticks })?;
         let mut objects = self.objects.clone();
         objects.sort_by_key(Object::id);
         for o in &objects {
@@ -252,7 +258,7 @@ impl Template {
 
     /// The title block's extent, relative to the border's bottom right corner.
     pub fn block(&self) -> Rect {
-        let mut r = Rect::EMPTY;
+        let mut r = self.block_bounds.unwrap_or(Rect::EMPTY);
         for o in &self.objects {
             match o {
                 Object::Line { a, b, .. } => {
@@ -600,7 +606,7 @@ pub fn logo_png(project_logo: &[u8], coppercraft_logo: bool) -> &[u8] {
     if !project_logo.is_empty() {
         project_logo
     } else if coppercraft_logo {
-        include_bytes!("../../../apps/coppercraft/assets/brand/png/logo-mono-256.png")
+        include_bytes!("../../../templates/sheets/logo-mono-256.png")
     } else {
         &[]
     }
@@ -657,8 +663,7 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
     for obj in &t.objects {
         match obj {
             // A single point can reserve space in the title block without drawing ink.
-            Object::Line { a, b, .. } if a != b => out.push(Prim::Line { a: *a + o, b: *b + o, width: t.line_width, rgb: RULE }),
-            Object::Line { .. } => {}
+            Object::Line { a, b, .. } => out.push(Prim::Line { a: *a + o, b: *b + o, width: t.line_width, rgb: RULE }),
             Object::Rect { min, max, shade, .. } => {
                 let outline = *min == block.min && *max == block.max;
                 out.push(Prim::Rect { min: *min + o, max: *max + o, width: if outline && t.frame_width > 0 { t.frame_width } else { t.line_width }, rgb: if outline { INK } else { RULE }, fill: shade.then_some(SHADE) });
@@ -822,6 +827,8 @@ mod logo_tests {
         assert_eq!(copper.logo(b"uploaded"), b"uploaded");
         let roundtrip = Template::parse(&copper.to_text().unwrap(), "test").unwrap();
         assert!(roundtrip.coppercraft_logo);
+        assert_eq!(roundtrip.block_bounds, Some(Rect::new(pt(-50_000_000, 0), pt(0, 150_000_000))));
+        assert_eq!(roundtrip.block_bounds, Some(roundtrip.block()));
         let mut custom = copper.clone();
         custom.coppercraft_logo = false;
         assert!(custom.logo(&[]).is_empty());

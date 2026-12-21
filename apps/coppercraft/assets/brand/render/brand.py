@@ -1,7 +1,8 @@
 # Writes the CopperCraft brand set from the chosen mark (logo3.mark: a differential pair sweeping a C,
 # with a serpentine on the inner run, in polished gold on a black tile).
-#   python3 brand.py            -> ../png/logo-<size>.png, logo-mono-256.png, wordmark-1080.png,
+#   python3 brand.py            -> ../png/logo-<size>.png, wordmark-1080.png,
 #                                  ../Coppercraft.icns, ../logo.svg, ../logo-mono.svg, ../wordmark.svg
+#                                  and templates/sheets/logo-mono-256.png
 # Every icon in the app comes from these files: the window icon, splash corner and home screen use the
 # PNGs, scripts/bundle-macos.sh uses the .icns (and stamp_icon.py stamps the PNGs for dev builds).
 import os, shutil, subprocess, tempfile
@@ -12,6 +13,7 @@ from logo3 import mark, mask, csweep
 HERE = os.path.dirname(os.path.abspath(__file__))
 BRAND = os.path.dirname(HERE)
 PNG = os.path.join(BRAND, "png")
+SHEET_ASSETS = os.path.normpath(os.path.join(HERE, "../../../../../templates/sheets"))
 SIZES = (16, 24, 32, 48, 64, 128, 256, 512, 1024)
 TEXT, ACCENT = (0xEE, 0xF0, 0xF4), (0xD6, 0xAF, 0x5F)  # wordmark colours, as in splash.rs and home.rs: "Craft" in the mark's gold
 
@@ -100,7 +102,7 @@ def svgs():
 def main():
     os.makedirs(PNG, exist_ok=True)
     for s in SIZES: icon(s).save(os.path.join(PNG, f"logo-{s}.png"), optimize=True)
-    mono(256).save(os.path.join(PNG, "logo-mono-256.png"), optimize=True)
+    mono(256).save(os.path.join(SHEET_ASSETS, "logo-mono-256.png"), optimize=True)
     wordmark().save(os.path.join(PNG, "wordmark-1080.png"), optimize=True)
     tmp = tempfile.mkdtemp(); iconset = os.path.join(tmp, "Coppercraft.iconset"); os.makedirs(iconset)
     for s in (16, 32, 128, 256, 512):
