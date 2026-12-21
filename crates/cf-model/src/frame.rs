@@ -734,7 +734,7 @@ mod tests {
                         assert!(prims.iter().any(|q| matches!(q, Prim::Rect { min, max, width, .. } if *width > 0 && *min == inner.min && *max == inner.max)), "{what}: no border");
                     }
                     // The title block fits inside the border with room left to draw in.
-                    assert!(b.is_empty() || (b.width() < inner.width() && b.height() < inner.height() / 2), "{what}: the title block does not fit");
+                    assert!(b.is_empty() || (b.width() < inner.width() && b.height() < inner.height()), "{what}: the title block does not fit");
                     for q in &prims {
                         let pts: Vec<Point> = match q {
                             Prim::Line { a, b, .. } => vec![*a, *b],
@@ -756,9 +756,14 @@ mod tests {
         p.sheets.push(Sheet { name: "Power".into(), file: "Power.ccsch".into(), size: pt(mm(420.0), mm(297.0)), ..Default::default() });
         p.sheets[0].params.extend([("Title", "Power supply"), ("Number", "DOC-7"), ("Drawn By", "AD"), ("Checked By", "JS")].map(|(n, v)| crate::Param { name: n.into(), value: v.into() }));
         let texts: Vec<String> = draw(&p, 0).into_iter().filter_map(|q| if let Prim::Text { text, .. } = q { Some(text) } else { None }).collect();
-        for want in ["Power supply", "DOC-7", "abc1234", "A3", "1 of 1", "AD", "JS", "2026-12-20", "Power.ccsch", "Lamp", "First issue", "2026-11-01", "TITLE", "DRAWN BY", "DESCRIPTION"] {
+        for want in ["Power supply", "DOC-7", "abc1234", "A3", "1 of 1", "AD", "JS", "2026-12-20", "Power.ccsch", "Lamp", "First issue", "TITLE", "DRAWN BY", "DESCRIPTION"] {
             assert!(texts.iter().any(|t| t == want), "{want} missing from {texts:?}");
         }
+        assert!(texts.iter().any(|t| t.contains("2026-11-01")));
+        let block = template(&p, "").unwrap().block();
+        assert_eq!(block.width(), mm(50.0));
+        assert_eq!(block.height(), mm(150.0));
+        assert_eq!(block.max.x, 0);
         assert!(draw(&p, 0).iter().any(|q| matches!(q, Prim::Logo { fallback, .. } if fallback == "Acme")));
         // Standard is Altium's title block, captions as written.
         p.sheets[0].template = "Standard".into();
