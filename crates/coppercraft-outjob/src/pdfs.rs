@@ -7,7 +7,7 @@ use crate::BomSettings;
 use coppercraft_geom::{Coord, Point, Rect, to_mm};
 use coppercraft_model::pcb::{self, Board, Layer, StackKind};
 use coppercraft_model::{Project, param};
-use coppercraft_render::pdf::{A4_LANDSCAPE, Doc, PT_PER_MM, Page, text_width};
+use coppercraft_render::pdf::{A4_LANDSCAPE, Bookmark, Dest, Doc, PT_PER_MM, Page, text_width};
 use coppercraft_render::{Canvas, View};
 use std::collections::BTreeMap;
 
@@ -179,6 +179,7 @@ pub fn schematic(project: &Project, date: &str) -> Result<Vec<u8>, String> {
     let order = coppercraft_model::frame::sheet_order(project);
     let n = order.len();
     let mut doc = Doc::new(&format!("{} schematic", project.name));
+    let mut maps: Vec<Option<Aff>> = vec![];
     for (page, &i) in order.iter().enumerate() {
         let sheet = &project.sheets[i];
         let extent = coppercraft_render::sheet_extent(sheet);
@@ -194,10 +195,13 @@ pub fn schematic(project: &Project, date: &str) -> Result<Vec<u8>, String> {
         };
         let prims = coppercraft_model::frame::draw(src, i);
         if !prims.is_empty() {
-            doc.pages.push(framed_sheet(src, i, &prims));
+            let (p, aff) = framed_sheet(src, i, &prims);
+            doc.pages.push(p);
+            maps.push(Some(aff));
             continue;
         }
         let (mut p, area) = frame(&info, "Schematic", &sheet.name, page + 1, n);
+        let mut aff = None;
         if extent.is_empty() {
             p.text((area.0 + area.2 / 2.0, area.1 + area.3 / 2.0), 12.0, "This sheet is empty.", GREY, false, 0.5);
         } else {
@@ -205,15 +209,194 @@ pub fn schematic(project: &Project, date: &str) -> Result<Vec<u8>, String> {
             let extent = extent.inflate(5_080_000);
             let mut v = View::fit(&mut p, extent, area, false, false);
             coppercraft_render::draw_sheet(&mut v, sheet);
+            aff = Some(Aff::of(&v));
         }
         doc.pages.push(p);
+        maps.push(aff);
     }
+    navigation(project, &order, &maps, &mut doc);
     Ok(doc.to_bytes())
+}
+
+/// Where a sheet's drawing sits on its page: page = `o + nm * scale`.
+#[derive(Clone, Copy)]
+struct Aff {
+    o: (f32, f32),
+    scale: f64,
+}
+
+impl Aff {
+    fn of(v: &View) -> Aff {
+        Aff { o: v.xy(Point { x: 0, y: 0 }), scale: v.scale }
+    }
+
+    fn at(&self, q: Point) -> (f32, f32) {
+        (self.o.0 + (q.x as f64 * self.scale) as f32, self.o.1 + (q.y as f64 * self.scale) as f32)
+    }
+}
+
+/// What a sheet has that a reader jumps to: its parts, nets, ports and sheet symbols, each with
+/// the box it covers on the sheet.
+#[derive(Default)]
+struct Marks {
+    parts: Vec<(String, String, Rect)>,
+    nets: Vec<(String, Rect)>,
+    ports: Vec<(String, Rect)>,
+    symbols: Vec<(usize, Rect, Vec<(String, Point)>)>,
+}
+
+fn marks(project: &Project, si: usize, nets: &coppercraft_connect::Netlist) -> Marks {
+    use coppercraft_model::sch::Kind;
+    let sheet = &project.sheets[si];
+    let mut m = Marks::default();
+    for it in &sheet.items {
+        let net = nets.items.get(&(si, it.id)).cloned();
+        match &it.kind {
+            Kind::Component(c) => m.parts.push((coppercraft_model::sch::part_designator(c), c.description.clone(), coppercraft_model::sch::component_extent(c))),
+            Kind::NetLabel(l) => {
+                if let Some(n) = net {
+                    m.nets.push((n, l.rect()));
+                }
+            }
+            Kind::PowerPort(p) => {
+                if let Some(n) = net {
+                    m.nets.push((n, Rect::new(p.at, p.at).inflate(1_270_000)));
+                }
+            }
+            Kind::Port(p) => {
+                let [a, b] = coppercraft_connect::port_ends(p);
+                let r = [a, b].into_iter().collect::<Rect>();
+                let r = if p.vertical { Rect::new(r.min - Point { x: p.height / 2, y: 0 }, r.max + Point { x: p.height / 2, y: 0 }) } else { Rect::new(r.min - Point { x: 0, y: p.height / 2 }, r.max + Point { x: 0, y: p.height / 2 }) };
+                m.ports.push((p.name.clone(), r));
+                if let Some(n) = net {
+                    m.nets.push((n, r));
+                }
+            }
+            Kind::SheetSymbol(ss) => {
+                if let Some(child) = coppercraft_connect::child_sheet(project, ss) {
+                    let r = Rect::new(ss.at, ss.at + Point { x: ss.size.x, y: -ss.size.y });
+                    m.symbols.push((child, r, ss.entries.iter().map(|e| (e.name.clone(), coppercraft_connect::entry_point(ss, e))).collect()));
+                }
+            }
+            _ => {}
+        }
+    }
+    m
+}
+
+/// Bookmarks (a tree of sheets, each with its parts and nets) and clickable links: a sheet symbol
+/// opens its sheet, its entries and that sheet's ports open each other, and a port with no
+/// parent symbol opens the next sheet with a port of its name.
+fn navigation(project: &Project, order: &[usize], maps: &[Option<Aff>], doc: &mut Doc) {
+    let nets = coppercraft_connect::netlist(project);
+    let all: Vec<Marks> = order.iter().map(|&si| marks(project, si, &nets)).collect();
+    let page_of: BTreeMap<usize, usize> = order.iter().enumerate().map(|(p, &si)| (si, p)).collect();
+    let top = |p: usize, r: Rect| maps[p].map(|a| a.at(Point { x: r.min.x, y: r.max.y }));
+    let corner = |p: usize, r: Rect| maps[p].map(|a| (a.at(r.min), a.at(r.max)));
+    let page_top = |p: usize| Dest::Page { page: p, at: None };
+    // Where a port or entry named `name` is on page `p`: its page position.
+    let port_dest = |p: usize, name: &str| -> Dest {
+        match all[p].ports.iter().find(|x| x.0 == name).and_then(|x| top(p, x.1)) {
+            Some(at) => Dest::Page { page: p, at: Some(at) },
+            None => page_top(p),
+        }
+    };
+    let mut links: Vec<Vec<(Xy2, Xy2, Dest)>> = vec![vec![]; order.len()];
+    type Xy2 = (f32, f32);
+    for (p, m) in all.iter().enumerate() {
+        let Some(a) = maps[p] else { continue };
+        for (child, r, entries) in &m.symbols {
+            let Some(&cp) = page_of.get(child) else { continue };
+            if let Some((lo, hi)) = corner(p, *r) {
+                links[p].push((lo, hi, page_top(cp)));
+            }
+            for (name, at) in entries {
+                let (lo, hi) = (a.at(*at - Point { x: 1_000_000, y: 1_000_000 }), a.at(*at + Point { x: 1_000_000, y: 1_000_000 }));
+                links[p].push((lo, hi, port_dest(cp, name)));
+            }
+        }
+        for (name, r) in &m.ports {
+            // A sheet entry above, if some symbol stands for this sheet; else the next sheet with this port.
+            let parent = all.iter().enumerate().find_map(|(pp, pm)| {
+                pm.symbols.iter().find(|s| page_of.get(&s.0) == Some(&p) && s.2.iter().any(|e| &e.0 == name)).map(|s| (pp, s.2.iter().find(|e| &e.0 == name).map(|e| e.1)))
+            });
+            let to = match parent {
+                Some((pp, Some(at))) => maps[pp].map(|am| Dest::Page { page: pp, at: Some(am.at(at)) }),
+                _ => (1..order.len()).map(|k| (p + k) % order.len()).find(|&q| all[q].ports.iter().any(|x| &x.0 == name)).map(|q| port_dest(q, name)),
+            };
+            if let (Some(to), Some((lo, hi))) = (to, corner(p, *r)) {
+                links[p].push((lo, hi, to));
+            }
+        }
+    }
+    for (p, ls) in links.into_iter().enumerate() {
+        for (lo, hi, to) in ls {
+            doc.pages[p].link(lo, hi, to);
+        }
+    }
+    // The bookmark tree: each sheet under the sheet whose symbol first reaches it.
+    let mut parent: Vec<Option<usize>> = vec![None; order.len()];
+    for (p, m) in all.iter().enumerate() {
+        for s in &m.symbols {
+            if let Some(&cp) = page_of.get(&s.0) && cp > p && parent[cp].is_none() {
+                parent[cp] = Some(p);
+            }
+        }
+    }
+    let nat = |a: &str, b: &str| natural(a).cmp(&natural(b));
+    let sheet_mark = |p: usize| -> Bookmark {
+        let m = &all[p];
+        let mut parts = m.parts.clone();
+        parts.sort_by(|a, b| nat(&a.0, &b.0));
+        let mut seen = std::collections::BTreeSet::new();
+        let mut net_marks: Vec<(&String, &Rect)> = m.nets.iter().filter(|(n, _)| seen.insert(n.clone())).map(|(n, r)| (n, r)).collect();
+        net_marks.sort_by(|a, b| nat(a.0, b.0));
+        let leaf = |title: String, r: &Rect| Bookmark { title, page: p, at: top(p, *r), ..Default::default() };
+        let mut children = vec![];
+        if !parts.is_empty() {
+            children.push(Bookmark { title: format!("Components ({})", parts.len()), page: p, children: parts.iter().map(|(d, desc, r)| leaf(if desc.is_empty() { d.clone() } else { format!("{d}  {desc}") }, r)).collect(), ..Default::default() });
+        }
+        if !net_marks.is_empty() {
+            children.push(Bookmark { title: format!("Nets ({})", net_marks.len()), page: p, children: net_marks.iter().map(|(n, r)| leaf((*n).clone(), r)).collect(), ..Default::default() });
+        }
+        Bookmark { title: project.sheets[order[p]].name.clone(), page: p, open: false, children, ..Default::default() }
+    };
+    fn build(p: usize, parent: &[Option<usize>], sheet_mark: &dyn Fn(usize) -> Bookmark) -> Bookmark {
+        let mut b = sheet_mark(p);
+        b.open = true;
+        let mut kids: Vec<Bookmark> = (0..parent.len()).filter(|&c| parent[c] == Some(p)).map(|c| build(c, parent, sheet_mark)).collect();
+        kids.append(&mut b.children);
+        b.children = kids;
+        b
+    }
+    doc.outline = (0..order.len()).filter(|&p| parent[p].is_none()).map(|p| build(p, &parent, &sheet_mark)).collect();
+}
+
+/// A sort key that puts R2 before R10.
+fn natural(s: &str) -> Vec<(String, u64)> {
+    let mut out = vec![];
+    let mut word = String::new();
+    let mut num = String::new();
+    for c in s.chars().chain(std::iter::once('\0')) {
+        if c.is_ascii_digit() {
+            num.push(c);
+            continue;
+        }
+        if !num.is_empty() {
+            out.push((std::mem::take(&mut word), num.parse().unwrap_or(0)));
+            num.clear();
+        }
+        if c != '\0' {
+            word.push(c);
+        }
+    }
+    out.push((word, 0));
+    out
 }
 
 /// Sheet `i` on its own paper at full size, with the frame its template draws. Frame text is set
 /// in Helvetica (selectable and searchable), shrunk to fit its cell.
-fn framed_sheet(project: &Project, i: usize, prims: &[coppercraft_model::frame::Prim]) -> Page {
+fn framed_sheet(project: &Project, i: usize, prims: &[coppercraft_model::frame::Prim]) -> (Page, Aff) {
     let sheet = &project.sheets[i];
     let pts = |c: Coord| (to_mm(c) as f32) * PT_PER_MM;
     let (w, h) = (pts(sheet.size.x), pts(sheet.size.y));
@@ -221,6 +404,7 @@ fn framed_sheet(project: &Project, i: usize, prims: &[coppercraft_model::frame::
     let mut v = View::fit(&mut p, coppercraft_render::frame::sheet_page(sheet), (0.0, 0.0, w, h), false, false);
     coppercraft_render::frame::draw_prims(&mut v, prims, true);
     coppercraft_render::draw_sheet(&mut v, sheet);
+    let aff = Aff::of(&v);
     let at = |q: Point| v.xy(q);
     let mut logos = vec![];
     let mut texts: Vec<_> = prims
@@ -251,7 +435,7 @@ fn framed_sheet(project: &Project, i: usize, prims: &[coppercraft_model::frame::
         let y = y - anchor.1 as f32 * size * 0.718;
         p.text((x, y), size, &text, rgb, bold, anchor.0 as f32);
     }
-    p
+    (p, aff)
 }
 
 // ---- assembly

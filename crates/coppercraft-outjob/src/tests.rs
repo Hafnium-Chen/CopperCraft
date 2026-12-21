@@ -321,4 +321,11 @@ fn hierarchical_schematic_pdf_numbers_sheets_in_hierarchy_order() {
         assert!(page.contains(&format!("({} of 3)", k + 1)) && page.contains(&format!("({name})")), "page {} is not {name}", k + 1);
         assert!(page.contains("(DRAWN BY)") && page.contains("(REVISION)"), "page {} lacks the sheet template", k + 1);
     }
+    // Bookmarks follow the hierarchy (Mcu and Power sit under Top), and each sheet symbol is a link
+    // to its sheet.
+    assert!(pdf.contains("/PageMode /UseOutlines"));
+    let title = |t: &str| pdf.find(&format!("/Title ({t})")).unwrap_or_else(|| panic!("no bookmark {t}"));
+    assert!(title("Top") < title("Mcu") && title("Mcu") < title("Power"));
+    assert!(pdf.contains("/Title (Top) /Parent") && pdf.contains("/Count 2"), "Top holds both child sheets");
+    assert_eq!(pdf.matches("/Subtype /Link").count(), 2, "{pdf}");
 }

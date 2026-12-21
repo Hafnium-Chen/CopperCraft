@@ -24,6 +24,33 @@ pub struct Page {
     alphas: BTreeSet<u8>,
     /// Pictures, each an image XObject `/Im<n>` with its opacity as a soft mask.
     images: Vec<Image>,
+    /// Clickable areas.
+    links: Vec<Link>,
+}
+
+/// Where a link or bookmark goes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Dest {
+    /// A page (0 based) and optionally the point on it to bring to the top left of the window.
+    Page { page: usize, at: Option<Xy> },
+    Uri(String),
+}
+
+/// A clickable rectangle `(x0, y0, x1, y1)` on a page, in page units with Y up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Link {
+    pub rect: (f32, f32, f32, f32),
+    pub to: Dest,
+}
+
+/// An entry of the reader's bookmark pane (PDF outline).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Bookmark {
+    pub title: String,
+    pub page: usize,
+    pub at: Option<Xy>,
+    pub open: bool,
+    pub children: Vec<Bookmark>,
 }
 
 #[derive(Debug, Clone)]
@@ -227,6 +254,11 @@ impl Page {
 
     /// A PNG fitted into the box at `at` (bottom left) of size `size`, centred and keeping its
     /// shape; false when it does not decode. Pictures over 1000 pixels are sampled down.
+    /// A clickable rectangle (corners in any order) that jumps to `to`.
+    pub fn link(&mut self, a: Xy, b: Xy, to: Dest) {
+        self.links.push(Link { rect: (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)), to });
+    }
+
     pub fn png(&mut self, png: &[u8], at: Xy, size: Xy) -> bool {
         let Ok(pm) = tiny_skia::Pixmap::decode_png(png) else { return false };
         let (pw, ph) = (pm.width(), pm.height());
@@ -261,11 +293,59 @@ impl Page {
 pub struct Doc {
     pub title: String,
     pub pages: Vec<Page>,
+    /// The bookmark pane; empty for none.
+    pub outline: Vec<Bookmark>,
+}
+
+fn dest(d: &Dest, page_obj: &dyn Fn(usize) -> usize) -> String {
+    match d {
+        Dest::Page { page, at: Some((x, y)) } => format!("[{} 0 R /XYZ {x:.2} {y:.2} null]", page_obj(*page)),
+        Dest::Page { page, at: None } => format!("[{} 0 R /Fit]", page_obj(*page)),
+        Dest::Uri(_) => String::new(),
+    }
+}
+
+fn outline_size(items: &[Bookmark]) -> usize {
+    items.iter().map(|b| 1 + outline_size(&b.children)).sum()
+}
+
+/// Items visible when `items`' parent is open.
+fn outline_visible(items: &[Bookmark]) -> usize {
+    items.iter().map(|b| 1 + if b.open { outline_visible(&b.children) } else { 0 }).sum()
+}
+
+/// The outline item objects for `items` under object `parent`, numbered from `first` in pre-order.
+fn outline_items(items: &[Bookmark], parent: usize, first: usize, page_obj: &dyn Fn(usize) -> usize, out: &mut Vec<String>) {
+    let mut nums = vec![];
+    let mut at = first;
+    for b in items {
+        nums.push(at);
+        at += 1 + outline_size(&b.children);
+    }
+    for (k, b) in items.iter().enumerate() {
+        let me = nums[k];
+        let mut o = format!("<< /Title {} /Parent {parent} 0 R /Dest {}", pdf_string(&b.title), dest(&Dest::Page { page: b.page, at: b.at }, page_obj));
+        if k > 0 {
+            let _ = write!(o, " /Prev {} 0 R", nums[k - 1]);
+        }
+        if k + 1 < items.len() {
+            let _ = write!(o, " /Next {} 0 R", nums[k + 1]);
+        }
+        if !b.children.is_empty() {
+            let kids = outline_size(&b.children);
+            let last = me + 1 + (kids - 1 - outline_size(&b.children[b.children.len() - 1].children));
+            let vis = outline_visible(&b.children) as i64;
+            let _ = write!(o, " /First {} 0 R /Last {last} 0 R /Count {}", me + 1, if b.open { vis } else { -vis });
+        }
+        o.push_str(" >>");
+        out.push(o);
+        outline_items(&b.children, me, me + 1, page_obj, out);
+    }
 }
 
 impl Doc {
     pub fn new(title: &str) -> Doc {
-        Doc { title: title.into(), pages: vec![] }
+        Doc { title: title.into(), pages: vec![], outline: vec![] }
     }
 
     /// The file's bytes: PDF 1.4, uncompressed, with a cross-reference table.
@@ -275,13 +355,23 @@ impl Doc {
         let n = self.pages.len();
         let mut objs: Vec<String> = vec![];
         let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 6 + 2 * i)).collect();
-        objs.push("<< /Type /Catalog /Pages 2 0 R >>".into());
+        let page_obj = |i: usize| 6 + 2 * i;
+        let n_images: usize = self.pages.iter().map(|p| p.images.len() * 2).sum();
+        let n_links: usize = self.pages.iter().map(|p| p.links.len()).sum();
+        let outline_root = 6 + 2 * n + n_images + n_links;
+        if self.outline.is_empty() {
+            objs.push("<< /Type /Catalog /Pages 2 0 R >>".into());
+        } else {
+            objs.push(format!("<< /Type /Catalog /Pages 2 0 R /Outlines {outline_root} 0 R /PageMode /UseOutlines >>"));
+        }
         objs.push(format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")));
         objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into());
         objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>".into());
         objs.push(format!("<< /Title {} /Producer (CopperCraft) >>", pdf_string(&self.title)));
         let mut next_image = 6 + 2 * n;
         let mut images = vec![];
+        let mut annots = vec![];
+        let mut next_annot = 6 + 2 * n + n_images;
         for (i, p) in self.pages.iter().enumerate() {
             let mut xobjects = String::new();
             for (k, im) in p.images.iter().enumerate() {
@@ -291,8 +381,19 @@ impl Doc {
                 next_image += 2;
             }
             let gs: String = p.alphas.iter().map(|a| format!("/A{a} << /CA {0:.3} /ca {0:.3} >> ", f32::from(*a) / 255.0)).collect();
+            let mut refs = String::new();
+            for l in &p.links {
+                let target = match &l.to {
+                    Dest::Uri(u) => format!("/A << /S /URI /URI {} >>", pdf_string(u)),
+                    d => format!("/Dest {}", dest(d, &page_obj)),
+                };
+                annots.push(format!("<< /Type /Annot /Subtype /Link /Rect [{:.2} {:.2} {:.2} {:.2}] /Border [0 0 0] {target} >>", l.rect.0, l.rect.1, l.rect.2, l.rect.3));
+                let _ = write!(refs, "{next_annot} 0 R ");
+                next_annot += 1;
+            }
+            let annots_key = if refs.is_empty() { String::new() } else { format!(" /Annots [{refs}]") };
             objs.push(format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /ExtGState << {gs}>> /XObject << {xobjects}>> >> /Contents {} 0 R >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /ExtGState << {gs}>> /XObject << {xobjects}>> >> /Contents {} 0 R{annots_key} >>",
                 p.width,
                 p.height,
                 7 + 2 * i
@@ -300,6 +401,14 @@ impl Doc {
             objs.push(format!("<< /Length {} >>\nstream\n{}\nendstream", p.content.len() + 1, p.content));
         }
         objs.extend(images);
+        objs.extend(annots);
+        if !self.outline.is_empty() {
+            let root = objs.len() + 1;
+            debug_assert_eq!(root, outline_root);
+            let last = root + 1 + (outline_size(&self.outline) - 1 - outline_size(&self.outline[self.outline.len() - 1].children));
+            objs.push(format!("<< /Type /Outlines /First {} 0 R /Last {last} 0 R /Count {} >>", root + 1, outline_visible(&self.outline)));
+            outline_items(&self.outline, root, root + 1, &page_obj, &mut objs);
+        }
         let mut out = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
         let mut offsets = vec![];
         for (i, o) in objs.iter().enumerate() {
@@ -330,6 +439,28 @@ mod tests {
         let w = text_width("AB", 10.0, false);
         let want = format!("0.0000 1.0000 -1.0000 0.0000 {:.2} {:.2} Tm", 100.0 + 3.59, 100.0 - w / 2.0);
         assert!(p.content.contains(&want), "{}", p.content);
+    }
+
+    #[test]
+    fn bookmarks_and_links_are_outline_and_annotation_objects() {
+        let mut d = Doc::new("Nav");
+        let mut p0 = Page::new(A4_PORTRAIT);
+        p0.link((50.0, 60.0), (10.0, 20.0), Dest::Page { page: 1, at: Some((5.0, 700.0)) });
+        p0.link((0.0, 0.0), (1.0, 1.0), Dest::Uri("https://example.com".into()));
+        d.pages.push(p0);
+        d.pages.push(Page::new(A4_PORTRAIT));
+        let leaf = |t: &str, page| Bookmark { title: t.into(), page, ..Default::default() };
+        d.outline = vec![Bookmark { title: "Top".into(), open: true, children: vec![leaf("Child", 1), leaf("Other", 1)], ..Default::default() }, leaf("Second", 1)];
+        let s = String::from_utf8_lossy(&d.to_bytes()).to_string();
+        // Objects: 1-5 fixed, 6 7 page 0, 8 9 page 1, 10 11 links, 12 outline root, 13.. items.
+        assert!(s.contains("/Outlines 12 0 R /PageMode /UseOutlines"), "{s}");
+        assert!(s.contains("/Annots [10 0 R 11 0 R ]"), "{s}");
+        assert!(s.contains("/Rect [10.00 20.00 50.00 60.00] /Border [0 0 0] /Dest [8 0 R /XYZ 5.00 700.00 null]"), "{s}");
+        assert!(s.contains("/A << /S /URI /URI (https://example.com) >>"));
+        assert!(s.contains("<< /Type /Outlines /First 13 0 R /Last 16 0 R /Count 4 >>"), "{s}");
+        assert!(s.contains("/Title (Top) /Parent 12 0 R /Dest [6 0 R /Fit] /Next 16 0 R /First 14 0 R /Last 15 0 R /Count 2 >>"), "{s}");
+        assert!(s.contains("/Title (Child) /Parent 13 0 R /Dest [8 0 R /Fit] /Next 15 0 R >>"), "{s}");
+        assert!(s.contains("/Title (Second) /Parent 12 0 R /Dest [8 0 R /Fit] /Prev 13 0 R >>"), "{s}");
     }
 
     #[test]
