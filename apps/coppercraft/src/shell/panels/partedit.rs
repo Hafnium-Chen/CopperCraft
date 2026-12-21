@@ -66,15 +66,16 @@ impl PeTool {
 /// What is selected in the part editor.
 #[derive(Clone, PartialEq, Debug)]
 pub(in crate::shell) enum PeSel {
-    Pin { unit: u32, index: usize, number: String },
+    Pin { part: String, unit: u32, index: usize, number: String },
     Shape(usize),
     Pad(String),
     Item(u64),
 }
 
 impl PeSel {
-    fn added_pin(value: &Value) -> Option<Self> {
+    fn added_pin(part: &str, value: &Value) -> Option<Self> {
         Some(Self::Pin {
+            part: part.into(),
             unit: value["unit"].as_u64()? as u32,
             index: value["index"].as_u64()? as usize,
             number: value["pin"].as_str()?.to_string(),
@@ -219,7 +220,7 @@ fn pick(part: &coppercraft_parts::Part, symbol: bool, q: Point, tol: Coord, unit
     if symbol {
         let sym = unit_symbol(part, unit);
         if let Some(index) = sym.pins.iter().position(|p| seg_dist(q, p.at, p.hot()) <= tol) {
-            return Some(PeSel::Pin { unit, index, number: sym.pins[index].number.clone() });
+            return Some(PeSel::Pin { part: part.id.clone(), unit, index, number: sym.pins[index].number.clone() });
         }
         return sym.shapes.iter().position(|s| match s {
             sch::Shape::Line { a, b, .. } => seg_dist(q, *a, *b) <= tol,
@@ -411,7 +412,8 @@ impl Shell {
             }
             "edit.rotate" => self.pn.pe.pin_angle = (self.pn.pe.pin_angle + 90.0) % 360.0,
             "edit.delete" | "edit.clear" => match self.pn.pe.sel.take() {
-                Some(PeSel::Pin { unit, index, number }) => drop(self.pe_run("part.pin.remove", json!({"pin": number, "unit": unit, "index": index}))),
+                Some(PeSel::Pin { part: owner, unit, index, number }) if owner == part.id => drop(self.pe_run("part.pin.remove", json!({"pin": number, "unit": unit, "index": index}))),
+                Some(PeSel::Pin { .. }) => {}
                 Some(PeSel::Shape(i)) => drop(self.pe_run("part.shape.remove", self.pe_unit(&part, json!({"index": i})))),
                 Some(PeSel::Pad(n)) => drop(self.pe_run("part.pad.remove", json!({"pad": n}))),
                 Some(PeSel::Item(id)) => drop(self.pe_run("part.item.remove", json!({"ids": [id]}))),
@@ -434,7 +436,7 @@ impl Shell {
                 let at = left.iter().min_by_key(|p| p.y).map_or(pt(-400 * MIL, 0), |p| pt(p.x, p.y - 100 * MIL));
                 let params = self.pe_unit(&part, json!({"at": [mils(at.x), mils(at.y)], "side": "left", "type": "passive"}));
                 if let Some(v) = self.pe_run("part.pin.add", params) {
-                    self.pn.pe.sel = PeSel::added_pin(&v);
+                    self.pn.pe.sel = PeSel::added_pin(&part.id, &v);
                 }
             }
             "part.pins.apply" => {
@@ -497,7 +499,7 @@ impl Shell {
                 let p = json!({"at": [mils(at.x), mils(at.y)], "angle": st.pin_angle, "type": st.pin_type});
                 let p = self.pe_unit(&part, p);
                 if let Some(v) = self.pe_run("part.pin.add", p) {
-                    self.pn.pe.sel = PeSel::added_pin(&v);
+                    self.pn.pe.sel = PeSel::added_pin(&part.id, &v);
                 }
             }
             PeTool::Line | PeTool::Rect | PeTool::Silk | PeTool::Courtyard => {
@@ -638,7 +640,7 @@ impl Shell {
                 p.text(mid + off, align, &pin.number, FontId::proportional(xf.len(60 * MIL).max(6.0)), Color32::from_gray(0x20));
                 let h = xf.p(pin.hot());
                 p.circle_stroke(h, 3.0, Stroke::new(1.0, Color32::from_rgb(0x00, 0x60, 0xC0)));
-                if matches!(&sel, Some(PeSel::Pin { unit, index: selected, number }) if *unit == self.pn.pe.unit && *selected == index && *number == pin.number) {
+                if matches!(&sel, Some(PeSel::Pin { part: owner, unit, index: selected, number }) if *owner == part.id && *unit == self.pn.pe.unit && *selected == index && *number == pin.number) {
                     p.line_segment([xf.p(pin.at), h], hl);
                 }
             }
@@ -791,15 +793,15 @@ impl Shell {
             let new = p["number"].as_str().map(str::to_string);
             if self.pe_run("part.pin.set", p).is_some()
                 && let Some(m) = new
-                && self.pn.pe.sel == Some(PeSel::Pin { unit: u, index, number: n })
+                && self.pn.pe.sel == Some(PeSel::Pin { part: part.id.clone(), unit: u, index, number: n })
             {
-                self.pn.pe.sel = Some(PeSel::Pin { unit: u, index, number: m });
+                self.pn.pe.sel = Some(PeSel::Pin { part: part.id.clone(), unit: u, index, number: m });
             }
         }
         if let Some((u, index, n)) = remove
             && self.pe_run("part.pin.remove", json!({"pin": n, "unit": u, "index": index})).is_some()
-            && let Some(PeSel::Pin { unit, index: selected, .. }) = &mut self.pn.pe.sel
-            && *unit == u
+            && let Some(PeSel::Pin { part: owner, unit, index: selected, .. }) = &mut self.pn.pe.sel
+            && *owner == part.id && *unit == u
         {
             match (*selected).cmp(&index) {
                 std::cmp::Ordering::Equal => self.pn.pe.sel = None,
@@ -811,13 +813,13 @@ impl Shell {
             self.pe_command("part.pin_editor.add");
         }
         if let Some((unit, index, number)) = pick {
-            self.pe_select_pin_row(unit, index, number);
+            self.pe_select_pin_row(&part.id, unit, index, number);
         }
     }
 
-    fn pe_select_pin_row(&mut self, unit: u32, index: usize, number: String) {
+    fn pe_select_pin_row(&mut self, part: &str, unit: u32, index: usize, number: String) {
         self.pn.pe.unit = unit;
-        self.pn.pe.sel = Some(PeSel::Pin { unit, index, number });
+        self.pn.pe.sel = Some(PeSel::Pin { part: part.into(), unit, index, number });
     }
 
     /// The Symbol From Pins window: paste a datasheet pin table, see the box symbol, apply it.
@@ -1119,8 +1121,8 @@ impl Shell {
         });
         ui.add_space(8.0);
         match self.pn.pe.sel.clone() {
-            Some(PeSel::Pin { unit, index, number: n })
-                if let Some(pin) = unit_symbol(&part, unit).pins.get(index).filter(|pin| pin.number == n) => {
+            Some(PeSel::Pin { part: owner, unit, index, number: n })
+                if owner == part.id && let Some(pin) = unit_symbol(&part, unit).pins.get(index).filter(|pin| pin.number == n) => {
                 ui.strong(format!("Pin {n}"));
                 let mut set = None;
                 let hot = pin.hot();
@@ -1171,7 +1173,7 @@ impl Shell {
                     if self.pe_run("part.pin.set", p).is_some()
                         && let Some(number) = new
                     {
-                        self.pn.pe.sel = Some(PeSel::Pin { unit, index, number });
+                        self.pn.pe.sel = Some(PeSel::Pin { part: owner, unit, index, number });
                     }
                 }
                 if ui.button("Delete pin").clicked() {
@@ -1428,7 +1430,7 @@ mod tests {
         let lib = coppercraft_parts::Library::default();
         let r = lib.get("RES-0603").unwrap();
         let pin = &r.symbol.pins[0];
-        assert_eq!(pick(r, true, pin.hot(), 10 * MIL, 1), Some(PeSel::Pin { unit: 1, index: 0, number: pin.number.clone() }));
+        assert_eq!(pick(r, true, pin.hot(), 10 * MIL, 1), Some(PeSel::Pin { part: r.id.clone(), unit: 1, index: 0, number: pin.number.clone() }));
         let p1 = pad(r, "1").unwrap();
         assert_eq!(pick(r, false, p1.at, 10_000, 1), Some(PeSel::Pad("1".into())));
         assert_eq!(pick(r, true, pt(5000 * MIL, 0), 10 * MIL, 1), None);
@@ -1436,8 +1438,8 @@ mod tests {
         let amp = lib.get("OPAMP-DUAL-SOIC8").unwrap();
         let index = amp.units[1].pins.iter().position(|p| p.number == "7").unwrap();
         let out_b = amp.units[1].pins[index].hot();
-        assert_eq!(pick(amp, true, out_b, 10 * MIL, 2), Some(PeSel::Pin { unit: 2, index, number: "7".into() }));
-        assert_ne!(pick(amp, true, out_b, 10 * MIL, 1), Some(PeSel::Pin { unit: 2, index, number: "7".into() }));
+        assert_eq!(pick(amp, true, out_b, 10 * MIL, 2), Some(PeSel::Pin { part: amp.id.clone(), unit: 2, index, number: "7".into() }));
+        assert_ne!(pick(amp, true, out_b, 10 * MIL, 1), Some(PeSel::Pin { part: amp.id.clone(), unit: 2, index, number: "7".into() }));
         assert_eq!((unit_letter(1), unit_letter(2)), ('A', 'B'));
         assert_eq!(snap(pt(74 * MIL, -26 * MIL), 50 * MIL), pt(50 * MIL, -50 * MIL));
     }
@@ -1455,7 +1457,7 @@ mod tests {
         assert_eq!(got.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["1", "2"]);
         assert_eq!((got[0].1, got[1].1), (pt(-400 * MIL, 0), pt(-400 * MIL, -100 * MIL)), "the second goes below the first");
         assert!(got.iter().all(|p| p.2 == 180.0), "both point left");
-        assert_eq!(s.pn.pe.sel, Some(PeSel::Pin { unit: 1, index: 1, number: "2".into() }), "the new pin is selected");
+        assert_eq!(s.pn.pe.sel, Some(PeSel::Pin { part: s.pe_active().unwrap().0.id, unit: 1, index: 1, number: "2".into() }), "the new pin is selected");
         s.dispatch("edit.delete");
         assert_eq!(pins(&s).len(), 1);
     }
@@ -1470,11 +1472,30 @@ mod tests {
         duplicate.name = "Second row".into();
         part.symbol.pins.push(duplicate);
 
-        s.pe_select_pin_row(1, 1, "1".into());
+        let owner = part.id.clone();
+        s.pe_select_pin_row(&owner, 1, 1, "1".into());
         s.dispatch("edit.delete");
         let pins = s.pe_active().unwrap().0.symbol.pins;
         assert_eq!(pins.len(), 1);
         assert_ne!(pins[0].name, "Second row");
+    }
+
+    #[test]
+    fn undo_clears_pin_selection_and_deleting_on_another_part_ignores_it() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.dispatch("app.new.library.schematic_library");
+        s.dispatch("part.pin_editor.add");
+        let first = s.pe_active().unwrap().0.id;
+        s.pe_open(json!({"part": "RES-0603", "as": "OTHER"}));
+        let second = s.pe_active().unwrap().0.id;
+        assert_ne!(first, second);
+        s.pe_select_pin_row(&first, 1, 0, "1".into());
+        let before = s.pe_active().unwrap().0.symbol;
+        s.dispatch("edit.delete");
+        assert_eq!(s.pe_active().unwrap().0.symbol, before);
+        s.pe_select_pin_row(&second, 1, 0, "1".into());
+        s.dispatch("edit.undo");
+        assert!(s.pn.pe.sel.is_none());
     }
 
 }
