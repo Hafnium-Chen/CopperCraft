@@ -27,10 +27,18 @@ pub enum DimKind {
     Baseline,
     /// A cross on the centre of a hole or arc, its arms past the edge through `points[1]`.
     Center,
+    /// Several points measured from `points[0]` along one dimension line (`angle`: 0 or 90), the
+    /// datum reading 0.
+    Datum,
+    /// Each of `points[1..]` given its x (`angle` 0) or y (`angle` 90) distance from `points[0]`
+    /// on a leader out to a common line, as machinists read drawings.
+    Ordinate,
+    /// A cross at `points[0]` with its x, y position from `points[1]` (default 0, 0).
+    Coordinate,
 }
 
 impl DimKind {
-    pub const ALL: [DimKind; 8] = [DimKind::Linear, DimKind::Aligned, DimKind::Angular, DimKind::Radial, DimKind::Diameter, DimKind::Leader, DimKind::Baseline, DimKind::Center];
+    pub const ALL: [DimKind; 11] = [DimKind::Linear, DimKind::Aligned, DimKind::Angular, DimKind::Radial, DimKind::Diameter, DimKind::Leader, DimKind::Baseline, DimKind::Center, DimKind::Datum, DimKind::Ordinate, DimKind::Coordinate];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -42,6 +50,9 @@ impl DimKind {
             DimKind::Leader => "leader",
             DimKind::Baseline => "baseline",
             DimKind::Center => "center",
+            DimKind::Datum => "datum",
+            DimKind::Ordinate => "ordinate",
+            DimKind::Coordinate => "coordinate",
         }
     }
 
@@ -59,13 +70,16 @@ impl DimKind {
             DimKind::Leader => "Leader Dimension",
             DimKind::Baseline => "Baseline Dimension",
             DimKind::Center => "Center Dimension",
+            DimKind::Datum => "Datum Dimension",
+            DimKind::Ordinate => "Ordinate Dimension",
+            DimKind::Coordinate => "Coordinate",
         }
     }
 
     /// The fewest points it needs.
     pub fn min_points(self) -> usize {
         match self {
-            DimKind::Center => 1,
+            DimKind::Center | DimKind::Coordinate => 1,
             DimKind::Angular => 3,
             _ => 2,
         }
@@ -154,12 +168,14 @@ pub struct Dimension {
     pub layer: Layer,
     /// The points it measures; see [`DimKind`] for what each kind expects.
     pub points: Vec<Point>,
-    /// Linear and Baseline: the direction measured, degrees (0 along x, 90 along y).
+    /// Linear, Baseline, Datum and Ordinate: the direction measured, degrees (0 along x, 90 along y).
     #[serde(default, skip_serializing_if = "is_zero_f")]
     pub angle: f64,
     /// Linear, Aligned and Baseline: how far the dimension line sits from the first point, to the
     /// left of the measuring direction (negative: the right). Angular: the arc's radius (0: the
-    /// nearer leg point). Center: how far the arms reach past the edge (0: 1 mm).
+    /// nearer leg point). Center: how far the arms reach past the edge (0: 1 mm). Datum: the
+    /// dimension line's distance from the datum (negative: the other side). Ordinate: where the
+    /// common line sits across from the origin (0: 3 mm past the furthest point).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub offset: Coord,
     /// Baseline: how much further out each next line sits (0: 2.5 text heights).
@@ -272,6 +288,16 @@ fn linear(a: Point, b: Point, u: Dir, offset: Coord, arrow_len: Coord, tw: Coord
     (lines, (corner, ang))
 }
 
+/// A label `tw` long running from `from` along `d`, centred across it, turned so it reads from
+/// the bottom or the right: its lower left corner and angle.
+fn along_text(from: Point, d: Dir, tw: Coord, h: Coord) -> (Point, f64) {
+    let ang = d.1.atan2(d.0).to_degrees();
+    let flipped = !(-90.0 - 1e-6..=90.0 + 1e-6).contains(&ang);
+    let (dir, start) = if flipped { ((-d.0, -d.1), at(from, d, tw as f64)) } else { (d, from) };
+    let up = (-dir.1, dir.0);
+    (at(start, up, -(h as f64) / 2.0), dir.1.atan2(dir.0).to_degrees())
+}
+
 /// A label on a horizontal shelf from `from`, running right (or left): the shelf and the label's
 /// lower left corner.
 fn shelf(from: Point, left: bool, tw: Coord) -> ((Point, Point), Point) {
@@ -291,7 +317,7 @@ impl Dimension {
             _ => "",
         };
         let offset = match kind {
-            DimKind::Linear | DimKind::Aligned | DimKind::Baseline => mm(3.0),
+            DimKind::Linear | DimKind::Aligned | DimKind::Baseline | DimKind::Datum => mm(3.0),
             _ => 0,
         };
         Dimension {
@@ -358,7 +384,13 @@ impl Dimension {
                     return Some(format!("point {} is level with the base in that direction, so there is nothing to measure (drop it or pick the other direction)", i + 1));
                 }
             }
-            DimKind::Center => {}
+            DimKind::Datum => {
+                let u = self.dir();
+                if let Some(i) = p[1..].iter().position(|q| dot(*q - p[0], u).abs() < mm(0.01) as f64) {
+                    return Some(format!("point {} is level with the datum in that direction, so there is nothing to measure (drop it or pick the other direction)", i + 1));
+                }
+            }
+            DimKind::Center | DimKind::Ordinate | DimKind::Coordinate => {}
         }
         None
     }
@@ -400,8 +432,33 @@ impl Dimension {
                 v.sort_by(f64::total_cmp);
                 v
             }
+            DimKind::Datum => {
+                let u = self.dir();
+                let mut v: Vec<f64> = p[1..].iter().map(|q| dot(*q - p[0], u).abs()).collect();
+                v.sort_by(f64::total_cmp);
+                v
+            }
+            DimKind::Ordinate => {
+                let u = self.dir();
+                p[1..].iter().filter(|q| **q != p[0]).map(|q| dot(*q - p[0], u).round()).collect()
+            }
+            DimKind::Coordinate => {
+                let d = p[0] - self.origin();
+                vec![d.x as f64, d.y as f64]
+            }
             DimKind::Leader | DimKind::Center => vec![],
         }
+    }
+
+    /// A Coordinate's reference point: `points[1]`, or 0, 0.
+    fn origin(&self) -> Point {
+        self.points.get(1).copied().unwrap_or_default()
+    }
+
+    /// The number of a value in this dimension's unit and precision, without the unit.
+    fn number(&self, v: f64) -> String {
+        let prec = if self.unit == DimUnit::In { (self.precision as usize).max(3) } else { self.precision as usize };
+        format!("{:.*}", prec, v / self.unit.per())
     }
 
     /// A measured value written out: prefix, number in the unit and format, suffix.
@@ -425,6 +482,21 @@ impl Dimension {
         match self.kind {
             DimKind::Leader => vec![self.text.clone()],
             DimKind::Center => vec![],
+            // The reference reads 0, then each distance, written as the others are.
+            DimKind::Datum | DimKind::Ordinate => {
+                let zero = |v: f64| if v.abs() < 1.0 { "0".to_string() } else { self.format_value(v) };
+                std::iter::once("0".to_string()).chain(self.values().into_iter().map(zero)).collect()
+            }
+            DimKind::Coordinate => {
+                let [x, y] = self.values()[..] else { return vec![] };
+                let nums = format!("{}, {}", self.number(x), self.number(y));
+                let body = match self.format {
+                    DimFormat::Plain => nums,
+                    DimFormat::Unit => format!("{nums} {}", self.unit.name()),
+                    DimFormat::Brackets => format!("{nums} ({})", self.unit.name()),
+                };
+                vec![format!("{}{body}{}", self.prefix, self.suffix)]
+            }
             _ if !self.text.is_empty() => vec![self.text.clone(); self.values().len().max(1)],
             _ => self.values().into_iter().map(|v| self.format_value(v)).collect(),
         }
@@ -540,6 +612,58 @@ impl Dimension {
                 lines.push(sh);
                 (lines, vec![], vec![((corner, 0.0), first)])
             }
+            DimKind::Datum => {
+                let u = self.dir();
+                let (datum, n) = (p[0], (-u.1, u.0));
+                let offset = self.offset as f64;
+                let out = if offset < 0.0 { (-n.0, -n.1) } else { n };
+                let (gap, over) = (mm(0.5) as f64, mm(1.0) as f64);
+                // Where each point's extension line meets the dimension line.
+                let foot = |q: Point| at(at(datum, n, offset), u, dot(q - datum, u));
+                let mut all: Vec<(Point, f64)> = p[1..].iter().map(|q| (*q, dot(*q - datum, u))).collect();
+                all.sort_by(|x, y| x.1.abs().total_cmp(&y.1.abs()));
+                let all: Vec<(Point, f64)> = std::iter::once((datum, 0.0)).chain(all).collect();
+                let (lo, hi) = all.iter().fold((0.0_f64, 0.0_f64), |(lo, hi), (_, s)| (lo.min(*s), hi.max(*s)));
+                let (mut lines, mut out_labels) = (vec![(at(foot(datum), u, lo), at(foot(datum), u, hi))], vec![]);
+                for ((q, along), text) in all.into_iter().zip(labels.iter()) {
+                    let f = foot(q);
+                    // Extension lines and labels run from the point across the line, whichever side it is.
+                    let d = dot(f - q, out);
+                    let away = if d < 0.0 { (-out.0, -out.1) } else { out };
+                    if d.abs() > gap {
+                        lines.push((at(q, away, gap), at(f, away, over)));
+                    }
+                    if along != 0.0 {
+                        lines.extend(arrow(f, if along > 0.0 { (-u.0, -u.1) } else { u }, len));
+                    }
+                    out_labels.push((along_text(at(f, away, over + gap), away, tw(text), h), text.clone()));
+                }
+                (lines, vec![], out_labels)
+            }
+            DimKind::Ordinate => {
+                let u = self.dir();
+                let (origin, n) = (p[0], (-u.1, u.0));
+                // The leaders run across the measuring direction, out past every point.
+                let furthest = p.iter().map(|q| dot(*q - origin, n)).fold(0.0_f64, f64::max);
+                let offset = if self.offset != 0 { self.offset as f64 } else { furthest + mm(3.0) as f64 };
+                let out = if offset < 0.0 { (-n.0, -n.1) } else { n };
+                let gap = mm(0.5) as f64;
+                let (mut lines, mut out_labels) = (vec![], vec![]);
+                let all = std::iter::once(origin).chain(p[1..].iter().copied().filter(|q| *q != origin));
+                for (q, text) in all.zip(labels.iter()) {
+                    let end = at(at(origin, n, offset), u, dot(q - origin, u).round());
+                    if dot(end - q, out) > gap {
+                        lines.push((at(q, out, gap), end));
+                    }
+                    out_labels.push((along_text(at(end, out, gap), out, tw(text), h), text.clone()));
+                }
+                (lines, vec![], out_labels)
+            }
+            DimKind::Coordinate => {
+                let q = p[0];
+                let k = h / 2;
+                (vec![(q + pt(-k, 0), q + pt(k, 0)), (q + pt(0, -k), q + pt(0, k))], vec![], vec![((q + pt(k + h / 2, k / 2), 0.0), first)])
+            }
             DimKind::Center => {
                 let c = p[0];
                 let r = p.get(1).map_or(0, |e| dist(c, *e).round() as Coord);
@@ -578,13 +702,13 @@ impl Dimension {
         for q in self.points.iter_mut().chain(self.label_at.iter_mut()) {
             *q = pl.apply(*q);
         }
-        if matches!(self.kind, DimKind::Linear | DimKind::Baseline) {
+        if matches!(self.kind, DimKind::Linear | DimKind::Baseline | DimKind::Datum | DimKind::Ordinate) {
             self.angle = pl.angle(self.angle).rem_euclid(360.0);
         }
         if pl.mirror {
             match self.kind {
                 // Its left side is now the right: the line stays where it was drawn.
-                DimKind::Linear | DimKind::Aligned | DimKind::Baseline => self.offset = -self.offset,
+                DimKind::Linear | DimKind::Aligned | DimKind::Baseline | DimKind::Datum | DimKind::Ordinate => self.offset = -self.offset,
                 // Counter-clockwise from a to b is now clockwise: swap the legs.
                 DimKind::Angular => self.points.swap(1, 2),
                 _ => {}
@@ -598,7 +722,7 @@ impl Dimension {
         for q in self.points.iter_mut().chain(self.label_at.iter_mut()) {
             *q = f(*q);
         }
-        if matches!(self.kind, DimKind::Linear | DimKind::Baseline) {
+        if matches!(self.kind, DimKind::Linear | DimKind::Baseline | DimKind::Datum | DimKind::Ordinate) {
             self.angle = (self.angle + turn).rem_euclid(360.0);
         }
     }
@@ -693,6 +817,39 @@ mod tests {
 
         let c = Dimension::new(DimKind::Center, l, vec![pt(0, 0), pt(mm(1.6), 0)]);
         assert_eq!(tracks(&c.shapes())[0], (pt(mm(-2.6), 0), pt(mm(2.6), 0)));
+    }
+
+    #[test]
+    fn datum_ordinate_and_coordinate_measure_from_their_reference() {
+        let l = Layer::Mechanical(1);
+        let mut d = Dimension::new(DimKind::Datum, l, vec![pt(0, 0), pt(mm(12.0), mm(4.0)), pt(mm(5.0), mm(2.0))]);
+        assert_eq!(d.labels(), vec!["0", "5.00 mm", "12.00 mm"]);
+        assert_eq!(texts(&d.shapes()).len(), 3);
+        // Vertical measures y; a point level with the datum has nothing to measure.
+        d.angle = 90.0;
+        assert_eq!(d.labels(), vec!["0", "2.00 mm", "4.00 mm"]);
+        d.points[1].y = 0;
+        assert!(d.problem().unwrap().contains("level with the datum"));
+        assert!(d.shapes().is_empty());
+
+        let mut o = Dimension::new(DimKind::Ordinate, l, vec![pt(0, 0), pt(mm(5.0), mm(3.0)), pt(mm(-20.0), mm(8.0))]);
+        assert_eq!(o.labels(), vec!["0", "5.00 mm", "-20.00 mm"]);
+        // A leader per point, including the origin, and a value at each end: no arrows or dimension line.
+        let k = o.shapes();
+        assert_eq!((tracks(&k).len(), texts(&k).len()), (3, 3));
+        o.shift(pt(mm(1.0), 0));
+        assert_eq!(o.labels(), vec!["0", "5.00 mm", "-20.00 mm"]);
+
+        let mut c = Dimension::new(DimKind::Coordinate, l, vec![pt(mm(12.0), mm(5.5)), pt(mm(2.0), mm(0.5))]);
+        assert_eq!(c.label(), "10.00, 5.00 mm");
+        c.unit = DimUnit::Mil;
+        c.precision = 0;
+        c.format = DimFormat::Brackets;
+        assert_eq!(c.label(), "394, 197 (mil)");
+        assert_eq!((tracks(&c.shapes()).len(), texts(&c.shapes()).len()), (2, 1));
+        // Without an origin it measures from 0, 0.
+        let z = Dimension::new(DimKind::Coordinate, l, vec![pt(mm(1.0), mm(2.0))]);
+        assert_eq!(z.label(), "1.00, 2.00 mm");
     }
 
     #[test]

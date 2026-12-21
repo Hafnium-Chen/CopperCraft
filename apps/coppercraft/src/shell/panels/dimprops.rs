@@ -22,13 +22,18 @@ fn point_name(kind: DimKind, i: usize, n: usize) -> String {
         (DimKind::Leader, i) => format!("Bend {i}"),
         (DimKind::Baseline, 0) => "Base".into(),
         (DimKind::Baseline, i) => format!("Point {i}"),
+        (DimKind::Datum, 0) => "Datum".into(),
+        (DimKind::Ordinate, 0) => "Origin".into(),
+        (DimKind::Datum | DimKind::Ordinate, i) => format!("Point {i}"),
+        (DimKind::Coordinate, 0) => "Point".into(),
+        (DimKind::Coordinate, _) => "Origin".into(),
     }
 }
 
 /// What `offset` means for a `kind` dimension, if it has one.
 fn offset_name(kind: DimKind) -> Option<&'static str> {
     match kind {
-        DimKind::Linear | DimKind::Aligned | DimKind::Baseline => Some("Offset"),
+        DimKind::Linear | DimKind::Aligned | DimKind::Baseline | DimKind::Datum | DimKind::Ordinate => Some("Offset"),
         DimKind::Angular => Some("Arc Radius"),
         DimKind::Center => Some("Arm Length"),
         _ => None,
@@ -73,7 +78,7 @@ impl Shell {
                     ui.end_row();
                 }
             }
-            if matches!(d.kind, DimKind::Linear | DimKind::Baseline) {
+            if matches!(d.kind, DimKind::Linear | DimKind::Baseline | DimKind::Datum | DimKind::Ordinate) {
                 ui.label("Direction");
                 if let Some(t) = cell(ui, cells, format!("dim:{id}:angle"), &format!("{}", (d.angle * 1000.0).round() / 1000.0), 150.0) {
                     typed = Some(("angle".into(), t));
@@ -136,7 +141,7 @@ impl Shell {
                     ui.end_row();
                 }
             }
-            if d.kind != DimKind::Center {
+            if !matches!(d.kind, DimKind::Center | DimKind::Datum | DimKind::Ordinate | DimKind::Coordinate) {
                 ui.label(if d.kind == DimKind::Leader { "Text" } else { "Override Text" });
                 if let Some(t) = cell(ui, cells, format!("dim:{id}:text"), &d.text, 150.0) {
                     set = Some(json!({"text": t}));

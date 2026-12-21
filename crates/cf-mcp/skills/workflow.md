@@ -267,7 +267,7 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    [[0, 0], ["4mm", "3mm"]], "text": "NO COPPER"}` points a note at the first point.
    `pcb.place.dimension.baseline_dimension {"board": 0, "base": [0, 0], "points": [["10mm", 0], ["25mm", 0]], "offset": "-3mm"}`
    measures each point from the base on its own stacked line (`step` apart); `pcb.place.dimension.datum_dimension` (same
-   params, `datum` for the reference; plain lines and text, returned as `ids`) puts them on one line with arrows; `pcb.place.dimension.ordinate_dimension {"board": 0,
+   params, `datum` for the reference; one dimension object, its `id` returned) puts them on one line with arrows; `pcb.place.dimension.ordinate_dimension {"board": 0,
    "origin": [0, 0], "points": [...], "direction": "vertical"}` writes each distance at the end of a leader, no arrows;
    `pcb.place.dimension.center_dimension {"board": 0, "center": [...], "radius": "1.6mm"}` crosses a hole's center;
    `pcb.place.coordinate {"board": 0, "at": ["12mm", "5mm"]}` writes `12.00, 5.00 mm` beside a cross.

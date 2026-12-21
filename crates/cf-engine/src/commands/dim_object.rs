@@ -3,8 +3,7 @@
 //! `layer` says otherwise). It keeps the points it measures and how it writes the value, and draws
 //! its lines, arrows and text from them, so moving a point (pcb.dimension.set) or the whole
 //! dimension (edit.move, edit.rotate) keeps the value right. Gerber, the fab drawing and the canvas
-//! draw it on its layer. Datum and Ordinate dimensions and Place > Coordinate are still plain lines
-//! and text (commands/dimension_more.rs).
+//! draw it on its layer. Datum, Ordinate and Coordinate are objects too (commands/dimension_more.rs).
 
 use super::board::{LayerArg, layer, push};
 use super::{Len, P};
@@ -22,7 +21,7 @@ pub fn all() -> Vec<&'static Command> {
 /// How a dimension writes its value and where it goes; every kind takes these.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-struct Look {
+pub(super) struct Look {
     layer: Option<LayerArg>,
     unit: Option<String>,
     precision: Option<u8>,
@@ -37,7 +36,7 @@ struct Look {
 const LOOK: [&str; 9] = ["layer", "unit", "precision", "format", "prefix", "suffix", "text_height", "line_width", "text"];
 
 /// Split the params into the kind's own (parsed as `T`, unknown keys refused) and the [`Look`].
-fn split<T: serde::de::DeserializeOwned>(id: &str, v: Value) -> crate::Result<(T, Look)> {
+pub(super) fn split<T: serde::de::DeserializeOwned>(id: &str, v: Value) -> crate::Result<(T, Look)> {
     let mut m = match v {
         Value::Object(m) => m,
         Value::Null => Map::new(),
@@ -95,6 +94,12 @@ fn report(d: &Dimension) -> Map<String, Value> {
     if d.kind == DimKind::Baseline {
         m.insert("values".into(), json!(d.labels()));
     }
+    if matches!(d.kind, DimKind::Datum | DimKind::Ordinate) {
+        m.insert("values".into(), json!(d.labels()));
+    }
+    if matches!(d.kind, DimKind::Datum | DimKind::Ordinate | DimKind::Coordinate) {
+        return m;
+    }
     if let Some(v) = d.values().first() {
         let key = match d.kind {
             DimKind::Angular => "degrees",
@@ -108,7 +113,7 @@ fn report(d: &Dimension) -> Map<String, Value> {
 }
 
 /// Place `d` after applying `look`; refuses what cannot be drawn.
-fn place(s: &mut Session, board: usize, mut d: Dimension, look: Look) -> crate::Result<Value> {
+pub(super) fn place(s: &mut Session, board: usize, mut d: Dimension, look: Look) -> crate::Result<Value> {
     apply(s, board, &mut d, look)?;
     if let Some(p) = d.problem() {
         return Err(Error::Refused(p));
@@ -120,7 +125,7 @@ fn place(s: &mut Session, board: usize, mut d: Dimension, look: Look) -> crate::
     Ok(Value::Object(m))
 }
 
-fn mech1() -> pcb::Layer {
+pub(super) fn mech1() -> pcb::Layer {
     pcb::Layer::Mechanical(1)
 }
 
@@ -308,8 +313,8 @@ cmd!(PCB_DIMENSION_SET, "pcb.dimension.set", "Set Dimension Properties", "Change
             *d.points.get_mut(i).ok_or_else(|| Error::Refused(format!("the {} has points 0 to {}, not {i}", d.kind.title().to_lowercase(), n.saturating_sub(1))))? = p.pt();
         }
         if let Some(ang) = a.angle {
-            if !matches!(d.kind, DimKind::Linear | DimKind::Baseline) {
-                return Err(Error::Refused(format!("a {} measures along its own points: `angle` is for linear and baseline dimensions", d.kind.title().to_lowercase())));
+            if !matches!(d.kind, DimKind::Linear | DimKind::Baseline | DimKind::Datum | DimKind::Ordinate) {
+                return Err(Error::Refused(format!("a {} measures along its own points: `angle` is for linear, baseline, datum and ordinate dimensions", d.kind.title().to_lowercase())));
             }
             d.angle = ang.rem_euclid(360.0);
         }
@@ -425,7 +430,7 @@ mod tests {
         assert_eq!(dim(&s, &r).label(), "1181 mil", "a refused change leaves it as it was");
         let rad = s.run("pcb.place.dimension.radial_dimension", json!({"board": 0, "center": [0, 0], "point": ["2mm", 0]})).unwrap();
         let e = s.run("pcb.dimension.set", json!({"board": 0, "id": rad["id"], "angle": 90})).unwrap_err().to_string();
-        assert!(e.contains("linear and baseline"), "{e}");
+        assert!(e.contains("linear, baseline, datum and ordinate"), "{e}");
         let e = s.run("pcb.dimension.set", json!({"board": 0, "id": 999, "text": "X"})).unwrap_err().to_string();
         assert!(e.contains("not a dimension"), "{e}");
     }
