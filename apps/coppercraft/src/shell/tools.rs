@@ -74,7 +74,6 @@ pub struct Opts {
     pub via_diameter: String,
     pub via_hole: String,
     pub search: String,
-    pub last_part: Option<String>,
     /// The route width was typed in, so it no longer follows the Width rule.
     pub width_set: bool,
     /// Routing corner style, an index into boardtools::CORNERS.
@@ -120,7 +119,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), last_part: None, width_set: false, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, focus: false, search_focus: false, paused: false, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None, ctrl: false }
+        Self { power_net: "GND".into(), label: "NET1".into(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, focus: false, search_focus: false, paused: false, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None, ctrl: false }
     }
 }
 
@@ -806,7 +805,6 @@ impl Shell {
             {
                 self.active = i;
             }
-            self.opts.last_part = Some(id.clone());
             (self.opts.bottom, self.opts.mirror) = (false, (false, false));
             self.tool = Tool::PlacePart { part: id, rotation: 0.0 };
         }
@@ -1107,8 +1105,8 @@ mod tests {
     fn place_part_waits_for_an_explicit_component_choice() {
         let mut shell = Shell::new(&egui::Context::default(), None);
         shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
-        for previous in [None, Some("RES-0603".to_string())] {
-            shell.opts.last_part = previous;
+        // Reopening search also puts down a previously chosen part.
+        for _ in 0..2 {
             shell.dispatch("sch.place.part");
             assert_eq!(shell.tool, Tool::Select);
             assert!(shell.opts.search_focus);
