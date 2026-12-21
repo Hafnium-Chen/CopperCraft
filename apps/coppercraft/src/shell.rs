@@ -1019,10 +1019,13 @@ impl Shell {
 fn active_bar_hold(ui: &egui::Ui, response: &egui::Response) -> (bool, bool) {
     const HOLD_SECONDS: f64 = 0.6;
     let id = response.id.with("tool_hold");
-    let (down, now) = ui.input(|input| {
-        (response.is_pointer_button_down_on() && input.pointer.primary_down(), input.time)
-    });
     let prior = ui.data(|data| data.get_temp::<(f64, bool)>(id));
+    let (down, now) = ui.input(|input| {
+        // Egui can stop tracking a potential click after its timeout while the
+        // button is still held. Once acquired, track the physical button state.
+        let owned = prior.is_some() || response.is_pointer_button_down_on();
+        (owned && input.pointer.primary_down(), input.time)
+    });
     if !down {
         ui.data_mut(|data| data.remove::<(f64, bool)>(id));
         return (prior.is_some_and(|(_, held)| held), false);
@@ -1035,6 +1038,35 @@ fn active_bar_hold(ui: &egui::Ui, response: &egui::Response) -> (bool, bool) {
     }
     ui.data_mut(|data| data.insert_temp(id, (start, held || just_held)));
     (held || just_held, just_held)
+}
+
+#[cfg(test)]
+mod active_bar_tests {
+    use super::*;
+
+    #[test]
+    fn a_delayed_repaint_still_opens_the_held_dropdown() {
+        let ctx = egui::Context::default();
+        let frame = |time, events| {
+            let mut result = (false, false);
+            let mut centre = Pos2::ZERO;
+            let _ = ctx.run_ui(egui::RawInput { time: Some(time), events, ..Default::default() }, |ui| {
+                let (rect, response) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                centre = rect.center();
+                let (held, opened) = active_bar_hold(ui, &response);
+                result = (result.0 || held, result.1 || opened);
+            });
+            (centre, result)
+        };
+        let (at, _) = frame(0.0, vec![]);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+        };
+        assert_eq!(frame(0.1, vec![egui::Event::PointerMoved(at), button(true)]).1, (false, false));
+        assert_eq!(frame(1.2, vec![]).1, (true, true));
+        assert_eq!(frame(1.3, vec![button(false)]).1, (true, false));
+        assert_eq!(frame(1.4, vec![]).1, (false, false));
+    }
 }
 
 fn grid(p: &egui::Painter, rect: Rect, doc: &Doc, step: f32, color: Color32, to_screen: &dyn Fn(&Doc, Pos2) -> Pos2) {
