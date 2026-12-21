@@ -18,7 +18,8 @@
 //! Every text file is line-oriented canonical JSON. Line 1 is a header object whose first key is
 //! the format tag (`{"format":"ccsch 1",...}`); after it comes exactly one line per object, each
 //! a one-key object naming its kind (`{"item":{...}}`, `{"component":{...}}`). Objects with an
-//! [`Id`] (schematic items, board components and items) are sorted by Id within their kind;
+//! [`Id`] (schematic items, board components and items) are sorted by Id within their kind (a
+//! schematic item drawn out of Id order, after Bring To Front, carries its drawing layer `z`);
 //! ordered lists without ids (stack layers, outline edges, nets, whose position is their
 //! [`pcb::NetId`], classes, rules, and the project's sheets, boards and models) keep their
 //! order. A footprint stays on its component's line, so one component is one line, and an
@@ -117,7 +118,38 @@ struct SheetHeader {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum SheetLine {
-    Item(sch::Item),
+    Item(Stacked<sch::Item>),
+}
+
+/// A schematic item line with its drawing layer `z`. Lines are sorted by Id, but a sheet draws
+/// its items in list order (Bring To Front, Send To Back), so each item also carries the layer
+/// it draws in: items draw by `z`, then by Id. Items in Id order share one layer and write no
+/// `z`, so restacking one object changes only its own line.
+#[derive(Serialize, Deserialize)]
+struct Stacked<T> {
+    item: T,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    z: Option<i64>,
+}
+
+/// Assign each ascending run its own layer, with the earliest longest run at layer zero.
+fn layers(ids: &[Id]) -> Vec<Option<i64>> {
+    let mut run = 0;
+    let mut length = 0;
+    let mut longest = (0, 0);
+    let mut layers = Vec::with_capacity(ids.len());
+    for (index, id) in ids.iter().enumerate() {
+        if index > 0 && *id < ids[index - 1] {
+            run += 1;
+            length = 0;
+        }
+        length += 1;
+        if length > longest.1 {
+            longest = (run, length);
+        }
+        layers.push(run);
+    }
+    layers.into_iter().map(|layer| (layer != longest.0).then_some(layer - longest.0)).collect()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -185,10 +217,11 @@ impl Doc {
 fn sheet_text(sheet: &sch::Sheet) -> Result<String, Error> {
     let mut doc = Doc::default();
     doc.header(&SheetHeader { format: SHEET_FORMAT.into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone() })?;
-    let mut items: Vec<&sch::Item> = sheet.items.iter().collect();
-    items.sort_by_key(|i| i.id);
+    let z = layers(&sheet.items.iter().map(|i| i.id).collect::<Vec<_>>());
+    let mut items: Vec<Stacked<&sch::Item>> = sheet.items.iter().zip(z).map(|(item, z)| Stacked { item, z }).collect();
+    items.sort_by_key(|i| i.item.id);
     for item in items {
-        doc.line("item", item)?;
+        doc.line("item", &item)?;
     }
     Ok(doc.0)
 }
@@ -479,7 +512,11 @@ fn read_text(read: Read, dir: &Path, rel: &str) -> Result<String, Error> {
 
 fn parse_sheet(text: &str, path: &str) -> Result<sch::Sheet, Error> {
     let (h, items): (SheetHeader, Vec<SheetLine>) = parse_doc(text, SHEET_FORMAT, path)?;
-    let items = items.into_iter().map(|SheetLine::Item(i)| i).collect();
+    let mut items: Vec<Stacked<sch::Item>> = items.into_iter().map(|SheetLine::Item(i)| i).collect();
+    if items.iter().any(|item| item.z.is_some()) {
+        items.sort_by_key(|item| (item.z.unwrap_or(0), item.item.id));
+    }
+    let items = items.into_iter().map(|i| i.item).collect();
     Ok(sch::Sheet { id: h.id, name: h.name, file: h.file, size: h.size, items, params: h.params, template: h.template })
 }
 

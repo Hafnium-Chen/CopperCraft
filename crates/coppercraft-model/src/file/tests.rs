@@ -303,3 +303,40 @@ fn schematic_text_fonts_round_trip_and_the_default_writes_none() {
     assert_eq!((lines.len(), lines.iter().filter(|l| l.contains("Liberation Sans")).count()), (4, 2));
     assert_eq!(lines.iter().filter(|l| l.contains("\"font\"")).count(), 2, "the default font writes nothing: {lines:?}");
 }
+
+#[test]
+fn drawing_order_round_trips_and_restacking_one_item_changes_its_line_only() {
+    let mut p = sample();
+    for n in 0..4 {
+        let id = p.new_id();
+        p.sheets[0].items.push(sch::Item { id, origin: None, kind: sch::Kind::Junction { at: pt(n, 0) } });
+    }
+    let before = sheet_text(&p.sheets[0]).unwrap();
+    assert!(!before.contains("\"z\""), "items in Id order write no layer");
+    let ids: Vec<Id> = p.sheets[0].items.iter().map(|i| i.id).collect();
+    let n = ids.len();
+    for (from, to) in [(0, n - 1), (n - 1, 0), (1, n - 1)] {
+        let mut sheet = p.sheets[0].clone();
+        let item = sheet.items.remove(from);
+        sheet.items.insert(to, item);
+        let s = sheet_text(&sheet).unwrap();
+        assert_eq!(parse_sheet(&s, "").unwrap(), sheet, "the order {from} -> {to} survives");
+        assert_eq!(s.lines().zip(before.lines()).filter(|(a, b)| a != b).count(), 1, "one line changes: {s}");
+    }
+}
+
+#[test]
+fn legacy_schematic_without_layers_reads_items_in_file_order() {
+    let mut project = sample();
+    let sheet = &mut project.sheets[0];
+    sheet.items.clear();
+    for id in [Id(23), Id(37)] {
+        sheet.items.push(sch::Item { id, origin: None, kind: sch::Kind::Junction { at: pt(0, 0) } });
+    }
+    let canonical = sheet_text(sheet).unwrap();
+    let lines: Vec<_> = canonical.lines().collect();
+    let legacy = format!("{}\n{}\n{}\n", lines[0], lines[2], lines[1]);
+    let restored = parse_sheet(&legacy, "legacy.ccsch").unwrap();
+    let ids: Vec<_> = restored.items.iter().map(|item| item.id).collect();
+    assert_eq!(ids, [Id(37), Id(23)]);
+}
