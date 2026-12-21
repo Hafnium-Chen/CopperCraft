@@ -3,7 +3,7 @@
 //! tabs no longer fit, the ones of each document type fold into one tab with a count and a list,
 //! and only the active document keeps a tab of its own.
 
-use super::{DocKind, Shell, icons, panels::PART_DOC, tools};
+use super::{Doc, DocKey, DocKind, Shell, icons, panels::PART_DOC, tools};
 use egui::{Color32, Response, Sense, Ui, Vec2};
 use serde_json::json;
 
@@ -14,13 +14,13 @@ const TYPES: [(&str, &str); 8] = [("schematic", "Schematic"), ("pcb", "PCB"), ("
 enum Act {
     Show(usize),
     Close(CloseTabs, usize),
-    Move { from: usize, target: usize, after: bool },
+    Move { from: DocKey, target: usize, after: bool },
 }
 
 #[derive(Clone, Copy)]
 enum CloseTabs { One, Others, All, Type }
 
-struct DragTab(usize);
+struct DragTab(DocKey);
 
 fn close_menu(resp: &Response, tab: usize, count: usize, same_type: usize, group: bool, act: &mut Option<Act>) {
     resp.context_menu(|ui| {
@@ -43,10 +43,10 @@ fn close_menu(resp: &Response, tab: usize, count: usize, same_type: usize, group
     });
 }
 
-fn reorder_on_drop(resp: &Response, ui: &Ui, i: usize, horizontal: bool, act: &mut Option<Act>) {
-    resp.dnd_set_drag_payload(DragTab(i));
+fn reorder_on_drop(resp: &Response, ui: &Ui, i: usize, key: &DocKey, horizontal: bool, act: &mut Option<Act>) {
+    resp.dnd_set_drag_payload(DragTab(key.clone()));
     let Some(payload) = resp.dnd_hover_payload::<DragTab>() else { return };
-    if payload.0 == i {
+    if payload.0 == *key {
         return;
     }
     let pointer = ui.input(|input| input.pointer.interact_pos()).unwrap_or(resp.rect.center());
@@ -59,7 +59,7 @@ fn reorder_on_drop(resp: &Response, ui: &Ui, i: usize, horizontal: bool, act: &m
         ui.painter().hline(rect.x_range(), if after { rect.bottom() } else { rect.top() }, stroke);
     }
     if resp.dnd_release_payload::<DragTab>().is_some() {
-        *act = Some(Act::Move { from: payload.0, target: i, after });
+        *act = Some(Act::Move { from: payload.0.clone(), target: i, after });
     }
 }
 
@@ -131,6 +131,23 @@ fn icon_of(ty: &str) -> &str {
 }
 
 impl Shell {
+    pub(super) fn doc_key(&self, kind: DocKind, index: usize) -> Option<DocKey> {
+        if index >= super::outjob_doc::OUTJOB_DOC {
+            return super::outjob_doc::oj_path(index).map(DocKey::OutputJob);
+        }
+        if index >= super::gerber_doc::GERBER_DOC {
+            return super::gerber_doc::gv_path(index).map(DocKey::Gerber);
+        }
+        if index >= super::drc_doc::DRC_DOC {
+            let report = self.check_reports.get(index - super::drc_doc::DRC_DOC)?;
+            return Some(if report.erc { DocKey::Erc } else { DocKey::Drc(report.board_id) });
+        }
+        if index >= PART_DOC {
+            return self.session.editing.get(index - PART_DOC).map(|p| DocKey::Part(kind, p.id.clone()));
+        }
+        self.pn_doc_id(kind, index).map(|id| DocKey::Design(kind, id))
+    }
+
     /// The document type of the tab at `i` (a key of [`TYPES`]).
     fn dt_type(&self, i: usize) -> &'static str {
         let d = &self.docs[i];
@@ -216,7 +233,7 @@ impl Shell {
                     } else if shown {
                         act = Some(Act::Show(i));
                     }
-                    reorder_on_drop(&resp, ui, i, true, &mut act);
+                    reorder_on_drop(&resp, ui, i, &self.docs[i].key, true, &mut act);
                     let same = types.iter().filter(|&&ty| ty == types[i]).count();
                     close_menu(&resp, i, count, same, false, &mut act);
                 };
@@ -249,7 +266,7 @@ impl Shell {
                                     } else if shown {
                                         act = Some(Act::Show(i));
                                     }
-                                    reorder_on_drop(&resp, ui, i, false, &mut act);
+                                    reorder_on_drop(&resp, ui, i, &self.docs[i].key, false, &mut act);
                                     close_menu(&resp, i, count, of.len(), false, &mut act);
                                 });
                             }
@@ -270,7 +287,11 @@ impl Shell {
                 self.tool = tools::Tool::Select;
             }
             Some(Act::Close(what, i)) => self.dt_close_requested(what, i),
-            Some(Act::Move { from, target, after }) => self.dt_move(from, target, after),
+            Some(Act::Move { from, target, after }) => {
+                if let Some(i) = self.docs.iter().position(|doc| doc.key == from) {
+                    self.dt_move(i, target, after);
+                }
+            }
             None => {}
         }
     }
@@ -300,7 +321,7 @@ impl Shell {
             CloseTabs::Others => *at != i,
             CloseTabs::All => true,
             CloseTabs::Type => self.dt_type(*at) == self.dt_type(i),
-        }).map(|(_, doc)| (doc.kind, doc.index)).collect();
+        }).map(|(_, doc)| doc.key.clone()).collect();
         if self.dt_need_save(&docs) && !super::recovery::automated() {
             self.guard(super::recovery::After::Tabs(docs));
         } else {
@@ -308,40 +329,46 @@ impl Shell {
         }
     }
 
-    pub(super) fn dt_need_save(&mut self, docs: &[(DocKind, usize)]) -> bool {
-        self.update_document_changes();
-        docs.iter().any(|&(kind, index)| {
-            self.document_changed(kind, index)
-                || self.session.editing.get(index.saturating_sub(PART_DOC)).is_some_and(|part| {
-                    index >= PART_DOC && self.closed_part_tabs.iter().any(|(id, k)| id == &part.id && self.document_changed(*k, index))
-                })
-        })
+    pub(in crate::shell) fn dt_request_single_close(&mut self, i: usize) {
+        self.dt_close_requested(CloseTabs::One, i);
     }
 
-    pub(super) fn dt_save_before_close(&mut self, docs: &[(DocKind, usize)]) {
+    fn dt_is_dirty(&self, doc: &Doc) -> bool {
+        self.document_changed(doc.kind, doc.index)
+            || matches!(&doc.key, DocKey::Part(_, part) if self.closed_part_tabs.iter().any(|(id, kind)| id == part && self.document_changed(*kind, doc.index)))
+    }
+
+    pub(super) fn dt_need_save(&mut self, keys: &[DocKey]) -> bool {
         self.update_document_changes();
-        if docs.iter().any(|&(kind, index)| index < PART_DOC && self.document_changed(kind, index)) {
-            self.dispatch("app.save_project");
-        }
-        let parts: std::collections::BTreeSet<_> = docs.iter().filter_map(|&(_, index)| {
-            let offset = index.checked_sub(PART_DOC)?;
-            let &(symbol, footprint) = self.document_changes.parts.get(offset)?;
-            let part = self.session.editing.get(offset)?;
-            (symbol || footprint).then(|| part.id.clone())
-        }).collect();
-        for part in parts {
-            if self.engine("part.save", json!({"part": part})).is_none() {
-                break;
+        self.docs.iter().any(|doc| keys.contains(&doc.key) && self.dt_is_dirty(doc))
+    }
+
+    pub(super) fn dt_save_before_close(&mut self, keys: &[DocKey]) {
+        self.update_document_changes();
+        let mut save_project = false;
+        let mut parts = std::collections::BTreeSet::new();
+        for doc in self.docs.iter().filter(|doc| keys.contains(&doc.key) && self.dt_is_dirty(doc)) {
+            match &doc.key {
+                DocKey::Design(..) => save_project = true,
+                DocKey::Part(_, id) => { parts.insert(id.clone()); }
+                _ => {}
             }
         }
+        if save_project {
+            self.dispatch("app.save_project");
+            self.update_document_changes();
+            if self.docs.iter().any(|doc| matches!(doc.key, DocKey::Design(..)) && keys.contains(&doc.key) && self.dt_is_dirty(doc)) {
+                return;
+            }
+        }
+        if let Err(e) = coppercraft_engine::commands::part::save_for_tab_close(&mut self.session, &parts) {
+            self.messages.push(e.to_string());
+        }
     }
 
-    pub(super) fn dt_finish_close(&mut self, mut docs: Vec<(DocKind, usize)>) {
-        // Side tabs use offsets into lists. Close higher offsets first so siblings
-        // still address the correct document after each tab strip rebuild.
-        docs.sort_by_key(|&(_, index)| std::cmp::Reverse(index));
-        for (kind, index) in docs {
-            if let Some(i) = self.docs.iter().position(|doc| doc.kind == kind && doc.index == index) {
+    pub(super) fn dt_finish_close(&mut self, keys: Vec<DocKey>) {
+        for key in keys {
+            if let Some(i) = self.docs.iter().position(|doc| doc.key == key) {
                 self.dt_close(i);
             }
         }
@@ -420,6 +447,18 @@ mod tests {
         shell.dt_move(1, 0, false);
         assert_eq!(shell.active, 1);
         assert_eq!(shell.docs[1].index, 1);
+    }
+
+    #[test]
+    fn confirmation_never_closes_the_document_that_replaced_a_removed_tab() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.engine("sch.sheet.add", json!({"name": "Second"})).unwrap();
+        let original = shell.doc_key(DocKind::Schematic, 0).unwrap();
+        let remaining = shell.doc_key(DocKind::Schematic, 1).unwrap();
+        shell.session.project.sheets.remove(0);
+        shell.rebuild_docs();
+        shell.dt_finish_close(vec![original]);
+        assert!(shell.docs.iter().any(|doc| doc.key == remaining));
     }
 
     #[test]

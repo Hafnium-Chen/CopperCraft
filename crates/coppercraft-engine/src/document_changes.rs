@@ -112,6 +112,32 @@ mod tests {
     }
 
     #[test]
+    fn tab_close_saves_symbol_and_shared_footprint_edits_together() {
+        let dir = std::env::temp_dir().join(format!("cc-shared-close-{}", std::process::id()));
+        let path = dir.join("parts.cclib");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Session::default();
+        let mut a = s.library.get("RES-0603").unwrap().clone();
+        a.id = "A".into();
+        let mut b = a.clone();
+        b.id = "B".into();
+        coppercraft_parts::cclib::merge_into(&path, [a, b]).unwrap();
+        s.track_document_saves();
+        for part in ["A", "B"] {
+            s.run("part.open", json!({"part": part, "path": path})).unwrap();
+        }
+        s.run("part.pad.set", json!({"part": "A", "pad": "1", "at": ["10mm", "2mm"]})).unwrap();
+        s.run("part.pin.set", json!({"part": "B", "pin": "1", "name": "IN"})).unwrap();
+        let edited = s.editing[0].footprint.clone();
+        crate::commands::part::save_for_tab_close(&mut s, &["A".into(), "B".into()].into_iter().collect()).unwrap();
+        let saved = coppercraft_parts::cclib::load(&path).unwrap();
+        assert!(saved.iter().all(|part| part.footprint == edited));
+        assert_eq!(saved.iter().find(|part| part.id == "B").unwrap().symbol.pins[0].name, "IN");
+        assert_eq!(s.document_changes().parts, [(false, false), (false, false)]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn markers_follow_individual_documents_and_only_clear_on_success() {
         let mut s = Session::default();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();

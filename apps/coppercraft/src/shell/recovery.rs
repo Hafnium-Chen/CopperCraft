@@ -3,7 +3,7 @@
 //! Save / Don't Save / Cancel before closing the window or the project, or opening another,
 //! with unsaved changes.
 
-use super::{DocKind, Shell};
+use super::{DocKey, Shell};
 use coppercraft_engine::autosave;
 use egui::ViewportCommand;
 use serde_json::json;
@@ -25,7 +25,7 @@ pub struct State {
 
 /// Something that replaces or ends the open project.
 #[derive(Clone)]
-pub enum After {
+pub(super) enum After {
     /// Close the window (quit).
     Window,
     /// File > Close: back to an empty project and the Home page.
@@ -33,7 +33,7 @@ pub enum After {
     /// Open this project instead.
     Open(PathBuf),
     /// Close only the selected document tabs.
-    Tabs(Vec<(DocKind, usize)>),
+    Tabs(Vec<DocKey>),
 }
 
 #[derive(Clone, Copy)]
@@ -67,6 +67,12 @@ impl Shell {
     /// Close the project, open another, or quit: first asking about unsaved changes (not in automated runs).
     pub(super) fn guard(&mut self, after: After) {
         self.rec.closing = Some(after);
+    }
+
+    pub(super) fn cancel_pending_tab_close(&mut self) {
+        if matches!(self.rec.closing, Some(After::Tabs(_))) {
+            self.rec.closing = None;
+        }
     }
 
     /// Quitting waits on the unsaved-changes prompt (or has passed it and the window is closing).

@@ -362,6 +362,45 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
         Ok(out)
     });
 
+/// Save the parts selected by the tab close prompt. A symbol-only save must not
+/// write an older version of a shared footprint over another selected part.
+pub fn save_for_tab_close(s: &mut crate::Session, ids: &std::collections::BTreeSet<String>) -> Result<(), Error> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let changes = s.document_changes();
+    let resolve_path = |s: &crate::Session, id: &str| {
+        super::part_fp::save_path(s, id).map(|path| path.canonicalize().unwrap_or(path))
+    };
+    let mut saves = Vec::new();
+    for (i, part) in s.editing.iter().enumerate().filter(|(_, part)| ids.contains(&part.id)) {
+        let path = resolve_path(s, &part.id).ok_or_else(|| Error::Refused(format!("Save the project before saving {} to its project library", part.id)))?;
+        let footprint_changed = changes.parts.get(i).is_some_and(|&(_, footprint)| footprint);
+        saves.push((part.clone(), path, footprint_changed));
+    }
+    for (i, (part, path, _)) in saves.iter().enumerate().filter(|(_, (_, _, changed))| *changed) {
+        if let Some((other, ..)) = saves[i + 1..].iter().find(|(other, other_path, changed)| {
+            *changed && path == other_path && !part.footprint.name.is_empty()
+                && part.footprint.name.eq_ignore_ascii_case(&other.footprint.name) && part.footprint != other.footprint
+        }) {
+            return Err(Error::Refused(format!("{} and {} have different edits to shared footprint {}. Save one version or rename a footprint before closing these tabs.", part.id, other.id, part.footprint.name)));
+        }
+    }
+    saves.sort_by_key(|(_, _, changed)| *changed);
+    for (part, path, _) in saves {
+        let before = super::part_fp::sharing(&path, &part.id, &part.footprint.name);
+        let to_refresh: Vec<_> = s.editing.iter().enumerate().filter_map(|(i, open)| {
+            let saved = before.iter().find(|old| old.id == open.id)?;
+            (saved.footprint == open.footprint && resolve_path(s, &open.id).as_ref() == Some(&path)).then_some(i)
+        }).collect();
+        s.run("part.save", json!({ "part": part.id, "path": path }))?;
+        for i in to_refresh {
+            s.editing[i].footprint = part.footprint.clone();
+        }
+    }
+    Ok(())
+}
+
 // ---- symbol
 
 cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's symbol. `at` is the electrical end where wires connect; `side` (left, right, top, bottom) or `angle` says which way the pin points out of the body (0 right, 90 up, 180 left, 270 down). `number` defaults to the next free number; `type` is in, out, bidir, power, passive (default), open_collector, open_emitter or hiz; `length` defaults to 200 mil; `hidden` hides a pin (such as a supply pin joined by name). `unit` (from 1) puts it on that unit of a multi-unit part.", edits: true,

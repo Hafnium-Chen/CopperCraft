@@ -49,6 +49,10 @@ pub(super) fn is_fab(path: &Path) -> bool {
 /// The file name extensions File > Open offers for the preview.
 pub(super) const EXTENSIONS: [&str; 13] = ["zip", "gbr", "drl", "gtl", "gbl", "gts", "gbs", "gto", "gbo", "gtp", "gbp", "gko", "gm1"];
 
+pub(super) fn gv_path(index: usize) -> Option<PathBuf> {
+    state(|s| s.open.get(index.checked_sub(GERBER_DOC)?).map(|p| p.path.clone()))
+}
+
 /// The tabs of the open previews.
 pub(super) fn docs() -> Vec<(String, DocKind, usize)> {
     state(|s| s.open.iter().enumerate().map(|(i, p)| (format!("{} (Gerber)", p.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), DocKind::Pcb, GERBER_DOC + i)).collect())

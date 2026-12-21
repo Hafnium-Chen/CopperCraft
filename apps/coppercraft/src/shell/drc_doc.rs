@@ -18,6 +18,7 @@ const _: () = assert!(DRC_DOC > PART_DOC && DRC_DOC + 1_000_000 < super::gerber_
 /// One open report: the board it covers and what the last run found.
 #[derive(Clone)]
 pub(super) struct Report {
+    pub(super) board_id: Id,
     pub board: usize,
     pub board_name: String,
     pub date: String,
@@ -71,6 +72,7 @@ impl Shell {
     /// tab or refreshing it.
     pub(super) fn dr_open(&mut self, board: usize, drc: &Value) {
         let report = Report {
+            board_id: self.session.project.boards.get(board).map_or(Id(0), |b| b.id),
             board,
             board_name: self.session.project.boards.get(board).map(|b| b.name.clone()).unwrap_or_default(),
             date: coppercraft_outjob::today(),
@@ -85,6 +87,7 @@ impl Shell {
     /// Tools > ERC: show the result `erc` (a `sch.erc` result) of the project in its tab.
     pub(super) fn er_open(&mut self, erc: &Value) {
         let report = Report {
+            board_id: Id(0),
             board: 0,
             board_name: self.session.project.name.clone(),
             date: coppercraft_outjob::today(),

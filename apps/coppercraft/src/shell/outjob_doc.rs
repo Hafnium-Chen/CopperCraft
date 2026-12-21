@@ -111,6 +111,10 @@ fn stem(p: &Path) -> String {
     p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
 }
 
+pub(super) fn oj_path(index: usize) -> Option<PathBuf> {
+    state(|s| s.open.get(index.checked_sub(OUTJOB_DOC)?).map(|p| p.clone()))
+}
+
 /// The document tabs of the open Output Jobs in the project in `dir`; tabs of files that are gone
 /// or belong to another project close.
 pub(super) fn docs(dir: Option<&Path>) -> Vec<(String, DocKind, usize)> {

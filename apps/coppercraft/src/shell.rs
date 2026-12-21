@@ -101,7 +101,18 @@ pub enum Fit {
     Board,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum DocKey {
+    Design(DocKind, u64),
+    Part(DocKind, String),
+    Erc,
+    Drc(coppercraft_model::Id),
+    Gerber(std::path::PathBuf),
+    OutputJob(std::path::PathBuf),
+}
+
 pub struct Doc {
+    key: DocKey,
     pub name: String,
     pub kind: DocKind,
     /// The sheet or board index in the project.
@@ -115,9 +126,9 @@ pub struct Doc {
 }
 
 impl Doc {
-    fn new(name: &str, kind: DocKind, index: usize) -> Self {
+    fn new(key: DocKey, name: String, kind: DocKind, index: usize) -> Self {
         let fit = if kind == DocKind::Pcb { Fit::Board } else { Fit::Objects };
-        Self { name: name.into(), kind, index, zoom: 0.12, fit: Some(fit), centre: pos2(5500.0, 4250.0) }
+        Self { key, name, kind, index, zoom: 0.12, fit: Some(fit), centre: pos2(5500.0, 4250.0) }
     }
 }
 
@@ -371,6 +382,7 @@ impl Shell {
         self.session = session;
         self.docs.clear();
         self.closed_part_tabs.clear();
+        self.cancel_pending_tab_close();
         self.document_change_revision = None;
         self.annotation = None;
         self.pn.fpm = None;
@@ -452,14 +464,11 @@ impl Shell {
 
     /// One document tab per sheet and per board.
     fn rebuild_docs(&mut self) {
-        let mut docs: Vec<Doc> = self.pn_open_docs().into_iter().map(|(name, kind, i)| Doc::new(&name, kind, i)).collect();
-        let previous = |doc: &Doc| self.docs.iter().position(|old| {
-            old.kind == doc.kind && if old.index < panels::PART_DOC {
-                old.index == doc.index
-            } else {
-                doc.index >= panels::PART_DOC && old.name == doc.name
-            }
-        });
+        let mut docs: Vec<Doc> = self.pn_open_docs().into_iter().filter_map(|(name, kind, i)| {
+            let key = self.doc_key(kind, i)?;
+            Some(Doc::new(key, name, kind, i))
+        }).collect();
+        let previous = |doc: &Doc| self.docs.iter().position(|old| old.key == doc.key);
         docs.sort_by_key(|doc| previous(doc).unwrap_or(usize::MAX));
         let mut active = None;
         for (i, doc) in docs.iter_mut().enumerate() {

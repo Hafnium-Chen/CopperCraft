@@ -95,7 +95,7 @@ impl Shell {
         self.docs.iter().all(|d| d.index < super::PART_DOC && self.pn_doc_id(d.kind, d.index).is_some_and(|id| self.pn.closed.contains(&id)))
     }
 
-    fn pn_doc_id(&self, kind: DocKind, i: usize) -> Option<u64> {
+    pub(in crate::shell) fn pn_doc_id(&self, kind: DocKind, i: usize) -> Option<u64> {
         let p = &self.session.project;
         match kind {
             DocKind::Schematic => p.sheets.get(i).map(|s| s.id.0),
@@ -293,7 +293,9 @@ impl Shell {
                 self.engine("pcb.board.set", json!({"board": i, "name": name}));
             }
             Some(Do::Close(kind, i)) => {
-                self.pn_close_doc(kind, i);
+                if let Some(tab) = self.docs.iter().position(|d| d.kind == kind && d.index == i) {
+                    self.dt_request_single_close(tab);
+                }
                 if self.pn_none_open() {
                     self.home_show();
                 }
