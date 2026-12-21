@@ -1749,7 +1749,7 @@ mod tests {
     fn show_net_colors_recolours_wires_when_on() {
         let mil = 25_400;
         let sheet = sheet_of(vec![wire(1, pt(0, 0), pt(1000 * mil, 0)), wire(2, pt(0, 3000 * mil), pt(1000 * mil, 3000 * mil))]);
-        let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(0.0, 0.0), zoom: 0.1 };
+        let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(0.0, 0.0), zoom: 0.02 };
         // One cache with one key throughout: turning net colours on must still rebuild it.
         let mut cache = SheetCache::default();
         let mut colours = |on: bool| {

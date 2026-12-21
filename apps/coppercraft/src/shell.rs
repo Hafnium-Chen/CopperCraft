@@ -840,7 +840,8 @@ impl Shell {
                     let key = {
                         use std::hash::{Hash, Hasher};
                         let mut h = std::collections::hash_map::DefaultHasher::new();
-                        (self.session.edits, doc.index, sheet.id.0, sheet.items.len(), self.drag_view.as_ref().map(|v| (v.0.x, v.0.y))).hash(&mut h);
+                        let drag = self.drag_view.as_ref().map(|(delta, _)| (delta.x, delta.y, self.opts.preview_plain));
+                        (self.session.edits, doc.index, sheet.id.0, sheet.items.len(), drag).hash(&mut h);
                         h.finish()
                     };
                     self.sheet_cache.update(key, sheet);
@@ -1101,4 +1102,19 @@ pub(crate) fn home_version_line() -> String {
 /// One line for Messages from a command's JSON result.
 fn short(v: &serde_json::Value) -> String {
     summary::line(v)
+}
+
+#[cfg(test)]
+mod sheet_cache_tests {
+    use super::*;
+
+    #[test]
+    fn same_sheet_cache_key_rebuilds_after_session_replacement() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        let sheet = coppercraft_model::sch::Sheet::default();
+        assert!(shell.sheet_cache.update(42, &sheet));
+        assert!(!shell.sheet_cache.update(42, &sheet));
+        shell.replace_project_session(Session::default());
+        assert!(shell.sheet_cache.update(42, &sheet));
+    }
 }
