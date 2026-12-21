@@ -40,8 +40,7 @@ pub enum Tool {
 
 const ENTRY_MARGIN: Coord = 100 * MIL;
 
-fn entry_offset(at: Coord, length: Coord) -> Coord {
-    let step = super::viewcmds::sheet_step();
+fn entry_offset(at: Coord, length: Coord, step: Coord) -> Coord {
     let first = (ENTRY_MARGIN + step - 1) / step;
     let last = (length - ENTRY_MARGIN) / step;
     if first > last {
@@ -359,7 +358,7 @@ impl Shell {
                 return None;
             }
             let (along, limit) = if matches!(c.side, sch::Side::Left | sch::Side::Right) { (top - raw.y, c.size.y) } else { (raw.x - l, c.size.x) };
-            Some((i.id.0, entry_offset(along, limit)))
+            Some((i.id.0, entry_offset(along, limit, super::viewcmds::sheet_step())))
         })
     }
 
@@ -552,7 +551,7 @@ impl Shell {
                 return None;
             }
             let side = if raw.x - l <= r - raw.x { "left" } else { "right" };
-            Some((i.id.0, side, entry_offset(top - raw.y, sym.size.y)))
+            Some((i.id.0, side, entry_offset(top - raw.y, sym.size.y, super::viewcmds::sheet_step())))
         })
     }
 
@@ -1077,8 +1076,8 @@ mod tests {
     #[test]
     fn entries_stay_on_grid_at_custom_symbol_edges() {
         use super::*;
-        assert_eq!(entry_offset(750 * MIL, 813 * MIL), 700 * MIL);
-        assert_eq!(entry_offset(80 * MIL, 813 * MIL), 100 * MIL);
+        assert_eq!(entry_offset(750 * MIL, 813 * MIL, 25 * MIL), 700 * MIL);
+        assert_eq!(entry_offset(80 * MIL, 813 * MIL, 25 * MIL), 100 * MIL);
     }
 
     #[test]
