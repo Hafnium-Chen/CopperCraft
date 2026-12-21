@@ -32,7 +32,7 @@ fn sch_pin(s: &Session, r: &str) -> Result<(usize, Point)> {
     Err(Error::Refused(format!("no schematic pin {r}")))
 }
 
-cmd!(LIB_SEARCH, "library.search", "Search Parts", "Search the parts library by words in the id, MPN, description or parameters.", edits: false,
+cmd!(LIB_SEARCH, "library.search", "Search Parts", "Search the parts library by words in the id, MPN, description or parameters, best match first. Every word must match; a misspelt word (resitor) still finds the part.", edits: false,
     example: json!({"query": "0603 res"}),
     run: |s, v| {
         #[derive(Deserialize)]

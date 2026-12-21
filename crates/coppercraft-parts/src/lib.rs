@@ -157,6 +157,14 @@ impl Part {
     /// name and parameter values (such as the Value). A word of one or two letters ("R", "C",
     /// "TI") must match the prefix or a whole word, so "R" finds resistors, not every part with an r.
     pub fn matches(&self, query: &str) -> bool {
+        self.score(query).is_some()
+    }
+    /// How well the part answers `query`, higher is better, or None when a word finds nothing.
+    /// Every word must hit: the whole id or MPN scores most, then a whole word, the start of a
+    /// word, anywhere in the text, and last a misspelt word ("resitor", "capacitr": one letter
+    /// wrong, two in words of seven or more). Words with digits are never matched loosely, so
+    /// "100nf" does not find 10nF.
+    pub fn score(&self, query: &str) -> Option<u32> {
         // What a newcomer types for the kind of part: "button" finds the tactile switch.
         let kind = match self.prefix.as_str() {
             "SW" => "switch button push",
@@ -170,13 +178,33 @@ impl Part {
             _ => "",
         };
         let hay = format!("{} {} {} {} {} {} {kind}", self.id, self.mpn, self.manufacturer, self.description, self.footprint.name, self.params.iter().map(|p| p.value.as_str()).collect::<Vec<_>>().join(" ")).to_lowercase();
-        let words: Vec<&str> = hay.split(|c: char| !c.is_alphanumeric()).collect();
-        query.to_lowercase().split_whitespace().all(|w| {
-            if w.len() <= 2 && w.chars().all(|c| c.is_ascii_alphabetic()) {
-                w.eq_ignore_ascii_case(&self.prefix) || words.contains(&w)
+        let words: Vec<&str> = hay.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        let (id, mpn) = (self.id.to_lowercase(), self.mpn.to_lowercase());
+        let misspelt = |w: &str| {
+            let k = if w.chars().count() >= 7 { 2 } else { 1 };
+            w.chars().count() >= 4
+                && w.chars().all(|c| c.is_alphabetic())
+                && words.iter().any(|x| x.chars().count().abs_diff(w.chars().count()) <= k && strsim::damerau_levenshtein(w, x) <= k)
+        };
+        query.to_lowercase().split_whitespace().try_fold(0, |total, w| {
+            let s = if w.len() <= 2 && w.chars().all(|c| c.is_ascii_alphabetic()) {
+                if w.eq_ignore_ascii_case(&self.prefix) { 40 } else if words.contains(&w) { 30 } else { return None }
+            } else if id == w || mpn == w {
+                100
+            } else if id.starts_with(w) || mpn.starts_with(w) {
+                60
+            } else if words.contains(&w) {
+                40
+            } else if words.iter().any(|x| x.starts_with(w)) {
+                30
+            } else if hay.contains(w) {
+                20
+            } else if misspelt(w) {
+                5
             } else {
-                hay.contains(w)
-            }
+                return None;
+            };
+            Some(total + s)
         })
     }
 }
@@ -201,10 +229,17 @@ impl Library {
     pub fn get(&self, id: &str) -> Option<&Part> {
         self.parts.iter().rev().find(|p| p.id.eq_ignore_ascii_case(id))
     }
-    /// Parts matching `query`: the project's own library first, then pinned libraries, then the built-ins.
-    pub fn search<'a>(&'a self, query: &'a str) -> impl Iterator<Item = &'a Part> + 'a {
+    /// Parts matching `query`, best match first (Part::score); equal scores list the project's
+    /// own library first, then pinned libraries, then the built-ins.
+    pub fn search<'a>(&'a self, query: &str) -> impl Iterator<Item = &'a Part> + 'a {
+        self.hits(query).into_iter().map(|i| &self.parts[i])
+    }
+    /// The indexes into `parts` that `search` returns, in the same order.
+    pub fn hits(&self, query: &str) -> Vec<usize> {
         let base = self.base.min(self.parts.len());
-        self.parts[base..].iter().rev().chain(self.parts[..base].iter()).filter(move |p| p.matches(query))
+        let mut hits: Vec<(u32, usize)> = (base..self.parts.len()).rev().chain(0..base).filter_map(|i| self.parts[i].score(query).map(|s| (s, i))).collect();
+        hits.sort_by(|a, b| b.0.cmp(&a.0));
+        hits.into_iter().map(|h| h.1).collect()
     }
     pub fn add(&mut self, parts: impl IntoIterator<Item = Part>) {
         self.parts.extend(parts);
@@ -327,6 +362,21 @@ mod tests {
         assert!(ids("10k").iter().any(|id| id.starts_with("RES-")), "a value finds the part");
         assert!(ids("res 0603").contains(&"RES-0603".to_string()));
         assert!(ids("nosuchpart").is_empty());
+    }
+
+    #[test]
+    fn search_forgives_typos_and_ranks_the_best_match_first() {
+        let lib = Library::default();
+        let ids = |q: &str| lib.search(q).map(|p| p.id.clone()).collect::<Vec<_>>();
+        assert!(ids("resitor 0603").contains(&"RES-0603".to_string()), "one letter swapped");
+        assert!(ids("capacitr").iter().any(|id| lib.get(id).unwrap().prefix == "C"), "one letter missing");
+        assert!(ids("conector").contains(&"USB-C-16P".to_string()));
+        assert_eq!(ids("RES-0603").first().map(String::as_str), Some("RES-0603"), "the exact id comes first");
+        let some = lib.parts.iter().find(|p| p.mpn.len() > 4 && !p.mpn.contains(char::is_whitespace)).expect("a part with an MPN");
+        assert_eq!(lib.search(&some.mpn).next().map(|p| p.id.as_str()), Some(some.id.as_str()), "the exact MPN comes first");
+        assert!(ids("xqzvbn").is_empty(), "nonsense still finds nothing");
+        let nf = lib.parts.iter().filter(|p| p.matches("100nf")).all(|p| p.params.iter().any(|v| v.value.to_lowercase().contains("100n")) || p.description.to_lowercase().contains("100n"));
+        assert!(nf, "values are never matched loosely");
     }
 
     /// Every pin of every unit.

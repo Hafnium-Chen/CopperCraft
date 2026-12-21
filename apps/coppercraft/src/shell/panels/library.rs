@@ -101,9 +101,7 @@ impl Shell {
         // The search runs when the text or the library changes, not every frame (the library can hold tens of thousands of parts).
         let lib = &self.session.library;
         if self.pn.lib_hits.as_ref().is_none_or(|(q, n, _)| *q != self.opts.search || *n != lib.parts.len()) {
-            let base = lib.base.min(lib.parts.len());
-            let hits = (base..lib.parts.len()).rev().chain(0..base).filter(|&i| lib.parts[i].matches(&self.opts.search)).collect();
-            self.pn.lib_hits = Some((self.opts.search.clone(), lib.parts.len(), hits));
+            self.pn.lib_hits = Some((self.opts.search.clone(), lib.parts.len(), lib.hits(&self.opts.search)));
         }
         const SHOWN: usize = 300;
         let hits = self.pn.lib_hits.as_ref().map(|h| h.2.as_slice()).unwrap_or_default();

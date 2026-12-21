@@ -10,6 +10,7 @@ coppercraft-model = { path = "../coppercraft-model" }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
+strsim = "0.11"
 thiserror.workspace = true
 
 [dev-dependencies]
