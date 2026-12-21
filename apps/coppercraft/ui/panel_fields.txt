@@ -639,12 +639,18 @@
 + Visible Grid
 - Grid Style
 - Grid Color
-# Imperial Grid Presets
+# Active Snap and Electrical Grids
 + Snap Grid
 + Electrical Grid
 + Electrical Grid Range
+# Imperial Grid Presets
+- Snap Grid Presets
+- Snap Distance Presets
+- Visible Grid Presets
 # Metric Grid Presets
-- Metric Grid Presets
+- Snap Grid Presets
+- Snap Distance Presets
+- Visible Grid Presets
 
 [prefs.schematic.break_wire]
 # Cutting Length

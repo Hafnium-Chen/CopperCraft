@@ -517,14 +517,6 @@ impl Shell {
             ui.label(RichText::new(help).color(t.form_dim));
             ui.add_space(10.0);
         };
-        let choose = |ui: &mut egui::Ui, id: &str, value: &mut Coord, options: &[(Coord, &str)]| {
-            let shown = options.iter().find(|o| o.0 == *value).map_or("", |o| o.1);
-            egui::ComboBox::from_id_salt(id).selected_text(shown).width(160.0).show_ui(ui, |ui| {
-                for (v, label) in options {
-                    ui.selectable_value(value, *v, *label);
-                }
-            });
-        };
         match self.prefs_ui.page {
             Page::General => {
                 title(ui, "General", "How CopperCraft looks and which units it starts in.");
@@ -599,20 +591,8 @@ impl Shell {
             }
             Page::Sch(SchPage::Grids) => {
                 title(ui, "Schematic - Grids", "Parts, wires and labels snap to this grid. Part pins sit on 100 mil, so finer grids are for drawing and text.");
-                egui::Grid::new("prefs-sch").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
-                    ui.label("Snap Grid");
-                    choose(ui, "prefs-sheet-grid", &mut p.sheet_grid, &SHEET_GRIDS);
-                    ui.end_row();
-                    ui.label("Visible Grid");
-                    ui.checkbox(&mut p.sheet_grid_visible, "Draw the grid lines on sheets");
-                    ui.end_row();
-                    ui.label("Electrical Grid");
-                    ui.checkbox(&mut p.elec_grid, "Jump to pin ends and wires nearby (Shift+E)");
-                    ui.end_row();
-                    ui.label("Electrical Grid Range");
-                    choose(ui, "prefs-elec-range", &mut p.elec_range, &ELEC_RANGES);
-                    ui.end_row();
-                });
+                schematic_grid_controls(ui, p);
+                return;
             }
             Page::Sch(page) => {
                 let name = SCH_PAGES.iter().find(|s| s.0 == page).map_or("", |s| s.2);
@@ -890,6 +870,42 @@ impl Shell {
     }
 }
 
+fn choose(ui: &mut egui::Ui, id: &str, value: &mut Coord, options: &[(Coord, &str)]) {
+    let shown = options.iter().find(|o| o.0 == *value).map_or("", |o| o.1);
+    egui::ComboBox::from_id_salt(id).selected_text(shown).width(160.0).show_ui(ui, |ui| {
+        for (v, label) in options {
+            ui.selectable_value(value, *v, *label);
+        }
+    });
+}
+
+fn schematic_grid_controls(ui: &mut egui::Ui, p: &mut Prefs) {
+    let Some(kind) = super::panel_fields::kind("prefs.schematic.grids") else { return };
+    for (title, fields) in &kind.sections {
+        super::soon::section(ui, title);
+        for (label, built) in fields {
+            if !built {
+                super::soon::field_row(ui, label);
+                continue;
+            }
+            ui.horizontal(|ui| {
+                ui.add_sized([135.0, ui.spacing().interact_size.y], egui::Label::new(label.as_str()));
+                match label.as_str() {
+                    "Visible Grid" => {
+                        ui.checkbox(&mut p.sheet_grid_visible, "Draw the grid lines on sheets");
+                    }
+                    "Snap Grid" => choose(ui, "prefs-sheet-grid", &mut p.sheet_grid, &SHEET_GRIDS),
+                    "Electrical Grid" => {
+                        ui.checkbox(&mut p.elec_grid, "Jump to pin ends and wires nearby (Shift+E)");
+                    }
+                    "Electrical Grid Range" => choose(ui, "prefs-elec-range", &mut p.elec_range, &ELEC_RANGES),
+                    _ => {}
+                }
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -952,5 +968,22 @@ mod tests {
             assert!(super::super::panel_fields::kind(&format!("prefs.schematic.{dev}")).is_some(), "panel_fields.txt has prefs.schematic.{dev}");
         }
         assert!(Page::named("schematic") == Page::Sch(SchPage::General), "Tools > Schematic Preferences opens General, as Altium does");
+    }
+
+    #[test]
+    fn schematic_grid_controls_show_current_settings_and_both_preset_groups() {
+        let ctx = egui::Context::default();
+        let mut prefs = Prefs::default();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| schematic_grid_controls(ui, &mut prefs));
+        let labels: Vec<_> = out.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
+            _ => None,
+        }).collect();
+        let pos = |s| labels.iter().position(|&label| label == s).expect("grid heading or field rendered");
+        assert!(pos("Grid Options") < pos("Visible Grid"));
+        assert!(pos("Visible Grid") < pos("Active Snap and Electrical Grids"));
+        assert!(pos("Active Snap and Electrical Grids") < pos("Snap Grid"));
+        assert!(pos("Snap Grid") < pos("Imperial Grid Presets"));
+        assert!(pos("Imperial Grid Presets") < pos("Metric Grid Presets"));
     }
 }
