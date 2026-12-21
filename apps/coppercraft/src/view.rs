@@ -371,6 +371,7 @@ pub struct SheetCache {
     key: Option<u64>,
     labels: Vec<Option<(sch::LabelPlace, Option<sch::LabelPlace>)>>,
     junctions: Vec<Point>,
+    pin_ends: std::collections::HashSet<Point>,
     colors: Option<Vec<Option<Color32>>>,
     junction_colours: std::collections::HashMap<Point, Color32>,
     /// Where each item draws, or `None` for one that is always drawn.
@@ -408,6 +409,7 @@ impl SheetCache {
         let room = sch::LabelRoom::new(sheet);
         self.labels = sheet.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect();
         self.junctions = sch::junction_points(sheet);
+        self.pin_ends = pin_ends(sheet).into_iter().collect();
         self.colors = (auto || over_on).then(|| {
             let preview;
             let compiled = match compiled {
@@ -456,6 +458,15 @@ fn sheet_items(
             sch::Kind::Wire { points } => {
                 let w = colors.as_ref().and_then(|c| c[idx]).map_or(w, |c| xf.stroke(254_000, 1.0, c));
                 p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), w));
+                if w.width >= 2.0 {
+                    for end in [points.first(), points.last()].into_iter().flatten() {
+                        if cache.pin_ends.contains(end) {
+                            // Round just the connection tip. A perpendicular pin stroke otherwise
+                            // leaves a square notch even though the two centerlines meet.
+                            p.circle_filled(xf.p(*end), w.width * 0.5, w.color);
+                        }
+                    }
+                }
             }
             sch::Kind::Bus { points } => {
                 p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), xf.stroke(look::BUS_W, 2.0, rgb(WIRE))));
@@ -724,6 +735,30 @@ fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, f: &dyn Fn(Point) -> Point,
     }
 }
 
+/// Exact shared endpoints of open blue symbol strokes. Separate strokes can meet without
+/// belonging to the same polyline, and an open switch contact must keep its original gap.
+fn symbol_stroke_joins(symbol: &sch::Symbol) -> Vec<(Point, Coord)> {
+    let mut ends: std::collections::HashMap<Point, (usize, Coord)> = Default::default();
+    for shape in &symbol.shapes {
+        let (first, last, width) = match shape {
+            sch::Shape::Line { a, b, width } => (a, b, *width),
+            sch::Shape::Polyline { points, width } | sch::Shape::Bezier { points, width }
+                if points.len() >= 2 => (&points[0], &points[points.len() - 1], *width),
+            _ => continue,
+        };
+        if first == last {
+            continue;
+        }
+        for end in [first, last] {
+            ends.entry(*end).and_modify(|(count, w)| {
+                *count += 1;
+                *w = (*w).min(width);
+            }).or_insert((1, width));
+        }
+    }
+    ends.into_iter().filter_map(|(at, (count, width))| (count > 1).then_some((at, width))).collect()
+}
+
 /// `pins` is the sheet's system font, which pin names and numbers are drawn in.
 fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::LabelPlace, Option<sch::LabelPlace>), pins: &sch::Font) {
     let f = |q: Point| c.placement.apply(q);
@@ -731,6 +766,12 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::Label
         // The designator and comment are placed by `sch::component_labels`, clear of the pins.
         if !matches!(s, sch::Shape::Text(t) if t.text.contains(".Designator")) {
             shape(p, xf, s, &f, c.placement.rotation, &c.designator);
+        }
+    }
+    if xf.len(look::LINE_W) >= 2.0 {
+        for (at, width) in symbol_stroke_joins(&c.symbol) {
+            let stroke = xf.stroke(width, 1.0, rgb(SYMBOL_LINE));
+            p.circle_filled(xf.p(f(at)), stroke.width * 0.5, stroke.color);
         }
     }
     let hidden_too = SHOW_HIDDEN_PINS.load(std::sync::atomic::Ordering::Relaxed);
@@ -1781,6 +1822,21 @@ mod tests {
         let mut shapes = vec![];
         out.shapes.into_iter().for_each(|cs| flat(cs.shape, &mut shapes));
         shapes
+    }
+
+    #[test]
+    fn only_shared_symbol_endpoints_receive_joins() {
+        let pt = coppercraft_model::geom::pt;
+        let line = |a, b| sch::Shape::Line { a, b, width: 10 };
+        let symbol = sch::Symbol {
+            pins: vec![],
+            shapes: vec![
+                line(pt(0, 0), pt(50, 0)),
+                line(pt(50, 0), pt(100, 50)),
+                line(pt(110, 0), pt(150, 0)),
+            ],
+        };
+        assert_eq!(symbol_stroke_joins(&symbol), vec![(pt(50, 0), 10)]);
     }
 
     fn wire(id: u64, a: Point, b: Point) -> sch::Item {
