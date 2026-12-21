@@ -79,6 +79,8 @@ def led(des, value, anode, cathode):
 
 # ---------------------------------------------------------------- project and the hub part
 cmd("project.new", name="USB Hub")
+# The LDO's output deliberately feeds the hub's power pins on +3V3.
+cmd("sch.erc.set_matrix", a="output", b="power", level="warning")
 cmd("sch.sheet.add", name="Hub", size="A3", title="4-port USB 2.0 hub test board", rev="A")
 cmd("project.save", path="usb-hub/usb-hub.ccprj")
 cmd("part.new", id="USB2514B", prefix="U", description="4-port USB 2.0 hub controller, QFN-36 6x6 mm, 0.5 mm pitch")

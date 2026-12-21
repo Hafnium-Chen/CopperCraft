@@ -1,5 +1,6 @@
 [
   {"command": "project.new", "params": {"name": "USB Hub"}},
+  {"command": "sch.erc.set_matrix", "params": {"a": "output", "b": "power", "level": "warning"}},
   {"command": "sch.sheet.add", "params": {"name": "Hub", "size": "A3", "title": "4-port USB 2.0 hub test board", "rev": "A"}},
   {"command": "project.save", "params": {"path": "usb-hub/usb-hub.ccprj"}},
   {"command": "part.new", "params": {"id": "USB2514B", "prefix": "U", "description": "4-port USB 2.0 hub controller, QFN-36 6x6 mm, 0.5 mm pitch"}},
