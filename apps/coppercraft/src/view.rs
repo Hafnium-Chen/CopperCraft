@@ -1592,6 +1592,11 @@ pub fn symbol_ghost(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pl: &coppe
     }
 }
 
+/// The part being placed on a sheet, drawn as it will land: body, pins, designator and comment.
+pub fn component_ghost(p: &egui::Painter, xf: &Xf, c: &sch::Component) {
+    component(p, xf, c, sch::component_labels(c));
+}
+
 /// A footprint at `pl`, drawn faintly, for the place tool.
 pub fn footprint_ghost(p: &egui::Painter, xf: &Xf, fp: &pcb::Footprint, pl: &coppercraft_model::geom::Placement, designator: &str) {
     let c = pcb::Component { id: coppercraft_model::Id(0), origin: None, designator: String::new(), placement: coppercraft_model::geom::BoardPlacement { at: pl.at, rotation: pl.rotation, mirror: pl.mirror }, footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false };

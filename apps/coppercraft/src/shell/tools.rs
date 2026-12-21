@@ -773,7 +773,11 @@ impl Shell {
                 let pl = Placement { at, rotation: *rotation, mirror: false };
                 match self.session.library.get(id) {
                     Some(part) if self.board_index().is_some() => view::footprint_ghost(p, xf, &part.footprint, &Placement { mirror: self.opts.bottom, ..pl }, &format!("{}?", part.prefix)),
-                    Some(part) => view::symbol_ghost(p, xf, &part.unit(self.pn_place_unit(id)), &self.sch_part_placement(id, *rotation, at)),
+                    Some(part) => {
+                        if let Some(ghost) = self.pn_place_ghost(part, self.sch_part_placement(id, *rotation, at)) {
+                            view::component_ghost(p, xf, &ghost);
+                        }
+                    }
                     None => {}
                 }
                 cross(if self.board_index().is_some() { Color32::WHITE } else { navy });

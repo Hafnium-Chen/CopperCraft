@@ -315,6 +315,17 @@ impl Shell {
         passive(&lib.prefix)
     }
 
+    /// The part being placed on a sheet as it will land, for the ghost under the cursor: the
+    /// designator and value typed while placing (Tab), or `R?` and the library's value.
+    pub(in crate::shell) fn pn_place_ghost(&self, part: &coppercraft_parts::Part, placement: Placement) -> Option<sch::Component> {
+        let typed = self.pn.place_value.0 == part.id;
+        let designator = Some(self.pn.place_des.trim()).filter(|d| typed && !d.is_empty()).map_or_else(|| format!("{}?", part.prefix), str::to_string);
+        let unit = coppercraft_engine::commands::next_unit(&self.session.project, part, &designator).ok()?;
+        let value = Some(self.pn.place_value.1.trim()).filter(|v| typed && !v.is_empty()).map(str::to_string);
+        let params = coppercraft_engine::commands::schematic_part_params(part, value, vec![], None, None);
+        Some(sch::Component { designator, part: unit, part_count: part.unit_count(), placement, symbol: part.unit(unit), lib_ref: part.id.clone(), description: part.description.clone(), params, footprints: vec![part.footprint.name.clone()], unique_id: String::new(), shown: None })
+    }
+
     /// The value the part being placed on a sheet gets (None keeps the library's).
     pub(in crate::shell) fn pn_place_value(&mut self) -> Option<String> {
         self.pn_place_sync();
@@ -517,6 +528,13 @@ mod tests {
         s.key_command("edit.properties");
         assert!(!s.opts.paused);
         s.pick_part("RES-0603".into());
+        // The part under the cursor shows the designator and value it will land with.
+        let ghost = |s: &Shell| {
+            let c = s.pn_place_ghost(s.session.library.get("RES-0603").unwrap(), Default::default()).unwrap();
+            let (d, v) = sch::component_labels(&c);
+            (d.text, v.map(|v| v.text).unwrap_or_default())
+        };
+        assert_eq!(ghost(&s), ("R?".to_string(), "10k".to_string()));
         s.key_command("edit.properties");
         assert!(s.opts.paused, "Tab pauses the placing tool");
         props(&mut s, vec![]);
@@ -534,7 +552,31 @@ mod tests {
         let d = des(&s);
         assert_eq!(d.len(), before + 2);
         assert!(d.contains(&"R10".to_string()) && d.contains(&"R11".to_string()), "{d:?}");
+        assert_eq!(ghost(&s).0, "R12", "the next one is shown before it goes down");
         assert_eq!(next_designator("C9"), "C10");
         assert_eq!(next_designator("R?"), "R?");
+    }
+
+    #[test]
+    fn second_unit_preview_matches_placed_unit_and_library_comment() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == crate::shell::DocKind::Schematic).unwrap();
+        let mut part = s.session.library.get("OPAMP-DUAL-SOIC8").unwrap().clone();
+        part.id = "PREVIEW-DUAL".into();
+        part.params.retain(|p| !p.name.eq_ignore_ascii_case("Comment"));
+        part.params.push(coppercraft_model::Param { name: "Comment".into(), value: "=RefNote".into() });
+        part.params.push(coppercraft_model::Param { name: "RefNote".into(), value: "Low noise input".into() });
+        s.session.library.add([part.clone()]);
+        s.pn_place(part.id.clone());
+        s.pn.place_des = "U1".into();
+        let mm = |m: i64| coppercraft_model::geom::pt(m * 1_000_000, 50_000_000);
+        s.tool_click(mm(30), crate::shell::tools::Click::Left, 250_000);
+        let ghost = s.pn_place_ghost(&part, Placement { at: mm(50), ..Default::default() }).unwrap();
+        assert_eq!(ghost.part, 2);
+        assert_eq!(coppercraft_model::params::comment(&ghost).as_deref(), Some("Low noise input"));
+        s.tool_click(mm(50), crate::shell::tools::Click::Left, 250_000);
+        let placed = s.session.project.sch_components().last().unwrap().1;
+        assert_eq!((placed.part, &placed.symbol), (ghost.part, &ghost.symbol));
+        assert_eq!(coppercraft_model::params::comment(placed), coppercraft_model::params::comment(&ghost));
     }
 }
