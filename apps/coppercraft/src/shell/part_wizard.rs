@@ -102,6 +102,11 @@ pub struct Wizard {
     look: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     look_asked: String,
     look_note: Option<String>,
+    /// Where Create puts the part: "" for the project's own library, or a pinned library's name
+    /// (`file` picks its .cclib when it pins a folder); `share` commits and pushes it after.
+    library: String,
+    file: String,
+    share: bool,
     /// More parts to make after this one (dev hook).
     pub queue: Vec<Value>,
 }
@@ -125,6 +130,9 @@ impl Default for Wizard {
             look: None,
             look_asked: String::new(),
             look_note: None,
+            library: String::new(),
+            file: String::new(),
+            share: true,
             queue: vec![],
         };
         w.reset_vals();
@@ -267,7 +275,7 @@ impl Wizard {
         }
         let params: Vec<Value> = self.params.lines().filter_map(|l| l.split_once('=')).map(|(n, v)| json!({"name": n.trim(), "value": v.trim()})).collect();
         json!({"mpn": self.mpn.trim(), "manufacturer": self.manufacturer.trim(), "description": self.description.trim(), "value": self.value.trim(), "prefix": self.prefix.trim(),
-            "datasheet": self.datasheet.trim(), "params": params, "pins_csv": self.pins, "footprint": fp})
+            "datasheet": self.datasheet.trim(), "params": params, "pins_csv": self.pins, "footprint": fp, "library": self.library, "file": (!self.file.trim().is_empty()).then(|| self.file.trim())})
     }
 
     fn quick_fields(&self, fp: &mut serde_json::Map<String, Value>) {
@@ -429,6 +437,12 @@ impl Shell {
             Ok(v) => {
                 let id = v["id"].as_str().unwrap_or("").to_string();
                 self.messages.push(format!("Make Part: made {id} ({} pins, {})", v["pins"], v["footprint"].as_str().unwrap_or("")));
+                if let Some(lib) = v["library"].as_str().filter(|_| self.wiz.share) {
+                    match self.session.run("library.commit", json!({"name": lib})) {
+                        Ok(c) => self.messages.push(format!("Make Part: committed {id} to {lib} ({}) and moved the pin; save the project to keep it", c["rev"].as_str().unwrap_or("").get(..10).unwrap_or(""))),
+                        Err(e) => self.messages.push(format!("Make Part: {id} is in {lib}'s checkout but not shared: {e}")),
+                    }
+                }
                 self.show_panel("view.panel.components");
                 self.opts.search = id;
                 self.wiz.open = false;
@@ -559,6 +573,27 @@ impl Shell {
             if let Some(s) = &w.status {
                 ui.colored_label(solidcraft_theme::Tokens::get().error, s);
             }
+            let pinned: Vec<(String, bool)> = self.session.project.libraries.iter().filter(|l| !l.url.is_empty()).map(|l| (l.name.clone(), coppercraft_engine::commands::libs::is_folder(&l.path))).collect();
+            if !w.library.is_empty() && !pinned.iter().any(|(n, _)| *n == w.library) {
+                w.library.clear();
+            }
+            ui.horizontal(|ui| {
+                ui.label("Save to");
+                let shown = if w.library.is_empty() { "Project library".to_string() } else { w.library.clone() };
+                egui::ComboBox::from_id_salt("wiz_lib").selected_text(shown).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut w.library, String::new(), "Project library").on_hover_text("<project>.cclib beside the project file");
+                    for (n, _) in &pinned {
+                        ui.selectable_value(&mut w.library, n.clone(), n).on_hover_text("A pinned git library: the part goes into its checkout, for every project that pins it");
+                    }
+                });
+                if pinned.iter().any(|(n, folder)| *n == w.library && *folder) {
+                    ui.label("File");
+                    ui.add(TextEdit::singleline(&mut w.file).desired_width(120.0).hint_text("parts.cclib"));
+                }
+                if !w.library.is_empty() {
+                    ui.checkbox(&mut w.share, "Commit and push").on_hover_text("library.commit after Create: commit the library's change, push it and move this project's pin");
+                }
+            });
             ui.horizontal(|ui| {
                 if ui.add_enabled(built.is_ok(), egui::Button::new("Create")).clicked() {
                     create = true;

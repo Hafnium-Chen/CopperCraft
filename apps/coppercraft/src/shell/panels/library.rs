@@ -198,6 +198,9 @@ impl Shell {
                     if ui.small_button("Apply").on_hover_text("Move the pin to the latest commit").clicked() {
                         run = Some(("library.update", serde_json::json!({"name": l.name, "apply": true})));
                     }
+                    if ui.small_button("Commit").on_hover_text("Commit the parts you made or edited in this library, push them and move the pin").clicked() {
+                        run = Some(("library.commit", serde_json::json!({"name": l.name})));
+                    }
                     if ui.small_button("Remove").on_hover_text("Unpin; the parts the design uses stay in the project").clicked() {
                         run = Some(("library.remove", serde_json::json!({"name": l.name})));
                     }

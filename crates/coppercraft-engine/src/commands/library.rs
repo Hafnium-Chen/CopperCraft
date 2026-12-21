@@ -96,7 +96,7 @@ pub fn build_part(s: &Session, a: &Value) -> Result<(coppercraft_parts::Part, Ve
     Ok((part, guessed))
 }
 
-cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is not in the library (an MCU, a connector, any IC) and add it to the project's library (<project>.cclib beside the .ccprj), where library.search and sch.place.part find it. Give the pins as a table (`pins`, or `pins_csv` pasted from the datasheet) and the footprint as a generator (`{\"generator\": \"soic\", \"pins\": 8}`; soic, tssop, sot23, chip, pin_header, jst_ph, qfn, dfn, qfp) or the id of a library part to copy it from. With the datasheet's package numbers, give `{\"ipc\": kind, \"dims\": {...}, \"density\": \"B\"}` instead: the IPC-7351B equations of part.footprint.generate (chip, soic, tssop, msop, sot23, sot223, qfn, dfn, qfp, header, bga; ranges as [min, max] in mm). Refused when pin numbers and pad names differ; the error lists which. Save the project first.", edits: false,
+cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is not in the library (an MCU, a connector, any IC) and add it to the project's library (<project>.cclib beside the .ccprj), where library.search and sch.place.part find it. Give the pins as a table (`pins`, or `pins_csv` pasted from the datasheet) and the footprint as a generator (`{\"generator\": \"soic\", \"pins\": 8}`; soic, tssop, sot23, chip, pin_header, jst_ph, qfn, dfn, qfp) or the id of a library part to copy it from. With the datasheet's package numbers, give `{\"ipc\": kind, \"dims\": {...}, \"density\": \"B\"}` instead: the IPC-7351B equations of part.footprint.generate (chip, soic, tssop, msop, sot23, sot223, qfn, dfn, qfp, header, bga; ranges as [min, max] in mm). With `library` (a pinned library's name, and `file` for one that pins a folder) the part goes into that library's checkout instead, ready for library.commit to share it. Refused when pin numbers and pad names differ; the error lists which. Save the project first.", edits: false,
     example: json!({"mpn": "ATTINY85-20SU", "manufacturer": "Microchip", "description": "8-bit AVR MCU, 8 KB flash, SOIC-8", "prefix": "U", "datasheet": "https://ww1.microchip.com/downloads/en/DeviceDoc/ATtiny25-45-85-DataSheet-DS40002196G.pdf",
         "pins": [{"number": "1", "name": "PB5", "type": "bidir"}, {"number": "2", "name": "PB3", "type": "bidir"}, {"number": "3", "name": "PB4", "type": "bidir"}, {"number": "4", "name": "GND", "type": "power_in"},
                  {"number": "5", "name": "PB0", "type": "bidir"}, {"number": "6", "name": "PB1", "type": "bidir"}, {"number": "7", "name": "PB2", "type": "bidir"}, {"number": "8", "name": "VCC", "type": "power_in"}],
@@ -104,8 +104,23 @@ cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is n
     run: |s, v| {
         let replace = v.get("replace").and_then(Value::as_bool).unwrap_or(false);
         let (part, guessed) = build_part(s, &v)?;
-        let lib = project_lib(s)?;
-        if s.project_parts.contains(&part.id) && !replace {
+        // Into a pinned library's checkout (shared with library.commit), or the project's own library.
+        let pinned = match v.get("library").and_then(Value::as_str).filter(|l| !l.is_empty()) {
+            Some(name) => Some(super::libs::target_file(s, name, v.get("file").and_then(Value::as_str))?),
+            None => None,
+        };
+        let lib = match &pinned {
+            Some((_, f)) => f.clone(),
+            None => project_lib(s)?,
+        };
+        if let Some((name, _)) = &pinned {
+            if !replace && let Some((from, _)) = s.pinned.get(&part.id) {
+                return Err(Error::Refused(format!("library `{from}` already has a part `{}`; send \"replace\": true to overwrite it, or give another `id`", part.id)));
+            }
+            if s.project_parts.contains(&part.id) {
+                return Err(Error::Refused(format!("the project's own library has a part `{}`, which would hide the one in `{name}`; give this one another `id`", part.id)));
+            }
+        } else if s.project_parts.contains(&part.id) && !replace {
             return Err(Error::Refused(format!("the project already has a part `{}`; send \"replace\": true to overwrite it, or give another `id`", part.id)));
         }
         if let Some(b) = coppercraft_parts::builtin().iter().find(|b| b.id.eq_ignore_ascii_case(&part.id) || (!part.mpn.is_empty() && b.mpn.eq_ignore_ascii_case(&part.mpn))) {
@@ -115,6 +130,13 @@ cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is n
         let result = json!({"id": part.id, "path": lib, "pins": part.symbol.pins.len(), "footprint": part.footprint.name,
             "pads": part.footprint.items.iter().filter(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Pad(_))).count(), "guessed_types": guessed,
             "next": format!("sch.place.part {{\"sheet\": 0, \"part\": \"{}\", \"at\": [...]}}", part.id)});
+        if let Some((name, _)) = pinned {
+            s.load_project_parts();
+            let mut result = result;
+            result["library"] = json!(name);
+            result["share"] = json!(format!("library.commit {{\"name\": \"{name}\"}} commits and pushes it and moves the pin"));
+            return Ok(result);
+        }
         s.add_project_part(part);
         Ok(result)
     });
