@@ -133,6 +133,7 @@ fn contours(k: &Kind, bottom_pad: bool, grow: Coord, out: &mut Vec<Contour>) {
         }
         Kind::Region { polygon, .. } => geo::polygon(&polygon.outline, &polygon.holes, out),
         Kind::Pour(p) => p.fill.iter().for_each(|f| geo::polygon(&f.outline, &f.holes, out)),
+        Kind::Text(t) if !t.font.is_stroke() => cf_gerber::font::board_outline(t).iter().for_each(|f| geo::polygon(&f.outline, &f.holes, out)),
         Kind::Text(t) => {
             for (a, b) in cf_gerber::font::board_text(t) {
                 geo::capsule(a, b, t.stroke as f64 / 2.0 + g, out);

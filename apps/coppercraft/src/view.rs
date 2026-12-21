@@ -1228,6 +1228,10 @@ fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color
         pcb::Kind::Region { polygon, .. } => {
             p.add(tess.map_or_else(|| Tess::polygons([polygon]).mesh(xf, c), |t| t.mesh(xf, c)));
         }
+        // TrueType text fills the outlines the Gerber plots as regions.
+        pcb::Kind::Text(t) if !t.font.is_stroke() && xf.len(t.height) >= 2.0 => {
+            p.add(Tess::polygons(&cf_gerber::font::board_outline(t)).mesh(xf, c));
+        }
         // The stroke font the Gerber plots, so bottom text shows mirrored and every text sits
         // where the fab will print it.
         pcb::Kind::Text(t) if xf.len(t.height) >= 2.0 => {

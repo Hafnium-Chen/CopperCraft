@@ -528,6 +528,13 @@ pub fn draw_board_prim(v: &mut View, k: &pcb::Kind, col: u32, alpha: u8) {
                 v.fill(&rings, col, alpha);
             }
         }
+        pcb::Kind::Text(t) if !t.font.is_stroke() => {
+            for poly in cf_gerber::font::board_outline(t) {
+                let mut rings: Vec<&[Point]> = vec![&poly.outline];
+                rings.extend(poly.holes.iter().map(Vec::as_slice));
+                v.fill(&rings, col, alpha);
+            }
+        }
         pcb::Kind::Text(t) => {
             let w = v.len(t.stroke);
             v.segments(&cf_gerber::font::board_text(t), w, col);
