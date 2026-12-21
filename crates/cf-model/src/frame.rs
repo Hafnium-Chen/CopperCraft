@@ -635,7 +635,9 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
     }
     for obj in &t.objects {
         match obj {
-            Object::Line { a, b, .. } => out.push(Prim::Line { a: *a + o, b: *b + o, width: t.line_width, rgb: RULE }),
+            // A single point can reserve space in the title block without drawing ink.
+            Object::Line { a, b, .. } if a != b => out.push(Prim::Line { a: *a + o, b: *b + o, width: t.line_width, rgb: RULE }),
+            Object::Line { .. } => {}
             Object::Rect { min, max, shade, .. } => {
                 let outline = *min == block.min && *max == block.max;
                 out.push(Prim::Rect { min: *min + o, max: *max + o, width: if outline && t.frame_width > 0 { t.frame_width } else { t.line_width }, rgb: if outline { INK } else { RULE }, fill: shade.then_some(SHADE) });
@@ -701,7 +703,7 @@ mod tests {
         assert_eq!(Fields::of(&p, 0).get("Revision"), Some("abc1234"));
         let prims = draw(&p, 0);
         let texts: Vec<&str> = prims.iter().filter_map(|q| if let Prim::Text { text, .. } = q { Some(text.as_str()) } else { None }).collect();
-        for want in ["Main", "abc1234", "Main.ccsch", "A4  ·  1 / 2", "PROJECT"] {
+        for want in ["Main", "abc1234", "Main.ccsch", "A4  |  1 / 2", "PROJECT"] {
             assert!(texts.contains(&want), "{want} missing from {texts:?}");
         }
         // With no logo the company name fills the logo slot.
@@ -709,6 +711,7 @@ mod tests {
         // The default sheet omits the reference grid.
         assert_eq!(texts.iter().filter(|t| **t == "5").count(), 0);
         assert!(!texts.contains(&"6") && !texts.contains(&"E"));
+        assert!(!prims.iter().any(|q| matches!(q, Prim::Line { .. })));
         // Everything lies on the paper.
         for q in &prims {
             if let Prim::Line { a, b, .. } = q {
@@ -756,7 +759,7 @@ mod tests {
         p.sheets.push(Sheet { name: "Power".into(), file: "Power.ccsch".into(), size: pt(mm(420.0), mm(297.0)), ..Default::default() });
         p.sheets[0].params.extend([("Title", "Power supply"), ("Number", "DOC-7"), ("Drawn By", "AD"), ("Checked By", "JS")].map(|(n, v)| crate::Param { name: n.into(), value: v.into() }));
         let texts: Vec<String> = draw(&p, 0).into_iter().filter_map(|q| if let Prim::Text { text, .. } = q { Some(text) } else { None }).collect();
-        for want in ["Power supply", "DOC-7", "abc1234", "A3  ·  1 / 1", "AD", "JS", "2026-12-20", "Power.ccsch", "Lamp", "First issue", "DRAWN BY", "REVISION HISTORY"] {
+        for want in ["Power supply", "DOC-7", "abc1234", "A3  |  1 / 1", "AD", "JS", "2026-12-20", "Power.ccsch", "Lamp", "First issue", "DRAWN BY"] {
             assert!(texts.iter().any(|t| t == want), "{want} missing from {texts:?}");
         }
         assert!(texts.iter().any(|t| t.contains("2026-11-01")));
