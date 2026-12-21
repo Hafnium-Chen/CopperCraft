@@ -136,6 +136,19 @@ impl Settings {
     }
 }
 
+/// Grow a pad outline using the same rounded expansion as a pour's thermal gap.
+pub fn offset_pad_border(outline: &[Point], offset: Coord) -> Vec<Point> {
+    if outline.len() < 3 || offset <= 0 {
+        return outline.to_vec();
+    }
+    let contour = geo::ring(outline, true);
+    let mut expanded = vec![contour.clone()];
+    geo::stroke_ring(&contour, offset as f64, mm(0.001) as f64, &mut expanded);
+    geo::union(&expanded).into_iter().next()
+        .and_then(|shape| shape.into_iter().next())
+        .map_or_else(Vec::new, |ring| ring.into_iter().map(geo::point).collect())
+}
+
 /// Connection style for a target with the effective pour settings already applied.
 pub fn polygon_connection(settings: &Settings, overrides: &PourSettings, rule: Option<&Rule>, via: bool) -> Connect {
     let (explicit, fallback) = if via { (overrides.vias, settings.vias) } else { (overrides.pads, settings.pads) };

@@ -11,44 +11,46 @@ const PER_SPOKE: i64 = 4;
 /// Most samples taken around one pad.
 const MAX_SAMPLES: i64 = 1440;
 
-/// The points of a closed ring around a pad: a circle for a round pad or via, else its box,
-/// `d` away from the copper, spaced about `step` apart.
-fn ring_points(geo: &Geo, d: f64, step: f64) -> Vec<Point> {
-    let c = geo.core;
-    let (cx, cy) = ((c.min.x + c.max.x) as f64 / 2.0, (c.min.y + c.max.y) as f64 / 2.0);
-    let round = geo.rings.is_empty() && geo.segs.len() == 1 && geo.segs[0].0 == geo.segs[0].1;
-    if round {
-        let r = geo.r + d;
-        let n = ((std::f64::consts::TAU * r / step).ceil() as i64).clamp(16, MAX_SAMPLES);
-        return (0..n)
-            .map(|i| {
-                let a = std::f64::consts::TAU * i as f64 / n as f64;
-                pt((cx + r * a.cos()).round() as i64, (cy + r * a.sin()).round() as i64)
-            })
-            .collect();
+/// Sample an offset from the real pad contour at uniform arc-length intervals.
+fn ring_points(geo: &Geo, distance: Coord, step: f64) -> (Vec<Point>, f64) {
+    if let [(a, b)] = geo.segs.as_slice() && geo.rings.is_empty() && a == b {
+        let radius = geo.r + distance as f64;
+        let circumference = std::f64::consts::TAU * radius;
+        let samples = ((circumference / step).ceil() as i64).clamp(16, MAX_SAMPLES);
+        let points = (0..samples).map(|index| {
+            let angle = std::f64::consts::TAU * index as f64 / samples as f64;
+            pt((a.x as f64 + radius * angle.cos()).round() as Coord, (a.y as f64 + radius * angle.sin()).round() as Coord)
+        }).collect();
+        return (points, circumference / samples as f64);
     }
-    let b = geo.bbox;
-    let (x0, y0, x1, y1) = (b.min.x as f64 - d, b.min.y as f64 - d, b.max.x as f64 + d, b.max.y as f64 + d);
-    let (w, h) = (x1 - x0, y1 - y0);
-    let perimeter = 2.0 * (w + h);
-    let n = ((perimeter / step).ceil() as i64).clamp(16, MAX_SAMPLES);
-    (0..n)
-        .map(|i| {
-            let mut t = perimeter * i as f64 / n as f64;
-            let p = if t < w {
-                (x0 + t, y0)
-            } else {
-                t -= w;
-                if t < h {
-                    (x1, y0 + t)
-                } else {
-                    t -= h;
-                    if t < w { (x1 - t, y1) } else { (x0, y1 - (t - w)) }
-                }
-            };
-            pt(p.0.round() as i64, p.1.round() as i64)
-        })
-        .collect()
+    let contour = if let Some(outline) = geo.rings.first() {
+        coppercraft_pour::offset_pad_border(outline, distance)
+    } else if let [(a, b)] = geo.segs.as_slice() {
+        coppercraft_model::outline::capsule(*a, *b, (geo.r.round() as Coord).saturating_add(distance))
+    } else {
+        return (vec![], 0.0);
+    };
+    let edges: Vec<_> = contour.iter().copied().zip(contour.iter().copied().cycle().skip(1))
+        .filter_map(|(a, b)| (a != b).then(|| (a, b, a.distance(b)))).collect();
+    if edges.is_empty() {
+        return (vec![], 0.0);
+    }
+    let perimeter: f64 = edges.iter().map(|&(_, _, length)| length).sum();
+    let samples = ((perimeter / step).ceil() as i64).clamp(16, MAX_SAMPLES);
+    let step = perimeter / samples as f64;
+    let (mut edge, mut travelled) = (0, 0.0);
+    let points = (0..samples).map(|index| {
+        let target = index as f64 * step;
+        while edge + 1 < edges.len() && target >= travelled + edges[edge].2 {
+            travelled += edges[edge].2;
+            edge += 1;
+        }
+        let (a, b, length) = edges[edge];
+        let fraction = (target - travelled) / length;
+        pt((a.x as f64 + (b.x as f64 - a.x as f64) * fraction).round() as Coord,
+           (a.y as f64 + (b.y as f64 - a.y as f64) * fraction).round() as Coord)
+    }).collect();
+    (points, step)
 }
 
 /// How many runs of in-fill samples around the closed ring are wide enough to be spokes.
@@ -100,9 +102,9 @@ impl Ctx<'_> {
                     continue;
                 }
                 let step = (conductor_width as f64 / PER_SPOKE as f64).max(1.0);
-                let ring = ring_points(&o.geo, air_gap as f64 / 2.0, step);
+                let (ring, step) = ring_points(&o.geo, air_gap / 2, step);
                 // Next to the pour's edge there is no room for the spokes: not this rule's finding.
-                if ring.iter().any(|q| !outline.contains(*q)) {
+                if ring.is_empty() || ring.iter().any(|q| !outline.contains(*q)) {
                     continue;
                 }
                 let inside: Vec<bool> = ring.iter().map(|q| p.fill.iter().any(|f| f.contains(*q))).collect();
@@ -144,6 +146,22 @@ mod tests {
 
     fn connects(b: &Board) -> Vec<Violation> {
         check(b).into_iter().filter(|v| v.kind == Kind::PolygonConnect).collect()
+    }
+
+    #[test]
+    fn rotated_pad_with_only_a_relief_gap_has_no_spokes() {
+        let mut b = board();
+        let pcb::Kind::Pad(pad) = &mut b.items[1].kind else { unreachable!() };
+        pad.shape = PadShape::Rect;
+        pad.size = pt(mm(2.0), mm(2.0));
+        pad.angle = 45.0;
+        let outline = coppercraft_model::outline::oriented_box(pad.at, pad.size.x, pad.size.y, pad.angle);
+        let gap = coppercraft_pour::offset_pad_border(&outline, 254_000);
+        let pcb::Kind::Pour(pour) = &mut b.items[0].kind else { unreachable!() };
+        pour.fill = vec![Polygon { outline: pour.outline.clone(), holes: vec![gap] }];
+        let violations = connects(&b);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(violations[0].message.contains("0 thermal spoke(s)"), "{violations:?}");
     }
 
     #[test]
