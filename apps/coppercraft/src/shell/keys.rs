@@ -225,7 +225,7 @@ impl Shell {
         }
         // Enter after Tab carries on with the paused tool (the field gives up the keyboard).
         if self.opts.paused && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
-            self.opts.paused = false;
+            self.opts.resume();
             ctx.memory_mut(|m| m.stop_text_input());
             return;
         }
@@ -441,7 +441,7 @@ impl Shell {
         use std::collections::HashSet;
         if self.tool_active() || self.st.tool.is_some() {
             self.opts.paused = true;
-            self.opts.focus = true;
+            self.opts.focus = self.st.tool.as_ref().is_some_and(super::sch_tools::Tool::has_directive_name_field);
             self.dispatch("edit.properties");
             return;
         }

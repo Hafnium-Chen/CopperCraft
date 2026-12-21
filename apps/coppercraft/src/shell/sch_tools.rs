@@ -36,6 +36,12 @@ pub enum Tool {
     PasteArray,
 }
 
+impl Tool {
+    pub(super) fn has_directive_name_field(&self) -> bool {
+        matches!(self, Self::Draw { kind, .. } if matches!(DRAWS[*kind].0, "sch.place.directives.blanket" | "sch.place.directives.parameter_set"))
+    }
+}
+
 /// Drawing tools and directives: the command, the status bar name, and how many clicks make one
 /// (0: click points, right click to finish).
 const DRAWS: [(&str, &str, usize); 16] = [
@@ -203,6 +209,7 @@ impl Shell {
                 return true;
             }
             "app.cancel" if self.st.tool.is_some() => {
+                self.opts.resume();
                 match &self.st.tool {
                     Some(Tool::Bus { points }) if !points.is_empty() => self.sch_finish_bus(),
                     Some(Tool::SignalHarness { points }) if !points.is_empty() => self.sch_finish_harness(),
@@ -310,6 +317,9 @@ impl Shell {
             self.st.tool = None;
             return false;
         };
+        if self.opts.resume() && matches!(click, Click::Left | Click::Double) {
+            return true;
+        }
         let at = self.sch_point(raw);
         if click == Click::Right || click == Click::Double {
             match tool {
@@ -949,11 +959,33 @@ mod tests {
         shell.key_command("edit.properties");
         assert!(shell.opts.paused, "Tab pauses the blanket tool");
         for events in [vec![], vec![egui::Event::Text("USB 90R".into())]] {
-            let _ = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
                 shell.sch_tool_props(ui);
             });
+            out.textures_delta.clear();
         }
         assert_eq!(shell.st.pset_name, "USB 90R", "the Name field has the keyboard");
+        let a = coppercraft_model::geom::pt(10 * MIL, 10 * MIL);
+        shell.any_click(a, Click::Left, MIL);
+        assert!(!shell.opts.paused);
+        assert!(matches!(&shell.st.tool, Some(Tool::Draw { points, .. }) if points.is_empty()), "the resume click does not place a corner");
+        shell.any_click(a, Click::Left, MIL);
+        assert!(matches!(&shell.st.tool, Some(Tool::Draw { points, .. }) if points.len() == 1));
+    }
+
+    #[test]
+    fn tab_on_a_via_does_not_arm_focus_for_the_next_tool() {
+        use super::*;
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+        shell.dispatch("pcb.place.via");
+        assert!(matches!(shell.tool, super::super::tools::Tool::Via));
+        shell.key_command("edit.properties");
+        assert!(shell.opts.paused);
+        assert!(!shell.opts.focus);
+        shell.dispatch("app.cancel");
+        assert!(!shell.opts.paused);
+        assert!(!shell.opts.focus);
     }
 
     #[test]

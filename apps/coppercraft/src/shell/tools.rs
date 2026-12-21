@@ -123,6 +123,17 @@ impl Default for Opts {
     }
 }
 
+impl Opts {
+    /// Leave the Tab pause and discard any focus request the Properties panel has yet to consume.
+    pub(super) fn resume(&mut self) -> bool {
+        let was_paused = std::mem::take(&mut self.paused);
+        if was_paused {
+            self.focus = false;
+        }
+        was_paused
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Click {
     Left,
@@ -284,6 +295,7 @@ impl Shell {
     /// the next leaves the tool. With the select tool Esc clears the selection.
     pub(super) fn cancel(&mut self) {
         use super::board_edit::Edit;
+        self.opts.resume();
         if self.opts.carry != 0 {
             self.opts.carry = 0;
             self.opts.plain_move = false;
@@ -351,7 +363,7 @@ impl Shell {
     /// One click on the canvas at a raw document point.
     pub(super) fn tool_click(&mut self, raw: Point, click: Click, tol: Coord) {
         // Paused by Tab: a click on the canvas carries on placing rather than placing.
-        if std::mem::take(&mut self.opts.paused) && click == Click::Left {
+        if self.opts.resume() && matches!(click, Click::Left | Click::Double) {
             return;
         }
         if click == Click::Ctrl {

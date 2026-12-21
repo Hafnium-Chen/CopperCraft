@@ -292,7 +292,8 @@ impl Shell {
             ("pcb.route.arc_smaller", _) if board.is_some() => self.route_arc(0.8),
             ("pcb.route.arc_larger", _) if board.is_some() => self.route_arc(1.25),
             ("edit.properties", tool) if *tool != Tool::Select => {
-                self.opts.focus = true;
+                self.opts.focus = matches!(tool, Tool::Power { .. } | Tool::Label { .. } | Tool::Tune(_))
+                    || (board.is_none() && matches!(tool, Tool::PlacePart { .. }));
                 self.show_panel("view.panel.properties");
             }
             ("place.backspace", Tool::Shape { points, .. } | Tool::Pour { points } | Tool::Area { points, .. }) => {
