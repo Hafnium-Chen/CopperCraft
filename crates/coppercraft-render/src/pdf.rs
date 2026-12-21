@@ -34,6 +34,34 @@ pub struct Page {
     fonts: BTreeMap<&'static str, (Face, BTreeSet<char>)>,
 }
 
+// Use stable character IDs across pages, even when multiple characters share a font glyph.
+type FontCids = BTreeMap<char, (u16, u16)>;
+
+thread_local! {
+    static FONT_CIDS: std::cell::RefCell<BTreeMap<&'static str, FontCids>> = Default::default();
+}
+
+fn font_cids<T>(font: &Face, read: impl FnOnce(&FontCids) -> T) -> T {
+    FONT_CIDS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let mapping = cache.entry(font.ps_name).or_insert_with(|| {
+            let parsed = ttf_parser::Face::parse(font.data, 0).expect("bundled font parses");
+            let mut chars = BTreeSet::new();
+            if let Some(cmap) = parsed.tables().cmap {
+                for table in cmap.subtables.into_iter().filter(|table| table.is_unicode()) {
+                    table.codepoints(|code| chars.extend(char::from_u32(code)));
+                }
+            }
+            chars.into_iter()
+                .filter_map(|character| parsed.glyph_index(character).map(|glyph| (character, glyph.0)))
+                .zip(1..=u16::MAX)
+                .map(|((character, glyph), cid)| (character, (cid, glyph)))
+                .collect()
+        });
+        read(mapping)
+    })
+}
+
 /// A font as a sheet records it: a name (Times New Roman, Arial, ...), bold and italic. The face
 /// it draws in comes from `coppercraft_gerber::ttf::face`, the one mapping the canvas uses too.
 #[derive(Debug, Clone, PartialEq)]
@@ -129,7 +157,7 @@ pub fn text_width(s: &str, size: f32, bold: bool) -> f32 {
 /// The width of `s` in `style` at `size` points.
 pub fn text_width_in(s: &str, size: f32, style: &Style) -> f32 {
     let f = style.face();
-    crate::pdffont::advance(f.data, s) / 1000.0 * size * if f.synth_bold { 1.05 } else { 1.0 }
+    crate::pdffont::advance(f.data, s) / 1000.0 * size
 }
 
 /// Encode ASCII as a literal PDF text string and other text as UTF-16BE with a byte-order mark.
@@ -301,8 +329,8 @@ impl Page {
     }
 
     /// Set `s` with its baseline starting at `at`, along the direction `(cos, sin)`. The text is
-    /// glyph ids in the face's subset; bold and italic the face lacks are drawn as an outline and
-    /// a slant.
+    /// CIDs pointing to glyphs in the face's subset. Missing bold and italic styles use an
+    /// outline and a slant.
     fn show(&mut self, s: &str, size: f32, colour: u32, style: &Style, (cs, sn): (f32, f32), at: Xy) {
         let s: String = s.chars().filter(|c| *c != '\n' && *c != '\r').collect();
         if s.is_empty() {
@@ -311,12 +339,15 @@ impl Page {
         let f = style.face();
         let (_, used) = self.fonts.entry(f.ps_name).or_insert_with(|| (f, BTreeSet::new()));
         used.extend(s.chars());
-        let tt = ttf_parser::Face::parse(f.data, 0).expect("bundled font parses");
-        let mut hex = String::from("<");
-        for c in s.chars() {
-            let _ = write!(hex, "{:04X}", crate::pdffont::glyph(&tt, c).unwrap_or(0));
-        }
-        hex.push('>');
+        let hex = font_cids(&f, |cids| {
+            let mut hex = String::from("<");
+            for character in s.chars() {
+                let cid = cids.get(&character).map_or(0, |&(cid, _)| cid);
+                let _ = write!(hex, "{cid:04X}");
+            }
+            hex.push('>');
+            hex
+        });
         let k = if f.synth_italic { 12.0f32.to_radians().tan() } else { 0.0 };
         let (r, g, b) = rgb(colour);
         let (x, y) = at;
@@ -332,7 +363,29 @@ impl Page {
     /// shape; false when it does not decode. Pictures over 1000 pixels are sampled down.
     /// A hover note over the rectangle with these corners (any order).
     pub fn note(&mut self, a: Xy, b: Xy, title: &str, text: &str) {
-        self.notes.push(Note { rect: (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)), title: title.into(), text: text.into() });
+        let (left, bottom, right, top) = (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1));
+        let overlaps_link = |(x0, y0, x1, y1)| self.links.iter().any(|link| {
+            let (l, b, r, t) = link.rect;
+            x0 < r && l < x1 && y0 < t && b < y1
+        });
+        let mut rect = (left, bottom, right, top);
+        if overlaps_link(rect) {
+            // Readers may put the popup trigger above the link. Place it beside the link's hit area.
+            let gap = 0.5;
+            let width = 4.0;
+            let candidates = [
+                (right + gap, bottom, right + gap + width, top),
+                (left - gap - width, bottom, left - gap, top),
+                (left, top + gap, right, top + gap + width),
+                (left, bottom - gap - width, right, bottom - gap),
+            ];
+            let Some(next) = candidates.into_iter().find(|&(x0, y0, x1, y1)| {
+                x0 >= 0.0 && y0 >= 0.0 && x1 <= self.width && y1 <= self.height
+                    && !overlaps_link((x0, y0, x1, y1))
+            }) else { return };
+            rect = next;
+        }
+        self.notes.push(Note { rect, title: title.into(), text: text.into() });
     }
 
     /// A clickable rectangle (corners in any order) that jumps to `to`.
@@ -368,9 +421,9 @@ impl Page {
     }
 }
 
-/// A ToUnicode CMap: the character each glyph id stands for, so text copies and searches.
-fn to_unicode(map: &[(u16, char)]) -> String {
-    let mut o = String::from("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n");
+/// A ToUnicode CMap mapping each CID to the character actually placed in the PDF.
+fn to_unicode(name: &str, map: &[(u16, char)]) -> String {
+    let mut o = format!("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /{name}-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n");
     for chunk in map.chunks(100) {
         let _ = writeln!(o, "{} beginbfchar", chunk.len());
         for (g, c) in chunk {
@@ -413,10 +466,31 @@ pub fn text(pdf: &[u8]) -> String {
     shown(&String::from_utf8_lossy(&out))
 }
 
-/// Page text written as glyph ids (`/Font size Tf ... <0041> Tj`) turned back into the strings
-/// it shows (`(A) Tj`), so a test can read what a page says.
+/// Read text in inflated page streams using the document's ToUnicode maps.
 fn shown(content: &str) -> String {
-    let mut maps: BTreeMap<String, BTreeMap<u16, char>> = BTreeMap::new();
+    let mut maps: BTreeMap<&str, BTreeMap<u16, char>> = BTreeMap::new();
+    for section in content.split("\nbegincmap\n").skip(1) {
+        let Some(cmap) = section.split_once("\nendcmap").map(|(cmap, _)| cmap) else { continue };
+        let Some(name) = cmap.lines()
+            .find_map(|line| line.strip_prefix("/CMapName /")?.strip_suffix("-UCS def"))
+        else { continue };
+        let map = maps.entry(name).or_default();
+        let mut in_pairs = false;
+        for line in cmap.lines() {
+            if line.ends_with(" beginbfchar") {
+                in_pairs = true;
+            } else if line == "endbfchar" {
+                in_pairs = false;
+            } else if in_pairs && let Some((cid, utf16)) = line.split_once("> <") {
+                let Ok(cid) = u16::from_str_radix(cid.trim_start_matches('<'), 16) else { continue };
+                let units = utf16.trim_end_matches('>').as_bytes().chunks_exact(4)
+                    .filter_map(|unit| u16::from_str_radix(std::str::from_utf8(unit).ok()?, 16).ok());
+                if let Some(Ok(character)) = char::decode_utf16(units).next() {
+                    map.insert(cid, character);
+                }
+            }
+        }
+    }
     let mut out = String::new();
     for line in content.split_inclusive('\n') {
         let (Some(tf), Some(tj)) = (line.find(" Tf "), line.find("> Tj")) else {
@@ -427,20 +501,11 @@ fn shown(content: &str) -> String {
             out.push_str(line);
             continue;
         };
-        let name = line[name_at + 1..].split(' ').next().unwrap_or("").to_string();
-        let map = maps.entry(name.clone()).or_insert_with(|| {
-            let found = ["Inter", "JetBrains Mono", "Liberation Sans", "Liberation Serif"].iter().flat_map(|f| (0..4).map(move |k| coppercraft_gerber::ttf::face(f, k & 1 == 1, k & 2 == 2))).find(|f| f.ps_name == name);
-            let mut m = BTreeMap::new();
-            if let Some(f) = found {
-                let tt = ttf_parser::Face::parse(f.data, 0).expect("bundled font parses");
-                for c in (0x20u32..0x2800).filter_map(char::from_u32) {
-                    if let Some(g) = tt.glyph_index(c) {
-                        m.entry(g.0).or_insert(c);
-                    }
-                }
-            }
-            m
-        });
+        let name = line[name_at + 1..].split(' ').next().unwrap_or("");
+        let Some(map) = maps.get(name) else {
+            out.push_str(line);
+            continue;
+        };
         let hex = &line[open + 1..tj];
         let mut text = String::from("(");
         for g in hex.as_bytes().chunks(4).filter_map(|c| u16::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok()) {
@@ -525,7 +590,7 @@ impl Doc {
     pub fn to_bytes(&self) -> Vec<u8> {
         // Objects: 1 catalog, 2 page tree, 3 the fonts' resource dictionary, 4 the procedure sets,
         // 5 info, then a page and its content each, then each picture and its soft mask, the
-        // annotations and bookmarks, and last each font (five objects).
+        // annotations and bookmarks, and last each font (six objects).
         let n = self.pages.len();
         let mut objs: Vec<String> = vec![];
         // Binary streams by object index: the dictionary is in `objs`, the bytes are written after it.
@@ -608,18 +673,38 @@ impl Doc {
             let t0 = objs.len() + 1;
             let base = format!("CCSU{}{}+{name}", (b'A' + (j / 26 % 26) as u8) as char, (b'A' + (j % 26) as u8) as char);
             let _ = write!(fonts, "/{name} {t0} 0 R ");
-            let widths: String = e.widths.iter().map(|(g, w)| format!("{g} [{w}]")).collect::<Vec<_>>().join(" ");
+            let entries = font_cids(face, |cids| {
+                chars.iter().filter_map(|character| {
+                    let &(cid, glyph) = cids.get(character)?;
+                    Some((cid, glyph, *character))
+                }).collect::<Vec<_>>()
+            });
+            let largest_cid = entries.last().map_or(0, |&(cid, _, _)| cid);
+            let mut gids = vec![0; 2 * (usize::from(largest_cid) + 1)];
+            let mut unicode = Vec::with_capacity(entries.len());
+            let mut widths = format!("0 [{}]", e.widths[0].1);
+            for (cid, glyph, character) in entries {
+                let start = 2 * usize::from(cid);
+                gids[start..start + 2].copy_from_slice(&glyph.to_be_bytes());
+                let width = e.widths.binary_search_by_key(&glyph, |&(gid, _)| gid)
+                    .map_or(e.widths[0].1, |index| e.widths[index].1);
+                let _ = write!(widths, " {cid} [{width}]");
+                unicode.push((cid, character));
+            }
             let italic = name.contains("Italic");
             let flags = 32 + if face.family == "Liberation Serif" { 2 } else { 0 } + if italic { 64 } else { 0 };
             objs.push(format!("<< /Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /Identity-H /DescendantFonts [{} 0 R] /ToUnicode {} 0 R >>", t0 + 1, t0 + 4));
-            objs.push(format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{base} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /DW 1000 /W [{widths}] /CIDToGIDMap /Identity >>", t0 + 2));
+            objs.push(format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{base} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /DW 1000 /W [{widths}] /CIDToGIDMap {} 0 R >>", t0 + 2, t0 + 5));
             objs.push(format!("<< /Type /FontDescriptor /FontName /{base} /Flags {flags} /FontBBox [{} {} {} {}] /ItalicAngle {} /Ascent {} /Descent {} /CapHeight 716 /StemV {} /FontFile2 {} 0 R >>", e.bbox[0], e.bbox[1], e.bbox[2], e.bbox[3], if italic { -12 } else { 0 }, e.ascent, e.descent, if name.contains("Bold") { 140 } else { 80 }, t0 + 3));
             let packed = deflate(&e.file);
             bin.insert(objs.len(), packed.clone());
             objs.push(format!("<< /Length {} /Length1 {} /Filter /FlateDecode >>", packed.len(), e.file.len()));
-            let map = deflate(to_unicode(&e.unicode).as_bytes());
+            let map = deflate(to_unicode(name, &unicode).as_bytes());
             bin.insert(objs.len(), map.clone());
             objs.push(format!("<< /Length {} /Filter /FlateDecode >>", map.len()));
+            let gids = deflate(&gids);
+            bin.insert(objs.len(), gids.clone());
+            objs.push(format!("<< /Length {} /Filter /FlateDecode >>", gids.len()));
         }
         fonts.push_str(">>");
         objs[2] = fonts;
@@ -744,15 +829,37 @@ mod tests {
         d.pages.push(p);
         let b = d.to_bytes();
         let map = unicode_map(&b);
-        let face = ttf_parser::Face::parse(coppercraft_gerber::ttf::face("Times New Roman", false, false).data, 0).unwrap();
-        for c in ['\u{3a9}', '\u{b1}', '\u{b0}', '\u{b5}', 'k', '1'] {
-            let gid = face.glyph_index(c).unwrap().0;
-            assert_eq!(map.get(&gid).map(String::as_str), Some(c.to_string().as_str()), "{c:?} copies as itself");
-        }
+        font_cids(&times.face(), |cids| {
+            for c in ['\u{3a9}', '\u{b1}', '\u{b0}', '\u{b5}', 'k', '1'] {
+                let (cid, _) = cids[&c];
+                assert_eq!(map.get(&cid).map(String::as_str), Some(c.to_string().as_str()), "{c:?} copies as itself");
+            }
+        });
         // The page shows the glyph ids, in the face the sheet named (Times is Liberation Serif).
         let s = text(&b);
         assert!(s.contains("/LiberationSerif ") && s.contains("(10 k\u{3a9} \u{b1}5% 25\u{b0}C 4.7 \u{b5}F) Tj"), "{s}");
         assert!(!s.contains("Helvetica"));
+    }
+
+    #[test]
+    fn characters_sharing_a_glyph_keep_their_own_pdf_mapping() {
+        let style = Style::new("Inter", false, false);
+        let source = "Ω Ω";
+        font_cids(&style.face(), |cids| {
+            assert_eq!(cids[&'Ω'].1, cids[&'Ω'].1);
+            assert_ne!(cids[&'Ω'].0, cids[&'Ω'].0);
+        });
+        let mut doc = Doc::new("Shared glyph");
+        let mut page = Page::new(A4_PORTRAIT);
+        page.text_in((50.0, 50.0), 10.0, source, 0, &style, 0.0);
+        doc.pages.push(page);
+        let bytes = doc.to_bytes();
+        let map = unicode_map(&bytes);
+        font_cids(&style.face(), |cids| {
+            assert_eq!(map[&cids[&'Ω'].0], "Ω");
+            assert_eq!(map[&cids[&'Ω'].0], "Ω");
+        });
+        assert!(text(&bytes).contains("(Ω Ω) Tj"));
     }
 
     #[test]

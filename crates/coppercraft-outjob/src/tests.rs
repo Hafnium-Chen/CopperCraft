@@ -360,6 +360,28 @@ fn hierarchical_schematic_pdf_numbers_sheets_in_hierarchy_order() {
     }
     let pdf = coppercraft_render::pdf::text(&crate::pdfs::schematic(&s.project, "2026-12-21").unwrap());
     assert_eq!(pdf.matches("/Subtype /Link").count(), 4, "expected two sheet links and two SYNC links");
+
+    // Attach pins so SYNC gets both port navigation and a net hover trigger.
+    for (sheet, designator) in [(0, "R1"), (2, "R2")] {
+        s.run("sch.place.part", json!({"sheet":sheet, "part":"RES-0603", "at":["1100mil","500mil"], "designator":designator})).unwrap();
+    }
+    let settings = SchematicPdfSettings { include_hover_notes: true };
+    let pdf = coppercraft_render::pdf::text(&crate::pdfs::schematic_with_settings(&s.project, "2026-12-21", settings).unwrap());
+    let annotations = |subtype: &str| -> Vec<[f32; 4]> {
+        pdf.lines().filter(|line| line.contains(subtype)).map(|line| {
+            let bounds = line.split_once("/Rect [").unwrap().1.split_once(']').unwrap().0;
+            let values: Vec<f32> = bounds.split_whitespace().map(|point| point.parse().unwrap()).collect();
+            values.try_into().unwrap()
+        }).collect()
+    };
+    let links = annotations("/Subtype /Link");
+    let named_notes = annotations("/T (Net SYNC)");
+    assert_eq!(links.len(), 4);
+    assert_eq!(named_notes.len(), 2);
+    // Each of the last two links is a SYNC port on its own page.
+    for (link, note) in links[2..].iter().zip(&named_notes) {
+        assert!(link[2] < note[0] || note[2] < link[0] || link[3] < note[1] || note[3] < link[1]);
+    }
 }
 
 #[test]

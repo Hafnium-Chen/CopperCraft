@@ -24,13 +24,10 @@ fn checksum(b: &[u8]) -> u32 {
     })
 }
 
-/// A subset font file, with the width (1/1000 em) and the character of each glyph kept (glyph
-/// ids are the original face's, so text is written with the ids `glyph` gives).
+/// A subset font file with each retained glyph's original ID and advance in 1/1000 em.
 pub struct Embedded {
     pub file: Vec<u8>,
     pub widths: Vec<(u16, u32)>,
-    /// The character each kept glyph stands for (the lowest, when several share a glyph).
-    pub unicode: Vec<(u16, char)>,
     /// FontBBox, Ascent, Descent in 1/1000 em.
     pub bbox: [i32; 4],
     pub ascent: i32,
@@ -64,11 +61,6 @@ fn closure(glyf: &[u8], loca: &[usize], mut ids: Vec<usize>) -> Vec<usize> {
     ids.sort_unstable();
     ids.dedup();
     ids
-}
-
-/// The glyph of `c` in `font`, if it has one.
-pub fn glyph(face: &ttf_parser::Face, c: char) -> Option<u16> {
-    face.glyph_index(c).map(|g| g.0)
 }
 
 /// The width of `s` in 1/1000 em, a missing character taking the width of the face's glyph 0.
@@ -157,19 +149,14 @@ pub fn subset(font: &[u8], chars: &BTreeSet<char>) -> Option<Embedded> {
     file[field..field + 4].copy_from_slice(&adjustment.to_be_bytes());
     let unit = |v: i32| (f64::from(v) * 1000.0 / f64::from(face.units_per_em())).round() as i32;
     let mut widths = vec![(0u16, unit(i32::from(face.glyph_hor_advance(ttf_parser::GlyphId(0)).unwrap_or(0))) as u32)];
-    let mut unicode: Vec<(u16, char)> = vec![];
-    for c in chars {
-        if let Some(g) = face.glyph_index(*c) {
-            if unicode.iter().all(|u| u.0 != g.0) {
-                unicode.push((g.0, *c));
-                widths.push((g.0, unit(i32::from(face.glyph_hor_advance(g).unwrap_or(0))) as u32));
-            }
-        }
-    }
+    widths.extend(chars.iter().filter_map(|character| {
+        let glyph = face.glyph_index(*character)?;
+        Some((glyph.0, unit(i32::from(face.glyph_hor_advance(glyph).unwrap_or(0))) as u32))
+    }));
     widths.sort_unstable();
-    unicode.sort_unstable();
+    widths.dedup();
     let b = face.global_bounding_box();
-    Some(Embedded { file, widths, unicode, bbox: [unit(i32::from(b.x_min)), unit(i32::from(b.y_min)), unit(i32::from(b.x_max)), unit(i32::from(b.y_max))], ascent: unit(i32::from(face.ascender())), descent: unit(i32::from(face.descender())) })
+    Some(Embedded { file, widths, bbox: [unit(i32::from(b.x_min)), unit(i32::from(b.y_min)), unit(i32::from(b.x_max)), unit(i32::from(b.y_max))], ascent: unit(i32::from(face.ascender())), descent: unit(i32::from(face.descender())) })
 }
 
 #[cfg(test)]
@@ -186,9 +173,8 @@ mod tests {
         let outline = |c: char| face.glyph_index(c).and_then(|g| face.outline_glyph(g, &mut Sink));
         assert!(outline('A').is_some() && outline('\u{b5}').is_some() && outline('\u{3a9}').is_some(), "kept glyphs keep their outlines");
         assert!(outline('B').is_none(), "other glyphs are empty");
-        let gid = glyph(&face, 'A').unwrap();
+        let gid = face.glyph_index('A').unwrap().0;
         assert_eq!(e.widths.iter().find(|w| w.0 == gid).unwrap().1, 722);
-        assert!(e.unicode.contains(&(gid, 'A')));
     }
 
     #[test]
