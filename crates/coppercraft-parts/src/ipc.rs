@@ -249,7 +249,6 @@ pub fn describe(key: &str) -> &'static str {
         "ball" => "ball diameter",
         "size" => "imperial size code, such as 0603",
         "density" => "IPC-7351B density level: A most, B nominal, C least",
-        "pad_w" => "signal pad width (the eight 0.5 mm pitch contacts)",
         "power_w" => "GND and VBUS pad width",
         "pad_len" => "contact pad length",
         "gnd_span" => "GND pad centre to centre (A1/B12 to B1/A12)",
@@ -266,6 +265,12 @@ pub fn describe(key: &str) -> &'static str {
         "front_slot_y" => "pad front edge to the front shell slots' centre, toward the opening",
         "edge_y" => "pad front edge to the board edge, toward the opening",
         "body_front_y" => "pad front edge to the shell's front face, toward the opening",
+        "pad_w" => "pad width across the part (X) from the recommended land; for usbc the signal contacts' width (the eight 0.5 mm pitch ones)",
+        "pad_h" => "pad height (Y), from the recommended land",
+        "pitch_x" => "pad centre to centre across the part (X)",
+        "gap_x" => "gap between the pads' inner edges across the part (X)",
+        "pitch_y" => "pad centre to centre between the rows (Y)",
+        "gap_y" => "gap between the rows' inner edges (Y)",
         "name" => "footprint name, such as the manufacturer's part number",
         _ => "see part.footprint.generate",
     }
@@ -285,10 +290,14 @@ pub const KINDS: &[(&str, &str, &str)] = &[
     ("header", "pitch (2.54, 2.0, 1.27), rows, cols, drill, pad", r#"{"pitch": 2.54, "rows": 1, "cols": 4}"#),
     ("bga", "rows, cols, pitch, ball, body", r#"{"rows": 8, "cols": 8, "pitch": 0.8, "ball": [0.35, 0.45], "body": [6.9, 7.1]}"#),
     ("usbc", "the recommended land drawing of a 16 pin USB-C receptacle: pad, peg, shell slot and board edge numbers", USBC_EXAMPLE),
+    ("osccc", "the recommended land drawing of a ceramic crystal or oscillator: pins (4 or 2), pad_w, pad_h, pitch_x or gap_x, pitch_y or gap_y, body_l, body_w", OSCCC_EXAMPLE),
 ];
 
 /// GCT USB4105-GF-A, from its recommended PCB layout.
 const USBC_EXAMPLE: &str = r#"{"pins": 16, "pitch": 0.5, "pad_w": 0.3, "power_w": 0.6, "pad_len": 1.15, "gnd_span": 6.4, "vbus_span": 4.8, "peg_span": 5.78, "peg_drill": 0.65, "peg_y": 0.5, "slot_span": 8.64, "rear_pad_w": 1.0, "rear_pad_l": 2.1, "rear_drill_w": 0.6, "rear_drill_l": 1.7, "rear_slot_y": 0, "front_pad_w": 1.0, "front_pad_l": 1.8, "front_drill_w": 0.6, "front_drill_l": 1.4, "front_slot_y": 4.18, "edge_y": 6.78, "body_w": 8.94, "body_l": 7.35, "body_front_y": 6.78, "name": "USB_C_Receptacle_GCT_USB4105"}"#;
+
+/// YXC YSX321SL (3.2 x 2.5 mm) Top View Suggested Layout: 1.4 x 1.2 pads, 0.8 and 0.5 apart.
+const OSCCC_EXAMPLE: &str = r#"{"pins": 4, "pad_w": 1.4, "pad_h": 1.2, "gap_x": 0.8, "gap_y": 0.5, "body_l": 3.2, "body_w": 2.5}"#;
 
 /// The dims keys a kind reads, in the order a form shows them.
 pub fn fields(kind: &str) -> &'static [&'static str] {
@@ -302,6 +311,7 @@ pub fn fields(kind: &str) -> &'static [&'static str] {
         "header" => &["pitch", "rows", "cols", "drill", "pad"],
         "bga" => &["rows", "cols", "pitch", "ball", "body"],
         "usbc" => &USBC_FIELDS,
+        "osccc" => &["pins", "pad_w", "pad_h", "pitch_x", "gap_x", "pitch_y", "gap_y", "body_l", "body_w", "name"],
         _ => &[],
     }
 }
@@ -335,13 +345,14 @@ pub fn generate_at(kind: &str, dims: &Value, density: Density) -> Result<(Footpr
         "header" | "pinheader" => header(&mut d)?,
         "bga" => bga(&mut d)?,
         "usbc" | "usbtypec" => usbc(&mut d)?,
+        "osccc" | "crystal" | "oscillator" => osccc(&mut d)?,
         other => return Err(format!("no footprint kind `{other}`; use one of: {}", KINDS.iter().map(|k| k.0).collect::<Vec<_>>().join(", "))),
     };
     if let Some((body, excess)) = d.body {
         courtyard(&mut fp, body, excess);
     }
-    // Connectors take the manufacturer's land as drawn: no IPC equations, so no density.
-    let standard = if kind.starts_with("usb") { "the manufacturer's recommended land pattern, as drawn".to_string() } else { density.standard() };
+    // Kinds built from the datasheet's own land drawing follow no IPC density level.
+    let standard = if kind.starts_with("usb") || matches!(kind.as_str(), "osccc" | "crystal" | "oscillator") { "the manufacturer's recommended land pattern, as drawn".to_string() } else { density.standard() };
     let record = json!({"kind": kind, "density": density.letter(), "dims": Value::Object(d.used), "standard": standard});
     Ok((fp, record))
 }
@@ -916,11 +927,92 @@ fn pad_of(k: pcb::Kind) -> Pad {
     }
 }
 
+/// A ceramic crystal or oscillator from its datasheet's recommended land, as drawn: four pads
+/// (1 bottom left, counter-clockwise, as the drawings' top views number them) or two (1 on the left).
+fn osccc(d: &mut Dims) -> Result<Footprint, String> {
+    let pins = d.count("pins", Some(4))?;
+    if pins != 4 && pins != 2 {
+        return Err(format!("`osccc` makes 4 pad and 2 pad crystals and oscillators; {pins} pins is not one of them (draw it with part.footprint.edit)"));
+    }
+    let (pad_w, pad_h) = (d.num_or("pad_w", None)?, d.num_or("pad_h", None)?);
+    // A drawing dimensions either the pad centres or the gap between the pads: take whichever it gives.
+    let pitch = |d: &mut Dims, axis: &str, pad: f64| -> Result<f64, String> {
+        let (p, g) = (format!("pitch_{axis}"), format!("gap_{axis}"));
+        match (d.given.get(&p).is_some(), d.given.get(&g).is_some()) {
+            (true, false) => d.num_or(&p, None),
+            (false, true) => Ok(d.num_or(&g, None)? + pad),
+            (true, true) => Err(format!("give `{p}` or `{g}`, not both: the drawing dimensions one of them")),
+            (false, false) => Err(format!("`osccc` needs `{p}` ({}) or `{g}` ({}) from the recommended land", describe(&p), describe(&g))),
+        }
+    };
+    let px = pitch(d, "x", pad_w)?;
+    let py = if pins == 4 { pitch(d, "y", pad_h)? } else { 0.0 };
+    let (body_l, body_w) = (d.num_or("body_l", None)?, d.num_or("body_w", None)?);
+    for (what, gap) in [("across the part", px - pad_w), ("between the rows", py - pad_h)].into_iter().take(if pins == 4 { 2 } else { 1 }) {
+        if gap < PAD_GAP - 1e-6 {
+            return Err(format!("the pads are {} mm apart {what}, under the {PAD_GAP} mm minimum; check the pad size against the pitch or gap", round(gap)));
+        }
+    }
+    let (cx, cy) = (px / 2.0, py / 2.0);
+    let mut it = Items::default();
+    let at: &[(&str, f64, f64)] = if pins == 4 { &[("1", -cx, -cy), ("2", cx, -cy), ("3", cx, cy), ("4", -cx, cy)] } else { &[("1", -cx, 0.0), ("2", cx, 0.0)] };
+    for (n, x, y) in at {
+        it.add(smd(n, mms(*x, *y), mms(pad_w, pad_h)));
+    }
+    // Body edges as silk where they clear the pads (clipping removes the rest), and a pin 1 mark.
+    let (bx, by) = (body_l / 2.0, (body_w / 2.0).max(cy + pad_h / 2.0) + 0.15);
+    it.line((-bx, by), (bx, by));
+    it.line((-bx, -by), (bx, -by));
+    if pins == 4 {
+        // Pad 1 sits on a body corner: a tick beside its outer half, as the built-in 3225 had,
+        // keeps the silk within 0.3 mm of the land so neighbours placed for it still clear.
+        let x = -cx - pad_w / 2.0 - 0.3;
+        it.line((x, -cy), (x, -cy - pad_h / 2.0));
+    }
+    d.body = Some(((-body_l / 2.0, -body_w / 2.0, body_l / 2.0, body_w / 2.0), d.density.pick(0.5, 0.25, 0.1)));
+    let name = d.text("name").unwrap_or_else(|| format!("Crystal_SMD_{body_l}x{body_w}mm_{pins}Pad"));
+    d.note("name", json!(name));
+    let desc = format!("Crystal or oscillator, {body_l} x {body_w} mm, {pins} pad SMD; from the manufacturer's recommended land");
+    Ok(it.finish(&name, &desc, by + 0.9))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// One dims example per kind, as the wizard and the command help show them.
+    /// YXC YST310S (3.2 x 1.5 mm, 32.768 kHz) Recommended soldering Pattern: 1.0 x 1.80 pads, 1.50 apart.
+    const YST310S: &str = r#"{"pins": 2, "pad_w": 1.0, "pad_h": 1.8, "gap_x": 1.5, "body_l": 3.2, "body_w": 1.5}"#;
+
+    #[test]
+    fn osccc_lays_the_datasheet_land_out_as_drawn() {
+        let pads = |fp: &Footprint| fp.items.iter().filter_map(|i| match &i.kind { pcb::Kind::Pad(p) => Some((p.name.clone(), p.at.x, p.at.y, p.size.x, p.size.y)), _ => None }).collect::<Vec<_>>();
+        // YXC YSX321SL: 1.4 x 1.2 pads, 0.8 across and 0.5 between the rows.
+        let (fp, rec) = generate("osccc", &serde_json::from_str(OSCCC_EXAMPLE).unwrap()).unwrap();
+        let (x, y, w, h) = (nm(1.1), nm(0.85), nm(1.4), nm(1.2));
+        assert_eq!(pads(&fp), vec![("1".into(), -x, -y, w, h), ("2".into(), x, -y, w, h), ("3".into(), x, y, w, h), ("4".into(), -x, y, w, h)]);
+        assert_eq!(rec["standard"], "the manufacturer's recommended land pattern, as drawn");
+        // The same land given as pad centres.
+        let by_pitch = json!({"pins": 4, "pad_w": 1.4, "pad_h": 1.2, "pitch_x": 2.2, "pitch_y": 1.7, "body_l": 3.2, "body_w": 2.5});
+        assert_eq!(pads(&generate("osccc", &by_pitch).unwrap().0), pads(&fp));
+        // YXC YST310S: two 1.0 x 1.80 pads 1.50 apart.
+        let two = pads(&generate("osccc", &serde_json::from_str(YST310S).unwrap()).unwrap().0);
+        assert_eq!(two, vec![("1".into(), nm(-1.25), 0, nm(1.0), nm(1.8)), ("2".into(), nm(1.25), 0, nm(1.0), nm(1.8))]);
+        // The Abracon ABM8 land read into datasheet.rs: 1.3 x 1.05 pads, 1.0 across and 0.7 between the rows.
+        let abm8 = generate("osccc", &json!({"pad_w": 1.3, "pad_h": 1.05, "gap_x": 1.0, "gap_y": 0.7, "body_l": 3.2, "body_w": 2.5})).unwrap().0;
+        let land = crate::datasheet::lands().into_iter().find(|l| l.mpn == "ABM8 series").unwrap();
+        assert!(crate::datasheet::compare(&abm8, &land).within(1e-6));
+    }
+
+    #[test]
+    fn osccc_refuses_what_it_cannot_build() {
+        let e = |v: Value| generate("osccc", &v).unwrap_err();
+        assert!(e(json!({"pins": 6, "pad_w": 1, "pad_h": 1, "gap_x": 1, "gap_y": 1, "body_l": 3, "body_w": 2})).contains("6 pins"));
+        assert!(e(json!({"pad_w": 1.4, "pad_h": 1.2, "pitch_x": 2.2, "gap_x": 0.8, "gap_y": 0.5, "body_l": 3.2, "body_w": 2.5})).contains("not both"));
+        assert!(e(json!({"pad_w": 1.4, "pad_h": 1.2, "gap_y": 0.5, "body_l": 3.2, "body_w": 2.5})).contains("`gap_x`"));
+        assert!(e(json!({"pad_w": 1.4, "pad_h": 1.2, "pitch_x": 1.5, "gap_y": 0.5, "body_l": 3.2, "body_w": 2.5})).contains("across the part"));
+    }
+
     pub(crate) fn examples() -> Vec<(String, Footprint)> {
         let mut v = vec![];
         for (kind, _, ex) in KINDS {
@@ -930,7 +1022,7 @@ mod tests {
         for size in ["0201", "0402", "0805", "1206", "1210", "1812", "2010", "2512"] {
             v.push((format!("chip {size}"), generate("chip", &json!({"size": size})).unwrap().0));
         }
-        for (kind, dims) in [("soic", json!({"pins": 16})), ("tssop", json!({"pins": 20})), ("msop", json!({"pins": 10})), ("sot23", json!({"pins": 5})), ("sot23", json!({"pins": 6})), ("header", json!({"pitch": 2.0, "rows": 2, "cols": 5})), ("header", json!({"pitch": 1.27, "rows": 2, "cols": 6}))] {
+        for (kind, dims) in [("soic", json!({"pins": 16})), ("tssop", json!({"pins": 20})), ("msop", json!({"pins": 10})), ("sot23", json!({"pins": 5})), ("sot23", json!({"pins": 6})), ("header", json!({"pitch": 2.0, "rows": 2, "cols": 5})), ("header", json!({"pitch": 1.27, "rows": 2, "cols": 6})), ("osccc", serde_json::from_str::<Value>(YST310S).unwrap())] {
             v.push((format!("{kind} {dims}"), generate(kind, &dims).unwrap().0));
         }
         v
@@ -1037,6 +1129,14 @@ mod tests {
                 "chip" => {
                     let (p1, p2) = (at("1"), at("2"));
                     assert!(p1.0 < 0 && p1.1 == 0 && p2.0 > 0, "{what}: pad 1 at {p1:?} is not on the left");
+                }
+                "osccc" => {
+                    // The drawings' top views: pad 1 bottom left, counter-clockwise (2 pads: 1 on the left).
+                    let (p1, p2) = (at("1"), at("2"));
+                    assert!(p1.0 < 0 && p1.0 == left && p2.0 > 0 && p2.1 == p1.1, "{what}: pad 1 at {p1:?}, pad 2 at {p2:?}");
+                    if all.len() == 4 {
+                        assert!(p1.1 < 0 && at("3") == (-p1.0, -p1.1) && at("4") == (p1.0, -p1.1), "{what}: pads are not counter-clockwise from bottom left");
+                    }
                 }
                 "header" | "bga" => {
                     let p1 = at(if kind == "bga" { "A1" } else { "1" });

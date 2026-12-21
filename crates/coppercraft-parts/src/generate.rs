@@ -445,14 +445,10 @@ pub fn tactile_switch_6mm() -> Part {
 
 /// 3.2 x 2.5 mm 4-pad SMD crystal. Pins 1 and 3 are the crystal, 2 and 4 ground.
 pub fn crystal_3225() -> Part {
-    let mut it = Items::default();
-    for (n, x, y) in [("1", -1.1, -0.85), ("2", 1.1, -0.85), ("3", 1.1, 0.85), ("4", -1.1, 0.85)] {
-        it.add(smd(n, mms(x, y), mms(1.4, 1.2)));
-    }
-    it.line((-1.7, 1.8), (1.7, 1.8));
-    it.line((-1.7, -1.8), (1.7, -1.8));
-    pin1_marker(&mut it, (-1.6, -1.25, 1.6, 1.25));
-    part("XTAL-3225", "Y", "Crystal, 3.2 x 2.5 mm, 4 pad SMD", "16M", crystal_symbol(), it.finish("Crystal_SMD_3225-4Pin_3.2x2.5mm", "", 2.7))
+    // The YXC YSX321SL Top View Suggested Layout: 1.4 x 1.2 pads, 0.8 apart across and 0.5 between the rows.
+    let dims = serde_json::json!({"pins": 4, "pad_w": 1.4, "pad_h": 1.2, "gap_x": 0.8, "gap_y": 0.5, "body_l": 3.2, "body_w": 2.5, "name": "Crystal_SMD_3225-4Pin_3.2x2.5mm"});
+    let (footprint, _) = crate::ipc::generate("osccc", &dims).expect("the 3225 crystal land builds");
+    part("XTAL-3225", "Y", "Crystal, 3.2 x 2.5 mm, 4 pad SMD", "16M", crystal_symbol(), footprint)
 }
 
 /// USB Type-C receptacle, HRO TYPE-C-31-M-12 (16 pin, USB 2.0): 12 contact pads where the A/B
