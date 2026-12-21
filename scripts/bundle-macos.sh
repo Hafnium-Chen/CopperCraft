@@ -4,6 +4,7 @@
 #
 #   scripts/bundle-macos.sh            build, bundle, sign, install
 #   NO_INSTALL=1 scripts/bundle-macos.sh   skip the ~/Applications copy
+#   UNIVERSAL=1 scripts/bundle-macos.sh    build for Apple Silicon and Intel
 #   RELEASE=1 scripts/bundle-macos.sh      plain app icon, no version stamp
 #   BETA_DATE=2026.12.21.2102 scripts/bundle-macos.sh   dated beta bundle and icon
 #
@@ -43,15 +44,31 @@ if [ -n "${BETA_DATE:-}" ]; then
   fi
 fi
 
-cargo build --locked --release -p coppercraft -p coppercraft-cli
-
 target="${CARGO_TARGET_DIR:-$root/target}"
+build=(cargo build --locked --release -p coppercraft -p coppercraft-cli)
+if [ "${UNIVERSAL:-0}" = 1 ]; then
+  arm=aarch64-apple-darwin
+  intel=x86_64-apple-darwin
+  rustup target add "$arm" "$intel"
+  "${build[@]}" --target "$arm"
+  "${build[@]}" --target "$intel"
+else
+  "${build[@]}"
+fi
 app="${BUNDLE_OUTPUT_DIR:-$target}/$bundle_name.app"
 brand="$root/apps/coppercraft/assets/brand"
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/brand/png"
-cp "$target/release/coppercraft" "$target/release/coppercraft-cli" "$app/Contents/MacOS/"
+for executable in coppercraft coppercraft-cli; do
+  if [ "${UNIVERSAL:-0}" = 1 ]; then
+    lipo -create "$target/$arm/release/$executable" "$target/$intel/release/$executable" \
+      -output "$app/Contents/MacOS/$executable"
+    lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$executable"
+  else
+    cp "$target/release/$executable" "$app/Contents/MacOS/"
+  fi
+done
 # Dev builds stamp the build date and time on the app icon so installed
 # copies can be told apart; releases use the committed icon as is.
 stamped=""
