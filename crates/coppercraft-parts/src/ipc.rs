@@ -240,6 +240,7 @@ pub fn describe(key: &str) -> &'static str {
         "tab_w" => "tab lead width, b2",
         "ep" => "exposed pad [width, height]",
         "paste" => "paste coverage of the exposed pad, 0.5 to 0.8",
+        "lead_overrides" => "leads that differ from the rest: [{pins: [3, 8], lead_w: [min, max], lead_len: [min, max]}]",
         "ep_name" => "exposed pad name: blank numbers it after the last pin (pins + 1), or give EP",
         "rows" => "rows of pins",
         "cols" => "pins per row",
@@ -260,8 +261,8 @@ pub const KINDS: &[(&str, &str, &str)] = &[
     ("msop", "pins, pitch, span, lead_len, lead_w, body_l, body_w (JEDEC MO-187 defaults)", r#"{"pins": 8}"#),
     ("sot23", "pins (3, 5, 6), pitch, span, lead_len, lead_w, body_l, body_w", r#"{"pins": 3}"#),
     ("sot223", "pitch, span, lead_len, lead_w, tab_w, body_l, body_w", r#"{}"#),
-    ("qfn", "pins, pitch, body, lead_len, lead_w, ep, paste, ep_name", r#"{"pins": 16, "pitch": 0.5, "body": [2.9, 3.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [1.7, 1.7]}"#),
-    ("dfn", "pins, pitch, body_w, body_l, lead_len, lead_w, ep, paste, ep_name", r#"{"pins": 8, "pitch": 0.5, "body_w": [1.9, 2.1], "body_l": [1.9, 2.1], "lead_len": [0.3, 0.5], "lead_w": [0.2, 0.3], "ep": [0.9, 1.6]}"#),
+    ("qfn", "pins, pitch, body, lead_len, lead_w, lead_overrides, ep, paste, ep_name", r#"{"pins": 16, "pitch": 0.5, "body": [2.9, 3.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [1.7, 1.7]}"#),
+    ("dfn", "pins, pitch, body_w, body_l, lead_len, lead_w, lead_overrides, ep, paste, ep_name", r#"{"pins": 8, "pitch": 0.5, "body_w": [1.9, 2.1], "body_l": [1.9, 2.1], "lead_len": [0.3, 0.5], "lead_w": [0.2, 0.3], "ep": [0.9, 1.6]}"#),
     ("qfp", "pins, pitch, span, lead_len, lead_w, body", r#"{"pins": 32, "pitch": 0.8, "span": [8.8, 9.2], "lead_len": [0.45, 0.75], "lead_w": [0.3, 0.45], "body": [6.9, 7.1]}"#),
     ("header", "pitch (2.54, 2.0, 1.27), rows, cols, drill, pad", r#"{"pitch": 2.54, "rows": 1, "cols": 4}"#),
     ("bga", "rows, cols, pitch, ball, body", r#"{"rows": 8, "cols": 8, "pitch": 0.8, "ball": [0.35, 0.45], "body": [6.9, 7.1]}"#),
@@ -522,19 +523,23 @@ fn sot223(d: &mut Dims) -> Result<Footprint, String> {
 }
 
 /// Pads on four sides, pin 1 at the top of the left side, counter-clockwise.
-fn quad_pads(it: &mut Items, n: usize, pitch: f64, c: f64, len: f64, x: f64) {
+/// `land(pin)` gives each pad's (centre from the middle, length, width).
+fn quad_pads(it: &mut Items, n: usize, pitch: f64, land: &dyn Fn(usize) -> (f64, f64, f64)) {
     let y0 = (n as f64 - 1.0) * pitch / 2.0;
     for i in 0..n {
-        let s = i as f64 * pitch;
-        it.add(smd(&(i + 1).to_string(), mms(-c, y0 - s), mms(len, x)));
+        let (c, len, x) = land(i + 1);
+        it.add(smd(&(i + 1).to_string(), mms(-c, y0 - i as f64 * pitch), mms(len, x)));
     }
     for i in 0..n {
+        let (c, len, x) = land(n + i + 1);
         it.add(smd(&(n + i + 1).to_string(), mms(-y0 + i as f64 * pitch, -c), mms(x, len)));
     }
     for i in 0..n {
+        let (c, len, x) = land(2 * n + i + 1);
         it.add(smd(&(2 * n + i + 1).to_string(), mms(c, -y0 + i as f64 * pitch), mms(len, x)));
     }
     for i in 0..n {
+        let (c, len, x) = land(3 * n + i + 1);
         it.add(smd(&(3 * n + i + 1).to_string(), mms(y0 - i as f64 * pitch, c), mms(x, len)));
     }
 }
@@ -620,11 +625,12 @@ fn no_lead(d: &mut Dims) -> Result<Footprint, String> {
         return Err(format!("`paste` is the share of the exposed pad that gets paste, 0.3 to 1.0 (0.5 to 0.8 is usual), not {coverage}"));
     }
     let f = fillet(Leads::NoLead, d.density);
-    let (mut c, mut len, x) = lands(body_w, lead, lead_w, f);
     d.body = Some(((-body_w.max / 2.0, -body_l.max / 2.0, body_w.max / 2.0, body_l.max / 2.0), f.courtyard));
-    let x = fit_width(x, pitch);
-    // Keep the inner pad ends clear of the exposed pad.
-    if let Some(e) = ep {
+    // A lead's land: (centre from the middle, length, width), its inner end kept clear of the exposed pad.
+    let land = |lead: Dim, lead_w: Dim| -> Result<(f64, f64, f64), String> {
+        // The width is trimmed to the pitch by the caller: a wide lead beside narrow ones may use their room.
+        let (c, len, x) = lands(body_w, lead, lead_w, f);
+        let Some(e) = ep else { return Ok((c, len, x)) };
         let outer = c + len / 2.0;
         let span = if dual { e.0 } else { e.0.max(e.1) };
         let inner = (c - len / 2.0).max(span / 2.0 + PAD_GAP);
@@ -635,16 +641,59 @@ fn no_lead(d: &mut Dims) -> Result<Footprint, String> {
         if (e.0 / 1.6).ceil() * (e.1 / 1.6).ceil() > 10_000.0 {
             return Err("the exposed pad requires too many paste windows; check the dimensions in mm".into());
         }
-        (c, len) = ((outer + inner) / 2.0, outer - inner);
+        Ok(((outer + inner) / 2.0, outer - inner, x))
+    };
+    let (c, len, x) = land(lead, lead_w)?;
+    let x = fit_width(x, pitch);
+    // Leads that differ from the rest (wider ground leads, say): each group's numbers go through
+    // the same equations.
+    let mut differ: std::collections::BTreeMap<usize, (f64, f64, f64)> = Default::default();
+    let given = d.given;
+    if let Some(v) = given.get("lead_overrides").filter(|v| !v.is_null()) {
+        let shape = "`lead_overrides` is a list of {\"pins\": [3, 8], \"lead_w\": [min, max], \"lead_len\": [min, max]} for leads that differ from the rest";
+        for o in v.as_array().ok_or(shape)? {
+            let nums: Vec<usize> = o.get("pins").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(|n| n as usize).collect()).unwrap_or_default();
+            if nums.is_empty() || nums.iter().any(|n| !(1..=pins).contains(n)) {
+                return Err(format!("{shape}; each `pins` holds lead numbers from 1 to {pins}"));
+            }
+            let dim = |k: &str, rest: Dim| match o.get(k).filter(|v| !v.is_null()) {
+                None => Ok(rest),
+                Some(v) => Dims::parse(v).filter(|x| x.min >= 0.0).ok_or_else(|| format!("`lead_overrides` `{k}` must be mm as [min, max] or a number; got {v}")),
+            };
+            let l = land(dim("lead_len", lead)?, dim("lead_w", lead_w)?)?;
+            for n in nums {
+                if differ.insert(n, l).is_some() {
+                    return Err(format!("lead {n} is in more than one `lead_overrides` group"));
+                }
+            }
+        }
+        d.note("lead_overrides", v.clone());
     }
+    // A wider lead beside ordinary ones is trimmed to keep the least copper gap, as
+    // `fit_width` trims every lead to the pitch.
+    let side = if dual { pins / 2 } else { pins / 4 };
+    let same_side = |a: usize, b: usize| (a - 1) / side == (b - 1) / side;
+    // Two wide leads side by side each keep to the pitch.
+    let given_widths = differ.clone();
+    for (n, l) in differ.iter_mut() {
+        for m in [n.saturating_sub(1), n + 1] {
+            if (1..=pins).contains(&m) && same_side(*n, m) {
+                let room = if given_widths.contains_key(&m) { pitch - PAD_GAP } else { 2.0 * (pitch - PAD_GAP) - x };
+                l.2 = round(l.2.min(room));
+            }
+        }
+    }
+    let pad = |n: usize| differ.get(&n).copied().unwrap_or((c, len, x));
     let mut it = Items::default();
     if dual {
         let per = pins / 2;
         let y0 = (per as f64 - 1.0) * pitch / 2.0;
         for i in 0..per {
+            let (c, len, x) = pad(i + 1);
             it.add(smd(&(i + 1).to_string(), mms(-c, y0 - i as f64 * pitch), mms(len, x)));
         }
         for i in 0..per {
+            let (c, len, x) = pad(per + i + 1);
             it.add(smd(&(per + i + 1).to_string(), mms(c, -y0 + i as f64 * pitch), mms(len, x)));
         }
         let ty = (body_l.max / 2.0 + 0.1).max(y0 + x / 2.0 + 0.3);
@@ -652,7 +701,7 @@ fn no_lead(d: &mut Dims) -> Result<Footprint, String> {
         it.line((-body_w.nom() / 2.0, -ty), (body_w.nom() / 2.0, -ty));
         pin1_marker(&mut it, d.body.map_or_else(Default::default, |b| b.0));
     } else {
-        quad_pads(&mut it, pins / 4, pitch, c, len, x);
+        quad_pads(&mut it, pins / 4, pitch, &pad);
         let h = body_w.max / 2.0 + 0.1;
         corners(&mut it, h, h);
         pin1_marker(&mut it, d.body.map_or_else(Default::default, |b| b.0));
@@ -682,7 +731,7 @@ fn qfp(d: &mut Dims) -> Result<Footprint, String> {
     d.body = Some(((-body.max / 2.0, -body.max / 2.0, body.max / 2.0, body.max / 2.0), f.courtyard));
     let n = pins / 4;
     let mut it = Items::default();
-    quad_pads(&mut it, n, pitch, c, len, x);
+    quad_pads(&mut it, n, pitch, &|_| (c, len, x));
     let h = body.max / 2.0 + 0.1;
     corners(&mut it, h, h);
     pin1_marker(&mut it, d.body.map_or_else(Default::default, |b| b.0));
@@ -1047,6 +1096,29 @@ mod against_datasheets {
         let (fp, _) = generate("qfn", &dims).unwrap();
         let (c, len, w) = (1.4525, 0.825, 0.26);
         check("QFN-16", &fp, &[("1", -c, 0.75, len, w), ("4", -c, -0.75, len, w), ("5", -0.75, -c, w, len), ("9", c, -0.75, len, w), ("13", 0.75, c, w, len), ("16", -0.75, c, w, len), ("17", 0.0, 0.0, 1.68, 1.68)]);
+    }
+
+    /// TI DQA0010A (USON-10, TPD4E05U06): D 0.9 to 1.1 across the leads, E 2.4 to 2.6,
+    /// e 0.5, L 0.30 to 0.43, b 0.15 to 0.25 except the ground leads 3 and 8 at 0.35 to
+    /// 0.45. TI's land is 0.2 wide with 0.4 for leads 3 and 8; the IPC wide land (0.42) is
+    /// trimmed to 0.38 so it keeps 0.2 mm from its 0.22 neighbours.
+    #[test]
+    fn uson10_ti_dqa0010a_with_wide_ground_leads() {
+        let dims = json!({"pins": 10, "pitch": 0.5, "body_w": [0.9, 1.1], "body_l": [2.4, 2.6], "lead_len": [0.3, 0.43], "lead_w": [0.15, 0.25],
+            "lead_overrides": [{"pins": [3, 8], "lead_w": [0.35, 0.45]}]});
+        let (fp, rec) = generate("dfn", &dims).unwrap();
+        let (c, len) = (0.46, 0.81);
+        check("USON-10", &fp, &[("1", -c, 1.0, len, 0.22), ("2", -c, 0.5, len, 0.22), ("3", -c, 0.0, len, 0.38), ("4", -c, -0.5, len, 0.22),
+            ("6", c, -1.0, len, 0.22), ("8", c, 0.0, len, 0.38), ("10", c, 1.0, len, 0.22)]);
+        assert_eq!(rec["dims"]["lead_overrides"], dims["lead_overrides"]);
+        // Two wide leads side by side keep their own widths (each already fits the pitch).
+        let (fp, _) = generate("dfn", &json!({"pins": 10, "pitch": 0.5, "body_w": [0.9, 1.1], "body_l": [2.4, 2.6], "lead_len": [0.3, 0.43], "lead_w": [0.15, 0.25],
+            "lead_overrides": [{"pins": [2, 3], "lead_w": [0.25, 0.3]}]})).unwrap();
+        check("USON-10 pair", &fp, &[("2", -c, 0.5, len, 0.29), ("3", -c, 0.0, len, 0.29), ("1", -c, 1.0, len, 0.22)]);
+        let bad = |o: Value| generate("dfn", &json!({"pins": 10, "pitch": 0.5, "body_w": [0.9, 1.1], "body_l": [2.4, 2.6], "lead_len": [0.3, 0.43], "lead_w": [0.15, 0.25], "lead_overrides": o})).unwrap_err();
+        assert!(bad(json!([{"pins": [11], "lead_w": 0.4}])).contains("from 1 to 10"));
+        assert!(bad(json!([{"pins": [3], "lead_w": 0.4}, {"pins": [3], "lead_w": 0.3}])).contains("more than one"));
+        assert!(bad(json!({"pins": [3]})).contains("is a list"));
     }
 
     /// A 0603 thick-film chip resistor drawing: L 1.60 +/- 0.10, W 0.80 +/- 0.10,
