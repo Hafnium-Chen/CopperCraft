@@ -29,12 +29,7 @@ pub(super) fn paint(p: &Painter, xf: &Xf, project: &Project, sheet: usize) {
                     p.rect_stroke(r, 0.0, Stroke::new(thin(width), rgb(c)), egui::StrokeKind::Middle);
                 }
             }
-            Prim::Text { text, at, height, anchor, rgb: c, fit, font: font @ cf_model::pcb::TextFont::TrueType { .. }, .. } => {
-                let cf_model::pcb::TextFont::TrueType { family, bold, .. } = &font else { unreachable!() };
-                let cell = cf_render::frame::fitted_cell(&text, family, *bold, height, fit);
-                crate::view::text_frac(p, xf, &font, at, &text, cell, anchor, 0.0, rgb(c));
-            }
-            Prim::Text { text, at, height, anchor, bold, rgb: c, fit, .. } => label(p, xf, &text, at, height, anchor, bold, rgb(c), fit),
+            Prim::Text { text, at, height, anchor, bold, rgb: c, fit } => label(p, xf, &text, at, height, anchor, bold, rgb(c), fit),
             Prim::Logo { min, max, fallback } => {
                 let r = Rect::from_two_pos(xf.p(min), xf.p(max));
                 if !logo(p, r, &project.logo) {

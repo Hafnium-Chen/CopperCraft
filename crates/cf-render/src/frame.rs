@@ -36,12 +36,8 @@ pub fn draw_prims(v: &mut View, prims: &[Prim], native_text: bool) {
                     v.polyline(&ring, w, *rgb, 255, true);
                 }
             }
-            Prim::Text { text, at, height, anchor, rgb, fit, font: font @ cf_model::pcb::TextFont::TrueType { family, bold, .. }, .. } => {
-                let cell = fitted_cell(text, family, *bold, *height, *fit);
-                v.text_in(font, text, *at, cell, 0.0, *anchor, 0.0, *rgb);
-            }
             Prim::Text { .. } | Prim::Logo { .. } if native_text => {}
-            Prim::Text { text, at, height, anchor, bold, rgb, fit, .. } => label(v, text, *at, *height, *anchor, *bold, *rgb, *fit),
+            Prim::Text { text, at, height, anchor, bold, rgb, fit } => label(v, text, *at, *height, *anchor, *bold, *rgb, *fit),
             Prim::Logo { min, max, fallback } => {
                 let h = ((max.y - min.y) / 5).min(3_000_000);
                 let c = pt((min.x + max.x) / 2, (min.y + max.y) / 2);
@@ -60,32 +56,9 @@ pub fn fitted_height(text: &str, height: Coord, fit: Coord) -> Coord {
     if r.is_empty() || r.width() <= fit { height } else { (height as f64 * fit as f64 / r.width() as f64) as Coord }
 }
 
-/// The TrueType cell height for capitals `cap` tall, shrunk so the widest line is no wider
-/// than `fit` (no limit when `fit` is 0).
-pub fn fitted_cell(text: &str, family: &str, bold: bool, cap: Coord, fit: Coord) -> Coord {
-    let cell = cf_gerber::ttf::cell_of_cap(family, bold, cap);
-    let w = text.lines().map(|l| cf_gerber::ttf::advance(l, family, bold, cell)).max().unwrap_or(0);
-    if fit <= 0 || w <= fit { cell } else { (cell as f64 * fit as f64 / w as f64) as Coord }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn label(v: &mut View, s: &str, at: Point, height: Coord, anchor: (f64, f64), bold: bool, rgb: u32, fit: Coord) {
     let h = fitted_height(s, height, fit);
     let w = v.len(h / if bold { 7 } else { 10 }).max(v.hairline());
     v.text(s, at, h, 0.0, false, anchor, w, rgb);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn truetype_frame_text_fits_its_cell() {
-        let cell = fitted_cell("Power supply", "Inter", false, 1_100_000, 0);
-        assert!(cell > 1_100_000, "the cell is taller than the capitals: {cell}");
-        let wide = cf_gerber::ttf::advance("Power supply", "Inter", false, cell);
-        let fit = fitted_cell("Power supply", "Inter", false, 1_100_000, wide / 2);
-        assert!((cf_gerber::ttf::advance("Power supply", "Inter", false, fit) - wide / 2).abs() < 20_000);
-        assert_eq!(fitted_cell("Power supply", "Inter", false, 1_100_000, wide * 2), cell);
-    }
 }

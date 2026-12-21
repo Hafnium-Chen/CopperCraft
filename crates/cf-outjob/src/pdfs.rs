@@ -226,8 +226,7 @@ fn framed_sheet(project: &Project, i: usize, prims: &[cf_model::frame::Prim]) ->
     let mut texts: Vec<_> = prims
         .iter()
         .filter_map(|pr| match pr {
-            // TrueType text is drawn by draw_prims as filled letters.
-            cf_model::frame::Prim::Text { text, at: q, height, anchor, bold, rgb, fit, font: cf_model::pcb::TextFont::Stroke } => Some((text.clone(), at(*q), pts(*height), *anchor, *bold, *rgb, pts(*fit))),
+            cf_model::frame::Prim::Text { text, at: q, height, anchor, bold, rgb, fit } => Some((text.clone(), at(*q), pts(*height), *anchor, *bold, *rgb, pts(*fit))),
             cf_model::frame::Prim::Logo { min, max, fallback } => {
                 logos.push((at(*min), at(*max), fallback.clone(), pts(((max.y - min.y) / 5).min(3_000_000)), pts(max.x - min.x)));
                 None
