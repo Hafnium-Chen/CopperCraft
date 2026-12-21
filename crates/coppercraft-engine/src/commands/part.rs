@@ -364,7 +364,7 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
 
 /// Save the parts selected by the tab close prompt. A symbol-only save must not
 /// write an older version of a shared footprint over another selected part.
-pub fn save_for_tab_close(s: &mut crate::Session, ids: &std::collections::BTreeSet<String>) -> Result<(), Error> {
+pub fn save_for_tab_close(s: &mut crate::Session, ids: &std::collections::BTreeSet<String>) -> Result<()> {
     if ids.is_empty() {
         return Ok(());
     }
