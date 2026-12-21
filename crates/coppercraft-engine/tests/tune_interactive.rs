@@ -119,8 +119,17 @@ fn hub_pairs_tune_up_to_a_group_rule_over_every_downstream_port() {
     // Every downstream port to within 1 mm of the others, besides each pair's own skew rule.
     let nets: Vec<String> = (1..=4).flat_map(|i| [format!("InNet('DN{i}_D+')"), format!("InNet('DN{i}_D-')")]).collect();
     s.run("rules.set", json!({"name": "DN ports", "kind": "MatchedLengths", "scope1": nets.join(" or "), "values": {"TOLERANCE": "1mm"}})).unwrap();
+    // A pair with too little straight run for the bumps tries taller ones, then one trombone, as
+    // the refusal advises.
     for p in ["DN1_D", "DN2_D", "DN3_D", "DN4_D"] {
-        s.run("pcb.route.tune_length", json!({"board": 0, "pair": p, "amplitude": "0.5mm"})).unwrap_or_else(|e| panic!("{p}: {e}"));
+        let tries = [json!({"amplitude": "0.5mm"}), json!({"amplitude": "1mm"}), json!({"amplitude": "1mm", "style": "trombone"})];
+        let mut last = String::new();
+        let done = tries.iter().any(|t| {
+            let mut q = json!({"board": 0, "pair": p});
+            q.as_object_mut().unwrap().extend(t.as_object().unwrap().clone());
+            s.run("pcb.route.tune_length", q).map_err(|e| last = e.to_string()).is_ok()
+        });
+        assert!(done, "{p}: {last}");
     }
     let left: Vec<String> = coppercraft_drc::check(&s.project.boards[0]).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::MatchedLength).map(|v| v.message).collect();
     let _ = std::fs::remove_dir_all(&dir);
