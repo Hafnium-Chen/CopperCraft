@@ -94,6 +94,7 @@ fn describe(id: &str, p: &Value, picked: usize, v: &Value) -> Option<String> {
                 _ => format!("Spaced {k} evenly"),
             }
         }
+        "edit.paste" | "edit.paste_special" => format!("Pasted {}", items(num(&v["pasted"]))),
         "edit.paste_array" => format!("Pasted {} ({})", n(num(&v["copies"]), "copy", "copies"), items(num(&v["pasted"]))),
         "sch.tools.annotate" => match num(&v["annotated"]) {
             0 => "Every designator already has a number".into(),
