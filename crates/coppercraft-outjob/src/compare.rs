@@ -174,47 +174,97 @@ struct Gray(usize, usize, Vec<u8>);
 
 fn pgm(bytes: &[u8]) -> Option<Gray> {
     let mut at = 0;
-    let mut tok = || -> Option<String> {
-        while bytes.get(at).is_some_and(|c| c.is_ascii_whitespace()) {
-            at += 1;
-        }
-        if bytes.get(at) == Some(&b'#') {
-            while bytes.get(at).is_some_and(|c| *c != b'\n') {
+    let mut token = || -> Option<&[u8]> {
+        loop {
+            while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
                 at += 1;
             }
-            return None;
+            if bytes.get(at) != Some(&b'#') {
+                break;
+            }
+            while bytes.get(at).is_some_and(|&byte| byte != b'\n') {
+                at += 1;
+            }
         }
-        let s = at;
-        while bytes.get(at).is_some_and(|c| !c.is_ascii_whitespace()) {
+        let start = at;
+        while bytes.get(at).is_some_and(|&byte| !byte.is_ascii_whitespace() && byte != b'#') {
             at += 1;
         }
-        Some(String::from_utf8_lossy(&bytes[s..at]).into_owned())
+        (at > start).then(|| &bytes[start..at])
     };
-    if tok()? != "P5" {
+    if token()? != b"P5" {
         return None;
     }
-    let (w, h, _max) = (tok()?.parse().ok()?, tok()?.parse().ok()?, tok()?);
-    let data = bytes.get(at + 1..)?.to_vec();
-    (data.len() >= w * h).then_some(Gray(w, h, data))
+    let width = std::str::from_utf8(token()?).ok()?.parse::<usize>().ok()?;
+    let height = std::str::from_utf8(token()?).ok()?.parse::<usize>().ok()?;
+    if token()? != b"255" || width == 0 || height == 0 {
+        return None;
+    }
+    // Only consume the header separator. The first pixel can itself be whitespace.
+    if !bytes.get(at)?.is_ascii_whitespace() {
+        return None;
+    }
+    let pixels = bytes.get(at + 1..)?;
+    (pixels.len() == width.checked_mul(height)?).then(|| Gray(width, height, pixels.to_vec()))
+}
+
+fn raster_pages(dir: &Path) -> Result<Vec<Gray>, String> {
+    let entries = std::fs::read_dir(dir).map_err(|_| "could not list raster pages")?;
+    let mut pages = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|_| "could not read a raster directory entry")?.path();
+        if !path.extension().is_some_and(|ext| ext == "pgm") {
+            continue;
+        }
+        let number = path.file_stem().and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix("p-")).and_then(|name| name.parse::<usize>().ok())
+            .ok_or("unexpected raster page name")?;
+        pages.push((number, path));
+    }
+    if pages.is_empty() {
+        return Err("PDF produced no raster pages".into());
+    }
+    pages.sort_unstable_by_key(|(number, _)| *number);
+    pages.into_iter().enumerate().map(|(index, (number, path))| {
+        let expected = index + 1;
+        if number != expected {
+            return Err(format!("PDF raster page {expected} is missing or duplicated"));
+        }
+        let bytes = std::fs::read(path).map_err(|_| format!("could not read PDF raster page {number}"))?;
+        pgm(&bytes).ok_or_else(|| format!("malformed PDF raster page {number}"))
+    }).collect()
 }
 
 /// Rasterise every page of a PDF with poppler's `pdftoppm`.
-fn rasterise(pdf: &[u8], dpi: u32, tag: &str) -> Result<Vec<Gray>, String> {
-    let dir = std::env::temp_dir().join(format!("coppercraft-compare-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join("in.pdf"), pdf).map_err(|e| e.to_string())?;
-    let run = std::process::Command::new("pdftoppm").args(["-r", &dpi.to_string(), "-gray"]).arg(dir.join("in.pdf")).arg(dir.join("p")).output();
-    let out = match run {
-        Ok(o) if o.status.success() => Ok(()),
-        Ok(_) => Err("pdftoppm could not read the PDF".to_string()),
-        Err(_) => Err("pdftoppm (poppler) is not installed; PDF comparison needs it".to_string()),
+fn rasterise(pdf: &[u8], dpi: u32) -> Result<Vec<Gray>, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+    let dir = loop {
+        let sequence = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("coppercraft-compare-{}-{sequence}", std::process::id()));
+        match std::fs::create_dir(&path) {
+            Ok(()) => break path,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err("could not create a PDF raster directory".into()),
+        }
     };
-    let mut pages: Vec<_> = std::fs::read_dir(&dir).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "pgm")).collect()).unwrap_or_default();
-    pages.sort_by_key(|p| (p.to_string_lossy().len(), p.clone()));
-    let imgs: Vec<Gray> = pages.iter().filter_map(|p| pgm(&std::fs::read(p).ok()?)).collect();
-    let _ = std::fs::remove_dir_all(&dir);
-    out.map(|_| imgs)
+    let result = (|| {
+        let input = dir.join("in.pdf");
+        std::fs::write(&input, pdf).map_err(|_| "could not write the PDF for rasterisation")?;
+        let output = std::process::Command::new("pdftoppm").args(["-r", &dpi.to_string(), "-gray"])
+            .arg(input).arg(dir.join("p")).output()
+            .map_err(|error| if error.kind() == std::io::ErrorKind::NotFound {
+                "pdftoppm (poppler) is not installed; PDF comparison needs it"
+            } else {
+                "could not run pdftoppm"
+            })?;
+        if !output.status.success() {
+            return Err("pdftoppm could not read the PDF".into());
+        }
+        raster_pages(&dir)
+    })();
+    let _ = std::fs::remove_dir_all(dir);
+    result
 }
 
 /// Pixels of `a` that no pixel of `b` within one pixel matches (to `grey` levels): an
@@ -238,7 +288,7 @@ fn differing(a: &Gray, b: &Gray, grey: u8) -> usize {
 }
 
 fn pdf(rep: &mut Report, item: &str, ours: &[u8], reference: &[u8], tol: Tolerance) {
-    let (x, y) = match (rasterise(ours, tol.dpi, "a"), rasterise(reference, tol.dpi, "b")) {
+    let (x, y) = match (rasterise(ours, tol.dpi), rasterise(reference, tol.dpi)) {
         (Ok(x), Ok(y)) => (x, y),
         (Err(e), _) | (_, Err(e)) => return rep.add("pdf", item, e, false),
     };
@@ -474,7 +524,9 @@ pub fn csv_rows(text: &str) -> Vec<Vec<String>> {
 
 fn csv(rep: &mut Report, item: &str, ours: &[u8], reference: &[u8]) {
     let (a, b) = (csv_rows(&String::from_utf8_lossy(ours)), csv_rows(&String::from_utf8_lossy(reference)));
-    let cols = a.first().map_or(0, Vec::len).max(b.first().map_or(0, Vec::len));
+    let a_cols = a.iter().map(Vec::len).max().unwrap_or(0);
+    let b_cols = b.iter().map(Vec::len).max().unwrap_or(0);
+    let cols = a_cols.max(b_cols);
     let mut per = vec![0usize; cols];
     for (r, s) in a.iter().zip(&b) {
         for (c, n) in per.iter_mut().enumerate() {
@@ -489,7 +541,7 @@ fn csv(rep: &mut Report, item: &str, ours: &[u8], reference: &[u8]) {
     sa.sort();
     sb.sort();
     let order = !diffs.is_empty() && a.len() == b.len() && sa == sb;
-    let detail = format!("rows {} / {}, columns {} / {}, headers {}, differing cells [{}]{}", a.len(), b.len(), a.first().map_or(0, Vec::len), b.first().map_or(0, Vec::len), if headers { "equal" } else { "differ" }, diffs.join(", "), if order { ", same rows in a different order" } else { "" });
+    let detail = format!("rows {} / {}, columns {} / {}, headers {}, differing cells [{}]{}", a.len(), b.len(), a_cols, b_cols, if headers { "equal" } else { "differ" }, diffs.join(", "), if order { ", same rows in a different order" } else { "" });
     rep.add("csv", item, detail, a.len() == b.len() && headers && diffs.is_empty());
 }
 
@@ -607,6 +659,31 @@ mod tests {
         assert_eq!(ap, apertures("%ADD99R,1X0.50*%%ADD12C,0.25*%"));
         let (f, o) = attributes("%TF.FileFunction,Copper,L1,Top*%\n%TF.CreationDate,2020*%\n%TO.P,R1,1*%\n");
         assert_eq!((f.len(), o.len()), (1, 1));
+    }
+
+    #[test]
+    fn csv_checks_fields_beyond_the_header() {
+        let mut report = Report::default();
+        csv(&mut report, "csv 1", b"Part\nR1,1\n", b"Part\nR1,2\n");
+        assert!(!report.passed());
+        assert!(report.checks[0].detail.contains("column 2: 1"));
+    }
+
+    #[test]
+    fn raster_page_reader_rejects_empty_malformed_and_missing_pages() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-raster-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(raster_pages(&dir).err().unwrap().contains("no raster pages"));
+        std::fs::write(dir.join("p-1.pgm"), b"P5\n# comment\n1 1\n255\n\x20").unwrap();
+        std::fs::write(dir.join("p-2.pgm"), b"P5\n1 1\n255\n").unwrap();
+        assert!(raster_pages(&dir).err().unwrap().contains("malformed PDF raster page 2"));
+        std::fs::rename(dir.join("p-2.pgm"), dir.join("p-3.pgm")).unwrap();
+        assert!(raster_pages(&dir).err().unwrap().contains("page 2 is missing"));
+        std::fs::remove_file(dir.join("p-3.pgm")).unwrap();
+        let pages = raster_pages(&dir).unwrap();
+        assert_eq!(pages[0].2, [0x20]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(pgm(b"P5\n999999999999999999 999999999999999999\n255\n").is_none());
     }
 
     #[test]
