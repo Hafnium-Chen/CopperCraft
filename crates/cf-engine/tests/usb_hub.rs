@@ -69,7 +69,14 @@ fn usb_hub_example_is_ready_matched_and_fabbed() {
 #[test]
 fn usb_hub_pairs_route_in_any_given_order() {
     let script: Value = serde_json::from_str(include_str!("../../../examples/usb-hub/design.json")).unwrap();
-    let steps: Vec<Value> = script.as_array().unwrap().clone();
+    let mut steps: Vec<Value> = script.as_array().unwrap().clone();
+    // The script saves (its part goes in the project library): into a temp folder, not the working one.
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("cf-engine-hub-order-{}-{t}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    for c in steps.iter_mut().filter(|c| c["command"] == "project.save") {
+        c["params"]["path"] = json!(root.join("usb-hub.ccprj"));
+    }
     let first = steps.iter().position(|c| c["command"] == "pcb.route.diff_pair").unwrap();
     let last = steps.iter().rposition(|c| c["command"] == "pcb.route.diff_pair").unwrap();
     let end = steps.iter().rposition(|c| c["command"] == "project.save").unwrap();
@@ -77,18 +84,18 @@ fn usb_hub_pairs_route_in_any_given_order() {
     legs.sort_by_key(|l| l[0]["from"].as_str().unwrap_or("").to_string());
     let routes: Vec<Value> = legs.iter().flat_map(|l| l.as_array().unwrap().clone()).collect();
     let mut s = Session::default();
-    // The script saves early into the working folder; leave its saves out (part.save needs one).
-    let head: Vec<Value> = steps[..first].iter().filter(|c| c["command"] != "project.save" && c["command"] != "part.save").cloned().collect();
+    let head: Vec<Value> = steps[..first].to_vec();
     s.run_script(&Value::Array(head)).unwrap();
     let r = s.run("pcb.route.diff_pairs_all", json!({"board": 0, "routes": routes})).unwrap();
     eprintln!("order: {}", r["order"]);
     assert_eq!(r["routes"].as_array().unwrap().len(), 10, "{r:#}");
-    let tail: Vec<Value> = steps[last + 1..end].iter().filter(|c| c["command"] != "project.save").cloned().collect();
+    let tail: Vec<Value> = steps[last + 1..end].to_vec();
     s.run_script(&Value::Array(tail)).unwrap();
     let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
     assert_eq!(drc["violations"].as_array().map(|v| v.len()), Some(0), "{drc:#}");
     let c = s.run("design.check", json!({"board": 0})).unwrap();
     assert_eq!(c["ready"], true, "{c:#}");
+    std::fs::remove_dir_all(&root).ok();
 }
 
 fn walk(d: &std::path::Path) -> Vec<std::path::PathBuf> {
