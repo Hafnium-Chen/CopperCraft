@@ -144,13 +144,16 @@ struct FrameArgs {
     fill: bool,
     #[serde(default)]
     author: String,
+    font: Option<String>,
+    bold: Option<bool>,
+    italic: Option<bool>,
 }
 
 fn frame(s: &mut Session, id: &str, v: Value, note: bool) -> Result<Value> {
     let a: FrameArgs = params(id, v)?;
     let (p, q) = corners(if note { "note" } else { "text frame" }, a.a, a.b)?;
     let size = a.size.map_or(mil(if note { 80.0 } else { 100.0 }), |l| l.0);
-    let f = sch::TextFrame { a: p, b: q, text: a.text, size, border: a.border.unwrap_or(true), fill: a.fill, note, author: a.author, font: Default::default() };
+    let f = sch::TextFrame { a: p, b: q, text: a.text, size, border: a.border.unwrap_or(true), fill: a.fill, note, author: a.author, font: super::board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)? };
     let lines = sch::wrap_text(&f.text, size, (q.x - p.x).abs() - 2 * (size / 3));
     let fits = (((q.y - p.y).abs() - size / 3) / (size * 3 / 2)).max(0) as usize;
     let mut out = push_sch(s, a.sheet, sch::Kind::TextFrame(f))?;
@@ -161,7 +164,7 @@ fn frame(s: &mut Session, id: &str, v: Value, note: bool) -> Result<Value> {
     Ok(out)
 }
 
-cmd!(TEXT_FRAME, "sch.place.drawing_tools.text_frame", "Text Frame", "Place a box of text that wraps to the box width, from corner `a` to `b`. Use it for design notes that run to several lines; a blank line (\\n\\n) starts a new paragraph. `border` (default true), `fill`, `size` (text height, default 100mil). The result says how many lines it took and warns when they do not fit.", edits: true,
+cmd!(TEXT_FRAME, "sch.place.drawing_tools.text_frame", "Text Frame", "Place a box of text that wraps to the box width, from corner `a` to `b`. Use it for design notes that run to several lines; a blank line (\\n\\n) starts a new paragraph. `border` (default true), `fill`, `size` (text height, default 100mil). `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`. The result says how many lines it took and warns when they do not fit.", edits: true,
     example: json!({"sheet": 0, "a": ["1000mil", "3000mil"], "b": ["4000mil", "2000mil"], "text": "Keep the crystal traces short and away from the switcher."}),
     run: |s, v| frame(s, "sch.place.drawing_tools.text_frame", v, false));
 

@@ -446,20 +446,32 @@ cmd!(SCH_BUS_ENTRY, "sch.place.bus_entry", "Bus Entry", "Place a 45 degree bus e
 
 // ---- text, directives, properties
 
-cmd!(SCH_TEXT, "sch.place.text", "Text", "Place a text string.", edits: true,
-    example: json!({"sheet": 0, "at": ["1000mil", "2000mil"], "text": "Power input", "size": "100mil"}),
+cmd!(SCH_TEXT, "sch.place.text", "Text", "Place a text string. `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`.", edits: true,
+    example: json!({"sheet": 0, "at": ["1000mil", "2000mil"], "text": "Power input", "size": "100mil", "font": "Liberation Sans"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, at: P, text: String, size: Option<Len>, #[serde(default)] angle: f64 }
+        struct A { sheet: usize, at: P, text: String, size: Option<Len>, #[serde(default)] angle: f64, font: Option<String>, bold: Option<bool>, italic: Option<bool> }
         let a: A = params("sch.place.text", v)?;
-        push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: a.text, size: a.size.map_or(mil(100.0), |l| l.0), angle: a.angle, justify: sch::Justify::BottomLeft, font: Default::default() }))
+        let font = super::board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)?;
+        push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: a.text, size: a.size.map_or(mil(100.0), |l| l.0), angle: a.angle, justify: sch::Justify::BottomLeft, font }))
     });
+
+/// Sets `key` (font, bold or italic) of a schematic text's font; false for any other key.
+fn set_font(font: &mut cf_model::pcb::TextFont, key: &str, v: &Value) -> Result<bool> {
+    *font = match key {
+        "font" => super::board::font_arg(font, Some(&val::<String>("font", v)?), None, None)?,
+        "bold" => super::board::font_arg(font, None, Some(val("bold", v)?), None)?,
+        "italic" => super::board::font_arg(font, None, None, Some(val("italic", v)?))?,
+        _ => return Ok(false),
+    };
+    Ok(true)
+}
 
 fn val<T: serde::de::DeserializeOwned>(name: &str, v: &Value) -> Result<T> {
     serde_json::from_value(v.clone()).map_err(|e| Error::Refused(format!("`{name}`: {e}")))
 }
 
-cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, or any parameter name (Value, MPN, Manufacturer...).", edits: true,
+cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, font, bold, italic. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, font, bold, italic. Text frame: text, size, border, fill, note, author, font, bold, italic. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, or any parameter name (Value, MPN, Manufacturer...).", edits: true,
     example: json!({"sheet": 0, "id": 12, "name": "text", "value": "SDA"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -475,7 +487,8 @@ cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property 
                 "text" | "name" => l.text = val("text", val_)?,
                 "angle" => l.angle = val("angle", val_)?,
                 "at" => l.at = at_of(val_)?,
-                _ => return Err(unknown("net label", "text, angle, at")),
+                k if set_font(&mut l.font, k, val_)? => {}
+                _ => return Err(unknown("net label", "text, angle, at, font, bold, italic")),
             },
             sch::Kind::PowerPort(p) => match key.as_str() {
                 "net" | "name" | "text" => p.net = val("net", val_)?,
@@ -531,7 +544,8 @@ cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property 
                 "size" => t.size = val::<Len>("size", val_)?.0,
                 "angle" => t.angle = val("angle", val_)?,
                 "at" => t.at = at_of(val_)?,
-                _ => return Err(unknown("text", "text, size, angle, at")),
+                k if set_font(&mut t.font, k, val_)? => {}
+                _ => return Err(unknown("text", "text, size, angle, at, font, bold, italic")),
             },
             sch::Kind::Junction { at } | sch::Kind::NoErc { at } => match key.as_str() {
                 "at" => *at = at_of(val_)?,
@@ -559,7 +573,8 @@ cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property 
                 "fill" => f.fill = val("fill", val_)?,
                 "note" => f.note = val("note", val_)?,
                 "author" => f.author = val("author", val_)?,
-                _ => return Err(unknown("text frame", "text, size, border, fill, note, author")),
+                k if set_font(&mut f.font, k, val_)? => {}
+                _ => return Err(unknown("text frame", "text, size, border, fill, note, author, font, bold, italic")),
             },
             sch::Kind::ParameterSet(p) => match key.as_str() {
                 "name" => p.name = val("name", val_)?,
@@ -706,6 +721,24 @@ mod tests {
         assert!(e.contains("colour") && e.contains("text, angle, at"), "{e}");
         let text = s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "hi"})).unwrap()["id"].as_u64().unwrap();
         s.run("sch.set_property", json!({"sheet": 0, "id": text, "name": "text", "value": "bye"})).unwrap();
+        // Fonts: placed with one, changed through set_property, styled only when TrueType.
+        let font = |s: &Session, id: u64| match &s.project.sheets[0].items.iter().find(|i| i.id.0 == id).unwrap().kind {
+            sch::Kind::Text(t) => t.font.clone(),
+            sch::Kind::NetLabel(l) => l.font.clone(),
+            _ => panic!(),
+        };
+        let tt = |f: &str, b: bool, i: bool| pcb::TextFont::TrueType { family: f.into(), bold: b, italic: i };
+        assert_eq!(font(&s, text), pcb::TextFont::Stroke);
+        let e = s.run("sch.set_property", json!({"sheet": 0, "id": text, "name": "bold", "value": true})).unwrap_err().to_string();
+        assert!(e.contains("TrueType") && e.contains("Inter"), "{e}");
+        s.run("sch.set_property", json!({"sheet": 0, "id": text, "name": "font", "value": "liberation sans"})).unwrap();
+        s.run("sch.set_property", json!({"sheet": 0, "id": text, "name": "italic", "value": true})).unwrap();
+        assert_eq!(font(&s, text), tt("Liberation Sans", false, true));
+        let bold = s.run("sch.place.net_label", json!({"sheet": 0, "at": [0, 0], "text": "C", "font": "Inter", "bold": true})).unwrap()["id"].as_u64().unwrap();
+        assert_eq!(font(&s, bold), tt("Inter", true, false));
+        s.run("sch.set_property", json!({"sheet": 0, "id": bold, "name": "font", "value": "stroke"})).unwrap();
+        assert_eq!(font(&s, bold), pcb::TextFont::Stroke);
+        assert!(s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "x", "font": "Comic Sans"})).unwrap_err().to_string().contains("JetBrains Mono"));
         s.run("sch.place.directives.parameter_set", json!({"sheet": 0, "at": [0, 0], "params": {"ClassName": "Power"}})).unwrap();
         // The new bus placements exist and a sheet entry can be added to a symbol.
         s.run("sch.place.bus", json!({"sheet": 0, "points": [[0, 0], ["100mil", 0]]})).unwrap();
