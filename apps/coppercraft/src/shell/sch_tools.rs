@@ -58,7 +58,7 @@ impl Tool {
 
 /// Drawing tools and directives: the command, the status bar name, and how many clicks make one
 /// (0: click points, right click to finish).
-const DRAWS: [(&str, &str, usize); 16] = [
+const DRAWS: &[(&str, &str, usize)] = &[
     ("sch.place.drawing_tools.line", "Line", 0),
     ("sch.place.drawing_tools.rectangle", "Rectangle", 2),
     ("sch.place.drawing_tools.rounded_rectangle", "Rounded Rectangle", 2),

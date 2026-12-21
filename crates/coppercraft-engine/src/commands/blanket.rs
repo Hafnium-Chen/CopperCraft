@@ -151,8 +151,7 @@ pub fn plan_blankets(project: &Project, netlist: &coppercraft_connect::Netlist) 
                 if let sch::Kind::ParameterSet(ps) = &other.kind
                     && on_edge(bl, ps.at)
                 {
-                    edge_pairs |= coppercraft_model::param(&ps.params, "DifferentialPairs").is_some_and(enabled)
-                        || coppercraft_model::param(&ps.params, "DifferentialPair").is_some_and(|value| !value.trim().is_empty());
+                    edge_pairs |= coppercraft_model::param(&ps.params, "DifferentialPairs").is_some_and(enabled);
                     all.extend(ps.params.iter().filter(|q| !bl.params.iter().any(|b| b.name.eq_ignore_ascii_case(&q.name))).cloned());
                 }
             }
@@ -196,7 +195,10 @@ pub fn apply_blankets(b: &mut pcb::Board, plans: &[Plan]) {
             }
             for (name, (positive, negative)) in sides {
                 let (Some(positive), Some(negative)) = (positive, negative) else { continue };
-                if !b.pairs.iter().any(|p| p.name == name) {
+                if !b.pairs.iter().any(|p| p.name == name
+                    || (p.positive == positive && p.negative == negative)
+                    || (p.positive == negative && p.negative == positive))
+                {
                     b.pairs.push(pcb::DiffPair { name, positive, negative });
                 }
             }
@@ -275,6 +277,19 @@ mod tests {
         let b = &s.project.boards[0];
         assert_eq!((b.classes.len(), b.pairs.len(), b.impedance.len()), (1, 2, 1));
         assert_eq!(b.rules.iter().filter(|r| r.name() == "HighSpeed width").count(), 1);
+    }
+
+    #[test]
+    fn a_blanket_respects_an_explicit_pair_for_the_same_two_nets() {
+        let mut board = pcb::Board::default();
+        board.pairs.push(pcb::DiffPair { name: "Named USB".into(), positive: "USB_P".into(), negative: "USB_N".into() });
+        let plan = Plan {
+            class: None, nets: ["USB_P".into(), "USB_N".into()].into_iter().collect(),
+            pairs_on: true, impedance: None, diff_imp: false,
+        };
+        apply_blankets(&mut board, &[plan]);
+        assert_eq!(board.pairs.len(), 1);
+        assert_eq!(board.pairs[0].name, "Named USB");
     }
 
     #[test]
