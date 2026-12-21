@@ -26,8 +26,30 @@ impl Constraint {
     }
 }
 
+/// Integer direction and line offset are shared by every collinear segment on a copper layer.
+type TrackLine = (usize, i128, i128, i128);
+
+fn projected_interval(layer: usize, a: Point, b: Point, start: f64, end: f64) -> (TrackLine, (f64, f64)) {
+    let (mut x, mut y) = (i128::from(b.x) - i128::from(a.x), i128::from(b.y) - i128::from(a.y));
+    let (mut divisor, mut remainder) = (x.abs(), y.abs());
+    while remainder != 0 {
+        (divisor, remainder) = (remainder, divisor % remainder);
+    }
+    x /= divisor;
+    y /= divisor;
+    let forward = (x, y) > (0, 0);
+    if !forward {
+        (x, y) = (-x, -y);
+    }
+    let offset = x * i128::from(a.y) - y * i128::from(a.x);
+    let unit = (x as f64, y as f64);
+    let origin = (unit.0 * a.x as f64 + unit.1 * a.y as f64) / unit.0.hypot(unit.1);
+    let interval = if forward { (origin + start, origin + end) } else { (origin - end, origin - start) };
+    ((layer, x, y, offset), interval)
+}
+
 struct Finding {
-    intervals: BTreeMap<usize, Vec<(f64, f64)>>,
+    intervals: BTreeMap<TrackLine, Vec<(f64, f64)>>,
     min_space: f64,
     at: Point,
     items: Vec<ItemRef>,
@@ -37,7 +59,7 @@ impl Finding {
     fn length(&mut self) -> f64 {
         self.intervals.values_mut().map(|intervals| {
             intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let (mut total, mut end) = (0.0, 0.0_f64);
+            let (mut total, mut end) = (0.0, f64::NEG_INFINITY);
             for &(start, next) in intervals.iter() {
                 total += (next - end.max(start)).max(0.0);
                 end = end.max(next);
@@ -59,21 +81,20 @@ impl Ctx<'_> {
             let b = self.board.net(&pair.negative)?.0;
             Some((a.min(b), a.max(b)))
         }).collect();
-        let tracks: Vec<_> = self.objs.iter().enumerate().filter_map(|(index, obj)| {
-            (self.infos[obj.info].kind == ObjectKind::Track).then_some((index, obj))
-        }).collect();
+        let tracks: Vec<_> = self.objs.iter()
+            .filter(|obj| self.infos[obj.info].kind == ObjectKind::Track).collect();
         let mut findings = BTreeMap::new();
 
-        for (index, &(i, first)) in tracks.iter().enumerate() {
-            for &(j, second) in &tracks[index + 1..] {
+        for (index, &first) in tracks.iter().enumerate() {
+            for &second in &tracks[index + 1..] {
                 let (Some(first_net), Some(second_net)) = (first.net, second.net) else { continue };
                 if first_net == second_net || first.layer.abs_diff(second.layer) > 1 || first.owner == second.owner {
                     continue;
                 }
-                let (i, a, b, net_a, net_b) = if first_net.0 < second_net.0 {
-                    (i, first, second, first_net.0, second_net.0)
+                let (a, b, net_a, net_b) = if first_net.0 < second_net.0 {
+                    (first, second, first_net.0, second_net.0)
                 } else {
-                    (j, second, first, second_net.0, first_net.0)
+                    (second, first, second_net.0, first_net.0)
                 };
                 if pairs.contains(&(net_a, net_b)) {
                     continue;
@@ -113,7 +134,8 @@ impl Ctx<'_> {
                     items: vec![],
                 });
                 finding.min_space = finding.min_space.min(space);
-                finding.intervals.entry(i).or_default().push((start, end));
+                let (line, overlap) = projected_interval(a.layer, p, q, start, end);
+                finding.intervals.entry(line).or_default().push(overlap);
                 for item in [&a.key, &b.key] {
                     if !finding.items.contains(item) {
                         finding.items.push(item.clone());
@@ -196,6 +218,16 @@ mod compatibility_tests {
         let results = found(&b);
         assert_eq!(results.len(), 1);
         assert!(results[0].contains("run parallel for 16mm"), "{results:?}");
+
+        // Swapping the IDs puts the overlapping pieces on the other side of the comparison.
+        for item in &mut b.items {
+            item.net = item.net.map(|net| NetId(1 - net.0));
+        }
+        let results = found(&b);
+        assert_eq!(results.len(), 1);
+        assert!(results[0].contains("run parallel for 16mm"), "{results:?}");
+        b.rules[0].set("LIMIT", "16.5mm");
+        assert!(found(&b).is_empty());
     }
 
     #[test]
