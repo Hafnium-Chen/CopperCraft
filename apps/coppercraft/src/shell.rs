@@ -401,7 +401,12 @@ impl Shell {
         self.drc = None;
     }
 
-    fn refresh_project_references(&mut self, previous_generation: u64) {
+    fn refresh_project_references(&mut self, previous_generation: u64, previous_replacement: u64) {
+        if self.session.project_replacement() != previous_replacement {
+            self.docs.clear();
+            self.closed_part_tabs.clear();
+            self.cancel_pending_tab_close();
+        }
         if self.session.project_generation() != previous_generation {
             self.reset_project_references();
         }
@@ -487,8 +492,9 @@ impl Shell {
     /// Run an engine command and report the outcome in Messages.
     fn engine(&mut self, id: &str, params: serde_json::Value) -> Option<serde_json::Value> {
         let previous_generation = self.session.project_generation();
+        let previous_replacement = self.session.project_replacement();
         let result = self.session.run(id, params);
-        self.refresh_project_references(previous_generation);
+        self.refresh_project_references(previous_generation, previous_replacement);
         match result {
             Ok(v) => {
                 let title = self.session.command(id).map(|c| c.title).unwrap_or(id);

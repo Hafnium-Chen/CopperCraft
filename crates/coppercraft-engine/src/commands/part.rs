@@ -369,33 +369,36 @@ pub fn save_for_tab_close(s: &mut crate::Session, ids: &std::collections::BTreeS
         return Ok(());
     }
     let changes = s.document_changes();
-    let resolve_path = |s: &crate::Session, id: &str| {
-        super::part_fp::save_path(s, id).map(|path| path.canonicalize().unwrap_or(path))
-    };
+    let identity = |path: &std::path::Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let mut saves = Vec::new();
     for (i, part) in s.editing.iter().enumerate().filter(|(_, part)| ids.contains(&part.id)) {
-        let path = resolve_path(s, &part.id).ok_or_else(|| Error::Refused(format!("Save the project before saving {} to its project library", part.id)))?;
+        let path = super::part_fp::save_path(s, &part.id).ok_or_else(|| Error::Refused(format!("Save the project before saving {} to its project library", part.id)))?;
         let footprint_changed = changes.parts.get(i).is_some_and(|&(_, footprint)| footprint);
-        saves.push((part.clone(), path, footprint_changed));
+        saves.push((part.clone(), identity(&path), path, footprint_changed));
     }
-    for (i, (part, path, _)) in saves.iter().enumerate().filter(|(_, (_, _, changed))| *changed) {
-        if let Some((other, ..)) = saves[i + 1..].iter().find(|(other, other_path, changed)| {
+    for (i, (part, path, _, _)) in saves.iter().enumerate().filter(|(_, (_, _, _, changed))| *changed) {
+        if let Some((other, ..)) = saves[i + 1..].iter().find(|(other, other_path, _, changed)| {
             *changed && path == other_path && !part.footprint.name.is_empty()
                 && part.footprint.name.eq_ignore_ascii_case(&other.footprint.name) && part.footprint != other.footprint
         }) {
             return Err(Error::Refused(format!("{} and {} have different edits to shared footprint {}. Save one version or rename a footprint before closing these tabs.", part.id, other.id, part.footprint.name)));
         }
     }
-    saves.sort_by_key(|(_, _, changed)| *changed);
-    for (part, path, _) in saves {
+    saves.sort_by_key(|(_, _, _, changed)| *changed);
+    for (part, canonical_path, path, _) in saves {
         let before = super::part_fp::sharing(&path, &part.id, &part.footprint.name);
         let to_refresh: Vec<_> = s.editing.iter().enumerate().filter_map(|(i, open)| {
             let saved = before.iter().find(|old| old.id == open.id)?;
-            (saved.footprint == open.footprint && resolve_path(s, &open.id).as_ref() == Some(&path)).then_some(i)
+            let source = super::part_fp::save_path(s, &open.id)?;
+            (saved.footprint == open.footprint && saved.footprint != part.footprint
+                && identity(&source) == canonical_path).then_some(i)
         }).collect();
         s.run("part.save", json!({ "part": part.id, "path": path }))?;
         for i in to_refresh {
-            s.editing[i].footprint = part.footprint.clone();
+            let open = &mut s.editing[i];
+            open.footprint = part.footprint.clone();
+            open.verified = None;
+            open.checked_against.clear();
         }
     }
     Ok(())

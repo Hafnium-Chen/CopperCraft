@@ -121,9 +121,13 @@ mod tests {
         a.id = "A".into();
         let mut b = a.clone();
         b.id = "B".into();
-        coppercraft_parts::cclib::merge_into(&path, [a, b]).unwrap();
+        let mut c = b.clone();
+        c.id = "C".into();
+        c.verified = Some(Default::default());
+        c.checked_against = "prior datasheet".into();
+        coppercraft_parts::cclib::merge_into(&path, [a, b, c]).unwrap();
         s.track_document_saves();
-        for part in ["A", "B"] {
+        for part in ["A", "B", "C"] {
             s.run("part.open", json!({"part": part, "path": path})).unwrap();
         }
         s.run("part.pad.set", json!({"part": "A", "pad": "1", "at": ["10mm", "2mm"]})).unwrap();
@@ -133,7 +137,9 @@ mod tests {
         let saved = coppercraft_parts::cclib::load(&path).unwrap();
         assert!(saved.iter().all(|part| part.footprint == edited));
         assert_eq!(saved.iter().find(|part| part.id == "B").unwrap().symbol.pins[0].name, "IN");
-        assert_eq!(s.document_changes().parts, [(false, false), (false, false)]);
+        assert_eq!(s.document_changes().parts, [(false, false), (false, false), (false, false)]);
+        assert!(s.editing[2].verified.is_none());
+        assert!(s.editing[2].checked_against.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
