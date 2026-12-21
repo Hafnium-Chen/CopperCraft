@@ -91,13 +91,29 @@ fn next_place(room: &sch::LabelRoom, c: &sch::Component, name: &str) -> ParamTex
 const BUILT_IN_HELP: &str = "Designator, Comment, Description and LibReference";
 
 /// Rename parameter `old` of `c` to `new`, with its text on the sheet. False when `c` has no `old`.
-fn rename_param(c: &mut sch::Component, old: &str, new: &str) -> bool {
-    let Some(p) = c.params.iter_mut().find(|p| p.name.eq_ignore_ascii_case(old)) else { return false };
-    p.name = new.to_string();
+fn rename_param(c: &mut sch::Component, old: &str, new: &str) -> Result<bool> {
+    use coppercraft_model::{Param, param, params::reference_name};
+
+    let Some(index) = c.params.iter().position(|p| p.name.eq_ignore_ascii_case(old)) else {
+        return Ok(false);
+    };
+    let refers_to_old = |value: &str| reference_name(value).is_some_and(|name| name.eq_ignore_ascii_case(old));
+    let implicit_comment = old.eq_ignore_ascii_case("Value") && param(&c.params, "Comment").is_none();
+    let reference = format!("={new}");
+    if reference_name(&reference).is_none() && (implicit_comment || c.params.iter().any(|p| refers_to_old(&p.value))) {
+        return Err(Error::Refused(format!("cannot rename `{old}` to `{new}` because parameter references require a name without spaces")));
+    }
+    c.params[index].name = new.to_string();
+    for p in c.params.iter_mut().filter(|p| refers_to_old(&p.value)) {
+        p.value.clone_from(&reference);
+    }
+    if implicit_comment && !new.eq_ignore_ascii_case("Value") {
+        c.params.push(Param { name: "Comment".into(), value: reference });
+    }
     for t in c.shown.iter_mut().flatten().filter(|t| t.name.eq_ignore_ascii_case(old)) {
         t.name = new.to_string();
     }
-    true
+    Ok(true)
 }
 
 /// A column the Parameter Manager may remove or rename: not empty, internal or built in.
@@ -160,7 +176,7 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
             if new.is_empty() || new.starts_with('_') || has(c, &new) || coppercraft_model::params::BUILT_IN.iter().any(|b| b.eq_ignore_ascii_case(&new)) {
                 return Err(Error::Refused(format!("cannot rename {name} to `{new}`: it is empty, internal or already a parameter of {}", c.designator)));
             }
-            rename_param(c, &name, &new);
+            rename_param(c, &name, &new)?;
             name = new;
         }
         let places = a.show_name.is_some() || a.at.is_some() || a.by.is_some() || a.size.is_some() || a.angle.is_some() || a.justify.is_some();
@@ -327,7 +343,7 @@ cmd!(SCH_PARAMS_RENAME_COLUMN, "sch.parameters.rename_column", "Rename Parameter
                 if !to.eq_ignore_ascii_case(name) && coppercraft_model::param(&c.params, &to).is_some() {
                     return Err(Error::Refused(format!("{} already has `{to}`: remove one of the two columns first (sch.parameters.remove_column)", c.designator)));
                 }
-                renamed += rename_param(c, name, &to) as usize;
+                renamed += usize::from(rename_param(c, name, &to)?);
             }
         }
         if renamed == 0 {
@@ -412,6 +428,23 @@ mod tests {
         assert_eq!(coppercraft_model::sch::component_labels(part(&s)).1.unwrap().text, "*", "a missing parameter shows *");
         s.undo();
         assert_eq!(coppercraft_model::params::component_params(part(&s)).len(), 1, "one undo step brings it back");
+    }
+
+    #[test]
+    fn column_rename_keeps_implicit_and_explicit_value_references() {
+        for explicit_comment in [false, true] {
+            let mut s = session();
+            if explicit_comment {
+                s.run("sch.component.set_param", json!({"designator": "R1", "name": "Comment", "value": "=  vAlUe  "})).unwrap();
+            }
+            s.run("sch.component.set_param", json!({"designator": "R1", "name": "Display", "value": "=Value"})).unwrap();
+            assert!(s.run("sch.parameters.rename_column", json!({"name": "Value", "to": "Nominal Value"})).is_err());
+            s.run("sch.parameters.rename_column", json!({"name": "Value", "to": "Nominal"})).unwrap();
+            let c = part(&s);
+            assert_eq!(coppercraft_model::params::comment(c).as_deref(), Some("10k"));
+            assert_eq!(coppercraft_model::params::value_of(c, "Display").as_deref(), Some("10k"));
+            assert_eq!(coppercraft_model::param(&c.params, "Value"), None);
+        }
     }
 
     #[test]

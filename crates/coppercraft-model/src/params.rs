@@ -52,7 +52,7 @@ pub fn comment(c: &Component) -> Option<String> {
 /// `=Name` becomes that parameter's value (`*` when the part has none, as Altium shows it);
 /// anything else is itself.
 fn indirect(c: &Component, v: &str) -> String {
-    let Some(n) = v.strip_prefix('=').map(str::trim).filter(|n| !n.is_empty() && !n.contains(' ')) else { return v.to_string() };
+    let Some(n) = reference_name(v) else { return v.to_string() };
     if n.eq_ignore_ascii_case("comment") {
         return "*".into();
     }
@@ -64,10 +64,15 @@ fn indirect(c: &Component, v: &str) -> String {
     }
 }
 
+/// The parameter name in an indirect value, when the full value is a reference.
+pub fn reference_name(value: &str) -> Option<&str> {
+    value.strip_prefix('=').map(str::trim).filter(|name| !name.is_empty() && !name.contains(' '))
+}
+
 /// Special strings in free text: a text that is `=Name` shows the parameter `Name` of the first
 /// scope that has it (the sheet, then the project), or `*`. Other text is itself.
 pub fn special(text: &str, scopes: &[&[Param]]) -> String {
-    let Some(n) = text.strip_prefix('=').map(str::trim).filter(|n| !n.is_empty() && !n.contains(' ')) else { return text.to_string() };
+    let Some(n) = reference_name(text) else { return text.to_string() };
     scopes.iter().find_map(|s| param(s, n)).map_or_else(|| "*".into(), str::to_string)
 }
 

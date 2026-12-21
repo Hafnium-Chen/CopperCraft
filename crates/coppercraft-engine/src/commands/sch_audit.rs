@@ -175,11 +175,13 @@ cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give co
         if let Some(d) = a.designators.iter().find(|d| !changed.contains(d)) {
             return Err(Error::Refused(format!("no component {d} in the schematic")));
         }
+        // Let the outer edit own the entire schematic and PCB transaction.
+        let set_board_component = s.command("pcb.component.set").expect("registered PCB component command").run;
         let mut on_board = vec![];
         for bi in 0..s.project.boards.len() {
             for d in &changed {
                 if s.project.boards[bi].components.iter().any(|c| c.designator == *d) {
-                    s.run("pcb.component.set", json!({"board": bi, "designator": d, "footprint": name}))?;
+                    set_board_component(s, json!({"board": bi, "designator": d, "footprint": name}))?;
                     on_board.push(d.clone());
                 }
             }
@@ -379,6 +381,27 @@ mod tests {
         assert!(rules.contains(&"missing_footprint".to_string()), "{r}");
         assert!(rules.contains(&"unverified".to_string()), "starter parts are unverified: {r}");
         assert_eq!(r["ok"], false);
+    }
+
+    #[test]
+    fn changing_footprints_undoes_and_redoes_as_one_edit() {
+        let mut s = two_resistors();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let before_eco = serde_json::to_value(&s.project).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        let before_manager = serde_json::to_value(&s.project).unwrap();
+        let wide = s.library.get("RES-0805").unwrap().footprint.name.clone();
+        s.run("sch.tools.footprint_manager.set", json!({"designators": ["R1", "C1"], "footprint": wide})).unwrap();
+        assert!(s.project.boards[0].components.iter().all(|c| c.footprint.name == wide));
+        let after_manager = serde_json::to_value(&s.project).unwrap();
+
+        assert!(s.undo().is_some());
+        assert_eq!(serde_json::to_value(&s.project).unwrap(), before_manager);
+        assert!(s.undo().is_some());
+        assert_eq!(serde_json::to_value(&s.project).unwrap(), before_eco);
+        assert!(s.redo().is_some());
+        assert!(s.redo().is_some());
+        assert_eq!(serde_json::to_value(&s.project).unwrap(), after_manager);
     }
 
     #[test]
