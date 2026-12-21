@@ -116,8 +116,27 @@ pub fn effective_rules(board: &Board) -> Vec<Rule> {
         r.set("GAP", coppercraft_rules::format_length(254_000));
         out.push(r);
     }
+    // Altium's defaults for the manufacturing rules a fab order cares about: a board with none
+    // of a kind is still checked against them.
+    for (kind, key, gap) in MFG_DEFAULTS {
+        if !board.rules.iter().any(|b| b.kind() == *kind) {
+            let mut r = Rule::new(kind.clone(), "Default", i64::MAX / 2);
+            r.set(key, coppercraft_rules::format_length(*gap));
+            out.push(r);
+        }
+    }
     out
 }
+
+/// Altium's default value for each manufacturing rule kind, as (kind, key, value): hole to hole
+/// and mask sliver 10 mil, silk to mask, silk to silk and net antennae 0.
+const MFG_DEFAULTS: &[(RuleKind, &str, Coord)] = &[
+    (RuleKind::HoleToHoleClearance, "GAP", 254_000),
+    (RuleKind::MinimumSolderMaskSliver, "MINSOLDERMASKWIDTH", 254_000),
+    (RuleKind::SilkToSolderMaskClearance, "MINSILKSCREENTOMASKGAP", 0),
+    (RuleKind::SilkToSilkClearance, "SILKTOSILKCLEARANCE", 0),
+    (RuleKind::NetAntennae, "NETANTENNAETOLERANCE", 0),
+];
 
 /// The rules a run checks: [`effective_rules`] that are enabled and that the checker reads, as
 /// (rule kind, rule name). Empty only when the board turned every one of them off.

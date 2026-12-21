@@ -472,7 +472,7 @@ mod tests {
         // Each part's own strokes may cross; the parts' strokes 0.2 mm apart edge to edge.
         b.components.push(part("U1", pt(0, 0), vec![outline(0.0), silk(6, pt(mm(-0.5), 0), pt(mm(-0.1), 0))]));
         b.components.push(part("U2", pt(mm(0.35), 0), vec![outline(0.0)]));
-        assert!(kinds(&b).is_empty(), "no SilkToSilkClearance rule, no check");
+        assert!(kinds(&b).is_empty(), "Altium default silk to silk gap is 0, so strokes 0.2 mm apart are fine");
         b.rules.push(rule(RuleKind::SilkToSilkClearance, "SILKTOSILKCLEARANCE", mm(0.254)));
         let v = check(&b);
         assert_eq!(v.iter().map(|v| v.kind).collect::<Vec<_>>(), vec![Kind::SilkToSilk]);
@@ -517,6 +517,21 @@ mod tests {
         assert!(kinds(&b).is_empty());
         b.items[1] = via(2, 0.6, Layer::Copper(0), Layer::Copper(3));
         assert!(kinds(&b).is_empty());
+    }
+
+    #[test]
+    fn hole_to_hole_and_mask_sliver_default_to_ten_mil_without_a_rule() {
+        let mut b = Board::default();
+        // Two plated holes 1.0 mm apart centre to centre, 0.8 mm drills: 0.2 mm wall, under 10 mil.
+        b.components.push(part("J1", pt(0, 0), vec![pad("1", pt(0, 0), mm(0.6), Some(mm(0.8))), pad("2", pt(mm(1.0), 0), mm(0.6), Some(mm(0.8)))]));
+        assert!(kinds(&b).contains(&Kind::HoleToHole), "{:?}", kinds(&b));
+        // The default can be overridden: a rule of 0.1 mm lets the 0.2 mm wall pass.
+        b.rules.push(rule(RuleKind::HoleToHoleClearance, "GAP", mm(0.1)));
+        assert!(!kinds(&b).contains(&Kind::HoleToHole));
+        let kinds_listed: Vec<_> = crate::effective_rules(&Board::default()).iter().map(|r| r.kind()).collect();
+        for k in [RuleKind::HoleToHoleClearance, RuleKind::MinimumSolderMaskSliver, RuleKind::SilkToSolderMaskClearance, RuleKind::SilkToSilkClearance, RuleKind::NetAntennae] {
+            assert!(kinds_listed.contains(&k), "{k} has a default");
+        }
     }
 
     #[test]
