@@ -492,7 +492,20 @@ impl OutJob {
     /// Pretty JSON with a stable key order.
     pub fn to_text(&self) -> String {
         // Going through Value sorts keys (serde_json's map is a BTreeMap).
-        let v = serde_json::to_value(self).unwrap_or(Value::Null);
+        let mut v = serde_json::to_value(self).unwrap_or(Value::Null);
+        // Preserve existing records when the optional PDF notes are disabled.
+        if let Some(containers) = v.get_mut("containers").and_then(Value::as_array_mut) {
+            for output in containers.iter_mut().filter_map(|container| {
+                container.get_mut("outputs").and_then(Value::as_array_mut)
+            }).flatten() {
+                if output["kind"] == "schematic_pdf"
+                    && (output["settings"].is_null() || output["settings"] == serde_json::json!({"include_hover_notes": false}))
+                    && let Some(output) = output.as_object_mut()
+                {
+                    output.remove("settings");
+                }
+            }
+        }
         let mut s = serde_json::to_string_pretty(&v).unwrap_or_default();
         s.push('\n');
         s

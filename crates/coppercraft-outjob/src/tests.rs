@@ -439,7 +439,7 @@ fn schematic_pdf_carries_component_and_net_hover_notes() {
     let project = led_project();
     let default_pdf = coppercraft_render::pdf::text(&crate::pdfs::schematic(&project, "2026-12-21").unwrap());
     assert!(!default_pdf.contains("/Subtype /Square"));
-    assert!(default_pdf.contains("/Title (Components (") && default_pdf.contains("/Title (Nets ("));
+    assert!(default_pdf.contains(r"/Title (Components \(") && default_pdf.contains(r"/Title (Nets \("));
 
     let settings = SchematicPdfSettings { include_hover_notes: true };
     let pdf = coppercraft_render::pdf::text(&crate::pdfs::schematic_with_settings(&project, "2026-12-21", settings).unwrap());
@@ -449,7 +449,7 @@ fn schematic_pdf_carries_component_and_net_hover_notes() {
     // Notes must not draw: no border, no colour, no appearance stream.
     assert!(pdf.contains("/C [] /BS << /W 0 >>") && !pdf.contains("/AP"), "a note would change the rendered page");
     // The bookmark tree has Components and Nets under each sheet.
-    assert!(pdf.contains("/Title (Components (") && pdf.contains("/Title (Nets ("));
+    assert!(pdf.contains(r"/Title (Components \(") && pdf.contains(r"/Title (Nets \("));
 }
 
 #[test]
@@ -465,6 +465,13 @@ fn legacy_schematic_output_loads_with_hover_notes_disabled() {
     let output = &job.containers[0].outputs[0];
     assert_eq!(output.kind, Kind::SchematicPdf(Some(SchematicPdfSettings::default())));
     assert_eq!(serde_json::to_value(&output.kind).unwrap()["settings"]["include_hover_notes"], false);
+    assert!(!job.to_text().contains("\"settings\""));
+
+    let mut enabled = job;
+    enabled.containers[0].outputs[0].kind = Kind::SchematicPdf(Some(SchematicPdfSettings { include_hover_notes: true }));
+    let text = enabled.to_text();
+    assert!(text.contains("\"include_hover_notes\": true"));
+    assert_eq!(OutJob::parse(&text).unwrap(), enabled);
 }
 
 #[test]
