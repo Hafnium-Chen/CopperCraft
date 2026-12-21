@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 pub const FORMAT: &str = "ccsheet 1";
 pub const EXT: &str = "ccsheet";
 /// The template a sheet without one uses.
-pub const DEFAULT: &str = "CopperCraft";
+pub const DEFAULT: &str = "Standard";
 /// Templates every project has; a project's own `templates/*.ccsheet` of the same name win.
 pub const BUILT_IN: [&str; 6] = [
     include_str!("../../../templates/sheets/CopperCraft.ccsheet"),
@@ -720,7 +720,7 @@ mod tests {
         p.params.push(crate::Param { name: "Company".into(), value: "Acme".into() });
         p.params.push(crate::Param { name: "Drawn By".into(), value: "TH".into() });
         for n in ["Main", "Power"] {
-            p.sheets.push(Sheet { name: n.into(), file: format!("{n}.ccsch"), size: pt(mm(297.0), mm(210.0)), ..Default::default() });
+            p.sheets.push(Sheet { name: n.into(), file: format!("{n}.ccsch"), size: pt(mm(297.0), mm(210.0)), template: "CopperCraft".into(), ..Default::default() });
         }
         p.sheets[1].params.push(crate::Param { name: "Rev".into(), value: "B".into() });
         let f = Fields::of(&p, 1);
@@ -734,7 +734,7 @@ mod tests {
         }
         // With no logo the company name fills the logo slot.
         assert!(prims.iter().any(|q| matches!(q, Prim::Logo { fallback, .. } if fallback == "Acme")));
-        // The default sheet omits the reference grid.
+        // The CopperCraft template omits the reference grid.
         assert_eq!(texts.iter().filter(|t| **t == "5").count(), 0);
         assert!(!texts.contains(&"6") && !texts.contains(&"E"));
         assert_eq!(prims.iter().filter(|q| matches!(q, Prim::Line { .. })).count(), 1);
@@ -778,24 +778,26 @@ mod tests {
     }
 
     #[test]
-    fn coppercraft_is_the_default_and_fills_every_field() {
+    fn standard_is_the_default_and_coppercraft_remains_available() {
         let mut p = Project::new("Lamp");
         p.stamp = Stamp { revision: "abc1234".into(), date: "2026-12-20".into(), ..Default::default() };
         p.params.extend([("Company", "Acme"), ("Rev1", "A"), ("Rev1 Date", "2026-11-01"), ("Rev1 Note", "First issue"), ("Rev1 By", "AD")].map(|(n, v)| crate::Param { name: n.into(), value: v.into() }));
-        p.sheets.push(Sheet { name: "Power".into(), file: "Power.ccsch".into(), size: pt(mm(420.0), mm(297.0)), ..Default::default() });
+        p.sheets.push(Sheet { name: "Power".into(), file: "Power.ccsch".into(), size: pt(mm(420.0), mm(297.0)), template: "CopperCraft".into(), ..Default::default() });
         p.sheets[0].params.extend([("Title", "Power supply"), ("Number", "DOC-7"), ("Drawn By", "AD"), ("Checked By", "JS")].map(|(n, v)| crate::Param { name: n.into(), value: v.into() }));
         let texts: Vec<String> = draw(&p, 0).into_iter().filter_map(|q| if let Prim::Text { text, .. } = q { Some(text) } else { None }).collect();
         for want in ["Power supply", "DOC-7", "abc1234", "A3  |  1 / 1", "AD", "JS", "2026-12-20", "Power.ccsch", "Lamp", "First issue", "DRAWN BY"] {
             assert!(texts.iter().any(|t| t == want), "{want} missing from {texts:?}");
         }
         assert!(texts.iter().any(|t| t.contains("2026-11-01")));
-        let block = template(&p, "").unwrap().block();
+        let block = template(&p, "CopperCraft").unwrap().block();
         assert_eq!(block.width(), mm(50.0));
         assert_eq!(block.height(), mm(150.0));
         assert_eq!(block.max.x, 0);
         assert!(draw(&p, 0).iter().any(|q| matches!(q, Prim::Logo { fallback, .. } if fallback == "Acme")));
         // Standard is Altium's title block, captions as written.
-        p.sheets[0].template = "Standard".into();
+        p.sheets[0].template.clear();
+        assert_eq!(template(&p, "").unwrap().name, "Standard");
+        assert!(logo_png(&[], template(&p, "").unwrap().coppercraft_logo).is_empty());
         let texts: Vec<String> = draw(&p, 0).into_iter().filter_map(|q| if let Prim::Text { text, .. } = q { Some(text) } else { None }).collect();
         for want in ["Title", "Size", "Number", "Revision", "Drawn By:", "Power supply", "A3", "DOC-7"] {
             assert!(texts.iter().any(|t| t == want), "{want} missing from {texts:?}");

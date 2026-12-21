@@ -141,10 +141,10 @@ impl World {
     /// profile solves to there (Altium's impedance-driven width), else its preferred width.
     pub fn width_on(&self, a: &Info, l: usize) -> Option<Coord> {
         let r = applicable(&self.rules, &RuleKind::Width, a, None)?;
-        if let (Some(name), Some(&layer)) = (r.get("IMPEDANCEPROFILE"), self.layers.get(l))
-            && let Some((w, _)) = coppercraft_model::impedance::resolve(&self.stack, &self.impedance, name, layer)
+        if let Some(&layer) = self.layers.get(l)
+            && let Some(w) = profile_width(r, &self.stack, &self.impedance, layer)
         {
-            return Some(round10(w));
+            return Some(w);
         }
         self.preferred_width(a)
     }
@@ -154,6 +154,11 @@ impl World {
         let RuleValues::RoutingVias(v) = applicable(&self.rules, &RuleKind::RoutingVias, a, None)?.values() else { return None };
         Some((round10(v.width.or(v.min_width)?.0), round10(v.hole.or(v.min_hole)?.0)))
     }
+}
+
+/// The impedance-driven width used for new tracks and by the Width rule checker.
+pub(crate) fn profile_width(rule: &Rule, stack: &LayerStack, profiles: &[coppercraft_model::impedance::ImpedanceProfile], layer: Layer) -> Option<Coord> {
+    coppercraft_model::impedance::resolve(stack, profiles, rule.get("IMPEDANCEPROFILE")?, layer).map(|(width, _)| round10(width))
 }
 
 /// Sizes written in mil come back a nanometre off; new copper gets the round number.

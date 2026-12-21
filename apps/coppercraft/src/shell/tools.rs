@@ -965,27 +965,12 @@ impl Shell {
             self.board_properties(ui, board, id);
             return;
         }
-        let sel = self.session.selection.clone();
-        let sheet = match sel.first() {
-            None => {
-                ui.weak("Nothing selected");
-                return;
-            }
-            Some(Sel::Sheet { sheet, .. }) => *sheet,
-            Some(_) => {
-                ui.weak(format!("{} selected", sel.len()));
-                return;
-            }
-        };
-        let ids: Vec<u64> = sel.iter().filter_map(|s| match s {
-            Sel::Sheet { sheet: n, id } if *n == sheet => Some(*id),
-            _ => None,
-        }).collect();
-        if ids.len() != sel.len() {
-            ui.weak(format!("{} selected", sel.len()));
+        let selection = self.session.selection.clone();
+        if selection.iter().any(|item| !matches!(item, Sel::Sheet { .. })) {
+            ui.weak(format!("{} selected", selection.len()));
             return;
         }
-        self.pn_sch_props(ui, sheet, &ids);
+        self.pn_sch_props(ui, &selection);
     }
 
     /// Properties of one board object: the net (editable for tracks, vias and free pads) and its

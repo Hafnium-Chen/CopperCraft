@@ -375,6 +375,7 @@ struct Obj {
 struct Ctx<'a> {
     board: &'a Board,
     rules: &'a [Rule],
+    profile_widths: HashMap<(&'a str, Layer), Option<Coord>>,
     infos: Vec<Info>,
     layers: Vec<Layer>,
     objs: Vec<Obj>,
@@ -509,7 +510,7 @@ fn pad_geo(at: Point, angle: f64, shape: PadShape, size: Point) -> Option<Geo> {
 impl<'a> Ctx<'a> {
     /// Every copper primitive of the board, checking sizes against `rules` on the way.
     fn flatten(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
-        let mut cx = Ctx { board, rules, infos: vec![], layers: copper_layers(board), objs: vec![], out: vec![], owners: 0 };
+        let mut cx = Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], layers: copper_layers(board), objs: vec![], out: vec![], owners: 0 };
         for item in &board.items {
             cx.item(item, Xf(None), None);
         }
@@ -605,7 +606,7 @@ impl<'a> Ctx<'a> {
         match &item.kind {
             pcb::Kind::Track { layer, a, b, width } => {
                 if layer.is_copper() {
-                    self.width(owner, *width, &key, xf.p(*a));
+                    self.width(owner, (*layer, xf.mirror()), *width, &key, xf.p(*a));
                 }
                 for t in self.targets(*layer, xf.mirror()) {
                     self.add(t, item.net, Geo::capsule(xf.p(*a), xf.p(*b), *width), owner, &key, false);
@@ -615,7 +616,7 @@ impl<'a> Ctx<'a> {
                 let arc = xf.arc(arc);
                 let pts = arc.flatten(2000);
                 if layer.is_copper() {
-                    self.width(owner, *width, &key, arc.start_point());
+                    self.width(owner, (*layer, xf.mirror()), *width, &key, arc.start_point());
                 }
                 for t in self.targets(*layer, xf.mirror()) {
                     for w in pts.windows(2) {
@@ -651,10 +652,19 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn width(&mut self, owner: usize, width: Coord, key: &ItemRef, at: Point) {
+    fn width(&mut self, owner: usize, (layer, mirror): (Layer, bool), width: Coord, key: &ItemRef, at: Point) {
         let Some(r) = applicable(self.rules, &RuleKind::Width, &self.infos[owner], None) else { return };
         let RuleValues::Width(w) = r.values() else { return };
-        let (min, max) = (w.limits.min.map(|l| l.0), w.limits.max.map(|l| l.0));
+        let profile = r.get("IMPEDANCEPROFILE").and_then(|name| {
+            let position = *self.targets(layer, mirror).first()?;
+            let layer = self.layers[position];
+            *self.profile_widths.entry((name, layer))
+                .or_insert_with(|| world::profile_width(r, &self.board.stack, &self.board.impedance, layer))
+        });
+        let (min, max) = profile.map_or_else(
+            || (w.limits.min.map(|l| l.0), w.limits.max.map(|l| l.0)),
+            |width| (Some(width - SLACK as Coord), Some(width + SLACK as Coord)),
+        );
         let range = match (min, max) {
             (Some(a), Some(b)) => format!("{}..{}", mm_str(a), mm_str(b)),
             (Some(a), None) => format!("min {}", mm_str(a)),

@@ -651,25 +651,33 @@ cmd!(SCH_SET_PARAM, "sch.set_param", "Set Parameter", "Set a component's designa
             }
             (None, None) => return Err(Error::Refused("say which component: `designator` (\"R1\") or `sheet` and `id`".into())),
         };
-        let item = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
-        let sch::Kind::Component(c) = &mut item.kind else { return Err(Error::Refused("not a component".into())) };
         if a.name.eq_ignore_ascii_case("designator") {
-            // Renaming one unit of a multi-unit part renames them all.
-            let (old, lib) = (c.designator.clone(), c.lib_ref.clone());
-            let multi = c.part_count > 1;
-            c.designator = a.value.clone();
-            if multi {
-                for sheet in &mut s.project.sheets {
-                    for it in &mut sheet.items {
-                        if let sch::Kind::Component(k) = &mut it.kind && k.designator == old && k.lib_ref == lib && k.part_count > 1 { k.designator = a.value.clone() }
-                    }
-                }
-            }
+            rename_sch_component(s, sheet, id, &a.value)?;
         } else {
+            let item = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
+            let sch::Kind::Component(c) = &mut item.kind else { return Err(Error::Refused("not a component".into())) };
             sheets::set_param(&mut c.params, &sheets::canonical(&a.name), a.value);
         }
         Ok(json!({}))
     });
+
+/// Rename all units of the selected schematic component's package.
+fn rename_sch_component(s: &mut Session, sheet: usize, id: u64, name: &str) -> Result<()> {
+    let item = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
+    let sch::Kind::Component(c) = &mut item.kind else { return Err(Error::Refused("not a component".into())) };
+    let old = std::mem::replace(&mut c.designator, name.to_string());
+    if c.part_count > 1 {
+        let lib = c.lib_ref.clone();
+        for item in s.project.sheets.iter_mut().flat_map(|sheet| &mut sheet.items) {
+            if let sch::Kind::Component(unit) = &mut item.kind
+                && unit.designator == old && unit.lib_ref == lib && unit.part_count > 1
+            {
+                unit.designator = name.to_string();
+            }
+        }
+    }
+    Ok(())
+}
 
 cmd!(SCH_ANNOTATE, "sch.tools.annotate", "Annotate Schematics", "Number every designator ending in `?` (R? -> next free R number), sheet by sheet, top to bottom then left to right.", edits: true,
     example: json!({}),

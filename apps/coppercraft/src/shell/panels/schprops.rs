@@ -215,11 +215,14 @@ fn shared(items: &[&sch::Item], mm: bool) -> Vec<Field> {
 }
 
 impl Shell {
-    /// The Properties panel for schematic items `ids` on `sheet`. Items of different kinds show
-    /// how many of each are selected.
-    pub(in crate::shell) fn pn_sch_props(&mut self, ui: &mut Ui, sheet: usize, ids: &[u64]) {
-        let Some(sh) = self.session.project.sheets.get(sheet) else { return };
-        let items: Vec<&sch::Item> = ids.iter().filter_map(|id| sh.items.iter().find(|i| i.id.0 == *id)).collect();
+    /// The Properties panel for schematic items. Mixed kinds show their selection counts.
+    pub(in crate::shell) fn pn_sch_props(&mut self, ui: &mut Ui, selection: &[Sel]) {
+        let selected: Vec<(Sel, &sch::Item)> = selection.iter().filter_map(|&target| {
+            let Sel::Sheet { sheet, id } = target else { return None };
+            let item = self.session.project.sheets.get(sheet)?.items.iter().find(|i| i.id.0 == id)?;
+            Some((target, item))
+        }).collect();
+        let items: Vec<&sch::Item> = selected.iter().map(|&(_, item)| item).collect();
         if items.is_empty() {
             ui.weak("Nothing selected");
             return;
@@ -243,11 +246,11 @@ impl Shell {
         }
         let rows = shared(&items, self.units_mm);
         let font = font_of(&items[0].kind).cloned();
-        let ids: Vec<u64> = items.iter().map(|i| i.id.0).collect();
-        let key = format!("sch:{sheet}:{}:{}", ids[0], ids.len());
+        let targets: Vec<Sel> = selected.iter().map(|&(target, _)| target).collect();
+        let key = format!("sch:{:?}:{}", targets[0], targets.len());
         let mm = self.units_mm;
         let mut set: Vec<(String, Value)> = vec![];
-        ui.strong(if ids.len() > 1 { format!("{title} ({} selected)", ids.len()) } else { title.to_string() });
+        ui.strong(if targets.len() > 1 { format!("{title} ({} selected)", targets.len()) } else { title.to_string() });
         let cells = &mut self.pn.cells;
         let mut section = "";
         let mut font_done = font.is_none();
@@ -315,7 +318,7 @@ impl Shell {
                     }
                 }
             }
-            self.engine("sch.set_property", json!({"sheet": sheet, "ids": ids, "props": props}));
+            self.engine("sch.set_property", json!({"items": targets, "props": props}));
         }
         if let [Sel::Sheet { sheet, id }] = self.session.selection.as_slice()
             && matches!(items_kind(&self.session.project, *sheet, *id), Some("Component"))

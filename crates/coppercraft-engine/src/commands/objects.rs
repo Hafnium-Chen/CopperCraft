@@ -154,11 +154,11 @@ fn some<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Op
     Option::<String>::deserialize(d).map(Some)
 }
 
-cmd!(EDIT_FIND_SIMILAR, "edit.find_similar", "Find Similar Objects", "Find the objects on the same sheet or board that match `item` (or the one selected object) in every property named in `same` (kind, net, layer, width, diameter, hole, size, footprint, value, comment, side, lib_ref, text; on a schematic also description, rotation, style, io, font, text_size). `all_sheets` true looks on every schematic sheet. Returns the reference object's `props`, the matching `items`, and selects them unless `select` is false. Then apply one edit to the whole set, e.g. pcb.items.set with the returned items.", edits: false,
+cmd!(EDIT_FIND_SIMILAR, "edit.find_similar", "Find Similar Objects", "Find the objects on the same sheet or board that match `item` (or the one selected object) in every property named in `same`, and differ on properties named in `different` (kind, net, layer, width, diameter, hole, size, footprint, value, comment, side, lib_ref, text; on a schematic also description, rotation, style, io, font, text_size). `all_sheets` true looks on every schematic sheet. Returns the reference object's `props`, the matching `items`, and selects them unless `select` is false. Then apply one edit to the whole set, e.g. pcb.items.set with the returned items.", edits: false,
     example: json!({"same": ["kind", "net", "width"], "select": true}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { item: Option<Sel>, #[serde(default = "kind_only")] same: Vec<String>, #[serde(default = "yes")] select: bool, #[serde(default)] all_sheets: bool }
+        struct A { item: Option<Sel>, #[serde(default = "kind_only")] same: Vec<String>, #[serde(default)] different: Vec<String>, #[serde(default = "yes")] select: bool, #[serde(default)] all_sheets: bool }
         let a: A = params("edit.find_similar", v)?;
         let item = match (a.item, s.selection.as_slice()) {
             (Some(i), _) => i,
@@ -168,13 +168,16 @@ cmd!(EDIT_FIND_SIMILAR, "edit.find_similar", "Find Similar Objects", "Find the o
         };
         let all = objects(s, item, a.all_sheets);
         let Some(props) = all.iter().find(|(sel, _)| *sel == item).map(|(_, p)| p.clone()) else { return Err(Error::Refused(format!("{item:?} is not in the design"))) };
-        for k in &a.same {
+        for k in a.same.iter().chain(&a.different) {
             if !props.contains_key(k.as_str()) {
                 let has: Vec<&String> = props.keys().collect();
                 return Err(Error::Refused(format!("this object has no `{k}`; it has {has:?}")));
             }
         }
-        let items: Vec<Sel> = all.into_iter().filter(|(_, p)| a.same.iter().all(|k| p.get(k.as_str()) == props.get(k.as_str()))).map(|(sel, _)| sel).collect();
+        let items: Vec<Sel> = all.into_iter().filter(|(_, p)| {
+            a.same.iter().all(|k| p.get(k) == props.get(k)) &&
+                a.different.iter().all(|k| p.get(k).is_some_and(|value| Some(value) != props.get(k)))
+        }).map(|(sel, _)| sel).collect();
         if a.select {
             s.selection = items.clone();
         }
@@ -269,7 +272,7 @@ fn objects(s: &Session, item: Sel, all_sheets: bool) -> Vec<(Sel, Map<String, Va
                 for i in &sh.items {
                     let mut m = Map::new();
                     let font = |f: &pcb::TextFont| f.label("Default");
-                    let turn = |a: f64| json!(a.rem_euclid(360.0).round() as i64);
+                    let turn = |a: f64| json!(a.rem_euclid(360.0));
                     match &i.kind {
                         sch::Kind::NetLabel(l) => {
                             m.insert("font".into(), json!(font(&l.font)));
@@ -480,8 +483,8 @@ mod tests {
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "B"})).unwrap();
         let mut ids = vec![];
-        for (sheet, font) in [(0, "Inter"), (0, "stroke"), (1, "Inter")] {
-            ids.push(s.run("sch.place.net_label", json!({"sheet": sheet, "at": [0, 0], "text": "X", "font": font})).unwrap()["id"].clone());
+        for (sheet, font, angle) in [(0, "Inter", 22.1), (0, "stroke", 22.1), (1, "Inter", 22.4)] {
+            ids.push(s.run("sch.place.net_label", json!({"sheet": sheet, "at": [0, 0], "text": "X", "font": font, "angle": angle})).unwrap()["id"].clone());
         }
         let item = json!({"in": "sheet", "sheet": 0, "id": ids[0]});
         let f = s.run("edit.find_similar", json!({"item": item, "same": ["kind", "font"], "select": false})).unwrap();
@@ -489,6 +492,9 @@ mod tests {
         let f = s.run("edit.find_similar", json!({"item": item, "same": ["kind", "font"], "all_sheets": true, "select": false})).unwrap();
         assert_eq!(f["count"], 2);
         assert_eq!(f["items"][1]["sheet"], 1);
+        let f = s.run("edit.find_similar", json!({"item": item, "same": ["kind", "font"], "different": ["rotation"], "all_sheets": true, "select": false})).unwrap();
+        assert_eq!(f["count"], 1);
+        assert_eq!(f["items"][0]["id"], ids[2]);
         let gnd = s.run("sch.place.power_port", json!({"sheet": 0, "at": [0, 0], "net": "GND", "style": "power_ground"})).unwrap()["id"].clone();
         let f = s.run("edit.find_similar", json!({"item": {"in": "sheet", "sheet": 0, "id": gnd}, "same": ["style"], "select": false})).unwrap();
         assert_eq!((f["count"].as_u64(), f["props"]["style"].as_str()), (Some(1), Some("power_ground")));

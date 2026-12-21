@@ -16,6 +16,7 @@ pub struct Similar {
     item: Sel,
     props: Map<String, Value>,
     same: BTreeSet<String>,
+    different: BTreeSet<String>,
     count: usize,
     /// Look on every schematic sheet, not just the reference object's (Altium's Open Documents).
     all_sheets: bool,
@@ -291,7 +292,7 @@ impl Shell {
                 let item = self.session.selection.first().copied();
                 let props = v["props"].as_object().cloned().unwrap_or_default();
                 if let Some(item) = item {
-                    self.pn.similar = Some(Similar { item, props, same: same.iter().map(|s| s.to_string()).collect(), count: v["count"].as_u64().unwrap_or(0) as usize, all_sheets: false });
+                    self.pn.similar = Some(Similar { item, props, same: same.iter().map(|s| s.to_string()).collect(), different: BTreeSet::new(), count: v["count"].as_u64().unwrap_or(0) as usize, all_sheets: false });
                 }
             }
             Err(e) => self.messages.push(format!("Find Similar Objects: {e}")),
@@ -310,22 +311,36 @@ impl Shell {
         let (mut open, mut changed, mut select, mut apply) = (true, false, false, None::<(String, String)>);
         let cells = &mut self.pn.cells;
         crate::shell::dialog::window(ctx, "Find Similar Objects", crate::shell::dialog::Size::Medium).id(egui::Id::unique("pn_find_similar")).open(&mut open).show(ctx, |ui| {
-            ui.weak("Tick the properties the other objects must share.");
+            ui.weak("Choose how each property should compare with the reference object.");
             egui::Grid::new("pn_similar").num_columns(4).spacing(vec2(10.0, 3.0)).striped(true).show(ui, |ui| {
-                ui.strong("Same");
+                ui.strong("Match");
                 ui.strong("Property");
                 ui.strong("Value");
                 ui.strong("Set all to");
                 ui.end_row();
                 for (key, label) in PROPS {
                     let Some(v) = sim.props.get(*key) else { continue };
-                    let mut on = sim.same.contains(*key);
-                    if ui.checkbox(&mut on, "").changed() {
+                    let mode = if sim.same.contains(*key) {
+                        "Same"
+                    } else if sim.different.contains(*key) {
+                        "Different"
+                    } else {
+                        "Any"
+                    };
+                    let mut next = mode;
+                    egui::ComboBox::from_id_salt(("similar_match", key)).selected_text(mode).show_ui(ui, |ui| {
+                        for option in ["Any", "Same", "Different"] {
+                            ui.selectable_value(&mut next, option, option);
+                        }
+                    });
+                    if next != mode {
                         changed = true;
-                        if on {
-                            sim.same.insert(key.to_string());
-                        } else {
-                            sim.same.remove(*key);
+                        sim.same.remove(*key);
+                        sim.different.remove(*key);
+                        match next {
+                            "Same" => { sim.same.insert(key.to_string()); }
+                            "Different" => { sim.different.insert(key.to_string()); }
+                            _ => {}
                         }
                     }
                     ui.label(*label);
@@ -356,30 +371,33 @@ impl Shell {
             });
             ui.weak("Type in \"Set all to\" and press Enter to change every matching object.");
         });
-        let (item, same, all) = (sim.item, sim.same.iter().cloned().collect::<Vec<_>>(), sim.all_sheets);
+        let item = sim.item;
+        let same: Vec<_> = sim.same.iter().cloned().collect();
+        let different: Vec<_> = sim.different.iter().cloned().collect();
+        let all = sim.all_sheets;
         if !open {
             self.pn.similar = None;
             return;
         }
         if changed
-            && let Ok(v) = self.session.run("edit.find_similar", json!({"item": item, "same": same, "select": false, "all_sheets": all}))
+            && let Ok(v) = self.session.run("edit.find_similar", json!({"item": item, "same": same, "different": different, "select": false, "all_sheets": all}))
             && let Some(s) = &mut self.pn.similar
         {
             s.count = v["count"].as_u64().unwrap_or(0) as usize;
         }
         if select {
-            self.engine("edit.find_similar", json!({"item": item, "same": same, "select": true, "all_sheets": all}));
+            self.engine("edit.find_similar", json!({"item": item, "same": same, "different": different, "select": true, "all_sheets": all}));
             // As Altium's Run Inspector: the set is ready to edit together in Properties.
             self.show_panel("view.panel.properties");
         }
         if let Some((key, text)) = apply {
-            self.pn_similar_apply(item, &same, all, &key, &text);
+            self.pn_similar_apply(item, &same, &different, all, &key, &text);
         }
     }
 
     /// Set `key` to `text` on every object matching `item` in `same`.
-    fn pn_similar_apply(&mut self, item: Sel, same: &[String], all: bool, key: &str, text: &str) {
-        let Some(found) = self.engine("edit.find_similar", json!({"item": item, "same": same, "select": true, "all_sheets": all})) else { return };
+    fn pn_similar_apply(&mut self, item: Sel, same: &[String], different: &[String], all: bool, key: &str, text: &str) {
+        let Some(found) = self.engine("edit.find_similar", json!({"item": item, "same": same, "different": different, "select": true, "all_sheets": all})) else { return };
         let items = found["items"].clone();
         let value = match key {
             "width" | "diameter" | "hole" => match self.pn_parse(text) {
@@ -399,7 +417,6 @@ impl Shell {
         if matches!(item, Sel::Board { .. }) {
             self.engine("pcb.items.set", json!({ "items": items, key: value }));
         } else {
-            // One sch.set_property per sheet: one undo step for each sheet the set covers.
             let props = match (key, sch_prop(key)) {
                 ("font", _) => Value::Object(crate::shell::font_pick::params(&coppercraft_model::pcb::TextFont::from_label(text), "")),
                 ("text_size", _) => match self.pn_parse(text) {
@@ -414,20 +431,12 @@ impl Shell {
                 (_, Some(name)) => json!({ name: value }),
                 (_, None) => return,
             };
-            let mut sheets: Vec<(u64, Vec<Value>)> = vec![];
-            for s in items.as_array().into_iter().flatten().filter(|s| s["in"] == "sheet") {
-                let n = s["sheet"].as_u64().unwrap_or(0);
-                match sheets.iter_mut().find(|e| e.0 == n) {
-                    Some(e) => e.1.push(s["id"].clone()),
-                    None => sheets.push((n, vec![s["id"].clone()])),
-                }
-            }
-            for (sheet, ids) in sheets {
-                self.engine("sch.set_property", json!({"sheet": sheet, "ids": ids, "props": props}));
+            if items.as_array().is_some_and(|items| !items.is_empty()) {
+                self.engine("sch.set_property", json!({"items": items, "props": props}));
             }
         }
         // Read the reference object's properties again so the window shows the new values.
-        if let Ok(v) = self.session.run("edit.find_similar", json!({"item": item, "same": same, "select": false, "all_sheets": all}))
+        if let Ok(v) = self.session.run("edit.find_similar", json!({"item": item, "same": same, "different": different, "select": false, "all_sheets": all}))
             && let Some(s) = &mut self.pn.similar
         {
             s.props = v["props"].as_object().cloned().unwrap_or_default();

@@ -133,9 +133,9 @@ impl Run {
 
     /// How much of this run lies beside `others` at an edge-to-edge gap of at most `max_gap`, and
     /// the smallest such gap with where it is.
-    fn coupled(&self, others: &[Run], max_gap: f64) -> (f64, Option<(f64, Point)>) {
+    fn coupled(&self, others: &[Run], max_gap: f64) -> (f64, Option<(f64, Point, Id)>) {
         let mut spans: Vec<(f64, f64)> = vec![];
-        let mut least: Option<(f64, Point)> = None;
+        let mut least: Option<(f64, Point, Id)> = None;
         for t in others.iter().filter(|t| t.layer == self.layer) {
             let half = (self.width + t.width) as f64 / 2.0;
             match (&self.arc, &t.arc) {
@@ -157,8 +157,8 @@ impl Run {
                         spans.push((lo, hi));
                         let m = (lo + hi) / 2.0;
                         let at = pt(self.a.x + (ux * m).round() as Coord, self.a.y + (uy * m).round() as Coord);
-                        if least.is_none_or(|(g, _)| gap < g) {
-                            least = Some((gap, at));
+                        if least.is_none_or(|(g, _, _)| gap < g) {
+                            least = Some((gap, at, t.id));
                         }
                     }
                 }
@@ -178,8 +178,8 @@ impl Run {
                         if hi > lo {
                             let r = s.radius as f64;
                             spans.push(((lo - s0).to_radians() * r, (hi - s0).to_radians() * r));
-                            if least.is_none_or(|(g, _)| gap < g) {
-                                least = Some((gap, self.mid()));
+                            if least.is_none_or(|(g, _, _)| gap < g) {
+                                least = Some((gap, self.mid(), t.id));
                             }
                         }
                     }
@@ -274,12 +274,16 @@ impl<'a> Ctx<'a> {
         let name = |n: NetId| board.net_name(n).unwrap_or("?").to_string();
         // A rule that names an impedance profile asks for the width and gap that profile solves
         // to on each layer (Altium's impedance-driven rule), not its own numbers.
-        let profile = |l: pcb::Layer| rule.get("IMPEDANCEPROFILE").and_then(|n| coppercraft_model::impedance::resolve(&board.stack, &board.impedance, n, l));
+        let solutions: Vec<_> = rule.get("IMPEDANCEPROFILE")
+            .and_then(|name| board.impedance.iter().find(|profile| profile.name.eq_ignore_ascii_case(name)))
+            .map(|profile| coppercraft_model::impedance::solve(&board.stack, profile).into_iter().flatten().collect())
+            .unwrap_or_default();
+        let profile = |layer: Layer| solutions.iter().find(|solution| solution.layer == layer);
         let mut found = vec![];
         for r in pos.iter().chain(&neg) {
             let Some(lname) = self.layer_name(r.layer, false) else { continue };
             let (min, max) = match profile(r.layer) {
-                Some((pw, _)) => (Some(pw - SLACK as Coord), Some(pw + SLACK as Coord)),
+                Some(solution) => (Some(solution.width - SLACK as Coord), Some(solution.width + SLACK as Coord)),
                 None => {
                     let Some((_, w)) = d.layers.iter().find(|(k, _)| layer_key(k) == layer_key(&lname)) else { continue };
                     (w.min.map(|l| l.0), w.max.map(|l| l.0))
@@ -287,7 +291,7 @@ impl<'a> Ctx<'a> {
             };
             if min.is_some_and(|m| r.width < m) || max.is_some_and(|m| r.width > m) {
                 let want = match (profile(r.layer), min, max) {
-                    (Some((pw, _)), _, _) => format!("{} (its impedance profile {})", mm_str(pw), rule.get("IMPEDANCEPROFILE").unwrap_or("")),
+                    (Some(solution), _, _) => format!("{} (its impedance profile {})", mm_str(solution.width), rule.get("IMPEDANCEPROFILE").unwrap_or("")),
                     (_, Some(a), Some(b)) if a == b => mm_str(a),
                     (_, a, b) => format!("{}..{}", a.map_or("0".into(), mm_str), b.map_or("any".into(), mm_str)),
                 };
@@ -296,39 +300,38 @@ impl<'a> Ctx<'a> {
             }
         }
         let gaps = &d.gaps;
-        let max_gap = gaps.max_gap.or(gaps.preferred_gap).or(gaps.min_gap).map_or(0.0, |l| l.0 as f64);
-        let mut least: Option<(f64, Point)> = None;
+        let rule_max = gaps.max_gap.or(gaps.preferred_gap).or(gaps.min_gap).map_or(0.0, |l| l.0 as f64);
+        let mut shortfall: Option<(f64, Violation)> = None;
         for (mine, other, net) in [(&pos, &neg, p.pos), (&neg, &pos, p.neg)] {
-            let mut apart: Option<(f64, &Run)> = None;
+            let mut apart: Option<(f64, &Run, f64)> = None;
             let mut total = 0.0;
             for r in mine.iter() {
-                let (c, g) = r.coupled(other, max_gap);
-                if let Some(g) = g
-                    && least.is_none_or(|(l, _)| g.0 < l)
+                let profile_gap = profile(r.layer).and_then(|solution| solution.gap);
+                let max_gap = profile_gap.map_or(rule_max, |gap| gaps.max_gap.map_or(gap, |max| max.0.max(gap)) as f64);
+                let min_gap = profile_gap.or(gaps.min_gap.map(|min| min.0)).map(|min| min as f64);
+                let (coupled, least) = r.coupled(other, max_gap);
+                if let (Some(min), Some((gap, at, other_id))) = (min_gap, least)
+                    && min - gap > SLACK
+                    && shortfall.as_ref().is_none_or(|(worst, _)| min - gap > *worst)
                 {
-                    least = Some(g);
+                    let message = format!("{tag}: pair {}: {} and {} are {} apart; the gap must be at least {}", p.name, name(p.pos), name(p.neg), mm3(gap.max(0.0)), mm3(min));
+                    let items = vec![ItemRef::Item(r.id), ItemRef::Item(other_id)];
+                    shortfall = Some((min - gap, Violation { kind: Kind::DiffPair, message, at, items }));
                 }
-                total += r.len - c;
-                if apart.is_none_or(|(u, _)| r.len - c > u) {
-                    apart = Some((r.len - c, r));
+                total += r.len - coupled;
+                if apart.is_none_or(|(length, _, _)| r.len - coupled > length) {
+                    apart = Some((r.len - coupled, r, max_gap));
                 }
             }
-            if let (Some(limit), Some((_, r))) = (gaps.max_uncoupled_length.map(|l| l.0 as f64), apart)
+            if let (Some(limit), Some((_, r, max_gap))) = (gaps.max_uncoupled_length.map(|l| l.0 as f64), apart)
                 && total > limit + SLACK
             {
-                let message = format!("{tag}: pair {}: {} runs {} apart from {} (more than {} from it); route the two side by side (pcb.route.diff_pair)", p.name, name(net), mm3(total), name(if net == p.pos { p.neg } else { p.pos }), mm3(max_gap));
-                let message = format!("{message}; at most {} may be uncoupled", mm3(limit));
+                let message = format!("{tag}: pair {}: {} runs {} apart from {} (more than {} from it); route the two side by side (pcb.route.diff_pair); at most {} may be uncoupled", p.name, name(net), mm3(total), name(if net == p.pos { p.neg } else { p.pos }), mm3(max_gap), mm3(limit));
                 found.push(Violation { kind: Kind::DiffPair, message, at: r.mid(), items: vec![ItemRef::Item(r.id)] });
             }
         }
-        // The profile's gap on the pair's first layer, else the rule's minimum.
-        let min_gap = profile(first.layer).and_then(|p| p.1).map(|g| g as f64).or(gaps.min_gap.map(|l| l.0 as f64));
-        if let (Some(min), Some((g, at))) = (min_gap, least)
-            && g + SLACK < min
-        {
-            let message = format!("{tag}: pair {}: {} and {} are {} apart; the gap must be at least {}", p.name, name(p.pos), name(p.neg), mm3(g.max(0.0)), mm3(min));
-            let ids = |rs: &[Run]| rs.first().map(|r| ItemRef::Item(r.id));
-            found.push(Violation { kind: Kind::DiffPair, message, at, items: ids(&pos).into_iter().chain(ids(&neg)).collect() });
+        if let Some((_, violation)) = shortfall {
+            found.push(violation);
         }
         self.out.extend(found);
     }
@@ -471,7 +474,7 @@ mod tests {
         // The rule's own numbers (0.5 mm wide, 0.1 mm gap) give way to the profile's.
         let mut r = Rule::new(RuleKind::DiffPairsRouting, "DiffPairsRouting", 1);
         let w = LayerWidths { min: Some(Length(mm(0.5))), preferred: Some(Length(mm(0.5))), max: Some(Length(mm(0.5))) };
-        let gaps = DiffPairGaps { min_gap: Some(Length(mm(0.1))), max_gap: Some(Length(mm(1.0))), preferred_gap: Some(Length(mm(0.1))), max_uncoupled_length: None };
+        let gaps = DiffPairGaps { min_gap: Some(Length(mm(0.1))), max_gap: None, preferred_gap: Some(Length(mm(0.1))), max_uncoupled_length: Some(Length(mm(1.0))) };
         r.set_values(&RuleValues::DiffPairsRouting(DiffPairsRouting { gaps, layers: vec![("TOPLAYER".into(), w)] }));
         r.set("IMPEDANCEPROFILE", "90R");
         let mut b = board(r);
@@ -480,6 +483,19 @@ mod tests {
         track(&mut b, 0, pt(mm(5.0), mm(10.0)), pt(mm(25.0), mm(10.0)), pw);
         track(&mut b, 1, pt(mm(5.0), mm(10.0) + pitch), pt(mm(25.0), mm(10.0) + pitch), pw);
         assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+        // The second layer has no profile solution and uses its raw 0.1 mm gap.
+        assert!(resolve(&b.stack, &b.impedance, "90R", Layer::Copper(1)).is_none());
+        let base = b.items.len();
+        track(&mut b, 0, pt(mm(5.0), mm(5.0)), pt(mm(15.0), mm(5.0)), mm(0.5));
+        track(&mut b, 1, pt(mm(5.0), mm(5.6)), pt(mm(15.0), mm(5.6)), mm(0.5));
+        for item in &mut b.items[base..] {
+            let pcb::Kind::Track { layer, .. } = &mut item.kind else { unreachable!() };
+            *layer = Layer::Copper(1);
+        }
+        assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+        let mut reversed = b.clone();
+        reversed.items.reverse();
+        assert!(kinds(&reversed).is_empty(), "{:?}", check(&reversed));
         // At the rule's own 0.5 mm the pair is now the wrong width, named after the profile.
         let mut wide = b.clone();
         let pcb::Kind::Track { width, .. } = &mut wide.items[0].kind else { unreachable!() };
@@ -493,7 +509,10 @@ mod tests {
         // New track under a Width rule naming the profile starts at the solved width.
         let mut wr = Rule::new(RuleKind::Width, "Width", 1);
         wr.set("IMPEDANCEPROFILE", "90R");
+        wr.set("MINLIMIT", "0.5mm");
+        wr.set("MAXLIMIT", "0.5mm");
         b.rules.push(wr);
+        assert!(!check(&b).iter().any(|violation| violation.kind == Kind::Width), "{:?}", check(&b));
         let world = crate::world::World::new(&b);
         let info = world.info(&b, ObjectKind::Track, Some(NetId(0)), Some(0), None);
         assert_eq!(world.width_on(&info, 0), Some((pw + 5).div_euclid(10) * 10));

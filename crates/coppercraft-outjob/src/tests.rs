@@ -76,7 +76,7 @@ fn default_fab_runs_on_led_board() {
     let sch = coppercraft_render::pdf::text(&pdf("Schematic"));
     let size = p.sheets[0].size;
     let media = format!("/MediaBox [0 0 {:.2} {:.2}]", to_mm_f(size.x), to_mm_f(size.y));
-    assert!(sch.contains(&media) && sch.contains("(DOCUMENT)") && sch.contains("1 / 1"), "schematic frame {media}");
+    assert!(sch.contains(&media) && sch.to_ascii_uppercase().contains("(TITLE)") && sch.contains("(1 of 1)"), "schematic frame {media}");
     let mut readme = String::new();
     z.by_name("readme.txt").unwrap().read_to_string(&mut readme).unwrap();
     assert!(readme.contains("DRILL TABLE") && readme.contains("HASL") && readme.contains("F_Cu"), "{readme}");
@@ -347,7 +347,7 @@ fn hierarchical_schematic_pdf_numbers_sheets_in_hierarchy_order() {
     let mut s = coppercraft_engine::Session::default();
     s.run("project.new", json!({"name": "H"})).unwrap();
     for name in ["Power", "Top", "Mcu"] {
-        s.run("sch.sheet.add", json!({"name": name})).unwrap();
+        s.run("sch.sheet.add", json!({"name": name, "template": "CopperCraft"})).unwrap();
     }
     s.run("sch.place.sheet_symbol", json!({"sheet": 1, "at": ["2000mil", "6000mil"], "child_sheet": "Mcu"})).unwrap();
     s.run("sch.place.sheet_symbol", json!({"sheet": 1, "at": ["2000mil", "3000mil"], "child_sheet": "Power"})).unwrap();

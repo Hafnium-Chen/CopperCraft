@@ -486,15 +486,30 @@ fn val<T: serde::de::DeserializeOwned>(name: &str, v: &Value) -> Result<T> {
     serde_json::from_value(v.clone()).map_err(|e| Error::Refused(format!("`{name}`: {e}")))
 }
 
-cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, font, bold, italic. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, font, bold, italic. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
+cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, font, bold, italic. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, font, bold, italic. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
     example: json!({"sheet": 0, "id": 12, "name": "text", "value": "SDA"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, id: Option<u64>, #[serde(default)] ids: Vec<u64>, name: Option<String>, value: Option<Value>, #[serde(default)] props: serde_json::Map<String, Value> }
+        struct A {
+            sheet: Option<usize>,
+            id: Option<u64>,
+            #[serde(default)]
+            ids: Vec<u64>,
+            #[serde(default)]
+            items: Vec<crate::Sel>,
+            name: Option<String>,
+            value: Option<Value>,
+            #[serde(default)]
+            props: serde_json::Map<String, Value>,
+        }
         let a: A = params("sch.set_property", v)?;
-        let ids: Vec<u64> = a.id.into_iter().chain(a.ids).collect();
-        if ids.is_empty() {
-            return Err(Error::Refused("say which item: `id`, or `ids` for several".into()));
+        let mut items = a.items;
+        if a.id.is_some() || !a.ids.is_empty() {
+            let sheet = a.sheet.ok_or_else(|| Error::Refused("give the sheet for `id` or `ids`".into()))?;
+            items.extend(a.id.into_iter().chain(a.ids).map(|id| crate::Sel::Sheet { sheet, id }));
+        }
+        if items.is_empty() {
+            return Err(Error::Refused("say which item: `id`, `ids` for one sheet, or `items` across sheets".into()));
         }
         let mut props: Vec<(String, Value)> = a.props.into_iter().collect();
         match (a.name, a.value) {
@@ -505,22 +520,28 @@ cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property 
         }
         // `font` goes first: it resets bold and italic, which may follow.
         props.sort_by_key(|(n, _)| !n.eq_ignore_ascii_case("font"));
-        for id in &ids {
+        for &target in &items {
+            let crate::Sel::Sheet { sheet, id } = target else {
+                return Err(Error::Refused("sch.set_property takes schematic items; use pcb.items.set for board items".into()));
+            };
             for (name, value) in &props {
-                let item = sheet_mut(s, a.sheet)?.items.iter_mut().find(|i| i.id == Id(*id)).ok_or_else(|| Error::Refused(format!("no item {id}")))?;
+                let item = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
                 // `x` and `y` move any item so its Location (the point it turns about) lands there.
                 let axis = name.to_ascii_lowercase();
                 if axis == "x" || axis == "y" {
                     let to = val::<Len>(&axis, value)?.0;
                     let now = super::sch_anchor(item);
                     let d = if axis == "x" { pt(to - now.x, 0) } else { pt(0, to - now.y) };
-                    super::transform(s, crate::Sel::Sheet { sheet: a.sheet, id: *id }, &|p| p + d, 0.0)?;
+                    super::transform(s, target, &|p| p + d, 0.0)?;
+                } else if axis == "designator" && matches!(&item.kind, sch::Kind::Component(_)) {
+                    let name = value.as_str().map_or_else(|| value.to_string(), str::to_string);
+                    super::rename_sch_component(s, sheet, id, &name)?;
                 } else {
                     set_one(item, name, value)?;
                 }
             }
         }
-        Ok(json!({"items": ids.len()}))
+        Ok(json!({"items": items.len()}))
     });
 
 /// Set property `name` of one sheet item (see `sch.set_property`).
@@ -607,7 +628,6 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                     "at" => c.placement.at = at_of(val_)?,
                     "angle" | "rotation" => c.placement.rotation = val::<f64>("rotation", val_)?.rem_euclid(360.0),
                     "mirror" | "mirrored" => c.placement.mirror = val("mirror", val_)?,
-                    "designator" => c.designator = text,
                     "description" => c.description = text,
                     "footprint" => {
                         c.footprints.retain(|f| *f != text);
@@ -749,6 +769,33 @@ mod tests {
         assert_eq!(coppercraft_model::param(&s.project.params, "NetIdentifierScope"), Some("Hierarchical"));
         assert_eq!(coppercraft_connect::netlist(&s.project).net_of("R2", "1"), Some("SIG"));
         assert!(s.run("sch.set_net_scope", json!({"scope": "nope"})).is_err());
+    }
+
+    #[test]
+    fn properties_apply_across_sheets_or_roll_back_together() {
+        let mut s = two_sheet_design();
+        let mut units = Vec::new();
+        for (sheet, doc) in s.project.sheets.iter_mut().enumerate() {
+            let item = doc.items.iter_mut().find(|item| matches!(item.kind, sch::Kind::Component(_))).unwrap();
+            let sch::Kind::Component(component) = &mut item.kind else { unreachable!() };
+            component.designator = "U1".into();
+            component.part_count = 2;
+            units.push(json!({"in": "sheet", "sheet": sheet, "id": item.id.0}));
+        }
+        let undo = s.undo.len();
+        let bad = json!({"in": "sheet", "sheet": 1, "id": u64::MAX});
+        let args = json!({"items": [&units[0], &bad], "props": {"designator": "U2"}});
+        assert!(s.run("sch.set_property", args).is_err());
+        assert!(s.project.sch_components().all(|(_, component)| component.designator == "U1"));
+        assert_eq!(s.undo.len(), undo);
+        s.run("sch.set_property", json!({"items": [&units[0]], "props": {"designator": "U2"}})).unwrap();
+        assert!(s.project.sch_components().all(|(_, component)| component.designator == "U2"));
+        assert!(s.undo().is_some());
+        assert!(s.project.sch_components().all(|(_, component)| component.designator == "U1"));
+        s.run("sch.set_property", json!({"items": units, "props": {"Value": "47k"}})).unwrap();
+        assert!(s.project.sch_components().all(|(_, component)| coppercraft_model::param(&component.params, "Value") == Some("47k")));
+        assert!(s.undo().is_some());
+        assert!(s.project.sch_components().all(|(_, component)| coppercraft_model::param(&component.params, "Value") != Some("47k")));
     }
 
     #[test]

@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn templates_become_drawing_sheets() {
-        let t = frame::built_in().into_iter().find(|t| t.name == frame::DEFAULT).unwrap();
+        let t = frame::built_in().into_iter().find(|t| t.name == "CopperCraft").unwrap();
         let text = worksheet(&t, pt(nm(297.0), nm(210.0)), &[]);
         let parsed = crate::sexpr::parse(&text).unwrap();
         assert_eq!(parsed.head(), Some("kicad_wks"));
