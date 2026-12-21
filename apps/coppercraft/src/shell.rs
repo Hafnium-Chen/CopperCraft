@@ -1064,7 +1064,7 @@ impl eframe::App for Shell {
         self.new_project_dialog(&ctx);
         self.prefs_dialog(&ctx);
         if self.home_page(ui) {
-            self.finish_key_save();
+            self.finish_key_save(&ctx);
             return;
         }
         // The document tabs and layer tabs stay above and below the canvas; the panels float
@@ -1107,7 +1107,7 @@ impl eframe::App for Shell {
         self.sx_windows(&ctx);
         self.fpm_window(&ctx);
         self.view_windows(&ctx);
-        self.finish_key_save();
+        self.finish_key_save(&ctx);
     }
 }
 

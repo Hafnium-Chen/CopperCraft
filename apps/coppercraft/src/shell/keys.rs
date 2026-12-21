@@ -26,11 +26,17 @@ pub struct Keys {
     /// Text waiting to go to the system clipboard on the next frame.
     pub to_system: Option<String>,
     /// Save after focused editor widgets have committed this frame.
-    pub pending_save: Option<String>,
+    pending_save: Option<PendingSave>,
     /// Menu paths and their labels, from `accel::labels`.
     pub labels: Vec<(Context, String, String)>,
     /// Shortcut feedback: what the last shortcut or chord ran (see `key_toast`).
     pub toast: Option<super::key_toast::KeyToast>,
+}
+
+struct PendingSave {
+    command: String,
+    chord: Option<String>,
+    release_focus: bool,
 }
 
 impl Keys {
@@ -221,14 +227,28 @@ impl Shell {
         self.keys.press_text(stroke, ctx, active)
     }
 
-    pub(super) fn queue_key_save(&mut self, ctx: &egui::Context, command: String) {
-        ctx.memory_mut(|memory| memory.stop_text_input());
-        self.keys.pending_save = Some(command);
+    pub(super) fn queue_key_save(&mut self, ctx: &egui::Context, command: String, chord: Option<String>) {
+        if let Some(save) = &self.keys.pending_save
+            && save.command == command
+            && chord.is_none()
+        {
+            return;
+        }
+        self.keys.pending_save = Some(PendingSave { command, chord, release_focus: ctx.egui_wants_keyboard_input() });
     }
 
-    pub(super) fn finish_key_save(&mut self) {
-        if let Some(command) = self.keys.pending_save.take() {
-            self.key_command(&command);
+    pub(super) fn finish_key_save(&mut self, ctx: &egui::Context) {
+        let Some(mut save) = self.keys.pending_save.take() else { return };
+        if save.release_focus {
+            // Let the field process this frame's text first. Its lost-focus edit commits next frame.
+            ctx.memory_mut(|memory| memory.stop_text_input());
+            save.release_focus = false;
+            self.keys.pending_save = Some(save);
+            ctx.request_repaint();
+        } else if let Some(chord) = save.chord {
+            self.key_run(&save.command, &chord);
+        } else {
+            self.key_command(&save.command);
         }
     }
 
@@ -268,7 +288,7 @@ impl Shell {
                 })
             });
             if let Some(command) = save {
-                self.queue_key_save(ctx, command);
+                self.queue_key_save(ctx, command, None);
             }
             return;
         }
@@ -314,7 +334,7 @@ impl Shell {
                     let chord = std::mem::take(&mut self.keys.typed).join(",");
                     self.keys.pending = None;
                     if is_save_shortcut(&c) {
-                        self.queue_key_save(ctx, c);
+                        self.queue_key_save(ctx, c, Some(chord));
                     } else {
                         self.key_run(&c, &chord);
                     }
@@ -651,6 +671,38 @@ mod tests {
                 assert_eq!(resolves(&mut keys, &stroke, context).as_deref(), Some("app.save"));
             }
         }
+    }
+
+    #[test]
+    fn save_preserves_text_queued_in_the_same_frame() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.set_keymap(super::super::presets::builtin(super::super::presets::Preset::Altium));
+        let mut draft = String::new();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.text_edit_singleline(&mut draft).request_focus();
+        });
+        output.textures_delta.clear();
+
+        let modifiers = egui::Modifiers { mac_cmd: true, command: true, ..Default::default() };
+        let input = egui::RawInput {
+            modifiers,
+            events: vec![
+                egui::Event::Text("Z".into()),
+                egui::Event::Key { key: egui::Key::S, physical_key: None, pressed: true, repeat: false, modifiers },
+            ],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            shell.handle_keys(ui.ctx());
+            ui.text_edit_singleline(&mut draft);
+            shell.finish_key_save(ui.ctx());
+        });
+        output.textures_delta.clear();
+        assert_eq!(draft, "Z");
+        let save = shell.keys.pending_save.unwrap();
+        assert_eq!(save.command, "app.save");
+        assert!(!save.release_focus);
     }
 
     #[test]

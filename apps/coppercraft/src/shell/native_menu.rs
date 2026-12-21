@@ -206,7 +206,7 @@ impl Shell {
                 }
                 if super::keys::is_save_shortcut(&id) {
                     if !self.prefs_capturing() {
-                        self.queue_key_save(ctx, id);
+                        self.queue_key_save(ctx, id, None);
                     }
                 } else {
                     self.dispatch(&id);
