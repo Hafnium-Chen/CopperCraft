@@ -46,6 +46,7 @@ impl Shell {
     /// Run a command from a shortcut or chord and show what it did.
     pub(super) fn key_run(&mut self, command: &str, chord: &str) {
         let before = self.messages.items.last().map_or(0, |m| m.no);
+        let routing = matches!(self.tool, super::tools::Tool::Route { .. });
         self.key_command(command);
         // The keys that act on the tool in hand (Backspace, Enter while placing) need no pill.
         if !super::prefs::get().key_feedback || command.starts_with("place.") {
@@ -56,6 +57,13 @@ impl Shell {
         let summary = new().find(|m| m.sev == Sev::Info).map(|m| m.text.clone()).filter(|t| t != "done" && t.chars().count() <= SHORT);
         let icon = self.ui.all().find_map(|n| find_icon(n, command));
         let title = self.label_of(command).or_else(|| self.session.command(command).map(|c| c.title.to_string())).unwrap_or_else(|| super::keys::humanize(command));
+        // While routing, Space flips the corner and Shift+Space picks its style: say so, with the
+        // posture they leave, not "Rotate Selection".
+        let (title, summary) = match command {
+            "edit.rotate" if routing => ("Flip Corner".to_string(), Some(self.route_posture())),
+            "edit.cycle_corner_mode" if routing => ("Corner Mode".to_string(), Some(self.route_posture())),
+            _ => (title, summary),
+        };
         self.keys.toast = Some(KeyToast { title, chord: chord.into(), icon, error: error.is_some(), text: error.or(summary), at: Instant::now() });
     }
 
@@ -155,6 +163,23 @@ mod tests {
         s.keys.toast = None;
         s.key_run("place.enter", "Enter");
         assert!(s.keys.toast.is_none());
+    }
+
+    #[test]
+    fn space_and_shift_space_while_routing_name_the_corner_not_rotate() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        if !super::super::prefs::get().key_feedback {
+            return;
+        }
+        s.tool = super::super::tools::Tool::Route { points: vec![], net: None, layer: 0 };
+        for (cmd, chord, title) in [("edit.rotate", "Space", "Flip Corner"), ("edit.cycle_corner_mode", "Shift+Space", "Corner Mode")] {
+            s.key_run(cmd, chord);
+            let k = s.keys.toast.clone().unwrap();
+            assert_eq!(k.title, title);
+            if !k.error {
+                assert_eq!(k.text, Some(s.route_posture()));
+            }
+        }
     }
 
     #[test]

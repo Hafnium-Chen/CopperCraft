@@ -280,7 +280,7 @@ impl Shell {
             }
             ("edit.cycle_corner_mode", Tool::Route { .. }) => {
                 self.opts.corner = (self.opts.corner + 1) % CORNERS.len() as u8;
-                self.messages.push(format!("Corner mode: {}", CORNERS[self.opts.corner as usize]));
+                self.messages.push(format!("Corner mode: {}", self.route_posture()));
                 self.live_restyle();
             }
             ("pcb.route.cycle_conflict_mode", _) if board.is_some() => self.cycle_route_mode(),
