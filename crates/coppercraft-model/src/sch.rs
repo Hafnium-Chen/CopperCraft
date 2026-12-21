@@ -1096,20 +1096,52 @@ pub fn text_hits(sheet: &Sheet, texts: &[SheetText], t: &SheetText) -> Vec<Strin
 
 /// Pairs of text that overlap each other, a part body or a wire: `(text, what it hits, where)`.
 pub fn text_overlaps(sheet: &Sheet) -> Vec<(SheetText, String)> {
+    use coppercraft_geom::RectGrid;
+
     let texts = sheet_texts(sheet);
+    if texts.is_empty() {
+        return vec![];
+    }
+    let text_boxes = RectGrid::from_entries(SHEET_GRID_CELL, texts.iter().enumerate().map(|(i, text)| (i, shrink(text.rect, 100_000))).collect());
+    let mut item_boxes = Vec::new();
+    for (i, item) in sheet.items.iter().enumerate() {
+        match &item.kind {
+            Kind::Component(c) => item_boxes.push((i, shrink(component_extent(c), 100_000))),
+            Kind::Wire { points } => item_boxes.extend(points.windows(2).map(|w| (i, seg_box(w[0], w[1])))),
+            _ => {}
+        }
+    }
+    let item_boxes = RectGrid::from_entries(SHEET_GRID_CELL, item_boxes);
+    let meeting = |grid: &RectGrid, query| {
+        let mut indices = Vec::new();
+        grid.any_candidate(query, |index, bounds| {
+            if rects_meet(query, bounds) {
+                indices.push(index);
+            }
+            false
+        });
+        indices.sort_unstable();
+        indices.dedup();
+        indices
+    };
+    let names: std::collections::HashSet<_> = texts.iter().map(|t| t.what.as_str()).collect();
     let mut out = vec![];
     for t in &texts {
-        // Each text-text pair once.
-        let hits: Vec<String> = text_hits(sheet, &texts, t);
+        let mine = shrink(t.rect, 100_000);
+        let text_hits = meeting(&text_boxes, mine).into_iter().map(|i| &texts[i])
+            .filter(|o| (o.item, o.label) != (t.item, t.label)).map(|o| o.what.clone());
+        let item_hits = meeting(&item_boxes, mine).into_iter().map(|i| match &sheet.items[i].kind {
+            Kind::Component(c) => format!("the body of {}", part_designator(c)),
+            _ => "a wire".into(),
+        });
         let mut seen = std::collections::BTreeSet::new();
-        for h in hits {
-            if seen.insert(h.clone()) {
+        // A text pair is found in both directions. Keep the one whose name sorts first.
+        for h in text_hits.chain(item_hits) {
+            if (!names.contains(h.as_str()) || t.what <= h) && seen.insert(h.clone()) {
                 out.push((t.clone(), h));
             }
         }
     }
-    // A text-text pair shows up from both sides: keep the one whose name sorts first.
-    out.retain(|(t, h)| !texts.iter().any(|o| &o.what == h) || t.what <= *h);
     out
 }
 
@@ -1121,6 +1153,31 @@ mod tests {
     fn wires(ws: &[(Point, Point)]) -> Sheet {
         let items = ws.iter().enumerate().map(|(i, (a, b))| Item { id: Id(i as u64 + 1), origin: None, kind: Kind::Wire { points: vec![*a, *b] } }).collect();
         Sheet { items, ..Default::default() }
+    }
+
+    #[test]
+    fn indexed_text_overlaps_match_the_single_query_scan() {
+        let label = |text: &str, x| Label { at: pt(x, 0), text: text.into(), angle: 0.0, size: NET_LABEL_H, font: Default::default() };
+        let a = label("A", -150_000);
+        let row = a.rect().centre().y;
+        let mut sheet = wires(&[(pt(-300_000_000, row), pt(300_000_000, row)), (pt(-500_000, row), pt(500_000, row))]);
+        for (i, label) in [a, label("AB", 0), label("Away", 140_000_000)].into_iter().enumerate() {
+            sheet.items.push(Item { id: Id(10 + i as u64), origin: None, kind: Kind::NetLabel(label) });
+        }
+        let texts = sheet_texts(&sheet);
+        let mut expected = Vec::new();
+        for t in &texts {
+            let mut seen = std::collections::BTreeSet::new();
+            for hit in text_hits(&sheet, &texts, t) {
+                if (!texts.iter().any(|other| other.what == hit) || t.what <= hit) && seen.insert(hit.clone()) {
+                    expected.push((t.item, hit));
+                }
+            }
+        }
+        assert!(expected.iter().any(|(_, h)| h == "net label AB"));
+        assert!(expected.iter().any(|(_, h)| h == "a wire"));
+        let indexed: Vec<_> = text_overlaps(&sheet).into_iter().map(|(t, h)| (t.item, h)).collect();
+        assert_eq!(indexed, expected);
     }
 
     #[test]
