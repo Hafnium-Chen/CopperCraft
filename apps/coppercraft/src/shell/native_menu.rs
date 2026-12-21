@@ -201,7 +201,6 @@ impl Shell {
             if super::recovery::automated() || crate::splash::headless() {
                 return;
             }
-            coppercraft_macos_update::set_dirty(self.session.dirty);
             self.native.can_update.get_or_insert_with(coppercraft_macos_update::start);
             let kind = self.kind();
             if self.native.menu.as_ref().is_none_or(|(k, _)| *k != kind) {

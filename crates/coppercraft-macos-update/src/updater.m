@@ -15,9 +15,6 @@
 - (void)checkForUpdates:(id)sender;
 @end
 
-static BOOL projectDirty;
-static void (^pendingInstall)(void);
-
 @interface CopperCraftUpdateDelegate : NSObject
 @end
 
@@ -37,12 +34,11 @@ static void (^pendingInstall)(void);
 }
 
 - (BOOL)updater:(id)updater
-    shouldPostponeRelaunchForUpdate:(id)item
-    untilInvokingBlock:(void (^)(void))installHandler {
-    if (!projectDirty) {
-        return NO;
-    }
-    pendingInstall = [installHandler copy];
+    willInstallUpdateOnQuit:(id)item
+    immediateInstallationBlock:(void (^)(void))installHandler {
+    // Leave automatic updates staged until normal quit. An explicit restart in
+    // Sparkle's UI sends a normal Apple quit event, which CopperCraft already
+    // handles with its save-or-cancel prompt.
     return YES;
 }
 @end
@@ -91,17 +87,5 @@ bool coppercraft_update_start(void) {
 void coppercraft_update_check(void) {
     if ([NSThread isMainThread]) {
         [controller checkForUpdates:nil];
-    }
-}
-
-void coppercraft_update_set_dirty(bool dirty) {
-    if (![NSThread isMainThread]) {
-        return;
-    }
-    projectDirty = dirty;
-    if (!dirty && pendingInstall) {
-        void (^install)(void) = pendingInstall;
-        pendingInstall = nil;
-        dispatch_async(dispatch_get_main_queue(), install);
     }
 }
