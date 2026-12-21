@@ -136,11 +136,11 @@ fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant
             let files = coppercraft_gerber::render(board, &Options { stem: s.stem.clone(), ..Options::default() });
             vec![(file_name(&s.file, "readme.txt", ctx), crate::fabnotes::readme(board, &files).into_bytes())]
         }
-        Kind::SchematicPdf if project.sheets.is_empty() => {
+        Kind::SchematicPdf(_) if project.sheets.is_empty() => {
             warnings.push("no schematic sheets, so no schematic PDF (add sheets with sch.sheet.add, or turn this output off)".into());
             vec![]
         }
-        Kind::SchematicPdf => vec![(ctx.expand("{project}-Schematic.pdf"), crate::pdfs::schematic(project, &ctx.date).map_err(Error::Pdf)?)],
+        Kind::SchematicPdf(settings) => vec![(ctx.expand("{project}-Schematic.pdf"), crate::pdfs::schematic_with_settings(project, &ctx.date, settings.unwrap_or_default()).map_err(Error::Pdf)?)],
         Kind::AssemblyPdf => vec![(ctx.expand("{project}-Assembly.pdf"), crate::pdfs::assembly(project, bi, variant, &ctx.date, warnings).map_err(Error::Pdf)?)],
         Kind::FabDrawingPdf => vec![(ctx.expand("{project}-Fab-Drawing.pdf"), crate::pdfs::fab_drawing(project, bi, &ctx.date).map_err(Error::Pdf)?)],
         Kind::Ipc2581 => vec![(ctx.expand("{project}-IPC-2581C.xml"), crate::ipc2581::write(project, bi, variant, &crate::ipc2581::now(), warnings).map_err(Error::Ipc2581)?.into_bytes())],
@@ -205,7 +205,7 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
             // An output that names its own variant builds that one instead of the job's.
             let variant = o.variant.as_deref().or(variant);
             let ctx = Ctx { variant: variant.unwrap_or(""), date: ctx.date.clone(), ..ctx };
-            if boardless && !matches!(o.kind, Kind::Bom(_) | Kind::Netlist(_) | Kind::SchematicPdf | Kind::ErcReport) {
+            if boardless && !matches!(o.kind, Kind::Bom(_) | Kind::Netlist(_) | Kind::SchematicPdf(_) | Kind::ErcReport) {
                 generated.push((o, vec![], vec!["needs a board, and the project has none yet".into()]));
                 continue;
             }

@@ -20,7 +20,7 @@ fn round_trip_keeps_unknown_fields() {
     job.extra.insert("future".into(), serde_json::json!({"a": 1}));
     job.containers[0].outputs[0].extra.insert("note".into(), "x".into());
     job.containers[1].outputs.push(Output::new("Nets", Kind::Netlist(NetlistSettings::default())));
-    job.containers[1].outputs.push(Output { enabled: false, ..Output::new("PDF", Kind::SchematicPdf) });
+    job.containers[1].outputs.push(Output { enabled: false, ..Output::new("PDF", Kind::SchematicPdf(Some(Default::default()))) });
     job.containers[1].outputs.push(Output::new("?", Kind::Unsupported { type_name: "Foo".into() }));
     let text = job.to_text();
     assert!(text.contains("\"format\": \"ccoutjob 1\""));
@@ -414,7 +414,13 @@ fn a_project_without_a_board_makes_its_schematic_outputs() {
 
 #[test]
 fn schematic_pdf_carries_component_and_net_hover_notes() {
-    let pdf = coppercraft_render::pdf::text(&crate::pdfs::schematic(&led_project(), "2026-12-21").unwrap());
+    let project = led_project();
+    let default_pdf = coppercraft_render::pdf::text(&crate::pdfs::schematic(&project, "2026-12-21").unwrap());
+    assert!(!default_pdf.contains("/Subtype /Square"));
+    assert!(default_pdf.contains("/Title (Components (") && default_pdf.contains("/Title (Nets ("));
+
+    let settings = SchematicPdfSettings { include_hover_notes: true };
+    let pdf = coppercraft_render::pdf::text(&crate::pdfs::schematic_with_settings(&project, "2026-12-21", settings).unwrap());
     assert!(pdf.contains("/Subtype /Square"), "no hover notes");
     assert!(pdf.contains("Footprint: ") || pdf.contains("Library reference: "), "component notes lack the library data");
     assert!(pdf.contains("/T (Net "), "no net notes");
@@ -422,4 +428,19 @@ fn schematic_pdf_carries_component_and_net_hover_notes() {
     assert!(pdf.contains("/C [] /BS << /W 0 >>") && !pdf.contains("/AP"), "a note would change the rendered page");
     // The bookmark tree has Components and Nets under each sheet.
     assert!(pdf.contains("/Title (Components (") && pdf.contains("/Title (Nets ("));
+}
+
+#[test]
+fn legacy_schematic_output_loads_with_hover_notes_disabled() {
+    let source = r#"{
+        "format": "ccoutjob 1", "name": "Legacy job",
+        "containers": [{
+            "name": "Documentation", "folder": "Docs",
+            "outputs": [{"name": "Schematic", "kind": "schematic_pdf"}]
+        }]
+    }"#;
+    let job = OutJob::parse(source).unwrap();
+    let output = &job.containers[0].outputs[0];
+    assert_eq!(output.kind, Kind::SchematicPdf(Some(SchematicPdfSettings::default())));
+    assert_eq!(serde_json::to_value(&output.kind).unwrap()["settings"]["include_hover_notes"], false);
 }

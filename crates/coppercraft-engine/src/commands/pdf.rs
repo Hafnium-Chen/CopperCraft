@@ -65,12 +65,18 @@ struct A {
     variant: Option<String>,
 }
 
-cmd!(EXPORT_PDF_SCHEMATIC, "export.pdf.schematic", "Schematic PDF", "Write every schematic sheet to one vector PDF, a page per sheet, each with a title block (project, sheet, page, revision, date). The revision is the project's Revision parameter, else the last commit's short id (with + when there are unsaved-to-git changes). `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-Schematic.pdf`.", edits: false,
+cmd!(EXPORT_PDF_SCHEMATIC, "export.pdf.schematic", "Schematic PDF", "Write every schematic sheet to one vector PDF, a page per sheet, each with a title block (project, sheet, page, revision, date). The revision is the project's Revision parameter, else the last commit's short id (with + when there are unsaved-to-git changes). `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-Schematic.pdf`. Set `include_hover_notes` to embed component parameters and net connections.", edits: false,
     example: json!({"path": "Project Outputs"}),
     run: |s, v| {
-        let a: A = params("export.pdf.schematic", v)?;
+        #[derive(Deserialize)]
+        struct SchematicArgs {
+            path: Option<PathBuf>,
+            #[serde(flatten)]
+            settings: coppercraft_outjob::SchematicPdfSettings,
+        }
+        let a: SchematicArgs = params("export.pdf.schematic", v)?;
         let p = document_project(s);
-        let bytes = coppercraft_outjob::pdfs::schematic(&p, &coppercraft_outjob::today()).map_err(Error::Refused)?;
+        let bytes = coppercraft_outjob::pdfs::schematic_with_settings(&p, &coppercraft_outjob::today(), a.settings).map_err(Error::Refused)?;
         write(&target(s, a.path, &format!("{}-Schematic.pdf", p.name)), &bytes, vec![])
     });
 

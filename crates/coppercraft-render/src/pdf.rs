@@ -132,9 +132,9 @@ pub fn text_width_in(s: &str, size: f32, style: &Style) -> f32 {
     crate::pdffont::advance(f.data, s) / 1000.0 * size * if f.synth_bold { 1.05 } else { 1.0 }
 }
 
-/// `s` as a PDF text string: a literal when it is ASCII or Latin-1, else UTF-16BE (with its mark).
+/// Encode ASCII as a literal PDF text string and other text as UTF-16BE with a byte-order mark.
 fn pdf_string(s: &str) -> String {
-    if s.chars().any(|c| (c as u32) > 0xFF) {
+    if !s.is_ascii() {
         let mut o = String::from("<FEFF");
         for u in s.encode_utf16() {
             let _ = write!(o, "{u:04X}");
@@ -151,9 +151,6 @@ fn pdf_string(s: &str) -> String {
             }
             ' '..='~' => o.push(c),
             '\n' => o.push_str("\\r"),
-            c if (c as u32) >= 0xA0 => {
-                let _ = write!(o, "\\{:03o}", c as u32);
-            }
             _ => o.push('?'),
         }
     }
@@ -756,6 +753,16 @@ mod tests {
         let s = text(&b);
         assert!(s.contains("/LiberationSerif ") && s.contains("(10 k\u{3a9} \u{b1}5% 25\u{b0}C 4.7 \u{b5}F) Tj"), "{s}");
         assert!(!s.contains("Helvetica"));
+    }
+
+    #[test]
+    fn hover_note_text_keeps_unicode_when_written() {
+        let mut doc = Doc::new("Notes");
+        let mut page = Page::new(A4_PORTRAIT);
+        page.note((10.0, 10.0), (25.0, 30.0), "Ω", "é😀");
+        doc.pages.push(page);
+        let pdf = text(&doc.to_bytes());
+        assert!(pdf.contains("/T <FEFF03A9> /Contents <FEFF00E9D83DDE00>"));
     }
 
     #[test]

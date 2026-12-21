@@ -172,6 +172,10 @@ fn table_pages(info: &Info, document: &str, heading: &str, header: &[String], ro
 /// block (its sheet template); a sheet saved without a paper size gets the smallest landscape A
 /// size that holds it, and only one drawn outside any paper is fitted to A4 with the generic block.
 pub fn schematic(project: &Project, date: &str) -> Result<Vec<u8>, String> {
+    schematic_with_settings(project, date, Default::default())
+}
+
+pub fn schematic_with_settings(project: &Project, date: &str, settings: crate::SchematicPdfSettings) -> Result<Vec<u8>, String> {
     if project.sheets.is_empty() {
         return Err("the project has no schematic sheets: add one first (sch.sheet.add)".into());
     }
@@ -214,7 +218,7 @@ pub fn schematic(project: &Project, date: &str) -> Result<Vec<u8>, String> {
         doc.pages.push(p);
         maps.push(aff);
     }
-    navigation(project, &order, &maps, &mut doc);
+    navigation(project, &order, &maps, &mut doc, settings.include_hover_notes);
     Ok(doc.to_bytes())
 }
 
@@ -253,7 +257,7 @@ struct PortMark {
     group: Option<usize>,
 }
 
-fn marks(project: &Project, si: usize, nets: &coppercraft_connect::Netlist) -> Marks {
+fn marks(project: &Project, si: usize, nets: &coppercraft_connect::Netlist, include_hover_notes: bool) -> Marks {
     use coppercraft_model::sch::Kind;
     let sheet = &project.sheets[si];
     let mut m = Marks::default();
@@ -261,18 +265,20 @@ fn marks(project: &Project, si: usize, nets: &coppercraft_connect::Netlist) -> M
         let net = nets.items.get(&(si, it.id)).cloned();
         match &it.kind {
             Kind::Component(c) => {
-                let mut t = vec![];
-                if !c.description.is_empty() {
-                    t.push(c.description.clone());
+                if include_hover_notes {
+                    let mut t = vec![];
+                    if !c.description.is_empty() {
+                        t.push(c.description.clone());
+                    }
+                    if !c.lib_ref.is_empty() {
+                        t.push(format!("Library reference: {}", c.lib_ref));
+                    }
+                    if let Some(f) = c.footprints.first() {
+                        t.push(format!("Footprint: {f}"));
+                    }
+                    t.extend(c.params.iter().filter(|p| !p.value.is_empty()).map(|p| format!("{}: {}", p.name, p.value)));
+                    m.notes.push((coppercraft_model::sch::part_designator(c), t.join("\n"), coppercraft_model::sch::component_extent(c)));
                 }
-                if !c.lib_ref.is_empty() {
-                    t.push(format!("Library reference: {}", c.lib_ref));
-                }
-                if let Some(f) = c.footprints.first() {
-                    t.push(format!("Footprint: {f}"));
-                }
-                t.extend(c.params.iter().filter(|p| !p.value.is_empty()).map(|p| format!("{}: {}", p.name, p.value)));
-                m.notes.push((coppercraft_model::sch::part_designator(c), t.join("\n"), coppercraft_model::sch::component_extent(c)));
                 m.parts.push((coppercraft_model::sch::part_designator(c), c.description.clone(), coppercraft_model::sch::component_extent(c)));
             }
             Kind::NetLabel(l) => {
@@ -307,9 +313,9 @@ fn marks(project: &Project, si: usize, nets: &coppercraft_connect::Netlist) -> M
 /// Bookmarks (a tree of sheets, each with its parts and nets) and clickable links: a sheet symbol
 /// opens its sheet, its entries and that sheet's ports open each other, and a port with no
 /// parent symbol opens the next sheet with a port on the same compiled connection.
-fn navigation(project: &Project, order: &[usize], maps: &[Option<Aff>], doc: &mut Doc) {
+fn navigation(project: &Project, order: &[usize], maps: &[Option<Aff>], doc: &mut Doc, include_hover_notes: bool) {
     let nets = coppercraft_connect::netlist(project);
-    let all: Vec<Marks> = order.iter().map(|&si| marks(project, si, &nets)).collect();
+    let all: Vec<Marks> = order.iter().map(|&si| marks(project, si, &nets, include_hover_notes)).collect();
     let page_of: BTreeMap<usize, usize> = order.iter().enumerate().map(|(p, &si)| (si, p)).collect();
     let top = |p: usize, r: Rect| maps[p].map(|a| a.at(Point { x: r.min.x, y: r.max.y }));
     let corner = |p: usize, r: Rect| maps[p].map(|a| (a.at(r.min), a.at(r.max)));
@@ -357,26 +363,28 @@ fn navigation(project: &Project, order: &[usize], maps: &[Option<Aff>], doc: &mu
             doc.pages[p].link(lo, hi, to);
         }
     }
-    // Hover notes: a component's parameters, and what each net connects (as Smart PDF's
-    // "include component parameters and net information").
-    let pins: BTreeMap<&str, &Vec<coppercraft_connect::PinRef>> = nets.nets.iter().map(|n| (n.name.as_str(), &n.pins)).collect();
-    for (p, m) in all.iter().enumerate() {
-        for (title, text, r) in &m.notes {
-            if let Some((lo, hi)) = corner(p, *r) {
-                doc.pages[p].note(lo, hi, title, text);
+    if include_hover_notes {
+        // Hover notes: a component's parameters, and what each net connects (as Smart PDF's
+        // "include component parameters and net information").
+        let pins: BTreeMap<&str, &Vec<coppercraft_connect::PinRef>> = nets.nets.iter().map(|n| (n.name.as_str(), &n.pins)).collect();
+        for (p, m) in all.iter().enumerate() {
+            for (title, text, r) in &m.notes {
+                if let Some((lo, hi)) = corner(p, *r) {
+                    doc.pages[p].note(lo, hi, title, text);
+                }
             }
-        }
-        let mut seen = std::collections::BTreeSet::new();
-        for (name, r) in &m.nets {
-            let (Some((lo, hi)), Some(list)) = (corner(p, *r), pins.get(name.as_str())) else { continue };
-            if !seen.insert((name.clone(), r.min.x, r.min.y)) {
-                continue;
+            let mut seen = std::collections::BTreeSet::new();
+            for (name, r) in &m.nets {
+                let (Some((lo, hi)), Some(list)) = (corner(p, *r), pins.get(name.as_str())) else { continue };
+                if !seen.insert((name.clone(), r.min.x, r.min.y)) {
+                    continue;
+                }
+                let mut shown: Vec<String> = list.iter().take(40).map(|x| format!("{}-{}", x.designator, x.pin)).collect();
+                if list.len() > 40 {
+                    shown.push(format!("and {} more", list.len() - 40));
+                }
+                doc.pages[p].note(lo, hi, &format!("Net {name}"), &format!("{} pins\n{}", list.len(), shown.join(", ")));
             }
-            let mut shown: Vec<String> = list.iter().take(40).map(|x| format!("{}-{}", x.designator, x.pin)).collect();
-            if list.len() > 40 {
-                shown.push(format!("and {} more", list.len() - 40));
-            }
-            doc.pages[p].note(lo, hi, &format!("Net {name}"), &format!("{} pins\n{}", list.len(), shown.join(", ")));
         }
     }
     // The bookmark tree: each sheet under the sheet whose symbol first reaches it.

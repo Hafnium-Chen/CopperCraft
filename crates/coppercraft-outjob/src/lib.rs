@@ -301,6 +301,13 @@ pub struct FabNotesSettings {
     pub file: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SchematicPdfSettings {
+    /// Embed component parameters and net connections as PDF hover notes.
+    pub include_hover_notes: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "settings", rename_all = "snake_case")]
 pub enum Kind {
@@ -313,7 +320,7 @@ pub enum Kind {
     /// A readme for the fab: stackup, finish, colours, drill table and file list.
     FabNotes(FabNotesSettings),
     /// Every schematic sheet with a title block, one A4 page each (vector).
-    SchematicPdf,
+    SchematicPdf(Option<SchematicPdfSettings>),
     /// Top and bottom assembly views (courtyards, designators, pin-1 marks) and the BOM.
     AssemblyPdf,
     /// The outline with dimensions, drill symbols and table, stackup and fab notes.
@@ -342,7 +349,7 @@ impl Kind {
             Kind::PickAndPlace(_) => "pick_and_place",
             Kind::Netlist(_) => "netlist",
             Kind::FabNotes(_) => "fab_notes",
-            Kind::SchematicPdf => "schematic_pdf",
+            Kind::SchematicPdf(_) => "schematic_pdf",
             Kind::AssemblyPdf => "assembly_pdf",
             Kind::FabDrawingPdf => "fab_drawing_pdf",
             Kind::Step => "step",
@@ -373,7 +380,7 @@ impl Kind {
             "odb_plus_plus" => Kind::OdbPlusPlus,
             "pick_and_place" => Kind::PickAndPlace(PnpSettings::default()),
             "assembly_pdf" => Kind::AssemblyPdf,
-            "schematic_pdf" => Kind::SchematicPdf,
+            "schematic_pdf" => Kind::SchematicPdf(Some(SchematicPdfSettings::default())),
             "step" => Kind::Step,
             "bom" => Kind::Bom(BomSettings::default()),
             "netlist" => Kind::Netlist(NetlistSettings::default()),
@@ -392,7 +399,7 @@ impl Kind {
     /// Whether the output is made from one board, so it has a board to choose as its data source.
     /// The check reports run on the board the job runs for; the others read the whole project.
     pub fn from_board(&self) -> bool {
-        !matches!(self, Kind::SchematicPdf | Kind::Netlist(_) | Kind::DrcReport | Kind::ErcReport | Kind::DesignCheck | Kind::Unsupported { .. })
+        !matches!(self, Kind::SchematicPdf(_) | Kind::Netlist(_) | Kind::DrcReport | Kind::ErcReport | Kind::DesignCheck | Kind::Unsupported { .. })
     }
 
     /// What the output is for, as Altium's OutJob editor groups outputs: Fabrication, Assembly,
@@ -401,7 +408,7 @@ impl Kind {
         match self {
             Kind::Gerber(_) | Kind::NcDrill(_) | Kind::GerberJob(_) | Kind::FabNotes(_) | Kind::FabDrawingPdf | Kind::Ipc2581 | Kind::OdbPlusPlus => "Fabrication",
             Kind::PickAndPlace(_) | Kind::AssemblyPdf => "Assembly",
-            Kind::SchematicPdf => "Documentation",
+            Kind::SchematicPdf(_) => "Documentation",
             Kind::Step => "Export",
             Kind::Bom(_) | Kind::Netlist(_) | Kind::Unsupported { .. } => "Report",
             Kind::DrcReport | Kind::ErcReport | Kind::DesignCheck => "Validation",
@@ -420,7 +427,7 @@ impl Kind {
             Kind::OdbPlusPlus => "ODB++",
             Kind::PickAndPlace(_) => "Pick and Place",
             Kind::AssemblyPdf => "Assembly Drawing",
-            Kind::SchematicPdf => "Schematic",
+            Kind::SchematicPdf(_) => "Schematic",
             Kind::Step => "STEP",
             Kind::Bom(_) => "Bill of Materials",
             Kind::Netlist(_) => "Netlist",
@@ -476,7 +483,7 @@ impl OutJob {
             name: "Documentation".into(),
             folder: "Documentation/{project}-{date}".into(),
             zip: false,
-            outputs: vec![Output::new("Schematic", Kind::SchematicPdf)],
+            outputs: vec![Output::new("Schematic", Kind::SchematicPdf(Some(SchematicPdfSettings::default())))],
             extra: Extra::new(),
         });
         job
@@ -492,9 +499,14 @@ impl OutJob {
     }
 
     pub fn parse(text: &str) -> Result<OutJob> {
-        let job: OutJob = serde_json::from_str(text)?;
+        let mut job: OutJob = serde_json::from_str(text)?;
         if job.format != FORMAT {
             return Err(Error::Format(job.format));
+        }
+        for output in job.containers.iter_mut().flat_map(|container| &mut container.outputs) {
+            if let Kind::SchematicPdf(settings) = &mut output.kind {
+                settings.get_or_insert_default();
+            }
         }
         Ok(job)
     }

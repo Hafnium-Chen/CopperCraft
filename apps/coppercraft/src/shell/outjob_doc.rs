@@ -163,7 +163,7 @@ fn kind_title(kind: &Kind) -> String {
         Kind::OdbPlusPlus => "ODB++ files".into(),
         Kind::PickAndPlace(_) => "Pick and place file".into(),
         Kind::AssemblyPdf => "Assembly drawing (PDF)".into(),
-        Kind::SchematicPdf => "Schematic prints (PDF)".into(),
+        Kind::SchematicPdf(_) => "Schematic prints (PDF)".into(),
         Kind::Step => "3D model (STEP)".into(),
         Kind::Bom(_) => "Bill of materials".into(),
         Kind::Netlist(_) => "Netlist".into(),
@@ -184,7 +184,7 @@ fn kind_icon(kind: &Kind) -> &'static str {
         Kind::FabDrawingPdf => "dimension",
         Kind::PickAndPlace(_) => "part",
         Kind::AssemblyPdf => "drawing",
-        Kind::SchematicPdf => "schematic",
+        Kind::SchematicPdf(_) => "schematic",
         Kind::Step => "polygon",
         Kind::Bom(_) => "table",
         Kind::Netlist(_) => "net",
@@ -1529,7 +1529,7 @@ mod tests {
             assert!(!kind_title(&o.kind).contains('_'), "{}", kind_title(&o.kind));
             assert!(CATEGORIES.contains(&category(&o.kind)), "{}", o.name);
         }
-        assert!(!Kind::SchematicPdf.from_board() && Kind::Step.from_board());
+        assert!(!Kind::SchematicPdf(Some(Default::default())).from_board() && Kind::Step.from_board());
         assert_eq!(category(&Kind::Step), "Export");
         assert!(add_choices("Export").contains(&("STEP 3D Model", Some("step"))));
         let fab = &job.containers[0];

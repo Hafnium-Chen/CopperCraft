@@ -36,7 +36,7 @@ fn map_kind(type_name: &str) -> Option<Kind> {
         "netlist" | "netlistoutput" | "ipcd356" => Kind::Netlist(NetlistSettings::default()),
         "odb" | "odbpp" | "odbfiles" => Kind::OdbPlusPlus,
         "ipc2581" => Kind::Ipc2581,
-        "pdf" | "schematicprint" | "pdfschematic" | "schprint" => Kind::SchematicPdf,
+        "pdf" | "schematicprint" | "pdfschematic" | "schprint" => Kind::SchematicPdf(Some(Default::default())),
         "assemblydrawings" | "assemblydrawing" | "pcbprint" => Kind::AssemblyPdf,
         "exportstep" | "step" | "stepmodel" => Kind::Step,
         "designrulescheck" | "drc" => Kind::DrcReport,
