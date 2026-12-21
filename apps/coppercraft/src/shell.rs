@@ -176,6 +176,8 @@ fn sync_layers(layers: &mut Vec<Layer>, active: &mut usize, tabs: Vec<(pcb::Laye
 pub struct Shell {
     session: Session,
     docs: Vec<Doc>,
+    document_changes: coppercraft_engine::DocumentChanges,
+    document_change_revision: Option<(u64, u64)>,
     active: usize,
     messages: msgs::Msgs,
     msg_view: msgs::View,
@@ -273,6 +275,8 @@ impl Shell {
         let mut shell = Self {
             session: { let mut s = Session::default(); s.follow_pours = true; s },
             docs: vec![],
+            document_changes: Default::default(),
+            document_change_revision: None,
             active: 0,
             messages: { let mut m = msgs::Msgs::default(); m.push("CopperCraft started".into()); m },
             msg_view: Default::default(),
@@ -360,8 +364,10 @@ impl Shell {
         hasher.finish()
     }
 
-    fn replace_project_session(&mut self, session: Session) {
+    fn replace_project_session(&mut self, mut session: Session) {
+        session.track_document_saves();
         self.session = session;
+        self.document_change_revision = None;
         self.annotation = None;
         self.pn.fpm = None;
         self.session.follow_pours = true;

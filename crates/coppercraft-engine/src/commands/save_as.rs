@@ -68,13 +68,14 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
                 copied.retain(|c| *c != stray);
             }
         }
-        crate::autosave::clear(old.as_deref());
-        crate::autosave::clear(Some(&path));
         s.path = Some(path.clone());
-        s.dirty = false;
         super::save_project_lib(s, &path)?;
         s.load_project_parts();
         let repo = vcs::ensure_repo(&path)?;
+        crate::autosave::clear(old.as_deref());
+        crate::autosave::clear(Some(&path));
+        s.dirty = false;
+        s.refresh_stamp();
         Ok(json!({"path": path, "copied": copied, "new_repository": repo}))
     });
 

@@ -1,0 +1,102 @@
+//! In-memory save baselines used by the editor's per-document markers.
+
+use crate::Session;
+use coppercraft_model::{Id, pcb, sch};
+use coppercraft_parts::Part;
+use std::collections::HashMap;
+
+#[derive(Default)]
+pub(crate) struct Baseline {
+    sheets: HashMap<Id, sch::Sheet>,
+    boards: HashMap<Id, pcb::Board>,
+    parts: HashMap<String, Part>,
+    revision: u64,
+}
+
+#[derive(Default)]
+pub struct DocumentChanges {
+    pub sheets: Vec<bool>,
+    pub boards: Vec<bool>,
+    /// (symbol, footprint) flags in open part order.
+    pub parts: Vec<(bool, bool)>,
+}
+
+impl Session {
+    /// Compare subsequent edits against the documents loaded into this editor.
+    pub fn track_document_saves(&mut self) {
+        self.document_baseline.get_or_insert_with(Baseline::default);
+        self.record_saved_documents();
+        for part in &self.editing {
+            if let Some(base) = &mut self.document_baseline {
+                base.parts.insert(part.id.clone(), part.clone());
+            }
+        }
+    }
+
+    pub(crate) fn record_saved_documents(&mut self) {
+        if let Some(base) = &mut self.document_baseline {
+            base.sheets = self.project.sheets.iter().map(|sheet| (sheet.id, sheet.clone())).collect();
+            base.boards = self.project.boards.iter().map(|board| (board.id, board.clone())).collect();
+            base.revision = base.revision.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn record_saved_part(&mut self, part: &Part) {
+        if let Some(base) = &mut self.document_baseline {
+            base.parts.insert(part.id.clone(), part.clone());
+            base.revision = base.revision.wrapping_add(1);
+        }
+    }
+
+    /// Stable until a model edit, successful save, or replacement changes a marker.
+    pub fn document_change_revision(&self) -> (u64, u64) {
+        (self.edits, self.document_baseline.as_ref().map_or(0, |base| base.revision))
+    }
+
+    pub fn document_changes(&self) -> DocumentChanges {
+        let Some(base) = &self.document_baseline else { return DocumentChanges::default() };
+        let sheets = self.project.sheets.iter().map(|sheet| base.sheets.get(&sheet.id) != Some(sheet)).collect();
+        let boards = self.project.boards.iter().map(|board| base.boards.get(&board.id) != Some(board)).collect();
+        let parts = self.editing.iter().map(|part| match base.parts.get(&part.id) {
+            Some(saved) if saved == part => (false, false),
+            Some(saved) => {
+                let symbol = saved.symbol != part.symbol || saved.units != part.units;
+                let footprint = saved.footprint != part.footprint;
+                if symbol || footprint { (symbol, footprint) } else { (true, true) }
+            }
+            None => (true, true),
+        }).collect();
+        DocumentChanges { sheets, boards, parts }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn markers_follow_individual_documents_and_only_clear_on_success() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Child"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "Board"})).unwrap();
+        s.track_document_saves();
+        s.run("sch.place.text", json!({"sheet": 1, "at": [0, 0], "text": "Edited"})).unwrap();
+
+        let dir = std::env::temp_dir().join(format!("cc-document-markers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("not-a-directory");
+        std::fs::write(&bad, "file").unwrap();
+        assert!(s.run("project.save", json!({"path": bad.join("p.ccprj")})).is_err());
+        let changes = s.document_changes();
+        assert_eq!(changes.sheets, [false, true]);
+        assert_eq!(changes.boards, [false]);
+
+        s.run("project.save", json!({"path": dir.join("p.ccprj")})).unwrap();
+        assert_eq!(s.document_changes().sheets, [false, false]);
+        s.undo();
+        assert_eq!(s.document_changes().sheets, [false, true]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

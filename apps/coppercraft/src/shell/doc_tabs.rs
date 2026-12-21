@@ -107,8 +107,29 @@ impl Shell {
         }
     }
 
+    pub(super) fn update_document_changes(&mut self) {
+        let revision = self.session.document_change_revision();
+        if self.document_change_revision != Some(revision) {
+            self.document_changes = self.session.document_changes();
+            self.document_change_revision = Some(revision);
+        }
+    }
+
+    pub(super) fn document_changed(&self, kind: DocKind, index: usize) -> bool {
+        if index >= PART_DOC {
+            return self.document_changes.parts.get(index - PART_DOC).is_some_and(|&(symbol, footprint)| {
+                if kind == DocKind::Schematic { symbol } else { footprint }
+            });
+        }
+        match kind {
+            DocKind::Schematic => self.document_changes.sheets.get(index),
+            DocKind::Pcb => self.document_changes.boards.get(index),
+        }.copied().unwrap_or(false)
+    }
+
     /// The strip of document tabs above the editor; the tabs stand on its bottom edge.
     pub(super) fn doc_tab_strip(&mut self, ui: &mut Ui) {
+        self.update_document_changes();
         let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 0 });
         egui::Panel::top("doc_tabs").frame(frame).show_separator_line(false).show(ui, |ui| self.doc_tabs(ui));
     }
@@ -133,7 +154,10 @@ impl Shell {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 // Each tab is its padding, icon, name and close button.
                 let font = egui::TextStyle::Button.resolve(ui.style());
-                let width: f32 = self.docs.iter().map(|d| 64.0 + ui.painter().layout_no_wrap(d.name.clone(), font.clone(), Color32::WHITE).size().x).sum();
+                let labels: Vec<_> = self.docs.iter().map(|doc| {
+                    if self.document_changed(doc.kind, doc.index) { format!("{} *", doc.name) } else { doc.name.clone() }
+                }).collect();
+                let width: f32 = labels.iter().map(|name| 64.0 + ui.painter().layout_no_wrap(name.clone(), font.clone(), Color32::WHITE).size().x).sum();
                 let mut pick = |(_, shown, closed): (egui::Response, bool, bool), i: usize| {
                     if closed {
                         act = Some(Act::Close(i));
@@ -143,24 +167,26 @@ impl Shell {
                 };
                 // Leave room for the variant list at the end of the row.
                 if width <= ui.available_width() - 160.0 {
-                    for (i, d) in self.docs.iter().enumerate() {
+                    for (i, name) in labels.iter().enumerate() {
                         let sep = !on(i) && !(i + 1 < self.docs.len() && on(i + 1));
-                        pick(tab(ui, types[i], &d.name, on(i), fill, true, sep), i);
+                        pick(tab(ui, types[i], name, on(i), fill, true, sep), i);
                     }
                 } else {
-                    if let Some(d) = self.docs.get(self.active).filter(|_| !self.home.active) {
-                        pick(tab(ui, types[self.active], &d.name, true, fill, true, false), self.active);
+                    if let Some(name) = labels.get(self.active).filter(|_| !self.home.active) {
+                        pick(tab(ui, types[self.active], name, true, fill, true, false), self.active);
                     }
                     for (ty, label) in TYPES {
                         let of: Vec<usize> = (0..self.docs.len()).filter(|&i| types[i] == ty).collect();
                         if of.is_empty() {
                             continue;
                         }
-                        let (resp, ..) = tab(ui, ty, &format!("{label} ({}) \u{25BE}", of.len()), false, fill, false, true);
+                        let dirty = of.iter().any(|&i| self.document_changed(self.docs[i].kind, self.docs[i].index));
+                        let marker = if dirty { " *" } else { "" };
+                        let (resp, ..) = tab(ui, ty, &format!("{label} ({}){marker} \u{25BE}", of.len()), false, fill, false, true);
                         let resp = resp.on_hover_text(format!("{} open {label} documents", of.len()));
                         egui::Popup::menu(&resp).show(|ui| {
                             for &i in &of {
-                                ui.horizontal(|ui| match row(ui, ty, &self.docs[i].name, on(i)) {
+                                ui.horizontal(|ui| match row(ui, ty, &labels[i], on(i)) {
                                     (_, true) => act = Some(Act::Close(i)),
                                     (true, _) => act = Some(Act::Show(i)),
                                     _ => {}

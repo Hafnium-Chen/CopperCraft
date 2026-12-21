@@ -275,12 +275,12 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         let path = a.path.or(s.path.clone()).ok_or_else(|| Error::Refused("no path to save to".into()))?;
         name_from_path(s, &path);
         let path = coppercraft_model::file::save(&s.project, &path).map_err(|e| Error::Refused(e.to_string()))?;
-        crate::autosave::clear(old.as_deref());
-        crate::autosave::clear(Some(&path));
         s.path = Some(path.clone());
-        s.dirty = false;
         save_project_lib(s, &path)?;
         let repo = if first { vcs::ensure_repo(&path)? } else { None };
+        crate::autosave::clear(old.as_deref());
+        crate::autosave::clear(Some(&path));
+        s.dirty = false;
         s.refresh_stamp();
         Ok(json!({"path": path, "new_repository": repo}))
     });

@@ -124,6 +124,7 @@ impl Shell {
         let lib_file = self.session.project_lib_path().and_then(|l| l.file_name().map(|n| n.to_string_lossy().to_string()));
         let mut lib_parts = self.session.project_parts.clone();
         lib_parts.sort();
+        let changed = &self.document_changes;
         let rename = &mut self.pn.renaming;
         let head = egui::CollapsingHeader::new(title).id_salt("pn_project").default_open(true).show(ui, |ui| {
             egui::CollapsingHeader::new("Source Documents").default_open(true).show(ui, |ui| {
@@ -145,7 +146,12 @@ impl Shell {
                             }
                             return;
                         }
-                        let text = if at.is_some() { egui::RichText::new(file) } else { egui::RichText::new(file).weak() };
+                        let dirty = match kind {
+                            DocKind::Schematic => changed.sheets.get(i),
+                            DocKind::Pcb => changed.boards.get(i),
+                        }.copied().unwrap_or(false);
+                        let label = if dirty { format!("{file} *") } else { file.clone() };
+                        let text = if at.is_some() { egui::RichText::new(label) } else { egui::RichText::new(label).weak() };
                         let r = ui.selectable_label(at == Some(self.active), text).on_hover_text(format!("{name}{}", if at.is_none() { " (closed: click to open)" } else { "" }));
                         if r.clicked() {
                             todo = Some(Do::Open(kind, i));
@@ -219,7 +225,10 @@ impl Shell {
                             ui.horizontal(|ui| {
                                 let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                                 icons::doc(ui.painter(), r, "schematic");
-                                let r = ui.selectable_label(false, id).on_hover_text("Double-click to edit its symbol and footprint");
+                                let dirty = self.session.editing.iter().position(|part| part.id == *id)
+                                    .and_then(|i| changed.parts.get(i)).is_some_and(|&(symbol, footprint)| symbol || footprint);
+                                let label = if dirty { format!("{id} *") } else { id.clone() };
+                                let r = ui.selectable_label(false, label).on_hover_text("Double-click to edit its symbol and footprint");
                                 if r.double_clicked() {
                                     todo = Some(Do::EditPart(id.clone()));
                                 }

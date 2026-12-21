@@ -239,6 +239,7 @@ cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and fo
         }
         let mut out = summary(&part);
         out["copy"] = json!(builtin);
+        s.record_saved_part(&part);
         s.editing.push(part);
         Ok(out)
     });
@@ -348,6 +349,7 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
         } else if !missing.is_empty() {
             out["warning"] = json!(format!("pins with no pad: {} (add pads, or the board will have nothing to route them to)", missing.join(", ")));
         }
+        s.record_saved_part(&part);
         Ok(out)
     });
 
