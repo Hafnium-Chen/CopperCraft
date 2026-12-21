@@ -24,6 +24,7 @@ pub mod packages;
 pub mod devices;
 pub mod extra;
 pub mod stdlib;
+pub mod pkgname;
 mod more;
 pub mod trust;
 pub mod datasheet;

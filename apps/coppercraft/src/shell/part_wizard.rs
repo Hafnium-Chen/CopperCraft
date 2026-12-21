@@ -10,7 +10,64 @@ use cf_parts::generate::GENERATORS;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, TextEdit, Ui, pos2, vec2};
 use serde_json::{Value, json};
 
-/// Generator fields: key, label, default.
+/// The footprint choices: first the IPC-7351B kinds that take the datasheet's package numbers
+/// (`ipc::KINDS`), then the quick generators (`GENERATORS`). Name, help, and whether it is IPC.
+fn choice(i: usize) -> (&'static str, &'static str, bool) {
+    let n = cf_parts::ipc::KINDS.len();
+    if i < n { (cf_parts::ipc::KINDS[i].0, cf_parts::ipc::KINDS[i].1, true) } else { (GENERATORS[i - n].0, GENERATORS[i - n].1, false) }
+}
+
+fn choices() -> usize {
+    cf_parts::ipc::KINDS.len() + GENERATORS.len()
+}
+
+/// The choice an IPC kind name is at.
+fn ipc_choice(kind: &str) -> Option<usize> {
+    cf_parts::ipc::KINDS.iter().position(|k| k.0 == kind)
+}
+
+/// A form value as the generators read it: "0.3, 0.5" is [min, max] (or an exposed pad's
+/// [w, h]), a chip size code (0603) text, a whole number an integer, any other number a float, anything else text.
+fn dim_value(t: &str) -> Value {
+    if t.contains(',') {
+        let nums: Vec<f64> = t.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        if nums.len() == t.split(',').count() {
+            return json!(nums);
+        }
+    }
+    // A chip size code such as 0603 stays text.
+    if t.len() > 1 && t.starts_with('0') && !t.contains('.') {
+        return json!(t);
+    }
+    if let Ok(n) = t.parse::<i64>() {
+        return json!(n);
+    }
+    t.parse::<f64>().map(|n| json!(n)).unwrap_or_else(|_| json!(t))
+}
+
+/// A generator's example value as form text: [0.3, 0.5] reads "0.3, 0.5".
+fn dim_text(v: &Value) -> String {
+    match v {
+        Value::Array(a) => a.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", "),
+        Value::String(x) => x.clone(),
+        Value::Null => String::new(),
+        x => x.to_string(),
+    }
+}
+
+/// The fields a choice shows: key, label, default. IPC kinds show their dims and a density level.
+fn fields_of(i: usize) -> Vec<(&'static str, String, String)> {
+    let (name, _, ipc) = choice(i);
+    if !ipc {
+        return gen_fields(name).iter().map(|(k, l, d)| (*k, (*l).to_string(), (*d).to_string())).collect();
+    }
+    let ex: Value = cf_parts::ipc::KINDS.iter().find(|k| k.0 == name).and_then(|k| serde_json::from_str(k.2).ok()).unwrap_or_default();
+    let mut v: Vec<_> = cf_parts::ipc::fields(name).iter().map(|k| (*k, k.replace('_', " "), ex.get(*k).map(dim_text).unwrap_or_default())).collect();
+    v.push(("density", "density".into(), "B".into()));
+    v
+}
+
+/// Quick generator fields: key, label, default.
 fn gen_fields(g: &str) -> &'static [(&'static str, &'static str, &'static str)] {
     match g {
         "soic" | "tssop" | "sot23" => &[("pins", "Pins", "8")],
@@ -41,6 +98,10 @@ pub struct Wizard {
     /// The pin count field follows the pin table until it is edited by hand.
     pins_auto: bool,
     status: Option<String>,
+    /// A running MPN lookup (Look Up), and what the last one found.
+    look: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    look_asked: String,
+    look_note: Option<String>,
     /// More parts to make after this one (dev hook).
     pub queue: Vec<Value>,
 }
@@ -57,10 +118,13 @@ impl Default for Wizard {
             datasheet: String::new(),
             params: String::new(),
             pins: PIN_HEADER.into(),
-            generator: 0,
+            generator: ipc_choice("soic").unwrap_or(0),
             vals: Default::default(),
             pins_auto: true,
             status: None,
+            look: None,
+            look_asked: String::new(),
+            look_note: None,
             queue: vec![],
         };
         w.reset_vals();
@@ -70,14 +134,63 @@ impl Default for Wizard {
 
 impl Wizard {
     fn generator_name(&self) -> &'static str {
-        GENERATORS[self.generator].0
+        choice(self.generator).0
+    }
+    fn is_ipc(&self) -> bool {
+        choice(self.generator).2
     }
     fn reset_vals(&mut self) {
         self.vals.clear();
-        for (k, _, d) in gen_fields(self.generator_name()) {
-            self.vals.insert((*k).into(), (*d).into());
+        for (k, _, d) in fields_of(self.generator) {
+            self.vals.insert(k.into(), d);
         }
         self.pins_auto = true;
+    }
+
+    /// Fill the form from a supplier search hit (part.search.supplier): maker, description,
+    /// datasheet and LCSC number, and the footprint kind, pin count and body its package names.
+    /// Fields already typed are kept, except the footprint, which follows the package.
+    pub fn fill_from_hit(&mut self, hit: &Value) {
+        let s = |k: &str| hit.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+        for (field, key) in [(&mut self.manufacturer, "manufacturer"), (&mut self.description, "description"), (&mut self.datasheet, "datasheet")] {
+            if field.trim().is_empty() {
+                *field = s(key);
+            }
+        }
+        if !s("mpn").is_empty() {
+            self.mpn = s("mpn");
+        }
+        if !s("lcsc").is_empty() && !self.params.lines().any(|l| l.trim_start().to_ascii_uppercase().starts_with("LCSC")) {
+            if !self.params.is_empty() && !self.params.ends_with('\n') {
+                self.params.push('\n');
+            }
+            self.params += &format!("LCSC = {}\n", s("lcsc"));
+        }
+        let package = s("package");
+        let mut note = format!("Found {} by {}, package {}", s("mpn"), s("manufacturer"), if package.is_empty() { "not given" } else { &package });
+        if let Some(g) = cf_parts::pkgname::guess(&package)
+            && let Some(i) = ipc_choice(g.kind)
+        {
+            self.generator = i;
+            self.reset_vals();
+            if let Some(n) = g.pins {
+                self.vals.insert("pins".into(), n.to_string());
+                self.pins_auto = false;
+            }
+            if let Some(sz) = g.size {
+                self.vals.insert("size".into(), sz);
+            }
+            if let Some((w, l)) = g.body {
+                let keys: &[(&str, f64)] = if g.kind == "dfn" { &[("body_w", w), ("body_l", l)] } else { &[("body", w)] };
+                for (k, v) in keys {
+                    if self.vals.contains_key(*k) {
+                        self.vals.insert((*k).into(), v.to_string());
+                    }
+                }
+            }
+            note += &format!(". Footprint set to IPC {}: enter the datasheet's [min, max] numbers before Create", g.kind);
+        }
+        self.look_note = Some(note);
     }
 
     /// Fill the form from `library.create_part` params.
@@ -97,7 +210,17 @@ impl Wizard {
             w.pins = t.to_string();
         }
         if let Some(fp) = v.get("footprint").filter(|f| f.is_object()) {
-            if let Some(i) = fp.get("generator").and_then(Value::as_str).and_then(|g| GENERATORS.iter().position(|x| x.0 == g)) {
+            if let Some(i) = fp.get("ipc").and_then(Value::as_str).and_then(ipc_choice) {
+                w.generator = i;
+                w.reset_vals();
+                for (k, val) in fp.get("dims").and_then(Value::as_object).into_iter().flatten() {
+                    w.vals.insert(k.clone(), dim_text(val));
+                }
+                if let Some(d) = fp.get("density").and_then(Value::as_str) {
+                    w.vals.insert("density".into(), d.into());
+                }
+                w.pins_auto = fp.get("dims").and_then(|d| d.get("pins")).is_none();
+            } else if let Some(i) = fp.get("generator").and_then(Value::as_str).and_then(|g| GENERATORS.iter().position(|x| x.0 == g).map(|p| p + cf_parts::ipc::KINDS.len())) {
                 w.generator = i;
                 w.reset_vals();
                 for (k, val) in fp.as_object().into_iter().flatten() {
@@ -122,12 +245,32 @@ impl Wizard {
     }
 
     fn pin_rows(&self) -> usize {
-        self.pins.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).count().saturating_sub(usize::from(self.pins.lines().next().is_some_and(|l| l.trim_start().to_ascii_lowercase().starts_with("number"))))
+        self.pins.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#') && !l.to_ascii_uppercase().starts_with("EP")).count().saturating_sub(usize::from(self.pins.lines().next().is_some_and(|l| l.trim_start().to_ascii_lowercase().starts_with("number"))))
     }
 
     /// The `library.create_part` params this form describes.
     pub fn params(&self) -> Value {
         let mut fp = serde_json::Map::new();
+        if self.is_ipc() {
+            let mut dims = serde_json::Map::new();
+            for (k, _, _) in fields_of(self.generator) {
+                let t = self.vals.get(k).map(|s| s.trim()).unwrap_or("");
+                if !t.is_empty() && k != "density" {
+                    dims.insert(k.into(), dim_value(t));
+                }
+            }
+            fp.insert("ipc".into(), json!(self.generator_name()));
+            fp.insert("dims".into(), Value::Object(dims));
+            fp.insert("density".into(), json!(self.vals.get("density").map(|s| s.trim()).unwrap_or("B")));
+        } else {
+            self.quick_fields(&mut fp);
+        }
+        let params: Vec<Value> = self.params.lines().filter_map(|l| l.split_once('=')).map(|(n, v)| json!({"name": n.trim(), "value": v.trim()})).collect();
+        json!({"mpn": self.mpn.trim(), "manufacturer": self.manufacturer.trim(), "description": self.description.trim(), "value": self.value.trim(), "prefix": self.prefix.trim(),
+            "datasheet": self.datasheet.trim(), "params": params, "pins_csv": self.pins, "footprint": fp})
+    }
+
+    fn quick_fields(&self, fp: &mut serde_json::Map<String, Value>) {
         fp.insert("generator".into(), json!(self.generator_name()));
         for (k, _, _) in gen_fields(self.generator_name()) {
             let t = self.vals.get(*k).map(|s| s.trim()).unwrap_or("");
@@ -140,9 +283,6 @@ impl Wizard {
         if let (Some(w), Some(h)) = (num("ep_w"), num("ep_h")) {
             fp.insert("ep".into(), json!([w, h]));
         }
-        let params: Vec<Value> = self.params.lines().filter_map(|l| l.split_once('=')).map(|(n, v)| json!({"name": n.trim(), "value": v.trim()})).collect();
-        json!({"mpn": self.mpn.trim(), "manufacturer": self.manufacturer.trim(), "description": self.description.trim(), "value": self.value.trim(), "prefix": self.prefix.trim(),
-            "datasheet": self.datasheet.trim(), "params": params, "pins_csv": self.pins, "footprint": fp})
     }
 }
 
@@ -229,6 +369,48 @@ impl Shell {
         self.wiz.queue = list;
     }
 
+    /// Look Up: search the supplier catalogue for the MPN on a background thread.
+    pub(super) fn wizard_look_start(&mut self, ctx: &egui::Context) {
+        let q = self.wiz.mpn.trim().to_string();
+        if q.is_empty() || self.wiz.look.is_some() {
+            return;
+        }
+        let (dir, fixture) = (self.session.supplier_cache.clone(), self.session.supplier_fixture.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        self.wiz.look = Some(rx);
+        self.wiz.look_asked = q.clone();
+        self.wiz.look_note = None;
+        std::thread::spawn(move || {
+            let _ = tx.send(cf_engine::commands::supplier::warm(dir, fixture, &q, 10));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Pick up a finished Look Up: the hit whose MPN matches exactly fills the form.
+    fn wizard_look_poll(&mut self) {
+        let Some(rx) = &self.wiz.look else { return };
+        let done = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err("the lookup stopped unexpectedly; try again".into()),
+        };
+        self.wiz.look = None;
+        let q = self.wiz.look_asked.clone();
+        let found = done.and_then(|()| self.session.run("part.search.supplier", json!({"query": q, "limit": 10, "cache_only": true})).map_err(|e| e.to_string()));
+        match found {
+            Ok(r) => {
+                let hits = r["results"].as_array().cloned().unwrap_or_default();
+                match hits.iter().find(|h| h["mpn"].as_str().is_some_and(|m| m.eq_ignore_ascii_case(&q))) {
+                    Some(h) => self.wiz.fill_from_hit(h),
+                    None if hits.is_empty() => self.wiz.look_note = Some(format!("No catalogue part matches {q}")),
+                    None => self.wiz.look_note = Some(format!("No exact match for {q}; close ones: {}", hits.iter().take(4).filter_map(|h| h["mpn"].as_str()).collect::<Vec<_>>().join(", "))),
+                }
+            }
+            Err(e) => self.wiz.look_note = Some(format!("Look Up failed: {e}")),
+        }
+    }
+
     pub(super) fn open_part_wizard(&mut self) {
         self.wiz = Wizard { open: true, ..Default::default() };
     }
@@ -269,7 +451,8 @@ impl Shell {
         if !self.wiz.open {
             return;
         }
-        if self.wiz.pins_auto && gen_fields(self.wiz.generator_name()).iter().any(|f| f.0 == "pins") {
+        self.wizard_look_poll();
+        if self.wiz.pins_auto && fields_of(self.wiz.generator).iter().any(|f| f.0 == "pins") {
             let n = self.wiz.pin_rows();
             if n > 0 {
                 self.wiz.vals.insert("pins".into(), n.to_string());
@@ -278,14 +461,26 @@ impl Shell {
         let params = self.wiz.params();
         let built = cf_engine::commands::library::build_part(&self.session, &params);
         let mut open = true;
-        let (mut create, mut cancel) = (false, false);
+        let (mut create, mut cancel, mut look) = (false, false, false);
         super::dialog::window(ctx, "Make Part", super::dialog::Size::Large).open(&mut open).show(ctx, |ui| {
             let w = &mut self.wiz;
             ui.columns(3, |cols| {
                 let ui = &mut cols[0];
                 ui.strong("Part");
+                ui.horizontal(|ui| {
+                    ui.label("MPN");
+                    ui.add(TextEdit::singleline(&mut w.mpn).desired_width(150.0).hint_text("USB2514B-I/M2"));
+                    if w.look.is_some() {
+                        ui.spinner();
+                    } else if ui.add_enabled(!w.mpn.trim().is_empty(), egui::Button::new("Look Up")).on_hover_text("Find this MPN at the JLC/LCSC catalogue and fill the maker, description, datasheet, LCSC number and footprint kind from it. Only the MPN is sent.").clicked() {
+                        look = true;
+                    }
+                });
+                if let Some(n) = &w.look_note {
+                    ui.weak(n);
+                }
                 egui::Grid::new("wiz_fields").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-                    for (label, text) in [("MPN", &mut w.mpn), ("Manufacturer", &mut w.manufacturer), ("Description", &mut w.description), ("Value", &mut w.value), ("Designator prefix", &mut w.prefix), ("Datasheet URL", &mut w.datasheet)] {
+                    for (label, text) in [("Manufacturer", &mut w.manufacturer), ("Description", &mut w.description), ("Value", &mut w.value), ("Designator prefix", &mut w.prefix), ("Datasheet URL", &mut w.datasheet)] {
                         ui.label(label);
                         ui.add(TextEdit::singleline(text).desired_width(170.0));
                         ui.end_row();
@@ -297,25 +492,33 @@ impl Shell {
                 ui.add_space(8.0);
                 ui.strong("Footprint");
                 let before = w.generator;
-                egui::ComboBox::from_id_salt("wiz_gen").selected_text(w.generator_name()).show_ui(ui, |ui| {
-                    for (i, g) in GENERATORS.iter().enumerate() {
-                        ui.selectable_value(&mut w.generator, i, g.0).on_hover_text(g.1);
+                let label = |i: usize| if choice(i).2 { format!("IPC {}", choice(i).0) } else { format!("Quick {}", choice(i).0) };
+                egui::ComboBox::from_id_salt("wiz_gen").selected_text(label(w.generator)).show_ui(ui, |ui| {
+                    for i in 0..choices() {
+                        if i == cf_parts::ipc::KINDS.len() {
+                            ui.separator();
+                        }
+                        ui.selectable_value(&mut w.generator, i, label(i)).on_hover_text(choice(i).1);
                     }
                 });
                 if before != w.generator {
                     w.reset_vals();
                 }
                 egui::Grid::new("wiz_gen_fields").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                    for (k, label, _) in gen_fields(w.generator_name()) {
-                        ui.label(*label);
-                        let t = w.vals.entry((*k).into()).or_default();
-                        if ui.add(TextEdit::singleline(t).desired_width(80.0)).changed() && *k == "pins" {
+                    let ipc = w.is_ipc();
+                    for (k, label, _) in fields_of(w.generator) {
+                        let l = ui.label(label);
+                        if ipc {
+                            l.on_hover_text(cf_parts::ipc::describe(k));
+                        }
+                        let t = w.vals.entry(k.into()).or_default();
+                        if ui.add(TextEdit::singleline(t).desired_width(if ipc { 110.0 } else { 80.0 })).changed() && k == "pins" {
                             w.pins_auto = false;
                         }
                         ui.end_row();
                     }
                 });
-                ui.weak(GENERATORS[w.generator].1);
+                ui.weak(if w.is_ipc() { "From the datasheet's package drawing, in mm. Ranges as min, max (0.3, 0.5). IPC-7351B, density A most, B nominal, C least." } else { choice(w.generator).1 });
 
                 let ui = &mut cols[1];
                 ui.strong("Pins");
@@ -365,11 +568,57 @@ impl Shell {
                 }
             });
         });
+        if look {
+            self.wizard_look_start(ctx);
+        }
         if create {
             self.wizard_create();
         }
         if cancel || !open {
             self.wiz.open = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn form_values_read_as_datasheet_numbers() {
+        assert_eq!(dim_value("0.3, 0.5"), json!([0.3, 0.5]));
+        assert_eq!(dim_value("36"), json!(36));
+        assert_eq!(dim_value("0.5"), json!(0.5));
+        assert_eq!(dim_value("0603"), json!("0603"));
+        assert_eq!(dim_value("EP"), json!("EP"));
+        assert_eq!(dim_text(&json!([2.9, 3.1])), "2.9, 3.1");
+    }
+
+    /// Look Up on a QFN, then the datasheet's numbers: the form makes an IPC QFN part.
+    #[test]
+    fn a_looked_up_qfn_becomes_an_ipc_part() {
+        let mut w = Wizard { mpn: "usb2514b-i/m2".into(), ..Default::default() };
+        w.fill_from_hit(&json!({"mpn": "USB2514B-I/M2", "manufacturer": "Microchip Tech", "description": "USB HUB Controllers: USB2.0", "package": "SQFN-36-EP(6x6)", "lcsc": "C220679", "datasheet": "https://example.com/ds.pdf"}));
+        assert_eq!((w.mpn.as_str(), w.manufacturer.as_str(), w.generator_name()), ("USB2514B-I/M2", "Microchip Tech", "qfn"));
+        assert_eq!((w.vals["pins"].as_str(), w.vals["body"].as_str()), ("36", "6"));
+        assert!(w.params.contains("LCSC = C220679"));
+        for (k, v) in [("pitch", "0.5"), ("body", "5.9, 6.1"), ("lead_len", "0.3, 0.5"), ("lead_w", "0.18, 0.3"), ("ep", "3.7, 3.7")] {
+            w.vals.insert(k.into(), v.into());
+        }
+        w.pins = PIN_HEADER.to_string() + &(1..=36).map(|n| format!("{n}, P{n}, bidir\n")).collect::<String>();
+        let p = w.params();
+        assert_eq!(p["footprint"]["ipc"], "qfn");
+        assert_eq!(p["footprint"]["dims"]["lead_w"], json!([0.18, 0.3]));
+        let (part, _) = cf_engine::commands::library::build_part(&cf_engine::Session::default(), &p).unwrap();
+        assert_eq!(part.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count(), 37);
+        assert_eq!(part.param("LCSC"), Some("C220679"));
+        // The form reads its own params back.
+        let back = Wizard::from_params(&p);
+        assert_eq!((back.generator_name(), back.vals["ep"].as_str()), ("qfn", "3.7, 3.7"));
+        // A quick generator still works.
+        let mut q = Wizard::default();
+        q.generator = cf_parts::ipc::KINDS.len();
+        q.reset_vals();
+        assert_eq!(q.params()["footprint"]["generator"], "soic");
     }
 }
