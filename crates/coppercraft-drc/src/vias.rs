@@ -28,10 +28,11 @@ impl Ctx<'_> {
                 }
                 let Some(rule) = applicable(self.rules, &RuleKind::ViasUnderSmd, vi, Some(pi)) else { continue };
                 // unverified key: no corpus sample
-                if rule.get("ALLOWED").is_some_and(|a| a.eq_ignore_ascii_case("true")) || !seen.insert((v.owner, p.owner)) {
+                if rule.get("ALLOWED").is_some_and(|a| a.eq_ignore_ascii_case("true")) {
                     continue;
                 }
-                if distance(&v.geo, &p.geo).0 >= 0.0 {
+                // The geometry distance is zero when a via is contained by a polygonal pad.
+                if distance(&v.geo, &p.geo).0 > 0.0 || !seen.insert((v.owner, p.owner)) {
                     continue;
                 }
                 let c = v.geo.core;

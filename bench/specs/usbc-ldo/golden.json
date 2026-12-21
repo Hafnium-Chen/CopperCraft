@@ -90,6 +90,7 @@
   {"command": "pcb.route", "params": {"board": 0, "from": "J2.3", "to": "C1.2", "width": "0.5mm", "mode": "walkaround"}},
   {"command": "pcb.designators.tidy", "params": {"board": 0}},
   {"command": "project.add_template", "params": {"kind": "rules", "name": "JLCPCB 2-layer", "board": 0}},
+  {"command": "rules.set", "params": {"board": 0, "name": "Dense ground pads", "kind": "PolygonConnect", "scope1": "InNet('GND') and (InComponent('J1') or InComponent('R1') or InComponent('U1'))", "comment": "Use a direct connection where the routed ground pad cannot fit four thermal spokes.", "values": {"CONNECTSTYLE": "Direct"}}},
   {"command": "pcb.pour.add", "params": {"board": 0, "layer": "top", "net": "GND", "points": [[0, 0], ["40mm", 0], ["40mm", "30mm"], [0, "30mm"]]}},
   {"command": "pcb.pour.add", "params": {"board": 0, "layer": "bottom", "net": "GND", "points": [[0, 0], ["40mm", 0], ["40mm", "30mm"], [0, "30mm"]]}}
 ]
