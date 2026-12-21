@@ -123,7 +123,7 @@ impl Shell {
     /// grid (or a hot spot of what stays put). None off a sheet or for a dragged part label.
     pub(super) fn sch_drag_delta(&self, start: Point, now: Point) -> Option<Point> {
         if self.opts.drag_text.is_some() {
-            return None;
+            return self.grip_delta(now);
         }
         let sheet = self.snap_sheet()?;
         Some(sch_snap::drag_offset(sheet, &self.snap_ids(), start, now, viewcmds::sheet_step(), prefs::elec_range()))

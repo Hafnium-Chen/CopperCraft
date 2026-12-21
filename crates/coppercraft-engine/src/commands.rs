@@ -104,6 +104,7 @@ mod edit2;
 mod kicad;
 mod find;
 mod labels;
+mod wire_vertex;
 pub mod libs;
 pub mod supplier;
 mod bom;
@@ -203,6 +204,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(supplier::all());
     v.extend(bom::all());
     v.extend(labels::all());
+    v.extend(wire_vertex::all());
     v.extend(find::all());
     v.extend(place::all());
     v.extend(net::all());

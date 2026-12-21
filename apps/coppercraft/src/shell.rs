@@ -28,6 +28,7 @@ mod reports;
 mod rules_editor;
 mod sch_tools;
 mod sch_snap;
+mod wire_grips;
 mod sheet_frame;
 mod soon;
 #[cfg(test)]
