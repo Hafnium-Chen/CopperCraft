@@ -1047,276 +1047,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "coppercraft-3d"
-version = "0.1.0"
-dependencies = [
- "cad-mesh",
- "cad-values",
- "coppercraft-engine",
- "coppercraft-geom",
- "coppercraft-gerber",
- "coppercraft-kicad",
- "coppercraft-model",
- "coppercraft-parts",
- "coppercraft-render",
- "earcutr",
- "i_overlay",
- "serde_json",
- "solidcraft-viewport",
-]
-
-[[package]]
-name = "coppercraft-altium"
-version = "0.1.0"
-dependencies = [
- "cfb",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "coppercraft-altium-import"
-version = "0.1.0"
-dependencies = [
- "coppercraft-altium",
- "coppercraft-connect",
- "coppercraft-drc",
- "coppercraft-gerber",
- "coppercraft-model",
- "coppercraft-outjob",
- "coppercraft-parts",
- "coppercraft-pour",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "coppercraft-bench"
-version = "0.1.0"
-dependencies = [
- "coppercraft-connect",
- "coppercraft-engine",
- "coppercraft-mcp",
- "coppercraft-model",
- "serde_json",
- "zip",
-]
-
-[[package]]
-name = "coppercraft-connect"
-version = "0.1.0"
-dependencies = [
- "coppercraft-model",
- "coppercraft-parts",
- "serde",
-]
-
-[[package]]
-name = "coppercraft-drc"
-version = "0.1.0"
-dependencies = [
- "coppercraft-engine",
- "coppercraft-geom",
- "coppercraft-gerber",
- "coppercraft-model",
- "coppercraft-pour",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "coppercraft-engine"
-version = "0.1.0"
-dependencies = [
- "coppercraft-3d",
- "coppercraft-altium",
- "coppercraft-altium-import",
- "coppercraft-connect",
- "coppercraft-drc",
- "coppercraft-gerber",
- "coppercraft-kicad",
- "coppercraft-model",
- "coppercraft-models",
- "coppercraft-outjob",
- "coppercraft-parts",
- "coppercraft-pour",
- "coppercraft-route",
- "coppercraft-vcs",
- "i_overlay",
- "jiff",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "zip",
-]
-
-[[package]]
-name = "coppercraft-geom"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "coppercraft-gerber"
-version = "0.1.0"
-dependencies = [
- "coppercraft-geom",
- "coppercraft-model",
- "i_overlay",
- "jiff",
- "serde_json",
- "thiserror 2.0.21",
- "ttf-parser",
- "zip",
-]
-
-[[package]]
-name = "coppercraft-keymap"
-version = "0.1.0"
-dependencies = [
- "serde",
- "thiserror 2.0.21",
- "toml 0.8.23",
-]
-
-[[package]]
-name = "coppercraft-kicad"
-version = "0.1.0"
-dependencies = [
- "coppercraft-drc",
- "coppercraft-model",
- "coppercraft-parts",
- "coppercraft-pour",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "coppercraft-mcp"
-version = "0.1.0"
-dependencies = [
- "coppercraft-3d",
- "coppercraft-engine",
- "coppercraft-model",
- "coppercraft-models",
- "coppercraft-render",
- "serde_json",
- "solidcraft-control",
- "solidcraft-mcp-server",
-]
-
-[[package]]
-name = "coppercraft-model"
-version = "0.1.0"
-dependencies = [
- "coppercraft-geom",
- "coppercraft-rules",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "coppercraft-models"
-version = "0.1.0"
-dependencies = [
- "cad-mesh",
- "coppercraft-3d",
- "coppercraft-model",
- "solidcraft-io",
-]
-
-[[package]]
-name = "coppercraft-outjob"
-version = "0.1.0"
-dependencies = [
- "cad-mesh",
- "coppercraft-3d",
- "coppercraft-connect",
- "coppercraft-engine",
- "coppercraft-geom",
- "coppercraft-gerber",
- "coppercraft-model",
- "coppercraft-models",
- "coppercraft-render",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "zip",
-]
-
-[[package]]
-name = "coppercraft-parts"
-version = "0.1.0"
-dependencies = [
- "coppercraft-drc",
- "coppercraft-model",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "coppercraft-pour"
-version = "0.1.0"
-dependencies = [
- "coppercraft-drc",
- "coppercraft-engine",
- "coppercraft-geom",
- "coppercraft-gerber",
- "coppercraft-model",
- "i_overlay",
- "serde_json",
-]
-
-[[package]]
-name = "coppercraft-render"
-version = "0.1.0"
-dependencies = [
- "coppercraft-connect",
- "coppercraft-geom",
- "coppercraft-gerber",
- "coppercraft-model",
- "tiny-skia",
-]
-
-[[package]]
-name = "coppercraft-route"
-version = "0.1.0"
-dependencies = [
- "coppercraft-drc",
- "coppercraft-geom",
- "coppercraft-model",
- "coppercraft-pour",
- "rstar",
- "serde",
-]
-
-[[package]]
-name = "coppercraft-rules"
-version = "0.1.0"
-dependencies = [
- "coppercraft-altium",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "coppercraft-vcs"
-version = "0.1.0"
-dependencies = [
- "coppercraft-model",
- "gix",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "cfb"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1544,6 +1274,61 @@ dependencies = [
 ]
 
 [[package]]
+name = "coppercraft-3d"
+version = "0.1.0"
+dependencies = [
+ "cad-mesh",
+ "cad-values",
+ "coppercraft-engine",
+ "coppercraft-geom",
+ "coppercraft-gerber",
+ "coppercraft-kicad",
+ "coppercraft-model",
+ "coppercraft-parts",
+ "coppercraft-render",
+ "earcutr",
+ "i_overlay",
+ "serde_json",
+ "solidcraft-viewport",
+]
+
+[[package]]
+name = "coppercraft-altium"
+version = "0.1.0"
+dependencies = [
+ "cfb",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "coppercraft-altium-import"
+version = "0.1.0"
+dependencies = [
+ "coppercraft-altium",
+ "coppercraft-connect",
+ "coppercraft-drc",
+ "coppercraft-gerber",
+ "coppercraft-model",
+ "coppercraft-outjob",
+ "coppercraft-parts",
+ "coppercraft-pour",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "coppercraft-bench"
+version = "0.1.0"
+dependencies = [
+ "coppercraft-connect",
+ "coppercraft-engine",
+ "coppercraft-mcp",
+ "coppercraft-model",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
 name = "coppercraft-cli"
 version = "0.1.0"
 dependencies = [
@@ -1553,6 +1338,221 @@ dependencies = [
  "coppercraft-model",
  "coppercraft-vcs",
  "serde_json",
+]
+
+[[package]]
+name = "coppercraft-connect"
+version = "0.1.0"
+dependencies = [
+ "coppercraft-model",
+ "coppercraft-parts",
+ "serde",
+]
+
+[[package]]
+name = "coppercraft-drc"
+version = "0.1.0"
+dependencies = [
+ "coppercraft-engine",
+ "coppercraft-geom",
+ "coppercraft-gerber",
+ "coppercraft-model",
+ "coppercraft-pour",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "coppercraft-engine"
+version = "0.1.0"
+dependencies = [
+ "coppercraft-3d",
+ "coppercraft-altium",
+ "coppercraft-altium-import",
+ "coppercraft-connect",
+ "coppercraft-drc",
+ "coppercraft-gerber",
+ "coppercraft-kicad",
+ "coppercraft-model",
+ "coppercraft-models",
+ "coppercraft-outjob",
+ "coppercraft-parts",
+ "coppercraft-pour",
+ "coppercraft-route",
+ "coppercraft-vcs",
+ "i_overlay",
+ "jiff",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "zip",
+]
+
+[[package]]
+name = "coppercraft-geom"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "coppercraft-gerber"
+version = "0.1.0"
+dependencies = [
+ "coppercraft-geom",
+ "coppercraft-model",
+ "i_overlay",
+ "jiff",
+ "serde_json",
+ "thiserror 2.0.21",
+ "ttf-parser",
+ "zip",
+]
+
+[[package]]
+name = "coppercraft-keymap"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+ "toml 0.8.23",
+]
+
+[[package]]
+name = "coppercraft-kicad"
+version = "0.1.0"
+dependencies = [
+ "coppercraft-drc",
+ "coppercraft-model",
+ "coppercraft-parts",
+ "coppercraft-pour",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "coppercraft-mcp"
+version = "0.1.0"
+dependencies = [
+ "coppercraft-3d",
+ "coppercraft-engine",
+ "coppercraft-model",
+ "coppercraft-models",
+ "coppercraft-render",
+ "serde_json",
+ "solidcraft-control",
+ "solidcraft-mcp-server",
+]
+
+[[package]]
+name = "coppercraft-model"
+version = "0.1.0"
+dependencies = [
+ "coppercraft-geom",
+ "coppercraft-rules",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "coppercraft-models"
+version = "0.1.0"
+dependencies = [
+ "cad-mesh",
+ "coppercraft-3d",
+ "coppercraft-model",
+ "solidcraft-io",
+]
+
+[[package]]
+name = "coppercraft-outjob"
+version = "0.1.0"
+dependencies = [
+ "cad-mesh",
+ "coppercraft-3d",
+ "coppercraft-connect",
+ "coppercraft-engine",
+ "coppercraft-geom",
+ "coppercraft-gerber",
+ "coppercraft-model",
+ "coppercraft-models",
+ "coppercraft-render",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "zip",
+]
+
+[[package]]
+name = "coppercraft-parts"
+version = "0.1.0"
+dependencies = [
+ "coppercraft-drc",
+ "coppercraft-model",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "coppercraft-pour"
+version = "0.1.0"
+dependencies = [
+ "coppercraft-drc",
+ "coppercraft-engine",
+ "coppercraft-geom",
+ "coppercraft-gerber",
+ "coppercraft-model",
+ "i_overlay",
+ "serde_json",
+]
+
+[[package]]
+name = "coppercraft-render"
+version = "0.1.0"
+dependencies = [
+ "coppercraft-connect",
+ "coppercraft-geom",
+ "coppercraft-gerber",
+ "coppercraft-model",
+ "tiny-skia",
+]
+
+[[package]]
+name = "coppercraft-route"
+version = "0.1.0"
+dependencies = [
+ "coppercraft-drc",
+ "coppercraft-geom",
+ "coppercraft-model",
+ "coppercraft-pour",
+ "rstar",
+ "serde",
+]
+
+[[package]]
+name = "coppercraft-rules"
+version = "0.1.0"
+dependencies = [
+ "coppercraft-altium",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "coppercraft-vcs"
+version = "0.1.0"
+dependencies = [
+ "coppercraft-model",
+ "gix",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
