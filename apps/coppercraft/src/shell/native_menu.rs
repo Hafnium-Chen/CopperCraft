@@ -204,7 +204,13 @@ impl Shell {
                 if id == "window.close_document" {
                     *CMD_W.lock().unwrap() = Some((std::time::Instant::now(), true));
                 }
-                self.dispatch(&id);
+                if super::keys::is_save_shortcut(&id) {
+                    if !self.prefs_capturing() {
+                        self.queue_key_save(ctx, id);
+                    }
+                } else {
+                    self.dispatch(&id);
+                }
             }
         }
         #[cfg(not(target_os = "macos"))]

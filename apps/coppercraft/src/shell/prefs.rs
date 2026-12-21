@@ -301,6 +301,8 @@ fn store(p: &Prefs) -> Result<(), String> {
     save_to(&f, p)
 }
 
+const PREFERENCES_WINDOW: &str = "coppercraft_preferences";
+
 #[derive(Clone, Copy, PartialEq, Default)]
 enum Page {
     #[default]
@@ -459,6 +461,7 @@ impl Shell {
         let size = super::dialog::Size::Large;
         let max_height = (bounds.height() - 48.0).max(1.0);
         super::dialog::window(ctx, "Preferences", size)
+            .id(egui::Id::new(PREFERENCES_WINDOW))
             .constrain_to(bounds)
             .min_height((size.of(ctx).y * 0.5).min(max_height))
             .max_height(max_height)
@@ -938,7 +941,7 @@ mod tests {
                     let mut output = ctx.run_ui(input, |ui| shell.prefs_dialog(ui.ctx()));
                     output.textures_delta.clear();
                 }
-                let rect = ctx.memory(|memory| memory.area_rect(egui::Id::new("Preferences"))).unwrap();
+                let rect = ctx.memory(|memory| memory.area_rect(egui::Id::new(PREFERENCES_WINDOW))).unwrap();
                 assert!(bounds.expand(1.0).contains_rect(rect), "{page}: {rect:?} outside {bounds:?}");
             }
         }

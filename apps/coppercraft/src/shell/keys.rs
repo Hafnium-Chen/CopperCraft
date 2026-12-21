@@ -25,6 +25,8 @@ pub struct Keys {
     pub clip: Option<serde_json::Value>,
     /// Text waiting to go to the system clipboard on the next frame.
     pub to_system: Option<String>,
+    /// Save after focused editor widgets have committed this frame.
+    pub pending_save: Option<String>,
     /// Menu paths and their labels, from `accel::labels`.
     pub labels: Vec<(Context, String, String)>,
     /// Shortcut feedback: what the last shortcut or chord ran (see `key_toast`).
@@ -38,7 +40,7 @@ impl Keys {
     }
 
     pub fn new(base: Keymap) -> Self {
-        Self { map: base.clone(), symbol: with_symbol_chords(&base), in_symbol: false, base, chord: ChordState::default(), pending: None, typed: Vec::new(), clip: None, to_system: None, labels: Vec::new(), toast: None }
+        Self { map: base.clone(), symbol: with_symbol_chords(&base), in_symbol: false, base, chord: ChordState::default(), pending: None, typed: Vec::new(), clip: None, to_system: None, pending_save: None, labels: Vec::new(), toast: None }
     }
 
     /// Feed one stroke given as text (dev hook and tests); returns a resolved command.
@@ -180,6 +182,10 @@ pub(super) fn bind_menus(ui: &mut super::outline::Ui, keys: &mut Keys) {
     super::accel::labels(&ui.pcb_menus, Pcb, &mut keys.labels);
 }
 
+pub(super) fn is_save_shortcut(command: &str) -> bool {
+    matches!(command, "app.save" | "app.save_all" | "app.save_project")
+}
+
 impl Shell {
     /// Switch to another keymap now: shortcuts, menu shortcut text and accelerator underlines follow it.
     pub(super) fn set_keymap(&mut self, base: Keymap) {
@@ -215,6 +221,17 @@ impl Shell {
         self.keys.press_text(stroke, ctx, active)
     }
 
+    pub(super) fn queue_key_save(&mut self, ctx: &egui::Context, command: String) {
+        ctx.memory_mut(|memory| memory.stop_text_input());
+        self.keys.pending_save = Some(command);
+    }
+
+    pub(super) fn finish_key_save(&mut self) {
+        if let Some(command) = self.keys.pending_save.take() {
+            self.key_command(&command);
+        }
+    }
+
     pub(super) fn handle_keys(&mut self, ctx: &egui::Context) {
         // The via net list has the keyboard while it is open.
         if self.via_pick_keys(ctx) || self.pair_offer_keys(ctx) {
@@ -245,13 +262,13 @@ impl Shell {
             let save = ctx.input(|input| {
                 strokes_in(&input.events).into_iter().filter(|stroke| stroke.ctrl).find_map(|stroke| {
                     match ChordState::default().press_in(map, stroke, context, active) {
-                        Outcome::Command(command) if matches!(command.as_str(), "app.save" | "app.save_all" | "app.save_project") => Some(command),
+                        Outcome::Command(command) if is_save_shortcut(&command) => Some(command),
                         _ => None,
                     }
                 })
             });
             if let Some(command) = save {
-                self.key_command(&command);
+                self.queue_key_save(ctx, command);
             }
             return;
         }
@@ -296,7 +313,11 @@ impl Shell {
                     self.keys.typed.push(label);
                     let chord = std::mem::take(&mut self.keys.typed).join(",");
                     self.keys.pending = None;
-                    self.key_run(&c, &chord);
+                    if is_save_shortcut(&c) {
+                        self.queue_key_save(ctx, c);
+                    } else {
+                        self.key_run(&c, &chord);
+                    }
                 }
                 Outcome::Pending(next) => {
                     self.keys.typed.push(label);
