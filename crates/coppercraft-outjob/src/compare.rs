@@ -1,0 +1,630 @@
+//! Comparing two sets of output files (ours and a reference, for example Altium's own): PDF
+//! pages as pixels, Gerber and drill files as shapes, attributes and apertures, BOM and
+//! pick-and-place CSV as rows, netlists as nets. A report holds only counts and pass/fail, never
+//! names, values or pictures from the files, so it is safe to run on a customer corpus.
+
+use coppercraft_gerber::read::{Geom, Kind, Layer, read_text};
+use i_overlay::core::fill_rule::FillRule;
+use i_overlay::core::overlay::{Overlay, ShapeType};
+use i_overlay::core::overlay_rule::OverlayRule;
+use i_overlay::i_float::int::point::IntPoint;
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// One finished check: what it compared (generic labels only), the counts, and whether it passed.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Check {
+    /// `pdf`, `gerber`, `drill`, `csv`, `netlist` or `files`.
+    pub kind: &'static str,
+    /// A generic label: `page 2 of pdf 1`, `Copper,L1,Top`, `csv 1`. Never a design name.
+    pub item: String,
+    /// The counts, in words.
+    pub detail: String,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Report {
+    pub checks: Vec<Check>,
+}
+
+impl Report {
+    pub fn passed(&self) -> bool {
+        !self.checks.is_empty() && self.checks.iter().all(|c| c.ok)
+    }
+    fn add(&mut self, kind: &'static str, item: impl Into<String>, detail: impl Into<String>, ok: bool) {
+        self.checks.push(Check { kind, item: item.into(), detail: detail.into(), ok });
+    }
+    /// The report as lines for a terminal.
+    pub fn text(&self) -> String {
+        let mut s = String::new();
+        for c in &self.checks {
+            s.push_str(&format!("{} {:<8} {:<28} {}\n", if c.ok { "PASS" } else { "FAIL" }, c.kind, c.item, c.detail));
+        }
+        let bad = self.checks.iter().filter(|c| !c.ok).count();
+        s.push_str(&format!("{} checks, {} failed: {}\n", self.checks.len(), bad, if self.passed() { "PASS" } else { "FAIL" }));
+        s
+    }
+}
+
+/// How strict the comparison is.
+#[derive(Debug, Clone, Copy)]
+pub struct Tolerance {
+    /// Gerber XOR area allowed, in square millimetres (arc flattening noise).
+    pub xor_mm2: f64,
+    /// Rasterising resolution for PDFs.
+    pub dpi: u32,
+    /// Grey levels two pixels may differ by and still match.
+    pub grey: u8,
+}
+
+impl Default for Tolerance {
+    fn default() -> Self {
+        Tolerance { xor_mm2: 1e-4, dpi: 300, grey: 32 }
+    }
+}
+
+/// A file with its path relative to the folder it came from.
+struct File {
+    rel: String,
+    bytes: Vec<u8>,
+}
+
+/// Every file under `dir`, with the contents of zip files listed as if they were folders.
+fn files(dir: &Path) -> Result<Vec<File>, String> {
+    fn walk(d: &Path, root: &Path, out: &mut Vec<File>) -> Result<(), String> {
+        let mut entries: Vec<_> = std::fs::read_dir(d).map_err(|e| format!("cannot read {}: {e}", d.display()))?.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for p in entries {
+            let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().to_string();
+            if p.is_dir() {
+                walk(&p, root, out)?;
+            } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+                let mut z = zip::ZipArchive::new(std::fs::File::open(&p).map_err(|e| e.to_string())?).map_err(|e| format!("a zip file in {} cannot be read: {e}", root.display()))?;
+                for i in 0..z.len() {
+                    let mut e = z.by_index(i).map_err(|e| e.to_string())?;
+                    if e.is_file() {
+                        let mut bytes = vec![];
+                        std::io::Read::read_to_end(&mut e, &mut bytes).map_err(|e| e.to_string())?;
+                        out.push(File { rel: format!("{rel}/{}", e.name().unwrap_or_default()), bytes });
+                    }
+                }
+            } else {
+                out.push(File { rel, bytes: std::fs::read(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))? });
+            }
+        }
+        Ok(())
+    }
+    if !dir.is_dir() {
+        return Err(format!("{} is not a folder", dir.display()));
+    }
+    let mut out = vec![];
+    walk(dir, dir, &mut out)?;
+    Ok(out)
+}
+
+fn ext(f: &File) -> String {
+    Path::new(&f.rel).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+}
+
+fn base(f: &File) -> String {
+    Path::new(&f.rel).file_name().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// Pair files of one family: the same file name first, then what is left in order.
+fn pair<'a>(a: &[&'a File], b: &[&'a File]) -> (Vec<(&'a File, &'a File)>, usize, usize) {
+    let mut left: Vec<&File> = b.to_vec();
+    let mut out = vec![];
+    let mut rest = vec![];
+    for f in a {
+        match left.iter().position(|g| base(g) == base(f)) {
+            Some(i) => out.push((*f, left.remove(i))),
+            None => rest.push(*f),
+        }
+    }
+    let n = rest.len().min(left.len());
+    for (f, g) in rest.iter().zip(left.iter()) {
+        out.push((*f, *g));
+    }
+    (out, rest.len() - n, left.len() - n)
+}
+
+/// Compare two folders. Returns an error only when a folder cannot be read; differences are in
+/// the report.
+pub fn compare(ours: &Path, reference: &Path, tol: Tolerance) -> Result<Report, String> {
+    let (a, b) = (files(ours)?, files(reference)?);
+    Ok(compare_files(&a, &b, tol))
+}
+
+fn compare_files(a: &[File], b: &[File], tol: Tolerance) -> Report {
+    let mut rep = Report::default();
+    fn family(v: &[File], pick: fn(&File) -> bool) -> Vec<&File> {
+        v.iter().filter(|f| pick(f)).collect()
+    }
+    type Pick = (&'static str, fn(&File) -> bool);
+    let picks: [Pick; 3] = [("pdf", |f| ext(f) == "pdf"), ("csv", |f| ext(f) == "csv"), ("netlist", |f| ext(f) == "net")];
+    for (kind, pick) in picks {
+        let (fa, fb) = (family(a, pick), family(b, pick));
+        let (pairs, only_a, only_b) = pair(&fa, &fb);
+        if only_a + only_b > 0 {
+            rep.add("files", kind, format!("{only_a} only in ours, {only_b} only in the reference"), false);
+        }
+        for (i, (x, y)) in pairs.iter().enumerate() {
+            let item = format!("{kind} {}", i + 1);
+            match kind {
+                "pdf" => pdf(&mut rep, &item, &x.bytes, &y.bytes, tol),
+                "csv" => csv(&mut rep, &item, &x.bytes, &y.bytes),
+                _ => netlist(&mut rep, &item, &x.bytes, &y.bytes),
+            }
+        }
+    }
+    fabs(&mut rep, a, b, tol);
+    if rep.checks.is_empty() {
+        rep.add("files", "nothing to compare", "no PDF, Gerber, drill, CSV or netlist files in the folders", false);
+    }
+    rep
+}
+
+// ---------------------------------------------------------------------------------------------
+// PDF
+
+/// A grey page: width, height, pixels.
+struct Gray(usize, usize, Vec<u8>);
+
+fn pgm(bytes: &[u8]) -> Option<Gray> {
+    let mut at = 0;
+    let mut tok = || -> Option<String> {
+        while bytes.get(at).is_some_and(|c| c.is_ascii_whitespace()) {
+            at += 1;
+        }
+        if bytes.get(at) == Some(&b'#') {
+            while bytes.get(at).is_some_and(|c| *c != b'\n') {
+                at += 1;
+            }
+            return None;
+        }
+        let s = at;
+        while bytes.get(at).is_some_and(|c| !c.is_ascii_whitespace()) {
+            at += 1;
+        }
+        Some(String::from_utf8_lossy(&bytes[s..at]).into_owned())
+    };
+    if tok()? != "P5" {
+        return None;
+    }
+    let (w, h, _max) = (tok()?.parse().ok()?, tok()?.parse().ok()?, tok()?);
+    let data = bytes.get(at + 1..)?.to_vec();
+    (data.len() >= w * h).then_some(Gray(w, h, data))
+}
+
+/// Rasterise every page of a PDF with poppler's `pdftoppm`.
+fn rasterise(pdf: &[u8], dpi: u32, tag: &str) -> Result<Vec<Gray>, String> {
+    let dir = std::env::temp_dir().join(format!("coppercraft-compare-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("in.pdf"), pdf).map_err(|e| e.to_string())?;
+    let run = std::process::Command::new("pdftoppm").args(["-r", &dpi.to_string(), "-gray"]).arg(dir.join("in.pdf")).arg(dir.join("p")).output();
+    let out = match run {
+        Ok(o) if o.status.success() => Ok(()),
+        Ok(_) => Err("pdftoppm could not read the PDF".to_string()),
+        Err(_) => Err("pdftoppm (poppler) is not installed; PDF comparison needs it".to_string()),
+    };
+    let mut pages: Vec<_> = std::fs::read_dir(&dir).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "pgm")).collect()).unwrap_or_default();
+    pages.sort_by_key(|p| (p.to_string_lossy().len(), p.clone()));
+    let imgs: Vec<Gray> = pages.iter().filter_map(|p| pgm(&std::fs::read(p).ok()?)).collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    out.map(|_| imgs)
+}
+
+/// Pixels of `a` that no pixel of `b` within one pixel matches (to `grey` levels): an
+/// anti-aliasing fringe is not a difference.
+fn differing(a: &Gray, b: &Gray, grey: u8) -> usize {
+    let mut n = 0;
+    let at = |g: &Gray, x: isize, y: isize| -> Option<u8> { (x >= 0 && y >= 0 && (x as usize) < g.0 && (y as usize) < g.1).then(|| g.2[y as usize * g.0 + x as usize]) };
+    for y in 0..a.1 {
+        for x in 0..a.0 {
+            let v = a.2[y * a.0 + x];
+            if v.abs_diff(b.2[y * b.0 + x]) <= grey {
+                continue;
+            }
+            let near = (-1..=1).any(|dy| (-1..=1).any(|dx| at(b, x as isize + dx, y as isize + dy).is_some_and(|w| w.abs_diff(v) <= grey)));
+            if !near {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+fn pdf(rep: &mut Report, item: &str, ours: &[u8], reference: &[u8], tol: Tolerance) {
+    let (x, y) = match (rasterise(ours, tol.dpi, "a"), rasterise(reference, tol.dpi, "b")) {
+        (Ok(x), Ok(y)) => (x, y),
+        (Err(e), _) | (_, Err(e)) => return rep.add("pdf", item, e, false),
+    };
+    rep.add("pdf", item, format!("pages {} / {}", x.len(), y.len()), x.len() == y.len());
+    for (i, (p, q)) in x.iter().zip(&y).enumerate() {
+        let label = format!("{item} page {}", i + 1);
+        if (p.0, p.1) != (q.0, q.1) {
+            rep.add("pdf", label, format!("size {}x{} px / {}x{} px", p.0, p.1, q.0, q.1), false);
+            continue;
+        }
+        let d = differing(p, q, tol.grey).max(differing(q, p, tol.grey));
+        rep.add("pdf", label, format!("{}x{} px at {} dpi, {d} differing px", p.0, p.1, tol.dpi), d == 0);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Gerber and drill
+
+type Ring = Vec<IntPoint<i64>>;
+
+fn ccw(mut r: Ring) -> Ring {
+    let a: f64 = (0..r.len()).map(|i| {
+        let (p, q) = (r[i], r[(i + 1) % r.len()]);
+        p.x as f64 * q.y as f64 - q.x as f64 * p.y as f64
+    }).sum();
+    if a < 0.0 {
+        r.reverse();
+    }
+    r
+}
+
+fn disc(x: i64, y: i64, d: i64) -> Ring {
+    const N: usize = 64;
+    (0..N).map(|i| {
+        let t = std::f64::consts::TAU * i as f64 / N as f64;
+        IntPoint::new(x + (t.cos() * d as f64 / 2.0).round() as i64, y + (t.sin() * d as f64 / 2.0).round() as i64)
+    }).collect()
+}
+
+/// The rings one object paints.
+fn rings(g: &Geom) -> Vec<Ring> {
+    match g {
+        Geom::Disc { at, d } => vec![disc(at.x, at.y, *d)],
+        Geom::Poly(p) => vec![ccw(p.iter().map(|p| IntPoint::new(p.x, p.y)).collect())],
+        Geom::Stroke { width, pts } => {
+            let mut out: Vec<Ring> = pts.iter().map(|p| disc(p.x, p.y, *width)).collect();
+            for w in pts.windows(2) {
+                let (dx, dy) = ((w[1].x - w[0].x) as f64, (w[1].y - w[0].y) as f64);
+                let l = dx.hypot(dy);
+                if l == 0.0 {
+                    continue;
+                }
+                let (nx, ny) = (-dy / l * *width as f64 / 2.0, dx / l * *width as f64 / 2.0);
+                let c = |p: coppercraft_geom::Point, s: f64| IntPoint::new(p.x + (nx * s).round() as i64, p.y + (ny * s).round() as i64);
+                out.push(ccw(vec![c(w[0], 1.0), c(w[1], 1.0), c(w[1], -1.0), c(w[0], -1.0)]));
+            }
+            out
+        }
+    }
+}
+
+type Shapes = Vec<Vec<Ring>>;
+
+fn run(rule: OverlayRule, subject: &[Ring], clip: &[Ring]) -> Shapes {
+    let mut o: Overlay<i64> = Overlay::new(subject.len() + clip.len());
+    subject.iter().for_each(|r| o.add_contour(r, ShapeType::Subject));
+    clip.iter().for_each(|r| o.add_contour(r, ShapeType::Clip));
+    o.overlay(rule, FillRule::NonZero)
+}
+
+fn flat(s: &Shapes) -> Vec<Ring> {
+    s.iter().flatten().cloned().collect()
+}
+
+/// What the layer leaves dark: objects applied in order, a clear one erasing what came before.
+fn image(l: &Layer) -> Shapes {
+    let mut acc: Shapes = vec![];
+    let mut i = 0;
+    while i < l.objs.len() {
+        let clear = l.objs[i].clear;
+        let mut batch: Vec<Ring> = vec![];
+        while i < l.objs.len() && l.objs[i].clear == clear {
+            batch.extend(rings(&l.objs[i].geom));
+            i += 1;
+        }
+        acc = run(if clear { OverlayRule::Difference } else { OverlayRule::Union }, &flat(&acc), &batch);
+    }
+    acc
+}
+
+fn area(s: &Shapes) -> f64 {
+    let ring = |r: &Ring| -> f64 { ((0..r.len()).map(|i| (r[i], r[(i + 1) % r.len()])).map(|(p, q)| p.x as f64 * q.y as f64 - q.x as f64 * p.y as f64).sum::<f64>() / 2.0).abs() };
+    s.iter().map(|sh| sh.iter().enumerate().map(|(i, r)| if i == 0 { ring(r) } else { -ring(r) }).sum::<f64>()).sum()
+}
+
+/// Square millimetres of the XOR of two layers' images.
+pub fn xor_mm2(a: &Layer, b: &Layer) -> f64 {
+    let x = run(OverlayRule::Xor, &flat(&image(a)), &flat(&image(b)));
+    area(&x) / 1e12
+}
+
+/// Hits and slots of a drill layer, rounded to a micron, sorted.
+fn holes(l: &Layer) -> Vec<(i64, i64, i64, i64, i64)> {
+    let u = |v: i64| (v as f64 / 1000.0).round() as i64;
+    let mut out: Vec<_> = l.objs.iter().filter_map(|o| match &o.geom {
+        Geom::Disc { at, d } => Some((u(at.x), u(at.y), u(*d), u(at.x), u(at.y))),
+        Geom::Stroke { width, pts } if pts.len() >= 2 => {
+            let (p, q) = (pts[0], pts[pts.len() - 1]);
+            Some((u(p.x), u(p.y), u(*width), u(q.x), u(q.y)))
+        }
+        _ => None,
+    }).collect();
+    out.sort();
+    out
+}
+
+/// The multiset difference size of two sorted lists.
+fn unmatched<T: Ord>(a: &[T], b: &[T]) -> usize {
+    let (mut i, mut j, mut n) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Equal => (i, j) = (i + 1, j + 1),
+            std::cmp::Ordering::Less => (i, n) = (i + 1, n + 1),
+            std::cmp::Ordering::Greater => (j, n) = (j + 1, n + 1),
+        }
+    }
+    n + (a.len() - i) + (b.len() - j)
+}
+
+/// Aperture definitions, with their D codes dropped and numbers normalised, sorted.
+fn apertures(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = text.split('%').filter_map(|c| c.trim().strip_suffix('*')?.strip_prefix("ADD")).map(|d| {
+        let body = d.trim_start_matches(|c: char| c.is_ascii_digit());
+        let (shape, args) = body.split_once(',').unwrap_or((body, ""));
+        let nums: Vec<String> = args.split('X').map(|n| n.parse::<f64>().map_or(n.to_string(), |v| format!("{v:.6}"))).collect();
+        format!("{shape},{}", nums.join("X"))
+    }).collect();
+    out.sort();
+    out
+}
+
+/// X2 attribute commands: file ones (minus what changes on every export) and object ones.
+fn attributes(text: &str) -> (Vec<String>, Vec<String>) {
+    let (mut file, mut object) = (vec![], vec![]);
+    for c in text.split('%').map(str::trim).filter_map(|c| c.strip_suffix('*')) {
+        if let Some(a) = c.strip_prefix("TF.") {
+            let name = a.split(',').next().unwrap_or("");
+            if !matches!(name, "GenerationSoftware" | "CreationDate" | "ProjectId" | "MD5") {
+                file.push(c.to_string());
+            }
+        } else if c.starts_with("TO.") || c.starts_with("TA.") {
+            object.push(c.to_string());
+        }
+    }
+    file.sort();
+    object.sort();
+    (file, object)
+}
+
+fn fabs(rep: &mut Report, a: &[File], b: &[File], tol: Tolerance) {
+    let load = |v: &[File]| -> Vec<(String, String, Layer)> {
+        let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+        v.iter().filter(|f| coppercraft_gerber::read::is_fab_file(&base(f))).map(|f| {
+            let text = String::from_utf8_lossy(&f.bytes).into_owned();
+            let l = read_text(&f.rel, &text);
+            let mut key = format!("{:?} {:?} {:?}{}", l.kind, l.side, l.copper, if l.function.contains("NonPlated") { " NonPlated" } else { "" });
+            let n = seen.entry(key.clone()).or_default();
+            *n += 1;
+            if *n > 1 {
+                key = format!("{key} #{n}");
+            }
+            (key, text, l)
+        }).collect()
+    };
+    let (la, lb) = (load(a), load(b));
+    let mut left: Vec<_> = lb.iter().collect();
+    for (key, ta, x) in &la {
+        let Some(i) = left.iter().position(|(k, ..)| k == key) else {
+            rep.add(if x.kind == Kind::Drill { "drill" } else { "gerber" }, key.clone(), "no such layer in the reference", false);
+            continue;
+        };
+        let (_, tb, y) = left.remove(i);
+        if x.kind == Kind::Drill {
+            let (ha, hb) = (holes(x), holes(y));
+            let d = unmatched(&ha, &hb);
+            let tools = |h: &[(i64, i64, i64, i64, i64)]| -> Vec<i64> { let mut t: Vec<i64> = h.iter().map(|x| x.2).collect(); t.dedup_by(|a, b| a == b); t.sort(); t.dedup(); t };
+            let (tx, ty) = (tools(&ha), tools(&hb));
+            rep.add("drill", key.clone(), format!("holes {} / {}, unmatched {d}, tool sizes {} / {}", ha.len(), hb.len(), tx.len(), ty.len()), d == 0 && tx == ty);
+            continue;
+        }
+        let xor = xor_mm2(x, y);
+        let (pa, pb) = (apertures(ta), apertures(tb));
+        let ad = unmatched(&pa, &pb);
+        let ((fa, oa), (fb, ob)) = (attributes(ta), attributes(tb));
+        let (fd, od) = (unmatched(&fa, &fb), unmatched(&oa, &ob));
+        rep.add("gerber", key.clone(), format!("XOR {xor:.6} mm2, apertures {} / {} (unmatched {ad}), file attributes unmatched {fd}, object attributes {} / {} (unmatched {od})", pa.len(), pb.len(), oa.len(), ob.len()), xor <= tol.xor_mm2 && ad == 0 && fd == 0 && od == 0);
+    }
+    for (key, _, x) in left {
+        rep.add(if x.kind == Kind::Drill { "drill" } else { "gerber" }, key.clone(), "no such layer in ours", false);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// CSV and netlists
+
+/// Parse CSV with quoted fields.
+pub fn csv_rows(text: &str) -> Vec<Vec<String>> {
+    let (mut rows, mut row, mut cell, mut quoted) = (vec![], vec![], String::new(), false);
+    let mut chars = text.trim_start_matches('\u{feff}').chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, quoted) {
+            ('"', true) if chars.peek() == Some(&'"') => {
+                cell.push('"');
+                chars.next();
+            }
+            ('"', _) => quoted = !quoted,
+            (',', false) => row.push(std::mem::take(&mut cell)),
+            ('\r', false) => {}
+            ('\n', false) => {
+                row.push(std::mem::take(&mut cell));
+                rows.push(std::mem::take(&mut row));
+            }
+            _ => cell.push(c),
+        }
+    }
+    if !cell.is_empty() || !row.is_empty() {
+        row.push(cell);
+        rows.push(row);
+    }
+    rows.retain(|r| !(r.len() == 1 && r[0].is_empty()));
+    rows
+}
+
+fn csv(rep: &mut Report, item: &str, ours: &[u8], reference: &[u8]) {
+    let (a, b) = (csv_rows(&String::from_utf8_lossy(ours)), csv_rows(&String::from_utf8_lossy(reference)));
+    let cols = a.first().map_or(0, Vec::len).max(b.first().map_or(0, Vec::len));
+    let mut per = vec![0usize; cols];
+    for (r, s) in a.iter().zip(&b) {
+        for (c, n) in per.iter_mut().enumerate() {
+            if r.get(c) != s.get(c) {
+                *n += 1;
+            }
+        }
+    }
+    let headers = a.first() == b.first();
+    let diffs: Vec<String> = per.iter().enumerate().filter(|(_, n)| **n > 0).map(|(c, n)| format!("column {}: {n}", c + 1)).collect();
+    let (mut sa, mut sb) = (a.clone(), b.clone());
+    sa.sort();
+    sb.sort();
+    let order = !diffs.is_empty() && a.len() == b.len() && sa == sb;
+    let detail = format!("rows {} / {}, columns {} / {}, headers {}, differing cells [{}]{}", a.len(), b.len(), a.first().map_or(0, Vec::len), b.first().map_or(0, Vec::len), if headers { "equal" } else { "differ" }, diffs.join(", "), if order { ", same rows in a different order" } else { "" });
+    rep.add("csv", item, detail, a.len() == b.len() && headers && diffs.is_empty());
+}
+
+/// Protel 2 netlist: `( NET` blocks of `designator-pin` lines. Returns (net, sorted pins) sorted.
+pub fn protel_nets(text: &str) -> Vec<(String, Vec<String>)> {
+    let mut nets = vec![];
+    let mut lines = text.lines().map(str::trim);
+    while let Some(l) = lines.next() {
+        if l == "(" {
+            let name = lines.next().unwrap_or("").to_string();
+            let mut pins: Vec<String> = lines.by_ref().take_while(|l| *l != ")").map(|l| l.split_whitespace().next().unwrap_or("").to_string()).collect();
+            pins.sort();
+            nets.push((name, pins));
+        }
+    }
+    nets.sort();
+    nets
+}
+
+fn netlist(rep: &mut Report, item: &str, ours: &[u8], reference: &[u8]) {
+    let (a, b) = (protel_nets(&String::from_utf8_lossy(ours)), protel_nets(&String::from_utf8_lossy(reference)));
+    let d = unmatched(&a, &b);
+    let pins = |n: &[(String, Vec<String>)]| n.iter().map(|x| x.1.len()).sum::<usize>();
+    rep.add("netlist", item, format!("nets {} / {}, pin connections {} / {}, unmatched nets {d}", a.len(), b.len(), pins(&a), pins(&b)), d == 0 && !a.is_empty());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn led() -> (coppercraft_model::Project, std::path::PathBuf) {
+        let mut s = coppercraft_engine::Session::default();
+        s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
+        let d = std::env::temp_dir().join(format!("coppercraft-compare-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        (s.project, d)
+    }
+
+    fn make(p: &coppercraft_model::Project, dir: &Path) {
+        let rep = crate::run(&crate::OutJob::default_fab(&p.name), p, 0, dir, None).unwrap();
+        assert!(!rep.outputs.is_empty());
+    }
+
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            let t = to.join(e.file_name());
+            if e.path().is_dir() { copy(&e.path(), &t) } else { std::fs::write(t, std::fs::read(e.path()).unwrap()).unwrap() }
+        }
+    }
+
+    fn edit(dir: &Path, pick: impl Fn(&str) -> bool, f: impl Fn(&str) -> String) -> usize {
+        let mut n = 0;
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                n += edit(&p, &pick, &f);
+            } else if pick(&p.file_name().unwrap().to_string_lossy()) {
+                std::fs::write(&p, f(&std::fs::read_to_string(&p).unwrap())).unwrap();
+                n += 1;
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn the_led_board_matches_itself_and_a_changed_copy_fails() {
+        let (p, d) = led();
+        let (a, b) = (d.join("a"), d.join("b"));
+        make(&p, &a);
+        copy(&a, &b);
+        let rep = compare(&a, &b, Tolerance::default()).unwrap();
+        assert!(rep.passed(), "{}", rep.text());
+        assert!(rep.checks.iter().any(|c| c.kind == "gerber") && rep.checks.iter().any(|c| c.kind == "drill") && rep.checks.iter().any(|c| c.kind == "csv"), "{}", rep.text());
+        assert!(rep.checks.iter().all(|c| !c.item.contains("LED")), "labels never carry the design name");
+        // Move every flash in the top copper by 0.1 mm: the XOR is no longer zero.
+        let moved = edit(&b, |n| n.contains("F_Cu"), |t| t.lines().map(|l| if l.contains("D03*") && l.starts_with('X') { l.replacen('X', "X1", 1) } else { l.to_string() }).collect::<Vec<_>>().join("\n"));
+        assert!(moved >= 1);
+        let rep = compare(&a, &b, Tolerance::default()).unwrap();
+        assert!(!rep.passed());
+        assert!(rep.checks.iter().any(|c| c.kind == "gerber" && !c.ok), "{}", rep.text());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn xor_area_of_shapes() {
+        let sq = |x: i64, w: i64| Layer { name: "a.gbr".into(), function: String::new(), kind: Kind::Copper, side: coppercraft_gerber::read::Side::Top, copper: Some(1), skipped: 0,
+            objs: vec![coppercraft_gerber::read::Obj { geom: Geom::Poly(vec![coppercraft_geom::pt(x, 0), coppercraft_geom::pt(x + w, 0), coppercraft_geom::pt(x + w, w), coppercraft_geom::pt(x, w)]), clear: false }] };
+        let mm = 1_000_000;
+        assert!(xor_mm2(&sq(0, mm), &sq(0, mm)) < 1e-9);
+        // Shifted by half its width: the two halves that do not overlap, 0.5 mm2 in all.
+        assert!((xor_mm2(&sq(0, mm), &sq(mm / 2, mm)) - 1.0).abs() < 1e-6);
+        // A clear object erases: the same square with a clear disc differs by the disc's area.
+        let mut c = sq(0, 4 * mm);
+        c.objs.push(coppercraft_gerber::read::Obj { geom: Geom::Disc { at: coppercraft_geom::pt(2 * mm, 2 * mm), d: mm }, clear: true });
+        let a = xor_mm2(&sq(0, 4 * mm), &c);
+        assert!((a - std::f64::consts::PI / 4.0).abs() < 0.01, "{a}");
+    }
+
+    #[test]
+    fn csv_netlist_and_drill_differences_are_counted() {
+        let mut rep = Report::default();
+        csv(&mut rep, "csv 1", b"A,B\n1,\"x,y\"\n2,z\n", b"A,B\n1,\"x,y\"\n2,w\n");
+        assert!(!rep.checks[0].ok && rep.checks[0].detail.contains("column 2: 1"), "{:?}", rep.checks[0]);
+        csv(&mut rep, "csv 2", b"A,B\n1,x\n2,z\n", b"A,B\n2,z\n1,x\n");
+        assert!(!rep.checks[1].ok && rep.checks[1].detail.contains("different order"));
+        csv(&mut rep, "csv 3", b"A\n1\n", b"A\n1\n");
+        assert!(rep.checks[2].ok);
+        let net = "[\nR1\n]\n(\nGND\nR1-2\nC1-2\n)\n(\nVCC\nR1-1\n)\n";
+        netlist(&mut rep, "n1", net.as_bytes(), net.replace("C1-2\n", "C1-1\n").as_bytes());
+        assert!(!rep.checks[3].ok && rep.checks[3].detail.contains("unmatched nets 2"), "{:?}", rep.checks[3]);
+        netlist(&mut rep, "n2", net.as_bytes(), net.as_bytes());
+        assert!(rep.checks[4].ok);
+        let ap = apertures("%ADD10C,0.250*%\n%ADD11R,1.0X0.5*%\n");
+        assert_eq!(ap, apertures("%ADD99R,1X0.50*%%ADD12C,0.25*%"));
+        let (f, o) = attributes("%TF.FileFunction,Copper,L1,Top*%\n%TF.CreationDate,2020*%\n%TO.P,R1,1*%\n");
+        assert_eq!((f.len(), o.len()), (1, 1));
+    }
+
+    #[test]
+    fn pdf_pixels_compare_when_poppler_is_installed() {
+        if std::process::Command::new("pdftoppm").arg("-v").output().is_err() {
+            return;
+        }
+        let page = |x: f64| {
+            let mut d = coppercraft_render::pdf::Doc::new("t");
+            let mut p = coppercraft_render::pdf::Page::new((200.0, 200.0));
+            p.line((10.0, 10.0), (10.0 + x as f32, 100.0), 4.0, 0x000000);
+            d.pages.push(p);
+            d.to_bytes()
+        };
+        let mut rep = Report::default();
+        pdf(&mut rep, "pdf 1", &page(50.0), &page(50.0), Tolerance::default());
+        assert!(rep.checks.iter().all(|c| c.ok), "{}", rep.text());
+        pdf(&mut rep, "pdf 2", &page(50.0), &page(90.0), Tolerance::default());
+        assert!(rep.checks.iter().any(|c| !c.ok && c.item.contains("page 1")), "{}", rep.text());
+    }
+}

@@ -24,6 +24,10 @@ const HELP: &str = "coppercraft-cli <command>
   lib generate --out <dir> [--only <prefix>]...
         write CopperCraft's standard parts library (one .cclib per family, library.json, README)
         into <dir>, generated from parameters so it rebuilds byte for byte (--only passives/ ...)
+  compare <ours-dir> <reference-dir> [--json] [--xor-mm2 <n>] [--dpi <n>]
+        compare two sets of output files (PDF pixels, Gerber and drill shapes, apertures and X2
+        attributes, BOM and pick-and-place CSV rows, netlists); prints counts and pass/fail only,
+        exits 1 when anything differs
   merge-driver <base> <ours> <theirs>
         git's merge driver for .ccprj/.ccsch/.ccpcb: merges objects by id, writes <ours>
   mcp [--project <project>] [--core] [--attach [--port <port>]]
@@ -101,6 +105,23 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             let out = s.run(id, params).map_err(|e| e.to_string())?;
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
             finish(&mut s, save)
+        }
+        "compare" => {
+            let mut tol = coppercraft_outjob::compare::Tolerance::default();
+            if let Some(v) = flag(&mut args, "--xor-mm2") {
+                tol.xor_mm2 = v.parse().map_err(|_| format!("--xor-mm2 needs a number, not {v}"))?;
+            }
+            if let Some(v) = flag(&mut args, "--dpi") {
+                tol.dpi = v.parse().map_err(|_| format!("--dpi needs a whole number, not {v}"))?;
+            }
+            let (Some(a), Some(b)) = (args.get(1), args.get(2)) else { return Err("compare needs <ours-dir> and <reference-dir>".into()) };
+            let rep = coppercraft_outjob::compare::compare(std::path::Path::new(a), std::path::Path::new(b), tol)?;
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+            } else {
+                print!("{}", rep.text());
+            }
+            if rep.passed() { Ok(()) } else { Err("the outputs differ".into()) }
         }
         "commands" => {
             let s = Session::default();

@@ -11,6 +11,7 @@ coppercraft-model = { path = "../coppercraft-model" }
 coppercraft-gerber = { path = "../coppercraft-gerber" }
 coppercraft-connect = { path = "../coppercraft-connect" }
 coppercraft-render = { path = "../coppercraft-render" }
+i_overlay = "9.3"
 coppercraft-3d = { path = "../coppercraft-3d" }
 coppercraft-models = { path = "../coppercraft-models" }
 # The mesh type coppercraft-3d hands back, at the same pinned rev as coppercraft-3d.

@@ -4,6 +4,7 @@
 //! reads an Altium `.OutJob`.
 
 mod altium;
+pub mod compare;
 mod fabnotes;
 pub mod jlc;
 pub mod ipc2581;
