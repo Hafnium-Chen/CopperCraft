@@ -112,6 +112,10 @@ fn solid_breps(d: &mut Data, name: &str, m: &cad_mesh::Mesh) -> Vec<usize> {
         (0..3).any(|k| hi[k] - lo[k] < 1e-6)
     };
     if groups.len() <= 1 {
+        let corners: Vec<[f64; 3]> = m.triangles.iter().flatten().map(|&i| { let p = m.positions[i as usize]; [p.x, p.y, p.z] }).collect();
+        if corners.is_empty() || flat(&mut corners.iter()) {
+            return vec![];
+        }
         return solid_brep_of(d, name, m).into_iter().collect();
     }
     groups

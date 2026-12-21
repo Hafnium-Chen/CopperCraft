@@ -430,8 +430,33 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
             }
         };
         // The check reports need the engine's checks: make them first.
-        let reports = super::outjob_edit::check_reports(s, &job, a.board, a.only.as_deref())?;
+        let only = a.only.as_deref();
+        let checks_only = if job.stop_on_validation_errors && job.containers.iter().any(|c| {
+            c.outputs.iter().any(|o| o.enabled && o.kind.category() != "Validation"
+                && only.is_none_or(|name| c.name.eq_ignore_ascii_case(name) || o.name.eq_ignore_ascii_case(name)))
+        }) { None } else { only };
+        let (reports, failed) = super::outjob_edit::check_reports(s, &job, a.board, checks_only)?;
         let made = |k: &cf_outjob::Kind| reports.get(k.id()).cloned();
+        if job.stop_on_validation_errors && !failed.is_empty() {
+            // Write the validation reports so the failures can be read, and nothing else.
+            let mut checks = job.clone();
+            for c in &mut checks.containers {
+                if c.outputs.iter().any(|o| o.kind.category() != "Validation") {
+                    // Preserve a previous release from a container that also holds production files.
+                    c.folder.push_str("-validation");
+                }
+                c.outputs.retain(|o| o.kind.category() == "Validation"
+                    && checks_only.is_none_or(|name| c.name.eq_ignore_ascii_case(name) || o.name.eq_ignore_ascii_case(name)));
+            }
+            let details = match cf_outjob::run_with(&checks, project, a.board, &dir, None, &made) {
+                Ok(report) => {
+                    let paths = report.outputs.iter().map(|o| o.path.display().to_string()).collect::<std::collections::BTreeSet<_>>();
+                    format!(" (reports in {})", paths.into_iter().collect::<Vec<_>>().join(", "))
+                }
+                Err(error) => format!(" (could not write reports: {error})"),
+            };
+            return Err(Error::Refused(format!("validation failed, so no other outputs were made: {}{details}", failed.join("; "))));
+        }
         let report = cf_outjob::run_with(&job, project, a.board, &dir, a.only.as_deref(), &made).map_err(|e| Error::Refused(e.to_string()))?;
         warnings.extend(report.warnings().map(String::from));
         // The BOM and the assembly drawing find the same problems: say each once.

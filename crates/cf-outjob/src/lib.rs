@@ -83,10 +83,18 @@ pub struct OutJob {
     /// The project variant to build for; none means the base design.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
+    /// Run the validation outputs (design rules, electrical rules, design check) first, and stop
+    /// before any other output when one fails.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stop_on_validation_errors: bool,
     pub containers: Vec<Container>,
     /// Fields this version does not know, kept so a save does not lose them.
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// Altium's "Output Container": a folder (or zip) that outputs are written into.
@@ -395,7 +403,7 @@ impl Output {
 
 impl OutJob {
     pub fn new(name: &str) -> OutJob {
-        OutJob { format: FORMAT.into(), name: name.into(), variant: None, containers: vec![], extra: Extra::new() }
+        OutJob { format: FORMAT.into(), name: name.into(), variant: None, stop_on_validation_errors: false, containers: vec![], extra: Extra::new() }
     }
 
     /// Fabrication (zipped Gerber, drill, job file, readme and fab drawing), assembly (a generic BOM, pick and

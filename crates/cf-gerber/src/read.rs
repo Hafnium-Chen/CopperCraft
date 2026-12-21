@@ -738,6 +738,7 @@ fn excellon(text: &str) -> (Vec<Obj>, String, usize) {
     let mut objs = Vec::new();
     let mut skipped = 0;
     let mut header = false;
+    let mut route: Option<(f64, f64)> = None;
     let num = |s: &str, inch: bool, dec: Option<i32>, lz: bool| -> f64 {
         let unit = if inch { 25_400_000.0 } else { 1_000_000.0 };
         if s.contains('.') {
@@ -806,7 +807,7 @@ fn excellon(text: &str) -> (Vec<Obj>, String, usize) {
             inch = true;
             continue;
         }
-        if l.starts_with("FMAT") || l.starts_with("G90") || l.starts_with("G05") || l.starts_with("M30") || l.starts_with("M00") || l.starts_with("G00") || l.starts_with("ICI") || l.starts_with("VER") {
+        if l.starts_with("FMAT") || l.starts_with("G90") || l.starts_with("G05") || l.starts_with("M30") || l.starts_with("M00") || l.starts_with("ICI") || l.starts_with("VER") {
             continue;
         }
         if let Some(t) = l.strip_prefix('T') {
@@ -823,6 +824,31 @@ fn excellon(text: &str) -> (Vec<Obj>, String, usize) {
             continue;
         }
         if header {
+            continue;
+        }
+        // Routed slots: `G00` moves, `M15` puts the tool down, `G01` cuts to the end, `M16` lifts it.
+        if let Some(r) = l.strip_prefix("G00") {
+            if !r.is_empty() {
+                at = coords(r, at, inch, dec, lz);
+            }
+            route = None;
+            continue;
+        }
+        if l == "M15" {
+            route = Some(at);
+            continue;
+        }
+        if l == "M16" {
+            route = None;
+            continue;
+        }
+        if let (Some(r), Some(p0)) = (l.strip_prefix("G01"), route) {
+            let d = tools.get(&tool).copied().unwrap_or(0.0).round() as Coord;
+            let p1 = coords(r, at, inch, dec, lz);
+            let q = |p: (f64, f64)| pt(p.0.round() as Coord, p.1.round() as Coord);
+            objs.push(Obj { geom: Geom::Stroke { width: d, pts: vec![q(p0), q(p1)] }, clear: false });
+            at = p1;
+            route = Some(p1);
             continue;
         }
         if l.starts_with('X') || l.starts_with('Y') {

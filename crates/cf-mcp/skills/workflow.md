@@ -343,6 +343,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     into the project folder; run it with `outjob.run {"board": 0, "dir": "Project Outputs", "job": "JLCPCB.ccoutjob"}`.
     Turn one of its outputs off (or back on) with `outjob.output.enable {"job": "JLCPCB.ccoutjob", "output": "Assembly/Assembly Drawing", "enabled": false}`;
     a disabled output is skipped by outjob.run.
+    The templates start with a Validation container (design rules, electrical rules, design check) and set
+    `stop_on_validation_errors`: enabled checks run before generating other outputs, including when `only` selects a fabrication output or container. When a check fails, outjob.run writes the validation reports and names the failure.
+    Run a single container with `"only": "Fabrication"` to skip validation.
     Change an output's settings with `outjob.output.set {"job": "JLCPCB.ccoutjob", "output": "Assembly/Pick and Place", "settings": {"units": "mil"}}`
     (only the values to change; a wrong name is refused with the names that output has).
     Add an output with `outjob.output.add {"job": "JLCPCB.ccoutjob", "kind": "design_check"}` (kinds: gerber, nc_drill, gerber_job, fab_notes,
