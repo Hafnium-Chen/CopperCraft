@@ -52,9 +52,10 @@ impl Shell {
         sch_snap::point(self.snap_sheet(), raw, viewcmds::sheet_step(), range).0
     }
 
-    /// The rest of a wire or bus from `last` to `at` in the corner mode.
+    /// The rest of a wire or bus from `last` to `at` in the corner mode (the other corner if
+    /// this one would run along a wire).
     pub(super) fn sch_wire_path(&self, last: Point, at: Point) -> Vec<Point> {
-        sch_snap::corner_path(last, at, self.ssnap.corner)
+        sch_snap::wire_path(self.snap_sheet(), last, at, self.ssnap.corner)
     }
 
     /// A click of the wire, bus or harness tool at `at`: the first point, or the corner-mode

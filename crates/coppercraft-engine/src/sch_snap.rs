@@ -139,6 +139,36 @@ pub fn corner_path(a: Point, b: Point, mode: u8) -> Vec<Point> {
     if corner == b || corner == a { vec![b] } else { vec![corner, b] }
 }
 
+/// Whether the segment `a`-`b` runs along a wire or bus of the sheet (on its line, sharing a length).
+pub fn on_wire(sheet: &sch::Sheet, a: Point, b: Point) -> bool {
+    let d = b - a;
+    let cross = |p: Point| d.x as i128 * (p.y - a.y) as i128 - d.y as i128 * (p.x - a.x) as i128;
+    let t = |p: Point| d.x as i128 * (p.x - a.x) as i128 + d.y as i128 * (p.y - a.y) as i128;
+    let len = t(b);
+    len > 0
+        && sheet.items.iter().any(|i| match &i.kind {
+            sch::Kind::Wire { points } | sch::Kind::Bus { points } => points.windows(2).any(|w| {
+                let (lo, hi) = (t(w[0]).min(t(w[1])), t(w[0]).max(t(w[1])));
+                cross(w[0]) == 0 && cross(w[1]) == 0 && lo.max(0) < hi.min(len)
+            }),
+            _ => false,
+        })
+}
+
+/// The corner-mode path from `a` to `b` on a sheet, with the other corner when the chosen one
+/// would run along a wire (a wire started or ended on a wire leaves it square, not doubled).
+pub fn wire_path(sheet: Option<&sch::Sheet>, a: Point, b: Point, mode: u8) -> Vec<Point> {
+    let path = corner_path(a, b, mode);
+    let doubles = |path: &[Point]| sheet.is_some_and(|s| std::iter::once(a).chain(path.iter().copied()).collect::<Vec<_>>().windows(2).any(|w| on_wire(s, w[0], w[1])));
+    if mode < 4 && path.len() == 2 && doubles(&path) {
+        let other = corner_path(a, b, mode ^ 1);
+        if !doubles(&other) {
+            return other;
+        }
+    }
+    path
+}
+
 /// Whether every segment of the path is horizontal or vertical.
 pub fn orthogonal(points: &[Point]) -> bool {
     points.windows(2).all(|w| w[0].x == w[1].x || w[0].y == w[1].y)
@@ -288,6 +318,19 @@ mod tests {
         // Out of range, or with the electrical grid off, the grid point.
         assert_eq!(electrical(sh, end + pt(60 * MIL, 0), 40 * MIL, G, &[]), None);
         assert_eq!(point(Some(sh), near, G, 0), (snap(near, G), None));
+    }
+
+    #[test]
+    fn a_wire_started_on_a_wire_turns_off_it_rather_than_running_along_it() {
+        let mut s = session();
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[0, 0], [10 * G, 0]]})).unwrap();
+        let sh = &s.project.sheets[0];
+        assert!(on_wire(sh, pt(2 * G, 0), pt(6 * G, 0)) && on_wire(sh, pt(12 * G, 0), pt(8 * G, 0)));
+        assert!(!on_wire(sh, pt(10 * G, 0), pt(12 * G, 0)) && !on_wire(sh, pt(2 * G, 0), pt(2 * G, 5 * G)));
+        // Horizontal first would double the wire from (3,0) to (7,0): it goes up first instead.
+        assert_eq!(wire_path(Some(sh), pt(3 * G, 0), pt(7 * G, 4 * G), 0), vec![pt(3 * G, 4 * G), pt(7 * G, 4 * G)]);
+        // Off the wire the corner mode holds.
+        assert_eq!(wire_path(Some(sh), pt(3 * G, G), pt(7 * G, 4 * G), 0), corner_path(pt(3 * G, G), pt(7 * G, 4 * G), 0));
     }
 
     #[test]
