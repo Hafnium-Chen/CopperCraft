@@ -11,6 +11,7 @@ mod hispeed;
 mod mfg;
 pub mod names;
 mod rats;
+mod placement;
 mod routing;
 mod smd;
 mod vias;
@@ -99,7 +100,7 @@ pub fn checks(kind: &RuleKind) -> bool {
     CHECKED.contains(kind)
         || matches!(
             kind,
-            K::RoutingVias | K::RoutingLayers | K::DiffPairsRouting | K::MatchedLengths | K::Length | K::ViasUnderSmd | K::MaximumViaCount | K::SmdToCorner | K::SmdNeckDown | K::ModifiedPolygon | K::PolygonConnect | K::UnConnectedPin | K::ComponentClearance | K::SilkToSolderMaskClearance | K::SilkToSilkClearance | K::MinimumSolderMaskSliver | K::HoleToHoleClearance | K::NetAntennae | K::Height
+            K::RoutingVias | K::RoutingLayers | K::DiffPairsRouting | K::MatchedLengths | K::Length | K::ViasUnderSmd | K::MaximumViaCount | K::RoomDefinition | K::PermittedLayers | K::SmdToCorner | K::SmdNeckDown | K::ModifiedPolygon | K::PolygonConnect | K::UnConnectedPin | K::ComponentClearance | K::SilkToSolderMaskClearance | K::SilkToSilkClearance | K::MinimumSolderMaskSliver | K::HoleToHoleClearance | K::NetAntennae | K::Height
         )
 }
 
@@ -180,6 +181,8 @@ pub fn violation_kind(kind: &RuleKind) -> Option<Kind> {
         K::DiffPairsRouting => Kind::DiffPair,
         K::MatchedLengths => Kind::MatchedLength,
         K::Length => Kind::NetLength,
+        K::RoomDefinition => Kind::Room,
+        K::PermittedLayers => Kind::PermittedLayer,
         K::SmdToCorner => Kind::SmdToCorner,
         K::SmdNeckDown => Kind::SmdNeckDown,
         K::ViasUnderSmd => Kind::ViaUnderSmd,
@@ -293,6 +296,10 @@ pub enum Kind {
     MatchedLength,
     /// A net's routed length outside its Length rule's minimum or maximum.
     NetLength,
+    /// A part outside the room its RoomDefinition rule keeps it in, or inside one it keeps it out of.
+    Room,
+    /// A part on a side its PermittedLayers rule bans.
+    PermittedLayer,
     /// A track turning too soon after leaving an SMD pad (SMDToCorner).
     SmdToCorner,
     /// A track wider than its SMD neck-down percentage of the pad it meets (SMDNeckDown).
@@ -410,6 +417,7 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     cx.mfg(board);
     cx.routing(board);
     cx.vias();
+    cx.placement(board);
     cx.smd_entry();
     cx.hispeed(board);
     names::rewrite(board, &mut cx.out);

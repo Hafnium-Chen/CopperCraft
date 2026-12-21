@@ -1,0 +1,136 @@
+//! Placement rules on parts: RoomDefinition (parts matched by the rule stay inside, or outside,
+//! its room) and PermittedLayers (parts may sit only on the sides the rule allows).
+
+use super::*;
+
+/// A room's outline from its rule: the vertices `VX0`/`VY0`, `VX1`/`VY1`, ... Arc vertices are
+/// taken as corners. Empty when the rule has fewer than three.
+fn room_ring(rule: &Rule) -> Vec<Point> {
+    (0..)
+        .map_while(|i| Some(pt(rule.length(&format!("VX{i}"))?.0, rule.length(&format!("VY{i}"))?.0)))
+        .collect::<Vec<_>>()
+}
+
+impl Ctx<'_> {
+    pub(crate) fn placement(&mut self, board: &Board) {
+        let rooms = of_kind(self.rules, &RuleKind::RoomDefinition);
+        let sides = of_kind(self.rules, &RuleKind::PermittedLayers);
+        if rooms.is_empty() && sides.is_empty() {
+            return;
+        }
+        // Each part's pads, in the world, as its extent.
+        let mut extent: HashMap<&str, Rect> = HashMap::new();
+        for o in &self.objs {
+            if let ItemRef::Pad { designator, .. } = &o.key {
+                let e = extent.entry(designator.as_str()).or_insert(Rect::EMPTY);
+                *e = e.union(o.geo.bbox);
+            }
+        }
+        let mut found = vec![];
+        for c in &board.components {
+            let bottom = c.placement.mirror;
+            let info = Info {
+                kind: ObjectKind::Component,
+                net: None,
+                classes: vec![],
+                component: Some(c.designator.clone()),
+                footprint: Some(c.footprint.name.clone()),
+                layer: Some(if bottom { "Bottom Layer" } else { "Top Layer" }.into()),
+                polygon: None,
+                name: None,
+                hole: None,
+            };
+            let at = c.placement.at;
+            if let Some(rule) = applicable(self.rules, &RuleKind::PermittedLayers, &info, None) {
+                let off = |keys: [&str; 2]| keys.iter().any(|k| rule.get(k).is_some_and(|v| v.eq_ignore_ascii_case("false")));
+                let (side, banned) = if bottom { ("bottom", off(["BOTTOMLAYER", "BOTTOM"])) } else { ("top", off(["TOPLAYER", "TOP"])) };
+                if banned {
+                    let message = format!("{}: {} is on the {side} side, which the rule does not permit; move it to the other side (pcb.component.flip)", label(rule, ""), c.designator);
+                    found.push(Violation { kind: Kind::PermittedLayer, message, at, items: vec![ItemRef::Part { designator: c.designator.clone(), id: Id(0) }] });
+                }
+            }
+            let Some(&ext) = extent.get(c.designator.as_str()) else { continue };
+            for rule in &rooms {
+                if !rule.enabled() || rule.get("DRCCHECK") == Some("FALSE") || !rule.applies(&info, None) {
+                    continue;
+                }
+                let layer = rule.get("LAYER").unwrap_or("").to_ascii_uppercase();
+                let same = rule.get("LAYERKIND").is_none_or(|k| k.eq_ignore_ascii_case("SameLayer"));
+                if same && ((layer == "TOP" && bottom) || (layer == "BOTTOM" && !bottom)) {
+                    continue;
+                }
+                let ring = room_ring(rule);
+                if ring.len() < 3 {
+                    continue;
+                }
+                let corners = [ext.min, pt(ext.max.x, ext.min.y), ext.max, pt(ext.min.x, ext.max.y)];
+                let inside = corners.iter().filter(|p| coppercraft_geom::ring_contains(&ring, **p)).count();
+                let confine_out = rule.get("CONFINEMENTSTYLE").is_some_and(|s| s.to_ascii_lowercase().contains("out"));
+                let (bad, what) = if confine_out { (inside > 0, "overlaps the keep-out room") } else { (inside < 4, "is not inside its room") };
+                if bad {
+                    let message = format!("{}: {} {what}; move it (pcb.component.place) or change the room", label(rule, ""), c.designator);
+                    found.push(Violation { kind: Kind::Room, message, at, items: vec![ItemRef::Part { designator: c.designator.clone(), id: Id(0) }] });
+                }
+            }
+        }
+        self.out.extend(found);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn board(rules: Vec<Rule>) -> Board {
+        let c = [pt(0, 0), pt(mm(40.0), 0), pt(mm(40.0), mm(20.0)), pt(0, mm(20.0))];
+        let outline = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
+        let pad = Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, expansion: Default::default(), hole: None, net: None };
+        let items = vec![Item { id: Id(1), origin: None, net: None, kind: pcb::Kind::Pad(pad) }];
+        let footprint = Footprint { name: "X".into(), description: String::new(), items, bodies: vec![] };
+        let comp = Component { id: Id(2), origin: None, designator: "R1".into(), placement: coppercraft_model::geom::BoardPlacement { at: pt(mm(5.0), mm(5.0)), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false };
+        Board { outline, rules, components: vec![comp], ..Default::default() }
+    }
+
+    fn room(style: &str) -> Rule {
+        let mut r = Rule::new(RuleKind::RoomDefinition, "Room", 1);
+        r.set_scope1("InComponent('R1')");
+        r.set("CONFINEMENTSTYLE", style);
+        r.set("LAYER", "TOP");
+        r.set("LAYERKIND", "SameLayer");
+        for (i, (x, y)) in [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)].iter().enumerate() {
+            r.set(&format!("VX{i}"), coppercraft_rules::format_length(mm(*x)));
+            r.set(&format!("VY{i}"), coppercraft_rules::format_length(mm(*y)));
+        }
+        r
+    }
+
+    fn found(b: &Board, kind: Kind) -> Vec<String> {
+        check(b).into_iter().filter(|v| v.kind == kind).map(|v| v.message).collect()
+    }
+
+    #[test]
+    fn a_part_must_stay_in_or_out_of_its_room() {
+        let mut b = board(vec![room("ConfineIn")]);
+        assert!(found(&b, Kind::Room).is_empty());
+        b.components[0].placement.at = pt(mm(20.0), mm(5.0));
+        let v = found(&b, Kind::Room);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("R1 is not inside its room"), "{}", v[0]);
+        b.rules = vec![room("ConfineOut")];
+        assert!(found(&b, Kind::Room).is_empty());
+        b.components[0].placement.at = pt(mm(5.0), mm(5.0));
+        assert!(found(&b, Kind::Room)[0].contains("overlaps the keep-out room"));
+    }
+
+    #[test]
+    fn a_part_on_a_side_the_rule_bans_is_flagged() {
+        let mut r = Rule::new(RuleKind::PermittedLayers, "Layers", 1);
+        r.set("BOTTOMLAYER", "FALSE");
+        let mut b = board(vec![r]);
+        assert!(found(&b, Kind::PermittedLayer).is_empty());
+        b.components[0].placement.mirror = true;
+        let v = found(&b, Kind::PermittedLayer);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("R1 is on the bottom side"), "{}", v[0]);
+    }
+}
