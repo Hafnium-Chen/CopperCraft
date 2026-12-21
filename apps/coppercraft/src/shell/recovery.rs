@@ -72,11 +72,28 @@ impl Shell {
         matches!(self.rec.closing, Some(After::Window)) || self.rec.may_close
     }
 
-    /// Once a frame, after everything else is drawn.
-    pub(super) fn recovery(&mut self, ctx: &egui::Context) {
+    fn finish_guard_if_ready(&mut self, ctx: &egui::Context) {
         if (!self.session.dirty || automated()) && let Some(after) = self.rec.closing.take() {
             self.carry_out(ctx, after);
         }
+    }
+
+    /// Native Quit can arrive while the window has logic frames only. Close a clean window
+    /// immediately and restore a dirty one so its existing confirmation can render.
+    pub(crate) fn quit_from_os(&mut self, ctx: &egui::Context) {
+        self.guard(After::Window);
+        self.finish_guard_if_ready(ctx);
+        if self.rec.closing.is_some() {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Once a frame, after everything else is drawn.
+    pub(super) fn recovery(&mut self, ctx: &egui::Context) {
+        self.finish_guard_if_ready(ctx);
         if automated() {
             return self.title(ctx);
         }
@@ -200,6 +217,7 @@ fn ago(t: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::super::Shell;
+    use super::{ViewportCommand, automated};
 
     /// Cmd+Q and File > Exit ask about unsaved changes, as the window's close button does.
     #[test]
@@ -210,5 +228,26 @@ mod tests {
         s.dispatch("app.exit");
         assert!(s.quitting(), "app.exit waits for Save / Don't Save / Cancel");
         assert!(!s.rec.may_close, "the window may not close before the answer");
+    }
+
+    #[test]
+    fn native_quit_can_close_or_restore_the_window_without_painting() {
+        for dirty in [false, true] {
+            let ctx = egui::Context::default();
+            let mut s = Shell::new(&ctx, None);
+            s.session.dirty = dirty;
+            let out = ctx.run_logic(&egui::RawInput::default(), |ctx| s.quit_from_os(ctx));
+            let commands = &out.viewport_commands[&egui::ViewportId::ROOT];
+            if dirty && !automated() {
+                assert!(s.quitting() && !s.rec.may_close);
+                assert!(commands.contains(&ViewportCommand::Visible(true)));
+                assert!(commands.contains(&ViewportCommand::Minimized(false)));
+                assert!(commands.contains(&ViewportCommand::Focus));
+                assert!(!commands.contains(&ViewportCommand::Close));
+            } else {
+                assert!(s.rec.may_close);
+                assert!(commands.contains(&ViewportCommand::Close));
+            }
+        }
     }
 }

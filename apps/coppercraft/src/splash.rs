@@ -389,7 +389,7 @@ impl Boot {
                     }
                 }
                 fmv_macos_events::Event::Quit => match &mut self.shell {
-                    Some(shell) => shell.dispatch("app.exit"),
+                    Some(shell) => shell.quit_from_os(ctx),
                     None => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 },
                 _ => {}
@@ -425,6 +425,7 @@ impl Boot {
 
 impl eframe::App for Boot {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.apple_events(ctx);
         if let Phase::Growing(since, _) = self.phase {
             // Hidden while it grows: eframe runs only this unless asked to paint anyway.
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
@@ -457,7 +458,6 @@ impl eframe::App for Boot {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.apple_events(ui.ctx());
         match self.phase {
             Phase::Splash => return self.splash_frame(ui, frame),
             Phase::Growing(since, painted) => return self.growing_frame(ui, frame, since, painted),
