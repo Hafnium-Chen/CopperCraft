@@ -55,31 +55,48 @@ pub struct PowerLook {
     pub anchor: (f64, f64),
 }
 
-pub fn power_port(pp: &PowerPort) -> PowerLook {
-    // `l` mils along the port's direction, `side` mils across it.
+/// Map a distance along and across the port, in mils, to sheet coordinates.
+fn power_transform(pp: &PowerPort) -> impl Fn(f64, f64) -> Point {
     let (sn, cs) = pp.angle.to_radians().sin_cos();
-    let dir = |l: f64, side: f64| pp.at + Point { x: ((l * cs - side * sn) * 25_400.0) as Coord, y: ((l * sn + side * cs) * 25_400.0) as Coord };
+    let at = pp.at;
+    move |l, side| at + Point { x: ((l * cs - side * sn) * 25_400.0) as Coord, y: ((l * sn + side * cs) * 25_400.0) as Coord }
+}
+
+fn power_label_at(pp: &PowerPort, dir: impl Fn(f64, f64) -> Point) -> (Point, (f64, f64)) {
+    let distance = match pp.style {
+        PowerStyle::PowerGround | PowerStyle::SignalGround | PowerStyle::Earth => 230.0,
+        PowerStyle::Circle => 180.0,
+        _ => 140.0,
+    };
+    let below = (pp.angle.rem_euclid(360.0) - 270.0).abs() < 45.0;
+    (dir(distance, 0.0) + pp.label, (0.5, if below { 1.0 } else { 0.0 }))
+}
+
+/// Where the net name is drawn, without building the symbol's line segments.
+pub fn power_label(pp: &PowerPort) -> (Point, (f64, f64)) {
+    power_label_at(pp, power_transform(pp))
+}
+
+pub fn power_port(pp: &PowerPort) -> PowerLook {
+    let dir = power_transform(pp);
     let mut lines = vec![[pp.at, dir(100.0, 0.0)]];
     let mut ring = None;
-    let label = match pp.style {
+    match pp.style {
         PowerStyle::PowerGround | PowerStyle::SignalGround | PowerStyle::Earth => {
             for (i, half) in [100.0, 65.0, 30.0].iter().enumerate() {
                 let l = 100.0 + i as f64 * 30.0;
                 lines.push([dir(l, -half), dir(l, *half)]);
             }
-            dir(230.0, 0.0)
         }
         PowerStyle::Circle => {
             ring = Some((dir(125.0, 0.0), 635_000));
-            dir(180.0, 0.0)
         }
         _ => {
             lines.push([dir(100.0, -100.0), dir(100.0, 100.0)]);
-            dir(140.0, 0.0)
         }
-    };
-    let below = (pp.angle.rem_euclid(360.0) - 270.0).abs() < 45.0;
-    PowerLook { lines, ring, label: label + pp.label, anchor: (0.5, if below { 1.0 } else { 0.0 }) }
+    }
+    let (label, anchor) = power_label_at(pp, dir);
+    PowerLook { lines, ring, label, anchor }
 }
 
 #[cfg(test)]
@@ -100,5 +117,20 @@ mod tests {
         assert_eq!(l.lines.len(), 4);
         assert_eq!(l.anchor, (0.5, 1.0));
         assert!(l.label.y < -200 * 25_400 && l.label.x.abs() < 10);
+    }
+
+    #[test]
+    fn a_moved_power_label_is_hit_where_it_draws() {
+        use crate::Id;
+        use crate::geom::pt;
+        use crate::sch::{Item, Kind, Sheet, sheet_texts};
+
+        let pp = PowerPort { at: pt(500_000, 100_000), net: "GND".into(), style: PowerStyle::Earth, angle: 270.0, show_net: true, label: pt(300_000, 400_000) };
+        let look = power_port(&pp);
+        let sheet = Sheet { items: vec![Item { id: Id(1), origin: None, kind: Kind::PowerPort(pp) }], ..Default::default() };
+        let labels = sheet_texts(&sheet);
+        assert_eq!(labels.len(), 1);
+        assert_eq!(labels[0].rect.max.y, look.label.y);
+        assert!((labels[0].rect.centre().x - look.label.x).abs() <= 1);
     }
 }

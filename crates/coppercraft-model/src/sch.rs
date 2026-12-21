@@ -829,11 +829,11 @@ impl LabelRoom {
                 Kind::NetLabel(l) => boxes.push((0, l.rect())),
                 Kind::PowerPort(pp) => {
                     let mut b = coppercraft_geom::Rect::new(pp.at, pp.at);
-                    let (at, below) = power_label(pp);
+                    let (at, anchor) = crate::sch_look::power_label(pp);
                     b.add(at);
                     boxes.push((0, b.inflate(500_000)));
                     if pp.show_net {
-                        boxes.push((0, text_rect(&pp.net, at, (0.5, if below { 1.0 } else { 0.0 }), LABEL_H, 0.0)));
+                        boxes.push((0, text_rect(&pp.net, at, anchor, crate::sch_look::POWER_TEXT_H, 0.0)));
                     }
                 }
                 Kind::Text(x) => boxes.push((0, text_rect(&x.text, x.at, justify_anchor(x.justify), x.size.max(1_270_000), x.angle))),
@@ -1009,18 +1009,6 @@ pub fn justify_anchor(j: Justify) -> (f64, f64) {
     }
 }
 
-/// Where a power port's net name is drawn: its anchor point and whether it hangs below it.
-fn power_label(pp: &PowerPort) -> (Point, bool) {
-    let (sn, cs) = pp.angle.to_radians().sin_cos();
-    let dir = |l: f64| pp.at + Point { x: (l * cs * 25_400.0) as i64, y: (l * sn * 25_400.0) as i64 };
-    let at = match pp.style {
-        PowerStyle::PowerGround | PowerStyle::SignalGround | PowerStyle::Earth => dir(230.0),
-        PowerStyle::Circle => dir(180.0),
-        _ => dir(140.0),
-    };
-    (at + pp.label, (pp.angle.rem_euclid(360.0) - 270.0).abs() < 45.0)
-}
-
 /// Text on a sheet and the box each piece covers. `label` is 1 for a designator and 2 for a value
 /// (the two a person can move with `sch.label.move`), 0 for everything else.
 #[derive(Debug, Clone)]
@@ -1056,8 +1044,8 @@ pub fn sheet_texts(sheet: &Sheet) -> Vec<SheetText> {
             }
             Kind::NetLabel(l) => out.push(SheetText { what: format!("net label {}", l.text), rect: l.rect(), item: i.id, label: 0 }),
             Kind::PowerPort(p) if p.show_net => {
-                let (at, below) = power_label(p);
-                out.push(SheetText { what: format!("power port {}", p.net), rect: text_rect(&p.net, at, (0.5, if below { 1.0 } else { 0.0 }), LABEL_H, 0.0), item: i.id, label: 3 });
+                let (at, anchor) = crate::sch_look::power_label(p);
+                out.push(SheetText { what: format!("power port {}", p.net), rect: text_rect(&p.net, at, anchor, crate::sch_look::POWER_TEXT_H, 0.0), item: i.id, label: 3 });
             }
             Kind::Text(t) => out.push(SheetText { what: format!("text {}", t.text), rect: text_rect(&t.text, t.at, justify_anchor(t.justify), t.size.max(1_270_000), t.angle), item: i.id, label: 0 }),
             _ => {}
