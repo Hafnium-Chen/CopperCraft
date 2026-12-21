@@ -2,7 +2,7 @@
 //! The clipboard is plain JSON (`edit.copy` returns it, `edit.paste` takes it), so an agent can keep
 //! several, edit one, or carry it between projects.
 
-use super::{Len, P, Targets, anchor, board_mut, sheet_mut, targets, transform};
+use super::{Len, P, Targets, anchor, board_mut, reflect, sheet_mut, targets, transform};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{Point, Rect, pt};
 use coppercraft_model::{Id, pcb, sch};
@@ -342,15 +342,7 @@ cmd!(EDIT_MIRROR, "edit.mirror", "Mirror", "Flip `items` (or the selection) abou
         };
         let f = move |p: Point| if horiz { pt(2 * c.x - p.x, p.y) } else { pt(p.x, 2 * c.y - p.y) };
         for &sel in &items {
-            transform(s, sel, &f, 0.0)?;
-            if let Sel::Sheet { sheet, id } = sel {
-                if let Some(sch::Item { kind: sch::Kind::Component(comp), .. }) = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)) {
-                    comp.placement.mirror = !comp.placement.mirror;
-                    if !horiz {
-                        comp.placement.rotation = (comp.placement.rotation + 180.0).rem_euclid(360.0);
-                    }
-                }
-            }
+            reflect(s, sel, &f, horiz)?;
         }
         Ok(json!({"mirrored": items.len()}))
     });

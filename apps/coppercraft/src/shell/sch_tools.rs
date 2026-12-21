@@ -476,7 +476,11 @@ impl Shell {
             Tool::PasteArray => match self.keys.clip.clone() {
                 Some(clip) => {
                     let (step, col_step) = self.array_steps(&clip);
-                    let p = json!({"sheet": sheet, "clipboard": clip, "at": [at.x, at.y], "count": self.st.count, "step": [format!("{}mil", step[0]), format!("{}mil", step[1])], "columns": self.st.cols, "column_step": [format!("{col_step}mil"), 0], "increment": self.st.increment});
+                    let Some((step, across)) = array::steps_nm(step, col_step) else {
+                        self.messages.push("Paste Array step is outside the coordinate range. Reduce the step in Properties.");
+                        return true;
+                    };
+                    let p = json!({"sheet": sheet, "clipboard": clip, "at": [at.x, at.y], "count": self.st.count, "step": [step.x, step.y], "columns": self.st.cols, "column_step": [across.x, across.y], "increment": self.st.increment});
                     if self.engine("edit.paste_array", p).is_some() {
                         self.st.tool = None;
                     }
@@ -680,8 +684,13 @@ impl Shell {
                 let copies = paste_array_copies(self.st.count as usize, self.st.cols as usize);
                 if let (Some(n), Some(clip)) = (copies, self.keys.clip.as_ref()) {
                     let (step, col_step) = self.array_steps(clip);
-                    array::draw(p, xf, &array::boxes(clip), &array::spots(at, self.st.count, step, self.st.cols, col_step));
-                    p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, format!("{n} copies"), font, navy);
+                    if let Some(spots) = array::spots(at, self.st.count, step, self.st.cols, col_step) {
+                        array::draw(p, xf, &array::boxes(clip), &spots);
+                        p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, format!("{n} copies"), font, navy);
+                    } else {
+                        cross();
+                        p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, "Array exceeds the coordinate range", font, solidcraft_theme::Tokens::get().error);
+                    }
                 } else {
                     cross();
                     p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, format!("Limit: {PASTE_ARRAY_LIMIT} copies"), font, solidcraft_theme::Tokens::get().error);

@@ -2,7 +2,7 @@
 //! track ends follow pads, vias and tracks on a board; one track dragged on its own slides
 //! square to itself and its neighbours stretch along their own lines so corners keep their angle.
 
-use super::{Len, P, Targets, board_mut, sheet_mut, targets, transform};
+use super::{Len, P, Targets, board_mut, reflect, sheet_mut, targets, transform};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{Point, pt};
 use coppercraft_model::{Id, pcb, sch};
@@ -117,8 +117,8 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                 sch::Kind::Port(p) => ends.push((sheet, p.at)),
                 sch::Kind::Junction { at } => ends.push((sheet, *at)),
                 sch::Kind::Wire { points } => {
-                    for q in [points[0], points[points.len() - 1]] {
-                        ends.push((sheet, q));
+                    if let Some((&first, &last)) = points.first().zip(points.last()) {
+                        ends.extend([(sheet, first), (sheet, last)]);
                     }
                     segs.extend(points.windows(2).map(|w| (sheet, w[0], w[1])));
                 }
@@ -126,15 +126,10 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
             }
         }
         for sel in &items {
-            transform(s, *sel, &f, angle)?;
-            // A flipped part flips its symbol too (Y is X plus a half turn), as edit.mirror does.
-            if let (Some(h), Sel::Sheet { sheet, id }) = (horiz, *sel)
-                && let Some(sch::Item { kind: sch::Kind::Component(comp), .. }) = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id))
-            {
-                comp.placement.mirror = !comp.placement.mirror;
-                if !h {
-                    comp.placement.rotation = (comp.placement.rotation + 180.0).rem_euclid(360.0);
-                }
+            if let Some(swap_x) = horiz {
+                reflect(s, *sel, &f, swap_x)?;
+            } else {
+                transform(s, *sel, &f, angle)?;
             }
         }
         let mut stretched = 0;
@@ -150,18 +145,17 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                 }
                 let sch::Kind::Wire { points } = &mut item.kind else { continue };
                 let n = points.len();
+                if n < 2 {
+                    continue;
+                }
                 let (first, last) = (held(points[0]), held(points[n - 1]));
-                if first && last && angle == 0.0 && horiz.is_none() {
-                    points.iter_mut().for_each(|p| *p = *p + d);
+                if first && last {
+                    points.iter_mut().for_each(|p| *p = f(*p));
                 } else if first || last {
-                    // Each held end goes where its point went (a turn moves each pin its own way).
-                    if first {
-                        let e = points[0];
-                        stretch(points, true, f(e) - e);
-                    }
-                    if last {
-                        let e = points[points.len() - 1];
-                        stretch(points, false, f(e) - e);
+                    let end = if first { points[0] } else { points[n - 1] };
+                    stretch(points, first, f(end) - end);
+                    if points.len() < 2 {
+                        return Err(Error::Refused(format!("drag would leave wire {} with no length", item.id.0)));
                     }
                 } else {
                     continue;
@@ -416,6 +410,24 @@ mod tests {
         let p2 = p + pt(0, 5_080_000);
         // The end follows the pin and the wire stays square: the far leg is kept, the corner moves up.
         assert_eq!(points.as_slice(), [p2, pt(far.x, p2.y), far]);
+    }
+
+    #[test]
+    fn turning_both_attached_ends_keeps_the_wire_intact() {
+        use coppercraft_model::geom::mil;
+
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        let (a, b) = (pt(mil(1000.0), mil(1000.0)), pt(mil(2000.0), mil(1000.0)));
+        let anchor = |p: Point| [p.x, p.y];
+        let first = s.run("sch.place.port", json!({"sheet": 0, "at": anchor(a), "name": "A"})).unwrap();
+        let last = s.run("sch.place.port", json!({"sheet": 0, "at": anchor(b), "name": "B"})).unwrap();
+        let wire = s.run("sch.place.wire", json!({"sheet": 0, "points": [anchor(a), anchor(b)]})).unwrap();
+        let items = [first["id"].clone(), last["id"].clone()].map(|id| json!({"in": "sheet", "sheet": 0, "id": id}));
+        s.run("sch.drag", json!({"items": items, "angle": 180, "about": ["1500mil", "1000mil"]})).unwrap();
+        let item = s.project.sheets[0].items.iter().find(|i| Some(i.id.0) == wire["id"].as_u64()).unwrap();
+        let sch::Kind::Wire { points } = &item.kind else { panic!("expected the wire") };
+        assert_eq!(points.as_slice(), [b, a]);
     }
 
     /// Every wire leg is horizontal or vertical.

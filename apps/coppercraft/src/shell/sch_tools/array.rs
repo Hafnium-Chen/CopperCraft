@@ -3,6 +3,7 @@
 //! following the cursor before the click.
 
 use crate::view;
+use coppercraft_engine::commands::paste_array_position;
 use coppercraft_model::geom::{Coord, Point, Rect, pt};
 use coppercraft_model::sch;
 use egui::{Color32, Stroke, StrokeKind};
@@ -44,8 +45,13 @@ pub fn fit(boxes: &[Rect]) -> ([i64; 2], i64) {
 }
 
 /// Where each copy's reference point lands, down each column first.
-pub fn spots(at: Point, count: u32, step: [i64; 2], cols: u32, col_step: i64) -> Vec<Point> {
-    (0..cols.max(1)).flat_map(|c| (0..count.max(1)).map(move |r| at + pt((step[0] * r as i64 + col_step * c as i64) * MIL, step[1] * r as i64 * MIL))).collect()
+pub fn spots(at: Point, count: u32, step: [i64; 2], cols: u32, col_step: i64) -> Option<Vec<Point>> {
+    let (step, across) = steps_nm(step, col_step)?;
+    (0..cols).flat_map(|c| (0..count).map(move |r| paste_array_position(at, step, across, r as usize, c as usize))).collect()
+}
+
+pub fn steps_nm(step: [i64; 2], col_step: i64) -> Option<(Point, Point)> {
+    Some((pt(step[0].checked_mul(MIL)?, step[1].checked_mul(MIL)?), pt(col_step.checked_mul(MIL)?, 0)))
 }
 
 /// The copies' boxes at the cursor, the first one bolder.
@@ -53,8 +59,9 @@ pub fn draw(p: &egui::Painter, xf: &view::Xf, boxes: &[Rect], spots: &[Point]) {
     let navy = Color32::from_rgb(0x00, 0x00, 0x80);
     for (k, &q) in spots.iter().enumerate() {
         let stroke = Stroke::new(if k == 0 { 1.5 } else { 1.0 }, navy.gamma_multiply(if k == 0 { 1.0 } else { 0.55 }));
+        let at = |edge: Point| pt(q.x.saturating_add(edge.x), q.y.saturating_add(edge.y));
         for b in boxes {
-            p.rect_stroke(egui::Rect::from_two_pos(xf.p(q + b.min), xf.p(q + b.max)), 0.0, stroke, StrokeKind::Middle);
+            p.rect_stroke(egui::Rect::from_two_pos(xf.p(at(b.min)), xf.p(at(b.max))), 0.0, stroke, StrokeKind::Middle);
         }
     }
 }
@@ -71,8 +78,14 @@ mod tests {
         assert_eq!(fit(&[r(50, 10), r(400, 10)]), ([0, -200], 500));
         assert_eq!(fit(&[]), ([0, -100], 100));
         let at = pt(1000 * MIL, 1000 * MIL);
-        let s = spots(at, 2, [0, -400], 2, 500);
+        let s = spots(at, 2, [0, -400], 2, 500).unwrap();
         assert_eq!(s, vec![at, at + pt(0, -400 * MIL), at + pt(500 * MIL, 0), at + pt(500 * MIL, -400 * MIL)]);
         assert!(boxes(&json!({"kind": "board"})).is_empty());
+    }
+
+    #[test]
+    fn out_of_range_steps_and_destinations_have_no_preview() {
+        assert!(spots(Point::ZERO, 2, [i64::MAX, 0], 1, 0).is_none());
+        assert!(spots(pt(i64::MAX, 0), 2, [1, 0], 1, 0).is_none());
     }
 }

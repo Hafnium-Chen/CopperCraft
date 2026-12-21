@@ -112,7 +112,7 @@ mod objects;
 mod netreports;
 mod variants;
 mod paste;
-pub use paste::{PASTE_ARRAY_LIMIT, paste_array_copies};
+pub use paste::{PASTE_ARRAY_LIMIT, paste_array_copies, paste_array_position};
 pub mod part;
 pub mod part_fp;
 mod side;
@@ -534,6 +534,20 @@ fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, turn: f64) -
                 pcb::Kind::Dimension(d) => d.map(f, turn),
             }
         }
+    }
+    Ok(())
+}
+
+fn reflect(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, swap_x: bool) -> Result<()> {
+    transform(s, sel, f, 0.0)?;
+    if let Sel::Sheet { sheet, id } = sel
+        && let Some(sch::Item { kind: sch::Kind::Component(c), .. }) = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id))
+    {
+        // A placement mirrors in local coordinates before it rotates. A document-axis
+        // reflection reverses that rotation and, for a Y flip, adds a half turn.
+        let half_turn = if swap_x { 0.0 } else { 180.0 };
+        c.placement.rotation = (half_turn - c.placement.rotation).rem_euclid(360.0);
+        c.placement.mirror = !c.placement.mirror;
     }
     Ok(())
 }

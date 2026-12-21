@@ -117,6 +117,16 @@ pub fn paste_array_copies(rows: usize, columns: usize) -> Option<usize> {
     rows.checked_mul(columns).filter(|&copies| (1..=PASTE_ARRAY_LIMIT).contains(&copies))
 }
 
+/// A rectangular array position in nanometres, shared with its canvas preview.
+pub fn paste_array_position(at: Point, step: Point, across: Point, row: usize, column: usize) -> Option<Point> {
+    let axis = |start: i64, down: i64, right: i64| {
+        let down = i128::from(down).checked_mul(row as i128)?;
+        let right = i128::from(right).checked_mul(column as i128)?;
+        i64::try_from(i128::from(start).checked_add(down)?.checked_add(right)?).ok()
+    };
+    Some(pt(axis(at.x, step.x, across.x)?, axis(at.y, step.y, across.y)?))
+}
+
 cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from edit.copy `count` times: the first copy's middle lands on `at` and each next one `step` further ([dx, dy], default 100mil down). Names that end in a number (net labels, ports, power ports, text) go up by `increment` per copy (default 1, 0 keeps them), so D0 becomes D1, D2...; parts get `R?` designators (annotate after). `columns` (default 1) repeats that column `column_step` further each time ([dx, dy], default 100mil right), as the columns and rows of Altium's Smart Paste array; names count down each column first. Maximum 500 total copies. Works on sheets and boards. For a circular array give `center`: copy k goes round it by k times `angle` degrees (default 360 / count, counter-clockwise) and turns with it unless `rotate` is false; `step` is then ignored.", edits: true,
     example: json!({"clipboard": {"kind": "sheet", "at": [0, 0], "sheet_items": []}, "at": ["2000mil", "3000mil"], "count": 8, "step": [0, "-100mil"], "sheet": 0}),
     run: |s, v| {
@@ -136,9 +146,13 @@ cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from e
         let step = a.step.map_or(pt(0, -mil(100.0)), P::pt);
         let across = a.column_step.map_or(pt(mil(100.0), 0), P::pt);
         let target = if clip.kind == "board" { a.board } else { a.sheet }.unwrap_or(0);
+        let at = a.at.pt();
+        let deltas = (0..copies).map(|k| {
+            let to = if a.center.is_some() { at } else { paste_array_position(at, step, across, k % a.count, k / a.count)? };
+            Some(pt(to.x.checked_sub(clip.at.x)?, to.y.checked_sub(clip.at.y)?))
+        }).collect::<Option<Vec<_>>>().ok_or_else(|| Error::Refused("Paste Array goes beyond the coordinate range; reduce the step, rows or columns".into()))?;
         let mut all = vec![];
-        for k in 0..copies {
-            let (col, row) = (k / a.count, k % a.count);
+        for (k, delta) in deltas.into_iter().enumerate() {
             let mut c = clip.clone();
             let by = i128::from(a.increment) * k as i128;
             for i in &mut c.sheet_items {
@@ -150,14 +164,11 @@ cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from e
                     _ => {}
                 }
             }
-            let Some(center) = &a.center else {
-                let delta = a.at.pt() - clip.at + pt(step.x * row as Coord + across.x * col as Coord, step.y * row as Coord + across.y * col as Coord);
-                all.extend(insert(s, c, delta, target)?);
-                continue;
-            };
-            let new = insert(s, c, a.at.pt() - clip.at, target)?;
-            let deg = a.angle.unwrap_or(360.0 / a.count as f64) * k as f64;
-            super::paste_special::turn_copy(s, &new, center.pt(), a.at.pt(), deg, a.rotate)?;
+            let new = insert(s, c, delta, target)?;
+            if let Some(center) = &a.center {
+                let deg = a.angle.unwrap_or(360.0 / a.count as f64) * k as f64;
+                super::paste_special::turn_copy(s, &new, center.pt(), at, deg, a.rotate)?;
+            }
             all.extend(new);
         }
         s.selection = all.clone();
@@ -186,5 +197,15 @@ mod tests {
             let error = s.run("edit.paste_array", json!({"clipboard": {}, "at": [0, 0], "count": rows, "columns": columns})).unwrap_err();
             assert!(error.to_string().contains("must be from 1 to 500"), "{error}");
         }
+    }
+
+    #[test]
+    fn array_positions_outside_the_coordinate_range_are_refused() {
+        let mut s = Session::default();
+        let error = s.run("edit.paste_array", json!({
+            "clipboard": {"kind": "sheet", "at": [0, 0], "sheet_items": []},
+            "at": [0, 0], "count": 1, "columns": 3, "column_step": [i64::MAX, 0]
+        })).unwrap_err();
+        assert!(error.to_string().contains("beyond the coordinate range"), "{error}");
     }
 }

@@ -393,13 +393,13 @@ mod tests {
         s.drag_end(body + pt(2 * G, 3 * G));
         s.opts.ctrl = false;
         let c = part(&s, id);
-        assert_eq!(c.placement.rotation, 90.0);
+        assert_eq!(c.placement.rotation, 270.0);
         let ends: Vec<Point> = sch_snap::pin_ends(&c).collect();
         let w = wires(&s);
         assert_eq!(w.len(), 2, "{w:?}");
-        for wire in &w {
+        for (wire, end) in w.iter().zip(ends) {
             assert!(sch_snap::orthogonal(wire), "square: {wire:?}");
-            assert!(ends.contains(&wire[0]) || ends.contains(&wire[wire.len() - 1]), "still on a pin: {wire:?} {ends:?}");
+            assert_eq!(wire[0], end, "the original numbered pin stays connected: {wire:?}");
         }
     }
 
