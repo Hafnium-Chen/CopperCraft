@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 /// The commands whose sentence needs their params; the others are described from the result alone.
 pub(crate) fn wants_params(id: &str) -> bool {
-    matches!(id, "edit.rotate" | "edit.mirror" | "edit.align" | "edit.spacing" | "pcb.board.options" | "sch.set_param" | "pcb.place.region" | "pcb.component.set" | "pcb.route.unroute")
+    matches!(id, "edit.rotate" | "edit.mirror" | "edit.align" | "edit.spacing" | "pcb.board.options" | "sch.set_param" | "pcb.place.region" | "pcb.component.set" | "pcb.route.unroute" | "sch.place.wire" | "sch.place.net_label" | "sch.place.power_port")
 }
 
 /// Add `message` to `v` unless it has one. `picked` is how many items the command acted on
@@ -96,6 +96,9 @@ fn describe(id: &str, p: &Value, picked: usize, v: &Value) -> Option<String> {
         }
         "edit.paste" | "edit.paste_special" => format!("Pasted {}", items(num(&v["pasted"]))),
         "edit.paste_array" => format!("Pasted {} ({})", n(num(&v["copies"]), "copy", "copies"), items(num(&v["pasted"]))),
+        "sch.place.wire" => format!("Placed a wire of {}", n(num(&p["points"]).saturating_sub(1), "segment", "segments")),
+        "sch.place.net_label" => format!("Placed net label {}", text(&p["text"])),
+        "sch.place.power_port" => format!("Placed power port {}", text(&p["net"])),
         "sch.place.part" if v["designator"].is_string() => format!("Placed {} ({})", text(&v["designator"]), n(num(&v["pins"]), "pin", "pins")),
         "sch.tools.annotate" => match num(&v["annotated"]) {
             0 => "Every designator already has a number".into(),
@@ -197,6 +200,9 @@ mod tests {
         assert_eq!(d("project.variant.set_active", json!({}), json!({"active": null})), "Showing the base design with every part fitted");
         let run = json!({"outputs": [{"path": "/p/Project Outputs/Fab/x.zip"}, {"path": "/p/Project Outputs/Assembly/y.pdf"}], "warnings": ["no Comment"]});
         assert_eq!(d("outjob.run", json!({}), run), "Generated 2 outputs into Project Outputs/ (1 warning)");
+        assert_eq!(d("sch.place.wire", json!({"points": [[0, 0], [1, 0], [1, 1]]}), json!({"id": 4})), "Placed a wire of 2 segments");
+        assert_eq!(d("sch.place.power_port", json!({"net": "GND"}), json!({"id": 5})), "Placed power port GND");
+        assert_eq!(d("sch.place.part", json!({}), json!({"designator": "C?", "pins": 2})), "Placed C? (2 pins)");
         // A command's own message stays; a query with nothing set says nothing.
         assert_eq!(d("vcs.commit", json!({}), json!({"message": "Move R1"})), "Move R1");
         assert_eq!(add("pcb.board.options", &json!({"board": 0}), 0, json!({"grid": 1})).get("message"), None);
