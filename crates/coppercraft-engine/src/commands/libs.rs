@@ -8,6 +8,7 @@ use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::LibraryPin;
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub fn all() -> Vec<&'static Command> {
@@ -16,13 +17,20 @@ pub fn all() -> Vec<&'static Command> {
 
 /// Run system git (never prompting for a password), returning stdout or its first error line.
 fn git(dir: Option<&Path>, args: &[&str]) -> std::result::Result<String, String> {
+    git_output(dir, args, None).map(|text| text.trim().to_string())
+}
+
+fn git_output(dir: Option<&Path>, args: &[&str], index: Option<&Path>) -> std::result::Result<String, String> {
     let mut c = std::process::Command::new("git");
     if let Some(d) = dir {
         c.arg("-C").arg(d);
     }
+    if let Some(index) = index {
+        c.env("GIT_INDEX_FILE", index);
+    }
     let out = c.args(args).env("GIT_TERMINAL_PROMPT", "0").output().map_err(|e| format!("cannot run git ({e}); install git and try again"))?;
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        String::from_utf8(out.stdout).map_err(|_| "Git returned a non-UTF-8 path or result".into())
     } else {
         let err = String::from_utf8_lossy(&out.stderr);
         Err(err.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("git failed").to_string())
@@ -222,6 +230,12 @@ cmd!(LIB_REMOVE, "library.remove", "Remove Library", "Unpin a library from the p
         Ok(json!({"removed": pin.name}))
     });
 
+fn changed_library_paths(dir: &Path, pin: &LibraryPin) -> Result<BTreeSet<String>> {
+    let tracked = git_output(Some(dir), &["--literal-pathspecs", "diff", "--name-only", "--no-renames", "-z", "HEAD", "--", &pin.path], None).map_err(refuse)?;
+    let untracked = git_output(Some(dir), &["--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", &pin.path], None).map_err(refuse)?;
+    Ok(tracked.split('\0').chain(untracked.split('\0')).filter(|path| !is_folder(path)).map(str::to_string).collect())
+}
+
 cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made or edited in a pinned library (library.create_part with `library`, or part.save of one of its parts): commits its .cclib files in the checkout with `message` (default lists the parts), pushes the commit to the repository's branch (`branch`, default its default branch) and moves the project's pin to it, so every project that updates the library gets the parts. Refused, changing nothing, when there is nothing to commit, when the repository has newer commits than the pin (library.update with apply first; your edits stay), or when git cannot push.", edits: true,
     example: json!({"name": "team-parts", "message": "Add USB2514B-I/M2"}),
     run: |s, v| {
@@ -233,25 +247,28 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
         let (old, new) = (file_at(&dir, &pin.rev, &pin.path).unwrap_or_default(), files_now(&dir, &pin.path));
         let mut changed: Vec<String> = new.iter().filter(|n| old.iter().find(|o| o.id == n.id).is_none_or(|o| o != *n)).map(|n| n.id.clone()).collect();
         let removed: Vec<String> = old.iter().filter(|o| !new.iter().any(|n| n.id == o.id)).map(|o| o.id.clone()).collect();
-        git(Some(&dir), &["add", "-A", "--", &pin.path]).map_err(|e| refuse(format!("cannot stage {}: {e}", pin.path)))?;
-        if git(Some(&dir), &["diff", "--cached", "--quiet"]).is_ok() {
-            return Err(refuse(format!("library `{}` has no changes to commit; make a part into it (library.create_part with \"library\": \"{}\") or edit one of its parts and part.save it first", pin.name, pin.name)));
+        let files = changed_library_paths(&dir, &pin)?;
+        if files.is_empty() {
+            return Err(refuse(format!("library {} has no changes to commit; make a part into it or edit and save one first", pin.name)));
         }
-        let unstage = || { let _ = git(Some(&dir), &["reset", "-q", "--", &pin.path]); };
         let branch = match a.branch.filter(|b| !b.is_empty()) {
             Some(b) => b,
-            None => match git(Some(&dir), &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) {
-                Ok(h) => h.trim_start_matches("origin/").to_string(),
-                Err(_) => { unstage(); return Err(refuse(format!("cannot tell the default branch of {}; give `branch` (such as \"main\")", pin.url))); }
-            },
+            None => git(Some(&dir), &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+                .map(|h| h.trim_start_matches("origin/").to_string())
+                .map_err(|_| refuse(format!("cannot tell the default branch of {}; give its branch name", pin.url)))?,
         };
-        let head = git(Some(&dir), &["rev-parse", "HEAD"]).unwrap_or_default();
+        let head = git(Some(&dir), &["rev-parse", "HEAD"]).map_err(refuse)?;
         if let Ok(tip) = git(Some(&dir), &["rev-parse", "--verify", &format!("origin/{branch}^{{commit}}")])
             && tip != head
         {
-            unstage();
-            return Err(refuse(format!("{} has newer commits on {branch} than the checkout ({} is at {}); library.update {{\"name\": \"{}\", \"apply\": true}} first (your edits stay), then commit again", pin.url, pin.name, &head[..head.len().min(10)], pin.name)));
+            return Err(refuse(format!("{} has newer commits on {branch} than the checkout ({} is at {}); run library.update with apply first, then commit again", pin.url, pin.name, &head[..head.len().min(10)])));
         }
+        let temp = tempfile::tempdir().map_err(|e| refuse(format!("cannot create a temporary Git index: {e}")))?;
+        let index = temp.path().join("index");
+        git_output(Some(&dir), &["read-tree", &head], Some(&index)).map_err(refuse)?;
+        let mut stage = vec!["--literal-pathspecs", "add", "-A", "--"];
+        stage.extend(files.iter().map(String::as_str));
+        git_output(Some(&dir), &stage, Some(&index)).map_err(|e| refuse(format!("cannot stage library files: {e}")))?;
         changed.sort();
         let message = a.message.filter(|m| !m.trim().is_empty()).unwrap_or_else(|| {
             let mut m = String::new();
@@ -265,10 +282,9 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
             args.extend(["-c", "user.name=CopperCraft", "-c", "user.email=library@coppercraft.invalid"]);
         }
         args.extend(["commit", "-q", "-m", message.as_str()]);
-        git(Some(&dir), &args).map_err(|e| { unstage(); refuse(format!("cannot commit in {}: {e}", dir.display())) })?;
-        let rev = git(Some(&dir), &["rev-parse", "HEAD"]).unwrap_or_default();
-        let undo = |e: String| { let _ = git(Some(&dir), &["reset", "-q", "--mixed", &head]); refuse(e) };
-        if let Err(e) = git(Some(&dir), &["push", "-q", "origin", &format!("HEAD:refs/heads/{branch}")]) {
+        git_output(Some(&dir), &args, Some(&index)).map_err(|e| refuse(format!("cannot commit in {}: {e}", dir.display())))?;
+        let rev = git(Some(&dir), &["rev-parse", "HEAD"]).map_err(refuse)?;
+        if let Err(e) = git(Some(&dir), &["push", "-q", "origin", &format!("{rev}:refs/heads/{branch}")]) {
             // A local working folder with the branch checked out takes the commit by fast-forward instead.
             let work = Path::new(&pin.url);
             let ff = work.join(".git").exists()
@@ -277,15 +293,25 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
                 && git(Some(work), &["fetch", "-q", &dir.to_string_lossy(), "HEAD"]).is_ok()
                 && git(Some(work), &["merge", "-q", "--ff-only", &rev]).is_ok();
             if !ff {
-                return Err(undo(format!("cannot push to {} ({e}); check your access, or for a local folder commit or discard its own edits and check out {branch} there. Your edits stay in {}", pin.url, dir.display())));
+                let reason = format!("cannot push to {} ({e}); check your access, or for a local folder commit or discard its own edits and check out {branch} there. Your edits stay in {}", pin.url, dir.display());
+                let restored = git(Some(&dir), &["update-ref", "HEAD", &head, &rev]);
+                return Err(refuse(match restored {
+                    Ok(_) => reason,
+                    Err(err) => format!("{reason}. Git could not restore the previous checkout commit: {err}"),
+                }));
             }
         }
+        // Match the real index to the new commit for these files only. The push is already
+        // complete, so a local index error is reported without withholding the new project pin.
+        let mut reset = vec!["--literal-pathspecs", "reset", "-q", &rev, "--"];
+        reset.extend(files.iter().map(String::as_str));
+        let index_warning = git(Some(&dir), &reset).err().map(|error| format!("the library is published, but Git could not refresh its local index: {error}"));
         let _ = git(Some(&dir), &["fetch", "-q", "origin"]);
         if let Some(l) = s.project.libraries.iter_mut().find(|l| l.name == pin.name) {
             l.rev = rev.clone();
         }
         s.load_project_parts();
-        Ok(json!({"name": pin.name, "from": pin.rev, "rev": rev, "branch": branch, "message": message, "changed": changed, "removed": removed,
+        Ok(json!({"name": pin.name, "from": pin.rev, "rev": rev, "branch": branch, "message": message, "changed": changed, "removed": removed, "index_warning": index_warning,
             "next": "save the project to keep the new pin; other projects get the parts with library.update"}))
     });
 
@@ -470,6 +496,37 @@ mod tests {
         assert_eq!(git_out(&root.join("team.git"), &["log", "-1", "--format=%s", "main"]), "Add the B part");
         assert_eq!(s.project.libraries[0].rev, r["rev"].as_str().unwrap());
         assert!(s.library.get("TEST-SOIC8B").is_some());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn committing_a_root_library_preserves_unrelated_staging() {
+        let (root, work) = remote("scoped");
+        let url = root.join("team.git").to_string_lossy().to_string();
+        std::fs::write(work.join("README"), "original").unwrap();
+        sh(&work, &["add", "README"]);
+        sh(&work, &["commit", "-q", "-m", "add readme"]);
+        sh(&work, &["push", "-q", "origin", "HEAD:main"]);
+
+        let mut s = Session::default();
+        s.cache = root.join("cache");
+        s.run("library.add", json!({"name": "team", "url": url, "path": "."})).unwrap();
+        let checkout = s.cache.join("team");
+        std::fs::write(checkout.join("README"), "unrelated working change").unwrap();
+        std::fs::write(checkout.join("notes"), "unrelated staged change").unwrap();
+        sh(&checkout, &["add", "notes"]);
+        let before = git_out(&checkout, &["status", "--porcelain"]);
+        assert!(s.run("library.commit", json!({"name": "team"})).unwrap_err().to_string().contains("no changes to commit"));
+        assert_eq!(git_out(&checkout, &["status", "--porcelain"]), before);
+
+        let mut parts = coppercraft_parts::cclib::load(&checkout.join("parts.cclib")).unwrap();
+        parts[0].description = "A revised part".into();
+        coppercraft_parts::cclib::save(&checkout.join("parts.cclib"), &parts).unwrap();
+        let published = s.run("library.commit", json!({"name": "team"})).unwrap();
+        assert_eq!(published["changed"].as_array().unwrap().len(), 1);
+        assert_eq!(git_out(&checkout, &["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]), "parts.cclib");
+        assert_eq!(git_out(&checkout, &["status", "--porcelain"]), before);
+        assert_eq!(git_out(&checkout, &["show", ":notes"]), "unrelated staged change");
         std::fs::remove_dir_all(root).ok();
     }
 
