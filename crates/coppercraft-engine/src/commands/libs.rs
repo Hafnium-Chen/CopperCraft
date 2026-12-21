@@ -61,14 +61,19 @@ pub fn is_folder(path: &str) -> bool {
     Path::new(path).extension().is_none_or(|e| e != coppercraft_parts::cclib::EXT)
 }
 
+fn verify_checkout(dir: &Path, name: &str, url: &str) -> Result<()> {
+    let origin = git(Some(dir), &["remote", "get-url", "origin"]).map_err(refuse)?;
+    if origin != url {
+        return Err(refuse(format!("library cache {name} belongs to a different repository; use a separate library name or restore its configured checkout")));
+    }
+    Ok(())
+}
+
 /// The checkout of `name`: cloned from `url` if missing, else fetched. Refuses a cache entry that came from another url.
 fn ensure_checkout(cache: &Path, name: &str, url: &str) -> Result<PathBuf> {
     let dir = cache.join(name);
     if dir.join(".git").exists() {
-        let have = git(Some(&dir), &["remote", "get-url", "origin"]).unwrap_or_default();
-        if have != url {
-            return Err(refuse(format!("the library cache already has a `{name}` from {have}; pick another name, or library.remove it and delete {}", dir.display())));
-        }
+        verify_checkout(&dir, name, url)?;
         git(Some(&dir), &["fetch", "-q", "--tags", "origin"]).map_err(|e| refuse(format!("cannot fetch {url}: {e}; check the url and your access")))?;
     } else {
         std::fs::create_dir_all(cache).map_err(|e| refuse(format!("cannot make {}: {e}", cache.display())))?;
@@ -125,16 +130,57 @@ fn pin_of(s: &Session, name: &str) -> Result<LibraryPin> {
     })
 }
 
+/// Validate a library file path before reading, writing or staging it. Missing files can be
+/// created or committed as deletions, but a directory or symlink cannot stand in for a library.
+fn check_local_file(dir: &Path, path: &Path) -> Result<()> {
+    let root = dir.canonicalize().map_err(|e| refuse(format!("cannot resolve {}: {e}", dir.display())))?;
+    let result = |e| refuse(format!("cannot use library file {}: {e}", path.display()));
+    if let Some(parent) = path.parent() {
+        for ancestor in parent.ancestors() {
+            match ancestor.symlink_metadata() {
+                Ok(_) => {
+                    let resolved = ancestor.canonicalize().map_err(result)?;
+                    if !resolved.is_dir() || !resolved.starts_with(&root) {
+                        return Err(refuse(format!("library file {} must stay inside its checkout", path.display())));
+                    }
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(result(e)),
+            }
+        }
+    }
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(result(e)),
+        Ok(_) => Err(refuse(format!("library path {} must be a regular .cclib file", path.display()))),
+    }
+}
+
+pub(super) fn verify_pinned_file(s: &Session, name: &str, path: &Path) -> Result<()> {
+    let pin = pin_of(s, name)?;
+    check_name(&pin.name)?;
+    let dir = s.cache.join(&pin.name);
+    verify_checkout(&dir, &pin.name, &pin.url)?;
+    check_local_file(&dir, path)
+}
+
 /// The .cclib file in pinned library `name`'s checkout that a new part goes into: the pinned file,
 /// or for a pinned folder `file` (a .cclib under it, made if missing), or its only .cclib.
 pub(crate) fn target_file(s: &Session, name: &str, file: Option<&str>) -> Result<(String, PathBuf)> {
     let pin = pin_of(s, name)?;
+    check_name(&pin.name)?;
+    check_path(&pin.path)?;
     let dir = s.cache.join(&pin.name);
     if !dir.join(".git").exists() {
         return Err(refuse(format!("library `{}` has no checkout in {}; library.update {{\"name\": \"{}\"}} fetches it again", pin.name, s.cache.display(), pin.name)));
     }
+    verify_checkout(&dir, &pin.name, &pin.url)?;
     if !is_folder(&pin.path) {
-        return Ok((pin.name, dir.join(&pin.path)));
+        let path = dir.join(&pin.path);
+        check_local_file(&dir, &path)?;
+        return Ok((pin.name, path));
     }
     let folder = dir.join(&pin.path);
     let have: Vec<String> = git(Some(&dir), &["ls-files", "--", &pin.path]).unwrap_or_default().lines().filter(|l| l.ends_with(".cclib")).map(|l| l.strip_prefix(&format!("{}/", pin.path.trim_end_matches('/'))).unwrap_or(l).to_string()).collect();
@@ -144,9 +190,15 @@ pub(crate) fn target_file(s: &Session, name: &str, file: Option<&str>) -> Result
             if is_folder(f) {
                 return Err(refuse(format!("`file` is a .cclib file in the library (\"caps.cclib\"), not `{f}`")));
             }
-            Ok((pin.name, folder.join(f)))
+            let path = folder.join(f);
+            check_local_file(&dir, &path)?;
+            Ok((pin.name, path))
         }
-        None if have.len() == 1 => Ok((pin.name, folder.join(&have[0]))),
+        None if have.len() == 1 => {
+            let path = folder.join(&have[0]);
+            check_local_file(&dir, &path)?;
+            Ok((pin.name, path))
+        }
         None => Err(refuse(format!("library `{}` pins a folder; say which .cclib the part goes in with `file`{}", pin.name, if have.is_empty() { " (a new one, such as \"parts.cclib\")".to_string() } else { format!(" ({})", have.join(", ")) }))),
     }
 }
@@ -155,7 +207,8 @@ pub(crate) fn target_file(s: &Session, name: &str, file: Option<&str>) -> Result
 fn files_now(dir: &Path, path: &str) -> Vec<coppercraft_parts::Part> {
     let at = dir.join(path);
     let files = if is_folder(path) { git(Some(dir), &["ls-files", "--others", "--cached", "--exclude-standard", "--", path]).unwrap_or_default().lines().filter(|l| l.ends_with(".cclib")).map(|l| dir.join(l)).collect() } else { vec![at] };
-    files.iter().filter_map(|f| coppercraft_parts::cclib::load(f).ok()).flatten().collect()
+    files.iter().filter(|f| check_local_file(dir, f).is_ok())
+        .filter_map(|f| coppercraft_parts::cclib::load(f).ok()).flatten().collect()
 }
 
 cmd!(LIB_ADD, "library.add", "Add Library", "Pin a parts library kept in git: `url` (a git address or a local path) and `path` (the .cclib file inside it, a folder whose .cclib files all load such as \"passives\", or \".\" for every .cclib in the repository). It is cloned, or fetched, with system git into the cache shared by every project, checked out at `rev` (a commit, tag or branch; default the repository's latest) and pinned by commit in the project file. Its parts then show in library.search and sch.place.part. Refused with the fix when git cannot reach the url, the revision does not exist, or the file is not in the repository. Parts you place are copied into the project's own library on save, so the project opens without the cache.", edits: true,
@@ -243,14 +296,19 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
         struct A { name: String, #[serde(default)] message: Option<String>, #[serde(default)] branch: Option<String> }
         let a: A = params("library.commit", v)?;
         let pin = pin_of(s, &a.name)?;
+        check_name(&pin.name)?;
+        check_path(&pin.path)?;
         let dir = ensure_checkout(&s.cache, &pin.name, &pin.url)?;
-        let (old, new) = (file_at(&dir, &pin.rev, &pin.path).unwrap_or_default(), files_now(&dir, &pin.path));
-        let mut changed: Vec<String> = new.iter().filter(|n| old.iter().find(|o| o.id == n.id).is_none_or(|o| o != *n)).map(|n| n.id.clone()).collect();
-        let removed: Vec<String> = old.iter().filter(|o| !new.iter().any(|n| n.id == o.id)).map(|o| o.id.clone()).collect();
         let files = changed_library_paths(&dir, &pin)?;
         if files.is_empty() {
             return Err(refuse(format!("library {} has no changes to commit; make a part into it or edit and save one first", pin.name)));
         }
+        for file in &files {
+            check_local_file(&dir, &dir.join(file))?;
+        }
+        let (old, new) = (file_at(&dir, &pin.rev, &pin.path).unwrap_or_default(), files_now(&dir, &pin.path));
+        let mut changed: Vec<String> = new.iter().filter(|n| old.iter().find(|o| o.id == n.id).is_none_or(|o| o != *n)).map(|n| n.id.clone()).collect();
+        let removed: Vec<String> = old.iter().filter(|o| !new.iter().any(|n| n.id == o.id)).map(|o| o.id.clone()).collect();
         let branch = match a.branch.filter(|b| !b.is_empty()) {
             Some(b) => b,
             None => git(Some(&dir), &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
@@ -269,6 +327,11 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
         let mut stage = vec!["--literal-pathspecs", "add", "-A", "--"];
         stage.extend(files.iter().map(String::as_str));
         git_output(Some(&dir), &stage, Some(&index)).map_err(|e| refuse(format!("cannot stage library files: {e}")))?;
+        let staged = git_output(Some(&dir), &["diff", "--cached", "--name-only", "--no-renames", "-z", &head], Some(&index)).map_err(refuse)?;
+        let staged: BTreeSet<_> = staged.split_terminator('\0').collect();
+        if staged.is_empty() || staged.iter().any(|path| !files.contains(*path)) {
+            return Err(refuse("staged library paths changed while preparing the commit; review the checkout and retry".into()));
+        }
         changed.sort();
         let message = a.message.filter(|m| !m.trim().is_empty()).unwrap_or_else(|| {
             let mut m = String::new();
@@ -281,16 +344,21 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
         if git(Some(&dir), &["config", "user.email"]).is_err() {
             args.extend(["-c", "user.name=CopperCraft", "-c", "user.email=library@coppercraft.invalid"]);
         }
-        args.extend(["commit", "-q", "-m", message.as_str()]);
-        git_output(Some(&dir), &args, Some(&index)).map_err(|e| refuse(format!("cannot commit in {}: {e}", dir.display())))?;
-        let rev = git(Some(&dir), &["rev-parse", "HEAD"]).map_err(refuse)?;
+        let tree = git_output(Some(&dir), &["write-tree"], Some(&index)).map_err(refuse)?;
+        args.extend(["commit-tree", tree.trim(), "-p", &head, "-m", message.as_str()]);
+        if git(Some(&dir), &["config", "--bool", "commit.gpgSign"]).is_ok_and(|value| value == "true") {
+            args.push("-S");
+        }
+        let rev = git(Some(&dir), &args).map_err(|e| refuse(format!("cannot write library commit: {e}")))?;
+        git(Some(&dir), &["update-ref", "-m", &message, "HEAD", &rev, &head])
+            .map_err(|e| refuse(format!("checkout changed while preparing library commit; retry after checking its current revision: {e}")))?;
         if let Err(e) = git(Some(&dir), &["push", "-q", "origin", &format!("{rev}:refs/heads/{branch}")]) {
             // A local working folder with the branch checked out takes the commit by fast-forward instead.
             let work = Path::new(&pin.url);
             let ff = work.join(".git").exists()
                 && git(Some(work), &["symbolic-ref", "--short", "HEAD"]).is_ok_and(|b| b == branch)
                 && git(Some(work), &["status", "--porcelain", "--untracked-files=no"]).is_ok_and(|st| st.is_empty())
-                && git(Some(work), &["fetch", "-q", &dir.to_string_lossy(), "HEAD"]).is_ok()
+                && git(Some(work), &["fetch", "-q", &dir.to_string_lossy(), &rev]).is_ok()
                 && git(Some(work), &["merge", "-q", "--ff-only", &rev]).is_ok();
             if !ff {
                 let reason = format!("cannot push to {} ({e}); check your access, or for a local folder commit or discard its own edits and check out {branch} there. Your edits stay in {}", pin.url, dir.display());
@@ -527,6 +595,23 @@ mod tests {
         assert_eq!(git_out(&checkout, &["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]), "parts.cclib");
         assert_eq!(git_out(&checkout, &["status", "--porcelain"]), before);
         assert_eq!(git_out(&checkout, &["show", ":notes"]), "unrelated staged change");
+        let library_file = checkout.join("parts.cclib");
+        std::fs::remove_file(&library_file).unwrap();
+        std::fs::create_dir(&library_file).unwrap();
+        std::fs::write(library_file.join("not-a-library.txt"), "must stay local").unwrap();
+        let tip = git_out(&checkout, &["rev-parse", "HEAD"]);
+        let err = s.run("library.commit", json!({"name": "team"})).unwrap_err().to_string();
+        assert!(err.contains("regular .cclib file"), "{err}");
+        assert_eq!(git_out(&checkout, &["rev-parse", "HEAD"]), tip);
+        assert_eq!(git_out(&checkout, &["show", ":notes"]), "unrelated staged change");
+
+        sh(&checkout, &["remote", "set-url", "origin", work.to_str().unwrap()]);
+        let mut part = soic8("MISMATCHED-ORIGIN");
+        part["library"] = json!("team");
+        part["file"] = json!("wrong.cclib");
+        let err = s.run("library.create_part", part).unwrap_err().to_string();
+        assert!(err.contains("different repository"), "{err}");
+        assert!(!checkout.join("wrong.cclib").exists());
         std::fs::remove_dir_all(root).ok();
     }
 
