@@ -110,22 +110,28 @@ cmd!(SMART_PASTE, "edit.smart_paste", "Smart Paste", "Paste names as a column of
         Ok(json!({"pasted": ids.len(), "as": kind, "names": names, "ids": ids}))
     });
 
-cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from edit.copy `count` times: the first copy's middle lands on `at` and each next one `step` further ([dx, dy], default 100mil down). Names that end in a number (net labels, ports, power ports, text) go up by `increment` per copy (default 1, 0 keeps them), so D0 becomes D1, D2...; parts get `R?` designators (annotate after). Works on sheets and boards. For a circular array give `center`: copy k goes round it by k times `angle` degrees (default 360 / count, counter-clockwise) and turns with it unless `rotate` is false; `step` is then ignored.", edits: true,
+cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from edit.copy `count` times: the first copy's middle lands on `at` and each next one `step` further ([dx, dy], default 100mil down). Names that end in a number (net labels, ports, power ports, text) go up by `increment` per copy (default 1, 0 keeps them), so D0 becomes D1, D2...; parts get `R?` designators (annotate after). `columns` (default 1) repeats that column `column_step` further each time ([dx, dy], default 100mil right), as the columns and rows of Altium's Smart Paste array; names count down each column first. Works on sheets and boards. For a circular array give `center`: copy k goes round it by k times `angle` degrees (default 360 / count, counter-clockwise) and turns with it unless `rotate` is false; `step` is then ignored.", edits: true,
     example: json!({"clipboard": {"kind": "sheet", "at": [0, 0], "sheet_items": []}, "at": ["2000mil", "3000mil"], "count": 8, "step": [0, "-100mil"], "sheet": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { clipboard: Value, at: P, count: usize, step: Option<P>, #[serde(default = "one")] increment: i64, sheet: Option<usize>, board: Option<usize>, center: Option<P>, angle: Option<f64>, #[serde(default = "yes")] rotate: bool }
+        struct A { clipboard: Value, at: P, count: usize, step: Option<P>, #[serde(default = "first")] columns: usize, column_step: Option<P>, #[serde(default = "one")] increment: i64, sheet: Option<usize>, board: Option<usize>, center: Option<P>, angle: Option<f64>, #[serde(default = "yes")] rotate: bool }
         fn one() -> i64 { 1 }
+        fn first() -> usize { 1 }
         fn yes() -> bool { true }
         let a: A = params("edit.paste_array", v)?;
-        if a.count == 0 || a.count > 500 {
-            return Err(Error::Refused(format!("`count` must be from 1 to 500 (got {})", a.count)));
+        if a.count == 0 || a.columns == 0 || a.count * a.columns > 500 {
+            return Err(Error::Refused(format!("`count` times `columns` must be from 1 to 500 (got {} x {})", a.count, a.columns)));
+        }
+        if a.columns > 1 && a.center.is_some() {
+            return Err(Error::Refused("a circular array (`center`) has no `columns`".into()));
         }
         let clip = clip_of(a.clipboard)?;
         let step = a.step.map_or(pt(0, -mil(100.0)), P::pt);
+        let across = a.column_step.map_or(pt(mil(100.0), 0), P::pt);
         let target = if clip.kind == "board" { a.board } else { a.sheet }.unwrap_or(0);
         let mut all = vec![];
-        for k in 0..a.count {
+        for k in 0..a.count * a.columns {
+            let (col, row) = (k / a.count, k % a.count);
             let mut c = clip.clone();
             let by = a.increment * k as i64;
             for i in &mut c.sheet_items {
@@ -138,7 +144,7 @@ cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from e
                 }
             }
             let Some(center) = &a.center else {
-                let delta = a.at.pt() - clip.at + pt(step.x * k as Coord, step.y * k as Coord);
+                let delta = a.at.pt() - clip.at + pt(step.x * row as Coord + across.x * col as Coord, step.y * row as Coord + across.y * col as Coord);
                 all.extend(insert(s, c, delta, target)?);
                 continue;
             };
@@ -148,7 +154,7 @@ cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from e
             all.extend(new);
         }
         s.selection = all.clone();
-        Ok(json!({"pasted": all.len(), "copies": a.count, "items": all}))
+        Ok(json!({"pasted": all.len(), "copies": a.count * a.columns, "items": all}))
     });
 
 #[cfg(test)]

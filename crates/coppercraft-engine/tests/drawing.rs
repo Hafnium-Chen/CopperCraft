@@ -170,3 +170,16 @@ fn paste_array_counts_names_up() {
     assert_eq!(s.project.sch_components().filter(|(_, c)| c.designator == "R?").count(), 0);
     assert!(s.run("edit.paste_array", json!({"clipboard": {"kind": "sheet", "at": [0, 0]}, "at": [0, 0], "count": 0})).unwrap_err().to_string().contains("from 1 to 500"));
 }
+
+#[test]
+fn paste_array_columns_count_down_each_column_first() {
+    let mut s = led();
+    let id = s.run("sch.place.net_label", json!({"sheet": 0, "at": ["4000mil", "3000mil"], "text": "D0"})).unwrap()["id"].clone();
+    let clip = s.run("edit.copy", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}]})).unwrap();
+    let n = s.project.sheets[0].items.len();
+    let r = s.run("edit.paste_array", json!({"clipboard": clip, "at": ["5000mil", "3000mil"], "count": 2, "columns": 2, "column_step": ["500mil", 0], "sheet": 0})).unwrap();
+    assert_eq!(r["copies"], 4);
+    let labels: Vec<(String, i64, i64)> = s.project.sheets[0].items[n..].iter().filter_map(|i| if let sch::Kind::NetLabel(l) = &i.kind { Some((l.text.clone(), l.at.x / MIL, l.at.y / MIL)) } else { None }).collect();
+    assert_eq!(labels, vec![("D0".into(), 5000, 3000), ("D1".into(), 5000, 2900), ("D2".into(), 5500, 3000), ("D3".into(), 5500, 2900)]);
+    assert!(s.run("edit.paste_array", json!({"clipboard": clip, "at": [0, 0], "count": 300, "columns": 2})).unwrap_err().to_string().contains("from 1 to 500"));
+}

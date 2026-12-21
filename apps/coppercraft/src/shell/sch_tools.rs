@@ -10,6 +10,7 @@ use coppercraft_model::sch;
 use egui::{Align2, Color32, FontId, Shape, Stroke, StrokeKind, Ui, vec2};
 use serde_json::json;
 
+mod array;
 mod nav;
 
 #[derive(Clone, PartialEq)]
@@ -111,15 +112,19 @@ pub struct State {
     /// Smart Paste: names typed or pasted (empty: the names in the last copy) and what they become.
     names: String,
     paste_as: usize,
-    /// Paste Array: copies, the step between them in mil, and how much trailing numbers count up.
+    /// Paste Array: copies down a column, the step between them in mil, the columns and their
+    /// step across, how much trailing numbers count up, and whether the steps fit the copy.
     count: u32,
     step: [i64; 2],
+    cols: u32,
+    col_step: i64,
     increment: i64,
+    fit: bool,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, blanket_pairs: false, blanket_imp: String::new(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], increment: 1 }
+        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, blanket_pairs: false, blanket_imp: String::new(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, fit: true }
     }
 }
 
@@ -466,7 +471,8 @@ impl Shell {
             }
             Tool::PasteArray => match self.keys.clip.clone() {
                 Some(clip) => {
-                    let p = json!({"sheet": sheet, "clipboard": clip, "at": [at.x, at.y], "count": self.st.count, "step": [format!("{}mil", self.st.step[0]), format!("{}mil", self.st.step[1])], "increment": self.st.increment});
+                    let (step, col_step) = self.array_steps(&clip);
+                    let p = json!({"sheet": sheet, "clipboard": clip, "at": [at.x, at.y], "count": self.st.count, "step": [format!("{}mil", step[0]), format!("{}mil", step[1])], "columns": self.st.cols, "column_step": [format!("{col_step}mil"), 0], "increment": self.st.increment});
                     if self.engine("edit.paste_array", p).is_some() {
                         self.st.tool = None;
                     }
@@ -666,12 +672,24 @@ impl Shell {
                     _ => {}
                 }
             }
+            Tool::PasteArray if self.keys.clip.is_some() => {
+                let clip = self.keys.clip.as_ref().unwrap_or(&serde_json::Value::Null);
+                let (step, col_step) = self.array_steps(clip);
+                array::draw(p, xf, &array::boxes(clip), &array::spots(at, self.st.count, step, self.st.cols, col_step));
+                let n = self.st.count * self.st.cols.max(1);
+                p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, format!("{n} copies"), font, navy);
+            }
             Tool::SmartPaste | Tool::PasteArray => {
                 cross();
                 let what = if matches!(tool, Tool::PasteArray) { format!("{} copies", self.st.count) } else if self.st.names.trim().is_empty() { "names from the last copy".into() } else { self.st.names.split(['\n', ',', '\t']).filter(|n| !n.trim().is_empty()).map(str::trim).collect::<Vec<_>>().join(", ") };
                 p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, what, font, navy);
             }
         }
+    }
+
+    /// Paste Array's row and column steps in mil: fitted to the copy unless typed.
+    fn array_steps(&self, clip: &serde_json::Value) -> ([i64; 2], i64) {
+        if self.st.fit { array::fit(&array::boxes(clip)) } else { (self.st.step, self.st.col_step) }
     }
 
     /// The active tool's options in the Properties panel. Returns false when none is active.
@@ -845,15 +863,32 @@ impl Shell {
                     ui.weak("Click where the first one goes; the rest follow down");
                 }
                 Tool::PasteArray => {
-                    ui.label("Count");
+                    // Fitted steps show what the click will use; typing a step stops fitting.
+                    if st.fit && let Some(clip) = &self.keys.clip {
+                        (st.step, st.col_step) = array::fit(&array::boxes(clip));
+                    }
+                    let before = (st.step, st.col_step);
+                    ui.label("Rows");
                     ui.add(egui::DragValue::new(&mut st.count).range(1..=500));
                     ui.end_row();
-                    ui.label("Step (mil)");
+                    ui.label("Row step (mil)");
                     ui.horizontal(|ui| {
                         ui.add(egui::DragValue::new(&mut st.step[0]).speed(10).prefix("x "));
                         ui.add(egui::DragValue::new(&mut st.step[1]).speed(10).prefix("y "));
                     });
                     ui.end_row();
+                    ui.label("Columns");
+                    ui.add(egui::DragValue::new(&mut st.cols).range(1..=100));
+                    ui.end_row();
+                    ui.label("Column step (mil)");
+                    ui.add(egui::DragValue::new(&mut st.col_step).speed(10).prefix("x "));
+                    ui.end_row();
+                    ui.label("Fit the copy");
+                    ui.checkbox(&mut st.fit, "");
+                    ui.end_row();
+                    if (st.step, st.col_step) != before {
+                        st.fit = false;
+                    }
                     ui.label("Text increment");
                     ui.add(egui::DragValue::new(&mut st.increment));
                     ui.end_row();

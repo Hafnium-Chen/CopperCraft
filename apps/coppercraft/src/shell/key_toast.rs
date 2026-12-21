@@ -65,7 +65,11 @@ impl Shell {
             "edit.cycle_corner_mode" if routing => ("Corner Mode".to_string(), Some(self.route_posture())),
             "edit.rotate" if wiring => ("Flip Corner".to_string(), Some(coppercraft_engine::sch_snap::CORNERS[self.ssnap.corner as usize].to_string())),
             "edit.cycle_corner_mode" if wiring => ("Corner Mode".to_string(), Some(coppercraft_engine::sch_snap::CORNERS[self.ssnap.corner as usize].to_string())),
-            _ => (title, summary),
+            // A summary that already starts with the title ("Copy: 3 objects") is not said twice.
+            _ => {
+                let summary = summary.map(|t| t.strip_prefix(&format!("{title}: ")).map_or(t.clone(), str::to_string));
+                (title, summary)
+            }
         };
         self.keys.toast = Some(KeyToast { title, chord: chord.into(), icon, error: error.is_some(), text: error.or(summary), at: Instant::now() });
     }

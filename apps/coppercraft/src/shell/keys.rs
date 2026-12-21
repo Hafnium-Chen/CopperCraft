@@ -301,7 +301,7 @@ impl Shell {
                     Ok(v) => {
                         self.keys.to_system = Some(v["clipboard"].to_string());
                         self.keys.clip = Some(v["clipboard"].clone());
-                        self.messages.push(format!("Copy: {} objects", v["count"]));
+                        self.messages.push(format!("Copy: {} object{}", v["count"], if v["count"] == 1 { "" } else { "s" }));
                         match command {
                             "edit.cut" => {
                                 self.engine("edit.delete", json!({}));
