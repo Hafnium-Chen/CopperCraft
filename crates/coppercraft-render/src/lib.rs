@@ -719,7 +719,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                 v.disc(exit_point(c), 762_000, v.px(4.0), HARNESS, 255);
             }
             sch::Kind::BusEntry { a, b } => v.polyline(&[*a, *b], thin, WIRE, 255, false),
-            sch::Kind::Junction { at } => v.disc(*at, 1_016_000, v.px(2.5), WIRE, 255),
+            sch::Kind::Junction { at } => v.disc(*at, 762_000, v.px(2.5), WIRE, 255),
             sch::Kind::NoErc { at } => {
                 let d = 762_000;
                 v.polyline(&[*at - pt(d, d), *at + pt(d, d)], v.px(1.5), 0xFF0000, 255, false);

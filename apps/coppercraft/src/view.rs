@@ -17,6 +17,9 @@ pub static NET_OVERRIDE: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 /// The colours given to nets by name, as RGB.
 pub static NET_COLOR_MAP: std::sync::Mutex<std::collections::BTreeMap<String, [u8; 3]>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+/// A junction dot's radius: twice the wire's width across, small as Altium draws them.
+pub const JUNCTION_R: Coord = 762_000;
+
 /// Parse `#rrggbb`, `rrggbb` or a basic colour name.
 pub fn parse_colour(s: &str) -> Option<[u8; 3]> {
     let t = s.trim().trim_start_matches('#');
@@ -320,7 +323,7 @@ pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
                 p.line_segment([xf.p(*a), xf.p(*b)], w);
             }
             sch::Kind::Junction { at } => {
-                p.circle_filled(xf.p(*at), xf.len(1_016_000).max(2.5), rgb(WIRE));
+                p.circle_filled(xf.p(*at), xf.len(JUNCTION_R).max(2.5), rgb(WIRE));
             }
             sch::Kind::NoErc { at } => {
                 let (c, r) = (xf.p(*at), xf.len(762_000));
@@ -386,7 +389,7 @@ pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
         }
     }
     for q in sch::junction_points(sheet) {
-        p.circle_filled(xf.p(q), xf.len(1_016_000).max(2.5), rgb(WIRE));
+        p.circle_filled(xf.p(q), xf.len(JUNCTION_R).max(2.5), rgb(WIRE));
     }
 }
 

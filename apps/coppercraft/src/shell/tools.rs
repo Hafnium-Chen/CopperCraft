@@ -789,7 +789,7 @@ impl Shell {
                 p.text(c + egui::vec2(8.0, 8.0), Align2::LEFT_TOP, format!("Paste {n}"), FontId::proportional(11.0), navy);
             }
             Tool::Junction => {
-                p.circle_filled(c, xf.len(1_016_000).max(2.5), navy);
+                p.circle_filled(c, xf.len(crate::view::JUNCTION_R).max(2.5), navy);
             }
             Tool::NoErc => {
                 let (r, stroke) = (xf.len(1_016_000).max(4.0), egui::Stroke::new(2.0, Color32::RED));
