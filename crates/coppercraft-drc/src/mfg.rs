@@ -367,7 +367,7 @@ impl Ctx<'_> {
                 }
                 // The end's round cap is copper too: it joins whatever it overlaps.
                 let probe = Geo::capsule(p, p, widths[&owner]);
-                let reach = probe.bbox.inflate(tolerance.ceil() as Coord + 1);
+                let reach = probe.bbox.inflate((tolerance + TOUCH).ceil() as Coord);
                 let joined = grids.get(&layer).is_some_and(|grid| {
                     grid.any_candidate(reach, |j, _| {
                         let o = &self.objs[j];
