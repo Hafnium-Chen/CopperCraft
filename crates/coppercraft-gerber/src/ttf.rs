@@ -38,6 +38,11 @@ fn family_index(family: &str) -> usize {
     FAMILIES.iter().position(|f| f.eq_ignore_ascii_case(family)).unwrap_or(0)
 }
 
+/// The TrueType file of a bundled face, for embedding (a PDF carries its fonts).
+pub fn font_file(family: &str, bold: bool) -> &'static [u8] {
+    data(family, bold)
+}
+
 fn data(family: &str, bold: bool) -> &'static [u8] {
     match (family_index(family), bold) {
         (0, false) => INTER,

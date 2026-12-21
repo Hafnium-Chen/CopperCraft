@@ -1,0 +1,169 @@
+//! The font a PDF embeds: Liberation Sans (Arial's metrics, OFL) cut down to the characters the
+//! writer can emit, as a simple TrueType font in WinAnsi, so every viewer shows the same glyphs
+//! and the file does not depend on what is installed.
+
+use std::collections::BTreeMap;
+
+/// The characters the PDF writer emits: printable ASCII and the Latin-1 signs `pdf_string` keeps.
+fn kept() -> Vec<char> {
+    (' '..='~').chain(['\u{b5}', '\u{b0}', '\u{b1}', '\u{d7}']).collect()
+}
+
+fn u16_at(b: &[u8], at: usize) -> usize {
+    usize::from(u16::from_be_bytes([b[at], b[at + 1]]))
+}
+
+fn u32_at(b: &[u8], at: usize) -> usize {
+    u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) as usize
+}
+
+fn checksum(b: &[u8]) -> u32 {
+    b.chunks(4).fold(0u32, |s, c| {
+        let mut w = [0u8; 4];
+        w[..c.len()].copy_from_slice(c);
+        s.wrapping_add(u32::from_be_bytes(w))
+    })
+}
+
+/// A subset font file, plus the widths (1/1000 em) of the WinAnsi codes 32 to 255 (zero for the
+/// codes the subset lacks).
+pub struct Embedded {
+    pub file: Vec<u8>,
+    pub widths: Vec<u32>,
+    /// FontBBox, Ascent, Descent in 1/1000 em.
+    pub bbox: [i32; 4],
+    pub ascent: i32,
+    pub descent: i32,
+}
+
+/// Glyph ids to keep: the characters' own, glyph 0, and the parts of any composite glyph.
+fn closure(glyf: &[u8], loca: &[usize], mut ids: Vec<usize>) -> Vec<usize> {
+    let mut i = 0;
+    while i < ids.len() {
+        let g = ids[i];
+        i += 1;
+        let (a, b) = (loca[g], loca[g + 1]);
+        if b <= a + 10 || (i16::from_be_bytes([glyf[a], glyf[a + 1]])) >= 0 {
+            continue;
+        }
+        let mut at = a + 10;
+        loop {
+            let flags = u16_at(glyf, at);
+            let part = u16_at(glyf, at + 2);
+            if !ids.contains(&part) {
+                ids.push(part);
+            }
+            at += 4 + if flags & 1 != 0 { 4 } else { 2 };
+            at += if flags & 0x8 != 0 { 2 } else if flags & 0x40 != 0 { 4 } else if flags & 0x80 != 0 { 8 } else { 0 };
+            if flags & 0x20 == 0 {
+                break;
+            }
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// Cut `font` down to the kept characters. None when the file is not a TrueType font.
+pub fn subset(font: &[u8]) -> Option<Embedded> {
+    let face = ttf_parser::Face::parse(font, 0).ok()?;
+    let n_tables = u16_at(font, 4);
+    let mut tables: BTreeMap<[u8; 4], &[u8]> = BTreeMap::new();
+    for i in 0..n_tables {
+        let r = 12 + 16 * i;
+        let tag = [font[r], font[r + 1], font[r + 2], font[r + 3]];
+        let (off, len) = (u32_at(font, r + 8), u32_at(font, r + 12));
+        tables.insert(tag, font.get(off..off + len)?);
+    }
+    let head = *tables.get(b"head")?;
+    let (glyf, loca_raw) = (*tables.get(b"glyf")?, *tables.get(b"loca")?);
+    let long = u16_at(head, 50) == 1;
+    let count = face.number_of_glyphs() as usize;
+    let loca: Vec<usize> = (0..=count).map(|i| if long { u32_at(loca_raw, 4 * i) } else { 2 * u16_at(loca_raw, 2 * i) }).collect();
+    let chars = kept();
+    let mut ids = vec![0usize];
+    ids.extend(chars.iter().filter_map(|c| face.glyph_index(*c).map(|g| usize::from(g.0))));
+    let keep = closure(glyf, &loca, ids);
+    let (mut new_glyf, mut new_loca) = (vec![], Vec::with_capacity(4 * (count + 1)));
+    for g in 0..count {
+        new_loca.extend_from_slice(&(new_glyf.len() as u32).to_be_bytes());
+        if keep.binary_search(&g).is_ok() {
+            new_glyf.extend_from_slice(&glyf[loca[g]..loca[g + 1]]);
+            while new_glyf.len() % 4 != 0 {
+                new_glyf.push(0);
+            }
+        }
+    }
+    new_loca.extend_from_slice(&(new_glyf.len() as u32).to_be_bytes());
+    let mut new_head = head.to_vec();
+    new_head[8..12].copy_from_slice(&[0; 4]);
+    new_head[50..52].copy_from_slice(&1u16.to_be_bytes());
+    let mut out: Vec<([u8; 4], Vec<u8>)> = vec![];
+    for (tag, data) in &tables {
+        match tag {
+            b"head" => out.push((*tag, new_head.clone())),
+            b"glyf" => out.push((*tag, new_glyf.clone())),
+            b"loca" => out.push((*tag, new_loca.clone())),
+            b"cmap" | b"hhea" | b"hmtx" | b"maxp" | b"cvt " | b"fpgm" | b"prep" => out.push((*tag, data.to_vec())),
+            _ => {}
+        }
+    }
+    let n = out.len();
+    let mut file = vec![0, 1, 0, 0];
+    file.extend_from_slice(&(n as u16).to_be_bytes());
+    let pow = (usize::BITS - 1 - n.leading_zeros()) as usize;
+    file.extend_from_slice(&((16usize << pow) as u16).to_be_bytes());
+    file.extend_from_slice(&(pow as u16).to_be_bytes());
+    file.extend_from_slice(&((n * 16 - (16usize << pow)) as u16).to_be_bytes());
+    let mut at = 12 + 16 * n;
+    let mut body = vec![];
+    for (tag, data) in &out {
+        file.extend_from_slice(tag);
+        file.extend_from_slice(&checksum(data).to_be_bytes());
+        file.extend_from_slice(&(at as u32).to_be_bytes());
+        file.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        body.extend_from_slice(data);
+        while body.len() % 4 != 0 {
+            body.push(0);
+        }
+        at = 12 + 16 * n + body.len();
+    }
+    file.extend_from_slice(&body);
+    let unit = |v: i32| (f64::from(v) * 1000.0 / f64::from(face.units_per_em())).round() as i32;
+    let mut widths = vec![0u32; 224];
+    for c in chars {
+        if let Some(g) = face.glyph_index(c) {
+            widths[c as usize - 32] = unit(i32::from(face.glyph_hor_advance(g).unwrap_or(0))) as u32;
+        }
+    }
+    let b = face.global_bounding_box();
+    Some(Embedded { file, widths, bbox: [unit(i32::from(b.x_min)), unit(i32::from(b.y_min)), unit(i32::from(b.x_max)), unit(i32::from(b.y_max))], ascent: unit(i32::from(face.ascender())), descent: unit(i32::from(face.descender())) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_subset_parses_and_keeps_only_the_signs_it_needs() {
+        let font = coppercraft_gerber::ttf::font_file("Liberation Sans", false);
+        let e = subset(font).unwrap();
+        assert!(e.file.len() < font.len() / 4, "{} of {}", e.file.len(), font.len());
+        let face = ttf_parser::Face::parse(&e.file, 0).unwrap();
+        let outline = |c: char| face.glyph_index(c).and_then(|g| face.outline_glyph(g, &mut Sink));
+        assert!(outline('A').is_some() && outline('\u{b5}').is_some(), "kept glyphs keep their outlines");
+        assert!(outline('\u{416}').is_none(), "other glyphs are empty");
+        assert_eq!(e.widths[usize::from(b'A') - 32], 667);
+        assert_eq!(e.widths[usize::from(b' ') - 32], 278);
+    }
+
+    struct Sink;
+    impl ttf_parser::OutlineBuilder for Sink {
+        fn move_to(&mut self, _: f32, _: f32) {}
+        fn line_to(&mut self, _: f32, _: f32) {}
+        fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {}
+        fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {}
+        fn close(&mut self) {}
+    }
+}

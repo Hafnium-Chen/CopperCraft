@@ -5,6 +5,7 @@
 pub mod frame;
 pub mod gerber;
 pub mod pdf;
+mod pdffont;
 
 use coppercraft_model::geom::{Coord, Point, Rect, pt};
 use coppercraft_model::{pcb, sch};

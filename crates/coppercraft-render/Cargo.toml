@@ -11,6 +11,7 @@ coppercraft-model = { path = "../coppercraft-model" }
 coppercraft-gerber = { path = "../coppercraft-gerber" }
 coppercraft-connect = { path = "../coppercraft-connect" }
 flate2 = "1"
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }
 
 [lints]

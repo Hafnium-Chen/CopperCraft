@@ -1,5 +1,5 @@
-//! A small vector PDF writer: pages of stroked and filled paths, circles, Helvetica text (one of
-//! the fonts every PDF reader has, so nothing is embedded) and PNG pictures. Coordinates are points
+//! A small vector PDF writer: pages of stroked and filled paths, circles, Liberation Sans text (Arial's metrics, a
+//! subset embedded so every reader shows the same glyphs) and PNG pictures. Coordinates are points
 //! (1/72 inch), Y up from the bottom left of the page.
 
 use std::collections::BTreeSet;
@@ -225,7 +225,7 @@ impl Page {
         self.stroke(&[&[a, b]], false, width, colour, 255);
     }
 
-    /// Helvetica text with its baseline starting at `at`; `align` 0 left, 0.5 centred, 1 right.
+    /// Liberation Sans (Arial's metrics, embedded) text with its baseline starting at `at`; `align` 0 left, 0.5 centred, 1 right.
     pub fn text(&mut self, at: Xy, size: f32, s: &str, colour: u32, bold: bool, align: f32) {
         if s.is_empty() {
             return;
@@ -233,10 +233,15 @@ impl Page {
         let x = at.0 - align * text_width(s, size, bold);
         let (r, g, b) = rgb(colour);
         let font = if bold { "F2" } else { "F1" };
+        if bold {
+            // The one embedded face drawn with a thin outline, so bold reads bold.
+            let _ = writeln!(self.content, "q {r:.3} {g:.3} {b:.3} RG {:.3} w 1 J 1 j BT {r:.3} {g:.3} {b:.3} rg 2 Tr /{font} {size:.2} Tf {x:.2} {:.2} Td {} Tj ET Q", size * 0.03, at.1, pdf_string(s));
+            return;
+        }
         let _ = writeln!(self.content, "BT {r:.3} {g:.3} {b:.3} rg /{font} {size:.2} Tf {x:.2} {:.2} Td {} Tj ET", at.1, pdf_string(s));
     }
 
-    /// Helvetica text turned `angle` degrees anticlockwise about `at`; `anchor` is the fraction of
+    /// Liberation Sans text turned `angle` degrees anticlockwise about `at`; `anchor` is the fraction of
     /// its width and of its capital height that sits on `at` ((0, 0) the left end of the baseline).
     pub fn text_turned(&mut self, at: Xy, size: f32, s: &str, colour: u32, angle: f32, anchor: (f32, f32)) {
         if s.is_empty() {
@@ -372,12 +377,15 @@ fn outline_items(items: &[Bookmark], parent: usize, first: usize, page_obj: &dyn
     }
 }
 
+/// The embedded font's name: a subset tag and Liberation Sans.
+const FONT: &str = "CCSUBA+LiberationSans";
+
 impl Doc {
     pub fn new(title: &str) -> Doc {
         Doc { title: title.into(), pages: vec![], outline: vec![] }
     }
 
-    /// The file's bytes: PDF 1.4, uncompressed, with a cross-reference table.
+    /// The file's bytes: PDF 1.4, page streams compressed, with a cross-reference table.
     pub fn to_bytes(&self) -> Vec<u8> {
         // Objects: 1 catalog, 2 page tree, 3 and 4 fonts, 5 info, then a page and its content each,
         // then each picture and its soft mask.
@@ -396,8 +404,9 @@ impl Doc {
             objs.push(format!("<< /Type /Catalog /Pages 2 0 R /Outlines {outline_root} 0 R /PageMode /UseOutlines >>"));
         }
         objs.push(format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")));
-        objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into());
-        objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>".into());
+        // Fonts 3 and 4 are filled in once the objects after them are numbered (the embedded font goes last).
+        objs.push(String::new());
+        objs.push(String::new());
         objs.push(format!("<< /Title {} /Producer (CopperCraft) >>", pdf_string(&self.title)));
         let mut next_image = 6 + 2 * n;
         let mut images = vec![];
@@ -441,6 +450,24 @@ impl Doc {
             let last = root + 1 + (outline_size(&self.outline) - 1 - outline_size(&self.outline[self.outline.len() - 1].children));
             objs.push(format!("<< /Type /Outlines /First {} 0 R /Last {last} 0 R /Count {} >>", root + 1, outline_visible(&self.outline)));
             outline_items(&self.outline, root, root + 1, &page_obj, &mut objs);
+        }
+        match crate::pdffont::subset(coppercraft_gerber::ttf::font_file("Liberation Sans", false)) {
+            Some(f) => {
+                let (file, desc) = (objs.len() + 1, objs.len() + 2);
+                let packed = deflate(&f.file);
+                bin.insert(objs.len(), packed.clone());
+                objs.push(format!("<< /Length {} /Length1 {} /Filter /FlateDecode >>", packed.len(), f.file.len()));
+                objs.push(format!("<< /Type /FontDescriptor /FontName /{FONT} /Flags 32 /FontBBox [{} {} {} {}] /ItalicAngle 0 /Ascent {} /Descent {} /CapHeight 716 /StemV 80 /FontFile2 {file} 0 R >>", f.bbox[0], f.bbox[1], f.bbox[2], f.bbox[3], f.ascent, f.descent));
+                let widths: Vec<String> = f.widths.iter().map(u32::to_string).collect();
+                let dict = format!("<< /Type /Font /Subtype /TrueType /BaseFont /{FONT} /FirstChar 32 /LastChar 255 /Widths [{}] /FontDescriptor {desc} 0 R /Encoding /WinAnsiEncoding >>", widths.join(" "));
+                // Bold is the same face drawn with an outline (see `Page::text`).
+                objs[2] = dict.clone();
+                objs[3] = dict;
+            }
+            None => {
+                objs[2] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into();
+                objs[3] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>".into();
+            }
         }
         let mut out = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
         let mut offsets = vec![];
