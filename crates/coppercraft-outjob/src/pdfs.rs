@@ -285,7 +285,7 @@ fn marks(
                     }
                     t.extend(c.params.iter().filter(|p| !p.value.is_empty()).map(|p| format!("{}: {}", p.name, p.value)));
                     m.notes.push((coppercraft_model::sch::part_designator(c), t.join("\n"), coppercraft_model::sch::component_extent(c)));
-                    for pin in &c.symbol.pins {
+                    for pin in c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)) {
                         if let Some(&name) = pin_nets.get(&(c.designator.as_str(), pin.number.as_str())) {
                             let a = c.placement.apply(pin.at);
                             let b = c.placement.apply(pin.hot());
@@ -414,7 +414,7 @@ fn navigation(project: &Project, order: &[usize], maps: &[Option<Aff>], doc: &mu
             let mut seen = std::collections::BTreeSet::new();
             for (name, r) in m.nets.iter().chain(&m.net_notes) {
                 let (Some((lo, hi)), Some(list)) = (corner(p, *r), pins.get(name.as_str())) else { continue };
-                if !seen.insert((name.clone(), r.min.x, r.min.y)) {
+                if !seen.insert((name, r.min.x, r.min.y, r.max.x, r.max.y)) {
                     continue;
                 }
                 let mut shown: Vec<String> = list.iter().take(40).map(|x| format!("{}-{}", x.designator, x.pin)).collect();
@@ -1000,7 +1000,7 @@ mod tests {
         }));
         assert!(items.iter().any(|item| {
             let Kind::Component(component) = &item.kind else { return false };
-            component.symbol.pins.iter().any(|pin| {
+            component.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == component.part)).any(|pin| {
                 let Some(&net) = pin_nets.get(&(component.designator.as_str(), pin.number.as_str())) else { return false };
                 let a = component.placement.apply(pin.at);
                 let b = component.placement.apply(pin.hot());
