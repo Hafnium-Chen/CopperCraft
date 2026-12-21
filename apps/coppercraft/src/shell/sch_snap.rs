@@ -105,6 +105,12 @@ impl Shell {
         if self.kind() != DocKind::Schematic || self.sheet_index().is_none() {
             return false;
         }
+        let command = match command {
+            "sch.move.move" => "edit.move.move",
+            "sch.move.drag" => "edit.move.drag",
+            "sch.move.selection" => "edit.move.move_selection",
+            other => other,
+        };
         let ids = self.snap_ids();
         let held = self.drag.is_some() && self.opts.drag_text.is_none() && !ids.is_empty();
         match command {
@@ -330,6 +336,19 @@ mod tests {
         s.dispatch("app.cancel");
         s.dispatch("edit.move.move");
         assert!(!s.ssnap.keep && s.opts.plain_move);
+    }
+
+    #[test]
+    fn active_bar_move_controls_reuse_menu_behavior() {
+        let mut s = shell();
+        for (command, keep) in [("sch.move.drag", true), ("sch.move.move", false), ("sch.move.selection", false)] {
+            assert!(super::super::soon::is_built(command));
+            s.dispatch(command);
+            assert_eq!(s.ssnap.keep, keep, "{command}");
+            assert_eq!(s.opts.plain_move, !keep, "{command}");
+            assert_eq!(s.opts.carry, 1, "{command}");
+            s.dispatch("app.cancel");
+        }
     }
 
     #[test]
