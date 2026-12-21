@@ -1,10 +1,10 @@
-//! Not losing work: autosave (every minute or 20 changes, see `cf_engine::autosave`), the offer
+//! Not losing work: autosave (every minute or 20 changes, see `coppercraft_engine::autosave`), the offer
 //! to recover an autosave newer than the files, the `*` unsaved marker in the title bar, and
 //! Save / Don't Save / Cancel before closing the window or the project, or opening another,
 //! with unsaved changes.
 
 use super::Shell;
-use cf_engine::autosave;
+use coppercraft_engine::autosave;
 use egui::ViewportCommand;
 use serde_json::json;
 use std::path::{Path, PathBuf};

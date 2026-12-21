@@ -4,7 +4,7 @@
 //! Dev: `COPPERCRAFT_NEW_PROJECT=1` opens the dialog at start, for screenshots.
 
 use super::{DocKind, Shell};
-use cf_engine::Session;
+use coppercraft_engine::Session;
 use egui::RichText;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -206,7 +206,7 @@ impl Shell {
             ui.radio_value(&mut d.template, true, "A template: USB-C 5 V input, 3.3 V LDO and an LED, placed and routed");
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                use cf_model::frame::{self, PAPERS};
+                use coppercraft_model::frame::{self, PAPERS};
                 ui.label("Sheets");
                 let label = |n: &str| PAPERS.iter().find(|p| p.name == n).map_or(n.to_string(), |p| p.label.to_string());
                 egui::ComboBox::from_id_salt("np-paper").selected_text(label(d.sheet.paper)).width(170.0).show_ui(ui, |ui| {

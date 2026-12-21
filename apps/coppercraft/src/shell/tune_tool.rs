@@ -11,8 +11,8 @@
 use super::Shell;
 use super::tools::{Click, Tool, len};
 use crate::view;
-use cf_model::geom::{Coord, Point};
-use cf_model::pcb::{self, Board, NetId};
+use coppercraft_model::geom::{Coord, Point};
+use coppercraft_model::pcb::{self, Board, NetId};
 use egui::{Align2, Color32, FontId, Stroke, vec2};
 use serde_json::json;
 use std::cell::RefCell;
@@ -37,7 +37,7 @@ pub enum Mode {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Tune {
     pub mode: Mode,
-    pub style: cf_route::Style,
+    pub style: coppercraft_route::Style,
     pub start: Option<Start>,
     /// Typed target length; empty takes it from the rules.
     pub target: String,
@@ -95,7 +95,7 @@ impl Tune {
     /// Keys 1/2 lower/raise the amplitude and 3/4 the gap, by a track width each (half for the
     /// gap), from the value shown (typed, else the default). The new value, or None for other keys.
     pub fn step(&mut self, key: &str, width: Coord) -> Option<String> {
-        let w = width.max(cf_model::geom::mm(0.05));
+        let w = width.max(coppercraft_model::geom::mm(0.05));
         let (field, default, by, name) = match key {
             "1" | "2" => (&mut self.amplitude, self.style.default_amplitude(w as f64) as Coord, w, "Amplitude"),
             "3" | "4" => (&mut self.gap, 3 * w, w / 2, "Gap"),
@@ -124,18 +124,18 @@ struct Target {
 /// from.
 fn target_for(b: &Board, net: NetId, typed: &str, mode: Mode) -> Result<Target, String> {
     let name = b.net_name(net).unwrap_or("?");
-    let pair = cf_route::pairs(b).into_iter().find(|p| p.pos == net || p.neg == net);
+    let pair = coppercraft_route::pairs(b).into_iter().find(|p| p.pos == net || p.neg == net);
     let partner = pair.as_ref().map(|p| (p.name.clone(), if p.pos == net { p.neg } else { p.pos }));
     if mode != Mode::Single && pair.is_none() {
         return Err(format!("{name} is not in a differential pair; Interactive Length Tuning (T,R) tunes a single net"));
     }
-    let group = cf_drc::length_groups(b).into_iter().find(|g| g.nets.iter().any(|n| n.0 == net));
-    let pair_tol = pair.as_ref().and_then(|p| cf_route::pair_rules(b, p, None).tolerance);
+    let group = coppercraft_drc::length_groups(b).into_iter().find(|g| g.nets.iter().any(|n| n.0 == net));
+    let pair_tol = pair.as_ref().and_then(|p| coppercraft_route::pair_rules(b, p, None).tolerance);
     let t = |length, tolerance, source: String| Target { length, tolerance, source, pair: partner.clone() };
     if mode == Mode::Skew
         && let Some((_, other)) = partner.clone()
     {
-        return Ok(t(cf_route::net_length(b, other), pair_tol, format!("partner {}", b.net_name(other).unwrap_or("?"))));
+        return Ok(t(coppercraft_route::net_length(b, other), pair_tol, format!("partner {}", b.net_name(other).unwrap_or("?"))));
     }
     if !typed.trim().is_empty() {
         let t = len(typed).ok_or_else(|| format!("target {typed} is not a length (type 25mm or 1000mil)"))?;
@@ -146,7 +146,7 @@ fn target_for(b: &Board, net: NetId, typed: &str, mode: Mode) -> Result<Target, 
         return Ok(t(g.target(), g.tolerance, format!("MatchedLengths {}", g.rule)));
     }
     match &partner {
-        Some((_, other)) if mode == Mode::Single => Ok(t(cf_route::net_length(b, *other), pair_tol, format!("partner {}", b.net_name(*other).unwrap_or("?")))),
+        Some((_, other)) if mode == Mode::Single => Ok(t(coppercraft_route::net_length(b, *other), pair_tol, format!("partner {}", b.net_name(*other).unwrap_or("?")))),
         Some(_) => Err(format!("no MatchedLengths rule covers {name}: type a Target in Properties (Tab) for the pair to reach")),
         None => Err(format!("no MatchedLengths rule covers {name} and it has no pair partner: type a Target in Properties (Tab)")),
     }
@@ -212,14 +212,14 @@ impl Shell {
                 match target_for(b, net, &t.target, t.mode) {
                     Err(e) => self.messages.push(format!("{}: {e}", t.name())),
                     Ok(Target { length: target, tolerance, source, pair }) => {
-                        let before = cf_route::net_length(b, net);
+                        let before = coppercraft_route::net_length(b, net);
                         let name = b.net_name(net).unwrap_or("?").to_string();
                         if t.mode == Mode::Pair
                             && let Some((pn, other)) = &pair
-                            && cf_route::net_length(b, *other) >= target
+                            && coppercraft_route::net_length(b, *other) >= target
                         {
                             let o = b.net_name(*other).unwrap_or("?");
-                            self.messages.push(format!("{}: {o} is already {} mm, not shorter than the {} mm target ({source}); pair tuning lengthens both nets of {pn}, so type a longer Target, or even them with Interactive Skew Tuning", t.name(), mm(cf_route::net_length(b, *other)), mm(target)));
+                            self.messages.push(format!("{}: {o} is already {} mm, not shorter than the {} mm target ({source}); pair tuning lengthens both nets of {pn}, so type a longer Target, or even them with Interactive Skew Tuning", t.name(), mm(coppercraft_route::net_length(b, *other)), mm(target)));
                             return true;
                         }
                         if before >= target {
@@ -288,18 +288,18 @@ impl Shell {
         let off = cross / a.distance(e).max(1.0);
         let side = (off.abs() > width as f64).then_some(if off > 0.0 { 1 } else { -1 });
         let opt = |v: &str| len(v).filter(|_| !v.trim().is_empty());
-        let opts = cf_route::TuneOptions { target: s.target, amplitude: opt(&t.amplitude), spacing: opt(&t.gap), style: t.style, along: Some(cf_route::Along { track: cf_model::Id(s.track), from: s.at, to: at, side }) };
-        let path = |r: &cf_route::Tuned| r.replace.first().map(|x| x.1.clone()).unwrap_or_default();
+        let opts = coppercraft_route::TuneOptions { target: s.target, amplitude: opt(&t.amplitude), spacing: opt(&t.gap), style: t.style, along: Some(coppercraft_route::Along { track: coppercraft_model::Id(s.track), from: s.at, to: at, side }) };
+        let path = |r: &coppercraft_route::Tuned| r.replace.first().map(|x| x.1.clone()).unwrap_or_default();
         let v = match (&s.pair, t.mode) {
-            (Some((_, other)), Mode::Pair) => match cf_route::tune_pair(b, s.net, *other, &opts) {
+            (Some((_, other)), Mode::Pair) => match coppercraft_route::tune_pair(b, s.net, *other, &opts) {
                 Ok(r) => {
                     let (mine, theirs): (Vec<_>, Vec<_>) = r.iter().partition(|x| x.net == s.net);
                     let paths = mine.iter().chain(&theirs).map(|x| path(x)).collect();
                     Preview { paths, width, after: mine.first().map_or(s.before, |x| x.after), partner: theirs.first().map(|x| x.after), side, error: None }
                 }
-                Err(e) => Preview { width, after: s.before, partner: Some(cf_route::net_length(b, *other)), side, error: Some(e), ..Default::default() },
+                Err(e) => Preview { width, after: s.before, partner: Some(coppercraft_route::net_length(b, *other)), side, error: Some(e), ..Default::default() },
             },
-            _ => match cf_route::tune_length(b, s.net, &opts) {
+            _ => match coppercraft_route::tune_length(b, s.net, &opts) {
                 Ok(r) => Preview { paths: vec![path(&r)], width, after: r.after, side, ..Default::default() },
                 Err(e) => Preview { width, after: s.before, side, error: Some(e), ..Default::default() },
             },
@@ -415,13 +415,13 @@ impl Shell {
         egui::Grid::new("tune_pattern").num_columns(2).show(ui, |ui| {
             ui.label("Style");
             egui::ComboBox::from_id_salt("tune_style").selected_text(title(t.style)).show_ui(ui, |ui| {
-                for s in cf_route::Style::ALL {
+                for s in coppercraft_route::Style::ALL {
                     ui.selectable_value(&mut t.style, s, title(s));
                 }
             });
             ui.end_row();
             ui.label("Amplitude");
-            let amp = if t.style == cf_route::Style::Trombone { "10 x width" } else { "4 x width" };
+            let amp = if t.style == coppercraft_route::Style::Trombone { "10 x width" } else { "4 x width" };
             ui.add(egui::TextEdit::singleline(&mut t.amplitude).hint_text(amp).desired_width(90.0));
             ui.end_row();
             ui.label("Gap");
@@ -450,7 +450,7 @@ impl Shell {
     pub(super) fn tune_key(&mut self, key: &str) -> bool {
         let Tool::Tune(t) = &mut self.tool else { return false };
         let width = t.start.as_ref().and_then(|s| self.session.project.boards.get(s.board)?.items.iter().find(|i| i.id.0 == s.track)).and_then(|i| if let pcb::Kind::Track { width, .. } = i.kind { Some(width) } else { None });
-        let Some(said) = t.step(key, width.unwrap_or(cf_model::geom::mm(0.2))) else { return false };
+        let Some(said) = t.step(key, width.unwrap_or(coppercraft_model::geom::mm(0.2))) else { return false };
         let name = t.name();
         self.messages.push(format!("{name}: {said}"));
         true
@@ -462,23 +462,23 @@ fn hint(ui: &mut egui::Ui, text: &str) {
     ui.add(egui::Label::new(egui::RichText::new(text).weak()).wrap());
 }
 
-fn title(s: cf_route::Style) -> &'static str {
+fn title(s: coppercraft_route::Style) -> &'static str {
     match s {
-        cf_route::Style::Accordion => "Accordion",
-        cf_route::Style::Trombone => "Trombone",
-        cf_route::Style::Sawtooth => "Sawtooth",
+        coppercraft_route::Style::Accordion => "Accordion",
+        coppercraft_route::Style::Trombone => "Trombone",
+        coppercraft_route::Style::Sawtooth => "Sawtooth",
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cf_model::geom::{mm as nm, pt};
+    use coppercraft_model::geom::{mm as nm, pt};
 
     #[test]
     fn the_track_under_the_cursor_is_found_by_its_edge() {
         let mut b = Board { nets: vec![pcb::Net { name: "D+".into() }], ..Default::default() };
-        b.items.push(pcb::Item { id: cf_model::Id(7), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(nm(10.0), 0), width: nm(0.2) } });
+        b.items.push(pcb::Item { id: coppercraft_model::Id(7), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(nm(10.0), 0), width: nm(0.2) } });
         assert_eq!(track_at(&b, pt(nm(5.0), nm(0.15)), nm(0.1)).map(|x| x.0), Some(7));
         assert!(track_at(&b, pt(nm(5.0), nm(0.5)), nm(0.1)).is_none());
         let e = target_for(&b, NetId(0), "", Mode::Single).unwrap_err();

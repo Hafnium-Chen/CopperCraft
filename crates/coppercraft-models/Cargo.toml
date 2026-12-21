@@ -1,0 +1,16 @@
+[package]
+name = "coppercraft-models"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Part 3D models: STEP files read and tessellated with SolidCraft's reader, for the 3D view and the STEP export"
+
+[dependencies]
+coppercraft-3d = { path = "../coppercraft-3d" }
+coppercraft-model = { path = "../coppercraft-model" }
+# SolidCraft's STEP reader and mesher, and the mesh type, at the same pinned rev as the UI crates.
+solidcraft-io = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+cad-mesh = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+
+[lints]
+workspace = true

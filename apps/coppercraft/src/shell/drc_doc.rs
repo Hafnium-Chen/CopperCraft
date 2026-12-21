@@ -4,9 +4,9 @@
 //! here from the same rows the HTML report (`pcb.drc.report`) is written from.
 
 use super::{DocKind, Shell, panels::PART_DOC};
-use cf_engine::commands::drc_report::{Obj, Row, erc_rows, evaluated, full_summary, rows};
-use cf_engine::Sel;
-use cf_model::geom::Point;
+use coppercraft_engine::commands::drc_report::{Obj, Row, erc_rows, evaluated, full_summary, rows};
+use coppercraft_engine::Sel;
+use coppercraft_model::geom::Point;
 use egui::{Color32, RichText, Sense, Ui, vec2};
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -80,7 +80,7 @@ impl Shell {
         let report = Report {
             board,
             board_name: self.session.project.boards.get(board).map(|b| b.name.clone()).unwrap_or_default(),
-            date: cf_outjob::today(),
+            date: coppercraft_outjob::today(),
             rows: rows(drc),
             erc: false,
             evaluated: evaluated(drc).unwrap_or_default(),
@@ -100,7 +100,7 @@ impl Shell {
 
     /// Tools > ERC: show the result `erc` (a `sch.erc` result) of the project in its tab.
     pub(super) fn er_open(&mut self, erc: &Value) {
-        let report = Report { board: 0, board_name: self.session.project.name.clone(), date: cf_outjob::today(), rows: erc_rows(erc), erc: true, evaluated: vec![] };
+        let report = Report { board: 0, board_name: self.session.project.name.clone(), date: coppercraft_outjob::today(), rows: erc_rows(erc), erc: true, evaluated: vec![] };
         let i = open(|o| match o.iter().position(|r| r.erc) {
             Some(i) => {
                 o[i] = report;

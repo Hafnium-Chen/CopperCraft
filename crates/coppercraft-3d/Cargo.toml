@@ -1,0 +1,28 @@
+[package]
+name = "coppercraft-3d"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The 3D board: board, mask, copper, finish, silk and component bodies as meshes, drawn with SolidCraft's viewport camera and rasterizer"
+
+[dependencies]
+coppercraft-geom = { path = "../coppercraft-geom" }
+coppercraft-model = { path = "../coppercraft-model" }
+coppercraft-render = { path = "../coppercraft-render" }
+coppercraft-gerber = { path = "../coppercraft-gerber" }
+coppercraft-kicad = { path = "../coppercraft-kicad" }
+i_overlay = "9.3"
+earcutr = "0.4"
+# SolidCraft's viewport (orbit camera, scene description, CPU rasterizer) and the mesh and value
+# types it draws, at the same pinned rev as the UI crates.
+solidcraft-viewport = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+cad-mesh = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+cad-values = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+
+[dev-dependencies]
+coppercraft-engine = { path = "../coppercraft-engine" }
+coppercraft-parts = { path = "../coppercraft-parts" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

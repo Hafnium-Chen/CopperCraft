@@ -198,8 +198,8 @@ impl Shell {
             },
             Ask::Swap => {
                 let ds: Vec<String> = self.session.selection.iter().filter_map(|s| match s {
-                    cf_engine::Sel::Sheet { sheet, id } => self.session.project.sheets.get(*sheet).and_then(|sh| sh.items.iter().find(|i| i.id.0 == *id)).and_then(|i| match &i.kind {
-                        cf_model::sch::Kind::Component(c) => Some(c.designator.clone()),
+                    coppercraft_engine::Sel::Sheet { sheet, id } => self.session.project.sheets.get(*sheet).and_then(|sh| sh.items.iter().find(|i| i.id.0 == *id)).and_then(|i| match &i.kind {
+                        coppercraft_model::sch::Kind::Component(c) => Some(c.designator.clone()),
                         _ => None,
                     }),
                     _ => None,

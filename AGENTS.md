@@ -5,7 +5,7 @@ Guidance for AI agents working in this repository, and the rules that keep Coppe
 ## Two kinds of agent
 
 1. **Agents that develop CopperCraft** (you, editing this repo): read "Working in this repo".
-2. **Agents that design boards with CopperCraft** (through `coppercraft-cli` or the MCP server): their guides live in `crates/cf-mcp/skills/`. When you add or change a command, update those guides in the same change.
+2. **Agents that design boards with CopperCraft** (through `coppercraft-cli` or the MCP server): their guides live in `crates/coppercraft-mcp/skills/`. When you add or change a command, update those guides in the same change.
 
 ## Working in this repo
 
@@ -26,7 +26,7 @@ cargo clippy --workspace --all-targets
 ## The rules that make CopperCraft agent-friendly
 
 ### 1. Everything is a command
-Every change to a design goes through `cf_engine::Session::run(id, params)`. The GUI, the CLI, scripts and the MCP server all call the same commands. Never mutate the project from the app directly: add a command instead.
+Every change to a design goes through `coppercraft_engine::Session::run(id, params)`. The GUI, the CLI, scripts and the MCP server all call the same commands. Never mutate the project from the app directly: add a command instead.
 
 A command has:
 - an id in the Altium-like namespace (`sch.place.wire`, `pcb.route`, `export.gerbers`), matching the keymap id when the app has a menu item for it;
@@ -63,11 +63,11 @@ Menus, panels, shortcut chords and command names follow Altium so its users feel
 
 ## Where things live
 
-- `crates/cf-engine/src/commands.rs`, `commands/design.rs`: command definitions (`cmd!` macro).
-- `crates/cf-model`: the design model and file formats.
-- `crates/cf-parts/src/cclib.rs`: the `.cclib` single-file library format (parts with shared symbols and footprints); `<project>.cclib` beside each `.ccprj` is the project's own library.
-- `crates/cf-parts`: components and the parametric starter library (`generate.rs`).
+- `crates/coppercraft-engine/src/commands.rs`, `commands/design.rs`: command definitions (`cmd!` macro).
+- `crates/coppercraft-model`: the design model and file formats.
+- `crates/coppercraft-parts/src/cclib.rs`: the `.cclib` single-file library format (parts with shared symbols and footprints); `<project>.cclib` beside each `.ccprj` is the project's own library.
+- `crates/coppercraft-parts`: components and the parametric starter library (`generate.rs`).
 - `apps/coppercraft/ui/*.txt`: menus, Active Bar and panels as data.
 - `apps/coppercraft/keymap/altium.toml`: shortcut chords to command ids.
-- `crates/cf-mcp/skills/*.md`: guides for agents that use CopperCraft.
+- `crates/coppercraft-mcp/skills/*.md`: guides for agents that use CopperCraft.
 - `examples/`: scripts that build complete boards; each one is also a test.

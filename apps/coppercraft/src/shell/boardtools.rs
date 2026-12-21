@@ -5,9 +5,9 @@
 use super::Shell;
 use super::tools::{Click, Tool, len, snap, xy};
 use crate::view;
-use cf_engine::Sel;
-use cf_model::geom::{Coord, Point};
-use cf_model::pcb;
+use coppercraft_engine::Sel;
+use coppercraft_model::geom::{Coord, Point};
+use coppercraft_model::pcb;
 use egui::{Align2, Color32, FontId, Shape, Stroke};
 use serde_json::json;
 

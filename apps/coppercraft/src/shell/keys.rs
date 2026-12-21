@@ -1,9 +1,9 @@
-//! Keyboard: egui key events become `cf_keymap` strokes; chords resolve to commands, and while a
+//! Keyboard: egui key events become `coppercraft_keymap` strokes; chords resolve to commands, and while a
 //! chord is half typed its next keys show in a hint popup, like Altium's accelerator menus.
 
 use super::{DocKind, Shell};
 use serde_json::json;
-use cf_keymap::{ChordState, Context, Keymap, Outcome, Stroke};
+use coppercraft_keymap::{ChordState, Context, Keymap, Outcome, Stroke};
 
 #[cfg(test)]
 pub use super::presets::ALTIUM;
@@ -69,8 +69,8 @@ impl Keys {
         if let Some((_, _, l)) = self.labels.iter().find(|(c, p, _)| *c == ctx && p == prefix) {
             return l.clone();
         }
-        let keys = |b: &cf_keymap::Binding| b.keys.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(",");
-        let ok = |b: &&cf_keymap::Binding| b.context == ctx || b.context == Context::Any;
+        let keys = |b: &coppercraft_keymap::Binding| b.keys.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(",");
+        let ok = |b: &&coppercraft_keymap::Binding| b.context == ctx || b.context == Context::Any;
         if let Some(b) = self.map.bindings.iter().filter(ok).find(|b| keys(b) == prefix) {
             return humanize(&b.command);
         }
@@ -160,7 +160,7 @@ fn with_symbol_chords(map: &Keymap) -> Keymap {
 
 /// Give the menus their underlined letters and menu-path chords from `keys.base`, and rebuild `keys.map`.
 pub(super) fn bind_menus(ui: &mut super::outline::Ui, keys: &mut Keys) {
-    use cf_keymap::Context::{Pcb, Schematic};
+    use coppercraft_keymap::Context::{Pcb, Schematic};
     super::accel::reset(&mut ui.sch_menus);
     super::accel::reset(&mut ui.pcb_menus);
     keys.map = keys.base.clone();
@@ -331,7 +331,7 @@ impl Shell {
             "edit.replace_text" => self.open_find(true),
             "edit.find_next" => self.find_go(),
             "sch.design.create_sheet_from_symbol" => {
-                let sel = self.session.selection.iter().find_map(|x| if let cf_engine::Sel::Sheet { sheet, id } = x { Some((*sheet, *id)) } else { None });
+                let sel = self.session.selection.iter().find_map(|x| if let coppercraft_engine::Sel::Sheet { sheet, id } = x { Some((*sheet, *id)) } else { None });
                 match sel {
                     Some((sheet, id)) => { self.engine("sch.design.create_sheet_from_symbol", json!({"sheet": sheet, "id": id})); }
                     None => self.messages.push("Create Sheet From Sheet Symbol: select a sheet symbol first".into()),
@@ -341,7 +341,7 @@ impl Shell {
                 // The first other sheet no sheet symbol stands for yet, placed at the sheet's origin area.
                 let p = &self.session.project;
                 let here = self.sheet_index().unwrap_or(0);
-                let used: Vec<usize> = p.sheets.iter().flat_map(|sh| sh.items.iter()).filter_map(|i| if let cf_model::sch::Kind::SheetSymbol(ss) = &i.kind { cf_connect::child_sheet(p, ss) } else { None }).collect();
+                let used: Vec<usize> = p.sheets.iter().flat_map(|sh| sh.items.iter()).filter_map(|i| if let coppercraft_model::sch::Kind::SheetSymbol(ss) = &i.kind { coppercraft_connect::child_sheet(p, ss) } else { None }).collect();
                 match (0..p.sheets.len()).find(|i| *i != here && !used.contains(i)) {
                     Some(c) => { self.engine("sch.design.create_symbol_from_sheet", json!({"sheet": here, "at": ["1000mil", "3000mil"], "child_sheet": c})); }
                     None => self.messages.push("Create Sheet Symbol From Sheet: every other sheet already has a sheet symbol".into()),
@@ -387,7 +387,7 @@ impl Shell {
                 let (mode, axis) = command.trim_start_matches("edit.align.").split_once('_').map_or(("increase", "h"), |(m, rest)| (m, if rest.starts_with("horizontal") { "h" } else { "v" }));
                 // One grid step, as Altium does; a board with no grid on falls back to 0.25 mm.
                 let step = if self.board_index().is_some() { super::board_props::step() } else { super::viewcmds::sheet_step() };
-                let step = if step < 10_000 { cf_model::geom::mm(0.25) } else { step };
+                let step = if step < 10_000 { coppercraft_model::geom::mm(0.25) } else { step };
                 self.engine("edit.spacing", json!({"axis": axis, "mode": mode, "step": step}));
             }
             "pcb.tools.component_placement.arrange_within_room" => { self.engine("pcb.arrange.by_sheet", json!({})); }
@@ -428,8 +428,8 @@ impl Shell {
     /// (edit.select.physical_connection), and a second Tab to the whole net (pcb.select_connected);
     /// anything else selected opens Properties.
     fn tab_pause(&mut self) {
-        use cf_engine::Sel;
-        use cf_model::pcb::Kind;
+        use coppercraft_engine::Sel;
+        use coppercraft_model::pcb::Kind;
         use std::collections::HashSet;
         if self.tool_active() || self.st.tool.is_some() {
             self.opts.paused = true;
@@ -639,7 +639,7 @@ mod tests {
             "edit.select.board", "help.altium_help", "help.shortcut_keys", "pcb.route.interactive_multi_routing",
             "window.tile",
         ];
-        let engine: std::collections::HashSet<&str> = cf_engine::commands::all().iter().map(|c| c.id).collect();
+        let engine: std::collections::HashSet<&str> = coppercraft_engine::commands::all().iter().map(|c| c.id).collect();
         let map = Keymap::from_toml(ALTIUM).unwrap();
         let known = |c: &str| matches!(c, "app.cancel" | "place.backspace" | "place.enter") || crate::shell::soon::is_built(c) || engine.contains(c);
         let mut bad: Vec<String> = map.bindings.iter().filter(|b| !known(&b.command) && !NOT_BUILT_YET.contains(&b.command.as_str())).map(|b| format!("{} -> {}", b.keys.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(","), b.command)).collect();

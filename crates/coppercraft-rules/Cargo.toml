@@ -1,0 +1,16 @@
+[package]
+name = "coppercraft-rules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Altium-compatible PCB design rules: model, .RUL files, scope queries and priority resolution"
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+coppercraft-altium = { path = "../coppercraft-altium" }
+
+[lints]
+workspace = true

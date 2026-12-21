@@ -9,9 +9,9 @@
 
 use super::presets::{self, Preset};
 use super::Shell;
-use cf_keymap::{Binding, Context, Keymap, Stroke, When};
-use cf_model::frame;
-use cf_model::geom::Coord;
+use coppercraft_keymap::{Binding, Context, Keymap, Stroke, When};
+use coppercraft_model::frame;
+use coppercraft_model::geom::Coord;
 use egui::{Color32, RichText};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -624,9 +624,9 @@ impl Shell {
         ui.add_space(6.0);
         // The open board's layers, else a 4-layer board's, so the mid layers are there to set.
         let copper = self.board_index().and_then(|i| self.session.project.boards.get(i)).map_or(4, |b| b.stack.copper_count()).max(2);
-        let mut layers: Vec<cf_model::pcb::Layer> = self.layers.iter().map(|l| l.id).collect();
+        let mut layers: Vec<coppercraft_model::pcb::Layer> = self.layers.iter().map(|l| l.id).collect();
         if self.board_index().is_none() {
-            layers = (0..copper as u8).map(cf_model::pcb::Layer::Copper).chain(layers.into_iter().filter(|l| !matches!(l, cf_model::pcb::Layer::Copper(_)))).collect();
+            layers = (0..copper as u8).map(coppercraft_model::pcb::Layer::Copper).chain(layers.into_iter().filter(|l| !matches!(l, coppercraft_model::pcb::Layer::Copper(_)))).collect();
         }
         ui.horizontal(|ui| {
             if ui.add_enabled(!p.layer_colors.is_empty(), egui::Button::new("Reset All")).on_hover_text("Every layer back to its default colour").clicked() {
@@ -727,7 +727,7 @@ impl Shell {
             .bindings
             .iter()
             .enumerate()
-            .map(|(i, b)| Row { index: Some(i), command: b.command.clone(), title: self.label_of(&b.command).unwrap_or_else(|| super::keys::humanize(&b.command)), keys: cf_keymap::chord_text(&b.keys).replace(',', ", "), ctx: b.context })
+            .map(|(i, b)| Row { index: Some(i), command: b.command.clone(), title: self.label_of(&b.command).unwrap_or_else(|| super::keys::humanize(&b.command)), keys: coppercraft_keymap::chord_text(&b.keys).replace(',', ", "), ctx: b.context })
             .collect();
         if self.prefs_ui.show_unbound {
             for (ctx, menus) in [(Context::Schematic, &self.ui.sch_menus), (Context::Pcb, &self.ui.pcb_menus)] {
@@ -791,7 +791,7 @@ impl Shell {
         // A replaced binding keeps its `when` (X while dragging stays X while dragging).
         let when = cap.index.and_then(|i| map.bindings.get(i)).map_or(When::Always, |b| b.when);
         let conflicts = if cap.strokes.is_empty() { vec![] } else { map.conflicts(&cap.strokes, cap.ctx, when, cap.index) };
-        let typed = cf_keymap::chord_text(&cap.strokes).replace(',', ", ");
+        let typed = coppercraft_keymap::chord_text(&cap.strokes).replace(',', ", ");
         let (mut set, mut clear, mut cancel) = (false, false, false);
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -801,7 +801,7 @@ impl Shell {
             for &i in &conflicts {
                 let b = &map.bindings[i];
                 let what = self.label_of(&b.command).unwrap_or_else(|| super::keys::humanize(&b.command));
-                ui.label(RichText::new(format!("{} clashes with {what} ({}). Set will unbind it.", cf_keymap::chord_text(&b.keys).replace(',', ", "), match b.context { Context::Any => "all editors", Context::Schematic => "Schematic", Context::Pcb => "PCB" })).color(solidcraft_theme::Tokens::get().warning));
+                ui.label(RichText::new(format!("{} clashes with {what} ({}). Set will unbind it.", coppercraft_keymap::chord_text(&b.keys).replace(',', ", "), match b.context { Context::Any => "all editors", Context::Schematic => "Schematic", Context::Pcb => "PCB" })).color(solidcraft_theme::Tokens::get().warning));
             }
             ui.horizontal(|ui| {
                 set = ui.add_enabled(!cap.strokes.is_empty(), egui::Button::new("Set")).clicked();

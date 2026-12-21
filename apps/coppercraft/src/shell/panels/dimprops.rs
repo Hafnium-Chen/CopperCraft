@@ -4,8 +4,8 @@
 
 use super::{cell, len_text};
 use crate::shell::Shell;
-use cf_model::dimension::{DimFormat, DimKind, DimUnit, Dimension};
-use cf_model::pcb;
+use coppercraft_model::dimension::{DimFormat, DimKind, DimUnit, Dimension};
+use coppercraft_model::pcb;
 use egui::{Ui, vec2};
 use serde_json::{Value, json};
 
@@ -46,7 +46,7 @@ impl Shell {
         let Some(pcb::Kind::Dimension(d)) = self.session.project.boards.get(board).and_then(|b| b.items.iter().find(|i| i.id.0 == id)).map(|i| &i.kind) else { return false };
         let d: Dimension = d.clone();
         let mm = self.units_mm;
-        let len = |c: cf_model::geom::Coord| len_text(c, mm);
+        let len = |c: coppercraft_model::geom::Coord| len_text(c, mm);
         let layers: Vec<(pcb::Layer, String)> = self.layers.iter().filter(|l| !matches!(l.id, pcb::Layer::Copper(_) | pcb::Layer::Plane(_) | pcb::Layer::MultiLayer)).map(|l| (l.id, l.name.to_string())).collect();
         let layer_name = layers.iter().find(|l| l.0 == d.layer).map_or(format!("{:?}", d.layer), |l| l.1.clone());
         // (key, typed text) for a typed field, or a ready value.

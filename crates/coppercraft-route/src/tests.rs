@@ -1,0 +1,404 @@
+use super::*;
+use coppercraft_geom::{Rect, mil, pt};
+use coppercraft_model::pcb::{Edge, Item, Kind, Net, Pad, PadShape, Via};
+use coppercraft_model::rules::RuleSet;
+
+fn p(x: f64, y: f64) -> Point {
+    pt(mm(x), mm(y))
+}
+
+/// A 30 x 20 mm board with starter rules, nets A, B, C and two A pads at (5,10) and (25,10).
+fn board() -> Board {
+    let r = Rect::new(p(0.0, 0.0), p(30.0, 20.0));
+    let c = [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)];
+    let outline = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
+    let mut b = Board { nets: ["A", "B", "C"].iter().map(|n| Net { name: n.to_string() }).collect(), outline, rules: RuleSet::starter().rules, ..Default::default() };
+    pad(&mut b, 0, p(5.0, 10.0), 1.0);
+    pad(&mut b, 0, p(25.0, 10.0), 1.0);
+    b
+}
+
+fn next_id(b: &Board) -> u64 {
+    b.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1
+}
+
+fn pad(b: &mut Board, net: u32, at: Point, size: f64) -> Id {
+    let id = Id(next_id(b));
+    let kind = Kind::Pad(Pad { name: "1".into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(size), mm(size)), bottom: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) });
+    b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind });
+    id
+}
+
+fn track(b: &mut Board, net: u32, pts: &[Point]) -> Vec<Id> {
+    pts.windows(2)
+        .map(|w| {
+            let id = Id(next_id(b));
+            b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Track { layer: Layer::Copper(0), a: w[0], b: w[1], width: mm(0.25) } });
+            id
+        })
+        .collect()
+}
+
+fn via(b: &mut Board, net: u32, at: Point) -> Id {
+    let id = Id(next_id(b));
+    b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Via(Via { at, diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) }) });
+    id
+}
+
+fn route(b: &Board, mode: Mode) -> InteractiveRoute {
+    InteractiveRoute::start(b, Start::Point(p(5.0, 10.0)), None, Options { mode, ..Default::default() }).expect("start")
+}
+
+/// Apply a committed route and return the board.
+fn commit(b: &Board, r: InteractiveRoute) -> (Board, Changes) {
+    let c = r.commit();
+    let mut out = b.clone();
+    let start = next_id(b);
+    c.apply(&mut out, &mut (start..).map(Id));
+    (out, c)
+}
+
+fn assert_clean(b: &Board) {
+    let v = coppercraft_drc::check(b);
+    assert!(v.is_empty(), "DRC: {:#?}", v.iter().map(|v| &v.message).collect::<Vec<_>>());
+}
+
+fn assert_45(c: &Changes) {
+    for t in &c.tracks {
+        let d = t.b - t.a;
+        assert!(d.x == 0 || d.y == 0 || d.x.abs() == d.y.abs(), "segment {:?} -> {:?} is not at 45 degrees", t.a, t.b);
+    }
+}
+
+#[test]
+fn starts_on_the_pad_net_with_rule_width() {
+    let b = board();
+    let r = route(&b, Mode::Walkaround);
+    assert_eq!(r.net(), Some(NetId(0)));
+    assert_eq!(r.width(), mm(0.25));
+    assert_eq!(r.layer(), Layer::Copper(0));
+}
+
+#[test]
+fn walkaround_goes_around_a_blocking_pad() {
+    let mut b = board();
+    pad(&mut b, 1, p(15.0, 10.0), 2.0);
+    let mut r = route(&b, Mode::Walkaround);
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(prop.reached, "{prop:?}");
+    assert!(prop.tracks.len() >= 3, "should bend around the pad: {:?}", prop.tracks);
+    let (b, c) = commit(&b, r);
+    assert_45(&c);
+    assert_clean(&b);
+}
+
+#[test]
+fn stop_mode_stops_short_and_highlights() {
+    let mut b = board();
+    let blocker = pad(&mut b, 1, p(15.0, 10.0), 2.0);
+    let mut r = route(&b, Mode::Stop);
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(!prop.reached);
+    assert_eq!(prop.blocked, vec![ItemRef::Item(blocker)]);
+    assert!(prop.end.x < mm(14.0) && prop.end.x > mm(13.0), "end {:?}", prop.end);
+    let (b, _) = commit(&b, r);
+    let v = coppercraft_drc::check(&b);
+    assert!(v.iter().all(|v| unfinished(v)), "{v:?}");
+}
+
+#[test]
+fn shove_moves_one_track() {
+    let mut b = board();
+    // Net B runs along y = 10.3 between two pads at y = 13: in the way of a straight A route.
+    pad(&mut b, 1, p(10.0, 13.0), 1.0);
+    pad(&mut b, 1, p(20.0, 13.0), 1.0);
+    let ids = track(&mut b, 1, &[p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)]);
+    let mut r = route(&b, Mode::Shove);
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(prop.reached);
+    assert_eq!(prop.tracks.len(), 1, "the head stays straight: {:?}", prop.tracks);
+    assert_eq!(prop.moved.len(), 1, "{:?}", prop.moved);
+    let Moved::Line { ids: moved, path, .. } = &prop.moved[0] else { panic!("{:?}", prop.moved) };
+    assert_eq!(moved, &ids);
+    assert_eq!(path.first(), Some(&p(10.0, 13.0)));
+    assert_eq!(path.last(), Some(&p(20.0, 13.0)));
+    let (b, c) = commit(&b, r);
+    assert_45(&c);
+    assert_clean(&b);
+}
+
+#[test]
+fn shove_moves_a_via_and_its_track() {
+    let mut b = board();
+    pad(&mut b, 1, p(15.0, 14.0), 1.0);
+    via(&mut b, 1, p(15.0, 10.4));
+    track(&mut b, 1, &[p(15.0, 14.0), p(15.0, 10.4)]);
+    let mut r = route(&b, Mode::Shove);
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(prop.reached);
+    assert_eq!(prop.tracks.len(), 1, "{:?}", prop.tracks);
+    assert!(prop.moved.iter().any(|m| matches!(m, Moved::Via { .. })), "{:?}", prop.moved);
+    let (b, _) = commit(&b, r);
+    assert_clean(&b);
+}
+
+#[test]
+fn pads_are_not_shoved() {
+    let mut b = board();
+    pad(&mut b, 1, p(15.0, 10.0), 2.0);
+    let mut r = route(&b, Mode::Shove);
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(prop.reached && prop.moved.is_empty());
+    let (b, _) = commit(&b, r);
+    assert_clean(&b);
+}
+
+#[test]
+fn board_edge_keeps_its_clearance() {
+    let b = board();
+    let mut r = route(&b, Mode::Walkaround);
+    // The cursor is closer to the edge than BoardOutlineClearance allows.
+    let prop = r.move_to(p(5.0, 19.9));
+    assert!(!prop.reached);
+    assert!(prop.end.y <= mm(20.0 - 0.3 - 0.125) + 2, "end {:?}", prop.end);
+    let (b, _) = commit(&b, r);
+    assert!(coppercraft_drc::check(&b).iter().all(|v| unfinished(v)));
+}
+
+#[test]
+fn switch_layer_places_a_via_and_continues_on_bottom() {
+    let mut b = board();
+    // The second A pad is a through pad, so the bottom layer can reach it.
+    if let Kind::Pad(pd) = &mut b.items[1].kind {
+        pd.layer = Layer::MultiLayer;
+        pd.hole = Some(pcb::Hole { diameter: mm(0.5), slot: None, plated: true });
+    }
+    let mut r = route(&b, Mode::Walkaround);
+    r.move_to(p(12.0, 10.0));
+    let v = r.switch_layer().expect("via");
+    assert_eq!(v.at, p(12.0, 10.0));
+    assert_eq!(r.layer(), Layer::Copper(1));
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(prop.reached);
+    let (b, c) = commit(&b, r);
+    assert_eq!(c.vias.len(), 1);
+    assert!(c.tracks.iter().any(|t| t.layer == Layer::Copper(1)));
+    assert_clean(&b);
+}
+
+#[test]
+fn commit_removes_needless_corners() {
+    let b = board();
+    let mut r = route(&b, Mode::Walkaround);
+    for q in [p(8.0, 12.0), p(12.0, 8.0), p(18.0, 12.0)] {
+        r.move_to(q);
+        r.fix();
+    }
+    r.move_to(p(25.0, 10.0));
+    assert!(r.proposal().tracks.len() > 3);
+    let (b, c) = commit(&b, r);
+    assert_eq!(c.tracks.len(), 1, "{:?}", c.tracks);
+    assert_clean(&b);
+}
+
+#[test]
+fn arc45_rounds_corners_and_stays_clean() {
+    let mut b = board();
+    pad(&mut b, 1, p(15.0, 10.0), 2.0);
+    let mut r = InteractiveRoute::start(&b, Start::Point(p(5.0, 10.0)), None, Options { corner: Corner::Arc45, ..Default::default() }).unwrap();
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(prop.reached && !prop.arcs.is_empty(), "{prop:?}");
+    let (b, _) = commit(&b, r);
+    assert_clean(&b);
+}
+
+#[test]
+fn ninety_degree_corners() {
+    let mut b = board();
+    pad(&mut b, 1, p(15.0, 10.0), 2.0);
+    let mut r = InteractiveRoute::start(&b, Start::Point(p(5.0, 10.0)), None, Options { corner: Corner::D90, ..Default::default() }).unwrap();
+    assert!(r.move_to(p(25.0, 10.0)).reached);
+    let (b, c) = commit(&b, r);
+    assert!(c.tracks.iter().all(|t| t.a.x == t.b.x || t.a.y == t.b.y), "{:?}", c.tracks);
+    assert_clean(&b);
+}
+
+/// 200 tracks of other nets in a comb, too tight to pass between; every mode stays fast.
+#[test]
+fn move_to_is_fast_on_a_200_track_board() {
+    let mut b = board();
+    b.outline.clear();
+    for i in 0..200 {
+        let x = 6.0 + (i % 40) as f64 * 0.45;
+        let y0 = 1.0 + (i / 40) as f64 * 3.6;
+        track(&mut b, 1 + (i % 2) as u32, &[p(x, y0), p(x, y0 + 3.0)]);
+    }
+    for mode in [Mode::Walkaround, Mode::Shove, Mode::Stop] {
+        let mut r = route(&b, mode);
+        r.move_to(p(25.0, 30.0));
+        let t = std::time::Instant::now();
+        let n = 20;
+        for k in 0..n {
+            r.move_to(p(20.0 + k as f64 * 0.5, 12.0 + k as f64 * 0.9));
+        }
+        let each = t.elapsed() / n;
+        let limit = if cfg!(debug_assertions) { 150 } else { 10 };
+        eprintln!("{mode:?} move_to on 200 tracks: {each:?}");
+        assert!(each.as_millis() < limit, "{mode:?} move_to took {each:?}");
+        let (b, _) = commit(&b, r);
+        assert!(coppercraft_drc::check(&b).iter().all(|v| unfinished(v)), "{mode:?}");
+    }
+}
+
+/// What an unfinished route leaves: an unrouted net and track ends that reach nothing.
+fn unfinished(v: &coppercraft_drc::Violation) -> bool {
+    matches!(v.kind, coppercraft_drc::Kind::Unrouted | coppercraft_drc::Kind::NetAntenna)
+}
+
+fn square(c: Point, half: f64) -> Vec<Point> {
+    let h = mm(half);
+    vec![c + pt(-h, -h), c + pt(h, -h), c + pt(h, h), c + pt(-h, h)]
+}
+
+#[test]
+fn keepouts_are_obstacles() {
+    let mut b = board();
+    let id = Id(next_id(&b));
+    let polygon = coppercraft_geom::Polygon { outline: square(p(15.0, 10.0), 1.5), holes: vec![] };
+    b.items.push(Item { id, origin: None, net: None, kind: Kind::Region { layer: Layer::KeepOut, polygon, kind: coppercraft_model::pcb::RegionKind::KeepOut } });
+    let mut stop = route(&b, Mode::Stop);
+    let prop = stop.move_to(p(25.0, 10.0));
+    assert!(!prop.reached && prop.blocked == vec![ItemRef::Item(id)], "{prop:?}");
+    let mut r = route(&b, Mode::Walkaround);
+    assert!(r.move_to(p(25.0, 10.0)).reached);
+    let (b, c) = commit(&b, r);
+    assert!(c.tracks.len() >= 3);
+    assert_clean(&b);
+}
+
+#[test]
+fn board_cutouts_are_obstacles() {
+    let mut b = board();
+    let sq = square(p(15.0, 10.0), 1.5);
+    b.cutouts = vec![(0..4).map(|i| Edge::Line { a: sq[i], b: sq[(i + 1) % 4] }).collect()];
+    let mut r = route(&b, Mode::Walkaround);
+    assert!(r.move_to(p(25.0, 10.0)).reached);
+    let (b, c) = commit(&b, r);
+    assert!(c.tracks.len() >= 3);
+    assert_clean(&b);
+}
+
+#[test]
+fn tracks_cut_through_pours_which_repour_around_them() {
+    let mut b = board();
+    let id = Id(next_id(&b));
+    let pour = coppercraft_model::pcb::Pour { name: "B".into(), layer: Layer::Copper(0), outline: square(p(15.0, 10.0), 4.0), net: Some(NetId(1)), order: 0, remove_islands: false, settings: Default::default(), fill: vec![], poured: 0 };
+    b.items.push(Item { id, origin: None, net: Some(NetId(1)), kind: Kind::Pour(pour) });
+    coppercraft_pour::repour_all(&mut b).unwrap();
+    let mut r = route(&b, Mode::Walkaround);
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(prop.reached && prop.tracks.len() == 1, "a track cuts straight through a pour: {prop:?}");
+    let (mut b, _) = commit(&b, r);
+    assert_eq!(coppercraft_pour::stale(&b), vec![id]);
+    coppercraft_pour::repour_all(&mut b).unwrap();
+    assert_clean(&b);
+}
+
+#[test]
+fn pairs_come_from_net_names() {
+    let mut b = board();
+    b.nets.extend(["D+", "D-", "USB_P", "USB_N", "TXP", "TXN", "VBUS"].iter().map(|n| Net { name: n.to_string() }));
+    let found: Vec<(String, String, String)> = pairs(&b).into_iter().map(|p| (p.name, b.net_name(p.pos).unwrap().into(), b.net_name(p.neg).unwrap().into())).collect();
+    let want = [("D", "D+", "D-"), ("USB", "USB_P", "USB_N"), ("TX", "TXP", "TXN")].map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string()));
+    assert_eq!(found, want);
+    // Starter rules: 10 mil tracks, 10 mil gap, no MatchedLengths.
+    let r = pair_rules(&b, &pairs(&b)[0], None);
+    assert_eq!((r.width, r.gap, r.tolerance), (mil(10.0), mil(10.0), None));
+}
+
+fn moved_only(moved: Vec<Moved>) -> Proposal {
+    Proposal { net: None, tracks: vec![], arcs: vec![], vias: vec![], moved, blocked: vec![], reached: true, end: p(0.0, 0.0), layer: Layer::Copper(0) }
+}
+
+#[test]
+fn push_aside_moves_what_a_dragged_track_now_hits() {
+    let mut b = board();
+    pad(&mut b, 1, p(10.0, 13.0), 1.0);
+    pad(&mut b, 1, p(20.0, 13.0), 1.0);
+    let line = track(&mut b, 1, &[p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)]);
+    // An A track just dragged to y = 10, too close to the B line.
+    let dragged = track(&mut b, 0, &[p(12.0, 10.0), p(18.0, 10.0)]);
+    let moved = push_aside(&b, &dragged, p(0.0, 1.0)).expect("the B line has room to move");
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert_eq!(moved[0].ids(), line);
+    let mut out = b.clone();
+    let c = moved_only(moved);
+    c.apply(&mut out, &mut (next_id(&b)..).map(Id));
+    // The dragged track itself stays put.
+    assert!(out.items.iter().any(|i| i.id == dragged[0] && matches!(i.kind, Kind::Track { a, b, .. } if a == p(12.0, 10.0) && b == p(18.0, 10.0))));
+    let v = coppercraft_drc::check(&out);
+    assert!(v.iter().all(unfinished), "{:#?}", v.iter().map(|v| &v.message).collect::<Vec<_>>());
+}
+
+/// The B line's long run after a track dropped right on it (y = 10.3) by a drag along `dir`.
+fn overtaken(dir: Point) -> Coord {
+    let mut b = board();
+    pad(&mut b, 1, p(10.0, 13.0), 1.0);
+    pad(&mut b, 1, p(20.0, 13.0), 1.0);
+    track(&mut b, 1, &[p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)]);
+    let dragged = track(&mut b, 0, &[p(12.0, 10.3), p(18.0, 10.3)]);
+    let moved = push_aside(&b, &dragged, dir).expect("the B line has room to move");
+    let mut out = b.clone();
+    moved_only(moved).apply(&mut out, &mut (next_id(&b)..).map(Id));
+    let v = coppercraft_drc::check(&out);
+    assert!(v.iter().all(unfinished), "{:#?}", v.iter().map(|v| &v.message).collect::<Vec<_>>());
+    // The B segment beside the dragged track (x 12 to 18): its y.
+    let beside = out.items.iter().filter(|i| i.net == Some(NetId(1))).find_map(|i| match i.kind {
+        Kind::Track { a, b, .. } if a.y == b.y && a.x.min(b.x) <= p(12.0, 0.0).x && a.x.max(b.x) >= p(18.0, 0.0).x => Some(a.y),
+        _ => None,
+    });
+    beside.expect("a B segment runs beside the dragged track")
+}
+
+#[test]
+fn push_aside_pushes_ahead_of_the_drag() {
+    // Dragged up past the B line: it goes above, not back below where the track came from.
+    assert!(overtaken(p(0.0, 2.3)) > p(0.0, 10.3).y);
+    // Dragged down onto it: it goes below.
+    assert!(overtaken(p(0.0, -1.7)) < p(0.0, 10.3).y);
+}
+
+#[test]
+fn push_aside_refuses_a_pad_in_the_way() {
+    let mut b = board();
+    let blocker = pad(&mut b, 1, p(15.0, 12.0), 1.0);
+    let dragged = track(&mut b, 0, &[p(12.0, 12.0), p(18.0, 12.0)]);
+    assert_eq!(push_aside(&b, &dragged, p(0.0, 1.0)), Err(Some(ItemRef::Item(blocker))));
+}
+
+/// Space while routing: the bend of an off-diagonal head moves to the other end, in every mode,
+/// and the committed route keeps it.
+#[test]
+fn flip_corner_mirrors_the_bend_and_commit_keeps_it() {
+    let b = board();
+    for mode in [Mode::Walkaround, Mode::Shove, Mode::Stop, Mode::Ignore] {
+        let mut r = route(&b, mode);
+        let bends = |prop: &Proposal| prop.tracks.iter().skip(1).map(|t| t.a).collect::<Vec<_>>();
+        assert_eq!(bends(&r.move_to(p(15.0, 14.0))), vec![p(9.0, 14.0)], "{mode:?}");
+        r.flip_corner();
+        assert_eq!(bends(&r.move_to(p(15.0, 14.0))), vec![p(11.0, 10.0)], "{mode:?} flipped");
+        let (out, c) = commit(&b, r);
+        assert_eq!(c.tracks.iter().skip(1).map(|t| t.a).collect::<Vec<_>>(), vec![p(11.0, 10.0)], "{mode:?} committed");
+        // It ends in open board: only the unfinished-route checks may complain.
+        assert!(coppercraft_drc::check(&out).iter().all(unfinished), "{mode:?}");
+    }
+}
+
+#[test]
+fn arc90_rounds_square_corners() {
+    let b = board();
+    let mut r = InteractiveRoute::start(&b, Start::Point(p(5.0, 10.0)), None, Options { corner: Corner::Arc90, ..Default::default() }).unwrap();
+    let prop = r.move_to(p(15.0, 14.0));
+    assert_eq!(prop.arcs.len(), 1, "{prop:?}");
+    assert!(prop.tracks.iter().all(|t| t.a.x == t.b.x || t.a.y == t.b.y), "{:?}", prop.tracks);
+}

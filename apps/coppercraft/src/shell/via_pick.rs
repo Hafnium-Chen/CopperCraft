@@ -3,7 +3,7 @@
 //! Enter or a click places, Esc drops this via and keeps the tool.
 
 use super::Shell;
-use cf_model::geom::Point;
+use coppercraft_model::geom::Point;
 use egui::Color32;
 use serde_json::json;
 
@@ -30,7 +30,7 @@ impl Shell {
         }
         let Some(b) = self.session.project.boards.get(board) else { return };
         let d = super::tools::len(&self.opts.via_diameter).unwrap_or(600_000);
-        let nets: Vec<String> = cf_engine::commands::via_net::touching_nets(b, at, d).into_iter().filter_map(|n| b.net_name(n).map(str::to_string)).collect();
+        let nets: Vec<String> = coppercraft_engine::commands::via_net::touching_nets(b, at, d).into_iter().filter_map(|n| b.net_name(n).map(str::to_string)).collect();
         match &nets[..] {
             [] | [_] => self.via_put(board, at, nets.first().map_or("", |n| n.as_str()).to_string()),
             _ => self.align.via = Some(ViaPick { board, at, nets, sel: 0 }),
@@ -120,7 +120,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::super::Shell;
-    use cf_model::{geom::Point, pcb};
+    use coppercraft_model::{geom::Point, pcb};
     use serde_json::json;
 
     fn vias(s: &Shell) -> Vec<Option<String>> {

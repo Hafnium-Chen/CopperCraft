@@ -1,12 +1,12 @@
 //! PCB Edit > Select and Deselect: Lasso Select (Tool::Lasso), All on Layer, Free Objects, All
 //! Locked, Component Connections and Component Nets. Physical Connection is a pick tool in
-//! shell/trackedit.rs. The engine commands are in cf-engine commands/selmore.rs.
+//! shell/trackedit.rs. The engine commands are in coppercraft-engine commands/selmore.rs.
 
 use super::Shell;
 use super::tools::{Click, Tool};
 use crate::view;
-use cf_model::geom::Point;
-use cf_model::pcb;
+use coppercraft_model::geom::Point;
+use coppercraft_model::pcb;
 use egui::{Color32, Stroke};
 use serde_json::{Value, json};
 
@@ -98,7 +98,7 @@ impl Shell {
 mod tests {
     use super::super::tools::{Click, Tool};
     use super::super::{DocKind, Shell};
-    use cf_model::geom::pt;
+    use coppercraft_model::geom::pt;
     use serde_json::json;
 
     #[test]

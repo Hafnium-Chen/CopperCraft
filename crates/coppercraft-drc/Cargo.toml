@@ -1,0 +1,20 @@
+[package]
+name = "coppercraft-drc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Design rule checks for a Coppercraft board"
+
+[dependencies]
+coppercraft-geom = { path = "../coppercraft-geom" }
+coppercraft-gerber = { path = "../coppercraft-gerber" }
+coppercraft-pour = { path = "../coppercraft-pour" }
+coppercraft-model = { path = "../coppercraft-model" }
+serde.workspace = true
+
+[dev-dependencies]
+coppercraft-engine = { path = "../coppercraft-engine" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

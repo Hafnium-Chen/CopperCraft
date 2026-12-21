@@ -9,7 +9,7 @@
 //! up the pair, and drag an output's port onto another card to make it write there.
 
 use super::{DocKind, Shell, icons, panels::PART_DOC};
-use cf_outjob::{Container, Kind, OutJob};
+use coppercraft_outjob::{Container, Kind, OutJob};
 use egui::{Align, Color32, Layout, RichText, Sense, Ui, vec2};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -272,7 +272,7 @@ fn written(v: &Value) -> (Vec<(PathBuf, usize)>, Vec<String>) {
 /// A file name template with the job's names filled in, as the run fills them.
 fn expand(t: &str, project: &str, board: &str, variant: &str) -> String {
     let clean = |s: &str| -> String { s.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect() };
-    t.replace("{project}", &clean(project)).replace("{board}", &clean(board)).replace("{variant}", &clean(variant)).replace("{date}", &cf_outjob::today())
+    t.replace("{project}", &clean(project)).replace("{board}", &clean(board)).replace("{variant}", &clean(variant)).replace("{date}", &coppercraft_outjob::today())
 }
 
 /// Where a container's files go, in plain words: "Project Outputs/Fab/LED-2026-12-20.zip".
@@ -433,8 +433,8 @@ fn prop_edit(ui: &mut Ui, salt: &str, key: &str, f: &Field, layers: &[String]) -
 }
 
 /// The layer names of a board's Gerber files: the part of each file name after its last '-'.
-fn gerber_layers(board: &cf_model::pcb::Board) -> Vec<String> {
-    cf_gerber::render(board, &cf_gerber::Options::default())
+fn gerber_layers(board: &coppercraft_model::pcb::Board) -> Vec<String> {
+    coppercraft_gerber::render(board, &coppercraft_gerber::Options::default())
         .into_iter()
         .filter(|(n, _)| n.ends_with(".gbr"))
         .map(|(n, _)| {
@@ -746,7 +746,7 @@ impl Shell {
         }
         let check = self.session.run("design.check", json!({"board": board})).unwrap_or(Value::Null);
         let lcsc: Option<Vec<String>> = jlc.then(|| {
-            let mut l: Vec<String> = self.session.project.boards.get(board).into_iter().flat_map(|b| b.components.iter()).filter(|c| !c.designator.starts_with("FID") && cf_model::param(&c.params, "LCSC").unwrap_or("").trim().is_empty()).map(|c| c.designator.clone()).collect();
+            let mut l: Vec<String> = self.session.project.boards.get(board).into_iter().flat_map(|b| b.components.iter()).filter(|c| !c.designator.starts_with("FID") && coppercraft_model::param(&c.params, "LCSC").unwrap_or("").trim().is_empty()).map(|c| c.designator.clone()).collect();
             l.sort();
             l
         });
@@ -1533,7 +1533,7 @@ mod tests {
         assert_eq!(category(&Kind::Step), "Export");
         assert!(add_choices("Export").contains(&("STEP 3D Model", Some("step"))));
         let fab = &job.containers[0];
-        assert_eq!(destination(fab, "Project Outputs", "LED Board", "LED", ""), format!("Project Outputs/Fab/LED_Board-{}.zip", cf_outjob::today()));
+        assert_eq!(destination(fab, "Project Outputs", "LED Board", "LED", ""), format!("Project Outputs/Fab/LED_Board-{}.zip", coppercraft_outjob::today()));
     }
 
     #[test]

@@ -13,7 +13,7 @@
 //! JSON-RPC lines a real client sends), which is how the tests prove the scorer works without a
 //! model.
 
-use cf_engine::Session;
+use coppercraft_engine::Session;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -89,14 +89,14 @@ pub fn finish_steps(project: &Path) -> Value {
 /// would (initialize, then `run_script` tool calls). The error of the first failed call.
 pub fn scripted_agent(steps: &Value, project: &Path) -> Result<(), String> {
     let mut lines = vec![
-        json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "cf-bench", "version": "0"}}}),
+        json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "coppercraft-bench", "version": "0"}}}),
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
     ];
     for (i, s) in [steps.clone(), finish_steps(project)].into_iter().enumerate() {
         lines.push(json!({"jsonrpc": "2.0", "id": i + 1, "method": "tools/call", "params": {"name": "run_script", "arguments": {"steps": s}}}));
     }
     let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
-    let mut server = cf_mcp::server(None, false)?;
+    let mut server = coppercraft_mcp::server(None, false)?;
     let mut out = Vec::new();
     server.serve(std::io::Cursor::new(input), &mut out).map_err(|e| e.to_string())?;
     for line in String::from_utf8_lossy(&out).lines() {
@@ -149,7 +149,7 @@ pub fn score(spec: &Spec, project: &Path) -> Score {
         return sc;
     }
     // Netlist: each reference net must be exactly one schematic net's pins.
-    let netlist = cf_connect::netlist(&s.project);
+    let netlist = coppercraft_connect::netlist(&s.project);
     let nets: Vec<BTreeSet<String>> = netlist.nets.iter().map(|n| n.pins.iter().map(|p| format!("{}.{}", p.designator, p.pin)).collect()).collect();
     for (name, pins) in &spec.nets {
         if nets.iter().any(|n| n == pins) {

@@ -1,13 +1,13 @@
-//! Interactive routing on cf-route: the track follows the cursor around other copper (or pushes
+//! Interactive routing on coppercraft-route: the track follows the cursor around other copper (or pushes
 //! it aside), each click keeps what is shown, and finishing replays the clicks through the
 //! `pcb.route.interactive` engine command as one undo step.
 
 use super::Shell;
 use super::tools::{Tool, len};
 use crate::view;
-use cf_model::geom::Point;
-use cf_model::pcb;
-use cf_route::{Corner, InteractiveRoute, Mode, Moved, Options, Proposal, Start};
+use coppercraft_model::geom::Point;
+use coppercraft_model::pcb;
+use coppercraft_route::{Corner, InteractiveRoute, Mode, Moved, Options, Proposal, Start};
 use egui::{Color32, Stroke};
 use serde_json::{Value, json};
 
@@ -319,8 +319,8 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::super::{DocKind, Shell, tools::Tool};
-    use cf_model::geom::{Point, pt};
-    use cf_model::pcb;
+    use coppercraft_model::geom::{Point, pt};
+    use coppercraft_model::pcb;
 
     fn p(x: f64, y: f64) -> Point {
         pt((x * 1e6) as i64, (y * 1e6) as i64)

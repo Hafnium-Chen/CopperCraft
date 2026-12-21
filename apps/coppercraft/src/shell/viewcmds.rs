@@ -8,7 +8,7 @@
 use super::recovery::After;
 use super::{DocKind, Shell, prefs};
 use crate::view;
-use cf_model::geom::{Coord, Point};
+use coppercraft_model::geom::{Coord, Point};
 use egui::{Color32, Pos2, Stroke, pos2, vec2};
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -79,12 +79,12 @@ pub(super) fn status_shown() -> bool {
 }
 
 /// Draw the ratsnest of `b`, leaving out the nets View > Connections hid.
-pub(super) fn draw_rats(p: &egui::Painter, xf: &view::Xf, b: &cf_model::pcb::Board, rats: &[cf_drc::Rat]) {
+pub(super) fn draw_rats(p: &egui::Painter, xf: &view::Xf, b: &coppercraft_model::pcb::Board, rats: &[coppercraft_drc::Rat]) {
     let v = vw();
     if !v.conn_off && v.conn_except.is_empty() {
         return super::checks::draw_rats(p, xf, rats);
     }
-    let shown: Vec<cf_drc::Rat> = rats.iter().filter(|r| conn_shown(&v, b.net_name(r.net))).copied().collect();
+    let shown: Vec<coppercraft_drc::Rat> = rats.iter().filter(|r| conn_shown(&v, b.net_name(r.net))).copied().collect();
     drop(v);
     super::checks::draw_rats(p, xf, &shown);
 }
@@ -113,7 +113,7 @@ impl Shell {
                 Some(at) => self.vw_centre(at),
                 None => start(Pick::Pan, &mut self.messages, "Pan: click the point to centre"),
             },
-            "view.selected_objects" => match cf_engine::commands::selection_extent(&self.session) {
+            "view.selected_objects" => match coppercraft_engine::commands::selection_extent(&self.session) {
                 Some(r) => {
                     let r = r.inflate(1_270_000);
                     self.vw_zoom_to(mils(r.min), mils(r.max));
@@ -357,7 +357,7 @@ impl Shell {
             },
             (Pick::Component(show), _) => {
                 let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return true };
-                match b.components.iter().rev().find(|c| cf_model::outline::component_near(c, q, tol)) {
+                match b.components.iter().rev().find(|c| coppercraft_model::outline::component_near(c, q, tol)) {
                     Some(c) => {
                         let nets: BTreeSet<String> = c.footprint.items.iter().filter_map(|i| i.net.and_then(|n| b.net_name(n))).map(str::to_string).collect();
                         self.vw_show_nets(nets, show);
@@ -422,7 +422,7 @@ impl Shell {
                     ui.label("Other");
                     let r = ui.add(egui::TextEdit::singleline(&mut text).hint_text("0.2mm or 4mil").desired_width(90.0));
                     if ui.button("Set").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                        match serde_json::from_value::<cf_engine::commands::Len>(json!(text.trim())).ok().map(|l| l.0).filter(|g| *g > 0) {
+                        match serde_json::from_value::<coppercraft_engine::commands::Len>(json!(text.trim())).ok().map(|l| l.0).filter(|g| *g > 0) {
                             Some(g) => chosen = Some(g),
                             None => self.messages.push(format!("Snap grid: {:?} is not a length (try 0.2mm or 4mil)", text.trim())),
                         }

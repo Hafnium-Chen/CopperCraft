@@ -4,8 +4,8 @@
 //! in Project uses the same dialog the other way, with `sch.update_from_pcb`.
 
 use super::{DocKind, Fit, Shell};
-use cf_engine::Session;
-use cf_model::pcb;
+use coppercraft_engine::Session;
+use coppercraft_model::pcb;
 use egui::RichText;
 use serde_json::json;
 

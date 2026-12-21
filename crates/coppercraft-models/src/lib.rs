@@ -1,0 +1,188 @@
+//! Part 3D models for [`coppercraft_3d::build`]: a STEP file (embedded in the project, or on disk with
+//! `${VAR}` paths as KiCad writes them) read with SolidCraft's reader and meshed.
+//!
+//! Each model is read once per process and kept by the hash of its content (a file on disk by
+//! its resolved path), so the 3D view, which rebuilds on every edit, does not read it again.
+//! A model that cannot be read is remembered too and the part keeps its generated body. A build
+//! asks for all its models first, and those not yet read are read in parallel.
+
+use cad_mesh::Mesh;
+use coppercraft_3d::{ModelRef, Models};
+use coppercraft_model::Project;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Where KiCad keeps its stock models when `KICAD10_3DMODEL_DIR` is not set.
+const KICAD_MODELS: &str = "/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels";
+
+/// The models of one project: its embedded STEP files and any file a footprint names.
+pub struct StepModels<'a> {
+    project: &'a Project,
+}
+
+impl<'a> StepModels<'a> {
+    pub fn new(project: &'a Project) -> Self {
+        StepModels { project }
+    }
+}
+
+type Cache = Mutex<HashMap<u64, Option<Arc<Mesh>>>>;
+
+fn cache() -> &'static Cache {
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn hash_of(tag: &str, bytes: &[u8]) -> u64 {
+    let mut h = DefaultHasher::new();
+    tag.hash(&mut h);
+    bytes.hash(&mut h);
+    h.finish()
+}
+
+/// `${VAR}` filled from the environment (KiCad's model directory has a default); none when a
+/// variable is unknown.
+pub fn expand(path: &str) -> Option<PathBuf> {
+    let mut out = String::new();
+    let mut rest = path;
+    while let Some(at) = rest.find("${") {
+        out.push_str(&rest[..at]);
+        let end = rest[at..].find('}')? + at;
+        let name = &rest[at + 2..end];
+        let value = std::env::var(name).ok().or_else(|| (name.starts_with("KICAD") && name.ends_with("_3DMODEL_DIR")).then(|| KICAD_MODELS.to_string()))?;
+        out.push_str(&value);
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    Some(PathBuf::from(out))
+}
+
+/// A STEP file's visible bodies as one mesh in millimetres, in the file's own frame.
+pub fn mesh_of_step(bytes: &[u8]) -> Option<Mesh> {
+    let feature = solidcraft_io::step_import_feature(bytes, "model.step").ok()?;
+    let mut out = Mesh::default();
+    for (i, b) in feature.import.bodies.iter().enumerate() {
+        if feature.invisible.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        let Ok(m) = solidcraft_io::export_mesh_at(&b.body, solidcraft_io::MeshQuality::Standard) else { continue };
+        let base = out.positions.len() as u32;
+        out.positions.extend_from_slice(&m.positions);
+        out.normals.extend_from_slice(&m.normals);
+        out.triangles.extend(m.triangles.iter().map(|t| t.map(|k| k + base)));
+        out.tri_face.extend(std::iter::repeat_n(0, m.triangles.len()));
+    }
+    (!out.triangles.is_empty() && out.normals.len() == out.positions.len()).then_some(out)
+}
+
+fn cached(key: u64, read: impl FnOnce() -> Option<Mesh>) -> Option<Arc<Mesh>> {
+    if let Some(m) = cache().lock().ok()?.get(&key) {
+        return m.clone();
+    }
+    // Read outside the lock: a model takes a while and other parts should not wait on it.
+    let m = read().map(Arc::new);
+    cache().lock().ok()?.insert(key, m.clone());
+    m
+}
+
+/// A model's cache key and how to read it: the file of an embedded model is its bytes, of a
+/// path its resolved name.
+enum Source<'p> {
+    Bytes(&'p [u8]),
+    File(PathBuf),
+}
+
+impl StepModels<'_> {
+    fn source(&self, r: &ModelRef) -> Option<(u64, Source<'_>)> {
+        match r {
+            ModelRef::Embedded(id) => {
+                let m = self.project.models.iter().find(|m| m.id == *id).filter(|m| !m.step.is_empty())?;
+                Some((hash_of("embedded", &m.step), Source::Bytes(&m.step)))
+            }
+            ModelRef::Path(p) => {
+                let path = expand(p)?;
+                Some((hash_of("path", path.to_string_lossy().as_bytes()), Source::File(path)))
+            }
+        }
+    }
+}
+
+fn read(s: &Source) -> Option<Mesh> {
+    match s {
+        Source::Bytes(b) => mesh_of_step(b),
+        Source::File(p) => mesh_of_step(&std::fs::read(p).ok()?),
+    }
+}
+
+impl Models for StepModels<'_> {
+    fn mesh(&self, r: &ModelRef) -> Option<Arc<Mesh>> {
+        let (key, src) = self.source(r)?;
+        cached(key, || read(&src))
+    }
+
+    /// Reads every model not yet cached, spread over the machine's cores.
+    fn prefetch(&self, models: &[ModelRef]) {
+        let mut todo: Vec<(u64, Source)> = vec![];
+        {
+            let Ok(have) = cache().lock() else { return };
+            for r in models {
+                if let Some((k, s)) = self.source(r)
+                    && !have.contains_key(&k)
+                    && !todo.iter().any(|(t, _)| *t == k)
+                {
+                    todo.push((k, s));
+                }
+            }
+        }
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(todo.len());
+        if threads < 2 {
+            return;
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|sc| {
+            for _ in 0..threads {
+                sc.spawn(|| {
+                    while let Some((k, s)) = todo.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        cached(*k, || read(s));
+                    }
+                });
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variables_expand_and_unknown_ones_refuse() {
+        assert_eq!(expand("/a/b.step").unwrap(), PathBuf::from("/a/b.step"));
+        assert!(expand("${COPPERCRAFT_MODELS_SURELY_UNSET}/x.step").is_none());
+        let p = expand("${KICAD10_3DMODEL_DIR}/R.3dshapes/R.step").unwrap();
+        assert!(p.to_string_lossy().ends_with("/R.3dshapes/R.step"));
+    }
+
+    #[test]
+    fn garbage_is_not_a_model() {
+        assert!(mesh_of_step(b"not a step file").is_none());
+    }
+
+    /// A box written as STEP by CopperCraft's own exporter reads back as a mesh 10 x 4 x 2 mm.
+    #[test]
+    fn a_step_box_is_read_and_meshed() {
+        let step = include_str!("../tests/box.step");
+        let m = mesh_of_step(step.as_bytes()).expect("the box reads");
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for p in &m.positions {
+            for (k, v) in [p.x, p.y, p.z].into_iter().enumerate() {
+                lo[k] = lo[k].min(v);
+                hi[k] = hi[k].max(v);
+            }
+        }
+        let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+        assert!((size[0] - 10.0).abs() < 1e-6 && (size[1] - 4.0).abs() < 1e-6 && (size[2] - 2.0).abs() < 1e-6, "{size:?}");
+    }
+}

@@ -17,7 +17,7 @@
 
 use super::Shell;
 use super::tools::Click;
-use cf_model::geom::{Point, mil};
+use coppercraft_model::geom::{Point, mil};
 
 #[derive(Default)]
 pub struct Dev {
@@ -93,7 +93,7 @@ impl Dev {
 impl Shell {
     fn dev_clicks(&mut self) {
         let zoom = self.docs.get(self.active).map(|d| d.zoom).unwrap_or(0.1);
-        let tol = (8.0 / zoom * crate::view::NM_PER_MIL) as cf_model::geom::Coord;
+        let tol = (8.0 / zoom * crate::view::NM_PER_MIL) as coppercraft_model::geom::Coord;
         let point = |s: &str| {
             let (x, y) = s.split_once(',')?;
             Some(Point { x: mil(x.trim().parse().ok()?), y: mil(y.trim().parse().ok()?) })
@@ -159,7 +159,7 @@ impl Shell {
             } else if let Some(n) = c.strip_prefix("net:") {
                 self.pick_net(n.trim());
             } else if let Some(v) = c.strip_prefix("value:") {
-                if let [cf_engine::Sel::Sheet { sheet, id }] = self.session.selection.as_slice() {
+                if let [coppercraft_engine::Sel::Sheet { sheet, id }] = self.session.selection.as_slice() {
                     let (sheet, id) = (*sheet, *id);
                     self.engine("sch.set_param", serde_json::json!({"sheet": sheet, "id": id, "name": "Value", "value": v.trim()}));
                 }
@@ -356,7 +356,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::super::{DocKind, Shell, tools::Tool};
-    use cf_model::pcb;
+    use coppercraft_model::pcb;
 
     fn run(s: &mut Shell, clicks: &str) {
         s.dev.clicks = clicks.split(';').map(str::to_string).collect();

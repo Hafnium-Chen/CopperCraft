@@ -3,7 +3,7 @@
 //! one exists (Place > Wire is W because of `P,W`), so the underlines and the shortcuts agree.
 
 use super::outline::Node;
-use cf_keymap::{Binding, Context, Keymap, Stroke};
+use coppercraft_keymap::{Binding, Context, Keymap, Stroke};
 
 /// Menu titles whose letter is not their first (Project is C in Altium, Route is U).
 const TITLES: &[(&str, char)] = &[("Project", 'C'), ("Route", 'U')];

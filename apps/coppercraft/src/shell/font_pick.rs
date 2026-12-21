@@ -2,7 +2,7 @@
 //! TrueType family with Bold and Italic. Properties uses it for a selected text and for the
 //! board's default font.
 
-use cf_model::pcb::TextFont;
+use coppercraft_model::pcb::TextFont;
 
 /// Draw the picker for `now` (one Font row, then Bold and Italic for TrueType). Returns the
 /// font the user picked when it differs from `now`.
@@ -24,11 +24,11 @@ pub fn picker_as(ui: &mut egui::Ui, id: &str, now: &TextFont, stroke: &str, stro
             if ui.selectable_label(now.is_stroke(), stroke).on_hover_text(stroke_hover).clicked() {
                 out = TextFont::Stroke;
             }
-            for f in cf_gerber::ttf::FAMILIES {
+            for f in coppercraft_gerber::ttf::FAMILIES {
                 let on = matches!(now, TextFont::TrueType { family, .. } if family.eq_ignore_ascii_case(f));
                 if ui.selectable_label(on, f).on_hover_text("TrueType: filled letters, as the font draws them").clicked() {
                     let (bold, italic) = match now {
-                        TextFont::TrueType { bold, italic, .. } => (*bold && cf_gerber::ttf::has_bold(f), *italic),
+                        TextFont::TrueType { bold, italic, .. } => (*bold && coppercraft_gerber::ttf::has_bold(f), *italic),
                         TextFont::Stroke => (false, false),
                     };
                     out = TextFont::TrueType { family: f.to_string(), bold, italic };
@@ -37,7 +37,7 @@ pub fn picker_as(ui: &mut egui::Ui, id: &str, now: &TextFont, stroke: &str, stro
         });
     });
     if let TextFont::TrueType { family, bold, italic } = &mut out {
-        let can_bold = cf_gerber::ttf::has_bold(family);
+        let can_bold = coppercraft_gerber::ttf::has_bold(family);
         ui.horizontal(|ui| {
             ui.add_enabled(can_bold, egui::Checkbox::new(bold, "Bold")).on_disabled_hover_text("This font has no bold face");
             ui.checkbox(italic, "Italic");

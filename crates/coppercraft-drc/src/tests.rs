@@ -1,0 +1,175 @@
+use super::*;
+use coppercraft_model::pcb;
+use coppercraft_geom::mm;
+
+fn board() -> Board {
+    Board { nets: vec![Net { name: "A".into() }, Net { name: "B".into() }], ..Default::default() }
+}
+
+fn n(i: u32) -> Option<NetId> {
+    Some(NetId(i))
+}
+
+fn track(id: u64, net: Option<NetId>, a: (f64, f64), b: (f64, f64), w: f64) -> Item {
+    Item { id: Id(id), origin: None, net, kind: pcb::Kind::Track { layer: Layer::Copper(0), a: pt(mm(a.0), mm(a.1)), b: pt(mm(b.0), mm(b.1)), width: mm(w) } }
+}
+
+fn pad(id: u64, name: &str, net: Option<NetId>, at: (f64, f64)) -> Item {
+    Item {
+        id: Id(id),
+        origin: None,
+        net: None,
+        kind: pcb::Kind::Pad(Pad { name: name.into(), at: pt(mm(at.0), mm(at.1)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, expansion: Default::default(), hole: None, net }),
+    }
+}
+
+fn kinds(v: &[Violation]) -> Vec<Kind> {
+    v.iter().map(|v| v.kind).collect()
+}
+
+fn run(b: &Board) -> Vec<Violation> {
+    check(b)
+}
+
+#[test]
+fn close_tracks_violate_clearance() {
+    let mut b = board();
+    b.items = vec![track(1, n(0), (0.0, 0.0), (5.0, 0.0), 0.2), track(2, n(1), (0.0, 0.3), (5.0, 0.3), 0.2)];
+    assert_eq!(kinds(&run(&b)), vec![Kind::Clearance]);
+}
+
+#[test]
+fn touching_tracks_short() {
+    let mut b = board();
+    b.items = vec![track(1, n(0), (0.0, 0.0), (5.0, 0.0), 0.2), track(2, n(1), (2.0, -1.0), (2.0, 1.0), 0.2)];
+    assert_eq!(kinds(&run(&b)), vec![Kind::Short]);
+}
+
+#[test]
+fn same_net_touching_is_fine() {
+    let mut b = board();
+    b.items = vec![track(1, n(0), (0.0, 0.0), (5.0, 0.0), 0.2), track(2, n(0), (2.0, -1.0), (2.0, 1.0), 0.2)];
+    assert!(run(&b).is_empty());
+}
+
+#[test]
+fn narrow_track() {
+    let mut b = board();
+    b.items = vec![track(1, n(0), (0.0, 0.0), (5.0, 0.0), 0.1)];
+    assert_eq!(kinds(&run(&b)), vec![Kind::Width]);
+}
+
+#[test]
+fn thin_via_ring_and_small_hole() {
+    let mut b = board();
+    let via = |id, d: f64, h: f64| Item { id: Id(id), origin: None, net: n(0), kind: pcb::Kind::Via(Via { at: pt(mm(id as f64 * 5.0), 0), diameter: mm(d), hole: mm(h), from: Layer::Copper(0), to: Layer::Copper(1) }) };
+    b.items = vec![via(1, 0.5, 0.4), via(2, 0.6, 0.2)];
+    let v = run(&b);
+    assert_eq!(kinds(&v), vec![Kind::AnnularRing, Kind::Hole]);
+    assert_eq!(v[0].items, vec![ItemRef::Item(Id(1))]);
+}
+
+#[test]
+fn track_near_edge() {
+    let mut b = board();
+    let (a, c) = (pt(0, 0), pt(mm(10.0), 0));
+    let d = pt(mm(10.0), mm(10.0));
+    let e = pt(0, mm(10.0));
+    b.outline = vec![Edge::Line { a, b: c }, Edge::Line { a: c, b: d }, Edge::Line { a: d, b: e }, Edge::Line { a: e, b: a }];
+    b.items = vec![track(1, n(0), (2.0, 0.3), (8.0, 0.3), 0.2), track(2, n(0), (2.0, 5.0), (8.0, 5.0), 0.2)];
+    let v = run(&b);
+    assert_eq!(kinds(&v), vec![Kind::EdgeClearance]);
+    assert_eq!(v[0].items, vec![ItemRef::Item(Id(1))]);
+}
+
+#[test]
+fn unrouted_then_routed() {
+    let mut b = board();
+    b.items = vec![pad(1, "1", n(0), (0.0, 0.0)), pad(2, "2", n(0), (5.0, 0.0))];
+    let v = run(&b);
+    assert_eq!(kinds(&v), vec![Kind::Unrouted]);
+    b.items.push(track(3, n(0), (0.0, 0.0), (5.0, 0.0), 0.25));
+    assert!(run(&b).is_empty());
+}
+
+#[test]
+fn through_pad_joins_layers() {
+    let mut b = board();
+    let mut th = pad(1, "1", n(0), (0.0, 0.0));
+    if let pcb::Kind::Pad(p) = &mut th.kind {
+        p.layer = Layer::MultiLayer;
+        p.hole = Some(Hole { diameter: mm(0.5), slot: None, plated: true });
+    }
+    let mut bottom = track(3, n(0), (0.0, 0.0), (5.0, 0.0), 0.25);
+    if let pcb::Kind::Track { layer, .. } = &mut bottom.kind {
+        *layer = Layer::Copper(1);
+    }
+    b.items = vec![th, pad(2, "2", n(0), (5.0, 0.0)), bottom];
+    // pad 2 is on the top layer only, so the bottom track does not reach it
+    assert_eq!(kinds(&run(&b)), vec![Kind::Unrouted]);
+}
+
+#[test]
+fn led_example_is_clean() {
+    let mut s = coppercraft_engine::Session::default();
+    s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
+    let b = &s.project.boards[0];
+    assert!(b.components.len() >= 4 && !b.items.is_empty(), "board should be populated");
+    let v = check(b);
+    assert!(v.is_empty(), "{:#?}", v.iter().map(|v| (v.kind, &v.message)).collect::<Vec<_>>());
+}
+
+#[test]
+fn ratsnest_is_a_spanning_tree_of_islands() {
+    let mut b = board();
+    // Three A pads in a row, one B pad: A needs two lines (nearest neighbours), B none.
+    b.items = vec![pad(1, "1", n(0), (0.0, 0.0)), pad(2, "2", n(0), (10.0, 0.0)), pad(3, "3", n(0), (4.0, 0.0)), pad(4, "4", n(1), (0.0, 5.0))];
+    let r = ratsnest(&b);
+    assert_eq!(r.len(), 2);
+    let len: i64 = r.iter().map(|r| (r.a.x - r.b.x).abs()).sum();
+    assert_eq!(len, mm(10.0), "joins 0-4-10, not 0-10");
+    // A track from 0 to 4 leaves one connection, from 4 to 10.
+    b.items.push(track(5, n(0), (0.0, 0.0), (4.0, 0.0), 0.25));
+    let r = ratsnest(&b);
+    assert_eq!(r.len(), 1);
+    assert_eq!((r[0].a.x.min(r[0].b.x), r[0].a.x.max(r[0].b.x)), (mm(4.0), mm(10.0)));
+    b.items.push(track(6, n(0), (4.0, 0.0), (10.0, 0.0), 0.25));
+    assert!(ratsnest(&b).is_empty());
+}
+
+#[test]
+fn led_example_has_no_ratsnest() {
+    let mut s = coppercraft_engine::Session::default();
+    s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
+    assert!(ratsnest(&s.project.boards[0]).is_empty());
+}
+
+#[test]
+fn marker_sits_on_the_object_inside_a_copper_area_not_its_corner() {
+    let mut b = board();
+    let sq = |x0: f64, y0: f64, x1: f64, y1: f64| coppercraft_geom::Polygon { outline: vec![pt(mm(x0), mm(y0)), pt(mm(x1), mm(y0)), pt(mm(x1), mm(y1)), pt(mm(x0), mm(y1))], holes: vec![] };
+    let region = |id: u64, p: coppercraft_geom::Polygon| Item { id: Id(id), origin: None, net: n(0), kind: pcb::Kind::Region { layer: Layer::Copper(0), polygon: p, kind: pcb::RegionKind::Copper } };
+    // A track of net B inside net A's copper: the marker is on the track, not at (0, 0).
+    b.items = vec![region(1, sq(0.0, 0.0, 10.0, 10.0)), track(2, n(1), (4.0, 5.0), (6.0, 5.0), 0.2)];
+    let v = run(&b);
+    assert_eq!(kinds(&v), vec![Kind::Short]);
+    assert_eq!(v[0].at, pt(mm(5.0), mm(5.0)));
+    // A copper area of two pieces near a track: the marker is at the closer piece.
+    b.items = vec![region(1, sq(0.0, 0.0, 2.0, 2.0)), region(1, sq(8.0, 0.0, 10.0, 2.0)), track(2, n(1), (2.0, 2.25), (8.0, 2.15), 0.2)];
+    let v: Vec<_> = run(&b).into_iter().filter(|v| v.kind == Kind::Clearance).collect();
+    assert_eq!(v.len(), 1);
+    assert!(v[0].at.x > mm(7.0), "{:?}", v[0].at);
+}
+
+#[test]
+fn violations_name_objects_in_words_not_ids() {
+    use coppercraft_model::pcb::{Item, Kind as K, Layer, Net, NetId};
+    let mut b = Board::default();
+    b.nets = vec![Net { name: "VIN".into() }, Net { name: "GND".into() }];
+    let t = |id, y, n| Item { id: Id(id), origin: None, net: Some(NetId(n)), kind: K::Track { layer: Layer::Copper(0), a: pt(0, y), b: pt(mm(5.0), y), width: mm(0.2) } };
+    b.items = vec![t(95, 0, 0), t(7, mm(0.3), 1)];
+    let v = check(&b);
+    let m = &v.iter().find(|x| x.kind == Kind::Clearance).expect("a clearance violation").message;
+    assert!(m.contains("Track (0mm,0mm)-(5mm,0mm) on Top Layer, net VIN"), "{m}");
+    assert!(!m.contains("item "), "{m}");
+}

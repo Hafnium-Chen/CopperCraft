@@ -1,0 +1,310 @@
+//! Builds a small project in code, writes it and has kicad-cli load every file.
+
+mod common;
+use coppercraft_model::geom::{Arc, Placement, Point, Polygon, mm, pt};
+use coppercraft_model::pcb::{self, Board, Edge, Footprint, Hole, Layer, LayerStack, Net, NetClass, NetId, Pad, PadShape, StackKind, StackLayer};
+use coppercraft_model::sch::{self, Kind, PowerPort, PowerStyle, Sheet};
+use coppercraft_model::{Id, Project};
+use common::*;
+use std::path::Path;
+
+fn pwr(id: u64, at: Point) -> sch::Item {
+    item(id, Kind::PowerPort(PowerPort { at, net: "GND".into(), style: PowerStyle::PowerGround, angle: 270.0, show_net: true, label: Default::default() }))
+}
+
+fn sheet(id: u64, name: &str, ref_: &str, with_port: bool) -> Sheet {
+    let at = pt(mm(100.0), mm(100.0));
+    let p1 = pt(mm(94.92), mm(100.0));
+    let p2 = pt(mm(105.08), mm(100.0));
+    let gnd = pt(mm(115.08), mm(100.0));
+    let mut items = vec![
+        item(1, Kind::Component(resistor(ref_, "10k", at, &format!("uid-{ref_}")))),
+        wire(2, p2, gnd),
+        pwr(3, gnd),
+        item(4, Kind::Junction { at: gnd }),
+        item(5, Kind::Text(sch::Text { at: pt(mm(60.0), mm(150.0)), text: "note \"quoted\"".into(), size: mm(1.27), angle: 0.0, justify: sch::Justify::BottomLeft, font: Default::default() })),
+        item(6, Kind::Shape(sch::Shape::Line { a: pt(mm(10.0), mm(10.0)), b: pt(mm(20.0), mm(20.0)), width: mm(0.2) })),
+        item(7, Kind::NoErc { at: pt(mm(150.0), mm(150.0)) }),
+    ];
+    if with_port {
+        items.push(wire(8, pt(mm(80.0), mm(100.0)), p1));
+        items.push(item(9, Kind::Port(sch::Port { at: pt(mm(80.0), mm(100.0)), name: "SIG".into(), io: sch::PortIo::Bidirectional, width: mm(10.0), height: mm(2.0), vertical: false })));
+    } else {
+        items.push(wire(8, pt(mm(80.0), mm(100.0)), p1));
+        items.push(label(9, pt(mm(80.0), mm(100.0)), "LOCAL"));
+    }
+    Sheet { id: Id(id), name: name.into(), file: format!("{name}.SchDoc"), size: pt(mm(297.0), mm(210.0)), items, params: vec![], template: String::new() }
+}
+
+fn footprint() -> Footprint {
+    let pad = |name: &str, x: f64, net: u32| pcb::Item {
+        id: Id(0),
+        origin: None,
+        net: None,
+        kind: pcb::Kind::Pad(Pad {
+            name: name.into(),
+            at: pt(mm(x), 0),
+            angle: 0.0,
+            layer: Layer::Copper(0),
+            shape: PadShape::RoundRect(25),
+            size: pt(mm(1.2), mm(1.4)),
+            bottom: None, expansion: Default::default(),
+            hole: None,
+            net: Some(NetId(net)),
+        }),
+    };
+    let th = pcb::Item {
+        id: Id(0),
+        origin: None,
+        net: None,
+        kind: pcb::Kind::Pad(Pad {
+            name: "3".into(),
+            at: pt(0, mm(3.0)),
+            angle: 90.0,
+            layer: Layer::MultiLayer,
+            shape: PadShape::Round,
+            size: pt(mm(1.8), mm(1.8)),
+            bottom: None, expansion: Default::default(),
+            hole: Some(Hole { diameter: mm(0.9), slot: Some(mm(1.6)), plated: true }),
+            net: None,
+        }),
+    };
+    let silk = pcb::Item {
+        id: Id(0),
+        origin: None,
+        net: None,
+        kind: pcb::Kind::Track { layer: Layer::TopOverlay, a: pt(mm(-1.0), mm(-1.0)), b: pt(mm(1.0), mm(-1.0)), width: mm(0.12) },
+    };
+    Footprint { name: "R_0805".into(), description: "test".into(), items: vec![pad("1", -1.0, 1), pad("2", 1.0, 0), th, silk], bodies: vec![] }
+}
+
+fn board() -> Board {
+    let layer = |l, n: &str, k| StackLayer { layer: Some(l), name: n.into(), kind: k, thickness: mm(0.035), material: String::new(), dielectric_constant: None };
+    let comp = |id, d: &str, at: Point, rot, bottom| pcb::Component {
+        id: Id(id),
+        origin: None,
+        designator: d.into(),
+        placement: coppercraft_model::geom::BoardPlacement::from_xf(Placement { at, rotation: rot, mirror: bottom }),
+        footprint: footprint(),
+        params: vec![coppercraft_model::Param { name: "Value".into(), value: "10k".into() }],
+        unique_id: format!("uid-{d}"),
+        locked: false,
+    };
+    let it = |net: Option<u32>, kind| pcb::Item { id: Id(100), origin: None, net: net.map(NetId), kind };
+    let outline = vec![
+        Edge::Line { a: pt(0, 0), b: pt(mm(60.0), 0) },
+        Edge::Line { a: pt(mm(60.0), 0), b: pt(mm(60.0), mm(30.0)) },
+        Edge::Line { a: pt(mm(60.0), mm(30.0)), b: pt(mm(10.0), mm(30.0)) },
+        Edge::Arc { arc: Arc::from_angles(pt(mm(10.0), mm(20.0)), mm(10.0), 90.0, 180.0) },
+        Edge::Line { a: pt(0, mm(20.0)), b: pt(0, 0) },
+    ];
+    Board {
+        id: Id(50),
+        name: "Main".into(),
+        file: "Main.PcbDoc".into(),
+        stack: LayerStack {
+            layers: vec![
+                layer(Layer::Copper(0), "Top", StackKind::Signal),
+                layer(Layer::Plane(1), "GND", StackKind::Plane),
+                layer(Layer::Copper(1), "Bottom", StackKind::Signal),
+            ],
+        },
+        outline,
+        cutouts: vec![],
+        unions: vec![],
+        stripped: vec![],
+        fab: None,
+        arrays: vec![],
+        rooms: vec![],
+        shelved: vec![],
+        tables: vec![],
+        impedance: vec![],
+        pairs: vec![],
+        options: None,
+        nets: vec![Net { name: "GND".into() }, Net { name: "SIG".into() }],
+        classes: vec![NetClass { name: "Power".into(), nets: vec!["GND".into()] }],
+        rules: vec![
+            rule(pcb::RuleKind::Clearance, "Clearance", &[("GAP", "0.15mm")]),
+            rule(pcb::RuleKind::Width, "Width", &[("MINLIMIT", "0.15mm"), ("PREFEREDWIDTH", "0.25mm"), ("MAXLIMIT", "2mm")]),
+        ],
+        components: vec![comp(1, "R1", pt(mm(20.0), mm(10.0)), 0.0, false), comp(2, "R2", pt(mm(40.0), mm(10.0)), 90.0, true)],
+        items: vec![
+            it(Some(0), pcb::Kind::Track { layer: Layer::Copper(0), a: pt(mm(21.0), mm(10.0)), b: pt(mm(30.0), mm(10.0)), width: mm(0.25) }),
+            it(Some(0), pcb::Kind::Arc { layer: Layer::Copper(0), arc: Arc::from_angles(pt(mm(30.0), mm(15.0)), mm(5.0), 270.0, 360.0), width: mm(0.25) }),
+            it(Some(0), pcb::Kind::Via(pcb::Via { at: pt(mm(35.0), mm(15.0)), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(1) })),
+            it(None, pcb::Kind::Text(pcb::Text { layer: Layer::TopOverlay, at: pt(mm(5.0), mm(25.0)), text: "HELLO".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() })),
+            it(
+                None,
+                pcb::Kind::Pour(pcb::Pour {
+                    name: "gnd".into(),
+                    layer: Layer::Copper(1),
+                    outline: vec![pt(mm(2.0), mm(2.0)), pt(mm(58.0), mm(2.0)), pt(mm(58.0), mm(18.0)), pt(mm(2.0), mm(18.0))],
+                    net: Some(NetId(0)),
+                    order: 1,
+                    remove_islands: true,
+                    settings: Default::default(),
+                    fill: vec![Polygon::new(vec![pt(mm(2.0), mm(2.0)), pt(mm(58.0), mm(2.0)), pt(mm(58.0), mm(18.0)), pt(mm(2.0), mm(18.0))])],
+                    poured: 0,
+                }),
+            ),
+        ],
+    }
+}
+
+fn project() -> Project {
+    let mut p = Project::new("demo");
+    p.sheets = vec![sheet(1, "Power", "R1", true), sheet(2, "Logic", "R2", false)];
+    p.boards = vec![board()];
+    p
+}
+
+#[test]
+fn writes_every_file_and_they_parse() {
+    let dir = temp_dir("export");
+    let files = coppercraft_kicad::write_project(&project(), &dir, "demo").unwrap();
+    for f in files.all() {
+        assert!(f.exists(), "{} missing", f.display());
+    }
+    assert_eq!(files.schematics.len(), 3, "root plus two sheets");
+    assert_eq!(files.footprints.len(), 1, "identical footprints are shared");
+    for f in files.schematics.iter().chain(&files.boards).chain([&files.symbol_lib]).chain(&files.footprints) {
+        let text = std::fs::read_to_string(f).unwrap();
+        coppercraft_kicad::sexpr::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+        assert!(!text.contains('\u{2014}'));
+    }
+    let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&files.project).unwrap()).unwrap();
+    assert_eq!(json["net_settings"]["classes"][0]["clearance"], 0.15);
+    assert_eq!(json["net_settings"]["netclass_patterns"][0]["pattern"], "GND");
+    let lib = std::fs::read_to_string(&files.symbol_lib).unwrap();
+    assert_eq!(lib.matches("(power global)").count(), 1, "one power symbol for GND");
+    assert_eq!(lib.matches("(symbol \"RES\"").count(), 1, "one resistor symbol shared by both sheets");
+}
+
+fn check_ok(o: &std::process::Output, what: &str) {
+    assert!(o.status.success(), "{what} failed: {}", out_text(o));
+    let t = out_text(o);
+    assert!(!t.contains("Failed to load"), "{what}: {t}");
+}
+
+fn nets_have(nets: &[(String, Vec<(String, String)>)], suffix: &str, nodes: &[(&str, &str)]) {
+    let (_, got) = nets.iter().find(|(n, _)| n.ends_with(suffix)).unwrap_or_else(|| panic!("net {suffix} missing in {nets:?}"));
+    for (r, p) in nodes {
+        assert!(got.contains(&(r.to_string(), p.to_string())), "net {suffix} lacks {r}.{p}: {got:?}");
+    }
+}
+
+#[test]
+fn kicad_cli_loads_the_project() {
+    let Some(cli) = kicad_cli() else {
+        eprintln!("kicad-cli not found, skipping");
+        return;
+    };
+    let dir = temp_dir("cli");
+    let files = coppercraft_kicad::write_project(&project(), &dir, "demo").unwrap();
+
+    let nets = netlist(&cli, &files.root_sheet, &dir.join("demo.net"));
+    nets_have(&nets, "GND", &[("R1", "2"), ("R2", "2")]);
+    nets_have(&nets, "SIG", &[("R1", "1")]);
+    nets_have(&nets, "LOCAL", &[("R2", "1")]);
+
+    let pcb = files.boards[0].to_str().unwrap();
+    let svg = dir.join("board.svg");
+    let o = run(&cli, &["pcb", "export", "svg", "--layers", "F.Cu,B.Cu,Edge.Cuts,F.SilkS", "--mode-single", "-o", svg.to_str().unwrap(), pcb]);
+    check_ok(&o, "svg export");
+    assert!(svg.exists());
+    let drc = dir.join("drc.json");
+    let o = run(&cli, &["pcb", "drc", "--format", "json", "-o", drc.to_str().unwrap(), pcb]);
+    check_ok(&o, "drc");
+    let report: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&drc).unwrap()).unwrap();
+    assert!(report.get("violations").is_some(), "drc report: {report}");
+    let types: Vec<&str> = report["violations"].as_array().unwrap().iter().filter_map(|v| v["type"].as_str()).collect();
+    assert!(!types.contains(&"lib_footprint_mismatch"), "footprints differ from the library: {types:?}");
+    assert!(!types.contains(&"shorting_items") && !types.contains(&"track_dangling"), "{types:?}");
+    let o = run(&cli, &["pcb", "export", "pos", "--format", "csv", "-o", dir.join("pos.csv").to_str().unwrap(), pcb]);
+    check_ok(&o, "pos export");
+    let pos = std::fs::read_to_string(dir.join("pos.csv")).unwrap();
+    assert!(pos.contains("R1") && pos.contains("R2"), "{pos}");
+
+    erc(&cli, &files.root_sheet, &dir);
+}
+
+fn erc(cli: &Path, root: &Path, dir: &Path) {
+    let out = dir.join("erc.json");
+    let Some(o) = run_deadline(cli, &["sch", "erc", "--format", "json", "-o", out.to_str().unwrap(), root.to_str().unwrap()], 20) else {
+        eprintln!("kicad-cli sch erc did not finish in 20 s (it hangs on some installs), skipping its checks");
+        return;
+    };
+    check_ok(&o, "erc");
+    let report: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert!(report.get("sheets").is_some(), "erc report: {report}");
+}
+
+#[test]
+fn hierarchy_connects_sheet_entries_to_ports() {
+    let Some(cli) = kicad_cli() else {
+        eprintln!("kicad-cli not found, skipping");
+        return;
+    };
+    let mut top = Sheet { id: Id(1), name: "Top".into(), file: "Top.SchDoc".into(), size: pt(mm(297.0), mm(210.0)), items: vec![], params: vec![], template: String::new() };
+    top.items.push(item(1, Kind::Component(resistor("R1", "1k", pt(mm(60.0), mm(140.0)), "a"))));
+    top.items.push(wire(2, pt(mm(65.08), mm(140.0)), pt(mm(100.0), mm(140.0))));
+    top.items.push(item(
+        3,
+        Kind::SheetSymbol(sch::SheetSymbol {
+            at: pt(mm(100.0), mm(150.0)),
+            size: pt(mm(30.0), mm(20.0)),
+            name: "Child".into(),
+            file: "Child.SchDoc".into(),
+            entries: vec![sch::SheetEntry { name: "SIG".into(), side: sch::Side::Left, offset: mm(10.0), io: sch::PortIo::Bidirectional }],
+        }),
+    ));
+    let mut child = Sheet { id: Id(2), name: "Child".into(), file: "Child.SchDoc".into(), size: pt(mm(297.0), mm(210.0)), items: vec![], params: vec![], template: String::new() };
+    child.items.push(item(1, Kind::Component(resistor("R2", "1k", pt(mm(100.0), mm(100.0)), "b"))));
+    child.items.push(wire(2, pt(mm(80.0), mm(100.0)), pt(mm(94.92), mm(100.0))));
+    child.items.push(item(3, Kind::Port(sch::Port { at: pt(mm(80.0), mm(100.0)), name: "SIG".into(), io: sch::PortIo::Bidirectional, width: mm(10.0), height: mm(2.0), vertical: false })));
+    let mut project = Project::new("hier");
+    project.sheets = vec![child, top];
+    let dir = temp_dir("hier");
+    let files = coppercraft_kicad::write_project(&project, &dir, "hier").unwrap();
+    assert_eq!(files.schematics.len(), 2, "the top sheet is the root, no synthetic one");
+    let nets = netlist(&cli, &files.root_sheet, &dir.join("hier.net"));
+    nets_have(&nets, "SIG", &[("R1", "2"), ("R2", "1")]);
+}
+
+fn rule(kind: pcb::RuleKind, name: &str, values: &[(&str, &str)]) -> pcb::Rule {
+    let mut r = pcb::Rule::new(kind, name, 1);
+    for (k, v) in values {
+        r.set(k, *v);
+    }
+    r
+}
+
+#[test]
+fn board_extras_reach_the_files() {
+    let mut p = project();
+    let b = &mut p.boards[0];
+    b.rules.push(rule(pcb::RuleKind::Clearance, "PowerGap", &[("SCOPE1EXPRESSION", "InNetClass('Power')"), ("SCOPE2EXPRESSION", "All"), ("GAP", "0.4mm")]));
+    b.rules.push(rule(pcb::RuleKind::Height, "Tall", &[("MAXHEIGHT", "5mm")]));
+    if let Some(pcb::Kind::Pour(pour)) = b.items.iter_mut().find_map(|i| matches!(i.kind, pcb::Kind::Pour(_)).then_some(&mut i.kind)) {
+        pour.settings.clearance = Some(mm(0.4));
+        pour.settings.pads = Some(pcb::PourConnect::Direct);
+        pour.fill = vec![Polygon { outline: vec![pt(mm(2.0), mm(2.0)), pt(mm(58.0), mm(2.0)), pt(mm(58.0), mm(18.0)), pt(mm(2.0), mm(18.0))], holes: vec![vec![pt(mm(10.0), mm(5.0)), pt(mm(20.0), mm(5.0)), pt(mm(20.0), mm(10.0))]] }];
+    }
+    b.items.push(pcb::Item {
+        id: Id(101),
+        origin: None,
+        net: None,
+        kind: pcb::Kind::Pad(Pad { name: "".into(), at: pt(mm(5.0), mm(5.0)), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(3.0), mm(3.0)), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(3.0), slot: None, plated: false }), net: None }),
+    });
+    let dir = temp_dir("extras");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let pcb = std::fs::read_to_string(&files.boards[0]).unwrap();
+    coppercraft_kicad::sexpr::parse(&pcb).unwrap();
+    assert!(pcb.contains("(clearance 0.4)"), "pour clearance");
+    assert!(pcb.contains("(connect_pads yes"), "direct pad connection");
+    assert!(pcb.contains("filled_polygon"));
+    assert!(pcb.contains("Coppercraft:MountingHole"), "free NPTH pad becomes a mounting hole");
+    let dru = std::fs::read_to_string(files.rules.as_ref().expect("a rules file")).unwrap();
+    assert!(dru.contains("(constraint clearance (min 0.4mm))"), "{dru}");
+    assert!(files.unmapped_rules.iter().any(|r| r.starts_with("Tall")), "{:?}", files.unmapped_rules);
+}

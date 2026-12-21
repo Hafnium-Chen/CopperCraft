@@ -1,0 +1,123 @@
+//! One row of the Layer Stack Manager: a copper layer's name, kind and weight, or a dielectric's
+//! thickness, material and Dk.
+
+use super::{Len, board_mut};
+use crate::{Command, Error, params};
+use coppercraft_model::geom::{Coord, to_mm};
+use coppercraft_model::pcb::{self, StackKind};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&PCB_STACKUP_LAYER]
+}
+
+/// `"1oz"`, `"0.5oz"` or a length (`"35um"`).
+fn weight(v: &Value) -> Option<Coord> {
+    if let Some(s) = v.as_str()
+        && let Some(n) = s.trim().to_ascii_lowercase().strip_suffix("oz")
+    {
+        return n.trim().parse::<f64>().ok().map(|oz| (oz * 35_000.0).round() as Coord);
+    }
+    serde_json::from_value::<Len>(v.clone()).ok().map(|l| l.0)
+}
+
+fn row(i: usize, l: &pcb::StackLayer) -> Value {
+    let kind = match l.kind {
+        StackKind::Signal => "signal",
+        StackKind::Plane => "plane",
+        StackKind::Dielectric => "dielectric",
+        StackKind::SolderMask => "solder_mask",
+        StackKind::Overlay => "overlay",
+        StackKind::Paste => "paste",
+    };
+    json!({"index": i, "name": l.name, "kind": kind, "thickness_mm": to_mm(l.thickness), "material": l.material, "dk": l.dielectric_constant})
+}
+
+cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one layer of the stack, picked by `layer` (its name, or its row number from the top as pcb.stackup.layer with only `board` lists them): `thickness` (\"0.2mm\"; on copper also a weight like \"1oz\"), `dk` (the dielectric constant, 4.5 for FR-4, for impedance), `material` (\"FR-4\", \"Prepreg 2116\"), `name`, or `kind` (\"signal\" or \"plane\" for copper, \"core\" or \"prepreg\" for a dielectric, which also sets its material). The board's finished thickness follows; pcb.stackup sets the layer count.", edits: true,
+    example: json!({"board": 0, "layer": "Core", "thickness": "1.4mm", "dk": 4.6}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, layer: Option<Value>, thickness: Option<Value>, dk: Option<f64>, material: Option<String>, name: Option<String>, kind: Option<String> }
+        let a: A = params("pcb.stackup.layer", v)?;
+        let b = board_mut(s, a.board)?;
+        let list = || b.stack.layers.iter().enumerate().map(|(i, l)| row(i, l)).collect::<Vec<_>>();
+        let Some(which) = a.layer else { return Ok(json!({"layers": list(), "thickness_mm": to_mm(b.thickness())})) };
+        let names = || b.stack.layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>().join(", ");
+        let i = match &which {
+            Value::Number(n) => n.as_u64().map(|n| n as usize).filter(|n| *n < b.stack.layers.len()),
+            Value::String(n) => b.stack.layers.iter().position(|l| l.name.eq_ignore_ascii_case(n.trim())),
+            _ => None,
+        }
+        .ok_or_else(|| Error::Refused(format!("no stack layer {which}: give a name ({}) or a row number from 0", names())))?;
+        let copper = matches!(b.stack.layers[i].kind, StackKind::Signal | StackKind::Plane);
+        let l = &mut b.stack.layers[i];
+        if let Some(t) = &a.thickness {
+            let t = weight(t).ok_or_else(|| Error::Refused(format!("thickness `{t}`: write it like \"0.2mm\", \"8mil\" or, on copper, \"1oz\"")))?;
+            let (lo, hi) = if copper { (5_000, 210_000) } else { (10_000, 3_000_000) };
+            if !(lo..=hi).contains(&t) {
+                return Err(Error::Refused(format!("{:.3} mm is outside {:.3} to {:.2} mm for {} {}", to_mm(t), to_mm(lo), to_mm(hi), if copper { "copper layer" } else { "layer" }, l.name)));
+            }
+            l.thickness = t;
+        }
+        if let Some(dk) = a.dk {
+            if copper {
+                return Err(Error::Refused(format!("{} is copper, which has no Dk; give dk to a dielectric", l.name)));
+            }
+            if !(1.0..=15.0).contains(&dk) {
+                return Err(Error::Refused(format!("Dk {dk} is outside 1 to 15 (FR-4 is about 4.5)")));
+            }
+            l.dielectric_constant = Some(dk);
+        }
+        if let Some(m) = a.material {
+            l.material = m.trim().to_string();
+        }
+        if let Some(n) = a.name.map(|n| n.trim().to_string()) {
+            if n.is_empty() {
+                return Err(Error::Refused("a stack layer needs a name".into()));
+            }
+            l.name = n;
+        }
+        if let Some(k) = a.kind.map(|k| k.to_ascii_lowercase()) {
+            match (copper, k.as_str()) {
+                (true, "signal") => l.kind = StackKind::Signal,
+                (true, "plane") => l.kind = StackKind::Plane,
+                (false, "core") if l.kind == StackKind::Dielectric => l.material = "FR-4 Core".into(),
+                (false, "prepreg") if l.kind == StackKind::Dielectric => l.material = "FR-4 Prepreg".into(),
+                _ => return Err(Error::Refused(format!("{} cannot be kind `{k}`: copper takes \"signal\" or \"plane\", a dielectric \"core\" or \"prepreg\"", l.name))),
+            }
+        }
+        let out = row(i, l);
+        let t = b.thickness();
+        if t > 3_200_000 {
+            return Err(Error::Refused(format!("the board would be {:.2} mm thick; fabs build up to 3.2 mm, so make a layer thinner", to_mm(t))));
+        }
+        Ok(json!({"layer": out, "thickness_mm": to_mm(t)}))
+    });
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use serde_json::json;
+
+    #[test]
+    fn a_dielectric_gets_thickness_and_dk_and_copper_a_weight() {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let rows = s.run("pcb.stackup.layer", json!({"board": 0})).unwrap();
+        let rows = rows["layers"].as_array().unwrap();
+        let diel = rows.iter().find(|r| r["kind"] == "dielectric").unwrap()["name"].as_str().unwrap().to_string();
+        let cu = rows.iter().find(|r| r["kind"] == "signal").unwrap()["index"].as_u64().unwrap();
+        let before = s.project.boards[0].thickness();
+        let r = s.run("pcb.stackup.layer", json!({"board": 0, "layer": diel, "thickness": "1.2mm", "dk": 4.2, "material": "FR-4 Core"})).unwrap();
+        assert_eq!((r["layer"]["thickness_mm"].as_f64(), r["layer"]["dk"].as_f64()), (Some(1.2), Some(4.2)));
+        assert_ne!(s.project.boards[0].thickness(), before);
+        let r = s.run("pcb.stackup.layer", json!({"board": 0, "layer": cu, "thickness": "2oz", "kind": "plane"})).unwrap();
+        assert_eq!((r["layer"]["thickness_mm"].as_f64(), r["layer"]["kind"].as_str()), (Some(0.07), Some("plane")));
+        let e = s.run("pcb.stackup.layer", json!({"board": 0, "layer": cu, "dk": 4.0})).unwrap_err().to_string();
+        assert!(e.contains("no Dk"), "{e}");
+        let e = s.run("pcb.stackup.layer", json!({"board": 0, "layer": "Nope"})).unwrap_err().to_string();
+        assert!(e.contains(&diel), "{e}");
+        assert!(s.run("pcb.stackup.layer", json!({"board": 0, "layer": diel, "thickness": "4mm"})).is_err());
+    }
+}

@@ -1,8 +1,8 @@
 //! Drawing the model: schematic sheets and boards, with egui's painter. Colours follow the
 //! conventions Altium users read at a glance (navy wires, red top copper, blue bottom).
 
-use cf_model::geom::{Coord, Point};
-use cf_model::{pcb, sch};
+use coppercraft_model::geom::{Coord, Point};
+use coppercraft_model::{pcb, sch};
 use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, vec2};
 
 /// View > Show Hidden Pins: also draw the pins a symbol hides (power pins joined by name).
@@ -260,8 +260,8 @@ fn text(p: &egui::Painter, xf: &Xf, at: Point, s: &str, size: Coord, anchor: Ali
 /// [`text`] in `font`: a TrueType family fills its glyph outlines, `Stroke` is the schematic's
 /// default font. Outlines are tessellated once per text and placement and kept.
 #[allow(clippy::too_many_arguments)]
-fn text_in(p: &egui::Painter, xf: &Xf, font: &cf_model::pcb::TextFont, at: Point, s: &str, size: Coord, anchor: Align2, angle: f64, color: Color32) {
-    let cf_model::pcb::TextFont::TrueType { family, bold, italic } = font else {
+fn text_in(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb::TextFont, at: Point, s: &str, size: Coord, anchor: Align2, angle: f64, color: Color32) {
+    let coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } = font else {
         return text(p, xf, at, s, size, anchor, angle, color);
     };
     if xf.len(size) < 3.0 || s.is_empty() {
@@ -284,7 +284,7 @@ fn text_in(p: &egui::Painter, xf: &Xf, font: &cf_model::pcb::TextFont, at: Point
         if c.len() > 20_000 {
             c.clear();
         }
-        c.entry(key).or_insert_with(|| std::rc::Rc::new(Tess::polygons(&cf_gerber::ttf::placed(s, family, *bold, *italic, size, at, angle, an)))).clone()
+        c.entry(key).or_insert_with(|| std::rc::Rc::new(Tess::polygons(&coppercraft_gerber::ttf::placed(s, family, *bold, *italic, size, at, angle, an)))).clone()
     });
     p.add(tess.mesh(xf, color));
 }
@@ -338,13 +338,13 @@ pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
                 let a = xf.p(port.at);
                 let r = egui::Rect::from_min_size(a - vec2(0.0, xf.len(port.height) / 2.0), vec2(xf.len(port.width), xf.len(port.height)));
                 p.rect(r, 0.0, rgb(0xFFFFB0), Stroke::new(1.0, rgb(BODY_LINE)), egui::StrokeKind::Middle);
-                text(p, xf, port.at + cf_model::geom::pt(254_000, 0), &port.name, 2_032_000, Align2::LEFT_CENTER, 0.0, rgb(LABEL));
+                text(p, xf, port.at + coppercraft_model::geom::pt(254_000, 0), &port.name, 2_032_000, Align2::LEFT_CENTER, 0.0, rgb(LABEL));
             }
             sch::Kind::SheetSymbol(s) => {
-                let r = egui::Rect::from_two_pos(xf.p(s.at), xf.p(s.at + cf_model::geom::pt(s.size.x, -s.size.y)));
+                let r = egui::Rect::from_two_pos(xf.p(s.at), xf.p(s.at + coppercraft_model::geom::pt(s.size.x, -s.size.y)));
                 p.rect(r, 0.0, rgb(0xD8F0FF), Stroke::new(1.0, rgb(BODY_LINE)), egui::StrokeKind::Middle);
                 text(p, xf, s.at, &s.name, 2_540_000, Align2::LEFT_BOTTOM, 0.0, rgb(LABEL));
-                text(p, xf, s.at - cf_model::geom::pt(0, s.size.y), &s.file, 2_032_000, Align2::LEFT_TOP, 0.0, rgb(LABEL));
+                text(p, xf, s.at - coppercraft_model::geom::pt(0, s.size.y), &s.file, 2_032_000, Align2::LEFT_TOP, 0.0, rgb(LABEL));
                 for e in &s.entries {
                     let look = sch::entry_look(s, e, 2_032_000);
                     p.add(Shape::convex_polygon(look.outline.iter().map(|q| xf.p(*q)).collect(), rgb(0xFFFF80), Stroke::new(1.0, rgb(BODY_LINE))));
@@ -359,7 +359,7 @@ pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
                 }
             }
             sch::Kind::HarnessConnector(c) => harness_connector(p, xf, c),
-            sch::Kind::Text(t) => text_in(p, xf, &t.font, t.at, &cf_model::params::special(&t.text, &[&sheet.params]), t.size.max(1_270_000), anchor(t.justify), t.angle, rgb(DESIGNATOR)),
+            sch::Kind::Text(t) => text_in(p, xf, &t.font, t.at, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.size.max(1_270_000), anchor(t.justify), t.angle, rgb(DESIGNATOR)),
             sch::Kind::Shape(s) => sheet_shape(p, xf, s),
             sch::Kind::Component(c) => component(p, xf, c, room.labels(c)),
             sch::Kind::TextFrame(f) => text_frame(p, xf, f),
@@ -374,7 +374,7 @@ pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
                 if let (Some(x), Some(y)) = (bl.points.iter().map(|q| q.x).min(), bl.points.iter().map(|q| q.y).max()) {
                     let lines: Vec<String> = std::iter::once(bl.name.clone()).filter(|n| !n.is_empty()).chain(bl.params.iter().map(|q| format!("{}={}", q.name, q.value))).collect();
                     for (k, line) in lines.iter().enumerate() {
-                        let at = cf_model::geom::pt(x + 254_000, y + 762_000 + (lines.len() - 1 - k) as i64 * 3_048_000);
+                        let at = coppercraft_model::geom::pt(x + 254_000, y + 762_000 + (lines.len() - 1 - k) as i64 * 3_048_000);
                         text(p, xf, at, line, 2_032_000, Align2::LEFT_BOTTOM, 0.0, rgb(0x1F5FA8));
                     }
                 }
@@ -391,14 +391,14 @@ pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
 }
 
 /// Everything placed on a sheet, for Fit All Objects.
-pub fn sheet_extent(sheet: &sch::Sheet) -> cf_model::geom::Rect {
-    let mut r = cf_model::geom::Rect::EMPTY;
+pub fn sheet_extent(sheet: &sch::Sheet) -> coppercraft_model::geom::Rect {
+    let mut r = coppercraft_model::geom::Rect::EMPTY;
     for item in &sheet.items {
         match &item.kind {
             sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points.iter().for_each(|q| r.add(*q)),
             sch::Kind::HarnessConnector(c) => {
                 r.add(c.at);
-                r.add(c.at + cf_model::geom::pt(c.size.x, -c.size.y));
+                r.add(c.at + coppercraft_model::geom::pt(c.size.x, -c.size.y));
             }
             sch::Kind::Component(c) => {
                 r.add(c.placement.at);
@@ -411,7 +411,7 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> cf_model::geom::Rect {
             sch::Kind::SheetSymbol(s) => r.add(s.at),
             sch::Kind::Text(t) => r.add(t.at),
             sch::Kind::Shape(s) => r = r.union(s.bbox()),
-            sch::Kind::TextFrame(sch::TextFrame { a, b, .. }) | sch::Kind::CompileMask { a, b } => r = r.union(cf_model::geom::Rect::new(*a, *b)),
+            sch::Kind::TextFrame(sch::TextFrame { a, b, .. }) | sch::Kind::CompileMask { a, b } => r = r.union(coppercraft_model::geom::Rect::new(*a, *b)),
             sch::Kind::ParameterSet(p) => r.add(p.at),
             sch::Kind::Blanket(b) => r = r.union(b.bbox()),
             _ => {}
@@ -441,11 +441,11 @@ fn sheet_shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape) {
         sch::Shape::Bezier { points, width } => drop(p.add(Shape::line(sch::bezier(points).into_iter().map(|q| xf.p(q)).collect(), line(*width)))),
         sch::Shape::Arc { arc, width } => drop(p.add(Shape::line(arc.flatten(25_400).into_iter().map(|q| xf.p(q)).collect(), line(*width)))),
         sch::Shape::Polygon { points, width, filled } => ring(points.clone(), *width, *filled),
-        sch::Shape::Rect { a, b, width, filled } => ring(vec![*a, cf_model::geom::pt(b.x, a.y), *b, cf_model::geom::pt(a.x, b.y)], *width, *filled),
+        sch::Shape::Rect { a, b, width, filled } => ring(vec![*a, coppercraft_model::geom::pt(b.x, a.y), *b, coppercraft_model::geom::pt(a.x, b.y)], *width, *filled),
         sch::Shape::RoundRect { a, b, radius, width, filled } => ring(sch::round_rect(*a, *b, *radius), *width, *filled),
         sch::Shape::Ellipse { centre, radius, width, filled } => ring((0..48).map(|i| {
             let t = f64::from(i) / 48.0 * std::f64::consts::TAU;
-            *centre + cf_model::geom::pt((radius.x as f64 * t.cos()) as Coord, (radius.y as f64 * t.sin()) as Coord)
+            *centre + coppercraft_model::geom::pt((radius.x as f64 * t.cos()) as Coord, (radius.y as f64 * t.sin()) as Coord)
         }).collect(), *width, *filled),
         sch::Shape::Text(_) => shape(p, xf, s, &|q| q, 0.0, ""),
     }
@@ -453,7 +453,7 @@ fn sheet_shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape) {
 
 /// A text frame (word-wrapped text in a box) or a note (yellow paper, folded corner, author).
 fn text_frame(p: &egui::Painter, xf: &Xf, f: &sch::TextFrame) {
-    use cf_model::geom::pt;
+    use coppercraft_model::geom::pt;
     let (lo, hi) = (pt(f.a.x.min(f.b.x), f.a.y.min(f.b.y)), pt(f.a.x.max(f.b.x), f.a.y.max(f.b.y)));
     let fold = (hi.x - lo.x).min(hi.y - lo.y).min(2_540_000) / 2;
     let ring: Vec<Pos2> = if f.note { vec![lo, pt(hi.x - fold, lo.y), pt(hi.x, lo.y + fold), hi, pt(lo.x, hi.y)] } else { vec![lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)] }.into_iter().map(|q| xf.p(q)).collect();
@@ -469,7 +469,7 @@ fn text_frame(p: &egui::Painter, xf: &Xf, f: &sch::TextFrame) {
     }
     let pad = f.size / 3;
     let mut y = hi.y - pad;
-    for line in cf_gerber::ttf::frame_lines(f, hi.x - lo.x - 2 * pad) {
+    for line in coppercraft_gerber::ttf::frame_lines(f, hi.x - lo.x - 2 * pad) {
         if y - f.size < lo.y {
             break;
         }
@@ -483,7 +483,7 @@ fn text_frame(p: &egui::Painter, xf: &Xf, f: &sch::TextFrame) {
 
 /// A parameter set: a stem up from the wire, a small diamond flag, its name and parameters.
 fn parameter_set(p: &egui::Painter, xf: &Xf, ps: &sch::ParameterSet) {
-    use cf_model::geom::pt;
+    use coppercraft_model::geom::pt;
     let tip = Point::polar(ps.at, 2_540_000, ps.angle + 90.0);
     p.line_segment([xf.p(ps.at), xf.p(tip)], Stroke::new(1.0, rgb(DIRECTIVE)));
     let d = 762_000;
@@ -498,9 +498,9 @@ fn parameter_set(p: &egui::Painter, xf: &Xf, ps: &sch::ParameterSet) {
 /// A harness connector: a pale box with the type above it, each entry as a small flag on the
 /// entry edge with its name inside, and a square where the signal harness leaves.
 fn harness_connector(p: &egui::Painter, xf: &Xf, c: &sch::HarnessConnector) {
-    use cf_connect::harness::{entry_point, entry_side, exit_point};
+    use coppercraft_connect::harness::{entry_point, entry_side, exit_point};
     let line = Stroke::new(1.0, rgb(HARNESS));
-    let r = egui::Rect::from_two_pos(xf.p(c.at), xf.p(c.at + cf_model::geom::pt(c.size.x, -c.size.y)));
+    let r = egui::Rect::from_two_pos(xf.p(c.at), xf.p(c.at + coppercraft_model::geom::pt(c.size.x, -c.size.y)));
     p.rect(r, 0.0, rgb(HARNESS_FILL), line, egui::StrokeKind::Middle);
     text(p, xf, c.at, &c.type_name, 2_540_000, Align2::LEFT_BOTTOM, 0.0, rgb(HARNESS));
     let inward = match entry_side(c) {
@@ -521,7 +521,7 @@ fn harness_connector(p: &egui::Painter, xf: &Xf, c: &sch::HarnessConnector) {
             sch::Side::Top => Align2::CENTER_TOP,
             sch::Side::Bottom => Align2::CENTER_BOTTOM,
         };
-        text(p, xf, at + cf_model::geom::pt((inward.0 * 1_524_000.0) as Coord, (inward.1 * 1_524_000.0) as Coord), &e.name, 2_032_000, anchor, 0.0, rgb(HARNESS));
+        text(p, xf, at + coppercraft_model::geom::pt((inward.0 * 1_524_000.0) as Coord, (inward.1 * 1_524_000.0) as Coord), &e.name, 2_032_000, anchor, 0.0, rgb(HARNESS));
     }
     let ex = xf.p(exit_point(c));
     let s = xf.len(1_270_000).max(3.0);
@@ -558,7 +558,7 @@ fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, f: &dyn Fn(Point) -> Point,
             p.add(Shape::convex_polygon(points.iter().map(|q| xf.p(f(*q))).collect(), fill(*filled, *width), line(*width)));
         }
         sch::Shape::Rect { a, b, width, filled } | sch::Shape::RoundRect { a, b, width, filled, .. } => {
-            let pts = [*a, cf_model::geom::pt(b.x, a.y), *b, cf_model::geom::pt(a.x, b.y)].map(|q| xf.p(f(q)));
+            let pts = [*a, coppercraft_model::geom::pt(b.x, a.y), *b, coppercraft_model::geom::pt(a.x, b.y)].map(|q| xf.p(f(q)));
             let body = if *filled { rgb(BODY_LINE) } else { rgb(BODY_FILL) };
             p.add(Shape::convex_polygon(pts.to_vec(), body, line(*width)));
         }
@@ -568,7 +568,7 @@ fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, f: &dyn Fn(Point) -> Point,
         sch::Shape::Ellipse { centre, radius, width, filled } => {
             let pts: Vec<Pos2> = (0..32).map(|i| {
                 let t = i as f64 / 32.0 * std::f64::consts::TAU;
-                xf.p(f(*centre + cf_model::geom::pt((radius.x as f64 * t.cos()) as Coord, (radius.y as f64 * t.sin()) as Coord)))
+                xf.p(f(*centre + coppercraft_model::geom::pt((radius.x as f64 * t.cos()) as Coord, (radius.y as f64 * t.sin()) as Coord)))
             }).collect();
             p.add(Shape::convex_polygon(pts, if *filled { rgb(BODY_FILL) } else { Color32::TRANSPARENT }, line(*width)));
         }
@@ -597,7 +597,7 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::Label
         // Pin number beside the pin line, halfway along: above a horizontal pin, left of a vertical one.
         let mid = Point { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
         if a.x == b.x {
-            text(p, xf, mid - cf_model::geom::pt(508_000, 0), &pin.number, 1_524_000, Align2::RIGHT_CENTER, 0.0, rgb(PIN));
+            text(p, xf, mid - coppercraft_model::geom::pt(508_000, 0), &pin.number, 1_524_000, Align2::RIGHT_CENTER, 0.0, rgb(PIN));
         } else {
             text(p, xf, mid, &pin.number, 1_524_000, Align2::CENTER_BOTTOM, 0.0, rgb(PIN));
         }
@@ -610,16 +610,16 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::Label
         text(p, xf, v.at, &v.text, v.size, al(v.anchor), v.angle, rgb(LABEL));
     }
     // Visible parameters, each its own text as in Altium.
-    for (_, l) in cf_model::params::component_params(c) {
+    for (_, l) in coppercraft_model::params::component_params(c) {
         text(p, xf, l.at, &l.text, l.size, al(l.anchor), l.angle, rgb(LABEL));
     }
     if SHOW_HIDDEN_FIELDS.load(std::sync::atomic::Ordering::Relaxed) {
         // The parameters the part does not already draw, in grey under it.
-        let bx = Some(component_box(c)).filter(|r| !r.is_empty()).unwrap_or_else(|| cf_model::geom::Rect::new(c.placement.at, c.placement.at));
+        let bx = Some(component_box(c)).filter(|r| !r.is_empty()).unwrap_or_else(|| coppercraft_model::geom::Rect::new(c.placement.at, c.placement.at));
         let size = 1_270_000;
         let mut y = bx.min.y - size * 2;
         for q in c.params.iter().filter(|q| !q.value.is_empty() && !["designator", "comment"].contains(&q.name.to_ascii_lowercase().as_str()) && !c.shown.iter().flatten().any(|t| t.name.eq_ignore_ascii_case(&q.name))) {
-            text(p, xf, cf_model::geom::pt(bx.min.x, y), &format!("{}={}", q.name, q.value), size, Align2::LEFT_CENTER, 0.0, rgb(0x808080));
+            text(p, xf, coppercraft_model::geom::pt(bx.min.x, y), &format!("{}={}", q.name, q.value), size, Align2::LEFT_CENTER, 0.0, rgb(0x808080));
             y -= size * 3 / 2;
         }
     }
@@ -629,7 +629,7 @@ pub fn power_port(p: &egui::Painter, xf: &Xf, pp: &sch::PowerPort) {
     let s = xf.stroke(254_000, 1.0, rgb(POWER));
     let dir = |l: f64, side: f64| {
         let (sn, cs) = pp.angle.to_radians().sin_cos();
-        pp.at + cf_model::geom::pt(((l * cs - side * sn) * 25_400.0) as Coord, ((l * sn + side * cs) * 25_400.0) as Coord)
+        pp.at + coppercraft_model::geom::pt(((l * cs - side * sn) * 25_400.0) as Coord, ((l * sn + side * cs) * 25_400.0) as Coord)
     };
     p.line_segment([xf.p(pp.at), xf.p(dir(100.0, 0.0))], s);
     let label_at;
@@ -777,7 +777,7 @@ fn primitives(b: &pcb::Board) -> Vec<(pcb::Layer, pcb::Kind, Option<pcb::NetId>)
         out.push((layer_of(&i.kind), i.kind.clone(), i.net));
     }
     // Drill and layer stack tables, drawn from the board as the Gerber plots them.
-    out.extend(cf_gerber::table::board_kinds(b).into_iter().map(|k| (layer_of(&k), k, None)));
+    out.extend(coppercraft_gerber::table::board_kinds(b).into_iter().map(|k| (layer_of(&k), k, None)));
     for c in &b.components {
         let pl = c.placement.xf();
         for i in &c.footprint.items {
@@ -801,7 +801,7 @@ fn primitives(b: &pcb::Board) -> Vec<(pcb::Layer, pcb::Kind, Option<pcb::NetId>)
                 }
                 pcb::Kind::Via(v) => v.at = pl.apply(v.at),
                 pcb::Kind::Text(t) => {
-                    *t = pcb::Text { layer: side(t.layer), ..cf_gerber::font::placed_text(t, &pl) };
+                    *t = pcb::Text { layer: side(t.layer), ..coppercraft_gerber::font::placed_text(t, &pl) };
                     if SHOW_SPECIAL.load(std::sync::atomic::Ordering::Relaxed) {
                         t.text = special_text(&t.text, c);
                     }
@@ -853,8 +853,8 @@ pub fn outline_points(b: &pcb::Board) -> Vec<Point> {
     pts
 }
 
-pub fn board_extent(b: &pcb::Board) -> cf_model::geom::Rect {
-    let mut r: cf_model::geom::Rect = outline_points(b).into_iter().collect();
+pub fn board_extent(b: &pcb::Board) -> coppercraft_model::geom::Rect {
+    let mut r: coppercraft_model::geom::Rect = outline_points(b).into_iter().collect();
     for c in &b.components {
         let fb = footprint_box(c);
         if fb.is_empty() {
@@ -866,7 +866,7 @@ pub fn board_extent(b: &pcb::Board) -> cf_model::geom::Rect {
     }
     // Free tracks and text (dimensions and notes reach past the board), and the drill and layer
     // stack tables.
-    let tables = cf_gerber::table::board_kinds(b);
+    let tables = coppercraft_gerber::table::board_kinds(b);
     for k in b.items.iter().map(|i| &i.kind).chain(&tables) {
         match k {
             pcb::Kind::Track { a, b, .. } => {
@@ -884,8 +884,8 @@ pub fn board_extent(b: &pcb::Board) -> cf_model::geom::Rect {
 fn text_corners(t: &pcb::Text) -> [Point; 4] {
     let len = t.height as f64 * t.text.chars().count() as f64 * if t.mirror { -1.0 } else { 1.0 };
     let (s, c) = t.angle.to_radians().sin_cos();
-    let along = cf_model::geom::pt((len * c).round() as i64, (len * s).round() as i64);
-    let up = cf_model::geom::pt((-(t.height as f64) * s).round() as i64, (t.height as f64 * c).round() as i64);
+    let along = coppercraft_model::geom::pt((len * c).round() as i64, (len * s).round() as i64);
+    let up = coppercraft_model::geom::pt((-(t.height as f64) * s).round() as i64, (t.height as f64 * c).round() as i64);
     [t.at, t.at + along, t.at + up, t.at + along + up]
 }
 
@@ -901,7 +901,7 @@ pub struct Tess {
 }
 
 impl Tess {
-    fn polygons<'a>(polys: impl IntoIterator<Item = &'a cf_model::geom::Polygon>) -> Tess {
+    fn polygons<'a>(polys: impl IntoIterator<Item = &'a coppercraft_model::geom::Polygon>) -> Tess {
         let mut t = Tess::default();
         for poly in polys {
             if poly.outline.len() < 3 {
@@ -944,8 +944,8 @@ pub struct BoardCache {
 }
 
 /// Board-space bounds of a primitive, with its tessellation when it has one.
-fn bounds(k: &pcb::Kind, t: Option<&Tess>) -> cf_model::geom::Rect {
-    use cf_model::geom::Rect;
+fn bounds(k: &pcb::Kind, t: Option<&Tess>) -> coppercraft_model::geom::Rect {
+    use coppercraft_model::geom::Rect;
     let at = |q: Point, d: Coord| Rect::new(q, q).inflate(d);
     let of = |pts: &[Point]| pts.iter().copied().collect::<Rect>();
     match k {
@@ -1006,7 +1006,7 @@ impl BoardCache {
             }
         }
         let pts = outline_points(b);
-        self.outline = Tess::polygons([&cf_model::geom::Polygon::new(pts)]);
+        self.outline = Tess::polygons([&coppercraft_model::geom::Polygon::new(pts)]);
         if self.outline.tris.is_empty() {
             self.outline.pts.clear();
         }
@@ -1017,7 +1017,7 @@ impl BoardCache {
 impl BoardCache {
     /// The primitives whose bounds meet `view` (board space), in board order; also marks them
     /// in `shown` for the per-layer passes.
-    fn cull(&mut self, view: cf_model::geom::Rect) -> Vec<usize> {
+    fn cull(&mut self, view: coppercraft_model::geom::Rect) -> Vec<usize> {
         let env = rstar::AABB::from_corners([view.min.x, view.min.y], [view.max.x, view.max.y]);
         self.shown.clear();
         self.shown.resize(self.prims.len(), false);
@@ -1190,9 +1190,9 @@ fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterat
 
 /// The box a board text covers, from the same strokes the Gerber plots (`board_text`), grown by
 /// half the stroke width. Hit testing and selection use it, so they match what is drawn.
-pub fn text_box(t: &pcb::Text) -> cf_model::geom::Rect {
-    let r: cf_model::geom::Rect = cf_gerber::font::board_text(t).into_iter().flat_map(|(a, b)| [a, b]).collect();
-    if r.is_empty() { cf_model::geom::Rect::new(t.at, t.at) } else { r }.inflate(t.stroke / 2 + 1)
+pub fn text_box(t: &pcb::Text) -> coppercraft_model::geom::Rect {
+    let r: coppercraft_model::geom::Rect = coppercraft_gerber::font::board_text(t).into_iter().flat_map(|(a, b)| [a, b]).collect();
+    if r.is_empty() { coppercraft_model::geom::Rect::new(t.at, t.at) } else { r }.inflate(t.stroke / 2 + 1)
 }
 
 /// Text that would read upside down, at an angle in (90, 270], turns 180 about its centre.
@@ -1262,7 +1262,7 @@ fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color
         }
         // TrueType text fills the outlines the Gerber plots as regions.
         pcb::Kind::Text(t) if !t.font.is_stroke() && xf.len(t.height) >= 2.0 => {
-            p.add(Tess::polygons(&cf_gerber::font::board_outline(t)).mesh(xf, c));
+            p.add(Tess::polygons(&coppercraft_gerber::font::board_outline(t)).mesh(xf, c));
         }
         // The stroke font the Gerber plots, so bottom text shows mirrored and every text sits
         // where the fab will print it.
@@ -1271,7 +1271,7 @@ fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color
             // corner spikes where the strokes of a curve meet.
             let stroke = Stroke::new(xf.len(t.stroke).max(1.0), c);
             let mut last = None;
-            for (a, b) in cf_gerber::font::board_text(t) {
+            for (a, b) in coppercraft_gerber::font::board_text(t) {
                 let (a, b) = (xf.p(a), xf.p(b));
                 p.line_segment([a, b], stroke);
                 for q in [a, b].into_iter().filter(|q| last != Some(*q)) {
@@ -1312,8 +1312,8 @@ pub fn seg_dist(q: Point, a: Point, b: Point) -> f64 {
 }
 
 /// A component's body, pins and their wire ends.
-pub fn component_box(c: &sch::Component) -> cf_model::geom::Rect {
-    let mut r = cf_model::geom::Rect::new(c.placement.at, c.placement.at);
+pub fn component_box(c: &sch::Component) -> coppercraft_model::geom::Rect {
+    let mut r = coppercraft_model::geom::Rect::new(c.placement.at, c.placement.at);
     for pin in c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)) {
         r.add(c.placement.apply(pin.at));
         r.add(c.placement.apply(pin.hot()));
@@ -1328,35 +1328,35 @@ pub fn component_box(c: &sch::Component) -> cf_model::geom::Rect {
 }
 
 /// The box a selected sheet item is outlined with.
-pub fn sheet_item_box(item: &sch::Item) -> cf_model::geom::Rect {
-    let at = |q: Point, d: Coord| cf_model::geom::Rect::new(q, q).inflate(d);
+pub fn sheet_item_box(item: &sch::Item) -> coppercraft_model::geom::Rect {
+    let at = |q: Point, d: Coord| coppercraft_model::geom::Rect::new(q, q).inflate(d);
     match &item.kind {
         sch::Kind::Component(c) => component_box(c),
         sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points.iter().copied().collect(),
-        sch::Kind::HarnessConnector(c) => cf_model::geom::Rect::new(c.at, c.at + cf_model::geom::pt(c.size.x, -c.size.y)),
+        sch::Kind::HarnessConnector(c) => coppercraft_model::geom::Rect::new(c.at, c.at + coppercraft_model::geom::pt(c.size.x, -c.size.y)),
         sch::Kind::NetLabel(l) => l.rect(),
         sch::Kind::PowerPort(p) => {
             let tip = Point::polar(p.at, 5_080_000, p.angle);
-            cf_model::geom::Rect::new(p.at, tip).inflate(2_540_000)
+            coppercraft_model::geom::Rect::new(p.at, tip).inflate(2_540_000)
         }
         sch::Kind::Junction { at: q } | sch::Kind::NoErc { at: q } => at(*q, 1_270_000),
-        sch::Kind::BusEntry { a, b } => cf_model::geom::Rect::new(*a, *b),
-        sch::Kind::Port(p) => cf_model::geom::Rect::new(p.at - cf_model::geom::pt(0, p.height / 2), p.at + cf_model::geom::pt(p.width, p.height / 2)),
-        sch::Kind::SheetSymbol(s) => cf_model::geom::Rect::new(s.at, s.at + cf_model::geom::pt(s.size.x, -s.size.y)),
+        sch::Kind::BusEntry { a, b } => coppercraft_model::geom::Rect::new(*a, *b),
+        sch::Kind::Port(p) => coppercraft_model::geom::Rect::new(p.at - coppercraft_model::geom::pt(0, p.height / 2), p.at + coppercraft_model::geom::pt(p.width, p.height / 2)),
+        sch::Kind::SheetSymbol(s) => coppercraft_model::geom::Rect::new(s.at, s.at + coppercraft_model::geom::pt(s.size.x, -s.size.y)),
         sch::Kind::Text(t) => at(t.at, 1_270_000),
         sch::Kind::Shape(s) => s.bbox(),
-        sch::Kind::TextFrame(sch::TextFrame { a, b, .. }) | sch::Kind::CompileMask { a, b } => cf_model::geom::Rect::new(*a, *b),
+        sch::Kind::TextFrame(sch::TextFrame { a, b, .. }) | sch::Kind::CompileMask { a, b } => coppercraft_model::geom::Rect::new(*a, *b),
         sch::Kind::Blanket(b) => b.bbox(),
         sch::Kind::ParameterSet(p) => {
             let tip = Point::polar(p.at, 2_540_000, p.angle + 90.0);
-            cf_model::geom::Rect::new(p.at, tip).inflate(1_016_000)
+            coppercraft_model::geom::Rect::new(p.at, tip).inflate(1_016_000)
         }
     }
 }
 
-pub use cf_model::outline::capsule;
-use cf_model::outline as shape;
-use cf_model::geom::pt;
+pub use coppercraft_model::outline::capsule;
+use coppercraft_model::outline as shape;
+use coppercraft_model::geom::pt;
 
 /// The rings a selected board object is outlined with: its own shape, in nm. A part is the outlines
 /// of its pads, silk and body turned with it; text is its turned box. `min_r` is the least
@@ -1471,7 +1471,7 @@ pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> 
             Some(format!("C:{name}")).filter(|_| !v.text.is_empty())
         } else {
             // A shown parameter: `P:<item id>|<parameter>`.
-            cf_model::params::component_params(c).into_iter().find(|(_, l)| hit(l)).map(|(n, _)| format!("P:{}|{n}", i.id.0))
+            coppercraft_model::params::component_params(c).into_iter().find(|(_, l)| hit(l)).map(|(n, _)| format!("P:{}|{n}", i.id.0))
         }
     })
 }
@@ -1516,13 +1516,13 @@ pub fn copper_at(b: &pcb::Board, q: Point, tol: Coord) -> Option<Option<pcb::Net
 }
 
 /// A footprint's pads and lines on the board.
-pub fn footprint_box(c: &pcb::Component) -> cf_model::geom::Rect {
-    let mut r = cf_model::geom::Rect::new(c.placement.at, c.placement.at);
+pub fn footprint_box(c: &pcb::Component) -> coppercraft_model::geom::Rect {
+    let mut r = coppercraft_model::geom::Rect::new(c.placement.at, c.placement.at);
     for i in &c.footprint.items {
         match &i.kind {
             pcb::Kind::Pad(p) => {
                 let half = p.size.x.max(p.size.y) / 2;
-                r = r.union(cf_model::geom::Rect::new(c.placement.apply(p.at), c.placement.apply(p.at)).inflate(half));
+                r = r.union(coppercraft_model::geom::Rect::new(c.placement.apply(p.at), c.placement.apply(p.at)).inflate(half));
             }
             pcb::Kind::Track { a, b, .. } => {
                 r.add(c.placement.apply(*a));
@@ -1535,17 +1535,17 @@ pub fn footprint_box(c: &pcb::Component) -> cf_model::geom::Rect {
 }
 
 /// The box a selected board item or component is outlined with.
-pub fn board_item_box(b: &pcb::Board, id: u64) -> Option<cf_model::geom::Rect> {
+pub fn board_item_box(b: &pcb::Board, id: u64) -> Option<coppercraft_model::geom::Rect> {
     if let Some(c) = b.components.iter().find(|c| c.id.0 == id) {
         return Some(footprint_box(c));
     }
     let i = b.items.iter().find(|i| i.id.0 == id)?;
     Some(match &i.kind {
-        pcb::Kind::Track { a, b, width, .. } => cf_model::geom::Rect::new(*a, *b).inflate(width / 2),
+        pcb::Kind::Track { a, b, width, .. } => coppercraft_model::geom::Rect::new(*a, *b).inflate(width / 2),
         pcb::Kind::Arc { arc, width, .. } => arc.bbox().inflate(width / 2),
-        pcb::Kind::Via(v) => cf_model::geom::Rect::new(v.at, v.at).inflate(v.diameter / 2),
-        pcb::Kind::Pad(p) => cf_model::geom::Rect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2),
-        pcb::Kind::Fill { a, b, .. } => cf_model::geom::Rect::new(*a, *b),
+        pcb::Kind::Via(v) => coppercraft_model::geom::Rect::new(v.at, v.at).inflate(v.diameter / 2),
+        pcb::Kind::Pad(p) => coppercraft_model::geom::Rect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2),
+        pcb::Kind::Fill { a, b, .. } => coppercraft_model::geom::Rect::new(*a, *b),
         pcb::Kind::Text(t) => text_box(t),
         pcb::Kind::Region { polygon, .. } => polygon.bbox(),
         pcb::Kind::Pour(p) => p.outline.iter().copied().collect(),
@@ -1582,7 +1582,7 @@ pub fn inside(pts: &[Point], q: Point) -> bool {
 }
 
 /// A pin's name inside the body with overbars (`~RESET`), as Altium draws it.
-fn pin_name(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pin: &sch::Pin, pl: &cf_model::geom::Placement) {
+fn pin_name(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pin: &sch::Pin, pl: &coppercraft_model::geom::Placement) {
     let Some(l) = sch::pin_label(symbol, pin, pl) else { return };
     let size = 1_270_000;
     let px = xf.len(size);
@@ -1603,7 +1603,7 @@ fn pin_name(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pin: &sch::Pin, pl
 }
 
 /// A symbol drawn faintly where it would be placed, for the part tool.
-pub fn symbol_ghost(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pl: &cf_model::geom::Placement) {
+pub fn symbol_ghost(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pl: &coppercraft_model::geom::Placement) {
     let f = |q: Point| pl.apply(q);
     for s in &symbol.shapes {
         if !matches!(s, sch::Shape::Text(_)) {
@@ -1617,8 +1617,8 @@ pub fn symbol_ghost(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pl: &cf_mo
 }
 
 /// A footprint at `pl`, drawn faintly, for the place tool.
-pub fn footprint_ghost(p: &egui::Painter, xf: &Xf, fp: &pcb::Footprint, pl: &cf_model::geom::Placement, designator: &str) {
-    let c = pcb::Component { id: cf_model::Id(0), origin: None, designator: String::new(), placement: cf_model::geom::BoardPlacement { at: pl.at, rotation: pl.rotation, mirror: pl.mirror }, footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false };
+pub fn footprint_ghost(p: &egui::Painter, xf: &Xf, fp: &pcb::Footprint, pl: &coppercraft_model::geom::Placement, designator: &str) {
+    let c = pcb::Component { id: coppercraft_model::Id(0), origin: None, designator: String::new(), placement: coppercraft_model::geom::BoardPlacement { at: pl.at, rotation: pl.rotation, mirror: pl.mirror }, footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false };
     let b = pcb::Board { components: vec![c], ..Default::default() };
     for (l, mut k, _) in primitives(&b) {
         if let pcb::Kind::Text(t) = &mut k {
@@ -1631,7 +1631,7 @@ pub fn footprint_ghost(p: &egui::Painter, xf: &Xf, fp: &pcb::Footprint, pl: &cf_
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cf_model::geom::pt;
+    use coppercraft_model::geom::pt;
 
     /// The shapes one frame of `draw` adds, flattened.
     fn scene(draw: impl Fn(&egui::Painter)) -> Vec<Shape> {
@@ -1650,7 +1650,7 @@ mod tests {
     }
 
     fn wire(id: u64, a: Point, b: Point) -> sch::Item {
-        sch::Item { id: cf_model::Id(id), origin: None, kind: sch::Kind::Wire { points: vec![a, b] } }
+        sch::Item { id: coppercraft_model::Id(id), origin: None, kind: sch::Kind::Wire { points: vec![a, b] } }
     }
 
     fn sheet_of(items: Vec<sch::Item>) -> sch::Sheet {
@@ -1660,7 +1660,7 @@ mod tests {
     #[test]
     fn net_colors_group_touching_wires_and_same_named_labels() {
         let mil = 25_400;
-        let label = |id: u64, at: Point, t: &str| sch::Item { id: cf_model::Id(id), origin: None, kind: sch::Kind::NetLabel(sch::Label { at, text: t.into(), angle: 0.0, size: 0, font: Default::default() }) };
+        let label = |id: u64, at: Point, t: &str| sch::Item { id: coppercraft_model::Id(id), origin: None, kind: sch::Kind::NetLabel(sch::Label { at, text: t.into(), angle: 0.0, size: 0, font: Default::default() }) };
         let sheet = sheet_of(vec![
             wire(1, pt(0, 0), pt(1000 * mil, 0)),
             wire(2, pt(500 * mil, 0), pt(500 * mil, 500 * mil)), // starts on wire 1's side
@@ -1680,7 +1680,7 @@ mod tests {
     #[test]
     fn net_color_override_colours_only_the_named_net() {
         let mil = 25_400;
-        let label = |id: u64, at: Point, t: &str| sch::Item { id: cf_model::Id(id), origin: None, kind: sch::Kind::NetLabel(sch::Label { at, text: t.into(), angle: 0.0, size: 0, font: Default::default() }) };
+        let label = |id: u64, at: Point, t: &str| sch::Item { id: coppercraft_model::Id(id), origin: None, kind: sch::Kind::NetLabel(sch::Label { at, text: t.into(), angle: 0.0, size: 0, font: Default::default() }) };
         let sheet = sheet_of(vec![
             wire(1, pt(0, 0), pt(1000 * mil, 0)),
             wire(2, pt(0, 3000 * mil), pt(1000 * mil, 3000 * mil)),
@@ -1720,12 +1720,12 @@ mod tests {
     fn bodied() -> pcb::Board {
         let body = pcb::Body { model: None, layer: pcb::Layer::Mechanical(13), outline: vec![pt(0, 0), pt(2_000_000, 0), pt(2_000_000, 2_000_000), pt(0, 2_000_000)], standoff: 0, height: 1_000_000, params: vec![], placement: None, origin: None };
         let c = pcb::Component {
-            id: cf_model::Id(1),
+            id: coppercraft_model::Id(1),
             origin: None,
             designator: "R1".into(),
-            placement: cf_model::geom::BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror: false },
+            placement: coppercraft_model::geom::BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror: false },
             footprint: pcb::Footprint { bodies: vec![body], ..Default::default() },
-            params: vec![cf_model::Param { name: "Comment".into(), value: "10k".into() }],
+            params: vec![coppercraft_model::Param { name: "Comment".into(), value: "10k".into() }],
             unique_id: String::new(),
             locked: false,
         };
@@ -1759,15 +1759,15 @@ mod tests {
 
     #[test]
     fn show_hidden_fields_writes_the_parameters_a_part_does_not_draw() {
-        let part = |shown: Option<Vec<cf_model::params::ParamText>>| sch::Component {
+        let part = |shown: Option<Vec<coppercraft_model::params::ParamText>>| sch::Component {
             designator: "R1".into(),
             part: 1,
             part_count: 1,
-            placement: cf_model::geom::Placement { at: pt(0, 0), rotation: 0.0, mirror: false },
+            placement: coppercraft_model::geom::Placement { at: pt(0, 0), rotation: 0.0, mirror: false },
             symbol: sch::Symbol::default(),
             lib_ref: "RES".into(),
             description: String::new(),
-            params: ["Designator=R1", "Comment=10k", "Mfr=Acme", "Tol=1%"].iter().map(|kv| { let (n, v) = kv.split_once('=').unwrap(); cf_model::Param { name: n.into(), value: v.into() } }).collect(),
+            params: ["Designator=R1", "Comment=10k", "Mfr=Acme", "Tol=1%"].iter().map(|kv| { let (n, v) = kv.split_once('=').unwrap(); coppercraft_model::Param { name: n.into(), value: v.into() } }).collect(),
             footprints: vec![],
             unique_id: String::new(),
             shown,
@@ -1783,7 +1783,7 @@ mod tests {
         let (off, on) = (texts(&c, false), texts(&c, true));
         assert_eq!(on, off + 2, "Mfr and Tol appear");
         // A parameter the part already draws is not written twice.
-        let shown = vec![cf_model::params::ParamText { name: "Mfr".into(), at: pt(0, 0), size: 1_270_000, angle: 0.0, justify: Default::default(), show_name: false }];
+        let shown = vec![coppercraft_model::params::ParamText { name: "Mfr".into(), at: pt(0, 0), size: 1_270_000, angle: 0.0, justify: Default::default(), show_name: false }];
         let c = part(Some(shown));
         assert_eq!(texts(&c, true), texts(&c, false) + 1, "only Tol is added");
     }
@@ -1792,21 +1792,21 @@ mod tests {
     fn a_selected_diagonal_track_is_outlined_as_a_capsule_not_its_box() {
         let mm = 1_000_000;
         let (a, b, w) = (pt(0, 0), pt(10 * mm, 10 * mm), mm / 4);
-        let item = pcb::Item { id: cf_model::Id(7), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a, b, width: w } };
+        let item = pcb::Item { id: coppercraft_model::Id(7), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a, b, width: w } };
         let board = pcb::Board { items: vec![item], ..Default::default() };
         let rings = board_item_outline(&board, 7, 0).unwrap();
         assert_eq!(rings.len(), 1);
         // Every outline point hugs the segment, so none sits at the box corners.
         assert!(rings[0].iter().all(|q| seg_dist(*q, a, b) <= (w / 2) as f64 + 2.0), "{:?}", rings[0]);
-        let bx: cf_model::geom::Rect = rings[0].iter().copied().collect();
+        let bx: coppercraft_model::geom::Rect = rings[0].iter().copied().collect();
         assert!(bx.max.x >= 10 * mm && bx.min.x <= 0);
         assert!(!rings[0].iter().any(|q| q.x > 9 * mm && q.y < mm), "no point near the lower right box corner");
         // Hit tests follow the shape too: the box corner is a miss, the track a hit.
         assert_eq!(pick_board(&board, pt(9 * mm, mm), 100_000), None);
         assert_eq!(pick_board(&board, pt(5 * mm, 5 * mm), 100_000), Some(7));
         // Boards with an arc: the band follows the arc.
-        let arc = cf_model::geom::Arc::from_angles(pt(0, 0), 5 * mm, 0.0, 90.0);
-        let b2 = pcb::Board { items: vec![pcb::Item { id: cf_model::Id(8), origin: None, net: None, kind: pcb::Kind::Arc { layer: pcb::Layer::Copper(0), arc, width: w } }], ..Default::default() };
+        let arc = coppercraft_model::geom::Arc::from_angles(pt(0, 0), 5 * mm, 0.0, 90.0);
+        let b2 = pcb::Board { items: vec![pcb::Item { id: coppercraft_model::Id(8), origin: None, net: None, kind: pcb::Kind::Arc { layer: pcb::Layer::Copper(0), arc, width: w } }], ..Default::default() };
         let band = &board_item_outline(&b2, 8, 0).unwrap()[0];
         assert!(band.iter().all(|q| ((q.distance(pt(0, 0)) - 5.0 * mm as f64).abs()) <= (w / 2) as f64 + 2.0 || q.distance(arc.start_point()) <= (w / 2 + 2) as f64 || q.distance(arc.end_point()) <= (w / 2 + 2) as f64));
         assert_eq!(pick_board(&b2, pt(5 * mm, 5 * mm), 100_000), None, "the box corner of the arc is a miss");
@@ -1816,10 +1816,10 @@ mod tests {
     #[test]
     fn a_rotated_part_is_outlined_by_its_own_pads_not_an_axis_aligned_box() {
         let mm = 1_000_000;
-        let pad = |x: i64| pcb::Item { id: cf_model::Id(0), origin: None, net: None, kind: pcb::Kind::Pad(pcb::Pad { name: "1".into(), at: pt(x, 0), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(mm * 8 / 10, mm * 6 / 10), bottom: None, expansion: Default::default(), hole: None, net: None }) };
+        let pad = |x: i64| pcb::Item { id: coppercraft_model::Id(0), origin: None, net: None, kind: pcb::Kind::Pad(pcb::Pad { name: "1".into(), at: pt(x, 0), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(mm * 8 / 10, mm * 6 / 10), bottom: None, expansion: Default::default(), hole: None, net: None }) };
         let fp = pcb::Footprint { name: "0603".into(), items: vec![pad(-mm), pad(mm)], ..Default::default() };
-        let placement = cf_model::geom::BoardPlacement { at: pt(10 * mm, 10 * mm), rotation: 23.0, mirror: false };
-        let c = pcb::Component { id: cf_model::Id(5), origin: None, designator: "R203".into(), placement, footprint: fp, params: vec![], unique_id: "u".into(), locked: false };
+        let placement = coppercraft_model::geom::BoardPlacement { at: pt(10 * mm, 10 * mm), rotation: 23.0, mirror: false };
+        let c = pcb::Component { id: coppercraft_model::Id(5), origin: None, designator: "R203".into(), placement, footprint: fp, params: vec![], unique_id: "u".into(), locked: false };
         let board = pcb::Board { components: vec![c.clone()], ..Default::default() };
         let rings = board_item_outline(&board, 5, 0).unwrap();
         assert_eq!(rings.len(), 2, "one outline per pad");
@@ -1861,13 +1861,13 @@ mod tests {
 
     #[test]
     fn the_board_cache_culls_to_the_view_and_rebuilds_on_a_new_key() {
-        let track = |x: i64| pcb::Item { id: cf_model::Id(x as u64), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(x, 0), b: pt(x + 1_000_000, 0), width: 200_000 } };
+        let track = |x: i64| pcb::Item { id: coppercraft_model::Id(x as u64), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(x, 0), b: pt(x + 1_000_000, 0), width: 200_000 } };
         let mut b = pcb::Board { items: vec![track(0), track(50_000_000)], ..Default::default() };
         let mut c = BoardCache::default();
         c.update(1, &b);
-        let near = cf_model::geom::Rect::new(pt(-1_000_000, -1_000_000), pt(2_000_000, 1_000_000));
+        let near = coppercraft_model::geom::Rect::new(pt(-1_000_000, -1_000_000), pt(2_000_000, 1_000_000));
         assert_eq!(c.cull(near), vec![0]);
-        assert_eq!(c.cull(near.union(cf_model::geom::Rect::new(pt(50_500_000, 0), pt(50_500_000, 0)))), vec![0, 1]);
+        assert_eq!(c.cull(near.union(coppercraft_model::geom::Rect::new(pt(50_500_000, 0), pt(50_500_000, 0)))), vec![0, 1]);
         // The same key keeps the old drawing; a new key (an edit) picks up the change.
         b.items.push(track(1_500_000));
         c.update(1, &b);
@@ -1882,8 +1882,8 @@ mod tests {
         let vin = b.net("VIN");
         let track = pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(10_000_000, 0), width: 250_000 };
         let via = pcb::Kind::Via(pcb::Via { at: pt(0, 5_000_000), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1) });
-        b.items.push(pcb::Item { id: cf_model::Id(1), origin: None, net: vin, kind: track });
-        b.items.push(pcb::Item { id: cf_model::Id(2), origin: None, net: None, kind: via });
+        b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: vin, kind: track });
+        b.items.push(pcb::Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: via });
         assert_eq!(copper_at(&b, pt(5_000_000, 100_000), 0), Some(vin));
         assert_eq!(copper_at(&b, pt(0, 5_200_000), 0), Some(None));
         assert_eq!(copper_at(&b, pt(5_000_000, 2_000_000), 0), None);
@@ -1897,11 +1897,11 @@ mod tests {
         // stroke extent the Gerber plots, grown by half the stroke, never the old centred guess.
         for (angle, mirror) in [(0.0, false), (90.0, false), (180.0, false), (270.0, true), (30.0, true)] {
             let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(5_000_000, 2_000_000), text: "R12".into(), height: 1_000_000, stroke: 150_000, angle, mirror, font: Default::default() };
-            let g: cf_model::geom::Rect = cf_gerber::font::board_text(&t).into_iter().flat_map(|(a, b)| [a, b]).collect();
+            let g: coppercraft_model::geom::Rect = coppercraft_gerber::font::board_text(&t).into_iter().flat_map(|(a, b)| [a, b]).collect();
             let want = g.inflate(75_001);
             assert_eq!(text_box(&t), want, "{angle} {mirror}");
             assert_eq!(bounds(&pcb::Kind::Text(t.clone()), None), want);
-            let b = pcb::Board { items: vec![pcb::Item { id: cf_model::Id(7), origin: None, net: None, kind: pcb::Kind::Text(t) }], ..Default::default() };
+            let b = pcb::Board { items: vec![pcb::Item { id: coppercraft_model::Id(7), origin: None, net: None, kind: pcb::Kind::Text(t) }], ..Default::default() };
             assert_eq!(board_item_box(&b, 7), Some(want));
         }
         let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R12".into(), height: 600_000, stroke: 0, angle: 0.0, mirror: false, font: Default::default() };

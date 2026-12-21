@@ -5,8 +5,8 @@
 //! `rules.export`.
 
 use super::Shell;
-use cf_model::pcb::{Rule, RuleKind};
-use cf_model::rules::{Category, Query, RuleSet, SiKind, format_length, parse_length};
+use coppercraft_model::pcb::{Rule, RuleKind};
+use coppercraft_model::rules::{Category, Query, RuleSet, SiKind, format_length, parse_length};
 use egui::{Color32, RichText, Ui, vec2};
 use serde_json::json;
 use std::collections::HashMap;
@@ -106,7 +106,7 @@ fn fields(k: &RuleKind) -> Option<Vec<F>> {
 /// kept and written back to Altium but show a Soon pill.
 fn built(k: &RuleKind) -> bool {
     use RuleKind as K;
-    cf_drc::checks(k) || matches!(k, K::SolderMaskExpansion | K::PasteMaskExpansion | K::PolygonConnect | K::DiffPairsRouting | K::MatchedLengths)
+    coppercraft_drc::checks(k) || matches!(k, K::SolderMaskExpansion | K::PasteMaskExpansion | K::PolygonConnect | K::DiffPairsRouting | K::MatchedLengths)
 }
 
 fn kinds_of(cat: Category, draft: &[Rule]) -> Vec<RuleKind> {
@@ -246,7 +246,7 @@ impl RulesEditor {
         let priority = self.ranked(&kind).len() as i64 + 1;
         let mut r = Rule::new(kind.clone(), &name, priority);
         if let Some(t) = template {
-            let common = cf_model::rules::rule::COMMON_KEYS;
+            let common = coppercraft_model::rules::rule::COMMON_KEYS;
             for (k, v) in t.props().iter().filter(|(k, _)| !common.contains(&k.as_str()) || k == "NETSCOPE" || k == "LAYERKIND") {
                 r.set(k, v.clone());
             }
@@ -359,10 +359,10 @@ impl RulesEditor {
                                 ui.end_row();
                             }
                             F::Bool(key, label) => {
-                                let mut b = self.draft[i].get(key).and_then(cf_model::rules::rule::parse_bool).unwrap_or(false);
+                                let mut b = self.draft[i].get(key).and_then(coppercraft_model::rules::rule::parse_bool).unwrap_or(false);
                                 ui.label(label);
                                 if ui.checkbox(&mut b, "").changed() {
-                                    set_value(&mut self.draft[i], key, cf_model::rules::rule::fmt_bool(b).into());
+                                    set_value(&mut self.draft[i], key, coppercraft_model::rules::rule::fmt_bool(b).into());
                                 }
                                 ui.end_row();
                             }
@@ -372,7 +372,7 @@ impl RulesEditor {
             }
             None => {
                 ui.weak("Values in Altium's keys (lengths take units, such as 10mil or 0.25mm):");
-                let common = cf_model::rules::rule::COMMON_KEYS;
+                let common = coppercraft_model::rules::rule::COMMON_KEYS;
                 let keys: Vec<(String, String)> = self.draft[i].props().iter().filter(|(k, _)| !common.contains(&k.as_str())).cloned().collect();
                 if keys.is_empty() {
                     ui.weak("This kind has no values.");

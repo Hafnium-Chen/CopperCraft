@@ -5,7 +5,7 @@
 use super::tools::{Click, Tool, len};
 use super::{DocKind, Shell};
 use crate::view;
-use cf_model::geom::{Coord, Point, pt};
+use coppercraft_model::geom::{Coord, Point, pt};
 use egui::{Color32, Stroke};
 use serde_json::{Value, json};
 

@@ -5,8 +5,8 @@
 //! shows in the dialog before anything changes.
 
 use super::{DocKind, Shell};
-use cf_model::geom::{Point, Rect};
-use cf_model::pcb::{Board, Edge, Kind, Layer};
+use coppercraft_model::geom::{Point, Rect};
+use coppercraft_model::pcb::{Board, Edge, Kind, Layer};
 use egui::{Color32, Stroke, pos2, vec2};
 use serde_json::{Value, json};
 
@@ -94,7 +94,7 @@ impl Shell {
         let open = if self.kind() == DocKind::Pcb { self.board_index() } else { None };
         // The open panel's board, the open board, else the project's first plain board.
         let panel = open.filter(|b| !boards[*b].arrays.is_empty());
-        let child = |p: usize| boards[p].arrays.first().and_then(|a| cf_model::panel::child(&self.session.project, a).ok()).map(|x| x.0);
+        let child = |p: usize| boards[p].arrays.first().and_then(|a| coppercraft_model::panel::child(&self.session.project, a).ok()).map(|x| x.0);
         let Some(b) = panel.and_then(child).or(open.filter(|_| panel.is_none())).or_else(|| boards.iter().position(|b| b.arrays.is_empty() && !b.outline.is_empty())) else {
             self.messages.push("Panelize: the project has no board with an outline to panel (Design > Board Shape first)".into());
             return true;
@@ -137,7 +137,7 @@ impl Shell {
         if self.panel_dlg.preview.as_ref().is_some_and(|(k, _)| *k == p) {
             return;
         }
-        let mut s = cf_engine::Session::default();
+        let mut s = coppercraft_engine::Session::default();
         s.project = self.session.project.clone();
         let made = s.run(self.panel_dlg.command(), p.clone()).map_err(|e| e.to_string()).and_then(|r| {
             let pi = r["board"].as_u64().unwrap_or(0) as usize;
@@ -289,7 +289,7 @@ fn draw(p: &egui::Painter, area: egui::Rect, panel: &Board, child: &Board) {
     p.rect_filled(egui::Rect::from_two_pos(xy(bb.min), xy(bb.max)), 0.0, Color32::from_rgb(0x2A, 0x3A, 0x2E));
     let child_ring = ring(&child.outline);
     for a in &panel.arrays {
-        for (n, xf) in cf_model::panel::copies(a).iter().enumerate() {
+        for (n, xf) in coppercraft_model::panel::copies(a).iter().enumerate() {
             let r: Vec<Point> = child_ring.iter().map(|q| xf.apply(*q)).collect();
             let rb: Rect = r.iter().copied().collect();
             p.rect_filled(egui::Rect::from_two_pos(xy(rb.min), xy(rb.max)).shrink(1.0), 2.0, board_fill);

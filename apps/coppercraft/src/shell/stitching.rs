@@ -5,7 +5,7 @@
 use super::tools::{Click, Tool, len};
 use super::{DocKind, Shell};
 use crate::view;
-use cf_model::geom::Point;
+use coppercraft_model::geom::Point;
 use egui::{Color32, Stroke};
 use serde_json::{Value, json};
 
@@ -51,8 +51,8 @@ fn opt_len(s: &str) -> Value {
     if s.trim().is_empty() { Value::Null } else { json!(s.trim()) }
 }
 
-fn mm(c: cf_model::geom::Coord) -> String {
-    format!("{:.2}", cf_model::geom::to_mm(c))
+fn mm(c: coppercraft_model::geom::Coord) -> String {
+    format!("{:.2}", coppercraft_model::geom::to_mm(c))
 }
 
 impl Shell {

@@ -3,9 +3,9 @@
 
 use super::cell;
 use crate::shell::Shell;
-use cf_engine::Sel;
-use cf_model::geom::{Coord, Point};
-use cf_model::{pcb, sch};
+use coppercraft_engine::Sel;
+use coppercraft_model::geom::{Coord, Point};
+use coppercraft_model::{pcb, sch};
 use egui::{Ui, vec2};
 use serde_json::json;
 
@@ -86,7 +86,7 @@ impl Shell {
             .iter()
             .map(|i| {
                 let (kind, name, at, value) = match &i.kind {
-                    sch::Kind::Component(c) => ("Component", c.designator.clone(), Some(c.placement.at), Some(cf_model::param(&c.params, "Value").unwrap_or_default().to_string())),
+                    sch::Kind::Component(c) => ("Component", c.designator.clone(), Some(c.placement.at), Some(coppercraft_model::param(&c.params, "Value").unwrap_or_default().to_string())),
                     sch::Kind::Wire { points } => ("Wire", String::new(), points.first().copied(), None),
                     sch::Kind::Bus { points } => ("Bus", String::new(), points.first().copied(), None),
                     sch::Kind::BusEntry { a, .. } => ("Bus Entry", String::new(), Some(*a), None),

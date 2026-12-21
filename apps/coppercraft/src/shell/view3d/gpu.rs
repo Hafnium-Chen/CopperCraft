@@ -1,9 +1,9 @@
 //! The 3D view on the GPU: the board's meshes go up once per board change, all of them in one
 //! vertex buffer and one draw call. A new camera only rewrites a small uniform, and a new
 //! selection only a small buffer of lit parts. The lighting matches the CPU rasterizer
-//! (cf_3d::png) used for headless pictures and MCP screenshots.
+//! (coppercraft_3d::png) used for headless pictures and MCP screenshots.
 
-use cf_3d::{Board3d, Camera};
+use coppercraft_3d::{Board3d, Camera};
 use eframe::egui_wgpu::RenderState;
 use eframe::wgpu::{self, util::DeviceExt};
 
@@ -26,7 +26,7 @@ struct V { @builtin(position) pos: vec4<f32>, @location(0) n: vec3<f32>, @locati
     o.pos = u.vp * vec4<f32>(p, 1.0);
     o.n = n;
     o.c = c;
-    // Selected parts in the selection colour, as cf_3d::highlighted mixes it.
+    // Selected parts in the selection colour, as coppercraft_3d::highlighted mixes it.
     let k = u32(part + 0.5);
     if (k > 0u && k < arrayLength(&lit) && lit[k] != 0u) {
         o.c = c * 0.45 + vec3<f32>(120.0, 200.0, 255.0) / 255.0 * 0.55;
@@ -246,12 +246,12 @@ fn upload(device: &wgpu::Device, b3: &Board3d) -> (wgpu::Buffer, wgpu::Buffer, u
     for p in &b3.pieces {
         let c = p.color.f();
         let part = match p.what {
-            cf_3d::What::Body(i) => (i + 1) as f32,
-            cf_3d::What::Board(_) => 0.0,
+            coppercraft_3d::What::Body(i) => (i + 1) as f32,
+            coppercraft_3d::What::Board(_) => 0.0,
         };
         let normals = &p.mesh.normals;
         for (i, q) in p.mesh.positions.iter().enumerate() {
-            let n = normals.get(i).copied().unwrap_or(cf_3d::Vec3::Z);
+            let n = normals.get(i).copied().unwrap_or(coppercraft_3d::Vec3::Z);
             v.extend_from_slice(&[q.x as f32, q.y as f32, q.z as f32, n.x as f32, n.y as f32, n.z as f32, c[0] as f32, c[1] as f32, c[2] as f32, part]);
         }
         ix.extend(p.mesh.triangles.iter().flatten().map(|k| base + k));
@@ -282,7 +282,7 @@ fn lit_buffer(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, uniform: &w
 
 /// The camera and its lights, as the shader's uniform block.
 fn uniforms(b3: &Board3d, cam: &Camera, aspect: f64) -> Vec<u8> {
-    let (vp, dirs) = cf_3d::gpu_view(b3, cam, aspect);
+    let (vp, dirs) = coppercraft_3d::gpu_view(b3, cam, aspect);
     let mut out = Vec::with_capacity(112);
     for x in vp.iter().flatten().copied().chain(dirs.iter().flat_map(|d| [d[0], d[1], d[2], 0.0])) {
         out.extend_from_slice(&x.to_le_bytes());

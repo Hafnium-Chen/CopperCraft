@@ -1,0 +1,16 @@
+[package]
+name = "coppercraft-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Draw Coppercraft sheets and boards without a window: PNG pictures and vector PDF pages"
+
+[dependencies]
+coppercraft-geom = { path = "../coppercraft-geom" }
+coppercraft-model = { path = "../coppercraft-model" }
+coppercraft-gerber = { path = "../coppercraft-gerber" }
+coppercraft-connect = { path = "../coppercraft-connect" }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }
+
+[lints]
+workspace = true

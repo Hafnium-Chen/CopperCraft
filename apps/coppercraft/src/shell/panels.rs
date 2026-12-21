@@ -19,9 +19,9 @@ mod tables;
 
 use super::{DocKind, Shell, soon};
 use crate::view;
-use cf_engine::Sel;
-use cf_model::geom::{Coord, Point, Rect as GRect};
-use cf_model::pcb;
+use coppercraft_engine::Sel;
+use coppercraft_model::geom::{Coord, Point, Rect as GRect};
+use coppercraft_model::pcb;
 use egui::{Align2, Color32, Rect, Sense, Stroke, Ui, pos2, vec2};
 use serde_json::json;
 use std::collections::HashMap;
@@ -138,7 +138,7 @@ pub struct State {
     class_new: String,
 }
 
-type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), cf_model::file::DocNames);
+type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), coppercraft_model::file::DocNames);
 
 impl State {
     /// The board as the canvas should draw it, without the object kinds hidden in View Configuration.
@@ -344,7 +344,7 @@ impl Shell {
     fn pn_parse(&self, s: &str) -> Option<Coord> {
         let s = s.trim();
         let s = if s.parse::<f64>().is_ok() { format!("{s}{}", if self.units_mm { "mm" } else { "mil" }) } else { s.to_string() };
-        serde_json::from_value::<cf_engine::commands::Len>(json!(s)).ok().map(|l| l.0)
+        serde_json::from_value::<coppercraft_engine::commands::Len>(json!(s)).ok().map(|l| l.0)
     }
 
     fn pn_select(&mut self, items: Vec<Sel>) {

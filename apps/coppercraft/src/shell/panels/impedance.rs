@@ -3,8 +3,8 @@
 
 use super::{cell, len_text};
 use crate::shell::Shell;
-use cf_model::impedance::{self as imp, Structure};
-use cf_model::pcb::{self, StackKind};
+use coppercraft_model::impedance::{self as imp, Structure};
+use coppercraft_model::pcb::{self, StackKind};
 use egui::{Color32, Ui, vec2};
 use serde_json::{Value, json};
 

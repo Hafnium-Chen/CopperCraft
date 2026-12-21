@@ -1,6 +1,6 @@
 //! coppercraft-cli: the same commands as the app, without a window.
 
-use cf_engine::Session;
+use coppercraft_engine::Session;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -56,7 +56,7 @@ fn flag(args: &mut Vec<String>, name: &str) -> Option<String> {
 fn session(open: Option<String>) -> Result<Session, String> {
     let mut s = Session::default();
     if let Some(p) = open {
-        let project = cf_model::file::open(std::path::Path::new(&p)).map_err(|e| format!("{p}: {e}"))?;
+        let project = coppercraft_model::file::open(std::path::Path::new(&p)).map_err(|e| format!("{p}: {e}"))?;
         s.replace(project, Some(PathBuf::from(p)));
     }
     Ok(s)
@@ -116,7 +116,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         }
         "netlist" => {
             let s = session(args.get(1).cloned().or(open))?;
-            let n = cf_connect::netlist(&s.project);
+            let n = coppercraft_connect::netlist(&s.project);
             if json_out {
                 println!("{}", serde_json::to_string_pretty(&n).unwrap());
             } else {
@@ -134,7 +134,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             let mut s = Session::default();
             let r = s.run("project.import_altium", json!({"path": src})).map_err(|e| e.to_string())?;
             std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
-            let written = cf_model::file::save(&s.project, std::path::Path::new(out)).map_err(|e| format!("{out}: {e}"))?;
+            let written = coppercraft_model::file::save(&s.project, std::path::Path::new(out)).map_err(|e| format!("{out}: {e}"))?;
             for w in r["warnings"].as_array().into_iter().flatten() {
                 eprintln!("warning: {}", w.as_str().unwrap_or_default());
             }
@@ -205,7 +205,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         "merge-driver" => {
             let [base, ours, theirs] = [1, 2, 3].map(|i| args.get(i).map(PathBuf::from));
             let (Some(base), Some(ours), Some(theirs)) = (base, ours, theirs) else { return Err("merge-driver needs three files: base, ours, theirs (git passes %O %A %B)".into()) };
-            let conflicts = cf_vcs::merge::merge_files(&base, &ours, &theirs).map_err(|e| format!("merge-driver: {e}"))?;
+            let conflicts = coppercraft_vcs::merge::merge_files(&base, &ours, &theirs).map_err(|e| format!("merge-driver: {e}"))?;
             if conflicts.is_empty() {
                 return Ok(());
             }
@@ -222,9 +222,9 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                     Some(p) => Some(p.parse::<u16>().map_err(|_| format!("--port takes a port number like 27879, not `{p}`"))?),
                     None => None,
                 };
-                return cf_mcp::serve_stdio_attached(port, core);
+                return coppercraft_mcp::serve_stdio_attached(port, core);
             }
-            cf_mcp::serve_stdio(project.as_deref(), core)
+            coppercraft_mcp::serve_stdio(project.as_deref(), core)
         }
         "help" | "--help" | "-h" => {
             print!("{HELP}");

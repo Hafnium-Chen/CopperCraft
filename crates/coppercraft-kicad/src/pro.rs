@@ -1,0 +1,127 @@
+//! The `.kicad_pro` JSON and the library tables.
+
+use crate::util::mm;
+use coppercraft_model::Project;
+use coppercraft_model::pcb::{Board, RuleKind};
+use serde_json::{Value, json};
+
+pub fn lib_table(kind: &str, nick: &str, uri: &str) -> String {
+    format!(
+        "({kind}\n\t(version 7)\n\t(lib (name \"{nick}\")(type \"KiCad\")(uri \"${{KIPRJMOD}}/{uri}\")(options \"\")(descr \"CopperCraft export\"))\n)\n"
+    )
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Defaults {
+    clearance: f64,
+    track: f64,
+    via: f64,
+    drill: f64,
+    min_clearance: f64,
+    min_track: f64,
+    min_via: f64,
+    min_drill: f64,
+}
+
+fn defaults(b: Option<&Board>) -> Defaults {
+    let mut d = Defaults { clearance: 0.2, track: 0.25, via: 0.8, drill: 0.4, min_clearance: 0.0, min_track: 0.0, min_via: 0.0, min_drill: 0.0 };
+    let Some(b) = b else { return d };
+    use coppercraft_model::rules::board_wide;
+    let mm_of = |r: Option<&coppercraft_model::pcb::Rule>, key: &str| r.and_then(|r| r.length(key)).map(|l| mm(l.0));
+    let c = board_wide(&b.rules, &RuleKind::Clearance);
+    if let Some(v) = mm_of(c, "GAP") {
+        d.clearance = v;
+        d.min_clearance = v;
+    }
+    let w = board_wide(&b.rules, &RuleKind::Width);
+    if let (Some(pref), Some(min)) = (mm_of(w, "PREFEREDWIDTH"), mm_of(w, "MINLIMIT")) {
+        d.track = pref;
+        d.min_track = min;
+    }
+    let v = board_wide(&b.rules, &RuleKind::RoutingVias);
+    if let (Some(dia), Some(hole)) = (mm_of(v, "WIDTH"), mm_of(v, "HOLEWIDTH")) {
+        d.via = dia;
+        d.drill = hole;
+        d.min_via = mm_of(v, "MINWIDTH").unwrap_or(dia);
+        d.min_drill = mm_of(v, "MINHOLEWIDTH").unwrap_or(hole);
+    }
+    d
+}
+
+fn class(name: &str, d: &Defaults, clearance: f64, track: f64) -> Value {
+    json!({
+        "name": name,
+        "bus_width": 12,
+        "clearance": clearance,
+        "diff_pair_gap": 0.25,
+        "diff_pair_via_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "line_style": 0,
+        "microvia_diameter": 0.3,
+        "microvia_drill": 0.1,
+        "pcb_color": "rgba(0, 0, 0, 0.000)",
+        "schematic_color": "rgba(0, 0, 0, 0.000)",
+        "track_width": track,
+        "via_diameter": d.via,
+        "via_drill": d.drill,
+        "wire_width": 6
+    })
+}
+
+/// A scoped rule's value for a net class, when its scope names the class.
+fn class_rule(b: &Board, class: &str, kind: RuleKind, key: &str) -> Option<f64> {
+    let needle = format!("InNetClass('{class}')").to_lowercase().replace(' ', "");
+    let names = |s: &str| s.to_lowercase().replace(' ', "").contains(&needle);
+    coppercraft_model::rules::of_kind(&b.rules, &kind).into_iter().filter(|r| names(r.scope1()) || names(r.scope2())).find_map(|r| r.length(key)).map(|l| mm(l.0))
+}
+
+pub fn project_json(project: &Project, filename: &str) -> Value {
+    let b = project.boards.first();
+    let d = defaults(b);
+    let mut classes = vec![class("Default", &d, d.clearance, d.track)];
+    let mut patterns = vec![];
+    if let Some(b) = b {
+        for c in b.classes.iter().filter(|c| !matches!(c.name.as_str(), "Default" | "All Nets")) {
+            let cl = class_rule(b, &c.name, RuleKind::Clearance, "GAP").unwrap_or(d.clearance);
+            let tw = class_rule(b, &c.name, RuleKind::Width, "PREFEREDWIDTH").unwrap_or(d.track);
+            classes.push(class(&c.name, &d, cl, tw));
+            for n in &c.nets {
+                patterns.push(json!({"netclass": c.name, "pattern": n}));
+            }
+        }
+    }
+    let mut rules = json!({
+        "min_clearance": d.min_clearance,
+        "min_track_width": d.min_track,
+        "min_via_diameter": d.min_via,
+        "min_through_hole_diameter": d.min_drill,
+        // coppercraft-drc's default board edge check; an outline clearance rule replaces it.
+        "min_copper_edge_clearance": 0.3
+    });
+    if let Some(b) = b {
+        use coppercraft_model::rules::board_wide;
+        let mut set = |k: &str, kind: RuleKind, key: &str| {
+            if let Some(l) = board_wide(&b.rules, &kind).and_then(|r| r.length(key)) {
+                rules[k] = json!(mm(l.0));
+            }
+        };
+        set("min_copper_edge_clearance", RuleKind::BoardOutlineClearance, "GAP");
+        set("min_via_annular_width", RuleKind::MinimumAnnularRing, "MINIMUMRING");
+        set("min_hole_to_hole", RuleKind::HoleToHoleClearance, "GAP");
+        set("min_through_hole_diameter", RuleKind::HoleSize, "MINLIMIT");
+        set("min_silk_clearance", RuleKind::SilkToSilkClearance, "SILKTOSILKCLEARANCE");
+    }
+    json!({
+        "board": {"design_settings": {"rules": rules}},
+        "meta": {"filename": filename, "version": 3},
+        "net_settings": {
+            "classes": classes,
+            "meta": {"version": 4},
+            "net_colors": null,
+            "netclass_assignments": null,
+            "netclass_patterns": patterns
+        },
+        "sheets": [],
+        "text_variables": {}
+    })
+}

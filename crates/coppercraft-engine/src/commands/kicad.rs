@@ -1,0 +1,50 @@
+//! Export the whole project as a KiCad 10 project.
+
+use crate::{Command, Error, params};
+use serde::Deserialize;
+use serde_json::json;
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&EXPORT_KICAD]
+}
+
+cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir` as a KiCad 10 project: .kicad_pro, schematics, boards (with pours, nets, 3D models for standard chip footprints), a footprint and symbol library, and a .kicad_dru for design rules. `unmapped_rules` lists design rules KiCad cannot express (nothing is dropped silently). A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false,
+    example: json!({"dir": "kicad", "name": "MyBoard"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { dir: std::path::PathBuf, #[serde(default)] name: String }
+        let a: A = params("export.kicad", v)?;
+        let dir = match (&s.path, a.dir.is_relative()) {
+            (Some(p), true) => (if p.is_dir() { p.clone() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() }).join(&a.dir),
+            _ => a.dir.clone(),
+        };
+        let name = if a.name.is_empty() { s.project.name.clone() } else { a.name };
+        let f = coppercraft_kicad::write_project(&s.project, &dir, &name).map_err(|e| Error::Refused(format!("could not write the KiCad project: {e}")))?;
+        let base = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok(json!({
+            "dir": dir,
+            "project": base(&f.project),
+            "boards": f.boards.iter().map(|p| base(p)).collect::<Vec<_>>(),
+            "schematics": f.schematics.iter().map(|p| base(p)).collect::<Vec<_>>(),
+            "rules": f.rules.as_deref().map(base),
+            "unmapped_rules": f.unmapped_rules,
+        }))
+    });
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use serde_json::json;
+
+    #[test]
+    fn exports_a_board_and_reports_the_files() {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let dir = std::env::temp_dir().join(format!("coppercraft-export-kicad-{}", std::process::id()));
+        let r = s.run("export.kicad", json!({"dir": dir, "name": "Demo"})).unwrap();
+        assert_eq!(r["project"], "Demo.kicad_pro");
+        assert_eq!(r["boards"][0], "Demo.kicad_pcb");
+        assert!(dir.join("Demo.kicad_pcb").exists());
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

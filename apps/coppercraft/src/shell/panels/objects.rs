@@ -4,9 +4,9 @@
 
 use super::{cell, len_text};
 use crate::shell::{DocKind, Shell, tools};
-use cf_engine::Sel;
-use cf_model::geom::Coord;
-use cf_model::pcb;
+use coppercraft_engine::Sel;
+use coppercraft_model::geom::Coord;
+use coppercraft_model::pcb;
 use egui::{Ui, vec2};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -60,7 +60,7 @@ impl Shell {
         let copper: Vec<(pcb::Layer, &str)> = self.layers.iter().filter(|l| matches!(l.id, pcb::Layer::Copper(_))).map(|l| (l.id, l.name)).collect();
         let layer_name = |l: pcb::Layer| self.layers.iter().find(|x| x.id == l).map_or(format!("{l:?}"), |x| x.name.to_string());
         let deg = |a: f64| format!("{}", (a * 1000.0).round() / 1000.0);
-        let xy = |k: &'static str, p: cf_model::geom::Point| [(k, "x", len(p.x)), (k, "y", len(p.y))];
+        let xy = |k: &'static str, p: coppercraft_model::geom::Point| [(k, "x", len(p.x)), (k, "y", len(p.y))];
         // Editable rows: (label, key, now). Keys ending _x/_y are halves of a point; `name` is text; the
         // angle keys are degrees; the rest are lengths.
         let mut fields: Vec<(String, String, String)> = vec![];
@@ -73,7 +73,7 @@ impl Shell {
                 f.push((format!("{label} {}", axis.to_uppercase()), format!("{k}_{axis}"), now));
             }
         }
-        let mut pts: Vec<(&str, cf_model::geom::Point)> = vec![];
+        let mut pts: Vec<(&str, coppercraft_model::geom::Point)> = vec![];
         // (the copper layer when it can change, via layers, pad shape and plating, read-only rows)
         let mut layer = None;
         let mut via = None;

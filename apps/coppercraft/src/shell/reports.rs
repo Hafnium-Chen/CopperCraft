@@ -4,7 +4,7 @@
 
 use super::{DocKind, Shell};
 use crate::view;
-use cf_model::geom::Point;
+use coppercraft_model::geom::Point;
 use egui::{Align2, Color32, FontId, Stroke, StrokeKind, vec2};
 use serde_json::{Value, json};
 
@@ -64,11 +64,11 @@ impl Shell {
             "edit.make_excluded_from_variants" => {
                 let p = &self.session.project;
                 let mut ds: Vec<String> = self.session.selection.iter().filter_map(|s| match *s {
-                    cf_engine::Sel::Sheet { sheet, id } => p.sheets.get(sheet)?.items.iter().find(|i| i.id.0 == id).and_then(|i| match &i.kind {
-                        cf_model::sch::Kind::Component(c) => Some(c.designator.clone()),
+                    coppercraft_engine::Sel::Sheet { sheet, id } => p.sheets.get(sheet)?.items.iter().find(|i| i.id.0 == id).and_then(|i| match &i.kind {
+                        coppercraft_model::sch::Kind::Component(c) => Some(c.designator.clone()),
                         _ => None,
                     }),
-                    cf_engine::Sel::Board { board, id } => p.boards.get(board)?.components.iter().find(|c| c.id.0 == id).map(|c| c.designator.clone()),
+                    coppercraft_engine::Sel::Board { board, id } => p.boards.get(board)?.components.iter().find(|c| c.id.0 == id).map(|c| c.designator.clone()),
                 }).collect();
                 ds.dedup();
                 if ds.is_empty() {
@@ -86,7 +86,7 @@ impl Shell {
                 };
                 let current = self.session.project.sheets[si].template.clone();
                 let (id, params) = match command {
-                    "sch.design.template.update_template" => ("sch.sheet.template.apply", json!({"template": if current.is_empty() { cf_model::frame::DEFAULT } else { current.as_str() }})),
+                    "sch.design.template.update_template" => ("sch.sheet.template.apply", json!({"template": if current.is_empty() { coppercraft_model::frame::DEFAULT } else { current.as_str() }})),
                     "sch.design.template.remove_current_template" => ("sch.sheet.set", json!({"sheet": si, "template": "None"})),
                     _ => ("sch.sheet.template.apply", json!({"template": "None"})),
                 };
@@ -181,12 +181,12 @@ impl Shell {
         if self.rep.hide_variants || project.active_variant().is_none_or(|v| v.not_fitted.is_empty()) {
             return;
         }
-        let rect = |r: cf_model::geom::Rect| egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max));
+        let rect = |r: coppercraft_model::geom::Rect| egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max));
         match kind {
             DocKind::Schematic => {
                 let red = Stroke::new(2.0, Color32::from_rgb(0xE0, 0x20, 0x20));
                 for item in project.sheets.get(index).map(|s| s.items.as_slice()).unwrap_or_default() {
-                    let cf_model::sch::Kind::Component(c) = &item.kind else { continue };
+                    let coppercraft_model::sch::Kind::Component(c) = &item.kind else { continue };
                     if project.fitted(&c.designator) {
                         continue;
                     }
@@ -266,7 +266,7 @@ impl Shell {
         let (mut open, mut run) = (true, None);
         let list = self.session.run("sch.sheet.template.list", json!({})).unwrap_or_default();
         let si = self.sheet_index();
-        let current = si.and_then(|i| self.session.project.sheets.get(i)).map(|s| if s.template.is_empty() { cf_model::frame::DEFAULT.to_string() } else { s.template.clone() });
+        let current = si.and_then(|i| self.session.project.sheets.get(i)).map(|s| if s.template.is_empty() { coppercraft_model::frame::DEFAULT.to_string() } else { s.template.clone() });
         super::dialog::window(ctx, "Sheet Templates", super::dialog::Size::Medium).open(&mut open).show(ctx, |ui| {
             ui.weak("The border and title block a sheet is drawn with. A project's own templates/*.ccsheet come first.");
             ui.separator();
@@ -466,7 +466,7 @@ impl Shell {
                     ui.strong(format!("Value in {}", v.name));
                     ui.end_row();
                     for n in &names {
-                        let own = cf_model::param(&c.params, n).unwrap_or("").to_string();
+                        let own = coppercraft_model::param(&c.params, n).unwrap_or("").to_string();
                         let over = v.overrides.iter().find(|(x, q)| *x == d && q.name.eq_ignore_ascii_case(n)).map(|(_, q)| q.value.clone());
                         ui.label(n.as_str());
                         ui.weak(own.as_str());

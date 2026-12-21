@@ -2,7 +2,7 @@
 
 Can an agent turn a one-paragraph description into a board that is ready to order? Each spec here
 is a plain-language paragraph. An agent builds the board through the CopperCraft MCP server, and
-`cf-bench` scores what it saved.
+`coppercraft-bench` scores what it saved.
 
 ## Layout
 
@@ -12,7 +12,7 @@ bench/
   specs/<id>/reference.json  the nets the board must have: {"nets": {"VIN": ["J1.1", "C1.2", ...]}}
   specs/<id>/golden.json     a known-good command script that builds the board (the scripted agent)
   src/lib.rs                 loading specs, the prompt, the scripted agent, the scorer
-  src/main.rs                the cf-bench runner
+  src/main.rs                the coppercraft-bench runner
   tests/scorer.rs            proves the scorer: goldens score 100, broken boards lose the right points
 ```
 
@@ -33,14 +33,14 @@ agent's tool called that net. A miss records which net each pin ended up on, in 
 
 ## Running
 
-Build first (debug is fine): `cargo build -p coppercraft-cli -p cf-bench`.
+Build first (debug is fine): `cargo build -p coppercraft-cli -p coppercraft-bench`.
 
 Scripted agent, no model: replays every `golden.json` through the MCP server and scores it. All
 four score 100.
 
 ```sh
-cargo run -p cf-bench -- run                  # results in bench-out/
-cargo run -p cf-bench -- run --only usbc-ldo
+cargo run -p coppercraft-bench -- run                  # results in bench-out/
+cargo run -p coppercraft-bench -- run --only usbc-ldo
 ```
 
 A real agent: `--agent` is a shell command run once per spec in `bench-out/<id>/`, with
@@ -53,13 +53,13 @@ A real agent: `--agent` is a shell command run once per spec in `bench-out/<id>/
 Its output goes to `agent.log`, and it is stopped after `--timeout` seconds (default 1800).
 
 ```sh
-cargo run -p cf-bench -- run --agent 'claude -p "$(cat "$BENCH_PROMPT")" --mcp-config "$BENCH_MCP_CONFIG" --allowedTools "mcp__coppercraft"'
-cargo run -p cf-bench -- run --agent 'opencode run "$(cat "$BENCH_PROMPT")"'   # opencode reads its own MCP config
+cargo run -p coppercraft-bench -- run --agent 'claude -p "$(cat "$BENCH_PROMPT")" --mcp-config "$BENCH_MCP_CONFIG" --allowedTools "mcp__coppercraft"'
+cargo run -p coppercraft-bench -- run --agent 'opencode run "$(cat "$BENCH_PROMPT")"'   # opencode reads its own MCP config
 ```
 
-Score one board by hand: `cargo run -p cf-bench -- score bench/specs/led path/to/board.ccprj`.
+Score one board by hand: `cargo run -p coppercraft-bench -- score bench/specs/led path/to/board.ccprj`.
 
-The tests (`cargo test -p cf-bench`) never call a model: they use the scripted agent, then break a
+The tests (`cargo test -p coppercraft-bench`) never call a model: they use the scripted agent, then break a
 golden board on purpose (unrouted, a pin moved between nets, no project) and check the points lost.
 
 ## Adding a spec
@@ -70,7 +70,7 @@ golden board on purpose (unrouted, a pin moved between nets, no project) and che
    Do not save it or add outputs: the runner appends `project.save`, the JLCPCB outjob and
    `outjob.run`.
 3. Write `reference.json` from the intended circuit, not from the netlist the golden produced.
-4. `cargo test -p cf-bench` must score the new golden 100.
+4. `cargo test -p coppercraft-bench` must score the new golden 100.
 
 ## Notes on the current specs
 

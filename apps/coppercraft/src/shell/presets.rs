@@ -1,7 +1,7 @@
 //! Keyboard presets: Altium (the default), KiCad, and a User preset kept as TOML in the app data
 //! folder. The User preset starts as a copy of whichever preset was chosen when it was first made.
 
-use cf_keymap::Keymap;
+use coppercraft_keymap::Keymap;
 #[cfg(test)]
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -100,7 +100,7 @@ pub fn known_commands() -> HashSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cf_keymap::Context;
+    use coppercraft_keymap::Context;
 
     #[test]
     fn every_binding_in_every_preset_resolves_to_a_registered_command() {
@@ -117,10 +117,10 @@ mod tests {
             let b = builtin(p).bindings;
             for (i, x) in b.iter().enumerate() {
                 for y in &b[i + 1..] {
-                    assert!(x.context != y.context || !x.when.overlaps(y.when) || x.keys != y.keys, "{}: {:?} bound twice in {:?}", p.id(), cf_keymap::chord_text(&x.keys), x.context);
+                    assert!(x.context != y.context || !x.when.overlaps(y.when) || x.keys != y.keys, "{}: {:?} bound twice in {:?}", p.id(), coppercraft_keymap::chord_text(&x.keys), x.context);
                     // A chord that starts another in an overlapping context would swallow it.
                     if x.context.overlaps(y.context) && x.when.overlaps(y.when) && x.keys != y.keys {
-                        assert!(!y.keys.starts_with(&x.keys) && !x.keys.starts_with(&y.keys), "{}: {:?} / {:?} clash", p.id(), cf_keymap::chord_text(&x.keys), cf_keymap::chord_text(&y.keys));
+                        assert!(!y.keys.starts_with(&x.keys) && !x.keys.starts_with(&y.keys), "{}: {:?} / {:?} clash", p.id(), coppercraft_keymap::chord_text(&x.keys), coppercraft_keymap::chord_text(&y.keys));
                     }
                     // The same keys in Any and a specific context: the specific one wins, but say so is not needed.
                     let _ = Context::Any;
@@ -136,7 +136,7 @@ mod tests {
         let mut map = builtin(Preset::KiCad);
         // An edit: rebind one command, drop another, add a chord.
         map.bindings.retain(|b| b.command != "edit.undo");
-        map.bindings.push(cf_keymap::Binding { keys: cf_keymap::parse_chord("Ctrl+Alt+K,Ctrl+,").unwrap(), command: "edit.undo".into(), context: Context::Pcb, when: Default::default() });
+        map.bindings.push(coppercraft_keymap::Binding { keys: coppercraft_keymap::parse_chord("Ctrl+Alt+K,Ctrl+,").unwrap(), command: "edit.undo".into(), context: Context::Pcb, when: Default::default() });
         write_user_to(&file, &map).unwrap();
         let back = read_user_from(&file).unwrap();
         assert_eq!(back.bindings, map.bindings);

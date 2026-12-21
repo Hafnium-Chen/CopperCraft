@@ -15,21 +15,21 @@ solidcraft-theme = { workspace = true }
 solidcraft-ui-kit = { workspace = true }
 solidcraft-panel-layout = { workspace = true }
 solidcraft-ui-text = { workspace = true }
-cf-keymap = { path = "../../crates/cf-keymap" }
-cf-model = { path = "../../crates/cf-model" }
-cf-connect = { path = "../../crates/cf-connect" }
-cf-engine = { path = "../../crates/cf-engine" }
-cf-parts = { path = "../../crates/cf-parts" }
-cf-drc = { path = "../../crates/cf-drc" }
-cf-gerber = { path = "../../crates/cf-gerber" }
-cf-render = { path = "../../crates/cf-render" }
-cf-3d = { path = "../../crates/cf-3d" }
-cf-models = { path = "../../crates/cf-models" }
+coppercraft-keymap = { path = "../../crates/coppercraft-keymap" }
+coppercraft-model = { path = "../../crates/coppercraft-model" }
+coppercraft-connect = { path = "../../crates/coppercraft-connect" }
+coppercraft-engine = { path = "../../crates/coppercraft-engine" }
+coppercraft-parts = { path = "../../crates/coppercraft-parts" }
+coppercraft-drc = { path = "../../crates/coppercraft-drc" }
+coppercraft-gerber = { path = "../../crates/coppercraft-gerber" }
+coppercraft-render = { path = "../../crates/coppercraft-render" }
+coppercraft-3d = { path = "../../crates/coppercraft-3d" }
+coppercraft-models = { path = "../../crates/coppercraft-models" }
 bytemuck = "1"
-cf-route = { path = "../../crates/cf-route" }
-cf-outjob = { path = "../../crates/cf-outjob" }
-cf-vcs = { path = "../../crates/cf-vcs" }
-cf-mcp = { path = "../../crates/cf-mcp" }
+coppercraft-route = { path = "../../crates/coppercraft-route" }
+coppercraft-outjob = { path = "../../crates/coppercraft-outjob" }
+coppercraft-vcs = { path = "../../crates/coppercraft-vcs" }
+coppercraft-mcp = { path = "../../crates/coppercraft-mcp" }
 solidcraft-control.workspace = true
 serde_json.workspace = true
 rfd = "0.15"

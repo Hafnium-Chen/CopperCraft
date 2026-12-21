@@ -1,0 +1,19 @@
+[package]
+name = "coppercraft-gerber"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Gerber X2 and Excellon fabrication output from a Coppercraft board"
+
+[dependencies]
+coppercraft-geom = { path = "../coppercraft-geom" }
+coppercraft-model = { path = "../coppercraft-model" }
+i_overlay = "9.3"
+jiff = "1"
+serde_json.workspace = true
+thiserror.workspace = true
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+zip.workspace = true
+
+[lints]
+workspace = true

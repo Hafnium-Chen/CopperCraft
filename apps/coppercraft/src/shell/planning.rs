@@ -10,8 +10,8 @@ use std::sync::{Mutex, MutexGuard};
 use super::tools::{Click, Tool};
 use super::{DocKind, Shell};
 use crate::view;
-use cf_model::geom::{Point, ring_area};
-use cf_model::{pcb, planning};
+use coppercraft_model::geom::{Point, ring_area};
+use coppercraft_model::{pcb, planning};
 use egui::{Align2, Color32, FontId, Shape, Stroke, vec2};
 use serde_json::json;
 
@@ -323,12 +323,12 @@ mod tests {
         shell.dispatch("view.board_planning_mode");
         assert!(shell.plan_on());
         shell.dispatch("pcb.design.board_shape.define_split_line");
-        let mm = cf_model::geom::mm;
-        shell.plan_click(cf_model::geom::pt(mm(20.0), mm(-5.0)), cf_model::geom::pt(mm(20.0), mm(-5.0)), Click::Left);
-        shell.plan_click(cf_model::geom::pt(mm(20.0), mm(35.0)), cf_model::geom::pt(mm(20.0), mm(35.0)), Click::Left);
+        let mm = coppercraft_model::geom::mm;
+        shell.plan_click(coppercraft_model::geom::pt(mm(20.0), mm(-5.0)), coppercraft_model::geom::pt(mm(20.0), mm(-5.0)), Click::Left);
+        shell.plan_click(coppercraft_model::geom::pt(mm(20.0), mm(35.0)), coppercraft_model::geom::pt(mm(20.0), mm(35.0)), Click::Left);
         assert_eq!(planning::regions(&shell.session.project.boards[bi]).len(), 2);
         shell.tool = Tool::Select;
-        shell.plan_click(cf_model::geom::pt(mm(40.0), mm(10.0)), cf_model::geom::pt(mm(40.0), mm(10.0)), Click::Left);
+        shell.plan_click(coppercraft_model::geom::pt(mm(40.0), mm(10.0)), coppercraft_model::geom::pt(mm(40.0), mm(10.0)), Click::Left);
         assert!(st().on.get(&bi).copied().flatten().is_some());
         shell.dispatch("view.3d_layout_mode");
         assert!(!shell.plan_on());

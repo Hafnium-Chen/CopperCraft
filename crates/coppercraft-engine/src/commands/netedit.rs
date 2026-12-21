@@ -1,0 +1,351 @@
+//! Design > Netlist > Edit Nets and Create Netlist From Connected Copper: add, rename and delete
+//! board nets and move pads between them, and give nets to copper drawn without any.
+
+use super::board_mut;
+use super::selmore::pieces;
+use crate::{Command, Error, Result, params};
+use coppercraft_model::geom::Coord;
+use coppercraft_model::pcb::{self, NetId};
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&EDIT_NETS, &FROM_COPPER]
+}
+
+/// Every net reference on the board: free items, shelved pours and footprint primitives.
+fn each_net(b: &mut pcb::Board, mut f: impl FnMut(&mut Option<NetId>)) {
+    let items = b.items.iter_mut().chain(b.shelved.iter_mut()).chain(b.components.iter_mut().flat_map(|c| c.footprint.items.iter_mut()));
+    for i in items {
+        f(&mut i.net);
+        match &mut i.kind {
+            pcb::Kind::Pad(p) => f(&mut p.net),
+            pcb::Kind::Pour(p) => f(&mut p.net),
+            _ => {}
+        }
+    }
+}
+
+/// The net of an item, a pad's own net first.
+fn net_of(i: &pcb::Item) -> Option<NetId> {
+    match &i.kind {
+        pcb::Kind::Pad(p) => p.net.or(i.net),
+        _ => i.net,
+    }
+}
+
+fn set_net(i: &mut pcb::Item, net: Option<NetId>) {
+    i.net = net;
+    if let pcb::Kind::Pad(p) = &mut i.kind {
+        p.net = net;
+    }
+}
+
+/// A part's pad, written "U1.3".
+fn pad_mut<'a>(b: &'a mut pcb::Board, pin: &str) -> Result<&'a mut pcb::Item> {
+    let (d, n) = pin.rsplit_once('.').ok_or_else(|| Error::Refused(format!("`{pin}` is not a pad: write it as designator.pad, such as U1.3")))?;
+    let c = b.components.iter_mut().find(|c| c.designator == d).ok_or_else(|| Error::Refused(format!("no component {d} on the board (update the PCB first)")))?;
+    c.footprint.items.iter_mut().find(|i| matches!(&i.kind, pcb::Kind::Pad(p) if p.name == n)).ok_or_else(|| Error::Refused(format!("{d} has no pad {n}")))
+}
+
+#[derive(Deserialize)]
+struct E {
+    #[serde(default)]
+    board: usize,
+    #[serde(default)]
+    add: Vec<String>,
+    #[serde(default)]
+    rename: BTreeMap<String, String>,
+    #[serde(default)]
+    pads: BTreeMap<String, Option<String>>,
+    #[serde(default)]
+    delete: Vec<String>,
+}
+
+cmd!(EDIT_NETS, "pcb.design.netlist.edit_nets", "Edit Nets", "Change the board's nets directly: `add` new nets by name, `rename` some ({\"VCC\": \"3V3\"}; classes, differential pairs and InNet rule scopes follow), move pads with `pads` ({\"R1.1\": \"SENSE\"}, null for no net) and `delete` nets (their copper keeps no net). Done in that order. With none of these it lists the nets and how many pads each has. Update PCB puts pads back on the schematic's nets, so make lasting changes in the schematic.", edits: true,
+    example: json!({"board": 0, "add": ["SENSE"], "rename": {"VCC": "3V3"}, "pads": {"R1.1": "SENSE"}}),
+    run: |s, v| {
+        let a: E = params("pcb.design.netlist.edit_nets", v)?;
+        let b = board_mut(s, a.board)?;
+        if a.add.is_empty() && a.rename.is_empty() && a.pads.is_empty() && a.delete.is_empty() {
+            let mut count = vec![0usize; b.nets.len()];
+            for i in b.components.iter().flat_map(|c| &c.footprint.items).chain(&b.items) {
+                if let (pcb::Kind::Pad(_), Some(n)) = (&i.kind, net_of(i)) {
+                    count[n.0 as usize] += 1;
+                }
+            }
+            return Ok(json!({"nets": b.nets.iter().zip(count).map(|(n, c)| json!({"name": n.name, "pads": c})).collect::<Vec<_>>()}));
+        }
+        for n in &a.add {
+            if n.trim().is_empty() {
+                return Err(Error::Refused("a new net needs a name".into()));
+            }
+            if b.net(n).is_some() {
+                return Err(Error::Refused(format!("the board already has a net {n}")));
+            }
+            b.nets.push(pcb::Net { name: n.clone() });
+        }
+        for (old, new) in &a.rename {
+            let id = b.net(old).ok_or_else(|| Error::Refused(format!("the board has no net {old} to rename")))?;
+            if b.net(new).is_some() {
+                return Err(Error::Refused(format!("the board already has a net {new}: to merge {old} into it, move the pads with `pads` and delete {old}")));
+            }
+            b.nets[id.0 as usize].name = new.clone();
+            for n in b.classes.iter_mut().flat_map(|c| c.nets.iter_mut()).chain(b.pairs.iter_mut().flat_map(|p| [&mut p.positive, &mut p.negative])) {
+                if *n == *old {
+                    *n = new.clone();
+                }
+            }
+            for r in &mut b.rules {
+                let fix = |q: &str| q.replace(&format!("InNet('{old}')"), &format!("InNet('{new}')")).replace(&format!("InNet(\"{old}\")"), &format!("InNet(\"{new}\")"));
+                let (s1, s2) = (fix(r.scope1()), fix(r.scope2()));
+                if s1 != r.scope1() {
+                    r.set_scope1(&s1);
+                }
+                if s2 != r.scope2() {
+                    r.set_scope2(&s2);
+                }
+            }
+        }
+        for (pin, net) in &a.pads {
+            let id = match net {
+                Some(n) => Some(b.net(n).ok_or_else(|| Error::Refused(format!("the board has no net {n} (add it with `add`)")))?),
+                None => None,
+            };
+            set_net(pad_mut(b, pin)?, id);
+        }
+        let mut gone = BTreeSet::new();
+        for n in &a.delete {
+            gone.insert(b.net(n).ok_or_else(|| Error::Refused(format!("the board has no net {n} to delete")))?);
+        }
+        if !gone.is_empty() {
+            let mut k = 0;
+            let map: Vec<Option<NetId>> = (0..b.nets.len() as u32).map(|i| if gone.contains(&NetId(i)) { None } else { k += 1; Some(NetId(k - 1)) }).collect();
+            each_net(b, |n| *n = n.and_then(|x| map.get(x.0 as usize).copied().flatten()));
+            let names: BTreeSet<String> = gone.iter().map(|g| b.nets[g.0 as usize].name.clone()).collect();
+            b.nets.retain(|n| !names.contains(&n.name));
+            for c in &mut b.classes {
+                c.nets.retain(|n| !names.contains(n));
+            }
+            b.pairs.retain(|p| !names.contains(&p.positive) && !names.contains(&p.negative));
+        }
+        Ok(json!({"nets": b.nets.len(), "added": a.add.len(), "renamed": a.rename.len(), "pads": a.pads.len(), "deleted": gone.len()}))
+    });
+
+/// Where a piece of copper lives: a free item, or pad `ii` of component `ci`.
+#[derive(Clone, Copy)]
+pub(super) enum At {
+    Item(usize),
+    Pad(usize, usize),
+}
+
+/// The copper objects in the order selmore::pieces lists them.
+pub(super) fn copper(b: &pcb::Board) -> Vec<At> {
+    let mut at = vec![];
+    for (k, i) in b.items.iter().enumerate() {
+        if matches!(i.kind, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } | pcb::Kind::Via(_) | pcb::Kind::Pad(_)) {
+            at.push(At::Item(k));
+        }
+    }
+    for (ci, c) in b.components.iter().enumerate() {
+        for (ii, i) in c.footprint.items.iter().enumerate() {
+            if matches!(i.kind, pcb::Kind::Pad(_)) {
+                at.push(At::Pad(ci, ii));
+            }
+        }
+    }
+    at
+}
+
+#[derive(Deserialize)]
+struct C {
+    #[serde(default)]
+    board: usize,
+}
+
+fn find(up: &mut [usize], mut i: usize) -> usize {
+    while up[i] != i {
+        up[i] = up[up[i]];
+        i = up[i];
+    }
+    i
+}
+
+cmd!(FROM_COPPER, "pcb.design.netlist.create_netlist_from_connected_copper", "Create Netlist From Connected Copper", "Give nets to copper drawn without them, for a board that has no schematic or came in without a netlist. Each group of touching tracks, arcs, vias and pads with no net gets a new net named after its first pad (NetR1_1); copper touching one net's copper joins that net. Returns the `created` nets, how many objects were `joined` to a net, groups that touch two nets (`shorts`, left alone) and groups with no pad (`floating`, left alone).", edits: true,
+    example: json!({"board": 0}),
+    run: |s, v| {
+        let a: C = params("pcb.design.netlist.create_netlist_from_connected_copper", v)?;
+        let b = board_mut(s, a.board)?;
+        let ps = pieces(b, a.board);
+        let at = copper(b);
+        if at.len() != ps.len() {
+            return Err(Error::Refused(format!("found {} copper objects but {} pieces: report this as a bug", at.len(), ps.len())));
+        }
+        // Union the pieces that touch, with a bounding box check first.
+        let bx: Vec<[Coord; 4]> = ps.iter().map(|(p, _)| {
+            let pts = p.segs.iter().flat_map(|&(a, b)| [a, b]).chain(p.pad.iter().flat_map(|r| [r.min, r.max]));
+            let mut r = [Coord::MAX, Coord::MAX, Coord::MIN, Coord::MIN];
+            for q in pts {
+                r = [r[0].min(q.x), r[1].min(q.y), r[2].max(q.x), r[3].max(q.y)];
+            }
+            [r[0] - p.half, r[1] - p.half, r[2] + p.half, r[3] + p.half]
+        }).collect();
+        let n = ps.len();
+        let mut up: Vec<usize> = (0..n).collect();
+        for i in 0..n {
+            for j in i + 1..n {
+                let (p, q) = (bx[i], bx[j]);
+                if p[0] <= q[2] && q[0] <= p[2] && p[1] <= q[3] && q[1] <= p[3] && ps[i].0.touches(&ps[j].0) {
+                    let (x, y) = (find(&mut up, i), find(&mut up, j));
+                    if x != y {
+                        up[x] = y;
+                    }
+                }
+            }
+        }
+        let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for i in 0..n {
+            groups.entry(find(&mut up, i)).or_default().push(i);
+        }
+        let item = |b: &pcb::Board, r: At| -> pcb::Item {
+            match r {
+                At::Item(k) => b.items[k].clone(),
+                At::Pad(ci, ii) => b.components[ci].footprint.items[ii].clone(),
+            }
+        };
+        // Plan with the board read-only, then apply.
+        let (mut plan, mut shorts, mut floating) = (vec![], vec![], 0);
+        let mut taken: BTreeSet<String> = b.nets.iter().map(|n| n.name.clone()).collect();
+        for g in groups.values().filter(|g| g.len() > 1) {
+            let nets: BTreeSet<NetId> = g.iter().filter_map(|&i| net_of(&item(b, at[i]))).collect();
+            let bare: Vec<At> = g.iter().map(|&i| at[i]).filter(|&r| net_of(&item(b, r)).is_none()).collect();
+            match nets.len() {
+                0 => {
+                    let mut pads: Vec<(String, String)> = g.iter().filter_map(|&i| match (&item(b, at[i]).kind, at[i]) {
+                        (pcb::Kind::Pad(p), At::Pad(..)) => Some((ps[i].1.clone(), p.name.clone())),
+                        (pcb::Kind::Pad(p), At::Item(_)) => Some((String::new(), p.name.clone())),
+                        _ => None,
+                    }).collect();
+                    pads.sort();
+                    let Some((d, p)) = pads.first() else {
+                        floating += 1;
+                        continue;
+                    };
+                    let base = if d.is_empty() { format!("Net{p}") } else { format!("Net{d}_{p}") };
+                    let mut name = base.clone();
+                    let mut k = 1;
+                    while taken.contains(&name) {
+                        k += 1;
+                        name = format!("{base}_{k}");
+                    }
+                    taken.insert(name.clone());
+                    plan.push((bare, Err(name)));
+                }
+                1 => plan.push((bare, Ok(*nets.first().unwrap()))),
+                _ => shorts.push(nets.iter().map(|&x| b.nets[x.0 as usize].name.clone()).collect::<Vec<_>>()),
+            }
+        }
+        let (mut created, mut joined) = (vec![], 0);
+        for (bare, net) in plan {
+            let id = match net {
+                Ok(id) => {
+                    joined += bare.len();
+                    id
+                }
+                Err(name) => {
+                    b.nets.push(pcb::Net { name: name.clone() });
+                    created.push(name);
+                    NetId(b.nets.len() as u32 - 1)
+                }
+            };
+            for r in bare {
+                match r {
+                    At::Item(k) => set_net(&mut b.items[k], Some(id)),
+                    At::Pad(ci, ii) => set_net(&mut b.components[ci].footprint.items[ii], Some(id)),
+                }
+            }
+        }
+        Ok(json!({"created": created, "joined": joined, "shorts": shorts, "floating": floating}))
+    });
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use serde_json::json;
+
+    fn board() -> Session {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
+        s
+    }
+
+    fn pad(s: &mut Session, x: &str, y: &str, name: &str, net: Option<&str>) {
+        let mut p = json!({"at": [x, y], "hole": "0.8mm", "name": name, "size": ["1.6mm", "1.6mm"]});
+        if let Some(n) = net {
+            p["net"] = json!(n);
+        }
+        s.run("pcb.place.pad", p).unwrap();
+    }
+
+    fn line(s: &mut Session, pts: serde_json::Value) {
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": pts, "width": "0.25mm"})).unwrap();
+    }
+
+    fn net_names(s: &Session) -> Vec<String> {
+        s.project.boards[0].nets.iter().map(|n| n.name.clone()).collect()
+    }
+
+    #[test]
+    fn connected_copper_gets_new_and_joined_nets() {
+        let mut s = board();
+        // Two bare pads joined by a bare track: a new net named after the first pad.
+        pad(&mut s, "5mm", "5mm", "TP1", None);
+        pad(&mut s, "25mm", "5mm", "TP2", None);
+        line(&mut s, json!([["5mm", "5mm"], ["25mm", "5mm"]]));
+        // A bare track touching a pad on N joins N.
+        pad(&mut s, "5mm", "20mm", "TP3", Some("N"));
+        line(&mut s, json!([["5mm", "20mm"], ["15mm", "20mm"]]));
+        // A track touching nothing stays bare.
+        line(&mut s, json!([["30mm", "40mm"], ["40mm", "40mm"]]));
+        line(&mut s, json!([["40mm", "40mm"], ["40mm", "45mm"]]));
+        let r = s.run("pcb.design.netlist.create_netlist_from_connected_copper", json!({})).unwrap();
+        assert_eq!(r["created"], json!(["NetTP1"]), "{r}");
+        assert_eq!(r["joined"], 1, "{r}");
+        assert_eq!(r["floating"], 1, "{r}");
+        let b = &s.project.boards[0];
+        let n = b.net("N").unwrap();
+        assert_eq!(b.items.iter().filter(|i| super::net_of(i) == Some(n)).count(), 2);
+        let again = s.run("pcb.design.netlist.create_netlist_from_connected_copper", json!({})).unwrap();
+        assert_eq!(again["created"].as_array().unwrap().len() + again["joined"].as_u64().unwrap() as usize, 0, "{again}");
+    }
+
+    #[test]
+    fn edit_nets_adds_renames_moves_and_deletes() {
+        let mut s = board();
+        pad(&mut s, "5mm", "5mm", "TP1", Some("A"));
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", "5mm"], ["15mm", "5mm"]], "width": "0.25mm", "net": "B"})).unwrap();
+        s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["30mm", "30mm"], "designator": "R1"})).unwrap();
+        s.run("pcb.class.set", json!({"name": "Power", "nets": ["A"]})).unwrap();
+        s.run("pcb.design.netlist.edit_nets", json!({"add": ["SENSE"], "rename": {"A": "VIN"}, "pads": {"R1.1": "SENSE"}})).unwrap();
+        let b = &s.project.boards[0];
+        assert!(net_names(&s).contains(&"VIN".to_string()) && !net_names(&s).contains(&"A".to_string()));
+        assert_eq!(b.classes[0].nets, vec!["VIN".to_string()]);
+        let sense = b.net("SENSE").unwrap();
+        assert!(b.components[0].footprint.items.iter().any(|i| super::net_of(i) == Some(sense)));
+        // Deleting B leaves its track bare and the other ids still pointing at their nets.
+        s.run("pcb.design.netlist.edit_nets", json!({"delete": ["B"]})).unwrap();
+        let b = &s.project.boards[0];
+        assert!(b.net("B").is_none());
+        let sense = b.net("SENSE").unwrap();
+        assert!(b.components[0].footprint.items.iter().any(|i| super::net_of(i) == Some(sense)));
+        assert!(b.items.iter().filter(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Track { .. })).all(|i| i.net.is_none()));
+        let vin = b.net("VIN").unwrap();
+        assert!(b.items.iter().any(|i| super::net_of(i) == Some(vin)));
+        let list = s.run("pcb.design.netlist.edit_nets", json!({})).unwrap();
+        assert!(list["nets"].as_array().unwrap().iter().any(|n| n["name"] == "VIN" && n["pads"] == 1), "{list}");
+        assert!(s.run("pcb.design.netlist.edit_nets", json!({"rename": {"VIN": "SENSE"}})).unwrap_err().to_string().contains("already has"));
+        assert!(s.run("pcb.design.netlist.edit_nets", json!({"pads": {"R1.9": "VIN"}})).unwrap_err().to_string().contains("no pad 9"));
+    }
+}

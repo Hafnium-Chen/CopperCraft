@@ -3,9 +3,9 @@
 
 use super::{DocKind, Shell};
 use crate::view;
-use cf_engine::Sel;
-use cf_model::geom::{Coord, Placement, Point, pt};
-use cf_model::{pcb, sch};
+use coppercraft_engine::Sel;
+use coppercraft_model::geom::{Coord, Placement, Point, pt};
+use coppercraft_model::{pcb, sch};
 use egui::{Align2, Color32, FontId, Shape, Stroke, StrokeKind};
 use serde_json::{Value, json};
 
@@ -81,7 +81,7 @@ pub struct Opts {
     /// Space while routing: the other leg of each corner comes first.
     pub route_flip: bool,
     /// Routing arc radius (comma and period); None is four track widths.
-    pub arc_radius: Option<cf_model::geom::Coord>,
+    pub arc_radius: Option<coppercraft_model::geom::Coord>,
     /// The part being placed goes on the bottom side (L) / is mirrored in x, y (X, Y).
     pub bottom: bool,
     pub mirror: (bool, bool),
@@ -170,7 +170,7 @@ pub(super) fn xy(points: &[Point]) -> Value {
 }
 
 pub(super) fn len(s: &str) -> Option<Coord> {
-    serde_json::from_value::<cf_engine::commands::Len>(json!(s)).ok().map(|l| l.0)
+    serde_json::from_value::<coppercraft_engine::commands::Len>(json!(s)).ok().map(|l| l.0)
 }
 
 impl Tool {
@@ -657,7 +657,7 @@ impl Shell {
             (self.drag_view, self.opts.drag_refused) = (None, None);
             return;
         }
-        let mut tmp = cf_engine::Session::new(self.session.project.clone());
+        let mut tmp = coppercraft_engine::Session::new(self.session.project.clone());
         tmp.selection = self.session.selection.clone();
         let (cmd, params) = self.drag_command(d);
         match tmp.run(cmd, params) {
@@ -913,7 +913,7 @@ impl Shell {
         }
         let one = match self.session.selection.as_slice() {
             [Sel::Sheet { sheet, id }] => self.session.project.sheets.get(*sheet).and_then(|s| s.items.iter().find(|i| i.id.0 == *id)).and_then(|i| match &i.kind {
-                sch::Kind::Component(c) => Some((*sheet, *id, c.designator.clone(), cf_model::param(&c.params, "Value").unwrap_or_default().to_string())),
+                sch::Kind::Component(c) => Some((*sheet, *id, c.designator.clone(), coppercraft_model::param(&c.params, "Value").unwrap_or_default().to_string())),
                 _ => None,
             }),
             [] => {
@@ -1146,7 +1146,7 @@ mod tests {
     fn a_route_started_near_copper_snaps_to_it() {
         let mut b = pcb::Board { nets: vec![pcb::Net { name: "GND".into() }], ..Default::default() };
         let via = pcb::Via { at: pt(0, 0), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1) };
-        b.items.push(pcb::Item { id: cf_model::Id(1), origin: None, net: Some(pcb::NetId(0)), kind: pcb::Kind::Via(via) });
+        b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: Some(pcb::NetId(0)), kind: pcb::Kind::Via(via) });
         // Two grid steps off the via: past the pick tolerance, but it still starts on GND.
         let near = pt(2 * BOARD_GRID, 0);
         assert_eq!(board_snap(&b, near, 100_000, BOARD_GRID).1, None);
@@ -1159,7 +1159,7 @@ mod tests {
     fn a_route_starts_anywhere_along_a_track() {
         let mut b = pcb::Board { nets: vec![pcb::Net { name: "SDA".into() }], ..Default::default() };
         let track = pcb::Kind::Track { layer: pcb::Layer::Copper(1), a: pt(0, 0), b: pt(20_000_000, 0), width: 250_000 };
-        b.items.push(pcb::Item { id: cf_model::Id(1), origin: None, net: Some(pcb::NetId(0)), kind: track });
+        b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: Some(pcb::NetId(0)), kind: track });
         // Mid-track, a little off its centre line: it starts on the centre line, on SDA, on the
         // track's layer (as in Altium), not as a free track on no net.
         let (at, copper, layer) = route_start(&b, pt(7_333_000, 90_000), 100_000, BOARD_GRID);

@@ -5,8 +5,8 @@
 
 use super::soon;
 use super::{DocKind, Shell};
-use cf_engine::Sel;
-use cf_model::{pcb, sch};
+use coppercraft_engine::Sel;
+use coppercraft_model::{pcb, sch};
 use std::sync::OnceLock;
 
 /// Every kind the data file may name.

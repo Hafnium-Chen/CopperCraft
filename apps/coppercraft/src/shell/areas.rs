@@ -5,8 +5,8 @@
 use super::Shell;
 use super::tools::{Click, Tool, len, xy};
 use crate::view;
-use cf_model::geom::Point;
-use cf_model::pcb;
+use coppercraft_model::geom::Point;
+use coppercraft_model::pcb;
 use egui::{Color32, Shape, Stroke};
 use serde_json::{Value, json};
 

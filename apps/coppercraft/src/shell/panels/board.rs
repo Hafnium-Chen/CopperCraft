@@ -4,9 +4,9 @@
 use super::{Found, PcbMode, heading, swatch};
 use crate::shell::{DocKind, Shell};
 use crate::view;
-use cf_engine::Sel;
-use cf_model::geom::{Coord, Point, Rect as GRect};
-use cf_model::{pcb, sch};
+use coppercraft_engine::Sel;
+use coppercraft_model::geom::{Coord, Point, Rect as GRect};
+use coppercraft_model::{pcb, sch};
 use egui::{RichText, Sense, Ui, vec2};
 use serde_json::{Value, json};
 
@@ -186,7 +186,7 @@ impl Shell {
                 let parts: Vec<(&sch::Item, &sch::Component)> = sheet.items.iter().filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some((i, c)) } else { None }).collect();
                 egui::CollapsingHeader::new(format!("Components ({})", parts.len())).default_open(true).show(ui, |ui| {
                     for (i, c) in parts {
-                        let value = cf_model::param(&c.params, "Value").unwrap_or(&c.lib_ref);
+                        let value = coppercraft_model::param(&c.params, "Value").unwrap_or(&c.lib_ref);
                         let sel = self.session.selection.contains(&Sel::Sheet { sheet: si, id: i.id.0 });
                         if ui.selectable_label(sel, format!("{}   {}", c.designator, value)).clicked() {
                             let (id, r) = (i.id.0, view::sheet_item_box(i));
@@ -501,7 +501,7 @@ impl Shell {
             }
             // A fab's published stackup, ply by ply (pcb.stackup.presets).
             ui.menu_button("Preset", |ui| {
-                for (name, note) in cf_engine::commands::stackup::presets() {
+                for (name, note) in coppercraft_engine::commands::stackup::presets() {
                     if ui.button(name).on_hover_text(note).clicked() {
                         ops.push(("pcb.stackup", json!({"board": bi, "preset": name})));
                         ui.close();
@@ -800,12 +800,12 @@ impl Shell {
 
 /// A rule value that is a length with a unit ("10mil", "0.254mm"), in nm.
 fn rule_length(v: &str) -> Option<Coord> {
-    v.trim().ends_with(|c: char| c.is_ascii_alphabetic()).then(|| cf_model::rules::parse_length(v.trim())).flatten()
+    v.trim().ends_with(|c: char| c.is_ascii_alphabetic()).then(|| coppercraft_model::rules::parse_length(v.trim())).flatten()
 }
 
 /// The rule's own values (everything but the keys every rule has).
 fn own_values(r: &pcb::Rule) -> impl Iterator<Item = (&str, &str)> {
-    r.props().iter().filter(|(k, _)| !cf_model::rules::rule::COMMON_KEYS.contains(&k.as_str())).map(|(k, v)| (k.as_str(), v.as_str()))
+    r.props().iter().filter(|(k, _)| !coppercraft_model::rules::rule::COMMON_KEYS.contains(&k.as_str())).map(|(k, v)| (k.as_str(), v.as_str()))
 }
 
 /// View Configuration's layer groups, in Altium's order.
@@ -869,7 +869,7 @@ pub(in crate::shell) fn layer_looks(layers: &[crate::shell::Layer], active: usiz
 #[cfg(test)]
 mod tests {
     use super::super::Show;
-    use cf_model::pcb::Layer::*;
+    use coppercraft_model::pcb::Layer::*;
 
     #[test]
     fn inactive_layers_dim_and_single_layer_mode_hides_them() {
@@ -919,11 +919,11 @@ mod tests {
     /// Object visibility hides a kind from the drawn board.
     #[test]
     fn object_visibility_filters_kinds() {
-        use cf_model::pcb;
+        use coppercraft_model::pcb;
         let mut s = super::super::State::default();
         let mut b = pcb::Board::default();
-        let o = cf_model::geom::Point { x: 0, y: 0 };
-        b.items.push(pcb::Item { id: cf_model::Id(1), origin: None, net: None, kind: pcb::Kind::Fill { layer: Copper(0), a: o, b: cf_model::geom::Point { x: 1_000_000, y: 1_000_000 }, angle: 0.0 } });
+        let o = coppercraft_model::geom::Point { x: 0, y: 0 };
+        b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Fill { layer: Copper(0), a: o, b: coppercraft_model::geom::Point { x: 1_000_000, y: 1_000_000 }, angle: 0.0 } });
         assert_eq!(s.board_view(&b).items.len(), 1);
         s.show.kinds[crate::view::object_kind(&b.items[0].kind)] = false;
         assert_eq!(crate::view::OBJECT_KINDS[crate::view::object_kind(&b.items[0].kind)], "Fills");

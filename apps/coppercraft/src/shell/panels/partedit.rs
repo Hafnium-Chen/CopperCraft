@@ -6,8 +6,8 @@
 use super::super::{Doc, DocKind, Shell, grid};
 use super::library::{footprint_extent, symbol_extent};
 use crate::view;
-use cf_model::geom::{Arc, Coord, Placement, Point, pt};
-use cf_model::{pcb, sch};
+use coppercraft_model::geom::{Arc, Coord, Placement, Point, pt};
+use coppercraft_model::{pcb, sch};
 use egui::{Align2, Color32, FontId, Pos2, Sense, Stroke, Ui, pos2, vec2};
 use serde_json::{Value, json};
 
@@ -104,19 +104,19 @@ pub(in crate::shell) struct PeState {
 pub(in crate::shell) struct Wizard {
     kind: String,
     cells: Vec<(&'static str, String)>,
-    density: cf_parts::ipc::Density,
+    density: coppercraft_parts::ipc::Density,
 }
 
 impl Wizard {
     /// The form for `kind`, filled with its example numbers.
     fn new(kind: &str) -> Wizard {
-        let ex: Value = cf_parts::ipc::KINDS.iter().find(|k| k.0 == kind).and_then(|k| serde_json::from_str(k.2).ok()).unwrap_or(json!({}));
+        let ex: Value = coppercraft_parts::ipc::KINDS.iter().find(|k| k.0 == kind).and_then(|k| serde_json::from_str(k.2).ok()).unwrap_or(json!({}));
         let text = |v: &Value| match v {
             Value::Array(a) => a.iter().map(Value::to_string).collect::<Vec<_>>().join(", "),
             Value::String(s) => s.clone(),
             v => v.to_string(),
         };
-        Wizard { kind: kind.into(), cells: cf_parts::ipc::fields(kind).iter().map(|f| (*f, ex.get(*f).map(text).unwrap_or_default())).collect(), density: Default::default() }
+        Wizard { kind: kind.into(), cells: coppercraft_parts::ipc::fields(kind).iter().map(|f| (*f, ex.get(*f).map(text).unwrap_or_default())).collect(), density: Default::default() }
     }
 
     /// The typed numbers as `dims`: "0.4, 1.27" is a range, one number a basic size, blank left out.
@@ -188,7 +188,7 @@ fn seg_dist(q: Point, a: Point, b: Point) -> f64 {
 }
 
 /// Unit `unit` (from 1) of a part's symbol: the one symbol of an ordinary part.
-fn unit_symbol(part: &cf_parts::Part, unit: u32) -> &sch::Symbol {
+fn unit_symbol(part: &coppercraft_parts::Part, unit: u32) -> &sch::Symbol {
     part.units.get(unit.max(1) as usize - 1).unwrap_or(&part.symbol)
 }
 
@@ -198,7 +198,7 @@ fn unit_letter(unit: u32) -> char {
 }
 
 /// The pin, shape, pad or footprint item under `q` (within `tol`), pins and pads first.
-fn pick(part: &cf_parts::Part, symbol: bool, q: Point, tol: Coord, unit: u32) -> Option<PeSel> {
+fn pick(part: &coppercraft_parts::Part, symbol: bool, q: Point, tol: Coord, unit: u32) -> Option<PeSel> {
     let tol = tol as f64;
     if symbol {
         let sym = unit_symbol(part, unit);
@@ -219,7 +219,7 @@ fn pick(part: &cf_parts::Part, symbol: bool, q: Point, tol: Coord, unit: u32) ->
     }
     for i in &part.footprint.items {
         if let pcb::Kind::Pad(p) = &i.kind
-            && cf_parts::tidy::pad_rect(p).inflate(tol as Coord).contains(q)
+            && coppercraft_parts::tidy::pad_rect(p).inflate(tol as Coord).contains(q)
         {
             return Some(PeSel::Pad(p.name.clone()));
         }
@@ -234,7 +234,7 @@ fn pick(part: &cf_parts::Part, symbol: bool, q: Point, tol: Coord, unit: u32) ->
 
 impl Shell {
     /// The open part and whether its symbol (not its footprint) is the active document.
-    pub(in crate::shell) fn pe_active(&self) -> Option<(cf_parts::Part, bool)> {
+    pub(in crate::shell) fn pe_active(&self) -> Option<(coppercraft_parts::Part, bool)> {
         let d = self.docs.get(self.active).filter(|d| d.index >= PART_DOC)?;
         Some((self.session.editing.get(d.index - PART_DOC)?.clone(), d.kind == DocKind::Schematic))
     }
@@ -245,7 +245,7 @@ impl Shell {
     }
 
     /// `params` with the unit being drawn, for a multi-unit part.
-    fn pe_unit(&self, part: &cf_parts::Part, mut params: Value) -> Value {
+    fn pe_unit(&self, part: &coppercraft_parts::Part, mut params: Value) -> Value {
         if !part.units.is_empty() {
             params["unit"] = json!(self.pn.pe.unit.min(part.unit_count()));
         }
@@ -349,7 +349,7 @@ impl Shell {
             && let (Some((k, v)), Some(w)) = (kv.split_once('='), self.pn.pe.wizard.as_mut())
         {
             if k == "density" {
-                w.density = cf_parts::ipc::Density::parse(v).unwrap_or_default();
+                w.density = coppercraft_parts::ipc::Density::parse(v).unwrap_or_default();
             } else if let Some(c) = w.cells.iter_mut().find(|c| c.0 == k) {
                 c.1 = v.into();
             }
@@ -407,7 +407,7 @@ impl Shell {
             // The wizard starts from the part's own pins, as a table to edit, or empty.
             "part.pins" => {
                 let sym = self.pe_active().map(|(p, _)| p.symbol.clone()).unwrap_or_default();
-                self.pn.pe.pin_table = Some(if sym.pins.is_empty() { String::new() } else { cf_parts::pintable::table_of(&sym) });
+                self.pn.pe.pin_table = Some(if sym.pins.is_empty() { String::new() } else { coppercraft_parts::pintable::table_of(&sym) });
             }
             "part.pins.apply" => {
                 if let Some(t) = self.pn.pe.pin_table.clone()
@@ -553,12 +553,12 @@ impl Shell {
             let ext = if symbol { symbol_extent(sym) } else { footprint_extent(&part.footprint) };
             // An empty or tiny part still shows a useful area round the origin.
             let (w, h) = if symbol { (300 * MIL, 200 * MIL) } else { (3_000_000, 2_000_000) };
-            let ext = ext.union(cf_model::geom::Rect::new(pt(-w, -h), pt(w, h)));
+            let ext = ext.union(coppercraft_model::geom::Rect::new(pt(-w, -h), pt(w, h)));
             // A symbol's body fills about 60% of the free canvas, with its pins and text still in view.
             let body = if symbol { symbol_extent(&sch::Symbol { pins: vec![], ..sym.clone() }) } else { ext };
             let free = super::super::docking::uncovered().map(|f| f.intersect(rect)).filter(|f| f.width() > 100.0 && f.height() > 100.0).unwrap_or(rect);
             let mil = |c: i64| c as f32 / view::NM_PER_MIL;
-            let fill = |r: cf_model::geom::Rect, part: f32| (free.width() * part / mil(r.width()).max(1.0)).min(free.height() * part / mil(r.height()).max(1.0));
+            let fill = |r: coppercraft_model::geom::Rect, part: f32| (free.width() * part / mil(r.width()).max(1.0)).min(free.height() * part / mil(r.height()).max(1.0));
             doc.zoom = if symbol { fill(body, 0.6).min(fill(ext, 0.9)) } else { fill(ext, 1.0 / 1.3) };
             let off = (free.center() - rect.center()) / doc.zoom;
             doc.centre = pos2(mil(ext.centre().x) - off.x, mil(ext.centre().y) + off.y);
@@ -626,7 +626,7 @@ impl Shell {
                 }
             }
         } else {
-            let c = pcb::Component { id: cf_model::Id(0), origin: None, designator: format!("{}?", part.prefix), placement: Default::default(), footprint: part.footprint.clone(), params: vec![], unique_id: String::new(), locked: false };
+            let c = pcb::Component { id: coppercraft_model::Id(0), origin: None, designator: format!("{}?", part.prefix), placement: Default::default(), footprint: part.footprint.clone(), params: vec![], unique_id: String::new(), locked: false };
             let b = pcb::Board { components: vec![c], ..Default::default() };
             // Drawn in this order: mask and paste, copper, then silk and courtyard on top.
             let layers = [pcb::Layer::TopSolder, pcb::Layer::TopPaste, pcb::Layer::Mechanical(13), pcb::Layer::KeepOut, pcb::Layer::Copper(0), pcb::Layer::MultiLayer, pcb::Layer::TopOverlay, pcb::Layer::COURTYARD];
@@ -635,7 +635,7 @@ impl Shell {
             // The datasheet's recommended pads as outlines over ours, to see the difference.
             if self.pn.pe.land {
                 let ds = Color32::from_rgb(0xFF, 0xB0, 0x20);
-                for q in cf_parts::datasheet::recorded_pads(&part) {
+                for q in coppercraft_parts::datasheet::recorded_pads(&part) {
                     let nm = |v: f64| (v * 1e6) as Coord;
                     let r = egui::Rect::from_two_pos(xf.p(pt(nm(q.x - q.w / 2.0), nm(q.y - q.h / 2.0))), xf.p(pt(nm(q.x + q.w / 2.0), nm(q.y + q.h / 2.0))));
                     p.rect_stroke(r, 0.0, Stroke::new(1.5, ds), egui::StrokeKind::Middle);
@@ -653,7 +653,7 @@ impl Shell {
                 }
                 match &i.kind {
                     pcb::Kind::Pad(q) => {
-                        let r = cf_parts::tidy::pad_rect(q);
+                        let r = coppercraft_parts::tidy::pad_rect(q);
                         p.rect_stroke(egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max)), 0.0, hl, egui::StrokeKind::Outside);
                     }
                     pcb::Kind::Track { a, b, .. } => drop(p.line_segment([xf.p(*a), xf.p(*b)], hl)),
@@ -688,7 +688,7 @@ impl Shell {
 
     /// The Symbol From Pins window: paste a datasheet pin table, see the box symbol, apply it.
     fn pe_pin_table(&mut self, ctx: &egui::Context, _canvas: egui::Rect) {
-        use cf_parts::pintable::{self as pt, side_of, side_word, type_word};
+        use coppercraft_parts::pintable::{self as pt, side_of, side_word, type_word};
         let Some(text) = self.pn.pe.pin_table.as_mut() else { return };
         let (mut open, mut apply) = (true, false);
         let rows = pt::parse_table(text);
@@ -764,26 +764,26 @@ impl Shell {
         let Some(w) = self.pn.pe.wizard.as_mut() else { return };
         let (mut open, mut generate, mut kind) = (true, false, None);
         let dims = w.dims();
-        let made = cf_parts::ipc::generate_at(&w.kind, &dims, w.density);
+        let made = coppercraft_parts::ipc::generate_at(&w.kind, &dims, w.density);
         crate::shell::dialog::window(ctx, "Footprint Wizard", crate::shell::dialog::Size::Medium).open(&mut open).show(ctx, |ui| {
             ui.label("Numbers from the datasheet's package drawing, in mm.\nA range is min, max. Blank uses the JEDEC outline.");
             egui::ComboBox::from_label("Package").selected_text(w.kind.to_uppercase()).show_ui(ui, |ui| {
-                for (k, help, _) in cf_parts::ipc::KINDS {
+                for (k, help, _) in coppercraft_parts::ipc::KINDS {
                     if ui.selectable_label(w.kind == *k, k.to_uppercase()).on_hover_text(*help).clicked() {
                         kind = Some(*k);
                     }
                 }
             });
-            use cf_parts::ipc::Density;
+            use coppercraft_parts::ipc::Density;
             ui.horizontal(|ui| {
-                ui.label("Density").on_hover_text(cf_parts::ipc::describe("density"));
+                ui.label("Density").on_hover_text(coppercraft_parts::ipc::describe("density"));
                 for (d, tip) in [(Density::Most, "Most copper: hand soldering, wave, rework"), (Density::Nominal, "Nominal: reflow on most boards"), (Density::Least, "Least copper: dense boards")] {
                     ui.selectable_value(&mut w.density, d, format!("{} {}", d.letter(), d.name())).on_hover_text(tip);
                 }
             });
             egui::Grid::new("wizard_dims").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
                 for (k, t) in &mut w.cells {
-                    ui.label(*k).on_hover_text(cf_parts::ipc::describe(k));
+                    ui.label(*k).on_hover_text(coppercraft_parts::ipc::describe(k));
                     ui.add(egui::TextEdit::singleline(t).desired_width(140.0).hint_text("default"));
                     ui.end_row();
                 }
@@ -797,7 +797,7 @@ impl Shell {
                     let mil = |c: i64| c as f32 / view::NM_PER_MIL;
                     let zoom = (rect.width() / (mil(ext.width()) * 1.2)).min(rect.height() / (mil(ext.height()) * 1.2));
                     let xf = view::Xf { screen: rect.center(), centre: pos2(mil(ext.centre().x), mil(ext.centre().y)), zoom };
-                    let c = pcb::Component { id: cf_model::Id(0), origin: None, designator: "U?".into(), placement: Default::default(), footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false };
+                    let c = pcb::Component { id: coppercraft_model::Id(0), origin: None, designator: "U?".into(), placement: Default::default(), footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false };
                     let b = pcb::Board { components: vec![c], ..Default::default() };
                     let layers = [pcb::Layer::Copper(0), pcb::Layer::MultiLayer, pcb::Layer::TopPaste, pcb::Layer::TopOverlay, pcb::Layer::COURTYARD];
                     let looks: Vec<view::LayerLook> = layers.iter().map(|l| view::LayerLook { layer: *l, color: view::layer_color(*l, 2), visible: true }).collect();
@@ -885,7 +885,7 @@ impl Shell {
     }
 
     /// The editor's tool strip across the top of the canvas.
-    fn pe_toolbar(&mut self, ui: &mut Ui, canvas: egui::Rect, symbol: bool, part: &cf_parts::Part) {
+    fn pe_toolbar(&mut self, ui: &mut Ui, canvas: egui::Rect, symbol: bool, part: &coppercraft_parts::Part) {
         let tools: &[PeTool] = if symbol { &PeTool::SYMBOL } else { &PeTool::FOOTPRINT };
         let (mut chosen, mut switch) = (None, None);
         // The editor's Active Bar: floating, centred at the top of the canvas, as on a sheet or board.
@@ -934,7 +934,7 @@ impl Shell {
                         if !symbol && ui.button("Fit Courtyard").on_hover_text("A courtyard 0.25 mm around the pads and silk (part.courtyard.fit)").clicked() {
                             chosen = Some("part.courtyard.fit");
                         }
-                        if !symbol && !cf_parts::datasheet::recorded_pads(part).is_empty() {
+                        if !symbol && !coppercraft_parts::datasheet::recorded_pads(part).is_empty() {
                             let on = self.pn.pe.land;
                             if ui.selectable_label(on, "Datasheet").on_hover_text("Outline the manufacturer's recommended land pattern over the pads and list the differences in Messages (part.compare_land_pattern)").clicked() {
                                 if on { self.pn.pe.land = false } else { chosen = Some("part.compare_land_pattern") }
@@ -1009,7 +1009,7 @@ impl Shell {
                         ui.end_row();
                     }
                     ui.label("Type");
-                    let now = cf_parts::pin_type_name(pin.electrical);
+                    let now = coppercraft_parts::pin_type_name(pin.electrical);
                     egui::ComboBox::from_id_salt("pe_pin_type").selected_text(now).show_ui(ui, |ui| {
                         for t in ["in", "out", "bidir", "power", "passive", "open_collector", "open_emitter", "hiz"] {
                             if ui.selectable_label(now == t, t).clicked() {
@@ -1112,9 +1112,9 @@ impl Shell {
     }
 
     /// The part's own fields, its trust, the active tool's options and Save.
-    fn pe_part_props(&mut self, ui: &mut Ui, part: &cf_parts::Part, symbol: bool) {
+    fn pe_part_props(&mut self, ui: &mut Ui, part: &coppercraft_parts::Part, symbol: bool) {
         ui.strong("Component");
-        let value = cf_model::param(&part.params, "Value").unwrap_or_default().to_string();
+        let value = coppercraft_model::param(&part.params, "Value").unwrap_or_default().to_string();
         let mut set = None;
         egui::Grid::new("pe_part").num_columns(2).show(ui, |ui| {
             for (label, key, now) in [("ID", "id", part.id.clone()), ("Designator", "prefix", part.prefix.clone()), ("Value", "value", value), ("Description", "description", part.description.clone()), ("MPN", "mpn", part.mpn.clone()), ("Manufacturer", "manufacturer", part.manufacturer.clone()), ("Datasheet", "datasheet", part.datasheet.clone()), ("Footprint", "footprint", part.footprint.name.clone())] {
@@ -1284,7 +1284,7 @@ fn side(angle: f64) -> &'static str {
     }
 }
 
-fn pad<'a>(part: &'a cf_parts::Part, name: &str) -> Option<&'a pcb::Pad> {
+fn pad<'a>(part: &'a coppercraft_parts::Part, name: &str) -> Option<&'a pcb::Pad> {
     part.footprint.items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { (p.name == name).then_some(p) } else { None })
 }
 
@@ -1294,7 +1294,7 @@ mod tests {
 
     #[test]
     fn picking_finds_pins_shapes_and_pads() {
-        let lib = cf_parts::Library::default();
+        let lib = coppercraft_parts::Library::default();
         let r = lib.get("RES-0603").unwrap();
         let pin = &r.symbol.pins[0];
         assert_eq!(pick(r, true, pin.hot(), 10 * MIL, 1), Some(PeSel::Pin(pin.number.clone())));

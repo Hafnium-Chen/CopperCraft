@@ -1,0 +1,19 @@
+[package]
+name = "coppercraft-route"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Interactive routing for a Coppercraft board: walkaround, stop, push-and-shove, gloss"
+
+[dependencies]
+coppercraft-geom = { path = "../coppercraft-geom" }
+coppercraft-model = { path = "../coppercraft-model" }
+coppercraft-drc = { path = "../coppercraft-drc" }
+rstar = "0.12"
+serde.workspace = true
+
+[dev-dependencies]
+coppercraft-pour = { path = "../coppercraft-pour" }
+
+[lints]
+workspace = true

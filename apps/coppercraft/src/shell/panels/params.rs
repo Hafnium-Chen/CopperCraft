@@ -42,15 +42,15 @@ impl Shell {
     /// Parameters of the schematic part `id` on `sheet`, under its other properties.
     pub(in crate::shell) fn pn_sch_params(&mut self, ui: &mut Ui, sheet: usize, id: u64) {
         let Some(c) = self.session.project.sheets.get(sheet).and_then(|s| s.items.iter().find(|i| i.id.0 == id)).and_then(|i| match &i.kind {
-            cf_model::sch::Kind::Component(c) => Some(c.clone()),
+            coppercraft_model::sch::Kind::Component(c) => Some(c.clone()),
             _ => None,
         }) else { return };
         let shown = |n: &str| match &c.shown {
             Some(l) => l.iter().find(|t| t.name.eq_ignore_ascii_case(n)).map(|t| t.show_name),
-            None => (n == "Designator" || (n == "Comment" && cf_model::params::comment(&c).is_some_and(|v| !v.is_empty()))).then_some(false),
+            None => (n == "Designator" || (n == "Comment" && coppercraft_model::params::comment(&c).is_some_and(|v| !v.is_empty()))).then_some(false),
         };
         // The comment as typed: `=Value` when the part only has a Value, as Altium shows it.
-        let comment = cf_model::param(&c.params, "Comment").map(str::to_string).or_else(|| cf_model::param(&c.params, "Value").map(|_| "=Value".to_string())).unwrap_or_default();
+        let comment = coppercraft_model::param(&c.params, "Comment").map(str::to_string).or_else(|| coppercraft_model::param(&c.params, "Value").map(|_| "=Value".to_string())).unwrap_or_default();
         let rows: Vec<Row> = c.params.iter().filter(|p| !p.name.starts_with('_') && !p.name.eq_ignore_ascii_case("Comment")).map(|p| Row {
             name: p.name.clone(),
             value: p.value.clone(),
@@ -102,7 +102,7 @@ impl Shell {
                 ui.strong("Parameters");
                 ui.weak(format!("({})", rows.len()));
                 if ui.small_button("+").on_hover_text("Add a parameter").clicked() {
-                    let n = (1..).find(|k| cf_model::param(&c.params, &format!("Parameter{k}")).is_none()).unwrap_or(1);
+                    let n = (1..).find(|k| coppercraft_model::param(&c.params, &format!("Parameter{k}")).is_none()).unwrap_or(1);
                     out.push(("sch.component.set_param", with(base.clone(), json!({"name": format!("Parameter{n}"), "value": ""}))));
                 }
             });

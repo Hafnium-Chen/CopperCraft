@@ -4,9 +4,9 @@
 
 use super::{DocKind, Shell};
 use crate::view;
-use cf_engine::Sel;
-use cf_model::geom::{Coord, Point, distance_to_segment};
-use cf_model::{Project, sch};
+use coppercraft_engine::Sel;
+use coppercraft_model::geom::{Coord, Point, distance_to_segment};
+use coppercraft_model::{Project, sch};
 use egui::{Color32, Stroke};
 use serde_json::json;
 
@@ -19,9 +19,9 @@ pub struct Cross {
     pub sel: Vec<Sel>,
     /// The net highlighted with Ctrl+click, by name, and the board highlight it was last synced with.
     pub net: Option<String>,
-    hl_seen: Option<(usize, cf_model::pcb::NetId)>,
+    hl_seen: Option<(usize, coppercraft_model::pcb::NetId)>,
     /// The connectivity for the sheet highlight, with the edit count it was worked out at.
-    netlist: Option<(u64, cf_connect::Netlist)>,
+    netlist: Option<(u64, coppercraft_connect::Netlist)>,
 }
 
 /// The board parts for selected schematic parts, and the schematic parts (every unit, every
@@ -114,10 +114,10 @@ impl Shell {
         (self.cross.hl_seen, self.cross.net) = (self.net_hl, if both || !on_board { name } else { None });
     }
 
-    fn sheet_netlist(&mut self) -> &cf_connect::Netlist {
+    fn sheet_netlist(&mut self) -> &coppercraft_connect::Netlist {
         let edits = self.session.edits;
         if self.cross.netlist.as_ref().is_none_or(|n| n.0 != edits) {
-            self.cross.netlist = Some((edits, cf_connect::netlist(&self.session.project)));
+            self.cross.netlist = Some((edits, coppercraft_connect::netlist(&self.session.project)));
         }
         &self.cross.netlist.as_ref().expect("just set").1
     }
@@ -189,7 +189,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cf_engine::Session;
+    use coppercraft_engine::Session;
 
     #[test]
     fn parts_select_across_by_designator() {

@@ -1,0 +1,378 @@
+//! Tools > Convert: lines and tracks, arcs to tracks, exploding a component into free
+//! primitives, and unions (objects that select as one).
+
+use super::nettools::{layer_label, layer_of};
+use super::{Len, board_mut};
+use crate::{Command, Error, Result, Sel, Session, params};
+use coppercraft_model::geom::{Arc, Placement};
+use coppercraft_model::{Id, pcb};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&LINES_TO_TRACKS, &TRACKS_TO_LINES, &ARCS_TO_TRACKS, &EXPLODE, &CREATE_UNION, &BREAK_UNION]
+}
+
+#[derive(Deserialize)]
+struct A {
+    #[serde(default)]
+    board: usize,
+    items: Option<Vec<u64>>,
+    layer: Option<Value>,
+    net: Option<String>,
+    max_error: Option<Len>,
+    designators: Option<Vec<String>>,
+}
+
+/// `items`, or the selection on `board`.
+fn picked(s: &Session, board: usize, items: &Option<Vec<u64>>) -> Vec<u64> {
+    match items {
+        Some(v) => v.clone(),
+        None => s.selection.iter().filter_map(|x| if let Sel::Board { board: b, id } = x { (*b == board).then_some(*id) } else { None }).collect(),
+    }
+}
+
+fn line_layer(k: &mut pcb::Kind) -> Option<&mut pcb::Layer> {
+    match k {
+        pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } => Some(layer),
+        _ => None,
+    }
+}
+
+/// A plain copper signal layer (not a plane or every-layer).
+fn signal(l: pcb::Layer) -> bool {
+    matches!(l, pcb::Layer::Copper(_))
+}
+
+/// Move the picked tracks and arcs whose layer passes `from` onto `to`, with `net`.
+fn relayer(s: &mut Session, name: &str, v: Value, from: fn(pcb::Layer) -> bool, default: pcb::Layer, what: &str) -> Result<Value> {
+    let a: A = params(name, v)?;
+    let ids = picked(s, a.board, &a.items);
+    let b = board_mut(s, a.board)?;
+    let to = match &a.layer {
+        Some(x) => layer_of(b, x)?,
+        None => default,
+    };
+    if from(to) {
+        return Err(Error::Refused(format!("{} is not a layer to convert {what} onto: pick {}", layer_label(b, to), if signal(default) { "a copper signal layer" } else { "a mechanical, silk or other drawing layer" })));
+    }
+    let net = match &a.net {
+        Some(n) if signal(to) => Some(b.net(n).ok_or_else(|| Error::Refused(format!("no net {n} on the board (net names are case sensitive)")))?),
+        _ => None,
+    };
+    let mut done = vec![];
+    for i in b.items.iter_mut().filter(|i| ids.contains(&i.id.0)) {
+        if let Some(l) = line_layer(&mut i.kind).filter(|l| from(**l)) {
+            *l = to;
+            i.net = net;
+            done.push(i.id.0);
+        }
+    }
+    if done.is_empty() {
+        return Err(Error::Refused(format!("select {what} first (tracks or arcs on {})", if signal(default) { "a mechanical, silk or other drawing layer" } else { "a copper signal layer" })));
+    }
+    Ok(json!({"converted": done, "layer": layer_label(b, to)}))
+}
+
+cmd!(LINES_TO_TRACKS, "pcb.tools.convert.convert_selected_lines_to_tracks", "Convert Selected Lines To Tracks", "Move the selected lines (tracks and arcs drawn on mechanical, silk or other non-copper layers) onto a copper `layer` (default top) so they become routing, on `net` if given.", edits: true,
+    example: json!({"board": 0, "items": [12], "layer": "top", "net": "GND"}),
+    run: |s, v| relayer(s, "pcb.tools.convert.convert_selected_lines_to_tracks", v, |l| !signal(l), pcb::Layer::Copper(0), "lines"));
+
+cmd!(TRACKS_TO_LINES, "pcb.tools.convert.convert_selected_tracks_to_lines", "Convert Selected Tracks To Lines", "Move the selected copper tracks and arcs onto a drawing `layer` (default Mechanical 1) so they become plain lines with no net, for outlines and drawings.", edits: true,
+    example: json!({"board": 0, "items": [12], "layer": "mechanical1"}),
+    run: |s, v| relayer(s, "pcb.tools.convert.convert_selected_tracks_to_lines", v, signal, pcb::Layer::Mechanical(1), "tracks"));
+
+cmd!(ARCS_TO_TRACKS, "pcb.tools.convert.convert_selected_arcs_to_tracks", "Convert Selected Arcs To Tracks", "Replace each selected arc with straight tracks that follow it to within `max_error` (default 0.025mm), on the same layer, width and net. Returns the new track `ids`.", edits: true,
+    example: json!({"board": 0, "items": [12], "max_error": "0.025mm"}),
+    run: |s, v| {
+        let a: A = params("pcb.tools.convert.convert_selected_arcs_to_tracks", v)?;
+        let err = a.max_error.map_or(25_000, |l| l.0).max(1_000);
+        let ids = picked(s, a.board, &a.items);
+        let arcs: Vec<(Id, Option<pcb::NetId>, pcb::Layer, Arc, i64)> = s.project.boards.get(a.board).map(|b| b.items.iter().filter(|i| ids.contains(&i.id.0)).filter_map(|i| match &i.kind {
+            pcb::Kind::Arc { layer, arc, width } => Some((i.id, i.net, *layer, *arc, *width)),
+            _ => None,
+        }).collect()).unwrap_or_default();
+        if arcs.is_empty() {
+            return Err(Error::Refused("select one or more arcs first (or give their ids in `items`)".into()));
+        }
+        let mut out = vec![];
+        for (id, net, layer, arc, width) in arcs {
+            let pts = arc.flatten(err);
+            let new: Vec<Id> = (1..pts.len()).map(|k| if k == 1 { id } else { s.project.new_id() }).collect();
+            let b = board_mut(s, a.board)?;
+            let at = b.items.iter().position(|i| i.id == id).unwrap_or(b.items.len());
+            let tracks = pts.windows(2).zip(&new).map(|(w, nid)| pcb::Item { id: *nid, origin: None, net, kind: pcb::Kind::Track { layer, a: w[0], b: w[1], width } });
+            b.items.splice(at..(at + 1).min(b.items.len()), tracks);
+            out.extend(new.iter().map(|i| i.0));
+        }
+        Ok(json!({"ids": out}))
+    });
+
+/// The same layer on the other side of the board, for a part flipped to the bottom.
+fn other_side(l: pcb::Layer, last: u8) -> pcb::Layer {
+    use pcb::Layer as L;
+    match l {
+        L::Copper(n) => L::Copper(last.saturating_sub(n)),
+        L::TopOverlay => L::BottomOverlay,
+        L::BottomOverlay => L::TopOverlay,
+        L::TopPaste => L::BottomPaste,
+        L::BottomPaste => L::TopPaste,
+        L::TopSolder => L::BottomSolder,
+        L::BottomSolder => L::TopSolder,
+        l => l,
+    }
+}
+
+/// A footprint primitive placed on the board by `pl`: moved, turned and, on the bottom, mirrored
+/// onto the bottom layers.
+pub(super) fn placed(k: &pcb::Kind, pl: &Placement, last: u8, designator: &str) -> pcb::Kind {
+    let side = |l: pcb::Layer| if pl.mirror { other_side(l, last) } else { l };
+    let arc = |a: &Arc| Arc { centre: pl.apply(a.centre), start: pl.angle(a.start), sweep: if pl.mirror { -a.sweep } else { a.sweep }, radius: a.radius };
+    let mut k = k.clone();
+    match &mut k {
+        pcb::Kind::Track { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
+        pcb::Kind::Arc { layer, arc: x, .. } => (*layer, *x) = (side(*layer), arc(x)),
+        pcb::Kind::Via(v) => v.at = pl.apply(v.at),
+        pcb::Kind::Pad(p) => {
+            p.at = pl.apply(p.at);
+            p.angle = pl.angle(p.angle).rem_euclid(360.0);
+            p.layer = side(p.layer);
+        }
+        pcb::Kind::Fill { layer, a, b, angle } => {
+            let c = pl.apply(coppercraft_model::geom::Point { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+            let (hx, hy) = ((b.x - a.x).abs() / 2, (b.y - a.y).abs() / 2);
+            (*a, *b) = (coppercraft_model::geom::Point { x: c.x - hx, y: c.y - hy }, coppercraft_model::geom::Point { x: c.x + hx, y: c.y + hy });
+            *angle = pl.angle(*angle).rem_euclid(360.0);
+            *layer = side(*layer);
+        }
+        pcb::Kind::Region { layer, polygon, .. } => {
+            *layer = side(*layer);
+            polygon.outline.iter_mut().for_each(|q| *q = pl.apply(*q));
+            polygon.holes.iter_mut().flatten().for_each(|q| *q = pl.apply(*q));
+        }
+        pcb::Kind::Text(t) => {
+            t.at = pl.apply(t.at);
+            t.angle = pl.angle(t.angle).rem_euclid(360.0);
+            t.layer = side(t.layer);
+            t.mirror ^= pl.mirror;
+            t.text = t.text.replace(".Designator", designator);
+        }
+        pcb::Kind::Pour(p) => {
+            p.layer = side(p.layer);
+            p.outline.iter_mut().for_each(|q| *q = pl.apply(*q));
+            p.fill.clear();
+        }
+        pcb::Kind::Dimension(d) => {
+            d.layer = side(d.layer);
+            d.transform(pl);
+        }
+    }
+    k
+}
+
+cmd!(EXPLODE, "pcb.tools.convert.explode_component_to_free_primitives", "Explode Component to Free Primitives", "Break the selected components (or `designators`) into free pads, tracks, arcs, regions and texts where they sit, keeping each pad's net. The component itself is removed, so it no longer takes part in the BOM, pick and place or Update PCB; its 3D body is dropped.", edits: true,
+    example: json!({"board": 0, "designators": ["R1"]}),
+    run: |s, v| {
+        let a: A = params("pcb.tools.convert.explode_component_to_free_primitives", v)?;
+        let ids = picked(s, a.board, &a.items);
+        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let comps: Vec<usize> = match &a.designators {
+            Some(ds) => ds.iter().map(|d| b.components.iter().position(|c| &c.designator == d).ok_or_else(|| Error::Refused(format!("no component {d} on the board")))).collect::<Result<_>>()?,
+            None => (0..b.components.len()).filter(|&k| ids.contains(&b.components[k].id.0)).collect(),
+        };
+        if comps.is_empty() {
+            return Err(Error::Refused("select one or more components first (or name them in `designators`)".into()));
+        }
+        if let Some(c) = comps.iter().map(|&k| &b.components[k]).find(|c| c.locked) {
+            return Err(Error::Refused(format!("{} is locked: unlock it in its properties first", c.designator)));
+        }
+        let last = (b.stack.copper_count().max(2) - 1) as u8;
+        let mut made: Vec<(String, Vec<pcb::Item>)> = vec![];
+        for &k in &comps {
+            let c = &b.components[k];
+            let pl = c.placement.xf();
+            made.push((c.designator.clone(), c.footprint.items.iter().map(|i| {
+                let mut i = i.clone();
+                i.kind = placed(&i.kind, &pl, last, &c.designator);
+                if let pcb::Kind::Pad(p) = &i.kind {
+                    i.net = i.net.or(p.net);
+                }
+                i.origin = None;
+                i
+            }).collect()));
+        }
+        let mut out = serde_json::Map::new();
+        for (d, mut items) in made {
+            for i in &mut items {
+                i.id = s.project.new_id();
+            }
+            out.insert(d, json!(items.iter().map(|i| i.id.0).collect::<Vec<_>>()));
+            board_mut(s, a.board)?.items.extend(items);
+        }
+        let b = board_mut(s, a.board)?;
+        let gone: Vec<Id> = comps.iter().map(|&k| b.components[k].id).collect();
+        b.components.retain(|c| !gone.contains(&c.id));
+        s.selection.retain(|x| !matches!(x, Sel::Board { id, .. } if gone.iter().any(|g| g.0 == *id)));
+        Ok(json!({"exploded": out}))
+    });
+
+/// Grow the selection to whole unions: selecting one member selects them all.
+pub(crate) fn expand_unions(s: &mut Session) {
+    let mut add = vec![];
+    for x in &s.selection {
+        let Sel::Board { board, id } = *x else { continue };
+        let Some(b) = s.project.boards.get(board) else { continue };
+        for u in b.unions.iter().filter(|u| u.members.iter().any(|m| m.0 == id)) {
+            add.extend(u.members.iter().map(|m| Sel::Board { board, id: m.0 }));
+        }
+    }
+    for x in add {
+        if !s.selection.contains(&x) {
+            s.selection.push(x);
+        }
+    }
+}
+
+cmd!(CREATE_UNION, "pcb.tools.convert.create_union_from_selected_objects", "Create Union From Selected Objects", "Group the selected objects (two or more tracks, pads, texts, components and so on) into a union: clicking any of them then selects them all, so they move together. An object can be in one union only; Break Union undoes it.", edits: true,
+    example: json!({"board": 0, "items": [12, 13]}),
+    run: |s, v| {
+        let a: A = params("pcb.tools.convert.create_union_from_selected_objects", v)?;
+        let ids = picked(s, a.board, &a.items);
+        let id = s.project.new_id();
+        let b = board_mut(s, a.board)?;
+        let known: Vec<Id> = ids.iter().filter(|x| b.items.iter().any(|i| i.id.0 == **x) || b.components.iter().any(|c| c.id.0 == **x)).map(|x| Id(*x)).collect();
+        if known.len() < 2 {
+            return Err(Error::Refused("select two or more board objects to make a union".into()));
+        }
+        if let Some(u) = b.unions.iter().find(|u| u.members.iter().any(|m| known.contains(m))) {
+            return Err(Error::Refused(format!("some of these are already in union {}: break that union first", u.id.0)));
+        }
+        b.unions.push(pcb::Union { id, members: known.clone() });
+        Ok(json!({"union": id.0, "members": known.iter().map(|m| m.0).collect::<Vec<_>>()}))
+    });
+
+cmd!(BREAK_UNION, "pcb.tools.convert.break_union", "Break Union", "Ungroup the unions the selected objects belong to: the objects stay where they are but select one at a time again.", edits: true,
+    example: json!({"board": 0, "items": [12]}),
+    run: |s, v| {
+        let a: A = params("pcb.tools.convert.break_union", v)?;
+        let ids = picked(s, a.board, &a.items);
+        let b = board_mut(s, a.board)?;
+        let broken: Vec<u64> = b.unions.iter().filter(|u| u.members.iter().any(|m| ids.contains(&m.0))).map(|u| u.id.0).collect();
+        if broken.is_empty() {
+            return Err(Error::Refused("none of the selected objects is in a union (select one member of the union to break)".into()));
+        }
+        b.unions.retain(|u| !broken.contains(&u.id.0));
+        Ok(json!({"broken": broken}))
+    });
+
+#[cfg(test)]
+mod tests {
+    use crate::{Sel, Session};
+    use coppercraft_model::pcb;
+    use serde_json::{Value, json};
+
+    fn usb_led() -> Session {
+        let script: Vec<Value> = serde_json::from_str(include_str!("../../../../examples/usb_led_board.json")).unwrap();
+        let upto = script.iter().position(|x| x["command"] == "pcb.place.text").unwrap();
+        let mut s = Session::default();
+        s.run_script(&Value::Array(script[..upto].to_vec())).unwrap();
+        s
+    }
+
+    fn line(s: &mut Session) -> Vec<u64> {
+        let r = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["2mm", "2mm"], ["6mm", "2mm"], ["6mm", "5mm"]], "width": "0.2mm"})).unwrap();
+        r["ids"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect()
+    }
+
+    fn layer_of(s: &Session, id: u64) -> pcb::Layer {
+        match &s.project.boards[0].items.iter().find(|i| i.id.0 == id).unwrap().kind {
+            pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } => *layer,
+            k => panic!("{k:?}"),
+        }
+    }
+
+    #[test]
+    fn tracks_and_lines_change_layers_and_nets() {
+        let mut s = usb_led();
+        let ids = line(&mut s);
+        s.run("pcb.tools.convert.convert_selected_tracks_to_lines", json!({"items": ids})).unwrap();
+        assert!(ids.iter().all(|i| layer_of(&s, *i) == pcb::Layer::Mechanical(1)));
+        assert!(s.run("pcb.tools.convert.convert_selected_tracks_to_lines", json!({"items": ids})).unwrap_err().to_string().contains("select tracks"));
+        s.selection = ids.iter().map(|&id| Sel::Board { board: 0, id }).collect();
+        let r = s.run("pcb.tools.convert.convert_selected_lines_to_tracks", json!({"layer": "bottom", "net": "GND"})).unwrap();
+        assert_eq!(r["converted"].as_array().unwrap().len(), 2);
+        let b = &s.project.boards[0];
+        assert!(ids.iter().all(|i| layer_of(&s, *i) == pcb::Layer::Copper(1) && b.items.iter().find(|x| x.id.0 == *i).unwrap().net == b.net("GND")));
+        assert!(s.run("pcb.tools.convert.convert_selected_lines_to_tracks", json!({"layer": "top_overlay"})).is_err());
+    }
+
+    #[test]
+    fn arcs_become_chords_within_the_error() {
+        let mut s = usb_led();
+        let r = s.run("pcb.place.arc", json!({"board": 0, "layer": 0, "centre": ["10mm", "25mm"], "radius": "2mm", "start": 0, "end": 90, "width": "0.25mm", "net": "GND"})).unwrap();
+        let id = r["id"].as_u64().unwrap();
+        let n = s.project.boards[0].items.len();
+        let out = s.run("pcb.tools.convert.convert_selected_arcs_to_tracks", json!({"items": [id], "max_error": "0.01mm"})).unwrap();
+        let ids: Vec<u64> = out["ids"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect();
+        assert!(ids.len() >= 4 && ids[0] == id, "{out}");
+        let b = &s.project.boards[0];
+        assert_eq!(b.items.len(), n - 1 + ids.len());
+        let c = coppercraft_model::geom::Point { x: 10_000_000, y: 25_000_000 };
+        for i in &ids {
+            let it = b.items.iter().find(|x| x.id.0 == *i).unwrap();
+            let pcb::Kind::Track { a, b: e, width, .. } = it.kind else { panic!() };
+            assert!(width == 250_000 && it.net == b.net("GND"));
+            for p in [a, e] {
+                assert!((p.distance(c) - 2e6).abs() < 2.0, "ends lie on the arc");
+            }
+            let mid = coppercraft_model::geom::Point { x: (a.x + e.x) / 2, y: (a.y + e.y) / 2 };
+            assert!(2e6 - mid.distance(c) <= 10_000.0 + 2.0, "sag within max_error");
+        }
+        assert!(s.run("pcb.tools.convert.convert_selected_arcs_to_tracks", json!({"items": [ids[0]]})).is_err());
+    }
+
+    #[test]
+    fn explode_keeps_pads_where_they_were() {
+        let mut s = usb_led();
+        let b = &s.project.boards[0];
+        let c = b.components.iter().find(|c| c.designator == "R3").unwrap().clone();
+        let pads = coppercraft_drc::ratsnest(b).len();
+        let world: Vec<_> = c.footprint.items.iter().filter_map(|i| match &i.kind {
+            pcb::Kind::Pad(p) => Some((c.placement.apply(p.at), p.net.or(i.net))),
+            _ => None,
+        }).collect();
+        s.selection = vec![Sel::Board { board: 0, id: c.id.0 }];
+        let r = s.run("pcb.tools.convert.explode_component_to_free_primitives", json!({})).unwrap();
+        assert_eq!(r["exploded"]["R3"].as_array().unwrap().len(), c.footprint.items.len());
+        let b = &s.project.boards[0];
+        assert!(b.components.iter().all(|x| x.designator != "R3") && s.selection.is_empty());
+        for (at, net) in world {
+            assert!(b.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Pad(p) if p.at == at) && i.net == net), "pad at {at:?} kept with its net");
+        }
+        assert_eq!(coppercraft_drc::ratsnest(b).len(), pads, "the free pads stay connected as before");
+        assert!(s.run("pcb.tools.convert.explode_component_to_free_primitives", json!({"designators": ["R3"]})).is_err());
+    }
+
+    #[test]
+    fn a_union_selects_as_one_until_broken() {
+        let mut s = usb_led();
+        let ids = line(&mut s);
+        let r1 = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap().id.0;
+        let u = s.run("pcb.tools.convert.create_union_from_selected_objects", json!({"items": [ids[0], ids[1], r1]})).unwrap();
+        assert_eq!(u["members"].as_array().unwrap().len(), 3);
+        assert!(s.run("pcb.tools.convert.create_union_from_selected_objects", json!({"items": [ids[0], ids[1]]})).unwrap_err().to_string().contains("already"));
+        s.run("edit.select", json!({"items": [{"in": "board", "board": 0, "id": ids[1]}]})).unwrap();
+        assert_eq!(s.selection.len(), 3);
+        // Saved and read back.
+        let dir = std::env::temp_dir().join(format!("coppercraft-union-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let back = coppercraft_model::file::open(&coppercraft_model::file::save(&s.project, &dir.join("u.ccprj")).unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(back.boards[0].unions, s.project.boards[0].unions);
+        s.run("pcb.tools.convert.break_union", json!({})).unwrap();
+        s.run("edit.select", json!({"items": [{"in": "board", "board": 0, "id": ids[1]}]})).unwrap();
+        assert_eq!(s.selection.len(), 1);
+        assert!(s.run("pcb.tools.convert.break_union", json!({})).is_err());
+        assert!(s.run("pcb.tools.convert.create_union_from_selected_objects", json!({"items": [ids[0]]})).is_err());
+    }
+}
