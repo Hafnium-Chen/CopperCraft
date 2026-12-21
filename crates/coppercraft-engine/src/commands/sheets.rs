@@ -486,16 +486,47 @@ fn val<T: serde::de::DeserializeOwned>(name: &str, v: &Value) -> Result<T> {
     serde_json::from_value(v.clone()).map_err(|e| Error::Refused(format!("`{name}`: {e}")))
 }
 
-cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, font, bold, italic. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, font, bold, italic. Text frame: text, size, border, fill, note, author, font, bold, italic. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, or any parameter name (Value, MPN, Manufacturer...).", edits: true,
+cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, font, bold, italic. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, font, bold, italic. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
     example: json!({"sheet": 0, "id": 12, "name": "text", "value": "SDA"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, id: u64, name: String, value: Value }
+        struct A { sheet: usize, id: Option<u64>, #[serde(default)] ids: Vec<u64>, name: Option<String>, value: Option<Value>, #[serde(default)] props: serde_json::Map<String, Value> }
         let a: A = params("sch.set_property", v)?;
-        let item = sheet_mut(s, a.sheet)?.items.iter_mut().find(|i| i.id == Id(a.id)).ok_or_else(|| Error::Refused(format!("no item {}", a.id)))?;
-        let key = a.name.to_ascii_lowercase();
-        let val_ = &a.value;
-        let unknown = |kind: &str, names: &str| Error::Refused(format!("a {kind} has no property `{}` (it has {names})", a.name));
+        let ids: Vec<u64> = a.id.into_iter().chain(a.ids).collect();
+        if ids.is_empty() {
+            return Err(Error::Refused("say which item: `id`, or `ids` for several".into()));
+        }
+        let mut props: Vec<(String, Value)> = a.props.into_iter().collect();
+        match (a.name, a.value) {
+            (Some(n), Some(v)) => props.insert(0, (n, v)),
+            (Some(n), None) => return Err(Error::Refused(format!("give `value` for `{n}`"))),
+            (None, _) if props.is_empty() => return Err(Error::Refused("give `name` and `value`, or `props` as {name: value}".into())),
+            _ => {}
+        }
+        // `font` goes first: it resets bold and italic, which may follow.
+        props.sort_by_key(|(n, _)| !n.eq_ignore_ascii_case("font"));
+        for id in &ids {
+            for (name, value) in &props {
+                let item = sheet_mut(s, a.sheet)?.items.iter_mut().find(|i| i.id == Id(*id)).ok_or_else(|| Error::Refused(format!("no item {id}")))?;
+                // `x` and `y` move any item so its Location (the point it turns about) lands there.
+                let axis = name.to_ascii_lowercase();
+                if axis == "x" || axis == "y" {
+                    let to = val::<Len>(&axis, value)?.0;
+                    let now = super::sch_anchor(item);
+                    let d = if axis == "x" { pt(to - now.x, 0) } else { pt(0, to - now.y) };
+                    super::transform(s, crate::Sel::Sheet { sheet: a.sheet, id: *id }, &|p| p + d, 0.0)?;
+                } else {
+                    set_one(item, name, value)?;
+                }
+            }
+        }
+        Ok(json!({"items": ids.len()}))
+    });
+
+/// Set property `name` of one sheet item (see `sch.set_property`).
+fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
+        let key = name.to_ascii_lowercase();
+        let unknown = |kind: &str, names: &str| Error::Refused(format!("a {kind} has no property `{name}` (it has {names})"));
         let at_of = |val_: &Value| val::<P>("at", val_).map(P::pt);
         match &mut item.kind {
             sch::Kind::NetLabel(l) => match key.as_str() {
@@ -531,7 +562,7 @@ cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property 
                 _ => return Err(unknown("sheet symbol", "name, file, width, height, at")),
             },
             sch::Kind::HarnessConnector(c) => match key.as_str() {
-                "type" | "name" | "type_name" => c.type_name = val("type", val_)?,
+                "type" | "name" | "type_name" | "text" => c.type_name = val("type", val_)?,
                 "side" => c.side = val("side", val_)?,
                 "width" => c.size.x = val::<Len>("width", val_)?.0,
                 "height" => c.size.y = val::<Len>("height", val_)?.0,
@@ -559,8 +590,9 @@ cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property 
                 "size" => t.size = val::<Len>("size", val_)?.0,
                 "angle" => t.angle = val("angle", val_)?,
                 "at" => t.at = at_of(val_)?,
+                "justify" | "justification" => t.justify = val("justify", val_)?,
                 k if set_font(&mut t.font, k, val_)? => {}
-                _ => return Err(unknown("text", "text, size, angle, at, font, bold, italic")),
+                _ => return Err(unknown("text", "text, size, angle, at, justify, font, bold, italic")),
             },
             sch::Kind::Junction { at } | sch::Kind::NoErc { at } => match key.as_str() {
                 "at" => *at = at_of(val_)?,
@@ -572,13 +604,16 @@ cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property 
                     other => other.to_string(),
                 };
                 match key.as_str() {
+                    "at" => c.placement.at = at_of(val_)?,
+                    "angle" | "rotation" => c.placement.rotation = val::<f64>("rotation", val_)?.rem_euclid(360.0),
+                    "mirror" | "mirrored" => c.placement.mirror = val("mirror", val_)?,
                     "designator" => c.designator = text,
                     "description" => c.description = text,
                     "footprint" => {
                         c.footprints.retain(|f| *f != text);
                         c.footprints.insert(0, text);
                     }
-                    _ => set_param(&mut c.params, &canonical(&a.name), text),
+                    _ => set_param(&mut c.params, &canonical(name), text),
                 }
             }
             sch::Kind::TextFrame(f) => match key.as_str() {
@@ -592,7 +627,7 @@ cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property 
                 _ => return Err(unknown("text frame", "text, size, border, fill, note, author, font, bold, italic")),
             },
             sch::Kind::ParameterSet(p) => match key.as_str() {
-                "name" => p.name = val("name", val_)?,
+                "name" | "text" => p.name = val("name", val_)?,
                 "angle" => p.angle = val("angle", val_)?,
                 "at" => p.at = at_of(val_)?,
                 // Any other name is one of its parameters; an empty value removes it.
@@ -601,23 +636,23 @@ cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property 
                         Value::String(t) => t.clone(),
                         other => other.to_string(),
                     };
-                    p.params.retain(|q| !q.name.eq_ignore_ascii_case(&a.name));
+                    p.params.retain(|q| !q.name.eq_ignore_ascii_case(name));
                     if !text.is_empty() {
-                        p.params.push(coppercraft_model::Param { name: a.name.clone(), value: text });
+                        p.params.push(coppercraft_model::Param { name: name.to_string(), value: text });
                     }
                 }
             },
             sch::Kind::Blanket(bl) => match key.as_str() {
-                "name" => bl.name = val("name", val_)?,
+                "name" | "text" => bl.name = val("name", val_)?,
                 // Any other name is one of its parameters; an empty value removes it.
                 _ => {
                     let text: String = match val_ {
                         Value::String(t) => t.clone(),
                         other => other.to_string(),
                     };
-                    bl.params.retain(|q| !q.name.eq_ignore_ascii_case(&a.name));
+                    bl.params.retain(|q| !q.name.eq_ignore_ascii_case(name));
                     if !text.is_empty() {
-                        bl.params.push(coppercraft_model::Param { name: a.name.clone(), value: text });
+                        bl.params.push(coppercraft_model::Param { name: name.to_string(), value: text });
                     }
                 }
             },
@@ -628,8 +663,8 @@ cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property 
             },
             sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::BusEntry { .. } | sch::Kind::CompileMask { .. } => return Err(Error::Refused("wires, buses and compile masks have no properties to set; move or redraw them".into())),
         }
-        Ok(json!({}))
-    });
+        Ok(())
+}
 
 /// The usual spelling of the parameters the BOM reads.
 pub(crate) fn canonical(name: &str) -> String {
@@ -754,6 +789,24 @@ mod tests {
         s.run("sch.set_property", json!({"sheet": 0, "id": bold, "name": "font", "value": "stroke"})).unwrap();
         assert_eq!(font(&s, bold), pcb::TextFont::Stroke);
         assert!(s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "x", "font": "Comic Sans"})).unwrap_err().to_string().contains("JetBrains Mono"));
+        // Several items and several properties in one undo step; font goes before bold whatever the order.
+        let undo = s.undo.len();
+        s.run("sch.set_property", json!({"sheet": 0, "ids": [text, bold], "props": {"bold": true, "font": "Inter"}})).unwrap();
+        assert_eq!((font(&s, text), font(&s, bold)), (tt("Inter", true, false), tt("Inter", true, false)));
+        assert_eq!(s.undo.len(), undo + 1);
+        // One refusal leaves every item as it was.
+        let e = s.run("sch.set_property", json!({"sheet": 0, "ids": [text, bold], "name": "size", "value": "100mil"})).unwrap_err().to_string();
+        assert!(e.contains("size"), "{e}");
+        assert_eq!(s.undo.len(), undo + 1);
+        assert!(s.run("sch.set_property", json!({"sheet": 0, "name": "text", "value": "x"})).unwrap_err().to_string().contains("ids"));
+        // Location: x and y move any item, keeping the other coordinate.
+        s.run("sch.set_property", json!({"sheet": 0, "ids": [text, label], "name": "x", "value": "500mil"})).unwrap();
+        let at = |s: &Session, id: u64| crate::commands::sch_anchor(s.project.sheets[0].items.iter().find(|i| i.id.0 == id).unwrap());
+        assert_eq!((at(&s, text).x, at(&s, label).x), (coppercraft_model::geom::mil(500.0), coppercraft_model::geom::mil(500.0)));
+        assert_eq!(at(&s, label).y, coppercraft_model::geom::mil(1200.0));
+        s.run("sch.set_property", json!({"sheet": 0, "id": r1, "props": {"rotation": 450, "mirror": true, "y": "300mil"}})).unwrap();
+        let sch::Kind::Component(c) = &s.project.sheets[0].items.iter().find(|i| i.id.0 == r1).unwrap().kind else { panic!() };
+        assert_eq!((c.placement.rotation, c.placement.mirror, c.placement.at.y), (90.0, true, coppercraft_model::geom::mil(300.0)));
         s.run("sch.place.directives.parameter_set", json!({"sheet": 0, "at": [0, 0], "params": {"ClassName": "Power"}})).unwrap();
         // The new bus placements exist and a sheet entry can be added to a symbol.
         s.run("sch.place.bus", json!({"sheet": 0, "points": [[0, 0], ["100mil", 0]]})).unwrap();

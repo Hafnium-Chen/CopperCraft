@@ -39,16 +39,16 @@
 + Designator
 + Comment
 - Part N of M
-- Description
++ Description
 - Design Item ID
 - Source
 - Library Link
 - Type
 # Location
-- Location X
-- Location Y
-- Rotation
-- Mirrored
++ Location X
++ Location Y
++ Rotation
++ Mirrored
 - Locked
 # Graphical
 - Show All Pins On Sheet
@@ -79,54 +79,54 @@
 
 [sch.net_label]
 # General
-- Net Name
++ Net Name
 + Font
 - Color
 - Justification
 # Location
-- Location X
-- Location Y
-- Rotation
++ Location X
++ Location Y
++ Rotation
 
 [sch.port]
 # General
-- Name
-- I/O Type
++ Name
++ I/O Type
 - Style
-- Width
-- Height
++ Width
++ Height
 - Alignment
 - Border Colour
 - Fill Colour
 - Text Colour
 - Unique ID
 # Location
-- Location X
-- Location Y
++ Location X
++ Location Y
 - Rotation
 
 [sch.power_port]
 # General
-- Net
-- Style
++ Net
++ Style
 - Font
 - Color
 # Location
-- Location X
-- Location Y
-- Rotation
-- Show Net Name
++ Location X
++ Location Y
++ Rotation
++ Show Net Name
 
 [sch.sheet_symbol]
 # General
-- Designator
-- File Name
++ Designator
++ File Name
 - Unique ID
 - Show Hidden Text Fields
 - Local Colours
 # Location
-- Location X
-- Location Y
++ Location X
++ Location Y
 - Rotation
 # Parameters
 - Parameter Table
@@ -143,18 +143,18 @@
 
 [sch.text]
 # General
-- Text
++ Text
 + Font
 - Colour
-- Justification
++ Justification
 # Location
-- Location X
-- Location Y
-- Rotation
++ Location X
++ Location Y
++ Rotation
 - Mirrored
 # Text Frame
 - Word Wrap
-- Show Border
++ Show Border
 - Clip To Area
 - Fill Colour
 - Border Width

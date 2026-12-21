@@ -266,6 +266,48 @@ impl TextFont {
     pub fn is_stroke(&self) -> bool {
         matches!(self, TextFont::Stroke)
     }
+
+    /// One line for lists and Find Similar: `stroke` (what Stroke is called there), or the family
+    /// with " Bold" and " Italic".
+    pub fn label(&self, stroke: &str) -> String {
+        match self {
+            TextFont::Stroke => stroke.to_string(),
+            TextFont::TrueType { family, bold, italic } => format!("{family}{}{}", if *bold { " Bold" } else { "" }, if *italic { " Italic" } else { "" }),
+        }
+    }
+
+    /// Reads [`TextFont::label`] back: "Default", "Stroke" or empty is Stroke, and a family may
+    /// end in " Bold", " Italic" or both. The family is not checked here.
+    pub fn from_label(text: &str) -> TextFont {
+        let mut t = text.trim().to_string();
+        let mut strip = |w: &str| match t.to_ascii_lowercase().strip_suffix(w) {
+            Some(rest) => {
+                t.truncate(rest.len());
+                true
+            }
+            None => false,
+        };
+        let italic = strip(" italic");
+        let bold = strip(" bold");
+        if t.is_empty() || t.eq_ignore_ascii_case("default") || t.eq_ignore_ascii_case("stroke") {
+            return TextFont::Stroke;
+        }
+        TextFont::TrueType { family: t, bold, italic }
+    }
+}
+
+#[cfg(test)]
+mod text_font_tests {
+    use super::TextFont;
+
+    #[test]
+    fn labels_read_back() {
+        let f = TextFont::TrueType { family: "Inter".into(), bold: true, italic: true };
+        assert_eq!(f.label("Default"), "Inter Bold Italic");
+        assert_eq!(TextFont::from_label("Inter Bold Italic"), f);
+        assert_eq!(TextFont::from_label(" Default "), TextFont::Stroke);
+        assert_eq!(TextFont::from_label("liberation sans"), TextFont::TrueType { family: "liberation sans".into(), bold: false, italic: false });
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

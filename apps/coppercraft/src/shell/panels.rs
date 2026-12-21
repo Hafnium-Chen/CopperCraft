@@ -11,6 +11,7 @@ mod library;
 pub(super) use library::{PartDrag, footprint_preview};
 mod objects;
 mod params;
+mod schprops;
 mod partedit;
 pub(super) use partedit::{PART_DOC, PeTool};
 mod project;
@@ -411,6 +412,12 @@ pub(in crate::shell) fn len_number(nm: Coord, mm: bool) -> String {
     if s == "-0" { "0".into() } else { s.to_string() }
 }
 
+/// A typed length: a bare number takes the given unit, anything else goes to the engine as typed.
+pub(in crate::shell) fn with_unit(t: &str, mm: bool) -> String {
+    let t = t.trim();
+    if t.parse::<f64>().is_ok() { format!("{t}{}", if mm { "mm" } else { "mil" }) } else { t.to_string() }
+}
+
 /// A length with its unit: "0.15mm" or "5.91mil".
 pub(in crate::shell) fn len_text(nm: Coord, mm: bool) -> String {
     format!("{}{}", len_number(nm, mm), if mm { "mm" } else { "mil" })
@@ -425,5 +432,7 @@ mod tests {
         assert_eq!(super::len_text(254_000, false), "10mil");
         assert_eq!(super::len_text(-1, true), "0mm");
         assert_eq!(super::len_number(2_540_000, true), "2.54");
+        assert_eq!(super::with_unit("2.5", true), "2.5mm");
+        assert_eq!(super::with_unit(" 100mil", true), "100mil");
     }
 }

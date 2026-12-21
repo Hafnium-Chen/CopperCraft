@@ -17,6 +17,8 @@ pub struct Similar {
     props: Map<String, Value>,
     same: BTreeSet<String>,
     count: usize,
+    /// Look on every schematic sheet, not just the reference object's (Altium's Open Documents).
+    all_sheets: bool,
 }
 
 /// Property order and labels in the Find Similar window.
@@ -34,7 +36,29 @@ const PROPS: &[(&str, &str)] = &[
     ("lib_ref", "Library Reference"),
     ("value", "Value"),
     ("text", "Text"),
+    ("description", "Description"),
+    ("rotation", "Rotation"),
+    ("style", "Style"),
+    ("io", "I/O Type"),
+    ("font", "Font"),
+    ("text_size", "Text Size"),
 ];
+
+/// The sch.set_property name for a Find Similar property a schematic set can take.
+fn sch_prop(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "text" => "text",
+        "value" => "value",
+        "description" => "description",
+        "footprint" => "footprint",
+        "rotation" => "angle",
+        "style" => "style",
+        "io" => "io",
+        "text_size" => "size",
+        _ => return None,
+    })
+}
+
 
 impl Shell {
     /// Properties of one free track, arc, via or pad, editable. False when the selection is not one.
@@ -267,7 +291,7 @@ impl Shell {
                 let item = self.session.selection.first().copied();
                 let props = v["props"].as_object().cloned().unwrap_or_default();
                 if let Some(item) = item {
-                    self.pn.similar = Some(Similar { item, props, same: same.iter().map(|s| s.to_string()).collect(), count: v["count"].as_u64().unwrap_or(0) as usize });
+                    self.pn.similar = Some(Similar { item, props, same: same.iter().map(|s| s.to_string()).collect(), count: v["count"].as_u64().unwrap_or(0) as usize, all_sheets: false });
                 }
             }
             Err(e) => self.messages.push(format!("Find Similar Objects: {e}")),
@@ -308,7 +332,7 @@ impl Shell {
                     ui.label(show_value(key, v, mm));
                     // Which properties one edit can set on the whole set.
                     let board = matches!(sim.item, Sel::Board { .. });
-                    let settable = if board { matches!(*key, "net" | "layer" | "width" | "diameter" | "hole") } else { *key == "value" };
+                    let settable = if board { matches!(*key, "net" | "layer" | "width" | "diameter" | "hole") } else { *key == "font" || sch_prop(key).is_some() };
                     if settable {
                         let now = show_value(key, v, mm);
                         if let Some(t) = cell(ui, cells, format!("similar:{key}"), &now, 110.0) {
@@ -321,6 +345,9 @@ impl Shell {
                 }
             });
             ui.add_space(6.0);
+            if matches!(sim.item, Sel::Sheet { .. }) && ui.checkbox(&mut sim.all_sheets, "Every sheet").on_hover_text("Look on every schematic sheet, not only this one").changed() {
+                changed = true;
+            }
             ui.horizontal(|ui| {
                 ui.label(format!("{} matching object(s)", sim.count));
                 if ui.button("Select Matching").clicked() {
@@ -329,28 +356,30 @@ impl Shell {
             });
             ui.weak("Type in \"Set all to\" and press Enter to change every matching object.");
         });
-        let (item, same) = (sim.item, sim.same.iter().cloned().collect::<Vec<_>>());
+        let (item, same, all) = (sim.item, sim.same.iter().cloned().collect::<Vec<_>>(), sim.all_sheets);
         if !open {
             self.pn.similar = None;
             return;
         }
         if changed
-            && let Ok(v) = self.session.run("edit.find_similar", json!({"item": item, "same": same, "select": false}))
+            && let Ok(v) = self.session.run("edit.find_similar", json!({"item": item, "same": same, "select": false, "all_sheets": all}))
             && let Some(s) = &mut self.pn.similar
         {
             s.count = v["count"].as_u64().unwrap_or(0) as usize;
         }
         if select {
-            self.engine("edit.find_similar", json!({"item": item, "same": same, "select": true}));
+            self.engine("edit.find_similar", json!({"item": item, "same": same, "select": true, "all_sheets": all}));
+            // As Altium's Run Inspector: the set is ready to edit together in Properties.
+            self.show_panel("view.panel.properties");
         }
         if let Some((key, text)) = apply {
-            self.pn_similar_apply(item, &same, &key, &text);
+            self.pn_similar_apply(item, &same, all, &key, &text);
         }
     }
 
     /// Set `key` to `text` on every object matching `item` in `same`.
-    fn pn_similar_apply(&mut self, item: Sel, same: &[String], key: &str, text: &str) {
-        let Some(found) = self.engine("edit.find_similar", json!({"item": item, "same": same, "select": true})) else { return };
+    fn pn_similar_apply(&mut self, item: Sel, same: &[String], all: bool, key: &str, text: &str) {
+        let Some(found) = self.engine("edit.find_similar", json!({"item": item, "same": same, "select": true, "all_sheets": all})) else { return };
         let items = found["items"].clone();
         let value = match key {
             "width" | "diameter" | "hole" => match self.pn_parse(text) {
@@ -370,14 +399,35 @@ impl Shell {
         if matches!(item, Sel::Board { .. }) {
             self.engine("pcb.items.set", json!({ "items": items, key: value }));
         } else {
-            for s in items.as_array().into_iter().flatten() {
-                if s["in"] == "sheet" {
-                    self.engine("sch.set_param", json!({"sheet": s["sheet"], "id": s["id"], "name": "Value", "value": value}));
+            // One sch.set_property per sheet: one undo step for each sheet the set covers.
+            let props = match (key, sch_prop(key)) {
+                ("font", _) => Value::Object(crate::shell::font_pick::params(&coppercraft_model::pcb::TextFont::from_label(text), "")),
+                ("text_size", _) => match self.pn_parse(text) {
+                    Some(nm) => json!({"size": nm}),
+                    None => return self.messages.push(format!("`{text}` is not a length (try 10 or \"2.5mm\")")),
+                },
+                ("rotation", _) => match text.trim().trim_end_matches(|c: char| !c.is_ascii_digit()).parse::<f64>() {
+                    Ok(a) => json!({"angle": a}),
+                    Err(_) => return self.messages.push(format!("`{text}` is not an angle (try 90)")),
+                },
+                ("style" | "io", Some(name)) => json!({ name: text.trim().to_ascii_lowercase().replace(' ', "_") }),
+                (_, Some(name)) => json!({ name: value }),
+                (_, None) => return,
+            };
+            let mut sheets: Vec<(u64, Vec<Value>)> = vec![];
+            for s in items.as_array().into_iter().flatten().filter(|s| s["in"] == "sheet") {
+                let n = s["sheet"].as_u64().unwrap_or(0);
+                match sheets.iter_mut().find(|e| e.0 == n) {
+                    Some(e) => e.1.push(s["id"].clone()),
+                    None => sheets.push((n, vec![s["id"].clone()])),
                 }
+            }
+            for (sheet, ids) in sheets {
+                self.engine("sch.set_property", json!({"sheet": sheet, "ids": ids, "props": props}));
             }
         }
         // Read the reference object's properties again so the window shows the new values.
-        if let Ok(v) = self.session.run("edit.find_similar", json!({"item": item, "same": same, "select": false}))
+        if let Ok(v) = self.session.run("edit.find_similar", json!({"item": item, "same": same, "select": false, "all_sheets": all}))
             && let Some(s) = &mut self.pn.similar
         {
             s.props = v["props"].as_object().cloned().unwrap_or_default();
@@ -532,11 +582,17 @@ impl Shell {
 /// A Find Similar value as text: lengths in the current units.
 fn show_value(key: &str, v: &Value, mm: bool) -> String {
     match (key, v) {
-        ("width" | "diameter" | "hole", Value::Number(n)) => n.as_i64().map_or(n.to_string(), |c| len_text(c, mm)),
+        ("width" | "diameter" | "hole" | "text_size", Value::Number(n)) => n.as_i64().map_or(n.to_string(), |c| len_text(c, mm)),
         ("size", Value::Array(a)) => a.iter().filter_map(Value::as_i64).map(|c| len_text(c, mm)).collect::<Vec<_>>().join(" x "),
+        ("rotation", Value::Number(n)) => format!("{n} Degrees"),
+        ("style" | "io", Value::String(s)) => s.split('_').map(|w| w[..1].to_uppercase() + &w[1..]).collect::<Vec<_>>().join(" "),
         (_, Value::Null) => "None".into(),
         (_, Value::String(s)) if s.is_empty() => "(empty)".into(),
         (_, Value::String(s)) => s.clone(),
         _ => v.to_string(),
     }
+}
+
+#[cfg(test)]
+mod tests {
 }

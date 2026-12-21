@@ -653,7 +653,7 @@ impl Shell {
         });
         self.be.move_open = open;
         if go {
-            let unit = |t: &str| if t.trim().parse::<f64>().is_ok() { format!("{}{}", t.trim(), if self.units_mm { "mm" } else { "mil" }) } else { t.trim().to_string() };
+            let unit = |t: &str| super::panels::with_unit(t, self.units_mm);
             let (dx, dy) = (unit(&self.be.dx), unit(&self.be.dy));
             if self.engine("edit.move", json!({"dx": dx, "dy": dy})).is_some() {
                 self.be.move_open = false;

@@ -91,27 +91,27 @@ impl Shell {
             .items
             .iter()
             .map(|i| {
-                let (kind, name, at, value) = match &i.kind {
-                    sch::Kind::Component(c) => ("Component", c.designator.clone(), Some(c.placement.at), Some(coppercraft_model::param(&c.params, "Value").unwrap_or_default().to_string())),
-                    sch::Kind::Wire { points } => ("Wire", String::new(), points.first().copied(), None),
-                    sch::Kind::Bus { points } => ("Bus", String::new(), points.first().copied(), None),
-                    sch::Kind::BusEntry { a, .. } => ("Bus Entry", String::new(), Some(*a), None),
-                    sch::Kind::Junction { at } => ("Junction", String::new(), Some(*at), None),
-                    sch::Kind::NetLabel(l) => ("Net Label", l.text.clone(), Some(l.at), None),
-                    sch::Kind::PowerPort(p) => ("Power Port", p.net.clone(), Some(p.at), None),
-                    sch::Kind::Port(p) => ("Port", p.name.clone(), Some(p.at), None),
-                    sch::Kind::SheetSymbol(s) => ("Sheet Symbol", s.name.clone(), Some(s.at), None),
-                    sch::Kind::NoErc { at } => ("No ERC", String::new(), Some(*at), None),
-                    sch::Kind::HarnessConnector(c) => ("Harness Connector", c.type_name.clone(), Some(c.at), None),
-                    sch::Kind::SignalHarness { points, name } => ("Signal Harness", name.clone(), points.first().copied(), None),
-                    sch::Kind::Text(t) => ("Text", t.text.clone(), Some(t.at), None),
-                    sch::Kind::Shape(sh) => ("Graphic", String::new(), Some(sh.bbox().min), None),
-                    sch::Kind::TextFrame(f) => (if f.note { "Note" } else { "Text Frame" }, f.text.lines().next().unwrap_or_default().to_string(), Some(f.a), None),
-                    sch::Kind::ParameterSet(p) => ("Parameter Set", p.name.clone(), Some(p.at), None),
-                    sch::Kind::CompileMask { a, .. } => ("Compile Mask", String::new(), Some(*a), None),
-                    sch::Kind::Blanket(b) => ("Blanket", b.name.clone(), b.points.first().copied(), None),
+                let (name, at, value) = match &i.kind {
+                    sch::Kind::Component(c) => (c.designator.clone(), Some(c.placement.at), Some(coppercraft_model::param(&c.params, "Value").unwrap_or_default().to_string())),
+                    sch::Kind::Wire { points } => (String::new(), points.first().copied(), None),
+                    sch::Kind::Bus { points } => (String::new(), points.first().copied(), None),
+                    sch::Kind::BusEntry { a, .. } => (String::new(), Some(*a), None),
+                    sch::Kind::Junction { at } => (String::new(), Some(*at), None),
+                    sch::Kind::NetLabel(l) => (l.text.clone(), Some(l.at), None),
+                    sch::Kind::PowerPort(p) => (p.net.clone(), Some(p.at), None),
+                    sch::Kind::Port(p) => (p.name.clone(), Some(p.at), None),
+                    sch::Kind::SheetSymbol(s) => (s.name.clone(), Some(s.at), None),
+                    sch::Kind::NoErc { at } => (String::new(), Some(*at), None),
+                    sch::Kind::HarnessConnector(c) => (c.type_name.clone(), Some(c.at), None),
+                    sch::Kind::SignalHarness { points, name } => (name.clone(), points.first().copied(), None),
+                    sch::Kind::Text(t) => (t.text.clone(), Some(t.at), None),
+                    sch::Kind::Shape(sh) => (String::new(), Some(sh.bbox().min), None),
+                    sch::Kind::TextFrame(f) => (f.text.lines().next().unwrap_or_default().to_string(), Some(f.a), None),
+                    sch::Kind::ParameterSet(p) => (p.name.clone(), Some(p.at), None),
+                    sch::Kind::CompileMask { a, .. } => (String::new(), Some(*a), None),
+                    sch::Kind::Blanket(b) => (b.name.clone(), b.points.first().copied(), None),
                 };
-                Row { sel: Sel::Sheet { sheet: si, id: i.id.0 }, kind, name, layer: String::new(), at, size: String::new(), value }
+                Row { sel: Sel::Sheet { sheet: si, id: i.id.0 }, kind: i.kind.title(), name, layer: String::new(), at, size: String::new(), value }
             })
             .collect()
     }
