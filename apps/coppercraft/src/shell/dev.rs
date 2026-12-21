@@ -320,6 +320,9 @@ impl Shell {
         if matches!(step, Raw::Click(..)) && *n == 2 {
             self.dev.clicked = Some(std::time::Instant::now());
         }
+        // A headless shot window never has focus, and the panel host ignores input without it
+        // (the docking script does the same), so clicks and typing in panel cards would be lost.
+        raw.focused = true;
         let ev = &mut raw.events;
         match (&*step, *n) {
             (Raw::Click(p, _), 0) => ev.push(egui::Event::PointerMoved(*p)),
