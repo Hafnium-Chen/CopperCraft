@@ -106,7 +106,7 @@ cmd!(SCH_SHEET_FRAME, "sch.sheet.frame", "Sheet Frame", "What sheet `sheet`'s bo
         Ok(out)
     });
 
-cmd!(PROJECT_LOGO, "project.logo", "Company Logo", "Set the company logo every title block shows from the PNG file at `path` (saved with the project as logo.png), or remove it with `clear`: true. Without a logo the title block shows the Company parameter there.", edits: true,
+cmd!(PROJECT_LOGO, "project.logo", "Company Logo", "Set the company logo every title block shows from the PNG file at `path` (saved with the project as logo.png), or remove it with `clear`: true. The CopperCraft template has a built-in logo. An uploaded PNG replaces it, and clearing the upload restores it.", edits: true,
     example: json!({"path": "/path/to/logo.png"}),
     run: |s, v| {
         #[derive(Deserialize)]

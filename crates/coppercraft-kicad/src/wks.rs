@@ -74,6 +74,7 @@ fn text(s: &str, at: (Coord, Coord), corner: &str, size: Coord, bold: bool, anch
 /// The drawing sheet for template `t` on paper `size`, with `logo` (PNG bytes, may be empty) in
 /// the logo slot.
 pub fn worksheet(t: &Template, size: Point, logo: &[u8]) -> String {
+    let logo = t.logo(logo);
     let m = mm(t.margin);
     let mut root = node("kicad_wks").child(node("version").int(20231118)).child(node("generator").str("coppercraft")).child(
         node("setup")
@@ -239,7 +240,7 @@ mod tests {
         let text = worksheet(&t, pt(nm(297.0), nm(210.0)), &[]);
         let parsed = crate::sexpr::parse(&text).unwrap();
         assert_eq!(parsed.head(), Some("kicad_wks"));
-        for want in ["${TITLE}", "${REVISION}", "${ISSUE_DATE}", "${COMMENT1}", "${COMMENT2}", "${#} of ${##}", "${FILENAME}", "${SIZE}", "${REV1DATE}", "${COMPANY}", "\"TITLE\""] {
+        for want in ["${TITLE}", "${REVISION}", "${ISSUE_DATE}", "${COMMENT1}", "${COMMENT2}", "${#} / ${##}", "${FILENAME}", "${SIZE}", "${REV1DATE}", "(bitmap", "\"DOCUMENT\""] {
             assert!(text.contains(want), "{want} missing");
         }
         for zone in ["\"1\"", "\"5\"", "\"A\"", "\"D\""] {

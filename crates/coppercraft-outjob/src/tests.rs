@@ -76,8 +76,7 @@ fn default_fab_runs_on_led_board() {
     let sch = coppercraft_render::pdf::text(&pdf("Schematic"));
     let size = p.sheets[0].size;
     let media = format!("/MediaBox [0 0 {:.2} {:.2}]", to_mm_f(size.x), to_mm_f(size.y));
-    // The template's labels are cased as its author wrote them, so compare without case.
-    assert!(sch.contains(&media) && sch.to_ascii_uppercase().contains("(TITLE)") && sch.contains("(1 of 1)"), "schematic frame {media}");
+    assert!(sch.contains(&media) && sch.contains("(DOCUMENT)") && sch.contains("1 / 1"), "schematic frame {media}");
     let mut readme = String::new();
     z.by_name("readme.txt").unwrap().read_to_string(&mut readme).unwrap();
     assert!(readme.contains("DRILL TABLE") && readme.contains("HASL") && readme.contains("F_Cu"), "{readme}");
@@ -358,11 +357,11 @@ fn hierarchical_schematic_pdf_numbers_sheets_in_hierarchy_order() {
     assert_eq!(coppercraft_model::frame::Fields::of(&p, 1).get("SheetNumber"), Some("1"));
     p.sheets[0].size = coppercraft_model::geom::Point::default();
     let pdf = coppercraft_render::pdf::text(&crate::pdfs::schematic(&p, "2026-12-21").unwrap());
-    let pages: Vec<&str> = pdf.split("endstream").filter(|c| c.contains(" of 3)")).collect();
+    let pages: Vec<&str> = pdf.split("endstream").filter(|c| c.contains(" / 3)")).collect();
     assert_eq!(pages.len(), 3);
     for (k, name) in ["Top", "Mcu", "Power"].iter().enumerate() {
         let page = pages[k];
-        assert!(page.contains(&format!("({} of 3)", k + 1)) && page.contains(&format!("({name})")), "page {} is not {name}", k + 1);
+        assert!(page.contains(&format!("{} / 3)", k + 1)) && page.contains(&format!("({name})")), "page {} is not {name}", k + 1);
         assert!(page.contains("(DRAWN BY)") && page.contains("(REVISION)"), "page {} lacks the sheet template", k + 1);
     }
     // Bookmarks follow the hierarchy (Mcu and Power sit under Top), and each sheet symbol is a link

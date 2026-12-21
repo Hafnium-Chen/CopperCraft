@@ -6,6 +6,7 @@
 //! frame's measures, then one line per title block object (`line`, `rect`, `text`, `logo`),
 //! sorted by id. Object coordinates are nanometres from the bottom right corner of the drawing
 //! border, so they are zero or negative in x and zero or positive in y.
+//! The optional header `block_bounds` reserves space without drawing an outline.
 //!
 //! Text may hold fields in braces, filled in when the frame is drawn ([`Fields`]):
 //! `{Title}`, `{DocumentNumber}`, `{Revision}`, `{DrawnBy}`, `{CheckedBy}`, `{Company}`, `{Date}`,
@@ -122,6 +123,12 @@ pub fn paper_of(size: Point) -> Option<&'static Paper> {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Template {
+    /// Use the bundled CopperCraft mark when no project logo is set.
+    #[serde(default)]
+    pub coppercraft_logo: bool,
+    /// Space reserved for the title block, relative to the drawing border's bottom right.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_bounds: Option<Rect>,
     pub name: String,
     #[serde(default)]
     pub description: String,
@@ -144,6 +151,10 @@ pub struct Template {
 
 #[derive(Serialize, Deserialize)]
 struct Header {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    coppercraft_logo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    block_bounds: Option<Rect>,
     format: String,
     name: String,
     #[serde(default)]
@@ -218,20 +229,25 @@ impl Object {
 }
 
 impl Template {
+    /// Resolve the logo without adding bundled assets to project data.
+    pub fn logo<'a>(&self, project_logo: &'a [u8]) -> &'a [u8] {
+        logo_png(project_logo, self.coppercraft_logo)
+    }
+
     pub fn parse(text: &str, path: &str) -> Result<Template, Error> {
         let (h, mut objects): (Header, Vec<Object>) = parse_doc(text, FORMAT, path)?;
         if h.name.trim().is_empty() {
             return Err(format_err(format!("{path}: the template has no name")));
         }
         objects.sort_by_key(Object::id);
-        Ok(Template { name: h.name, description: h.description, margin: h.margin, strip: h.strip, zone: h.zone, frame_width: h.frame_width, line_width: h.line_width, outer_width: h.outer_width, zone_ticks: h.zone_ticks, objects })
+        Ok(Template { coppercraft_logo: h.coppercraft_logo, block_bounds: h.block_bounds, name: h.name, description: h.description, margin: h.margin, strip: h.strip, zone: h.zone, frame_width: h.frame_width, line_width: h.line_width, outer_width: h.outer_width, zone_ticks: h.zone_ticks, objects })
     }
 
     /// The template as its canonical text.
     pub fn to_text(&self) -> Result<String, Error> {
         let mut doc = Doc::default();
         let t = self.clone();
-        doc.header(&Header { format: FORMAT.into(), name: t.name, description: t.description, margin: t.margin, strip: t.strip, zone: t.zone, frame_width: t.frame_width, line_width: t.line_width, outer_width: t.outer_width, zone_ticks: t.zone_ticks })?;
+        doc.header(&Header { coppercraft_logo: t.coppercraft_logo, block_bounds: t.block_bounds, format: FORMAT.into(), name: t.name, description: t.description, margin: t.margin, strip: t.strip, zone: t.zone, frame_width: t.frame_width, line_width: t.line_width, outer_width: t.outer_width, zone_ticks: t.zone_ticks })?;
         let mut objects = self.objects.clone();
         objects.sort_by_key(Object::id);
         for o in &objects {
@@ -242,7 +258,7 @@ impl Template {
 
     /// The title block's extent, relative to the border's bottom right corner.
     pub fn block(&self) -> Rect {
-        let mut r = Rect::EMPTY;
+        let mut r = self.block_bounds.unwrap_or(Rect::EMPTY);
         for o in &self.objects {
             match o {
                 Object::Line { a, b, .. } => {
@@ -485,7 +501,7 @@ pub enum Prim {
     Text { text: String, at: Point, height: Coord, anchor: (f64, f64), bold: bool, rgb: u32, fit: Coord },
     /// The project logo, scaled to fit the box and centred. `fallback` is drawn instead when the
     /// project has none.
-    Logo { min: Point, max: Point, fallback: String },
+    Logo { min: Point, max: Point, fallback: String, coppercraft_logo: bool },
 }
 
 /// The sheet's paper, its outer frame and its drawing border, or `None` when the sheet has no
@@ -585,6 +601,17 @@ pub fn draw(project: &Project, index: usize) -> Vec<Prim> {
     draw_with(sheet, &t, &Fields::of(project, index))
 }
 
+/// Project artwork takes precedence over the logo selected by the template.
+pub fn logo_png(project_logo: &[u8], coppercraft_logo: bool) -> &[u8] {
+    if !project_logo.is_empty() {
+        project_logo
+    } else if coppercraft_logo {
+        include_bytes!("../../../templates/sheets/logo-mono-256.png")
+    } else {
+        &[]
+    }
+}
+
 /// A sheet's frame from template `t` with fields `f`.
 pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
     let Some((_, outer, inner)) = areas(sheet, t) else { return vec![] };
@@ -635,6 +662,7 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
     }
     for obj in &t.objects {
         match obj {
+            // A single point can reserve space in the title block without drawing ink.
             Object::Line { a, b, .. } => out.push(Prim::Line { a: *a + o, b: *b + o, width: t.line_width, rgb: RULE }),
             Object::Rect { min, max, shade, .. } => {
                 let outline = *min == block.min && *max == block.max;
@@ -654,7 +682,7 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
                 let text = if *style == Style::Label { text.to_uppercase() } else { text };
                 out.push(Prim::Text { text, at: *at + o, height: *size, anchor: justify_anchor(*justify), bold, rgb, fit: *fit });
             }
-            Object::Logo { min, max, .. } => out.push(Prim::Logo { min: *min + o, max: *max + o, fallback: f.get("Company").unwrap_or("").to_string() }),
+            Object::Logo { min, max, .. } => out.push(Prim::Logo { min: *min + o, max: *max + o, fallback: f.get("Company").unwrap_or("").to_string(), coppercraft_logo: t.coppercraft_logo }),
         }
     }
     out
@@ -701,7 +729,7 @@ mod tests {
         assert_eq!(Fields::of(&p, 0).get("Revision"), Some("abc1234"));
         let prims = draw(&p, 0);
         let texts: Vec<&str> = prims.iter().filter_map(|q| if let Prim::Text { text, .. } = q { Some(text.as_str()) } else { None }).collect();
-        for want in ["Main", "abc1234", "Main.ccsch", "1 of 2", "TITLE"] {
+        for want in ["Main", "abc1234", "Main.ccsch", "A4  |  1 / 2", "DOCUMENT"] {
             assert!(texts.contains(&want), "{want} missing from {texts:?}");
         }
         // With no logo the company name fills the logo slot.
@@ -709,6 +737,7 @@ mod tests {
         // The default sheet omits the reference grid.
         assert_eq!(texts.iter().filter(|t| **t == "5").count(), 0);
         assert!(!texts.contains(&"6") && !texts.contains(&"E"));
+        assert_eq!(prims.iter().filter(|q| matches!(q, Prim::Line { .. })).count(), 1);
         // Everything lies on the paper.
         for q in &prims {
             if let Prim::Line { a, b, .. } = q {
@@ -756,7 +785,7 @@ mod tests {
         p.sheets.push(Sheet { name: "Power".into(), file: "Power.ccsch".into(), size: pt(mm(420.0), mm(297.0)), ..Default::default() });
         p.sheets[0].params.extend([("Title", "Power supply"), ("Number", "DOC-7"), ("Drawn By", "AD"), ("Checked By", "JS")].map(|(n, v)| crate::Param { name: n.into(), value: v.into() }));
         let texts: Vec<String> = draw(&p, 0).into_iter().filter_map(|q| if let Prim::Text { text, .. } = q { Some(text) } else { None }).collect();
-        for want in ["Power supply", "DOC-7", "abc1234", "A3", "1 of 1", "AD", "JS", "2026-12-20", "Power.ccsch", "Lamp", "First issue", "TITLE", "DRAWN BY", "DESCRIPTION"] {
+        for want in ["Power supply", "DOC-7", "abc1234", "A3  |  1 / 1", "AD", "JS", "2026-12-20", "Power.ccsch", "Lamp", "First issue", "DRAWN BY"] {
             assert!(texts.iter().any(|t| t == want), "{want} missing from {texts:?}");
         }
         assert!(texts.iter().any(|t| t.contains("2026-11-01")));
@@ -784,5 +813,27 @@ mod tests {
     fn zone_letters_skip_i_and_o() {
         let l: Vec<String> = (0..16).map(zone_letter).collect();
         assert_eq!(l.join(""), "ABCDEFGHJKLMNPQR");
+    }
+}
+
+#[cfg(test)]
+mod logo_tests {
+    use super::*;
+
+    #[test]
+    fn bundled_logo_is_opt_in_and_project_logo_wins() {
+        let copper = template(&Project::default(), "CopperCraft").unwrap();
+        assert!(copper.logo(&[]).starts_with(b"\x89PNG"));
+        assert_eq!(copper.logo(b"uploaded"), b"uploaded");
+        let roundtrip = Template::parse(&copper.to_text().unwrap(), "test").unwrap();
+        assert!(roundtrip.coppercraft_logo);
+        assert_eq!(roundtrip.block_bounds, Some(Rect::new(pt(-50_000_000, 0), pt(0, 150_000_000))));
+        assert_eq!(roundtrip.block_bounds, Some(roundtrip.block()));
+        let mut custom = copper.clone();
+        custom.coppercraft_logo = false;
+        assert!(custom.logo(&[]).is_empty());
+        assert_eq!(custom.logo(b"uploaded"), b"uploaded");
+        let legacy = copper.to_text().unwrap().replace("\"coppercraft_logo\":true,", "");
+        assert!(!Template::parse(&legacy, "test").unwrap().coppercraft_logo);
     }
 }

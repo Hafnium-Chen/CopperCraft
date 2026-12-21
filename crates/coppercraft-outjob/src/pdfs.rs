@@ -464,17 +464,18 @@ fn framed_sheet(project: &Project, i: usize, prims: &[coppercraft_model::frame::
         .iter()
         .filter_map(|pr| match pr {
             coppercraft_model::frame::Prim::Text { text, at: q, height, anchor, bold, rgb, fit } => Some((text.clone(), at(*q), pts(*height), *anchor, *bold, *rgb, pts(*fit))),
-            coppercraft_model::frame::Prim::Logo { min, max, fallback } => {
-                logos.push((at(*min), at(*max), fallback.clone(), pts(((max.y - min.y) / 5).min(3_000_000)), pts(max.x - min.x)));
+            coppercraft_model::frame::Prim::Logo { min, max, fallback, coppercraft_logo } => {
+                let png = coppercraft_model::frame::logo_png(&project.logo, *coppercraft_logo);
+                logos.push((at(*min), at(*max), fallback.clone(), pts(((max.y - min.y) / 5).min(3_000_000)), pts(max.x - min.x), png));
                 None
             }
             _ => None,
         })
         .collect();
-    // The project's logo in its slot, or the company name when there is none.
-    for (a, b, fallback, cap, width) in logos {
+    // Place the resolved logo, falling back to the company name if it cannot be rendered.
+    for (a, b, fallback, cap, width, png) in logos {
         let (lo, hi) = ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)));
-        if !p.png(&project.logo, lo, (hi.0 - lo.0, hi.1 - lo.1)) {
+        if !p.png(png, lo, (hi.0 - lo.0, hi.1 - lo.1)) {
             texts.push((fallback, ((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0), cap, (0.5, 0.5), true, coppercraft_model::frame::INK, width));
         }
     }
