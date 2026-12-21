@@ -409,12 +409,21 @@ impl Shell {
                 }
             }
             Tool::Route { .. } => {
+                let mut on = None;
                 let (snapped, copper) = match self.board_index().and_then(|i| self.session.project.boards.get(i)) {
-                    Some(b) if self.live.is_none() => route_start(b, raw, tol, super::prefs::board_grid()),
+                    Some(b) if self.live.is_none() => {
+                        let (at, copper, layer) = route_start(b, raw, tol, super::prefs::board_grid());
+                        on = layer;
+                        (at, copper)
+                    }
                     _ => self.board_snap(raw, tol),
                 };
+                // Started mid-track on another layer: route on that track's layer, as Altium does.
+                if let Some(i) = on.and_then(|l| self.layers.iter().position(|x| x.id == l)) {
+                    self.active_layer = i;
+                }
                 if copper.is_none() && self.live.is_none() {
-                    self.messages.push("No copper here: starting a free track on no net (start on a pad, via or track end to route a net)".into());
+                    self.messages.push("No copper here: starting a free track on no net (start on a pad, via or track to route a net)".into());
                 }
                 // A start on a net of a differential pair offers Route as pair (pair_offer.rs).
                 if self.live.is_some() || !self.pair_offer_start(snapped, &copper, tol) {
@@ -1015,13 +1024,51 @@ fn board_snap(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord) -> (Point, Op
     }
 }
 
-/// Where a route starts: on copper under the cursor, else on the nearest pad, via or track end
-/// within three grid steps; with none, a free track on no net starts at the grid point.
-fn route_start(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord) -> (Point, Option<Option<String>>) {
+/// Where a route starts: on a pad, via or track end under the cursor, else anywhere along a track
+/// or arc under it (its centre line, on its layer, which comes back too), else on the nearest
+/// pad, via or track end within three grid steps; with none, a free track on no net starts at the
+/// grid point.
+fn route_start(b: &pcb::Board, raw: Point, tol: Coord, grid: Coord) -> (Point, Option<Option<String>>, Option<pcb::Layer>) {
     match board_snap(b, raw, tol, grid) {
-        (_, None) => board_snap(b, raw, tol.max(3 * grid), grid),
-        hit => hit,
+        (_, None) => match track_under(b, raw, tol) {
+            Some((at, layer, net)) => (at, Some(net), Some(layer)),
+            None => {
+                let (at, copper) = board_snap(b, raw, tol.max(3 * grid), grid);
+                (at, copper, None)
+            }
+        },
+        (at, copper) => (at, copper, None),
     }
+}
+
+/// The free track or arc under `q` (nearest first): the closest point on its centre line, its
+/// layer and its net.
+fn track_under(b: &pcb::Board, q: Point, tol: Coord) -> Option<(Point, pcb::Layer, Option<String>)> {
+    let foot = |a: Point, c: Point| {
+        let (dx, dy) = ((c.x - a.x) as f64, (c.y - a.y) as f64);
+        let l2 = dx * dx + dy * dy;
+        let t = if l2 == 0.0 { 0.0 } else { (((q.x - a.x) as f64 * dx + (q.y - a.y) as f64 * dy) / l2).clamp(0.0, 1.0) };
+        let p = pt(a.x + (dx * t).round() as Coord, a.y + (dy * t).round() as Coord);
+        (p, q.distance(p))
+    };
+    let mut best: Option<(f64, Point, pcb::Layer, Option<pcb::NetId>)> = None;
+    for it in &b.items {
+        let (layer, width, pts) = match &it.kind {
+            pcb::Kind::Track { layer, a, b, width } => (*layer, *width, vec![*a, *b]),
+            pcb::Kind::Arc { layer, arc, width } => (*layer, *width, arc.flatten(1_000)),
+            _ => continue,
+        };
+        if !matches!(layer, pcb::Layer::Copper(_)) {
+            continue;
+        }
+        for w in pts.windows(2) {
+            let (p, d) = foot(w[0], w[1]);
+            if d <= (width / 2 + tol) as f64 && best.as_ref().is_none_or(|x| d < x.0) {
+                best = Some((d, p, layer, it.net));
+            }
+        }
+    }
+    best.map(|(_, p, l, n)| (p, l, n.and_then(|n| b.net_name(n)).map(str::to_string)))
 }
 
 #[cfg(test)]
@@ -1036,9 +1083,20 @@ mod tests {
         // Two grid steps off the via: past the pick tolerance, but it still starts on GND.
         let near = pt(2 * BOARD_GRID, 0);
         assert_eq!(board_snap(&b, near, 100_000, BOARD_GRID).1, None);
-        assert_eq!(route_start(&b, near, 100_000, BOARD_GRID), (pt(0, 0), Some(Some("GND".into()))));
+        assert_eq!(route_start(&b, near, 100_000, BOARD_GRID), (pt(0, 0), Some(Some("GND".into())), None));
         // Far from any copper it is a free track at the grid point.
-        assert_eq!(route_start(&b, pt(5_000_000, 260_000), 100_000, BOARD_GRID), (pt(5_000_000, 250_000), None));
+        assert_eq!(route_start(&b, pt(5_000_000, 260_000), 100_000, BOARD_GRID), (pt(5_000_000, 250_000), None, None));
+    }
+
+    #[test]
+    fn a_route_starts_anywhere_along_a_track() {
+        let mut b = pcb::Board { nets: vec![pcb::Net { name: "SDA".into() }], ..Default::default() };
+        let track = pcb::Kind::Track { layer: pcb::Layer::Copper(1), a: pt(0, 0), b: pt(20_000_000, 0), width: 250_000 };
+        b.items.push(pcb::Item { id: cf_model::Id(1), origin: None, net: Some(pcb::NetId(0)), kind: track });
+        // Mid-track, a little off its centre line: it starts on the centre line, on SDA, on the
+        // track's layer (as in Altium), not as a free track on no net.
+        let (at, copper, layer) = route_start(&b, pt(7_333_000, 90_000), 100_000, BOARD_GRID);
+        assert_eq!((at, copper, layer), (pt(7_333_000, 0), Some(Some("SDA".into())), Some(pcb::Layer::Copper(1))));
     }
 
     #[test]
