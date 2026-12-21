@@ -74,7 +74,11 @@ for executable in coppercraft coppercraft-cli; do
   if [ "${UNIVERSAL:-0}" = 1 ]; then
     lipo -create "$target/release/$executable" "$target/$other/release/$executable" \
       -output "$app/Contents/MacOS/$executable"
-    lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$executable"
+    archs=" $(lipo -archs "$app/Contents/MacOS/$executable") "
+    if [[ "$archs" != *" arm64 "* || "$archs" != *" x86_64 "* ]]; then
+      echo "macOS binary must contain arm64 and x86_64. Found:$archs" >&2
+      exit 1
+    fi
   else
     cp "$target/release/$executable" "$app/Contents/MacOS/"
   fi
