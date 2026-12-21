@@ -56,6 +56,12 @@ impl Style {
     fn face(&self) -> Face {
         coppercraft_gerber::ttf::face(&self.family, self.bold, self.italic)
     }
+
+    /// The height of this face's capitals as a fraction of its em (OS/2, read where the canvas
+    /// reads it): a text's anchor sits this far above the baseline per unit of anchor.
+    pub fn cap_em(&self) -> f32 {
+        coppercraft_gerber::ttf::em_metrics(&self.face()).cap as f32
+    }
 }
 
 /// Where a link or bookmark goes.
@@ -288,8 +294,8 @@ impl Page {
     /// [`Page::text_turned`] in `style`.
     #[allow(clippy::too_many_arguments)]
     pub fn text_turned_in(&mut self, at: Xy, size: f32, s: &str, colour: u32, style: &Style, angle: f32, anchor: (f32, f32)) {
-        // Capitals stand 0.718 of the size, as Arial's do.
-        let (dx, dy) = (-anchor.0 * text_width_in(s, size, style), -anchor.1 * size * 0.718);
+        // The anchor's height is a fraction of this face's capitals, as `ttf::placed` has it.
+        let (dx, dy) = (-anchor.0 * text_width_in(s, size, style), -anchor.1 * size * style.cap_em());
         let snap = |v: f32| if v.abs() < 1e-6 { 0.0 } else { v };
         let (sn, cs) = angle.to_radians().sin_cos();
         let (sn, cs) = (snap(sn), snap(cs));
@@ -654,7 +660,7 @@ mod tests {
         // right of the point and half the width below it.
         p.text_turned((100.0, 100.0), 10.0, "AB", 0, 90.0, (0.5, 0.5));
         let w = text_width("AB", 10.0, false);
-        let want = format!("0.0000 1.0000 -1.0000 0.0000 {:.2} {:.2} Tm", 100.0 + 3.59, 100.0 - w / 2.0);
+        let want = format!("0.0000 1.0000 -1.0000 0.0000 {:.2} {:.2} Tm", 100.0 + 5.0 * Style::sans(false).cap_em(), 100.0 - w / 2.0);
         assert!(p.content.contains(&want), "{}", p.content);
     }
 
@@ -765,5 +771,22 @@ mod tests {
         assert!(!lines[1].contains("2 Tr"));
         assert!(lines[2].contains("2 Tr"), "{}", lines[2]);
         assert!(text_width_in("Wide", 10.0, &Style::new("Times New Roman", false, false)) < text_width_in("Wide", 10.0, &Style::new("Arial", false, false)));
+    }
+
+    #[test]
+    fn anchored_text_sits_on_the_baseline_its_face_predicts() {
+        // Capitals centred (anchor y 0.5) on y = 100: the baseline lies half a capital height
+        // below, and Times' capitals are not Arial's.
+        for family in ["Times New Roman", "Arial"] {
+            let style = Style::new(family, false, false);
+            let m = coppercraft_gerber::ttf::em_metrics(&coppercraft_gerber::ttf::face(family, false, false));
+            let mut p = Page::new(A4_PORTRAIT);
+            p.text_turned_in((50.0, 100.0), 20.0, "H", 0, &style, 0.0, (0.0, 0.5));
+            let want = 100.0 - 0.5 * 20.0 * m.cap as f32;
+            let tm = p.content.lines().next().unwrap().split(" Tm").next().unwrap().rsplit(' ').next().unwrap().to_string();
+            assert!((tm.parse::<f32>().unwrap() - want).abs() < 0.006, "{family}: baseline {tm}, want {want:.2}");
+        }
+        let (t, a) = (Style::new("Times New Roman", false, false).cap_em(), Style::sans(false).cap_em());
+        assert!((t - a).abs() > 0.01, "Times and Arial capitals differ: {t} vs {a}");
     }
 }

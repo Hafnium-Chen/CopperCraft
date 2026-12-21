@@ -176,10 +176,27 @@ thread_local! {
     static GLYPHS: RefCell<HashMap<(&'static str, char), Glyph>> = RefCell::new(HashMap::new());
 }
 
+/// The one reading of a face's vertical metrics (hhea ascender and descender, OS/2 capital
+/// height), in font units. The canvas ([`placed`]) and the PDF writer both place text from it.
 fn metrics(f: &Face) -> Metrics {
     let face = ttf_parser::Face::parse(f.data, 0).expect("bundled font parses");
     let ascender = face.ascender() as f64;
     Metrics { ascender, descender: face.descender() as f64, cap: face.capital_height().map_or(ascender * 0.7, f64::from) }
+}
+
+/// A face's ascender, descender (negative) and capital height as fractions of its em, for
+/// setting text by its em size (a PDF font size).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EmMetrics {
+    pub ascender: f64,
+    pub descender: f64,
+    pub cap: f64,
+}
+
+pub fn em_metrics(f: &Face) -> EmMetrics {
+    let m = metrics(f);
+    let upm = f64::from(ttf_parser::Face::parse(f.data, 0).expect("bundled font parses").units_per_em());
+    EmMetrics { ascender: m.ascender / upm, descender: m.descender / upm, cap: m.cap / upm }
 }
 
 fn glyph(f: &Face, c: char) -> Glyph {

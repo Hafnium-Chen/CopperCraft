@@ -471,13 +471,14 @@ fn framed_sheet(project: &Project, i: usize, prims: &[coppercraft_model::frame::
         }
     }
     for (text, (x, y), cap, anchor, bold, rgb, fit) in texts {
-        // Helvetica's capitals are 0.718 of its size.
-        let mut size = cap / 0.718;
+        // `cap` is the capitals' height; the face's own capital height gives the size.
+        let capital = coppercraft_render::pdf::Style::sans(bold).cap_em();
+        let mut size = cap / capital;
         let tw = text_width(&text, size, bold);
         if fit > 0.0 && tw > fit {
             size *= fit / tw;
         }
-        let y = y - anchor.1 as f32 * size * 0.718;
+        let y = y - anchor.1 as f32 * size * capital;
         p.text((x, y), size, &text, rgb, bold, anchor.0 as f32);
     }
     (p, aff)
