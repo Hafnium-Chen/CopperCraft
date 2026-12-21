@@ -1,11 +1,11 @@
 //! The Gerber preview, as Altium's CAMtastic view: File > Open of a fab zip, a folder or a single
 //! Gerber or drill file, or Preview beside an Output Job's results, opens a read-only document that
-//! draws the files themselves (read back by `cf_gerber::read`, not the board they came from), with
+//! draws the files themselves (read back by `coppercraft_gerber::read`, not the board they came from), with
 //! a switch for each layer and a top and a bottom view. Nothing here changes the design.
 
 use super::{DocKind, Shell, panels::PART_DOC};
-use cf_gerber::read::{self, Kind, Layer};
-use cf_render::gerber::{self as gr, Px};
+use coppercraft_gerber::read::{self, Kind, Layer};
+use coppercraft_render::gerber::{self as gr, Px};
 use egui::{Color32, Rect, Sense, Ui, pos2, vec2};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -17,7 +17,7 @@ const _: () = assert!(GERBER_DOC > PART_DOC && GERBER_DOC + 1_000_000 < super::o
 /// The picture last drawn: the view it was drawn for and the area of the files it covers.
 struct Shot {
     key: (u32, u32, i64, i64, u64, bool, u64),
-    world: cf_model::geom::Rect,
+    world: coppercraft_model::geom::Rect,
     tex: egui::TextureHandle,
 }
 
@@ -176,7 +176,7 @@ impl Shell {
             doc.centre -= vec2(flip * resp.drag_delta().x, -resp.drag_delta().y) / doc.zoom;
         }
         let px_of = |zoom: f32, centre: egui::Pos2| {
-            let c = cf_model::geom::pt((centre.x * crate::view::NM_PER_MIL) as i64, (centre.y * crate::view::NM_PER_MIL) as i64);
+            let c = coppercraft_model::geom::pt((centre.x * crate::view::NM_PER_MIL) as i64, (centre.y * crate::view::NM_PER_MIL) as i64);
             Px::centred(c, f64::from(zoom * ppp) / f64::from(crate::view::NM_PER_MIL), (rect.width() * ppp) as u32, (rect.height() * ppp) as u32, bottom)
         };
         let mut scrolling = false;
@@ -223,8 +223,8 @@ impl Shell {
                 let list: Vec<(&Layer, u32, u8)> = order.iter().map(|(_, l)| (*l, gr::colour(l), gr::alpha(l))).collect();
                 if let Some(pm) = gr::picture(&list, &px, w, h, 0x000000) {
                     let img = egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], pm.data());
-                    let world = cf_model::geom::Rect::new(px.point(0.0, 0.0), px.point(w as f32, h as f32));
-                    let world = cf_model::geom::Rect::new(cf_model::geom::pt(world.min.x.min(world.max.x), world.min.y.min(world.max.y)), cf_model::geom::pt(world.min.x.max(world.max.x), world.min.y.max(world.max.y)));
+                    let world = coppercraft_model::geom::Rect::new(px.point(0.0, 0.0), px.point(w as f32, h as f32));
+                    let world = coppercraft_model::geom::Rect::new(coppercraft_model::geom::pt(world.min.x.min(world.max.x), world.min.y.min(world.max.y)), coppercraft_model::geom::pt(world.min.x.max(world.max.x), world.min.y.max(world.max.y)));
                     match &mut pv.shot {
                         Some(s) => {
                             s.tex.set(img, egui::TextureOptions::LINEAR);
@@ -238,7 +238,7 @@ impl Shell {
             }
             if let Some(s) = &pv.shot {
                 // The picture's corners where the current view puts them.
-                let to_screen = |q: cf_model::geom::Point| {
+                let to_screen = |q: coppercraft_model::geom::Point| {
                     let (x, y) = px.xy(q);
                     pos2(rect.min.x + x / ppp, rect.min.y + y / ppp)
                 };

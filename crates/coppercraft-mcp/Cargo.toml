@@ -1,0 +1,19 @@
+[package]
+name = "coppercraft-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Coppercraft's MCP server: every engine command as a tool, headless screenshots, bundled guides"
+
+[dependencies]
+coppercraft-engine = { path = "../coppercraft-engine" }
+coppercraft-model = { path = "../coppercraft-model" }
+coppercraft-render = { path = "../coppercraft-render" }
+coppercraft-3d = { path = "../coppercraft-3d" }
+coppercraft-models = { path = "../coppercraft-models" }
+serde_json.workspace = true
+solidcraft-control.workspace = true
+solidcraft-mcp-server = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+
+[lints]
+workspace = true

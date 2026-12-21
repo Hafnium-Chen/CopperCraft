@@ -7,7 +7,7 @@ const MAX: usize = 200;
 
 /// The summary line: scalar fields as `key value`, lists as counts (or the items when short),
 /// nested objects in brackets one level deep. Empty and null fields are left out. A result
-/// with its own `message` sentence (cf-engine's messages.rs) shows only that.
+/// with its own `message` sentence (coppercraft-engine's messages.rs) shows only that.
 pub(super) fn line(v: &Value) -> String {
     let s = match v {
         Value::Object(m) if m.get("message").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty()) => m["message"].as_str().unwrap_or_default().trim().to_string(),

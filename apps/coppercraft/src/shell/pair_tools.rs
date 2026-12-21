@@ -4,8 +4,8 @@
 use super::Shell;
 use super::tools::{Click, Tool};
 use crate::view;
-use cf_model::geom::{Coord, Point};
-use cf_model::pcb;
+use coppercraft_model::geom::{Coord, Point};
+use coppercraft_model::pcb;
 use egui::{Color32, Shape, Stroke};
 use serde_json::json;
 
@@ -61,7 +61,7 @@ impl Shell {
             self.messages.push("Differential Pair Routing: click a pad of the pair (D+ or D-)".into());
             return true;
         };
-        let pair = net.and_then(|n| cf_route::pairs(b).into_iter().find(|p| p.pos == n || p.neg == n));
+        let pair = net.and_then(|n| coppercraft_route::pairs(b).into_iter().find(|p| p.pos == n || p.neg == n));
         let Some(pair) = pair else {
             let n = net.and_then(|n| b.net_name(n)).unwrap_or("no net");
             self.messages.push(format!("Differential Pair Routing: {des}'s pad is on {n}, which is not in a pair (name the nets D+/D-, X_P/X_N or XP/XN)"));

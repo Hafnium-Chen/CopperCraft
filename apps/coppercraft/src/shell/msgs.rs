@@ -2,7 +2,7 @@
 //! source, text, time, number) that can be filtered, sorted, copied and cross probed.
 
 use super::Shell;
-use cf_model::geom::Point;
+use coppercraft_model::geom::Point;
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, pos2, vec2};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

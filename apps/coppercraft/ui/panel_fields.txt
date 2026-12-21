@@ -80,7 +80,7 @@
 [sch.net_label]
 # General
 - Net Name
-- Font
++ Font
 - Color
 - Justification
 # Location
@@ -144,7 +144,7 @@
 [sch.text]
 # General
 - Text
-- Font
++ Font
 - Colour
 - Justification
 # Location

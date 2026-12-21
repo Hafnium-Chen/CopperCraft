@@ -4,26 +4,26 @@
 
 use super::Shell;
 use crate::view::{self, Xf};
-use cf_model::geom::{Placement, Point};
-use cf_model::{pcb, sch};
-use cf_parts::generate::GENERATORS;
+use coppercraft_model::geom::{Placement, Point};
+use coppercraft_model::{pcb, sch};
+use coppercraft_parts::generate::GENERATORS;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, TextEdit, Ui, pos2, vec2};
 use serde_json::{Value, json};
 
 /// The footprint choices: first the IPC-7351B kinds that take the datasheet's package numbers
 /// (`ipc::KINDS`), then the quick generators (`GENERATORS`). Name, help, and whether it is IPC.
 fn choice(i: usize) -> (&'static str, &'static str, bool) {
-    let n = cf_parts::ipc::KINDS.len();
-    if i < n { (cf_parts::ipc::KINDS[i].0, cf_parts::ipc::KINDS[i].1, true) } else { (GENERATORS[i - n].0, GENERATORS[i - n].1, false) }
+    let n = coppercraft_parts::ipc::KINDS.len();
+    if i < n { (coppercraft_parts::ipc::KINDS[i].0, coppercraft_parts::ipc::KINDS[i].1, true) } else { (GENERATORS[i - n].0, GENERATORS[i - n].1, false) }
 }
 
 fn choices() -> usize {
-    cf_parts::ipc::KINDS.len() + GENERATORS.len()
+    coppercraft_parts::ipc::KINDS.len() + GENERATORS.len()
 }
 
 /// The choice an IPC kind name is at.
 fn ipc_choice(kind: &str) -> Option<usize> {
-    cf_parts::ipc::KINDS.iter().position(|k| k.0 == kind)
+    coppercraft_parts::ipc::KINDS.iter().position(|k| k.0 == kind)
 }
 
 /// A form value as the generators read it: "0.3, 0.5" is [min, max] (or an exposed pad's
@@ -61,8 +61,8 @@ fn fields_of(i: usize) -> Vec<(&'static str, String, String)> {
     if !ipc {
         return gen_fields(name).iter().map(|(k, l, d)| (*k, (*l).to_string(), (*d).to_string())).collect();
     }
-    let ex: Value = cf_parts::ipc::KINDS.iter().find(|k| k.0 == name).and_then(|k| serde_json::from_str(k.2).ok()).unwrap_or_default();
-    let mut v: Vec<_> = cf_parts::ipc::fields(name).iter().map(|k| (*k, k.replace('_', " "), ex.get(*k).map(dim_text).unwrap_or_default())).collect();
+    let ex: Value = coppercraft_parts::ipc::KINDS.iter().find(|k| k.0 == name).and_then(|k| serde_json::from_str(k.2).ok()).unwrap_or_default();
+    let mut v: Vec<_> = coppercraft_parts::ipc::fields(name).iter().map(|k| (*k, k.replace('_', " "), ex.get(*k).map(dim_text).unwrap_or_default())).collect();
     v.push(("density", "density".into(), "B".into()));
     v
 }
@@ -168,7 +168,7 @@ impl Wizard {
         }
         let package = s("package");
         let mut note = format!("Found {} by {}, package {}", s("mpn"), s("manufacturer"), if package.is_empty() { "not given" } else { &package });
-        if let Some(g) = cf_parts::pkgname::guess(&package)
+        if let Some(g) = coppercraft_parts::pkgname::guess(&package)
             && let Some(i) = ipc_choice(g.kind)
         {
             self.generator = i;
@@ -220,7 +220,7 @@ impl Wizard {
                     w.vals.insert("density".into(), d.into());
                 }
                 w.pins_auto = fp.get("dims").and_then(|d| d.get("pins")).is_none();
-            } else if let Some(i) = fp.get("generator").and_then(Value::as_str).and_then(|g| GENERATORS.iter().position(|x| x.0 == g).map(|p| p + cf_parts::ipc::KINDS.len())) {
+            } else if let Some(i) = fp.get("generator").and_then(Value::as_str).and_then(|g| GENERATORS.iter().position(|x| x.0 == g).map(|p| p + coppercraft_parts::ipc::KINDS.len())) {
                 w.generator = i;
                 w.reset_vals();
                 for (k, val) in fp.as_object().into_iter().flatten() {
@@ -382,7 +382,7 @@ impl Shell {
         self.wiz.look_asked = q.clone();
         self.wiz.look_note = None;
         std::thread::spawn(move || {
-            let _ = tx.send(cf_engine::commands::supplier::warm(dir, fixture, &q, 10));
+            let _ = tx.send(coppercraft_engine::commands::supplier::warm(dir, fixture, &q, 10));
             ctx.request_repaint();
         });
     }
@@ -459,7 +459,7 @@ impl Shell {
             }
         }
         let params = self.wiz.params();
-        let built = cf_engine::commands::library::build_part(&self.session, &params);
+        let built = coppercraft_engine::commands::library::build_part(&self.session, &params);
         let mut open = true;
         let (mut create, mut cancel, mut look) = (false, false, false);
         super::dialog::window(ctx, "Make Part", super::dialog::Size::Large).open(&mut open).show(ctx, |ui| {
@@ -495,7 +495,7 @@ impl Shell {
                 let label = |i: usize| if choice(i).2 { format!("IPC {}", choice(i).0) } else { format!("Quick {}", choice(i).0) };
                 egui::ComboBox::from_id_salt("wiz_gen").selected_text(label(w.generator)).show_ui(ui, |ui| {
                     for i in 0..choices() {
-                        if i == cf_parts::ipc::KINDS.len() {
+                        if i == coppercraft_parts::ipc::KINDS.len() {
                             ui.separator();
                         }
                         ui.selectable_value(&mut w.generator, i, label(i)).on_hover_text(choice(i).1);
@@ -509,7 +509,7 @@ impl Shell {
                     for (k, label, _) in fields_of(w.generator) {
                         let l = ui.label(label);
                         if ipc {
-                            l.on_hover_text(cf_parts::ipc::describe(k));
+                            l.on_hover_text(coppercraft_parts::ipc::describe(k));
                         }
                         let t = w.vals.entry(k.into()).or_default();
                         if ui.add(TextEdit::singleline(t).desired_width(if ipc { 110.0 } else { 80.0 })).changed() && k == "pins" {
@@ -609,7 +609,7 @@ mod tests {
         let p = w.params();
         assert_eq!(p["footprint"]["ipc"], "qfn");
         assert_eq!(p["footprint"]["dims"]["lead_w"], json!([0.18, 0.3]));
-        let (part, _) = cf_engine::commands::library::build_part(&cf_engine::Session::default(), &p).unwrap();
+        let (part, _) = coppercraft_engine::commands::library::build_part(&coppercraft_engine::Session::default(), &p).unwrap();
         assert_eq!(part.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count(), 37);
         assert_eq!(part.param("LCSC"), Some("C220679"));
         // The form reads its own params back.
@@ -617,7 +617,7 @@ mod tests {
         assert_eq!((back.generator_name(), back.vals["ep"].as_str()), ("qfn", "3.7, 3.7"));
         // A quick generator still works.
         let mut q = Wizard::default();
-        q.generator = cf_parts::ipc::KINDS.len();
+        q.generator = coppercraft_parts::ipc::KINDS.len();
         q.reset_vals();
         assert_eq!(q.params()["footprint"]["generator"], "soic");
     }

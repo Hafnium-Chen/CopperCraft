@@ -1,0 +1,33 @@
+[package]
+name = "coppercraft-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Coppercraft's session: every change is a named command with JSON params, undoable"
+
+[dependencies]
+coppercraft-model = { path = "../coppercraft-model" }
+coppercraft-parts = { path = "../coppercraft-parts" }
+coppercraft-connect = { path = "../coppercraft-connect" }
+coppercraft-gerber = { path = "../coppercraft-gerber" }
+coppercraft-drc = { path = "../coppercraft-drc" }
+coppercraft-3d = { path = "../coppercraft-3d" }
+coppercraft-models = { path = "../coppercraft-models" }
+coppercraft-route = { path = "../coppercraft-route" }
+coppercraft-pour = { path = "../coppercraft-pour" }
+coppercraft-kicad = { path = "../coppercraft-kicad" }
+coppercraft-outjob = { path = "../coppercraft-outjob" }
+coppercraft-vcs = { path = "../coppercraft-vcs" }
+coppercraft-altium-import = { path = "../coppercraft-altium-import" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+jiff = "1"
+i_overlay = "9.3"
+
+[dev-dependencies]
+coppercraft-altium = { path = "../coppercraft-altium" }
+zip.workspace = true
+
+[lints]
+workspace = true

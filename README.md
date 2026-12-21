@@ -74,20 +74,20 @@ Libraries are not Altium-style. A component is one line of a `.cclib` library fi
 
 | Crate | Purpose |
 |---|---|
-| `cf-geom` | integer nanometre geometry, Y up |
-| `cf-model` | the design model and native files |
-| `cf-engine` | the session: every change is an undoable command |
-| `cf-connect` | schematic connectivity and netlists |
-| `cf-parts` | `.cclib` libraries and the built-in starter parts |
-| `cf-drc` | design rule check |
-| `cf-rules` | Altium-compatible design rules and scope queries |
-| `cf-pour` | copper pours |
-| `cf-gerber` | Gerber X2, Excellon drill, Gerber job file |
-| `cf-outjob` | output jobs, BOM, pick-and-place |
-| `cf-altium` | Altium SchDoc/SchLib/PcbDoc reading and writing |
-| `cf-kicad` | KiCad project export |
-| `cf-mcp` | MCP server for agents |
-| `cf-keymap` | Altium-style shortcut chords |
+| `coppercraft-geom` | integer nanometre geometry, Y up |
+| `coppercraft-model` | the design model and native files |
+| `coppercraft-engine` | the session: every change is an undoable command |
+| `coppercraft-connect` | schematic connectivity and netlists |
+| `coppercraft-parts` | `.cclib` libraries and the built-in starter parts |
+| `coppercraft-drc` | design rule check |
+| `coppercraft-rules` | Altium-compatible design rules and scope queries |
+| `coppercraft-pour` | copper pours |
+| `coppercraft-gerber` | Gerber X2, Excellon drill, Gerber job file |
+| `coppercraft-outjob` | output jobs, BOM, pick-and-place |
+| `coppercraft-altium` | Altium SchDoc/SchLib/PcbDoc reading and writing |
+| `coppercraft-kicad` | KiCad project export |
+| `coppercraft-mcp` | MCP server for agents |
+| `coppercraft-keymap` | Altium-style shortcut chords |
 | `apps/coppercraft` | desktop app |
 | `apps/coppercraft-cli` | command line |
 

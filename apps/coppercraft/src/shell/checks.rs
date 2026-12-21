@@ -4,16 +4,16 @@
 use super::msgs::{Kind, Sev, rule_class};
 use super::{DocKind, Shell};
 use crate::view;
-use cf_drc::Rat;
-use cf_model::geom::Point;
-use cf_model::pcb;
+use coppercraft_drc::Rat;
+use coppercraft_model::geom::Point;
+use coppercraft_model::pcb;
 use egui::{Color32, Stroke, pos2};
 use serde_json::json;
 
 /// The ratsnest of `b`, worked out again only when the board differs from the cached one.
 pub fn rats<'a>(cache: &'a mut Option<(pcb::Board, Vec<Rat>)>, b: &pcb::Board) -> &'a [Rat] {
     if cache.as_ref().is_none_or(|c| c.0 != *b) {
-        *cache = Some((b.clone(), cf_drc::ratsnest(b)));
+        *cache = Some((b.clone(), coppercraft_drc::ratsnest(b)));
     }
     &cache.as_ref().unwrap().1
 }
@@ -55,7 +55,7 @@ impl Shell {
             marks.push(at);
         }
         // The summary rows say what ran; the DRC chip counts only the violations above.
-        let checked = cf_engine::commands::drc_report::evaluated(&v).map_or(per_rule.len(), |c| c.len());
+        let checked = coppercraft_engine::commands::drc_report::evaluated(&v).map_or(per_rule.len(), |c| c.len());
         let text = if marks.is_empty() && checked == 0 { "No rules were checked: every design rule is turned off".to_string() } else if marks.is_empty() { format!("DRC passed: {checked} rule(s) checked, 0 violations") } else { format!("DRC finished: {} violation(s) in {} of {} rules", marks.len(), per_rule.len(), checked.max(per_rule.len())) };
         self.messages.note(Sev::Info, Kind::Drc, "", text).source = "Design Rule Check".into();
         for (class, n) in &per_rule {

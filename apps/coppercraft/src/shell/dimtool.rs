@@ -9,8 +9,8 @@
 use super::Shell;
 use super::tools::{Click, Tool};
 use crate::view;
-use cf_model::geom::{Point, to_mm};
-use cf_model::pcb;
+use coppercraft_model::geom::{Point, to_mm};
+use coppercraft_model::pcb;
 use egui::{Color32, Stroke};
 use serde_json::json;
 
@@ -280,15 +280,15 @@ impl Shell {
                     let v = if vertical { q.y } else { q.x };
                     (lo.min(v), hi.max(v))
                 });
-                let ends = if vertical { [cf_model::geom::pt(at.x, lo), cf_model::geom::pt(at.x, hi)] } else { [cf_model::geom::pt(lo, at.y), cf_model::geom::pt(hi, at.y)] };
+                let ends = if vertical { [coppercraft_model::geom::pt(at.x, lo), coppercraft_model::geom::pt(at.x, hi)] } else { [coppercraft_model::geom::pt(lo, at.y), coppercraft_model::geom::pt(hi, at.y)] };
                 p.line_segment(ends.map(|q| xf.p(q)), Stroke::new(1.0, col.gamma_multiply(0.6)));
                 return true;
             }
             (Kind::Center, [c]) => {
                 p.circle_stroke(xf.p(*c), xf.len(dist(*c, at) as i64), Stroke::new(1.0, col.gamma_multiply(0.5)));
                 let r = dist(*c, at) as i64 + 1_000_000;
-                p.line_segment([xf.p(*c + cf_model::geom::pt(-r, 0)), xf.p(*c + cf_model::geom::pt(r, 0))], st);
-                p.line_segment([xf.p(*c + cf_model::geom::pt(0, -r)), xf.p(*c + cf_model::geom::pt(0, r))], st);
+                p.line_segment([xf.p(*c + coppercraft_model::geom::pt(-r, 0)), xf.p(*c + coppercraft_model::geom::pt(r, 0))], st);
+                p.line_segment([xf.p(*c + coppercraft_model::geom::pt(0, -r)), xf.p(*c + coppercraft_model::geom::pt(0, r))], st);
                 return true;
             }
             (Kind::Angular, [c, rest @ ..]) => {
@@ -299,7 +299,7 @@ impl Shell {
                     let (sa, sb) = (deg(*c, *a), deg(*c, *b));
                     let sweep = (sb - sa).rem_euclid(std::f64::consts::TAU);
                     let r = dist(*c, at);
-                    let pts: Vec<_> = (0..=48).map(|i| sa + sweep * i as f64 / 48.0).map(|t| xf.p(*c + cf_model::geom::pt((r * t.cos()) as i64, (r * t.sin()) as i64))).collect();
+                    let pts: Vec<_> = (0..=48).map(|i| sa + sweep * i as f64 / 48.0).map(|t| xf.p(*c + coppercraft_model::geom::pt((r * t.cos()) as i64, (r * t.sin()) as i64))).collect();
                     p.add(egui::Shape::line(pts, st));
                     p.text(xf.p(at) + egui::vec2(10.0, -14.0), egui::Align2::LEFT_BOTTOM, format!("{:.1} deg", sweep.to_degrees()), font, col);
                 }
@@ -344,7 +344,7 @@ impl Shell {
                 let e = if s == *a { *b } else { *a };
                 let n = (-u.1, u.0);
                 let l = (e - s).x as f64 * u.0 + (e - s).y as f64 * u.1;
-                let w = |q: Point, d: (f64, f64), k: f64| q + cf_model::geom::pt((d.0 * k) as i64, (d.1 * k) as i64);
+                let w = |q: Point, d: (f64, f64), k: f64| q + coppercraft_model::geom::pt((d.0 * k) as i64, (d.1 * k) as i64);
                 let p1 = w(s, n, off);
                 let p2 = w(p1, u, l);
                 p.line_segment([xf.p(s), xf.p(p1)], Stroke::new(1.0, col.gamma_multiply(0.6)));

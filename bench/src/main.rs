@@ -1,12 +1,12 @@
-//! `cf-bench`: run the spec-to-board benchmark (see bench/README.md).
+//! `coppercraft-bench`: run the spec-to-board benchmark (see bench/README.md).
 
-use cf_bench::{Spec, score, scripted_agent, specs};
+use coppercraft_bench::{Spec, score, scripted_agent, specs};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-const HELP: &str = "cf-bench <command>
+const HELP: &str = "coppercraft-bench <command>
 
   run [--agent <shell command>] [--only <id>] [--out <dir>] [--specs <dir>] [--timeout <seconds>]
         build every spec's board and score it. Without --agent the scripted agent replays each
@@ -17,7 +17,7 @@ const HELP: &str = "cf-bench <command>
   score <spec dir> <project.ccprj>
         score one saved board against one spec
 
-The coppercraft-cli binary for agents is COPPERCRAFT_CLI, else the one beside cf-bench
+The coppercraft-cli binary for agents is COPPERCRAFT_CLI, else the one beside coppercraft-bench
 (cargo build -p coppercraft-cli).
 ";
 
@@ -40,7 +40,7 @@ fn main() {
         }
     };
     if let Err(e) = r {
-        eprintln!("cf-bench: {e}");
+        eprintln!("coppercraft-bench: {e}");
         std::process::exit(1);
     }
 }

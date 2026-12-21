@@ -1,0 +1,20 @@
+[package]
+name = "coppercraft-kicad"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Writes Coppercraft projects as KiCad 10 projects, schematics, boards and libraries"
+
+[dependencies]
+coppercraft-model = { path = "../coppercraft-model" }
+coppercraft-parts = { path = "../coppercraft-parts" }
+coppercraft-pour = { path = "../coppercraft-pour" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+coppercraft-drc = { path = "../coppercraft-drc" }
+
+[lints]
+workspace = true

@@ -72,7 +72,7 @@ impl Shell {
     pub(super) fn press_run(&mut self, stroke: &str) {
         let before = self.keys.pending.as_ref().map(|(typed, _)| typed.clone());
         if let Some(c) = self.press_text(stroke) {
-            let last = stroke.parse::<cf_keymap::Stroke>().map_or(stroke.to_string(), |s| s.to_string());
+            let last = stroke.parse::<coppercraft_keymap::Stroke>().map_or(stroke.to_string(), |s| s.to_string());
             self.key_run(&c, &before.map_or(last.clone(), |t| format!("{t},{last}")));
         }
     }

@@ -8,9 +8,9 @@
 use super::Shell;
 use super::tools::{Click, Tool, len};
 use crate::view;
-use cf_engine::Sel;
-use cf_model::geom::{Coord, Point, pt};
-use cf_model::{pcb, sch};
+use coppercraft_engine::Sel;
+use coppercraft_model::geom::{Coord, Point, pt};
+use coppercraft_model::{pcb, sch};
 use egui::{Align2, Color32, Stroke};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -492,7 +492,7 @@ impl Shell {
                     }
                     (Some(ce), Some(s)) => {
                         let r = s.distance(*ce) as Coord;
-                        let arc = cf_model::geom::Arc::from_angles(*ce, r, angle(*ce, *s), angle(*ce, at));
+                        let arc = coppercraft_model::geom::Arc::from_angles(*ce, r, angle(*ce, *s), angle(*ce, at));
                         let pts: Vec<egui::Pos2> = arc.flatten(r / 200 + 1).into_iter().map(|q| xf.p(q)).collect();
                         p.add(egui::Shape::line(pts, Stroke::new(w, col)));
                     }
@@ -514,7 +514,7 @@ impl Shell {
                     }
                     (Draw::ArcAnyAngle | Draw::KeepoutArc, [ce, s]) => {
                         let r = s.distance(*ce) as Coord;
-                        let arc = cf_model::geom::Arc::from_angles(*ce, r, angle(*ce, *s), angle(*ce, at));
+                        let arc = coppercraft_model::geom::Arc::from_angles(*ce, r, angle(*ce, *s), angle(*ce, at));
                         let q: Vec<egui::Pos2> = arc.flatten(r / 200 + 1).into_iter().map(|q| xf.p(q)).collect();
                         p.add(egui::Shape::line(q, st));
                     }
@@ -872,7 +872,7 @@ impl Shell {
 mod tests {
     #[test]
     fn angles_run_counter_clockwise_from_x() {
-        use cf_model::geom::pt;
+        use coppercraft_model::geom::pt;
         assert_eq!(super::angle(pt(0, 0), pt(10, 0)), 0.0);
         assert_eq!(super::angle(pt(0, 0), pt(0, 10)), 90.0);
         assert_eq!(super::angle(pt(0, 0), pt(0, -10)), 270.0);

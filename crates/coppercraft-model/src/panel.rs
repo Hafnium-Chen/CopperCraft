@@ -1,0 +1,248 @@
+//! Panels: a board whose [`EmbeddedBoard`] arrays place copies of other boards of the project.
+//! [`flatten`] stamps each copy into one plain board so every output (Gerbers, drill, BOM, PnP,
+//! drawings) and check sees the whole panel. Copies keep their net names and get designators
+//! suffixed by copy number (`R1_1`, `R1_2`...), counted row by row from the bottom-left, and so
+//! do their nets (`GND_1`).
+
+use crate::pcb::{Board, Edge, EmbeddedBoard, Item, Kind, NetId};
+use crate::{Id, Project};
+use coppercraft_geom::{Arc, Placement, Polygon, Rect, pt};
+
+/// The board's outline extent (empty when it has none).
+pub fn outline_box(board: &Board) -> Rect {
+    let mut r = Rect::EMPTY;
+    for e in &board.outline {
+        match e {
+            Edge::Line { a, b } => {
+                r.add(*a);
+                r.add(*b);
+            }
+            Edge::Arc { arc } => r = r.union(arc.bbox()),
+        }
+    }
+    r
+}
+
+/// The child board an array places: matched by file name or board name, case ignored.
+pub fn child<'a>(project: &'a Project, a: &EmbeddedBoard) -> Result<(usize, &'a Board), String> {
+    let k = a.child.trim();
+    let stem = |s: &str| s.rsplit_once('.').map_or(s, |x| x.0).to_ascii_lowercase();
+    project
+        .boards
+        .iter()
+        .enumerate()
+        .find(|(_, b)| b.file.eq_ignore_ascii_case(k) || b.name.eq_ignore_ascii_case(k) || stem(&b.file) == stem(k))
+        .ok_or_else(|| {
+            let names: Vec<String> = project.boards.iter().map(|b| format!("\"{}\"", b.file)).collect();
+            format!("embedded board `{k}` is not a board of this project (it has {})", names.join(", "))
+        })
+}
+
+/// Where each copy of the array goes: its placement on the panel, row by row from the bottom-left.
+pub fn copies(a: &EmbeddedBoard) -> Vec<Placement> {
+    let mut v = vec![];
+    for r in 0..a.rows {
+        for c in 0..a.cols {
+            let at = a.at + pt(a.spacing.x * c as i64, a.spacing.y * r as i64);
+            v.push(Placement { at, rotation: a.rotation, mirror: a.mirror });
+        }
+    }
+    v
+}
+
+/// `R1_3` -> `R1`: the designator a panel copy came from, if it has a copy suffix.
+pub fn base_designator(d: &str) -> Option<&str> {
+    let (base, n) = d.rsplit_once('_')?;
+    (!base.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(base)
+}
+
+fn polygon(p: &Polygon, xf: &Placement) -> Polygon {
+    Polygon { outline: p.outline.iter().map(|q| xf.apply(*q)).collect(), holes: p.holes.iter().map(|h| h.iter().map(|q| xf.apply(*q)).collect()).collect() }
+}
+
+fn arc(a: &Arc, xf: &Placement) -> Arc {
+    Arc { centre: xf.apply(a.centre), start: a.start + xf.rotation, ..*a }
+}
+
+fn edge(e: &Edge, xf: &Placement) -> Edge {
+    match e {
+        Edge::Line { a, b } => Edge::Line { a: xf.apply(*a), b: xf.apply(*b) },
+        Edge::Arc { arc: a } => Edge::Arc { arc: arc(a, xf) },
+    }
+}
+
+/// A board primitive moved and turned by `xf` (no mirror), its nets renamed through `net`.
+fn kind(k: &Kind, xf: &Placement, net: &impl Fn(NetId) -> NetId) -> Kind {
+    let mut k = k.clone();
+    match &mut k {
+        Kind::Track { a, b, .. } => (*a, *b) = (xf.apply(*a), xf.apply(*b)),
+        Kind::Arc { arc: a, .. } => *a = arc(a, xf),
+        Kind::Via(v) => v.at = xf.apply(v.at),
+        Kind::Pad(p) => {
+            p.at = xf.apply(p.at);
+            p.angle = (p.angle + xf.rotation).rem_euclid(360.0);
+            p.net = p.net.map(net);
+        }
+        Kind::Fill { a, b, angle, .. } => {
+            let c = xf.apply(pt((a.x + b.x) / 2, (a.y + b.y) / 2));
+            let h = pt((b.x - a.x).abs() / 2, (b.y - a.y).abs() / 2);
+            (*a, *b) = (c - h, c + h);
+            *angle = (*angle + xf.rotation).rem_euclid(360.0);
+        }
+        Kind::Region { polygon: p, .. } => *p = polygon(p, xf),
+        Kind::Text(t) => {
+            t.at = xf.apply(t.at);
+            t.angle = (t.angle + xf.rotation).rem_euclid(360.0);
+        }
+        Kind::Pour(p) => {
+            p.outline = p.outline.iter().map(|q| xf.apply(*q)).collect();
+            p.fill = p.fill.iter().map(|f| polygon(f, xf)).collect();
+            p.net = p.net.map(net);
+        }
+        Kind::Dimension(d) => d.transform(xf),
+    }
+    k
+}
+
+/// Footprint primitives are in the part's frame: only their nets change.
+fn renet(k: &Kind, net: &impl Fn(NetId) -> NetId) -> Kind {
+    let mut k = k.clone();
+    match &mut k {
+        Kind::Pad(p) => p.net = p.net.map(net),
+        Kind::Pour(p) => p.net = p.net.map(net),
+        _ => {}
+    }
+    k
+}
+
+/// Board `bi` with its embedded board arrays stamped in: the copies' components, primitives and
+/// cutouts join the panel's own (rails, fiducials, tooling holes, breakaway features). A board
+/// with no arrays comes back unchanged.
+pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
+    let panel = project.boards.get(bi).ok_or_else(|| format!("no board {bi} in the project (it has {})", project.boards.len()))?;
+    let mut out = panel.clone();
+    out.arrays.clear();
+    let mut next = project.next_id.max(1).max(max_id(project) + 1);
+    let mut id = || {
+        next += 1;
+        Id(next - 1)
+    };
+    let mut n = 0;
+    for a in &panel.arrays {
+        let (ci, child) = child(project, a)?;
+        if ci == bi {
+            return Err(format!("board `{}` cannot embed itself: choose another board for the array", panel.name));
+        }
+        if !child.arrays.is_empty() {
+            return Err(format!("`{}` is itself a panel: embed the single board instead", child.name));
+        }
+        if a.mirror {
+            return Err(format!("embedded board `{}` is mirrored, and bottom-side copies are not built yet: set mirror false", a.child));
+        }
+        for xf in copies(a) {
+            n += 1;
+            // Each copy has its own nets, named like its designators (`GND_2`), so checks see
+            // copies as separate circuits.
+            let map: Vec<NetId> = child
+                .nets
+                .iter()
+                .map(|nt| {
+                    let name = format!("{}_{n}", nt.name);
+                    out.net(&name).unwrap_or_else(|| {
+                        out.nets.push(crate::pcb::Net { name });
+                        NetId(out.nets.len() as u32 - 1)
+                    })
+                })
+                .collect();
+            let net = |i: NetId| map.get(i.0 as usize).copied().unwrap_or(i);
+            for c in &child.cutouts {
+                out.cutouts.push(c.iter().map(|e| edge(e, &xf)).collect());
+            }
+            for c in &child.components {
+                let mut c = c.clone();
+                c.id = id();
+                c.designator = format!("{}_{n}", c.designator);
+                c.placement.at = xf.apply(c.placement.at);
+                c.placement.rotation = (c.placement.rotation + xf.rotation).rem_euclid(360.0);
+                for it in &mut c.footprint.items {
+                    it.kind = renet(&it.kind, &net);
+                    it.net = it.net.map(net);
+                }
+                out.components.push(c);
+            }
+            for it in &child.items {
+                out.items.push(Item { id: id(), origin: it.origin.clone(), net: it.net.map(net), kind: kind(&it.kind, &xf, &net) });
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn max_id(project: &Project) -> u64 {
+    let b = project.boards.iter().flat_map(|b| b.components.iter().map(|c| c.id.0).chain(b.items.iter().map(|i| i.id.0)).chain([b.id.0]));
+    b.max().unwrap_or(0)
+}
+
+/// The project with board `bi` flattened, and every variant's fitting and overrides copied to
+/// each copy's designators, so outputs that take a project work on a panel unchanged.
+pub fn flatten_project(project: &Project, bi: usize) -> Result<Project, String> {
+    let mut p = project.clone();
+    if project.boards.get(bi).is_none_or(|b| b.arrays.is_empty()) {
+        return Ok(p);
+    }
+    let flat = flatten(project, bi)?;
+    for v in &mut p.variants {
+        let by_base = |d: &str| -> Vec<String> { flat.components.iter().filter(|c| base_designator(&c.designator) == Some(d)).map(|c| c.designator.clone()).collect() };
+        v.not_fitted = v.not_fitted.iter().flat_map(|d| std::iter::once(d.clone()).chain(by_base(d))).collect();
+        v.overrides = v.overrides.iter().flat_map(|(d, q)| std::iter::once((d.clone(), q.clone())).chain(by_base(d).into_iter().map(|e| (e, q.clone())))).collect();
+    }
+    p.boards[bi] = flat;
+    Ok(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pcb::{Component, Footprint, Net, Pad, PadShape};
+    use coppercraft_geom::{Point, mm};
+
+    fn child() -> Board {
+        let r = [pt(0, 0), pt(mm(10.0), 0), pt(mm(10.0), mm(5.0)), pt(0, mm(5.0))];
+        let outline = (0..4).map(|i| Edge::Line { a: r[i], b: r[(i + 1) % 4] }).collect();
+        let pad = Pad { name: "1".into(), at: Point::ZERO, angle: 0.0, layer: crate::pcb::Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
+        let fp = Footprint { name: "R0603".into(), items: vec![Item { id: Id(3), origin: None, net: Some(NetId(0)), kind: Kind::Pad(pad) }], ..Default::default() };
+        let r1 = Component { id: Id(2), origin: None, designator: "R1".into(), placement: coppercraft_geom::BoardPlacement { at: pt(mm(2.0), mm(1.0)), rotation: 90.0, mirror: false }, footprint: fp, params: vec![], unique_id: "u".into(), locked: false };
+        Board { id: Id(1), name: "Child".into(), file: "Child.ccpcb".into(), outline, nets: vec![Net { name: "GND".into() }], components: vec![r1], ..Default::default() }
+    }
+
+    #[test]
+    fn a_2x3_array_flattens_to_six_copies() {
+        let mut p = Project::new("P");
+        p.boards.push(child());
+        let arr = EmbeddedBoard { id: Id(10), child: "child".into(), at: pt(mm(5.0), mm(5.0)), rows: 2, cols: 3, spacing: pt(mm(12.0), mm(7.0)), rotation: 0.0, mirror: false };
+        p.boards.push(Board { id: Id(9), name: "Panel".into(), file: "Panel.ccpcb".into(), nets: vec![Net { name: "X".into() }], arrays: vec![arr], ..Default::default() });
+        p.next_id = 11;
+        let f = flatten(&p, 1).unwrap();
+        assert_eq!(f.components.len(), 6);
+        assert!(f.arrays.is_empty());
+        let last = f.components.iter().find(|c| c.designator == "R1_6").unwrap();
+        assert_eq!(last.placement.at, pt(mm(2.0 + 5.0 + 24.0), mm(1.0 + 5.0 + 7.0)));
+        assert_eq!(last.placement.rotation, 90.0);
+        // Each copy's GND is its own net, after the panel's X.
+        assert_eq!(f.net_name(NetId(6)), Some("GND_6"));
+        let Kind::Pad(pad) = &last.footprint.items[0].kind else { panic!() };
+        assert_eq!(pad.net, Some(NetId(6)));
+        let mut ids: Vec<u64> = f.components.iter().map(|c| c.id.0).collect();
+        ids.dedup();
+        assert_eq!(ids.len(), 6);
+        assert_eq!(base_designator("R1_6"), Some("R1"));
+        assert_eq!(base_designator("R1"), None);
+        // A variant's not-fitted parts are not fitted on any copy.
+        p.variants.push(crate::Variant { name: "Lite".into(), not_fitted: vec!["R1".into()], ..Default::default() });
+        let fp = flatten_project(&p, 1).unwrap();
+        assert_eq!(fp.variants[0].not_fitted.len(), 7);
+        // Errors name the fix.
+        p.boards[1].arrays[0].child = "nope".into();
+        assert!(flatten(&p, 1).unwrap_err().contains("not a board of this project"));
+    }
+}

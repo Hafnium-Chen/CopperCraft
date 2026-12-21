@@ -41,7 +41,7 @@ pub struct Revision {
 pub struct Change {
     change: String,
     summary: String,
-    sel: Option<cf_engine::Sel>,
+    sel: Option<coppercraft_engine::Sel>,
 }
 
 /// Folders, then files, sorted by name, a few levels deep. Hidden entries and build output are skipped.

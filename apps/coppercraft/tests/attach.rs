@@ -1,4 +1,4 @@
-//! MCP attached to the open window: a tool call through `cf_mcp`'s attach mode lands in the
+//! MCP attached to the open window: a tool call through `coppercraft_mcp`'s attach mode lands in the
 //! running app (automated mode, its own control port and token), the app's design is what a
 //! screenshot then shows, and undo in the app takes it back. Skipped where no window can open.
 //! COPPERCRAFT_NO_PROMPT makes the run headless (`splash::headless`): the window opens off
@@ -24,11 +24,11 @@ impl Drop for Kill {
 #[test]
 fn a_tool_call_lands_in_the_open_window() {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos();
-    let dir = std::env::temp_dir().join(format!("cf-attach-{}-{nanos}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("coppercraft-attach-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(dir.join("home")).unwrap();
     let file = dir.join("board").join("LED Board.ccprj");
     let script: Value = serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap();
-    let mut s = cf_engine::Session::default();
+    let mut s = coppercraft_engine::Session::default();
     s.run_script(&script).unwrap();
     s.run("project.save", json!({"path": file})).unwrap();
 
@@ -47,8 +47,8 @@ fn a_tool_call_lands_in_the_open_window() {
         .unwrap();
     let mut app = Kill(app);
 
-    let mut tools = cf_mcp::CoppercraftTools::new(cf_engine::Session::default());
-    tools.attached = Some(cf_mcp::attach::Attached::new(Some(port), Some(&token)).unwrap());
+    let mut tools = coppercraft_mcp::CoppercraftTools::new(coppercraft_engine::Session::default());
+    tools.attached = Some(coppercraft_mcp::attach::Attached::new(Some(port), Some(&token)).unwrap());
     // Wait for the window to listen (it may not open at all on a machine with no display).
     let start = Instant::now();
     let first = loop {

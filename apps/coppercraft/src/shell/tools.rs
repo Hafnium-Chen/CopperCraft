@@ -3,9 +3,9 @@
 
 use super::{DocKind, Shell};
 use crate::view;
-use cf_engine::Sel;
-use cf_model::geom::{Coord, Placement, Point, pt};
-use cf_model::{pcb, sch};
+use coppercraft_engine::Sel;
+use coppercraft_model::geom::{Coord, Placement, Point, pt};
+use coppercraft_model::{pcb, sch};
 use egui::{Align2, Color32, FontId, Shape, Stroke, StrokeKind};
 use serde_json::{Value, json};
 
@@ -74,7 +74,6 @@ pub struct Opts {
     pub via_diameter: String,
     pub via_hole: String,
     pub search: String,
-    pub last_part: Option<String>,
     /// The route width was typed in, so it no longer follows the Width rule.
     pub width_set: bool,
     /// Routing corner style, an index into boardtools::CORNERS.
@@ -82,7 +81,7 @@ pub struct Opts {
     /// Space while routing: the other leg of each corner comes first.
     pub route_flip: bool,
     /// Routing arc radius (comma and period); None is four track widths.
-    pub arc_radius: Option<cf_model::geom::Coord>,
+    pub arc_radius: Option<coppercraft_model::geom::Coord>,
     /// The part being placed goes on the bottom side (L) / is mirrored in x, y (X, Y).
     pub bottom: bool,
     pub mirror: (bool, bool),
@@ -120,7 +119,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), last_part: None, width_set: false, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, focus: false, search_focus: false, paused: false, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None, ctrl: false }
+        Self { power_net: "GND".into(), label: "NET1".into(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, focus: false, search_focus: false, paused: false, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None, ctrl: false }
     }
 }
 
@@ -171,7 +170,7 @@ pub(super) fn xy(points: &[Point]) -> Value {
 }
 
 pub(super) fn len(s: &str) -> Option<Coord> {
-    serde_json::from_value::<cf_engine::commands::Len>(json!(s)).ok().map(|l| l.0)
+    serde_json::from_value::<coppercraft_engine::commands::Len>(json!(s)).ok().map(|l| l.0)
 }
 
 impl Tool {
@@ -245,14 +244,10 @@ impl Shell {
             "sch.place.manual_junction" if sheet => Tool::Junction,
             "sch.place.directives.no_erc" | "sch.place.directives.generic_no_erc" if sheet => Tool::NoErc,
             "sch.place.part" | "pcb.place.component" if sheet || board => {
-                let part = self.opts.last_part.clone().or_else(|| self.session.library.parts.first().map(|p| p.id.clone()));
                 self.show_panel("view.panel.components");
                 self.opts.search_focus = true;
                 (self.opts.bottom, self.opts.mirror) = (false, (false, false));
-                match part {
-                    Some(part) => Tool::PlacePart { part, rotation: 0.0 },
-                    None => return true,
-                }
+                Tool::Select
             }
             "pcb.route.interactive" | "pcb.place.interactive_routing" | "pcb.place.line" if board => Tool::Route { points: vec![], net: None, layer: 0 },
             "pcb.place.via" if board => Tool::Via,
@@ -662,7 +657,7 @@ impl Shell {
             (self.drag_view, self.opts.drag_refused) = (None, None);
             return;
         }
-        let mut tmp = cf_engine::Session::new(self.session.project.clone());
+        let mut tmp = coppercraft_engine::Session::new(self.session.project.clone());
         tmp.selection = self.session.selection.clone();
         let (cmd, params) = self.drag_command(d);
         match tmp.run(cmd, params) {
@@ -810,7 +805,6 @@ impl Shell {
             {
                 self.active = i;
             }
-            self.opts.last_part = Some(id.clone());
             (self.opts.bottom, self.opts.mirror) = (false, (false, false));
             self.tool = Tool::PlacePart { part: id, rotation: 0.0 };
         }
@@ -898,9 +892,28 @@ impl Shell {
             self.board_properties(ui, board, id);
             return;
         }
+        if let [Sel::Sheet { sheet, id }] = self.session.selection.as_slice() {
+            let (sheet, id) = (*sheet, *id);
+            let text = self.session.project.sheets.get(sheet).and_then(|s| s.items.iter().find(|i| i.id.0 == id)).and_then(|i| match &i.kind {
+                sch::Kind::NetLabel(l) => Some(("Net Label", l.font.clone())),
+                sch::Kind::Text(t) => Some(("Text", t.font.clone())),
+                sch::Kind::TextFrame(f) => Some(("Text Frame", f.font.clone())),
+                _ => None,
+            });
+            if let Some((kind, font)) = text {
+                ui.strong(kind);
+                if let Some(f) = super::font_pick::picker_as(ui, "sch_text_font", &font, "Default", "The schematic's own font on screen, stroke letters in PDF") {
+                    // `font` first: it resets bold and italic, which then follow.
+                    for (name, value) in super::font_pick::params(&f, "") {
+                        self.engine("sch.set_property", json!({"sheet": sheet, "id": id, "name": name, "value": value}));
+                    }
+                }
+                return;
+            }
+        }
         let one = match self.session.selection.as_slice() {
             [Sel::Sheet { sheet, id }] => self.session.project.sheets.get(*sheet).and_then(|s| s.items.iter().find(|i| i.id.0 == *id)).and_then(|i| match &i.kind {
-                sch::Kind::Component(c) => Some((*sheet, *id, c.designator.clone(), cf_model::param(&c.params, "Value").unwrap_or_default().to_string())),
+                sch::Kind::Component(c) => Some((*sheet, *id, c.designator.clone(), coppercraft_model::param(&c.params, "Value").unwrap_or_default().to_string())),
                 _ => None,
             }),
             [] => {
@@ -1089,6 +1102,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn place_part_waits_for_an_explicit_component_choice() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        // Reopening search also puts down a previously chosen part.
+        for _ in 0..2 {
+            shell.dispatch("sch.place.part");
+            assert_eq!(shell.tool, Tool::Select);
+            assert!(shell.opts.search_focus);
+            shell.pick_part("RES-0603".into());
+            assert!(matches!(&shell.tool, Tool::PlacePart { part, rotation } if part == "RES-0603" && *rotation == 0.0));
+        }
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+        shell.dispatch("pcb.place.component");
+        assert_eq!(shell.tool, Tool::Select);
+        assert!(shell.opts.search_focus);
+        shell.pick_part("RES-0603".into());
+        assert!(matches!(shell.tool, Tool::PlacePart { .. }));
+    }
+
+    #[test]
     fn power_presets_place_with_the_chosen_net_and_style() {
         let mut shell = Shell::new(&egui::Context::default(), None);
         shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
@@ -1113,7 +1146,7 @@ mod tests {
     fn a_route_started_near_copper_snaps_to_it() {
         let mut b = pcb::Board { nets: vec![pcb::Net { name: "GND".into() }], ..Default::default() };
         let via = pcb::Via { at: pt(0, 0), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1) };
-        b.items.push(pcb::Item { id: cf_model::Id(1), origin: None, net: Some(pcb::NetId(0)), kind: pcb::Kind::Via(via) });
+        b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: Some(pcb::NetId(0)), kind: pcb::Kind::Via(via) });
         // Two grid steps off the via: past the pick tolerance, but it still starts on GND.
         let near = pt(2 * BOARD_GRID, 0);
         assert_eq!(board_snap(&b, near, 100_000, BOARD_GRID).1, None);
@@ -1126,7 +1159,7 @@ mod tests {
     fn a_route_starts_anywhere_along_a_track() {
         let mut b = pcb::Board { nets: vec![pcb::Net { name: "SDA".into() }], ..Default::default() };
         let track = pcb::Kind::Track { layer: pcb::Layer::Copper(1), a: pt(0, 0), b: pt(20_000_000, 0), width: 250_000 };
-        b.items.push(pcb::Item { id: cf_model::Id(1), origin: None, net: Some(pcb::NetId(0)), kind: track });
+        b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: Some(pcb::NetId(0)), kind: track });
         // Mid-track, a little off its centre line: it starts on the centre line, on SDA, on the
         // track's layer (as in Altium), not as a free track on no net.
         let (at, copper, layer) = route_start(&b, pt(7_333_000, 90_000), 100_000, BOARD_GRID);

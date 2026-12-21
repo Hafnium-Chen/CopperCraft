@@ -6,9 +6,9 @@
 use super::Shell;
 use super::tools::{Click, Tool};
 use crate::view;
-use cf_engine::Sel;
-use cf_model::geom::{Coord, Point};
-use cf_model::pcb;
+use coppercraft_engine::Sel;
+use coppercraft_model::geom::{Coord, Point};
+use coppercraft_model::pcb;
 use egui::{Color32, Stroke};
 use serde_json::json;
 
@@ -187,7 +187,7 @@ impl Shell {
             return;
         };
         self.active = d;
-        if let Some(cf_model::sch::Kind::Component(c)) = self.session.project.sheets[sheet].items.iter().find(|i| i.id.0 == id).map(|i| &i.kind) {
+        if let Some(coppercraft_model::sch::Kind::Component(c)) = self.session.project.sheets[sheet].items.iter().find(|i| i.id.0 == id).map(|i| &i.kind) {
             let at = c.placement.at;
             let doc = &mut self.docs[d];
             doc.centre = egui::pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL);
@@ -350,7 +350,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::super::{DocKind, Shell, tools::Tool};
-    use cf_model::pcb;
+    use coppercraft_model::pcb;
     use serde_json::json;
 
     fn tracks(s: &Shell) -> Vec<(i64, i64, i64, i64)> {
@@ -369,7 +369,7 @@ mod tests {
     fn break_drag_and_slice_from_the_menu() {
         // Clicks land on the 0.5 mm snap grid, as the tools snap them.
         let mm = |m: f64| (m * 1e6) as i64;
-        let p = |x: f64, y: f64| cf_model::geom::pt(mm(x), mm(y));
+        let p = |x: f64, y: f64| coppercraft_model::geom::pt(mm(x), mm(y));
         let tol = mm(0.25);
         let mut s = shell();
         // Break Track: click the track, then where the corner goes.

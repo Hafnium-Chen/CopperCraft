@@ -1,4 +1,4 @@
-//! View > 3D Layout Mode: the board drawn as a real board with its parts (cf-3d, on SolidCraft's
+//! View > 3D Layout Mode: the board drawn as a real board with its parts (coppercraft-3d, on SolidCraft's
 //! viewport camera and rasterizer). Altium's mouse: Shift+right-drag orbits about the point under
 //! the cursor, right-drag pans, Ctrl+right-drag zooms, and the wheel zooms as it does in 2D.
 //! Keys: 2 back to 2D, 3 into 3D, 0 the top view, V,B flips the board over.
@@ -6,11 +6,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use cf_3d::{Board3d, Camera};
+use coppercraft_3d::{Board3d, Camera};
 use egui::{Align2, Color32, FontId, Rect, Sense, TextureHandle, TextureOptions, Ui, pos2};
 
 use super::{DocKind, Shell};
-use cf_engine::Sel;
+use coppercraft_engine::Sel;
 
 mod gpu;
 
@@ -22,14 +22,14 @@ struct Board {
     /// Counts the builds, so a scene built again draws again.
     rev: u64,
     /// The bodies of the last build: an edit builds only the parts it changed.
-    cache: cf_3d::BodyCache,
+    cache: coppercraft_3d::BodyCache,
     /// The scene as drawn, with the selection lit, and the edits and selection it shows.
     shown: Option<(u64, Arc<Board3d>)>,
     tex: Option<TextureHandle>,
     /// What the texture shows: camera, size and edit count; a change draws again.
     drawn: Option<(String, bool)>,
     /// The orbit pivot of the drag in progress.
-    pivot: Option<cf_3d::Vec3>,
+    pivot: Option<coppercraft_3d::Vec3>,
     /// Flip or top-view commands that came before the first frame made the camera.
     queued: Vec<&'static str>,
     /// The board's meshes on the GPU, when eframe draws with wgpu.
@@ -57,9 +57,9 @@ fn st() -> MutexGuard<'static, State> {
 
 fn camera_cmd(command: &str, cam: &mut Camera, b3: &Board3d) {
     if command == "view.flip_board" {
-        cf_3d::flip_board(cam);
+        coppercraft_3d::flip_board(cam);
     } else {
-        cf_3d::top_view(cam, b3, f64::from(cam_aspect()));
+        coppercraft_3d::top_view(cam, b3, f64::from(cam_aspect()));
     }
 }
 
@@ -144,11 +144,11 @@ impl Shell {
         if rebuild || v.built.as_ref().is_none_or(|(e, _)| *e != edits) {
             let Some(board) = self.session.project.boards.get(bi) else { return false };
             if cold {
-                v.cache = cf_3d::BodyCache::default();
+                v.cache = coppercraft_3d::BodyCache::default();
             }
             let t = std::time::Instant::now();
             // Parts with a STEP model (embedded or a library path) show it; the rest get generated bodies.
-            v.built = Some((edits, Arc::new(cf_3d::build_cached(board, &cf_models::StepModels::new(&self.session.project), &mut v.cache))));
+            v.built = Some((edits, Arc::new(coppercraft_3d::build_cached(board, &coppercraft_models::StepModels::new(&self.session.project), &mut v.cache))));
             v.rev += 1;
             if timing {
                 eprintln!("3d-timing build{} {:.2} ms", if cold { " (all parts)" } else if rebuild { " (cached parts)" } else { "" }, t.elapsed().as_secs_f64() * 1000.0);
@@ -172,7 +172,7 @@ impl Shell {
         set_aspect(free.width() / free.height().max(1.0));
         let h = f64::from(rect.height().max(1.0));
         let cam = v.cam.get_or_insert_with(|| {
-            let mut c = cf_3d::camera(&b3, &std::env::var("COPPERCRAFT_3D_VIEW").unwrap_or_default(), f64::from(free.width() / free.height().max(1.0))).unwrap_or_default();
+            let mut c = coppercraft_3d::camera(&b3, &std::env::var("COPPERCRAFT_3D_VIEW").unwrap_or_default(), f64::from(free.width() / free.height().max(1.0))).unwrap_or_default();
             let off = free.center() - rect.center();
             c.pan(f64::from(off.x), f64::from(off.y), h);
             c
@@ -182,7 +182,7 @@ impl Shell {
         }
         // Altium's 3D mouse: Shift+right-drag orbits, Ctrl+right-drag zooms, right-drag pans.
         let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
-        let anchor = |cam: &Camera, at: egui::Pos2| -> cf_3d::Vec3 {
+        let anchor = |cam: &Camera, at: egui::Pos2| -> coppercraft_3d::Vec3 {
             let (o, d) = cam.ray(f64::from(at.x - rect.min.x), f64::from(at.y - rect.min.y), f64::from(rect.width()), h);
             let z = b3.thickness;
             if d.z.abs() > 1e-9 {
@@ -191,7 +191,7 @@ impl Shell {
                     return o + d * t;
                 }
             }
-            cf_3d::centre(&b3)
+            coppercraft_3d::centre(&b3)
         };
         if resp.drag_started_by(egui::PointerButton::Secondary) {
             v.pivot = resp.interact_pointer_pos().map(|p| anchor(cam, p));
@@ -200,7 +200,7 @@ impl Shell {
         if moving {
             let d = resp.drag_delta();
             if shift {
-                let pivot = v.pivot.unwrap_or_else(|| cf_3d::centre(&b3));
+                let pivot = v.pivot.unwrap_or_else(|| coppercraft_3d::centre(&b3));
                 cam.orbit_about(f64::from(d.x), f64::from(d.y), pivot);
             } else if ctrl {
                 cam.zoom_at((1.0 + f64::from(d.y) * 0.01).clamp(0.5, 2.0), v.pivot);
@@ -215,7 +215,7 @@ impl Shell {
             && let Some(at) = resp.interact_pointer_pos()
         {
             let (o, d) = cam.ray(f64::from(at.x - rect.min.x), f64::from(at.y - rect.min.y), f64::from(rect.width()), h);
-            let hit = cf_3d::pick(&b3, o, d).and_then(|i| comps.get(i)).map(|c| Sel::Board { board: bi, id: c.id.0 });
+            let hit = coppercraft_3d::pick(&b3, o, d).and_then(|i| comps.get(i)).map(|c| Sel::Board { board: bi, id: c.id.0 });
             let mut sel: Vec<Sel> = if shift || ctrl { self.session.selection.clone() } else { vec![] };
             match hit {
                 Some(s) if (shift || ctrl) && sel.contains(&s) => sel.retain(|x| *x != s),
@@ -227,7 +227,7 @@ impl Shell {
         if reselect {
             let t = std::time::Instant::now();
             let (o, d) = cam.ray(f64::from(rect.width() / 2.0), f64::from(rect.height() / 2.0), f64::from(rect.width()), h);
-            let hit = cf_3d::pick(&b3, o, d);
+            let hit = coppercraft_3d::pick(&b3, o, d);
             eprintln!("3d-timing pick {:.2} ms ({})", t.elapsed().as_secs_f64() * 1000.0, if hit.is_some() { "hit" } else { "miss" });
         }
         if let Some(hover) = resp.hover_pos() {
@@ -276,10 +276,10 @@ impl Shell {
             let (w, hh) = ((rect.width() * scale).round().max(1.0) as usize, (rect.height() * scale).round().max(1.0) as usize);
             if v.drawn.as_ref().is_none_or(|(k, r)| *k != key || (*r && !rough)) || v.tex.is_none() {
                 if v.shown.as_ref().is_none_or(|(k, _)| *k != scene) {
-                    v.shown = Some((scene, if lit.is_empty() { b3.clone() } else { Arc::new(cf_3d::highlighted(&b3, &lit)) }));
+                    v.shown = Some((scene, if lit.is_empty() { b3.clone() } else { Arc::new(coppercraft_3d::highlighted(&b3, &lit)) }));
                 }
                 let Some((_, shown)) = &v.shown else { return false };
-                let canvas = cf_3d::render(shown, cam, w, hh);
+                let canvas = coppercraft_3d::render(shown, cam, w, hh);
                 let img = egui::ColorImage::from_rgba_unmultiplied([canvas.w, canvas.h], &canvas.rgba);
                 match v.tex.as_mut() {
                     Some(t) => t.set(img, TextureOptions::LINEAR),

@@ -5,10 +5,10 @@
 
 use super::{DocKind, Shell};
 use crate::view;
-use cf_model::Project;
-use cf_model::geom::Rect as GRect;
-use cf_model::{pcb, sch};
-use cf_vcs::{Change, ChangeKind};
+use coppercraft_model::Project;
+use coppercraft_model::geom::Rect as GRect;
+use coppercraft_model::{pcb, sch};
+use coppercraft_vcs::{Change, ChangeKind};
 use egui::{Color32, Painter, Shape, Stroke, Ui, pos2};
 use std::path::PathBuf;
 
@@ -89,8 +89,8 @@ impl Shell {
 
     fn compare_load(&self, rev: &str) -> Result<Compare, String> {
         let path = self.session.path.clone().ok_or("the project has not been saved yet; save it and commit a revision in Storage Manager first")?;
-        let file = cf_model::file::locate(&path).map_err(|e| e.to_string())?;
-        let repo = cf_vcs::open(&file).map_err(|e| e.to_string())?;
+        let file = coppercraft_model::file::locate(&path).map_err(|e| e.to_string())?;
+        let repo = coppercraft_vcs::open(&file).map_err(|e| e.to_string())?;
         let log = repo.log(200).map_err(|e| e.to_string())?;
         if log.is_empty() {
             return Err("there are no revisions yet; commit one in Storage Manager first".into());
@@ -100,7 +100,7 @@ impl Shell {
             "HEAD" => format!("the last revision ({} {})", log[0].short, log[0].message),
             _ => log.iter().find(|c| c.id.starts_with(rev)).map(|c| format!("{} {}", c.short, c.message)).unwrap_or_else(|| rev.to_string()),
         };
-        let changes = cf_vcs::diff(&from, &self.session.project);
+        let changes = coppercraft_vcs::diff(&from, &self.session.project);
         Ok(Compare { label, path, from, changes, edits: self.session.edits })
     }
 
@@ -110,7 +110,7 @@ impl Shell {
         if self.session.path.as_ref() != Some(&c.path) {
             self.cmp.on = None;
         } else if c.edits != self.session.edits {
-            c.changes = cf_vcs::diff(&c.from, &self.session.project);
+            c.changes = coppercraft_vcs::diff(&c.from, &self.session.project);
             c.edits = self.session.edits;
         }
     }
@@ -253,7 +253,7 @@ impl Shell {
 
     fn compare_revisions(&self) -> Result<Vec<(String, String)>, String> {
         let path = self.session.path.as_ref().ok_or("Save the project to keep revisions to compare with")?;
-        let repo = cf_vcs::open(path).map_err(|e| e.to_string())?;
+        let repo = coppercraft_vcs::open(path).map_err(|e| e.to_string())?;
         Ok(repo.log(50).map_err(|e| e.to_string())?.into_iter().map(|c| (c.id, format!("{}  {}  {}", c.short, c.date.chars().take(10).collect::<String>(), c.message))).collect())
     }
 

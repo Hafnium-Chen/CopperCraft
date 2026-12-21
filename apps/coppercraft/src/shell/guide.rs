@@ -2,7 +2,7 @@
 //! its menu path and keys are looked up in the menus and keymap, so the guide cannot drift from them.
 
 use super::{Shell, outline};
-use cf_keymap::Context;
+use coppercraft_keymap::Context;
 use eframe::egui;
 
 /// (title, command, editor, what to do)

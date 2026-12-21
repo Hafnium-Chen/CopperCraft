@@ -3,16 +3,16 @@
 //! grid's range (Shift+E toggles it) and show a hot-spot marker there, parts are held so their
 //! pin ends land on the grid, wires and buses follow the corner mode Shift+Space cycles, a drag
 //! lands the grabbed pin on the grid, and Space, X and Y turn what is held about a grid point.
-//! The geometry is `cf_engine::sch_snap`; this is the app side of it.
+//! The geometry is `coppercraft_engine::sch_snap`; this is the app side of it.
 
 use super::sch_tools::Tool as SchTool;
 use super::tools::Tool;
 use super::{DocKind, Shell, prefs, viewcmds};
 use crate::view;
-use cf_engine::Sel;
-use cf_engine::sch_snap::{self, CORNERS, Hot};
-use cf_model::Id;
-use cf_model::geom::{Placement, Point};
+use coppercraft_engine::Sel;
+use coppercraft_engine::sch_snap::{self, CORNERS, Hot};
+use coppercraft_model::Id;
+use coppercraft_model::geom::{Placement, Point};
 use egui::{Color32, Stroke, vec2};
 use serde_json::json;
 
@@ -28,7 +28,7 @@ pub struct State {
 }
 
 impl Shell {
-    fn snap_sheet(&self) -> Option<&cf_model::sch::Sheet> {
+    fn snap_sheet(&self) -> Option<&coppercraft_model::sch::Sheet> {
         self.sheet_index().and_then(|i| self.session.project.sheets.get(i))
     }
 
@@ -181,8 +181,8 @@ impl Shell {
 mod tests {
     use super::super::tools::Click;
     use super::*;
-    use cf_model::geom::{Coord, pt};
-    use cf_model::sch;
+    use coppercraft_model::geom::{Coord, pt};
+    use coppercraft_model::sch;
 
     const G: Coord = 2_540_000;
     const MIL: Coord = 25_400;

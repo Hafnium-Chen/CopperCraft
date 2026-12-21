@@ -81,7 +81,7 @@ impl Shell {
             }
             "app.open_project" => {
                 if let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Open the folder of a project (the one holding its .ccprj)").pick_folder() {
-                    match cf_model::file::locate(&dir) {
+                    match coppercraft_model::file::locate(&dir) {
                         Ok(file) => self.guard(After::Open(file)),
                         Err(e) => self.messages.push(format!("could not open {}: {e}", dir.display())),
                     }

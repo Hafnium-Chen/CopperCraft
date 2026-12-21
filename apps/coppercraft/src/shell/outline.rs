@@ -167,7 +167,7 @@ mod coverage {
     fn every_keymap_command_is_in_the_ui() {
         let ui = Ui::load();
         let cmds = ui.commands();
-        let map = cf_keymap::Keymap::from_toml(super::super::keys::ALTIUM).unwrap();
+        let map = coppercraft_keymap::Keymap::from_toml(super::super::keys::ALTIUM).unwrap();
         let missing: Vec<_> = map.bindings.iter().map(|b| b.command.as_str()).filter(|c| !matches!(*c, "app.cancel" | "place.backspace" | "place.enter") && !KEY_ONLY.contains(c) && !cmds.contains(c)).collect();
         assert!(missing.is_empty(), "keymap commands with no menu or tool: {missing:?}");
     }

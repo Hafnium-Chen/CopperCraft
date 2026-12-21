@@ -8,7 +8,7 @@
 use super::tools::{Click, Tool};
 use super::{DocKind, Shell};
 use crate::view;
-use cf_model::geom::Point;
+use coppercraft_model::geom::Point;
 use egui::{Color32, Stroke};
 use serde_json::{Value, json};
 
@@ -128,7 +128,7 @@ impl Shell {
         let params = a.params(b, at, self.units_mm);
         let size = |k: usize| xf.len(super::tools::len(params["size"][k].as_str().unwrap_or_default()).unwrap_or(1_600_000)) / 2.0;
         let (w, h) = (size(0), size(1));
-        match cf_engine::commands::pad_array::layout(&params) {
+        match coppercraft_engine::commands::pad_array::layout(&params) {
             Ok(spots) => {
                 if a.circle {
                     p.circle_stroke(xf.p(at), xf.p(spots[0].0).distance(xf.p(at)), Stroke::new(1.0, ink.gamma_multiply(0.5)));

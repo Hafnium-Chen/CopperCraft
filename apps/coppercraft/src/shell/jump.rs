@@ -5,7 +5,7 @@
 
 use super::Shell;
 use crate::view;
-use cf_model::geom::Point;
+use coppercraft_model::geom::Point;
 use egui::pos2;
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -185,7 +185,7 @@ impl Shell {
     fn parse_location(&self, text: &str) -> Result<Point, String> {
         let bad = || format!("type the place as x, y with units, such as 10mm, 5mm (not `{}`)", text.trim());
         let (x, y) = text.split_once(',').ok_or_else(bad)?;
-        let len = |s: &str| { let t = s.trim(); cf_model::rules::parse_length(&if t.ends_with(|c: char| c.is_ascii_alphabetic()) { t.to_string() } else { format!("{t}mm") }).ok_or_else(bad) };
+        let len = |s: &str| { let t = s.trim(); coppercraft_model::rules::parse_length(&if t.ends_with(|c: char| c.is_ascii_alphabetic()) { t.to_string() } else { format!("{t}mm") }).ok_or_else(bad) };
         Ok(Point { x: len(x)?, y: len(y)? })
     }
 
@@ -196,15 +196,15 @@ impl Shell {
             let b = p.boards.get(board).ok_or("no such board")?;
             let ix = b.nets.iter().position(|n| n.name.eq_ignore_ascii_case(name)).ok_or_else(|| format!("no net `{name}` on this board (try the Navigator for the net names)"))?;
             return b.components.iter().flat_map(|c| &c.footprint.items).chain(&b.items).find_map(|i| match &i.kind {
-                cf_model::pcb::Kind::Pad(p) if p.net.or(i.net).is_some_and(|n| n.0 as usize == ix) => Some(p.at),
+                coppercraft_model::pcb::Kind::Pad(p) if p.net.or(i.net).is_some_and(|n| n.0 as usize == ix) => Some(p.at),
                 _ => None,
             }).ok_or_else(|| format!("net `{name}` has no pads to jump to"));
         }
         let sheet = self.sheet_index().and_then(|i| p.sheets.get(i)).ok_or("no sheet is open")?;
         sheet.items.iter().find_map(|i| match &i.kind {
-            cf_model::sch::Kind::NetLabel(l) if l.text.eq_ignore_ascii_case(name) => Some(l.at),
-            cf_model::sch::Kind::PowerPort(q) if q.net.eq_ignore_ascii_case(name) => Some(q.at),
-            cf_model::sch::Kind::Port(q) if q.name.eq_ignore_ascii_case(name) => Some(q.at),
+            coppercraft_model::sch::Kind::NetLabel(l) if l.text.eq_ignore_ascii_case(name) => Some(l.at),
+            coppercraft_model::sch::Kind::PowerPort(q) if q.net.eq_ignore_ascii_case(name) => Some(q.at),
+            coppercraft_model::sch::Kind::Port(q) if q.name.eq_ignore_ascii_case(name) => Some(q.at),
             _ => None,
         }).ok_or_else(|| format!("no net label, power port or port named `{name}` on this sheet"))
     }

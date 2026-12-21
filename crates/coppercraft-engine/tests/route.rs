@@ -1,0 +1,377 @@
+//! pcb.route and pcb.route.interactive: go around copper, shove other nets, change layer, and
+//! leave the board DRC clean.
+
+use coppercraft_engine::Session;
+use coppercraft_model::geom::{BoardPlacement, Point, mm, pt};
+use coppercraft_model::pcb::{Component, Edge, Footprint, Hole, Item, Kind, Layer, Net, NetId, Pad, PadShape};
+use coppercraft_model::rules::RuleSet;
+use serde_json::{Value, json};
+
+fn p(x: f64, y: f64) -> Point {
+    pt(mm(x), mm(y))
+}
+
+/// A one-pad component `des` with pad 1 at `at` on net `net` (a through pad when `through`).
+fn part(s: &mut Session, des: &str, at: Point, net: u32, size: f64, through: bool) {
+    let (cid, pid) = (s.project.new_id(), s.project.new_id());
+    let (layer, hole) = if through { (Layer::MultiLayer, Some(Hole { diameter: mm(size / 2.0), slot: None, plated: true })) } else { (Layer::Copper(0), None) };
+    let pad = Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer, shape: PadShape::Round, size: p(size, size), bottom: None, expansion: Default::default(), hole, net: Some(NetId(net)) };
+    let footprint = Footprint { name: "PAD".into(), description: String::new(), items: vec![Item { id: pid, origin: None, net: Some(NetId(net)), kind: Kind::Pad(pad) }], bodies: vec![] };
+    let c = Component { id: cid, origin: None, designator: des.into(), placement: BoardPlacement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false };
+    s.project.boards[0].components.push(c);
+}
+
+fn track(s: &mut Session, net: u32, pts: &[Point]) -> Vec<u64> {
+    pts.windows(2)
+        .map(|w| {
+            let id = s.project.new_id();
+            s.project.boards[0].items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Track { layer: Layer::Copper(0), a: w[0], b: w[1], width: mm(0.25) } });
+            id.0
+        })
+        .collect()
+}
+
+/// A 30 x 20 mm two-layer board with starter rules, nets A and B, and A pads R1.1 at (5, 10)
+/// and R2.1 at (25, 10).
+fn session() -> Session {
+    let mut s = Session::default();
+    s.run("pcb.board.add", json!({"name": "T"})).unwrap();
+    let b = &mut s.project.boards[0];
+    let c = [p(0.0, 0.0), p(30.0, 0.0), p(30.0, 20.0), p(0.0, 20.0)];
+    b.outline = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
+    b.nets = ["A", "B"].iter().map(|n| Net { name: (*n).into() }).collect();
+    b.rules = RuleSet::starter().rules;
+    part(&mut s, "R1", p(5.0, 10.0), 0, 1.0, false);
+    part(&mut s, "R2", p(25.0, 10.0), 0, 1.0, true);
+    s
+}
+
+fn assert_clean(s: &Session) {
+    let v = coppercraft_drc::check(&s.project.boards[0]);
+    assert!(v.is_empty(), "DRC: {:#?}", v.iter().map(|v| &v.message).collect::<Vec<_>>());
+}
+
+fn tracks(s: &Session) -> Vec<(Point, Point)> {
+    s.project.boards[0].items.iter().filter_map(|i| if let Kind::Track { a, b, .. } = i.kind { Some((a, b)) } else { None }).collect()
+}
+
+#[test]
+fn routes_around_a_blocking_pad() {
+    let mut s = session();
+    part(&mut s, "U1", p(15.0, 10.0), 1, 2.0, false);
+    let r = s.run("pcb.route", json!({"from": "R1.1", "to": "R2.1"})).unwrap();
+    assert!(r["ids"].as_array().unwrap().len() >= 3, "{r}");
+    for (a, b) in tracks(&s) {
+        let d = b - a;
+        assert!(d.x == 0 || d.y == 0 || d.x.abs() == d.y.abs(), "{a:?} -> {b:?} is not at 45 degrees");
+    }
+    // Width came from the Width rule.
+    assert!(s.project.boards[0].items.iter().all(|i| !matches!(i.kind, Kind::Track { width, .. } if width != mm(0.25))));
+    assert_clean(&s);
+}
+
+#[test]
+fn stop_mode_refuses_naming_the_blocker_and_changes_nothing() {
+    let mut s = session();
+    part(&mut s, "U1", p(15.0, 10.0), 1, 2.0, false);
+    let before = s.project.clone();
+    let err = s.run("pcb.route", json!({"from": "R1.1", "to": "R2.1", "mode": "stop"})).unwrap_err().to_string();
+    assert!(err.contains("U1.1") && err.contains("shove"), "{err}");
+    assert_eq!(s.project, before);
+}
+
+#[test]
+fn shove_moves_one_track_and_stays_clean() {
+    let mut s = session();
+    part(&mut s, "U2", p(10.0, 13.0), 1, 1.0, false);
+    part(&mut s, "U3", p(20.0, 13.0), 1, 1.0, false);
+    let line = track(&mut s, 1, &[p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)]);
+    let r = s.run("pcb.route", json!({"from": "R1.1", "to": "R2.1", "mode": "shove"})).unwrap();
+    let moved = r["moved"].as_array().unwrap();
+    assert_eq!(moved.len(), 1, "{r}");
+    let ids: Vec<u64> = moved[0]["ids"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    assert!(ids.iter().all(|i| line.contains(i)), "{ids:?} {line:?}");
+    // The new A track is one straight segment; the B line went round it.
+    assert_eq!(r["tracks"], json!(1), "{r}");
+    assert_clean(&s);
+    // One undo step puts everything back.
+    s.run("edit.undo", json!({})).unwrap();
+    assert_eq!(tracks(&s).len(), line.len());
+}
+
+#[test]
+fn interactive_route_through_points_and_a_via() {
+    let mut s = session();
+    let r = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": [["12mm", "10mm"], "via", "R2.1"], "corner": "45"})).unwrap();
+    assert_eq!(r["vias"], json!(1), "{r}");
+    assert_eq!(r["reached"], json!(true));
+    let b = &s.project.boards[0];
+    let bottom = Layer::Copper(b.stack.copper_count() as u8 - 1);
+    assert!(b.items.iter().any(|i| matches!(i.kind, Kind::Track { layer, .. } if layer == bottom)), "nothing on the bottom");
+    assert_clean(&s);
+}
+
+#[test]
+fn interactive_partial_keeps_what_fits() {
+    let mut s = session();
+    part(&mut s, "U1", p(15.0, 10.0), 1, 2.0, false);
+    let r: Value = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": ["R2.1"], "mode": "stop", "partial": true})).unwrap();
+    assert_eq!(r["reached"], json!(false), "{r}");
+    assert!(r["blocked"].as_array().unwrap().iter().any(|b| b == "U1.1"), "{r}");
+    // The partial route stops short: the net is unrouted and its last track end dangles.
+    let v = coppercraft_drc::check(&s.project.boards[0]);
+    assert!(v.iter().all(|v| matches!(v.kind, coppercraft_drc::Kind::Unrouted | coppercraft_drc::Kind::NetAntenna)), "{:#?}", v.iter().map(|v| &v.message).collect::<Vec<_>>());
+}
+
+#[test]
+fn pads_on_other_nets_are_refused() {
+    let mut s = session();
+    part(&mut s, "U1", p(15.0, 10.0), 1, 1.0, false);
+    let err = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": ["U1.1"]})).unwrap_err().to_string();
+    assert!(err.contains("R1.1 is on A but U1.1 is on B"), "{err}");
+}
+
+/// An SOIC-8-like U1 at (15, 10): pads 0.6 x 1.5 mm, 1.27 mm pitch, rows at y = -/+2.7 mm.
+/// Pads 2, 4 and 7 are on B (index 1), the rest on A.
+fn soic(s: &mut Session) {
+    let cid = s.project.new_id();
+    let mut items = vec![];
+    for n in 1..=8u32 {
+        let (x, y) = if n <= 4 { (-1.905 + 1.27 * (n - 1) as f64, -2.7) } else { (1.905 - 1.27 * (n - 5) as f64, 2.7) };
+        let net = if [2, 4, 7].contains(&n) { 1 } else { 0 };
+        let pad = Pad { name: n.to_string(), at: p(x, y), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: p(0.6, 1.5), bottom: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) };
+        items.push(Item { id: s.project.new_id(), origin: None, net: Some(NetId(net)), kind: Kind::Pad(pad) });
+    }
+    let footprint = Footprint { name: "SOIC".into(), description: String::new(), items, bodies: vec![] };
+    s.project.boards[0].components.push(Component { id: cid, origin: None, designator: "U1".into(), placement: BoardPlacement { at: p(15.0, 10.0), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false });
+}
+
+#[test]
+fn fanout_drops_a_via_from_each_pad_of_the_net() {
+    let mut s = session();
+    soic(&mut s);
+    let r = s.run("pcb.fanout", json!({"net": "B", "component": "U1"})).unwrap();
+    assert_eq!(r["fanned"], json!(["U1.2", "U1.4", "U1.7"]), "{r}");
+    let b = &s.project.boards[0];
+    let vias: Vec<Point> = b.items.iter().filter_map(|i| if let Kind::Via(v) = &i.kind { Some(v.at) } else { None }).collect();
+    assert_eq!(vias.len(), 3);
+    // Bottom-row vias go down, top-row up, clear of the pads.
+    assert!(vias.iter().filter(|v| v.y <= p(0.0, 6.0).y).count() == 2 && vias.iter().filter(|v| v.y >= p(0.0, 14.0).y).count() == 1, "{vias:?}");
+    let v = coppercraft_drc::check(b);
+    assert!(v.iter().all(|v| v.kind == coppercraft_drc::Kind::Unrouted), "{:#?}", v.iter().map(|v| &v.message).collect::<Vec<_>>());
+    // Again: every pad already has its stub.
+    let err = s.run("pcb.fanout", json!({"net": "B", "component": "U1"})).unwrap_err().to_string();
+    assert!(err.contains("already has a track"), "{err}");
+    let err = s.run("pcb.fanout", json!({"net": "GND"})).unwrap_err().to_string();
+    assert!(err.contains("no net GND"), "{err}");
+}
+
+#[test]
+fn routes_cut_through_pours_and_avoid_keepouts() {
+    let mut s = session();
+    s.run("pcb.pour.add", json!({"net": "B", "layer": "top", "points": [["8mm", "6mm"], ["22mm", "6mm"], ["22mm", "14mm"], ["8mm", "14mm"]], "settings": {"remove_islands": false}})).unwrap();
+    s.run("pcb.place.keepout", json!({"a": ["14mm", "9mm"], "b": ["16mm", "11mm"]})).unwrap();
+    let r = s.run("pcb.route", json!({"from": "R1.1", "to": "R2.1"})).unwrap();
+    assert!(r["tracks"].as_u64().unwrap() >= 3, "goes round the keepout: {r}");
+    assert_eq!(r["repoured"].as_array().unwrap().len(), 1, "{r}");
+    assert!(coppercraft_pour::stale(&s.project.boards[0]).is_empty());
+    assert_clean(&s);
+}
+
+#[test]
+fn interactive_shove_pushes_two_parallel_tracks_and_undo_restores_them() {
+    let mut s = session();
+    s.project.boards[0].nets.push(Net { name: "C".into() });
+    // B runs along y = 10.3, C nested inside it along y = 10.8: both in the way of a straight A route.
+    part(&mut s, "U2", p(10.0, 13.0), 1, 1.0, false);
+    part(&mut s, "U3", p(20.0, 13.0), 1, 1.0, false);
+    part(&mut s, "U4", p(12.5, 13.0), 2, 1.0, false);
+    part(&mut s, "U5", p(17.5, 13.0), 2, 1.0, false);
+    track(&mut s, 1, &[p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)]);
+    track(&mut s, 2, &[p(12.5, 13.0), p(12.5, 11.5), p(13.2, 10.8), p(16.8, 10.8), p(17.5, 11.5), p(17.5, 13.0)]);
+    let before = s.project.clone();
+    let r = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": ["R2.1"], "mode": "shove"})).unwrap();
+    assert_eq!(r["moved"].as_array().map_or(0, |m| m.len()), 2, "both lines move: {r}");
+    for (a, b) in tracks(&s) {
+        let d = b - a;
+        assert!(d.x == 0 || d.y == 0 || d.x.abs() == d.y.abs(), "{a:?} -> {b:?} is not at 45 degrees");
+    }
+    assert_clean(&s);
+    s.run("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.boards, before.boards, "one undo step restores every pushed track");
+}
+
+#[test]
+fn interactive_shove_walks_around_a_pad_it_cannot_push() {
+    let mut s = session();
+    part(&mut s, "U1", p(15.0, 10.0), 1, 2.0, false);
+    let r = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": ["R2.1"], "mode": "shove"})).unwrap();
+    assert!(r["moved"].as_array().is_none_or(|m| m.is_empty()), "{r}");
+    assert!(tracks(&s).len() >= 3, "went around the pad: {:?}", tracks(&s));
+    assert_clean(&s);
+}
+
+fn b_line(s: &mut Session) -> Vec<u64> {
+    part(s, "U2", p(10.0, 13.0), 1, 1.0, false);
+    part(s, "U3", p(20.0, 13.0), 1, 1.0, false);
+    track(s, 1, &[p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)])
+}
+
+fn only_unfinished(s: &Session) {
+    let v = coppercraft_drc::check(&s.project.boards[0]);
+    assert!(v.iter().all(|v| matches!(v.kind, coppercraft_drc::Kind::Unrouted | coppercraft_drc::Kind::NetAntenna)), "DRC: {:#?}", v.iter().map(|v| &v.message).collect::<Vec<_>>());
+}
+
+#[test]
+fn dragging_a_track_in_push_mode_pushes_its_neighbour_and_undoes_in_one_step() {
+    let mut s = session();
+    let line = b_line(&mut s);
+    let a = track(&mut s, 0, &[p(12.0, 8.0), p(18.0, 8.0)]);
+    let before = s.project.clone();
+    let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": a[0]}], "dx": 0, "dy": "2mm", "mode": "shove"})).unwrap();
+    assert_eq!(r["pushed"], json!(1), "{r}");
+    let moved = s.project.boards[0].items.iter().filter(|i| line.contains(&i.id.0)).any(|i| matches!(i.kind, Kind::Track { a, b, .. } if a.y > p(0.0, 10.3).y && b.y > p(0.0, 10.3).y && a.y == b.y));
+    assert!(moved, "the B line's long run moved up");
+    only_unfinished(&s);
+    s.run("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.boards, before.boards);
+}
+
+#[test]
+fn dragging_a_track_onto_its_neighbour_pushes_it_ahead_with_clearance() {
+    // The shot's case: a track dropped right on another net's track. Altium pushes that one ahead
+    // of the drag (here up), never back across the ground the dragged track came over.
+    let mut s = session();
+    b_line(&mut s);
+    let a = track(&mut s, 0, &[p(12.0, 8.0), p(18.0, 8.0)]);
+    let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": a[0]}], "dx": 0, "dy": "2.3mm", "mode": "shove"})).unwrap();
+    assert_eq!(r["pushed"], json!(1), "{r}");
+    let b = &s.project.boards[0];
+    let y = |net: u32| b.items.iter().filter(|i| i.net == Some(NetId(net))).find_map(|i| match i.kind {
+        Kind::Track { a, b, .. } if a.y == b.y && a.x.min(b.x) <= mm(12.0) && a.x.max(b.x) >= mm(18.0) => Some(a.y),
+        _ => None,
+    });
+    let (ya, yb) = (y(0).unwrap(), y(1).expect("a B run beside the dragged track"));
+    assert_eq!(ya, mm(10.3), "the dragged track stays where it was dropped");
+    assert!(yb > ya, "B was pushed ahead of the drag (up), not behind it");
+    // Edge to edge, both 0.25 mm wide: at least the starter rules' 0.15 mm clearance.
+    let gap = yb - ya - mm(0.25);
+    assert!(gap >= mm(0.15), "gap {} nm", gap);
+    let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
+    let clash: Vec<&Value> = drc["violations"].as_array().unwrap().iter().filter(|v| v.to_string().to_lowercase().contains("clearance") || v.to_string().to_lowercase().contains("short")).collect();
+    assert!(clash.is_empty(), "{clash:#?}");
+    only_unfinished(&s);
+}
+
+#[test]
+fn dragging_a_via_in_push_mode_pushes_its_neighbour() {
+    let mut s = session();
+    b_line(&mut s);
+    let id = s.project.new_id();
+    s.project.boards[0].items.push(Item { id, origin: None, net: Some(NetId(0)), kind: Kind::Via(coppercraft_model::pcb::Via { at: p(15.0, 7.0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) }) });
+    let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": id.0}], "dx": 0, "dy": "3mm", "mode": "shove"})).unwrap();
+    assert_eq!(r["pushed"], json!(1), "{r}");
+    only_unfinished(&s);
+}
+
+#[test]
+fn dragging_into_a_pad_in_push_mode_is_refused_and_changes_nothing() {
+    let mut s = session();
+    part(&mut s, "U1", p(15.0, 10.0), 1, 1.0, false);
+    let a = track(&mut s, 0, &[p(12.0, 8.0), p(18.0, 8.0)]);
+    let before = s.project.clone();
+    let err = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": a[0]}], "dx": 0, "dy": "2mm", "mode": "shove"})).unwrap_err().to_string();
+    assert!(err.contains("U1.1") && err.contains("cannot be pushed"), "{err}");
+    assert_eq!(s.project, before);
+    // Without Push Obstacles the drag goes through as before (DRC shows the clash).
+    s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": a[0]}], "dx": 0, "dy": "2mm"})).unwrap();
+}
+
+/// pcb.route to a pad on the other side drops a via next to it by itself.
+#[test]
+fn route_to_a_bottom_pad_drops_a_via_by_itself() {
+    let mut s = session();
+    part(&mut s, "R3", p(20.0, 4.0), 0, 1.0, false);
+    let bottom = Layer::Copper(s.project.boards[0].stack.copper_count() as u8 - 1);
+    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "R3").unwrap();
+    if let Kind::Pad(pad) = &mut c.footprint.items[0].kind {
+        pad.layer = bottom;
+    }
+    let r = s.run("pcb.route", json!({"from": "R1.1", "to": "R3.1"})).unwrap();
+    assert_eq!(r["vias"], json!(1), "{r}");
+    let b = &s.project.boards[0];
+    assert!(b.items.iter().any(|i| matches!(i.kind, Kind::Track { layer, .. } if layer == bottom)), "nothing on the bottom");
+    only_unfinished(&s);
+}
+
+/// A "via" in `through` changes layer on the way, as in pcb.route.interactive.
+#[test]
+fn route_through_a_via_stop() {
+    let mut s = session();
+    let r = s.run("pcb.route", json!({"from": "R1.1", "to": "R2.1", "through": [["12mm", "10mm"], "via"]})).unwrap();
+    assert_eq!(r["vias"], json!(1), "{r}");
+    let b = &s.project.boards[0];
+    let bottom = Layer::Copper(b.stack.copper_count() as u8 - 1);
+    assert!(b.items.iter().any(|i| matches!(i.kind, Kind::Track { layer, .. } if layer == bottom)), "nothing on the bottom");
+    assert_clean(&s);
+    let err = s.run("pcb.route", json!({"from": "R1.1", "to": "R2.1", "through": ["R2.1"]})).unwrap_err().to_string();
+    assert!(err.contains("`through` takes points"), "{err}");
+}
+
+/// A footprint whose origin is on pin 1 (as many Altium ones are) still fans out away from the
+/// middle of its pads, never in under the part.
+#[test]
+fn fanout_goes_out_from_the_middle_of_the_pads_not_the_origin() {
+    let mut s = session();
+    soic(&mut s);
+    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "U1").unwrap();
+    let pin1 = p(-1.905, -2.7);
+    for it in &mut c.footprint.items {
+        if let Kind::Pad(pad) = &mut it.kind {
+            pad.at = pad.at - pin1;
+        }
+    }
+    c.placement.at = c.placement.at + pin1;
+    let r = s.run("pcb.fanout", json!({"net": "B", "component": "U1"})).unwrap();
+    assert_eq!(r["fanned"], json!(["U1.2", "U1.4", "U1.7"]), "{r}");
+    let b = &s.project.boards[0];
+    let vias: Vec<Point> = b.items.iter().filter_map(|i| if let Kind::Via(v) = &i.kind { Some(v.at) } else { None }).collect();
+    assert!(vias.iter().filter(|v| v.y <= p(0.0, 6.0).y).count() == 2 && vias.iter().filter(|v| v.y >= p(0.0, 14.0).y).count() == 1, "{vias:?}");
+}
+
+/// `via_in_pad` puts the via in the middle of each pad, with no stub.
+#[test]
+fn fanout_via_in_pad() {
+    let mut s = session();
+    soic(&mut s);
+    let r = s.run("pcb.fanout", json!({"net": "B", "component": "U1", "via_in_pad": true, "gap": "0mm"})).unwrap();
+    assert_eq!(r["fanned"], json!(["U1.2", "U1.4", "U1.7"]), "{r}");
+    let b = &s.project.boards[0];
+    let mut vias: Vec<Point> = b.items.iter().filter_map(|i| if let Kind::Via(v) = &i.kind { Some(v.at) } else { None }).collect();
+    vias.sort_by_key(|v| (v.x, v.y));
+    let mut want = vec![p(15.0 - 0.635, 7.3), p(15.0 + 1.905, 7.3), p(15.0 - 0.635, 12.7)];
+    want.sort_by_key(|v| (v.x, v.y));
+    assert_eq!(vias, want);
+    assert!(!b.items.iter().any(|i| matches!(i.kind, Kind::Track { .. })), "a stub was drawn");
+}
+
+/// Dragged right past another net's track, the dragged track takes it along ahead of it: it
+/// never jumps over it, even where it lands clear of it.
+#[test]
+fn dragging_a_track_past_its_neighbour_takes_it_along() {
+    let mut s = session();
+    b_line(&mut s);
+    let a = track(&mut s, 0, &[p(12.0, 8.0), p(18.0, 8.0)]);
+    let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": a[0]}], "dx": 0, "dy": "3.3mm", "mode": "shove"})).unwrap();
+    assert_eq!(r["pushed"], json!(1), "{r}");
+    let b = &s.project.boards[0];
+    let y = |net: u32| b.items.iter().filter(|i| i.net == Some(NetId(net))).find_map(|i| match i.kind {
+        Kind::Track { a, b, .. } if a.y == b.y && a.x.min(b.x) <= mm(12.0) && a.x.max(b.x) >= mm(18.0) => Some(a.y),
+        _ => None,
+    });
+    let (ya, yb) = (y(0).unwrap(), y(1).expect("a B run beside the dragged track"));
+    assert_eq!(ya, mm(11.3), "the dragged track stays where it was dropped");
+    assert!(yb > ya, "B went ahead of the drag (up), not left behind it");
+    assert!(yb - ya - mm(0.25) >= mm(0.15), "gap {} nm", yb - ya - mm(0.25));
+    only_unfinished(&s);
+}

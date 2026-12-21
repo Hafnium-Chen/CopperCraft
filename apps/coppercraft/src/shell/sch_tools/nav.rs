@@ -4,16 +4,16 @@
 
 use super::super::{DocKind, Shell};
 use crate::view;
-use cf_engine::Sel;
-use cf_model::geom::Point;
-use cf_model::{Project, sch};
+use coppercraft_engine::Sel;
+use coppercraft_model::geom::Point;
+use coppercraft_model::{Project, sch};
 use egui::pos2;
 use serde_json::json;
 
 /// The sheet symbol (sheet, id) on another sheet whose child is sheet `child`, preferring one on `near`.
 pub fn parent_of(p: &Project, child: usize) -> Option<(usize, u64)> {
     p.sheets.iter().enumerate().flat_map(|(si, sh)| sh.items.iter().map(move |i| (si, i))).find_map(|(si, i)| match &i.kind {
-        sch::Kind::SheetSymbol(ss) if si != child && cf_connect::child_sheet(p, ss) == Some(child) => Some((si, i.id.0)),
+        sch::Kind::SheetSymbol(ss) if si != child && coppercraft_connect::child_sheet(p, ss) == Some(child) => Some((si, i.id.0)),
         _ => None,
     })
 }
@@ -24,7 +24,7 @@ pub fn child_of(p: &Project, sheet: usize, sel: &[Sel]) -> Option<usize> {
     let symbols: Vec<&sch::Item> = sh.items.iter().filter(|i| matches!(i.kind, sch::Kind::SheetSymbol(_))).collect();
     let picked = symbols.iter().find(|i| sel.contains(&Sel::Sheet { sheet, id: i.id.0 })).or(if symbols.len() == 1 { symbols.first() } else { None })?;
     let sch::Kind::SheetSymbol(ss) = &picked.kind else { return None };
-    cf_connect::child_sheet(p, ss)
+    coppercraft_connect::child_sheet(p, ss)
 }
 
 impl Shell {
@@ -121,7 +121,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cf_engine::Session;
+    use coppercraft_engine::Session;
 
     #[test]
     fn up_and_down_find_each_other() {

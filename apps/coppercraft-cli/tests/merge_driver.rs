@@ -1,7 +1,7 @@
 //! git with Coppercraft's merge driver: two branches moving neighbouring components (one line
 //! apart in the .ccpcb, which plain git calls a conflict) merge cleanly.
 
-use cf_engine::Session;
+use coppercraft_engine::Session;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Command;
@@ -32,7 +32,7 @@ fn neighbouring_components_merge_with_the_driver() {
         eprintln!("git not installed; skipped");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("cf-cli-merge-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("coppercraft-cli-merge-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("LED Board.ccprj");

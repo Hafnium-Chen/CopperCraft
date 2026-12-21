@@ -2,7 +2,7 @@
 //! add, rename and delete them (pcb.design.netlist.edit_nets).
 
 use super::Shell;
-use cf_model::pcb;
+use coppercraft_model::pcb;
 use serde_json::{Value, json};
 
 #[derive(Default)]

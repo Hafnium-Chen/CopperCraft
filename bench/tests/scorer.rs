@@ -1,13 +1,13 @@
 //! The scripted agent (each spec's golden.json through the MCP server) scores 100 on every spec,
 //! and the scorer takes points off for what is wrong: a wrong net, unrouted copper, no fab zip.
 
-use cf_bench::{Spec, score, scripted_agent, specs};
+use coppercraft_bench::{Spec, score, scripted_agent, specs};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 fn temp(name: &str) -> PathBuf {
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let d = std::env::temp_dir().join(format!("cf-bench-{name}-{}-{t}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("coppercraft-bench-{name}-{}-{t}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }

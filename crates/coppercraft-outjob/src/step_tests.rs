@@ -1,0 +1,284 @@
+//! The STEP export, read back with a small parser of its own (not the writer's code): body
+//! names, closed faces, the holes in the laminate and the board's bounding box.
+
+use super::*;
+use coppercraft_geom::to_mm;
+use coppercraft_model::pcb::Edge;
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
+
+/// The design of an example script, up to its first `project.save`.
+fn design(script: &str) -> coppercraft_model::Project {
+    let steps: Value = serde_json::from_str(script).unwrap();
+    let steps = steps.as_array().unwrap();
+    let end = steps.iter().position(|c| c["command"] == "project.save").unwrap_or(steps.len());
+    let mut s = coppercraft_engine::Session::default();
+    s.run_script(&Value::Array(steps[..end].to_vec())).unwrap();
+    s.project
+}
+
+struct Step {
+    ents: HashMap<usize, String>,
+}
+
+impl Step {
+    fn parse(text: &str) -> Step {
+        let data = text.split("DATA;").nth(1).expect("a DATA section");
+        let mut ents = HashMap::new();
+        for line in data.lines() {
+            let Some(rest) = line.strip_prefix('#') else { continue };
+            let (id, rhs) = rest.split_once('=').expect("#id=entity;");
+            ents.insert(id.parse().unwrap(), rhs.strip_suffix(';').expect("entity ends with ;").to_string());
+        }
+        Step { ents }
+    }
+
+    fn ids(&self, id: usize) -> Vec<usize> {
+        let rhs = &self.ents[&id];
+        let mut out = vec![];
+        let mut it = rhs.chars().peekable();
+        while let Some(c) = it.next() {
+            if c == '#' {
+                let mut n = String::new();
+                while let Some(d) = it.peek().filter(|d| d.is_ascii_digit()) {
+                    n.push(*d);
+                    it.next();
+                }
+                out.push(n.parse().unwrap());
+            }
+        }
+        out
+    }
+
+    fn point(&self, id: usize) -> [f64; 3] {
+        let rhs = &self.ents[&id];
+        assert!(rhs.starts_with("CARTESIAN_POINT(") || rhs.starts_with("DIRECTION("), "{rhs}");
+        let at = rhs.find(",(").unwrap() + 2;
+        let v: Vec<f64> = rhs[at..rhs.len() - 2].split(',').map(|n| n.parse().unwrap()).collect();
+        [v[0], v[1], v[2]]
+    }
+
+    /// Every solid by name: its face loops (outer and inner), each as the ids of its corner vertices in loop order.
+    /// Also checks each face has a plane and each loop edge joins the previous one.
+    fn solids(&self) -> BTreeMap<String, Vec<Vec<usize>>> {
+        let mut out: BTreeMap<String, Vec<Vec<usize>>> = BTreeMap::new();
+        let mut ids: Vec<&usize> = self.ents.keys().collect();
+        ids.sort();
+        for id in ids {
+            let rhs = &self.ents[id];
+            if !rhs.starts_with("MANIFOLD_SOLID_BREP(") {
+                continue;
+            }
+            let name = rhs.split('\'').nth(1).unwrap().to_string();
+            let shell = self.ids(*id)[0];
+            assert!(self.ents[&shell].starts_with("CLOSED_SHELL("));
+            for f in self.ids(shell) {
+                assert!(self.ents[&f].starts_with("ADVANCED_FACE("));
+                let parts = self.ids(f);
+                assert!(self.ents[parts.last().unwrap()].starts_with("PLANE("), "a face needs a plane");
+                assert!(self.ents[&parts[0]].starts_with("FACE_OUTER_BOUND("), "the outer bound comes first");
+                for (k, bound) in parts[..parts.len() - 1].iter().enumerate() {
+                    assert!(k == 0 || self.ents[bound].starts_with("FACE_BOUND("));
+                    let l = self.ids(*bound)[0];
+                    assert!(self.ents[&l].starts_with("EDGE_LOOP("));
+                    let mut corners = vec![];
+                    for oe in self.ids(l) {
+                        let forward = self.ents[&oe].ends_with(".T.)");
+                        let curve = self.ids(oe)[0];
+                        let v = self.ids(curve);
+                        corners.push(if forward { v[0] } else { v[1] });
+                    }
+                    out.entry(name.clone()).or_default().push(corners);
+                }
+            }
+        }
+        out
+    }
+
+    /// Every vertex of a solid.
+    fn solid_vertices(&self, solid: usize) -> Vec<[f64; 3]> {
+        let mut out = vec![];
+        for f in self.ids(self.ids(solid)[0]) {
+            let parts = self.ids(f);
+            for bound in &parts[..parts.len() - 1] {
+                for oe in self.ids(self.ids(*bound)[0]) {
+                    for v in self.ids(self.ids(oe)[0]).into_iter().take(2) {
+                        out.push(self.vertex(v));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The parts written once and placed: each occurrence's vertices, by name, moved by its placement.
+    fn mapped(&self) -> BTreeMap<String, Vec<[f64; 3]>> {
+        let mut out = BTreeMap::new();
+        for rhs_id in self.ents.iter().filter(|(_, r)| r.starts_with("MAPPED_ITEM(")).map(|(i, _)| *i) {
+            let name = self.ents[&rhs_id].split('\'').nth(1).unwrap().to_string();
+            let (map, at) = (self.ids(rhs_id)[0], self.ids(rhs_id)[1]);
+            let src = self.ids(map)[1];
+            let place = self.ids(at);
+            let (o, z, x) = (self.point(place[0]), self.point(place[1]), self.point(place[2]));
+            let y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+            let mut pts = vec![];
+            for solid in self.ids(src).into_iter().filter(|i| self.ents[i].starts_with("MANIFOLD_SOLID_BREP(")) {
+                for p in self.solid_vertices(solid) {
+                    pts.push([0, 1, 2].map(|k| o[k] + x[k] * p[0] + y[k] * p[1] + z[k] * p[2]));
+                }
+            }
+            out.insert(name, pts);
+        }
+        out
+    }
+
+    /// A vertex's point.
+    fn vertex(&self, id: usize) -> [f64; 3] {
+        self.point(self.ids(id)[0])
+    }
+
+    fn bbox(&self, faces: &[Vec<usize>]) -> ([f64; 3], [f64; 3]) {
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for p in faces.iter().flatten() {
+            let v = self.vertex(*p);
+            for k in 0..3 {
+                lo[k] = lo[k].min(v[k]);
+                hi[k] = hi[k].max(v[k]);
+            }
+        }
+        (lo, hi)
+    }
+}
+
+/// The board outline's bounding box in mm.
+fn outline_bbox(b: &coppercraft_model::pcb::Board) -> ([f64; 2], [f64; 2]) {
+    let mut r = coppercraft_geom::Rect::EMPTY;
+    for e in &b.outline {
+        match e {
+            Edge::Line { a, b } => {
+                r.add(*a);
+                r.add(*b);
+            }
+            Edge::Arc { arc } => r = r.union(arc.bbox()),
+        }
+    }
+    ([to_mm(r.min.x), to_mm(r.min.y)], [to_mm(r.max.x), to_mm(r.max.y)])
+}
+
+/// How many faces the laminate has.
+fn faces_of_board(s: &Step) -> usize {
+    let id = s.ents.iter().find(|(_, r)| r.starts_with("MANIFOLD_SOLID_BREP('Board'")).map(|(i, _)| *i).unwrap();
+    s.ids(s.ids(id)[0]).len()
+}
+
+fn round_hole(p: &coppercraft_model::pcb::Pad) -> bool {
+    p.hole.as_ref().is_some_and(|h| h.slot.is_none())
+}
+
+fn check(script: &str) {
+    let p = design(script);
+    let board = &p.boards[0];
+    let mut warnings = vec![];
+    let text = step::write(&p, 0, None, "2026-12-20T00:00:00", &mut warnings).unwrap();
+    assert!(text.starts_with("ISO-10303-21;\nHEADER;"), "{}", &text[..60]);
+    assert!(text.contains("AUTOMOTIVE_DESIGN") && text.trim_end().ends_with("END-ISO-10303-21;"));
+    let s = Step::parse(&text);
+
+    // One product, one shape representation holding every solid.
+    let count = |tag: &str| s.ents.values().filter(|r| r.starts_with(tag)).count();
+    let solids = s.solids();
+    assert_eq!(count("PRODUCT("), 1);
+    let sdr = s.ents.iter().find(|(_, r)| r.starts_with("SHAPE_DEFINITION_REPRESENTATION(")).map(|(i, _)| *i).unwrap();
+    let rep = s.ids(sdr)[1];
+    assert!(s.ents[&rep].starts_with("ADVANCED_BREP_SHAPE_REPRESENTATION("));
+    let top = s.ids(rep).iter().filter(|i| s.ents[i].starts_with("MANIFOLD_SOLID_BREP(")).count();
+    let mapped = s.mapped();
+    assert!(top <= count("MANIFOLD_SOLID_BREP("));
+    assert_eq!(count("STYLED_ITEM("), count("MANIFOLD_SOLID_BREP("), "every solid is coloured");
+
+    // The laminate, and a body for every component.
+    assert_eq!(solids.keys().filter(|n| *n == "Board").count(), 1, "{:?}", solids.keys().collect::<Vec<_>>());
+    for c in &board.components {
+        assert!(solids.contains_key(&c.designator) || mapped.contains_key(&c.designator), "no body for {} in {:?}", c.designator, solids.keys().collect::<Vec<_>>());
+    }
+    assert!(!board.components.is_empty());
+
+    // Coplanar triangles are merged: the top and bottom faces carry the drill holes as inner
+    // bounds, and a face has more than three corners.
+    assert!(count("FACE_BOUND(") > 0, "no face has a hole");
+    let corners: usize = solids["Board"].iter().map(Vec::len).sum();
+    assert!(corners as f64 / faces_of_board(&s) as f64 > 3.5, "the laminate is still mostly triangles ({corners} corners in {} faces)", faces_of_board(&s));
+
+    // Every edge of the laminate is shared by two faces: a closed solid.
+    let faces = &solids["Board"];
+    let mut edges: HashMap<(usize, usize), (u32, u32)> = HashMap::new();
+    for f in faces {
+        for i in 0..f.len() {
+            let (a, b) = (f[i], f[(i + 1) % f.len()]);
+            let e = edges.entry((a.min(b), a.max(b))).or_default();
+            if a < b { e.0 += 1 } else { e.1 += 1 }
+        }
+    }
+    assert!(edges.values().all(|e| *e == (1, 1)), "{} open or inconsistent edges", edges.values().filter(|e| **e != (1, 1)).count());
+
+    // Bounding box: the outline in X and Y, the board thickness in Z.
+    let (lo, hi) = s.bbox(faces);
+    let (olo, ohi) = outline_bbox(board);
+    let tol = 0.02;
+    for k in 0..2 {
+        assert!((lo[k] - olo[k]).abs() < tol && (hi[k] - ohi[k]).abs() < tol, "axis {k}: board {:?}..{:?}, outline {:?}..{:?}", lo, hi, olo, ohi);
+    }
+    let t = coppercraft_3d::build(board, &coppercraft_3d::NoModels).thickness;
+    assert!(lo[2].abs() < 1e-6 && (hi[2] - t).abs() < 1e-6, "z {}..{} for thickness {t}", lo[2], hi[2]);
+
+    // A plated through hole is a hole in the laminate: points ring its centre at its radius.
+    let c = board.components.iter().find(|c| c.footprint.items.iter().any(|i| matches!(&i.kind, coppercraft_model::pcb::Kind::Pad(p) if round_hole(p)))).expect("a through-hole part");
+    let pad = c.footprint.items.iter().find_map(|i| match &i.kind { coppercraft_model::pcb::Kind::Pad(p) if round_hole(p) => Some(p), _ => None }).unwrap();
+    let at = c.placement.apply(pad.at);
+    let (cx, cy, r) = (to_mm(at.x), to_mm(at.y), to_mm(pad.hole.as_ref().unwrap().diameter) / 2.0);
+    let ring = faces.iter().flatten().map(|id| s.vertex(*id)).filter(|v| ((v[0] - cx).hypot(v[1] - cy) - r).abs() < 0.06 * r.max(0.2)).count();
+    assert!(ring >= 8, "{} points on the {r} mm hole at {cx},{cy} (pad {} of {})", ring, pad.name, c.designator);
+
+    // Parts stand on the board: their solids reach above the top face.
+    for c in board.components.iter().filter(|c| !c.bottom()) {
+        let hi = match solids.get(&c.designator) {
+            Some(f) => s.bbox(f).1[2],
+            None => mapped[&c.designator].iter().map(|p| p[2]).fold(f64::MIN, f64::max),
+        };
+        assert!(hi > t, "{} is not above the board", c.designator);
+    }
+}
+
+#[test]
+fn led_board_step() {
+    check(include_str!("../../../examples/led-board/design.json"));
+}
+
+#[test]
+fn usb_led_board_step() {
+    check(include_str!("../../../examples/usb_led_board.json"));
+}
+
+#[test]
+fn usb_4layer_step() {
+    check(include_str!("../../../examples/usb-4layer/design.json"));
+}
+
+#[test]
+fn step_output_runs_in_a_job_and_follows_the_variant() {
+    let mut p = design(include_str!("../../../examples/led-board/design.json"));
+    p.variants.push(coppercraft_model::Variant { name: "NoLed".into(), not_fitted: vec!["D1".into()], overrides: vec![], active: false });
+    let root = std::env::temp_dir().join(format!("coppercraft-outjob-step-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut job = OutJob::new("t");
+    job.variant = Some("NoLed".into());
+    job.containers.push(Container { name: "Docs".into(), folder: "docs".into(), zip: false, outputs: vec![Output::new("STEP", Kind::Step)], extra: Default::default() });
+    assert!(Kind::Step.is_made());
+    let rep = run(&job, &p, 0, &root, None).unwrap();
+    assert_eq!(rep.outputs[0].files, [format!("{}-3D.step", p.name.replace(' ', "_"))]);
+    let text = std::fs::read_to_string(rep.outputs[0].path.join(&rep.outputs[0].files[0])).unwrap();
+    let names: Vec<String> = Step::parse(&text).solids().into_keys().collect();
+    assert!(names.contains(&"J1".to_string()) && !names.contains(&"D1".to_string()), "{names:?}");
+    assert!(matches!(step::write(&p, 4, None, "x", &mut vec![]), Err(e) if e.contains("no board 4")));
+    let _ = std::fs::remove_dir_all(&root);
+}

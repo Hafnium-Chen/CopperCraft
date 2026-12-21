@@ -1,9 +1,9 @@
 //! The sheet's border and title block on the schematic canvas: the same [`Prim`]s the PDF and
-//! the screenshot draw (`cf_model::frame`), painted in the UI font.
+//! the screenshot draw (`coppercraft_model::frame`), painted in the UI font.
 
 use crate::view::Xf;
-use cf_model::Project;
-use cf_model::frame::Prim;
+use coppercraft_model::Project;
+use coppercraft_model::frame::Prim;
 use eframe::egui::{self, Color32, FontId, Painter, Rect, Stroke, pos2, vec2};
 
 fn rgb(c: u32) -> Color32 {
@@ -15,7 +15,7 @@ const CAP: f32 = 0.72;
 
 pub(super) fn paint(p: &Painter, xf: &Xf, project: &Project, sheet: usize) {
     let thin = |w: i64| xf.len(w).max(0.6);
-    for prim in cf_model::frame::draw(project, sheet) {
+    for prim in coppercraft_model::frame::draw(project, sheet) {
         match prim {
             Prim::Line { a, b, width, rgb: c } => {
                 p.line_segment([xf.p(a), xf.p(b)], Stroke::new(thin(width), rgb(c)));
@@ -32,10 +32,10 @@ pub(super) fn paint(p: &Painter, xf: &Xf, project: &Project, sheet: usize) {
             Prim::Text { text, at, height, anchor, bold, rgb: c, fit } => label(p, xf, &text, at, height, anchor, bold, rgb(c), fit),
             Prim::Logo { min, max, fallback, coppercraft_logo } => {
                 let r = Rect::from_two_pos(xf.p(min), xf.p(max));
-                if !logo(p, r, cf_model::frame::logo_png(&project.logo, coppercraft_logo)) {
+                if !logo(p, r, coppercraft_model::frame::logo_png(&project.logo, coppercraft_logo)) {
                     let h = ((max.y - min.y) / 5).min(3_000_000);
-                    let c = cf_model::geom::pt((min.x + max.x) / 2, (min.y + max.y) / 2);
-                    label(p, xf, &fallback, c, h, (0.5, 0.5), true, rgb(cf_model::frame::INK), max.x - min.x);
+                    let c = coppercraft_model::geom::pt((min.x + max.x) / 2, (min.y + max.y) / 2);
+                    label(p, xf, &fallback, c, h, (0.5, 0.5), true, rgb(coppercraft_model::frame::INK), max.x - min.x);
                 }
             }
         }
@@ -43,7 +43,7 @@ pub(super) fn paint(p: &Painter, xf: &Xf, project: &Project, sheet: usize) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn label(p: &Painter, xf: &Xf, text: &str, at: cf_model::geom::Point, height: i64, anchor: (f64, f64), bold: bool, c: Color32, fit: i64) {
+fn label(p: &Painter, xf: &Xf, text: &str, at: coppercraft_model::geom::Point, height: i64, anchor: (f64, f64), bold: bool, c: Color32, fit: i64) {
     let mut px = xf.len(height) / CAP;
     if px < 2.5 || text.is_empty() {
         return;
@@ -120,7 +120,7 @@ impl super::Shell {
     /// block, every change through `sch.sheet.set` (or `sch.sheet.template.apply` for the whole
     /// project).
     pub(super) fn sheet_props(&mut self, ui: &mut egui::Ui) {
-        use cf_model::frame::{self, Fields, Orientation, PAPERS};
+        use coppercraft_model::frame::{self, Fields, Orientation, PAPERS};
         use serde_json::json;
         let index = self.docs[self.active].index;
         let project = &self.session.project;

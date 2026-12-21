@@ -1,7 +1,7 @@
 //! Push and pull through a bare repository in a temp folder (never a real server): two clones
 //! move different parts and merge clean, then move the same part and get a per-object conflict.
 
-use cf_engine::Session;
+use coppercraft_engine::Session;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -41,7 +41,7 @@ fn two_clones_push_pull_and_merge() {
         return;
     }
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos();
-    let dir = std::env::temp_dir().join(format!("cf-cli-remote-{}-{nanos}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("coppercraft-cli-remote-{}-{nanos}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let hub = dir.join("hub.git");

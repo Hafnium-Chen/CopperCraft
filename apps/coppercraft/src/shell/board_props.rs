@@ -5,8 +5,8 @@
 
 use super::{Shell, panel_fields, soon};
 use crate::view;
-use cf_model::geom::{Coord, Point};
-use cf_model::pcb;
+use coppercraft_model::geom::{Coord, Point};
+use coppercraft_model::pcb;
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU32, Ordering::Relaxed};
 
@@ -293,7 +293,7 @@ impl Shell {
             "Units" => info(ui, "Units", if mm { "mm" } else { "mils" }),
             "Current Layer" => info(ui, "Current Layer", self.layers[self.active_layer].name),
             "Board Size" => {
-                let r = board.map(|(_, b)| cf_model::panel::outline_box(b)).filter(|r| !r.is_empty());
+                let r = board.map(|(_, b)| coppercraft_model::panel::outline_box(b)).filter(|r| !r.is_empty());
                 info(ui, "Board Size", &r.map_or("no outline".into(), |r| format!("{} x {}", show_len(r.width(), mm), show_len(r.height(), mm))));
             }
             "Components Count" => info(ui, "Components", &board.map_or(0, |(_, b)| b.components.len()).to_string()),
@@ -363,13 +363,13 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cf_model::geom::pt;
+    use coppercraft_model::geom::pt;
 
     fn board() -> pcb::Board {
         let via = pcb::Via { at: pt(1_000_000, 2_000_000), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1) };
         let mut b = pcb::Board::default();
-        b.items.push(pcb::Item { id: cf_model::Id(1), origin: None, net: None, kind: pcb::Kind::Via(via) });
-        b.items.push(pcb::Item { id: cf_model::Id(2), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(5_000_000, 0), b: pt(9_000_000, 0), width: 250_000 } });
+        b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Via(via) });
+        b.items.push(pcb::Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(5_000_000, 0), b: pt(9_000_000, 0), width: 250_000 } });
         b
     }
 

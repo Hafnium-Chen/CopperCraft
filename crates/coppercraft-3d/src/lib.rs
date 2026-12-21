@@ -1,0 +1,298 @@
+//! The 3D board: board, mask, copper, finish, silk and component bodies as meshes, drawn with
+//! SolidCraft's viewport camera and rasterizer. Millimetres, Z up, the board's bottom face at
+//! z = 0 and its top at its thickness.
+
+pub mod bodies;
+pub mod board;
+pub mod clearance;
+pub mod geo;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use cad_mesh::Mesh;
+pub use cad_values::Vec3;
+use coppercraft_model::pcb;
+pub use solidcraft_viewport::{Camera, Rgb, Scene, SceneMesh, StandardView};
+use solidcraft_viewport::vec::Bounds;
+
+pub use bodies::{Body3d, ModelRef, Models, NoModels, Source};
+pub use board::{Look, Material};
+
+/// What a piece of the 3D board is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum What {
+    Board(Material),
+    /// A component's body, by its index in [`Board3d::bodies`].
+    Body(usize),
+}
+
+#[derive(Clone)]
+pub struct Piece {
+    pub what: What,
+    pub color: Rgb,
+    pub mesh: Arc<Mesh>,
+    /// The box around the mesh, so picking skips the pieces a ray misses.
+    pub bounds: Bounds,
+}
+
+impl Piece {
+    fn new(what: What, color: Rgb, mesh: Arc<Mesh>) -> Piece {
+        let mut bounds = Bounds::EMPTY;
+        mesh.positions.iter().for_each(|v| bounds.add(*v));
+        Piece { what, color, mesh, bounds }
+    }
+}
+
+/// Meshes kept from one build to the next: an unchanged board keeps its copper and core, and a
+/// part that has not changed (same component, same board thickness) keeps its meshes instead of
+/// being built, or its model placed, again.
+#[derive(Default)]
+pub struct BodyCache {
+    /// The board as last built (pads and footprint silk come from its components), with its
+    /// copper, mask, silk and core pieces.
+    board: Option<(pcb::Board, Vec<Piece>)>,
+    parts: HashMap<coppercraft_model::Id, (pcb::Component, f64, BodyInfo, Vec<(Rgb, Arc<Mesh>)>)>,
+}
+
+/// A board ready to draw in 3D.
+#[derive(Clone)]
+pub struct Board3d {
+    pub pieces: Vec<Piece>,
+    /// One per component, in the board's component order.
+    pub bodies: Vec<BodyInfo>,
+    pub bounds: Bounds,
+    /// Laminate plus copper, mm.
+    pub thickness: f64,
+}
+
+/// A component's body: where it came from and how tall it stands.
+#[derive(Debug, Clone)]
+pub struct BodyInfo {
+    pub designator: String,
+    pub source: Source,
+    pub height: f64,
+    pub bottom: bool,
+}
+
+/// The board in 3D: the bare board and a body for every component.
+pub fn build(b: &pcb::Board, models: &dyn Models) -> Board3d {
+    build_cached(b, models, &mut BodyCache::default())
+}
+
+/// [`build`], taking the bodies of unchanged parts from `cache` and leaving this build's there.
+pub fn build_cached(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache) -> Board3d {
+    let t = board::thickness(b);
+    let look = Look::of(b);
+    let mut pieces: Vec<Piece> = match cache.board.take() {
+        Some((was, pieces)) if was == *b => pieces,
+        _ => board::meshes(&board::Flat::of(b), t).into_iter().map(|(m, mesh)| Piece::new(What::Board(m), look.colour(m), Arc::new(mesh))).collect(),
+    };
+    cache.board = Some((b.clone(), pieces.clone()));
+    let fresh = |c: &pcb::Component| !cache.parts.get(&c.id).is_some_and(|e| e.0 == *c && e.1 == t);
+    let wanted: Vec<ModelRef> = b.components.iter().filter(|c| fresh(c)).filter_map(|c| bodies::model_of(c).map(|(r, _)| r)).collect();
+    models.prefetch(&wanted);
+    let mut infos = vec![];
+    let mut kept = HashMap::new();
+    for (i, c) in b.components.iter().enumerate() {
+        let entry = match cache.parts.remove(&c.id) {
+            Some(e) if e.0 == *c && e.1 == t => e,
+            _ => {
+                let frame = bodies::Frame::new(c, t + board::COPPER, -board::COPPER);
+                let body = bodies::body(c, &frame, models);
+                let info = BodyInfo { designator: body.designator, source: body.source, height: body.height, bottom: body.bottom };
+                (c.clone(), t, info, body.pieces.into_iter().map(|(col, m)| (col, Arc::new(m))).collect())
+            }
+        };
+        infos.push(entry.2.clone());
+        pieces.extend(entry.3.iter().map(|(col, m)| Piece::new(What::Body(i), *col, m.clone())));
+        kept.insert(c.id, entry);
+    }
+    cache.parts = kept;
+    let mut bounds = Bounds::EMPTY;
+    for p in &pieces {
+        if !p.bounds.is_empty() {
+            bounds.add(p.bounds.min);
+            bounds.add(p.bounds.max);
+        }
+    }
+    Board3d { pieces, bodies: infos, bounds, thickness: t }
+}
+
+/// The scene the viewport draws: every piece on a dark backdrop.
+pub fn scene(b: &Board3d) -> Scene {
+    Scene {
+        meshes: b.pieces.iter().map(|p| SceneMesh::solid(p.mesh.clone(), p.color)).collect(),
+        background: Some((Rgb(58, 64, 76), Rgb(22, 24, 30))),
+        radius: radius(b),
+        ..Scene::default()
+    }
+}
+
+/// A camera fitted to the board for a named view: `iso` (the default), `top`, `bottom`,
+/// `front`, `back`, `left`, `right`, or `yaw,pitch` in degrees. A leading `flip ` (or `flipped`)
+/// turns the board over, as View > Flip Board does.
+pub fn camera(b: &Board3d, view: &str, aspect: f64) -> Result<Camera, String> {
+    let mut cam = Camera::default();
+    let v = view.trim().to_ascii_lowercase();
+    let (flip, v) = match v.strip_prefix("flip") {
+        Some(rest) => (true, rest.trim_start_matches("ped").trim().to_string()),
+        None => (false, v),
+    };
+    let v = if v.is_empty() { "iso".to_string() } else { v };
+    if let Some((y, p)) = v.split_once(',') {
+        let (y, p): (f64, f64) = (y.trim().parse().map_err(|_| format!("bad yaw in view {view:?}: use \"yaw,pitch\" in degrees"))?, p.trim().parse().map_err(|_| format!("bad pitch in view {view:?}: use \"yaw,pitch\" in degrees"))?);
+        cam.yaw = y.to_radians();
+        cam.pitch = p.clamp(-89.99, 89.99).to_radians();
+    } else {
+        let sv = StandardView::parse(&v).ok_or_else(|| format!("unknown 3D view {view:?}: use iso, top, bottom, front, back, left, right or \"yaw,pitch\" in degrees, optionally after \"flip\""))?;
+        cam.set_view(sv);
+        if sv == StandardView::Iso {
+            // Looking down on the board from the front left, a little steeper than a cube's iso.
+            cam.yaw = -0.5;
+            cam.pitch = 0.75;
+        }
+    }
+    if flip {
+        flip_board(&mut cam);
+    }
+    if !cam.fit_aspect(&b.bounds, aspect) {
+        cam.fit(&b.bounds);
+    }
+    Ok(cam)
+}
+
+/// View > Flip Board: look at the other face, turned left to right as the board itself turns.
+pub fn flip_board(cam: &mut Camera) {
+    cam.pitch = -cam.pitch;
+    cam.yaw = (cam.yaw + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU);
+}
+
+/// Top view (key 0 in the 3D view), keeping which face is up.
+pub fn top_view(cam: &mut Camera, b: &Board3d, aspect: f64) {
+    let below = cam.pitch < 0.0;
+    cam.set_view(if below { StandardView::Bottom } else { StandardView::Top });
+    if below {
+        cam.yaw = std::f64::consts::PI;
+    }
+    if !cam.fit_aspect(&b.bounds, aspect) {
+        cam.fit(&b.bounds);
+    }
+}
+
+/// The board drawn in RGBA, `w` by `h`.
+pub fn render(b: &Board3d, cam: &Camera, w: usize, h: usize) -> solidcraft_viewport::Canvas {
+    solidcraft_viewport::render(&scene(b), cam, w.max(1), h.max(1))
+}
+
+/// A PNG picture of the board from a named view ([`camera`]).
+pub fn png(b: &Board3d, view: &str, w: usize, h: usize) -> Result<Vec<u8>, String> {
+    let cam = camera(b, view, w as f64 / h.max(1) as f64)?;
+    solidcraft_viewport::render_png(&scene(b), &cam, w.max(1), h.max(1)).ok_or_else(|| "could not encode the 3D picture".into())
+}
+
+/// The radius the camera's clip planes keep in view.
+pub fn radius(b: &Board3d) -> f64 {
+    (b.bounds.diagonal() * 0.5).max(1.0) * 4.0
+}
+
+/// What a GPU needs to draw the board as the CPU rasterizer does (but lit from below too): the view-projection matrix
+/// (column-major) and the view, key-light and highlight directions.
+pub fn gpu_view(b: &Board3d, cam: &Camera, aspect: f64) -> ([[f32; 4]; 4], [[f32; 3]; 3]) {
+    use solidcraft_viewport::vec::Vec3Ops;
+    let view = cam.back();
+    // The key light comes from above the face being looked at, so a flipped board's bottom is
+    // lit as its top is.
+    let up = if cam.pitch < 0.0 { -0.6 } else { 0.6 };
+    let key = (view * 0.8 + Vec3::new(-0.3, 0.2, up)).normalized().unwrap_or(view);
+    let half = (key + view).normalized().unwrap_or(view);
+    let f = |d: Vec3| [d.x as f32, d.y as f32, d.z as f32];
+    (cam.view_proj(aspect, radius(b)).to_f32(), [f(view), f(key), f(half)])
+}
+
+/// The component (its index on the board) whose body the ray from `o` along `d` meets first.
+pub fn pick(b: &Board3d, o: Vec3, d: Vec3) -> Option<usize> {
+    let mut best: Option<(f64, usize)> = None;
+    for p in &b.pieces {
+        let What::Body(i) = p.what else { continue };
+        if enters(o, d, &p.bounds).is_none_or(|t| best.is_some_and(|(bt, _)| t > bt)) {
+            continue;
+        }
+        for t in &p.mesh.triangles {
+            let [a, b1, c] = t.map(|k| p.mesh.positions[k as usize]);
+            if let Some(t) = hit(o, d, a, b1, c)
+                && best.is_none_or(|(bt, _)| t < bt)
+            {
+                best = Some((t, i));
+            }
+        }
+    }
+    best.map(|(_, i)| i)
+}
+
+/// Where along the ray it enters the box (the slab test), if it meets it ahead.
+fn enters(o: Vec3, d: Vec3, b: &Bounds) -> Option<f64> {
+    if b.is_empty() {
+        return None;
+    }
+    let (mut near, mut far) = (f64::MIN, f64::MAX);
+    for (o, d, lo, hi) in [(o.x, d.x, b.min.x, b.max.x), (o.y, d.y, b.min.y, b.max.y), (o.z, d.z, b.min.z, b.max.z)] {
+        if d.abs() < 1e-12 {
+            if o < lo - 1e-9 || o > hi + 1e-9 {
+                return None;
+            }
+            continue;
+        }
+        let (a, c) = ((lo - o) / d, (hi - o) / d);
+        near = near.max(a.min(c));
+        far = far.min(a.max(c));
+    }
+    (near <= far + 1e-9 && far >= 0.0).then_some(near.max(0.0))
+}
+
+/// Where along the ray it meets the triangle (Moller and Trumbore), either side facing.
+fn hit(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f64> {
+    let (e1, e2) = (b - a, c - a);
+    let cross = |u: Vec3, v: Vec3| Vec3::new(u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x);
+    let dot = |u: Vec3, v: Vec3| u.x * v.x + u.y * v.y + u.z * v.z;
+    let pv = cross(d, e2);
+    let det = dot(e1, pv);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let s = o - a;
+    let u = dot(s, pv) / det;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = cross(s, e1);
+    let v = dot(d, q) / det;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    Some(dot(e2, q) / det).filter(|t| *t > 0.0)
+}
+
+/// The board with the bodies of the components in `sel` (board indices) lit in the selection
+/// colour, as Altium shows a selection in 3D. Meshes are shared, only colours change.
+pub fn highlighted(b: &Board3d, sel: &[usize]) -> Board3d {
+    let mut out = b.clone();
+    for p in &mut out.pieces {
+        if let What::Body(i) = p.what
+            && sel.contains(&i)
+        {
+            let mix = |c: u8, h: u8| (f64::from(c) * 0.45 + f64::from(h) * 0.55).round() as u8;
+            p.color = Rgb(mix(p.color.0, 120), mix(p.color.1, 200), mix(p.color.2, 255));
+        }
+    }
+    out
+}
+
+/// The point of the board's top face under the middle of the box, for orbiting about.
+pub fn centre(b: &Board3d) -> Vec3 {
+    let c = b.bounds.center();
+    Vec3::new(c.x, c.y, b.thickness / 2.0)
+}
+
+#[cfg(test)]
+mod tests;

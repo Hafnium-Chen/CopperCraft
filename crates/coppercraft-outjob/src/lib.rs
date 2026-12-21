@@ -1,0 +1,464 @@
+//! Output jobs: `.ccoutjob` files, Coppercraft's equivalent of Altium OutJob files. A job lists
+//! output containers (a folder, optionally zipped) and the outputs each one produces: Gerber,
+//! drill, BOM, pick and place, netlist, and PDF schematic, assembly and fabrication drawings. [`run`] writes them from a project; [`import_altium`]
+//! reads an Altium `.OutJob`.
+
+mod altium;
+mod fabnotes;
+pub mod jlc;
+pub mod ipc2581;
+pub mod step;
+mod outputs;
+pub mod pdfs;
+mod run;
+mod xlsx;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod preview_tests;
+#[cfg(test)]
+mod step_tests;
+
+pub use altium::import_altium;
+pub use outputs::{bom_table, bom_xlsx, pnp_table};
+
+/// A one-sheet Excel workbook of a table (header row in bold, Quantity and Item # as numbers).
+pub fn xlsx_workbook(sheet: &str, header: &[String], rows: &[Vec<String>]) -> Result<Vec<u8>> {
+    xlsx::workbook(sheet, header, rows, &["Quantity", "Qty", "Item #", "Item"])
+}
+pub use run::{Made, OutputReport, Report, run, run_with, today};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+pub const FORMAT: &str = "ccoutjob 1";
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("json: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("zip: {0}")]
+    Zip(#[from] zip::result::ZipError),
+    #[error("gerber: {0}")]
+    Gerber(#[from] coppercraft_gerber::Error),
+    #[error("not a ccoutjob file (format `{0}`)")]
+    Format(String),
+    #[error("the project has no board {0}")]
+    NoBoard(usize),
+    /// The output kind is modelled but not implemented yet.
+    #[error("output `{0}` is not implemented yet")]
+    Soon(String),
+    /// A PDF could not be drawn; the message says what to fix.
+    #[error("{0}")]
+    Pdf(String),
+    /// The IPC-2581 file could not be written; the message says what to fix.
+    #[error("{0}")]
+    Ipc2581(String),
+    /// The STEP file could not be written; the message says what to fix.
+    #[error("{0}")]
+    Step(String),
+    /// A panel's embedded boards could not be flattened; the message says what to fix.
+    #[error("{0}")]
+    Panel(String),
+    /// An output reads a board the project does not have.
+    #[error("output `{0}` is made from board `{1}`, which the project does not have: choose another data source")]
+    NoSource(String, String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+type Extra = BTreeMap<String, Value>;
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutJob {
+    pub format: String,
+    pub name: String,
+    /// The project variant to build for; none means the base design.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    /// Run the validation outputs (design rules, electrical rules, design check) first, and stop
+    /// before any other output when one fails.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stop_on_validation_errors: bool,
+    pub containers: Vec<Container>,
+    /// Fields this version does not know, kept so a save does not lose them.
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Altium's "Output Container": a folder (or zip) that outputs are written into.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Container {
+    pub name: String,
+    /// Folder under the output root; `{project}`, `{date}`, `{variant}` and `{board}` expand.
+    pub folder: String,
+    #[serde(default)]
+    pub zip: bool,
+    pub outputs: Vec<Output>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Output {
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    pub name: String,
+    /// The variant this output builds, over the job's; none means the job's variant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    /// The board this output is made from (its Data Source), by name; none means the board the job runs for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(flatten)]
+    pub kind: Kind,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Units {
+    Mm,
+    Mil,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BomFormat {
+    Csv,
+    Xlsx,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GerberSettings {
+    /// File name stem; empty means the board name.
+    pub stem: String,
+    /// Layers to write, by file suffix (`F_Cu`, `Edge_Cuts`, `Mechanical_1`); empty means all.
+    pub layers: Vec<String>,
+    /// Layers to leave out, by file suffix, after `layers` (`Mechanical_1` drops the dimensions).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
+    /// Mechanical layers to plot, by number; None (the default) plots every one in use, as
+    /// Altium's "Used On", but for the assembly (13), board-edge (14) and courtyard (15) layers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mechanical: Option<Vec<u8>>,
+    pub mask_expansion_mm: f64,
+    pub paste_expansion_mm: f64,
+    pub profile_width_mm: f64,
+}
+
+impl Default for GerberSettings {
+    fn default() -> Self {
+        GerberSettings { stem: String::new(), layers: vec![], exclude: vec![], mechanical: None, mask_expansion_mm: 0.05, paste_expansion_mm: 0.0, profile_width_mm: 0.1 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BomSettings {
+    /// Column names: Designator, Value (or Comment), Footprint (or Package), Quantity (or Qty), MPN (or Mfg Part #),
+    /// Manufacturer, Verified (yes, reference-checked,
+    /// no), Description, Item # (the line number), LCSC Part # (from an `LCSC` parameter), or any component parameter
+    /// name. `Header=Source` writes the header `Header` filled from `Source` (`LCSC Part #=LCSC`).
+    pub columns: Vec<String>,
+    /// One line per distinct `group_by` combination, with the designators joined.
+    pub group: bool,
+    /// What makes two parts one BOM line when `group` is on: column names, as in Altium's Grouped
+    /// Columns. Default Comment, Footprint, MPN.
+    #[serde(skip_serializing_if = "is_default_group_by")]
+    pub group_by: Vec<String>,
+    pub format: BomFormat,
+    /// File name template; empty means `{project}-BOM.csv`.
+    pub file: String,
+}
+
+impl Default for BomSettings {
+    fn default() -> Self {
+        BomSettings {
+            columns: ["Designator", "Value", "Footprint", "Quantity", "MPN", "Manufacturer", "Verified"].iter().map(|s| s.to_string()).collect(),
+            group: true,
+            group_by: BomSettings::default_group_by(),
+            format: BomFormat::Csv,
+            file: String::new(),
+        }
+    }
+}
+
+fn is_default_group_by(g: &[String]) -> bool {
+    g == BomSettings::default_group_by()
+}
+
+impl BomSettings {
+    pub fn default_group_by() -> Vec<String> {
+        ["Comment", "Footprint", "MPN"].map(String::from).to_vec()
+    }
+
+    /// The columns Altium's Bill of Materials starts with.
+    pub fn altium_columns() -> Vec<String> {
+        ["Designator", "Comment", "Description", "Footprint", "Quantity", "Manufacturer", "MPN", "Supplier", "Supplier PN"].map(String::from).to_vec()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PnpSettings {
+    pub units: Units,
+    /// Column names, each written as given: Designator, Value (or Comment, Val), Footprint (or Package), X (or Mid X,
+    /// PosX), Y (or Mid Y, PosY), Rotation (or Rot), Side (or Layer, written Top/Bottom), or any component parameter name;
+    /// `Header=Source` as for the BOM.
+    pub columns: Vec<String>,
+    /// File name template; empty means `{project}-PnP.csv`.
+    pub file: String,
+    /// JLCPCB conventions: positions are the middle of each part's pads, rotations carry the
+    /// per-package offsets in [`jlc`] and bottom-side parts are turned the way JLCPCB reads them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub jlcpcb: bool,
+}
+
+impl Default for PnpSettings {
+    fn default() -> Self {
+        PnpSettings { units: Units::Mm, columns: Self::generic_columns(), file: String::new(), jlcpcb: false }
+    }
+}
+
+impl PnpSettings {
+    /// Altium's Pick and Place Setup columns: Designator, Comment, Layer, Footprint, Center-X(mm),
+    /// Center-Y(mm), Rotation, Description.
+    pub fn generic_columns() -> Vec<String> {
+        ["Designator", "Comment", "Layer", "Footprint", "Center-X(mm)", "Center-Y(mm)", "Rotation", "Description"].map(String::from).to_vec()
+    }
+
+    /// Whether the columns are Altium's: the file then carries Altium's header block, quotes every
+    /// field, writes layers as TopLayer/BottomLayer and positions with their unit (`12.7000mm`).
+    pub fn is_altium(&self) -> bool {
+        self.columns.is_empty() || self.columns == Self::generic_columns()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetlistSettings {
+    /// File name template; empty means `{project}-netlist.txt`.
+    pub file: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FabNotesSettings {
+    /// Gerber file name stem the notes list; empty means the board name.
+    pub stem: String,
+    /// File name template; empty means `readme.txt`.
+    pub file: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "settings", rename_all = "snake_case")]
+pub enum Kind {
+    Gerber(GerberSettings),
+    NcDrill(GerberSettings),
+    GerberJob(GerberSettings),
+    Bom(BomSettings),
+    PickAndPlace(PnpSettings),
+    Netlist(NetlistSettings),
+    /// A readme for the fab: stackup, finish, colours, drill table and file list.
+    FabNotes(FabNotesSettings),
+    /// Every schematic sheet with a title block, one A4 page each (vector).
+    SchematicPdf,
+    /// Top and bottom assembly views (courtyards, designators, pin-1 marks) and the BOM.
+    AssemblyPdf,
+    /// The outline with dimensions, drill symbols and table, stackup and fab notes.
+    FabDrawingPdf,
+    Step,
+    Ipc2581,
+    OdbPlusPlus,
+    /// The design rule check report (HTML), as Altium's Design Rules Check output.
+    DrcReport,
+    /// The electrical rules check report (HTML), as Altium's Electrical Rules Check output.
+    ErcReport,
+    /// The verdict of `design.check` on whether the board can be ordered (HTML).
+    DesignCheck,
+    /// An Altium output with no equivalent here, kept by its type name.
+    Unsupported { type_name: String },
+}
+
+impl Kind {
+    /// The kind's name as written in the file.
+    pub fn id(&self) -> &'static str {
+        match self {
+            Kind::Gerber(_) => "gerber",
+            Kind::NcDrill(_) => "nc_drill",
+            Kind::GerberJob(_) => "gerber_job",
+            Kind::Bom(_) => "bom",
+            Kind::PickAndPlace(_) => "pick_and_place",
+            Kind::Netlist(_) => "netlist",
+            Kind::FabNotes(_) => "fab_notes",
+            Kind::SchematicPdf => "schematic_pdf",
+            Kind::AssemblyPdf => "assembly_pdf",
+            Kind::FabDrawingPdf => "fab_drawing_pdf",
+            Kind::Step => "step",
+            Kind::Ipc2581 => "ipc2581",
+            Kind::OdbPlusPlus => "odb_plus_plus",
+            Kind::DrcReport => "drc_report",
+            Kind::ErcReport => "erc_report",
+            Kind::DesignCheck => "design_check",
+            Kind::Unsupported { .. } => "unsupported",
+        }
+    }
+
+    /// The ids of every kind an output can be made with (`outjob.output.add`).
+    pub const IDS: [&'static str; 16] = [
+        "gerber", "nc_drill", "gerber_job", "fab_notes", "fab_drawing_pdf", "ipc2581", "odb_plus_plus", "pick_and_place", "assembly_pdf",
+        "schematic_pdf", "step", "bom", "netlist", "drc_report", "erc_report", "design_check",
+    ];
+
+    /// A kind with its default settings, from its id (`gerber`, `drc_report`).
+    pub fn from_id(id: &str) -> Option<Kind> {
+        Some(match id {
+            "gerber" => Kind::Gerber(GerberSettings::default()),
+            "nc_drill" => Kind::NcDrill(GerberSettings::default()),
+            "gerber_job" => Kind::GerberJob(GerberSettings::default()),
+            "fab_notes" => Kind::FabNotes(FabNotesSettings::default()),
+            "fab_drawing_pdf" => Kind::FabDrawingPdf,
+            "ipc2581" => Kind::Ipc2581,
+            "odb_plus_plus" => Kind::OdbPlusPlus,
+            "pick_and_place" => Kind::PickAndPlace(PnpSettings::default()),
+            "assembly_pdf" => Kind::AssemblyPdf,
+            "schematic_pdf" => Kind::SchematicPdf,
+            "step" => Kind::Step,
+            "bom" => Kind::Bom(BomSettings::default()),
+            "netlist" => Kind::Netlist(NetlistSettings::default()),
+            "drc_report" => Kind::DrcReport,
+            "erc_report" => Kind::ErcReport,
+            "design_check" => Kind::DesignCheck,
+            _ => return None,
+        })
+    }
+
+    /// Whether [`run`] can write this kind; the others fail with [`Error::Soon`].
+    pub fn is_made(&self) -> bool {
+        !matches!(self, Kind::OdbPlusPlus | Kind::Unsupported { .. })
+    }
+
+    /// Whether the output is made from one board, so it has a board to choose as its data source.
+    /// The check reports run on the board the job runs for; the others read the whole project.
+    pub fn from_board(&self) -> bool {
+        !matches!(self, Kind::SchematicPdf | Kind::Netlist(_) | Kind::DrcReport | Kind::ErcReport | Kind::DesignCheck | Kind::Unsupported { .. })
+    }
+
+    /// What the output is for, as Altium's OutJob editor groups outputs: Fabrication, Assembly,
+    /// Documentation, Report, Validation or Export.
+    pub fn category(&self) -> &'static str {
+        match self {
+            Kind::Gerber(_) | Kind::NcDrill(_) | Kind::GerberJob(_) | Kind::FabNotes(_) | Kind::FabDrawingPdf | Kind::Ipc2581 | Kind::OdbPlusPlus => "Fabrication",
+            Kind::PickAndPlace(_) | Kind::AssemblyPdf => "Assembly",
+            Kind::SchematicPdf => "Documentation",
+            Kind::Step => "Export",
+            Kind::Bom(_) | Kind::Netlist(_) | Kind::Unsupported { .. } => "Report",
+            Kind::DrcReport | Kind::ErcReport | Kind::DesignCheck => "Validation",
+        }
+    }
+
+    /// The name a new output of this kind gets, as Altium names them.
+    pub fn default_name(&self) -> &str {
+        match self {
+            Kind::Gerber(_) => "Gerber",
+            Kind::NcDrill(_) => "Drill",
+            Kind::GerberJob(_) => "Gerber Job",
+            Kind::FabNotes(_) => "Fab Notes",
+            Kind::FabDrawingPdf => "Fab Drawing",
+            Kind::Ipc2581 => "IPC-2581",
+            Kind::OdbPlusPlus => "ODB++",
+            Kind::PickAndPlace(_) => "Pick and Place",
+            Kind::AssemblyPdf => "Assembly Drawing",
+            Kind::SchematicPdf => "Schematic",
+            Kind::Step => "STEP",
+            Kind::Bom(_) => "Bill of Materials",
+            Kind::Netlist(_) => "Netlist",
+            Kind::DrcReport => "Design Rules Check",
+            Kind::ErcReport => "Electrical Rules Check",
+            Kind::DesignCheck => "Design Check",
+            Kind::Unsupported { type_name } => type_name,
+        }
+    }
+}
+
+impl Output {
+    pub fn new(name: &str, kind: Kind) -> Output {
+        Output { enabled: true, name: name.into(), variant: None, source: None, kind, extra: Extra::new() }
+    }
+}
+
+impl OutJob {
+    pub fn new(name: &str) -> OutJob {
+        OutJob { format: FORMAT.into(), name: name.into(), variant: None, stop_on_validation_errors: false, containers: vec![], extra: Extra::new() }
+    }
+
+    /// Fabrication (zipped Gerber, drill, job file, readme and fab drawing), assembly (a generic BOM, pick and
+    /// place and assembly drawing) and documentation (the schematic PDF). Fab
+    /// specific layouts come from templates (`project.add_template`).
+    pub fn default_fab(project_name: &str) -> OutJob {
+        let mut job = OutJob::new(project_name);
+        job.containers.push(Container {
+            name: "Fabrication".into(),
+            folder: "Fab/{project}-{date}".into(),
+            zip: true,
+            outputs: vec![
+                Output::new("Gerber", Kind::Gerber(GerberSettings::default())),
+                Output::new("Drill", Kind::NcDrill(GerberSettings::default())),
+                Output::new("Gerber Job", Kind::GerberJob(GerberSettings::default())),
+                Output::new("Fab Notes", Kind::FabNotes(FabNotesSettings::default())),
+                Output::new("Fab Drawing", Kind::FabDrawingPdf),
+            ],
+            extra: Extra::new(),
+        });
+        job.containers.push(Container {
+            name: "Assembly".into(),
+            folder: "Assembly/{project}-{date}".into(),
+            zip: false,
+            outputs: vec![
+                Output::new("Bill of Materials", Kind::Bom(BomSettings::default())),
+                Output::new("Pick and Place", Kind::PickAndPlace(PnpSettings::default())),
+                Output::new("Assembly Drawing", Kind::AssemblyPdf),
+            ],
+            extra: Extra::new(),
+        });
+        job.containers.push(Container {
+            name: "Documentation".into(),
+            folder: "Documentation/{project}-{date}".into(),
+            zip: false,
+            outputs: vec![Output::new("Schematic", Kind::SchematicPdf)],
+            extra: Extra::new(),
+        });
+        job
+    }
+
+    /// Pretty JSON with a stable key order.
+    pub fn to_text(&self) -> String {
+        // Going through Value sorts keys (serde_json's map is a BTreeMap).
+        let v = serde_json::to_value(self).unwrap_or(Value::Null);
+        let mut s = serde_json::to_string_pretty(&v).unwrap_or_default();
+        s.push('\n');
+        s
+    }
+
+    pub fn parse(text: &str) -> Result<OutJob> {
+        let job: OutJob = serde_json::from_str(text)?;
+        if job.format != FORMAT {
+            return Err(Error::Format(job.format));
+        }
+        Ok(job)
+    }
+}

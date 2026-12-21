@@ -5,9 +5,9 @@
 
 use super::Shell;
 use crate::view;
-use cf_engine::Sel;
-use cf_model::geom::{Coord, Point, Rect, pt};
-use cf_model::{pcb, sch};
+use coppercraft_engine::Sel;
+use coppercraft_model::geom::{Coord, Point, Rect, pt};
+use coppercraft_model::{pcb, sch};
 use egui::{Color32, Stroke};
 use serde_json::json;
 
@@ -209,7 +209,7 @@ mod tests {
     }
 
     fn item(id: u64, kind: pcb::Kind) -> pcb::Item {
-        pcb::Item { id: cf_model::Id(id), origin: None, net: None, kind }
+        pcb::Item { id: coppercraft_model::Id(id), origin: None, net: None, kind }
     }
 
     fn track(id: u64, layer: pcb::Layer, a: Point, b: Point) -> pcb::Item {

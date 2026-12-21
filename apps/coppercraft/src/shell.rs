@@ -77,8 +77,8 @@ mod view3d;
 mod planning;
 
 use crate::view;
-use cf_engine::Session;
-use cf_model::pcb;
+use coppercraft_engine::Session;
+use coppercraft_model::pcb;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::json;
 
@@ -196,17 +196,17 @@ pub struct Shell {
     tool: tools::Tool,
     opts: tools::Opts,
     /// Where a select-tool drag began (nm).
-    drag: Option<cf_model::geom::Point>,
+    drag: Option<coppercraft_model::geom::Point>,
     /// The drag's snapped offset and the project as it would be after it, for the live view.
-    drag_view: Option<(cf_model::geom::Point, cf_model::Project)>,
+    drag_view: Option<(coppercraft_model::geom::Point, coppercraft_model::Project)>,
     /// The active board, ready to draw; rebuilt when the design or the view filters change.
     board_cache: view::BoardCache,
     /// Designator and Value being edited in Properties, for one selected part.
     prop_buf: Option<((usize, u64), String, String)>,
     /// The last board the ratsnest was worked out for, and its connections.
-    rats: Option<(pcb::Board, Vec<cf_drc::Rat>)>,
+    rats: Option<(pcb::Board, Vec<coppercraft_drc::Rat>)>,
     /// Violation markers from the last Design Rule Check, by board.
-    drc: Option<(usize, Vec<cf_model::geom::Point>)>,
+    drc: Option<(usize, Vec<coppercraft_model::geom::Point>)>,
     /// Messages that point at a place: (message index, board, location).
     /// State of the panels in shell/panels.rs.
     pn: panels::State,
@@ -349,9 +349,9 @@ impl Shell {
         if gerber_doc::is_fab(path) {
             return self.gv_open(path.to_path_buf());
         }
-        if path.extension().is_some_and(|e| e == cf_parts::cclib::EXT) {
+        if path.extension().is_some_and(|e| e == coppercraft_parts::cclib::EXT) {
             // A library opens its first part in the part editor; the others open with Edit Part.
-            let parts = match cf_parts::cclib::load(path) {
+            let parts = match coppercraft_parts::cclib::load(path) {
                 Ok(p) if !p.is_empty() => p,
                 Ok(_) => return self.messages.push(format!("{} holds no parts", path.display())),
                 Err(e) => return self.messages.push(format!("cannot open {}: {e}", path.display())),
@@ -389,7 +389,7 @@ impl Shell {
                 self.pn_opened();
                 self.offer_recovery(Some(path));
                 // A folder opens its .ccprj; Recent lists the file.
-                self.home_opened(&cf_model::file::locate(path).unwrap_or_else(|_| path.to_path_buf()));
+                self.home_opened(&coppercraft_model::file::locate(path).unwrap_or_else(|_| path.to_path_buf()));
             }
             Err(e) => {
                 self.messages.push(format!("could not open {}: {e}", path.display()));
@@ -745,7 +745,7 @@ impl Shell {
             let mil = |c: i64| c as f32 / view::NM_PER_MIL;
             let (min, max) = match kind {
                 DocKind::Schematic => {
-                    let size = project.sheets.get(doc.index).map(|s| s.size).unwrap_or(cf_model::geom::pt(279_400_000, 215_900_000));
+                    let size = project.sheets.get(doc.index).map(|s| s.size).unwrap_or(coppercraft_model::geom::pt(279_400_000, 215_900_000));
                     let objects = project.sheets.get(doc.index).map(view::sheet_extent).filter(|r| !r.is_empty() && how == Fit::Objects);
                     match objects {
                         Some(r) => {
@@ -756,7 +756,7 @@ impl Shell {
                     }
                 }
                 DocKind::Pcb => {
-                    let outline = |b: &pcb::Board| -> cf_model::geom::Rect { view::outline_points(b).into_iter().collect() };
+                    let outline = |b: &pcb::Board| -> coppercraft_model::geom::Rect { view::outline_points(b).into_iter().collect() };
                     let board = project.boards.get(doc.index);
                     let shape = board.map(outline).filter(|r| how == Fit::Board && !r.is_empty());
                     let r = shape.or_else(|| board.map(view::board_extent)).filter(|r| !r.is_empty()).map(|r| r.inflate(2_540_000));
@@ -826,7 +826,7 @@ impl Shell {
                     planning::draw(&p, &xf, doc.index, board);
                 } else if let Some(board) = project.boards.get(doc.index) {
                     // A panel shows every copy of its Embedded Board Arrays, drawn from the child board.
-                    let flat = (!board.arrays.is_empty()).then(|| cf_model::panel::flatten(project, doc.index).ok()).flatten();
+                    let flat = (!board.arrays.is_empty()).then(|| coppercraft_model::panel::flatten(project, doc.index).ok()).flatten();
                     let board = flat.as_ref().unwrap_or(board);
                     let shown = self.pn.board_view(board);
                     let key = {

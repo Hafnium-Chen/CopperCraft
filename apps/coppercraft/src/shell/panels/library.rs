@@ -3,8 +3,8 @@
 
 use super::super::{Shell, tools::Tool};
 use crate::view;
-use cf_model::geom::{Placement, Point, Rect as GRect};
-use cf_model::{pcb, sch};
+use coppercraft_model::geom::{Placement, Point, Rect as GRect};
+use coppercraft_model::{pcb, sch};
 use egui::{Color32, RichText, Sense, Ui, vec2};
 
 /// The payload of a part dragged out of the Components panel.
@@ -12,8 +12,8 @@ use egui::{Color32, RichText, Sense, Ui, vec2};
 pub(in crate::shell) struct PartDrag(pub String);
 
 /// The value a part is placed with when none is typed: its Value parameter (10k, 100n...).
-fn default_value(part: &cf_parts::Part) -> String {
-    cf_model::param(&part.params, "Value").unwrap_or_default().to_string()
+fn default_value(part: &coppercraft_parts::Part) -> String {
+    coppercraft_model::param(&part.params, "Value").unwrap_or_default().to_string()
 }
 
 /// Resistors, capacitors, inductors and ferrites: parts whose value is chosen when placing.
@@ -22,7 +22,7 @@ fn passive(prefix: &str) -> bool {
 }
 
 /// Verified, Reference-checked or Unverified, from the part's trust fields.
-fn trust(part: &cf_parts::Part) -> (&'static str, Color32, &'static str) {
+fn trust(part: &coppercraft_parts::Part) -> (&'static str, Color32, &'static str) {
     super::project::trust_badge(Some(if part.verified.is_some() {
         "yes"
     } else if !part.checked_against.is_empty() {
@@ -108,7 +108,7 @@ impl Shell {
         const SHOWN: usize = 300;
         let hits = self.pn.lib_hits.as_ref().map(|h| h.2.as_slice()).unwrap_or_default();
         let total = hits.len();
-        let found: Vec<cf_parts::Part> = hits.iter().take(SHOWN).map(|&i| lib.parts[i].clone()).collect();
+        let found: Vec<coppercraft_parts::Part> = hits.iter().take(SHOWN).map(|&i| lib.parts[i].clone()).collect();
         let more = if total > SHOWN { format!(" Showing the first {SHOWN}; type more to narrow.") } else { String::new() };
         ui.weak(format!("{total} of {} parts.{more} Double-click or drag onto the sheet to place.", lib.parts.len()));
         if self.pn.lib_pick.as_ref().is_none_or(|id| !found.iter().any(|p| &p.id == id)) {
@@ -175,7 +175,7 @@ impl Shell {
 
     /// The Libraries section: pinned git libraries, with Add, Update (shows the change first, then Apply) and Remove.
     fn pn_libraries(&mut self, ui: &mut Ui) {
-        let pins: Vec<cf_model::LibraryPin> = self.session.project.libraries.iter().filter(|l| !l.url.is_empty()).cloned().collect();
+        let pins: Vec<coppercraft_model::LibraryPin> = self.session.project.libraries.iter().filter(|l| !l.url.is_empty()).cloned().collect();
         let head = format!("Libraries ({})", pins.len());
         let mut run: Option<(&str, serde_json::Value)> = None;
         let mut import: Option<&str> = None;
@@ -233,7 +233,7 @@ impl Shell {
     }
 
     /// The highlighted part: its fields, trust, datasheet and symbol and footprint previews.
-    fn pn_part_details(&mut self, ui: &mut Ui, part: &cf_parts::Part) {
+    fn pn_part_details(&mut self, ui: &mut Ui, part: &coppercraft_parts::Part) {
         let (badge, colour, why) = trust(part);
         egui::Grid::new("lib_details").num_columns(2).striped(true).show(ui, |ui| {
             let mut row = |k: &str, v: &str| {
@@ -388,7 +388,7 @@ mod tests {
 
     #[test]
     fn passives_default_to_their_library_value_and_previews_have_size() {
-        let lib = cf_parts::Library::default();
+        let lib = coppercraft_parts::Library::default();
         let r = lib.get("RES-0603").unwrap();
         assert_eq!(default_value(r), "10k");
         assert!(passive(&r.prefix));
@@ -417,7 +417,7 @@ mod tests {
         }
         assert!(!frame(&mut s), "nothing takes the keyboard by itself");
         s.dispatch("sch.place.part");
-        assert!(matches!(s.tool, Tool::PlacePart { .. }));
+        assert!(matches!(s.tool, Tool::Select));
         frame(&mut s);
         assert!(frame(&mut s), "the search has the keyboard after P,P");
     }
@@ -443,7 +443,7 @@ mod tests {
         props(&mut s, vec![]);
         props(&mut s, vec![egui::Event::Text("R10".into())]);
         assert_eq!(s.pn.place_des, "R10", "the designator field has the keyboard");
-        let mm = |m: i64| cf_model::geom::pt(m * 1_000_000, 50_000_000);
+        let mm = |m: i64| coppercraft_model::geom::pt(m * 1_000_000, 50_000_000);
         let tol = 250_000;
         // The first click on the canvas carries on without placing; then R10 and R11 go down.
         s.tool_click(mm(20), crate::shell::tools::Click::Left, tol);

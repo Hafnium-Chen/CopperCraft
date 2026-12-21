@@ -1,0 +1,938 @@
+//! A whole project as new Altium files, with no originals to start from: a PrjPcb, one SchDoc
+//! per sheet and one PcbDoc per board. Boards go through the same writer as an edited board
+//! (every object is new), sheets are written record by record here.
+
+use super::{Report, altium_id, letters, write_board};
+use crate::Error;
+use coppercraft_altium::pcb::build::{self, CopperLayer, Dielectric};
+use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, PropRecord, RuleRecord, nm_to_units};
+use coppercraft_altium::sch::{Record, RecordType as T};
+use coppercraft_model::{Param, Project};
+use coppercraft_model::geom::{Placement, Point};
+use coppercraft_model::pcb::{Board, Edge, StackKind};
+use coppercraft_model::sch::{Component, Justify, Kind, LabelRoom, PinType, PortIo, PowerStyle, Shape, Sheet, Side};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+/// Write `project` as new Altium files into `dir`: `<name>.PrjPcb`, its SchDocs and PcbDocs.
+pub fn export_new(project: &Project, dir: &Path) -> Result<Report, Error> {
+    let (files, report) = render_new(project)?;
+    for (rel, bytes) in files {
+        let to = dir.join(&rel);
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).map_err(super::io(parent))?;
+        }
+        std::fs::write(&to, bytes).map_err(super::io(&to))?;
+    }
+    Ok(report)
+}
+
+/// A name safe as a file name, or `fallback` when nothing is left.
+fn safe(name: &str, fallback: &str) -> String {
+    let s: String = name.trim().chars().map(|c| if c.is_alphanumeric() || " -_.".contains(c) { c } else { '_' }).collect();
+    if s.trim().is_empty() { fallback.into() } else { s.trim().to_string() }
+}
+
+/// `file` if it already ends in `ext` (any case), else a name made from `name`. Never one of
+/// `taken`.
+fn file_for(file: &str, name: &str, ext: &str, fallback: &str, taken: &mut BTreeSet<String>) -> String {
+    let base = if file.to_ascii_lowercase().ends_with(&ext.to_ascii_lowercase()) { safe(file, fallback) } else { format!("{}{ext}", safe(name, fallback)) };
+    let stem = base[..base.len() - ext.len()].to_string();
+    let out = (1..).map(|k| if k == 1 { base.clone() } else { format!("{stem}_{k}{ext}") }).find(|f| !taken.contains(&f.to_ascii_lowercase())).unwrap_or(base);
+    taken.insert(out.to_ascii_lowercase());
+    out
+}
+
+/// [`export_new`] in memory: each file's name and bytes.
+pub fn render_new(project: &Project) -> Result<(Vec<(String, Vec<u8>)>, Report), Error> {
+    let mut report = Report::default();
+    let mut files = vec![];
+    let mut taken = BTreeSet::new();
+    let prj = file_for("", &project.name, ".PrjPcb", "Project", &mut taken);
+    let sheet_files: Vec<String> = project.sheets.iter().map(|s| file_for(&s.file, &s.name, ".SchDoc", "Sheet", &mut taken)).collect();
+    let board_files: Vec<String> = project.boards.iter().map(|b| file_for(&b.file, &b.name, ".PcbDoc", "Board", &mut taken)).collect();
+    // Sheet symbols name their child sheet by its file: follow any renaming.
+    let renamed: BTreeMap<String, String> = project.sheets.iter().zip(&sheet_files).map(|(s, f)| (s.file.to_ascii_lowercase(), f.clone())).collect();
+    // Designator to the unique id its schematic part was written with, so board parts link to it.
+    let mut links = BTreeMap::new();
+    for (sheet, file) in project.sheets.iter().zip(&sheet_files) {
+        let bytes = sheet_doc(sheet, file, &renamed, &mut links, &mut report).map_err(|e| Error::Read { path: file.clone(), msg: e.to_string() })?;
+        files.push((file.clone(), bytes));
+    }
+    for (board, file) in project.boards.iter().zip(&board_files) {
+        let bytes = board_doc(board, &project.models, file, &links, &mut report).map_err(|msg| Error::Read { path: file.clone(), msg })?;
+        files.push((file.clone(), bytes));
+    }
+    let mut text = String::from("[Design]\r\nVersion=1.0\r\nHierarchyMode=0\r\nChannelRoomNamingStyle=0\r\nOutputPath=Project Outputs\r\n");
+    for (k, f) in sheet_files.iter().chain(&board_files).enumerate() {
+        text.push_str(&format!("\r\n[Document{}]\r\nDocumentPath={f}\r\nAnnotationEnabled=1\r\n", k + 1));
+    }
+    if !project.params.is_empty() {
+        text.push_str("\r\n");
+        for (k, p) in project.params.iter().enumerate() {
+            text.push_str(&format!("[Parameter{}]\r\nName={}\r\nValue={}\r\n", k + 1, p.name, p.value));
+        }
+    }
+    files.insert(0, (prj, text.into_bytes()));
+    report.files = files.iter().map(|(f, _)| f.clone()).collect();
+    Ok((files, report))
+}
+
+// ---------------------------------------------------------------------------------------------
+// PcbDoc
+
+/// The copper layers of `b`'s stack as Altium layers: the first is Top (1), the last signal layer
+/// Bottom (32), signal layers between them Mid-Layer 1, 2, ... and planes Internal Plane 1, 2, ...
+fn copper(b: &Board) -> Result<Vec<CopperLayer>, String> {
+    let ls = &b.stack.layers;
+    let cu: Vec<usize> = (0..ls.len()).filter(|&i| matches!(ls[i].kind, StackKind::Signal | StackKind::Plane)).collect();
+    if cu.len() < 2 {
+        let side = |id, name: &str| CopperLayer { id, name: name.into(), thickness: nm_to_units(35_000), dielectric: Dielectric { height: nm_to_units(1_500_000), ..Default::default() } };
+        return Ok(vec![side(1, "Top Layer"), side(32, "Bottom Layer")]);
+    }
+    let last = cu.iter().rposition(|&i| ls[i].kind == StackKind::Signal);
+    let (mut mid, mut plane) = (2u8, 39u8);
+    let mut out = vec![];
+    for (p, &i) in cu.iter().enumerate() {
+        let l = &ls[i];
+        let next = |n: &mut u8, max: u8, what: &str| {
+            let v = *n;
+            *n += 1;
+            if v > max { Err(format!("the stack has more {what} than Altium allows")) } else { Ok(v) }
+        };
+        let id = if p == 0 {
+            1
+        } else if Some(p) == last {
+            32
+        } else if l.kind == StackKind::Plane {
+            next(&mut plane, 54, "internal planes")?
+        } else {
+            next(&mut mid, 31, "signal layers")?
+        };
+        let dielectric = ls.get(i + 1).filter(|d| d.kind == StackKind::Dielectric).map_or_else(Dielectric::default, |d| Dielectric {
+            height: nm_to_units(d.thickness),
+            constant: d.dielectric_constant.unwrap_or(4.8),
+            material: if d.material.is_empty() { "FR-4".into() } else { d.material.clone() },
+        });
+        out.push(CopperLayer { id, name: l.name.clone(), thickness: nm_to_units(l.thickness), dielectric });
+    }
+    Ok(out)
+}
+
+fn norm(a: f64) -> f64 {
+    a.rem_euclid(360.0)
+}
+
+/// Board6 outline vertices: each edge from its start, arcs with their centre and angles.
+fn outline(edges: &[Edge]) -> Vec<OutlineVertex> {
+    let u = |v: i64| nm_to_units(v);
+    // An arc over a half turn goes as two halves, so a full circle keeps distinct ends.
+    let halves = edges.iter().flat_map(|e| match e {
+        Edge::Arc { arc } if arc.sweep.abs() > 180.0 => {
+            let h = arc.sweep / 2.0;
+            vec![Edge::Arc { arc: coppercraft_model::geom::Arc { sweep: h, ..*arc } }, Edge::Arc { arc: coppercraft_model::geom::Arc { start: arc.start + h, sweep: h, ..*arc } }]
+        }
+        e => vec![e.clone()],
+    });
+    halves
+        .map(|e| match &e {
+            Edge::Line { a, .. } => OutlineVertex { x: u(a.x), y: u(a.y), arc: None },
+            Edge::Arc { arc } => {
+                let s = arc.start_point();
+                let (sa, ea) = if arc.sweep >= 0.0 { (arc.start, arc.start + arc.sweep) } else { (arc.start + arc.sweep, arc.start) };
+                let arc = OutlineArc { cx: u(arc.centre.x), cy: u(arc.centre.y), radius: u(arc.radius), start_angle: norm(sa), end_angle: norm(ea) };
+                OutlineVertex { x: u(s.x), y: u(s.y), arc: Some(arc) }
+            }
+        })
+        .collect()
+}
+
+fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, links: &BTreeMap<String, String>, report: &mut Report) -> Result<Vec<u8>, String> {
+    let mut record = build::board_record(&copper(b)?, &outline(&b.outline));
+    crate::impedance::write_profiles(&mut record, &b.impedance);
+    let mut doc = PcbDoc::blank(record);
+    cutouts(b, &mut doc, report);
+    classes(b, &mut doc, file);
+    rules(b, &mut doc, file, report);
+    // Every object is new: the board's own origins (if it was imported) point at another file.
+    let mut nb = b.clone();
+    nb.file = file.into();
+    for it in &mut nb.items {
+        it.origin = None;
+    }
+    for c in &mut nb.components {
+        c.origin = None;
+        if c.unique_id.is_empty() {
+            c.unique_id = links.get(&c.designator).cloned().unwrap_or_default();
+        }
+        for it in &mut c.footprint.items {
+            it.origin = None;
+        }
+    }
+    write_board(&nb, &mut doc, file, report);
+    bodies(&nb, models, &mut doc, file, report);
+    doc.to_bytes().map_err(|e| e.to_string())
+}
+
+/// ComponentBodies6 and its shape based twin for every footprint body, each distinct STEP model
+/// embedded once in Models. Altium's model CHECKSUM is left 0.
+fn bodies(b: &Board, models: &[coppercraft_model::Model], doc: &mut PcbDoc, file: &str, report: &mut Report) {
+    let u = |v: i64| nm_to_units(v);
+    let mil = |v: i64| build::mil(nm_to_units(v));
+    let mut guids: BTreeMap<coppercraft_model::Id, String> = BTreeMap::new();
+    let mut skipped = 0;
+    for c in &b.components {
+        let Some(ci) = doc.components().iter().position(|r| r.get("SOURCEDESIGNATOR").as_deref() == Some(c.designator.as_str())) else {
+            skipped += c.footprint.bodies.len();
+            continue;
+        };
+        let pl = c.placement.xf();
+        for body in &c.footprint.bodies {
+            let Some((layer, v7)) = super::footprint_layer(doc, file, pl, body.layer) else {
+                skipped += 1;
+                continue;
+            };
+            let model = body.model.and_then(|id| models.iter().find(|m| m.id == id && !m.step.is_empty()));
+            let guid = model.map(|m| {
+                guids
+                    .entry(m.id)
+                    .or_insert_with(|| {
+                        let guid = model_guid(&m.step, m.id.0);
+                        let props = PropRecord::from_pairs(&[
+                            ("EMBED", "TRUE"),
+                            ("MODELSOURCE", "Undefined"),
+                            ("ID", guid.as_str()),
+                            ("ROTX", "0.000"),
+                            ("ROTY", "0.000"),
+                            ("ROTZ", "0.000"),
+                            ("DZ", "0"),
+                            ("CHECKSUM", "0"),
+                            ("NAME", m.name.as_str()),
+                        ]);
+                        build::add_model(doc, props, &m.step);
+                        *report.added.entry("Models".into()).or_default() += 1;
+                        guid
+                    })
+                    .clone()
+            });
+            let param = |k: &str| body.params.iter().find(|p| p.name == k).map(|p| p.value.clone());
+            // A body needs an outline: one with only a model gets a 1 mm square at the model.
+            let at = body.placement.map(|p| p.offset).unwrap_or_default();
+            let outline: Vec<Point> = if body.outline.len() >= 3 {
+                body.outline.clone()
+            } else {
+                [(-1, -1), (1, -1), (1, 1), (-1, 1)].iter().map(|&(x, y)| Point { x: at.x + x * 500_000, y: at.y + y * 500_000 }).collect()
+            };
+            let verts: Vec<OutlineVertex> = outline.iter().map(|&p| pl.apply(p)).map(|p| OutlineVertex { x: u(p.x), y: u(p.y), arc: None }).collect();
+            let mp = body.placement.unwrap_or_default();
+            let at = pl.apply(mp.offset);
+            let angle = norm(if pl.mirror { pl.rotation + 180.0 - mp.angle } else { pl.rotation + mp.angle });
+            let kind = param("MODEL.MODELTYPE").unwrap_or_else(|| (if guid.is_some() { "1" } else { "0" }).into());
+            let f3 = |v: f64| format!("{v:.3}");
+            let mut p: Vec<(String, String)> = vec![];
+            let mut put = |k: &str, v: String| p.push((k.into(), v));
+            put("V7_LAYER", v7);
+            put("NAME", param("NAME").unwrap_or_else(|| " ".into()));
+            put("KIND", "0".into());
+            put("SUBPOLYINDEX", "-1".into());
+            put("UNIONINDEX", "0".into());
+            put("ARCRESOLUTION", "0.5mil".into());
+            put("ISSHAPEBASED", "FALSE".into());
+            put("CAVITYHEIGHT", "0mil".into());
+            put("STANDOFFHEIGHT", mil(body.standoff));
+            put("OVERALLHEIGHT", mil(body.height));
+            put("BODYPROJECTION", (if pl.mirror { "1" } else { "0" }).into());
+            put("ARCRESOLUTION", "0.5mil".into());
+            put("BODYCOLOR3D", param("BODYCOLOR3D").unwrap_or_else(|| "8421504".into()));
+            put("BODYOPACITY3D", param("BODYOPACITY3D").unwrap_or_else(|| "1.000".into()));
+            put("IDENTIFIER", param("IDENTIFIER").unwrap_or_default());
+            put("TEXTURE", String::new());
+            for k in ["TEXTURECENTERX", "TEXTURECENTERY", "TEXTURESIZEX", "TEXTURESIZEY"] {
+                put(k, "0mil".into());
+            }
+            put("TEXTUREROTATION", "0.000".into());
+            put("MODELID", guid.clone().unwrap_or_default());
+            put("MODEL.CHECKSUM", "0".into());
+            put("MODEL.EMBED", (if guid.is_some() { "TRUE" } else { "FALSE" }).into());
+            put("MODEL.NAME", param("MODEL.NAME").or_else(|| model.map(|m| m.name.clone())).unwrap_or_default());
+            put("MODEL.2D.X", build::mil(u(at.x)));
+            put("MODEL.2D.Y", build::mil(u(at.y)));
+            put("MODEL.2D.ROTATION", f3(angle));
+            put("MODEL.3D.ROTX", f3(mp.rotation[0]));
+            put("MODEL.3D.ROTY", f3(mp.rotation[1]));
+            put("MODEL.3D.ROTZ", f3(mp.rotation[2]));
+            put("MODEL.3D.DZ", mil(mp.dz));
+            put("MODEL.SNAPCOUNT", "0".into());
+            put("MODEL.MODELTYPE", kind.clone());
+            match kind.as_str() {
+                "1" => put("MODEL.MODELSOURCE", "Undefined".into()),
+                "2" => {
+                    put("MODEL.CYLINDER.RADIUS", param("MODEL.CYLINDER.RADIUS").unwrap_or_else(|| "0mil".into()));
+                    put("MODEL.CYLINDER.HEIGHT", param("MODEL.CYLINDER.HEIGHT").unwrap_or_else(|| mil(body.height - body.standoff)));
+                }
+                _ => {
+                    put("MODEL.EXTRUDED.MINZ", mil(body.standoff));
+                    put("MODEL.EXTRUDED.MAXZ", mil(body.height));
+                }
+            }
+            for shape in [false, true] {
+                let flag = if shape { "TRUE" } else { "FALSE" };
+                let props: Vec<(String, String)> = p.iter().map(|(k, v)| (k.clone(), if k == "ISSHAPEBASED" { flag.into() } else { v.clone() })).collect();
+                let rec = build::body(layer, ci as u16, &PropRecord::from_pairs(&props), &verts, shape);
+                if shape { doc.shape_bodies_mut() } else { doc.bodies_mut() }.push(rec);
+            }
+            *report.added.entry("ComponentBodies6".into()).or_default() += 1;
+        }
+    }
+    if skipped > 0 {
+        report.warnings.push(format!("{file}: {skipped} 3D bodies have no Altium layer or component and are not written"));
+    }
+}
+
+/// An Altium style GUID for a model, from its STEP data and id.
+fn model_guid(step: &[u8], seed: u64) -> String {
+    let fnv = |basis: u64| step.iter().fold(basis ^ seed, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    let (a, b) = (fnv(0xcbf2_9ce4_8422_2325), fnv(0x6c62_272e_07bb_0142));
+    format!("{{{:08X}-{:04X}-{:04X}-{:04X}-{:012X}}}", a >> 32, (a >> 16) & 0xFFFF, a & 0xFFFF, b >> 48, b & 0xFFFF_FFFF_FFFF)
+}
+
+/// Board cutouts: a multi-layer region marked ISBOARDCUTOUT, written both ways Altium keeps
+/// regions (Regions6 points, ShapeBasedRegions6 arcs).
+fn cutouts(b: &Board, doc: &mut PcbDoc, report: &mut Report) {
+    for c in b.cutouts.iter().filter(|c| c.len() >= 2 || matches!(c.first(), Some(Edge::Arc { .. }))) {
+        let verts = outline(c);
+        for shape in [false, true] {
+            let props = PropRecord::from_pairs(&[
+                ("V7_LAYER", "MULTILAYER"),
+                ("NAME", " "),
+                ("LAYER", "MULTILAYER"),
+                ("KEEPOUT", "FALSE"),
+                ("ISBOARDCUTOUT", "TRUE"),
+                ("KIND", "0"),
+                ("SUBPOLYINDEX", "-1"),
+                ("UNIONINDEX", "0"),
+                ("ARCRESOLUTION", "0.5mil"),
+                ("ISSHAPEBASED", if shape { "TRUE" } else { "FALSE" }),
+                ("CAVITYHEIGHT", "0mil"),
+            ]);
+            let reg = build::region(74, &props, &verts, shape);
+            if shape { doc.shape_regions_mut() } else { doc.regions_mut() }.push(reg);
+        }
+        *report.added.entry("Regions6".into()).or_default() += 1;
+    }
+}
+
+/// Classes6: Altium's superclasses (every net, component, pad, layer...) and the board's net
+/// classes. The model has no layer classes of its own.
+fn classes(b: &Board, doc: &mut PcbDoc, file: &str) {
+    let record = |name: &str, kind: u8, superclass: bool, members: &[String]| {
+        let mut p: Vec<(String, String)> = [("SELECTION", "FALSE"), ("LAYER", "TOP"), ("LOCKED", "FALSE"), ("POLYGONOUTLINE", "FALSE"), ("USERROUTED", "TRUE"), ("UNIONINDEX", "0")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        p.push(("NAME".into(), name.into()));
+        p.push(("KIND".into(), kind.to_string()));
+        p.push(("SUPERCLASS".into(), (if superclass { "TRUE" } else { "FALSE" }).into()));
+        p.extend(members.iter().enumerate().map(|(i, m)| (format!("M{i}"), m.clone())));
+        p.push(("SELECTED".into(), "FALSE".into()));
+        p.push(("SCHAUTOGENERATEDCLUSTER".into(), "FALSE".into()));
+        p.push(("UNIQUEID".into(), letters(&format!("{file}/class/{kind}/{name}"), 0)));
+        PropRecord::from_pairs(&p)
+    };
+    let supers = [
+        ("All Nets", 0),
+        ("All Components", 1),
+        ("All From-Tos", 2),
+        ("All Pads", 3),
+        ("All Layers", 4),
+        ("Component Layers", 4),
+        ("Electrical Layers", 4),
+        ("Signal Layers", 4),
+        ("All Differential Pairs", 6),
+        ("All Polygons", 7),
+    ];
+    for (name, kind) in supers {
+        doc.classes_mut().push(record(name, kind, true, &[]));
+    }
+    for c in &b.classes {
+        doc.classes_mut().push(record(&c.name, 0, false, &c.nets));
+    }
+}
+
+/// Rules6: every rule as its own ordered properties after its 2 byte kind. Kinds with no known
+/// Altium number (signal integrity, ours) are left out and named in a warning.
+fn rules(b: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
+    let mut skipped = BTreeSet::new();
+    let mut all = b.rules.clone();
+    crate::impedance::to_altium(&mut all, &b.impedance);
+    for (i, r) in all.iter().enumerate() {
+        let Some(code) = r.kind().rules6_code() else {
+            skipped.insert(r.kind().name().to_string());
+            continue;
+        };
+        let mut r = r.clone();
+        if r.unique_id().is_empty() {
+            r.set_unique_id(&letters(&format!("{file}/rule/{i}/{}", r.name()), 0));
+        }
+        let mut raw = code.to_le_bytes().to_vec();
+        raw.extend_from_slice(coppercraft_altium::pcb::Record::raw(&PropRecord::from_pairs(r.props())));
+        doc.rules_mut().push(<RuleRecord as coppercraft_altium::pcb::Record>::from_raw(raw));
+    }
+    if !skipped.is_empty() {
+        let kinds: Vec<String> = skipped.into_iter().collect();
+        report.warnings.push(format!("{file}: rules of kind {} have no Altium rule number and are not written", kinds.join(", ")));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// SchDoc
+
+/// Nanometres in Altium's 1/100000 mil.
+fn e5(nm: i64) -> i64 {
+    super::sch::e5(nm)
+}
+
+/// One text record under construction.
+struct R(Vec<(String, Vec<u8>)>);
+
+impl R {
+    fn new(t: T) -> R {
+        R(vec![("RECORD".into(), t.to_i32().to_string().into_bytes())])
+    }
+    fn s(mut self, k: &str, v: impl ToString) -> R {
+        self.0.push((k.into(), v.to_string().into_bytes()));
+        self
+    }
+    /// A text value: as it is when plain ASCII, else with a `%UTF8%` twin as Altium writes it.
+    fn text(mut self, k: &str, v: &str) -> R {
+        let v = v.replace('|', "?");
+        if v.bytes().all(|b| (b' '..=b'~').contains(&b)) {
+            return self.s(k, v);
+        }
+        self.0.push((format!("%UTF8%{k}"), v.as_bytes().to_vec()));
+        let plain: String = v.chars().map(|c| if (' '..='~').contains(&c) { c } else { '?' }).collect();
+        self.s(k, plain)
+    }
+    fn int(self, k: &str, v: i64) -> R {
+        if v != 0 { self.s(k, v) } else { self }
+    }
+    fn flag(self, k: &str, on: bool) -> R {
+        if on { self.s(k, "T") } else { self }
+    }
+    /// A length or coordinate: whole 10 mil units, and the rest in `_FRAC`.
+    fn c(self, k: &str, nm: i64) -> R {
+        let v = e5(nm);
+        let (units, frac) = (v.div_euclid(1_000_000), v.rem_euclid(1_000_000) / 10);
+        let r = self.s(k, units);
+        if frac != 0 { r.s(&format!("{k}_FRAC"), frac) } else { r }
+    }
+    fn at(self, p: Point) -> R {
+        self.c("LOCATION.X", p.x).c("LOCATION.Y", p.y)
+    }
+    fn corner(self, p: Point) -> R {
+        self.c("CORNER.X", p.x).c("CORNER.Y", p.y)
+    }
+    fn points(self, pts: &[Point]) -> R {
+        let mut r = self.s("LOCATIONCOUNT", pts.len());
+        for (i, p) in pts.iter().enumerate() {
+            r = r.c(&format!("X{}", i + 1), p.x).c(&format!("Y{}", i + 1), p.y);
+        }
+        r
+    }
+    fn owner(self, o: Option<(usize, u32)>) -> R {
+        match o {
+            Some((i, part)) => self.s("OWNERINDEX", i).s("OWNERPARTID", part),
+            None => self,
+        }
+    }
+    fn done(self) -> Record {
+        Record::new_text(self.0)
+    }
+}
+
+/// Altium line widths: smallest, small, medium, large (1, 10, 30, 50 mil).
+fn line_width(nm: i64) -> i64 {
+    let mil = nm as f64 / 25_400.0;
+    [1.0, 10.0, 30.0, 50.0].iter().enumerate().min_by(|a, b| (a.1 - mil).abs().total_cmp(&(b.1 - mil).abs())).map_or(0, |(i, _)| i as i64)
+}
+
+fn quarter(a: f64) -> i64 {
+    (norm(a) / 90.0).round() as i64 % 4
+}
+
+fn justification(j: Justify) -> i64 {
+    use Justify::*;
+    [BottomLeft, BottomCentre, BottomRight, MiddleLeft, MiddleCentre, MiddleRight, TopLeft, TopCentre, TopRight].iter().position(|&x| x == j).unwrap_or(0) as i64
+}
+
+/// Justification of an anchor: (0, 0) bottom left ... (1, 1) top right.
+fn anchor_justification((x, y): (f64, f64)) -> i64 {
+    let k = |v: f64| (v * 2.0).round().clamp(0.0, 2.0) as i64;
+    k(y) * 3 + k(x)
+}
+
+const BODY: i64 = 11_599_871;
+const LINE: i64 = 128;
+const BLUE: i64 = 8_388_608;
+
+/// The symbol frame of a part into the sheet: the inverse of the importer's frame.
+struct Frame(Placement);
+
+impl Frame {
+    fn p(&self, q: Point) -> Point {
+        self.0.apply(q)
+    }
+    /// A direction that mirrors with the part (pins, arcs, parameters).
+    fn angle(&self, a: f64) -> f64 {
+        norm(if self.0.mirror { self.0.rotation + 180.0 - a } else { a + self.0.rotation })
+    }
+    /// Text turns with the part but is never mirrored.
+    fn text_angle(&self, a: f64) -> f64 {
+        norm(a + self.0.rotation)
+    }
+    fn swaps(&self) -> bool {
+        (self.0.rotation.rem_euclid(180.0) - 90.0).abs() < 1.0
+    }
+}
+
+const SHEET_FRAME: Frame = Frame(Placement { at: Point::ZERO, rotation: 0.0, mirror: false });
+
+/// The writer of one sheet: records in order and the font table they use.
+struct W {
+    recs: Vec<Record>,
+    /// Size in points, name, bold, italic.
+    fonts: Vec<(i64, String, bool, bool)>,
+    ids: BTreeSet<String>,
+    skipped: BTreeMap<&'static str, usize>,
+    /// Designator to unique id of the parts written so far, on any sheet.
+    links: BTreeMap<String, String>,
+}
+
+impl W {
+    /// Font id (from 1) for text `size` nanometres high in the schematic default (Times New
+    /// Roman): Altium sizes are points of 10 mil.
+    fn font(&mut self, size: i64) -> i64 {
+        self.font_in(size, &coppercraft_model::pcb::TextFont::Stroke)
+    }
+    /// [`W::font`] in `font`: a bundled family under the name Altium knows it by.
+    fn font_in(&mut self, size: i64, font: &coppercraft_model::pcb::TextFont) -> i64 {
+        let pts = ((size as f64 / 254_000.0).round() as i64).max(1);
+        let want = match font {
+            coppercraft_model::pcb::TextFont::Stroke => (pts, "Times New Roman".to_string(), false, false),
+            coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => (pts, super::sch::altium_family(family).to_string(), *bold, *italic),
+        };
+        let i = self.fonts.iter().position(|f| *f == want).unwrap_or_else(|| {
+            self.fonts.push(want);
+            self.fonts.len() - 1
+        });
+        i as i64 + 1
+    }
+    fn push(&mut self, r: Record) -> usize {
+        self.recs.push(r);
+        self.recs.len() - 1
+    }
+    /// A Parameter Set directive (record 43) at `at` with its parameters as children, stacked
+    /// below it.
+    fn param_set(&mut self, at: Point, angle: f64, name: &str, params: &[Param], seed: &str) {
+        let me = self.recs.len() - 1;
+        let unique = self.unique("", seed);
+        let font = self.font(1_016_000);
+        self.push(R::new(T::WarningSign).s("OWNERPARTID", -1).s("COLOR", LINE).at(at).int("ORIENTATION", quarter(angle)).text("NAME", name).s("UNIQUEID", unique).done());
+        for (k, p) in params.iter().enumerate() {
+            let below = Point { x: at.x, y: at.y - 2_540_000 * (k as i64 + 1) };
+            self.push(R::new(T::Parameter).s("OWNERINDEX", me).s("OWNERPARTID", -1).s("COLOR", LINE).s("FONTID", font).at(below).text("NAME", &p.name).text("TEXT", &p.value).done());
+        }
+    }
+    fn unique(&mut self, native: &str, seed: &str) -> String {
+        let want = if native.is_empty() { letters(seed, 0) } else { altium_id(native) };
+        let id = std::iter::once(want).chain((1..).map(|k| letters(seed, k))).find(|id| !self.ids.contains(id)).unwrap_or_default();
+        self.ids.insert(id.clone());
+        id
+    }
+
+    /// A graphic in frame `f`, owned by `owner` when it belongs to a part.
+    fn shape(&mut self, s: &Shape, f: &Frame, owner: Option<(usize, u32)>) {
+        let solid = |r: R, filled: bool, body: bool| match (filled, body) {
+            (true, _) => r.flag("ISSOLID", true).s("AREACOLOR", LINE),
+            (false, true) => r.flag("ISSOLID", true).s("AREACOLOR", BODY),
+            (false, false) => r.s("AREACOLOR", BODY),
+        };
+        let boxed = |a: Point, b: Point| {
+            let (a, b) = (f.p(a), f.p(b));
+            (Point { x: a.x.min(b.x), y: a.y.min(b.y) }, Point { x: a.x.max(b.x), y: a.y.max(b.y) })
+        };
+        let r = match s {
+            Shape::Line { a, b, width } => R::new(T::Line).owner(owner).at(f.p(*a)).corner(f.p(*b)).int("LINEWIDTH", line_width(*width)).s("COLOR", LINE),
+            Shape::Polyline { points, width } => R::new(T::Polyline).owner(owner).int("LINEWIDTH", line_width(*width)).s("COLOR", LINE).points(&points.iter().map(|q| f.p(*q)).collect::<Vec<_>>()),
+            Shape::Bezier { points, width } => R::new(T::Bezier).owner(owner).int("LINEWIDTH", line_width(*width)).s("COLOR", LINE).points(&points.iter().map(|q| f.p(*q)).collect::<Vec<_>>()),
+            Shape::Polygon { points, width, filled } => solid(R::new(T::Polygon).owner(owner).int("LINEWIDTH", line_width(*width)).s("COLOR", LINE), *filled, false).points(&points.iter().map(|q| f.p(*q)).collect::<Vec<_>>()),
+            Shape::Rect { a, b, width, filled } => {
+                let (a, b) = boxed(*a, *b);
+                solid(R::new(T::Rectangle).owner(owner).at(a).corner(b).int("LINEWIDTH", line_width(*width)).s("COLOR", LINE), *filled, true)
+            }
+            Shape::RoundRect { a, b, radius, width, filled } => {
+                let (a, b) = boxed(*a, *b);
+                let rad = if f.swaps() { Point { x: radius.y, y: radius.x } } else { *radius };
+                solid(R::new(T::RoundRect).owner(owner).at(a).corner(b).c("CORNERXRADIUS", rad.x).c("CORNERYRADIUS", rad.y).int("LINEWIDTH", line_width(*width)).s("COLOR", LINE), *filled, true)
+            }
+            Shape::Arc { arc, width } => {
+                let s = f.angle(arc.start);
+                let w = if f.0.mirror { -arc.sweep } else { arc.sweep };
+                let (sa, ea) = if w >= 0.0 { (s, s + w) } else { (s + w, s) };
+                let (sa, ea) = (norm(sa), norm(sa) + (ea - sa));
+                let ang = |v: f64| format!("{:.3}", v);
+                R::new(T::Arc).owner(owner).at(f.p(arc.centre)).c("RADIUS", arc.radius).s("STARTANGLE", ang(sa)).s("ENDANGLE", ang(ea)).int("LINEWIDTH", line_width(*width)).s("COLOR", LINE)
+            }
+            Shape::Ellipse { centre, radius, width, filled } => {
+                let rad = if f.swaps() { Point { x: radius.y, y: radius.x } } else { *radius };
+                solid(R::new(T::Ellipse).owner(owner).at(f.p(*centre)).c("RADIUS", rad.x).c("SECONDARYRADIUS", rad.y).int("LINEWIDTH", line_width(*width)).s("COLOR", LINE), *filled, false)
+            }
+            Shape::Text(t) => {
+                let font = self.font_in(t.size, &t.font);
+                R::new(T::Label).owner(owner).at(f.p(t.at)).int("ORIENTATION", quarter(f.text_angle(t.angle))).int("JUSTIFICATION", justification(t.justify)).s("FONTID", font).s("COLOR", LINE).text("TEXT", &t.text)
+            }
+        };
+        self.push(r.done());
+    }
+
+    fn component(&mut self, c: &Component, room: &LabelRoom, seed: &str) {
+        let pl = Placement { at: c.placement.at, rotation: quarter(c.placement.rotation) as f64 * 90.0, mirror: c.placement.mirror };
+        let f = Frame(pl);
+        // Parts of one multi-part component share their unique id, as in Altium.
+        let uid = match self.links.get(&c.designator) {
+            _ if !c.unique_id.is_empty() => altium_id(&c.unique_id),
+            Some(u) => u.clone(),
+            None => self.unique("", seed),
+        };
+        self.links.entry(c.designator.clone()).or_insert_with(|| uid.clone());
+        let me = self.recs.len() - 1; // OWNERINDEX counts objects after the header record
+        let r = R::new(T::Component)
+            .text("LIBREFERENCE", &c.lib_ref)
+            .text("COMPONENTDESCRIPTION", &c.description)
+            .s("PARTCOUNT", c.part_count.max(1) + 1)
+            .s("DISPLAYMODECOUNT", 1)
+            .int("ORIENTATION", quarter(pl.rotation))
+            .flag("ISMIRRORED", pl.mirror)
+            .s("CURRENTPARTID", c.part.max(1))
+            .s("OWNERPARTID", -1)
+            .at(pl.at)
+            .s("COLOR", LINE)
+            .s("AREACOLOR", BODY)
+            .text("DESIGNITEMID", &c.lib_ref)
+            .s("UNIQUEID", uid);
+        self.push(r.done());
+        let own = Some((me, c.part.max(1)));
+        for p in &c.symbol.pins {
+            let electrical = [PinType::Input, PinType::Io, PinType::Output, PinType::OpenCollector, PinType::Passive, PinType::HiZ, PinType::OpenEmitter, PinType::Power].iter().position(|&t| t == p.electrical).unwrap_or(4);
+            let conglom = quarter(f.angle(p.angle)) | if p.hidden { 4 } else { 0 } | 8 | 16;
+            let part = if p.part == 0 { c.part.max(1) } else { p.part };
+            let r = R::new(T::Pin).owner(Some((me, part))).int("ELECTRICAL", electrical as i64).s("PINCONGLOMERATE", conglom).c("PINLENGTH", p.length).at(f.p(p.at)).text("NAME", &p.name).text("DESIGNATOR", &p.number);
+            self.push(r.done());
+        }
+        for s in &c.symbol.shapes {
+            self.shape(s, &f, own);
+        }
+        // Designator and parameters: exactly the shown ones visible, as the importer reads them;
+        // with no list, Coppercraft's automatic places (designator above, comment below).
+        let (auto_d, auto_k) = room.labels(c);
+        let shown = |name: &str| c.shown.as_ref().and_then(|l| l.iter().find(|t| t.name.eq_ignore_ascii_case(name)));
+        let place = |w: &mut W, r: R, name: &str| -> R {
+            if let Some(t) = shown(name) {
+                let font = w.font(t.size);
+                return r.at(f.p(t.at)).int("ORIENTATION", quarter(f.angle(t.angle))).int("JUSTIFICATION", justification(t.justify)).s("FONTID", font).flag("SHOWNAME", t.show_name);
+            }
+            let auto = match () {
+                _ if c.shown.is_some() => None,
+                _ if name.eq_ignore_ascii_case("Designator") => Some(&auto_d),
+                _ if name.eq_ignore_ascii_case("Comment") => auto_k.as_ref(),
+                _ => None,
+            };
+            match auto {
+                Some(l) => {
+                    let font = w.font(l.size);
+                    r.at(l.at).int("ORIENTATION", quarter(l.angle)).int("JUSTIFICATION", anchor_justification(l.anchor)).s("FONTID", font)
+                }
+                None => r.at(pl.at).flag("ISHIDDEN", true),
+            }
+        };
+        let d = R::new(T::Designator).s("OWNERINDEX", me).s("OWNERPARTID", -1).s("NAME", "Designator").s("COLOR", BLUE).s("READONLYSTATE", 1).text("TEXT", &c.designator);
+        let d = place(self, d, "Designator").done();
+        self.push(d);
+        for p in &c.params {
+            let r = R::new(T::Parameter).s("OWNERINDEX", me).s("OWNERPARTID", -1).s("COLOR", BLUE).text("NAME", &p.name).text("TEXT", &p.value);
+            let r = place(self, r, &p.name).done();
+            self.push(r);
+        }
+        if !c.footprints.is_empty() {
+            let list = self.push(R::new(T::ImplementationList).s("OWNERINDEX", me).done()) - 1;
+            for (k, fp) in c.footprints.iter().enumerate() {
+                let r = R::new(T::Implementation).s("OWNERINDEX", list).text("MODELNAME", fp).s("MODELTYPE", "PCBLIB").s("DATAFILECOUNT", 1).s("MODELDATAFILEENTITY0", fp).s("MODELDATAFILEKIND0", "PCBLib").flag("ISCURRENT", k == 0);
+                self.push(r.done());
+            }
+        }
+    }
+}
+
+const IO: [PortIo; 4] = [PortIo::Unspecified, PortIo::Output, PortIo::Input, PortIo::Bidirectional];
+
+fn io_type(io: PortIo) -> i64 {
+    IO.iter().position(|&x| x == io).unwrap_or(0) as i64
+}
+
+fn sheet_doc(sheet: &Sheet, file: &str, renamed: &BTreeMap<String, String>, links: &mut BTreeMap<String, String>, report: &mut Report) -> coppercraft_altium::Result<Vec<u8>> {
+    let mut w = W { recs: vec![], fonts: vec![(10, "Times New Roman".into(), false, false)], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: std::mem::take(links) };
+    // The header record, then the sheet record (object 0), filled in once the fonts are known.
+    w.push(R(vec![]).done());
+    w.push(R::new(T::Sheet).done());
+    let room = LabelRoom::new(sheet);
+    for (n, it) in sheet.items.iter().enumerate() {
+        let seed = format!("{file}/{n}");
+        let r = match &it.kind {
+            Kind::Component(c) => {
+                w.component(c, &room, &seed);
+                continue;
+            }
+            Kind::Shape(s) => {
+                w.shape(s, &SHEET_FRAME, None);
+                continue;
+            }
+            Kind::Text(t) => {
+                w.shape(&Shape::Text(t.clone()), &SHEET_FRAME, None);
+                continue;
+            }
+            Kind::Wire { points } => R::new(T::Wire).s("LINEWIDTH", 1).s("COLOR", BLUE).points(points),
+            Kind::Bus { points } => R::new(T::Bus).s("LINEWIDTH", 2).s("COLOR", BLUE).points(points),
+            Kind::BusEntry { a, b } => R::new(T::BusEntry).s("LINEWIDTH", 1).s("COLOR", BLUE).at(*a).corner(*b),
+            Kind::Junction { at } => R::new(T::Junction).s("COLOR", BLUE).at(*at),
+            Kind::NoErc { at } => R::new(T::NoErc).s("COLOR", LINE).at(*at),
+            Kind::NetLabel(l) => {
+                let font = w.font_in(l.height(), &l.font);
+                R::new(T::NetLabel).s("COLOR", LINE).s("FONTID", font).at(l.at).int("ORIENTATION", quarter(l.angle)).text("TEXT", &l.text)
+            }
+            Kind::PowerPort(p) => {
+                let style = [PowerStyle::Circle, PowerStyle::Arrow, PowerStyle::Bar, PowerStyle::Wave, PowerStyle::PowerGround, PowerStyle::SignalGround, PowerStyle::Earth].iter().position(|&s| s == p.style).unwrap_or(2);
+                R::new(T::PowerPort).s("COLOR", LINE).int("STYLE", style as i64).at(p.at).int("ORIENTATION", quarter(p.angle)).s("SHOWNETNAME", if p.show_net { "T" } else { "F" }).text("TEXT", &p.net)
+            }
+            Kind::Port(p) => R::new(T::Port)
+                .s("STYLE", if p.vertical { 7 } else { 3 })
+                .int("IOTYPE", io_type(p.io))
+                .s("ALIGNMENT", 1)
+                .c("WIDTH", p.width)
+                .c("HEIGHT", p.height)
+                .s("AREACOLOR", BODY)
+                .s("COLOR", LINE)
+                .s("TEXTCOLOR", LINE)
+                .at(p.at)
+                .text("NAME", &p.name),
+            Kind::SheetSymbol(s) => {
+                let me = w.recs.len() - 1;
+                let unique = w.unique("", &seed);
+                w.push(R::new(T::SheetSymbol).s("OWNERPARTID", -1).at(s.at).c("XSIZE", s.size.x).c("YSIZE", s.size.y).s("COLOR", LINE).s("AREACOLOR", BODY).flag("ISSOLID", true).s("UNIQUEID", unique).done());
+                let font = w.font(1_016_000);
+                let below = Point { x: s.at.x, y: s.at.y - s.size.y - 1_270_000 };
+                w.push(R::new(T::SheetName).s("OWNERINDEX", me).s("COLOR", LINE).s("FONTID", font).at(Point { x: s.at.x, y: s.at.y + 500_000 }).text("TEXT", &s.name).done());
+                let child = renamed.get(&s.file.to_ascii_lowercase()).cloned().unwrap_or_else(|| s.file.clone());
+                w.push(R::new(T::FileName).s("OWNERINDEX", me).s("COLOR", LINE).s("FONTID", font).at(below).text("TEXT", &child).done());
+                for e in &s.entries {
+                    // DISTANCEFROMTOP counts 100 mil steps; FRAC1 a millionth of a step.
+                    let step = 2_540_000;
+                    let side = [Side::Left, Side::Right, Side::Top, Side::Bottom].iter().position(|&x| x == e.side).unwrap_or(0);
+                    let r = R::new(T::SheetEntry).s("OWNERINDEX", me).s("OWNERPARTID", -1).int("SIDE", side as i64).s("DISTANCEFROMTOP", e.offset.div_euclid(step)).int("DISTANCEFROMTOP_FRAC1", e.offset.rem_euclid(step) * 100 / 254).int("IOTYPE", io_type(e.io)).s("STYLE", 3).s("COLOR", LINE).s("AREACOLOR", BODY).s("TEXTCOLOR", LINE).text("NAME", &e.name);
+                    w.push(r.done());
+                }
+                continue;
+            }
+            // A blanket is a dashed polygon; its parameters ride on a Parameter Set directive
+            // touching its first corner, as Altium attaches them.
+            Kind::Blanket(b) => {
+                w.push(R::new(T::Blanket).s("OWNERPARTID", -1).s("LINEWIDTH", 1).s("LINESTYLE", 1).s("COLOR", LINE).s("AREACOLOR", BODY).flag("ISSOLID", true).flag("TRANSPARENT", true).points(&b.points).done());
+                w.param_set(b.points.first().copied().unwrap_or_default(), 0.0, &b.name, &b.params, &seed);
+                continue;
+            }
+            Kind::ParameterSet(p) => {
+                w.param_set(p.at, p.angle, &p.name, &p.params, &seed);
+                continue;
+            }
+            other => {
+                *w.skipped.entry(kind_name(other)).or_default() += 1;
+                continue;
+            }
+        };
+        w.push(r.done());
+    }
+    for p in &sheet.params {
+        w.push(R::new(T::Parameter).s("OWNERINDEX", 0).s("COLOR", LINE).flag("ISHIDDEN", true).text("NAME", &p.name).text("TEXT", &p.value).done());
+    }
+    for (what, n) in std::mem::take(&mut w.skipped) {
+        report.warnings.push(format!("{file}: {n} {what} not written (Altium files from scratch do not carry these yet)"));
+    }
+    // The sheet record: a custom sheet of the drawing's size and the font table.
+    let mut sh = R::new(T::Sheet).s("FONTIDCOUNT", w.fonts.len());
+    for (i, (pts, name, bold, italic)) in w.fonts.iter().enumerate() {
+        sh = sh.s(&format!("SIZE{}", i + 1), pts).s(&format!("FONTNAME{}", i + 1), name);
+        for (k, on) in [("BOLD", bold), ("ITALIC", italic)] {
+            if *on {
+                sh = sh.s(&format!("{k}{}", i + 1), "T");
+            }
+        }
+    }
+    let size = if sheet.size.x > 0 && sheet.size.y > 0 { sheet.size } else { Point { x: 279_400_000, y: 215_900_000 } };
+    sh = sh
+        .s("USEMBCS", "T")
+        .s("ISBOC", "T")
+        .s("HOTSPOTGRIDON", "T")
+        .s("HOTSPOTGRIDSIZE", 4)
+        .s("SYSTEMFONT", 1)
+        .flag("BORDERON", sheet.template != "None")
+        // Templates with a title block; Border, Altium Border and None have none.
+        .flag("TITLEBLOCKON", matches!(sheet.template.as_str(), "" | "Standard" | "CopperCraft" | "Compact"))
+        .s("SHEETNUMBERSPACESIZE", 4)
+        .s("AREACOLOR", 16_317_695)
+        .s("SNAPGRIDON", "T")
+        .s("SNAPGRIDSIZE", 10)
+        .s("VISIBLEGRIDON", "T")
+        .s("VISIBLEGRIDSIZE", 10)
+        .flag("USECUSTOMSHEET", true)
+        .c("CUSTOMX", size.x)
+        .c("CUSTOMY", size.y)
+        .s("CUSTOMXZONES", 6)
+        .s("CUSTOMYZONES", 4)
+        .s("CUSTOMMARGINWIDTH", 20)
+        .s("DISPLAY_UNIT", 4);
+    w.recs[1] = sh.done();
+    w.recs[0] = R(vec![("HEADER".into(), b"Protel for Windows - Schematic Capture Binary File Version 5.0".to_vec())]).s("WEIGHT", w.recs.len() - 1).done();
+    *links = w.links;
+    let header = coppercraft_altium::sch::RecordStream { records: w.recs, trailing: vec![] };
+    let storage = coppercraft_altium::sch::RecordStream { records: vec![R(vec![("HEADER".into(), b"Icon storage".to_vec())]).done()], trailing: vec![] };
+    let mut c = coppercraft_altium::ole::Compound::default();
+    c.streams.push(coppercraft_altium::ole::Stream { path: "/FileHeader".into(), data: header.encode()? });
+    c.streams.push(coppercraft_altium::ole::Stream { path: "/Storage".into(), data: storage.encode()? });
+    c.to_bytes()
+}
+
+fn kind_name(k: &Kind) -> &'static str {
+    match k {
+        Kind::HarnessConnector(_) => "harness connectors",
+        Kind::SignalHarness { .. } => "signal harnesses",
+        Kind::TextFrame(_) => "text frames",
+        Kind::CompileMask { .. } => "compile masks",
+        _ => "objects of other kinds",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_model::geom::pt;
+    use coppercraft_model::sch::{Item, Label, Pin, PowerPort, Symbol};
+
+    fn part() -> Component {
+        Component {
+            designator: "R1".into(),
+            part: 1,
+            part_count: 1,
+            placement: Placement { at: pt(25_400_000, 25_400_000), rotation: 90.0, mirror: false },
+            symbol: Symbol {
+                pins: vec![
+                    Pin { number: "1".into(), name: "A".into(), at: pt(-2_540_000, 0), length: 2_540_000, angle: 180.0, electrical: PinType::Passive, hidden: false, part: 0 },
+                    Pin { number: "2".into(), name: "B".into(), at: pt(2_540_000, 0), length: 2_540_000, angle: 0.0, electrical: PinType::Passive, hidden: false, part: 0 },
+                ],
+                shapes: vec![Shape::Rect { a: pt(-2_540_000, -1_016_000), b: pt(2_540_000, 1_016_000), width: 254_000, filled: false }],
+            },
+            lib_ref: "Resistor".into(),
+            description: "Résistance".into(),
+            params: vec![coppercraft_model::Param { name: "Comment".into(), value: "10k".into() }],
+            footprints: vec!["R0603".into()],
+            unique_id: "ABCDEFGH".into(),
+            shown: None,
+        }
+    }
+
+    #[test]
+    fn a_sheet_from_scratch_reads_back() {
+        let mut p = Project::new("scratch");
+        let items = vec![
+            Kind::Component(part()),
+            Kind::Wire { points: vec![pt(0, 0), pt(25_400_000, 0), pt(25_400_000, 12_700_000)] },
+            Kind::NetLabel(Label { at: pt(5_080_000, 0), text: "VIN".into(), angle: 0.0, size: 0, font: Default::default() }),
+            Kind::PowerPort(PowerPort { at: pt(0, 0), net: "GND".into(), style: PowerStyle::PowerGround, angle: 270.0, show_net: true, label: Point::ZERO }),
+            Kind::Junction { at: pt(25_400_000, 0) },
+        ];
+        let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: items.into_iter().map(|kind| Item { id: Default::default(), origin: None, kind }).collect(), ..Default::default() };
+        p.sheets.push(sheet.clone());
+        let mut report = Report::default();
+        let bytes = sheet_doc(&sheet, "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut report).unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+        let back = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
+        let kinds: Vec<&Kind> = back.items.iter().map(|i| &i.kind).collect();
+        assert_eq!(kinds.len(), 5);
+        let Kind::Component(c) = kinds[0] else { panic!("no part") };
+        let want = part();
+        assert_eq!((c.designator.as_str(), c.lib_ref.as_str(), c.description.as_str(), c.unique_id.as_str()), ("R1", "Resistor", "Résistance", "ABCDEFGH"));
+        assert_eq!(c.placement, want.placement);
+        assert_eq!(c.footprints, want.footprints);
+        // Pins come back where they were, as the same connection points.
+        for (a, b) in c.symbol.pins.iter().zip(&want.symbol.pins) {
+            assert_eq!((a.number.as_str(), a.at, a.length, a.angle), (b.number.as_str(), b.at, b.length, b.angle));
+        }
+        assert!(matches!(c.symbol.shapes[..], [Shape::Rect { filled: false, .. }]));
+        let shown: Vec<&str> = c.shown.as_ref().unwrap().iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(shown, ["Designator", "Comment"]);
+        assert_eq!(kinds[1], &Kind::Wire { points: vec![pt(0, 0), pt(25_400_000, 0), pt(25_400_000, 12_700_000)] });
+        assert!(matches!(kinds[2], Kind::NetLabel(l) if l.text == "VIN" && l.at == pt(5_080_000, 0)));
+        assert!(matches!(kinds[3], Kind::PowerPort(pp) if pp.net == "GND" && pp.style == PowerStyle::PowerGround && pp.angle == 270.0));
+        assert_eq!(back.size, sheet.size);
+    }
+
+    #[test]
+    fn fonts_go_into_the_font_table_under_altium_names() {
+        use coppercraft_model::pcb::TextFont;
+        let tt = |family: &str, bold, italic| TextFont::TrueType { family: family.into(), bold, italic };
+        let mut p = Project::new("scratch");
+        let items = vec![
+            Kind::NetLabel(Label { at: pt(5_080_000, 0), text: "VIN".into(), angle: 0.0, size: 0, font: tt("Inter", true, false) }),
+            Kind::Text(coppercraft_model::sch::Text { at: pt(0, 5_080_000), text: "Note".into(), size: 2_540_000, angle: 0.0, justify: Justify::BottomLeft, font: tt("Liberation Sans", false, true) }),
+            Kind::NetLabel(Label { at: pt(0, 0), text: "GND".into(), angle: 0.0, size: 0, font: tt("JetBrains Mono", false, false) }),
+        ];
+        let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: items.into_iter().map(|kind| Item { id: Default::default(), origin: None, kind }).collect(), ..Default::default() };
+        let mut report = Report::default();
+        let bytes = sheet_doc(&sheet, "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut report).unwrap();
+        let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+        let names: Vec<String> = doc.objects()[0].fields().iter().filter(|(k, _)| k.starts_with("FONTNAME")).map(|(_, v)| String::from_utf8_lossy(v).into_owned()).collect();
+        assert!(names.iter().any(|n| n == "Arial") && names.iter().any(|n| n == "Courier New") && names.iter().any(|n| n == "Inter"), "{names:?}");
+        let back = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
+        let fonts: Vec<TextFont> = back
+            .items
+            .iter()
+            .filter_map(|i| match &i.kind {
+                Kind::NetLabel(l) => Some(l.font.clone()),
+                Kind::Text(t) => Some(t.font.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fonts, [tt("Inter", true, false), tt("Liberation Sans", false, true), tt("JetBrains Mono", false, false)]);
+
+        // Write-back of a font change: a matching entry is reused, a new look adds one, and
+        // the default is Times New Roman.
+        let mut doc = doc;
+        let count = |doc: &coppercraft_altium::sch::SchDoc| doc.objects()[0].get_i64("FONTIDCOUNT").unwrap();
+        let label = |doc: &coppercraft_altium::sch::SchDoc, text: &str| doc.objects().iter().position(|r| r.kind() == Some(T::NetLabel) && r.get_str("TEXT").as_deref() == Some(text)).unwrap();
+        let n = count(&doc);
+        let vin = label(&doc, "VIN");
+        super::super::sch::set_font(&mut doc, vin, &tt("JetBrains Mono", false, false)).unwrap();
+        assert_eq!(count(&doc), n, "the Courier New entry is reused");
+        let gnd = label(&doc, "GND");
+        super::super::sch::set_font(&mut doc, gnd, &tt("Liberation Sans", true, false)).unwrap();
+        assert_eq!(count(&doc), n + 1);
+        assert_eq!(doc.objects()[0].get_str(&format!("FONTNAME{}", n + 1)).as_deref(), Some("Arial"));
+        assert_eq!(doc.objects()[0].get_bool(&format!("BOLD{}", n + 1)), Some(true));
+        let back = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
+        let font_of = |text: &str| back.items.iter().find_map(|i| match &i.kind {
+            Kind::NetLabel(l) if l.text == text => Some(l.font.clone()),
+            _ => None,
+        });
+        assert_eq!(font_of("VIN"), Some(tt("JetBrains Mono", false, false)));
+        assert_eq!(font_of("GND"), Some(tt("Liberation Sans", true, false)));
+    }
+}

@@ -9,8 +9,8 @@
 //! placing, the shared-footprint warning and Update From Library for placed copies after a save.
 
 use super::{DocKind, Fit, Shell, panels::PART_DOC, tools::Tool};
-use cf_engine::commands::part_fp;
-use cf_model::geom::{Coord, Point, pt};
+use coppercraft_engine::commands::part_fp;
+use coppercraft_model::geom::{Coord, Point, pt};
 use egui::{Color32, RichText, Ui, vec2};
 use serde_json::json;
 use std::sync::Mutex;
@@ -80,7 +80,7 @@ impl Shell {
     fn lib_edit_component(&mut self) {
         let picked = state(|s| s.menu.take()).or_else(|| {
             self.session.selection.iter().find_map(|s| match *s {
-                cf_engine::Sel::Board { board, id } => self.session.project.boards.get(board)?.components.iter().find(|c| c.id.0 == id).map(|c| (board, c.designator.clone())),
+                coppercraft_engine::Sel::Board { board, id } => self.session.project.boards.get(board)?.components.iter().find(|c| c.id.0 == id).map(|c| (board, c.designator.clone())),
                 _ => None,
             })
         });
@@ -256,7 +256,7 @@ impl Shell {
     }
 
     /// The other parts sharing `part`'s footprint in the library it saves to (cached by file time).
-    pub(super) fn lib_shared(&self, part: &cf_parts::Part) -> Vec<String> {
+    pub(super) fn lib_shared(&self, part: &coppercraft_parts::Part) -> Vec<String> {
         let Some(path) = part_fp::save_path(&self.session, &part.id) else { return vec![] };
         let key = (part.id.clone(), part.footprint.name.clone(), std::fs::metadata(&path).and_then(|m| m.modified()).ok());
         if let Some(v) = state(|s| s.shared.as_ref().filter(|(k, _)| *k == key).map(|(_, v)| v.clone())) {
@@ -269,7 +269,7 @@ impl Shell {
 
     /// Over a part canvas: in a footprint tab, the shared-footprint warning and Set Reference's
     /// hint; in either, the Update From Library offer after a save.
-    pub(super) fn lib_overlay(&mut self, ui: &mut Ui, canvas: egui::Rect, part: &cf_parts::Part, symbol: bool) {
+    pub(super) fn lib_overlay(&mut self, ui: &mut Ui, canvas: egui::Rect, part: &coppercraft_parts::Part, symbol: bool) {
         let shared = if symbol { vec![] } else { self.lib_shared(part) };
         let pick = !symbol && state(|s| s.origin_pick);
         if !shared.is_empty() || pick {
@@ -305,7 +305,7 @@ impl Shell {
     }
 
     /// The footprint's place in the library for Properties: who shares it and where it is placed.
-    pub(super) fn lib_fp_info(&mut self, ui: &mut Ui, part: &cf_parts::Part) {
+    pub(super) fn lib_fp_info(&mut self, ui: &mut Ui, part: &coppercraft_parts::Part) {
         let shared = self.lib_shared(part);
         let placed = part_fp::placed(&self.session, &part.footprint.name);
         egui::Grid::new("lib_fp_info").num_columns(2).show(ui, |ui| {
@@ -376,7 +376,7 @@ mod tests {
 
     fn pads(s: &Shell) -> Vec<(String, i64, i64)> {
         let (p, _) = s.pe_active().unwrap();
-        p.footprint.items.iter().filter_map(|i| if let cf_model::pcb::Kind::Pad(q) = &i.kind { Some((q.name.clone(), q.at.x, q.at.y)) } else { None }).collect()
+        p.footprint.items.iter().filter_map(|i| if let coppercraft_model::pcb::Kind::Pad(q) = &i.kind { Some((q.name.clone(), q.at.x, q.at.y)) } else { None }).collect()
     }
 
     #[test]
@@ -408,8 +408,8 @@ mod tests {
             s.pe_click(q, true, 10_000);
         }
         let (p, _) = s.pe_active().unwrap();
-        assert!(p.footprint.items.iter().any(|i| matches!(i.kind, cf_model::pcb::Kind::Track { layer: cf_model::pcb::Layer::TopOverlay, .. })));
-        assert!(p.footprint.items.iter().any(|i| matches!(i.kind, cf_model::pcb::Kind::Arc { layer: cf_model::pcb::Layer::TopOverlay, .. })));
+        assert!(p.footprint.items.iter().any(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Track { layer: coppercraft_model::pcb::Layer::TopOverlay, .. })));
+        assert!(p.footprint.items.iter().any(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Arc { layer: coppercraft_model::pcb::Layer::TopOverlay, .. })));
         // E,F,C centres the origin on the pads; E,F,L takes a clicked point.
         s.dispatch("edit.set_reference.center");
         assert_eq!(pads(&s)[0], ("1".into(), -1_000_000, 0));

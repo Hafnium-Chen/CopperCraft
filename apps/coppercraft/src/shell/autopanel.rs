@@ -110,7 +110,7 @@ mod tests {
         // P,P on the board opens Components; picking a part there puts it in hand and brings
         // Properties forward with its placement fields.
         s.dispatch("pcb.place.component");
-        assert!(matches!(s.tool, Tool::PlacePart { .. }));
+        assert!(matches!(s.tool, Tool::Select));
         assert_eq!(shown(&mut s), vec!["view.panel.components".to_string()]);
         let part = s.session.library.parts.first().expect("the standard library has parts").id.clone();
         s.pn_place(part);

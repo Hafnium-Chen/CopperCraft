@@ -8,7 +8,7 @@
 
 use super::{DocKind, Shell};
 use crate::view;
-use cf_model::geom::{Coord, Point};
+use coppercraft_model::geom::{Coord, Point};
 use egui::{Color32, Sense, Stroke, Ui, pos2, vec2};
 use std::hash::Hash;
 use std::cell::RefCell;
@@ -53,7 +53,7 @@ pub fn cancel() {
 }
 
 /// The net to light up on board `board` while picking.
-pub fn hover_net(board: usize, b: &cf_model::pcb::Board) -> Option<cf_model::pcb::NetId> {
+pub fn hover_net(board: usize, b: &coppercraft_model::pcb::Board) -> Option<coppercraft_model::pcb::NetId> {
     with(|s| {
         s.target?;
         s.hover.as_ref().filter(|h| h.0 == Some(board)).and_then(|h| b.net(&h.1))
@@ -204,8 +204,8 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::super::{DocKind, Shell};
-    use cf_model::geom::pt;
-    use cf_model::pcb;
+    use coppercraft_model::geom::pt;
+    use coppercraft_model::pcb;
     use serde_json::json;
 
     /// Draw `f` in one headless egui frame.

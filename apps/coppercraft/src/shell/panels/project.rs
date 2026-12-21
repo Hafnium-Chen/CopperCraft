@@ -3,8 +3,8 @@
 
 use super::cell;
 use crate::shell::{DocKind, Shell, icons};
-use cf_engine::Sel;
-use cf_model::file::{DocNames, doc_names};
+use coppercraft_engine::Sel;
+use coppercraft_model::file::{DocNames, doc_names};
 use egui::{Sense, Ui, Vec2, vec2};
 use serde_json::{Value, json};
 
@@ -321,10 +321,10 @@ impl Shell {
         let (board, id) = (*board, *id);
         let Some(c) = self.session.project.boards.get(board).and_then(|b| b.components.iter().find(|c| c.id.0 == id)) else { return };
         let designator = c.designator.clone();
-        let comment = cf_model::param(&c.params, "Comment").or_else(|| cf_model::param(&c.params, "Value")).unwrap_or("").to_string();
+        let comment = coppercraft_model::param(&c.params, "Comment").or_else(|| coppercraft_model::param(&c.params, "Value")).unwrap_or("").to_string();
         let (footprint, bottom, locked, rot, at) = (c.footprint.name.clone(), c.placement.mirror, c.locked, c.placement.rotation, c.placement.at);
         let (x, y) = (self.pn_len(at.x), self.pn_len(at.y));
-        let trust = trust_badge(cf_model::param(&c.params, "Verified"));
+        let trust = trust_badge(coppercraft_model::param(&c.params, "Verified"));
         let params: Vec<(String, String)> = c.params.iter().filter(|p| !p.name.starts_with('_')).map(|p| (p.name.clone(), p.value.clone())).collect();
         let mut set: Option<(&str, Value)> = None;
         ui.add_space(6.0);

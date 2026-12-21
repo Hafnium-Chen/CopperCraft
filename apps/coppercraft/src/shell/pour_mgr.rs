@@ -5,7 +5,7 @@
 
 use super::Shell;
 use crate::view;
-use cf_model::pcb;
+use coppercraft_model::pcb;
 use egui::{Color32, Sense, Stroke, vec2};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -49,7 +49,7 @@ impl Shell {
             Value::Number(n) => view::layer_name(pcb::Layer::Copper(n.as_u64().unwrap_or(0) as u8), copper),
             v => v.as_str().unwrap_or_default().to_string(),
         };
-        let rows: Vec<Row> = cf_engine::commands::pour_manage::listing(b)
+        let rows: Vec<Row> = coppercraft_engine::commands::pour_manage::listing(b)
             .iter()
             .map(|v| Row {
                 id: v["id"].as_u64().unwrap_or(0),
@@ -282,7 +282,7 @@ mod tests {
     #[test]
     fn a_pour_started_on_copper_takes_its_net() {
         use super::super::tools::Click;
-        use cf_model::{geom::Point, pcb};
+        use coppercraft_model::{geom::Point, pcb};
         let mut s = Shell::new(&egui::Context::default(), None);
         s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
         s.session.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();

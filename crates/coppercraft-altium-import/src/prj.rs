@@ -1,0 +1,105 @@
+//! PrjPcb: an INI file listing the documents, variants and project parameters.
+
+use coppercraft_model::{Param, Project, Variant};
+
+pub struct Prj {
+    sections: Vec<(String, Vec<(String, String)>)>,
+}
+
+impl Prj {
+    pub fn parse(text: &str) -> Prj {
+        let mut sections: Vec<(String, Vec<(String, String)>)> = vec![];
+        for line in text.lines().map(str::trim) {
+            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                sections.push((name.to_string(), vec![]));
+            } else if let (Some((k, v)), Some(s)) = (line.split_once('='), sections.last_mut()) {
+                s.1.push((k.trim().to_string(), v.trim().to_string()));
+            }
+        }
+        Prj { sections }
+    }
+
+    fn sections<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a [(String, String)]> + 'a {
+        self.sections
+            .iter()
+            .filter(move |(n, _)| n.strip_prefix(prefix).is_some_and(|r| !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit())))
+            .map(|(_, kv)| kv.as_slice())
+    }
+
+    /// Document paths in project order, as written (Windows separators included).
+    pub fn documents(&self) -> Vec<String> {
+        self.sections("Document").filter_map(|kv| get(kv, "DocumentPath")).map(str::to_string).collect()
+    }
+
+    /// Project parameters and variants.
+    pub fn apply(&self, p: &mut Project) {
+        if let Some((_, kv)) = self.sections.iter().find(|(n, _)| n == "Parameters") {
+            let n: usize = get(kv, "ParameterCount").and_then(|v| v.parse().ok()).unwrap_or(0);
+            for i in 0..=n {
+                if let (Some(name), Some(value)) = (get(kv, &format!("Name{i}")), get(kv, &format!("Value{i}"))) {
+                    p.params.push(Param { name: name.into(), value: value.into() });
+                }
+            }
+        }
+        for kv in self.sections("ProjectVariant") {
+            let mut v = Variant { name: get(kv, "Description").unwrap_or_default().to_string(), ..Default::default() };
+            for (k, val) in kv {
+                if k.strip_prefix("Variation").is_some_and(|r| r.bytes().all(|c| c.is_ascii_digit()) && !r.is_empty()) {
+                    let fields: Vec<(&str, &str)> = val.split('|').filter_map(|f| f.split_once('=')).collect();
+                    let f = |name: &str| fields.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| *v);
+                    // Kind 1 is Not Fitted; Kind 2 fits an alternate part, named in AlternatePart.
+                    match (f("Kind"), f("Designator")) {
+                        (Some("1"), Some(d)) => v.not_fitted.push(d.to_string()),
+                        (Some("2"), Some(d)) => {
+                            if let Some(alt) = f("AlternatePart").map(str::trim).filter(|a| !a.is_empty()) {
+                                v.overrides.push((d.to_string(), Param { name: "LibReference".into(), value: alt.to_string() }));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            // Parameter variations: ParamVariationN holds ParameterName and VariantValue, and
+            // ParamDesignatorN (or a Designator field in the same line) names the part.
+            for (k, val) in kv {
+                let Some(n) = k.strip_prefix("ParamVariation").filter(|r| !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit())) else { continue };
+                let fields: Vec<(&str, &str)> = val.split('|').filter_map(|f| f.split_once('=')).collect();
+                let f = |name: &str| fields.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| *v);
+                let d = get(kv, &format!("ParamDesignator{n}")).or(f("Designator"));
+                if let (Some(d), Some(name), Some(value)) = (d, f("ParameterName"), f("VariantValue")) {
+                    v.overrides.push((d.to_string(), Param { name: name.into(), value: value.into() }));
+                }
+            }
+            p.variants.push(v);
+        }
+    }
+}
+
+fn get<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    kv.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn documents_and_variants() {
+        let p = Prj::parse("[Design]\nX=1\n[Document1]\nDocumentPath=Sheets\\Top.SchDoc\n[Document2]\nDocumentPath=Board.PcbDoc\n[ProjectVariant1]\nDescription=Lite\nVariationCount=1\nVariation1=Designator=R5|UniqueId=\\ABC|Kind=1|AlternatePart=\n");
+        assert_eq!(p.documents(), ["Sheets\\Top.SchDoc", "Board.PcbDoc"]);
+        let mut pr = Project::new("x");
+        p.apply(&mut pr);
+        assert_eq!(pr.variants[0].name, "Lite");
+        assert_eq!(pr.variants[0].not_fitted, ["R5"]);
+    }
+
+    #[test]
+    fn alternate_parts_and_parameter_variations_become_overrides() {
+        let p = Prj::parse("[ProjectVariant1]\nDescription=Hi\nVariationCount=1\nVariation1=Designator=U2|UniqueId=\\X|Kind=2|AlternatePart=LM1117-3.3\nParamVariationCount=1\nParamVariation1=ParameterName=Comment|VariantValue=4k7\nParamDesignator1=R7\n");
+        let mut pr = Project::new("x");
+        p.apply(&mut pr);
+        let o: Vec<(&str, &str, &str)> = pr.variants[0].overrides.iter().map(|(d, q)| (d.as_str(), q.name.as_str(), q.value.as_str())).collect();
+        assert_eq!(o, [("U2", "LibReference", "LM1117-3.3"), ("R7", "Comment", "4k7")]);
+        assert!(pr.variants[0].not_fitted.is_empty());
+    }
+}

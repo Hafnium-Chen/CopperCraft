@@ -16,7 +16,7 @@ You need a recent stable Rust. The GUI pulls SolidCraft's UI crates as a pinned 
 ## What a good change looks like
 
 - **One idea per change**, with tests. Commit messages say what changed and why.
-- **Everything through commands.** A new feature is a command in `cf-engine` first (with title, help and a working example), then a button or menu item in the app that calls it, then a line in the agent skill guides.
+- **Everything through commands.** A new feature is a command in `coppercraft-engine` first (with title, help and a working example), then a button or menu item in the app that calls it, then a line in the agent skill guides.
 - **Checks with features.** If it changes geometry or connectivity, a test proves the result (netlist, DRC, coordinates), and UI changes come with a screenshot.
 - **Text formats stay diffable.** Do not introduce binary files or non-deterministic output in design files. Saving twice must give the same bytes.
 - **Errors explain the fix.** See "Refuse with the fix" in AGENTS.md.
@@ -24,15 +24,15 @@ You need a recent stable Rust. The GUI pulls SolidCraft's UI crates as a pinned 
 
 ## Adding a part to the starter library
 
-Parts are generated from parameters in `crates/cf-parts/src/generate.rs`, never drawn by hand. Give the manufacturer part number and datasheet link, and leave `verified` unset unless you have checked the land pattern and pinout against that datasheet. Tests check that every symbol pin has a pad and that pads do not overlap.
+Parts are generated from parameters in `crates/coppercraft-parts/src/generate.rs`, never drawn by hand. Give the manufacturer part number and datasheet link, and leave `verified` unset unless you have checked the land pattern and pinout against that datasheet. Tests check that every symbol pin has a pad and that pads do not overlap.
 
 ## Adding a command
 
-1. Define it with `cmd!` in `crates/cf-engine/src/commands.rs` or `commands/design.rs`, with an id that follows the Altium-like namespace and matches `keymap/altium.toml` if it has a shortcut.
+1. Define it with `cmd!` in `crates/coppercraft-engine/src/commands.rs` or `commands/design.rs`, with an id that follows the Altium-like namespace and matches `keymap/altium.toml` if it has a shortcut.
 2. Parse params with `params::<T>()`; accept units through `Len` and points through `P`.
 3. Return JSON with created ids; refuse with a message that names objects and the next step.
 4. Add it to `BUILT` in `apps/coppercraft/src/shell/soon.rs` if the app exposes it, so its Soon badge goes away.
-5. Add a test, and a line in `crates/cf-mcp/skills/` if agents should know about it.
+5. Add a test, and a line in `crates/coppercraft-mcp/skills/` if agents should know about it.
 
 ## Altium and KiCad compatibility
 

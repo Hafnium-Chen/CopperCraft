@@ -5,8 +5,8 @@
 use super::tools::{Click, SHEET_GRID, tidy, xy};
 use super::{DocKind, Shell};
 use crate::view;
-use cf_model::geom::{Coord, Point};
-use cf_model::sch;
+use coppercraft_model::geom::{Coord, Point};
+use coppercraft_model::sch;
 use egui::{Align2, Color32, FontId, Shape, Stroke, StrokeKind, Ui, vec2};
 use serde_json::json;
 
@@ -280,7 +280,7 @@ impl Shell {
         s.items
             .iter()
             .filter_map(|i| match &i.kind {
-                sch::Kind::HarnessConnector(c) => Some(cf_connect::harness::exit_point(c)),
+                sch::Kind::HarnessConnector(c) => Some(coppercraft_connect::harness::exit_point(c)),
                 _ => None,
             })
             .filter(|e| e.distance(at) <= (100 * MIL) as f64)
@@ -499,7 +499,7 @@ impl Shell {
             if !matches!(&self.tool, super::tools::Tool::PlacePart { part, .. } if *part == drag.0) {
                 self.pick_part(drag.0.clone());
             }
-            let tol = (8.0 / xf.zoom * view::NM_PER_MIL) as cf_model::geom::Coord;
+            let tol = (8.0 / xf.zoom * view::NM_PER_MIL) as coppercraft_model::geom::Coord;
             self.tool_click(xf.world(at), super::tools::Click::Left, tol);
         }
         if self.st.tool.is_none() {

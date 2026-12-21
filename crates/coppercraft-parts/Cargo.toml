@@ -1,0 +1,19 @@
+[package]
+name = "coppercraft-parts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Coppercraft parts: parts and single-file .cclib libraries (symbol, footprint, MPN, parameters)"
+
+[dependencies]
+coppercraft-model = { path = "../coppercraft-model" }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+thiserror.workspace = true
+
+[dev-dependencies]
+coppercraft-drc = { path = "../coppercraft-drc" }
+
+[lints]
+workspace = true

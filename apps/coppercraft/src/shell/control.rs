@@ -8,7 +8,7 @@
 //! when a port is given.
 
 use super::Shell;
-use cf_mcp::attach::APP;
+use coppercraft_mcp::attach::APP;
 use eframe::egui;
 use serde_json::{Value, json};
 use solidcraft_control::server::{self, Hub, Protocol, Summary};
@@ -56,7 +56,7 @@ impl Protocol for Coppercraft {
         "project.get"
     }
     fn docs(&self) -> &'static str {
-        "crates/cf-mcp/src/attach.rs"
+        "crates/coppercraft-mcp/src/attach.rs"
     }
     fn capabilities(&self) -> Value {
         json!({"version": crate::version(), "methods": ["command.run", "command.script", "project.get"]})

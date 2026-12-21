@@ -1,0 +1,16 @@
+[package]
+name = "coppercraft-connect"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Coppercraft connectivity: schematic netlists"
+
+[dependencies]
+coppercraft-model = { path = "../coppercraft-model" }
+serde.workspace = true
+
+[dev-dependencies]
+coppercraft-parts = { path = "../coppercraft-parts" }
+
+[lints]
+workspace = true

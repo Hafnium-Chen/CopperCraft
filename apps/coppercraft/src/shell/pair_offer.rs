@@ -6,7 +6,7 @@
 
 use super::Shell;
 use super::tools::Tool;
-use cf_model::geom::{Coord, Point};
+use coppercraft_model::geom::{Coord, Point};
 use egui::Color32;
 use std::sync::Mutex;
 
@@ -47,9 +47,9 @@ impl Shell {
     /// The pair's width, gap and impedance target on the current layer, as one line.
     pub(super) fn pair_hint(&self, name: &str) -> Option<String> {
         let b = self.board_index().and_then(|i| self.session.project.boards.get(i))?;
-        let pair = cf_route::pairs(b).into_iter().find(|p| p.name == name)?;
-        let layer = self.layers.get(self.active_layer).map(|l| l.id).filter(|l| matches!(l, cf_model::pcb::Layer::Copper(_)));
-        let r = cf_route::pair_rules(b, &pair, layer);
+        let pair = coppercraft_route::pairs(b).into_iter().find(|p| p.name == name)?;
+        let layer = self.layers.get(self.active_layer).map(|l| l.id).filter(|l| matches!(l, coppercraft_model::pcb::Layer::Copper(_)));
+        let r = coppercraft_route::pair_rules(b, &pair, layer);
         let target = match r.target.map(|z| (z * 10.0).round() / 10.0) {
             Some(z) if r.solved => format!(", {z} ohm differential"),
             Some(z) => format!(", {z} ohm differential (the profile does not solve on this layer: check the stackup in Layer Stack Manager)"),
@@ -66,8 +66,8 @@ impl Shell {
         }
         let Some(Some(net)) = copper else { return false };
         let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return false };
-        let Some(id) = b.nets.iter().position(|n| &n.name == net).map(|i| cf_model::pcb::NetId(i as u32)) else { return false };
-        let Some(pair) = cf_route::pairs(b).into_iter().find(|p| p.pos == id || p.neg == id) else { return false };
+        let Some(id) = b.nets.iter().position(|n| &n.name == net).map(|i| coppercraft_model::pcb::NetId(i as u32)) else { return false };
+        let Some(pair) = coppercraft_route::pairs(b).into_iter().find(|p| p.pos == id || p.neg == id) else { return false };
         let pad = super::pair_tools::pad_under(b, at, tol).filter(|(_, _, n)| *n == Some(id)).map(|(d, c, _)| (d, c));
         let hint = self.pair_hint(&pair.name).unwrap_or_default();
         let offer = Offer { at, copper: copper.clone(), pair: pair.name, pad, hint, sel: 0 };
@@ -221,12 +221,12 @@ mod tests {
         let mut s = blanket_shell();
         // The pair's rules name the 90R diff profile: the hint carries the target.
         let b = &s.session.project.boards[0];
-        let pair = cf_route::pairs(b).into_iter().find(|p| p.name == "USB_D").expect("USB_D pair");
+        let pair = coppercraft_route::pairs(b).into_iter().find(|p| p.name == "USB_D").expect("USB_D pair");
         let class = b.classes.iter().find(|c| c.name == "HighSpeed").expect("class");
         assert!(class.nets.iter().any(|n| n == "USB_D_P"), "class nets {:?}, pair {pair:?}", class.nets);
         let rule = b.rules.iter().find(|r| r.name() == "HighSpeed diff pair").unwrap_or_else(|| panic!("rules {:?}", b.rules.iter().map(|r| r.name()).collect::<Vec<_>>()));
         assert_eq!((rule.scope1(), rule.get("IMPEDANCEPROFILE"), rule.enabled()), ("InNetClass('HighSpeed')", Some("90R diff"), true));
-        let rules = cf_route::pair_rules(b, &pair, None);
+        let rules = coppercraft_route::pair_rules(b, &pair, None);
         assert_eq!(rules.target, Some(90.0), "{rules:?}");
         // Starting on SLOW routes at once; starting on USB_D_P asks.
         assert!(!start(&mut s, -60));

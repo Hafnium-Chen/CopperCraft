@@ -1,0 +1,519 @@
+use super::*;
+use coppercraft_geom::{Arc, Coord, Placement, Point, Polygon, mm, pt};
+use coppercraft_model::Id;
+use coppercraft_model::pcb::*;
+use std::collections::HashMap;
+
+fn item(kind: Kind) -> Item {
+    Item { id: Id(0), origin: None, net: None, kind }
+}
+
+fn pad(name: &str, at: Point, layer: Layer, shape: PadShape, size: Point, hole: Option<Hole>) -> Item {
+    item(Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer, shape, size, bottom: None, expansion: Default::default(), hole, net: None }))
+}
+
+fn comp(des: &str, placement: Placement, items: Vec<Item>) -> Component {
+    Component {
+        id: Id(0),
+        origin: None,
+        designator: des.into(),
+        placement: coppercraft_geom::BoardPlacement::from_xf(placement),
+        footprint: Footprint { name: des.into(), items, ..Default::default() },
+        params: vec![],
+        unique_id: String::new(),
+        locked: false,
+    }
+}
+
+pub(crate) fn board() -> Board {
+    let sz = pt(mm(0.8), mm(0.95));
+    let line = |a: Point, b: Point| Edge::Line { a, b };
+    let (p0, p1, p2, p3) = (pt(0, 0), pt(mm(30.0), 0), pt(mm(30.0), mm(20.0)), pt(0, mm(20.0)));
+    let tri = Polygon { outline: vec![pt(mm(1.0), mm(1.0)), pt(mm(4.0), mm(1.0)), pt(mm(1.0), mm(4.0))], holes: vec![vec![pt(mm(1.5), mm(1.5)), pt(mm(2.0), mm(1.5)), pt(mm(1.5), mm(2.0))]] };
+    Board {
+        name: "demo".into(),
+        outline: vec![line(p0, p1), line(p1, p2), line(p2, p3), line(p3, p0)],
+        items: vec![
+            item(Kind::Track { layer: Layer::Copper(0), a: pt(mm(5.0), mm(5.0)), b: pt(mm(15.0), mm(5.0)), width: mm(0.25) }),
+            item(Kind::Arc { layer: Layer::Copper(0), arc: Arc { centre: pt(mm(20.0), mm(10.0)), radius: mm(3.0), start: 0.0, sweep: 90.0 }, width: mm(0.25) }),
+            item(Kind::Via(Via { at: pt(mm(25.0), mm(15.0)), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(1) })),
+            item(Kind::Region { layer: Layer::Copper(0), polygon: tri, kind: RegionKind::Copper }),
+            item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(mm(3.0), mm(18.0)), text: "R1 a-b".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() })),
+            pad("1", pt(mm(5.0), mm(15.0)), Layer::MultiLayer, PadShape::Round, pt(mm(1.6), mm(1.6)), Some(Hole { diameter: mm(0.9), slot: None, plated: true })),
+        ],
+        components: vec![
+            comp("R1", Placement { at: pt(mm(10.0), mm(10.0)), rotation: 90.0, mirror: false }, vec![
+                pad("1", pt(-mm(0.8), 0), Layer::Copper(0), PadShape::Rect, sz, None),
+                pad("2", pt(mm(0.8), 0), Layer::Copper(0), PadShape::Rect, sz, None),
+            ]),
+            comp("B1", Placement { at: pt(mm(20.0), mm(5.0)), rotation: 0.0, mirror: true }, vec![
+                pad("1", pt(mm(1.0), 0), Layer::Copper(0), PadShape::Rect, pt(mm(1.0), mm(1.0)), None),
+                item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, mm(2.0)), text: "B".into(), height: mm(1.0), stroke: mm(0.1), angle: 0.0, mirror: false, font: Default::default() })),
+            ]),
+        ],
+        ..Default::default()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Ev {
+    Flash { ap: String, x: i64, y: i64 },
+    Draw { ap: String, from: (i64, i64), to: (i64, i64) },
+    Arc { ap: String, to: (i64, i64), cw: bool, i: i64, j: i64 },
+    Region { pts: Vec<(i64, i64)>, clear: bool },
+}
+
+#[derive(Default)]
+struct Parsed {
+    defs: HashMap<String, String>,
+    used: Vec<String>,
+    ev: Vec<Ev>,
+}
+
+fn num(s: &str, c: char) -> Option<i64> {
+    let i = s.find(c)? + 1;
+    let e = s[i..].find(|ch: char| !(ch.is_ascii_digit() || ch == '-')).map_or(s.len(), |k| i + k);
+    s[i..e].parse().ok()
+}
+
+fn parse(text: &str) -> Parsed {
+    let mut p = Parsed::default();
+    let (mut cur, mut pos, mut mode, mut clear) = (String::new(), (0i64, 0i64), 1, false);
+    let mut region: Option<Vec<(i64, i64)>> = None;
+    for tok in text.split('*') {
+        let t = tok.trim_matches(|c: char| c == '%' || c.is_whitespace());
+        if t.is_empty() || t == "%" {
+            continue;
+        }
+        if let Some(d) = t.strip_prefix("ADD") {
+            let (code, def) = d.split_at(d.find(|c: char| !c.is_ascii_digit()).unwrap());
+            p.defs.insert(format!("D{code}"), def.trim_end_matches('%').to_string());
+        } else if t == "LPD" || t == "LPC" || t == "LPD%" || t == "LPC%" {
+            clear = t.starts_with("LPC");
+        } else if t.starts_with("AM") || ["TF", "TA", "TO", "TD"].iter().any(|x| t.starts_with(x)) || t.starts_with("FS") || t.starts_with("MO") || t.starts_with("G04") || t.starts_with("21,") || t.starts_with("1,") || t == "M02" {
+        } else if t == "G36" {
+            region = Some(vec![]);
+        } else if t == "G37" {
+            let pts = region.take().unwrap();
+            p.ev.push(Ev::Region { pts, clear });
+        } else if let Some(m) = t.strip_prefix('G') {
+            mode = m.parse().unwrap();
+        } else if t.starts_with('D') && t.len() <= 4 {
+            cur = t.to_string();
+            p.used.push(cur.clone());
+        } else if t.starts_with('X') {
+            let (x, y) = (num(t, 'X').unwrap(), num(t, 'Y').unwrap());
+            let op = &t[t.rfind('D').unwrap()..];
+            match (op, region.as_mut()) {
+                ("D02", Some(r)) => {
+                    r.push((x, y));
+                    pos = (x, y);
+                }
+                ("D01", Some(r)) => {
+                    r.push((x, y));
+                    pos = (x, y);
+                }
+                ("D02", None) => pos = (x, y),
+                ("D03", _) => {
+                    p.ev.push(Ev::Flash { ap: cur.clone(), x, y });
+                    pos = (x, y);
+                }
+                ("D01", None) if mode == 1 => {
+                    p.ev.push(Ev::Draw { ap: cur.clone(), from: pos, to: (x, y) });
+                    pos = (x, y);
+                }
+                ("D01", None) => {
+                    p.ev.push(Ev::Arc { ap: cur.clone(), to: (x, y), cw: mode == 2, i: num(t, 'I').unwrap(), j: num(t, 'J').unwrap() });
+                    pos = (x, y);
+                }
+                _ => panic!("bad op {t}"),
+            }
+        } else {
+            panic!("unknown token {t:?}");
+        }
+    }
+    p
+}
+
+fn files() -> HashMap<String, String> {
+    render(&board(), &Options::default()).into_iter().collect()
+}
+
+#[test]
+fn file_list_and_headers() {
+    let f = files();
+    let mut names: Vec<_> = f.keys().cloned().collect();
+    names.sort();
+    for n in ["demo-F_Cu.gbr", "demo-B_Cu.gbr", "demo-F_Mask.gbr", "demo-B_Mask.gbr", "demo-F_Paste.gbr", "demo-B_Paste.gbr", "demo-F_Silkscreen.gbr", "demo-B_Silkscreen.gbr", "demo-Edge_Cuts.gbr", "demo-PTH.drl", "demo-NPTH.drl", "demo-job.gbrjob"] {
+        assert!(f.contains_key(n), "missing {n} in {names:?}");
+    }
+    let cu = &f["demo-F_Cu.gbr"];
+    for h in ["%FSLAX46Y46*%", "%MOMM*%", "%TF.FileFunction,Copper,L1,Top*%", "%TF.FilePolarity,Positive*%", "%TF.GenerationSoftware,CopperCraft,", "M02*"] {
+        assert!(cu.contains(h), "F_Cu lacks {h}");
+    }
+    assert!(f["demo-B_Cu.gbr"].contains("Copper,L2,Bot"));
+    assert!(f["demo-Edge_Cuts.gbr"].contains("Profile,NP"));
+    assert!(f["demo-F_Mask.gbr"].contains("Soldermask,Top") && f["demo-F_Mask.gbr"].contains("Negative"));
+    let job = serde_json::from_str::<serde_json::Value>(&f["demo-job.gbrjob"]).unwrap();
+    // A dielectric with a Dk carries it into the job file, for the fab's impedance check.
+    let mut b = board();
+    b.stack.layers.push(coppercraft_model::pcb::StackLayer { layer: None, name: "Core".into(), kind: coppercraft_model::pcb::StackKind::Dielectric, thickness: 1_500_000, material: "FR-4".into(), dielectric_constant: Some(4.3) });
+    let f: HashMap<String, String> = render(&b, &Options::default()).into_iter().collect();
+    let job2 = serde_json::from_str::<serde_json::Value>(&f["demo-job.gbrjob"]).unwrap();
+    let dk = |j: &serde_json::Value| j["MaterialStackup"].as_array().unwrap().iter().find_map(|l| l["DielectricConstant"].as_f64());
+    assert_eq!(dk(&job2), Some(4.3), "{job}");
+}
+
+#[test]
+fn structure_is_valid_in_every_layer() {
+    for (name, text) in files().iter().filter(|(n, _)| n.ends_with(".gbr")) {
+        let p = parse(text);
+        for u in &p.used {
+            assert!(p.defs.contains_key(u), "{name}: {u} used but not defined");
+        }
+        assert_eq!(text.matches("G36*").count(), text.matches("G37*").count(), "{name}");
+        for e in &p.ev {
+            if let Ev::Region { pts, .. } = e {
+                assert!(pts.len() >= 4 && pts.first() == pts.last(), "{name}: open region {pts:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn top_copper_geometry() {
+    let f = files();
+    let p = parse(&f["demo-F_Cu.gbr"]);
+    // Track from (5,5) to (15,5) mm with a 0.25 round aperture.
+    let t = p.ev.iter().find_map(|e| match e {
+        Ev::Draw { ap, from, to } if *from == (5_000_000, 5_000_000) => Some((ap.clone(), *to)),
+        _ => None,
+    });
+    let (ap, to) = t.expect("track");
+    assert_eq!(to, (15_000_000, 5_000_000));
+    assert_eq!(p.defs[&ap], "C,0.250000");
+    // Arc from (23,10) to (20,13), counter-clockwise, centre offset (-3,0).
+    assert!(p.ev.contains(&Ev::Arc { ap: ap.clone(), to: (20_000_000, 13_000_000), cw: false, i: -3_000_000, j: 0 }));
+    // Via flashed on the top layer.
+    let via = p.ev.iter().find(|e| matches!(e, Ev::Flash { x: 25_000_000, y: 15_000_000, .. })).expect("via");
+    if let Ev::Flash { ap, .. } = via {
+        assert_eq!(p.defs[ap], "C,0.800000");
+    }
+    // The 0603 pair rotated 90 degrees: pads at (10, 10 -+ 0.8), the 0.8 x 0.95 rectangle turned to 0.95 x 0.8.
+    for y in [9_200_000, 10_800_000] {
+        let fl = p.ev.iter().find(|e| matches!(e, Ev::Flash { x: 10_000_000, y: yy, .. } if *yy == y)).expect("0603 pad");
+        if let Ev::Flash { ap, .. } = fl {
+            assert_eq!(p.defs[ap], "R,0.950000X0.800000");
+        }
+    }
+    // Through-hole pad on the top layer, and a region whose hole joins its outline by a cut-in:
+    // one dark contour (3 + 3 hole points, the bridge's two ends and the way back, then closed).
+    assert!(p.ev.iter().any(|e| matches!(e, Ev::Flash { x: 5_000_000, y: 15_000_000, .. })));
+    let regions: Vec<_> = p.ev.iter().filter_map(|e| if let Ev::Region { pts, clear } = e { Some((pts.len(), *clear)) } else { None }).collect();
+    assert_eq!(regions, vec![(10, false)]);
+    assert!(matches!(p.ev[0], Ev::Region { clear: false, .. }));
+    // Nothing from the bottom component lands on top.
+    assert!(!p.ev.iter().any(|e| matches!(e, Ev::Flash { x: 19_000_000, .. })));
+}
+
+#[test]
+fn bottom_component_is_mirrored_onto_bottom_copper() {
+    let f = files();
+    let b = parse(&f["demo-B_Cu.gbr"]);
+    // Mirror about the component's Y axis: footprint x = +1 lands at 20 - 1 = 19.
+    let fl = b.ev.iter().find(|e| matches!(e, Ev::Flash { x: 19_000_000, y: 5_000_000, .. })).expect("mirrored pad on B_Cu");
+    if let Ev::Flash { ap, .. } = fl {
+        assert_eq!(b.defs[ap], "R,1.000000X1.000000");
+    }
+    // The through pad and the via appear on both sides; the top-only 0603 does not.
+    assert!(b.ev.iter().any(|e| matches!(e, Ev::Flash { x: 5_000_000, y: 15_000_000, .. })));
+    assert!(b.ev.iter().any(|e| matches!(e, Ev::Flash { x: 25_000_000, y: 15_000_000, .. })));
+    assert!(!b.ev.iter().any(|e| matches!(e, Ev::Flash { x: 10_000_000, .. })));
+    // Its top overlay text goes to the bottom silkscreen, not the top one.
+    let bs = parse(&f["demo-B_Silkscreen.gbr"]);
+    assert!(bs.ev.iter().any(|e| matches!(e, Ev::Draw { from, .. } if from.0 <= 20_000_000 && from.1 >= 6_900_000)));
+    let ts = parse(&f["demo-F_Silkscreen.gbr"]);
+    assert!(!ts.ev.iter().any(|e| matches!(e, Ev::Draw { from, .. } if from.0 > 15_000_000)));
+}
+
+#[test]
+fn mask_paste_and_silk() {
+    let f = files();
+    let m = parse(&f["demo-F_Mask.gbr"]);
+    // Pad openings grow by 0.05 mm a side; vias are tented.
+    let fl = m.ev.iter().find(|e| matches!(e, Ev::Flash { x: 10_000_000, y: 9_200_000, .. })).expect("mask opening");
+    if let Ev::Flash { ap, .. } = fl {
+        assert_eq!(m.defs[ap], "R,1.050000X0.900000");
+    }
+    assert!(!m.ev.iter().any(|e| matches!(e, Ev::Flash { x: 25_000_000, .. })));
+    // Paste has SMD pads only, not the through hole pad.
+    let pa = parse(&f["demo-F_Paste.gbr"]);
+    assert!(pa.ev.iter().any(|e| matches!(e, Ev::Flash { x: 10_000_000, y: 9_200_000, .. })));
+    assert!(!pa.ev.iter().any(|e| matches!(e, Ev::Flash { x: 5_000_000, .. })));
+    // Text strokes use the stroke width and sit near the anchor (3, 18) mm.
+    let s = parse(&f["demo-F_Silkscreen.gbr"]);
+    let d = s.ev.iter().find_map(|e| if let Ev::Draw { ap, from, .. } = e { Some((ap.clone(), *from)) } else { None }).expect("text");
+    assert_eq!(s.defs[&d.0], "C,0.150000");
+    assert!(d.1.0 >= 3_000_000 && d.1.1 >= 18_000_000 && d.1.1 <= 19_000_000);
+}
+
+#[test]
+fn mask_rule_overrides_default() {
+    let mut b = board();
+    let mut r = Rule::new(RuleKind::SolderMaskExpansion, "m", 1);
+    r.set("EXPANSION", "0.1mm");
+    b.rules.push(r);
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(f["demo-F_Mask.gbr"].contains("R,1.150000X1.000000"));
+}
+
+#[test]
+fn a_pads_own_expansion_beats_the_board_rule() {
+    // An exposed pad with no paste of its own (paste windows are separate fills) and a pad with
+    // a wider mask opening.
+    let mut b = Board { name: "e".into(), ..Default::default() };
+    let mut ep = pad("EP", pt(mm(10.0), mm(10.0)), Layer::Copper(0), PadShape::Rect, pt(mm(2.0), mm(2.0)), None);
+    let mut wide = pad("1", pt(mm(20.0), mm(10.0)), Layer::Copper(0), PadShape::Rect, pt(mm(1.0), mm(1.0)), None);
+    if let Kind::Pad(p) = &mut ep.kind {
+        p.expansion.paste = Some(-mm(2.0));
+    }
+    if let Kind::Pad(p) = &mut wide.kind {
+        p.expansion.mask = Some(mm(0.2));
+    }
+    b.items.extend([ep, wide]);
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    let pa = parse(&f["e-F_Paste.gbr"]);
+    assert!(!pa.ev.iter().any(|e| matches!(e, Ev::Flash { x: 10_000_000, .. })), "the exposed pad has no paste");
+    assert!(pa.ev.iter().any(|e| matches!(e, Ev::Flash { x: 20_000_000, .. })));
+    assert!(f["e-F_Mask.gbr"].contains("R,1.400000X1.400000"), "own mask expansion 0.2 mm a side");
+}
+
+#[test]
+fn edge_cuts_and_drill() {
+    let f = files();
+    let e = parse(&f["demo-Edge_Cuts.gbr"]);
+    assert_eq!(e.ev.len(), 4);
+    assert!(e.ev.iter().all(|x| matches!(x, Ev::Draw { ap, .. } if e.defs[ap] == "C,0.100000")));
+    assert!(e.ev.contains(&Ev::Draw { ap: e.ev.iter().find_map(|x| if let Ev::Draw { ap, .. } = x { Some(ap.clone()) } else { None }).unwrap(), from: (30_000_000, 0), to: (30_000_000, 20_000_000) }));
+    let pth = &f["demo-PTH.drl"];
+    assert!(pth.starts_with("M48") && pth.contains("METRIC") && pth.contains("T1C0.4\n") && pth.contains("T2C0.9\n"));
+    // G90 sits in the header, before the % that ends it; the body starts with G05.
+    let (head, body) = pth.split_once("\n%\n").unwrap();
+    assert!(head.contains("\nG90\n") && !body.contains("G90") && body.starts_with("G05\n"), "{pth}");
+    assert!(pth.contains("TF.FileFunction,Plated,1,2,PTH"), "{pth}");
+    // The header carries the local date it was written, not "date unknown".
+    let today = drill::local_stamp()[..10].to_string();
+    assert!(today.len() == 10 && today.as_bytes()[4] == b'-' && today.as_bytes()[7] == b'-', "{today}");
+    assert!(head.lines().nth(1).is_some_and(|l| l.starts_with(&format!("; DRILL file {{CopperCraft}} date {today}T"))), "{pth}");
+    assert!(pth.contains("X25.0Y15.0") && pth.contains("X5.0Y15.0") && pth.trim_end().ends_with("M30"));
+    assert!(!f["demo-NPTH.drl"].contains("\nX"));
+}
+
+#[test]
+fn slots_rotated_pads_and_roundrects() {
+    let mut b = Board { name: "s".into(), ..Default::default() };
+    let hole = Hole { diameter: mm(1.0), slot: Some(mm(3.0)), plated: false };
+    b.items.push(pad("1", pt(mm(10.0), mm(10.0)), Layer::MultiLayer, PadShape::Round, pt(mm(2.0), mm(2.0)), Some(hole)));
+    b.items.push(item(Kind::Pad(Pad { angle: 45.0, ..match &pad("2", pt(mm(20.0), mm(10.0)), Layer::Copper(0), PadShape::Rect, pt(mm(2.0), mm(1.0)), None).kind {
+        Kind::Pad(p) => p.clone(),
+        _ => unreachable!(),
+    } })));
+    b.items.push(pad("3", pt(mm(30.0), mm(10.0)), Layer::Copper(0), PadShape::RoundRect(50), pt(mm(2.0), mm(1.0)), None));
+    b.items.push(pad("4", pt(mm(40.0), mm(10.0)), Layer::Copper(0), PadShape::Octagon, pt(mm(2.0), mm(2.0)), None));
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(f["s-NPTH.drl"].contains("G00X9.0Y10.0\nM15\nG01X11.0Y10.0\nM16\nG05\n"), "routed slot");
+    assert!(!f["s-NPTH.drl"].contains("G85"));
+    // And it reads back as the same slot.
+    let back = crate::read::read_text("s-NPTH.drl", &f["s-NPTH.drl"]);
+    assert!(back.objs.iter().any(|o| matches!(&o.geom, crate::read::Geom::Stroke { pts, .. } if pts.len() == 2 && pts[0].x == 9_000_000 && pts[1].x == 11_000_000)), "slot read back");
+    let cu = &f["s-F_Cu.gbr"];
+    let p = parse(cu);
+    assert!(cu.contains("%AMRR"), "round rect macro");
+    assert!(p.ev.iter().any(|e| matches!(e, Ev::Flash { x: 30_000_000, .. })));
+    let regions: Vec<_> = p.ev.iter().filter(|e| matches!(e, Ev::Region { .. })).collect();
+    assert_eq!(regions.len(), 2);
+    for r in regions {
+        if let Ev::Region { pts, .. } = r {
+            assert_eq!(pts.first(), pts.last());
+        }
+    }
+}
+
+#[test]
+fn export_writes_files() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-gerber-test-{}", std::process::id()));
+    let paths = export(&board(), &dir, &Options::default()).unwrap();
+    assert_eq!(paths.len(), 12);
+    assert!(paths.iter().all(|p| p.exists()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Writes the demo board for visual inspection: `COPPERCRAFT_GERBER_OUT=/some/dir cargo test`.
+#[test]
+fn dump_demo_for_inspection() {
+    if let Some(dir) = std::env::var_os("COPPERCRAFT_GERBER_OUT") {
+        export(&board(), std::path::Path::new(&dir), &Options::default()).unwrap();
+    }
+}
+
+#[test]
+fn upside_down_silk_text_is_turned_upright() {
+    let silk = |angle: f64, placement: Option<Placement>| {
+        let t = item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, 0), text: "R1".into(), height: mm(1.0), stroke: mm(0.15), angle, mirror: false, font: Default::default() }));
+        let b = match placement {
+            None => Board { items: vec![t], ..Default::default() },
+            Some(pl) => Board { components: vec![comp("R1", pl, vec![t])], ..Default::default() },
+        };
+        let c = collect::collect(&b, &Options::default());
+        let side = if placement.is_some_and(|p| p.mirror) { 1 } else { 0 };
+        c.silk[side].iter().filter_map(|p| if let gbr::Prim::Draw(a, b, _) = p { Some((*a, *b)) } else { None }).collect::<Vec<_>>()
+    };
+    let up = silk(0.0, None);
+    let r: coppercraft_geom::Rect = up.iter().flat_map(|(a, b)| [*a, *b]).collect();
+    // At 180 degrees the strokes are the upright ones, turned about the text's centre: the same
+    // glyphs, moved back by the box size, instead of the glyphs rotated upside down.
+    let turned = silk(180.0, None);
+    assert_eq!(turned, up.iter().map(|(a, b)| (*a - r.max - r.min, *b - r.max - r.min)).collect::<Vec<_>>());
+    // A footprint rotated 180 does the same; one at 90 stays as it is (reads bottom to top).
+    let placed = silk(0.0, Some(Placement { at: Point::ZERO, rotation: 180.0, mirror: false }));
+    assert_eq!(placed, turned);
+    assert_eq!(silk(90.0, None), up.iter().map(|(a, b)| (a.rotated(90.0), b.rotated(90.0))).collect::<Vec<_>>());
+    // On the bottom, seen from below, a mirrored footprint at 0 reads normally and is left alone.
+    let bottom = silk(0.0, Some(Placement { at: Point::ZERO, rotation: 0.0, mirror: true }));
+    assert_eq!(bottom, up.iter().map(|(a, b)| (pt(-a.x, a.y), pt(-b.x, b.y))).collect::<Vec<_>>());
+}
+
+#[test]
+fn copper_carries_x2_net_pad_and_function_attributes() {
+    let mut b = board();
+    b.nets = vec![Net { name: "VBUS,5V".into() }, Net { name: "GND".into() }];
+    b.items[0].net = Some(NetId(1));
+    if let Kind::Pad(p) = &mut b.components[0].footprint.items[0].kind {
+        p.net = Some(NetId(0));
+    }
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    let top = &f["demo-F_Cu.gbr"];
+    // The comma in the net name is escaped; pads name their component and pin.
+    for want in ["%TO.N,VBUS\\u002C5V*%", "%TO.P,R1,1*%", "%TO.C,R1*%", "%TO.N,GND*%", "%TA.AperFunction,SMDPad,CuDef*%", "%TA.AperFunction,Conductor*%", "%TA.AperFunction,ViaPad*%", "%TD*%"] {
+        assert!(top.contains(want), "missing {want}");
+    }
+    // Every aperture function is set just before its definition and cleared after.
+    assert_eq!(top.matches("%TA.AperFunction").count(), top.matches("%TD.AperFunction*%").count());
+    assert!(f["demo-Edge_Cuts.gbr"].contains("%TA.AperFunction,Profile*%"));
+    assert!(!f["demo-F_Silkscreen.gbr"].contains("%TO."));
+}
+
+#[test]
+fn non_plated_hole_has_no_copper_and_goes_in_the_npth_file() {
+    let mut b = board();
+    let hole = |plated| Some(Hole { diameter: mm(3.2), slot: None, plated });
+    b.items = vec![pad("MH", pt(mm(3.0), mm(3.0)), Layer::MultiLayer, PadShape::Round, pt(mm(3.2), mm(3.2)), hole(false))];
+    b.components.clear();
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(parse(&f["demo-F_Cu.gbr"]).ev.is_empty() && parse(&f["demo-B_Cu.gbr"]).ev.is_empty());
+    assert!(parse(&f["demo-F_Paste.gbr"]).ev.is_empty());
+    assert_eq!(parse(&f["demo-F_Mask.gbr"]).ev.len(), 1);
+    assert!(f["demo-NPTH.drl"].contains("T1C3.2") && f["demo-NPTH.drl"].contains("X3.0Y3.0"));
+    assert!(!f["demo-PTH.drl"].contains("X3.0Y3.0"));
+    // A plated one with a pad has copper on both sides, as a washer pad.
+    b.items = vec![pad("MH", pt(mm(3.0), mm(3.0)), Layer::MultiLayer, PadShape::Round, pt(mm(6.0), mm(6.0)), hole(true))];
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert_eq!(parse(&f["demo-B_Cu.gbr"]).ev.len(), 1);
+    assert!(f["demo-F_Cu.gbr"].contains("AperFunction,WasherPad") && f["demo-PTH.drl"].contains("T1C3.2"));
+}
+
+#[test]
+fn free_text_reaches_silk_and_copper() {
+    let mut b = board();
+    b.items = vec![
+        item(Kind::Text(Text { layer: Layer::BottomOverlay, at: pt(mm(5.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: true, font: Default::default() })),
+        item(Kind::Text(Text { layer: Layer::Copper(0), at: pt(mm(5.0), mm(8.0)), text: "CU".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() })),
+    ];
+    b.components.clear();
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(parse(&f["demo-B_Silkscreen.gbr"]).ev.len() > 5);
+    assert!(parse(&f["demo-F_Cu.gbr"]).ev.len() > 3 && f["demo-F_Cu.gbr"].contains("NonConductor"));
+}
+
+#[test]
+fn silk_over_a_pad_is_cleared_and_warned_about() {
+    let mut b = board();
+    let silk = |y: f64| item(Kind::Track { layer: Layer::TopOverlay, a: pt(mm(-2.0), mm(y)), b: pt(mm(2.0), mm(y)), width: mm(0.15) });
+    let p = Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror: false };
+    b.components = vec![comp("R9", p, vec![pad("1", pt(0, 0), Layer::Copper(0), PadShape::Rect, pt(mm(1.0), mm(1.0)), None), silk(0.0)])];
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(f["demo-F_Silkscreen.gbr"].contains("%LPC*%"));
+    let w = silk_warnings(&b, &Options::default());
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].contains("top"), "{w:?}");
+    // Silk well clear of the pad is left alone.
+    b.components[0].footprint.items[1] = silk(2.0);
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(!f["demo-F_Silkscreen.gbr"].contains("%LPC*%") && silk_warnings(&b, &Options::default()).is_empty());
+}
+
+#[test]
+fn mechanical_layers_in_use_are_plotted_unless_left_out() {
+    let mut b = board();
+    let track = |layer, y| item(Kind::Track { layer, a: pt(0, mm(y)), b: pt(mm(5.0), mm(y)), width: mm(0.1) });
+    b.items.push(track(Layer::Mechanical(1), 1.0));
+    b.items.push(item(Kind::Text(Text { layer: Layer::Mechanical(1), at: pt(0, mm(2.0)), text: "25.00 MM".into(), height: mm(1.0), stroke: mm(0.1), angle: 0.0, mirror: false, font: Default::default() })));
+    b.items.push(track(Layer::VSCORE, 3.0));
+    b.items.push(track(Layer::OUTLINE_MARKS, 4.0));
+    b.items.push(track(Layer::COURTYARD, 5.0));
+    b.items.push(track(Layer::Mechanical(13), 6.0));
+    // Altium's "Used On": every mechanical layer with something on it gets its own file, but for
+    // the courtyards and the assembly drawing, which a fab does not build.
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    let m1 = &f["demo-Mechanical_1.gbr"];
+    assert!(m1.contains("%TF.FileFunction,Other,Mechanical 1*%"), "{m1}");
+    assert!(parse(m1).ev.len() > 5, "the line and the dimension text's strokes");
+    assert!(f.contains_key("demo-V_Score.gbr") && f["demo-job.gbrjob"].contains("demo-Mechanical_1.gbr"));
+    // Mechanical 10 (outline marks) stays in the profile; unused layers get no file.
+    assert!(!f.contains_key("demo-Mechanical_10.gbr") && !f.contains_key("demo-Mechanical_2.gbr"));
+    assert!(!f.contains_key("demo-Mechanical_15.gbr") && !f.contains_key("demo-Mechanical_13.gbr") && !f["demo-job.gbrjob"].contains("Mechanical_15"));
+    // A list plots only those layers, courtyards too when asked for.
+    let f: HashMap<_, _> = render(&b, &Options { mechanical: Some(vec![9, 15]), ..Options::default() }).into_iter().collect();
+    assert!(!f.contains_key("demo-Mechanical_1.gbr") && f.contains_key("demo-V_Score.gbr") && f.contains_key("demo-Mechanical_15.gbr"));
+}
+
+#[test]
+fn a_region_hole_erases_nothing_drawn_before_it() {
+    // A pour-like square with a hole, drawn after a smaller copper island inside that hole: the
+    // island must survive (clear polarity for the hole would erase it).
+    let sq = |c: Point, h: Coord| vec![pt(c.x - h, c.y - h), pt(c.x + h, c.y - h), pt(c.x + h, c.y + h), pt(c.x - h, c.y + h)];
+    let c = pt(mm(10.0), mm(10.0));
+    let mut b = Board { name: "h".into(), ..Default::default() };
+    b.items.push(item(Kind::Region { layer: Layer::Copper(0), polygon: Polygon::new(sq(c, mm(1.0))), kind: RegionKind::Copper }));
+    let holes = vec![sq(c, mm(2.0)), sq(pt(mm(4.0), mm(4.0)), mm(0.5)), sq(pt(mm(16.0), mm(10.0)), mm(0.5))];
+    b.items.push(item(Kind::Region { layer: Layer::Copper(0), polygon: Polygon { outline: sq(c, mm(8.0)), holes }, kind: RegionKind::Copper }));
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    let cu = &f["h-F_Cu.gbr"];
+    assert!(!cu.contains("%LPC*%"), "holes are cut-ins, not clear polarity");
+    let l = crate::read::read_text("h-F_Cu.gbr", cu);
+    for (p, want) in [(c, true), (pt(mm(11.5), mm(10.0)), false), (pt(mm(13.0), mm(10.0)), true), (pt(mm(4.0), mm(4.0)), false), (pt(mm(16.0), mm(10.0)), false), (pt(mm(17.0), mm(10.0)), true), (pt(mm(3.0), mm(17.0)), true), (pt(mm(19.0), mm(10.0)), false)] {
+        assert_eq!(l.dark_at(p), want, "{p:?}");
+    }
+}
+
+#[test]
+fn truetype_text_plots_as_filled_regions_with_its_counters_cut_in() {
+    let mut b = board();
+    let font = TextFont::TrueType { family: "Inter".into(), bold: false, italic: false };
+    let t = Text { layer: Layer::TopOverlay, at: pt(mm(5.0), mm(5.0)), text: "Bg8".into(), height: mm(2.0), stroke: mm(0.15), angle: 0.0, mirror: false, font };
+    b.items = vec![item(Kind::Text(t.clone()))];
+    b.components.clear();
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    let silk = read::read_text("demo-F_Silkscreen.gbr", &f["demo-F_Silkscreen.gbr"]);
+    let polys: Vec<&Vec<Point>> = silk.objs.iter().filter_map(|o| if let read::Geom::Poly(p) = &o.geom { Some(p) } else { None }).collect();
+    assert_eq!(polys.len(), 3, "one region per glyph, counters joined by cut-ins");
+    assert!(silk.objs.iter().all(|o| !o.clear && !matches!(o.geom, read::Geom::Stroke { .. })), "filled, no strokes and no clear polarity");
+    // The regions cover what the outlines cover (holes subtracted), to a fraction of a percent.
+    let area = |r: &[Point]| (0..r.len()).map(|i| { let (p, q) = (r[i], r[(i + 1) % r.len()]); p.x as f64 * q.y as f64 - q.x as f64 * p.y as f64 }).sum::<f64>().abs() / 2.0;
+    let plotted: f64 = polys.iter().map(|p| area(p)).sum();
+    let want: f64 = font::board_outline(&t).iter().map(|g| area(&g.outline) - g.holes.iter().map(|h| area(h)).sum::<f64>()).sum();
+    assert!(want > 0.0 && (plotted - want).abs() / want < 0.01, "plotted {plotted} want {want}");
+    // The cell is 2 mm from the anchor up: the g's descender sits on y = 5 mm.
+    let r: coppercraft_geom::Rect = polys.iter().flat_map(|p| p.iter().copied()).collect();
+    assert!(r.min.y >= mm(4.99) && r.min.y < mm(5.1) && r.max.y <= mm(7.01) && r.min.x >= mm(5.0), "{r:?}");
+}

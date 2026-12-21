@@ -1,0 +1,200 @@
+//! The footprint side of the part editor, beyond drawing pads and graphics (part.rs): Set
+//! Reference, as Altium's PCB library editor, and which other parts and placed components share a
+//! footprint, so saving one can say what else it changes.
+//!
+//! A footprint belongs to a part. Parts in one .cclib that name the same footprint share it, as
+//! the file stores it once (cclib.rs), so part.save gives every one of them the saved copy.
+
+use super::P;
+use super::part::open_part;
+use crate::{Command, Error, Session, params};
+use coppercraft_model::geom::{Point, pt};
+use coppercraft_model::pcb;
+use coppercraft_parts::Part;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&PART_FOOTPRINT_ORIGIN, &PART_FOOTPRINT_USERS]
+}
+
+/// The library file `part.save` writes the open part `id` to, if it knows one yet.
+pub fn save_path(s: &Session, id: &str) -> Option<PathBuf> {
+    s.part_files.get(id).cloned().or_else(|| s.project_lib_path())
+}
+
+/// The other parts in `path` that name the footprint `name` (any case), so share it with `id`.
+pub fn sharing(path: &std::path::Path, id: &str, name: &str) -> Vec<Part> {
+    if name.is_empty() || !path.exists() {
+        return vec![];
+    }
+    coppercraft_parts::cclib::load(path).unwrap_or_default().into_iter().filter(|p| !p.id.eq_ignore_ascii_case(id) && p.footprint.name.eq_ignore_ascii_case(name)).collect()
+}
+
+/// Board components with the footprint `name`: (board, designator), by board then designator.
+pub fn placed(s: &Session, name: &str) -> Vec<(usize, String)> {
+    let mut v: Vec<(usize, String)> = s.project.boards.iter().enumerate().flat_map(|(b, board)| board.components.iter().filter(|c| c.footprint.name.eq_ignore_ascii_case(name)).map(move |c| (b, c.designator.clone()))).collect();
+    v.sort();
+    v
+}
+
+/// Move every point of a footprint by `-o`, so `o` becomes its origin.
+fn shift(fp: &mut pcb::Footprint, o: Point) {
+    let f = |p: Point| pt(p.x - o.x, p.y - o.y);
+    for item in &mut fp.items {
+        match &mut item.kind {
+            pcb::Kind::Track { a, b, .. } | pcb::Kind::Fill { a, b, .. } => (*a, *b) = (f(*a), f(*b)),
+            pcb::Kind::Arc { arc, .. } => arc.centre = f(arc.centre),
+            pcb::Kind::Via(v) => v.at = f(v.at),
+            pcb::Kind::Pad(p) => p.at = f(p.at),
+            pcb::Kind::Text(t) => t.at = f(t.at),
+            pcb::Kind::Region { polygon, .. } => polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|p| *p = f(*p)),
+            pcb::Kind::Pour(p) => p.outline.iter_mut().for_each(|q| *q = f(*q)),
+            pcb::Kind::Dimension(d) => d.map(&f, 0.0),
+        }
+    }
+    for b in &mut fp.bodies {
+        b.outline.iter_mut().for_each(|p| *p = f(*p));
+    }
+}
+
+cmd!(PART_FOOTPRINT_ORIGIN, "part.footprint.origin", "Set Reference", "Move an open part's footprint origin, the point a board places and turns it by, as Altium's Edit > Set Reference in the PCB library editor: to `at` (a point in the footprint as it is now), or `to` \"centre\" (the middle of the pads) or \"pin1\" (pad 1's centre). Everything in the footprint moves so that point becomes 0, 0. The part turns Unverified.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "to": "centre"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, at: Option<P>, to: Option<String> }
+        let a: A = params("part.footprint.origin", v)?;
+        let p = open_part(s, &a.part)?;
+        let fp = &p.footprint;
+        let pads: Vec<&pcb::Pad> = fp.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).collect();
+        let o: Point = match (a.at, a.to.as_deref().map(str::to_ascii_lowercase).as_deref()) {
+            (Some(p), None) => p.pt(),
+            (None, Some("centre" | "center")) => pads.iter().map(|p| coppercraft_parts::tidy::pad_rect(p)).reduce(|a, b| a.union(b)).ok_or_else(|| Error::Refused(format!("`{}` has no pads to centre on; place pads first (part.pad.add)", p.id)))?.centre(),
+            (None, Some("pin1" | "pad1" | "1")) => pads.iter().find(|q| q.name == "1").map(|q| q.at).ok_or_else(|| Error::Refused(format!("`{}` has no pad 1; name a pad 1 (part.pad.set) or give `at`", p.id)))?,
+            (None, Some(t)) => return Err(Error::Refused(format!("`to` is \"centre\" or \"pin1\", not \"{t}\""))),
+            _ => return Err(Error::Refused("give `at` (the point that becomes the origin) or `to` (\"centre\" or \"pin1\"), not both".into())),
+        };
+        if o != Point::default() {
+            shift(&mut p.footprint, o);
+            p.verified = None;
+            p.checked_against.clear();
+        }
+        Ok(json!({"part": p.id, "moved_by": [-o.x, -o.y]}))
+    });
+
+cmd!(PART_FOOTPRINT_USERS, "part.footprint.users", "Footprint Users", "What else uses an open part's footprint: `shared_with`, the other parts in the library it saves to that name the same footprint (part.save gives them this copy too, and they turn Unverified; rename the footprint with part.set to change this part only), and `placed`, the board components with that footprint (pcb.tools.update_footprint_from_library brings them up to date after saving).", edits: false,
+    example: json!({"part": "RES-0603-WIDE"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String }
+        let a: A = params("part.footprint.users", v)?;
+        let p = open_part(s, &a.part)?.clone();
+        let path = save_path(s, &p.id);
+        let shared: Vec<String> = path.as_deref().map(|f| sharing(f, &p.id, &p.footprint.name)).unwrap_or_default().into_iter().map(|q| q.id).collect();
+        let placed: Vec<Value> = placed(s, &p.footprint.name).into_iter().map(|(b, d)| json!({"board": b, "designator": d})).collect();
+        Ok(json!({"part": p.id, "footprint": p.footprint.name, "library": path, "shared_with": shared, "placed": placed}))
+    });
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use coppercraft_model::pcb;
+    use serde_json::json;
+
+    fn pads(s: &Session, id: &str) -> Vec<(String, i64, i64)> {
+        let p = s.editing.iter().find(|p| p.id == id).unwrap();
+        p.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(q) = &i.kind { Some((q.name.clone(), q.at.x, q.at.y)) } else { None }).collect()
+    }
+
+    /// A three-pin part drawn by commands, its footprint as SOT-23-like pads with silk and an arc.
+    fn draw(s: &mut Session, id: &str, footprint: &str) {
+        s.run("part.new", json!({"id": id, "prefix": "Q"})).unwrap();
+        s.run("part.set", json!({"part": id, "footprint": footprint})).unwrap();
+        for (n, y) in [("1", 100), ("2", -100), ("3", 0)] {
+            s.run("part.pin.add", json!({"part": id, "at": [if n == "3" { "300mil" } else { "-300mil" }, format!("{y}mil")], "side": if n == "3" { "right" } else { "left" }, "number": n})).unwrap();
+        }
+        s.run("part.pad.add", json!({"part": id, "at": ["1mm", "1.95mm"], "size": ["0.6mm", "0.7mm"]})).unwrap();
+        s.run("part.pad.add", json!({"part": id, "at": ["3mm", "1.95mm"], "size": ["0.6mm", "0.7mm"]})).unwrap();
+        s.run("part.pad.add", json!({"part": id, "at": ["2mm", "4.05mm"], "size": ["0.6mm", "0.7mm"]})).unwrap();
+        s.run("part.graphic.add", json!({"part": id, "shape": "line", "a": ["0.5mm", "2.6mm"], "b": ["3.5mm", "2.6mm"]})).unwrap();
+        s.run("part.graphic.add", json!({"part": id, "shape": "arc", "centre": ["2mm", "3mm"], "radius": "0.3mm", "start": 0, "end": 180, "layer": "mechanical13"})).unwrap();
+    }
+
+    #[test]
+    fn set_reference_moves_the_footprint_and_refuses_what_it_cannot_do() {
+        let mut s = Session::default();
+        draw(&mut s, "MY-FET", "MY_SOT23");
+        let before = pads(&s, "MY-FET");
+        // Refusals change nothing.
+        assert!(s.run("part.footprint.origin", json!({"part": "MY-FET", "to": "corner"})).is_err());
+        assert!(s.run("part.footprint.origin", json!({"part": "MY-FET"})).is_err());
+        assert!(s.run("part.footprint.origin", json!({"part": "NOPE", "to": "centre"})).is_err());
+        assert_eq!(pads(&s, "MY-FET"), before);
+        s.run("part.footprint.origin", json!({"part": "MY-FET", "to": "pin1"})).unwrap();
+        assert_eq!(pads(&s, "MY-FET")[0], ("1".into(), 0, 0));
+        s.run("part.footprint.origin", json!({"part": "MY-FET", "to": "centre"})).unwrap();
+        // The pads span 0.7 to 3.3 mm across and 1.6 to 4.4 mm down: the middle is 2, 3 mm from the start.
+        assert_eq!(pads(&s, "MY-FET")[2], ("3".into(), 0, 1_050_000));
+        let arc = s.editing[0].footprint.items.iter().find_map(|i| if let pcb::Kind::Arc { arc, layer, .. } = &i.kind { Some((arc.centre, *layer)) } else { None }).unwrap();
+        assert_eq!(arc, (coppercraft_model::geom::pt(0, 0), pcb::Layer::Mechanical(13)));
+        s.run("part.footprint.origin", json!({"part": "MY-FET", "at": ["1mm", "0mm"]})).unwrap();
+        assert_eq!(pads(&s, "MY-FET")[2], ("3".into(), -1_000_000, 1_050_000));
+        // One undo per change.
+        s.undo();
+        s.undo();
+        assert_eq!(pads(&s, "MY-FET")[0], ("1".into(), 0, 0));
+        assert_eq!(s.editing[0].trust().label(), "no");
+    }
+
+    #[test]
+    fn a_shared_footprint_saves_for_every_part_and_placed_copies_update() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-fpshare-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Session::default();
+        s.run("project.save", json!({"path": dir.join("d.ccprj")})).unwrap();
+        draw(&mut s, "FET-A", "MY_SOT23");
+        draw(&mut s, "FET-B", "MY_SOT23");
+        s.run("part.save", json!({"part": "FET-A"})).unwrap();
+        s.run("part.save", json!({"part": "FET-B"})).unwrap();
+        let users = s.run("part.footprint.users", json!({"part": "FET-A"})).unwrap();
+        assert_eq!(users["shared_with"], json!(["FET-B"]));
+        // A board with FET-B on it, wired to a resistor and routed.
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "FET-B", "at": ["2000mil", "2000mil"], "designator": "Q1"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["3000mil", "2000mil"], "designator": "R1"})).unwrap();
+        s.run("sch.connect", json!({"from": "Q1.3", "to": "R1.1"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let board = 0;
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "10mm"]})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        s.run("pcb.component.place", json!({"board": 0, "designator": "Q1", "at": ["5mm", "5mm"]})).unwrap();
+        s.run("pcb.component.place", json!({"board": 0, "designator": "R1", "at": ["14mm", "5mm"]})).unwrap();
+        s.run("pcb.route", json!({"from": "Q1.3", "to": "R1.1", "width": "0.25mm"})).unwrap();
+        assert!(s.project.boards[board].items.iter().any(|i| matches!(i.kind, pcb::Kind::Track { .. })), "routed to the drawn footprint's pad");
+        let users = s.run("part.footprint.users", json!({"part": "FET-A"})).unwrap();
+        assert_eq!(users["placed"], json!([{"board": board, "designator": "Q1"}]));
+        // Wider pad 3 on FET-A, saved: FET-B takes it too and turns unverified.
+        s.run("part.pad.set", json!({"part": "FET-A", "pad": "3", "size": ["1mm", "0.7mm"]})).unwrap();
+        let out = s.run("part.save", json!({"part": "FET-A"})).unwrap();
+        assert_eq!(out["shared_updated"], json!(["FET-B"]));
+        let lib = coppercraft_parts::cclib::load(&dir.join("d.cclib")).unwrap();
+        let b = lib.iter().find(|p| p.id == "FET-B").unwrap();
+        let a = lib.iter().find(|p| p.id == "FET-A").unwrap();
+        assert_eq!(a.footprint, b.footprint);
+        assert_eq!(b.trust().label(), "no");
+        // The placed copy updates from the library, keeping its net on pad 3.
+        let up = s.run("pcb.tools.update_footprint_from_library", json!({"board": board, "designators": ["Q1"]})).unwrap();
+        assert_eq!(up["updated"], json!(["Q1"]));
+        let q1 = s.project.boards[board].components.iter().find(|c| c.designator == "Q1").unwrap();
+        let p3 = q1.footprint.items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { (p.name == "3").then_some(p) } else { None }).unwrap();
+        assert_eq!(p3.size.x, 1_000_000);
+        assert!(p3.net.is_some(), "pad 3 keeps its net");
+        // Renamed, a footprint is this part's alone: nothing else changes.
+        s.run("part.set", json!({"part": "FET-A", "footprint": "MY_SOT23_WIDE"})).unwrap();
+        let out = s.run("part.save", json!({"part": "FET-A"})).unwrap();
+        assert_eq!(out.get("shared_updated"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

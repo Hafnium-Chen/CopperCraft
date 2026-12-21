@@ -1,0 +1,248 @@
+//! Flat shapes on i_overlay's i64 engine (nanometres), and their triangulation into meshes in
+//! millimetres.
+
+use cad_mesh::Mesh;
+use cad_values::Vec3;
+use coppercraft_geom::{Coord, Point};
+use i_overlay::core::fill_rule::FillRule;
+use i_overlay::core::overlay::{Overlay, ShapeType};
+use i_overlay::core::overlay_rule::OverlayRule;
+use i_overlay::i_float::int::point::IntPoint;
+
+pub type Ip = IntPoint<i64>;
+pub type Contour = Vec<Ip>;
+pub type Shape = Vec<Contour>;
+pub type Shapes = Vec<Shape>;
+
+/// How far a flattened arc may stray from the true one: 10 um.
+pub const TOL: f64 = 10_000.0;
+
+pub fn ip(p: Point) -> Ip {
+    IntPoint::new(p.x, p.y)
+}
+
+fn ipf(x: f64, y: f64) -> Ip {
+    IntPoint::new(x.round() as i64, y.round() as i64)
+}
+
+fn area(c: &[Ip]) -> f64 {
+    let mut a = 0.0;
+    for i in 0..c.len() {
+        let (p, q) = (c[i], c[(i + 1) % c.len()]);
+        a += p.x as f64 * q.y as f64 - q.x as f64 * p.y as f64;
+    }
+    a / 2.0
+}
+
+/// A ring wound counter-clockwise (`ccw`) or clockwise.
+pub fn ring(pts: &[Point], ccw: bool) -> Contour {
+    let mut c: Contour = pts.iter().map(|p| ip(*p)).collect();
+    if (area(&c) > 0.0) != ccw {
+        c.reverse();
+    }
+    c
+}
+
+/// A polygon with holes: outline counter-clockwise, holes clockwise.
+pub fn polygon(outline: &[Point], holes: &[Vec<Point>], out: &mut Vec<Contour>) {
+    if outline.len() < 3 {
+        return;
+    }
+    out.push(ring(outline, true));
+    out.extend(holes.iter().filter(|h| h.len() > 2).map(|h| ring(h, false)));
+}
+
+fn segments(r: f64, sweep: f64) -> usize {
+    let step = 2.0 * (1.0 - (TOL / r.max(1.0)).min(1.0)).acos();
+    ((sweep / step.max(1e-3)).ceil() as usize).clamp(8, 96)
+}
+
+pub fn circle(c: (f64, f64), r: f64) -> Contour {
+    let n = segments(r, std::f64::consts::TAU);
+    (0..n).map(|i| {
+        let a = std::f64::consts::TAU * i as f64 / n as f64;
+        ipf(c.0 + r * a.cos(), c.1 + r * a.sin())
+    }).collect()
+}
+
+/// Every point within `r` of segment `a`..`b`, as a round-ended stadium.
+pub fn capsule(a: Point, b: Point, r: f64, out: &mut Vec<Contour>) {
+    if r <= 0.0 {
+        return;
+    }
+    let (a, b) = ((a.x as f64, a.y as f64), (b.x as f64, b.y as f64));
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    if dx.hypot(dy) < 1.0 {
+        out.push(circle(a, r));
+        return;
+    }
+    let base = dy.atan2(dx) + std::f64::consts::FRAC_PI_2;
+    let n = segments(r, std::f64::consts::PI);
+    let mut c = Vec::with_capacity(2 * n + 2);
+    for (o, off) in [(b, -std::f64::consts::PI), (a, 0.0)] {
+        for i in 0..=n {
+            let t = base + off + std::f64::consts::PI * i as f64 / n as f64;
+            c.push(ipf(o.0 + r * t.cos(), o.1 + r * t.sin()));
+        }
+    }
+    out.push(c);
+}
+
+/// Loose contours resolved into shapes (non-zero winding).
+pub fn union(contours: &[Contour]) -> Shapes {
+    if contours.is_empty() {
+        return vec![];
+    }
+    let mut o: Overlay<i64> = Overlay::new(contours.iter().map(Vec::len).sum());
+    for c in contours {
+        o.add_contour(c, ShapeType::Subject);
+    }
+    o.overlay(OverlayRule::Subject, FillRule::NonZero)
+}
+
+pub fn op(a: &Shapes, b: &Shapes, rule: OverlayRule) -> Shapes {
+    if b.is_empty() {
+        return if rule == OverlayRule::Intersect { vec![] } else { a.clone() };
+    }
+    if a.is_empty() {
+        return if rule == OverlayRule::Union { b.clone() } else { vec![] };
+    }
+    Overlay::from_subj_and_clip(a, b).overlay(rule, FillRule::NonZero)
+}
+
+pub fn minus(a: &Shapes, b: &Shapes) -> Shapes {
+    op(a, b, OverlayRule::Difference)
+}
+
+pub fn and(a: &Shapes, b: &Shapes) -> Shapes {
+    op(a, b, OverlayRule::Intersect)
+}
+
+pub fn mm(c: Coord) -> f64 {
+    c as f64 / 1e6
+}
+
+fn v(p: Ip, z: f64) -> Vec3 {
+    Vec3::new(p.x as f64 / 1e6, p.y as f64 / 1e6, z)
+}
+
+/// A mesh being built a face at a time. Each face has vertices of its own, so edges between faces
+/// stay sharp under the renderer's smooth shading.
+#[derive(Default)]
+pub struct Builder {
+    pub mesh: Mesh,
+}
+
+impl Builder {
+    fn vertex(&mut self, p: Vec3, n: Vec3) -> u32 {
+        self.mesh.positions.push(p);
+        self.mesh.normals.push(n);
+        (self.mesh.positions.len() - 1) as u32
+    }
+
+    pub fn tri(&mut self, a: Vec3, b: Vec3, c: Vec3, n: Vec3) {
+        let t = [self.vertex(a, n), self.vertex(b, n), self.vertex(c, n)];
+        self.mesh.triangles.push(t);
+        self.mesh.tri_face.push(0);
+    }
+
+    pub fn quad(&mut self, a: Vec3, b: Vec3, c: Vec3, d: Vec3, n: Vec3) {
+        let i = [self.vertex(a, n), self.vertex(b, n), self.vertex(c, n), self.vertex(d, n)];
+        self.mesh.triangles.extend([[i[0], i[1], i[2]], [i[0], i[2], i[3]]]);
+        self.mesh.tri_face.extend([0, 0]);
+    }
+
+    /// The shapes filled flat at height `z`, facing up or down.
+    pub fn flat(&mut self, shapes: &Shapes, z: f64, up: bool) {
+        let n = if up { Vec3::Z } else { Vec3::new(0.0, 0.0, -1.0) };
+        for shape in shapes {
+            let mut flat = vec![];
+            let mut starts = vec![];
+            let mut pts = vec![];
+            for (i, c) in shape.iter().enumerate() {
+                if i > 0 {
+                    starts.push(pts.len());
+                }
+                for p in c {
+                    flat.extend([p.x as f64 / 1e6, p.y as f64 / 1e6]);
+                    pts.push(*p);
+                }
+            }
+            let Ok(idx) = earcutr::earcut(&flat, &starts, 2) else { continue };
+            let base = self.mesh.positions.len() as u32;
+            for p in &pts {
+                self.vertex(v(*p, z), n);
+            }
+            for t in idx.chunks_exact(3) {
+                let (a, b, c) = (pts[t[0]], pts[t[1]], pts[t[2]]);
+                let ccw = (b.x - a.x) as f64 * (c.y - a.y) as f64 - (b.y - a.y) as f64 * (c.x - a.x) as f64 > 0.0;
+                let [i, j, k] = [t[0], t[1], t[2]].map(|i| base + i as u32);
+                self.mesh.triangles.push(if ccw == up { [i, j, k] } else { [i, k, j] });
+                self.mesh.tri_face.push(0);
+            }
+        }
+    }
+
+    /// Upright walls from `z0` to `z1` around every contour of the shapes, facing out of the
+    /// material (into a hole for a hole's contour).
+    pub fn walls(&mut self, shapes: &Shapes, z0: f64, z1: f64) {
+        for shape in shapes {
+            for (i, c) in shape.iter().enumerate() {
+                let mut c = c.clone();
+                if (area(&c) > 0.0) != (i == 0) {
+                    c.reverse();
+                }
+                self.ring_wall(&c, z0, z1);
+            }
+        }
+    }
+
+    /// A wall along a ring with the material on its left.
+    pub fn ring_wall(&mut self, c: &[Ip], z0: f64, z1: f64) {
+        for k in 0..c.len() {
+            let (p, q) = (c[k], c[(k + 1) % c.len()]);
+            let (dx, dy) = ((q.x - p.x) as f64, (q.y - p.y) as f64);
+            let len = dx.hypot(dy);
+            if len < 1.0 {
+                continue;
+            }
+            let n = Vec3::new(dy / len, -dx / len, 0.0);
+            self.quad(v(p, z0), v(q, z0), v(q, z1), v(p, z1), n);
+        }
+    }
+
+    /// An axis-aligned box.
+    pub fn cuboid(&mut self, min: Vec3, max: Vec3) {
+        let (a, b) = (min, max);
+        let p = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
+        self.quad(p(a.x, a.y, b.z), p(b.x, a.y, b.z), p(b.x, b.y, b.z), p(a.x, b.y, b.z), Vec3::Z);
+        self.quad(p(a.x, a.y, a.z), p(a.x, b.y, a.z), p(b.x, b.y, a.z), p(b.x, a.y, a.z), Vec3::new(0.0, 0.0, -1.0));
+        self.quad(p(a.x, a.y, a.z), p(b.x, a.y, a.z), p(b.x, a.y, b.z), p(a.x, a.y, b.z), Vec3::new(0.0, -1.0, 0.0));
+        self.quad(p(b.x, b.y, a.z), p(a.x, b.y, a.z), p(a.x, b.y, b.z), p(b.x, b.y, b.z), Vec3::Y);
+        self.quad(p(a.x, b.y, a.z), p(a.x, a.y, a.z), p(a.x, a.y, b.z), p(a.x, b.y, b.z), Vec3::new(-1.0, 0.0, 0.0));
+        self.quad(p(b.x, a.y, a.z), p(b.x, b.y, a.z), p(b.x, b.y, b.z), p(b.x, a.y, b.z), Vec3::X);
+    }
+
+    /// A solid prism: the shapes from `z0` up to `z1`, closed top and bottom.
+    pub fn prism(&mut self, shapes: &Shapes, z0: f64, z1: f64) {
+        self.flat(shapes, z1, true);
+        self.flat(shapes, z0, false);
+        self.walls(shapes, z0, z1);
+    }
+
+    /// Append another mesh moved by `f` (points) and turned by `r` (normals).
+    pub fn append(&mut self, m: &Mesh, f: impl Fn(Vec3) -> Vec3, r: impl Fn(Vec3) -> Vec3, flip: bool) {
+        let base = self.mesh.positions.len() as u32;
+        self.mesh.positions.extend(m.positions.iter().map(|p| f(*p)));
+        self.mesh.normals.extend((0..m.positions.len()).map(|i| r(m.normals.get(i).copied().unwrap_or(Vec3::Z))));
+        for t in &m.triangles {
+            let t = t.map(|i| base + i);
+            self.mesh.triangles.push(if flip { [t[0], t[2], t[1]] } else { t });
+            self.mesh.tri_face.push(0);
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.mesh.triangles.is_empty()
+    }
+}

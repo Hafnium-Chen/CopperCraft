@@ -4,7 +4,7 @@
 //! and the "From supplier" section of the Components panel share this code and state.
 
 use super::super::Shell;
-use cf_engine::Sel;
+use coppercraft_engine::Sel;
 use egui::{RichText, Ui};
 use serde_json::{Value, json};
 
@@ -33,7 +33,7 @@ impl Shell {
         self.pn.sup_asked = q.clone();
         self.pn.sup_job = Some(rx);
         std::thread::spawn(move || {
-            let _ = tx.send(cf_engine::commands::supplier::warm(dir, fixture, &q, LIMIT));
+            let _ = tx.send(coppercraft_engine::commands::supplier::warm(dir, fixture, &q, LIMIT));
             ctx.request_repaint();
         });
     }

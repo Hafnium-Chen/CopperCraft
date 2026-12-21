@@ -10,7 +10,7 @@
 
 use super::outline::Node;
 use super::{DocKind, Shell, keys::Keys, soon};
-use cf_keymap::Context;
+use coppercraft_keymap::Context;
 use serde_json::{Value, json};
 use solidcraft_ui_kit::Item;
 use solidcraft_ui_kit::window_chrome::native_menu::MenuBar;

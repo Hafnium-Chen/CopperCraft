@@ -10,11 +10,11 @@ name = "coppercraft-cli"
 path = "src/main.rs"
 
 [dependencies]
-cf-model = { path = "../../crates/cf-model" }
-cf-engine = { path = "../../crates/cf-engine" }
-cf-connect = { path = "../../crates/cf-connect" }
-cf-mcp = { path = "../../crates/cf-mcp" }
-cf-vcs = { path = "../../crates/cf-vcs" }
+coppercraft-model = { path = "../../crates/coppercraft-model" }
+coppercraft-engine = { path = "../../crates/coppercraft-engine" }
+coppercraft-connect = { path = "../../crates/coppercraft-connect" }
+coppercraft-mcp = { path = "../../crates/coppercraft-mcp" }
+coppercraft-vcs = { path = "../../crates/coppercraft-vcs" }
 serde_json.workspace = true
 
 [lints]
