@@ -366,6 +366,7 @@ impl Shell {
     }
 
     fn reset_project_references(&mut self) {
+        self.pn.fpm = None;
         self.sheet_cache = Default::default();
         self.cross.netlist = None;
         self.st.hierarchy_parents.clear();

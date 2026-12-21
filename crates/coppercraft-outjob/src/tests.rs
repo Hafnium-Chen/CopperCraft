@@ -202,6 +202,28 @@ fn only_boardless_bom_uses_schematic_parts() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn boardless_bom_resolves_a_renamed_value_with_variant_overrides() {
+    use coppercraft_model::{Param, Variant};
+    use serde_json::json;
+
+    let mut s = coppercraft_engine::Session::default();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1", "value": "10k"})).unwrap();
+    s.run("sch.parameters.rename_column", json!({"name": "Value", "to": "Nominal"})).unwrap();
+    s.project.variants.push(Variant {
+        name: "Alt".into(),
+        overrides: vec![("R1".into(), Param { name: "Nominal".into(), value: "20k".into() })],
+        ..Variant::default()
+    });
+    let settings = BomSettings { format: BomFormat::Csv, columns: vec!["Designator".into(), "Value".into()], ..Default::default() };
+    for (variant, expected) in [(None, "R1,10k"), (Some("Alt"), "R1,20k")] {
+        let csv = crate::outputs::bom(&s.project, None, variant, &settings, &mut vec![]).unwrap();
+        let csv = std::str::from_utf8(&csv).unwrap();
+        assert!(csv.lines().any(|row| row == expected), "{csv}");
+    }
+}
+
 const SAMPLE: &str = "[OutputJobFile]\nVersion=1.0\nName=Board Release\n\n\
 [OutputGroup1]\nName=Fabrication Outputs\nDescription=\nTargetOutputMedium=Folder Structure\n\
 OutputType1=Gerber\nOutputName1=Gerber Files\nOutputDocumentPath1=Board.PcbDoc\nOutputEnabled1=1\n\

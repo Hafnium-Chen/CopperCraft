@@ -36,22 +36,27 @@ pub fn value_of(c: &Component, name: &str) -> Option<String> {
         "comment" => comment(c),
         "description" if param(&c.params, name).is_none() => Some(c.description.clone()),
         "libreference" if param(&c.params, name).is_none() => Some(c.lib_ref.clone()),
-        _ => param(&c.params, name).map(|v| indirect(c, v)),
+        _ => param(&c.params, name).map(|v| indirect(c, &c.params, v)),
     }
 }
 
 /// The part's comment: its Comment parameter with `=Name` followed (`=Value` shows the value),
 /// else its Value. None when it has neither.
 pub fn comment(c: &Component) -> Option<String> {
-    match param(&c.params, "Comment") {
-        Some(v) => Some(indirect(c, v)),
-        None => param(&c.params, "Value").map(str::to_string),
+    comment_with_params(c, &c.params)
+}
+
+/// Resolve the comment using an effective parameter set, such as one with variant overrides.
+pub fn comment_with_params(c: &Component, params: &[Param]) -> Option<String> {
+    match param(params, "Comment") {
+        Some(v) => Some(indirect(c, params, v)),
+        None => param(params, "Value").map(str::to_string),
     }
 }
 
 /// `=Name` becomes that parameter's value (`*` when the part has none, as Altium shows it);
 /// anything else is itself.
-fn indirect(c: &Component, v: &str) -> String {
+fn indirect(c: &Component, params: &[Param], v: &str) -> String {
     let Some(n) = reference_name(v) else { return v.to_string() };
     if n.eq_ignore_ascii_case("comment") {
         return "*".into();
@@ -60,7 +65,7 @@ fn indirect(c: &Component, v: &str) -> String {
         "designator" => part_designator(c),
         "description" => c.description.clone(),
         "libreference" => c.lib_ref.clone(),
-        _ => param(&c.params, n).map_or_else(|| "*".into(), str::to_string),
+        _ => param(params, n).map_or_else(|| "*".into(), str::to_string),
     }
 }
 

@@ -58,7 +58,7 @@ fn lines(project: &Project, board: Option<&Board>, variant: Option<&str>, warnin
                 continue;
             }
             if param(&params, "Value").is_none() {
-                let value = param(&params, "Comment").map_or_else(|| k.lib_ref.clone(), str::to_string);
+                let value = coppercraft_model::params::comment_with_params(k, &params).unwrap_or_else(|| k.lib_ref.clone());
                 params.push(Param { name: "Value".into(), value });
             }
             out.push(Line { designator: k.designator.clone(), params, footprint: k.footprints.first().cloned().unwrap_or_default(), description: k.description.clone() });

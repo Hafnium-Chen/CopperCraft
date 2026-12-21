@@ -1,7 +1,7 @@
 //! Schematic Tools menu: find a component, number sheets, the footprint table, the component rule
 //! check, swapping a part for another and resetting unique identifiers.
 
-use crate::{Command, Error, Sel, Session, params};
+use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::{Param, pcb, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -100,7 +100,7 @@ cmd!(FOOTPRINT_MANAGER, "sch.tools.footprint_manager", "Footprint Manager", "The
         let on_board = |d: &str| s.project.boards.iter().any(|b| b.components.iter().any(|c| c.designator == d));
         let mut rows: Vec<Value> = comps(s).into_iter().map(|(si, id, c)| json!({
             "sheet": si, "id": id, "designator": c.designator, "part": c.lib_ref,
-            "value": coppercraft_model::param(&c.params, "Value").unwrap_or(""), "footprint": footprint_of(c),
+            "value": coppercraft_model::params::comment(c).unwrap_or_default(), "footprint": footprint_of(c),
             "in_library": !footprint_of(c).is_empty() && known.contains(&footprint_of(c).to_lowercase()), "on_board": on_board(&c.designator),
         })).collect();
         rows.sort_by(|a, b| a["designator"].as_str().cmp(&b["designator"].as_str()));
@@ -150,13 +150,13 @@ cmd!(FOOTPRINT_CANDIDATES, "sch.tools.footprint_manager.candidates", "Footprints
             if fp.name.is_empty() || !seen.insert(fp.name.to_lowercase()) {
                 continue;
             }
-            let applied = super::docs::footprint(s, &fp.name)?;
-            let pads = footprint_pads(&applied);
+            let Some(applied) = super::docs::footprint_part(s, &fp.name) else { continue };
+            let pads = footprint_pads(&applied.footprint);
             if selected.iter().any(|(_, needed)| *needed != pads) {
                 continue;
             }
             let current = selected.iter().any(|(c, _)| footprint_of(c).eq_ignore_ascii_case(&fp.name));
-            out.push(json!({"footprint": fp.name, "part": part.id, "pads": pads.len(), "current": current}));
+            out.push(json!({"footprint": fp.name, "part": applied.id, "pads": pads.len(), "current": current}));
         }
         // The current footprint first; a stable sort keeps the search's order after it.
         out.sort_by_key(|o| !o["current"].as_bool().unwrap_or(false));
@@ -172,8 +172,9 @@ cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give co
         let a: A = params("sch.tools.footprint_manager.set", v)?;
         let name = s.library.parts.iter().map(|p| p.footprint.name.clone()).find(|n| n.eq_ignore_ascii_case(a.footprint.trim()))
             .ok_or_else(|| Error::Refused(format!("no library has a footprint `{}`; find one with library.search or make it with library.create_part", a.footprint)))?;
-        let footprint = super::docs::footprint(s, &name)?;
-        let pads = footprint_pads(&footprint);
+        let part = super::docs::footprint_part(s, &name)
+            .ok_or_else(|| Error::Refused(format!("no library has a footprint {name}")))?;
+        let pads = footprint_pads(&part.footprint);
         let selected = selected_footprint_parts(s, &a.designators)?;
         if let Some((c, _)) = selected.iter().find(|(_, needed)| *needed != pads) {
             return Err(Error::Refused(format!("{name} does not match the pin numbers of {}", c.designator)));
@@ -399,9 +400,9 @@ mod tests {
     #[test]
     fn mixed_pin_counts_offer_no_footprint_and_refuse_application() {
         let mut s = two_resistors();
-        let part = s.library.get("JST-SH-3").unwrap();
+        let part = s.library.get("SOIC-8").unwrap();
         let footprint = part.footprint.name.clone();
-        s.run("sch.place.part", json!({"sheet": 0, "part": "JST-SH-3", "at": [0, 0], "designator": "J1"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "SOIC-8", "at": [0, 0], "designator": "J1"})).unwrap();
         let before = serde_json::to_value(&s.project).unwrap();
         let choices = s.run("sch.tools.footprint_manager.candidates", json!({"designators": ["R1", "J1"]})).unwrap();
         assert_eq!(choices["count"], 0);

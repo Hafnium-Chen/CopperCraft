@@ -156,9 +156,13 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
     });
 
 /// A library footprint by part id, or by footprint name.
-pub(super) fn footprint(s: &Session, name: &str) -> Result<pcb::Footprint> {
-    let part = s.library.get(name).or_else(|| s.library.parts.iter().rev().find(|p| p.footprint.name.eq_ignore_ascii_case(name)));
-    part.map(|p| p.footprint.clone()).ok_or_else(|| Error::Refused(format!("no footprint or part `{name}` in the library (try library.search)")))
+fn footprint(s: &Session, name: &str) -> Result<pcb::Footprint> {
+    footprint_part(s, name).map(|p| p.footprint.clone())
+        .ok_or_else(|| Error::Refused(format!("no footprint or part `{name}` in the library (try library.search)")))
+}
+
+pub(super) fn footprint_part<'a>(s: &'a Session, name: &str) -> Option<&'a coppercraft_parts::Part> {
+    s.library.get(name).or_else(|| s.library.parts.iter().rev().find(|p| p.footprint.name.eq_ignore_ascii_case(name)))
 }
 
 /// Swap the footprint, keeping each pad's net by pad number and the designator text.
