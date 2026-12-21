@@ -686,7 +686,6 @@ mod tests {
 
         let modifiers = egui::Modifiers { mac_cmd: true, command: true, ..Default::default() };
         let input = egui::RawInput {
-            modifiers,
             events: vec![
                 egui::Event::Text("Z".into()),
                 egui::Event::Key { key: egui::Key::S, physical_key: None, pressed: true, repeat: false, modifiers },
