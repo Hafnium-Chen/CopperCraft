@@ -467,7 +467,12 @@ impl Shell {
             }
             Tool::Label { text } => {
                 let p = json!({"sheet": sheet, "at": [at.x, at.y], "text": text, "angle": self.sch_label_angle()});
-                self.engine("sch.place.net_label", p);
+                // D0 then D1, D2...: a name ending in a number counts up for the next label, as
+                // Altium's auto-increment does (VCC stays VCC: Altium would make it VCD).
+                if self.engine("sch.place.net_label", p).is_some() && text.ends_with(|c: char| c.is_ascii_digit()) {
+                    let next = super::sch_tools::next_name(&text);
+                    (self.tool, self.opts.label) = (Tool::Label { text: next.clone() }, next);
+                }
             }
             Tool::Junction => {
                 self.engine("sch.place.manual_junction", json!({"sheet": sheet, "at": [at.x, at.y]}));
@@ -1151,6 +1156,25 @@ mod tests {
             }), "{command}");
             shell.dispatch("edit.undo");
             assert!(!shell.session.project.sheets[sheet].items.iter().any(|item| matches!(item.kind, sch::Kind::PowerPort(_))));
+        }
+    }
+
+    #[test]
+    fn net_labels_ending_in_a_number_count_up_as_they_go_down() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        let sheet = shell.sheet_index().unwrap();
+        let labels = |shell: &Shell| shell.session.project.sheets[sheet].items.iter().filter_map(|i| if let sch::Kind::NetLabel(l) = &i.kind { Some(l.text.clone()) } else { None }).collect::<Vec<_>>();
+        for (first, want) in [("D0", ["D0", "D1", "D2"]), ("VCC", ["VCC", "VCC", "VCC"])] {
+            shell.opts.label = first.into();
+            shell.dispatch("sch.place.net_label");
+            for y in 1..=3 {
+                shell.tool_click(pt(5 * SHEET_GRID, y * 4 * SHEET_GRID), Click::Left, 100_000);
+            }
+            assert_eq!(labels(&shell), want);
+            for _ in 0..3 {
+                shell.dispatch("edit.undo");
+            }
         }
     }
 

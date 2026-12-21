@@ -136,7 +136,7 @@ fn port_width(name: &str) -> Coord {
 }
 
 /// "SIG1" -> "SIG2", "D" -> "D1": the next name after one is placed, as Altium increments them.
-fn next_name(s: &str) -> String {
+pub(super) fn next_name(s: &str) -> String {
     let base = s.trim_end_matches(|c: char| c.is_ascii_digit());
     let n: u64 = s[base.len()..].parse().unwrap_or(0);
     format!("{base}{}", n + 1)
