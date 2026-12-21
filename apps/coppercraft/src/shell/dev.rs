@@ -226,7 +226,12 @@ impl Shell {
         if let Some(last) = f.last.replace(now) {
             f.frames.push((now - last).as_secs_f32() * 1000.0);
         }
-        let Some(doc) = self.docs.get_mut(self.active) else { return };
+        let Some(doc) = self.docs.get(self.active) else {
+            eprintln!("fps: no document is available for timing");
+            f.left = 0;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        };
         let (c, z) = *f.base.get_or_insert((doc.centre, doc.zoom));
         let k = f.total - f.left;
         let mode = f.mode.clone();

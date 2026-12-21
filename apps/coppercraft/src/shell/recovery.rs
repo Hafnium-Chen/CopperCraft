@@ -43,13 +43,13 @@ enum Choice {
     Cancel,
 }
 
-/// A scripted or screenshot run (COPPERCRAFT_SHOT, _CLICKS, _KEYS, or COPPERCRAFT_NO_PROMPT=1):
+/// A scripted, benchmark or screenshot run (COPPERCRAFT_SHOT, _CLICKS, _KEYS, _FPS, or COPPERCRAFT_NO_PROMPT=1):
 /// no autosave, no recovery offer and no unsaved-changes prompt, so it runs and exits unattended.
 /// `COPPERCRAFT_NO_PROMPT=0` turns the prompts back on in such a run, to take a picture of them.
 pub(super) fn automated() -> bool {
     match std::env::var("COPPERCRAFT_NO_PROMPT") {
         Ok(v) if !v.is_empty() => v != "0",
-        _ => ["COPPERCRAFT_SHOT", "COPPERCRAFT_CLICKS", "COPPERCRAFT_KEYS"].iter().any(|k| std::env::var_os(k).is_some()),
+        _ => ["COPPERCRAFT_SHOT", "COPPERCRAFT_CLICKS", "COPPERCRAFT_KEYS", "COPPERCRAFT_FPS"].iter().any(|k| std::env::var_os(k).is_some()),
     }
 }
 
