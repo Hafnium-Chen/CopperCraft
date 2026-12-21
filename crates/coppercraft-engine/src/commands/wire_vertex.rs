@@ -3,7 +3,7 @@
 
 use super::{P, sheet_mut};
 use crate::{Command, Error, params};
-use coppercraft_model::geom::{Point, pt};
+use coppercraft_model::geom::{Point, distance_to_segment, pt};
 use coppercraft_model::sch;
 use serde::Deserialize;
 use serde_json::json;
@@ -12,14 +12,19 @@ pub fn all() -> Vec<&'static Command> {
     vec![&SCH_WIRE_VERTEX]
 }
 
-cmd!(SCH_WIRE_VERTEX, "sch.wire.vertex", "Edit Wire Vertex", "Edit one vertex of wire, bus or harness `id` on `sheet`: move vertex `index` (or the vertex nearest `at`) `to` a point or `by` an offset, `delete` it, `split` segment `index` (from vertex `index` to the next) with a new vertex at `to`, or with `segment` move segment `index` (or the one nearest `at`) `by` an offset, square to it when it is level or upright, its neighbours stretching to follow and a new corner keeping an end that moves off where it was. With nothing to do it lists the vertices. What the wire was on stays put.", edits: true,
+cmd!(SCH_WIRE_VERTEX, "sch.wire.vertex", "Edit Wire Vertex", "Edit one vertex of wire, bus or harness `id` on `sheet`: move vertex `index` (or the vertex nearest `at`) `to` a point or `by` an offset, `delete` it, `split` segment `index` (from vertex `index` to the next) with a new vertex at `to`, or with `segment` move segment `index` (or the one nearest `at`) `by` an offset, square to it when it is level or upright, its neighbours stretching to follow and a new corner keeping an end that moves off where it was. With nothing to do it lists the vertices. Segment edits keep existing connections or refuse the move.", edits: true,
     example: json!({"sheet": 0, "id": 7, "index": 1, "to": ["1500mil", "1200mil"]}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { #[serde(default)] sheet: usize, id: u64, index: Option<usize>, at: Option<P>, to: Option<P>, by: Option<P>, #[serde(default)] delete: bool, #[serde(default)] split: bool, #[serde(default)] segment: bool }
         let a: A = params("sch.wire.vertex", v)?;
         let sheet = a.sheet;
-        let item = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id.0 == a.id).ok_or_else(|| Error::Refused(format!("no object #{} on sheet {sheet} (inspect the sheet for wire ids)", a.id)))?;
+        let items = &mut sheet_mut(s, sheet)?.items;
+        let index = items.iter().position(|item| item.id.0 == a.id)
+            .ok_or_else(|| Error::Refused(format!("no object #{} on sheet {sheet} (inspect the sheet for wire ids)", a.id)))?;
+        let (before, at_and_after) = items.split_at_mut(index);
+        let (item, after) = at_and_after.split_first_mut().expect("found wire index");
+        let is_wire = matches!(item.kind, sch::Kind::Wire { .. });
         let points = match &mut item.kind {
             sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points,
             _ => return Err(Error::Refused(format!("#{} is not a wire, bus or harness; move it with edit.move", a.id))),
@@ -29,6 +34,9 @@ cmd!(SCH_WIRE_VERTEX, "sch.wire.vertex", "Edit Wire Vertex", "Edit one vertex of
         if a.segment {
             let by = a.by.ok_or_else(|| Error::Refused("say how far the segment goes: `by` an offset".into()))?.pt();
             let segs = n.saturating_sub(1);
+            if segs == 0 {
+                return Err(Error::Refused(format!("#{} has no segments to move", a.id)));
+            }
             let i = match (a.index, a.at) {
                 (Some(i), _) if i < segs => i,
                 (Some(i), _) => return Err(Error::Refused(format!("#{} has segments 0 to {}, not {i}", a.id, segs.saturating_sub(1)))),
@@ -38,8 +46,13 @@ cmd!(SCH_WIRE_VERTEX, "sch.wire.vertex", "Edit Wire Vertex", "Edit one vertex of
                 }
                 (None, None) => return Err(Error::Refused("say which segment: `index` (from vertex index to the next) or `at` a point on it".into())),
             };
-            move_segment(points, i, by);
-            points.dedup();
+            let mut moved = points.clone();
+            move_segment(&mut moved, i, by);
+            moved.dedup();
+            if is_wire && loses_connection(points, &moved, before.iter().chain(after.iter())) {
+                return Err(Error::Refused("moving this segment would disconnect a wire junction or terminal".into()));
+            }
+            *points = moved;
             return Ok(list(points));
         }
         let i = match (a.index, a.at) {
@@ -77,6 +90,26 @@ cmd!(SCH_WIRE_VERTEX, "sch.wire.vertex", "Edit Wire Vertex", "Edit one vertex of
         }
         Ok(list(points))
     });
+
+fn loses_connection<'a>(old: &[Point], moved: &[Point], items: impl Iterator<Item = &'a sch::Item>) -> bool {
+    let touches = |at, points: &[Point]| points.windows(2)
+        .any(|segment| distance_to_segment(at, segment[0], segment[1]) < 1.0);
+    let loses = |at| touches(at, old) && !touches(at, moved);
+    items.into_iter().any(|item| match &item.kind {
+        sch::Kind::Wire { points } => points.first().into_iter().chain(points.last()).any(|&at| loses(at)),
+        sch::Kind::Component(component) => component.symbol.pins.iter()
+            .filter(|pin| pin.part == 0 || pin.part == component.part)
+            .map(|pin| component.placement.apply(pin.hot()))
+            .any(|point| old.contains(&point) && !moved.contains(&point)),
+        sch::Kind::Port(port) => coppercraft_connect::port_ends(port).into_iter().any(loses),
+        sch::Kind::PowerPort(port) => loses(port.at),
+        sch::Kind::NetLabel(label) => loses(label.at),
+        sch::Kind::Junction { at } => loses(*at),
+        sch::Kind::SheetSymbol(symbol) => symbol.entries.iter().any(|entry| loses(coppercraft_connect::entry_point(symbol, entry))),
+        sch::Kind::BusEntry { a, b } => loses(*a) || loses(*b),
+        _ => false,
+    })
+}
 
 /// Move segment `i` of `points` by `by`: square to it when it is level or upright, an open end
 /// getting a new corner so it stays where it was (on a pin or another wire).
@@ -120,6 +153,26 @@ mod tests {
         let e = s.run("sch.wire.vertex", json!({"sheet": 0, "id": id, "index": 0, "to": ["2000mil", "1500mil"]})).unwrap_err().to_string();
         assert!(e.contains("no length"), "{e}");
         assert_eq!(pts(&s).len(), 2, "a refused edit changes nothing");
+    }
+
+    #[test]
+    fn a_segment_drag_keeps_a_branched_net_connected_when_refused() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        for (designator, x, y) in [("R1", "1000mil", "1000mil"), ("R2", "3000mil", "1000mil"), ("R3", "2000mil", "2000mil")] {
+            s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, y], "designator": designator})).unwrap();
+        }
+        let trunk = s.run("sch.place.wire", json!({"sheet": 0, "points": [["800mil", "1000mil"], ["2800mil", "1000mil"]]})).unwrap();
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [["1800mil", "1000mil"], ["1800mil", "2000mil"]]})).unwrap();
+        let before = coppercraft_connect::netlist(&s.project);
+        let net = before.net_of("R1", "1").unwrap();
+        assert_eq!(before.net_of("R2", "1"), Some(net));
+        assert_eq!(before.net_of("R3", "1"), Some(net));
+
+        let request = json!({"sheet": 0, "id": trunk["id"], "segment": true, "index": 0, "by": [0, "500mil"]});
+        assert!(s.run("sch.wire.vertex", request).unwrap_err().to_string().contains("would disconnect"));
+        let after = coppercraft_connect::netlist(&s.project);
+        assert_eq!(after, before);
     }
 
     #[test]
