@@ -421,8 +421,18 @@ impl Gb<'_> {
     }
 
     fn push(&mut self, geom: Geom, clear: bool) {
+        self.push_object(geom, clear, false);
+    }
+
+    fn push_object(&mut self, geom: Geom, clear: bool, region: bool) {
         if let Some(x2) = &mut self.x2 {
-            let aperture = self.cur_ap.and_then(|d| self.attributes_by_aperture.get(&d));
+            // Regions use the active attribute dictionary. Strokes and flashes use the
+            // aperture definition's attributes from the time of its ADD command.
+            let aperture = if region {
+                Some(&self.aperture_attributes).filter(|values| !values.is_empty())
+            } else {
+                self.cur_ap.and_then(|d| self.attributes_by_aperture.get(&d))
+            };
             if !self.object_attributes.is_empty() || aperture.is_some() {
                 let mut attributes = self.object_attributes.clone();
                 attributes.extend(aperture.into_iter().flat_map(|values| values.iter()).map(|(name, value)| (format!("TA{name}"), value.clone())));
@@ -589,7 +599,7 @@ impl Gb<'_> {
                     37 => {
                         if let Some(rs) = self.region.take() {
                             for r in rs.into_iter().filter(|r| r.len() >= 3) {
-                                self.push(Geom::Poly(r), false);
+                                self.push_object(Geom::Poly(r), false, true);
                             }
                         }
                     }

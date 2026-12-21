@@ -781,6 +781,17 @@ mod tests {
     }
 
     #[test]
+    fn gerber_regions_use_active_attributes_without_an_aperture() {
+        let file = |function| File {
+            rel: "copper.gtl".into(),
+            bytes: format!("%FSLAX46Y46*%%MOMM*%%TA.AperFunction,{function}*%G36*X0Y0D02*X2000000Y0D01*X2000000Y2000000D01*X0Y0D01*G37*M02*").into_bytes(),
+        };
+        let mut report = Report::default();
+        fabs(&mut report, &[file("Conductor")], &[file("EtchedComponent")], Tolerance::default());
+        assert!(!report.passed(), "{:?}", report.checks);
+    }
+
+    #[test]
     fn csv_checks_fields_beyond_the_header() {
         let mut report = Report::default();
         csv(&mut report, "csv 1", b"Part\nR1,1\n", b"Part\nR1,2\n");
