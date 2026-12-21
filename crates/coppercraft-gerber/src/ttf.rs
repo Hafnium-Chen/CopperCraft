@@ -14,42 +14,104 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// The bundled families, in the order the font picker lists them. An unknown family draws in
-/// the first. Liberation Sans has Arial's metrics, so text imported from Arial keeps its width.
-pub const FAMILIES: [&str; 3] = ["Inter", "JetBrains Mono", "Liberation Sans"];
+/// the first. Liberation Sans and Liberation Serif have Arial's and Times New Roman's metrics, so
+/// text imported from those keeps its width.
+pub const FAMILIES: [&str; 4] = ["Inter", "JetBrains Mono", "Liberation Sans", "Liberation Serif"];
 
 static INTER: &[u8] = include_bytes!("../fonts/Inter-Regular.ttf");
 static INTER_BOLD: &[u8] = include_bytes!("../fonts/Inter-Bold.ttf");
 static MONO: &[u8] = include_bytes!("../fonts/JetBrainsMono-Regular.ttf");
-static LIBERATION: &[u8] = include_bytes!("../fonts/LiberationSans-Regular.ttf");
+static SANS: [&[u8]; 4] = [
+    include_bytes!("../fonts/LiberationSans-Regular.ttf"),
+    include_bytes!("../fonts/LiberationSans-Bold.ttf"),
+    include_bytes!("../fonts/LiberationSans-Italic.ttf"),
+    include_bytes!("../fonts/LiberationSans-BoldItalic.ttf"),
+];
+static SERIF: [&[u8]; 4] = [
+    include_bytes!("../fonts/LiberationSerif-Regular.ttf"),
+    include_bytes!("../fonts/LiberationSerif-Bold.ttf"),
+    include_bytes!("../fonts/LiberationSerif-Italic.ttf"),
+    include_bytes!("../fonts/LiberationSerif-BoldItalic.ttf"),
+];
 
-/// Slant of synthesised italics, in degrees (the bundled fonts carry no italic faces).
+/// Slant of synthesised italics, in degrees (for the faces that carry no italic of their own).
 const ITALIC_DEG: f64 = 12.0;
 /// Straight pieces per curve segment. Glyph curves are short, so eight keep a 10 mm letter
 /// within a few microns of the true curve.
 const CURVE_STEPS: usize = 8;
 
-/// Whether the family has a bold face of its own. Only Inter does; the others' bold draws
-/// regular.
-pub fn has_bold(family: &str) -> bool {
-    family_index(family) == 0
+/// The face that draws a font name in a style: what the canvas, the raster and the PDF all use,
+/// so one name looks the same in each.
+#[derive(Debug, Clone, Copy)]
+pub struct Face {
+    /// The bundled family, one of [`FAMILIES`].
+    pub family: &'static str,
+    /// The face's PostScript name, for embedding.
+    pub ps_name: &'static str,
+    /// The TrueType file.
+    pub data: &'static [u8],
+    /// Bold was asked for and this family has no bold face: the renderer may embolden.
+    pub synth_bold: bool,
+    /// Italic was asked for and this family has no italic face: slant the outlines.
+    pub synth_italic: bool,
 }
 
+/// The bundled family a font name stands for: Times and Georgia-like names map to Liberation
+/// Serif, Arial and Helvetica to Liberation Sans, Courier and Consolas-like names to JetBrains
+/// Mono, and Inter to Inter. A name that matches none draws in the first family.
 fn family_index(family: &str) -> usize {
-    FAMILIES.iter().position(|f| f.eq_ignore_ascii_case(family)).unwrap_or(0)
+    let f = family.trim().to_ascii_lowercase();
+    if let Some(i) = FAMILIES.iter().position(|b| b.eq_ignore_ascii_case(&f)) {
+        return i;
+    }
+    let has = |w: &[&str]| w.iter().any(|w| f.contains(w));
+    if has(&["times", "serif", "georgia", "garamond", "palatino", "cambria"]) && !has(&["sans"]) {
+        3
+    } else if has(&["arial", "helvetica", "sans"]) {
+        2
+    } else if has(&["courier", "consolas", "mono", "lucida console"]) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Resolve a font name and style to a bundled face, with real bold and italic where the family
+/// has them (Liberation Sans and Serif have all four; Inter has bold; JetBrains Mono regular).
+pub fn face(family: &str, bold: bool, italic: bool) -> Face {
+    let i = family_index(family);
+    let (data, name, has_bold, has_italic): (&'static [u8], &'static str, bool, bool) = match i {
+        0 => (if bold { INTER_BOLD } else { INTER }, if bold { "Inter-Bold" } else { "Inter-Regular" }, true, false),
+        1 => (MONO, "JetBrainsMono-Regular", false, false),
+        2 | 3 => {
+            let k = usize::from(bold) + 2 * usize::from(italic);
+            let set = if i == 2 { &SANS } else { &SERIF };
+            let ps: &'static str = match (i, k) {
+                (2, 0) => "LiberationSans",
+                (2, 1) => "LiberationSans-Bold",
+                (2, 2) => "LiberationSans-Italic",
+                (2, _) => "LiberationSans-BoldItalic",
+                (_, 0) => "LiberationSerif",
+                (_, 1) => "LiberationSerif-Bold",
+                (_, 2) => "LiberationSerif-Italic",
+                _ => "LiberationSerif-BoldItalic",
+            };
+            (set[k], ps, true, true)
+        }
+        _ => unreachable!(),
+    };
+    Face { family: FAMILIES[i], ps_name: name, data, synth_bold: bold && !has_bold, synth_italic: italic && !has_italic }
+}
+
+/// Whether the family has a bold face of its own. Only JetBrains Mono does not; its bold draws
+/// regular.
+pub fn has_bold(family: &str) -> bool {
+    family_index(family) != 1
 }
 
 /// The TrueType file of a bundled face, for embedding (a PDF carries its fonts).
 pub fn font_file(family: &str, bold: bool) -> &'static [u8] {
-    data(family, bold)
-}
-
-fn data(family: &str, bold: bool) -> &'static [u8] {
-    match (family_index(family), bold) {
-        (0, false) => INTER,
-        (0, true) => INTER_BOLD,
-        (1, _) => MONO,
-        _ => LIBERATION,
-    }
+    face(family, bold, false).data
 }
 
 /// One glyph in font units: closed contours, and the advance to the next glyph.
@@ -111,22 +173,22 @@ impl ttf_parser::OutlineBuilder for Flatten {
 }
 
 thread_local! {
-    static GLYPHS: RefCell<HashMap<(usize, bool, char), Glyph>> = RefCell::new(HashMap::new());
+    static GLYPHS: RefCell<HashMap<(&'static str, char), Glyph>> = RefCell::new(HashMap::new());
 }
 
-fn metrics(family: &str, bold: bool) -> Metrics {
-    let face = ttf_parser::Face::parse(data(family, bold), 0).expect("bundled font parses");
+fn metrics(f: &Face) -> Metrics {
+    let face = ttf_parser::Face::parse(f.data, 0).expect("bundled font parses");
     let ascender = face.ascender() as f64;
     Metrics { ascender, descender: face.descender() as f64, cap: face.capital_height().map_or(ascender * 0.7, f64::from) }
 }
 
-fn glyph(family: &str, bold: bool, c: char) -> Glyph {
-    let key = (family_index(family), bold && has_bold(family), c);
+fn glyph(f: &Face, c: char) -> Glyph {
+    let key = (f.ps_name, c);
     GLYPHS.with(|g| {
         g.borrow_mut()
             .entry(key)
             .or_insert_with(|| {
-                let face = ttf_parser::Face::parse(data(family, bold), 0).expect("bundled font parses");
+                let face = ttf_parser::Face::parse(f.data, 0).expect("bundled font parses");
                 let id = face.glyph_index(c).or_else(|| face.glyph_index('?')).unwrap_or_default();
                 let mut f = Flatten { contours: Vec::new(), at: (0.0, 0.0) };
                 face.outline_glyph(id, &mut f);
@@ -142,17 +204,18 @@ fn glyph(family: &str, bold: bool, c: char) -> Glyph {
 /// left and its glyphs flip, as the Stroke font's do. Overlapping contours are merged, so the
 /// polygons never overlap one another.
 pub fn outlines(text: &str, family: &str, bold: bool, italic: bool, height: Coord, mirror: bool) -> Vec<Polygon> {
-    let m = metrics(family, bold && has_bold(family));
+    let f = face(family, bold, italic);
+    let m = metrics(&f);
     let cell = (m.ascender - m.descender).max(1.0);
     let s = height as f64 / cell;
-    let shear = if italic { ITALIC_DEG.to_radians().tan() } else { 0.0 };
+    let shear = if f.synth_italic { ITALIC_DEG.to_radians().tan() } else { 0.0 };
     let mut contours: Vec<Vec<IntPoint<i64>>> = Vec::new();
     let mut x0 = 0.0;
     for c in text.chars() {
         if c == '\n' || c == '\r' {
             continue;
         }
-        let g = glyph(family, bold, c);
+        let g = glyph(&f, c);
         for con in &g.contours {
             let pts: Vec<IntPoint<i64>> = con
                 .iter()
@@ -185,16 +248,22 @@ pub fn outlines(text: &str, family: &str, bold: bool, italic: bool, height: Coor
 
 /// The pen advance of `text` (its width before any slant), in nanometres.
 pub fn advance(text: &str, family: &str, bold: bool, height: Coord) -> Coord {
-    let m = metrics(family, bold && has_bold(family));
+    advance_styled(text, family, bold, false, height)
+}
+
+/// [`advance`] in a style: a real italic face can be narrower or wider than its upright.
+pub fn advance_styled(text: &str, family: &str, bold: bool, italic: bool, height: Coord) -> Coord {
+    let f = face(family, bold, italic);
+    let m = metrics(&f);
     let s = height as f64 / (m.ascender - m.descender).max(1.0);
-    (text.chars().filter(|c| *c != '\n' && *c != '\r').map(|c| glyph(family, bold, c).advance).sum::<f64>() * s).round() as Coord
+    (text.chars().filter(|c| *c != '\n' && *c != '\r').map(|c| glyph(&f, c).advance).sum::<f64>() * s).round() as Coord
 }
 
 /// The lines schematic text frame `f` shows in `width`: wrapped by the widths of its TrueType
 /// font, or by an average letter for the schematic default.
 pub fn frame_lines(f: &coppercraft_model::sch::TextFrame, width: Coord) -> Vec<String> {
     match &f.font {
-        coppercraft_model::pcb::TextFont::TrueType { family, bold, .. } => coppercraft_model::sch::wrap_by(&f.text, width, |s| advance(s, family, *bold, f.size)),
+        coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => coppercraft_model::sch::wrap_by(&f.text, width, |s| advance_styled(s, family, *bold, *italic, f.size)),
         coppercraft_model::pcb::TextFont::Stroke => coppercraft_model::sch::wrap_text(&f.text, f.size, width),
     }
 }
@@ -208,13 +277,13 @@ pub fn frame_lines(f: &coppercraft_model::sch::TextFrame, width: Coord) -> Vec<S
 pub fn placed(text: &str, family: &str, bold: bool, italic: bool, height: Coord, at: Point, angle: f64, anchor: (f64, f64)) -> Vec<Polygon> {
     let a = angle.rem_euclid(360.0);
     let (angle, anchor) = if a > 90.0 && a <= 270.0 { (angle - 180.0, (1.0 - anchor.0, 1.0 - anchor.1)) } else { (angle, anchor) };
-    let m = metrics(family, bold && has_bold(family));
+    let m = metrics(&face(family, bold, italic));
     let s = height as f64 / (m.ascender - m.descender).max(1.0);
     let (base, cap) = (-m.descender * s, m.cap * s);
     let (sin, cos) = angle.to_radians().sin_cos();
     let mut out = Vec::new();
     for (k, line) in text.lines().enumerate() {
-        let w = advance(line, family, bold, height) as f64;
+        let w = advance_styled(line, family, bold, italic, height) as f64;
         let (dx, dy) = (-anchor.0 * w, -(base + anchor.1 * cap) - k as f64 * height as f64);
         let at = |p: &Point| {
             let (x, y) = (p.x as f64 + dx, p.y as f64 + dy);
@@ -228,6 +297,31 @@ pub fn placed(text: &str, family: &str, bold: bool, italic: bool, height: Coord,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn font_names_resolve_to_bundled_faces_with_real_styles() {
+        let name = |f: &str, b, i| face(f, b, i).ps_name;
+        assert_eq!(name("Times New Roman", false, false), "LiberationSerif");
+        assert_eq!(name("Times New Roman", true, true), "LiberationSerif-BoldItalic");
+        assert_eq!(name("Arial", true, false), "LiberationSans-Bold");
+        assert_eq!(name("Helvetica", false, true), "LiberationSans-Italic");
+        assert_eq!(name("Courier New", false, false), "JetBrainsMono-Regular");
+        assert_eq!(name("Inter", true, false), "Inter-Bold");
+        assert_eq!(name("Wingdings", false, false), "Inter-Regular");
+        // Real faces are not synthesised; missing ones are.
+        let f = face("Times New Roman", true, true);
+        assert!(!f.synth_bold && !f.synth_italic);
+        let m = face("Courier New", true, true);
+        assert!(m.synth_bold && m.synth_italic);
+        assert!(face("Inter", false, true).synth_italic);
+        // Every face parses, and Times is a different (narrower) face than Arial.
+        for fam in FAMILIES {
+            for (b, i) in [(false, false), (true, false), (false, true), (true, true)] {
+                assert!(ttf_parser::Face::parse(face(fam, b, i).data, 0).is_ok(), "{fam} {b} {i}");
+            }
+        }
+        assert!(advance("The quick brown fox", "Times New Roman", false, 1_000_000) < advance("The quick brown fox", "Arial", false, 1_000_000));
+    }
 
     #[test]
     fn truetype_frames_wrap_by_their_letters() {
