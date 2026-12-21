@@ -4,6 +4,10 @@
 
 use std::collections::BTreeMap;
 
+const REQUIRED: [&[u8; 4]; 10] = [b"cmap", b"head", b"hhea", b"hmtx", b"maxp", b"name", b"OS/2", b"post", b"glyf", b"loca"];
+/// The whole-file OpenType checksum after setting `head.checkSumAdjustment`.
+const SFNT_CHECKSUM: u32 = 0xB1B0AFBA;
+
 /// The characters the PDF writer emits: printable ASCII and the Latin-1 signs `pdf_string` keeps.
 fn kept() -> Vec<char> {
     (' '..='~').chain(['\u{b5}', '\u{b0}', '\u{b1}', '\u{d7}']).collect()
@@ -76,6 +80,9 @@ pub fn subset(font: &[u8]) -> Option<Embedded> {
         let (off, len) = (u32_at(font, r + 8), u32_at(font, r + 12));
         tables.insert(tag, font.get(off..off + len)?);
     }
+    if !REQUIRED.iter().all(|&tag| tables.contains_key(tag)) {
+        return None;
+    }
     let head = *tables.get(b"head")?;
     let (glyf, loca_raw) = (*tables.get(b"glyf")?, *tables.get(b"loca")?);
     let long = u16_at(head, 50) == 1;
@@ -105,7 +112,7 @@ pub fn subset(font: &[u8]) -> Option<Embedded> {
             b"head" => out.push((*tag, new_head.clone())),
             b"glyf" => out.push((*tag, new_glyf.clone())),
             b"loca" => out.push((*tag, new_loca.clone())),
-            b"cmap" | b"hhea" | b"hmtx" | b"maxp" | b"cvt " | b"fpgm" | b"prep" => out.push((*tag, data.to_vec())),
+            b"cmap" | b"hhea" | b"hmtx" | b"maxp" | b"name" | b"OS/2" | b"post" | b"cvt " | b"fpgm" | b"prep" => out.push((*tag, data.to_vec())),
             _ => {}
         }
     }
@@ -118,7 +125,11 @@ pub fn subset(font: &[u8]) -> Option<Embedded> {
     file.extend_from_slice(&((n * 16 - (16usize << pow)) as u16).to_be_bytes());
     let mut at = 12 + 16 * n;
     let mut body = vec![];
+    let mut head_offset = None;
     for (tag, data) in &out {
+        if tag == b"head" {
+            head_offset = Some(at);
+        }
         file.extend_from_slice(tag);
         file.extend_from_slice(&checksum(data).to_be_bytes());
         file.extend_from_slice(&(at as u32).to_be_bytes());
@@ -130,6 +141,11 @@ pub fn subset(font: &[u8]) -> Option<Embedded> {
         at = 12 + 16 * n + body.len();
     }
     file.extend_from_slice(&body);
+    // The head directory record uses the zeroed adjustment; only the finished table gets
+    // the value that makes the entire file add up to the required checksum.
+    let adjustment = SFNT_CHECKSUM.wrapping_sub(checksum(&file));
+    let field = head_offset? + 8;
+    file[field..field + 4].copy_from_slice(&adjustment.to_be_bytes());
     let unit = |v: i32| (f64::from(v) * 1000.0 / f64::from(face.units_per_em())).round() as i32;
     let mut widths = vec![0u32; 224];
     for c in chars {
@@ -156,6 +172,28 @@ mod tests {
         assert!(outline('\u{416}').is_none(), "other glyphs are empty");
         assert_eq!(e.widths[usize::from(b'A') - 32], 667);
         assert_eq!(e.widths[usize::from(b' ') - 32], 278);
+    }
+
+    #[test]
+    fn the_embedded_font_keeps_required_tables_and_valid_checksums() {
+        let input = coppercraft_gerber::ttf::font_file("Liberation Sans", false);
+        let e = subset(input).unwrap();
+        let count = u16_at(&e.file, 4);
+        let records = &e.file[12..12 + count * 16];
+        for tag in REQUIRED {
+            assert!(records.chunks_exact(16).any(|r| &r[..4] == tag), "missing {:?}", String::from_utf8_lossy(tag));
+        }
+        for r in records.chunks_exact(16) {
+            let (offset, len) = (u32_at(r, 8), u32_at(r, 12));
+            assert_eq!(offset % 4, 0);
+            let table = &e.file[offset..offset + len];
+            let mut sum = checksum(table);
+            if &r[..4] == b"head" {
+                sum = sum.wrapping_sub(u32_at(table, 8) as u32);
+            }
+            assert_eq!(sum, u32_at(r, 4) as u32, "{:?}", String::from_utf8_lossy(&r[..4]));
+        }
+        assert_eq!(checksum(&e.file), SFNT_CHECKSUM);
     }
 
     struct Sink;
