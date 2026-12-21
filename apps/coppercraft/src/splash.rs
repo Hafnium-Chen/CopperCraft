@@ -188,7 +188,7 @@ fn paint_card(painter: &egui::Painter, rect: Rect, art: &Art, card: &Card<'_>, o
     let mut y = logo.bottom() + 26.0 * s;
     p.text(pos2(x, y), Align2::LEFT_TOP, "Schematic capture and PCB design", FontId::proportional(17.0 * s), dim);
     y += 28.0 * s;
-    p.text(pos2(x, y), Align2::LEFT_TOP, format!("Version {}", crate::version()), FontId::proportional(13.0 * s), dim.gamma_multiply(0.8));
+    p.text(pos2(x, y), Align2::LEFT_TOP, format!("Version {}", crate::version_label()), FontId::proportional(13.0 * s), dim.gamma_multiply(0.8));
 
     // Status and copyright along the bottom.
     let base = rect.bottom() - 30.0 * s;

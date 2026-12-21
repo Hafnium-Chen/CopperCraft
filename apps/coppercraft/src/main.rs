@@ -18,6 +18,25 @@ pub fn version() -> &'static str {
     }
 }
 
+/// Human-readable build timestamp for the Home page, splash and About dialog.
+pub fn version_label() -> String {
+    format_version(version())
+}
+
+fn format_version(version: &str) -> String {
+    let parts: Vec<_> = version.split('.').collect();
+    let ([year, month, day, time] | [year, month, day, time, _]) = parts.as_slice() else {
+        return version.to_string();
+    };
+    if [(*year, 4), (*month, 2), (*day, 2), (*time, 4)].iter().any(|(part, len)| {
+        part.len() != *len || !part.bytes().all(|b| b.is_ascii_digit())
+    }) || parts.get(4).is_some_and(|run| run.is_empty() || !run.bytes().all(|b| b.is_ascii_digit())) {
+        return version.to_string();
+    }
+    let (hour, minute) = time.split_at(2);
+    format!("{year}.{month}.{day} {hour}:{minute}")
+}
+
 fn main() -> eframe::Result {
     let splash = splash::enabled();
     let open = std::env::args_os().nth(1).map(Into::into);
@@ -31,14 +50,13 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod version_tests {
-    /// The version reads as a date and time: four dotted numbers, the year first.
     #[test]
-    fn version_is_the_build_date_and_time() {
-        let v = super::version();
-        let parts: Vec<&str> = v.split('.').collect();
-        assert_eq!(parts.len(), 4, "{v}");
-        assert!(parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())), "{v}");
-        assert!(parts[0].len() == 4 && parts[3].len() == 4, "{v}");
-        assert_eq!(super::shell::home_version_line(), format!("Schematic capture and PCB design  ·  Version {v}"));
+    fn version_label_formats_dev_and_beta_timestamps() {
+        use super::format_version;
+        assert_eq!(format_version("2026.12.22.0859"), "2026.12.22 08:59");
+        assert_eq!(format_version("2026.12.22.0859.2504"), "2026.12.22 08:59");
+        assert_eq!(format_version("0.1.0"), "0.1.0");
+        assert_eq!(format_version("2026.12.22.bad!"), "2026.12.22.bad!");
+        assert_eq!(super::shell::home_version_line(), format!("Schematic capture and PCB design  ·  Version {}", super::version_label()));
     }
 }

@@ -938,50 +938,72 @@ impl Shell {
 
     fn active_bar_overlay(&mut self, ui: &mut egui::Ui, canvas: Rect) {
         let mut chosen: Option<String> = None;
-        let bar = if self.kind() == DocKind::Schematic { &self.ui.sch_bar } else if self.plan_on() { &self.ui.plan_bar } else { &self.ui.pcb_bar };
+        let (name, bar) = if self.kind() == DocKind::Schematic {
+            ("schematic", &self.ui.sch_bar)
+        } else if self.plan_on() {
+            ("planning", &self.ui.plan_bar)
+        } else {
+            ("pcb", &self.ui.pcb_bar)
+        };
         let (keys, context) = (&self.keys, self.context());
         let groups = bar.iter().filter(|group| group.children.len() > 1).count();
-        let width = bar.len() as f32 * 28.0 + groups as f32 * 14.0 + 8.0;
-        egui::Area::new(egui::Id::unique("active_bar"))
+        let width = bar.len() as f32 * 29.0 + groups as f32 * 15.0 + 3.0;
+        egui::Area::new(egui::Id::unique(("active_bar", name)))
             .fixed_pos(pos2(canvas.center().x - width / 2.0, canvas.top() + 6.0))
             .fade_in(false)
             .order(egui::Order::Foreground)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).inner_margin(3.0).show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
                         for group in bar {
                             let tools: Vec<&outline::Node> = if group.children.is_empty() { vec![group] } else { group.children.iter().filter(|n| !n.separator).collect() };
                             let Some(first) = tools.first() else { continue };
-                            let cmd = first.command.clone().unwrap_or_default();
+                            let saved_id = ui.id().with(("primary_tool", &group.label));
+                            let saved = ui.data(|data| data.get_temp::<String>(saved_id));
+                            let primary = tools.iter().find(|tool| saved.is_some() && tool.command == saved).unwrap_or(first);
+                            let cmd = primary.command.clone().unwrap_or_default();
                             let built = soon::is_built(&cmd);
-                            let r = icons::button(ui, first.attr("icon").unwrap_or("box"), 26.0);
+                            let r = icons::button(ui, primary.attr("icon").unwrap_or("box"), 26.0);
                             if !built {
                                 // A dot marks a group whose tool is not built yet.
                                 ui.painter().circle_filled(r.rect.right_top() + vec2(-4.0, 4.0), 2.5, solidcraft_theme::Tokens::get().accent);
                             }
-                            let tip = format!("{}{}", first.label, if built { "" } else { " (Soon)" });
+                            let tip = format!("{}{}", primary.label, if built { "" } else { " (Soon)" });
                             let r = r.on_hover_text(tip);
-                            if r.clicked() {
-                                chosen = Some(cmd);
-                            }
                             if tools.len() < 2 {
+                                if r.clicked() {
+                                    chosen = Some(cmd);
+                                }
                                 continue;
                             }
-                            let mut variants = |ui: &mut egui::Ui| {
+                            let (held, just_held) = active_bar_hold(ui, &r);
+                            if r.clicked() && !held {
+                                chosen = Some(cmd);
+                            }
+                            let arrow = icons::chevron_button(ui).on_hover_text(format!("{} tools", group.label));
+                            let open = if r.secondary_clicked() || just_held {
+                                Some(egui::SetOpenCommand::Bool(true))
+                            } else if arrow.clicked() {
+                                Some(egui::SetOpenCommand::Toggle)
+                            } else {
+                                None
+                            };
+                            let close = if held { egui::PopupCloseBehavior::IgnoreClicks } else { egui::PopupCloseBehavior::CloseOnClickOutside };
+                            egui::Popup::menu(&arrow).open_memory(open).close_behavior(close).show(|ui| {
                                 soon_heading(ui, &group.label);
                                 for t in &tools {
                                     let c = t.command.as_deref().unwrap_or_default();
-                                    if soon::menu_row(ui, 240.0, t.attr("icon"), &t.label, None, keys.shortcut(c, context).as_deref(), soon::is_built(c)).clicked() {
+                                    let ready = soon::is_built(c);
+                                    if soon::menu_row(ui, 240.0, t.attr("icon"), &t.label, None, keys.shortcut(c, context).as_deref(), ready).clicked() {
+                                        if ready {
+                                            ui.data_mut(|data| data.insert_temp(saved_id, c.to_string()));
+                                        }
                                         chosen = Some(c.to_string());
                                         ui.close();
                                     }
                                 }
-                            };
-                            // The arrow is a discoverable alternative to right-clicking the tool.
-                            r.context_menu(&mut variants);
-                            let arrow = ui.add_sized([12.0, 26.0], egui::Button::new("▾").frame(false))
-                                .on_hover_text(format!("{} tools", group.label));
-                            egui::Popup::menu(&arrow).show(&mut variants);
+                            });
                         }
                     });
                 });
@@ -990,6 +1012,29 @@ impl Shell {
             self.dispatch(&c);
         }
     }
+}
+
+/// Open the group once after a hold. The subsequent release belongs to the popup,
+/// so it must not dispatch the primary tool or dismiss the menu.
+fn active_bar_hold(ui: &egui::Ui, response: &egui::Response) -> (bool, bool) {
+    const HOLD_SECONDS: f64 = 0.6;
+    let id = response.id.with("tool_hold");
+    let (down, now) = ui.input(|input| {
+        (response.is_pointer_button_down_on() && input.pointer.primary_down(), input.time)
+    });
+    let prior = ui.data(|data| data.get_temp::<(f64, bool)>(id));
+    if !down {
+        ui.data_mut(|data| data.remove::<(f64, bool)>(id));
+        return (prior.is_some_and(|(_, held)| held), false);
+    }
+    let (start, held) = prior.unwrap_or((now, false));
+    let left = start + HOLD_SECONDS - now;
+    let just_held = !held && left <= 0.0;
+    if !held && !just_held {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
+    }
+    ui.data_mut(|data| data.insert_temp(id, (start, held || just_held)));
+    (held || just_held, just_held)
 }
 
 fn grid(p: &egui::Painter, rect: Rect, doc: &Doc, step: f32, color: Color32, to_screen: &dyn Fn(&Doc, Pos2) -> Pos2) {
@@ -1140,7 +1185,7 @@ impl eframe::App for Shell {
 
 /// The line under the name on the Home page.
 pub(crate) fn home_version_line() -> String {
-    format!("Schematic capture and PCB design  ·  Version {}", crate::version())
+    format!("Schematic capture and PCB design  ·  Version {}", crate::version_label())
 }
 
 /// One line for Messages from a command's JSON result.

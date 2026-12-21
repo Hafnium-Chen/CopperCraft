@@ -4,9 +4,8 @@
     stamp_icon.py PNG_DIR VERSION OUT.iconset [--beta]
 
 PNG_DIR holds logo-<size>.png (16 to 1024 px, apps/coppercraft/assets/brand/png); VERSION is the
-dev version, 2026.12.20.1430. Every size gets a solid amber pill near the bottom with the stamp in
-bold: "2026.12.20 14:30" at 512 px and up, "12.20 14:30" at 256, "14:30" at 64 and 128. Below 64 px
-there is no room for text, so a corner band in the same colour marks the icon as dev. The result is
+dev version, 2026.12.20.1430. Icons at 64 px and up use two lines for the build date and time.
+Small icons use a corner band in the same colour. The result is
 an .iconset folder for iconutil. The committed icons are never changed.
 """
 import os
@@ -30,17 +29,25 @@ def font(px):
     return ImageFont.load_default(px)
 
 
-def label(version, size):
+def label_rows(version, size, beta):
     parts = version.split(".")
-    if len(parts) == 4 and len(parts[3]) == 4:
-        date, time = ".".join(parts[:3]), f"{parts[3][:2]}:{parts[3][2:]}"
-    else:
-        date, time = version, ""
-    if size >= 512:
-        return f"{date} {time}".strip()
-    if size >= 256:
-        return f"{'.'.join(date.split('.')[1:])} {time}".strip()
-    return time or date
+    if len(parts) in (4, 5) and [len(part) for part in parts[:4]] == [4, 2, 2, 4] and all(
+        part.isascii() and part.isdigit() for part in parts
+    ):
+        date = ".".join(parts[:3] if size >= 256 else parts[1:3])
+        time = f"{parts[3][:2]}:{parts[3][2:]}"
+        if beta and size >= 256:
+            date = f"BETA {date}"
+        return [(date, 0.18), (time, 0.24)]
+    return [(version, 0.20)]
+
+
+def fit_text(draw, text, pixels, width):
+    for px in range(pixels, 5, -1):
+        face = font(px)
+        bounds = draw.textbbox((0, 0), text, font=face)
+        if bounds[2] - bounds[0] <= width or px == 6:
+            return face, bounds
 
 
 def stamp(img, version, beta=False):
@@ -48,31 +55,26 @@ def stamp(img, version, beta=False):
     img = img.convert("RGBA")
     d = ImageDraw.Draw(img)
     if size < 64:
-        # A diagonal band across the bottom-right corner.
         w = size * 0.22
         a, b = size * 0.52, size * 1.0
         d.polygon([(a, size), (size, a), (size, a + w), (a + w, size)], fill=PILL)
         return img
-    text = label(version, size)
-    if beta and size >= 256:
-        text = f"BETA {text}"
-    max_w, max_h = size * 0.84, size * (0.15 if size >= 256 else 0.2)
-    px = int(max_h * 0.78)
-    while px > 6:
-        f = font(px)
-        l, t, r, bt = d.textbbox((0, 0), text, font=f)
-        if r - l <= max_w - max_h * 0.7:
-            break
-        px -= 1
-    f = font(px)
-    l, t, r, bt = d.textbbox((0, 0), text, font=f)
-    tw, th = r - l, bt - t
-    pad_x, pad_y = max(3, th * 0.45), max(2, th * 0.32)
-    cx, cy = size / 2, size * 0.83
-    box = (cx - tw / 2 - pad_x, cy - th / 2 - pad_y, cx + tw / 2 + pad_x, cy + th / 2 + pad_y)
-    radius = (box[3] - box[1]) / 2
-    d.rounded_rectangle(box, radius=radius, fill=PILL, outline=EDGE, width=max(1, size // 256))
-    d.text((cx - tw / 2 - l, cy - th / 2 - t), text, font=f, fill=INK)
+
+    rows = []
+    for text, scale in label_rows(version, size, beta):
+        face, bounds = fit_text(d, text, int(size * scale), size * 0.76)
+        rows.append((text, face, bounds))
+    cx = size / 2
+    pad_x, pad_y, gap = size * 0.045, size * 0.027, size * 0.024
+    width = max(r - l for _, _, (l, _, r, _) in rows) + 2 * pad_x
+    height = sum(b - t for _, _, (_, t, _, b) in rows) + gap * (len(rows) - 1) + 2 * pad_y
+    bottom = size * 0.95
+    box = (cx - width / 2, bottom - height, cx + width / 2, bottom)
+    d.rounded_rectangle(box, radius=size * 0.09, fill=PILL, outline=EDGE, width=max(1, size // 256))
+    y = box[1] + pad_y
+    for text, face, (l, t, r, b) in rows:
+        d.text((cx - (r - l) / 2 - l, y - t), text, font=face, fill=INK)
+        y += b - t + gap
     return img
 
 

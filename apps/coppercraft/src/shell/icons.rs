@@ -43,6 +43,29 @@ pub fn paint(p: &Painter, r: Rect, name: &str, ink: Color32) {
             line(&[(5., 11.), (11., 11.)], thin);
             line(&[(7., 14.), (9., 14.)], thin);
         }
+        "power-arrow" | "power-bar" | "power-wave" | "power-circle" | "power-signal" | "power-earth" => {
+            use coppercraft_model::sch::{PowerPort, PowerStyle};
+            let style = match name {
+                "power-arrow" => PowerStyle::Arrow,
+                "power-wave" => PowerStyle::Wave,
+                "power-circle" => PowerStyle::Circle,
+                "power-signal" => PowerStyle::SignalGround,
+                "power-earth" => PowerStyle::Earth,
+                _ => PowerStyle::Bar,
+            };
+            let ground = matches!(style, PowerStyle::SignalGround | PowerStyle::Earth);
+            let power = PowerPort { style, angle: if ground { 270.0 } else { 90.0 }, ..Default::default() };
+            let geometry = coppercraft_model::sch_look::power_port(&power);
+            let scale = 0.055 / 25_400.0;
+            let origin_y = if ground { 3.0 } else { 13.0 };
+            let screen = |q: coppercraft_model::geom::Point| at(8.0 + q.x as f32 * scale, origin_y - q.y as f32 * scale);
+            for [a, b] in geometry.lines {
+                p.line_segment([screen(a), screen(b)], thin);
+            }
+            if let Some((centre, radius)) = geometry.ring {
+                p.circle_stroke(screen(centre), radius as f32 * scale * s, thin);
+            }
+        }
         "part" | "component" => {
             p.rect_stroke(Rect::from_min_max(at(4., 2.), at(12., 14.)), 1.0, thin, egui::StrokeKind::Middle);
             for y in [5., 8., 11.] {
@@ -196,4 +219,21 @@ pub fn button(ui: &mut egui::Ui, name: &str, size: f32) -> egui::Response {
     }
     paint(ui.painter(), r.shrink(size * 0.18), name, v.fg_stroke.color);
     resp
+}
+
+
+/// A vector chevron, independent of the UI font's supported characters.
+pub fn chevron_button(ui: &mut egui::Ui) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(12.0, 26.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "More tools"));
+    let visuals = ui.style().interact(&response);
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 3.0, visuals.bg_fill);
+    }
+    let centre = rect.center();
+    ui.painter().add(Shape::line(
+        vec![centre + vec2(-3.0, -1.5), centre + vec2(0.0, 1.5), centre + vec2(3.0, -1.5)],
+        Stroke::new(1.5, visuals.fg_stroke.color),
+    ));
+    response
 }

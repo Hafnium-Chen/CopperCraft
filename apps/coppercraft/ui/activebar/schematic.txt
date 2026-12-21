@@ -35,17 +35,17 @@ Net Label
 Power
   Power Port                                    sch.place.power_port icon=power
   GND Power Port                                sch.place.power.gnd icon=power
-  VCC Power Port                                sch.place.power.vcc icon=power
-  +12 Power Port                                sch.place.power.plus_12 icon=power
-  +5 Power Port                                 sch.place.power.plus_5 icon=power
-  +3.3 Power Port                               sch.place.power.plus_3v3 icon=power
-  -5 Power Port                                 sch.place.power.minus_5 icon=power
-  Arrow Power Port                              sch.place.power.arrow icon=power
-  Bar Power Port                                sch.place.power.bar icon=power
-  Wave Power Port                               sch.place.power.wave icon=power
-  Circle Power Port                             sch.place.power.circle icon=power
-  Signal Ground Power Port                      sch.place.power.signal_ground icon=power
-  Earth Power Port                              sch.place.power.earth icon=power
+  VCC Power Port                                sch.place.power.vcc icon=power-bar
+  +12 Power Port                                sch.place.power.plus_12 icon=power-bar
+  +5 Power Port                                 sch.place.power.plus_5 icon=power-bar
+  +3.3 Power Port                               sch.place.power.plus_3v3 icon=power-bar
+  -5 Power Port                                 sch.place.power.minus_5 icon=power-bar
+  Arrow Power Port                              sch.place.power.arrow icon=power-arrow
+  Bar Power Port                                sch.place.power.bar icon=power-bar
+  Wave Power Port                               sch.place.power.wave icon=power-wave
+  Circle Power Port                             sch.place.power.circle icon=power-circle
+  Signal Ground Power Port                      sch.place.power.signal_ground icon=power-signal
+  Earth Power Port                              sch.place.power.earth icon=power-earth
 Component
   Part...                                       sch.place.part icon=part
   Sheet Symbol                                  sch.place.sheet_symbol icon=sheet

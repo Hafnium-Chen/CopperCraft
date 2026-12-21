@@ -82,7 +82,7 @@ pub fn power_port(pp: &PowerPort) -> PowerLook {
     let mut lines = vec![[pp.at, dir(100.0, 0.0)]];
     let mut ring = None;
     match pp.style {
-        PowerStyle::PowerGround | PowerStyle::SignalGround | PowerStyle::Earth => {
+        PowerStyle::PowerGround => {
             for (i, half) in [100.0, 65.0, 30.0].iter().enumerate() {
                 let l = 100.0 + i as f64 * 30.0;
                 lines.push([dir(l, -half), dir(l, *half)]);
@@ -91,8 +91,29 @@ pub fn power_port(pp: &PowerPort) -> PowerLook {
         PowerStyle::Circle => {
             ring = Some((dir(125.0, 0.0), 635_000));
         }
-        _ => {
+        PowerStyle::Arrow => {
+            lines.push([dir(65.0, -55.0), dir(120.0, 0.0)]);
+            lines.push([dir(120.0, 0.0), dir(65.0, 55.0)]);
+            lines[0][1] = dir(120.0, 0.0);
+        }
+        PowerStyle::Bar => {
             lines.push([dir(100.0, -100.0), dir(100.0, 100.0)]);
+        }
+        PowerStyle::Wave => {
+            let wave = [(100.0, -100.0), (125.0, -50.0), (100.0, 0.0), (75.0, 50.0), (100.0, 100.0)];
+            lines.extend(wave.windows(2).map(|span| [dir(span[0].0, span[0].1), dir(span[1].0, span[1].1)]));
+        }
+        PowerStyle::SignalGround => {
+            let a = dir(100.0, -85.0);
+            let b = dir(100.0, 85.0);
+            let point = dir(195.0, 0.0);
+            lines.extend([[a, b], [b, point], [point, a]]);
+        }
+        PowerStyle::Earth => {
+            lines.push([dir(100.0, -100.0), dir(100.0, 100.0)]);
+            for side in [-65.0, 0.0, 65.0] {
+                lines.push([dir(100.0, side), dir(160.0, side - 40.0)]);
+            }
         }
     }
     let (label, anchor) = power_label_at(pp, dir);
@@ -108,6 +129,20 @@ mod tests {
         let mil = |x: i64, y: i64| Point { x: x * 25_400, y: y * 25_400 };
         assert_eq!(pin_number(mil(0, 0), mil(200, 0)), PinNumber { at: mil(100, 10), anchor: (0.5, 0.0) });
         assert_eq!(pin_number(mil(0, 0), mil(0, -200)), PinNumber { at: mil(-20, -100), anchor: (1.0, 0.5) });
+    }
+
+    #[test]
+    fn power_port_styles_have_distinct_geometry_at_the_same_connection_point() {
+        use PowerStyle::*;
+        let styles = [Bar, Arrow, Wave, Circle, PowerGround, SignalGround, Earth];
+        let mut drawn = Vec::new();
+        for style in styles {
+            let port = PowerPort { style, ..Default::default() };
+            let geometry = power_port(&port);
+            assert_eq!(geometry.lines[0][0], port.at);
+            assert!(!drawn.iter().any(|prior: &PowerLook| prior.lines == geometry.lines && prior.ring == geometry.ring));
+            drawn.push(geometry);
+        }
     }
 
     #[test]
