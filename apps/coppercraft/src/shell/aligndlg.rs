@@ -54,7 +54,6 @@ impl Shell {
         let board = self.board_index();
         match command {
             "edit.align.align_to_grid" => {
-                // Board: the snap grid; schematic: the 100 mil connection grid.
                 let grid = if board.is_some() { super::prefs::board_grid() } else { super::prefs::sheet_grid() };
                 self.engine("edit.align.align_to_grid", json!({"grid": grid}));
             }

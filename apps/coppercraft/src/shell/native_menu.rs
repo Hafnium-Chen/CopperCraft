@@ -181,7 +181,7 @@ impl Shell {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             SWALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
             eprintln!("COPPERCRAFT: Cmd+W close request turned into Close Document");
-            if run {
+            if run && self.annotation.is_none() {
                 self.dispatch("window.close_document");
             }
         }

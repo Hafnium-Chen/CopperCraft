@@ -42,8 +42,13 @@ const ENTRY_MARGIN: Coord = 100 * MIL;
 
 fn entry_offset(at: Coord, length: Coord) -> Coord {
     let step = super::viewcmds::sheet_step();
-    let offset = (at as f64 / step as f64).round() as Coord * step;
-    offset.clamp(ENTRY_MARGIN, (length - ENTRY_MARGIN).max(ENTRY_MARGIN))
+    let first = (ENTRY_MARGIN + step - 1) / step;
+    let last = (length - ENTRY_MARGIN) / step;
+    if first > last {
+        return length.max(0) / 2;
+    }
+    let closest = (at as f64 / step as f64).round() as Coord;
+    closest.clamp(first, last) * step
 }
 
 impl Tool {
@@ -1067,6 +1072,13 @@ mod tests {
         shell.session.undo();
         assert_eq!(shell.session.project.sheets.len(), 1);
         assert_eq!(shell.session.project.sheets[0].items.len(), 1);
+    }
+
+    #[test]
+    fn entries_stay_on_grid_at_custom_symbol_edges() {
+        use super::*;
+        assert_eq!(entry_offset(750 * MIL, 813 * MIL), 700 * MIL);
+        assert_eq!(entry_offset(80 * MIL, 813 * MIL), 100 * MIL);
     }
 
     #[test]
