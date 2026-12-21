@@ -54,7 +54,7 @@ struct CreatePart {
 pub fn build_part(s: &Session, a: &Value) -> Result<(cf_parts::Part, Vec<String>)> {
     let a: CreatePart = params("library.create_part", a.clone())?;
     let mut guessed = vec![];
-    let pins = if !a.pins.is_empty() {
+    let mut pins = if !a.pins.is_empty() {
         a.pins
     } else if let Some(t) = &a.pins_csv {
         let (p, g) = make::parse_pin_table(t).map_err(Error::Refused)?;
@@ -71,6 +71,11 @@ pub fn build_part(s: &Session, a: &Value) -> Result<(cf_parts::Part, Vec<String>
             let kind = v["ipc"].as_str().ok_or_else(|| Error::Refused(format!("`ipc` is a package kind: {}", cf_parts::ipc::KINDS.iter().map(|k| k.0).collect::<Vec<_>>().join(", "))))?;
             let density = cf_parts::ipc::Density::parse(v.get("density").and_then(Value::as_str).unwrap_or("")).map_err(Error::Refused)?;
             let (fp, record) = cf_parts::ipc::generate_at(kind, v.get("dims").unwrap_or(&Value::Null), density).map_err(Error::Refused)?;
+            if let Some(number) = record["dims"]["ep_name"].as_str()
+                && !pins.iter().any(|pin| pin.number == number)
+            {
+                pins.push(PinSpec { number: number.into(), name: "EP".into(), kind: make::Kind2::Passive, side: Some(make::SideName::Bottom) });
+            }
             source = Some(record);
             fp
         }
@@ -532,6 +537,8 @@ mod tests {
         let r = s.run("library.create_part", json!({"mpn": "TEST-QFN36", "manufacturer": "Test", "description": "QFN-36 6x6", "pins_csv": pins, "footprint": {"ipc": "qfn", "dims": dims}})).unwrap();
         assert_eq!((r["pins"].as_u64(), r["pads"].as_u64()), (Some(37), Some(37)), "{r}");
         let part = s.library.get("TEST-QFN36").unwrap();
+        let ep = part.symbol.pins.iter().find(|pin| pin.number == "37").unwrap();
+        assert_eq!(ep.name, "EP");
         let src = part.footprint_source.clone().unwrap();
         assert!(src["standard"].as_str().unwrap().contains("IPC-7351B"), "{src}");
         assert_eq!(src["dims"]["body"], json!([5.9, 6.1]));
