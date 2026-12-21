@@ -13,6 +13,7 @@ pub(crate) fn layer_key(s: &str) -> String {
 impl Ctx<'_> {
     pub(crate) fn routing(&mut self, board: &Board) {
         self.unpoured(board);
+        self.polygon_connect(board);
         self.unconnected_pins();
         self.routing_layers();
     }

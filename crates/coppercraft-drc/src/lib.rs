@@ -4,6 +4,7 @@
 //! lengths (hispeed.rs). Units are integer nanometres, Y up.
 
 mod bodies;
+mod connect;
 mod fab;
 mod geom;
 mod hispeed;
@@ -20,7 +21,7 @@ pub use routing::acute_angles;
 pub use rats::{Rat, ratsnest};
 pub use select::query;
 
-use coppercraft_geom::{Arc, Coord, Placement, Point, Rect, mm, pt, to_mm};
+use coppercraft_geom::{Arc, Coord, Placement, Point, Polygon, Rect, mm, pt, to_mm};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, *};
 use coppercraft_model::rules::values::{NetScope, RuleValues};
@@ -96,7 +97,7 @@ pub fn checks(kind: &RuleKind) -> bool {
     CHECKED.contains(kind)
         || matches!(
             kind,
-            K::RoutingVias | K::RoutingLayers | K::DiffPairsRouting | K::MatchedLengths | K::ModifiedPolygon | K::UnConnectedPin | K::ComponentClearance | K::SilkToSolderMaskClearance | K::SilkToSilkClearance | K::MinimumSolderMaskSliver | K::HoleToHoleClearance | K::NetAntennae | K::Height
+            K::RoutingVias | K::RoutingLayers | K::DiffPairsRouting | K::MatchedLengths | K::ModifiedPolygon | K::PolygonConnect | K::UnConnectedPin | K::ComponentClearance | K::SilkToSolderMaskClearance | K::SilkToSilkClearance | K::MinimumSolderMaskSliver | K::HoleToHoleClearance | K::NetAntennae | K::Height
         )
 }
 
@@ -114,6 +115,14 @@ pub fn effective_rules(board: &Board) -> Vec<Rule> {
         // Altium's default: 10 mil horizontally, infinite vertically (no VERTICALGAP).
         let mut r = Rule::new(RuleKind::ComponentClearance, "Default", i64::MAX / 2);
         r.set("GAP", coppercraft_rules::format_length(254_000));
+        out.push(r);
+    }
+    // Altium's default polygon connect: relief, 4 spokes of 10 mil. Only a board with a pour has use for it.
+    if !board.rules.iter().any(|b| b.kind() == RuleKind::PolygonConnect) && board.items.iter().any(|i| matches!(i.kind, pcb::Kind::Pour(_))) {
+        let mut r = Rule::new(RuleKind::PolygonConnect, "Default", i64::MAX / 2);
+        r.set("CONNECTSTYLE", "Relief");
+        r.set("RELIEFENTRIES", "4");
+        r.set("RELIEFCONDUCTORWIDTH", coppercraft_rules::format_length(254_000));
         out.push(r);
     }
     // Altium's defaults for the manufacturing rules a fab order cares about: a board with none
@@ -163,6 +172,7 @@ pub fn violation_kind(kind: &RuleKind) -> Option<Kind> {
         K::NetAntennae => Kind::NetAntenna,
         K::Height => Kind::Height,
         K::ModifiedPolygon => Kind::UnpouredPolygon,
+        K::PolygonConnect => Kind::PolygonConnect,
         K::UnConnectedPin => Kind::UnconnectedPin,
         K::RoutingLayers => Kind::RoutingLayer,
         K::DiffPairsRouting => Kind::DiffPair,
@@ -263,6 +273,8 @@ pub enum Kind {
     Height,
     /// A pour whose fill is out of date or missing (UnpouredPolygon).
     UnpouredPolygon,
+    /// A pad or via joined to its pour by fewer thermal spokes than the PolygonConnect rule asks.
+    PolygonConnect,
     /// A pad on a net that nothing connects to (UnConnectedPin).
     UnconnectedPin,
     /// A track or arc on a layer its RoutingLayers rule does not allow.
