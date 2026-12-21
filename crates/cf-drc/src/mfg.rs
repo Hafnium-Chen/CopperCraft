@@ -53,14 +53,20 @@ fn ordered(a: &ItemRef, b: &ItemRef) -> (ItemRef, ItemRef) {
     if a <= b { (a.clone(), b.clone()) } else { (b.clone(), a.clone()) }
 }
 
-/// The box a text's strokes fill, grown by half the stroke, in the world. Altium checks text by
-/// its rectangle too, and the box does not change when upside down text is turned to read.
+/// The box a text's strokes (or TrueType outlines) fill, grown by half the stroke, in the world.
+/// Altium checks text by its rectangle too, and the box does not change when upside down text is
+/// turned to read.
 fn text_box(t: &Text, xf: Xf) -> Option<Vec<Point>> {
-    let r: Rect = cf_gerber::font::strokes(&t.text, t.height, t.mirror).iter().flat_map(|(a, b)| [*a, *b]).collect();
+    let r: Rect = match &t.font {
+        cf_model::pcb::TextFont::Stroke => cf_gerber::font::strokes(&t.text, t.height, t.mirror).iter().flat_map(|(a, b)| [*a, *b]).collect(),
+        cf_model::pcb::TextFont::TrueType { family, bold, italic } => {
+            cf_gerber::ttf::outlines(&t.text, family, *bold, *italic, t.height, t.mirror).iter().flat_map(|p| p.outline.iter().copied()).collect()
+        }
+    };
     if r.is_empty() {
         return None;
     }
-    let r = r.inflate(t.stroke / 2);
+    let r = if t.font.is_stroke() { r.inflate(t.stroke / 2) } else { r };
     Some([r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)].iter().map(|p| xf.p(t.at + p.rotated(t.angle))).collect())
 }
 
