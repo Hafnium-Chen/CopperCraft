@@ -125,6 +125,8 @@ pub const BUILT: &[&str] = &[
     "sch.place.drawing_tools.bezier",
     "sch.place.drawing_tools.text_frame",
     "sch.place.drawing_tools.note",
+    "sch.place.text_frame",
+    "sch.place.note",
     "sch.place.port",
     "sch.place.sheet_symbol",
     "sch.place.sheet_entry",

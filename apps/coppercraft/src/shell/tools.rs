@@ -1089,6 +1089,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn power_presets_place_with_the_chosen_net_and_style() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        let sheet = shell.sheet_index().unwrap();
+        for (command, net, style) in [
+            ("sch.place.power.plus_12", "+12", sch::PowerStyle::Bar),
+            ("sch.place.power.earth", "GND", sch::PowerStyle::Earth),
+            ("sch.place.power.arrow", "GND", sch::PowerStyle::Arrow),
+        ] {
+            shell.opts.power_net = "GND".into();
+            shell.dispatch(command);
+            shell.tool_click(pt(5 * SHEET_GRID, 5 * SHEET_GRID), Click::Left, 100_000);
+            assert!(shell.session.project.sheets[sheet].items.iter().any(|item| {
+                matches!(&item.kind, sch::Kind::PowerPort(port) if port.net == net && port.style == style)
+            }), "{command}");
+            shell.dispatch("edit.undo");
+            assert!(!shell.session.project.sheets[sheet].items.iter().any(|item| matches!(item.kind, sch::Kind::PowerPort(_))));
+        }
+    }
+
+    #[test]
     fn a_route_started_near_copper_snaps_to_it() {
         let mut b = pcb::Board { nets: vec![pcb::Net { name: "GND".into() }], ..Default::default() };
         let via = pcb::Via { at: pt(0, 0), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1) };
