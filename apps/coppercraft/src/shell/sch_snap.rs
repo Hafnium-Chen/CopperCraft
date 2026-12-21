@@ -472,4 +472,19 @@ mod tests {
         assert!(matches!(&s.tool, Tool::Wire { points } if points.is_empty()), "{:?}", s.tool);
         assert!(wires(&s).is_empty());
     }
+
+    #[test]
+    fn a_second_click_on_the_last_point_ends_the_wire_and_a_wire_leaves_a_wire_square() {
+        let mut s = shell();
+        s.dispatch("sch.place.wire");
+        s.tool_click(pt(0, 0), Click::Left, TOL);
+        s.tool_click(pt(10 * G, 0), Click::Left, TOL);
+        s.tool_click(pt(10 * G, 0), Click::Left, TOL);
+        assert_eq!(wires(&s), vec![vec![pt(0, 0), pt(10 * G, 0)]], "clicking the end again places the wire");
+        assert!(matches!(&s.tool, Tool::Wire { points } if points.is_empty()));
+        // Started on that wire, horizontal first would double it: the wire goes up first.
+        s.tool_click(pt(3 * G, 0), Click::Left, TOL);
+        s.tool_click(pt(7 * G, 4 * G), Click::Left, TOL);
+        assert!(matches!(&s.tool, Tool::Wire { points } if points == &[pt(3 * G, 0), pt(3 * G, 4 * G), pt(7 * G, 4 * G)]), "{:?}", s.tool);
+    }
 }

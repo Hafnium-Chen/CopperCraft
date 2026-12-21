@@ -418,9 +418,11 @@ impl Shell {
                 let _ = self.session.run("edit.select", json!({"items": hit.into_iter().collect::<Vec<_>>()}));
             }
             Tool::Wire { mut points } => {
+                // A second click on the last point ends the wire there, as in Altium.
+                let again = points.len() >= 2 && points.last() == Some(&at);
                 self.sch_wire_click(&mut points, at);
                 // A wire ends on the pin end, wire or port it reaches, as in Altium.
-                let done = self.sch_wire_lands(&points, at);
+                let done = again || self.sch_wire_lands(&points, at);
                 self.tool = Tool::Wire { points };
                 if done {
                     self.finish();
