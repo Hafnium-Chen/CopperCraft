@@ -261,11 +261,8 @@ fn text(p: &egui::Painter, xf: &Xf, at: Point, s: &str, size: Coord, anchor: Ali
 /// default font. Outlines are tessellated once per text and placement and kept.
 #[allow(clippy::too_many_arguments)]
 fn text_in(p: &egui::Painter, xf: &Xf, font: &cf_model::pcb::TextFont, at: Point, s: &str, size: Coord, anchor: Align2, angle: f64, color: Color32) {
-    let cf_model::pcb::TextFont::TrueType { family, bold, italic } = font else {
+    if font.is_stroke() {
         return text(p, xf, at, s, size, anchor, angle, color);
-    };
-    if xf.len(size) < 3.0 || s.is_empty() {
-        return;
     }
     let frac = |a: egui::Align| match a {
         egui::Align::Min => 0.0,
@@ -273,7 +270,19 @@ fn text_in(p: &egui::Painter, xf: &Xf, font: &cf_model::pcb::TextFont, at: Point
         egui::Align::Max => 1.0,
     };
     // egui's y alignment runs top down; ours is the fraction of the capitals above the baseline.
-    let an: (f64, f64) = (frac(anchor.x()), 1.0 - frac(anchor.y()));
+    text_frac(p, xf, font, at, s, size, (frac(anchor.x()), 1.0 - frac(anchor.y())), angle, color);
+}
+
+/// TrueType text as [`cf_gerber::ttf::placed`] anchors it: `an` the fraction of the width and of
+/// the capitals that sits on `at`. Stroke fonts draw nothing here.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn text_frac(p: &egui::Painter, xf: &Xf, font: &cf_model::pcb::TextFont, at: Point, s: &str, size: Coord, an: (f64, f64), angle: f64, color: Color32) {
+    let cf_model::pcb::TextFont::TrueType { family, bold, italic } = font else {
+        return;
+    };
+    if xf.len(size) < 3.0 || s.is_empty() {
+        return;
+    }
     type Key = (String, String, bool, bool, Coord, Point, u64, u64, u64);
     thread_local! {
         static TTF: std::cell::RefCell<std::collections::HashMap<Key, std::rc::Rc<Tess>>> = Default::default();

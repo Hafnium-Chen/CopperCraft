@@ -185,6 +185,12 @@ pub fn advance(text: &str, family: &str, bold: bool, height: Coord) -> Coord {
     (text.chars().filter(|c| *c != '\n' && *c != '\r').map(|c| glyph(family, bold, c).advance).sum::<f64>() * s).round() as Coord
 }
 
+/// The cell height (what [`outlines`] and [`placed`] take) whose capitals stand `cap` tall.
+pub fn cell_of_cap(family: &str, bold: bool, cap: Coord) -> Coord {
+    let m = metrics(family, bold && has_bold(family));
+    (cap as f64 * (m.ascender - m.descender) / m.cap.max(1.0)).round() as Coord
+}
+
 /// Outlines of `text` set as schematic text is: `height` the cell, `anchor` the fraction of the
 /// advance width and of the capital height that sits on `at` ((0, 0) the left end of the
 /// baseline, (0.5, 0.5) the middle of the capitals), turned `angle` degrees counter-clockwise,

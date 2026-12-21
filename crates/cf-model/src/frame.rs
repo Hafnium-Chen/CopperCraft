@@ -199,6 +199,10 @@ pub enum Object {
         style: Style,
         #[serde(default, skip_serializing_if = "is_zero")]
         fit: Coord,
+        /// The font: stroke (the default: the PDF's Helvetica, the canvas' UI font) or a
+        /// bundled TrueType family, drawn as filled letters everywhere.
+        #[serde(default, skip_serializing_if = "crate::pcb::TextFont::is_stroke")]
+        font: crate::pcb::TextFont,
     },
     /// Where the project's logo goes, scaled to fit and centred; the company name when there is
     /// no logo.
@@ -482,7 +486,9 @@ pub enum Prim {
     /// `height` is the cap height; `anchor` is the fraction of the text's width and height that
     /// sits on `at` ((0, 0) bottom left). Text wider than `fit` (when above zero) is drawn
     /// smaller so it fits.
-    Text { text: String, at: Point, height: Coord, anchor: (f64, f64), bold: bool, rgb: u32, fit: Coord },
+    /// `font` is TrueType when the template asks for one (its bold already folded in), and the
+    /// text is then drawn as filled letters, the PDF included.
+    Text { text: String, at: Point, height: Coord, anchor: (f64, f64), bold: bool, rgb: u32, fit: Coord, font: crate::pcb::TextFont },
     /// The project logo, scaled to fit the box and centred. `fallback` is drawn instead when the
     /// project has none.
     Logo { min: Point, max: Point, fallback: String },
@@ -603,7 +609,7 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
         let count = |len: Coord| ((len as f64 / t.zone as f64).round() as usize).max(2);
         let (nx, ny) = (count(inner.width()), count(inner.height()));
         let h = (t.strip * 2 / 5).max(mm(1.0));
-        let label = |text: String, at: Point| Prim::Text { text, at, height: h, anchor: (0.5, 0.5), bold: false, rgb: LABEL, fit: 0 };
+        let label = |text: String, at: Point| Prim::Text { text, at, height: h, anchor: (0.5, 0.5), bold: false, rgb: LABEL, fit: 0, font: Default::default() };
         let mid = |a: Coord, b: Coord| (a + b) / 2;
         for i in 0..nx {
             let (x0, x1) = (inner.min.x + inner.width() * i as Coord / nx as Coord, inner.min.x + inner.width() * (i + 1) as Coord / nx as Coord);
@@ -640,7 +646,7 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
                 let outline = *min == block.min && *max == block.max;
                 out.push(Prim::Rect { min: *min + o, max: *max + o, width: if outline && t.frame_width > 0 { t.frame_width } else { t.line_width }, rgb: if outline { INK } else { RULE }, fill: shade.then_some(SHADE) });
             }
-            Object::Text { at, text, size, justify, style, fit, .. } => {
+            Object::Text { at, text, size, justify, style, fit, font, .. } => {
                 let text = f.fill(text);
                 if text.trim().is_empty() {
                     continue;
@@ -652,7 +658,11 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
                     Style::Strong => (true, INK),
                 };
                 let text = if *style == Style::Label { text.to_uppercase() } else { text };
-                out.push(Prim::Text { text, at: *at + o, height: *size, anchor: justify_anchor(*justify), bold, rgb, fit: *fit });
+                let font = match font {
+                    crate::pcb::TextFont::TrueType { family, bold: b, italic } => crate::pcb::TextFont::TrueType { family: family.clone(), bold: *b || bold, italic: *italic },
+                    crate::pcb::TextFont::Stroke => crate::pcb::TextFont::Stroke,
+                };
+                out.push(Prim::Text { text, at: *at + o, height: *size, anchor: justify_anchor(*justify), bold, rgb, fit: *fit, font });
             }
             Object::Logo { min, max, .. } => out.push(Prim::Logo { min: *min + o, max: *max + o, fallback: f.get("Company").unwrap_or("").to_string() }),
         }
@@ -745,6 +755,30 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn template_text_keeps_its_truetype_font_and_labels_draw_it_bold() {
+        use crate::pcb::TextFont;
+        let mut p = Project::new("Lamp");
+        let mut t = template(&p, "").unwrap();
+        for o in &mut t.objects {
+            if let Object::Text { font, .. } = o {
+                *font = TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: true };
+            }
+        }
+        let text = t.to_text().unwrap();
+        assert!(text.contains("Liberation Sans"), "{text}");
+        let back = Template::parse(&text, "t").unwrap();
+        assert_eq!(back, t);
+        p.templates.push(back);
+        p.sheets.push(Sheet { name: "Power".into(), size: pt(mm(420.0), mm(297.0)), ..Default::default() });
+        // Zone letters and numbers are the frame's own, not the template's texts.
+        let fonts: Vec<(bool, TextFont)> = draw(&p, 0).into_iter().filter_map(|q| if let Prim::Text { bold, font, text, .. } = q { (text.len() > 2).then_some((bold, font)) } else { None }).collect();
+        assert!(!fonts.is_empty());
+        for (bold, font) in fonts {
+            assert_eq!(font, TextFont::TrueType { family: "Liberation Sans".into(), bold, italic: true });
         }
     }
 
