@@ -561,25 +561,63 @@ pub fn draw_board_prim(v: &mut View, k: &pcb::Kind, col: u32, alpha: u8) {
 
 // ---- schematic
 
-const WIRE: u32 = 0x000080;
-/// Signal harnesses and their connectors, as the app draws them.
-const HARNESS: u32 = 0x00776B;
-const HARNESS_FILL: u32 = 0xD9F2EE;
-const BODY_FILL: u32 = 0xFFFFB0;
-const BODY_LINE: u32 = 0x800000;
-const DRAWING: u32 = 0x0000FF;
-const DRAWING_FILL: u32 = 0xE8F0FF;
+/// Schematic colours, shared by the app canvas and the sheet pictures so the two never drift.
+/// They are Altium's defaults for a new object of each kind.
+pub mod sch_palette {
+    pub const WIRE: u32 = 0x000080;
+    /// Signal harnesses and their connectors: our own teal, so a harness never reads as a bus.
+    pub const HARNESS: u32 = 0x00776B;
+    pub const HARNESS_FILL: u32 = 0xD9F2EE;
+    /// A symbol's rectangle: dark red on pale yellow.
+    pub const BODY_FILL: u32 = 0xFFFFB0;
+    pub const BODY_LINE: u32 = 0x800000;
+    /// A symbol's lines, arcs, polylines and polygons.
+    pub const SYMBOL_LINE: u32 = 0x0000FF;
+    pub const DRAWING: u32 = 0x0000FF;
+    pub const DRAWING_FILL: u32 = 0xE8F0FF;
+    pub const DIRECTIVE: u32 = 0xC00000;
+    pub const PIN: u32 = 0x000000;
+    pub const NET_LABEL: u32 = 0x800000;
+    pub const POWER: u32 = 0x800000;
+    pub const PORT_FILL: u32 = 0xFFFF80;
+    pub const PORT_LINE: u32 = 0x800000;
+    pub const PORT_TEXT: u32 = 0x800000;
+    pub const SHEET_FILL: u32 = 0x80FF80;
+    pub const SHEET_LINE: u32 = 0x800000;
+    /// A sheet symbol's designator and file name.
+    pub const SHEET_TEXT: u32 = 0x000080;
+    pub const ENTRY_FILL: u32 = 0xFFFF80;
+    pub const ENTRY_LINE: u32 = 0x800000;
+    /// Designators, comments and other visible parameters, and free text.
+    pub const DESIGNATOR: u32 = 0x000080;
+    pub const PARAMETER: u32 = 0x000080;
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        /// Altium stores colours as B<<16 | G<<8 | R.
+        fn altium(c: u32) -> u32 { (c & 0xFF) << 16 | (c & 0xFF00) | c >> 16 }
+
+        #[test]
+        fn defaults_match_altium() {
+            assert_eq!(altium(8_388_608), WIRE);
+            assert_eq!(altium(128), NET_LABEL);
+            assert_eq!(altium(128), POWER);
+            assert_eq!(altium(8_454_143), PORT_FILL);
+            assert_eq!(altium(8_454_016), SHEET_FILL);
+            assert_eq!(altium(11_599_871), BODY_FILL);
+            assert_eq!(altium(16_711_680), SYMBOL_LINE);
+            assert_eq!(altium(8_388_608), DESIGNATOR);
+        }
+    }
+}
+use sch_palette::*;
 const NOTE_FILL: u32 = 0xFFF5A8;
 const NOTE_LINE: u32 = 0x8A7A00;
-const DIRECTIVE: u32 = 0xC00000;
 const BLANKET: u32 = 0x7FB2E5;
 const BLANKET_LINE: u32 = 0x1F5FA8;
 const MASK: u32 = 0xB0B0B0;
 const MASK_LINE: u32 = 0x808080;
-const PIN: u32 = 0x000000;
-const POWER: u32 = 0x000080;
-const LABEL: u32 = 0x000000;
-const DESIGNATOR: u32 = 0x000080;
 /// The paper colour of a sheet picture.
 pub const SHEET_BG: u32 = 0xFFFCF8;
 /// Height of net labels and sheet names (100 mil); designators and values are 80 mil.
@@ -726,27 +764,27 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                 v.polyline(&[*at - pt(d, -d), *at + pt(d, -d)], v.px(1.5), 0xFF0000, 255, false);
             }
             sch::Kind::NetLabel(l) => {
-                v.disc(l.at, 381_000, v.px(2.0), LABEL, 255);
-                v.text_in(&l.font, &l.text, l.at + pt(0, 254_000), l.height(), l.angle, (0.0, 0.0), thin, LABEL);
+                v.disc(l.at, 381_000, v.px(2.0), NET_LABEL, 255);
+                v.text_in(&l.font, &l.text, l.at + pt(0, 254_000), l.height(), l.angle, (0.0, 0.0), thin, NET_LABEL);
             }
             sch::Kind::PowerPort(pp) => power_port(v, pp, thin),
             sch::Kind::Port(p) => {
                 let r = [p.at + pt(0, p.height / 2), p.at + pt(p.width, p.height / 2), p.at + pt(p.width, -p.height / 2), p.at - pt(0, p.height / 2)];
-                v.fill(&[&r], BODY_FILL, 255);
-                v.polyline(&r, thin, BODY_LINE, 255, true);
-                v.text(&p.name, p.at + pt(254_000, 0), 2_032_000, 0.0, false, (0.0, 0.5), thin, LABEL);
+                v.fill(&[&r], PORT_FILL, 255);
+                v.polyline(&r, thin, PORT_LINE, 255, true);
+                v.text(&p.name, p.at + pt(254_000, 0), 2_032_000, 0.0, false, (0.0, 0.5), thin, PORT_TEXT);
             }
             sch::Kind::SheetSymbol(s) => {
                 let r = [s.at, s.at + pt(s.size.x, 0), s.at + pt(s.size.x, -s.size.y), s.at - pt(0, s.size.y)];
-                v.fill(&[&r], 0xD8F0FF, 255);
-                v.polyline(&r, thin, BODY_LINE, 255, true);
-                v.text(&s.name, s.at + pt(0, 254_000), LABEL_H, 0.0, false, (0.0, 0.0), thin, LABEL);
-                v.text(&s.file, s.at - pt(0, s.size.y + 254_000), NAME_H, 0.0, false, (0.0, 1.0), thin, LABEL);
+                v.fill(&[&r], SHEET_FILL, 255);
+                v.polyline(&r, thin, SHEET_LINE, 255, true);
+                v.text(&s.name, s.at + pt(0, 254_000), LABEL_H, 0.0, false, (0.0, 0.0), thin, SHEET_TEXT);
+                v.text(&s.file, s.at - pt(0, s.size.y + 254_000), NAME_H, 0.0, false, (0.0, 1.0), thin, SHEET_TEXT);
                 for e in &s.entries {
                     let look = sch::entry_look(s, e, NAME_H);
-                    v.fill(&[&look.outline], 0xFFFF80, 255);
-                    v.polyline(&look.outline, thin, BODY_LINE, 255, true);
-                    v.text(&e.name, look.text_at, NAME_H, look.angle, false, look.anchor, thin, BODY_LINE);
+                    v.fill(&[&look.outline], ENTRY_FILL, 255);
+                    v.polyline(&look.outline, thin, ENTRY_LINE, 255, true);
+                    v.text(&e.name, look.text_at, NAME_H, look.angle, false, look.anchor, thin, ENTRY_LINE);
                 }
             }
             sch::Kind::Text(t) => v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.at, t.size.max(1_270_000), t.angle, anchor(t.justify), thin, DESIGNATOR),
@@ -798,11 +836,11 @@ fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPlace, Option<
     let (d, val) = labels;
     v.text(&d.text, d.at, d.size, d.angle, false, d.anchor, thin, DESIGNATOR);
     if let Some(val) = val {
-        v.text(&val.text, val.at, val.size, val.angle, false, val.anchor, thin, LABEL);
+        v.text(&val.text, val.at, val.size, val.angle, false, val.anchor, thin, PARAMETER);
     }
     // Visible parameters, each its own text as in Altium.
     for (_, l) in coppercraft_model::params::component_params(c) {
-        v.text(&l.text, l.at, l.size, l.angle, false, l.anchor, thin, LABEL);
+        v.text(&l.text, l.at, l.size, l.angle, false, l.anchor, thin, PARAMETER);
     }
 }
 
@@ -811,23 +849,23 @@ fn shape(v: &mut View, s: &sch::Shape, f: &dyn Fn(Point) -> Point) {
     match s {
         sch::Shape::Line { a, b, width } => {
             let w = w(v, *width);
-            v.polyline(&[f(*a), f(*b)], w, BODY_LINE, 255, false);
+            v.polyline(&[f(*a), f(*b)], w, SYMBOL_LINE, 255, false);
         }
         sch::Shape::Polyline { points, width } => {
             let pts: Vec<Point> = points.iter().map(|q| f(*q)).collect();
             let w = w(v, *width);
-            v.polyline(&pts, w, BODY_LINE, 255, false);
+            v.polyline(&pts, w, SYMBOL_LINE, 255, false);
         }
         sch::Shape::Bezier { points, width } => {
             let pts: Vec<Point> = sch::bezier(points).into_iter().map(f).collect();
             let w = w(v, *width);
-            v.polyline(&pts, w, BODY_LINE, 255, false);
+            v.polyline(&pts, w, SYMBOL_LINE, 255, false);
         }
         sch::Shape::Polygon { points, width, filled } => {
             let pts: Vec<Point> = points.iter().map(|q| f(*q)).collect();
-            v.fill(&[&pts], if *filled { BODY_LINE } else { BODY_FILL }, 255);
+            v.fill(&[&pts], if *filled { SYMBOL_LINE } else { BODY_FILL }, 255);
             let w = w(v, *width);
-            v.polyline(&pts, w, BODY_LINE, 255, true);
+            v.polyline(&pts, w, SYMBOL_LINE, 255, true);
         }
         sch::Shape::Rect { a, b, width, filled } => {
             let pts = [*a, pt(b.x, a.y), *b, pt(a.x, b.y)].map(f);
@@ -844,7 +882,7 @@ fn shape(v: &mut View, s: &sch::Shape, f: &dyn Fn(Point) -> Point) {
         sch::Shape::Arc { arc, width } => {
             let pts: Vec<Point> = arc.flatten(25_400).into_iter().map(f).collect();
             let w = w(v, *width);
-            v.polyline(&pts, w, BODY_LINE, 255, false);
+            v.polyline(&pts, w, SYMBOL_LINE, 255, false);
         }
         sch::Shape::Ellipse { centre, radius, width, filled } => {
             let pts: Vec<Point> = (0..32)

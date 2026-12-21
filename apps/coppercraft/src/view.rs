@@ -294,16 +294,7 @@ fn text_in(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb::TextFont, 
 
 // ---- schematic
 
-const WIRE: u32 = 0x000080;
-const BODY_FILL: u32 = 0xFFFFB0;
-const BODY_LINE: u32 = 0x800000;
-/// Signal harnesses and their connectors: our own teal, so a harness never reads as a bus.
-const HARNESS: u32 = 0x00776B;
-const HARNESS_FILL: u32 = 0xD9F2EE;
-const PIN: u32 = 0x000000;
-const LABEL: u32 = 0x000000;
-const POWER: u32 = 0x000080;
-const DESIGNATOR: u32 = 0x000080;
+use coppercraft_render::sch_palette::*;
 
 pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
     let w = xf.stroke(254_000, 1.0, rgb(WIRE));
@@ -334,25 +325,25 @@ pub fn sheet(p: &egui::Painter, xf: &Xf, sheet: &sch::Sheet) {
             sch::Kind::NetLabel(l) => {
                 let (angle, anchor) = l.readable();
                 let align = if anchor.0 > 0.5 { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM };
-                text_in(p, xf, &l.font, l.at, &l.text, l.height(), align, angle, rgb(LABEL))
+                text_in(p, xf, &l.font, l.at, &l.text, l.height(), align, angle, rgb(NET_LABEL))
             }
             sch::Kind::PowerPort(pp) => power_port(p, xf, pp),
             sch::Kind::Port(port) => {
                 let a = xf.p(port.at);
                 let r = egui::Rect::from_min_size(a - vec2(0.0, xf.len(port.height) / 2.0), vec2(xf.len(port.width), xf.len(port.height)));
-                p.rect(r, 0.0, rgb(0xFFFFB0), Stroke::new(1.0, rgb(BODY_LINE)), egui::StrokeKind::Middle);
-                text(p, xf, port.at + coppercraft_model::geom::pt(254_000, 0), &port.name, 2_032_000, Align2::LEFT_CENTER, 0.0, rgb(LABEL));
+                p.rect(r, 0.0, rgb(PORT_FILL), Stroke::new(1.0, rgb(PORT_LINE)), egui::StrokeKind::Middle);
+                text(p, xf, port.at + coppercraft_model::geom::pt(254_000, 0), &port.name, 2_032_000, Align2::LEFT_CENTER, 0.0, rgb(PORT_TEXT));
             }
             sch::Kind::SheetSymbol(s) => {
                 let r = egui::Rect::from_two_pos(xf.p(s.at), xf.p(s.at + coppercraft_model::geom::pt(s.size.x, -s.size.y)));
-                p.rect(r, 0.0, rgb(0xD8F0FF), Stroke::new(1.0, rgb(BODY_LINE)), egui::StrokeKind::Middle);
-                text(p, xf, s.at, &s.name, 2_540_000, Align2::LEFT_BOTTOM, 0.0, rgb(LABEL));
-                text(p, xf, s.at - coppercraft_model::geom::pt(0, s.size.y), &s.file, 2_032_000, Align2::LEFT_TOP, 0.0, rgb(LABEL));
+                p.rect(r, 0.0, rgb(SHEET_FILL), Stroke::new(1.0, rgb(SHEET_LINE)), egui::StrokeKind::Middle);
+                text(p, xf, s.at, &s.name, 2_540_000, Align2::LEFT_BOTTOM, 0.0, rgb(SHEET_TEXT));
+                text(p, xf, s.at - coppercraft_model::geom::pt(0, s.size.y), &s.file, 2_032_000, Align2::LEFT_TOP, 0.0, rgb(SHEET_TEXT));
                 for e in &s.entries {
                     let look = sch::entry_look(s, e, 2_032_000);
-                    p.add(Shape::convex_polygon(look.outline.iter().map(|q| xf.p(*q)).collect(), rgb(0xFFFF80), Stroke::new(1.0, rgb(BODY_LINE))));
+                    p.add(Shape::convex_polygon(look.outline.iter().map(|q| xf.p(*q)).collect(), rgb(ENTRY_FILL), Stroke::new(1.0, rgb(ENTRY_LINE))));
                     let al = |f: f64| if f < 0.25 { egui::Align::Min } else if f > 0.75 { egui::Align::Max } else { egui::Align::Center };
-                    text(p, xf, look.text_at, &e.name, 2_032_000, Align2([al(look.anchor.0), al(look.anchor.1)]), look.angle, rgb(BODY_LINE));
+                    text(p, xf, look.text_at, &e.name, 2_032_000, Align2([al(look.anchor.0), al(look.anchor.1)]), look.angle, rgb(ENTRY_LINE));
                 }
             }
             sch::Kind::SignalHarness { points, name } => {
@@ -423,9 +414,6 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> coppercraft_model::geom::Rect {
     r
 }
 
-const DRAWING: u32 = 0x0000FF;
-const DRAWING_FILL: u32 = 0xE8F0FF;
-const DIRECTIVE: u32 = 0xC00000;
 
 /// A drawing shape placed on a sheet: blue outline, pale fill only when `filled` (a symbol's
 /// shapes use the body colours instead, see [`shape`]).
@@ -548,8 +536,10 @@ fn anchor(j: sch::Justify) -> Align2 {
 
 /// `rot` turns symbol text with its part (texts are stored in the symbol's frame).
 fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, f: &dyn Fn(Point) -> Point, rot: f64, designator: &str) {
-    let line = |w: Coord| xf.stroke(w, 1.0, rgb(BODY_LINE));
-    let fill = |filled: bool, w: Coord| if filled && w > 254_000 { rgb(BODY_LINE) } else if filled { rgb(BODY_LINE) } else { Color32::TRANSPARENT };
+    // Lines, arcs and polygons are blue; rectangles keep the dark red body colours.
+    let line = |w: Coord| xf.stroke(w, 1.0, rgb(SYMBOL_LINE));
+    let edge = |w: Coord| xf.stroke(w, 1.0, rgb(BODY_LINE));
+    let fill = |filled: bool| if filled { rgb(SYMBOL_LINE) } else { Color32::TRANSPARENT };
     match s {
         sch::Shape::Line { a, b, width } => {
             p.line_segment([xf.p(f(*a)), xf.p(f(*b))], line(*width));
@@ -558,12 +548,12 @@ fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, f: &dyn Fn(Point) -> Point,
             p.add(Shape::line(points.iter().map(|q| xf.p(f(*q))).collect(), line(*width)));
         }
         sch::Shape::Polygon { points, width, filled } => {
-            p.add(Shape::convex_polygon(points.iter().map(|q| xf.p(f(*q))).collect(), fill(*filled, *width), line(*width)));
+            p.add(Shape::convex_polygon(points.iter().map(|q| xf.p(f(*q))).collect(), fill(*filled), line(*width)));
         }
         sch::Shape::Rect { a, b, width, filled } | sch::Shape::RoundRect { a, b, width, filled, .. } => {
             let pts = [*a, coppercraft_model::geom::pt(b.x, a.y), *b, coppercraft_model::geom::pt(a.x, b.y)].map(|q| xf.p(f(q)));
             let body = if *filled { rgb(BODY_LINE) } else { rgb(BODY_FILL) };
-            p.add(Shape::convex_polygon(pts.to_vec(), body, line(*width)));
+            p.add(Shape::convex_polygon(pts.to_vec(), body, edge(*width)));
         }
         sch::Shape::Arc { arc, width } => {
             p.add(Shape::line(arc.flatten(25_400).into_iter().map(|q| xf.p(f(q))).collect(), line(*width)));
@@ -610,11 +600,11 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::Label
     let al = |a: (f64, f64)| Align2([if a.0 < 0.25 { egui::Align::Min } else if a.0 > 0.75 { egui::Align::Max } else { egui::Align::Center }, if a.1 < 0.25 { egui::Align::Max } else if a.1 > 0.75 { egui::Align::Min } else { egui::Align::Center }]);
     text(p, xf, d.at, &d.text, d.size, al(d.anchor), d.angle, rgb(DESIGNATOR));
     if let Some(v) = v {
-        text(p, xf, v.at, &v.text, v.size, al(v.anchor), v.angle, rgb(LABEL));
+        text(p, xf, v.at, &v.text, v.size, al(v.anchor), v.angle, rgb(PARAMETER));
     }
     // Visible parameters, each its own text as in Altium.
     for (_, l) in coppercraft_model::params::component_params(c) {
-        text(p, xf, l.at, &l.text, l.size, al(l.anchor), l.angle, rgb(LABEL));
+        text(p, xf, l.at, &l.text, l.size, al(l.anchor), l.angle, rgb(PARAMETER));
     }
     if SHOW_HIDDEN_FIELDS.load(std::sync::atomic::Ordering::Relaxed) {
         // The parameters the part does not already draw, in grey under it.
