@@ -1,24 +1,91 @@
-//! ParallelSegment: two tracks on different nets, on one layer, that run side by side closer than
-//! the rule's gap for longer than its limit (crosstalk).
+//! Parallel Segment checks the cumulative close run length between different nets.
 
 use super::*;
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy)]
+struct Constraint {
+    gap: Coord,
+    limit: Coord,
+    adjacent: bool,
+}
+
+impl Constraint {
+    fn read(rule: &Rule) -> Option<Self> {
+        // Protel ASCII documents GAP, LIMIT and LAYERKIND. Retain the CopperCraft aliases.
+        let gap = rule.length("GAP").or_else(|| rule.length("PARALLELGAP"))?.0;
+        let limit = rule.length("LIMIT").or_else(|| rule.length("PARALLELLIMIT"))?.0;
+        let layers = rule.get("LAYERKIND").or_else(|| rule.get("LAYERCHECKING"))
+            .unwrap_or("SameLayer").to_ascii_lowercase().replace(' ', "");
+        let adjacent = match layers.as_str() {
+            "samelayer" => false,
+            "adjacentlayers" => true,
+            _ => return None,
+        };
+        Some(Self { gap, limit, adjacent })
+    }
+}
+
+struct Finding {
+    intervals: BTreeMap<usize, Vec<(f64, f64)>>,
+    min_space: f64,
+    at: Point,
+    items: Vec<ItemRef>,
+}
+
+impl Finding {
+    fn length(&mut self) -> f64 {
+        self.intervals.values_mut().map(|intervals| {
+            intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let (mut total, mut end) = (0.0, 0.0_f64);
+            for &(start, next) in intervals.iter() {
+                total += (next - end.max(start)).max(0.0);
+                end = end.max(next);
+            }
+            total
+        }).sum()
+    }
+}
 
 impl Ctx<'_> {
     pub(crate) fn parallel(&mut self) {
-        if of_kind(self.rules, &RuleKind::ParallelSegment).is_empty() {
+        let rules = of_kind(self.rules, &RuleKind::ParallelSegment);
+        if rules.is_empty() {
             return;
         }
-        let mut found = vec![];
-        let tracks: Vec<usize> = (0..self.objs.len()).filter(|&i| self.infos[self.objs[i].info].kind == ObjectKind::Track).collect();
-        for (n, &i) in tracks.iter().enumerate() {
-            for &j in &tracks[n + 1..] {
-                let (a, b) = (&self.objs[i], &self.objs[j]);
-                if a.layer != b.layer || a.net == b.net || a.owner == b.owner {
+        let constraints: Vec<_> = rules.iter().map(|rule| Constraint::read(rule)).collect();
+        let pairs: HashSet<_> = self.board.pairs.iter().filter_map(|pair| {
+            let a = self.board.net(&pair.positive)?.0;
+            let b = self.board.net(&pair.negative)?.0;
+            Some((a.min(b), a.max(b)))
+        }).collect();
+        let tracks: Vec<_> = self.objs.iter().enumerate().filter_map(|(index, obj)| {
+            (self.infos[obj.info].kind == ObjectKind::Track).then_some((index, obj))
+        }).collect();
+        let mut findings = BTreeMap::new();
+
+        for (index, &(i, first)) in tracks.iter().enumerate() {
+            for &(j, second) in &tracks[index + 1..] {
+                let (Some(first_net), Some(second_net)) = (first.net, second.net) else { continue };
+                if first_net == second_net || first.layer.abs_diff(second.layer) > 1 || first.owner == second.owner {
                     continue;
                 }
-                // unverified key: no corpus sample
-                let Some(rule) = applicable(self.rules, &RuleKind::ParallelSegment, &self.infos[a.info], Some(&self.infos[b.info])) else { continue };
-                let (Some(gap), Some(limit)) = (rule.length("PARALLELGAP").map(|l| l.0), rule.length("PARALLELLIMIT").map(|l| l.0)) else { continue };
+                let (i, a, b, net_a, net_b) = if first_net.0 < second_net.0 {
+                    (i, first, second, first_net.0, second_net.0)
+                } else {
+                    (j, second, first, second_net.0, first_net.0)
+                };
+                if pairs.contains(&(net_a, net_b)) {
+                    continue;
+                }
+                let Some((rule_index, _)) = rules.iter().enumerate().find(|(_, rule)| {
+                    rule.applies(&self.infos[a.info], Some(&self.infos[b.info]))
+                }) else { continue };
+                let Some(constraint) = constraints[rule_index] else { continue };
+                if a.layer.abs_diff(b.layer) != usize::from(constraint.adjacent) {
+                    continue;
+                }
+
                 let ((p, q), (r, s)) = (a.geo.segs[0], b.geo.segs[0]);
                 let (dx, dy) = ((q.x - p.x) as f64, (q.y - p.y) as f64);
                 let len = dx.hypot(dy);
@@ -28,28 +95,48 @@ impl Ctx<'_> {
                 let (ux, uy) = (dx / len, dy / len);
                 let along = |t: Point| (t.x - p.x) as f64 * ux + (t.y - p.y) as f64 * uy;
                 let across = |t: Point| -(t.x - p.x) as f64 * uy + (t.y - p.y) as f64 * ux;
-                // Parallel to within a hair: both ends of the other track sit at one offset.
                 let (o1, o2) = (across(r), across(s));
                 if (o1 - o2).abs() > 2000.0 {
                     continue;
                 }
-                let overlap = len.min(along(r).max(along(s))) - 0.0_f64.max(along(r).min(along(s)));
-                let edge = (o1 + o2) / 2.0;
-                let space = edge.abs() - a.geo.r - b.geo.r;
-                if overlap > limit as f64 && space < gap as f64 {
-                    let message = format!(
-                        "{}: tracks run parallel for {} with {} between them, the rule allows {} over {}; space them out or shorten the run",
-                        label(rule, ""),
-                        mm_str(overlap.round() as Coord),
-                        mm_str(space.max(0.0).round() as Coord),
-                        mm_str(limit),
-                        mm_str(gap)
-                    );
-                    found.push(Violation { kind: Kind::ParallelSegment, message, at: pt((p.x + q.x) / 2, (p.y + q.y) / 2), items: vec![a.key.clone(), b.key.clone()] });
+                let start = along(r).min(along(s)).max(0.0);
+                let end = along(r).max(along(s)).min(len);
+                let space = ((o1 + o2) / 2.0).abs() - a.geo.r - b.geo.r;
+                if end <= start || space > constraint.gap as f64 {
+                    continue;
+                }
+
+                let finding = findings.entry((rule_index, net_a, net_b)).or_insert_with(|| Finding {
+                    intervals: BTreeMap::new(),
+                    min_space: space,
+                    at: pt((p.x + q.x) / 2, (p.y + q.y) / 2),
+                    items: vec![],
+                });
+                finding.min_space = finding.min_space.min(space);
+                finding.intervals.entry(i).or_default().push((start, end));
+                for item in [&a.key, &b.key] {
+                    if !finding.items.contains(item) {
+                        finding.items.push(item.clone());
+                    }
                 }
             }
         }
-        self.out.extend(found);
+
+        for ((rule_index, _, _), mut finding) in findings {
+            let Some(constraint) = constraints[rule_index] else { continue };
+            let length = finding.length();
+            if length > constraint.limit as f64 {
+                let message = format!(
+                    "{}: tracks run parallel for {} with as little as {} between them, the rule allows {} over {}; space them out or shorten the run",
+                    label(rules[rule_index], ""),
+                    mm_str(length.round() as Coord),
+                    mm_str(finding.min_space.max(0.0).round() as Coord),
+                    mm_str(constraint.limit),
+                    mm_str(constraint.gap)
+                );
+                self.out.push(Violation { kind: Kind::ParallelSegment, message, at: finding.at, items: finding.items });
+            }
+        }
     }
 }
 
@@ -57,11 +144,11 @@ impl Ctx<'_> {
 mod tests {
     use super::*;
 
-    fn track(id: u64, net: u32, a: (f64, f64), b: (f64, f64)) -> Item {
+    pub(super) fn track(id: u64, net: u32, a: (f64, f64), b: (f64, f64)) -> Item {
         Item { id: Id(id), origin: None, net: Some(NetId(net)), kind: pcb::Kind::Track { layer: Layer::Copper(0), a: pt(mm(a.0), mm(a.1)), b: pt(mm(b.0), mm(b.1)), width: mm(0.2) } }
     }
 
-    fn board(second: Item) -> Board {
+    pub(super) fn board(second: Item) -> Board {
         let c = [pt(0, 0), pt(mm(40.0), 0), pt(mm(40.0), mm(20.0)), pt(0, mm(20.0))];
         let outline = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
         let mut rule = Rule::new(RuleKind::ParallelSegment, "Parallel", 1);
@@ -70,7 +157,7 @@ mod tests {
         Board { outline, nets: vec![Net { name: "A".into() }, Net { name: "B".into() }], rules: vec![rule], items: vec![track(1, 0, (5.0, 10.0), (30.0, 10.0)), second], ..Default::default() }
     }
 
-    fn found(b: &Board) -> Vec<String> {
+    pub(super) fn found(b: &Board) -> Vec<String> {
         check(b).into_iter().filter(|v| v.kind == Kind::ParallelSegment).map(|v| v.message).collect()
     }
 
@@ -85,5 +172,42 @@ mod tests {
         assert!(found(&board(track(2, 1, (25.0, 10.5), (40.0, 10.5)))).is_empty());
         // Same net is not crosstalk.
         assert!(found(&board(track(2, 0, (5.0, 10.5), (30.0, 10.5)))).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::tests::{board, found, track};
+    use super::*;
+
+    #[test]
+    fn recorded_parallel_limits_sum_split_segments_without_counting_overlap_twice() {
+        let mut b = board(track(2, 1, (5.0, 10.5), (13.0, 10.5)));
+        b.rules[0] = Rule::from_props(&[
+            ("RULEKIND".into(), "ParallelSegment".into()),
+            ("NAME".into(), "Close parallel".into()),
+            ("ENABLED".into(), "TRUE".into()),
+            ("LAYERKIND".into(), "SameLayer".into()),
+            ("GAP".into(), "40mil".into()),
+            ("LIMIT".into(), "400mil".into()),
+        ]);
+        assert!(found(&b).is_empty());
+        b.items.push(track(3, 1, (12.0, 10.5), (21.0, 10.5)));
+        let results = found(&b);
+        assert_eq!(results.len(), 1);
+        assert!(results[0].contains("run parallel for 16mm"), "{results:?}");
+    }
+
+    #[test]
+    fn adjacent_layer_setting_and_diff_pair_exclusion_are_applied() {
+        let mut other = track(2, 1, (5.0, 10.5), (30.0, 10.5));
+        let pcb::Kind::Track { layer, .. } = &mut other.kind else { unreachable!() };
+        *layer = Layer::Copper(1);
+        let mut b = board(other);
+        assert!(found(&b).is_empty());
+        b.rules[0].set("LAYERKIND", "AdjacentLayers");
+        assert_eq!(found(&b).len(), 1);
+        b.pairs.push(pcb::DiffPair { name: "Pair".into(), positive: "A".into(), negative: "B".into() });
+        assert!(found(&b).is_empty());
     }
 }
