@@ -97,7 +97,7 @@ pub fn checks(kind: &RuleKind) -> bool {
     CHECKED.contains(kind)
         || matches!(
             kind,
-            K::RoutingVias | K::RoutingLayers | K::DiffPairsRouting | K::MatchedLengths | K::ModifiedPolygon | K::PolygonConnect | K::UnConnectedPin | K::ComponentClearance | K::SilkToSolderMaskClearance | K::SilkToSilkClearance | K::MinimumSolderMaskSliver | K::HoleToHoleClearance | K::NetAntennae | K::Height
+            K::RoutingVias | K::RoutingLayers | K::DiffPairsRouting | K::MatchedLengths | K::Length | K::ModifiedPolygon | K::PolygonConnect | K::UnConnectedPin | K::ComponentClearance | K::SilkToSolderMaskClearance | K::SilkToSilkClearance | K::MinimumSolderMaskSliver | K::HoleToHoleClearance | K::NetAntennae | K::Height
         )
 }
 
@@ -177,6 +177,7 @@ pub fn violation_kind(kind: &RuleKind) -> Option<Kind> {
         K::RoutingLayers => Kind::RoutingLayer,
         K::DiffPairsRouting => Kind::DiffPair,
         K::MatchedLengths => Kind::MatchedLength,
+        K::Length => Kind::NetLength,
         _ => return None,
     })
 }
@@ -284,6 +285,8 @@ pub enum Kind {
     DiffPair,
     /// A net shorter than the longest under its MatchedLengths rule by more than the tolerance.
     MatchedLength,
+    /// A net's routed length outside its Length rule's minimum or maximum.
+    NetLength,
     /// Two tracks meeting at less than 90 degrees (an acid trap). Advice from [`acute_angles`] for
     /// design.check; DRC does not report it.
     AcuteAngle,

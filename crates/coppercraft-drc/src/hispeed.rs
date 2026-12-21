@@ -228,6 +228,32 @@ impl<'a> Ctx<'a> {
         if !of_kind(self.rules, &RuleKind::MatchedLengths).is_empty() {
             self.matched_lengths(board, &pairs);
         }
+        if !of_kind(self.rules, &RuleKind::Length).is_empty() {
+            self.net_lengths(board);
+        }
+    }
+
+    /// Each routed net's length against its Length rule's MINLIMIT and MAXLIMIT (tracks and arcs,
+    /// as MatchedLengths measures). A net with nothing routed has no length to judge.
+    fn net_lengths(&mut self, board: &Board) {
+        for n in 0..board.nets.len() {
+            let net = NetId(n as u32);
+            let rs = runs(board, net);
+            let Some(longest) = rs.iter().max_by(|a, b| a.len.total_cmp(&b.len)) else { continue };
+            let info = self.run_info(board, longest);
+            let Some(rule) = applicable(self.rules, &RuleKind::Length, &info, None) else { continue };
+            let len: f64 = rs.iter().map(|r| r.len).sum();
+            let (min, max) = (rule.length("MINLIMIT").map(|l| l.0 as f64), rule.length("MAXLIMIT").map(|l| l.0 as f64));
+            let name = board.net_name(net).unwrap_or("?");
+            let msg = match (min, max) {
+                (Some(lo), _) if lo > 0.0 && len + SLACK < lo => Some(format!("net {name} is {} long, {} under the {} minimum; lengthen it", mm3(len), mm3(lo - len), mm3(lo))),
+                (_, Some(hi)) if hi > 0.0 && len > hi + SLACK => Some(format!("net {name} is {} long, {} over the {} maximum; shorten it", mm3(len), mm3(len - hi), mm3(hi))),
+                _ => None,
+            };
+            if let Some(m) = msg {
+                self.out.push(Violation { kind: Kind::NetLength, message: format!("{}: {m}", label(rule, "")), at: longest.mid(), items: vec![ItemRef::Item(longest.id)] });
+            }
+        }
     }
 
     fn run_info(&self, board: &Board, r: &Run) -> Info {
@@ -393,6 +419,31 @@ mod tests {
         let v: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::DiffPair).collect();
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].message.contains("USB_P runs"), "{}", v[0].message);
+    }
+
+    #[test]
+    fn a_net_outside_its_length_rules_limits_is_flagged() {
+        let mut r = Rule::new(RuleKind::Length, "Length", 1);
+        r.set_scope1("InNet('CLK')");
+        r.set("MINLIMIT", coppercraft_rules::format_length(mm(10.0)));
+        r.set("MAXLIMIT", coppercraft_rules::format_length(mm(30.0)));
+        let mut b = board(r);
+        track(&mut b, 2, pt(mm(5.0), mm(15.0)), pt(mm(20.0), mm(15.0)), mm(0.2));
+        // USB_P is outside the rule's scope however long it is.
+        track(&mut b, 0, pt(mm(1.0), mm(5.0)), pt(mm(2.0), mm(5.0)), mm(0.2));
+        let lens = |b: &Board| check(b).into_iter().filter(|v| v.kind == Kind::NetLength).map(|v| v.message).collect::<Vec<_>>();
+        assert!(lens(&b).is_empty(), "{:?}", lens(&b));
+        let end = |b: &mut Board, x: f64| {
+            let pcb::Kind::Track { b: e, .. } = &mut b.items[0].kind else { unreachable!() };
+            e.x = mm(x);
+        };
+        end(&mut b, 8.0);
+        let v = lens(&b);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("net CLK is 3.000 mm long") && v[0].contains("7.000 mm under the 10.000 mm minimum"), "{}", v[0]);
+        end(&mut b, 40.0);
+        let v = lens(&b);
+        assert!(v[0].contains("over the 30.000 mm maximum"), "{v:?}");
     }
 
     #[test]

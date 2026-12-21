@@ -288,7 +288,7 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     openings thinner than MinimumSolderMaskSliver, starter 0.05 mm), `hole_to_hole` (drills closer than
     HoleToHoleClearance edge to edge), `net_antenna` (a track end that reaches nothing on its net: route it on or
     `edit.delete` the stub), `height` (a part's tallest 3D body outside its Height rule), `unpoured_polygon`
-    (a pour never poured, out of date or shelved: `pcb.pour.repour`), `polygon_connect` (a pad or via on a pour's net joined to it by fewer thermal spokes than the pour's relief asks, default 4 of 10 mil; clear room round it or change the pour's connect style), `unconnected_pin` (only under an UnConnectedPin rule: a pad
+    (a pour never poured, out of date or shelved: `pcb.pour.repour`), `net_length` (a routed net's length outside its Length rule's MINLIMIT or MAXLIMIT), `polygon_connect` (a pad or via on a pour's net joined to it by fewer thermal spokes than the pour's relief asks, default 4 of 10 mil; clear room round it or change the pour's connect style), `unconnected_pin` (only under an UnConnectedPin rule: a pad
     on a net that no track, via or pour reaches), `routing_layer` (a track on a layer its RoutingLayers rule turns off),
     `diff_pair` (a differential pair's track off the DiffPairsRouting width for its layer, its two nets closer than
     the minimum gap, or a net running apart from its partner for longer than the maximum uncoupled length: route it
