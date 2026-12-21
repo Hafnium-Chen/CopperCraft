@@ -885,6 +885,15 @@ fn notes(b: &Board) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use coppercraft_render::pdf;
+
+    fn assert_fab_annotation(plain: &[u8], marked: &[u8], label: &str) {
+        let plain = pdf::text(plain);
+        let marked = pdf::text(marked);
+        let show_label = format!("({label}) Tj");
+        assert!(!plain.contains(&show_label) && marked.contains(&show_label), "missing placed label {label}");
+        assert!(marked.matches(" S Q\n").count() > plain.matches(" S Q\n").count(), "no new strokes for {label}");
+    }
 
     #[test]
     fn wrap_and_fit() {
@@ -905,10 +914,10 @@ mod tests {
         let l = DRAWING_LAYER;
         let item = |kind| Item { id: coppercraft_model::Id(0), origin: None, net: None, kind };
         p.boards[0].items.push(item(Kind::Track { layer: l, a: pt(0, mm(-5.0)), b: pt(mm(40.0), mm(-5.0)), width: mm(0.15) }));
-        p.boards[0].items.push(item(Kind::Text(Text { layer: l, at: pt(mm(15.0), mm(-4.5)), text: "40.00 mm".into(), height: mm(1.5), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() })));
+        let label = "Mechanical 1 note";
+        p.boards[0].items.push(item(Kind::Text(Text { layer: l, at: pt(mm(15.0), mm(-4.5)), text: label.into(), height: mm(1.5), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() })));
         let marked = fab_drawing(&p, 0, "2026-12-20").unwrap();
-        // The line and the label (stroked or as PDF text) add at least 100 bytes.
-        assert!(marked.len() > plain.len() + 100, "{} vs {}", marked.len(), plain.len());
+        assert_fab_annotation(&plain, &marked, label);
         if let Ok(out) = std::env::var("COPPERCRAFT_FAB_PDF") {
             std::fs::write(out, &marked).unwrap();
         }
@@ -927,14 +936,16 @@ mod tests {
         let plain = fab_drawing(&p, 0, "2026-12-21").unwrap();
         let mut d = Dimension::new(DimKind::Linear, DRAWING_LAYER, vec![pt(0, 0), pt(mm(40.0), 0)]);
         d.offset = mm(-5.0);
+        d.prefix = "Placed span ".into();
+        let label = d.label();
         p.boards[0].items.push(Item { id: coppercraft_model::Id(0), origin: None, net: None, kind: Kind::Dimension(d) });
         let marked = fab_drawing(&p, 0, "2026-12-21").unwrap();
-        assert!(marked.len() > plain.len() + 100, "{} vs {}", marked.len(), plain.len());
+        assert_fab_annotation(&plain, &marked, &label);
     }
 
-    /// A drill table placed on Mechanical 1 is drawn on the fab drawing: its ruled lines and text.
+    /// A layer-stack table placed on Mechanical 1 is drawn with its ruled lines and title.
     #[test]
-    fn the_fab_drawing_shows_a_placed_drill_table() {
+    fn the_fab_drawing_shows_a_placed_layer_stack_table() {
         use coppercraft_geom::{mm, pt};
         use coppercraft_model::pcb::{Edge, FabTable, TableKind};
         let r = [pt(0, 0), pt(mm(40.0), 0), pt(mm(40.0), mm(25.0)), pt(0, mm(25.0))];
@@ -944,6 +955,6 @@ mod tests {
         let plain = fab_drawing(&p, 0, "2026-12-20").unwrap();
         p.boards[0].tables.push(FabTable { id: coppercraft_model::Id(9), kind: TableKind::LayerStack, layer: DRAWING_LAYER, at: pt(mm(45.0), mm(25.0)), height: mm(1.0) });
         let tabled = fab_drawing(&p, 0, "2026-12-20").unwrap();
-        assert!(tabled.len() > plain.len() + 500, "{} vs {}", tabled.len(), plain.len());
+        assert_fab_annotation(&plain, &tabled, "LAYER STACK");
     }
 }

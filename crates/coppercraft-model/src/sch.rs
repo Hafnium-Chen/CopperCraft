@@ -1143,8 +1143,10 @@ mod tests {
         let long = (pt(-40_000 * M, 0), pt(40_000 * M, 0));
         let s = wires(&[long, (pt(-1_234 * M, 0), pt(-1_234 * M, 500 * M)), (pt(800 * M, 0), pt(800 * M, -500 * M)), (pt(SHEET_GRID_CELL * 3, 0), pt(SHEET_GRID_CELL * 3, 100 * M))]);
         let mut got = junction_points(&s);
+        let mut expected = vec![pt(-1_234 * M, 0), pt(800 * M, 0), pt(SHEET_GRID_CELL * 3, 0)];
         got.sort_by_key(|p| p.x);
-        assert_eq!(got, vec![pt(-1_234 * M, 0), pt(800 * M, 0), pt(SHEET_GRID_CELL * 3, 0)]);
+        expected.sort_by_key(|p| p.x);
+        assert_eq!(got, expected);
         // A corner of two wires is not a junction; a third wire at the corner makes one.
         let corner = wires(&[(pt(0, 0), pt(100 * M, 0)), (pt(100 * M, 0), pt(100 * M, 100 * M))]);
         assert!(junction_points(&corner).is_empty());
