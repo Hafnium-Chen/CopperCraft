@@ -241,7 +241,7 @@ mod tests {
         let text = worksheet(&t, pt(nm(297.0), nm(210.0)), &[]);
         let parsed = crate::sexpr::parse(&text).unwrap();
         assert_eq!(parsed.head(), Some("kicad_wks"));
-        for want in ["${TITLE}", "${REVISION}", "${ISSUE_DATE}", "${COMMENT1}", "${COMMENT2}", "${#} / ${##}", "${FILENAME}", "${SIZE}", "${REV1DATE}", "${COMPANY}", "\"DOCUMENT\""] {
+        for want in ["${TITLE}", "${REVISION}", "${ISSUE_DATE}", "${COMMENT1}", "${COMMENT2}", "${#} / ${##}", "${FILENAME}", "${SIZE}", "${REV1DATE}", "(bitmap", "\"DOCUMENT\""] {
             assert!(text.contains(want), "{want} missing");
         }
         for zone in ["\"1\"", "\"5\"", "\"A\"", "\"D\""] {

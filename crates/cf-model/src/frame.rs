@@ -225,9 +225,7 @@ impl Object {
 impl Template {
     /// Resolve the logo without adding bundled assets to project data.
     pub fn logo<'a>(&self, project_logo: &'a [u8]) -> &'a [u8] {
-        if !project_logo.is_empty() { project_logo }
-        else if self.coppercraft_logo { include_bytes!("../../../apps/coppercraft/assets/brand/png/logo-mono-256.png") }
-        else { &[] }
+        logo_png(project_logo, self.coppercraft_logo)
     }
 
     pub fn parse(text: &str, path: &str) -> Result<Template, Error> {
@@ -497,7 +495,7 @@ pub enum Prim {
     Text { text: String, at: Point, height: Coord, anchor: (f64, f64), bold: bool, rgb: u32, fit: Coord },
     /// The project logo, scaled to fit the box and centred. `fallback` is drawn instead when the
     /// project has none.
-    Logo { min: Point, max: Point, fallback: String },
+    Logo { min: Point, max: Point, fallback: String, coppercraft_logo: bool },
 }
 
 /// The sheet's paper, its outer frame and its drawing border, or `None` when the sheet has no
@@ -597,11 +595,15 @@ pub fn draw(project: &Project, index: usize) -> Vec<Prim> {
     draw_with(sheet, &t, &Fields::of(project, index))
 }
 
-/// Resolve a sheet's effective template and its logo using the same fallback as drawing.
-pub fn sheet_logo(project: &Project, index: usize) -> &[u8] {
-    project.sheets.get(index)
-        .and_then(|sheet| template(project, &sheet.template).or_else(|| template(project, DEFAULT)))
-        .map_or(project.logo.as_slice(), |t| t.logo(&project.logo))
+/// Project artwork takes precedence over the logo selected by the template.
+pub fn logo_png(project_logo: &[u8], coppercraft_logo: bool) -> &[u8] {
+    if !project_logo.is_empty() {
+        project_logo
+    } else if coppercraft_logo {
+        include_bytes!("../../../apps/coppercraft/assets/brand/png/logo-mono-256.png")
+    } else {
+        &[]
+    }
 }
 
 /// A sheet's frame from template `t` with fields `f`.
@@ -675,7 +677,7 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
                 let text = if *style == Style::Label { text.to_uppercase() } else { text };
                 out.push(Prim::Text { text, at: *at + o, height: *size, anchor: justify_anchor(*justify), bold, rgb, fit: *fit });
             }
-            Object::Logo { min, max, .. } => out.push(Prim::Logo { min: *min + o, max: *max + o, fallback: f.get("Company").unwrap_or("").to_string() }),
+            Object::Logo { min, max, .. } => out.push(Prim::Logo { min: *min + o, max: *max + o, fallback: f.get("Company").unwrap_or("").to_string(), coppercraft_logo: t.coppercraft_logo }),
         }
     }
     out

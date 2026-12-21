@@ -30,9 +30,9 @@ pub(super) fn paint(p: &Painter, xf: &Xf, project: &Project, sheet: usize) {
                 }
             }
             Prim::Text { text, at, height, anchor, bold, rgb: c, fit } => label(p, xf, &text, at, height, anchor, bold, rgb(c), fit),
-            Prim::Logo { min, max, fallback } => {
+            Prim::Logo { min, max, fallback, coppercraft_logo } => {
                 let r = Rect::from_two_pos(xf.p(min), xf.p(max));
-                if !logo(p, r, cf_model::frame::sheet_logo(project, sheet)) {
+                if !logo(p, r, cf_model::frame::logo_png(&project.logo, coppercraft_logo)) {
                     let h = ((max.y - min.y) / 5).min(3_000_000);
                     let c = cf_model::geom::pt((min.x + max.x) / 2, (min.y + max.y) / 2);
                     label(p, xf, &fallback, c, h, (0.5, 0.5), true, rgb(cf_model::frame::INK), max.x - min.x);
@@ -127,7 +127,9 @@ impl super::Shell {
         let Some(sheet) = project.sheets.get(index) else { return };
         let paper = frame::paper_of(sheet.size);
         let orient = Orientation::of(sheet.size);
-        let templates: Vec<String> = frame::templates(project).into_iter().map(|t| t.name).collect();
+        let choices = frame::templates(project);
+        let has_default_logo = frame::find(&choices, &sheet.template).or_else(|| frame::find(&choices, frame::DEFAULT)).is_some_and(|t| t.coppercraft_logo);
+        let templates: Vec<String> = choices.into_iter().map(|t| t.name).collect();
         let template = if sheet.template.is_empty() { frame::DEFAULT.to_string() } else { sheet.template.clone() };
         let mut own = Fields::default();
         for p in &sheet.params {
@@ -182,12 +184,12 @@ impl super::Shell {
                 ui.end_row();
                 ui.label("Logo");
                 ui.horizontal(|ui| {
-                    if ui.button(if has_logo { "Change..." } else { "Choose PNG..." }).clicked()
+                    if ui.button(if has_logo || has_default_logo { "Replace PNG..." } else { "Choose PNG..." }).clicked()
                         && let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("PNG image", &["png"]).set_title("Company logo for title blocks").pick_file()
                     {
                         run.push(("project.logo", json!({"path": path})));
                     }
-                    if has_logo && ui.button("Remove").clicked() {
+                    if has_logo && ui.button(if has_default_logo { "Use default" } else { "Remove" }).clicked() {
                         run.push(("project.logo", json!({"clear": true})));
                     }
                 });
