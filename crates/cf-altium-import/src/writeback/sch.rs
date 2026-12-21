@@ -4,7 +4,8 @@
 //!
 //! Written back: parts moved, turned or mirrored (with every record they own), designator and
 //! parameter values, wires and buses (vertices), junctions, no-ERC marks, bus entries, net labels,
-//! power ports, ports, free texts (position, text, orientation), moved text frames and sheet
+//! power ports, ports, free texts (position, text, orientation), the font of net labels, texts and
+//! text frames (the sheet's font table gains an entry when none matches), moved text frames and sheet
 //! symbols (position, size, name, file and their entries). New objects are copies of one of their
 //! kind already on the sheet (a new part copies a part with the same symbol) with fresh unique
 //! ids; deleted objects go with everything they own, and OWNERINDEX is renumbered.
@@ -489,6 +490,64 @@ fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: 
         (Kind::Shape(_), Kind::Shape(_)) => return Err("sheet graphics"),
         _ => return Err("objects that changed kind"),
     }
+    match (was, now) {
+        (Kind::NetLabel(a), Kind::NetLabel(b)) if a.font != b.font => set_font(doc, i, &b.font),
+        (Kind::Text(a), Kind::Text(b)) if a.font != b.font => set_font(doc, i, &b.font),
+        _ => Ok(()),
+    }
+}
+
+/// The name Altium knows a bundled family by: Liberation Sans has Arial's metrics, and Windows
+/// has no JetBrains Mono.
+pub(super) fn altium_family(family: &str) -> &str {
+    match family {
+        "Liberation Sans" => "Arial",
+        "JetBrains Mono" => "Courier New",
+        f => f,
+    }
+}
+
+/// Point object `i` (a net label, label or text frame) at the sheet's font entry for `font`, at
+/// the size and rotation its own entry has. An entry whose name maps to the same family keeps
+/// its name (an Arial text made bold stays Arial). With no matching entry the table (on the
+/// sheet record, object 0) gains one. The schematic default is Altium's Times New Roman.
+pub(super) fn set_font(doc: &mut SchDoc, i: usize, font: &cf_model::pcb::TextFont) -> Result<(), &'static str> {
+    use cf_model::pcb::TextFont;
+    let sheet = doc.objects().first().filter(|r| r.kind() == Some(T::Sheet) && r.is_text()).ok_or("sheets without a font table")?;
+    let count = sheet.get_i64("FONTIDCOUNT").unwrap_or(0).max(0);
+    let cur = doc.objects()[i].get_i64("FONTID").unwrap_or(1).clamp(1, count.max(1));
+    let field = |k: &str, j: i64| sheet.get_str(&format!("{k}{j}")).unwrap_or_default();
+    let flag = |k: &str, j: i64| sheet.get_bool(&format!("{k}{j}")).unwrap_or(false);
+    let cur_name = field("FONTNAME", cur);
+    let (name, bold, italic) = match font {
+        TextFont::Stroke => ("Times New Roman".to_string(), false, false),
+        TextFont::TrueType { family, bold, italic } if crate::family_of(&cur_name) == family.as_str() && !cur_name.is_empty() => (cur_name.clone(), *bold, *italic),
+        TextFont::TrueType { family, bold, italic } => (altium_family(family).to_string(), *bold, *italic),
+    };
+    let same_cell = |j: i64| ["SIZE", "ROTATION", "UNDERLINE", "STRIKEOUT"].iter().all(|k| field(k, j) == field(k, cur));
+    let found = (1..=count).find(|&j| same_cell(j) && field("FONTNAME", j).eq_ignore_ascii_case(&name) && flag("BOLD", j) == bold && flag("ITALIC", j) == italic);
+    let id = match found {
+        Some(j) => j,
+        None => {
+            let j = count + 1;
+            let copy: Vec<(String, String)> = ["SIZE", "ROTATION", "UNDERLINE", "STRIKEOUT"].iter().filter(|k| !field(k, cur).is_empty()).map(|k| (format!("{k}{j}"), field(k, cur))).collect();
+            let sheet = &mut doc.objects_mut()[0];
+            for (k, v) in copy {
+                sheet.set(&k, v);
+            }
+            sheet.set(&format!("FONTNAME{j}"), name);
+            for (k, on) in [("BOLD", bold), ("ITALIC", italic)] {
+                if on {
+                    sheet.set(&format!("{k}{j}"), "T");
+                }
+            }
+            sheet.set("FONTIDCOUNT", j.to_string());
+            j
+        }
+    };
+    if id != cur || doc.objects()[i].get("FONTID").is_none() {
+        doc.objects_mut()[i].set("FONTID", id.to_string());
+    }
     Ok(())
 }
 
@@ -624,7 +683,13 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
     }
     fresh(&mut r, ids, seed);
     doc.header.records.push(r);
-    Ok(())
+    // The copy has its pattern's font; give it its own.
+    let new = doc.objects().len() - 1;
+    match (it, &refs.iter().find(|(i, _)| *i == ti).map(|(_, t)| &t.kind)) {
+        (Kind::NetLabel(l), Some(Kind::NetLabel(t))) if l.font != t.font => set_font(doc, new, &l.font),
+        (Kind::Text(l), Some(Kind::Text(t))) if l.font != t.font => set_font(doc, new, &l.font),
+        _ => Ok(()),
+    }
 }
 
 /// Remove objects `gone` (indices into the objects) and everything they own, renumbering

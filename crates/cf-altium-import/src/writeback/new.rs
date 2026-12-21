@@ -500,7 +500,8 @@ const SHEET_FRAME: Frame = Frame(Placement { at: Point::ZERO, rotation: 0.0, mir
 /// The writer of one sheet: records in order and the font table they use.
 struct W {
     recs: Vec<Record>,
-    fonts: Vec<i64>,
+    /// Size in points, name, bold, italic.
+    fonts: Vec<(i64, String, bool, bool)>,
     ids: BTreeSet<String>,
     skipped: BTreeMap<&'static str, usize>,
     /// Designator to unique id of the parts written so far, on any sheet.
@@ -508,11 +509,20 @@ struct W {
 }
 
 impl W {
-    /// Font id (from 1) for text `size` nanometres high: Altium sizes are points of 10 mil.
+    /// Font id (from 1) for text `size` nanometres high in the schematic default (Times New
+    /// Roman): Altium sizes are points of 10 mil.
     fn font(&mut self, size: i64) -> i64 {
+        self.font_in(size, &cf_model::pcb::TextFont::Stroke)
+    }
+    /// [`W::font`] in `font`: a bundled family under the name Altium knows it by.
+    fn font_in(&mut self, size: i64, font: &cf_model::pcb::TextFont) -> i64 {
         let pts = ((size as f64 / 254_000.0).round() as i64).max(1);
-        let i = self.fonts.iter().position(|&p| p == pts).unwrap_or_else(|| {
-            self.fonts.push(pts);
+        let want = match font {
+            cf_model::pcb::TextFont::Stroke => (pts, "Times New Roman".to_string(), false, false),
+            cf_model::pcb::TextFont::TrueType { family, bold, italic } => (pts, super::sch::altium_family(family).to_string(), *bold, *italic),
+        };
+        let i = self.fonts.iter().position(|f| *f == want).unwrap_or_else(|| {
+            self.fonts.push(want);
             self.fonts.len() - 1
         });
         i as i64 + 1
@@ -578,7 +588,7 @@ impl W {
                 solid(R::new(T::Ellipse).owner(owner).at(f.p(*centre)).c("RADIUS", rad.x).c("SECONDARYRADIUS", rad.y).int("LINEWIDTH", line_width(*width)).s("COLOR", LINE), *filled, false)
             }
             Shape::Text(t) => {
-                let font = self.font(t.size);
+                let font = self.font_in(t.size, &t.font);
                 R::new(T::Label).owner(owner).at(f.p(t.at)).int("ORIENTATION", quarter(f.text_angle(t.angle))).int("JUSTIFICATION", justification(t.justify)).s("FONTID", font).s("COLOR", LINE).text("TEXT", &t.text)
             }
         };
@@ -670,7 +680,7 @@ fn io_type(io: PortIo) -> i64 {
 }
 
 fn sheet_doc(sheet: &Sheet, file: &str, renamed: &BTreeMap<String, String>, links: &mut BTreeMap<String, String>, report: &mut Report) -> cf_altium::Result<Vec<u8>> {
-    let mut w = W { recs: vec![], fonts: vec![10], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: std::mem::take(links) };
+    let mut w = W { recs: vec![], fonts: vec![(10, "Times New Roman".into(), false, false)], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: std::mem::take(links) };
     // The header record, then the sheet record (object 0), filled in once the fonts are known.
     w.push(R(vec![]).done());
     w.push(R::new(T::Sheet).done());
@@ -696,7 +706,7 @@ fn sheet_doc(sheet: &Sheet, file: &str, renamed: &BTreeMap<String, String>, link
             Kind::Junction { at } => R::new(T::Junction).s("COLOR", BLUE).at(*at),
             Kind::NoErc { at } => R::new(T::NoErc).s("COLOR", LINE).at(*at),
             Kind::NetLabel(l) => {
-                let font = w.font(l.height());
+                let font = w.font_in(l.height(), &l.font);
                 R::new(T::NetLabel).s("COLOR", LINE).s("FONTID", font).at(l.at).int("ORIENTATION", quarter(l.angle)).text("TEXT", &l.text)
             }
             Kind::PowerPort(p) => {
@@ -758,8 +768,13 @@ fn sheet_doc(sheet: &Sheet, file: &str, renamed: &BTreeMap<String, String>, link
     }
     // The sheet record: a custom sheet of the drawing's size and the font table.
     let mut sh = R::new(T::Sheet).s("FONTIDCOUNT", w.fonts.len());
-    for (i, pts) in w.fonts.iter().enumerate() {
-        sh = sh.s(&format!("SIZE{}", i + 1), pts).s(&format!("FONTNAME{}", i + 1), "Times New Roman");
+    for (i, (pts, name, bold, italic)) in w.fonts.iter().enumerate() {
+        sh = sh.s(&format!("SIZE{}", i + 1), pts).s(&format!("FONTNAME{}", i + 1), name);
+        for (k, on) in [("BOLD", bold), ("ITALIC", italic)] {
+            if *on {
+                sh = sh.s(&format!("{k}{}", i + 1), "T");
+            }
+        }
     }
     let size = if sheet.size.x > 0 && sheet.size.y > 0 { sheet.size } else { Point { x: 279_400_000, y: 215_900_000 } };
     sh = sh
@@ -868,5 +883,56 @@ mod tests {
         assert!(matches!(kinds[2], Kind::NetLabel(l) if l.text == "VIN" && l.at == pt(5_080_000, 0)));
         assert!(matches!(kinds[3], Kind::PowerPort(pp) if pp.net == "GND" && pp.style == PowerStyle::PowerGround && pp.angle == 270.0));
         assert_eq!(back.size, sheet.size);
+    }
+
+    #[test]
+    fn fonts_go_into_the_font_table_under_altium_names() {
+        use cf_model::pcb::TextFont;
+        let tt = |family: &str, bold, italic| TextFont::TrueType { family: family.into(), bold, italic };
+        let mut p = Project::new("scratch");
+        let items = vec![
+            Kind::NetLabel(Label { at: pt(5_080_000, 0), text: "VIN".into(), angle: 0.0, size: 0, font: tt("Inter", true, false) }),
+            Kind::Text(cf_model::sch::Text { at: pt(0, 5_080_000), text: "Note".into(), size: 2_540_000, angle: 0.0, justify: Justify::BottomLeft, font: tt("Liberation Sans", false, true) }),
+            Kind::NetLabel(Label { at: pt(0, 0), text: "GND".into(), angle: 0.0, size: 0, font: tt("JetBrains Mono", false, false) }),
+        ];
+        let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: items.into_iter().map(|kind| Item { id: Default::default(), origin: None, kind }).collect(), ..Default::default() };
+        let mut report = Report::default();
+        let bytes = sheet_doc(&sheet, "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut report).unwrap();
+        let doc = cf_altium::sch::SchDoc::from_compound(cf_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+        let names: Vec<String> = doc.objects()[0].fields().iter().filter(|(k, _)| k.starts_with("FONTNAME")).map(|(_, v)| String::from_utf8_lossy(v).into_owned()).collect();
+        assert!(names.iter().any(|n| n == "Arial") && names.iter().any(|n| n == "Courier New") && names.iter().any(|n| n == "Inter"), "{names:?}");
+        let back = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
+        let fonts: Vec<TextFont> = back
+            .items
+            .iter()
+            .filter_map(|i| match &i.kind {
+                Kind::NetLabel(l) => Some(l.font.clone()),
+                Kind::Text(t) => Some(t.font.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fonts, [tt("Inter", true, false), tt("Liberation Sans", false, true), tt("JetBrains Mono", false, false)]);
+
+        // Write-back of a font change: a matching entry is reused, a new look adds one, and
+        // the default is Times New Roman.
+        let mut doc = doc;
+        let count = |doc: &cf_altium::sch::SchDoc| doc.objects()[0].get_i64("FONTIDCOUNT").unwrap();
+        let label = |doc: &cf_altium::sch::SchDoc, text: &str| doc.objects().iter().position(|r| r.kind() == Some(T::NetLabel) && r.get_str("TEXT").as_deref() == Some(text)).unwrap();
+        let n = count(&doc);
+        let vin = label(&doc, "VIN");
+        super::super::sch::set_font(&mut doc, vin, &tt("JetBrains Mono", false, false)).unwrap();
+        assert_eq!(count(&doc), n, "the Courier New entry is reused");
+        let gnd = label(&doc, "GND");
+        super::super::sch::set_font(&mut doc, gnd, &tt("Liberation Sans", true, false)).unwrap();
+        assert_eq!(count(&doc), n + 1);
+        assert_eq!(doc.objects()[0].get_str(&format!("FONTNAME{}", n + 1)).as_deref(), Some("Arial"));
+        assert_eq!(doc.objects()[0].get_bool(&format!("BOLD{}", n + 1)), Some(true));
+        let back = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
+        let font_of = |text: &str| back.items.iter().find_map(|i| match &i.kind {
+            Kind::NetLabel(l) if l.text == text => Some(l.font.clone()),
+            _ => None,
+        });
+        assert_eq!(font_of("VIN"), Some(tt("JetBrains Mono", false, false)));
+        assert_eq!(font_of("GND"), Some(tt("Liberation Sans", true, false)));
     }
 }
