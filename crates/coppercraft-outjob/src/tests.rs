@@ -444,3 +444,17 @@ fn legacy_schematic_output_loads_with_hover_notes_disabled() {
     assert_eq!(output.kind, Kind::SchematicPdf(Some(SchematicPdfSettings::default())));
     assert_eq!(serde_json::to_value(&output.kind).unwrap()["settings"]["include_hover_notes"], false);
 }
+
+#[test]
+fn schematic_pdf_uses_the_face_recorded_on_text() {
+    let mut session = coppercraft_engine::Session::default();
+    session.run("sch.sheet.add", serde_json::json!({"name": "Named faces"})).unwrap();
+    session.run("sch.place.text", serde_json::json!({
+        "sheet": 0, "at": ["1000mil", "2000mil"], "text": "Measured 10 kΩ",
+        "font": "Liberation Serif", "bold": true, "italic": true
+    })).unwrap();
+    let bytes = crate::pdfs::schematic(&session.project, "2026-12-21").unwrap();
+    let pdf = coppercraft_render::pdf::text(&bytes);
+    assert!(pdf.contains("/LiberationSerif-BoldItalic"));
+    assert!(pdf.contains("(Measured 10 kΩ) Tj"));
+}

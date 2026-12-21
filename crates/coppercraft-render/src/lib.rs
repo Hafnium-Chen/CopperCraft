@@ -31,6 +31,12 @@ pub trait Canvas {
     fn font_text(&mut self, _s: &str, _at: Xy, _size: f32, _angle: f32, _anchor: (f32, f32), _rgb: u32) -> bool {
         false
     }
+
+    /// Place searchable text in a named face when the canvas supports it.
+    #[allow(clippy::too_many_arguments)]
+    fn styled_text(&mut self, _s: &str, _at: Xy, _size: f32, _angle: f32, _anchor: (f32, f32), _rgb: u32, _style: &pdf::Style) -> bool {
+        false
+    }
 }
 
 fn color(rgb: u32, alpha: u8) -> Color {
@@ -107,6 +113,11 @@ impl Canvas for pdf::Page {
     }
     fn font_text(&mut self, s: &str, at: Xy, size: f32, angle: f32, anchor: (f32, f32), rgb: u32) -> bool {
         self.text_turned(at, size, s, rgb, angle, anchor);
+        true
+    }
+
+    fn styled_text(&mut self, s: &str, at: Xy, size: f32, angle: f32, anchor: (f32, f32), rgb: u32, style: &pdf::Style) -> bool {
+        self.text_turned_in(at, size, s, rgb, style, angle, anchor);
         true
     }
 }
@@ -205,13 +216,27 @@ impl<'a> View<'a> {
 }
 
 impl View<'_> {
-    /// `text` as [`View::text`] sets it, unmirrored, in `font`: a TrueType family fills its glyph
-    /// outlines (the same in a PNG and a PDF), and `Stroke` is the schematic's default look.
+    /// Place unmirrored schematic text in its named face. The default schematic font uses
+    /// [`View::text`]. Canvases without font support draw the glyph outlines.
     #[allow(clippy::too_many_arguments)]
     pub fn text_in(&mut self, font: &coppercraft_model::pcb::TextFont, text: &str, at: Point, height: Coord, angle: f64, anchor: (f64, f64), width: f32, rgb: u32) {
         let coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } = font else {
             return self.text(text, at, height, angle, false, anchor, width, rgb);
         };
+        if self.sx > 0.0 && self.sy > 0.0 && !text.contains('\n') {
+            let style = pdf::Style::new(family, *bold, *italic);
+            let face = coppercraft_gerber::ttf::face(family, *bold, *italic);
+            let metrics = coppercraft_gerber::ttf::em_metrics(&face);
+            let size = self.len(height) / (metrics.ascender - metrics.descender) as f32;
+            let (angle, anchor) = if upside_down(angle) {
+                (angle - 180.0, (1.0 - anchor.0, 1.0 - anchor.1))
+            } else {
+                (angle, anchor)
+            };
+            if self.canvas.styled_text(text, self.xy(at), size, angle as f32, (anchor.0 as f32, anchor.1 as f32), rgb, &style) {
+                return;
+            }
+        }
         for poly in coppercraft_gerber::ttf::placed(text, family, *bold, *italic, height, at, angle, anchor) {
             let mut rings: Vec<&[Point]> = vec![&poly.outline];
             rings.extend(poly.holes.iter().map(Vec::as_slice));
