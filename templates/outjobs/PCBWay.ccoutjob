@@ -3,6 +3,28 @@
   "columns_checked": "2026-12-20: BOM headers from the page's sample BOM (Sample_BOM_PCBWay.xlsx; its Type and notes columns left out). Centroid: the page asks for designator, X and Y, rotation and side (Top or Bottom); the sample centroid file uses Altium's layout (Designator, Footprint, Mid X, Mid Y, Ref X/Y, Pad X/Y, TB, Rotation, Comment), here without the Ref/Pad columns and with Layer for TB. Exact header names for the centroid are not stated on the page.",
   "containers": [
     {
+      "folder": "Validation/{project}-{date}",
+      "name": "Validation",
+      "outputs": [
+        {
+          "enabled": true,
+          "kind": "drc_report",
+          "name": "Design Rules Check"
+        },
+        {
+          "enabled": true,
+          "kind": "erc_report",
+          "name": "Electrical Rules Check"
+        },
+        {
+          "enabled": true,
+          "kind": "design_check",
+          "name": "Design Check"
+        }
+      ],
+      "zip": false
+    },
+    {
       "folder": "Fab/{project}-{date}",
       "name": "Fabrication",
       "outputs": [
@@ -130,5 +152,6 @@
   "description": "Upload the zip in Fab/ as the Gerber file; for assembly upload the BOM and centroid file from Assembly/. PCBWay sources parts by manufacturer part number, so fill each part's MPN. The assembly drawing PDF is for checking placement; the schematic and fab drawing PDFs go to Documentation/ for your records.",
   "format": "ccoutjob 1",
   "name": "PCBWay",
-  "source": "https://www.pcbway.com/assembly-file-requirements.html"
+  "source": "https://www.pcbway.com/assembly-file-requirements.html",
+  "stop_on_validation_errors": true
 }

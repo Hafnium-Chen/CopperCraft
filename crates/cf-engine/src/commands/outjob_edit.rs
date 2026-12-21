@@ -442,13 +442,18 @@ fn detail(v: &Value) -> String {
 
 /// The files of the job's check reports (drc_report, erc_report, design_check) that `outjob.run`
 /// will write for board `board`, by kind id: only those enabled and chosen by `only`.
-pub(super) fn check_reports(s: &mut crate::Session, job: &OutJob, board: usize, only: Option<&str>) -> Result<std::collections::HashMap<&'static str, Vec<(String, Vec<u8>)>>, Error> {
+/// The second part is what failed, in words: design rules errors, electrical rules errors and the
+/// blocking design checks that do not pass.
+pub(super) type Reports = (std::collections::HashMap<&'static str, Vec<(String, Vec<u8>)>>, Vec<String>);
+
+pub(super) fn check_reports(s: &mut crate::Session, job: &OutJob, board: usize, only: Option<&str>) -> Result<Reports, Error> {
     let wanted: Vec<&'static str> = job.containers.iter().flat_map(|c| c.outputs.iter().map(move |o| (c, o)))
         .filter(|(c, o)| o.enabled && only.is_none_or(|w| c.name.eq_ignore_ascii_case(w) || o.name.eq_ignore_ascii_case(w)))
         .filter_map(|(_, o)| matches!(o.kind, Kind::DrcReport | Kind::ErcReport | Kind::DesignCheck).then(|| o.kind.id())).collect();
     let mut out = std::collections::HashMap::new();
+    let mut failed: Vec<String> = vec![];
     if wanted.is_empty() {
-        return Ok(out);
+        return Ok((out, failed));
     }
     let name = super::design::output_name(s);
     let board_name = s.project.boards.get(board).map(|b| b.name.clone()).ok_or_else(|| Error::Refused(format!("the project has no board {board} (it has {})", s.project.boards.len())))?;
@@ -460,6 +465,9 @@ pub(super) fn check_reports(s: &mut crate::Session, job: &OutJob, board: usize, 
         let file = match id {
             "drc_report" => {
                 let drc = s.run("pcb.drc", json!({"board": board}))?;
+                if drc["errors"].as_u64().unwrap_or(0) > 0 {
+                    failed.push(format!("design rules check: {}", drc["message"].as_str().unwrap_or("violations")));
+                }
                 (format!("{name}-DRC.html"), super::drc_report::html(&name, &board_name, &date, &drc).0.into_bytes())
             }
             "erc_report" => {
@@ -470,12 +478,19 @@ pub(super) fn check_reports(s: &mut crate::Session, job: &OutJob, board: usize, 
                     (f("severity") != "error", vec![(i + 1).to_string(), if f("severity") == "error" { "Error".into() } else { "Warning".into() }, f("message"), f("fix")])
                 }).collect();
                 let errors = erc["errors"].as_u64().unwrap_or(0);
+                if errors > 0 {
+                    failed.push(format!("electrical rules check: {errors} error(s)"));
+                }
                 let verdict = if list.is_empty() { "ERC passed: no violations".to_string() } else { format!("ERC finished: {errors} error(s), {} warning(s)", list.len() as u64 - errors) };
                 (format!("{name}-ERC.html"), page("Electrical Rules Check Report", [&name, &board_name, &date], errors == 0, &verdict, &["No.", "Severity", "Message", "How to fix"], &rows))
             }
             _ => {
                 let check = s.run("design.check", json!({"board": board}))?;
                 let ready = check["ready"].as_bool().unwrap_or(false);
+                if !ready {
+                    let names: Vec<&str> = check["failing"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                    failed.push(format!("design check: {}", names.join(", ")));
+                }
                 let rows: Vec<(bool, Vec<String>)> = check["checks"].as_array().into_iter().flatten().map(|c| {
                     let ok = c["ok"].as_bool().unwrap_or(false);
                     let details: Vec<String> = c["details"].as_array().into_iter().flatten().map(detail).collect();
@@ -488,7 +503,7 @@ pub(super) fn check_reports(s: &mut crate::Session, job: &OutJob, board: usize, 
         };
         out.insert(id, vec![file]);
     }
-    Ok(out)
+    Ok((out, failed))
 }
 
 #[cfg(test)]
@@ -555,12 +570,12 @@ mod tests {
     fn outputs_are_added_renamed_moved_deleted_and_undone() {
         let (dir, mut s) = project("rows");
         let start = std::fs::read_to_string(dir.join("JLCPCB.ccoutjob")).unwrap();
-        // A validation output goes into a new Validation container; a second one is numbered.
-        let r = s.run("outjob.output.add", json!({"job": "JLCPCB.ccoutjob", "kind": "design_check"})).unwrap();
-        assert_eq!(r["output"], "Validation/Design Check");
-        assert_eq!(r["message"], "Added Design Check to Validation");
+        // The template has a Validation container; a validation output joins it, and a second one is numbered.
         let r = s.run("outjob.output.add", json!({"job": "JLCPCB.ccoutjob", "kind": "design_check"})).unwrap();
         assert_eq!(r["output"], "Validation/Design Check 2");
+        assert_eq!(r["message"], "Added Design Check 2 to Validation");
+        let r = s.run("outjob.output.add", json!({"job": "JLCPCB.ccoutjob", "kind": "design_check"})).unwrap();
+        assert_eq!(r["output"], "Validation/Design Check 3");
         // A fabrication output joins the container that has the fabrication outputs.
         let fab = job(&dir).containers.iter().find(|c| c.outputs.iter().any(|o| o.kind.category() == "Fabrication")).unwrap().name.clone();
         let r = s.run("outjob.output.add", json!({"job": "JLCPCB.ccoutjob", "kind": "gerber_job", "name": "Job 2"})).unwrap();
@@ -570,24 +585,24 @@ mod tests {
         let err = s.run("outjob.output.add", json!({"job": "JLCPCB.ccoutjob", "kind": "odb_plus_plus"})).unwrap_err().to_string();
         assert!(err.contains("cannot be made yet"), "{err}");
 
-        s.run("outjob.output.rename", json!({"job": "JLCPCB.ccoutjob", "output": "Validation/Design Check 2", "name": "Order check"})).unwrap();
+        s.run("outjob.output.rename", json!({"job": "JLCPCB.ccoutjob", "output": "Validation/Design Check 3", "name": "Order check"})).unwrap();
         let err = s.run("outjob.output.rename", json!({"job": "JLCPCB.ccoutjob", "output": "Validation/Order check", "name": "Design Check"})).unwrap_err().to_string();
         assert!(err.contains("already has an output Design Check"), "{err}");
         let r = s.run("outjob.output.move", json!({"job": "JLCPCB.ccoutjob", "output": "Validation/Order check", "by": -1})).unwrap();
-        assert_eq!(r["index"], 0);
+        assert_eq!(r["index"], 3);
         assert_eq!(r["message"], "Moved Order check up");
         let names = |dir: &std::path::Path| job(dir).containers.iter().find(|c| c.name == "Validation").unwrap().outputs.iter().map(|o| o.name.clone()).collect::<Vec<_>>();
-        assert_eq!(names(&dir), ["Order check", "Design Check"]);
-        s.run("outjob.output.delete", json!({"job": "JLCPCB.ccoutjob", "output": "Validation/Design Check"})).unwrap();
-        assert_eq!(names(&dir), ["Order check"]);
+        assert_eq!(names(&dir), ["Design Rules Check", "Electrical Rules Check", "Design Check", "Order check", "Design Check 2"]);
+        s.run("outjob.output.delete", json!({"job": "JLCPCB.ccoutjob", "output": "Validation/Design Check 2"})).unwrap();
+        assert_eq!(names(&dir), ["Design Rules Check", "Electrical Rules Check", "Design Check", "Order check"]);
 
         // Undo walks back to the template; redo walks forward again.
         let r = s.run("outjob.undo", json!({"job": "JLCPCB.ccoutjob"})).unwrap();
-        assert_eq!(r["undo"], "Delete Validation/Design Check");
-        assert_eq!(r["message"], "Undid \"Delete Validation/Design Check\"");
-        assert_eq!(names(&dir), ["Order check", "Design Check"]);
+        assert_eq!(r["undo"], "Delete Validation/Design Check 2");
+        assert_eq!(r["message"], "Undid \"Delete Validation/Design Check 2\"");
+        assert_eq!(names(&dir), ["Design Rules Check", "Electrical Rules Check", "Design Check", "Order check", "Design Check 2"]);
         s.run("outjob.redo", json!({"job": "JLCPCB.ccoutjob"})).unwrap();
-        assert_eq!(names(&dir), ["Order check"]);
+        assert_eq!(names(&dir), ["Design Rules Check", "Electrical Rules Check", "Design Check", "Order check"]);
         while s.run("outjob.undo", json!({"job": "JLCPCB.ccoutjob"})).is_ok() {}
         assert_eq!(std::fs::read_to_string(dir.join("JLCPCB.ccoutjob")).unwrap(), start);
         std::fs::remove_dir_all(&dir).ok();
@@ -630,9 +645,15 @@ mod tests {
     #[test]
     fn the_check_reports_are_written_by_outjob_run() {
         let (dir, mut s) = project("reports");
-        for kind in ["drc_report", "erc_report", "design_check"] {
-            s.run("outjob.output.add", json!({"job": "JLCPCB.ccoutjob", "kind": kind})).unwrap();
-        }
+        // The template stops on validation errors: this board has no outline, so nothing but the
+        // reports is made, and the refusal names what failed.
+        let err = s.run("outjob.run", json!({"job": "JLCPCB.ccoutjob"})).unwrap_err().to_string();
+        assert!(err.contains("validation failed") && err.contains("design check") && err.contains("outline"), "{err}");
+        assert!(!dir.join("Project Outputs").join("Fabrication").exists());
+        assert!(std::fs::read_dir(dir.join("Project Outputs/Validation")).unwrap().flatten().any(|e| e.path().is_dir()), "the reports are written");
+        // With the stop turned off the reports are made like any output.
+        let text = std::fs::read_to_string(dir.join("JLCPCB.ccoutjob")).unwrap().replace("\"stop_on_validation_errors\": true", "\"stop_on_validation_errors\": false");
+        std::fs::write(dir.join("JLCPCB.ccoutjob"), text).unwrap();
         let r = s.run("outjob.run", json!({"job": "JLCPCB.ccoutjob", "only": "Validation"})).unwrap();
         let files: Vec<String> = r["outputs"].as_array().unwrap().iter().flat_map(|o| o["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string())).collect();
         assert_eq!(files.len(), 3, "{r}");

@@ -430,8 +430,15 @@ cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .c
             }
         };
         // The check reports need the engine's checks: make them first.
-        let reports = super::outjob_edit::check_reports(s, &job, a.board, a.only.as_deref())?;
+        let (reports, failed) = super::outjob_edit::check_reports(s, &job, a.board, a.only.as_deref())?;
         let made = |k: &cf_outjob::Kind| reports.get(k.id()).cloned();
+        if job.stop_on_validation_errors && !failed.is_empty() {
+            // Write the validation reports so the failures can be read, and nothing else.
+            let mut checks = job.clone();
+            checks.containers.retain(|c| !c.outputs.is_empty() && c.outputs.iter().all(|o| matches!(o.kind, cf_outjob::Kind::DrcReport | cf_outjob::Kind::ErcReport | cf_outjob::Kind::DesignCheck)));
+            let wrote = cf_outjob::run_with(&checks, project, a.board, &dir, a.only.as_deref(), &made).map(|r| r.outputs.iter().map(|o| o.path.display().to_string()).collect::<Vec<_>>()).unwrap_or_default();
+            return Err(Error::Refused(format!("validation failed, so no outputs were made: {}{}", failed.join("; "), if wrote.is_empty() { String::new() } else { format!(" (reports in {})", wrote.join(", ")) })));
+        }
         let report = cf_outjob::run_with(&job, project, a.board, &dir, a.only.as_deref(), &made).map_err(|e| Error::Refused(e.to_string()))?;
         warnings.extend(report.warnings().map(String::from));
         // The BOM and the assembly drawing find the same problems: say each once.
