@@ -19,7 +19,7 @@ cd "$root"
 
 # Dev builds are versioned by build date and time; the app reads
 # COPPERCRAFT_VERSION at compile time (apps/coppercraft/build.rs).
-version="$(date +%Y.%m.%d.%H%M)"
+version="${COPPERCRAFT_VERSION:-$(date +%Y.%m.%d.%H%M)}"
 export COPPERCRAFT_VERSION="$version"
 
 cargo build --release -p coppercraft -p coppercraft-cli
