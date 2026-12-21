@@ -701,15 +701,9 @@ impl Shell {
                 view::sheet_glow(p, xf, &self.sheet_cache, sh, &[h], Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 60), 2.0);
             }
             view::sheet_glow(p, xf, &self.sheet_cache, sh, &ids, Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 130), 2.5);
-            for i in sh.items.iter().filter(|i| ids.contains(&i.id.0)) {
-                let grips: &[Point] = match &i.kind {
-                    sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points,
-                    _ => &[],
-                };
-                for q in grips {
-                    let r = egui::Rect::from_center_size(xf.p(*q), egui::vec2(6.0, 6.0));
-                    p.rect(r, 0.0, Color32::WHITE, Stroke::new(1.0, Color32::from_rgb(0x00, 0x78, 0xD4)), StrokeKind::Middle);
-                }
+            let hot = hover.and_then(|q| view::grip_at(sh, &ids, q, tol));
+            for g in view::sheet_grips(sh, &ids) {
+                view::draw_grip(p, xf, g.at, hot == Some(g));
             }
         }
         for sel in selection {

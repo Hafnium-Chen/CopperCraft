@@ -227,6 +227,40 @@ fn glow_px() -> f32 {
     GLOW.get().map_or(0.0, |g| g.1)
 }
 
+/// A grip on a selected wire, bus or signal harness: vertex `index` of item `id`, at `at`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grip {
+    pub id: u64,
+    pub index: usize,
+    pub at: Point,
+}
+
+/// The grips of the items `ids` on `sheet`: one at each vertex of a wire, bus or signal harness.
+pub fn sheet_grips(sheet: &sch::Sheet, ids: &[u64]) -> Vec<Grip> {
+    let mut out = vec![];
+    for i in sheet.items.iter().filter(|i| ids.contains(&i.id.0)) {
+        if let sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } = &i.kind {
+            out.extend(points.iter().enumerate().map(|(index, at)| Grip { id: i.id.0, index, at: *at }));
+        }
+    }
+    out
+}
+
+/// The grip of `ids` nearest `raw` within `tol` nanometres (a grip is [`GRIP_PX`] across).
+pub fn grip_at(sheet: &sch::Sheet, ids: &[u64], raw: Point, tol: Coord) -> Option<Grip> {
+    sheet_grips(sheet, ids).into_iter().filter(|g| g.at.distance(raw) <= tol as f64).min_by(|a, b| a.at.distance(raw).total_cmp(&b.at.distance(raw)))
+}
+
+/// A grip's size on screen, in points.
+pub const GRIP_PX: f32 = 6.0;
+
+/// Draw a grip: a white square, filled blue while the cursor is on it.
+pub fn draw_grip(p: &egui::Painter, xf: &Xf, at: Point, hot: bool) {
+    let r = egui::Rect::from_center_size(xf.p(at), vec2(GRIP_PX, GRIP_PX));
+    let blue = Color32::from_rgb(0x00, 0x78, 0xD4);
+    p.rect(r, 0.0, if hot { blue } else { Color32::WHITE }, Stroke::new(1.0, blue), egui::StrokeKind::Middle);
+}
+
 /// The sheet objects `ids` drawn again in `color` (translucent) with strokes `widen` pixels
 /// wider, over the sheet: the selection or hover highlight, shaped as each object is.
 #[allow(clippy::too_many_arguments)]
@@ -1809,6 +1843,16 @@ mod tests {
         assert_eq!(colours(false), vec![rgb(WIRE)], "off: every wire is navy");
         let on = colours(true);
         assert_eq!(on.len(), 2, "on: two nets, two colours");
+    }
+
+    #[test]
+    fn grips_sit_at_wire_vertices_and_the_nearest_is_hit() {
+        let mil = 25_400;
+        let sheet = sheet_of(vec![wire(1, pt(0, 0), pt(1000 * mil, 0)), wire(2, pt(0, 500 * mil), pt(300 * mil, 500 * mil))]);
+        let g = sheet_grips(&sheet, &[1]);
+        assert_eq!(g.iter().map(|g| (g.id, g.index, g.at)).collect::<Vec<_>>(), vec![(1, 0, pt(0, 0)), (1, 1, pt(1000 * mil, 0))], "only the selected wire's vertices");
+        assert_eq!(grip_at(&sheet, &[1, 2], pt(990 * mil, 5 * mil), 20 * mil).map(|g| (g.id, g.index)), Some((1, 1)));
+        assert_eq!(grip_at(&sheet, &[1, 2], pt(500 * mil, 0), 20 * mil), None, "mid-segment is not a grip");
     }
 
     #[test]
