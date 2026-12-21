@@ -112,7 +112,7 @@ fn command_stroke(key: &str) -> Stroke {
 /// The stroke a key press makes.
 pub fn stroke_of(key: egui::Key, modifiers: &egui::Modifiers) -> Stroke {
     // Keep the platform close gesture distinct from physical Control wiring.
-    if key == egui::Key::W && modifiers.mac_cmd && !modifiers.shift && !modifiers.alt {
+    if is_cmd_w(key, modifiers) {
         return "Ctrl+F4".parse().expect("close shortcut");
     }
     let mut s = Stroke::new(key_name(key));
@@ -122,6 +122,10 @@ pub fn stroke_of(key: egui::Key, modifiers: &egui::Modifiers) -> Stroke {
     s.shift = modifiers.shift;
     s.alt = modifiers.alt;
     s
+}
+
+pub(super) fn is_cmd_w(key: egui::Key, modifiers: &egui::Modifiers) -> bool {
+    key == egui::Key::W && modifiers.mac_cmd && !modifiers.ctrl && !modifiers.shift && !modifiers.alt
 }
 
 /// Every stroke typed this frame, as the shortcut engine and the rebinding box see them.
@@ -581,12 +585,18 @@ mod tests {
 
     #[test]
     fn physical_ctrl_w_starts_wiring_and_cmd_w_closes() {
-        let mut k = Keys::altium();
-        assert_eq!(resolves(&mut k, &stroke_of(egui::Key::W, &egui::Modifiers::CTRL).to_string(), Context::Schematic).as_deref(), Some("sch.place.wire"));
-        assert_eq!(resolves(&mut k, &stroke_of(egui::Key::W, &egui::Modifiers::CTRL).to_string(), Context::Pcb).as_deref(), Some("pcb.route.interactive"));
+        use super::super::presets::{Preset, builtin};
+        let ctrl = stroke_of(egui::Key::W, &egui::Modifiers::CTRL).to_string();
         let cmd = egui::Modifiers { mac_cmd: true, command: true, ..Default::default() };
-        assert_eq!(resolves(&mut k, &stroke_of(egui::Key::W, &cmd).to_string(), Context::Schematic).as_deref(), Some("window.close_document"));
-        assert_eq!(resolves(&mut k, "Ctrl+F4", Context::Pcb).as_deref(), Some("window.close_document"));
+        let cmd = stroke_of(egui::Key::W, &cmd).to_string();
+        for preset in [Preset::Altium, Preset::KiCad] {
+            let mut keys = Keys::new(builtin(preset));
+            for (context, tool) in [(Context::Schematic, "sch.place.wire"), (Context::Pcb, "pcb.route.interactive")] {
+                assert_eq!(resolves(&mut keys, &ctrl, context).as_deref(), Some(tool));
+                assert_eq!(resolves(&mut keys, &cmd, context).as_deref(), Some("window.close_document"));
+            }
+        }
+        let mut k = Keys::altium();
         assert_eq!(resolves(&mut k, "Ctrl+Shift+L", Context::Pcb).as_deref(), Some("edit.align.align_left"));
     }
 

@@ -9,21 +9,21 @@
 //! writes the menu tree both document types would get (any OS), for the test and for checking.
 
 use super::outline::Node;
-use super::{DocKind, Shell, keys::Keys, soon};
+use super::{DocKind, Shell, keys::{Keys, is_cmd_w}, soon};
 use coppercraft_keymap::Context;
 use serde_json::{Value, json};
 use solidcraft_ui_kit::Item;
 use solidcraft_ui_kit::window_chrome::native_menu::MenuBar;
 
-/// The last Cmd/Ctrl+W: when it came and whether Close Document already ran for it (the menu did).
+/// The last Cmd+W: when it came and whether Close Document already ran for it (the menu did).
 static CMD_W: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);
 /// A window close request this frame was a Cmd+W and has been turned into Close Document.
 static SWALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const CMD_W_WINDOW: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// Remember a Cmd/Ctrl+W in this frame's raw input (the key reached us, not the menu).
+/// Remember a Cmd+W in this frame's raw input (the key reached us, not the menu).
 pub(super) fn note_cmd_w(events: &[egui::Event]) {
-    let w = events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::W, pressed: true, modifiers, .. } if modifiers.mac_cmd));
+    let w = events.iter().any(|e| matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. } if is_cmd_w(*key, modifiers)));
     if w {
         *CMD_W.lock().unwrap() = Some((std::time::Instant::now(), false));
     }
@@ -318,9 +318,9 @@ mod tests {
         let now = Instant::now();
         let key = |m: egui::Modifiers| egui::Event::Key { key: egui::Key::W, physical_key: None, pressed: true, repeat: false, modifiers: m };
         *CMD_W.lock().unwrap() = None;
-        note_cmd_w(&[key(egui::Modifiers::NONE)]);
-        assert!(CMD_W.lock().unwrap().is_none(), "a bare W is not Cmd+W");
-        note_cmd_w(&[key(egui::Modifiers::COMMAND)]);
+        note_cmd_w(&[key(egui::Modifiers::NONE), key(egui::Modifiers::CTRL)]);
+        assert!(CMD_W.lock().unwrap().is_none(), "bare W and physical Ctrl+W do not close a document");
+        note_cmd_w(&[key(egui::Modifiers { mac_cmd: true, command: true, ..Default::default() })]);
         let at = CMD_W.lock().unwrap().take();
         assert!(at.is_some());
         assert_eq!(cmd_w_close(at, now), Some(true), "the key reached us: Close Document still has to run");

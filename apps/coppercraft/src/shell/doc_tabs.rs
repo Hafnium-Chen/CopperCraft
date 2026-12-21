@@ -1,5 +1,5 @@
 //! The document tabs above the editor, as Altium's: a project opens with none, the Projects tree
-//! opens them, and closing one (its x, Ctrl+W or Ctrl+F4) keeps the document in the project. When the
+//! opens them, and closing one (its x, Cmd+W on macOS or Ctrl+F4) keeps the document in the project. When the
 //! tabs no longer fit, the ones of each document type fold into one tab with a count and a list,
 //! and only the active document keeps a tab of its own.
 
@@ -205,7 +205,7 @@ impl Shell {
         }
     }
 
-    /// Window menu, Ctrl+W and Ctrl+F4: close the active document, or all of them.
+    /// Window menu and close shortcuts: close the active document, or all of them.
     pub(super) fn dt_command(&mut self, command: &str) -> bool {
         match command {
             "window.close_document" => {

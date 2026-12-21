@@ -290,7 +290,7 @@ mod tests {
         s.dr_jump(0, &row, false);
         assert!(s.docs[s.active].kind == DocKind::Pcb && !s.dr_is(s.active), "back on the board");
         assert!(!s.session.selection.is_empty(), "its objects are selected");
-        // Ctrl+W closes the tab.
+        // Closing the tab releases the report.
         let tab = s.docs.iter().position(|d| d.index >= DRC_DOC && d.index < DRC_DOC + 10).unwrap();
         s.active = tab;
         s.dt_command("window.close_document");
