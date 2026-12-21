@@ -235,7 +235,7 @@ cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on si
         let angle = a.rotation.rem_euclid(360.0);
         let width = cf_gerber::font::strokes(&a.text, height, false).iter().flat_map(|(p, q)| [p.x, q.x]).max().unwrap_or(0);
         let at = if mirror { a.at.pt() + pt(width, 0).rotated(angle) } else { a.at.pt() };
-        push(s, a.board, None, pcb::Kind::Text(pcb::Text { layer: l, at, text: a.text, height, stroke, angle, mirror }))
+        push(s, a.board, None, pcb::Kind::Text(pcb::Text { layer: l, at, text: a.text, height, stroke, angle, mirror, font: Default::default() }))
     });
 
 cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item (by `id`): its text, height, layer, rotation or position.", edits: true,

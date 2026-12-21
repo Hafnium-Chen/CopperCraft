@@ -100,18 +100,47 @@ pub fn placed_text(t: &cf_model::pcb::Text, pl: &cf_geom::Placement) -> cf_model
 /// the strokes start: the lower left corner, or the lower right for mirrored text (which runs
 /// left, so it reads from the bottom). Text that would read upside down from the side it faces
 /// turns 180 degrees about its own middle. The app view, screenshots and PDFs draw these same
-/// segments, so they match the fab output.
+/// segments, so they match the fab output. TrueType text gives the edges of its filled
+/// outlines ([`board_outline`]), so boxes and hit tests built from these segments fit it too.
 pub fn board_text(t: &cf_model::pcb::Text) -> Vec<(Point, Point)> {
-    let mut segs = strokes(&t.text, t.height, t.mirror);
+    if !t.font.is_stroke() {
+        return board_outline(t)
+            .iter()
+            .flat_map(|p| std::iter::once(&p.outline).chain(&p.holes))
+            .flat_map(|r| (0..r.len()).map(move |i| (r[i], r[(i + 1) % r.len()])))
+            .collect();
+    }
+    let segs = strokes(&t.text, t.height, t.mirror);
+    let flip = upright(t, segs.iter().flat_map(|(a, b)| [*a, *b]));
+    let at = |p: Point| t.at + flip.map_or(p, |c2| c2 - p).rotated(t.angle);
+    segs.into_iter().map(|(a, b)| (at(a), at(b))).collect()
+}
+
+/// A TrueType text's filled outlines in board coordinates, placed as [`board_text`] places
+/// strokes (same anchor, mirror and upright turn). Stroke text has none.
+pub fn board_outline(t: &cf_model::pcb::Text) -> Vec<cf_geom::Polygon> {
+    let cf_model::pcb::TextFont::TrueType { family, bold, italic } = &t.font else {
+        return Vec::new();
+    };
+    let polys = crate::ttf::outlines(&t.text, family, *bold, *italic, t.height, t.mirror);
+    let flip = upright(t, polys.iter().flat_map(|p| p.outline.iter().copied()));
+    let at = |p: &Point| t.at + flip.map_or(*p, |c2| c2 - *p).rotated(t.angle);
+    polys
+        .iter()
+        .map(|p| cf_geom::Polygon { outline: p.outline.iter().map(at).collect(), holes: p.holes.iter().map(|h| h.iter().map(at).collect()).collect() })
+        .collect()
+}
+
+/// When the text would read upside down from the side it faces: twice its middle (local
+/// coordinates of `pts`), to turn it 180 degrees about.
+fn upright(t: &cf_model::pcb::Text, pts: impl Iterator<Item = Point>) -> Option<Point> {
     let dir = pt(if t.mirror { -1_000_000 } else { 1_000_000 }, 0).rotated(t.angle);
     let x = if t.mirror { -dir.x } else { dir.x };
     let a = (dir.y as f64).atan2(x as f64).to_degrees().rem_euclid(360.0).round();
-    if a > 90.0 && a <= 270.0 {
-        let r: cf_geom::Rect = segs.iter().flat_map(|(a, b)| [*a, *b]).collect();
-        let c2 = r.min + r.max;
-        segs = segs.into_iter().map(|(a, b)| (c2 - a, c2 - b)).collect();
-    }
-    segs.into_iter().map(|(a, b)| (t.at + a.rotated(t.angle), t.at + b.rotated(t.angle))).collect()
+    (a > 90.0 && a <= 270.0).then(|| {
+        let r: cf_geom::Rect = pts.collect();
+        r.min + r.max
+    })
 }
 
 #[cfg(test)]
@@ -122,7 +151,7 @@ mod tests {
     fn bottom_text_is_mirrored_and_plots_the_same_placed_or_free() {
         use cf_geom::Placement;
         use cf_model::pcb::{Layer, Text};
-        let t = Text { layer: Layer::BottomOverlay, at: pt(10_000_000, 0), text: "AB".into(), height: 1_000_000, stroke: 100_000, angle: 0.0, mirror: true };
+        let t = Text { layer: Layer::BottomOverlay, at: pt(10_000_000, 0), text: "AB".into(), height: 1_000_000, stroke: 100_000, angle: 0.0, mirror: true, font: Default::default() };
         let r: cf_geom::Rect = board_text(&t).iter().flat_map(|(a, b)| [*a, *b]).collect();
         // Mirrored text runs left from `at`, and its first glyph (A) is at the right.
         assert!(r.max.x <= 10_000_000 && r.min.x < 9_000_000, "{r:?}");

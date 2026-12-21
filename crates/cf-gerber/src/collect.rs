@@ -319,11 +319,18 @@ impl Ctx {
         }
     }
 
-    /// Text plots as stroke-font segments (see [`font::board_text`]), so silk designators read
-    /// like the board view shows them.
+    /// Stroke text plots as stroke-font segments (see [`font::board_text`]), so silk designators
+    /// read like the board view shows them; TrueType text as its filled outlines.
     fn text(&mut self, t: &Text, xf: Xf) {
         let placed = xf.0.map_or_else(|| t.clone(), |pl| font::placed_text(t, &pl));
         let func = if self.net.is_some() { "Conductor" } else { "NonConductor" };
+        if !placed.font.is_stroke() {
+            // TrueType text plots as filled regions, holes joined by cut-ins.
+            for g in font::board_outline(&placed) {
+                self.put_as(t.layer, xf, Prim::Region(g), func);
+            }
+            return;
+        }
         for (a, b) in font::board_text(&placed) {
             self.put_as(t.layer, xf, Prim::Draw(a, b, t.stroke), func);
         }

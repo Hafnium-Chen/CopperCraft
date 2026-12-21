@@ -8,9 +8,11 @@ description = "Gerber X2 and Excellon fabrication output from a Coppercraft boar
 [dependencies]
 cf-geom = { path = "../cf-geom" }
 cf-model = { path = "../cf-model" }
+i_overlay = "9.3"
 jiff = "1"
 serde_json.workspace = true
 thiserror.workspace = true
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 zip.workspace = true
 
 [lints]

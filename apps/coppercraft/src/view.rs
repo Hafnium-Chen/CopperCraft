@@ -1800,7 +1800,7 @@ mod tests {
         assert_eq!(pick_board(&board, pt(fb.min.x, fb.max.y), 50_000), None);
         assert_eq!(pick_board(&board, c.placement.at, 50_000), Some(5));
         // A turned text outlines as its turned box.
-        let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R203".into(), height: mm, stroke: mm / 10, angle: 23.0, mirror: false };
+        let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R203".into(), height: mm, stroke: mm / 10, angle: 23.0, mirror: false, font: Default::default() };
         let r = text_ring(&t);
         let d = r[1] - r[0];
         assert!((((d.y as f64).atan2(d.x as f64).to_degrees()) - 23.0).abs() < 0.01, "{r:?}");
@@ -1860,7 +1860,7 @@ mod tests {
         // Free text at several angles, mirrored or not: the app's hit and selection box is the
         // stroke extent the Gerber plots, grown by half the stroke, never the old centred guess.
         for (angle, mirror) in [(0.0, false), (90.0, false), (180.0, false), (270.0, true), (30.0, true)] {
-            let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(5_000_000, 2_000_000), text: "R12".into(), height: 1_000_000, stroke: 150_000, angle, mirror };
+            let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(5_000_000, 2_000_000), text: "R12".into(), height: 1_000_000, stroke: 150_000, angle, mirror, font: Default::default() };
             let g: cf_model::geom::Rect = cf_gerber::font::board_text(&t).into_iter().flat_map(|(a, b)| [a, b]).collect();
             let want = g.inflate(75_001);
             assert_eq!(text_box(&t), want, "{angle} {mirror}");
@@ -1868,7 +1868,7 @@ mod tests {
             let b = pcb::Board { items: vec![pcb::Item { id: cf_model::Id(7), origin: None, net: None, kind: pcb::Kind::Text(t) }], ..Default::default() };
             assert_eq!(board_item_box(&b, 7), Some(want));
         }
-        let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R12".into(), height: 600_000, stroke: 0, angle: 0.0, mirror: false };
+        let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R12".into(), height: 600_000, stroke: 0, angle: 0.0, mirror: false, font: Default::default() };
         // It starts at the anchor and is one glyph height tall; three glyphs run past two cells.
         let r = text_box(&t);
         assert_eq!((r.min, r.max.y), (pt(-1, -1), 600_001));

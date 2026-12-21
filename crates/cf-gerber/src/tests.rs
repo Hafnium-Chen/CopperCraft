@@ -38,7 +38,7 @@ pub(crate) fn board() -> Board {
             item(Kind::Arc { layer: Layer::Copper(0), arc: Arc { centre: pt(mm(20.0), mm(10.0)), radius: mm(3.0), start: 0.0, sweep: 90.0 }, width: mm(0.25) }),
             item(Kind::Via(Via { at: pt(mm(25.0), mm(15.0)), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(1) })),
             item(Kind::Region { layer: Layer::Copper(0), polygon: tri, kind: RegionKind::Copper }),
-            item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(mm(3.0), mm(18.0)), text: "R1 a-b".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false })),
+            item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(mm(3.0), mm(18.0)), text: "R1 a-b".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() })),
             pad("1", pt(mm(5.0), mm(15.0)), Layer::MultiLayer, PadShape::Round, pt(mm(1.6), mm(1.6)), Some(Hole { diameter: mm(0.9), slot: None, plated: true })),
         ],
         components: vec![
@@ -48,7 +48,7 @@ pub(crate) fn board() -> Board {
             ]),
             comp("B1", Placement { at: pt(mm(20.0), mm(5.0)), rotation: 0.0, mirror: true }, vec![
                 pad("1", pt(mm(1.0), 0), Layer::Copper(0), PadShape::Rect, pt(mm(1.0), mm(1.0)), None),
-                item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, mm(2.0)), text: "B".into(), height: mm(1.0), stroke: mm(0.1), angle: 0.0, mirror: false })),
+                item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, mm(2.0)), text: "B".into(), height: mm(1.0), stroke: mm(0.1), angle: 0.0, mirror: false, font: Default::default() })),
             ]),
         ],
         ..Default::default()
@@ -355,7 +355,7 @@ fn dump_demo_for_inspection() {
 #[test]
 fn upside_down_silk_text_is_turned_upright() {
     let silk = |angle: f64, placement: Option<Placement>| {
-        let t = item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, 0), text: "R1".into(), height: mm(1.0), stroke: mm(0.15), angle, mirror: false }));
+        let t = item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, 0), text: "R1".into(), height: mm(1.0), stroke: mm(0.15), angle, mirror: false, font: Default::default() }));
         let b = match placement {
             None => Board { items: vec![t], ..Default::default() },
             Some(pl) => Board { components: vec![comp("R1", pl, vec![t])], ..Default::default() },
@@ -422,8 +422,8 @@ fn non_plated_hole_has_no_copper_and_goes_in_the_npth_file() {
 fn free_text_reaches_silk_and_copper() {
     let mut b = board();
     b.items = vec![
-        item(Kind::Text(Text { layer: Layer::BottomOverlay, at: pt(mm(5.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: true })),
-        item(Kind::Text(Text { layer: Layer::Copper(0), at: pt(mm(5.0), mm(8.0)), text: "CU".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false })),
+        item(Kind::Text(Text { layer: Layer::BottomOverlay, at: pt(mm(5.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: true, font: Default::default() })),
+        item(Kind::Text(Text { layer: Layer::Copper(0), at: pt(mm(5.0), mm(8.0)), text: "CU".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() })),
     ];
     b.components.clear();
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
@@ -453,7 +453,7 @@ fn mechanical_layers_in_use_are_plotted_unless_left_out() {
     let mut b = board();
     let track = |layer, y| item(Kind::Track { layer, a: pt(0, mm(y)), b: pt(mm(5.0), mm(y)), width: mm(0.1) });
     b.items.push(track(Layer::Mechanical(1), 1.0));
-    b.items.push(item(Kind::Text(Text { layer: Layer::Mechanical(1), at: pt(0, mm(2.0)), text: "25.00 MM".into(), height: mm(1.0), stroke: mm(0.1), angle: 0.0, mirror: false })));
+    b.items.push(item(Kind::Text(Text { layer: Layer::Mechanical(1), at: pt(0, mm(2.0)), text: "25.00 MM".into(), height: mm(1.0), stroke: mm(0.1), angle: 0.0, mirror: false, font: Default::default() })));
     b.items.push(track(Layer::VSCORE, 3.0));
     b.items.push(track(Layer::OUTLINE_MARKS, 4.0));
     b.items.push(track(Layer::COURTYARD, 5.0));
@@ -490,4 +490,26 @@ fn a_region_hole_erases_nothing_drawn_before_it() {
     for (p, want) in [(c, true), (pt(mm(11.5), mm(10.0)), false), (pt(mm(13.0), mm(10.0)), true), (pt(mm(4.0), mm(4.0)), false), (pt(mm(16.0), mm(10.0)), false), (pt(mm(17.0), mm(10.0)), true), (pt(mm(3.0), mm(17.0)), true), (pt(mm(19.0), mm(10.0)), false)] {
         assert_eq!(l.dark_at(p), want, "{p:?}");
     }
+}
+
+#[test]
+fn truetype_text_plots_as_filled_regions_with_its_counters_cut_in() {
+    let mut b = board();
+    let font = TextFont::TrueType { family: "Inter".into(), bold: false, italic: false };
+    let t = Text { layer: Layer::TopOverlay, at: pt(mm(5.0), mm(5.0)), text: "Bg8".into(), height: mm(2.0), stroke: mm(0.15), angle: 0.0, mirror: false, font };
+    b.items = vec![item(Kind::Text(t.clone()))];
+    b.components.clear();
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    let silk = read::read_text("demo-F_Silkscreen.gbr", &f["demo-F_Silkscreen.gbr"]);
+    let polys: Vec<&Vec<Point>> = silk.objs.iter().filter_map(|o| if let read::Geom::Poly(p) = &o.geom { Some(p) } else { None }).collect();
+    assert_eq!(polys.len(), 3, "one region per glyph, counters joined by cut-ins");
+    assert!(silk.objs.iter().all(|o| !o.clear && !matches!(o.geom, read::Geom::Stroke { .. })), "filled, no strokes and no clear polarity");
+    // The regions cover what the outlines cover (holes subtracted), to a fraction of a percent.
+    let area = |r: &[Point]| (0..r.len()).map(|i| { let (p, q) = (r[i], r[(i + 1) % r.len()]); p.x as f64 * q.y as f64 - q.x as f64 * p.y as f64 }).sum::<f64>().abs() / 2.0;
+    let plotted: f64 = polys.iter().map(|p| area(p)).sum();
+    let want: f64 = font::board_outline(&t).iter().map(|g| area(&g.outline) - g.holes.iter().map(|h| area(h)).sum::<f64>()).sum();
+    assert!(want > 0.0 && (plotted - want).abs() / want < 0.01, "plotted {plotted} want {want}");
+    // The cell is 2 mm from the anchor up: the g's descender sits on y = 5 mm.
+    let r: cf_geom::Rect = polys.iter().flat_map(|p| p.iter().copied()).collect();
+    assert!(r.min.y >= mm(4.99) && r.min.y < mm(5.1) && r.max.y <= mm(7.01) && r.min.x >= mm(5.0), "{r:?}");
 }

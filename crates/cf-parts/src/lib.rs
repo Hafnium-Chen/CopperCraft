@@ -246,7 +246,7 @@ fn silk(a: Point, b: Point) -> pcb::Kind {
 
 /// The designator text on silk. `.Designator` is replaced with the real one when placed.
 fn designator(at: Point) -> pcb::Kind {
-    pcb::Kind::Text(pcb::Text { layer: Layer::TopOverlay, at, text: ".Designator".into(), height: mm(1.0), stroke: SILK, angle: 0.0, mirror: false })
+    pcb::Kind::Text(pcb::Text { layer: Layer::TopOverlay, at, text: ".Designator".into(), height: mm(1.0), stroke: SILK, angle: 0.0, mirror: false, font: Default::default() })
 }
 
 fn smd(name: &str, at: Point, size: Point) -> pcb::Kind {

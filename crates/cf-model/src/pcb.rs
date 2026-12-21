@@ -133,6 +133,9 @@ pub struct BoardOptions {
     /// Board Planning Mode: names given to regions, each found by a point inside it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub regions: Vec<RegionName>,
+    /// The font new text and designators take (Preferences > PCB Editor > Defaults in Altium).
+    #[serde(default, skip_serializing_if = "TextFont::is_stroke")]
+    pub text_font: TextFont,
 }
 
 /// A straight split line from board edge to board edge.
@@ -236,6 +239,33 @@ pub struct Text {
     pub stroke: Coord,
     pub angle: f64,
     pub mirror: bool,
+    /// Stroke (the default, as Altium) or a TrueType font drawn as filled outlines.
+    #[serde(default, skip_serializing_if = "TextFont::is_stroke")]
+    pub font: TextFont,
+}
+
+/// How a board text is drawn, as Altium's Text Properties: the single-line Stroke font, whose
+/// line width is the text's `stroke`, or a TrueType font, filled as outlines on the canvas, in
+/// Gerber, PDF and 3D. Families are the bundled ones (`cf_gerber::font::FAMILIES`); an unknown
+/// name draws in the first.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TextFont {
+    #[default]
+    Stroke,
+    TrueType {
+        family: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        bold: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        italic: bool,
+    },
+}
+
+impl TextFont {
+    pub fn is_stroke(&self) -> bool {
+        matches!(self, TextFont::Stroke)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

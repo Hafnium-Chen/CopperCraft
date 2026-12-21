@@ -714,7 +714,7 @@ mod tests {
         let l = DRAWING_LAYER;
         let item = |kind| Item { id: cf_model::Id(0), origin: None, net: None, kind };
         p.boards[0].items.push(item(Kind::Track { layer: l, a: pt(0, mm(-5.0)), b: pt(mm(40.0), mm(-5.0)), width: mm(0.15) }));
-        p.boards[0].items.push(item(Kind::Text(Text { layer: l, at: pt(mm(15.0), mm(-4.5)), text: "40.00 mm".into(), height: mm(1.5), stroke: mm(0.15), angle: 0.0, mirror: false })));
+        p.boards[0].items.push(item(Kind::Text(Text { layer: l, at: pt(mm(15.0), mm(-4.5)), text: "40.00 mm".into(), height: mm(1.5), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() })));
         let marked = fab_drawing(&p, 0, "2026-12-20").unwrap();
         // The line and the label (stroked or as PDF text) add at least 100 bytes.
         assert!(marked.len() > plain.len() + 100, "{} vs {}", marked.len(), plain.len());

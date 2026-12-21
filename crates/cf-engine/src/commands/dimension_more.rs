@@ -51,7 +51,7 @@ fn emit_all(s: &mut Session, board: usize, st: &Style, lines: Vec<(Point, Point)
     }
     let stroke = (st.height / 8).max(mm(0.1).min(st.width));
     for ((p, angle), text) in labels {
-        let t = pcb::Text { layer: st.layer, at: p, text, height: st.height, stroke, angle, mirror: false };
+        let t = pcb::Text { layer: st.layer, at: p, text, height: st.height, stroke, angle, mirror: false, font: Default::default() };
         ids.push(push(s, board, None, pcb::Kind::Text(t))?["id"].clone());
     }
     Ok(ids)
