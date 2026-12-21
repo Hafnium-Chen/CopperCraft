@@ -529,7 +529,7 @@ mod tests {
         b.rules.push(rule(RuleKind::HoleToHoleClearance, "GAP", mm(0.1)));
         assert!(!kinds(&b).contains(&Kind::HoleToHole));
         let kinds_listed: Vec<_> = crate::effective_rules(&Board::default()).iter().map(|r| r.kind()).collect();
-        for k in [RuleKind::HoleToHoleClearance, RuleKind::MinimumSolderMaskSliver, RuleKind::SilkToSolderMaskClearance, RuleKind::SilkToSilkClearance, RuleKind::NetAntennae] {
+        for k in [RuleKind::HoleToHoleClearance, RuleKind::MinimumSolderMaskSliver, RuleKind::SilkToSolderMaskClearance, RuleKind::SilkToSilkClearance] {
             assert!(kinds_listed.contains(&k), "{k} has a default");
         }
     }

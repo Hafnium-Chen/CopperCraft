@@ -129,13 +129,12 @@ pub fn effective_rules(board: &Board) -> Vec<Rule> {
 }
 
 /// Altium's default value for each manufacturing rule kind, as (kind, key, value): hole to hole
-/// and mask sliver 10 mil, silk to mask, silk to silk and net antennae 0.
+/// and mask sliver 10 mil, silk to mask and silk to silk 0. Altium has no default Net Antennae rule.
 const MFG_DEFAULTS: &[(RuleKind, &str, Coord)] = &[
     (RuleKind::HoleToHoleClearance, "GAP", 254_000),
     (RuleKind::MinimumSolderMaskSliver, "MINSOLDERMASKWIDTH", 254_000),
     (RuleKind::SilkToSolderMaskClearance, "MINSILKSCREENTOMASKGAP", 0),
     (RuleKind::SilkToSilkClearance, "SILKTOSILKCLEARANCE", 0),
-    (RuleKind::NetAntennae, "NETANTENNAETOLERANCE", 0),
 ];
 
 /// The rules a run checks: [`effective_rules`] that are enabled and that the checker reads, as
