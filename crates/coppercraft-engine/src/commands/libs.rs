@@ -204,30 +204,28 @@ pub(crate) fn target_file(s: &Session, name: &str, file: Option<&str>) -> Result
         return Err(refuse(format!("library `{}` has no checkout in {}; library.update {{\"name\": \"{}\"}} fetches it again", pin.name, s.cache.display(), pin.name)));
     }
     verify_checkout(&dir, &pin.name, &pin.url)?;
-    if !is_folder(&pin.path) {
-        let path = dir.join(&pin.path);
-        check_local_file(&dir, &path)?;
-        return Ok((pin.name, path));
-    }
-    let folder = dir.join(&pin.path);
-    let have: Vec<String> = git(Some(&dir), &["ls-files", "--", &pin.path]).unwrap_or_default().lines().filter(|l| l.ends_with(".cclib")).map(|l| l.strip_prefix(&format!("{}/", pin.path.trim_end_matches('/'))).unwrap_or(l).to_string()).collect();
-    match file {
-        Some(f) => {
-            check_path(f)?;
-            if is_folder(f) {
-                return Err(refuse(format!("`file` is a .cclib file in the library (\"caps.cclib\"), not `{f}`")));
+    let path = if !is_folder(&pin.path) {
+        dir.join(&pin.path)
+    } else {
+        let folder = dir.join(&pin.path);
+        let have: Vec<String> = git(Some(&dir), &["ls-files", "--", &pin.path]).unwrap_or_default().lines().filter(|l| l.ends_with(".cclib")).map(|l| l.strip_prefix(&format!("{}/", pin.path.trim_end_matches('/'))).unwrap_or(l).to_string()).collect();
+        match file {
+            Some(f) => {
+                check_path(f)?;
+                if is_folder(f) {
+                    return Err(refuse(format!("file must be a .cclib file in the library (such as caps.cclib), not {f}")));
+                }
+                folder.join(f)
             }
-            let path = folder.join(f);
-            check_local_file(&dir, &path)?;
-            Ok((pin.name, path))
+            None if have.len() == 1 => folder.join(&have[0]),
+            None => return Err(refuse(format!("library {} pins a folder; give the .cclib filename{}", pin.name, if have.is_empty() { " (for example parts.cclib)".to_string() } else { format!(" ({})", have.join(", ")) }))),
         }
-        None if have.len() == 1 => {
-            let path = folder.join(&have[0]);
-            check_local_file(&dir, &path)?;
-            Ok((pin.name, path))
-        }
-        None => Err(refuse(format!("library `{}` pins a folder; say which .cclib the part goes in with `file`{}", pin.name, if have.is_empty() { " (a new one, such as \"parts.cclib\")".to_string() } else { format!(" ({})", have.join(", ")) }))),
+    };
+    let owner = pinned_write_destination(s, &path)?;
+    if owner.as_deref() != Some(pin.name.as_str()) {
+        return Err(refuse(format!("library file {} is outside the path pinned by {}", path.display(), pin.name)));
     }
+    Ok((pin.name, path))
 }
 
 /// Parts of a pinned library as they are on disk in its checkout.
@@ -645,6 +643,31 @@ mod tests {
         let err = s.run("part.save", json!({"part": "EXPLICIT-PART", "path": explicit})).unwrap_err().to_string();
         assert!(err.contains("different repository"), "{err}");
         assert!(!explicit.exists());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn creating_a_part_cannot_follow_a_link_outside_the_pinned_folder() {
+        let (root, work) = remote("folder-link");
+        std::fs::create_dir(work.join("scope")).unwrap();
+        std::fs::rename(work.join("parts.cclib"), work.join("scope/parts.cclib")).unwrap();
+        sh(&work, &["add", "-A"]);
+        sh(&work, &["commit", "-q", "-m", "move library into scope"]);
+        sh(&work, &["push", "-q", "origin", "HEAD:main"]);
+
+        let mut s = Session::default();
+        s.cache = root.join("cache");
+        s.run("library.add", json!({"name": "team", "url": root.join("team.git"), "path": "scope"})).unwrap();
+        let checkout = s.cache.join("team");
+        std::fs::create_dir(checkout.join("sibling")).unwrap();
+        std::os::unix::fs::symlink("../sibling", checkout.join("scope/link")).unwrap();
+        let mut part = soic8("OUTSIDE-PIN");
+        part["library"] = json!("team");
+        part["file"] = json!("link/new.cclib");
+        let error = s.run("library.create_part", part).unwrap_err().to_string();
+        assert!(error.contains("outside the path pinned by team"), "{error}");
+        assert!(!checkout.join("sibling/new.cclib").exists());
         std::fs::remove_dir_all(root).ok();
     }
 
