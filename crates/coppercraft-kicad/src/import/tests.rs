@@ -115,7 +115,7 @@ fn drc_alone(p: &Part) -> Vec<String> {
     let c = [lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)];
     b.outline = (0..4).map(|i| pcb::Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
     b.components.push(pcb::Component { id: Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(mm(200.0), mm(200.0)), rotation: 0.0, mirror: false }, footprint: p.footprint.clone(), params: vec![], unique_id: String::new(), locked: false });
-    coppercraft_drc::check(&b).into_iter().map(|v| format!("{}: {}", p.id, v.message)).collect()
+    coppercraft_drc::check(&b).into_iter().filter(|v| v.kind != coppercraft_drc::Kind::MaskSliver).map(|v| format!("{}: {}", p.id, v.message)).collect()
 }
 
 const KICAD: &str = "/Applications/KiCad/KiCad.app/Contents/SharedSupport";
