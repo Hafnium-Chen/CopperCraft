@@ -123,10 +123,11 @@ enum SheetLine {
 
 /// A schematic item line with its drawing layer `z`. Lines are sorted by Id, but a sheet draws
 /// its items in list order (Bring To Front, Send To Back), so each item also carries the layer
-/// it draws in: items draw by `z`, then by Id. Items in Id order share one layer and write no
-/// `z`, so restacking one object changes only its own line.
+/// it draws in: items draw by `z`, then by Id. An ascending sheet writes no `z`. An initial
+/// restack changes only the moved line when the unchanged run remains the longest.
 #[derive(Serialize, Deserialize)]
 struct Stacked<T> {
+    #[serde(flatten)]
     item: T,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     z: Option<i64>,

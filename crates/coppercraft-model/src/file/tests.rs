@@ -333,10 +333,38 @@ fn legacy_schematic_without_layers_reads_items_in_file_order() {
     for id in [Id(23), Id(37)] {
         sheet.items.push(sch::Item { id, origin: None, kind: sch::Kind::Junction { at: pt(0, 0) } });
     }
+    // Write the original ccsch 1 record directly, without the new layer wrapper.
     let canonical = sheet_text(sheet).unwrap();
-    let lines: Vec<_> = canonical.lines().collect();
-    let legacy = format!("{}\n{}\n{}\n", lines[0], lines[2], lines[1]);
-    let restored = parse_sheet(&legacy, "legacy.ccsch").unwrap();
+    let mut legacy = Doc(format!("{}\n", canonical.lines().next().unwrap()));
+    for item in &sheet.items {
+        legacy.line("item", item).unwrap();
+    }
+    assert_eq!(canonical, legacy.0);
+
+    legacy.0.truncate(legacy.0.find('\n').unwrap() + 1);
+    for item in sheet.items.iter().rev() {
+        legacy.line("item", item).unwrap();
+    }
+    let restored = parse_sheet(&legacy.0, "legacy.ccsch").unwrap();
     let ids: Vec<_> = restored.items.iter().map(|item| item.id).collect();
     assert_eq!(ids, [Id(37), Id(23)]);
+}
+
+#[test]
+fn restacking_an_already_layered_sheet_has_a_deterministic_round_trip() {
+    let mut project = sample();
+    let sheet = &mut project.sheets[0];
+    sheet.items.clear();
+    for id in [1, 3, 5, 2, 4, 6] {
+        sheet.items.push(sch::Item { id: Id(id), origin: None, kind: sch::Kind::Junction { at: pt(0, 0) } });
+    }
+    let layered = sheet_text(sheet).unwrap();
+    assert!(layered.contains("\"z\":"));
+    let first = sheet.items.remove(0);
+    sheet.items.push(first);
+    let saved = sheet_text(sheet).unwrap();
+    let restored = parse_sheet(&saved, "layered.ccsch").unwrap();
+    let ids: Vec<_> = restored.items.iter().map(|item| item.id.0).collect();
+    assert_eq!(ids, [3, 5, 2, 4, 6, 1]);
+    assert_eq!(sheet_text(&restored).unwrap(), saved);
 }
