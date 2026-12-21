@@ -21,7 +21,7 @@ pub struct Cross {
     pub net: Option<String>,
     hl_seen: Option<(usize, coppercraft_model::pcb::NetId)>,
     /// The connectivity for the sheet highlight, with the edit count it was worked out at.
-    netlist: Option<(u64, coppercraft_connect::Netlist)>,
+    pub(super) netlist: Option<(u64, coppercraft_connect::Netlist)>,
 }
 
 /// The board parts for selected schematic parts, and the schematic parts (every unit, every
@@ -114,10 +114,10 @@ impl Shell {
         (self.cross.hl_seen, self.cross.net) = (self.net_hl, if both || !on_board { name } else { None });
     }
 
-    fn sheet_netlist(&mut self) -> &coppercraft_connect::Netlist {
+    pub(super) fn sheet_netlist(&mut self) -> &coppercraft_connect::Netlist {
         let edits = self.session.edits;
         if self.cross.netlist.as_ref().is_none_or(|n| n.0 != edits) {
-            self.cross.netlist = Some((edits, coppercraft_connect::netlist(&self.session.project)));
+            self.cross.netlist = Some((edits, coppercraft_connect::netlist(&coppercraft_connect::compiled(&self.session.project))));
         }
         &self.cross.netlist.as_ref().expect("just set").1
     }

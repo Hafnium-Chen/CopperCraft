@@ -89,67 +89,40 @@ pub fn opacity(k: &pcb::Kind) -> f32 {
     f32::from(OPACITY[object_kind(k)].load(std::sync::atomic::Ordering::Relaxed).min(100)) / 100.0
 }
 
-/// A colour per item index for wires, equal for wires that touch (joined by a vertex or by one wire's
-/// end lying on another) or that share a net label or power port name. Other items get `None`.
-fn net_colors(sheet: &sch::Sheet, auto: bool, over: &std::collections::BTreeMap<String, [u8; 3]>) -> Vec<Option<Color32>> {
-    let wires: Vec<(usize, &Vec<Point>)> = sheet.items.iter().enumerate().filter_map(|(i, it)| if let sch::Kind::Wire { points } = &it.kind { Some((i, points)) } else { None }).collect();
-    let mut root: Vec<usize> = (0..wires.len()).collect();
-    fn find(r: &mut [usize], mut i: usize) -> usize {
-        while r[i] != i {
-            r[i] = r[r[i]];
-            i = r[i];
-        }
-        i
+/// The net of each wire, label, power port and port on one sheet, from the project's netlist
+/// (`coppercraft_connect::Netlist::items`), so wires are coloured by the same nets the Navigator lists,
+/// Ctrl+click highlights and Net Color Override names.
+pub struct SheetNets<'a> {
+    pub items: &'a std::collections::BTreeMap<(usize, coppercraft_model::Id), String>,
+    pub sheet: usize,
+}
+
+impl SheetNets<'_> {
+    fn of(&self, id: coppercraft_model::Id) -> Option<&str> {
+        self.items.get(&(self.sheet, id)).map(String::as_str)
     }
-    let ends = |w: &Vec<Point>| [w.first().copied(), w.last().copied()];
-    let on = |q: Point, w: &Vec<Point>| w.windows(2).any(|s| seg_dist(q, s[0], s[1]) < 1.0) || w.iter().any(|v| *v == q);
-    for a in 0..wires.len() {
-        for b in 0..wires.len() {
-            if a != b && ends(wires[a].1).into_iter().flatten().any(|q| on(q, wires[b].1)) {
-                let (ra, rb) = (find(&mut root, a), find(&mut root, b));
-                root[ra] = rb;
-            }
+}
+
+/// A colour per item index for wires: the colour Net Color Override gives the wire's net, else
+/// with Show Net Colors a colour of its own for each net (the same on every sheet). Other items,
+/// and wires on no net, get `None`.
+fn net_colors(sheet: &sch::Sheet, nets: &SheetNets, auto: bool, over: &std::collections::BTreeMap<String, [u8; 3]>) -> Vec<Option<Color32>> {
+    let colour = |name: &str| {
+        if let Some([r, g, b]) = over.get(name) {
+            return Some(Color32::from_rgb(*r, *g, *b));
         }
-    }
-    // Same-named labels and power ports join groups.
-    let mut named: std::collections::HashMap<String, usize> = Default::default();
-    let mut group_name: Vec<Option<String>> = vec![None; wires.len()];
-    for it in &sheet.items {
-        let (at, name) = match &it.kind {
-            sch::Kind::NetLabel(l) => (l.at, l.text.clone()),
-            sch::Kind::PowerPort(pp) => (pp.at, pp.net.clone()),
-            _ => continue,
-        };
-        if let Some(w) = wires.iter().position(|(_, pts)| on(at, pts)) {
-            match named.get(&name).copied() {
-                Some(o) => {
-                    let (ra, rb) = (find(&mut root, w), find(&mut root, o));
-                    root[ra] = rb;
-                }
-                None => {
-                    named.insert(name.clone(), w);
-                }
-            }
-            group_name[w] = Some(name);
-        }
-    }
-    let mut out = vec![None; sheet.items.len()];
-    for (k, (i, _)) in wires.iter().enumerate() {
-        let r = find(&mut root, k);
-        let name = (0..wires.len()).filter(|j| find(&mut root, *j) == r).find_map(|j| group_name[j].clone());
-        if let Some([cr, cg, cb]) = name.as_ref().and_then(|n| over.get(n)) {
-            out[*i] = Some(Color32::from_rgb(*cr, *cg, *cb));
-            continue;
-        }
-        if !auto {
-            continue;
-        }
-        let key = name.unwrap_or_else(|| format!("#{r}"));
-        let h = key.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
-        let hue = (h % 360) as f32 / 360.0;
-        out[*i] = Some(hsv(hue, 0.85, 0.65));
-    }
-    out
+        let h = name.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+        auto.then(|| hsv((h % 360) as f32 / 360.0, 0.85, 0.65))
+    };
+    sheet.items.iter().map(|i| if matches!(i.kind, sch::Kind::Wire { .. }) { nets.of(i.id).and_then(colour) } else { None }).collect()
+}
+
+/// The colour of the coloured wire that `at` lies on, for a junction dot.
+fn colour_at(sheet: &sch::Sheet, colors: &[Option<Color32>], at: Point) -> Option<Color32> {
+    sheet.items.iter().zip(colors).find_map(|(i, c)| match &i.kind {
+        sch::Kind::Wire { points } if c.is_some() && points.windows(2).any(|s| seg_dist(at, s[0], s[1]) < 1.0) => *c,
+        _ => None,
+    })
 }
 
 fn hsv(h: f32, s: f32, v: f32) -> Color32 {
@@ -376,6 +349,7 @@ pub struct SheetCache {
     labels: Vec<Option<(sch::LabelPlace, Option<sch::LabelPlace>)>>,
     junctions: Vec<Point>,
     colors: Option<Vec<Option<Color32>>>,
+    junction_colours: std::collections::BTreeMap<Point, Color32>,
     /// Where each item draws, or `None` for one that is always drawn.
     boxes: Vec<Option<coppercraft_model::geom::Rect>>,
 }
@@ -393,8 +367,12 @@ impl SheetCache {
     /// Rebuild for `sheet` unless `key` (anything that changes when the sheet does, such as the
     /// session's edit count) and the net colour settings are the ones it was built for; says
     /// whether it rebuilt.
-    pub fn update(&mut self, key: u64, sheet: &sch::Sheet) -> bool {
+    pub fn update(
+        &mut self, key: u64, project: &coppercraft_model::Project, index: usize,
+        compiled: Option<&coppercraft_connect::Netlist>,
+    ) -> bool {
         use std::hash::{Hash, Hasher};
+        let sheet = &project.sheets[index];
         let (auto, over_on) = (SHOW_NET_COLORS.load(std::sync::atomic::Ordering::Relaxed), NET_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed));
         let over = if over_on { NET_COLOR_MAP.lock().unwrap().clone() } else { Default::default() };
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -407,7 +385,29 @@ impl SheetCache {
         let room = sch::LabelRoom::new(sheet);
         self.labels = sheet.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect();
         self.junctions = sch::junction_points(sheet);
-        self.colors = (auto || over_on).then(|| net_colors(sheet, auto, &over));
+        self.colors = (auto || over_on).then(|| {
+            let preview;
+            let compiled = match compiled {
+                Some(compiled) => compiled,
+                None => {
+                    preview = coppercraft_connect::netlist(&coppercraft_connect::compiled(project));
+                    &preview
+                }
+            };
+            net_colors(sheet, &SheetNets { items: &compiled.items, sheet: index }, auto, &over)
+        });
+        self.junction_colours.clear();
+        if let Some(colours) = self.colors.as_deref() {
+            let explicit = sheet.items.iter().filter_map(|item| match item.kind {
+                sch::Kind::Junction { at } => Some(at),
+                _ => None,
+            });
+            for at in self.junctions.iter().copied().chain(explicit) {
+                if let Some(colour) = colour_at(sheet, colours, at) {
+                    self.junction_colours.insert(at, colour);
+                }
+            }
+        }
         self.boxes = sheet.items.iter().map(sheet_cull_box).collect();
         true
     }
@@ -418,7 +418,8 @@ impl SheetCache {
 pub fn sheet_cached(p: &egui::Painter, xf: &Xf, cache: &SheetCache, sheet: &sch::Sheet) {
     let view = sheet_items(p, xf, cache, sheet, None);
     for q in cache.junctions.iter().filter(|q| view.contains(**q)) {
-        p.circle_filled(xf.p(*q), xf.len(look::JUNCTION_R).max(2.5), rgb(WIRE));
+        let colour = cache.junction_colours.get(q).copied().unwrap_or_else(|| rgb(WIRE));
+        p.circle_filled(xf.p(*q), xf.len(look::JUNCTION_R).max(2.5), colour);
     }
 }
 
@@ -449,7 +450,8 @@ fn sheet_items(
                 p.line_segment([xf.p(*a), xf.p(*b)], w);
             }
             sch::Kind::Junction { at } => {
-                p.circle_filled(xf.p(*at), xf.len(look::JUNCTION_R).max(2.5), rgb(WIRE));
+                let colour = if highlight_ids.is_none() { cache.junction_colours.get(at).copied() } else { None };
+                p.circle_filled(xf.p(*at), xf.len(look::JUNCTION_R).max(2.5), colour.unwrap_or_else(|| rgb(WIRE)));
             }
             sch::Kind::NoErc { at } => {
                 let (c, r) = (xf.p(*at), xf.len(762_000));
@@ -1770,6 +1772,15 @@ mod tests {
         sch::Sheet { items, ..Default::default() }
     }
 
+    fn label(id: u64, at: Point, t: &str) -> sch::Item {
+        sch::Item { id: coppercraft_model::Id(id), origin: None, kind: sch::Kind::NetLabel(sch::Label { at, text: t.into(), angle: 0.0, size: 0, font: Default::default() }) }
+    }
+
+    /// The netlist of a one-sheet project holding `sheet`.
+    fn nets_of(sheet: &sch::Sheet) -> coppercraft_connect::Netlist {
+        coppercraft_connect::netlist(&coppercraft_model::Project { sheets: vec![sheet.clone()], ..Default::default() })
+    }
+
     #[test]
     fn symbol_ellipse_uses_the_body_outline_color() {
         let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(0.0, 0.0), zoom: 1.0 };
@@ -1784,9 +1795,8 @@ mod tests {
     }
 
     #[test]
-    fn net_colors_group_touching_wires_and_same_named_labels() {
+    fn net_colors_follow_the_netlist() {
         let mil = 25_400;
-        let label = |id: u64, at: Point, t: &str| sch::Item { id: coppercraft_model::Id(id), origin: None, kind: sch::Kind::NetLabel(sch::Label { at, text: t.into(), angle: 0.0, size: 0, font: Default::default() }) };
         let sheet = sheet_of(vec![
             wire(1, pt(0, 0), pt(1000 * mil, 0)),
             wire(2, pt(500 * mil, 0), pt(500 * mil, 500 * mil)), // starts on wire 1's side
@@ -1794,29 +1804,33 @@ mod tests {
             wire(4, pt(0, 6000 * mil), pt(1000 * mil, 6000 * mil)),
             label(5, pt(0, 3000 * mil), "SIG"),
             label(6, pt(0, 6000 * mil), "SIG"), // same name, so wire 4 joins wire 3
+            label(7, pt(0, 0), "CLK"),
         ]);
-        let c = net_colors(&sheet, true, &Default::default());
+        let n = nets_of(&sheet);
+        let c = net_colors(&sheet, &SheetNets { items: &n.items, sheet: 0 }, true, &Default::default());
         assert_eq!(c[0], c[1]);
         assert!(c[0].is_some() && c[2].is_some());
         assert_ne!(c[0], c[2]);
         assert_eq!(c[2], c[3]);
-        assert_eq!((c[4], c[5]), (None, None));
+        assert_eq!((c[4], c[5]), (None, None), "only wires are coloured");
     }
 
     #[test]
     fn net_color_override_colours_only_the_named_net() {
         let mil = 25_400;
-        let label = |id: u64, at: Point, t: &str| sch::Item { id: coppercraft_model::Id(id), origin: None, kind: sch::Kind::NetLabel(sch::Label { at, text: t.into(), angle: 0.0, size: 0, font: Default::default() }) };
         let sheet = sheet_of(vec![
             wire(1, pt(0, 0), pt(1000 * mil, 0)),
             wire(2, pt(0, 3000 * mil), pt(1000 * mil, 3000 * mil)),
             label(3, pt(0, 3000 * mil), "SIG"),
+            label(4, pt(0, 0), "CLK"),
         ]);
+        let n = nets_of(&sheet);
+        let nets = SheetNets { items: &n.items, sheet: 0 };
         let over: std::collections::BTreeMap<String, [u8; 3]> = [("SIG".to_string(), [255, 0, 0])].into();
-        let c = net_colors(&sheet, false, &over);
-        assert_eq!(c[0], None, "unnamed net keeps the sheet colour");
+        let c = net_colors(&sheet, &nets, false, &over);
+        assert_eq!(c[0], None, "a net without an override keeps the sheet colour");
         assert_eq!(c[1], Some(Color32::from_rgb(255, 0, 0)));
-        let both = net_colors(&sheet, true, &over);
+        let both = net_colors(&sheet, &nets, true, &over);
         assert!(both[0].is_some());
         assert_eq!(both[1], c[1], "an override beats the automatic colour");
         assert_eq!(parse_colour("#00ff80"), Some([0, 255, 128]));
@@ -1825,24 +1839,33 @@ mod tests {
     }
 
     #[test]
-    fn show_net_colors_recolours_wires_when_on() {
+    fn show_net_colors_recolours_wires_and_their_junctions() {
         let mil = 25_400;
-        let sheet = sheet_of(vec![wire(1, pt(0, 0), pt(1000 * mil, 0)), wire(2, pt(0, 3000 * mil), pt(1000 * mil, 3000 * mil))]);
-        let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(0.0, 0.0), zoom: 0.02 };
-        // One cache with one key throughout: turning net colours on must still rebuild it.
+        let sheet = sheet_of(vec![
+            wire(1, pt(0, 0), pt(1000 * mil, 0)),
+            wire(2, pt(500 * mil, 0), pt(500 * mil, 500 * mil)), // a T: an automatic junction at its foot
+            wire(3, pt(0, 3000 * mil), pt(1000 * mil, 3000 * mil)),
+            label(4, pt(0, 0), "CLK"),
+            label(5, pt(0, 3000 * mil), "SIG"),
+        ]);
+        let project = coppercraft_model::Project { sheets: vec![sheet.clone()], ..Default::default() };
         let mut cache = SheetCache::default();
-        let mut colours = |on: bool| {
+        let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(0.0, 0.0), zoom: 0.02 };
+        let mut draw = |on: bool| {
             SHOW_NET_COLORS.store(on, std::sync::atomic::Ordering::Relaxed);
-            cache.update(0, &sheet);
+            assert!(cache.update(0, &project, 0, None));
             let shapes = scene(|p| sheet_cached(p, &xf, &cache, &sheet));
             SHOW_NET_COLORS.store(false, std::sync::atomic::Ordering::Relaxed);
-            let mut v: Vec<Color32> = shapes.iter().filter_map(|s| if let Shape::Path(path) = s { if let egui::epaint::ColorMode::Solid(c) = path.stroke.color { Some(c) } else { None } } else { None }).collect();
-            v.dedup();
-            v
+            let mut lines: Vec<Color32> = shapes.iter().filter_map(|s| if let Shape::Path(path) = s { if let egui::epaint::ColorMode::Solid(c) = path.stroke.color { Some(c) } else { None } } else { None }).collect();
+            lines.dedup();
+            let dots: Vec<Color32> = shapes.iter().filter_map(|s| if let Shape::Circle(c) = s { Some(c.fill) } else { None }).collect();
+            (lines, dots)
         };
-        assert_eq!(colours(false), vec![rgb(WIRE)], "off: every wire is navy");
-        let on = colours(true);
-        assert_eq!(on.len(), 2, "on: two nets, two colours");
+        let (lines, dots) = draw(false);
+        assert_eq!((lines, dots), (vec![rgb(WIRE)], vec![rgb(WIRE)]), "off: wires and the junction are navy");
+        let (lines, dots) = draw(true);
+        assert_eq!(lines.len(), 2, "on: two nets, two colours");
+        assert_eq!(dots, vec![lines[0]], "the junction takes its net's colour");
     }
 
     #[test]
@@ -2034,17 +2057,20 @@ mod tests {
     fn the_sheet_cache_rebuilds_on_a_new_key_and_boxes_cover_what_is_drawn() {
         let wire = |id: u64, x: i64| sch::Item { id: coppercraft_model::Id(id), origin: None, kind: sch::Kind::Wire { points: vec![pt(x, 0), pt(x + 10_000_000, 0)] } };
         let tee = sch::Item { id: coppercraft_model::Id(3), origin: None, kind: sch::Kind::Wire { points: vec![pt(5_000_000, 0), pt(5_000_000, 5_000_000)] } };
-        let mut s = sch::Sheet { items: vec![wire(1, 0), wire(2, 500_000_000)], ..Default::default() };
+        let mut project = coppercraft_model::Project {
+            sheets: vec![sheet_of(vec![wire(1, 0), wire(2, 500_000_000)])],
+            ..Default::default()
+        };
         let mut c = SheetCache::default();
-        assert!(c.update(1, &s));
+        assert!(c.update(1, &project, 0, None));
         assert!(c.junctions.is_empty());
         let near = coppercraft_model::geom::Rect::new(pt(-1_000_000, -1_000_000), pt(12_000_000, 1_000_000));
         let shown: Vec<bool> = c.boxes.iter().map(|b| b.is_none_or(|b| b.intersects(&near))).collect();
         assert_eq!(shown, vec![true, false], "the far wire is culled");
         // The same key keeps the old work; a new key (an edit) picks up the tee and its dot.
-        s.items.push(tee);
-        assert!(!c.update(1, &s));
-        assert!(c.update(2, &s));
+        project.sheets[0].items.push(tee);
+        assert!(!c.update(1, &project, 0, None));
+        assert!(c.update(2, &project, 0, None));
         assert_eq!(c.junctions, vec![pt(5_000_000, 0)]);
         assert_eq!(c.boxes.len(), 3);
     }

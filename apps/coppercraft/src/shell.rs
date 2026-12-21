@@ -366,6 +366,7 @@ impl Shell {
 
     fn reset_project_references(&mut self) {
         self.sheet_cache = Default::default();
+        self.cross.netlist = None;
         self.st.hierarchy_parents.clear();
         self.messages.clear(msgs::Dest::Messages);
         self.msg_view.sel = None;
@@ -772,6 +773,11 @@ impl Shell {
         }
         let kind = self.kind();
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        // Net colours need the netlist (kept until the next edit); work it out only when shown.
+        let net_colours = [&view::SHOW_NET_COLORS, &view::NET_OVERRIDE].iter().any(|f| f.load(std::sync::atomic::Ordering::Relaxed));
+        if net_colours && self.drag_view.is_none() && self.docs.get(self.active).is_some_and(|d| d.kind == DocKind::Schematic) {
+            self.sheet_netlist();
+        }
         let Some(doc) = self.docs.get_mut(self.active) else { return };
         let project = self.drag_view.as_ref().map_or(&self.session.project, |v| &v.1);
         // The first frame has no panel layout yet: fit on the next one, clear of the panels.
@@ -850,7 +856,9 @@ impl Shell {
                 if let Some(sheet) = project.sheets.get(doc.index) {
                     let preview = self.drag_view.as_ref().map(|(delta, _)| (*delta, self.opts.preview_plain));
                     let key = Self::sheet_cache_key(self.session.edits, doc.index, sheet, preview);
-                    self.sheet_cache.update(key, sheet);
+                    let committed = self.cross.netlist.as_ref()
+                        .filter(|_| net_colours && self.drag_view.is_none()).map(|(_, nets)| nets);
+                    self.sheet_cache.update(key, project, doc.index, committed);
                     view::sheet_cached(&p, &xf, &self.sheet_cache, sheet);
                 }
             }
@@ -1117,10 +1125,13 @@ mod sheet_cache_tests {
     #[test]
     fn same_sheet_cache_key_rebuilds_after_session_replacement() {
         let mut shell = Shell::new(&egui::Context::default(), None);
-        let sheet = coppercraft_model::sch::Sheet::default();
-        assert!(shell.sheet_cache.update(42, &sheet));
-        assert!(!shell.sheet_cache.update(42, &sheet));
+        let project = coppercraft_model::Project {
+            sheets: vec![coppercraft_model::sch::Sheet::default()],
+            ..Default::default()
+        };
+        assert!(shell.sheet_cache.update(42, &project, 0, None));
+        assert!(!shell.sheet_cache.update(42, &project, 0, None));
         shell.replace_project_session(Session::default());
-        assert!(shell.sheet_cache.update(42, &sheet));
+        assert!(shell.sheet_cache.update(42, &project, 0, None));
     }
 }

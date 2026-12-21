@@ -706,7 +706,10 @@ impl Shell {
         if let Some((index, sheet)) = sheet.and_then(|index| project.sheets.get(index).map(|sheet| (index, sheet))) {
             let preview = self.drag_view.as_ref().map(|(delta, _)| (*delta, self.opts.preview_plain));
             let key = Self::sheet_cache_key(self.session.edits, index, sheet, preview);
-            self.sheet_cache.update(key, sheet);
+            let committed = self.cross.netlist.as_ref()
+                .filter(|(edits, _)| *edits == self.session.edits && self.drag_view.is_none())
+                .map(|(_, nets)| nets);
+            self.sheet_cache.update(key, project, index, committed);
         }
         let selection = self.box_live().unwrap_or(&self.session.selection);
         // Sheet objects light up along their own lines, text and bodies; wires show a grip at
