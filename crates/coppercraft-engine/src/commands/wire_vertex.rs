@@ -8,6 +8,13 @@ use coppercraft_model::sch;
 use serde::Deserialize;
 use serde_json::json;
 
+#[derive(Clone, Copy, PartialEq)]
+enum LineKind {
+    Wire,
+    Bus,
+    Harness,
+}
+
 pub fn all() -> Vec<&'static Command> {
     vec![&SCH_WIRE_VERTEX]
 }
@@ -24,19 +31,20 @@ cmd!(SCH_WIRE_VERTEX, "sch.wire.vertex", "Edit Wire Vertex", "Edit one vertex of
             .ok_or_else(|| Error::Refused(format!("no object #{} on sheet {sheet} (inspect the sheet for wire ids)", a.id)))?;
         let (before, at_and_after) = items.split_at_mut(index);
         let (item, after) = at_and_after.split_first_mut().expect("found wire index");
-        let is_wire = matches!(item.kind, sch::Kind::Wire { .. });
-        let points = match &mut item.kind {
-            sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points,
+        let (kind, points) = match &mut item.kind {
+            sch::Kind::Wire { points } => (LineKind::Wire, points),
+            sch::Kind::Bus { points } => (LineKind::Bus, points),
+            sch::Kind::SignalHarness { points, .. } => (LineKind::Harness, points),
             _ => return Err(Error::Refused(format!("#{} is not a wire, bus or harness; move it with edit.move", a.id))),
         };
         let n = points.len();
+        if n < 2 {
+            return Err(Error::Refused(format!("#{} has fewer than two vertices; replace it before editing", a.id)));
+        }
         let list = |p: &[Point]| json!({"id": a.id, "points": p.iter().map(|q| [q.x, q.y]).collect::<Vec<_>>()});
         if a.segment {
             let by = a.by.ok_or_else(|| Error::Refused("say how far the segment goes: `by` an offset".into()))?.pt();
-            let segs = n.saturating_sub(1);
-            if segs == 0 {
-                return Err(Error::Refused(format!("#{} has no segments to move", a.id)));
-            }
+            let segs = n - 1;
             let i = match (a.index, a.at) {
                 (Some(i), _) if i < segs => i,
                 (Some(i), _) => return Err(Error::Refused(format!("#{} has segments 0 to {}, not {i}", a.id, segs.saturating_sub(1)))),
@@ -49,8 +57,8 @@ cmd!(SCH_WIRE_VERTEX, "sch.wire.vertex", "Edit Wire Vertex", "Edit one vertex of
             let mut moved = points.clone();
             move_segment(&mut moved, i, by);
             moved.dedup();
-            if is_wire && loses_connection(points, &moved, before.iter().chain(after.iter())) {
-                return Err(Error::Refused("moving this segment would disconnect a wire junction or terminal".into()));
+            if changes_connections(kind, points, &moved, before.iter().chain(after.iter())) {
+                return Err(Error::Refused("moving this segment would disconnect or join an existing junction or terminal".into()));
             }
             *points = moved;
             return Ok(list(points));
@@ -91,22 +99,37 @@ cmd!(SCH_WIRE_VERTEX, "sch.wire.vertex", "Edit Wire Vertex", "Edit one vertex of
         Ok(list(points))
     });
 
-fn loses_connection<'a>(old: &[Point], moved: &[Point], items: impl Iterator<Item = &'a sch::Item>) -> bool {
+/// Check fixed attachment points using the same geometry as netlist and harness compilation.
+fn changes_connections<'a>(
+    kind: LineKind, old: &[Point], moved: &[Point], items: impl Iterator<Item = &'a sch::Item>,
+) -> bool {
     let touches = |at, points: &[Point]| points.windows(2)
         .any(|segment| distance_to_segment(at, segment[0], segment[1]) < 1.0);
-    let loses = |at| touches(at, old) && !touches(at, moved);
+    let changed = |at| touches(at, old) != touches(at, moved);
+    let changes_end = |points: &[Point]| points.first().into_iter().chain(points.last()).any(|&at| changed(at));
     items.into_iter().any(|item| match &item.kind {
-        sch::Kind::Wire { points } => points.first().into_iter().chain(points.last()).any(|&at| loses(at)),
-        sch::Kind::Component(component) => component.symbol.pins.iter()
+        sch::Kind::Wire { points } if kind == LineKind::Wire => changes_end(points),
+        sch::Kind::Bus { points } if kind == LineKind::Bus => changes_end(points),
+        sch::Kind::SignalHarness { points, .. } if kind == LineKind::Harness => changes_end(points),
+        sch::Kind::Component(component) if kind == LineKind::Wire => component.symbol.pins.iter()
             .filter(|pin| pin.part == 0 || pin.part == component.part)
             .map(|pin| component.placement.apply(pin.hot()))
-            .any(|point| old.contains(&point) && !moved.contains(&point)),
-        sch::Kind::Port(port) => coppercraft_connect::port_ends(port).into_iter().any(loses),
-        sch::Kind::PowerPort(port) => loses(port.at),
-        sch::Kind::NetLabel(label) => loses(label.at),
-        sch::Kind::Junction { at } => loses(*at),
-        sch::Kind::SheetSymbol(symbol) => symbol.entries.iter().any(|entry| loses(coppercraft_connect::entry_point(symbol, entry))),
-        sch::Kind::BusEntry { a, b } => loses(*a) || loses(*b),
+            .any(|point| old.contains(&point) != moved.contains(&point)),
+        sch::Kind::Port(port) => coppercraft_connect::port_ends(port).into_iter().any(changed),
+        sch::Kind::PowerPort(port) if kind == LineKind::Wire => changed(port.at),
+        sch::Kind::NetLabel(label) if kind != LineKind::Bus => changed(label.at),
+        sch::Kind::Junction { at } if kind == LineKind::Wire => changed(*at),
+        sch::Kind::ParameterSet(parameters) if kind == LineKind::Wire => changed(parameters.at),
+        sch::Kind::HarnessConnector(connector) => match kind {
+            LineKind::Wire => connector.entries.iter()
+                .any(|entry| changed(coppercraft_connect::harness::entry_point(connector, entry))),
+            LineKind::Harness => changed(coppercraft_connect::harness::exit_point(connector)),
+            LineKind::Bus => false,
+        },
+        sch::Kind::SheetSymbol(symbol) => symbol.entries.iter()
+            .any(|entry| changed(coppercraft_connect::entry_point(symbol, entry))),
+        sch::Kind::BusEntry { a, .. } if kind == LineKind::Wire => changed(*a),
+        sch::Kind::BusEntry { b, .. } if kind == LineKind::Bus => changed(*b),
         _ => false,
     })
 }
@@ -173,6 +196,34 @@ mod tests {
         assert!(s.run("sch.wire.vertex", request).unwrap_err().to_string().contains("would disconnect"));
         let after = coppercraft_connect::netlist(&s.project);
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn a_segment_drag_does_not_join_a_separate_wire() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        let trunk = s.run("sch.place.wire", json!({"sheet": 0, "points": [["800mil", "1000mil"], ["2800mil", "1000mil"]]})).unwrap();
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [["1800mil", "1500mil"], ["1800mil", "2000mil"]]})).unwrap();
+        let before = s.project.clone();
+        let request = json!({"id": trunk["id"], "segment": true, "index": 0, "by": [0, "500mil"]});
+        assert!(s.run("sch.wire.vertex", request).is_err());
+        assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn a_segment_drag_keeps_bus_endpoints_and_wire_directives_attached() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        let bus = s.run("sch.place.bus", json!({"sheet": 0, "points": [["500mil", "3000mil"], ["2500mil", "3000mil"]]})).unwrap();
+        s.run("sch.place.bus", json!({"sheet": 0, "points": [["1500mil", "3000mil"], ["1500mil", "3500mil"]]})).unwrap();
+        let wire = s.run("sch.place.wire", json!({"sheet": 0, "points": [["500mil", "1000mil"], ["2500mil", "1000mil"]]})).unwrap();
+        s.run("sch.place.directives.parameter_set", json!({"sheet": 0, "at": ["1500mil", "1000mil"], "params": {"ClassName": "Inputs"}})).unwrap();
+        let before = s.project.clone();
+        for id in [&bus["id"], &wire["id"]] {
+            let request = json!({"id": id, "segment": true, "index": 0, "by": [0, "100mil"]});
+            assert!(s.run("sch.wire.vertex", request).unwrap_err().to_string().contains("would disconnect"));
+            assert_eq!(s.project, before);
+        }
     }
 
     #[test]
