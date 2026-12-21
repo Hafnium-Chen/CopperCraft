@@ -271,6 +271,8 @@ pub fn describe(key: &str) -> &'static str {
         "gap_x" => "gap between the pads' inner edges across the part (X)",
         "pitch_y" => "pad centre to centre between the rows (Y)",
         "gap_y" => "gap between the rows' inner edges (Y)",
+        "outer_x" => "the pads' outer edge to outer edge across the part (X)",
+        "outer_y" => "the rows' outer edge to outer edge (Y)",
         "name" => "footprint name, such as the manufacturer's part number",
         _ => "see part.footprint.generate",
     }
@@ -290,13 +292,16 @@ pub const KINDS: &[(&str, &str, &str)] = &[
     ("header", "pitch (2.54, 2.0, 1.27), rows, cols, drill, pad", r#"{"pitch": 2.54, "rows": 1, "cols": 4}"#),
     ("bga", "rows, cols, pitch, ball, body", r#"{"rows": 8, "cols": 8, "pitch": 0.8, "ball": [0.35, 0.45], "body": [6.9, 7.1]}"#),
     ("usbc", "the recommended land drawing of a 16 pin USB-C receptacle: pad, peg, shell slot and board edge numbers", USBC_EXAMPLE),
-    ("osccc", "the recommended land drawing of a ceramic crystal or oscillator: pins (4 or 2), pad_w, pad_h, pitch_x or gap_x, pitch_y or gap_y, body_l, body_w", OSCCC_EXAMPLE),
+    ("osccc", "the recommended land drawing of a ceramic crystal or oscillator: pins (4 or 2), pad_w, pad_h, pitch_x, gap_x or outer_x, pitch_y, gap_y or outer_y, body_l, body_w", OSCCC_EXAMPLE),
+    ("sodfl", "the recommended land drawing of a flat-lead two-terminal part (SOD-923, SOD-523, SOD-123F): pad_w, pad_h, pitch_x, gap_x or outer_x, body_l, body_w; pad 1 is the cathode", SODFL_EXAMPLE),
 ];
 
 /// GCT USB4105-GF-A, from its recommended PCB layout.
 const USBC_EXAMPLE: &str = r#"{"pins": 16, "pitch": 0.5, "pad_w": 0.3, "power_w": 0.6, "pad_len": 1.15, "gnd_span": 6.4, "vbus_span": 4.8, "peg_span": 5.78, "peg_drill": 0.65, "peg_y": 0.5, "slot_span": 8.64, "rear_pad_w": 1.0, "rear_pad_l": 2.1, "rear_drill_w": 0.6, "rear_drill_l": 1.7, "rear_slot_y": 0, "front_pad_w": 1.0, "front_pad_l": 1.8, "front_drill_w": 0.6, "front_drill_l": 1.4, "front_slot_y": 4.18, "edge_y": 6.78, "body_w": 8.94, "body_l": 7.35, "body_front_y": 6.78, "name": "USB_C_Receptacle_GCT_USB4105"}"#;
 
 /// YXC YSX321SL (3.2 x 2.5 mm) Top View Suggested Layout: 1.4 x 1.2 pads, 0.8 and 0.5 apart.
+/// onsemi ESD9B (SOD-923) Soldering Footprint: two 0.36 x 0.25 pads, 1.20 outer edge to outer edge.
+const SODFL_EXAMPLE: &str = r#"{"pad_w": 0.36, "pad_h": 0.25, "outer_x": 1.2, "body_l": 0.8, "body_w": 0.6}"#;
 const OSCCC_EXAMPLE: &str = r#"{"pins": 4, "pad_w": 1.4, "pad_h": 1.2, "gap_x": 0.8, "gap_y": 0.5, "body_l": 3.2, "body_w": 2.5}"#;
 
 /// The dims keys a kind reads, in the order a form shows them.
@@ -311,7 +316,8 @@ pub fn fields(kind: &str) -> &'static [&'static str] {
         "header" => &["pitch", "rows", "cols", "drill", "pad"],
         "bga" => &["rows", "cols", "pitch", "ball", "body"],
         "usbc" => &USBC_FIELDS,
-        "osccc" => &["pins", "pad_w", "pad_h", "pitch_x", "gap_x", "pitch_y", "gap_y", "body_l", "body_w", "name"],
+        "osccc" => &["pins", "pad_w", "pad_h", "pitch_x", "gap_x", "outer_x", "pitch_y", "gap_y", "outer_y", "body_l", "body_w", "name"],
+        "sodfl" => &["pad_w", "pad_h", "pitch_x", "gap_x", "outer_x", "body_l", "body_w", "name"],
         _ => &[],
     }
 }
@@ -345,14 +351,15 @@ pub fn generate_at(kind: &str, dims: &Value, density: Density) -> Result<(Footpr
         "header" | "pinheader" => header(&mut d)?,
         "bga" => bga(&mut d)?,
         "usbc" | "usbtypec" => usbc(&mut d)?,
-        "osccc" | "crystal" | "oscillator" => osccc(&mut d)?,
+        "osccc" | "crystal" | "oscillator" => drawn_land(&mut d, Drawn::Crystal)?,
+        "sodfl" | "sod" => drawn_land(&mut d, Drawn::FlatLead)?,
         other => return Err(format!("no footprint kind `{other}`; use one of: {}", KINDS.iter().map(|k| k.0).collect::<Vec<_>>().join(", "))),
     };
     if let Some((body, excess)) = d.body {
         courtyard(&mut fp, body, excess);
     }
     // Kinds built from the datasheet's own land drawing follow no IPC density level.
-    let standard = if kind.starts_with("usb") || matches!(kind.as_str(), "osccc" | "crystal" | "oscillator") { "the manufacturer's recommended land pattern, as drawn".to_string() } else { density.standard() };
+    let standard = if kind.starts_with("usb") || matches!(kind.as_str(), "osccc" | "crystal" | "oscillator" | "sodfl" | "sod") { "the manufacturer's recommended land pattern, as drawn".to_string() } else { density.standard() };
     let record = json!({"kind": kind, "density": density.letter(), "dims": Value::Object(d.used), "standard": standard});
     Ok((fp, record))
 }
@@ -929,20 +936,32 @@ fn pad_of(k: pcb::Kind) -> Pad {
 
 /// A ceramic crystal or oscillator from its datasheet's recommended land, as drawn: four pads
 /// (1 bottom left, counter-clockwise, as the drawings' top views number them) or two (1 on the left).
-fn osccc(d: &mut Dims) -> Result<Footprint, String> {
-    let pins = d.count("pins", Some(4))?;
+/// The two families laid out from the manufacturer's recommended land as drawn.
+#[derive(Clone, Copy, PartialEq)]
+enum Drawn {
+    Crystal,
+    FlatLead,
+}
+
+/// A land pattern copied from the datasheet's drawing (pad size and where the pads sit) rather than
+/// worked out by the IPC equations: crystals and oscillators (OSCCC) and flat-lead diodes (SODFL).
+fn drawn_land(d: &mut Dims, family: Drawn) -> Result<Footprint, String> {
+    let kind = if family == Drawn::Crystal { "osccc" } else { "sodfl" };
+    let pins = if family == Drawn::Crystal { d.count("pins", Some(4))? } else { 2 };
     if pins != 4 && pins != 2 {
         return Err(format!("`osccc` makes 4 pad and 2 pad crystals and oscillators; {pins} pins is not one of them (draw it with part.footprint.edit)"));
     }
     let (pad_w, pad_h) = (d.num_or("pad_w", None)?, d.num_or("pad_h", None)?);
-    // A drawing dimensions either the pad centres or the gap between the pads: take whichever it gives.
+    // A drawing dimensions the pad centres, the gap between the pads or their outer edges: take whichever it gives.
     let pitch = |d: &mut Dims, axis: &str, pad: f64| -> Result<f64, String> {
-        let (p, g) = (format!("pitch_{axis}"), format!("gap_{axis}"));
-        match (d.given.get(&p).is_some(), d.given.get(&g).is_some()) {
-            (true, false) => d.num_or(&p, None),
-            (false, true) => Ok(d.num_or(&g, None)? + pad),
-            (true, true) => Err(format!("give `{p}` or `{g}`, not both: the drawing dimensions one of them")),
-            (false, false) => Err(format!("`osccc` needs `{p}` ({}) or `{g}` ({}) from the recommended land", describe(&p), describe(&g))),
+        let keys = [format!("pitch_{axis}"), format!("gap_{axis}"), format!("outer_{axis}")];
+        let given: Vec<usize> = (0..3).filter(|&i| d.given.get(&keys[i]).is_some()).collect();
+        match given[..] {
+            [0] => d.num_or(&keys[0], None),
+            [1] => Ok(d.num_or(&keys[1], None)? + pad),
+            [2] => Ok(d.num_or(&keys[2], None)? - pad),
+            [] => Err(format!("`{kind}` needs `{}` ({}), `{}` ({}) or `{}` ({}) from the recommended land", keys[0], describe(&keys[0]), keys[1], describe(&keys[1]), keys[2], describe(&keys[2]))),
+            _ => Err(format!("give one of `{}`, `{}` and `{}`: the drawing dimensions one of them", keys[0], keys[1], keys[2])),
         }
     };
     let px = pitch(d, "x", pad_w)?;
@@ -968,11 +987,18 @@ fn osccc(d: &mut Dims) -> Result<Footprint, String> {
         // keeps the silk within 0.3 mm of the land so neighbours placed for it still clear.
         let x = -cx - pad_w / 2.0 - 0.3;
         it.line((x, -cy), (x, -cy - pad_h / 2.0));
+    } else if family == Drawn::FlatLead {
+        // The cathode band, outside pad 1.
+        let x = (-cx - pad_w / 2.0).min(-bx) - 0.15;
+        it.line((x, by), (x, -by));
     }
     d.body = Some(((-body_l / 2.0, -body_w / 2.0, body_l / 2.0, body_w / 2.0), d.density.pick(0.5, 0.25, 0.1)));
-    let name = d.text("name").unwrap_or_else(|| format!("Crystal_SMD_{body_l}x{body_w}mm_{pins}Pad"));
+    let (name, desc) = match family {
+        Drawn::Crystal => (format!("Crystal_SMD_{body_l}x{body_w}mm_{pins}Pad"), format!("Crystal or oscillator, {body_l} x {body_w} mm, {pins} pad SMD; from the manufacturer's recommended land")),
+        Drawn::FlatLead => (format!("D_SOD_{body_l}x{body_w}mm_FlatLead"), format!("Flat-lead diode, {body_l} x {body_w} mm, pad 1 cathode; from the manufacturer's recommended land")),
+    };
+    let name = d.text("name").unwrap_or(name);
     d.note("name", json!(name));
-    let desc = format!("Crystal or oscillator, {body_l} x {body_w} mm, {pins} pad SMD; from the manufacturer's recommended land");
     Ok(it.finish(&name, &desc, by + 0.9))
 }
 
@@ -1005,10 +1031,28 @@ mod tests {
     }
 
     #[test]
+    fn sodfl_lays_the_datasheet_land_out_as_drawn() {
+        let pads = |fp: &Footprint| fp.items.iter().filter_map(|i| match &i.kind { pcb::Kind::Pad(p) => Some((p.name.clone(), p.at.x, p.at.y, p.size.x, p.size.y)), _ => None }).collect::<Vec<_>>();
+        // onsemi ESD9B (SOD-923): 0.36 x 0.25 pads, 1.20 outer edge to outer edge, so centres 0.84 apart.
+        let (fp, rec) = generate("sodfl", &serde_json::from_str(SODFL_EXAMPLE).unwrap()).unwrap();
+        let (x, w, h) = (nm(0.42), nm(0.36), nm(0.25));
+        assert_eq!(pads(&fp), vec![("1".into(), -x, 0, w, h), ("2".into(), x, 0, w, h)]);
+        assert_eq!(rec["standard"], "the manufacturer's recommended land pattern, as drawn");
+        // Narrower than the body, which the chip equations cannot give.
+        assert!(w < nm(0.6));
+        // The same land by pitch and by gap.
+        for alt in [json!({"pad_w": 0.36, "pad_h": 0.25, "pitch_x": 0.84, "body_l": 0.8, "body_w": 0.6}), json!({"pad_w": 0.36, "pad_h": 0.25, "gap_x": 0.48, "body_l": 0.8, "body_w": 0.6})] {
+            assert_eq!(pads(&generate("sodfl", &alt).unwrap().0), pads(&fp));
+        }
+        let e = generate("sodfl", &json!({"pad_w": 0.36, "pad_h": 0.25, "gap_x": 0.48, "outer_x": 1.2, "body_l": 0.8, "body_w": 0.6})).unwrap_err();
+        assert!(e.contains("give one of"), "{e}");
+    }
+
+    #[test]
     fn osccc_refuses_what_it_cannot_build() {
         let e = |v: Value| generate("osccc", &v).unwrap_err();
         assert!(e(json!({"pins": 6, "pad_w": 1, "pad_h": 1, "gap_x": 1, "gap_y": 1, "body_l": 3, "body_w": 2})).contains("6 pins"));
-        assert!(e(json!({"pad_w": 1.4, "pad_h": 1.2, "pitch_x": 2.2, "gap_x": 0.8, "gap_y": 0.5, "body_l": 3.2, "body_w": 2.5})).contains("not both"));
+        assert!(e(json!({"pad_w": 1.4, "pad_h": 1.2, "pitch_x": 2.2, "gap_x": 0.8, "gap_y": 0.5, "body_l": 3.2, "body_w": 2.5})).contains("give one of"));
         assert!(e(json!({"pad_w": 1.4, "pad_h": 1.2, "gap_y": 0.5, "body_l": 3.2, "body_w": 2.5})).contains("`gap_x`"));
         assert!(e(json!({"pad_w": 1.4, "pad_h": 1.2, "pitch_x": 1.5, "gap_y": 0.5, "body_l": 3.2, "body_w": 2.5})).contains("across the part"));
     }
@@ -1130,7 +1174,7 @@ mod tests {
                     let (p1, p2) = (at("1"), at("2"));
                     assert!(p1.0 < 0 && p1.1 == 0 && p2.0 > 0, "{what}: pad 1 at {p1:?} is not on the left");
                 }
-                "osccc" => {
+                "osccc" | "sodfl" => {
                     // The drawings' top views: pad 1 bottom left, counter-clockwise (2 pads: 1 on the left).
                     let (p1, p2) = (at("1"), at("2"));
                     assert!(p1.0 < 0 && p1.0 == left && p2.0 > 0 && p2.1 == p1.1, "{what}: pad 1 at {p1:?}, pad 2 at {p2:?}");
