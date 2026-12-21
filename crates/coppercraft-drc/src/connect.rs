@@ -208,6 +208,10 @@ mod tests {
     fn a_pad_with_all_its_spokes_passes_and_one_with_two_blocked_does_not() {
         let mut b = board();
         assert!(effective_rules(&b).iter().any(|r| r.kind() == RuleKind::PolygonConnect), "a board with a pour has the default rule");
+        let mut direct = Rule::new(RuleKind::PolygonConnect, "Direct B", 1);
+        direct.set_scope1("InNet('B')");
+        direct.set("CONNECTSTYLE", "Direct");
+        b.rules.push(direct);
         coppercraft_pour::repour_all(&mut b).unwrap();
         assert!(connects(&b).is_empty(), "{:?}", connects(&b));
         // Tracks of another net just above and below the pad take two of its four spokes.

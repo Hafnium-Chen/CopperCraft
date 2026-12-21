@@ -121,9 +121,11 @@ pub fn effective_rules(board: &Board) -> Vec<Rule> {
         r.set("GAP", coppercraft_rules::format_length(254_000));
         out.push(r);
     }
-    // Altium's default polygon connect: relief, 4 spokes of 10 mil. Only a board with a pour has use for it.
-    if !board.rules.iter().any(|b| b.kind() == RuleKind::PolygonConnect) && board.items.iter().any(|i| matches!(i.kind, pcb::Kind::Pour(_))) {
-        let mut r = Rule::new(RuleKind::PolygonConnect, "Default", i64::MAX / 2);
+    // A scoped override leaves the default thermal relief in force for other pads.
+    let has_board_wide_polygon_connect = board.rules.iter()
+        .any(|rule| rule.kind() == RuleKind::PolygonConnect && rule.queries().0.is_all());
+    if !has_board_wide_polygon_connect && board.items.iter().any(|i| matches!(i.kind, pcb::Kind::Pour(_))) {
+        let mut r = Rule::new(RuleKind::PolygonConnect, "Default", i64::MAX);
         r.set("CONNECTSTYLE", "Relief");
         r.set("RELIEFENTRIES", "4");
         r.set("RELIEFCONDUCTORWIDTH", coppercraft_rules::format_length(254_000));
