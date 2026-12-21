@@ -42,6 +42,7 @@ mod checks;
 mod smart_pdf;
 mod eco;
 mod findbox;
+mod font_pick;
 mod areas;
 mod board_edit;
 mod board_props;

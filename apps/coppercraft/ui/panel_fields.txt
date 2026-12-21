@@ -190,6 +190,7 @@
 - Origin
 - Measurement Units
 - Designator Display
++ Default Font
 - Board Colour Scheme
 
 [pcb.component]
@@ -364,12 +365,12 @@
 
 [pcb.text]
 # Properties
-- Text
-- Layer
-- Font
-- Height
++ Text
++ Layer
++ Font
++ Height
 - Width
-- Rotation
++ Rotation
 - Location X
 - Location Y
 - Locked
@@ -378,7 +379,7 @@
 - Text Kind
 - Inverted
 - Inverted Margin
-- Use TrueType Font
++ Use TrueType Font
 
 # Panels
 

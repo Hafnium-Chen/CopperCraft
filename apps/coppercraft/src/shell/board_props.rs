@@ -299,6 +299,15 @@ impl Shell {
             "Components Count" => info(ui, "Components", &board.map_or(0, |(_, b)| b.components.len()).to_string()),
             "Nets Count" => info(ui, "Nets", &board.map_or(0, |(_, b)| b.nets.len()).to_string()),
             "Layers Count" => info(ui, "Copper Layers", &board.map_or(0, |(_, b)| b.stack.copper_count()).to_string()),
+            "Default Font" => {
+                let Some((bi, b)) = board else { return };
+                let now = b.options.as_ref().map(|o| o.text_font.clone()).unwrap_or_default();
+                if let Some(f) = super::font_pick::picker(ui, "bp-font", &now) {
+                    let mut p = super::font_pick::params(&f, "text_");
+                    p.insert("board".into(), bi.into());
+                    self.engine("pcb.board.options", serde_json::Value::Object(p));
+                }
+            }
             _ => soon::field_row(ui, label),
         }
     }

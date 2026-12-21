@@ -942,6 +942,28 @@ impl Shell {
             return;
         }
         let Some(item) = b.items.iter().find(|i| i.id.0 == id) else { return };
+        if let pcb::Kind::Text(t) = &item.kind {
+            ui.strong("Text");
+            let mut pick = None;
+            egui::Grid::new("board_text_props").num_columns(2).show(ui, |ui| {
+                for (name, v) in [("Text", t.text.clone()), ("Layer", layer(t.layer)), ("Height", mm(t.height)), ("Rotation", format!("{:.1}", t.angle))] {
+                    ui.label(name);
+                    ui.label(v);
+                    ui.end_row();
+                }
+            });
+            ui.add_space(4.0);
+            if let Some(f) = super::font_pick::picker(ui, "board_text_font", &t.font) {
+                pick = Some(f);
+            }
+            if let Some(f) = pick {
+                let mut p = super::font_pick::params(&f, "");
+                p.insert("board".into(), board.into());
+                p.insert("id".into(), id.into());
+                self.engine("pcb.set_text", serde_json::Value::Object(p));
+            }
+            return;
+        }
         let net = match &item.kind {
             pcb::Kind::Pad(p) => p.net.or(item.net),
             _ => item.net,
