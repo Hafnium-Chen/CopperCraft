@@ -21,6 +21,11 @@ use serde_json::json;
 pub struct State {
     /// The wire and bus corner mode, an index into `sch_snap::CORNERS`.
     pub corner: u8,
+    /// Space's choice of start or end for the 90 and 45 degree modes, kept through Any Angle.
+    pub corner_end: bool,
+    /// The wire, bus or harness in progress: its point count after each click, so Backspace
+    /// takes back a whole click (the corner with it).
+    pub clicks: Vec<usize>,
     /// The drag in hand keeps connections (Ctrl+drag, Move > Drag) instead of breaking them.
     pub keep: bool,
     /// Quarter turns given with Space to the power port or net label being placed.
@@ -50,6 +55,27 @@ impl Shell {
     /// The rest of a wire or bus from `last` to `at` in the corner mode.
     pub(super) fn sch_wire_path(&self, last: Point, at: Point) -> Vec<Point> {
         sch_snap::corner_path(last, at, self.ssnap.corner)
+    }
+
+    /// A click of the wire, bus or harness tool at `at`: the first point, or the corner-mode
+    /// path to it, remembered for Backspace.
+    pub(super) fn sch_wire_click(&mut self, points: &mut Vec<Point>, at: Point) {
+        match points.last() {
+            None => {
+                points.push(at);
+                self.ssnap.clicks.clear();
+            }
+            Some(&last) => points.extend(self.sch_wire_path(last, at)),
+        }
+        self.ssnap.clicks.push(points.len());
+    }
+
+    /// Whether a wire, bus or harness is the active tool, so Space flips its corner.
+    pub(super) fn wiring(&self) -> bool {
+        match &self.st.tool {
+            Some(t) => matches!(t, SchTool::Bus { .. } | SchTool::SignalHarness { .. }),
+            None => matches!(self.tool, Tool::Wire { .. }),
+        }
     }
 
     /// A wire click at `at` lands on a pin end, wire or port, so the wire ends there (a T join
@@ -114,9 +140,21 @@ impl Shell {
         let ids = self.snap_ids();
         let held = self.drag.is_some() && self.opts.drag_text.is_none() && !ids.is_empty();
         match command {
+            // Shift+Space: 90 degree, 45 degree, Any Angle; Space flips start and end, as in Altium.
             "edit.cycle_corner_mode" => {
-                self.ssnap.corner = (self.ssnap.corner + 1) % CORNERS.len() as u8;
-                self.messages.push(format!("Wire corner mode: {}", CORNERS[self.ssnap.corner as usize]));
+                self.ssnap.corner = match self.ssnap.corner {
+                    c @ (0 | 1) => c + 2,
+                    2 | 3 => 4,
+                    _ => self.ssnap.corner_end as u8,
+                };
+                self.messages.push(format!("Corner mode: {}", CORNERS[self.ssnap.corner as usize]));
+            }
+            "edit.rotate" if self.wiring() => {
+                if self.ssnap.corner < 4 {
+                    self.ssnap.corner ^= 1;
+                    self.ssnap.corner_end = self.ssnap.corner & 1 == 1;
+                }
+                self.messages.push(format!("Corner mode: {}", CORNERS[self.ssnap.corner as usize]));
             }
             "view.grids.toggle_electrical_grid" => {
                 let on = prefs::elec_range() == 0;
@@ -151,10 +189,23 @@ impl Shell {
         true
     }
 
-    /// Backspace in the bus tool drops its last corner.
+    /// Backspace in the wire, bus and harness tools takes back the last click (its corner too);
+    /// in the drawing tools it drops the last vertex.
     pub(super) fn snap_backspace(&mut self) -> bool {
-        match &mut self.st.tool {
-            Some(SchTool::Bus { points } | SchTool::SignalHarness { points } | SchTool::Draw { points, .. }) if !points.is_empty() => {
+        let clicks = &mut self.ssnap.clicks;
+        match (&mut self.st.tool, &mut self.tool) {
+            (Some(SchTool::Bus { points } | SchTool::SignalHarness { points }), _) | (None, Tool::Wire { points }) if !points.is_empty() => {
+                // Clicks from another wire (or none, for points set some other way) fall back to
+                // one point.
+                clicks.retain(|&n| n <= points.len());
+                if clicks.last() == Some(&points.len()) {
+                    clicks.pop();
+                }
+                let keep = clicks.last().copied().unwrap_or(points.len() - 1);
+                points.truncate(keep);
+                true
+            }
+            (Some(SchTool::Draw { points, .. }), _) if !points.is_empty() => {
                 points.pop();
                 true
             }
@@ -251,14 +302,22 @@ mod tests {
     }
 
     #[test]
-    fn shift_space_cycles_the_wire_corner_mode() {
+    fn space_flips_the_wire_corner_and_shift_space_cycles_its_mode() {
         let mut s = shell();
         s.dispatch("sch.place.wire");
-        s.dispatch("edit.cycle_corner_mode");
+        s.dispatch("edit.rotate");
         s.tool_click(pt(5 * G, 5 * G), Click::Left, TOL);
         s.tool_click(pt(8 * G, 9 * G), Click::Left, TOL);
         s.tool_click(pt(8 * G, 9 * G), Click::Right, TOL);
-        assert_eq!(wires(&s), vec![vec![pt(5 * G, 5 * G), pt(5 * G, 9 * G), pt(8 * G, 9 * G)]], "90 degree end: vertical first");
+        assert_eq!(wires(&s), vec![vec![pt(5 * G, 5 * G), pt(5 * G, 9 * G), pt(8 * G, 9 * G)]], "Space: 90 degree end, vertical first");
+        // Shift+Space: 45 degree (still the end), Any Angle, then back to 90 degree end.
+        let mut seen = vec![];
+        for _ in 0..3 {
+            s.dispatch("edit.cycle_corner_mode");
+            seen.push(CORNERS[s.ssnap.corner as usize]);
+        }
+        assert_eq!(seen, ["45 Degree End", "Any Angle", "90 Degree End"]);
+        assert!(s.tool != Tool::Select, "the wire tool stays");
     }
 
     #[test]
@@ -358,6 +417,22 @@ mod tests {
         s.sch_tool_click(pt(0, 0), Click::Left);
         s.sch_tool_click(pt(3 * G, 2 * G), Click::Left);
         assert!(s.snap_backspace());
-        assert!(matches!(&s.st.tool, Some(SchTool::Bus { points }) if points.len() == 2));
+        assert!(matches!(&s.st.tool, Some(SchTool::Bus { points }) if points == &[pt(0, 0)]), "the whole click goes, its corner too");
+    }
+
+    #[test]
+    fn backspace_takes_back_a_wire_click_with_its_corner() {
+        let mut s = shell();
+        s.dispatch("sch.place.wire");
+        s.tool_click(pt(5 * G, 5 * G), Click::Left, TOL);
+        s.tool_click(pt(8 * G, 9 * G), Click::Left, TOL);
+        s.tool_click(pt(10 * G, 7 * G), Click::Left, TOL);
+        s.dispatch("place.backspace");
+        assert!(matches!(&s.tool, Tool::Wire { points } if points == &[pt(5 * G, 5 * G), pt(8 * G, 5 * G), pt(8 * G, 9 * G)]), "{:?}", s.tool);
+        s.dispatch("place.backspace");
+        assert!(matches!(&s.tool, Tool::Wire { points } if points == &[pt(5 * G, 5 * G)]), "{:?}", s.tool);
+        s.dispatch("place.backspace");
+        assert!(matches!(&s.tool, Tool::Wire { points } if points.is_empty()), "{:?}", s.tool);
+        assert!(wires(&s).is_empty());
     }
 }

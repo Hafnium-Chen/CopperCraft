@@ -481,7 +481,7 @@ impl Shell {
             return;
         }
         match &mut self.tool {
-            super::tools::Tool::Wire { points } | super::tools::Tool::Route { points, .. } if !points.is_empty() => {
+            super::tools::Tool::Route { points, .. } if !points.is_empty() => {
                 points.pop();
             }
             _ => self.dispatch("edit.delete"),

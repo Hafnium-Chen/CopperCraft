@@ -386,10 +386,7 @@ impl Shell {
                 None => self.messages.push("click on the left or right edge of a sheet symbol to add an entry there".into()),
             },
             Tool::Bus { mut points } => {
-                match points.last() {
-                    None => points.push(at),
-                    Some(&last) => points.extend(self.sch_wire_path(last, at)),
-                }
+                self.sch_wire_click(&mut points, at);
                 self.st.tool = Some(Tool::Bus { points });
             }
             Tool::BusEntry => {
@@ -404,10 +401,7 @@ impl Shell {
             }
             Tool::SignalHarness { mut points } => {
                 let at = self.harness_snap(sheet, at);
-                match points.last() {
-                    None => points.push(at),
-                    Some(&last) => points.extend(self.sch_wire_path(last, at)),
-                }
+                self.sch_wire_click(&mut points, at);
                 self.st.tool = Some(Tool::SignalHarness { points });
             }
             Tool::HarnessConnector => {

@@ -47,6 +47,7 @@ impl Shell {
     pub(super) fn key_run(&mut self, command: &str, chord: &str) {
         let before = self.messages.items.last().map_or(0, |m| m.no);
         let routing = matches!(self.tool, super::tools::Tool::Route { .. });
+        let wiring = self.kind() == super::DocKind::Schematic && self.wiring();
         self.key_command(command);
         // The keys that act on the tool in hand (Backspace, Enter while placing) need no pill.
         if !super::prefs::get().key_feedback || command.starts_with("place.") {
@@ -57,11 +58,13 @@ impl Shell {
         let summary = new().find(|m| m.sev == Sev::Info).map(|m| m.text.clone()).filter(|t| t != "done" && t.chars().count() <= SHORT);
         let icon = self.ui.all().find_map(|n| find_icon(n, command));
         let title = self.label_of(command).or_else(|| self.session.command(command).map(|c| c.title.to_string())).unwrap_or_else(|| super::keys::humanize(command));
-        // While routing, Space flips the corner and Shift+Space picks its style: say so, with the
+        // While routing or wiring, Space flips the corner and Shift+Space picks its style: say so, with the
         // posture they leave, not "Rotate Selection".
         let (title, summary) = match command {
             "edit.rotate" if routing => ("Flip Corner".to_string(), Some(self.route_posture())),
             "edit.cycle_corner_mode" if routing => ("Corner Mode".to_string(), Some(self.route_posture())),
+            "edit.rotate" if wiring => ("Flip Corner".to_string(), Some(coppercraft_engine::sch_snap::CORNERS[self.ssnap.corner as usize].to_string())),
+            "edit.cycle_corner_mode" if wiring => ("Corner Mode".to_string(), Some(coppercraft_engine::sch_snap::CORNERS[self.ssnap.corner as usize].to_string())),
             _ => (title, summary),
         };
         self.keys.toast = Some(KeyToast { title, chord: chord.into(), icon, error: error.is_some(), text: error.or(summary), at: Instant::now() });
