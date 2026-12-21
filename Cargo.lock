@@ -1524,6 +1524,7 @@ dependencies = [
  "coppercraft-model",
  "flate2",
  "tiny-skia",
+ "ttf-parser",
 ]
 
 [[package]]
