@@ -30,8 +30,6 @@ pub struct Embedded {
     pub widths: Vec<(u16, u32)>,
     /// FontBBox, Ascent, Descent in 1/1000 em.
     pub bbox: [i32; 4],
-    pub ascent: i32,
-    pub descent: i32,
 }
 
 /// Glyph ids to keep: the characters' own, glyph 0, and the parts of any composite glyph.
@@ -156,7 +154,7 @@ pub fn subset(font: &[u8], chars: &BTreeSet<char>) -> Option<Embedded> {
     widths.sort_unstable();
     widths.dedup();
     let b = face.global_bounding_box();
-    Some(Embedded { file, widths, bbox: [unit(i32::from(b.x_min)), unit(i32::from(b.y_min)), unit(i32::from(b.x_max)), unit(i32::from(b.y_max))], ascent: unit(i32::from(face.ascender())), descent: unit(i32::from(face.descender())) })
+    Some(Embedded { file, widths, bbox: [unit(i32::from(b.x_min)), unit(i32::from(b.y_min)), unit(i32::from(b.x_max)), unit(i32::from(b.y_max))] })
 }
 
 #[cfg(test)]

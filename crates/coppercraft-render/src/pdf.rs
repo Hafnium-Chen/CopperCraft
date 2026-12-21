@@ -691,11 +691,13 @@ impl Doc {
                 let _ = write!(widths, " {cid} [{width}]");
                 unicode.push((cid, character));
             }
+            let metrics = coppercraft_gerber::ttf::em_metrics(face);
+            let font_unit = |em: f64| (em * 1000.0).round() as i32;
             let italic = name.contains("Italic");
             let flags = 32 + if face.family == "Liberation Serif" { 2 } else { 0 } + if italic { 64 } else { 0 };
             objs.push(format!("<< /Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /Identity-H /DescendantFonts [{} 0 R] /ToUnicode {} 0 R >>", t0 + 1, t0 + 4));
             objs.push(format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{base} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /DW 1000 /W [{widths}] /CIDToGIDMap {} 0 R >>", t0 + 2, t0 + 5));
-            objs.push(format!("<< /Type /FontDescriptor /FontName /{base} /Flags {flags} /FontBBox [{} {} {} {}] /ItalicAngle {} /Ascent {} /Descent {} /CapHeight 716 /StemV {} /FontFile2 {} 0 R >>", e.bbox[0], e.bbox[1], e.bbox[2], e.bbox[3], if italic { -12 } else { 0 }, e.ascent, e.descent, if name.contains("Bold") { 140 } else { 80 }, t0 + 3));
+            objs.push(format!("<< /Type /FontDescriptor /FontName /{base} /Flags {flags} /FontBBox [{} {} {} {}] /ItalicAngle {} /Ascent {} /Descent {} /CapHeight {} /StemV {} /FontFile2 {} 0 R >>", e.bbox[0], e.bbox[1], e.bbox[2], e.bbox[3], if italic { -12 } else { 0 }, font_unit(metrics.ascender), font_unit(metrics.descender), font_unit(metrics.cap), if name.contains("Bold") { 140 } else { 80 }, t0 + 3));
             let packed = deflate(&e.file);
             bin.insert(objs.len(), packed.clone());
             objs.push(format!("<< /Length {} /Length1 {} /Filter /FlateDecode >>", packed.len(), e.file.len()));
@@ -899,6 +901,12 @@ mod tests {
             let want = 100.0 - 0.5 * 20.0 * m.cap as f32;
             let tm = p.content.lines().next().unwrap().split(" Tm").next().unwrap().rsplit(' ').next().unwrap().to_string();
             assert!((tm.parse::<f32>().unwrap() - want).abs() < 0.006, "{family}: baseline {tm}, want {want:.2}");
+            let mut document = Doc::new("Font metrics");
+            document.pages.push(p);
+            let pdf = String::from_utf8_lossy(&document.to_bytes()).into_owned();
+            let descriptor = format!("/Ascent {:.0} /Descent {:.0} /CapHeight {:.0}",
+                m.ascender * 1000.0, m.descender * 1000.0, m.cap * 1000.0);
+            assert!(pdf.contains(&descriptor), "{family}: missing {descriptor}");
         }
         let (t, a) = (Style::new("Times New Roman", false, false).cap_em(), Style::sans(false).cap_em());
         assert!((t - a).abs() > 0.01, "Times and Arial capitals differ: {t} vs {a}");

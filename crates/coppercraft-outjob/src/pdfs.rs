@@ -249,6 +249,7 @@ struct Marks {
     symbols: Vec<(usize, Rect, Vec<(String, Point)>)>,
     /// Hover notes: title, lines, the box they sit on (component parameters, net members).
     notes: Vec<(String, String, Rect)>,
+    net_notes: Vec<(String, Rect)>,
 }
 
 struct PortMark {
@@ -257,7 +258,13 @@ struct PortMark {
     group: Option<usize>,
 }
 
-fn marks(project: &Project, si: usize, nets: &coppercraft_connect::Netlist, include_hover_notes: bool) -> Marks {
+fn marks(
+    project: &Project,
+    si: usize,
+    nets: &coppercraft_connect::Netlist,
+    include_hover_notes: bool,
+    pin_nets: &BTreeMap<(&str, &str), &str>,
+) -> Marks {
     use coppercraft_model::sch::Kind;
     let sheet = &project.sheets[si];
     let mut m = Marks::default();
@@ -278,8 +285,20 @@ fn marks(project: &Project, si: usize, nets: &coppercraft_connect::Netlist, incl
                     }
                     t.extend(c.params.iter().filter(|p| !p.value.is_empty()).map(|p| format!("{}: {}", p.name, p.value)));
                     m.notes.push((coppercraft_model::sch::part_designator(c), t.join("\n"), coppercraft_model::sch::component_extent(c)));
+                    for pin in &c.symbol.pins {
+                        if let Some(&name) = pin_nets.get(&(c.designator.as_str(), pin.number.as_str())) {
+                            let a = c.placement.apply(pin.at);
+                            let b = c.placement.apply(pin.hot());
+                            m.net_notes.push((name.into(), net_note_rect(a, b)));
+                        }
+                    }
                 }
                 m.parts.push((coppercraft_model::sch::part_designator(c), c.description.clone(), coppercraft_model::sch::component_extent(c)));
+            }
+            Kind::Wire { points } if include_hover_notes => {
+                if let Some(name) = net {
+                    m.net_notes.extend(points.windows(2).map(|points| (name.clone(), net_note_rect(points[0], points[1]))));
+                }
             }
             Kind::NetLabel(l) => {
                 if let Some(n) = net {
@@ -310,12 +329,31 @@ fn marks(project: &Project, si: usize, nets: &coppercraft_connect::Netlist, incl
     m
 }
 
+fn net_note_rect(a: Point, b: Point) -> Rect {
+    // A diagonal's full bounding rectangle could cover unrelated components and wires.
+    let rect = if a.x == b.x || a.y == b.y {
+        Rect::new(a, b)
+    } else {
+        let centre = Point { x: a.x.midpoint(b.x), y: a.y.midpoint(b.y) };
+        Rect::new(centre, centre)
+    };
+    rect.inflate(254_000) // 10 mil on either side of the stroke
+}
+
 /// Bookmarks (a tree of sheets, each with its parts and nets) and clickable links: a sheet symbol
 /// opens its sheet, its entries and that sheet's ports open each other, and a port with no
 /// parent symbol opens the next sheet with a port on the same compiled connection.
 fn navigation(project: &Project, order: &[usize], maps: &[Option<Aff>], doc: &mut Doc, include_hover_notes: bool) {
     let nets = coppercraft_connect::netlist(project);
-    let all: Vec<Marks> = order.iter().map(|&si| marks(project, si, &nets, include_hover_notes)).collect();
+    let mut pin_nets = BTreeMap::new();
+    if include_hover_notes {
+        for net in &nets.nets {
+            for pin in &net.pins {
+                pin_nets.insert((pin.designator.as_str(), pin.pin.as_str()), net.name.as_str());
+            }
+        }
+    }
+    let all: Vec<Marks> = order.iter().map(|&si| marks(project, si, &nets, include_hover_notes, &pin_nets)).collect();
     let page_of: BTreeMap<usize, usize> = order.iter().enumerate().map(|(p, &si)| (si, p)).collect();
     let top = |p: usize, r: Rect| maps[p].map(|a| a.at(Point { x: r.min.x, y: r.max.y }));
     let corner = |p: usize, r: Rect| maps[p].map(|a| (a.at(r.min), a.at(r.max)));
@@ -374,7 +412,7 @@ fn navigation(project: &Project, order: &[usize], maps: &[Option<Aff>], doc: &mu
                 }
             }
             let mut seen = std::collections::BTreeSet::new();
-            for (name, r) in &m.nets {
+            for (name, r) in m.nets.iter().chain(&m.net_notes) {
                 let (Some((lo, hi)), Some(list)) = (corner(p, *r), pins.get(name.as_str())) else { continue };
                 if !seen.insert((name.clone(), r.min.x, r.min.y)) {
                     continue;
@@ -941,6 +979,35 @@ mod tests {
         let show_label = format!("({label}) Tj");
         assert!(!plain.contains(&show_label) && marked.contains(&show_label), "missing placed label {label}");
         assert!(marked.matches(" S Q\n").count() > plain.matches(" S Q\n").count(), "no new strokes for {label}");
+    }
+
+    #[test]
+    fn smart_pdf_places_notes_on_compiled_wires_and_pins() {
+        use coppercraft_model::sch::Kind;
+        let mut session = coppercraft_engine::Session::default();
+        session.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
+        let project = &session.project;
+        let netlist = coppercraft_connect::netlist(project);
+        let pin_nets = netlist.nets.iter().flat_map(|net| net.pins.iter().map(|pin| {
+            ((pin.designator.as_str(), pin.pin.as_str()), net.name.as_str())
+        })).collect();
+        let notes = marks(project, 0, &netlist, true, &pin_nets).net_notes;
+        let items = &project.sheets[0].items;
+        assert!(items.iter().any(|item| {
+            let Kind::Wire { points } = &item.kind else { return false };
+            let Some(name) = netlist.items.get(&(0, item.id)) else { return false };
+            points.windows(2).any(|p| notes.contains(&(name.clone(), net_note_rect(p[0], p[1]))))
+        }));
+        assert!(items.iter().any(|item| {
+            let Kind::Component(component) = &item.kind else { return false };
+            component.symbol.pins.iter().any(|pin| {
+                let Some(&net) = pin_nets.get(&(component.designator.as_str(), pin.number.as_str())) else { return false };
+                let a = component.placement.apply(pin.at);
+                let b = component.placement.apply(pin.hot());
+                notes.contains(&(net.into(), net_note_rect(a, b)))
+            })
+        }));
+        assert!(marks(project, 0, &netlist, false, &pin_nets).net_notes.is_empty());
     }
 
     #[test]
