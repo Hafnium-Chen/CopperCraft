@@ -12,6 +12,7 @@ mod mfg;
 pub mod names;
 mod rats;
 mod routing;
+mod smd;
 mod vias;
 mod select;
 pub mod world;
@@ -98,7 +99,7 @@ pub fn checks(kind: &RuleKind) -> bool {
     CHECKED.contains(kind)
         || matches!(
             kind,
-            K::RoutingVias | K::RoutingLayers | K::DiffPairsRouting | K::MatchedLengths | K::Length | K::ViasUnderSmd | K::MaximumViaCount | K::ModifiedPolygon | K::PolygonConnect | K::UnConnectedPin | K::ComponentClearance | K::SilkToSolderMaskClearance | K::SilkToSilkClearance | K::MinimumSolderMaskSliver | K::HoleToHoleClearance | K::NetAntennae | K::Height
+            K::RoutingVias | K::RoutingLayers | K::DiffPairsRouting | K::MatchedLengths | K::Length | K::ViasUnderSmd | K::MaximumViaCount | K::SmdToCorner | K::SmdNeckDown | K::ModifiedPolygon | K::PolygonConnect | K::UnConnectedPin | K::ComponentClearance | K::SilkToSolderMaskClearance | K::SilkToSilkClearance | K::MinimumSolderMaskSliver | K::HoleToHoleClearance | K::NetAntennae | K::Height
         )
 }
 
@@ -179,6 +180,8 @@ pub fn violation_kind(kind: &RuleKind) -> Option<Kind> {
         K::DiffPairsRouting => Kind::DiffPair,
         K::MatchedLengths => Kind::MatchedLength,
         K::Length => Kind::NetLength,
+        K::SmdToCorner => Kind::SmdToCorner,
+        K::SmdNeckDown => Kind::SmdNeckDown,
         K::ViasUnderSmd => Kind::ViaUnderSmd,
         K::MaximumViaCount => Kind::ViaCount,
         _ => return None,
@@ -290,6 +293,10 @@ pub enum Kind {
     MatchedLength,
     /// A net's routed length outside its Length rule's minimum or maximum.
     NetLength,
+    /// A track turning too soon after leaving an SMD pad (SMDToCorner).
+    SmdToCorner,
+    /// A track wider than its SMD neck-down percentage of the pad it meets (SMDNeckDown).
+    SmdNeckDown,
     /// A via inside an SMD pad where the ViasUnderSMD rule forbids it.
     ViaUnderSmd,
     /// A net with more vias than its MaximumViaCount rule allows.
@@ -403,6 +410,7 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     cx.mfg(board);
     cx.routing(board);
     cx.vias();
+    cx.smd_entry();
     cx.hispeed(board);
     names::rewrite(board, &mut cx.out);
     cx.out
