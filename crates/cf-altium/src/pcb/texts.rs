@@ -43,10 +43,40 @@ impl Text {
 }
 
 impl Text {
+    /// The TrueType font the text uses, as (font name, bold, italic), or none for stroke and
+    /// barcode text. After the stroke width come the comment and designator flags, a spare
+    /// byte, the font type (0 stroke, 1 TrueType, 2 barcode) at 43, bold at 44, italic at 45
+    /// and the font name at 46, 64 bytes of NUL-padded UTF-16 (the inverted flag, margin and
+    /// WideStrings6 index follow at 110, 111 and 115).
+    pub fn true_type(&self) -> Option<(String, bool, bool)> {
+        let m = self.main();
+        if m.get(43).copied() != Some(1) || m.len() < 110 {
+            return None;
+        }
+        let units: Vec<u16> = m[46..110].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|u| *u != 0).collect();
+        let name = String::from_utf16(&units).ok()?;
+        Some((name, m[44] != 0, m[45] != 0))
+    }
+
     /// Index into WideStrings6 (the text's own UTF-16 copy), stored at offset 115 of the main
     /// subrecord. Equals the text's ordinal in the corpus files.
     pub fn wide_index(&self) -> Option<u32> {
         let m = self.main();
         (m.len() >= 119).then(|| super::record::rd_u32(m, 115))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::prim::Primitive;
+
+    #[test]
+    fn true_type_reads_the_font_type_styles_and_name() {
+        let mut t = super::super::build::text("R1", 0, None);
+        assert_eq!(t.true_type(), None, "stroke text");
+        t.patch(43, &[1, 1, 0]);
+        assert_eq!(t.true_type(), Some(("Arial".into(), true, false)));
+        t.patch(43, &[2]);
+        assert_eq!(t.true_type(), None, "barcode text");
     }
 }

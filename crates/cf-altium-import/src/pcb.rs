@@ -245,6 +245,16 @@ fn owner(comp: Option<u16>, count: usize) -> Option<usize> {
     comp.map(usize::from).filter(|&c| c < count)
 }
 
+/// An Altium TrueType font as the nearest bundled family: monospaced names (Courier,
+/// Consolas, anything "Mono" or "Code") draw in JetBrains Mono, every other in Inter, keeping
+/// bold and italic. Stroke and barcode text stay stroke.
+fn font_of(tt: Option<(String, bool, bool)>) -> cf_model::pcb::TextFont {
+    let Some((name, bold, italic)) = tt else { return Default::default() };
+    let n = name.to_ascii_lowercase();
+    let mono = ["mono", "courier", "consol", "code", "lucida console", "fixed"].iter().any(|k| n.contains(k));
+    cf_model::pcb::TextFont::TrueType { family: if mono { "JetBrains Mono" } else { "Inter" }.into(), bold, italic }
+}
+
 pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>) -> Board {
     let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
     let cx = Ctx { file, copper };
@@ -397,7 +407,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
                 }
             }
         }
-        let mut tx = Text { layer: cx.layer(t.layer()), at: p(t.x(), t.y()), text, height: nm(t.height()), stroke: nm(t.stroke_width()), angle: norm(t.rotation()), mirror: t.mirrored(), font: Default::default() };
+        let mut tx = Text { layer: cx.layer(t.layer()), at: p(t.x(), t.y()), text, height: nm(t.height()), stroke: nm(t.stroke_width()), angle: norm(t.rotation()), mirror: t.mirrored(), font: font_of(t.true_type()) };
         if let Some(c) = comp {
             let fr = &frames[c];
             tx.at = fr.p(tx.at);
@@ -700,5 +710,19 @@ mod tests {
         let Edge::Arc { arc } = &e[2] else { panic!("arc expected") };
         assert!(arc.start_point().distance(pt(254_000, 254_000)) < 2.0);
         assert!(arc.end_point().distance(pt(0, 254_000)) < 2.0);
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    use cf_model::pcb::TextFont;
+
+    #[test]
+    fn altium_fonts_map_to_the_nearest_bundled_family() {
+        let tt = |f: &str, b, i| TextFont::TrueType { family: f.into(), bold: b, italic: i };
+        assert_eq!(super::font_of(None), TextFont::Stroke);
+        assert_eq!(super::font_of(Some(("Arial".into(), true, false))), tt("Inter", true, false));
+        assert_eq!(super::font_of(Some(("Courier New".into(), false, true))), tt("JetBrains Mono", false, true));
+        assert_eq!(super::font_of(Some(("Consolas".into(), false, false))), tt("JetBrains Mono", false, false));
     }
 }
