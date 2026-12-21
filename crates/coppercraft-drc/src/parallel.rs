@@ -16,6 +16,7 @@ impl Ctx<'_> {
                 if a.layer != b.layer || a.net == b.net || a.owner == b.owner {
                     continue;
                 }
+                // unverified key: no corpus sample
                 let Some(rule) = applicable(self.rules, &RuleKind::ParallelSegment, &self.infos[a.info], Some(&self.infos[b.info])) else { continue };
                 let (Some(gap), Some(limit)) = (rule.length("PARALLELGAP").map(|l| l.0), rule.length("PARALLELLIMIT").map(|l| l.0)) else { continue };
                 let ((p, q), (r, s)) = (a.geo.segs[0], b.geo.segs[0]);
