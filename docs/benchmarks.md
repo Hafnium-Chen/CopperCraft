@@ -110,6 +110,34 @@ Edit scripts on the synthetic schematic (60 ports and 240 resistors a sheet, one
 
 Each table's first row includes a cold start.
 
+## Schematic editing
+
+`scripts/bench/sch_bench.py` picks each converted project's busiest sheet and runs compile, ERC,
+drags, undo and redo, wires, select all, Find Similar, select connection and save through
+`coppercraft-cli run --timing`, printing the median and worst time of each step:
+
+```sh
+python3 scripts/bench/sch_bench.py --cli target/release/coppercraft-cli <project.ccprj>...
+```
+
+For the editor, `COPPERCRAFT_FPS=200 COPPERCRAFT_FPS_MODE=pan|select|drag COPPERCRAFT_DOC=<sheet>`
+times frames on a sheet, and `COPPERCRAFT_PANELS` opens panels for the run (for example
+`view.panel.navigator`). `COPPERCRAFT_TIMING=1` adds the import phases (SchDoc and PcbDoc read and
+map) to a conversion.
+
+Release build, M1 Max, busiest sheet, median of 5 runs (ms):
+
+| project (sheet, items) | compile | ERC | Navigator open, frame | pan frame |
+|---|---|---|---|---|
+| AFC v3 (FMC_connector, 1665) | 19 | 51 | | 7.2 |
+| AFC v4 (FPGA_MGT, 1735) | 19 | 51 | 9-11 | 6.3 |
+| LimeSDR QPCIe (16_FPGA_pwr_banks, 925) | 11 | 39 | | 3.6 |
+| LimeSDR USB (10_FPGA_misc, 1060) | 5 | 17 | | 3.7 |
+| LimeSDR PCIe (12_DDR2, 731) | 4 | 15 | | 3.3 |
+
+Edits on these sheets (drag with rubber-banding, undo, redo, place wire, select all, Find
+Similar) take under 3 ms each; select connection up to 8 ms.
+
 ## Known slow spots
 
 - **AFC import (30 s, 5 GB):** most of the time and memory goes to filling the internal planes
