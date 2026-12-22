@@ -549,7 +549,9 @@ impl RulesEditor {
 impl Shell {
     /// Design > Rules: open the editor on `board` with a copy of its rules.
     pub(super) fn open_rules_editor(&mut self, board: usize) {
-        let Some(b) = self.session.project.boards.get(board) else { return };
+        let Some(b) = self.session.project.boards.get(board) else {
+            return self.messages.push("Design rules belong to a board: open a PCB document first".into());
+        };
         let rules = b.rules.clone();
         let first = rules.iter().position(|r| r.kind() == RuleKind::Clearance).map(Sel::Rule).unwrap_or(Sel::Kind(RuleKind::Clearance));
         self.rules_ed = RulesEditor { open: true, board, base: rules.clone(), draft: rules, sel: first, bufs: HashMap::new(), status: None };

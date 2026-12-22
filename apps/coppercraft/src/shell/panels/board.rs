@@ -626,7 +626,11 @@ impl Shell {
                         }
                     } else {
                         ui.label(match l.kind {
-                            pcb::StackKind::Dielectric => "Dielectric",
+                            pcb::StackKind::Dielectric => match l.ply {
+                                Some(pcb::Ply::Core) => "Core",
+                                Some(pcb::Ply::Prepreg) => "Prepreg",
+                                None => "Dielectric",
+                            },
                             pcb::StackKind::SolderMask => "Solder mask",
                             pcb::StackKind::Overlay => "Silkscreen",
                             pcb::StackKind::Paste => "Paste",
@@ -733,7 +737,12 @@ impl Shell {
 
     pub(super) fn pn_rules(&mut self, ui: &mut Ui) {
         let Some(bi) = self.pn_board() else {
-            ui.weak("Open a PCB document");
+            let boards = &self.session.project.boards;
+            ui.weak(match boards.first() {
+                Some(b) if boards.len() == 1 => format!("{} rules on {}: click its tab to list them", b.rules.len(), b.name),
+                Some(_) => "Each board has its own rules: click a PCB document's tab to list them".into(),
+                None => "Open a PCB document".to_string(),
+            });
             return;
         };
         let Some(b) = self.session.project.boards.get(bi) else { return };

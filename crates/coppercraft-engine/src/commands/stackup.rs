@@ -3,7 +3,7 @@
 use super::{Len, board_mut};
 use crate::{Command, Error, Result, params};
 use coppercraft_model::geom::{Coord, mm, to_mm};
-use coppercraft_model::pcb::{self, StackKind};
+use coppercraft_model::pcb::{self, Ply, StackKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -129,7 +129,7 @@ fn apply(b: &mut pcb::Board, p: &Preset) -> Result<()> {
                 l.thickness = *t;
                 mid.push(l);
             }
-            D(name, material, t, dk) => mid.push(pcb::StackLayer { layer: None, name: (*name).into(), kind: StackKind::Dielectric, thickness: *t, material: (*material).into(), dielectric_constant: Some(*dk) }),
+            D(name, material, t, dk) => mid.push(pcb::StackLayer { layer: None, name: (*name).into(), kind: StackKind::Dielectric, thickness: *t, material: (*material).into(), dielectric_constant: Some(*dk), ply: Ply::of(material) }),
         }
     }
     let mut layers: Vec<pcb::StackLayer> = b.stack.layers[..first].to_vec();
@@ -385,10 +385,10 @@ fn set_layers(b: &mut pcb::Board, arg: LayersArg) -> Result<()> {
             let (mat, dk) = if core { ("FR-4 core", 4.6) } else { ("FR-4 prepreg", 4.4) };
             // The names stay as they always were (Core 1, Prepreg 1, Core 2...), which scripts and saved files refer to.
             let n = if m == 2 { "Core".into() } else if k % 2 == 1 { format!("Core {}", k.div_ceil(2)) } else { format!("Prepreg {}", k / 2) };
-            layers.push(pcb::StackLayer { layer: None, name: n, kind: StackKind::Dielectric, thickness: t, material: mat.into(), dielectric_constant: Some(dk) });
+            layers.push(pcb::StackLayer { layer: None, name: n, kind: StackKind::Dielectric, thickness: t, material: mat.into(), dielectric_constant: Some(dk), ply: Ply::of(mat) });
         }
         let t = if k == 0 || k + 1 == m { outer } else { inner };
-        layers.push(pcb::StackLayer { layer: Some(pcb::Layer::Copper(k as u8)), name, kind, thickness: t, material: "Copper".into(), dielectric_constant: None });
+        layers.push(pcb::StackLayer { layer: Some(pcb::Layer::Copper(k as u8)), name, kind, thickness: t, material: "Copper".into(), dielectric_constant: None, ply: None });
     }
     // Keep any non-copper, non-dielectric entries (mask, overlay, paste) at the outside.
     let top: Vec<pcb::StackLayer> = b.stack.layers.iter().take_while(|l| !matches!(l.kind, StackKind::Signal | StackKind::Plane | StackKind::Dielectric)).cloned().collect();

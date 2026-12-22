@@ -374,7 +374,7 @@ impl Shell {
     // ---- helpers shared by the panels
 
     fn pn_board(&self) -> Option<usize> {
-        self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index)
+        self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| self.st_board_of(d.index).unwrap_or(d.index))
     }
 
     fn pn_sheet(&self) -> Option<usize> {

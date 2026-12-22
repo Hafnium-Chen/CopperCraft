@@ -79,7 +79,7 @@ fn footprint() -> Footprint {
 }
 
 fn board() -> Board {
-    let layer = |l, n: &str, k| StackLayer { layer: Some(l), name: n.into(), kind: k, thickness: mm(0.035), material: String::new(), dielectric_constant: None };
+    let layer = |l, n: &str, k| StackLayer { layer: Some(l), name: n.into(), kind: k, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None };
     let comp = |id, d: &str, at: Point, rot, bottom| pcb::Component {
         id: Id(id),
         origin: None,

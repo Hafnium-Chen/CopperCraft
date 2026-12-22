@@ -646,7 +646,8 @@ impl Shell {
         if self.plan_command(command) || self.tool_command(command) || self.view_cmd(command) || self.v3_command(command) {
             return;
         }
-        let board = self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index).unwrap_or(0);
+        // A Layer Stack Manager tab stands for its board.
+        let board = self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| self.st_board_of(d.index).unwrap_or(d.index)).unwrap_or(0);
         match command {
             // An Output Job tab undoes its own file's changes, not the design's.
             "edit.undo" | "edit.redo" if self.oj_is(self.active) => return self.oj_undo(command == "edit.redo"),
