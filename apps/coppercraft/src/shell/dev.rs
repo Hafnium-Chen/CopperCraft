@@ -307,7 +307,14 @@ impl Shell {
                 if canvas == "none" { why } else { "" },
                 stats(&mut f.op)
             );
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            // A timing run with COPPERCRAFT_SHOT ends with a picture of what it timed.
+            match self.dev.shot.take() {
+                Some(path) => {
+                    shoot(ctx, path);
+                    ctx.request_repaint();
+                }
+                None => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            }
         }
     }
 
@@ -365,16 +372,21 @@ impl Shell {
         if (late || (self.dev.frame >= 10.max(self.dev.quiet + 5) && !super::view3d::loading()))
             && let Some(path) = self.dev.shot.take()
         {
-            let ctx2 = ctx.clone();
-            let save = move |img: std::sync::Arc<egui::ColorImage>| {
-                let [w, h] = img.size;
-                let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-                image::save_buffer(&path, &bytes, w as u32, h as u32, image::ColorType::Rgba8).expect("write screenshot");
-                ctx2.send_viewport_cmd(egui::ViewportCommand::Close);
-            };
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(save)));
+            shoot(ctx, path);
         }
     }
+}
+
+/// Save the next painted frame to `path`, then close the app.
+fn shoot(ctx: &egui::Context, path: String) {
+    let ctx2 = ctx.clone();
+    let save = move |img: std::sync::Arc<egui::ColorImage>| {
+        let [w, h] = img.size;
+        let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+        image::save_buffer(&path, &bytes, w as u32, h as u32, image::ColorType::Rgba8).expect("write screenshot");
+        ctx2.send_viewport_cmd(egui::ViewportCommand::Close);
+    };
+    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(save)));
 }
 
 impl Shell {
