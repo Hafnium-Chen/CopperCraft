@@ -310,6 +310,28 @@ fn edge_cuts_and_drill() {
 }
 
 #[test]
+fn a_non_plated_slot_with_no_ring_has_no_copper() {
+    let mut b = board();
+    b.components.clear();
+    let hole = Some(Hole { diameter: mm(1.0), slot: Some(mm(3.0)), plated: false });
+    let mut run = |size: Point| {
+        b.items = vec![pad("MH", pt(mm(5.0), mm(5.0)), Layer::MultiLayer, PadShape::Round, size, hole.clone())].into_iter().map(Into::into).collect::<Vec<_>>();
+        render(&b, &Options::default()).into_iter().collect::<HashMap<_, _>>()
+    };
+    // The pad is the size of the slot, or only of its width: no ring either way.
+    for size in [pt(mm(3.0), mm(1.0)), pt(mm(1.0), mm(1.0))] {
+        let f = run(size);
+        assert!(parse(&f["demo-F_Cu.gbr"]).ev.is_empty() && parse(&f["demo-B_Cu.gbr"]).ev.is_empty(), "{size:?}");
+        // The mask opening covers the whole slot.
+        assert!(f["demo-F_Mask.gbr"].contains("O,3.100000X1.100000"), "{}", f["demo-F_Mask.gbr"]);
+    }
+    // A ring in either direction is copper.
+    for size in [pt(mm(4.0), mm(1.0)), pt(mm(3.0), mm(2.0))] {
+        assert_eq!(parse(&run(size)["demo-F_Cu.gbr"]).ev.len(), 1, "{size:?}");
+    }
+}
+
+#[test]
 fn slots_rotated_pads_and_roundrects() {
     let mut b = Board { name: "s".into(), ..Default::default() };
     let hole = Hole { diameter: mm(1.0), slot: Some(mm(3.0)), plated: false };

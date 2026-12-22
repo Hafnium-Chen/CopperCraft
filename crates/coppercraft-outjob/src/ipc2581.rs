@@ -5,7 +5,7 @@
 
 use coppercraft_geom::{Arc, Coord, Point, Polygon, Rect, to_mm};
 use coppercraft_gerber::{Ap, Attr, Prim};
-use coppercraft_model::pcb::{Board, Component, Edge, Kind, Layer, PadShape, StackKind};
+use coppercraft_model::pcb::{Board, Component, Edge, Kind, Layer, PadShape, RegionKind, StackKind};
 use coppercraft_model::{Project, param};
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -373,7 +373,8 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
         pkg_of.insert(comp.designator.clone(), name);
     }
     // Bill of materials, grouped by value, MPN and footprint.
-    let fitted = |d: &str| !var.is_some_and(|v| v.not_fitted.iter().any(|x| x == d));
+    let left_off = crate::not_fitted(project, board, variant);
+    let fitted = |d: &str| !left_off.iter().any(|x| x == d);
     let mut lines: Vec<BomLine> = vec![];
     let mut index: BTreeMap<(String, String, String), usize> = BTreeMap::new();
     let mut part_of: BTreeMap<String, String> = BTreeMap::new();
@@ -522,7 +523,21 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
             None => warnings.push(format!("board cutout {k} is not a closed loop: left out of the profile")),
         }
     }
+    // Cutouts drawn as regions, on the board or in a footprint (as the Gerber outline has them).
+    let free = board.items.iter().map(|i| (&i.kind, None));
+    let placed = board.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| (&i.kind, Some(c.placement.xf()))));
+    for (kind, xf) in free.chain(placed) {
+        let Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } = kind else { continue };
+        let ring: Vec<Point> = polygon.outline.iter().map(|p| xf.map_or(*p, |x| x.apply(*p))).collect();
+        if let [first, rest @ ..] = ring.as_slice() {
+            let steps: Vec<Step> = rest.iter().chain([first]).map(|p| (*p, None)).collect();
+            o.push_str(&profile_polygon("Cutout", *first, &steps));
+        }
+    }
     o.push_str("</Profile>\n");
+    if board.items.iter().any(|i| matches!(&i.kind, Kind::Track { layer, .. } if *layer == Layer::VSCORE)) {
+        warnings.push("the V-score lines (Mechanical 9) are not in the IPC-2581 file: send the V-score Gerber (the -V_Score.gbr file of export.gerbers) with it".into());
+    }
 
     for p in &pkg_xml {
         o.push_str(p);
