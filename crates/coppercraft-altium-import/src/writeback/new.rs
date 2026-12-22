@@ -1220,6 +1220,30 @@ mod tests {
     }
 
     #[test]
+    fn a_text_frames_colours_and_wrap_are_written_and_an_object_style_change_is_reported() {
+        use coppercraft_model::sch::TextFrame;
+        let note = TextFrame { a: pt(0, 20_320_000), b: pt(30_480_000, 0), text: "Note".into(), size: 2_032_000, border: true, fill: true, note: false, author: String::new(), font: Default::default(), color: None, style: Default::default() };
+        let bytes = sheet_doc(&one_sheet(vec![Kind::TextFrame(note)]), &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+        let mut doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+        let mut p = Project::new("scratch");
+        let mut edited = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
+        let Kind::TextFrame(f) = &mut edited.items[0].kind else { panic!("a frame") };
+        (f.style.border_color, f.style.fill_color, f.style.no_wrap) = (Some(0xFF_0000), Some(0x00_FF00), true);
+        let mut report = Report::default();
+        crate::writeback::sch::write_sheet(&p, &p, &edited, &mut doc, &mut report);
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let frame = doc.objects().iter().find(|r| r.location().is_some() && r.get("CORNER.X").is_some()).expect("the frame record");
+        assert_eq!((frame.get_i64("COLOR"), frame.get_i64("AREACOLOR"), frame.get_bool("WORDWRAP").unwrap_or(false)), (Some(0x0000FF), Some(0x00FF00), false));
+        let mut edited = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
+        edited.items[0].style.color = Some(0x12_3456);
+        let before = doc.header.records.clone();
+        let mut report = Report::default();
+        crate::writeback::sch::write_sheet(&p, &p, &edited, &mut doc, &mut report);
+        assert_eq!(doc.header.records, before);
+        assert!(report.warnings.len() == 1 && report.warnings[0].contains("colour, fill and line style"), "{:?}", report.warnings);
+    }
+
+    #[test]
     fn an_untouched_project_name_label_is_not_written_back() {
         use coppercraft_model::sch::Text;
         let label = Text { at: pt(2_540_000, 2_540_000), text: "=ProjectName".into(), size: 2_540_000, angle: 0.0, justify: Default::default(), font: Default::default() };

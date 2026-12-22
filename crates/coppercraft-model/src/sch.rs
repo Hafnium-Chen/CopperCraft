@@ -795,18 +795,28 @@ impl Label {
         }
     }
 
-    /// Where the text's baseline is drawn: a little off the hot spot, so the wire under a label
-    /// does not run through the bottom of its letters.
-    pub fn baseline(&self) -> Point {
-        let turned = (self.readable().0 - 90.0).abs() < 1.0;
-        self.at + if turned { Point { x: -LABEL_LIFT, y: 0 } } else { Point { x: 0, y: LABEL_LIFT } }
+    /// Where the bottom of the text's line box (descenders included) sits. A TrueType face
+    /// stands it on the connection point, as Altium does (imported labels are these). The
+    /// default stroke font lifts it just over half a wire's width, so that underscores, which
+    /// reach the bottom of the box, stay clear of the wire. The canvas and the PDF both place
+    /// labels from here and from [`Self::baseline`].
+    pub fn box_bottom(&self) -> Point {
+        let gap = if self.font.is_stroke() { 190_500 } else { 0 };
+        self.at + Point { x: 0, y: gap }.rotated(self.readable().0)
     }
 
-    /// The box the label's text covers, down to its hot spot.
+    /// Where the text's baseline sits, a descent above [`Self::box_bottom`].
+    pub fn baseline(&self) -> Point {
+        let descent = (self.height() as f64 * EM * DESCENT).round() as i64;
+        self.box_bottom() + Point { x: 0, y: descent }.rotated(self.readable().0)
+    }
+
+    /// The box the label's text covers, down to its connection point.
     pub fn rect(&self) -> coppercraft_geom::Rect {
         let (angle, anchor) = self.readable();
-        let on = |at| text_rect(&self.text, at, anchor, self.height(), angle);
-        on(self.at).union(on(self.baseline()))
+        let mut r = text_rect(&self.text, self.baseline(), anchor, self.height(), angle);
+        r.add(self.at);
+        r
     }
 }
 
@@ -1585,9 +1595,6 @@ pub fn part_designator(c: &Component) -> String {
     }
 }
 
-/// How far a net label's baseline stands off the wire it names.
-const LABEL_LIFT: i64 = 254_000;
-
 /// How far a designator and value set beside a part stand above and below its middle.
 const SIDE_GAP: Point = Point { x: 0, y: 300_000 };
 
@@ -1616,6 +1623,9 @@ pub fn text_ems(text: &str) -> f64 {
 
 /// Capitals stand this fraction of a font's em (Arial and Helvetica).
 pub const CAP: f64 = 0.716;
+
+/// Descenders and underscores reach this fraction of the em below the baseline.
+pub const DESCENT: f64 = 0.212;
 
 /// A text size is a font height as Windows (and so Altium) gives it: the line, ascent plus
 /// descent, not the em. Arial's em is this fraction of it.
@@ -1755,8 +1765,8 @@ pub fn no_erc_box(at: Point) -> coppercraft_geom::Rect {
 fn pin_names(sheet: &Sheet, c: &Component) -> Vec<(String, coppercraft_geom::Rect)> {
     let size = sheet.system_font.height(crate::sch_look::PIN_NAME_H);
     let pins = c.symbol.pins.iter().filter(|p| !p.hidden && (p.part == 0 || p.part == c.part));
-    let labels = pins.filter_map(|p| pin_label(&c.symbol, p, &c.placement));
-    labels.map(|l| (l.text.clone(), label_rect(&LabelPlace { text: l.text, at: l.at, anchor: l.anchor, size, angle: l.angle }))).collect()
+    let labels = pins.filter_map(|p| Some((p, pin_label(&c.symbol, p, &c.placement)?)));
+    labels.map(|(p, l)| (l.text.clone(), label_rect(&LabelPlace { text: l.text, at: l.at, anchor: l.anchor, size: if p.name_size > 0 { p.name_size } else { size }, angle: l.angle, flipped: false }))).collect()
 }
 
 /// The box a power port's symbol (stem and ground bars, arrow and so on) covers.
@@ -2041,7 +2051,7 @@ mod tests {
     #[test]
     fn a_side_labelled_parts_designator_and_value_keep_a_gap() {
         let mil = |x: i64, y: i64| pt(x * 25_400, y * 25_400);
-        let pin = |n: &str, at, angle| Pin { number: n.into(), name: n.into(), at, length: 100 * 25_400, angle, electrical: PinType::Passive, hidden: false, part: 0 };
+        let pin = |n: &str, at, angle| Pin { number: n.into(), name: n.into(), at, length: 100 * 25_400, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0 };
         let symbol = Symbol { pins: vec![pin("1", mil(-100, 0), 180.0), pin("2", mil(100, 0), 0.0)], shapes: vec![Shape::Rect { a: mil(-100, 40), b: mil(100, -40), width: 254_000, filled: false }], ..Default::default() };
         let mut c = Component { designator: "C10".into(), part: 1, part_count: 1, placement: Default::default(), symbol, lib_ref: "CAP".into(), description: String::new(), params: vec![Param { name: "Comment".into(), value: "100n".into() }], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
         c.placement.rotation = 90.0;
@@ -2049,7 +2059,7 @@ mod tests {
         let v = v.expect("a value");
         assert!(label_rect(&d).min.y - label_rect(&v).max.y >= 500_000);
         let mut sheet = Sheet::default();
-        sheet.items.push(Item { id: Id(1), origin: None, kind: Kind::Component(c) }.into());
+        sheet.items.push(Item { id: Id(1), origin: None, style: Default::default(), kind: Kind::Component(c) }.into());
         assert!(text_overlaps(&sheet).is_empty());
     }
 

@@ -69,17 +69,43 @@ fn power_transform(pp: &PowerPort) -> impl Fn(f64, f64) -> Point {
     move |l, side| at + Point { x: ((l * cs - side * sn) * 25_400.0) as Coord, y: ((l * sn + side * cs) * 25_400.0) as Coord }
 }
 
+/// The space between a power port's symbol and its name, in mils.
+const POWER_NAME_GAP: f64 = 20.0;
+
 fn power_label_at(pp: &PowerPort, dir: impl Fn(f64, f64) -> Point) -> (Point, (f64, f64)) {
-    // A name beside a sideways port starts just past its symbol, centred on the stem.
+    // The name starts just past its symbol, centred on the stem: beside it its end, above it its
+    // baseline, below it the tops of its capitals.
     let quarter = (pp.angle / 90.0).round().rem_euclid(4.0) as i32;
-    let sideways = quarter % 2 == 0;
-    let distance = match pp.style {
-        PowerStyle::PowerGround if sideways => 220.0,
-        PowerStyle::PowerGround | PowerStyle::SignalGround | PowerStyle::Earth | PowerStyle::GostPowerGround | PowerStyle::GostEarth => 230.0,
-        PowerStyle::Circle => 180.0,
-        PowerStyle::Bar if sideways => 120.0,
-        PowerStyle::Bar => 110.0,
-        _ => 140.0,
+    let distance = if pp.font.face.is_stroke() {
+        let mut d = POWER_NAME_GAP
+            + match pp.style {
+                PowerStyle::PowerGround => 190.0,
+                PowerStyle::Circle => 150.0,
+                PowerStyle::Arrow => 120.0,
+                PowerStyle::Bar => 100.0,
+                PowerStyle::Wave => 125.0,
+                PowerStyle::SignalGround => 195.0,
+                PowerStyle::Earth => 160.0,
+                // The GOST names keep their own distances.
+                PowerStyle::GostArrow | PowerStyle::GostBar => 120.0,
+                PowerStyle::GostPowerGround | PowerStyle::GostEarth => 210.0,
+            };
+        // Above the symbol, a name with anything hanging below the baseline clears it by that much.
+        if quarter == 1 && pp.net.contains(['_', 'g', 'j', 'p', 'q', 'y', 'Q', ',', '(', ')']) {
+            d += pp.font.height(POWER_TEXT_H) as f64 * crate::sch::EM * crate::sch::DESCENT / 25_400.0;
+        }
+        d
+    } else {
+        // An imported face stands where Altium puts it.
+        let sideways = quarter % 2 == 0;
+        match pp.style {
+            PowerStyle::PowerGround if sideways => 220.0,
+            PowerStyle::PowerGround | PowerStyle::SignalGround | PowerStyle::Earth | PowerStyle::GostPowerGround | PowerStyle::GostEarth => 230.0,
+            PowerStyle::Circle => 180.0,
+            PowerStyle::Bar if sideways => 120.0,
+            PowerStyle::Bar => 110.0,
+            _ => 140.0,
+        }
     };
     let anchor = [(0.0, 0.5), (0.5, 0.0), (1.0, 0.5), (0.5, 1.0)][quarter as usize];
     (dir(distance, 0.0) + pp.label, anchor)
