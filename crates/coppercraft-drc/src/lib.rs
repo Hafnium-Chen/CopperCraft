@@ -405,6 +405,8 @@ struct Ctx<'a> {
     owners: usize,
     /// Centre and angle of each pad, by owner: where its thermal spokes point.
     pad_frames: HashMap<usize, (Point, f64)>,
+    /// Owners of pads whose hole is not plated: their layers are not joined.
+    unplated: HashSet<usize>,
     /// [`Board::stripped`] by object, looked up once per via and pad.
     stripped: HashMap<(Id, Option<&'a str>), &'a [Layer]>,
 }
@@ -551,7 +553,7 @@ impl<'a> Ctx<'a> {
 
     /// Every copper primitive of the board, checking sizes against `rules` on the way.
     fn flatten(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
-        let mut cx = Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], layers: copper_layers(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), stripped: board.stripped.iter().map(|s| ((s.id, s.pad.as_deref()), &s.layers[..])).collect() };
+        let mut cx = Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], layers: copper_layers(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), stripped: board.stripped.iter().map(|s| ((s.id, s.pad.as_deref()), &s.layers[..])).collect() };
         for item in &board.items {
             cx.item(item, Xf(None), None);
         }
@@ -793,6 +795,9 @@ impl<'a> Ctx<'a> {
         let angle = xf.angle(pad.angle);
         self.pad_frames.insert(owner, (at, angle));
         let net = pad.net.or(item.net);
+        if pad.hole.as_ref().is_some_and(|h| !h.plated) {
+            self.unplated.insert(owner);
+        }
         let positions: Vec<usize> = match pad.layer {
             Layer::MultiLayer => (0..n).collect(),
             l => self.cu_pos(l).into_iter().collect(),
@@ -818,7 +823,7 @@ impl<'a> Ctx<'a> {
         let mut uf = Uf::new(self.objs.len());
         let mut first = HashMap::new();
         for (i, o) in self.objs.iter().enumerate() {
-            if self.infos[o.info].kind == ObjectKind::Polygon {
+            if self.infos[o.info].kind == ObjectKind::Polygon || self.unplated.contains(&o.owner) {
                 continue;
             }
             if let Some(&j) = first.get(&o.owner) {
@@ -828,6 +833,28 @@ impl<'a> Ctx<'a> {
             }
         }
         uf
+    }
+
+    /// One object for each island of each netted pad, pads in order. A non-plated pad has a
+    /// side on each layer: the sides with nothing joined to them are left out when another has,
+    /// and count as one when none has.
+    fn pad_islands(&self, uf: &mut Uf) -> Vec<(usize, usize)> {
+        let mut size: HashMap<usize, usize> = HashMap::new();
+        for i in 0..self.objs.len() {
+            *size.entry(uf.find(i)).or_default() += 1;
+        }
+        let pads: Vec<usize> = (0..self.objs.len()).filter(|&i| self.objs[i].is_pad && self.objs[i].net.is_some()).collect();
+        let mut out = vec![];
+        for sides in pads.chunk_by(|&a, &b| self.objs[a].owner == self.objs[b].owner) {
+            let mut roots: Vec<(usize, usize)> = sides.iter().map(|&i| (uf.find(i), i)).collect();
+            if self.unplated.contains(&self.objs[sides[0]].owner) && roots.iter().any(|(r, _)| size[r] > 1) {
+                roots.retain(|(r, _)| size[r] > 1);
+            } else {
+                roots.truncate(1);
+            }
+            out.extend(roots);
+        }
+        out
     }
 
     /// Clearance, shorts and connectivity, from one sweep over each layer.
@@ -912,9 +939,8 @@ impl<'a> Ctx<'a> {
 
     fn unrouted(&mut self, board: &Board, uf: &mut Uf) {
         let mut islands: HashMap<NetId, Vec<(usize, usize)>> = HashMap::new();
-        for (i, o) in self.objs.iter().enumerate() {
-            let (true, Some(net)) = (o.is_pad, o.net) else { continue };
-            let root = uf.find(i);
+        for (root, i) in self.pad_islands(uf) {
+            let Some(net) = self.objs[i].net else { continue };
             let list = islands.entry(net).or_default();
             if !list.iter().any(|(r, _)| *r == root) {
                 list.push((root, i));
@@ -930,7 +956,13 @@ impl<'a> Ctx<'a> {
             for &(_, i) in &list[1..] {
                 let o = &self.objs[i];
                 let at = o.geo.bbox.centre();
-                self.out.push(Violation { kind: Kind::Unrouted, message: format!("{tag}: net {name}: {} is not connected to {}", o.key, self.objs[head].key), at, items: vec![self.objs[head].key.clone(), o.key.clone()] });
+                let to = &self.objs[head].key;
+                let message = if o.key == *to {
+                    format!("{tag}: net {name}: the two sides of {to} are not connected (its hole is not plated): join them with a via, or plate the pad")
+                } else {
+                    format!("{tag}: net {name}: {} is not connected to {to}", o.key)
+                };
+                self.out.push(Violation { kind: Kind::Unrouted, message, at, items: vec![self.objs[head].key.clone(), o.key.clone()] });
             }
         }
     }
