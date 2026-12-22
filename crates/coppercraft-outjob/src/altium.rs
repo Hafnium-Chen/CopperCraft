@@ -23,6 +23,11 @@ fn parse_ini(text: &str) -> Vec<(String, Section)> {
     out
 }
 
+/// A variant's name, unless it is missing or Altium's "[No Variations]".
+fn named(v: Option<&String>) -> Option<String> {
+    v.filter(|v| !v.is_empty() && !v.starts_with('[')).cloned()
+}
+
 fn norm(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_ascii_lowercase()
 }
@@ -56,9 +61,7 @@ pub fn import_altium(text: &str) -> (OutJob, Vec<String>) {
             if let Some(n) = s.get("Name").filter(|n| !n.is_empty()) {
                 job.name = n.clone();
             }
-            if let Some(v) = s.get("VariantName").or(s.get("Variant")).filter(|v| !v.is_empty() && !v.starts_with('[')) {
-                job.variant = Some(v.clone());
-            }
+            job.variant = named(s.get("VariantName").or(s.get("Variant")));
         }
     }
     let mut groups: Vec<(u32, &Section)> = ini
@@ -66,6 +69,15 @@ pub fn import_altium(text: &str) -> (OutJob, Vec<String>) {
         .filter_map(|(n, s)| n.strip_prefix("OutputGroup").and_then(|i| i.parse::<u32>().ok()).map(|i| (i, s)))
         .collect();
     groups.sort_by_key(|g| g.0);
+    // With none for the whole file, Altium's variant is on each output group.
+    if job.variant.is_none() {
+        let of: Vec<Option<String>> = groups.iter().filter(|g| g.1.contains_key("OutputType1")).map(|g| named(g.1.get("VariantName"))).collect();
+        if of.windows(2).all(|w| w[0] == w[1]) {
+            job.variant = of.into_iter().next().flatten();
+        } else {
+            warnings.push("output groups name different variants: each output keeps its own, the job has none".into());
+        }
+    }
     for (gi, s) in groups {
         let gname = s.get("Name").filter(|n| !n.is_empty()).cloned().unwrap_or(format!("Output Group {gi}"));
         let mut c = Container { name: gname.clone(), folder: format!("{}/{{project}}-{{date}}", gname.replace(['/', '\\'], "_")), zip: false, outputs: vec![], extra: Extra::new() };
@@ -81,7 +93,12 @@ pub fn import_altium(text: &str) -> (OutJob, Vec<String>) {
                 }
             };
             // Altium can build each output for its own variant.
-            o.variant = s.get(&format!("OutputVariantName{n}")).filter(|v| !v.is_empty() && !v.starts_with('[') && job.variant.as_ref() != Some(*v)).cloned();
+            let own = s.get(&format!("OutputVariantName{n}"));
+            if own.is_some_and(|v| v.starts_with('[')) && let Some(v) = &job.variant {
+                warnings.push(format!("{gname} / {name}: builds the base design in Altium, variant `{v}` here"));
+            }
+            let group = || if own.is_some_and(|v| v.starts_with('[')) { None } else { named(s.get("VariantName")) };
+            o.variant = named(own).or_else(group).filter(|v| job.variant.as_ref() != Some(v));
             if let Some(p) = s.get(&format!("OutputDocumentPath{n}")).filter(|p| !p.is_empty()) {
                 o.extra.insert("altium_document_path".into(), Value::String(p.clone()));
             }
