@@ -134,7 +134,7 @@ impl Shell {
             return self.grip_delta(start, now);
         }
         let sheet = self.snap_sheet()?;
-        Some(sch_snap::drag_offset(sheet, &self.snap_ids(), start, now, viewcmds::sheet_step(), prefs::elec_range()))
+        Some(sch_snap::drag_offset(sheet, &self.snap_ids(), start, now, viewcmds::sheet_step(), prefs::elec_range(), prefs::hot_spot()))
     }
 
     /// The commands snapping owns on a sheet: Shift+Space, Shift+E, Space, X and Y on what is
@@ -179,7 +179,7 @@ impl Shell {
             "edit.rotate" | "edit.move.rotate_selection_clockwise" | "edit.mirror_x" | "edit.mirror_y" if (held || (self.tool == Tool::Select && self.st.tool.is_none())) && !ids.is_empty() => {
                 let sheet = self.snap_sheet().expect("on a sheet");
                 let about = match self.drag {
-                    Some(start) if held => sch_snap::grab_point(sheet, &ids, start),
+                    Some(start) if held => sch_snap::grab_point(sheet, &ids, start, prefs::hot_spot()),
                     _ => sch_snap::turn_point(sheet, &ids, viewcmds::sheet_step()).unwrap_or_default(),
                 };
                 let about = json!([about.x, about.y]);

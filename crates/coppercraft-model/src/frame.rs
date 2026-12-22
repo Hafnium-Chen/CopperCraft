@@ -596,6 +596,21 @@ fn zone_letter(i: usize) -> String {
     if i < L.len() { (L[i] as char).to_string() } else { format!("{}{}", L[i / L.len() - 1] as char, L[i % L.len()] as char) }
 }
 
+/// The zone of `p` on sheet `index` as its frame marks it, column number then row letter (`2B`);
+/// None when the frame has no zones or `p` is outside the border.
+pub fn zone_at(project: &Project, index: usize, p: Point) -> Option<String> {
+    let sheet = project.sheets.get(index)?;
+    let t = template(project, &sheet.template).or_else(|| template(project, DEFAULT))?;
+    let (_, _, inner) = areas(sheet, &t)?;
+    if t.strip <= 0 || t.zone <= 0 || !inner.contains(p) {
+        return None;
+    }
+    let count = |len: Coord| ((len as f64 / t.zone as f64).round() as usize).max(2);
+    let at = |off: Coord, len: Coord, n: usize| ((off as i128 * n as i128 / len.max(1) as i128) as usize).min(n - 1);
+    let (i, j) = (at(p.x - inner.min.x, inner.width(), count(inner.width())), at(inner.max.y - p.y, inner.height(), count(inner.height())));
+    Some(format!("{}{}", i + 1, zone_letter(j)))
+}
+
 /// The frame of sheet `index` of `project`: what to paint, in sheet coordinates.
 pub fn draw(project: &Project, index: usize) -> Vec<Prim> {
     let Some(sheet) = project.sheets.get(index) else { return vec![] };

@@ -23,6 +23,9 @@ pub struct Sheet {
     /// Options > System Font); the default is the schematic's stroke look.
     #[serde(default, skip_serializing_if = "Font::is_default")]
     pub system_font: Font,
+    /// Show the ports' cross references (Reports > Port Cross Reference), worked out when drawn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub port_xrefs: bool,
     /// Zone counts, margin width and border colour that replace the template's own.
     #[serde(default, skip_serializing_if = "SheetFrame::is_default")]
     pub frame: SheetFrame,

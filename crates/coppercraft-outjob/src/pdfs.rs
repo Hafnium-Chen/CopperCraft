@@ -213,6 +213,7 @@ pub fn schematic_with_settings(project: &Project, date: &str, settings: crate::S
             let extent = extent.inflate(5_080_000);
             let mut v = View::fit(&mut p, extent, area, false, false);
             coppercraft_render::draw_sheet(&mut v, sheet);
+            coppercraft_render::draw_port_xrefs(&mut v, project, i);
             aff = Some(Aff::of(&v));
         }
         doc.pages.push(p);
@@ -495,6 +496,7 @@ fn framed_sheet(project: &Project, i: usize, prims: &[coppercraft_model::frame::
     let mut v = View::fit(&mut p, coppercraft_render::frame::sheet_page(sheet), (0.0, 0.0, w, h), false, false);
     coppercraft_render::frame::draw_prims(&mut v, prims, true);
     coppercraft_render::draw_sheet(&mut v, sheet);
+    coppercraft_render::draw_port_xrefs(&mut v, project, i);
     let aff = Aff::of(&v);
     let at = |q: Point| v.xy(q);
     let mut logos = vec![];

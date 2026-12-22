@@ -117,6 +117,8 @@ struct SheetHeader {
     system_font: sch::Font,
     #[serde(default, skip_serializing_if = "sch::SheetFrame::is_default")]
     frame: sch::SheetFrame,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    port_xrefs: bool,
 }
 
 #[derive(Deserialize)]
@@ -223,7 +225,7 @@ impl Doc {
 
 fn sheet_text(sheet: &sch::Sheet) -> Result<String, Error> {
     let mut doc = Doc::default();
-    doc.header(&SheetHeader { format: SHEET_FORMAT.into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone(), system_font: sheet.system_font.clone(), frame: sheet.frame })?;
+    doc.header(&SheetHeader { format: SHEET_FORMAT.into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone(), system_font: sheet.system_font.clone(), frame: sheet.frame, port_xrefs: sheet.port_xrefs })?;
     let z = layers(&sheet.items.iter().map(|i| i.id).collect::<Vec<_>>());
     let mut items: Vec<Stacked<&sch::Item>> = sheet.items.iter().zip(z).map(|(item, z)| Stacked { item, z }).collect();
     items.sort_by_key(|i| i.item.id);
@@ -524,7 +526,7 @@ fn parse_sheet(text: &str, path: &str) -> Result<sch::Sheet, Error> {
         items.sort_by_key(|item| (item.z.unwrap_or(0), item.item.id));
     }
     let items = items.into_iter().map(|i| i.item).collect();
-    Ok(sch::Sheet { id: h.id, name: h.name, file: h.file, size: h.size, items, params: h.params, template: h.template, system_font: h.system_font, frame: h.frame })
+    Ok(sch::Sheet { id: h.id, name: h.name, file: h.file, size: h.size, items, params: h.params, template: h.template, system_font: h.system_font, frame: h.frame, port_xrefs: h.port_xrefs })
 }
 
 fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {

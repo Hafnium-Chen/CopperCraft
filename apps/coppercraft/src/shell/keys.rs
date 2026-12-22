@@ -471,6 +471,36 @@ impl Shell {
                 let on = !flag.fetch_xor(true, Relaxed);
                 self.messages.push(format!("{name}: {}", if on { "on" } else { "off" }));
             }
+            "edit.copy_as_text" => {
+                if let Some(v) = self.engine(command, json!({})) {
+                    let n = v["lines"].as_u64().unwrap_or(0);
+                    self.keys.to_system = v["text"].as_str().map(String::from);
+                    self.messages.push(format!("Copy as Text: {n} line{} on the clipboard", if n == 1 { "" } else { "s" }));
+                }
+            }
+            "edit.select.selected_net_labels" => {
+                self.engine(command, json!({}));
+            }
+            "edit.deselect.all_on_current_document" => {
+                let p = match self.docs.get(self.active).map(|d| (d.kind, d.index)) {
+                    Some((DocKind::Pcb, i)) => json!({"board": i}),
+                    Some((_, i)) => json!({"sheet": i}),
+                    None => return true,
+                };
+                self.st.selected_entry = None;
+                self.engine(command, p);
+            }
+            "edit.deselect.all_open_documents" => {
+                let of = |k: DocKind| self.docs.iter().filter(|d| d.kind == k).map(|d| d.index).collect::<Vec<_>>();
+                let p = json!({"sheets": of(DocKind::Schematic), "boards": of(DocKind::Pcb)});
+                self.st.selected_entry = None;
+                self.engine(command, p);
+            }
+            // On a board, Change edits the selected object in Properties.
+            "edit.change" if self.kind() == DocKind::Pcb => match self.session.selection.len() {
+                1 => self.show_panel("view.panel.properties"),
+                _ => self.messages.push("Change: select one object, then Edit > Change shows it in Properties".into()),
+            },
             "edit.deselect.all" => {
                 self.st.selected_entry = None;
                 let _ = self.session.run("edit.select", json!({"items": []}));

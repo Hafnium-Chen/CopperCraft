@@ -41,7 +41,7 @@ pub fn ratsnest(board: &Board) -> Vec<Rat> {
                 if bj.min.y > bi.max.y || bj.max.y < bi.min.y || objs[i].net != objs[j].net || uf.find(i) == uf.find(j) {
                     continue;
                 }
-                if distance(&objs[i].geo, &objs[j].geo).0 <= TOUCH {
+                if geom::touches(&objs[i].geo, &objs[j].geo, TOUCH) {
                     uf.union(i, j);
                 }
             }
