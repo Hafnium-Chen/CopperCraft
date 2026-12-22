@@ -132,7 +132,7 @@ parameters from the schematic part with the same designator (a PcbDoc holds only
    CSV (also `pick_place` and `component_cross_reference`). Altium-style BOM: `reports.bill_of_materials` takes
    `group_by` (column names, default Comment, Footprint, MPN), `sort` (`["Quantity desc", "Comment"]`), `include_not_fitted` (also lists DNP and variant-unfitted parts, with a Fitted column) and returns `available` (every column and parameter name
    you can ask for); the columns Manufacturer, MPN, Supplier and Supplier PN read same-named parameters (Supplier falls
-   back to LCSC when an LCSC parameter exists). A part with a `DNP` parameter of yes/true/1 is left off. `reports.export_xlsx
+   back to LCSC when an LCSC parameter exists). A part with a `DNP` parameter of yes/true/1 is left off. So is one whose Type is Standard (No BOM), Net Tie or Graphical (`sch.set_property {sheet, id, "name": "type", "value": "Standard (No BOM)"}`), but it stays in pick and place. `reports.export_xlsx
    {"path": "bom.xlsx"}` writes the same table as an Excel file (same params as the BOM); an output job BOM with
    `"format": "xlsx"` does too. `reports.component_cross_reference {}` lists every part
    with its sheet, footprint, whether it is on the board and whether it is fitted; `reports.report_project_hierarchy {}`

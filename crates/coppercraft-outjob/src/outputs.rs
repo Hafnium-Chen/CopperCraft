@@ -44,6 +44,8 @@ struct Line {
     description: String,
     /// False for a part the variant or a DNP parameter leaves off, kept only when the BOM lists not-fitted parts.
     fitted: bool,
+    /// False for a part whose Type keeps it out of the BOM, such as Standard (No BOM).
+    in_bom: bool,
 }
 
 /// A DNP (do not populate) parameter set to yes, true or 1 leaves the part out of the build files.
@@ -101,7 +103,7 @@ fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, w
                 let value = coppercraft_model::params::comment_with_params(k, &params).unwrap_or_else(|| k.lib_ref.clone());
                 params.push(Param { name: "Value".into(), value });
             }
-            out.push(Line { designator: k.designator.clone(), params, footprint: k.footprints.first().cloned().unwrap_or_default(), description: k.description.clone(), fitted });
+            out.push(Line { designator: k.designator.clone(), params, footprint: k.footprints.first().cloned().unwrap_or_default(), description: k.description.clone(), fitted, in_bom: k.attrs.kind.in_bom() });
         }
         out.sort_by_key(|l| designator_key(&l.designator));
         return out;
@@ -138,7 +140,7 @@ fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, w
         if !keep(&mut fitted, is_dnp(&params), keep_unfitted) {
             continue;
         }
-        out.push(Line { designator: c.designator.clone(), params, footprint: c.footprint.name.clone(), description, fitted });
+        out.push(Line { designator: c.designator.clone(), params, footprint: c.footprint.name.clone(), description, fitted, in_bom: sch.is_none_or(|k| k.attrs.kind.in_bom()) });
     }
     out.sort_by_key(|l| designator_key(&l.designator));
     out
@@ -220,7 +222,8 @@ pub fn bom_table(project: &Project, board: &Board, variant: Option<&str>, s: &Bo
     bom_table_from_lines(lines_with(project, Some(board), variant, warnings, s.include_not_fitted), s, warnings)
 }
 
-fn bom_table_from_lines(all: Vec<Line>, s: &BomSettings, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Vec<String>>) {
+fn bom_table_from_lines(mut all: Vec<Line>, s: &BomSettings, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Vec<String>>) {
+    all.retain(|l| l.in_bom);
     let mut groups: Vec<Vec<&Line>> = vec![];
     if s.group {
         let by = if s.group_by.is_empty() { BomSettings::default_group_by() } else { s.group_by.clone() };
