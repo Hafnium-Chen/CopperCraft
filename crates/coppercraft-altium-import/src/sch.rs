@@ -48,6 +48,19 @@ fn line_style(r: &Record, default_width: i64) -> coppercraft_model::sch::LineSty
     }
 }
 
+/// The LINEWIDTH and COLOR (BGR) fields a wire or bus style is written with: the inverse of
+/// [`line_style`], with the same defaults (`default_width` and dark blue).
+pub(crate) fn line_fields(style: &coppercraft_model::sch::LineStyle, default_width: i64) -> (i64, i64) {
+    use coppercraft_model::sch::LineWidth;
+    let w = style.width.map_or(default_width, |w| LineWidth::ALL.iter().position(|x| *x == w).unwrap_or(0) as i64);
+    let c = style.color.map_or(0x80_0000, |c| (((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff)) as i64);
+    (w, c)
+}
+
+/// The default LINEWIDTH of a wire (Small) and of a bus (Large).
+pub(crate) const WIRE_WIDTH: i64 = 1;
+pub(crate) const BUS_WIDTH: i64 = 3;
+
 /// Altium line widths: smallest, small, medium, large.
 fn width(r: &Record) -> i64 {
     mil([1.0, 10.0, 30.0, 50.0][int(r, "LINEWIDTH").clamp(0, 3) as usize])
@@ -291,8 +304,8 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
             Some(T::Component) => {
                 Kind::Component(component(objs, &children, i, &fonts, None))
             }
-            Some(T::Wire) => Kind::Wire { points: vertices(r), style: line_style(r, 1) },
-            Some(T::Bus) => Kind::Bus { points: vertices(r), style: line_style(r, 3) },
+            Some(T::Wire) => Kind::Wire { points: vertices(r), style: line_style(r, WIRE_WIDTH) },
+            Some(T::Bus) => Kind::Bus { points: vertices(r), style: line_style(r, BUS_WIDTH) },
             Some(T::BusEntry) => Kind::BusEntry { a: at(r), b: corner(r) },
             Some(T::Junction) => Kind::Junction { at: at(r) },
             Some(T::NoErc) => Kind::NoErc { at: at(r), violation: None },

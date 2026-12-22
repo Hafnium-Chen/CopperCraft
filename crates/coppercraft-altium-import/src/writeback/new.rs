@@ -56,6 +56,13 @@ pub fn render_new(project: &Project) -> Result<(Vec<(String, Vec<u8>)>, Report),
     // Designator to the unique id its schematic part was written with, so board parts link to it.
     let mut links = BTreeMap::new();
     for (sheet, file) in project.sheets.iter().zip(&sheet_files) {
+        // Data the Altium sheet format here cannot hold is refused, not dropped.
+        if sheet.frame.border_color.is_some() {
+            return Err(Error::Read { path: file.clone(), msg: format!("sheet {} has a border colour, which Altium export cannot write yet (clear it with sch.sheet.set border_color \"\" or export to a KiCad project)", sheet.name) });
+        }
+        if let Some(c) = sheet.items.iter().find_map(|i| match &i.kind { Kind::Component(c) if !c.attrs.is_default() => Some(c), _ => None }) {
+            return Err(Error::Read { path: file.clone(), msg: format!("part {} has a Type or lock set, which Altium export cannot write yet (set Type back to Standard and unlock it with sch.set_property)", c.designator) });
+        }
         let bytes = sheet_doc(sheet, file, &renamed, &mut links, &mut report).map_err(|e| Error::Read { path: file.clone(), msg: e.to_string() })?;
         files.push((file.clone(), bytes));
     }
@@ -700,8 +707,14 @@ fn sheet_doc(sheet: &Sheet, file: &str, renamed: &BTreeMap<String, String>, link
                 w.shape(&Shape::Text(t.clone()), &SHEET_FRAME, None);
                 continue;
             }
-            Kind::Wire { points, .. } => R::new(T::Wire).s("LINEWIDTH", 1).s("COLOR", BLUE).points(points),
-            Kind::Bus { points, .. } => R::new(T::Bus).s("LINEWIDTH", 2).s("COLOR", BLUE).points(points),
+            Kind::Wire { points, style } => {
+                let (width, color) = crate::sch::line_fields(style, crate::sch::WIRE_WIDTH);
+                R::new(T::Wire).s("LINEWIDTH", width).s("COLOR", color).points(points)
+            }
+            Kind::Bus { points, style } => {
+                let (width, color) = crate::sch::line_fields(style, crate::sch::BUS_WIDTH);
+                R::new(T::Bus).s("LINEWIDTH", width).s("COLOR", color).points(points)
+            }
             Kind::BusEntry { a, b } => R::new(T::BusEntry).s("LINEWIDTH", 1).s("COLOR", BLUE).at(*a).corner(*b),
             Kind::Junction { at } => R::new(T::Junction).s("COLOR", BLUE).at(*at),
             Kind::NoErc { at, violation: None } => R::new(T::NoErc).s("COLOR", LINE).at(*at),
@@ -884,6 +897,45 @@ mod tests {
         assert!(matches!(kinds[2], Kind::NetLabel(l) if l.text == "VIN" && l.at == pt(5_080_000, 0)));
         assert!(matches!(kinds[3], Kind::PowerPort(pp) if pp.net == "GND" && pp.style == PowerStyle::PowerGround && pp.angle == 270.0));
         assert_eq!(back.size, sheet.size);
+    }
+
+    fn one_sheet(kinds: Vec<Kind>) -> Sheet {
+        Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: kinds.into_iter().map(|kind| Item { id: Default::default(), origin: None, kind }).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn wire_and_bus_width_and_colour_survive_a_round_trip_with_one_default_each() {
+        use coppercraft_model::sch::{LineStyle, LineWidth};
+        let line = vec![pt(0, 0), pt(25_400_000, 0)];
+        let red = LineStyle { width: Some(LineWidth::Large), color: Some(0xFF0000) };
+        let sheet = one_sheet(vec![
+            Kind::Wire { points: line.clone(), style: red.clone() },
+            Kind::Bus { points: line.clone(), style: red.clone() },
+            Kind::Wire { points: line.clone(), style: Default::default() },
+            Kind::Bus { points: line.clone(), style: Default::default() },
+        ]);
+        let mut p = Project::new("scratch");
+        let bytes = sheet_doc(&sheet, "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+        let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+        let back = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
+        let kinds: Vec<&Kind> = back.items.iter().map(|i| &i.kind).collect();
+        assert_eq!(kinds, sheet.items.iter().map(|i| &i.kind).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn data_the_altium_sheet_cannot_hold_is_refused_by_name() {
+        let mut p = Project::new("scratch");
+        let mut sheet = one_sheet(vec![Kind::Component(part())]);
+        sheet.frame.border_color = Some(0x123456);
+        p.sheets.push(sheet.clone());
+        let e = render_new(&p).unwrap_err().to_string();
+        assert!(e.contains("border_color"), "{e}");
+        sheet.frame.border_color = None;
+        let Kind::Component(c) = &mut sheet.items[0].kind else { unreachable!() };
+        c.attrs.locked = true;
+        p.sheets[0] = sheet;
+        let e = render_new(&p).unwrap_err().to_string();
+        assert!(e.contains("R1"), "{e}");
     }
 
     #[test]
