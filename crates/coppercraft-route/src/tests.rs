@@ -425,3 +425,18 @@ fn a_via_that_holds_more_than_its_line_ends_is_not_shoved() {
         assert!(!prop.moved.iter().any(|m| matches!(m, Moved::Via { .. })), "{what}: {:?}", prop.moved);
     }
 }
+
+#[test]
+fn a_free_pad_ends_a_pushed_line() {
+    let mut b = board();
+    pad(&mut b, 1, p(10.0, 13.0), 1.0);
+    pad(&mut b, 1, p(20.0, 13.0), 1.0);
+    let ids = track(&mut b, 1, &[p(10.0, 13.0), p(10.0, 11.5), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)]);
+    // A test point of the same net on the line, as a free board pad.
+    pad(&mut b, 1, p(10.0, 11.5), 0.6);
+    let mut r = route(&b, Mode::Shove);
+    let prop = r.move_to(p(25.0, 10.0));
+    let [Moved::Line { ids: moved, path, .. }] = prop.moved.as_slice() else { panic!("{:?}", prop.moved) };
+    assert_eq!(moved, &ids[1..], "the piece before the pad is not part of the pushed line");
+    assert_eq!(path.first(), Some(&p(10.0, 11.5)));
+}
