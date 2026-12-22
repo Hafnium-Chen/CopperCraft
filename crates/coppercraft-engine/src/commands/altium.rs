@@ -216,6 +216,64 @@ mod tests {
 
     /// A bottom part's surface-mount pads have one shape, so they come in with no second one, and
     /// writing the untouched board back changes nothing.
+    /// R110: tidying after a drag stores the label's place in a `_` parameter, which Altium has
+    /// no record for; the part must still move, or its wires leave it behind.
+    #[test]
+    fn a_dragged_part_with_a_tidied_label_moves_with_its_wires() {
+        use coppercraft_model::{geom::pt, sch};
+        let dir = std::env::temp_dir().join(format!("cc-r110-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let part = |s: &Session| {
+            let sheet = &s.project.sheets[0];
+            sheet.items.iter().find_map(|i| match &i.kind {
+                sch::Kind::Component(c) => Some((i.id.0, c.clone())),
+                _ => None,
+            }).expect("a part")
+        };
+        let pins = |c: &sch::Component| c.symbol.pins.iter().map(|p| c.placement.apply(p.hot())).collect::<Vec<_>>();
+        let ends = |s: &Session| {
+            s.project.sheets[0].items.iter().filter_map(|i| match &i.kind {
+                sch::Kind::Wire { points, .. } => Some([points[0], *points.last()?]),
+                _ => None,
+            }).flatten().collect::<Vec<_>>()
+        };
+
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Main"})).ok();
+        let at = pt(50_800_000, 50_800_000);
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [at.x, at.y], "designator": "R1"})).unwrap();
+        for p in pins(&part(&s).1) {
+            let out = if p.x < at.x { -5_080_000 } else { 5_080_000 };
+            s.run("sch.place.wire", json!({"sheet": 0, "points": [[p.x, p.y], [p.x + out, p.y]]})).unwrap();
+        }
+        // A wire where the designator will sit after the drag, so tidying has to move it.
+        let down = 7_620_000;
+        let y = at.y - down + 3_000_000;
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[at.x - 3_810_000, y], [at.x + 3_810_000, y]]})).unwrap();
+        s.run("export.altium", json!({"dir": dir.join("in")})).unwrap();
+
+        let mut s = Session::default();
+        let prj = std::fs::read_dir(dir.join("in")).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|e| e == "PrjPcb")).unwrap();
+        s.run("project.import_altium", json!({"path": prj})).unwrap();
+        let (id, was) = part(&s);
+        s.run("sch.drag", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": 0, "dy": -down})).unwrap();
+        let (_, moved) = part(&s);
+        assert!(moved.params.iter().any(|p| p.name.starts_with('_')), "the drag stored a label offset");
+        // A chosen footprint cannot be written either; the part still moves.
+        let other = s.library.get("RES-0402").expect("a starter part").footprint.name.clone();
+        s.run("sch.tools.footprint_manager.set", json!({"designators": ["R1"], "footprint": other})).unwrap();
+        let r = s.run("export.altium", json!({"dir": dir.join("out")})).unwrap();
+
+        let mut s = Session::default();
+        s.run("project.import_altium", json!({"path": dir.join("out").join(prj.file_name().unwrap())})).unwrap();
+        let (_, back) = part(&s);
+        assert_eq!(back.placement.at, was.placement.at - pt(0, down), "{}", r["warnings"]);
+        let ends = ends(&s);
+        assert!(pins(&back).iter().all(|p| ends.contains(p)), "pins meet wire ends");
+        assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().is_some_and(|w| w.contains("R1") && w.contains("designator or comment text") && w.contains("footprint chosen"))), "{}", r["warnings"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn a_bottom_surface_mount_pad_is_imported_with_one_shape() {
         use coppercraft_model::pcb::Kind;
