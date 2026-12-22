@@ -774,6 +774,38 @@ mod tests {
         assert_eq!(stroke_of(egui::Key::W, &egui::Modifiers::CTRL).to_string(), "Ctrl+W");
     }
 
+    /// Choosing a menu item and typing its shortcut run the same command id, for every item of both menus.
+    #[test]
+    fn every_menu_item_and_its_chord_run_the_same_command() {
+        use super::super::outline::{Node, Ui};
+        fn leaves<'a>(ns: &'a [Node], out: &mut Vec<&'a str>) {
+            for n in ns {
+                match &n.command {
+                    Some(c) if n.children.is_empty() => out.push(c),
+                    _ => leaves(&n.children, out),
+                }
+            }
+        }
+        let mut ui = Ui::load();
+        let mut keys = Keys::altium();
+        bind_menus(&mut ui, &mut keys);
+        let mut checked = 0;
+        for (menus, ctx) in [(&ui.sch_menus, Context::Schematic), (&ui.pcb_menus, Context::Pcb)] {
+            let mut commands = Vec::new();
+            leaves(menus, &mut commands);
+            for command in commands {
+                for b in keys.map.bindings.iter().filter(|b| b.command == command && (b.context == ctx || b.context == Context::Any)) {
+                    let mut k = Keys::new(keys.map.clone());
+                    let got = b.keys.iter().fold(None, |_, s| k.press_text(&s.to_string(), ctx, false));
+                    let chord = b.keys.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(",");
+                    assert_eq!(got.as_deref(), Some(command), "{chord} in {ctx:?} must run {command}, the id its menu item runs");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 100, "only {checked} menu chords checked");
+    }
+
     #[test]
     fn save_preserves_text_queued_in_the_same_frame() {
         let ctx = egui::Context::default();
