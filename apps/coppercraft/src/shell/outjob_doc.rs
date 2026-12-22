@@ -63,6 +63,8 @@ struct Config {
     output: String,
     title: String,
     fields: Vec<(String, Field, Value)>,
+    /// Opened by Gerber Setup: the Large dialog (NC Drill Setup and the Output Job's Configure are Medium).
+    large: bool,
 }
 
 /// The open Output Job tabs, by file, and what the last run wrote.
@@ -650,6 +652,15 @@ impl Shell {
         }
     }
 
+    /// Fabrication Outputs > Gerber Setup / NC Drill Setup: the settings of that output in the project's
+    /// Output Job (added when missing), in the same Configure window the Output Job document uses.
+    pub(super) fn output_setup(&mut self, kind: &str) {
+        let Some(r) = self.engine("outjob.setup", json!({"kind": kind})) else { return };
+        let (Some(job), Some(output)) = (r["job"].as_str(), r["output"].as_str()) else { return };
+        let title = if kind == "gerber" { "Gerber Setup" } else { "NC Drill Setup" }.to_string();
+        state(|s| s.config = Some(Config { job: PathBuf::from(job), output: output.to_string(), title, fields: fields(&r["settings"]), large: kind == "gerber" }));
+    }
+
     /// After File > New > Output Job from Template: open the job that was added.
     pub(super) fn opened_template(&mut self, result: &Value) {
         if let Some(job) = result["job"].as_str() {
@@ -1230,7 +1241,6 @@ impl Shell {
             state(|s| s.hot = hot);
 
         });
-        self.oj_config_window(ui.ctx());
         match act {
             Some(Act::Enable(output, on)) => {
                 self.engine("outjob.output.enable", json!({"job": path, "output": output, "enabled": on}));
@@ -1244,7 +1254,7 @@ impl Shell {
                 if let Some((_, o)) = found {
                     let settings = serde_json::to_value(&o.kind).ok().map(|v| v["settings"].clone()).unwrap_or(Value::Null);
                     let title = format!("{}: {}", o.name, kind_title(&o.kind));
-                    state(|s| s.config = Some(Config { job: path.clone(), output, title, fields: fields(&settings) }));
+                    state(|s| s.config = Some(Config { job: path.clone(), output, title, fields: fields(&settings), large: false }));
                 }
             }
             Some(Act::Go(go)) => {
@@ -1411,7 +1421,7 @@ impl Shell {
                 ui.add_space(t.space_6);
                 if ui.button("Configure...").on_hover_text("Change this output's settings").clicked() {
                     let title = format!("{}: {}", o.name, kind_title(&o.kind));
-                    state(|s| s.config = Some(Config { job: path.clone(), output: id.clone(), title, fields: list.clone() }));
+                    state(|s| s.config = Some(Config { job: path.clone(), output: id.clone(), title, fields: list.clone(), large: false }));
                 }
             }
         }
@@ -1432,12 +1442,12 @@ impl Shell {
     }
 
     /// The Configure window of one output: its settings, applied with OK.
-    fn oj_config_window(&mut self, ctx: &egui::Context) {
-        let Some((title, mut fields)) = state(|s| s.config.as_ref().map(|c| (c.title.clone(), c.fields.clone()))) else { return };
+    pub(super) fn oj_config_window(&mut self, ctx: &egui::Context) {
+        let Some((title, mut fields, large)) = state(|s| s.config.as_ref().map(|c| (c.title.clone(), c.fields.clone(), c.large))) else { return };
         let t = solidcraft_theme::Tokens::get();
         let (mut ok, mut cancel) = (false, false);
         let mut open = true;
-        super::dialog::window(ctx, title, super::dialog::Size::Medium).open(&mut open).show(ctx, |ui| {
+        super::dialog::window(ctx, title, if large { super::dialog::Size::Large } else { super::dialog::Size::Medium }).open(&mut open).show(ctx, |ui| {
             ui.spacing_mut().item_spacing = vec2(t.space_8, t.space_6);
             if fields.is_empty() {
                 ui.horizontal(|ui| {

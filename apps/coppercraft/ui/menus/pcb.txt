@@ -52,6 +52,8 @@ File
     Netlist...                                  app.export.netlist
   ---
   Fabrication Outputs
+    Gerber Setup...                             app.fabrication_outputs.gerber_setup
+    NC Drill Setup...                           app.fabrication_outputs.nc_drill_setup
     Gerber Files...                             app.fabrication_outputs.gerber_files
     Gerber X2 Files...                          app.fabrication_outputs.gerber_x2_files
     NC Drill Files...                           app.fabrication_outputs.nc_drill_files

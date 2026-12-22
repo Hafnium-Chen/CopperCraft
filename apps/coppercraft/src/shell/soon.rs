@@ -364,6 +364,8 @@ pub const BUILT: &[&str] = &[
     "reports.design_rule_check",
     "app.fabrication_outputs.gerber_files",
     "app.fabrication_outputs.gerber_x2_files",
+    "app.fabrication_outputs.gerber_setup",
+    "app.fabrication_outputs.nc_drill_setup",
     "app.fabrication_outputs.nc_drill_files",
     "app.fabrication_outputs.test_point_report",
     "app.fabrication_outputs.ipc_2581_files",

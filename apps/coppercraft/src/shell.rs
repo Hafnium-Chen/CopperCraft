@@ -609,6 +609,8 @@ impl Shell {
                 return;
             }
             "app.fabrication_outputs.gerber_files" | "app.fabrication_outputs.gerber_x2_files" => return self.fab_outputs(board),
+            "app.fabrication_outputs.gerber_setup" => return self.output_setup("gerber"),
+            "app.fabrication_outputs.nc_drill_setup" => return self.output_setup("nc_drill"),
             "app.smart_pdf" => return self.smart_pdf(board),
             "app.export.gerber_files" | "pcb.fabrication.gerber_files" => {
                 if let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for Gerber and drill files").pick_folder() {
@@ -1233,6 +1235,7 @@ impl eframe::App for Shell {
         self.part_wizard(&ctx);
         self.eco_window(&ctx);
         self.pour_manager(&ctx);
+        self.oj_config_window(&ctx);
         self.bom_window(&ctx);
         self.param_window(&ctx);
         self.class_window(&ctx);
