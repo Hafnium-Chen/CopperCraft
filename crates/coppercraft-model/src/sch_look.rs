@@ -115,11 +115,11 @@ pub fn power_port(pp: &PowerPort) -> PowerLook {
                 lines.push([dir(100.0, side), dir(160.0, side - 40.0)]);
             }
         }
-        // The GOST (Russian drawing standard) set: a narrower head on the same stem.
+        // The GOST (Russian drawing standard) set: a narrower head whose tip is the stem's end.
+        // These shapes are approximations until checked against an Altium sample.
         PowerStyle::GostArrow => {
-            lines.push([dir(70.0, -30.0), dir(120.0, 0.0)]);
-            lines.push([dir(120.0, 0.0), dir(70.0, 30.0)]);
-            lines[0][1] = dir(120.0, 0.0);
+            lines.push([dir(70.0, -30.0), dir(100.0, 0.0)]);
+            lines.push([dir(100.0, 0.0), dir(70.0, 30.0)]);
         }
         PowerStyle::GostBar => {
             lines.push([dir(100.0, -50.0), dir(100.0, 50.0)]);

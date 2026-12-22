@@ -44,10 +44,10 @@ const POWER_STYLES: &[(&str, &str)] = &[
     ("Power Ground", "\"power_ground\""),
     ("Signal Ground", "\"signal_ground\""),
     ("Earth", "\"earth\""),
-    ("GOST Arrow", "\"gost_arrow\""),
-    ("GOST Power Ground", "\"gost_power_ground\""),
-    ("GOST Earth", "\"gost_earth\""),
-    ("GOST Bar", "\"gost_bar\""),
+    ("GOST Arrow (approximate)", "\"gost_arrow\""),
+    ("GOST Power Ground (approximate)", "\"gost_power_ground\""),
+    ("GOST Earth (approximate)", "\"gost_earth\""),
+    ("GOST Bar (approximate)", "\"gost_bar\""),
 ];
 const SIDES: &[(&str, &str)] = &[("Left", "\"left\""), ("Right", "\"right\""), ("Top", "\"top\""), ("Bottom", "\"bottom\"")];
 const JUSTIFY: &[(&str, &str)] = &[
