@@ -1264,3 +1264,48 @@ fn part_texts_plot_at_the_records_angle_on_both_sides() {
         }
     }
 }
+
+/// Parts R1 to R`n` with `kind` in their component record, and an ordinary C1.
+fn typed_parts(path: &Path, n: usize, kind: &str) {
+    use coppercraft_altium::ole::Stream;
+    use coppercraft_altium::sch::{Record as R, RecordStream};
+    let rec = |s: String| R::from_payload(0, format!("{s}\0").into_bytes());
+    let mut records = vec![rec("|HEADER=Protel for Windows - Schematic Capture Binary File Version 5.0|".into()), rec("|RECORD=31|FONTIDCOUNT=1|SIZE1=10|FONTNAME1=Arial|".into())];
+    let parts = (1..=n).map(|i| (format!("R{i}"), kind)).chain([("C1".into(), "|COMPONENTKIND=0")]);
+    for (i, (d, kind)) in parts.enumerate() {
+        let me = records.len() - 1; // OWNERINDEX counts objects after the header record
+        records.push(rec(format!("|RECORD=1|LIBREFERENCE=X|PARTCOUNT=2|CURRENTPARTID=1|LOCATION.X={}|LOCATION.Y=100{kind}|", 100 * (i + 1))));
+        records.push(rec(format!("|RECORD=34|OWNERINDEX={me}|NAME=Designator|TEXT={d}|")));
+    }
+    let data = RecordStream { records, trailing: vec![] }.encode().unwrap();
+    Compound { streams: vec![Stream { path: "/FileHeader".into(), data }], ..Compound::default() }.write(path).unwrap();
+}
+
+#[test]
+fn parts_with_a_special_altium_type_are_named_on_import_and_keep_it_on_write_back() {
+    use coppercraft_altium::sch::SchDoc;
+    let path = scratch("types").join("Main.SchDoc");
+    let special = |p: &Path| -> Vec<String> { coppercraft_altium_import::import(p).unwrap().warnings.into_iter().filter(|w| w.contains("special type")).collect() };
+    for kind in ["|COMPONENTKIND=4", "|COMPONENTKINDVERSION2=5"] {
+        typed_parts(&path, 2, kind);
+        let w = special(&path);
+        assert!(w.len() == 1 && w[0].contains("R1, R2:") && !w[0].contains("C1") && w[0].contains("BOM"), "{w:?}");
+    }
+    typed_parts(&path, 12, "|COMPONENTKINDVERSION2=5");
+    let w = special(&path);
+    assert!(w.len() == 1 && w[0].contains("R10 and 2 more:") && !w[0].contains("R11"), "{w:?}");
+    typed_parts(&path, 2, "");
+    assert!(special(&path).is_empty());
+
+    // Move R1 and write the sheet back: both parts still have the type Altium gave them.
+    typed_parts(&path, 2, "|COMPONENTKINDVERSION2=5");
+    let mut p = coppercraft_altium_import::import(&path).unwrap().project;
+    let moved = p.sheets[0].items.iter_mut().find_map(|i| match &mut i.kind { coppercraft_model::sch::Kind::Component(c) if c.designator == "R1" => Some(c), _ => None }).unwrap();
+    moved.placement.at = moved.placement.at + pt(2_540_000, 0);
+    let (files, _) = coppercraft_altium_import::writeback::render(&p, &path).unwrap();
+    let (before, after) = (SchDoc::read(&path).unwrap(), SchDoc::from_compound(Compound::from_bytes(&files[0].1).unwrap()).unwrap());
+    let kinds = |d: &SchDoc| d.objects().iter().filter_map(|r| r.get_i64("COMPONENTKINDVERSION2")).collect::<Vec<_>>();
+    assert_eq!((kinds(&before), kinds(&after)), (vec![5, 5], vec![5, 5]));
+    let changed = before.objects().iter().zip(after.objects()).filter(|(a, b)| a != b).count();
+    assert!(changed == 1 || changed == 2, "only R1's own records change: {changed}");
+}

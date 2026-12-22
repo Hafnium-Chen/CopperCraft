@@ -522,6 +522,17 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     sh
 }
 
+/// The parts whose record gives them another type than Standard. Which number is which type is not
+/// documented, so it is not read; ordinary parts have no such field, or 0.
+pub(crate) fn special_types(d: &SchDoc, sh: &Sheet) -> Vec<String> {
+    let objs = d.objects();
+    sh.items.iter().filter_map(|it| {
+        let Kind::Component(c) = &it.kind else { return None };
+        let r = objs.get(it.origin.as_ref()?.index as usize)?;
+        ["COMPONENTKIND", "COMPONENTKINDVERSION2", "COMPONENTKINDVERSION3"].iter().any(|k| r.get_i64(k).is_some_and(|v| v != 0)).then(|| c.designator.clone())
+    }).collect()
+}
+
 /// Altium gives a blanket its parameters through a Parameter Set directive touching its edge:
 /// the first such directive becomes the blanket's name and parameters.
 fn attach_to_blankets(items: &mut Vec<coppercraft_model::Shared<Item>>) {
