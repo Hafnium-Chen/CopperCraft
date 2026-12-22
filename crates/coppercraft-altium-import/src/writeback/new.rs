@@ -745,8 +745,10 @@ impl W {
             self.shape(s, &f, own);
         }
         // Designator and parameters: exactly the shown ones visible, as the importer reads them;
-        // with no list, Coppercraft's automatic places (designator above, comment below).
+        // with no list, Coppercraft's automatic places (designator above, comment below). The
+        // comment drawn there is the Comment parameter, else the Value.
         let (auto_d, auto_k) = room.labels(c);
+        let drawn = if coppercraft_model::param(&c.params, "Comment").is_some() { "Comment" } else { "Value" };
         let shown = |name: &str| c.shown.as_ref().and_then(|l| l.iter().find(|t| t.name.eq_ignore_ascii_case(name)));
         let place = |w: &mut W, r: R, name: &str| -> R {
             if let Some(t) = shown(name) {
@@ -756,7 +758,7 @@ impl W {
             let auto = match () {
                 _ if c.shown.is_some() => None,
                 _ if name.eq_ignore_ascii_case("Designator") => Some(&auto_d),
-                _ if name.eq_ignore_ascii_case("Comment") => auto_k.as_ref(),
+                _ if name.eq_ignore_ascii_case(drawn) => auto_k.as_ref(),
                 _ => None,
             };
             match auto {
@@ -1099,6 +1101,22 @@ mod tests {
         let names: Vec<_> = doc.objects().iter().filter(|r| r.kind() == Some(T::Parameter)).filter_map(|r| r.get_str("NAME")).collect();
         assert!(names.iter().any(|n| *n == "Comment") && names.iter().any(|n| *n == "Tolerance"), "{names:?}");
         assert!(!names.iter().any(|n| n.starts_with('_')), "{names:?}");
+    }
+
+    #[test]
+    fn a_value_drawn_on_the_sheet_stays_drawn() {
+        // A part placed in CopperCraft has a Value and no Comment; its sheet shows the value.
+        let mut c = part();
+        c.params = vec![coppercraft_model::Param { name: "Value".into(), value: "5.1k".into() }];
+        let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: vec![Item { id: Default::default(), origin: None, style: Default::default(), kind: Kind::Component(c) }.into()], ..Default::default() };
+        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+        let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+        let back = crate::sch::sheet(&mut Project::new("scratch"), &doc, "Main.SchDoc", &mut vec![]);
+        let Kind::Component(c) = &back.items[0].kind else { panic!("no part") };
+        let shown: Vec<&str> = c.shown.as_ref().unwrap().iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(shown, ["Designator", "Value"]);
+        // No parameter is invented to do it.
+        assert_eq!(c.params.len(), 1);
     }
 
     #[test]
