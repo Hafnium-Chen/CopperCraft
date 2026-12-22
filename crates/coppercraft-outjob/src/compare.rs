@@ -408,6 +408,18 @@ fn xor_shown(a: &[Ring], b: &[Ring]) -> f64 {
     area(&run(OverlayRule::Xor, a, b)) / 1e12
 }
 
+/// The XOR with its five largest pieces, as `(x, y) area` in millimetres, so a mismatch can be found.
+fn xor_where(a: &[Ring], b: &[Ring]) -> (f64, String) {
+    let x = run(OverlayRule::Xor, a, b);
+    let mut pieces: Vec<(f64, f64, f64)> = x.iter().map(|sh| {
+        let (lo, hi) = sh[0].iter().fold(((i64::MAX, i64::MAX), (i64::MIN, i64::MIN)), |(lo, hi), p| ((lo.0.min(p.x), lo.1.min(p.y)), (hi.0.max(p.x), hi.1.max(p.y))));
+        (area(&vec![sh.clone()]) / 1e12, (lo.0 + hi.0) as f64 / 2e6, (lo.1 + hi.1) as f64 / 2e6)
+    }).collect();
+    pieces.sort_by(|p, q| q.0.total_cmp(&p.0));
+    let top: Vec<String> = pieces.iter().take(5).map(|(a, x, y)| format!("({x:.2}, {y:.2}) {a:.2}")).collect();
+    (area(&x) / 1e12, if top.is_empty() { String::new() } else { format!(", largest at {}", top.join(", ")) })
+}
+
 /// Whether a Gerber is drawn in negative (Altium's internal planes): what it draws is cleared.
 fn negative(text: &str) -> bool {
     text.lines().take(60).any(|l| l.contains("TF.FilePolarity,Negative"))
@@ -569,13 +581,13 @@ fn fabs(rep: &mut Report, a: &[File], b: &[File], tol: Tolerance) {
             rep.add("drill", key.clone(), format!("holes {} / {}, unmatched {d}, tool sizes {} / {}", ha.len(), hb.len(), tx.len(), ty.len()), d == 0 && tx == ty);
             continue;
         }
-        let xor = if *na || *nb { xor_shown(&shown(x, *na, &board), &shown(y, *nb, &board)) } else { xor_mm2(x, y) };
+        let (xor, at) = if *na || *nb { xor_where(&shown(x, *na, &board), &shown(y, *nb, &board)) } else { xor_where(&flat(&image(x)), &flat(&image(y))) };
         let (pa, pb) = (aperture_attributes(ta), aperture_attributes(tb));
         let ad = unmatched(&pa, &pb);
         let fd = unmatched(&file_attributes(ta), &file_attributes(tb));
         let (oa, ob) = (object_attributes(x, ta), object_attributes(y, tb));
         let od = unmatched(&oa, &ob);
-        rep.add("gerber", key.clone(), format!("XOR {xor:.6} mm2, apertures with attributes {} / {} (unmatched {ad}), file attributes unmatched {fd}, attributed objects {} / {} (unmatched {od})", pa.len(), pb.len(), oa.len(), ob.len()), xor <= tol.xor_mm2 && ad == 0 && fd == 0 && od == 0);
+        rep.add("gerber", key.clone(), format!("XOR {xor:.6} mm2, apertures with attributes {} / {} (unmatched {ad}), file attributes unmatched {fd}, attributed objects {} / {} (unmatched {od}){at}", pa.len(), pb.len(), oa.len(), ob.len()), xor <= tol.xor_mm2 && ad == 0 && fd == 0 && od == 0);
     }
     for (key, _, x, _) in left {
         rep.add(if x.kind == Kind::Drill { "drill" } else { "gerber" }, key.clone(), "no such layer in ours", false);
