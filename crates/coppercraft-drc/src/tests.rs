@@ -93,6 +93,38 @@ fn unrouted_then_routed() {
 }
 
 #[test]
+fn isolated_islands_of_one_pour_leave_their_pads_unrouted() {
+    let mut b = board();
+    let rect = |x0, x1| coppercraft_geom::Polygon {
+        outline: vec![pt(mm(x0), mm(-1.0)), pt(mm(x1), mm(-1.0)), pt(mm(x1), mm(1.0)), pt(mm(x0), mm(1.0))],
+        holes: vec![],
+    };
+    b.items = vec![
+        pad(1, "1", n(0), (0.0, 0.0)),
+        pad(2, "2", n(0), (5.0, 0.0)),
+        Item {
+            id: Id(3), origin: None, net: n(0),
+            kind: pcb::Kind::Pour(pcb::Pour {
+                name: "A plane".into(), layer: Layer::Copper(0), outline: rect(-1.0, 6.0).outline,
+                net: n(0), order: 0, remove_islands: false, settings: Default::default(),
+                fill: vec![rect(-1.0, 1.0), rect(4.0, 6.0)], poured: 0,
+            }),
+        },
+    ];
+    let unrouted = |b: &Board| run(b).into_iter().filter(|v| v.kind == Kind::Unrouted).collect::<Vec<_>>();
+    let warnings = unrouted(&b);
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].items, [ItemRef::Item(Id(1)), ItemRef::Item(Id(2))]);
+    assert_eq!(ratsnest(&b), [Rat { net: NetId(0), a: pt(0, 0), b: pt(mm(5.0), 0) }]);
+
+    // Imported fill can contain several polygons that physically meet.
+    let pcb::Kind::Pour(pour) = &mut b.items[2].kind else { unreachable!() };
+    pour.fill.push(rect(1.0, 4.0));
+    assert!(unrouted(&b).is_empty());
+    assert!(ratsnest(&b).is_empty());
+}
+
+#[test]
 fn through_pad_joins_layers() {
     let mut b = board();
     let mut th = pad(1, "1", n(0), (0.0, 0.0));

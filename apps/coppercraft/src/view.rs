@@ -1215,11 +1215,17 @@ impl BoardCache {
             })
             .collect();
         self.tree = rstar::RTree::bulk_load(entries);
-        // Per layer, pours under everything else, otherwise in board order.
+        // Per layer, pours first and pads and vias last. Pad copper can then also cover
+        // the labels on the ends of incoming tracks.
         self.layers.clear();
-        for pours in [true, false] {
+        for group in 0..3 {
             for (i, (l, k, _)) in self.prims.iter().enumerate() {
-                if matches!(k, pcb::Kind::Pour(_)) != pours {
+                let part = match k {
+                    pcb::Kind::Pour(_) => 0,
+                    pcb::Kind::Pad(_) | pcb::Kind::Via(_) => 2,
+                    _ => 1,
+                };
+                if part != group {
                     continue;
                 }
                 match self.layers.iter_mut().find(|x| x.0 == *l) {
@@ -1291,6 +1297,8 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
     let bottom = |l: pcb::Layer| matches!(l, pcb::Layer::BottomOverlay | pcb::Layer::BottomPaste | pcb::Layer::BottomSolder);
     let last_copper = layers.iter().filter_map(|l| if let pcb::Layer::Copper(n) = l.layer { Some(n) } else { None }).max();
     let from_below = bottom(active) || matches!(active, pcb::Layer::Copper(n) if n > 0 && Some(n) == last_copper);
+    let show_holes = visible(pcb::Layer::MultiLayer);
+    let label_alpha = |l| if l == pcb::Layer::MultiLayer { 1.0 } else { f32::from(color(l).a()) / 255.0 };
     for l in order {
         if !visible(l) {
             continue;
@@ -1298,13 +1306,21 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
         // Bottom overlay, paste and mask read dimmed through the board while working from the
         // top, as in Altium, so the far side's silk does not mix with top copper into a red ghost.
         let c = if bottom(l) && !from_below { color(l).gamma_multiply(0.35) } else { color(l) };
-        let Some((_, idx)) = cache.layers.iter().find(|x| x.0 == l) else { continue };
-        for &i in idx.iter().filter(|&&i| cache.shown[i]) {
-            let (_, k, net) = &cache.prims[i];
-            let a = opacity(k);
-            if a > 0.0 {
-                prim(p, xf, k, cache.tess[i].as_ref(), c, fade(hl, *net) * a);
+        let Some((_, indices)) = cache.layers.iter().find(|x| x.0 == l) else { continue };
+        let pads_start = indices.partition_point(|&i| !matches!(cache.prims[i].1, pcb::Kind::Pad(_) | pcb::Kind::Via(_)));
+        let (traces, pads) = indices.split_at(pads_start);
+        for group in [traces, pads] {
+            let shown = || group.iter().copied().filter(|&i| cache.shown[i]);
+            for i in shown() {
+                let (_, k, net) = &cache.prims[i];
+                let a = opacity(k);
+                if a > 0.0 {
+                    prim(p, xf, k, cache.tess[i].as_ref(), c, fade(hl, *net) * a);
+                }
             }
+            // Later layers and pads cover text just as they cover traces.
+            let labels = shown().map(|i| &cache.prims[i]).filter(|(_, kind, _)| !show_holes || drill(kind).is_none());
+            net_labels(p, xf, b, labels, &label_alpha, hl);
         }
     }
     // 3D bodies as Altium draws them in 2D: each body's outline on its mechanical layer.
@@ -1320,21 +1336,27 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
             }
         }
     }
-    // Holes last, so they read through everything.
-    if visible(pcb::Layer::MultiLayer) {
-        for &i in &on_screen {
-            match &cache.prims[i].1 {
-                pcb::Kind::Via(v) => {
-                    p.circle_filled(xf.p(v.at), xf.len(v.hole / 2), rgb(0x404040));
-                }
-                pcb::Kind::Pad(pad) if pad.hole.is_some() => {
-                    p.circle_filled(xf.p(pad.at), xf.len(pad.hole.as_ref().unwrap().diameter / 2), rgb(0x404040));
-                }
-                _ => {}
+    // Holes show through all display layers. The labels for drilled objects sit over their
+    // holes, while the other labels stay attached to their own copper layers.
+    if show_holes {
+        let drilled = || on_screen.iter().map(|&i| &cache.prims[i]).filter(|(layer, kind, _)| {
+            drill(kind).is_some() && visible(*layer) && opacity(kind) > 0.0
+        });
+        for (_, kind, _) in drilled() {
+            if let Some((at, diameter)) = drill(kind) {
+                p.circle_filled(xf.p(at), xf.len(diameter / 2), rgb(0x404040));
             }
         }
+        net_labels(p, xf, b, drilled(), &label_alpha, hl);
     }
-    net_labels(p, xf, b, on_screen.iter().map(|&i| &cache.prims[i]), &visible, hl);
+}
+
+fn drill(kind: &pcb::Kind) -> Option<(Point, Coord)> {
+    match kind {
+        pcb::Kind::Via(v) => Some((v.at, v.hole)),
+        pcb::Kind::Pad(pad) => pad.hole.as_ref().map(|h| (pad.at, h.diameter)),
+        _ => None,
+    }
 }
 
 /// How bright an object on `net` is drawn while `hl` is highlighted.
@@ -1347,7 +1369,7 @@ const PAD_TEXT_MAX: f64 = 500_000.0;
 
 /// Net names on copper, Altium style: pad number and net inside pads, the net along tracks and
 /// inside vias, each only when it is big enough on screen to read.
-fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterator<Item = &'a Prim>, visible: &dyn Fn(pcb::Layer) -> bool, hl: Option<pcb::NetId>) {
+fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterator<Item = &'a Prim>, layer_alpha: &dyn Fn(pcb::Layer) -> f32, hl: Option<pcb::NetId>) {
     let on = |f: &std::sync::atomic::AtomicBool| f.load(std::sync::atomic::Ordering::Relaxed);
     let numbers = on(&SHOW_PAD_NUMBERS);
     let name = |n: Option<pcb::NetId>, k: &pcb::Kind| {
@@ -1356,15 +1378,19 @@ fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterat
             pcb::Kind::Via(_) => &SHOW_VIA_NETS,
             _ => &SHOW_TRACK_NETS,
         };
-        n.and_then(|n| b.net_name(n)).filter(|_| on(flag))
+        n.filter(|_| on(flag)).and_then(|n| b.net_name(n))
     };
     // Characters of the proportional font are about 0.6 of their height wide.
     let fit = |s: &str, room: f64| room / (s.chars().count().max(1) as f64 * 0.6);
-    for (l, k, net) in prims {
-        if !visible(*l) {
+    for (layer, k, net) in prims {
+        if !matches!(k, pcb::Kind::Pad(_) | pcb::Kind::Via(_) | pcb::Kind::Track { .. }) {
             continue;
         }
-        let col = rgb(0xF0F0F0).gamma_multiply(fade(hl, *net));
+        let alpha = layer_alpha(*layer) * opacity(k);
+        if alpha == 0.0 {
+            continue;
+        }
+        let col = rgb(0xF0F0F0).gamma_multiply(fade(hl, *net) * alpha);
         match k {
             pcb::Kind::Pad(pad) => {
                 let (long, short) = (pad.size.x.max(pad.size.y) as f64, pad.size.x.min(pad.size.y) as f64);
@@ -1391,7 +1417,7 @@ fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterat
                 }
             }
             pcb::Kind::Track { a, b: e, width, .. } if xf.len(*width) >= 9.0 => {
-                let Some(s) = name(*net, k) else { continue };
+                let Some(s) = name(*net, k).filter(|s| !s.is_empty()) else { continue };
                 let size = *width as f64 * 0.7;
                 let (label, length) = (s.chars().count() as f64 * 0.6 * size, a.distance(*e));
                 if length < label * 1.3 {
@@ -1400,10 +1426,13 @@ fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterat
                 // One name per stretch of about four label lengths, centred in each.
                 let count = (length / (label * 4.0)).floor().max(1.0) as usize;
                 let angle = upright(((e.y - a.y) as f64).atan2((e.x - a.x) as f64).to_degrees());
+                let clip = p.clip_rect().expand(xf.len(label.max(size) as Coord));
                 for i in 0..count {
                     let t = (i as f64 + 0.5) / count as f64;
                     let at = Point { x: a.x + ((e.x - a.x) as f64 * t) as Coord, y: a.y + ((e.y - a.y) as f64 * t) as Coord };
-                    text(p, xf, at, s, size as Coord, Align2::CENTER_CENTER, angle, col);
+                    if clip.contains(xf.p(at)) {
+                        text(p, xf, at, s, size as Coord, Align2::CENTER_CENTER, angle, col);
+                    }
                 }
             }
             _ => {}
@@ -1506,8 +1535,10 @@ fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color
         pcb::Kind::Text(_) => {}
         pcb::Kind::Pour(pour) => {
             // The poured copper, with its clearance cutouts, a little darker than tracks so the
-            // tracks and pads on top still read; then the outline that was drawn, dashed.
-            let fill = c.gamma_multiply(0.75);
+            // tracks and pads on top still read. Darkening the RGB keeps the layer's opacity.
+            // Then draw the original outline, dashed.
+            let [r, g, b, _] = c.gamma_multiply(0.75).to_array();
+            let fill = Color32::from_rgba_premultiplied(r, g, b, c.a());
             p.add(tess.map_or_else(|| Tess::polygons(&pour.fill).mesh(xf, fill), |t| t.mesh(xf, fill)));
             let mut pts: Vec<Pos2> = pour.outline.iter().map(|q| xf.p(*q)).collect();
             if let Some(&first) = pts.first() {
@@ -1829,6 +1860,12 @@ pub fn board_item_box(b: &pcb::Board, id: u64) -> Option<coppercraft_model::geom
 
 /// The board item or component at `q`: vias and tracks first, then footprints.
 pub fn pick_board(b: &pcb::Board, q: Point, tol: Coord) -> Option<u64> {
+    // A click on the via itself picks it even when a newer track ends on top of it.
+    if let Some(via) = b.items.iter().rev().find(|i| {
+        matches!(&i.kind, pcb::Kind::Via(v) if q.distance(v.at) <= (v.diameter / 2) as f64)
+    }) {
+        return Some(via.id.0);
+    }
     let item = b.items.iter().rev().find(|i| match &i.kind {
         pcb::Kind::Track { a, b, width, .. } => seg_dist(q, *a, *b) <= (width / 2 + tol) as f64,
         pcb::Kind::Via(v) => q.distance(v.at) <= (v.diameter / 2 + tol) as f64,
@@ -2295,6 +2332,54 @@ mod tests {
         assert_ne!(layer_color(Mechanical(2), 4), layer_color(Mechanical(13), 4));
         // A board without a stack still gets top and bottom.
         assert_eq!(board_layers(&pcb::Board::default(), &[])[..2].iter().map(|t| t.0).collect::<Vec<_>>(), [Copper(0), Copper(1)]);
+    }
+
+    #[test]
+    fn pcb_labels_follow_copper_visibility_and_paint_order() {
+        let (top, inner, multi) = (pcb::Layer::Copper(0), pcb::Layer::Copper(1), pcb::Layer::MultiLayer);
+        let mm = 1_000_000;
+        let outline = vec![pt(-4 * mm, -2 * mm), pt(4 * mm, -2 * mm), pt(4 * mm, 2 * mm), pt(-4 * mm, 2 * mm)];
+        let item = |id, net, kind| pcb::Item { id: coppercraft_model::Id(id), origin: None, net, kind };
+        let b = pcb::Board {
+            nets: ["Signal", "Via"].map(|name| pcb::Net { name: name.into() }).into(),
+            items: vec![
+                item(1, Some(pcb::NetId(0)), pcb::Kind::Track { layer: inner, a: pt(-3 * mm, 0), b: pt(3 * mm, 0), width: mm / 2 }),
+                item(2, None, pcb::Kind::Pour(pcb::Pour {
+                    name: "Top copper".into(), layer: top, fill: vec![coppercraft_model::geom::Polygon::new(outline.clone())],
+                    outline, net: None, order: 0, remove_islands: false, settings: Default::default(), poured: 0,
+                })),
+                item(3, Some(pcb::NetId(1)), pcb::Kind::Via(pcb::Via { at: pt(0, mm), diameter: mm, hole: mm / 2, from: top, to: inner })),
+                item(4, None, pcb::Kind::Fill { layer: pcb::Layer::TopSolder, a: pt(-mm, mm / 2), b: pt(mm, 3 * mm / 2), angle: 0.0 }),
+                item(5, None, pcb::Kind::Pad(pcb::Pad {
+                    name: "1".into(), at: pt(0, 0), angle: 0.0, layer: inner, shape: pcb::PadShape::Rect,
+                    size: pt(2 * mm, mm), bottom: None, expansion: Default::default(), hole: None, net: None,
+                })),
+            ],
+            ..Default::default()
+        };
+        let xf = Xf { screen: Pos2::new(350.0, 350.0), centre: Pos2::ZERO, zoom: 1.0 };
+        let shapes = |active, inner_visible| {
+            let looks = [
+                LayerLook { layer: top, color: rgb(0xFF0000), visible: true },
+                LayerLook { layer: inner, color: rgb(0x0000FF), visible: inner_visible },
+                LayerLook { layer: multi, color: rgb(0xC0C0C0), visible: true },
+                LayerLook { layer: pcb::Layer::TopSolder, color: rgb(0x00FF00), visible: true },
+            ];
+            scene(|p| board(p, &xf, &b, &looks, active, None))
+        };
+        let label = |shapes: &[Shape], name: &str| shapes.iter().position(|s| matches!(s, Shape::Text(t) if t.galley.job.text == name));
+        let pour = |shapes: &[Shape]| shapes.iter().position(|s| matches!(s, Shape::Mesh(m) if m.vertices.iter().any(|v| v.color.r() > 0 && v.color.a() == 255))).unwrap();
+        let foreground = shapes(top, true);
+        assert!(label(&foreground, "Signal").unwrap() < pour(&foreground), "opaque foreground copper covers inner-layer labels");
+        let inner_active = shapes(inner, true);
+        assert!(pour(&inner_active) < label(&inner_active, "Signal").unwrap(), "the active copper layer and its labels come forward");
+        let pad = inner_active.iter().position(|s| matches!(s, Shape::Rect(r) if r.fill == rgb(0x0000FF))).unwrap();
+        assert!(label(&inner_active, "Signal").unwrap() < pad, "same-layer pads cover labels on incoming tracks");
+        assert_eq!(label(&shapes(top, false), "Signal"), None);
+        let mask = foreground.iter().position(|s| matches!(s, Shape::Rect(r) if r.fill == rgb(0x00FF00))).unwrap();
+        let hole = foreground.iter().position(|s| matches!(s, Shape::Circle(c) if c.fill == rgb(0x404040))).unwrap();
+        assert!(mask < hole, "the drill stays visible through later layers");
+        assert!(hole < label(&foreground, "Via").unwrap(), "a via label remains legible over its drill hole");
     }
 
     #[test]

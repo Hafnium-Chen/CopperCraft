@@ -1256,6 +1256,28 @@ mod tests {
     }
 
     #[test]
+    fn dragging_a_via_picks_it_over_a_newer_track() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+        let board = s.board_index().unwrap();
+        let start = pt(10_000_000, 10_000_000);
+        let delta = pt(0, s.grid() * 2);
+        let via = s.session.run("pcb.place.via", json!({"board": board, "at": [start.x, start.y], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap()["id"].as_u64().unwrap();
+        let track = s.session.run("pcb.place.line", json!({"board": board, "layer": 0, "points": [[start.x, start.y], ["15mm", start.y]], "width": "0.25mm"})).unwrap()["ids"][0].as_u64().unwrap();
+
+        let b = &s.session.project.boards[board];
+        assert_eq!(view::pick_board(b, start + pt(400_000, 0), 150_000), Some(track));
+        s.drag_begin(start, 150_000);
+        assert_eq!(s.session.selection, [Sel::Board { board, id: via }]);
+        s.drag_preview(start + delta);
+        s.drag_end(start + delta);
+
+        let b = &s.session.project.boards[board];
+        assert!(b.items.iter().any(|i| i.id.0 == via && matches!(&i.kind, pcb::Kind::Via(v) if v.at == start + delta)));
+        assert!(b.items.iter().any(|i| i.id.0 == track && matches!(i.kind, pcb::Kind::Track { a, .. } if a == start + delta)));
+    }
+
+    #[test]
     fn power_presets_place_with_the_chosen_net_and_style() {
         let mut shell = Shell::new(&egui::Context::default(), None);
         shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();

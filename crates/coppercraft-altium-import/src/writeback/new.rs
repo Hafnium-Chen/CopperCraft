@@ -912,7 +912,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(fonts, [tt("Inter", true, false), tt("Liberation Sans", false, true), tt("JetBrains Mono", false, false)]);
+        assert_eq!(fonts, [tt("Inter", true, false), tt("Arial", false, true), tt("JetBrains Mono", false, false)]);
 
         // Write-back of a font change: a matching entry is reused, a new look adds one, and
         // the default is Times New Roman.
@@ -934,6 +934,6 @@ mod tests {
             _ => None,
         });
         assert_eq!(font_of("VIN"), Some(tt("JetBrains Mono", false, false)));
-        assert_eq!(font_of("GND"), Some(tt("Liberation Sans", true, false)));
+        assert_eq!(font_of("GND"), Some(tt("Arial", true, false)));
     }
 }
