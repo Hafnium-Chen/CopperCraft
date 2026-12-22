@@ -54,6 +54,8 @@ pub struct Prefs {
     /// Auto-Increment During Placement: Primary steps net labels, ports and sheet entries, Secondary steps pin numbers in the part editor. Negative counts down.
     pub auto_primary: i64,
     pub auto_secondary: i64,
+    /// File > Page Setup for schematic printing and Smart PDF.
+    pub page: coppercraft_outjob::SchematicPdfSettings,
 }
 
 impl Default for Prefs {
@@ -79,6 +81,7 @@ impl Default for Prefs {
             pair_remember: true,
             auto_primary: 1,
             auto_secondary: 1,
+            page: Default::default(),
         }
     }
 }
@@ -142,6 +145,13 @@ pub fn sheet_grid() -> Coord {
 pub fn new_sheet(name: &str) -> serde_json::Value {
     let p = get();
     json!({"name": name, "size": p.sheet_size, "orientation": if p.sheet_portrait { "portrait" } else { "landscape" }, "template": p.sheet_template})
+}
+
+/// Remember the Page Setup.
+pub fn set_page(page: coppercraft_outjob::SchematicPdfSettings) -> Result<(), String> {
+    let mut p = get();
+    p.page = page;
+    store(&p)
 }
 
 /// Auto-Increment During Placement: (Primary, Secondary) steps.
@@ -268,6 +278,7 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         pair_remember: flag("remember_pair_route_choice", d.pair_remember),
         auto_primary: v["auto_increment_primary"].as_i64().unwrap_or(d.auto_primary),
         auto_secondary: v["auto_increment_secondary"].as_i64().unwrap_or(d.auto_secondary),
+        page: serde_json::from_value(v["page_setup"].clone()).unwrap_or_default(),
     }
 }
 
@@ -294,6 +305,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "remember_pair_route_choice": p.pair_remember,
         "auto_increment_primary": p.auto_primary,
         "auto_increment_secondary": p.auto_secondary,
+        "page_setup": p.page,
     })
 }
 
@@ -997,6 +1009,7 @@ mod tests {
             pair_remember: false,
             auto_primary: -2,
             auto_secondary: 5,
+            page: coppercraft_outjob::SchematicPdfSettings { paper: coppercraft_outjob::Paper::A3, margin_mm: 12.5, ..Default::default() },
         };
         save_to(&f, &p).unwrap();
         let back = load_from(&f);

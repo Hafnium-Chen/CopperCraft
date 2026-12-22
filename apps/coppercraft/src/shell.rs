@@ -330,7 +330,7 @@ impl Shell {
             cross: Default::default(),
             areas: Default::default(),
             bpaste: Default::default(),
-            page: Default::default(),
+            page: page_setup::PageSetup::remembered(),
             stitch: Default::default(),
             pad_array: Default::default(),
             dimtool: Default::default(),
