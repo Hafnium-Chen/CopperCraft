@@ -51,7 +51,7 @@ pub(super) const BOUNDARY: &str = "CC_BOUNDARYCHECK";
 pub(super) const BOUNDARY_LOST: &str = "\"Check clearance by component boundary\" (set it in Altium under Design > Rules)";
 
 pub(super) fn by_boundary(r: &Rule) -> bool {
-    r.get(BOUNDARY).is_some_and(|v| v.eq_ignore_ascii_case("TRUE"))
+    r.get(BOUNDARY).and_then(coppercraft_model::rules::rule::parse_bool) == Some(true)
 }
 
 /// Whether `r` is still the disabled rule the import `added` for a kind the Altium design has none of.
