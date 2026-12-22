@@ -307,7 +307,7 @@ pub(super) fn renumber(b: &mut pcb::Board, m: usize) -> Result<()> {
             }
         }
     };
-    b.items.iter_mut().for_each(|it| apply(it));
+    b.items.iter_mut().chain(&mut b.shelved).for_each(|it| apply(it));
     for c in &mut b.components {
         // Parts are shared: copy one only when a layer of its footprint changes.
         let moves = c.footprint.items.iter().any(|it| layers_of(&mut it.kind.clone()).into_iter().any(|l| map(*l) != Ok(*l)));
@@ -317,7 +317,7 @@ pub(super) fn renumber(b: &mut pcb::Board, m: usize) -> Result<()> {
     }
     if let Some(i) = gone.iter().min() {
         let name = b.stack.layers.iter().find(|s| s.layer == Some(pcb::Layer::Copper(*i as u8))).map(|s| s.name.clone()).unwrap_or_else(|| format!("copper layer {i}"));
-        return Err(Error::Refused(format!("{} items (tracks, vias, pours) use {name}, which a {m}-layer stack drops: delete or move them first", gone.len())));
+        return Err(Error::Refused(format!("{} items (tracks, vias, pours) use {name}, which a {m}-layer stack drops: delete or move them first (restore shelved pours to reach them)", gone.len())));
     }
     Ok(())
 }
@@ -503,6 +503,34 @@ mod tests {
         assert_eq!(s.project.boards[0].stack.copper_count(), 4);
         s.run("pcb.stackup", json!({"board": 0, "layers": 6})).unwrap();
         assert!(s.project.boards[0].items.iter().any(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Track { layer: coppercraft_model::pcb::Layer::Copper(5), .. })));
+    }
+
+    /// A board with a GND pour on `layer`, shelved.
+    fn shelved_pour(layers: usize, layer: u8) -> Session {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
+        s.run("pcb.stackup", json!({"board": 0, "layers": layers})).unwrap();
+        s.run("pcb.pour.add", json!({"net": "GND", "layer": layer, "points": [[0, 0], ["10mm", 0], ["10mm", "10mm"]], "settings": {"remove_islands": false}})).unwrap();
+        s.run("pcb.tools.polygon_pours.shelve_all_polygons", json!({})).unwrap();
+        s
+    }
+
+    #[test]
+    fn a_shelved_bottom_pour_stays_on_the_bottom() {
+        let mut s = shelved_pour(2, 1);
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        s.run("pcb.tools.polygon_pours.restore_all_polygons", json!({})).unwrap();
+        let layers: Vec<_> = s.project.boards[0].items.iter().filter_map(|i| if let coppercraft_model::pcb::Kind::Pour(p) = &i.kind { Some(p.layer) } else { None }).collect();
+        assert_eq!(layers, [coppercraft_model::pcb::Layer::Copper(3)]);
+    }
+
+    #[test]
+    fn a_layer_used_by_a_shelved_pour_is_not_dropped() {
+        let mut s = shelved_pour(4, 2);
+        let e = s.run("pcb.stackup", json!({"board": 0, "layers": 2})).unwrap_err().to_string();
+        assert!(e.contains("pours") && e.contains("restore"), "{e}");
+        assert_eq!(s.project.boards[0].stack.copper_count(), 4);
     }
 
     fn dielectrics(s: &Session) -> Vec<(i64, f64)> {
