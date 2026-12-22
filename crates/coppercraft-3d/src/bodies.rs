@@ -20,10 +20,19 @@ pub enum ModelRef {
     Path(String),
 }
 
-/// Finds and tessellates 3D models: `None` when the model cannot be read (or STEP reading is
-/// not built in), and the body is generated instead.
+/// Whether a requested model can contribute geometry to this build.
+pub enum ModelStatus {
+    Ready(Arc<Mesh>),
+    Pending,
+    Unavailable,
+}
+
+/// Finds and tessellates 3D models.
 pub trait Models {
     fn mesh(&self, model: &ModelRef) -> Option<Arc<Mesh>>;
+    fn status(&self, model: &ModelRef) -> ModelStatus {
+        self.mesh(model).map_or(ModelStatus::Unavailable, ModelStatus::Ready)
+    }
     /// Called before a build with every model it will ask for, so slow ones can be read
     /// together (STEP files in parallel) instead of one at a time.
     fn prefetch(&self, _models: &[ModelRef]) {}
@@ -43,6 +52,8 @@ impl Models for NoModels {
 pub enum Source {
     /// From its 3D model.
     Model(ModelRef),
+    /// The model is loading in the background.
+    Loading,
     /// Extruded from the footprint's body outlines, courtyard or pads.
     Generated { from: &'static str },
 }
@@ -661,7 +672,10 @@ pub struct Placed {
 /// The component's model placed on the board, if it has one that can be read.
 pub fn placed(c: &Component, frame: &Frame, models: &dyn Models) -> Option<Placed> {
     let (r, b) = model_of(c)?;
-    let mesh = models.mesh(&r)?;
+    Some(place(c, frame, r.clone(), b, models.mesh(&r)?))
+}
+
+pub(crate) fn place(c: &Component, frame: &Frame, r: ModelRef, b: Option<&pcb::Body>, mesh: Arc<Mesh>) -> Placed {
     let mxf = model_xf(b);
     // Measured over a metre so the nanometre rounding of board points does not show.
     let at = |v: Vec3| frame.p(mxf(v));
@@ -673,7 +687,7 @@ pub fn placed(c: &Component, frame: &Frame, models: &dyn Models) -> Option<Place
     let xf = Xf { cols: [col(Vec3::X), col(Vec3::Y), col(Vec3::Z)], t: o };
     let height = mesh.positions.iter().map(|p| mxf(*p).z).fold(0.0_f64, f64::max);
     let colour = model_colour(b).unwrap_or_else(|| default_colour(c));
-    Some(Placed { model: r, mesh, xf, colour, height })
+    Placed { model: r, mesh, xf, colour, height }
 }
 
 fn default_colour(c: &Component) -> Rgb {

@@ -51,8 +51,7 @@ impl PendingScene {
             }
             let t = Instant::now();
             cache.limits = Some(coppercraft_3d::Limits::VIEW);
-            // Parts with a STEP model show it once it has been read in the background; until
-            // then, and past the view's limits, a generated body.
+            // Parts with a STEP model appear once it has been read in the background.
             let scene = coppercraft_3d::build_display_cached(&board, &models().models(&project), &mut cache);
             let elapsed_ms = t.elapsed().as_secs_f64() * 1000.0;
             let _ = tx.send(SceneBuild::Complete { scene, cache, elapsed_ms });
@@ -539,6 +538,10 @@ impl Shell {
             p.text(free.left_top() + egui::vec2(12.0, 12.0), Align2::LEFT_TOP,
                 "3D preview · Loading copper, drills and detailed models…",
                 FontId::proportional(13.0), Color32::from_gray(0xDF));
+        }
+        if preview_started.is_none() && b3.loading > 0 {
+            p.text(free.left_top() + egui::vec2(12.0, 12.0), Align2::LEFT_TOP,
+                "Loading component models…", FontId::proportional(13.0), Color32::from_gray(0xDF));
         }
         if timing {
             let ms = started.elapsed().as_secs_f64() * 1000.0;

@@ -334,3 +334,26 @@ fn limits_fall_back_to_generated_bodies_and_say_so() {
     let again = build_cached(&board, &models, &mut cache);
     assert_eq!((again.missing, again.capped), (0, 0));
 }
+
+#[test]
+fn pending_models_have_no_placeholder_and_can_appear_without_changing_component_indices() {
+    struct Pending;
+    impl Models for Pending {
+        fn mesh(&self, _: &ModelRef) -> Option<Arc<Mesh>> { None }
+        fn status(&self, _: &ModelRef) -> ModelStatus { ModelStatus::Pending }
+    }
+    let mut board = usb_board();
+    with_models(&mut board);
+    let mut cache = BodyCache::default();
+    let pending = build_display_cached(&board, &Pending, &mut cache);
+    assert_eq!(pending.loading, board.components.len());
+    assert_eq!(pending.missing, 0);
+    assert_eq!(pending.bodies.len(), board.components.len());
+    assert!(pending.pieces.iter().all(|piece| matches!(piece.what, What::Board(_))));
+    cache.retry();
+    let ready = build_display_cached(&board, &BoxModels::new(), &mut cache);
+    assert_eq!(ready.loading, 0);
+    for i in 0..board.components.len() {
+        assert!(tris(&ready, What::Body(i)) > 0);
+    }
+}
