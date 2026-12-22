@@ -20,7 +20,7 @@ fn unnumbered(designator: &str) -> Option<String> {
 }
 
 /// Reset the designators picked by `pick(sheet, item, component)`; returns the old names.
-fn reset(s: &mut Session, mut pick: impl FnMut(usize, usize, &sch::Component) -> bool) -> Value {
+pub(super) fn reset(s: &mut Session, mut pick: impl FnMut(usize, usize, &sch::Component) -> bool) -> Value {
     let mut changed: Vec<String> = vec![];
     for (si, sheet) in s.project.sheets.iter_mut().enumerate() {
         for (i, item) in sheet.items.iter_mut().enumerate() {
@@ -41,7 +41,8 @@ cmd!(SCH_RESET_DESIGNATORS, "sch.tools.annotation.reset_schematic_designators", 
 cmd!(SCH_FORCE_ANNOTATE, "sch.tools.annotation.force_annotate_all_schematics", "Force Annotate All Schematics", "Number every part again from 1, ignoring the designators they have now: reset them all to prefix and `?`, then annotate sheet by sheet, top to bottom then left to right. One undo step. The board follows on the next Update PCB.", edits: true,
     example: json!({}),
     run: |s, v| {
-        let r = reset(s, |_, _, _| true);
+        let sheets: Option<Vec<usize>> = serde_json::from_value(v["sheets"].clone()).ok();
+        let r = reset(s, |si, _, _| sheets.as_ref().is_none_or(|l| l.contains(&si)));
         let a = (super::SCH_ANNOTATE.run)(s, v)?;
         Ok(json!({"reset": r["reset"], "annotated": a["annotated"]}))
     });

@@ -25,7 +25,7 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    lists the parts you can place.
 2. **Project and sheet.** `project.new {"name": ...}`, then `sch.sheet.add {"name": "Main"}`.
 3. **Place parts.** `sch.place.part {"sheet": 0, "part": "RES-0603", "at": ["1700mil", "1200mil"], "value": "1k"}`.
-   Leave designators out; `sch.tools.annotate {}` numbers them (R1, R2, ...). `sch.tools.annotation.reset_schematic_designators {}` takes every number back to `R?` and `sch.tools.annotation.reset_duplicate_schematic_designators {}` does so only for the later copies of a shared designator, so annotate can renumber. `sch.tools.annotation.force_annotate_all_schematics {}` does both in one step: every part renumbered from 1. `inspect.pins {"designator": "R1"}` gives
+   Leave designators out; `sch.tools.annotate {}` numbers them (R1, R2, ...). `{order?, sheets?}` picks the processing order (`across_then_down` default, `across_then_up`, `down_then_across`, `up_then_across`) and the sheets; `sch.tools.annotation.preview {order?, sheets?, all?}` lists the proposed changes (`from`, `to`) without changing anything. `sch.tools.annotation.reset_schematic_designators {}` takes every number back to `R?` and `sch.tools.annotation.reset_duplicate_schematic_designators {}` does so only for the later copies of a shared designator, so annotate can renumber. `sch.tools.annotation.force_annotate_all_schematics {}` does both in one step: every part renumbered from 1. `inspect.pins {"designator": "R1"}` gives
    each pin's position.
 4. **Power ports.** `sch.place.power_port {"sheet": 0, "at": [...], "net": "GND", "style": "power_ground", "angle": 270}`.
    A power port names a net everywhere it touches a wire.
