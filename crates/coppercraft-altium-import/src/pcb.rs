@@ -315,11 +315,13 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
     }
     let n = comps.len();
     let put = |b: &mut Board, project: &mut Project, comp: Option<usize>, stream: &str, i: usize, netid: Option<NetId>, kind: Kind| {
-        let item = Item { id: id(project), origin: origin(cx.file, stream, i), net: netid, kind };
+        let new = id(project);
+        let item = Item { id: new, origin: origin(cx.file, stream, i), net: netid, kind };
         match comp {
             Some(c) => b.components[c].footprint.items.push(item),
             None => b.items.push(item.into()),
         }
+        new
     };
     // Into the owning footprint's frame, with its layers seen from the top.
     let side = |comp: Option<usize>, l: Layer| match comp {
@@ -349,7 +351,11 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         let at = p(v.x(), v.y());
         let at = comp.map_or(at, |c| frames[c].p(at));
         let via = Via { at, diameter: nm(v.diameter()), hole: nm(v.hole()), from: cx.layer(v.from_layer()), to: cx.layer(v.to_layer()) };
-        put(&mut b, project, comp, "Vias6", i, net(v.net()), Kind::Via(via));
+        let new = put(&mut b, project, comp, "Vias6", i, net(v.net()), Kind::Via(via));
+        let layers: Vec<Layer> = v.unused_layer_ids().into_iter().filter(|l| cx.copper.contains(l)).map(|l| cx.layer(AL::from_id(l))).collect();
+        if !layers.is_empty() {
+            b.stripped.push(Stripped { id: new, pad: None, layers });
+        }
     }
     for (i, a) in d.pads().iter().enumerate() {
         let comp = owner(a.component(), n);
