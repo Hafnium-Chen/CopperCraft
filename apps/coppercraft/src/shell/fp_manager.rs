@@ -60,7 +60,7 @@ impl Shell {
     }
 
     /// Designators of the schematic components in the selection.
-    fn selected_designators(&self) -> Vec<String> {
+    pub(super) fn selected_designators(&self) -> Vec<String> {
         let p = &self.session.project;
         self.session.selection.iter().filter_map(|s| match s {
             coppercraft_engine::Sel::Sheet { sheet, id } => p.sheets.get(*sheet)?.items.iter().find(|i| i.id.0 == *id).and_then(|i| match &i.kind {
