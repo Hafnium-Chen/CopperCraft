@@ -151,13 +151,7 @@ impl InteractiveRoute {
         let lp = self.ix.world.layer_pos(layer);
         let joint = |p: Point| -> bool {
             let on_via = self.vias_at.get(&p).is_some_and(|v| v.iter().any(|&i| self.board.items[i].net == net));
-            let probe = Shape::capsule(p, p, 0);
-            let on_pad = lp.is_some_and(|l| {
-                self.ix.near(l, Rect::new(p, p)).any(|i| {
-                    let o = &self.ix.obs[i];
-                    o.net == net && matches!(o.key, Some(coppercraft_drc::ItemRef::Pad { .. })) && distance(&probe, &o.shape).0 <= 0.0
-                })
-            });
+            let on_pad = lp.is_some_and(|l| self.pad_at(l, p, net));
             on_via || on_pad
         };
         let other = |i: usize, p: Point| match self.board.items[i].kind {
@@ -198,6 +192,16 @@ impl InteractiveRoute {
         let mut pts: Vec<Point> = back.iter().rev().copied().collect();
         pts.extend(fwd);
         (items, pts)
+    }
+
+    /// Whether a pad of `net`, a footprint's or a free one, is at `p` on layer `lp`.
+    fn pad_at(&self, lp: usize, p: Point, net: Option<pcb::NetId>) -> bool {
+        let probe = Shape::capsule(p, p, 0);
+        self.ix.near(lp, Rect::new(p, p)).any(|i| {
+            let o = &self.ix.obs[i];
+            let pad = matches!(o.key, Some(coppercraft_drc::ItemRef::Pad { .. })) || o.src.is_some_and(|s| matches!(self.board.items[s].kind, pcb::Kind::Pad(_)));
+            o.net == net && pad && distance(&probe, &o.shape).0 <= 0.0
+        })
     }
 
     fn slack(&self, width: Coord) -> f64 {
@@ -280,15 +284,7 @@ impl InteractiveRoute {
     /// True when via `v` sits in a pad of its net, or has on it an arc or a track of its net that
     /// is not one of `lines`: moving it would leave those behind.
     fn holds_more(&self, v: &pcb::Via, net: Option<pcb::NetId>, span: &std::ops::RangeInclusive<usize>, lines: &HashSet<usize>) -> bool {
-        let probe = Shape::capsule(v.at, v.at, 0);
-        let in_pad = span.clone().any(|l| {
-            self.ix.near(l, Rect::new(v.at, v.at)).any(|i| {
-                let o = &self.ix.obs[i];
-                // A footprint's pad, or a free one.
-                let pad = matches!(o.key, Some(coppercraft_drc::ItemRef::Pad { .. })) || o.src.is_some_and(|s| matches!(self.board.items[s].kind, pcb::Kind::Pad(_)));
-                o.net == net && pad && distance(&probe, &o.shape).0 <= 0.0
-            })
-        });
+        let in_pad = span.clone().any(|l| self.pad_at(l, v.at, net));
         let reach = v.diameter as f64 / 2.0;
         let on = |l: pcb::Layer| self.ix.world.layer_pos(l).is_some_and(|l| span.contains(&l));
         in_pad || self.board.items.iter().enumerate().any(|(i, item)| {

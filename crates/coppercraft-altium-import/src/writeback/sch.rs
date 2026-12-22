@@ -427,6 +427,29 @@ fn sheet_symbol(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &SheetSymbol
     Ok(())
 }
 
+/// Whether an edit changed a font that [`write_item`] does not write.
+fn font_changed(was: &Kind, now: &Kind) -> bool {
+    match (was, now) {
+        (Kind::PowerPort(a), Kind::PowerPort(b)) => a.font != b.font,
+        (Kind::Port(a), Kind::Port(b)) => a.font != b.font,
+        (Kind::SheetSymbol(a), Kind::SheetSymbol(b)) => a.name_font != b.name_font || a.file_font != b.file_font || a.entries.iter().zip(&b.entries).any(|(p, q)| p.font != q.font),
+        _ => false,
+    }
+}
+
+/// Altium's off sheet connectors are not written: they go out as Unspecified ports, and Unspecified
+/// sheet entries. Names them.
+pub(super) fn off_sheet_warning(file: &str, sheet: &Sheet) -> Option<String> {
+    let mut names: Vec<&str> = sheet.items.iter().flat_map(|i| match &i.kind {
+        Kind::Port(p) if p.io == PortIo::OffSheet => vec![p.name.as_str()],
+        Kind::SheetSymbol(s) => s.entries.iter().filter(|e| e.io == PortIo::OffSheet).map(|e| e.name.as_str()).collect(),
+        _ => vec![],
+    }).collect();
+    names.sort_unstable();
+    names.dedup();
+    (!names.is_empty()).then(|| format!("{file}: off-sheet connector {} is written as an Unspecified port, so Altium may not join it across sheets: replace it in Altium with an Off Sheet Connector", names.join(", ")))
+}
+
 /// Write one item's changes into record `i`; the error names what could not be written.
 pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: &Kind) -> Result<(), &'static str> {
     match (was, now) {
@@ -697,6 +720,14 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
                 set_flag(&mut r, "ISMIRRORED", n.mirror);
             }
             fresh(&mut r, ids, &format!("{seed}/{k}"));
+            // The board links its part by this id, as a design written from scratch does. Parts of
+            // a multi-part component share it.
+            if k == 0 && !c.unique_id.is_empty() {
+                let id = super::altium_id(&c.unique_id);
+                if ids.insert(id.clone()) || c.part_count > 1 {
+                    r.set("UNIQUEID", id);
+                }
+            }
             doc.header.records.push(r);
         }
         return part_texts(doc, base, tc, c);
@@ -820,6 +851,18 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     let file = sheet.file.as_str();
     let mut scratch = imported.clone();
     let reference = crate::sch::sheet(&mut scratch, doc, file, &mut vec![]);
+    let settings: Vec<&str> = [
+        ("sheet parameters", reference.params != sheet.params),
+        ("paper size", reference.size != sheet.size),
+        ("template", reference.template != sheet.template),
+        ("sheet frame", reference.frame != sheet.frame),
+        ("system font", reference.system_font != sheet.system_font),
+    ].into_iter().filter(|s| s.1).map(|s| s.0).collect();
+    if !settings.is_empty() {
+        report.warnings.push(format!("{file}: changes to the {} are not written back to the SchDoc yet: make them in Altium under Document Options", settings.join(", ")));
+    }
+    report.warnings.extend(off_sheet_warning(file, sheet));
+    let mut fonts = 0;
     let key = |it: &Item| match &it.origin {
         Some(Origin { file: f, stream, index }) if f == file => Some((stream.clone(), *index as usize)),
         _ => None,
@@ -862,6 +905,9 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         }
         if was.kind == it.kind {
             continue;
+        }
+        if font_changed(&was.kind, &it.kind) {
+            fonts += 1;
         }
         if k.0 != "FileHeader" {
             *stuck.entry("harness and blanket objects in /Additional").or_default() += 1;
@@ -906,6 +952,9 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         if n > 0 {
             *map.entry("FileHeader".into()).or_default() += n;
         }
+    }
+    if fonts > 0 {
+        report.warnings.push(format!("{file}: changed fonts of power ports, ports, sheet symbols and sheet entries are not written back to the SchDoc yet ({fonts} objects; their other edits were not affected)"));
     }
     for (what, n) in stuck {
         report.warnings.push(format!("{file}: {n} edited objects were not written back ({what} are not written to SchDoc yet)"));

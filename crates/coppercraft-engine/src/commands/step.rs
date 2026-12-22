@@ -2,6 +2,7 @@
 //! as solid B-reps, for a mechanical CAD tool to check fit in an enclosure.
 
 use super::design::project_dir;
+use super::objects::variant_or_active;
 use super::pdf::document_project;
 use crate::{Command, Error, params};
 use serde::Deserialize;
@@ -20,13 +21,14 @@ struct A {
     variant: Option<String>,
 }
 
-cmd!(EXPORT_STEP, "export.step", "STEP 3D Model", "Write the assembled board `board` as one STEP file (AP214, millimetres, Z up with the board's bottom face at z = 0): the laminate with its holes and slots, and a coloured solid for every fitted component's body (`variant` decides which parts are fitted), named by designator. Bodies match the 3D view: they are built from each footprint's body outline, courtyard or pads, and a part's own 3D model is not exported yet (the warnings count them). Mechanical CAD tools read it to check fit in an enclosure. `path` is a .step or .stp file or a folder, relative to the project's folder; default `Project Outputs/<project>-3D.step`.", edits: false,
+cmd!(EXPORT_STEP, "export.step", "STEP 3D Model", "Write the assembled board `board` as one STEP file (AP214, millimetres, Z up with the board's bottom face at z = 0): the laminate with its holes and slots, and a coloured solid for every fitted component's body (`variant` decides which parts are fitted: default the active variant, \"\" for the base design), named by designator. Bodies match the 3D view: they are built from each footprint's body outline, courtyard or pads, and a part's own 3D model is not exported yet (the warnings count them). Mechanical CAD tools read it to check fit in an enclosure. `path` is a .step or .stp file or a folder, relative to the project's folder; default `Project Outputs/<project>-3D.step`.", edits: false,
     example: json!({"board": 0, "path": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.step", v)?;
         let p = coppercraft_model::panel::flatten_project(&document_project(s), a.board).map_err(Error::Refused)?;
+        let variant = variant_or_active(&p, a.variant);
         let mut warnings = vec![];
-        let step = coppercraft_outjob::step::write(&p, a.board, a.variant.as_deref(), &coppercraft_outjob::ipc2581::now(), &mut warnings).map_err(Error::Refused)?;
+        let step = coppercraft_outjob::step::write(&p, a.board, variant.as_deref(), &coppercraft_outjob::ipc2581::now(), &mut warnings).map_err(Error::Refused)?;
         let base = s.path.as_deref().map(project_dir).unwrap_or_default();
         let path = match a.path {
             Some(p) if p.is_relative() => base.join(p),
@@ -39,7 +41,7 @@ cmd!(EXPORT_STEP, "export.step", "STEP 3D Model", "Write the assembled board `bo
             std::fs::create_dir_all(d).map_err(|e| Error::Refused(format!("could not make {}: {e}", d.display())))?;
         }
         std::fs::write(&path, &step).map_err(|e| Error::Refused(format!("could not write {}: {e}", path.display())))?;
-        Ok(json!({"path": path, "bytes": step.len(), "solids": step.matches("MANIFOLD_SOLID_BREP(").count(), "warnings": warnings}))
+        Ok(json!({"path": path, "bytes": step.len(), "solids": step.matches("MANIFOLD_SOLID_BREP(").count(), "variant": variant, "warnings": warnings}))
     });
 
 #[cfg(test)]
