@@ -75,6 +75,7 @@ mod fanout_more;
 mod nettools;
 mod convert;
 mod padvia;
+pub(crate) use padvia::restore_joined_pads;
 mod netedit;
 mod reroute;
 pub mod via_net;

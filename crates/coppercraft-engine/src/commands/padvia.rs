@@ -182,6 +182,147 @@ fn joined(b: &pcb::Board, l: pcb::Layer, net: Option<pcb::NetId>, at: Point, r: 
     })
 }
 
+/// Where a [`pcb::Stripped`] entry is: (net, centre, pad radius, hole radius) of each via or
+/// pad it names.
+type Spot = (Option<pcb::NetId>, Point, Coord, Coord);
+
+fn spots(b: &pcb::Board) -> std::collections::HashMap<(Id, Option<String>), Vec<Spot>> {
+    let mut out: std::collections::HashMap<(Id, Option<String>), Vec<Spot>> = Default::default();
+    let size = |p: &pcb::Pad| p.size.x.max(p.size.y) / 2;
+    let hole = |p: &pcb::Pad| p.hole.as_ref().map_or(0, |h| h.diameter / 2);
+    for i in &b.items {
+        match &i.kind {
+            pcb::Kind::Via(v) => out.entry((i.id, None)).or_default().push((i.net, v.at, v.diameter / 2, v.hole / 2)),
+            pcb::Kind::Pad(p) => out.entry((i.id, None)).or_default().push((p.net.or(i.net), p.at, size(p), hole(p))),
+            _ => {}
+        }
+    }
+    for c in &b.components {
+        for i in &c.footprint.items {
+            match &i.kind {
+                pcb::Kind::Via(v) => out.entry((i.id, None)).or_default().push((i.net, c.placement.apply(v.at), v.diameter / 2, v.hole / 2)),
+                pcb::Kind::Pad(p) => out.entry((c.id, Some(p.name.clone()))).or_default().push((p.net.or(i.net), c.placement.apply(p.at), size(p), hole(p))),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+const CELL: Coord = 2_000_000;
+
+/// The tracks, arcs, copper regions and fills among some items, by layer and place, so that each
+/// via looks only at what is near it. Pours are left out: a pour never brings a pad back.
+#[derive(Default)]
+struct Copper<'a> {
+    cells: std::collections::HashMap<(pcb::Layer, Coord, Coord), Vec<&'a pcb::Item>>,
+    wide: std::collections::HashMap<pcb::Layer, Vec<&'a pcb::Item>>,
+}
+
+impl<'a> Copper<'a> {
+    fn new(items: impl Iterator<Item = &'a pcb::Item>) -> Self {
+        let mut c = Self::default();
+        for i in items.filter(|i| i.net.is_some()) {
+            let (l, pts, w): (pcb::Layer, Vec<Point>, Coord) = match &i.kind {
+                pcb::Kind::Track { layer, a, b, width } => (*layer, vec![*a, *b], width / 2),
+                pcb::Kind::Arc { layer, arc, width } => (*layer, arc.flatten(ERR), width / 2),
+                pcb::Kind::Region { layer, polygon, kind: pcb::RegionKind::Copper } => (*layer, polygon.outline.clone(), 0),
+                pcb::Kind::Fill { layer, a, b, angle } => (*layer, coppercraft_model::outline::fill_ring(*a, *b, *angle).into_iter().collect(), 0),
+                _ => continue,
+            };
+            let Some(first) = pts.first() else { continue };
+            let (mut lo, mut hi) = (*first, *first);
+            for q in &pts {
+                lo = Point { x: lo.x.min(q.x), y: lo.y.min(q.y) };
+                hi = Point { x: hi.x.max(q.x), y: hi.y.max(q.y) };
+            }
+            let (x0, x1, y0, y1) = ((lo.x - w).div_euclid(CELL), (hi.x + w).div_euclid(CELL), (lo.y - w).div_euclid(CELL), (hi.y + w).div_euclid(CELL));
+            if (x1 - x0 + 1) * (y1 - y0 + 1) > 64 {
+                c.wide.entry(l).or_default().push(i);
+                continue;
+            }
+            for x in x0..=x1 {
+                for y in y0..=y1 {
+                    c.cells.entry((l, x, y)).or_default().push(i);
+                }
+            }
+        }
+        c
+    }
+
+    /// Whether any of it, of `net` on `l`, comes within `r` of `at`.
+    fn reaches(&self, l: pcb::Layer, net: Option<pcb::NetId>, at: Point, r: Coord) -> bool {
+        if net.is_none() {
+            return false;
+        }
+        let near = ((at.x - r).div_euclid(CELL)..=(at.x + r).div_euclid(CELL))
+            .flat_map(|x| ((at.y - r).div_euclid(CELL)..=(at.y + r).div_euclid(CELL)).map(move |y| (l, x, y)))
+            .filter_map(|k| self.cells.get(&k));
+        near.chain(self.wide.get(&l)).flatten().any(|i| i.net == net && touches(&i.kind, at, r))
+    }
+}
+
+fn touches(kind: &pcb::Kind, at: Point, r: Coord) -> bool {
+    let edge = |ring: &[Point]| (0..ring.len()).any(|k| distance_to_segment(at, ring[k], ring[(k + 1) % ring.len()]) <= r as f64);
+    match kind {
+        pcb::Kind::Track { a, b, width, .. } => distance_to_segment(at, *a, *b) <= (r + width / 2) as f64,
+        pcb::Kind::Arc { arc, width, .. } => arc.flatten(ERR).windows(2).any(|w| distance_to_segment(at, w[0], w[1]) <= (r + width / 2) as f64),
+        pcb::Kind::Region { polygon, .. } => polygon.contains(at) || edge(&polygon.outline) || polygon.holes.iter().any(|h| edge(h)),
+        pcb::Kind::Fill { a, b, angle, .. } => {
+            let p = coppercraft_model::geom::Polygon::new(coppercraft_model::outline::fill_ring(*a, *b, *angle));
+            p.contains(at) || edge(&p.outline)
+        }
+        _ => false,
+    }
+}
+
+/// Put back the pad of a stripped via or pad on every layer where an edit from `before` to
+/// `after` made a track, arc, copper region or fill of its net come to join it, whichever command
+/// did it. A layer whose barrel such copper reached already is left as it was, so flags from an
+/// Altium file stay as they came.
+pub(crate) fn restore_joined_pads(before: &coppercraft_model::Project, after: &mut coppercraft_model::Project) {
+    for board in &mut after.boards {
+        if board.stripped.is_empty() {
+            continue;
+        }
+        let Some(old) = before.boards.iter().find(|b| b.id == board.id) else { continue };
+        if coppercraft_model::Shared::same(old, board) {
+            continue;
+        }
+        let kept: std::collections::HashSet<*const pcb::Item> = old.items.iter().map(|i| &**i as *const _).collect();
+        // Only the copper this edit made or changed can newly join something that stayed put.
+        let changed = Copper::new(board.items.iter().map(|i| &**i).filter(|i| !kept.contains(&(*i as *const _))));
+        let (all, was_all) = (std::cell::OnceCell::new(), std::cell::OnceCell::new());
+        let (now, was) = (spots(board), spots(old));
+        let mut back: Vec<(usize, pcb::Layer)> = vec![];
+        for (k, s) in board.stripped.iter().enumerate() {
+            let key = (s.id, s.pad.clone());
+            let Some(at_now) = now.get(&key) else { continue };
+            let at_was = was.get(&key);
+            let copper = if at_was == Some(at_now) { &changed } else { all.get_or_init(|| Copper::new(board.items.iter().map(|i| &**i))) };
+            for l in &s.layers {
+                if !at_now.iter().any(|(net, at, r, _)| copper.reaches(*l, *net, *at, *r)) {
+                    continue;
+                }
+                let already = at_was.is_some_and(|w| {
+                    let c = was_all.get_or_init(|| Copper::new(old.items.iter().map(|i| &**i)));
+                    w.iter().any(|(net, at, _, hole)| c.reaches(*l, *net, *at, *hole))
+                });
+                if !already {
+                    back.push((k, *l));
+                }
+            }
+        }
+        if back.is_empty() {
+            continue;
+        }
+        for (k, l) in back {
+            board.stripped[k].layers.retain(|x| *x != l);
+        }
+        board.stripped.retain(|s| !s.layers.is_empty());
+    }
+}
+
 fn via_on(v: &pcb::Via, b: &pcb::Board, l: pcb::Layer) -> bool {
     let pos = |x: pcb::Layer| b.stack.layers.iter().filter_map(|s| s.layer).position(|y| y == x);
     match (pos(v.from), pos(v.to), pos(l)) {
@@ -190,7 +331,7 @@ fn via_on(v: &pcb::Via, b: &pcb::Board, l: pcb::Layer) -> bool {
     }
 }
 
-cmd!(REMOVE_UNUSED, "pcb.tools.remove_unused_pad_shapes", "Remove Unused Pad Shapes", "Take the pad shape off inner layers where nothing connects to a via or through-hole pad, as fabs prefer for dense boards; the hole stays and the Gerbers leave those pads out. Works on `items` or the selection, or every via and through-hole pad with `all: true`. `restore: true` puts the pad shapes back. Needs a board with inner layers.", edits: true,
+cmd!(REMOVE_UNUSED, "pcb.tools.remove_unused_pad_shapes", "Remove Unused Pad Shapes", "Take the pad shape off inner layers where nothing connects to a via or through-hole pad, as fabs prefer for dense boards; the hole stays and the Gerbers leave those pads out. Works on `items` or the selection, or every via and through-hole pad with `all: true`. `restore: true` puts the pad shapes back; a pad also comes back by itself on a layer where a track, arc, copper region or fill of its net comes to join it. Needs a board with inner layers.", edits: true,
     example: json!({"board": 0, "all": true}),
     run: |s, v| {
         let a: A = params("pcb.tools.remove_unused_pad_shapes", v)?;
@@ -229,10 +370,14 @@ cmd!(REMOVE_UNUSED, "pcb.tools.remove_unused_pad_shapes", "Remove Unused Pad Sha
         if cands.is_empty() {
             return Err(Error::Refused(if a.all { "the board has no vias or through-hole pads".into() } else { "select vias, through-hole pads or components first (or give `all: true`)".into() }));
         }
-        let mut found = vec![];
+        let mut found: Vec<pcb::Stripped> = vec![];
         for (id, pad, net, at, r, layers) in cands {
             let bare: Vec<pcb::Layer> = layers.into_iter().filter(|l| !joined(b, *l, net, at, r)).collect();
-            found.push(pcb::Stripped { id, pad, layers: bare });
+            // Pads of a part that share a name share one entry: only what is bare on all of them.
+            match found.iter_mut().find(|x| x.id == id && x.pad == pad) {
+                Some(x) => x.layers.retain(|l| bare.contains(l)),
+                None => found.push(pcb::Stripped { id, pad, layers: bare }),
+            }
         }
         let removed: usize = found.iter().map(|x| x.layers.len()).sum();
         let objects = found.iter().filter(|x| !x.layers.is_empty()).count();
@@ -376,15 +521,56 @@ mod tests {
     }
 
     #[test]
-    fn exports_that_cannot_write_removed_pads_refuse_or_warn() {
+    fn a_pad_comes_back_when_copper_is_routed_to_it() {
+        let mut s = usb_led();
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        s.run("pcb.tools.remove_unused_pad_shapes", json!({"all": true})).unwrap();
+        let before = s.project.boards[0].stripped.clone();
+        let (id, at, net) = {
+            let b = &s.project.boards[0];
+            let i = b.items.iter().find(|i| i.net.is_some() && matches!(i.kind, pcb::Kind::Via(_)) && !b.stripped_layers(i.id, None).is_empty()).unwrap();
+            let pcb::Kind::Via(v) = &i.kind else { unreachable!() };
+            (i.id, v.at, b.net_name(i.net.unwrap()).unwrap().to_string())
+        };
+        let layer = s.project.boards[0].stripped_layers(id, None)[0];
+        let pcb::Layer::Copper(n) = layer else { panic!("{layer:?}") };
+        // An edit elsewhere leaves every flag alone.
+        s.run("pcb.place.line", json!({"board": 0, "layer": n, "points": [[-50_000_000, -50_000_000], [-49_000_000, -50_000_000]], "width": "0.2mm", "net": net})).unwrap();
+        assert_eq!(s.project.boards[0].stripped, before);
+        s.run("pcb.place.line", json!({"board": 0, "layer": n, "points": [[at.x, at.y], [at.x + 2_000_000, at.y]], "width": "0.2mm", "net": net})).unwrap();
+        let b = &s.project.boards[0];
+        assert!(!b.stripped_layers(id, None).contains(&layer));
+        assert!(before.iter().filter(|x| x.id != id).all(|x| b.stripped.contains(x)));
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project.boards[0].stripped, before);
+    }
+
+    #[test]
+    fn exports_leave_removed_pads_out_or_say_they_cannot() {
         let mut s = usb_led();
         s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
         s.run("pcb.tools.remove_unused_pad_shapes", json!({"all": true})).unwrap();
         let n = s.project.boards[0].stripped_count();
         assert!(n > 0);
         let dir = std::env::temp_dir().join(format!("coppercraft-stripped-exports-{}", std::process::id()));
-        let e = s.run("export.ipc2581", json!({"path": dir})).unwrap_err().to_string();
-        assert!(e.contains(&format!("{n} vias or pads")) && e.contains("restore"), "{e}");
+        // IPC-2581 writes the pads as removed: a stripped via is on the top layer's copper there
+        // and not on the inner layer's.
+        let file = dir.join("x.xml");
+        s.run("export.ipc2581", json!({"path": file})).unwrap();
+        let b = &s.project.boards[0];
+        let (at, layer) = b.items.iter().find_map(|i| match &i.kind {
+            pcb::Kind::Via(v) => b.stripped_layers(i.id, None).first().map(|l| (v.at, *l)),
+            _ => None,
+        }).unwrap();
+        let name = |l: pcb::Layer| b.stack.layers.iter().find(|x| x.layer == Some(l)).unwrap().name.clone();
+        let xml = std::fs::read_to_string(&file).unwrap();
+        let mm = |v: i64| {
+            let t = format!("{:.6}", v as f64 / 1e6).trim_end_matches('0').to_string();
+            if t.ends_with('.') { format!("{t}0") } else { t }
+        };
+        let flash = format!("<Location x=\"{}\" y=\"{}\"/>", mm(at.x), mm(at.y));
+        let has = |l: pcb::Layer| xml.split("<LayerFeature ").find(|x| x.starts_with(&format!("layerRef=\"{}\"", name(l)))).is_some_and(|x| x.split("</LayerFeature>").next().unwrap().contains(&flash));
+        assert!(has(pcb::Layer::Copper(0)) && !has(layer), "{flash}");
         for id in ["export.kicad", "export.altium"] {
             let r = s.run(id, json!({"dir": dir.join(id)})).unwrap();
             assert!(r["warnings"].to_string().contains(&format!("{n} vias or pads")), "{id}: {r}");
@@ -392,7 +578,6 @@ mod tests {
         // Layer 2 of 4 becomes the bottom of 2: no pad there may stay removed.
         s.run("pcb.stackup", json!({"board": 0, "layers": 2})).unwrap();
         assert!(s.project.boards[0].stripped.is_empty());
-        s.run("export.ipc2581", json!({"path": dir})).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -418,6 +603,67 @@ mod tests {
         assert_eq!(back.boards[0].stripped, s.project.boards[0].stripped);
         s.run("pcb.tools.remove_unused_pad_shapes", json!({"all": true, "restore": true})).unwrap();
         assert_eq!(inner_flashes(&s), before);
+    }
+
+    #[test]
+    fn pads_sharing_a_name_keep_a_layer_any_of_them_uses() {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        for x in ["0mm", "5mm"] {
+            s.run("pcb.place.pad", json!({"board": 0, "at": [x, 0], "size": ["1.5mm", "1.5mm"], "hole": "0.8mm", "name": "1", "net": "VIN"})).unwrap();
+        }
+        // The two pads as one part's, with a track on In1 at the first only.
+        let id = s.project.boards[0].items[0].id;
+        let b: &mut pcb::Board = &mut s.project.boards[0];
+        let items = std::mem::take(&mut b.items);
+        let mut comp = (*usb_led().project.boards[0].components[0]).clone();
+        comp.id = id;
+        comp.placement = Default::default();
+        comp.footprint.items = items.iter().map(|i| (**i).clone()).collect();
+        b.components.push(comp.into());
+        s.run("pcb.place.line", json!({"board": 0, "layer": 1, "points": [[0, 0], [0, "3mm"]], "width": "0.2mm", "net": "VIN"})).unwrap();
+        s.run("pcb.tools.remove_unused_pad_shapes", json!({"all": true})).unwrap();
+        let left = s.project.boards[0].stripped_layers(id, Some("1"));
+        assert_eq!(left, [pcb::Layer::Copper(2)]);
+    }
+
+    #[test]
+    fn routing_to_a_stripped_via_leaves_a_foreign_pour_clear_of_the_pad() {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
+        s.run("pcb.place.via", json!({"board": 0, "at": ["10mm", "10mm"], "net": "A", "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        s.run("pcb.tools.remove_unused_pad_shapes", json!({"all": true})).unwrap();
+        // A track over the would-be ring, clear of the barrel, was there before.
+        s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": 1, "points": [["1mm", "1mm"], ["19mm", "1mm"], ["19mm", "19mm"], ["1mm", "19mm"]], "settings": {"remove_islands": false}})).unwrap();
+        let flags = s.project.boards[0].stripped.clone();
+        s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+        assert_eq!(s.project.boards[0].stripped, flags, "a pour never brings a pad back");
+        s.follow_pours = true;
+        s.run("pcb.place.line", json!({"board": 0, "layer": 1, "points": [["10mm", "10mm"], ["14mm", "10mm"]], "width": "0.2mm", "net": "A"})).unwrap();
+        let id = s.project.boards[0].items.iter().find(|i| matches!(i.kind, pcb::Kind::Via(_))).unwrap().id;
+        assert_eq!(s.project.boards[0].stripped_layers(id, None), [pcb::Layer::Copper(2)]);
+        let r = s.run("pcb.drc", json!({"board": 0})).unwrap().to_string();
+        let found = r.split("\"violations\"").nth(1).unwrap();
+        assert!(!found.contains("\"clearance\"") && !found.contains("\"short\""), "{found}");
+    }
+
+    #[test]
+    fn a_track_over_the_ring_only_does_not_count_as_joined_already() {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        s.run("pcb.place.via", json!({"board": 0, "at": ["10mm", "10mm"], "net": "A", "diameter": "1mm", "hole": "0.3mm"})).unwrap();
+        s.run("pcb.tools.remove_unused_pad_shapes", json!({"all": true})).unwrap();
+        // As from a file: the flag stays although a track crosses the ring.
+        let flags = s.project.boards[0].stripped.clone();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 1, "points": [["8mm", "10.45mm"], ["12mm", "10.45mm"]], "width": "0.1mm", "net": "A"})).unwrap();
+        s.project.boards[0].stripped = flags;
+        s.run("pcb.place.line", json!({"board": 0, "layer": 1, "points": [["10mm", "10mm"], ["14mm", "10mm"]], "width": "0.2mm", "net": "A"})).unwrap();
+        let id = s.project.boards[0].items[0].id;
+        assert_eq!(s.project.boards[0].stripped_layers(id, None), [pcb::Layer::Copper(2)]);
     }
 
     #[test]
