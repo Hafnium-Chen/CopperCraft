@@ -370,7 +370,9 @@ impl Ctx {
             l => self.cu_pos(l).into_iter().collect(),
         };
         // A non-plated hole with no pad bigger than the hole has no copper, only a mask opening.
-        let bare = pad.hole.as_ref().is_some_and(|h| !h.plated && pad.size.x.max(pad.size.y) <= h.diameter);
+        // A slot runs along the pad's x axis: its length is compared with that side.
+        let slot_len = pad.hole.as_ref().map(|h| h.slot.map_or(h.diameter, |s| s.max(h.diameter)));
+        let bare = pad.hole.as_ref().zip(slot_len).is_some_and(|(h, len)| !h.plated && pad.size.x <= len && pad.size.y <= h.diameter);
         let func = match (&pad.hole, &self.comp) {
             // A panel's fiducial (a free pad called Fiducial).
             (None, None) if pad.name == "Fiducial" => "FiducialPad,Global",
@@ -388,7 +390,12 @@ impl Ctx {
                 self.out.copper[wp].extend(pad_prims(at, angle, shape, size, 0).into_iter().map(|q| (q, attr.clone())));
             }
             if let Some(side) = self.side(wp) {
-                let m = pad_prims(at, angle, shape, size, pad.expansion.mask.unwrap_or(self.mask_exp));
+                // The opening of a bare slot covers the whole slot.
+                let open = match (&pad.hole, slot_len) {
+                    (Some(h), Some(len)) if bare => pt(size.x.max(len), size.y.max(h.diameter)),
+                    _ => size,
+                };
+                let m = pad_prims(at, angle, shape, open, pad.expansion.mask.unwrap_or(self.mask_exp));
                 self.out.mask[side].extend(m);
                 // A paste expansion that shrinks the pad to nothing (fiducials) means no stencil opening.
                 let no_paste = pad.expansion.paste.is_some_and(|e| 2 * e <= -size.x.min(size.y));

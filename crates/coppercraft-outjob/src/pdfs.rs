@@ -732,8 +732,8 @@ pub fn assembly(project: &Project, board_index: usize, variant: Option<&str>, da
         return Err("the board is empty: give it an outline (pcb.outline.rect) and place parts first".into());
     }
     let info = Info::of(project, date);
-    let var = variant.and_then(|v| project.variants.iter().find(|x| x.name == v));
-    let fitted = |d: &str| var.is_none_or(|v| !v.not_fitted.iter().any(|x| x == d));
+    let left_off = crate::not_fitted(project, b, variant);
+    let fitted = |d: &str| !left_off.iter().any(|x| x == d);
     let mut pages: Vec<(Page, String)> = vec![];
     for bottom in [false, true] {
         let n = side_parts(b, bottom).count();
