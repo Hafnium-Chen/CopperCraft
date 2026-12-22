@@ -62,15 +62,7 @@ impl Shell {
                     self.nav_up(sheet);
                 }
             }
-            "sch.design.synchronize_sheet_entries_and_ports" => {
-                if let Some(v) = self.engine("sch.design.synchronize_sheet_entries_and_ports", json!({})) {
-                    let n = |k: &str| v[k].as_array().map_or(0, Vec::len);
-                    self.messages.push(format!("Synchronize: {} sheet entries and {} ports added, {} left unmatched", n("entries_added"), n("ports_added"), n("unmatched")));
-                    for u in v["unmatched"].as_array().into_iter().flatten() {
-                        self.messages.push(format!("  {}: {}", u["symbol"].as_str().unwrap_or("?"), u["problem"].as_str().unwrap_or("")));
-                    }
-                }
-            }
+            "sch.design.synchronize_sheet_entries_and_ports" => self.sheet_sync_open(None),
             "sch.tools.cross_probe" | "sch.tools.cross_probe_to_pcb" | "sch.tools.select_pcb_components" => self.nav_to_board(),
             _ => return false,
         }
