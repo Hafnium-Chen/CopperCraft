@@ -81,12 +81,19 @@ fn headless_size() -> Vec2 {
 }
 
 /// An automated run (COPPERCRAFT_SHOT, _SHOT_SPLASH, _CLICKS, _KEYS, _FPS, or COPPERCRAFT_NO_PROMPT
-/// other than 0): the window must never be seen or take focus. It opens borderless far off
-/// screen (a hidden window is never painted, so it could not take a screenshot), does not
-/// activate, and on macOS the app is an accessory: no Dock icon, no menu bar, never frontmost.
+/// other than 0): the window must never be seen or take focus. It opens borderless where
+/// [`headless_position`] puts it (a hidden window is never painted, so it could not take a
+/// screenshot), does not activate, and on macOS the app is an accessory: no Dock icon, no menu
+/// bar, never frontmost.
 pub fn headless() -> bool {
     let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
     std::env::var("COPPERCRAFT_NO_PROMPT").is_ok_and(|v| !v.is_empty() && v != "0") || ["COPPERCRAFT_SHOT", "COPPERCRAFT_SHOT_SPLASH", "COPPERCRAFT_CLICKS", "COPPERCRAFT_KEYS", "COPPERCRAFT_FPS"].iter().any(|k| set(k))
+}
+
+/// Where an automated run's window goes on `os`: far off screen, except on Linux, where X11
+/// never paints an off-screen window and these runs are on a virtual display.
+fn headless_position(os: &str) -> [f32; 2] {
+    if os == "linux" { [0.0, 0.0] } else { [-20_000.0, -20_000.0] }
 }
 
 /// Window options: a centred borderless splash, or the editor window straight away; an
@@ -96,7 +103,7 @@ pub fn native_options(splash: bool) -> eframe::NativeOptions {
         let viewport = egui::ViewportBuilder::default()
             .with_title("CopperCraft")
             .with_inner_size(if splash { SPLASH } else { headless_size() })
-            .with_position([-20_000.0, -20_000.0])
+            .with_position(headless_position(std::env::consts::OS))
             .with_decorations(false)
             .with_active(false)
             .with_taskbar(false);
@@ -500,5 +507,18 @@ impl eframe::App for Boot {
         }
         let ctx = ui.ctx().clone();
         self.about_box(&ctx);
+    }
+}
+
+#[cfg(test)]
+mod position_tests {
+    use super::headless_position;
+
+    #[test]
+    fn automated_runs_stay_off_screen_except_on_linux() {
+        assert_eq!(headless_position("linux"), [0.0, 0.0]);
+        for os in ["macos", "windows"] {
+            assert!(headless_position(os).iter().all(|v| *v <= -20_000.0), "{os}");
+        }
     }
 }
