@@ -164,9 +164,9 @@ impl Session {
         Some(file.with_extension(coppercraft_parts::cclib::EXT))
     }
 
-    /// Whether a component on a sheet came from library part `id`.
+    /// Whether a component on a sheet came from library part `id`, or takes its footprint from it.
     pub(crate) fn uses_part(&self, id: &str) -> bool {
-        self.project.sheets.iter().flat_map(|s| &s.items).any(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.lib_ref.eq_ignore_ascii_case(id)))
+        self.project.sheets.iter().flat_map(|s| &s.items).any(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.lib_ref.eq_ignore_ascii_case(id) || commands::choosefp::chosen_id(c).is_some_and(|f| f.eq_ignore_ascii_case(id))))
     }
 
     /// Put one project part into the library, replacing an older one with the same id.
@@ -259,11 +259,11 @@ impl Session {
         let mut ids: Vec<String> = self.project_parts.clone();
         for sheet in &self.project.sheets {
             for item in &sheet.items {
-                if let coppercraft_model::sch::Kind::Component(c) = &item.kind
-                    && !c.lib_ref.is_empty()
-                    && !ids.iter().any(|i| i.eq_ignore_ascii_case(&c.lib_ref))
-                {
-                    ids.push(c.lib_ref.clone());
+                let coppercraft_model::sch::Kind::Component(c) = &item.kind else { continue };
+                for id in [Some(c.lib_ref.as_str()).filter(|r| !r.is_empty()), commands::choosefp::chosen_id(c)].into_iter().flatten() {
+                    if !ids.iter().any(|i| i.eq_ignore_ascii_case(id)) {
+                        ids.push(id.to_string());
+                    }
                 }
             }
         }
