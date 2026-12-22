@@ -221,7 +221,6 @@ impl Shell {
         let choices = [
             ("Unspecified", sch::PortIo::Unspecified), ("Input", sch::PortIo::Input),
             ("Output", sch::PortIo::Output), ("Bidirectional", sch::PortIo::Bidirectional),
-            ("Off Sheet", sch::PortIo::OffSheet),
         ];
         let mut io = old_io;
         let mut new_name = None;
@@ -232,7 +231,7 @@ impl Shell {
             new_name = cell(ui, &mut self.pn.cells, format!("{key:?}:name"), &name, 170.0);
             ui.end_row();
             ui.label("I/O Type");
-            let label = choices.iter().find(|(_, value)| *value == io).map_or("", |(label, _)| *label);
+            let label = choices.iter().find(|(_, value)| *value == io).map_or("Off Sheet", |(label, _)| *label);
             egui::ComboBox::from_id_salt(key).selected_text(label).show_ui(ui, |ui| {
                 for (label, value) in choices {
                     ui.selectable_value(&mut io, value, label);

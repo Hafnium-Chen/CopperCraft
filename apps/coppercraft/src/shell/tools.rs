@@ -616,9 +616,7 @@ impl Shell {
 
     /// Press on an object to drag it (and the rest of the selection, if it was selected).
     pub(super) fn drag_begin(&mut self, start: Point, tol: Coord) {
-        if self.select_sheet_entry(start, tol) {
-            return;
-        }
+        self.st.selected_entry = None;
         self.opts.drag_refused = None;
         // A component's designator drags on its own, as in Altium.
         self.opts.drag_text = self.board_index().and_then(|b| self.session.project.boards.get(b)).and_then(|b| view::designator_at(b, start, tol));
@@ -631,6 +629,9 @@ impl Shell {
         }
         if self.opts.drag_text.is_some() {
             (self.drag, self.drag_view) = (Some(start), None);
+            return;
+        }
+        if self.select_sheet_entry(start, tol) {
             return;
         }
         let mut hit = self.pick_at(start, tol);

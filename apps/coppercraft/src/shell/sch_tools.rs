@@ -1217,7 +1217,15 @@ mod tests {
         assert_eq!(coppercraft_connect::entry_point(sheet_symbol, entry), anchor);
         let wire = &shell.session.project.sheets[0].items[1];
         assert!(matches!(&wire.kind, sch::Kind::Wire { points } if points.contains(&anchor)));
+        let wire_id = wire.id.0;
         shell.cancel();
+        assert!(shell.selected_sheet_entry().is_none());
+
+        let wire = coppercraft_engine::Sel::Sheet { sheet: 0, id: wire_id };
+        shell.session.run("edit.select", json!({"items": [wire]})).unwrap();
+        shell.drag_begin(anchor, 25 * MIL);
+        assert!(shell.opts.drag_text.is_some(), "the existing wire grip takes priority over the entry");
+        assert_eq!(shell.session.selection, [wire]);
         assert!(shell.selected_sheet_entry().is_none());
     }
 
