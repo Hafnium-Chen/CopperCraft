@@ -307,12 +307,16 @@ cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symb
         Ok(out)
     });
 
-cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and footprint editor: a library part by id (`part`), or a part inside a .cclib file (`path`, with `part` naming it unless the file holds one). A built-in part opens as an editable copy named `as` (default <id>-EDIT), since built-ins cannot change; a project part is edited in place. Nothing changes until part.save.", edits: true,
+cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and footprint editor: a library part by id (`part`), or a part inside a .cclib file (`path`, with `part` naming it unless the file holds one). A built-in part opens as an editable copy named `as` (default <id>-EDIT), since built-ins cannot change; when <id>-EDIT was saved before, that copy opens in place (`existing_copy_of`), so its edits are kept. A project part is edited in place. Nothing changes until part.save.", edits: true,
     example: json!({"part": "RES-0603", "as": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { part: Option<String>, path: Option<std::path::PathBuf>, #[serde(rename = "as")] new_id: Option<String> }
         let a: A = params("part.open", v)?;
+        let builtin = |s: &Session, id: &String| !s.project_parts.contains(id) && !s.pinned.contains_key(id);
+        // A built-in already edited: its saved copy, not a fresh one whose save would replace it.
+        let edited = a.part.as_deref().filter(|_| a.path.is_none() && a.new_id.is_none()).and_then(|id| s.library.get(id)).filter(|p| builtin(s, &p.id))
+            .and_then(|p| Some((p.id.clone(), s.library.get(&format!("{}-EDIT", p.id))?.id.clone())));
         let mut part = match (&a.part, &a.path) {
             (id, Some(path)) => {
                 let mut all = coppercraft_parts::cclib::load(path).map_err(|e| Error::Refused(format!("cannot read {}: {e}", path.display())))?;
@@ -325,17 +329,20 @@ cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and fo
                 s.part_files.insert(p.id.clone(), path.clone());
                 p
             }
-            (Some(id), None) => s.library.get(id).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` in the library (try library.search)")))?,
+            (Some(id), None) => s.library.get(edited.as_ref().map_or(id, |e| &e.1)).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` in the library (try library.search)")))?,
             (None, None) => return Err(Error::Refused("give `part` (a library id) or `path` (a .cclib file)".into())),
         };
         let pinned = (a.path.is_none() && !s.project_parts.contains(&part.id)).then(|| s.pinned.get(&part.id).cloned()).flatten();
         if let Some((_, file)) = &pinned {
             s.part_files.insert(part.id.clone(), file.clone());
         }
-        let builtin = a.path.is_none() && !s.project_parts.contains(&part.id) && pinned.is_none();
+        let builtin = a.path.is_none() && edited.is_none() && builtin(s, &part.id);
         if let Some(id) = a.new_id.clone().or_else(|| builtin.then(|| format!("{}-EDIT", part.id))) {
             if s.library.get(&id).is_some() && a.new_id.is_some() {
                 return Err(Error::Refused(format!("the library already has `{id}`; pick another `as`")));
+            }
+            if builtin {
+                s.copied_from.insert(id.clone(), part.id.clone());
             }
             part.id = id;
         }
@@ -347,6 +354,10 @@ cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and fo
         }
         let mut out = summary(&part);
         out["copy"] = json!(builtin);
+        if let Some((from, id)) = edited {
+            out["note"] = json!(format!("{from} is a built-in part and the library already has your edited copy {id}, so that copy is open; give `as` to start another"));
+            out["existing_copy_of"] = json!(from);
+        }
         s.record_saved_part(&part);
         s.editing.push(part);
         Ok(out)
@@ -397,7 +408,12 @@ cmd!(PART_SET, "part.set", "Component Properties", "Change an open part's fields
             }
         }
         if let Some(id) = a.id {
-            p.id = id;
+            let old = std::mem::replace(&mut p.id, id.clone());
+            let out = summary(p);
+            if let Some(from) = s.copied_from.get(&old).cloned() {
+                s.copied_from.insert(id, from);
+            }
+            return Ok(out);
         }
         Ok(summary(p))
     });

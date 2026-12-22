@@ -338,7 +338,7 @@ impl Shell {
         self.show_panel("view.panel.messages");
     }
 
-    /// A refused import or export: the reason in full in Messages, which opens, and one status
+    /// A refused import or export (or Edit Footprint on a board): the reason in full in Messages, which opens, and one status
     /// line such as "Gerber Files failed: see Messages".
     pub(super) fn transfer_failed(&mut self, name: &str, error: &str) {
         let row = self.messages.note(Sev::Error, Kind::Transfer, "", error.to_string());

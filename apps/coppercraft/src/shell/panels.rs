@@ -96,7 +96,8 @@ pub struct State {
     net_cache: Option<((u64, usize, u64), Result<serde_json::Value, String>)>,
     filter: String,
     pub show: Show,
-    drc: Option<Vec<Found>>,
+    /// The last Run DRC here: the board and edit count it checked, and what it found.
+    drc: Option<((usize, u64), Vec<Found>)>,
     explorer: Option<(std::path::PathBuf, Vec<files::Entry>)>,
     git: Option<files::Git>,
     /// Text of the table cell being edited, by cell key.
@@ -187,7 +188,7 @@ type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), coppercraft_m
 impl State {
     /// Drop what was worked out from the project as it was.
     pub(super) fn forget(&mut self) {
-        (self.nav_cache, self.net_cache, self.bom_table) = (None, None, None);
+        (self.nav_cache, self.net_cache, self.bom_table, self.drc) = (None, None, None, None);
     }
 
     /// The board as the canvas should draw it, without the object kinds hidden in View Configuration.

@@ -244,6 +244,36 @@ impl Shell {
         if !go {
             return;
         }
+        self.np_go();
+    }
+}
+
+impl Shell {
+    #[cfg(test)]
+    pub(super) fn np_fill(&mut self, name: &str, parent: &Path) {
+        self.np.name = name.into();
+        self.np.parent = parent.display().to_string();
+    }
+
+    /// The dialog's Create button.
+    pub(super) fn np_go(&mut self) {
+        // Ask about unsaved work before anything is written.
+        let after = super::recovery::After::Create;
+        if self.needs_save(&after) {
+            self.np.open = false;
+            self.guard(after);
+        } else {
+            self.np_create();
+        }
+    }
+
+    /// The question was cancelled: back to the dialog.
+    pub(super) fn np_reopen(&mut self) {
+        self.np.open = true;
+    }
+
+    /// Make the folder and open the new project. A failure brings the dialog back with why.
+    pub(super) fn np_create(&mut self) {
         let dir = Path::new(&self.np.parent).join(self.np.name.trim());
         match create(&self.np.name, &dir, self.np.template, &self.np.sheet) {
             Ok((s, file, vcs)) => {
@@ -252,7 +282,10 @@ impl Shell {
                 self.messages.extend(vcs);
                 self.home.remember(&file);
             }
-            Err(e) => self.np.error = Some(e),
+            Err(e) => {
+                self.np.open = true;
+                self.np.error = Some(e);
+            }
         }
     }
 }
