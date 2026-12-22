@@ -121,6 +121,7 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
     }
     let mut report = Report::default();
     report.warnings.extend(changed_params);
+    report.warnings.extend(documents_left_out(project, source, &rel));
     let mut files = vec![];
     for r in rel {
         let from = src_dir.join(&r);
@@ -152,6 +153,32 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         files.push((rel, out));
     }
     Ok((files, report))
+}
+
+/// Only the documents of `source` are written: name the sheets and boards it does not have, and
+/// its documents the design no longer has. A lone document as `source` speaks for its own kind.
+fn documents_left_out(project: &Project, source: &Path, rel: &[PathBuf]) -> Vec<String> {
+    let lone = ext(source);
+    let sheets = project.sheets.iter().map(|s| ("schdoc", "sheet", &s.file, &s.name));
+    let boards = project.boards.iter().map(|b| ("pcbdoc", "board", &b.file, &b.name));
+    let design: Vec<_> = sheets.chain(boards).filter(|d| lone == "prjpcb" || lone == d.0).collect();
+    let mut out: Vec<String> = design.iter()
+        .filter(|(_, _, file, _)| !rel.iter().any(|r| file_name(r).eq_ignore_ascii_case(file)))
+        .map(|(_, kind, file, name)| {
+            let doc = if file.is_empty() { name } else { file };
+            format!("{doc}: {kind} {name} is not in the Altium original, so it was not written: export.altium writes only the documents `source` has (add it in Altium, or export the whole design as new files with no `source`)")
+        })
+        .collect();
+    let listed = if lone == "prjpcb" { " and the .PrjPcb still lists it" } else { "" };
+    for r in rel.iter().filter(|r| matches!(ext(r).as_str(), "schdoc" | "pcbdoc")) {
+        let name = file_name(r);
+        let kind = ext(r);
+        let kept = project.sheets.iter().any(|s| kind == "schdoc" && s.file.eq_ignore_ascii_case(&name)) || project.boards.iter().any(|b| kind == "pcbdoc" && b.file.eq_ignore_ascii_case(&name));
+        if !kept {
+            out.push(format!("{name}: no longer in the design, but it was copied as the original has it{listed}: remove it in Altium"));
+        }
+    }
+    out
 }
 
 /// Every object of `b` that came from `file`, keyed by (stream, record), with the placement of

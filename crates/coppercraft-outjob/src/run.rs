@@ -188,7 +188,8 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
     let mut others: std::collections::HashMap<usize, Project> = Default::default();
     let whole = project;
     // Refuse before anything is written: an out-of-date pour would put wrong copper in the files.
-    for c in &job.containers {
+    // With no board yet those outputs are skipped below, whatever board they name.
+    for c in job.containers.iter().filter(|_| !boardless) {
         for o in c.outputs.iter().filter(|o| selected(c, o, only) && matches!(o.kind, Kind::Gerber(_) | Kind::Ipc2581)) {
             let bi = match o.source.as_deref().filter(|n| !n.is_empty()) {
                 Some(n) => whole.boards.iter().position(|b| b.name == n).ok_or_else(|| Error::NoSource(o.name.clone(), n.into()))?,

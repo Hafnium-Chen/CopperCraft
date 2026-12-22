@@ -471,14 +471,6 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
             fill: if pr.get_bool("SHELVED") == Some(true) { Default::default() } else { fill.into() },
             poured: 0,
         };
-        // Adopted as current all the same, so say which would export bare. A shelved polygon is
-        // bare in Altium too, and a hatched one pours as tracks and arcs.
-        let hatched = || d.tracks().iter().any(|t| t.polygon().map(usize::from) == Some(i)) || d.arcs().iter().any(|a| a.polygon().map(usize::from) == Some(i));
-        if pour.fill.is_empty() && pr.get_bool("SHELVED") != Some(true) && !hatched() {
-            let net = netid.map_or("no net".into(), |n| format!("net {}", b.nets[n.0 as usize].name));
-            let on = b.stack.layers.iter().find(|l| l.layer == Some(layer)).map_or_else(|| format!("{layer:?}"), |l| l.name.clone());
-            warnings.push(format!("{file}: polygon \"{}\" ({net}, {on}): no poured copper came with it, repour if it should have some (pcb.pour.repour)", pour.name));
-        }
         put(&mut b, project, None, "Polygons6", i, netid, Kind::Pour(pour));
     }
     bodies(project, d, &cx, &frames, &mut b, warnings);
