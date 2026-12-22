@@ -18,6 +18,8 @@ folder; `--port <port>` picks another. Without `--attach` the server works headl
 
 Starting from an Altium design: `project.import_altium {"path": "design.PrjPcb"}` (or one .SchDoc/.PcbDoc) loads it
 as the open project, then `project.save`. From a shell: `coppercraft-cli convert design.PrjPcb out/`.
+Polygon pours keep Altium's stored fill. Internal planes have none, so they are filled from the plane rules, keeping
+every copper neck as Altium does (also on repour). `warnings` lists what did not come across; `info` notes that need no action.
 
 ## Steps
 
