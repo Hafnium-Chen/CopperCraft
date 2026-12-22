@@ -400,10 +400,21 @@ impl Shell {
         if click == Click::Left && self.opts.pour_net.is_none() && matches!(&self.tool, Tool::Pour { points } if points.is_empty()) {
             self.opts.pour_net = self.board_index().and_then(|i| self.session.project.boards.get(i)).and_then(|b| view::copper_at(b, raw, tol).flatten().and_then(|n| b.net_name(n)).map(str::to_string));
         }
-        if self.edit_tool_click(raw, self.tool_point(raw, tol), click, tol) {
-            return;
-        }
-        if self.plan_click(raw, self.tool_point(raw, tol), click) || self.board_tool_click(self.tool_point(raw, tol), click) || self.pair_tool_click(self.tool_point(raw, tol), click, tol) || self.tune_click(self.tool_point(raw, tol), click, tol) || self.area_tool_click(self.tool_point(raw, tol), click) || self.bpaste_click(self.tool_point(raw, tol), click) || self.stitch_click(self.tool_point(raw, tol), click) || self.pad_array_click(self.tool_point(raw, tol), click) || self.dim_click(self.tool_point(raw, tol), click) || self.track_click(raw, self.tool_point(raw, tol), click, tol) || self.lasso_click(raw, click) {
+        // Picking uses the raw pointer. Placement tools share one snap result for the click.
+        let at = if self.tool == Tool::Select { raw } else { self.tool_point(raw, tol) };
+        if self.edit_tool_click(raw, at, click, tol)
+            || self.plan_click(raw, at, click)
+            || self.board_tool_click(at, click)
+            || self.pair_tool_click(at, click, tol)
+            || self.tune_click(at, click, tol)
+            || self.area_tool_click(at, click)
+            || self.bpaste_click(at, click)
+            || self.stitch_click(at, click)
+            || self.pad_array_click(at, click)
+            || self.dim_click(at, click)
+            || self.track_click(raw, at, click, tol)
+            || self.lasso_click(raw, click)
+        {
             return;
         }
         if click == Click::Double && self.tool == Tool::Select && self.opts.carry == 0 && !self.opts.shift {
@@ -424,7 +435,6 @@ impl Shell {
         if self.tool == Tool::Select && self.carry_click(raw, tol) {
             return;
         }
-        let at = self.tool_point(raw, tol);
         let (sheet, board) = (self.sheet_index().unwrap_or(0), self.board_index().unwrap_or(0));
         match self.tool.clone() {
             Tool::Edit(_) => {}
@@ -580,7 +590,9 @@ impl Shell {
         }
         self.paste_ghost_sync();
         if let Some(raw) = raw {
-            self.draw_tool(p, &xf, self.tool_point(raw, tol));
+            if self.tool != Tool::Select {
+                self.draw_tool(p, &xf, self.tool_point(raw, tol));
+            }
             if self.kind() == DocKind::Schematic {
                 self.snap_marker(p, &xf, raw);
             }
@@ -640,7 +652,12 @@ impl Shell {
         let (sheet, board) = (self.sheet_index(), self.board_index());
         match (sheet, board) {
             (Some(sheet), _) => self.session.project.sheets.get(sheet).and_then(|s| view::pick_sheet(s, raw, tol)).map(|id| Sel::Sheet { sheet, id }),
-            (_, Some(board)) => self.session.project.boards.get(board).and_then(|b| super::board_props::pick(b, raw, tol, super::board_props::filter())).map(|id| Sel::Board { board, id }),
+            (_, Some(board)) => {
+                let b = self.session.project.boards.get(board)?;
+                let mut cache = self.board_pick_cache.borrow_mut();
+                cache.update(self.session.edits, board, b);
+                super::board_props::pick(b, &cache, raw, tol, super::board_props::filter()).map(|id| Sel::Board { board, id })
+            }
             _ => None,
         }
     }
@@ -1253,6 +1270,28 @@ mod tests {
         assert!(shell.opts.search_focus);
         shell.pick_part("RES-0603".into());
         assert!(matches!(shell.tool, Tool::PlacePart { .. }));
+    }
+
+    #[test]
+    fn dragging_a_via_picks_it_over_a_newer_track() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+        let board = s.board_index().unwrap();
+        let start = pt(10_000_000, 10_000_000);
+        let delta = pt(0, s.grid() * 2);
+        let via = s.session.run("pcb.place.via", json!({"board": board, "at": [start.x, start.y], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap()["id"].as_u64().unwrap();
+        let track = s.session.run("pcb.place.line", json!({"board": board, "layer": 0, "points": [[start.x, start.y], ["15mm", start.y]], "width": "0.25mm"})).unwrap()["ids"][0].as_u64().unwrap();
+
+        let b = &s.session.project.boards[board];
+        assert_eq!(view::pick_board(b, start + pt(400_000, 0), 150_000), Some(track));
+        s.drag_begin(start, 150_000);
+        assert_eq!(s.session.selection, [Sel::Board { board, id: via }]);
+        s.drag_preview(start + delta);
+        s.drag_end(start + delta);
+
+        let b = &s.session.project.boards[board];
+        assert!(b.items.iter().any(|i| i.id.0 == via && matches!(&i.kind, pcb::Kind::Via(v) if v.at == start + delta)));
+        assert!(b.items.iter().any(|i| i.id.0 == track && matches!(i.kind, pcb::Kind::Track { a, .. } if a == start + delta)));
     }
 
     #[test]

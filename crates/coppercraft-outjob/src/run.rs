@@ -129,7 +129,7 @@ fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant
         Kind::Gerber(s) => gerber_files(board, s, &[".gbr"], true),
         Kind::NcDrill(s) => gerber_files(board, s, &[".drl"], false),
         Kind::GerberJob(s) => gerber_files(board, s, &[".gbrjob"], false),
-        Kind::Bom(s) => vec![(file_name(&s.file, if s.format == crate::BomFormat::Xlsx { "{project}-BOM.xlsx" } else { "{project}-BOM.csv" }, ctx), outputs::bom(project, board_index.map(|_| board), variant, s, warnings)?)],
+        Kind::Bom(s) => vec![(file_name(&s.file, &format!("{{project}}-BOM.{}", s.format.extension()), ctx), outputs::bom(project, board_index.map(|_| board), variant, s, warnings)?)],
         Kind::PickAndPlace(s) => vec![(file_name(&s.file, "{project}-PnP.csv", ctx), outputs::pnp(project, board, variant, s, warnings).into_bytes())],
         Kind::Netlist(s) => vec![(file_name(&s.file, &format!("{{project}}-netlist.{}", s.format.extension()), ctx), outputs::netlist(project, s, warnings).into_bytes())],
         Kind::FabNotes(s) => {

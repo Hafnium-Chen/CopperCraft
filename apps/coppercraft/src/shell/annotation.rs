@@ -4,6 +4,7 @@ use super::Shell;
 use coppercraft_engine::Session;
 use coppercraft_model::{Project, sch};
 use serde_json::json;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Scope {
@@ -26,10 +27,37 @@ struct Change {
     after: String,
 }
 
-fn preview(project: &Project, scope: Scope) -> Result<Vec<Change>, String> {
+const ORDERS: [(&str, &str); 4] = [("up_then_across", "Up Then Across"), ("down_then_across", "Down Then Across"), ("across_then_up", "Across Then Up"), ("across_then_down", "Across Then Down")];
+
+/// What the dialog's controls say, as the engine command's parameters.
+#[derive(Clone, PartialEq)]
+struct Options {
+    order: usize,
+    start: u32,
+    suffix: String,
+    /// Sheets left out of the run (Schematic Sheets To Annotate unticked); none means every sheet.
+    skipped: BTreeSet<usize>,
+}
+
+impl Options {
+    fn new() -> Self {
+        Self { order: 3, start: 1, suffix: String::new(), skipped: BTreeSet::new() }
+    }
+
+    fn params(&self, sheets: usize) -> serde_json::Value {
+        let wanted: Vec<usize> = (0..sheets).filter(|i| !self.skipped.contains(i)).collect();
+        // An empty list means every sheet to the engine, so unticking them all leaves nothing to do.
+        json!({"order": ORDERS[self.order].0, "start_index": self.start, "suffix": self.suffix, "sheets": if self.skipped.is_empty() { vec![] } else { wanted }})
+    }
+}
+
+fn preview(project: &Project, scope: Scope, options: &Options) -> Result<Vec<Change>, String> {
     let mut draft = Session::default();
     draft.project = project.clone();
-    draft.run(scope.command(), json!({})).map_err(|error| error.to_string())?;
+    if options.skipped.len() >= project.sheets.len() && !project.sheets.is_empty() {
+        return Ok(vec![]);
+    }
+    draft.run(scope.command(), options.params(project.sheets.len())).map_err(|error| error.to_string())?;
     Ok(project.sch_components().zip(draft.project.sch_components())
         .filter_map(|((sheet, before), (_, after))| {
             let before = sch::part_designator(before);
@@ -41,6 +69,7 @@ fn preview(project: &Project, scope: Scope) -> Result<Vec<Change>, String> {
 
 pub(super) struct Annotation {
     scope: Scope,
+    options: Options,
     revision: u64,
     changes: Result<Vec<Change>, String>,
 }
@@ -49,8 +78,9 @@ impl Shell {
     pub(super) fn show_annotation(&mut self, scope: Scope) {
         self.annotation = Some(Annotation {
             scope,
+            options: Options::new(),
             revision: self.session.edits,
-            changes: preview(&self.session.project, scope),
+            changes: preview(&self.session.project, scope, &Options::new()),
         });
     }
 
@@ -59,13 +89,37 @@ impl Shell {
         let result = egui::Modal::new(egui::Id::new("annotate_schematics")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() * 0.8).min(530.0));
             ui.heading("Annotate Schematics");
-            let previous_scope = dialog.scope;
+            let (previous_scope, previous_options) = (dialog.scope, dialog.options.clone());
             ui.horizontal_wrapped(|ui| {
-                ui.radio_value(&mut dialog.scope, Scope::Unnumbered, "Unnumbered parts");
-                ui.radio_value(&mut dialog.scope, Scope::All, "Reannotate all parts");
+                ui.radio_value(&mut dialog.scope, Scope::Unnumbered, "Only unannotated parts");
+                ui.radio_value(&mut dialog.scope, Scope::All, "Reannotate all parts (locked designators stay)");
             });
-            if previous_scope != dialog.scope || dialog.revision != self.session.edits {
-                dialog.changes = preview(&self.session.project, dialog.scope);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Order of processing");
+                egui::ComboBox::from_id_salt("annotate_order").selected_text(ORDERS[dialog.options.order].1).show_ui(ui, |ui| {
+                    for (i, (_, label)) in ORDERS.iter().enumerate() {
+                        ui.selectable_value(&mut dialog.options.order, i, *label);
+                    }
+                });
+                ui.label("Start index");
+                ui.add(egui::DragValue::new(&mut dialog.options.start).range(0..=9999));
+                ui.label("Suffix");
+                ui.add(egui::TextEdit::singleline(&mut dialog.options.suffix).desired_width(40.0));
+            });
+            ui.collapsing("Schematic Sheets To Annotate", |ui| {
+                for (i, sheet) in self.session.project.sheets.iter().enumerate() {
+                    let mut on = !dialog.options.skipped.contains(&i);
+                    if ui.checkbox(&mut on, &sheet.name).changed() {
+                        if on { dialog.options.skipped.remove(&i); } else { dialog.options.skipped.insert(i); }
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.add_enabled(false, egui::Label::new("Matching Options (match parts by parameters and across sheets)"));
+                ui.label(egui::RichText::new("Soon").small().color(solidcraft_theme::Tokens::get().accent));
+            });
+            if previous_scope != dialog.scope || previous_options != dialog.options || dialog.revision != self.session.edits {
+                dialog.changes = preview(&self.session.project, dialog.scope, &dialog.options);
                 dialog.revision = self.session.edits;
             }
             match &dialog.changes {
@@ -96,12 +150,12 @@ impl Shell {
                 }
                 ui.add_enabled(
                     dialog.changes.as_ref().is_ok_and(|changes| !changes.is_empty()),
-                    egui::Button::new("Apply"),
+                    egui::Button::new("Accept Changes"),
                 ).clicked()
             }).inner
         });
         if result.inner {
-            self.engine(dialog.scope.command(), json!({}));
+            self.engine(dialog.scope.command(), dialog.options.params(self.session.project.sheets.len()));
         } else if !result.should_close() {
             self.annotation = Some(dialog);
         }
@@ -137,5 +191,25 @@ mod tests {
         assert_eq!(shell.session.project.sch_components().map(|(_, c)| c.designator.as_str()).collect::<Vec<_>>(), ["R1", "R2"]);
         shell.session.undo();
         assert_eq!(shell.session.project, original);
+    }
+
+    #[test]
+    fn unticked_sheets_are_left_out_of_the_preview_and_the_run() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.session.run("sch.sheet.add", json!({"name": "Two"})).unwrap();
+        for (sheet, x) in [(0, 1000), (1, 2000)] {
+            shell.session.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": [format!("{x}mil"), "1000mil"], "designator": "R?"})).unwrap();
+        }
+        let mut options = Options::new();
+        assert_eq!(preview(&shell.session.project, Scope::Unnumbered, &options).unwrap().len(), 2);
+        options.skipped.insert(0);
+        let rows = preview(&shell.session.project, Scope::Unnumbered, &options).unwrap();
+        assert_eq!(rows.len(), 1, "only the ticked sheet is annotated");
+        assert_eq!(rows[0].sheet, shell.session.project.sheets[1].name);
+        shell.session.run(Scope::Unnumbered.command(), options.params(shell.session.project.sheets.len())).unwrap();
+        let names: Vec<String> = shell.session.project.sch_components().map(|(_, c)| c.designator.clone()).collect();
+        assert!(names.contains(&"R?".to_string()) && names.contains(&"R1".to_string()), "{names:?}");
+        options.skipped.insert(1);
+        assert!(preview(&shell.session.project, Scope::All, &options).unwrap().is_empty(), "no sheets, nothing to do");
     }
 }

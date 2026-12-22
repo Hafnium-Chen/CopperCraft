@@ -714,9 +714,9 @@ fn sheet_doc(sheet: &Sheet, file: &str, renamed: &BTreeMap<String, String>, link
                 R::new(T::PowerPort).s("COLOR", LINE).int("STYLE", style as i64).at(p.at).int("ORIENTATION", quarter(p.angle)).s("SHOWNETNAME", if p.show_net { "T" } else { "F" }).text("TEXT", &p.net)
             }
             Kind::Port(p) => R::new(T::Port)
-                .s("STYLE", if p.vertical { 7 } else { 3 })
+                .int("STYLE", p.style_code())
                 .int("IOTYPE", io_type(p.io))
-                .s("ALIGNMENT", 1)
+                .int("ALIGNMENT", p.align.code())
                 .c("WIDTH", p.width)
                 .c("HEIGHT", p.height)
                 .s("AREACOLOR", BODY)
@@ -825,7 +825,7 @@ fn kind_name(k: &Kind) -> &'static str {
 mod tests {
     use super::*;
     use coppercraft_model::geom::pt;
-    use coppercraft_model::sch::{Item, Label, Pin, PowerPort, Symbol};
+    use coppercraft_model::sch::{Item, Label, Pin, Port, PortAlign, PortStyle, PowerPort, Symbol};
 
     fn part() -> Component {
         Component {
@@ -912,7 +912,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(fonts, [tt("Inter", true, false), tt("Liberation Sans", false, true), tt("JetBrains Mono", false, false)]);
+        assert_eq!(fonts, [tt("Inter", true, false), tt("Arial", false, true), tt("JetBrains Mono", false, false)]);
 
         // Write-back of a font change: a matching entry is reused, a new look adds one, and
         // the default is Times New Roman.
@@ -934,6 +934,67 @@ mod tests {
             _ => None,
         });
         assert_eq!(font_of("VIN"), Some(tt("JetBrains Mono", false, false)));
-        assert_eq!(font_of("GND"), Some(tt("Liberation Sans", true, false)));
+        assert_eq!(font_of("GND"), Some(tt("Arial", true, false)));
+    }
+
+    fn port(name: &str, y: i64, style: PortStyle, align: PortAlign, vertical: bool) -> Kind {
+        Kind::Port(Port { at: pt(0, y), name: name.into(), io: PortIo::Input, width: 7_620_000, height: 2_540_000, vertical, style, align, ..Default::default() })
+    }
+
+    fn one_sheet(kinds: Vec<Kind>) -> Sheet {
+        Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: kinds.into_iter().map(|kind| Item { id: Default::default(), origin: None, kind }).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn port_style_and_alignment_survive_import_and_write_back() {
+        let mut p = Project::new("scratch");
+        let want = [
+            (PortStyle::None, PortAlign::Left, false),
+            (PortStyle::Left, PortAlign::Right, false),
+            (PortStyle::Right, PortAlign::Center, false),
+            (PortStyle::LeftRight, PortAlign::Left, true),
+            (PortStyle::Right, PortAlign::Right, true),
+        ];
+        let kinds = want.iter().enumerate().map(|(n, &(s, a, v))| port(&format!("P{n}"), n as i64 * 5_080_000, s, a, v)).collect();
+        let sheet = one_sheet(kinds);
+        let mut report = Report::default();
+        let bytes = sheet_doc(&sheet, "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut report).unwrap();
+        let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+        // The records carry Altium's own codes: ALIGNMENT 0 Center, 1 Left, 2 Right.
+        let codes: Vec<(i64, i64)> = doc.objects().iter().filter(|r| r.kind() == Some(T::Port)).map(|r| (r.get_i64("STYLE").unwrap_or(0), r.get_i64("ALIGNMENT").unwrap_or(0))).collect();
+        assert_eq!(codes, [(0, 1), (1, 2), (2, 0), (7, 1), (6, 2)]);
+        let back = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
+        let got: Vec<(PortStyle, PortAlign, bool)> = back.items.iter().filter_map(|i| match &i.kind { Kind::Port(q) => Some((q.style, q.align, q.vertical)), _ => None }).collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_port_without_an_alignment_is_centred_like_the_model_default() {
+        assert_eq!(PortAlign::default(), PortAlign::Center);
+        assert_eq!(PortAlign::from_code(0), PortAlign::default());
+    }
+
+    #[test]
+    fn editing_an_existing_ports_style_is_refused_naming_the_port() {
+        let mut p = Project::new("scratch");
+        let sheet = one_sheet(vec![port("CLK", 0, PortStyle::Right, PortAlign::Left, false), port("DATA", 5_080_000, PortStyle::Right, PortAlign::Left, false)]);
+        let mut report = Report::default();
+        let bytes = sheet_doc(&sheet, "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut report).unwrap();
+        let mut doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+        let mut edited = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
+        let before = doc.header.records.clone();
+        for it in &mut edited.items {
+            if let Kind::Port(q) = &mut it.kind
+                && q.name == "CLK"
+            {
+                q.style = PortStyle::LeftRight;
+                q.align = PortAlign::Right;
+            }
+        }
+        let mut report = Report::default();
+        super::super::sch::write_sheet(&p, &edited, &mut doc, &mut report);
+        assert_eq!(doc.header.records, before, "nothing was written for the refused port");
+        assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+        assert!(report.warnings[0].contains("port CLK") && report.warnings[0].contains("not written back"), "{:?}", report.warnings);
     }
 }

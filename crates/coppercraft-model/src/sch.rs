@@ -551,6 +551,116 @@ pub struct Port {
     /// The font of its text.
     #[serde(default, skip_serializing_if = "Font::is_default")]
     pub font: Font,
+    /// Which ends are pointed. Automatic follows the I/O type.
+    #[serde(default, skip_serializing_if = "PortStyle::is_auto")]
+    pub style: PortStyle,
+    /// Where the name sits inside the box.
+    #[serde(default, skip_serializing_if = "PortAlign::is_center")]
+    pub align: PortAlign,
+}
+
+/// The ends of a port or off sheet connector that are drawn as arrow points (Altium's port Style).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortStyle {
+    /// Input points right, output points left, bidirectional both, an off sheet connector right, unspecified none.
+    #[default]
+    Auto,
+    None,
+    Left,
+    Right,
+    LeftRight,
+}
+
+impl PortStyle {
+    pub fn is_auto(&self) -> bool {
+        *self == PortStyle::Auto
+    }
+}
+
+/// Where a port's name sits inside its box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortAlign {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+impl PortAlign {
+    pub fn is_center(&self) -> bool {
+        *self == PortAlign::Center
+    }
+}
+
+impl PortAlign {
+    /// Altium's ALIGNMENT value: 0 Center, 1 Left, 2 Right (a record without one is Center).
+    pub fn from_code(n: i64) -> Self {
+        match n {
+            1 => Self::Left,
+            2 => Self::Right,
+            _ => Self::Center,
+        }
+    }
+
+    pub fn code(self) -> i64 {
+        match self {
+            Self::Center => 0,
+            Self::Left => 1,
+            Self::Right => 2,
+        }
+    }
+}
+
+impl Port {
+    /// Altium's port STYLE value: 0 none, 1 point left, 2 point right, 3 both, plus 4 for a vertical port.
+    pub fn style_code(&self) -> i64 {
+        let (l, r) = self.points();
+        l as i64 | (r as i64) << 1 | if self.vertical { 4 } else { 0 }
+    }
+
+    /// The style with Automatic resolved from the I/O type: (point at the left end, point at the right end).
+    pub fn points(&self) -> (bool, bool) {
+        match self.style {
+            PortStyle::None => (false, false),
+            PortStyle::Left => (true, false),
+            PortStyle::Right => (false, true),
+            PortStyle::LeftRight => (true, true),
+            PortStyle::Auto => match self.io {
+                PortIo::Input | PortIo::OffSheet => (false, true),
+                PortIo::Output => (true, false),
+                PortIo::Bidirectional => (true, true),
+                PortIo::Unspecified => (false, false),
+            },
+        }
+    }
+
+    /// The outline in sheet coordinates: a box with the pointed ends the style asks for, and
+    /// turned up for a vertical port.
+    pub fn shape(&self) -> Vec<Point> {
+        let (w, h) = (self.width, self.height / 2);
+        let d = h.min(w / 2);
+        let (l, r) = self.points();
+        let mut v: Vec<(i64, i64)> = vec![];
+        if l { v.extend([(0, 0), (d, h)]) } else { v.extend([(0, h)]) }
+        if r { v.extend([(w - d, h), (w, 0), (w - d, -h)]) } else { v.extend([(w, h), (w, -h)]) }
+        if l { v.push((d, -h)) } else { v.push((0, -h)) }
+        v.into_iter().map(|(x, y)| self.at + if self.vertical { Point { x: -y, y: x } } else { Point { x, y } }).collect()
+    }
+
+    /// Where the name is drawn: its anchor point, the angle and the horizontal anchor (0 left, 1 right).
+    pub fn text_place(&self, gap: i64) -> (Point, f64, f64) {
+        let d = (self.height / 2).min(self.width / 2);
+        let (l, r) = self.points();
+        let (x, anchor) = match self.align {
+            PortAlign::Left => (gap + if l { d } else { 0 }, 0.0),
+            PortAlign::Center => (self.width / 2, 0.5),
+            PortAlign::Right => (self.width - gap - if r { d } else { 0 }, 1.0),
+        };
+        let at = self.at + if self.vertical { Point { x: 0, y: x } } else { Point { x, y: 0 } };
+        (at, if self.vertical { 90.0 } else { 0.0 }, anchor)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -1247,6 +1357,32 @@ pub fn text_overlaps(sheet: &Sheet) -> Vec<(SheetText, String)> {
 mod tests {
     use super::*;
     use coppercraft_geom::pt;
+
+    #[test]
+    fn port_shapes_follow_the_io_type_and_style() {
+        let mut p = Port { at: pt(0, 0), width: 1000, height: 200, io: PortIo::Input, ..Default::default() };
+        // Input points right: a pentagon whose tip is the right end.
+        let s = p.shape();
+        assert_eq!((s.len(), s.iter().map(|q| q.x).max()), (5, Some(1000)));
+        assert!(s.contains(&pt(1000, 0)) && !s.contains(&pt(0, 0)));
+        p.io = PortIo::Bidirectional;
+        assert_eq!(p.shape().len(), 6);
+        p.io = PortIo::Unspecified;
+        assert_eq!(p.shape().len(), 4);
+        // An explicit style wins over the I/O type, and an off sheet connector points right.
+        p.style = PortStyle::Left;
+        assert!(p.shape().contains(&pt(0, 0)));
+        p.style = PortStyle::Auto;
+        p.io = PortIo::OffSheet;
+        assert!(p.shape().contains(&pt(1000, 0)));
+        // Vertical ports turn up, and right aligned text ends before the tip.
+        p.vertical = true;
+        assert!(p.shape().contains(&pt(0, 1000)));
+        p.align = PortAlign::Right;
+        let (at, angle, anchor) = p.text_place(10);
+        assert_eq!((angle, anchor, at.x), (90.0, 1.0, 0));
+        assert_eq!(at.y, 1000 - 10 - 100);
+    }
 
     fn wires(ws: &[(Point, Point)]) -> Sheet {
         let items = ws.iter().enumerate().map(|(i, (a, b))| Item { id: Id(i as u64 + 1), origin: None, kind: Kind::Wire { points: vec![*a, *b] } }).collect();

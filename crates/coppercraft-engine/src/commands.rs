@@ -80,6 +80,7 @@ pub mod via_net;
 mod dim_object;
 mod paste_special;
 mod backanno;
+mod back_annotate;
 mod board;
 mod check;
 pub use check::NO_ERC_RULES;
@@ -94,6 +95,9 @@ pub mod drc_report;
 mod templates;
 mod outjob_edit;
 mod designators;
+mod annotate;
+mod navigator;
+mod parameter_table;
 mod reset_designators;
 mod place_more;
 mod docs;
@@ -186,6 +190,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(impedance::all());
     v.extend(paste_special::all());
     v.extend(backanno::all());
+    v.extend(back_annotate::all());
     v.extend(design::all());
     v.extend(docs::all());
     v.extend(board::all());
@@ -196,6 +201,8 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(outjob_edit::all());
     v.extend(designators::all());
     v.extend(reset_designators::all());
+    v.extend(navigator::all());
+    v.extend(parameter_table::all());
     v.extend(place_more::all());
     v.extend(drag::all());
     v.extend(drawing::all());
@@ -661,18 +668,32 @@ cmd!(SCH_SET_PARAM, "sch.set_param", "Set Parameter", "Set a component's designa
             }
             (None, None) => return Err(Error::Refused("say which component: `designator` (\"R1\") or `sheet` and `id`".into())),
         };
-        if a.name.eq_ignore_ascii_case("designator") {
-            rename_sch_component(s, sheet, id, &a.value)?;
-        } else {
-            let item = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
-            let sch::Kind::Component(c) = &mut item.kind else { return Err(Error::Refused("not a component".into())) };
-            sheets::set_param(&mut c.params, &sheets::canonical(&a.name), a.value);
-        }
+        set_sch_param(s, sheet, id, &a.name, a.value)?;
         Ok(json!({}))
     });
 
+/// Set a parameter on a schematic part and on every other unit of its package (a multi-part
+/// component shares them); `Designator` renames them all.
+pub(crate) fn set_sch_param(s: &mut Session, sheet: usize, id: u64, name: &str, value: String) -> Result<()> {
+    if name.eq_ignore_ascii_case("designator") {
+        return rename_sch_component(s, sheet, id, &value);
+    }
+    let item = sheet_mut(s, sheet)?.items.iter().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
+    let sch::Kind::Component(c) = &item.kind else { return Err(Error::Refused("not a component".into())) };
+    let (lib, des, multi) = (c.lib_ref.clone(), c.designator.clone(), c.part_count > 1);
+    let name = sheets::canonical(name);
+    for it in s.project.sheets.iter_mut().flat_map(|sh| &mut sh.items) {
+        if let sch::Kind::Component(u) = &mut it.kind
+            && (it.id == Id(id) || (multi && u.designator == des && u.lib_ref == lib && u.part_count > 1))
+        {
+            sheets::set_param(&mut u.params, &name, value.clone());
+        }
+    }
+    Ok(())
+}
+
 /// Rename all units of the selected schematic component's package.
-fn rename_sch_component(s: &mut Session, sheet: usize, id: u64, name: &str) -> Result<()> {
+pub(crate) fn rename_sch_component(s: &mut Session, sheet: usize, id: u64, name: &str) -> Result<()> {
     let item = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
     let sch::Kind::Component(c) = &mut item.kind else { return Err(Error::Refused("not a component".into())) };
     let old = std::mem::replace(&mut c.designator, name.to_string());
@@ -689,45 +710,9 @@ fn rename_sch_component(s: &mut Session, sheet: usize, id: u64, name: &str) -> R
     Ok(())
 }
 
-cmd!(SCH_ANNOTATE, "sch.tools.annotate", "Annotate Schematics", "Number every designator ending in `?` (R? -> next free R number), sheet by sheet, top to bottom then left to right.", edits: true,
-    example: json!({}),
-    run: |s, _| {
-        let mut used: std::collections::HashSet<String> = s.project.sch_components().map(|(_, c)| c.designator.clone()).collect();
-        let mut todo: Vec<(usize, usize)> = vec![];
-        for (si, sheet) in s.project.sheets.iter().enumerate() {
-            let mut order: Vec<usize> = (0..sheet.items.len()).filter(|&i| matches!(&sheet.items[i].kind, sch::Kind::Component(c) if c.designator.ends_with('?'))).collect();
-            order.sort_by_key(|&i| match &sheet.items[i].kind { sch::Kind::Component(c) => (-c.placement.at.y, c.placement.at.x), _ => (0, 0) });
-            todo.extend(order.into_iter().map(|i| (si, i)));
-        }
-        // The units of one multi-unit part (U?A, U?B) share a number: a unit joins the open group
-        // of its part when that group lacks its unit, otherwise it starts a new one.
-        let mut groups: Vec<(String, String, Vec<u32>, String)> = vec![];
-        let mut n = 0;
-        for (si, i) in todo {
-            let item = &mut s.project.sheets[si].items[i];
-            let sch::Kind::Component(c) = &mut item.kind else { continue };
-            let prefix = c.designator.trim_end_matches('?').to_string();
-            let open = (c.part_count > 1).then(|| groups.iter().position(|g| g.0 == prefix && g.1 == c.lib_ref && !g.2.contains(&c.part) && g.2.len() < c.part_count as usize)).flatten();
-            let name = match open {
-                Some(g) => {
-                    groups[g].2.push(c.part);
-                    groups[g].3.clone()
-                }
-                None => {
-                    let k = (1..).find(|k| !used.contains(&format!("{prefix}{k}"))).unwrap();
-                    let name = format!("{prefix}{k}");
-                    used.insert(name.clone());
-                    if c.part_count > 1 {
-                        groups.push((prefix, c.lib_ref.clone(), vec![c.part], name.clone()));
-                    }
-                    name
-                }
-            };
-            c.designator = name;
-            n += 1;
-        }
-        Ok(json!({"annotated": n}))
-    });
+cmd!(SCH_ANNOTATE, "sch.tools.annotate", "Annotate Schematics", "Number every designator ending in `?` (R? -> next free R number). `order` is up_then_across, down_then_across, across_then_up or across_then_down (default across_then_down: rows from the top, left to right); `start_index` (default 1) and `suffix` shape the names; `sheets` limits the sheets; `only` is unannotated (default), reset or all (renumber every part whose designator is not locked; a part is locked by its DesignatorLocked parameter = true); `preview: true` returns the proposed `changes` (from, to) without applying them.", edits: true,
+    example: json!({"order": "across_then_down", "start_index": 1}),
+    run: |s, v| annotate::run(s, v));
 
 // ---- board
 

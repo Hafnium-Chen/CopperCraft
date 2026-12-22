@@ -25,20 +25,7 @@ fn deg(a: f64) -> String {
     format!("{a}")
 }
 
-fn esc(s: &str) -> String {
-    let mut o = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => o.push_str("&amp;"),
-            '<' => o.push_str("&lt;"),
-            '>' => o.push_str("&gt;"),
-            '"' => o.push_str("&quot;"),
-            c if c.is_control() => o.push(' '),
-            c => o.push(c),
-        }
-    }
-    o
-}
+use crate::outputs::xml_escape as esc;
 
 /// A name the schema accepts as a reference (non-empty, at most one colon), escaped for XML.
 fn qname(s: &str) -> String {
