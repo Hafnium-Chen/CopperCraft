@@ -124,7 +124,7 @@ pub(super) fn body_box(c: &pcb::Component) -> Rect {
             pcb::Kind::Arc { arc, width, .. } => world_rect(pl, arc.bbox()).inflate(width / 2),
             pcb::Kind::Pad(p) => world_rect(pl, coppercraft_parts::tidy::pad_rect(p)),
             pcb::Kind::Via(v) => Rect::new(pl.apply(v.at), pl.apply(v.at)).inflate(v.diameter / 2),
-            pcb::Kind::Fill { a, b, .. } => world_rect(pl, Rect::new(*a, *b)),
+            pcb::Kind::Fill { a, b, angle, .. } => coppercraft_model::outline::fill_ring(*a, *b, *angle).into_iter().map(|p| pl.apply(p)).collect(),
             pcb::Kind::Region { polygon, .. } => world_rect(pl, polygon.bbox()),
             pcb::Kind::Pour(p) => world_rect(pl, p.outline.iter().copied().collect()),
             pcb::Kind::Text(_) => Rect::EMPTY,
@@ -142,7 +142,7 @@ pub(super) fn board_text_box(t: &pcb::Text) -> Rect {
 
 /// The box a footprint text covers on the board, as the Gerber plots it.
 fn text_box(pl: &Placement, t: &pcb::Text, shown: &str) -> Rect {
-    let r: Rect = coppercraft_gerber::font::strokes(shown, t.height, t.mirror).into_iter().flat_map(|(a, b)| [a, b]).map(|p| pl.apply(t.at + p.rotated(t.angle))).collect();
+    let r: Rect = coppercraft_gerber::font::strokes_spaced(shown, t.height, t.mirror, t.font.altium_spacing()).into_iter().flat_map(|(a, b)| [a, b]).map(|p| pl.apply(t.at + p.rotated(t.angle))).collect();
     if r.is_empty() { Rect::new(pl.apply(t.at), pl.apply(t.at)) } else { r }
 }
 

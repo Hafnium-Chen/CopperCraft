@@ -185,4 +185,38 @@ mod tests {
         std::fs::remove_dir_all(&out).ok();
         println!("pcb.component.set rename and move: {} records changed", r["changed"].as_object().unwrap().values().filter_map(|v| v.as_u64()).sum::<u64>());
     }
+
+    /// Our own export writes one [ParameterN] section per project parameter.
+    #[test]
+    fn project_parameters_survive_an_export_and_reopen() {
+        let out = std::env::temp_dir().join(format!("coppercraft-prjparams-{}", std::process::id()));
+        std::fs::remove_dir_all(&out).ok();
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.set_net_scope", json!({"scope": "Global"})).unwrap();
+        s.run("sch.erc.set_matrix", json!({"a": "Output", "b": "Power", "level": "Fatal Error"})).unwrap();
+        s.project.params.push(coppercraft_model::Param { name: "Title".into(), value: "Demo = one".into() });
+        let r = s.run("export.altium", json!({"dir": out})).unwrap();
+        assert!(r["warnings"].to_string().contains("Net Identifier Scope (Global)"), "{}", r["warnings"]);
+        let prj = out.join(r["files"][0].as_str().unwrap());
+
+        let mut back = Session::default();
+        let r = back.run("project.import_altium", json!({"path": prj})).unwrap();
+        assert_eq!(back.project.params, s.project.params);
+        assert!(!r["warnings"].to_string().contains("HierarchyMode"), "{}", r["warnings"]);
+
+        // A scope set in Altium is not read, and is said so; write-back leaves the line alone.
+        let text = std::fs::read_to_string(&prj).unwrap().replace("HierarchyMode=0", "HierarchyMode=3");
+        std::fs::write(&prj, &text).unwrap();
+        let r = back.run("project.import_altium", json!({"path": prj})).unwrap();
+        assert!(r["warnings"].to_string().contains("HierarchyMode=3"), "{}", r["warnings"]);
+        let again = out.join("again");
+        let r = back.run("export.altium", json!({"dir": again})).unwrap();
+        assert!(!r["warnings"].to_string().contains("project parameters"), "{}", r["warnings"]);
+        assert_eq!(std::fs::read_to_string(again.join(prj.file_name().unwrap())).unwrap(), text);
+        back.run("sch.set_net_scope", json!({"scope": "Flat"})).unwrap();
+        let r = back.run("export.altium", json!({"dir": out.join("third")})).unwrap();
+        assert!(r["warnings"].to_string().contains("project parameters"), "{}", r["warnings"]);
+        std::fs::remove_dir_all(&out).ok();
+    }
 }

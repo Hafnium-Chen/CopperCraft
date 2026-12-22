@@ -29,7 +29,7 @@ pub(super) fn paint(p: &Painter, xf: &Xf, project: &Project, sheet: usize) {
                     p.rect_stroke(r, 0.0, Stroke::new(thin(width), rgb(c)), egui::StrokeKind::Middle);
                 }
             }
-            Prim::Text { text, at, height, anchor, bold, rgb: c, fit } => label(p, xf, &text, at, height, anchor, bold, rgb(c), fit),
+            Prim::Text { text, at, height, anchor, bold, rgb: c, fit, .. } => label(p, xf, &text, at, height, anchor, bold, rgb(c), fit),
             Prim::Logo { min, max, fallback, coppercraft_logo } => {
                 let r = Rect::from_two_pos(xf.p(min), xf.p(max));
                 if !logo(p, r, coppercraft_model::frame::logo_png(&project.logo, coppercraft_logo)) {
@@ -180,7 +180,7 @@ impl super::Shell {
                 ui.label("Document Font");
                 ui.horizontal(|ui| {
                     if let Some(f) = super::font_pick::picker_as(ui, &format!("sheet-font-{index}"), &sys_font.face, "Default", "The schematic's stroke look on screen") {
-                        run.push(("sch.sheet.set", json!({"sheet": index, "font": match &f { coppercraft_model::pcb::TextFont::Stroke => "stroke".to_string(), coppercraft_model::pcb::TextFont::TrueType { family, .. } => family.clone() }})));
+                        run.push(("sch.sheet.set", json!({"sheet": index, "font": match &f { coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => "stroke".to_string(), coppercraft_model::pcb::TextFont::TrueType { family, .. } => family.clone() }})));
                     }
                 });
                 ui.end_row();

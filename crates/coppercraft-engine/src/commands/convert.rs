@@ -140,10 +140,7 @@ pub(super) fn placed(k: &pcb::Kind, pl: &Placement, last: u8, designator: &str) 
             p.layer = side(p.layer);
         }
         pcb::Kind::Fill { layer, a, b, angle } => {
-            let c = pl.apply(coppercraft_model::geom::Point { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
-            let (hx, hy) = ((b.x - a.x).abs() / 2, (b.y - a.y).abs() / 2);
-            (*a, *b) = (coppercraft_model::geom::Point { x: c.x - hx, y: c.y - hy }, coppercraft_model::geom::Point { x: c.x + hx, y: c.y + hy });
-            *angle = pl.angle(*angle).rem_euclid(360.0);
+            coppercraft_model::outline::place_fill(a, b, angle, &pl);
             *layer = side(*layer);
         }
         pcb::Kind::Region { layer, polygon, .. } => {
