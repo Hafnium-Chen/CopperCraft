@@ -120,7 +120,7 @@ pub fn board_hits(b: &pcb::Board, r: Rect, window: bool, f: u16, shown: &dyn Fn(
 pub fn sheet_hits(s: &sch::Sheet, r: Rect, window: bool) -> Vec<u64> {
     let within = |bb: Rect| !bb.is_empty() && r.contains(bb.min) && r.contains(bb.max);
     let touches = |i: &sch::Item| match &i.kind {
-        sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points.windows(2).any(|w| seg_hits(w[0], w[1], r)),
+        sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.windows(2).any(|w| seg_hits(w[0], w[1], r)),
         sch::Kind::BusEntry { a, b } | sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => seg_hits(*a, *b, r),
         _ => view::sheet_item_box(i).intersects(&r),
     };
@@ -154,7 +154,7 @@ impl Shell {
     fn box_result(&self, b: &BoxSel, cur: Point) -> Vec<Sel> {
         let (r, window) = (Rect::new(b.start, cur), b.window(cur));
         let hits: Vec<Sel> = if let Some(sheet) = self.sheet_index() {
-            self.session.project.sheets.get(sheet).map(|s| sheet_hits(s, r, window).into_iter().map(|id| Sel::Sheet { sheet, id }).collect()).unwrap_or_default()
+            self.session.project.sheets.get(sheet).map(|s| { let mut ids = sheet_hits(s, r, window); super::sch_filter::retain(s, &mut ids, super::sch_filter::filter()); ids.into_iter().map(|id| Sel::Sheet { sheet, id }).collect() }).unwrap_or_default()
         } else if let Some(board) = self.board_index() {
             let shown = |l: pcb::Layer| self.layers.iter().find(|x| x.id == l).is_none_or(|x| x.visible);
             let n = self.layers.iter().filter_map(|l| if let pcb::Layer::Copper(n) = l.id { Some(n) } else { None }).max().unwrap_or(1);

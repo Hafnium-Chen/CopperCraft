@@ -308,7 +308,7 @@ impl Shell {
             "app.cancel" if self.st.tool.is_some() => {
                 self.opts.resume();
                 match &self.st.tool {
-                    Some(Tool::Bus { points }) if !points.is_empty() => self.sch_finish_bus(),
+                    Some(Tool::Bus { points, .. }) if !points.is_empty() => self.sch_finish_bus(),
                     Some(Tool::SignalHarness { points }) if !points.is_empty() => self.sch_finish_harness(),
                     Some(Tool::Draw { kind, points }) if !points.is_empty() => {
                         if DRAWS[*kind].2 == 0 {
@@ -360,7 +360,7 @@ impl Shell {
     }
 
     fn sch_finish_bus(&mut self) {
-        if let Some(Tool::Bus { points }) = self.st.tool.replace(Tool::Bus { points: vec![] }) {
+        if let Some(Tool::Bus { points, .. }) = self.st.tool.replace(Tool::Bus { points: vec![] }) {
             let points = tidy(&points);
             if let (Some(sheet), true) = (self.sheet_index(), points.len() >= 2) {
                 self.engine("sch.place.bus", json!({"sheet": sheet, "points": xy(&points)}));
@@ -444,10 +444,10 @@ impl Shell {
         let at = self.sch_point(raw);
         if click == Click::Right || click == Click::Double {
             match tool {
-                Tool::Bus { points } if !points.is_empty() => {
+                Tool::Bus { points, .. } if !points.is_empty() => {
                     let path = self.sch_wire_path(*points.last().unwrap_or(&at), at);
                     if click == Click::Double
-                        && let Some(Tool::Bus { points }) = &mut self.st.tool
+                        && let Some(Tool::Bus { points, .. }) = &mut self.st.tool
                         && points.last() != Some(&at)
                     {
                         points.extend(path);
@@ -655,6 +655,9 @@ impl Shell {
     pub(super) fn select_sheet_entry(&mut self, raw: Point, tol: Coord) -> bool {
         self.st.selected_entry = None;
         let Some(sheet) = self.sheet_index() else { return false };
+        if !super::sch_filter::entries_pickable() {
+            return false;
+        }
         let Some((symbol, index)) = view::pick_sheet_entry(&self.session.project.sheets[sheet], raw, tol) else { return false };
         let _ = self.session.run("edit.select", json!({"items": []}));
         self.st.selected_entry = Some(SelectedEntry { sheet, symbol, index, edits: self.session.edits });
@@ -792,7 +795,7 @@ impl Shell {
                     view::sheet_entry(p, xf, symbol, &entry, true);
                 }
             }
-            Tool::Bus { points } => {
+            Tool::Bus { points, .. } => {
                 let mut all = points.clone();
                 if let Some(&last) = points.last() {
                     all.extend(self.sch_wire_path(last, at));
@@ -1361,7 +1364,7 @@ mod tests {
         assert_eq!((entry.name.as_str(), entry.io), ("ENABLE", sch::PortIo::Output));
         assert_eq!(coppercraft_connect::entry_point(sheet_symbol, entry), anchor);
         let wire = &shell.session.project.sheets[0].items[1];
-        assert!(matches!(&wire.kind, sch::Kind::Wire { points } if points.contains(&anchor)));
+        assert!(matches!(&wire.kind, sch::Kind::Wire { points, .. } if points.contains(&anchor)));
         let wire_id = wire.id.0;
         shell.cancel();
         assert!(shell.selected_sheet_entry().is_none());

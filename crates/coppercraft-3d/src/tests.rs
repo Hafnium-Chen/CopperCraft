@@ -223,6 +223,35 @@ fn a_qfn_body_takes_the_package_size_from_its_name() {
     }
 }
 
+#[test]
+fn a_loading_preview_contains_the_board_shape_without_component_bodies() {
+    let board = usb_board();
+    assert!(!board.components.is_empty());
+    let preview = preview(&board);
+    assert!(preview.bodies.is_empty());
+    assert_eq!(preview.pieces.len(), 1);
+    assert!(tris(&preview, What::Board(Material::Mask)) > 0);
+}
+
+#[test]
+fn the_key_light_keeps_its_screen_direction_on_both_sides_of_the_board() {
+    use solidcraft_viewport::vec::Vec3Ops;
+    let b = preview(&pcb::Board::default());
+    let cam = camera(&b, "top", 1.0).unwrap();
+    let bottom = camera(&b, "bottom", 1.0).unwrap();
+    let view_key = |cam: &Camera| {
+        let (_, [_, key, _]) = gpu_view(&b, cam, 1.0);
+        let key = Vec3::new(f64::from(key[0]), f64::from(key[1]), f64::from(key[2]));
+        let (right, up, back) = cam.basis();
+        [right.dot(key), up.dot(key), back.dot(key)]
+    };
+    let top = view_key(&cam);
+    for (x, y) in top.into_iter().zip(view_key(&bottom)) {
+        assert!((x - y).abs() < 1e-6);
+    }
+    assert!(top[1] > 0.0 && top[2] > 0.0);
+}
+
 /// Every model is the same 2 x 1 x 0.5 mm box with its corner at the origin.
 struct BoxModels(Arc<Mesh>);
 
@@ -304,4 +333,27 @@ fn limits_fall_back_to_generated_bodies_and_say_so() {
     cache.retry();
     let again = build_cached(&board, &models, &mut cache);
     assert_eq!((again.missing, again.capped), (0, 0));
+}
+
+#[test]
+fn pending_models_have_no_placeholder_and_can_appear_without_changing_component_indices() {
+    struct Pending;
+    impl Models for Pending {
+        fn mesh(&self, _: &ModelRef) -> Option<Arc<Mesh>> { None }
+        fn status(&self, _: &ModelRef) -> ModelStatus { ModelStatus::Pending }
+    }
+    let mut board = usb_board();
+    with_models(&mut board);
+    let mut cache = BodyCache::default();
+    let pending = build_display_cached(&board, &Pending, &mut cache);
+    assert_eq!(pending.loading, board.components.len());
+    assert_eq!(pending.missing, 0);
+    assert_eq!(pending.bodies.len(), board.components.len());
+    assert!(pending.pieces.iter().all(|piece| matches!(piece.what, What::Board(_))));
+    cache.retry();
+    let ready = build_display_cached(&board, &BoxModels::new(), &mut cache);
+    assert_eq!(ready.loading, 0);
+    for i in 0..board.components.len() {
+        assert!(tris(&ready, What::Body(i)) > 0);
+    }
 }

@@ -82,6 +82,7 @@ mod paste_special;
 mod backanno;
 mod back_annotate;
 mod board;
+mod channels;
 mod check;
 pub use check::NO_ERC_RULES;
 mod classes;
@@ -126,6 +127,8 @@ mod paste;
 pub use paste::{PASTE_ARRAY_LIMIT, paste_array_copies, paste_array_position};
 pub mod part;
 pub mod part_fp;
+pub mod part_3d;
+pub mod libsync;
 mod side;
 mod place;
 mod pour;
@@ -227,6 +230,8 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(variants::all());
     v.extend(part::all());
     v.extend(part_fp::all());
+    v.extend(part_3d::all());
+    v.extend(libsync::all());
     v.extend(side::all());
     v.extend(rules::all());
     v.extend(pcb_route::all());
@@ -458,7 +463,7 @@ pub(crate) fn board_mut(s: &mut Session, i: usize) -> Result<&mut pcb::Board> {
 pub fn sch_anchor(i: &sch::Item) -> Point {
     match &i.kind {
             sch::Kind::Component(c) => c.placement.at,
-            sch::Kind::Wire { points } | sch::Kind::Bus { points } => points[0],
+            sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } => points[0],
             sch::Kind::NetLabel(l) => l.at,
             sch::Kind::PowerPort(p) => p.at,
             sch::Kind::Port(p) => p.at,
@@ -508,7 +513,7 @@ pub(crate) fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, t
                     c.placement.at = f(c.placement.at);
                     spin(&mut c.placement.rotation);
                 }
-                sch::Kind::Wire { points } | sch::Kind::Bus { points } => points.iter_mut().for_each(|p| *p = f(*p)),
+                sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } => points.iter_mut().for_each(|p| *p = f(*p)),
                 sch::Kind::BusEntry { a, b } => (*a, *b) = (f(*a), f(*b)),
                 sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => *at = f(*at),
                 sch::Kind::NetLabel(l) => (l.at, l.angle) = (f(l.at), (l.angle + turn).rem_euclid(360.0)),
@@ -605,16 +610,17 @@ cmd!(SCH_SHEET_ADD, "sch.sheet.add", "Add Sheet", "Add an empty sheet. Optional 
         Ok(json!({"sheet": s.project.sheets.len() - 1}))
     });
 
-cmd!(SCH_WIRE, "sch.place.wire", "Wire", "Place a wire through `points`.", edits: true,
+cmd!(SCH_WIRE, "sch.place.wire", "Wire", "Place a wire through `points`. Optional `width` (Smallest, Small, Medium or Large) and `color` (#RRGGBB); a wire left at the defaults is drawn Small in the theme's wire colour.", edits: true,
     example: json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["1500mil", "1000mil"]]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, points: Vec<P> }
+        struct A { sheet: usize, points: Vec<P>, width: Option<Value>, color: Option<Value> }
         let a: A = params("sch.place.wire", v)?;
+        let style = sheets::line_style(&a.width, &a.color)?;
         if a.points.len() < 2 {
             return Err(Error::Refused("a wire needs two points".into()));
         }
-        push_sch(s, a.sheet, sch::Kind::Wire { points: a.points.into_iter().map(P::pt).collect() })
+        push_sch(s, a.sheet, sch::Kind::Wire { points: a.points.into_iter().map(P::pt).collect(), style })
     });
 
 cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label: `text` names the net of the wire or pin end at `at`. `angle` (0, 90, 180 or 270, counter-clockwise) points the label away from that end: 0 reads to the right, 180 suits a pin on a part's left side and still reads left to right, ending at `at`. `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`.", edits: true,
@@ -656,7 +662,7 @@ cmd!(SCH_SET_PARAM, "sch.set_param", "Set Parameter", "Set a component's designa
             (None, Some(d)) => {
                 // Every unit of a multi-unit part takes a parameter, so set it on each one.
                 let hits: Vec<(usize, u64)> = s.project.sheets.iter().enumerate().flat_map(|(si, sh)| sh.items.iter().filter(|i| matches!(&i.kind, sch::Kind::Component(c) if c.designator == *d)).map(move |i| (si, i.id.0))).collect();
-                let Some(&first) = hits.first() else { return Err(Error::Refused(format!("no component {d} on any sheet (sch.tools.find_component lists them)"))) };
+                let Some(&first) = hits.first() else { return Err(channels::no_component(&s.project, d, &format!("no component {d} on any sheet (sch.tools.find_component lists them)"))) };
                 if !a.name.eq_ignore_ascii_case("designator") {
                     for &(si, id) in &hits[1..] {
                         if let Some(sch::Kind::Component(c)) = s.project.sheets[si].items.iter_mut().find(|i| i.id == Id(id)).map(|i| &mut i.kind) {
@@ -859,10 +865,10 @@ mod tests {
         assert_eq!(s.project.boards[0].items.len(), 2);
         assert_eq!(s.project.boards[0].nets[0].name, "GND");
         s.run("edit.move", json!({"items": [{"in": "sheet", "sheet": 0, "id": wire}], "dx": "50mil", "dy": 0})).unwrap();
-        let sch::Kind::Wire { points } = &s.project.sheets[0].items[0].kind else { panic!() };
+        let sch::Kind::Wire { points, .. } = &s.project.sheets[0].items[0].kind else { panic!() };
         assert_eq!(points[0], pt(1_270_000, 0));
         assert_eq!(s.undo().as_deref(), Some("Move"));
-        let sch::Kind::Wire { points } = &s.project.sheets[0].items[0].kind else { panic!() };
+        let sch::Kind::Wire { points, .. } = &s.project.sheets[0].items[0].kind else { panic!() };
         assert_eq!(points[0], pt(0, 0));
         assert_eq!(s.redo().as_deref(), Some("Move"));
         // A failing step leaves the project untouched and names the step.
@@ -878,7 +884,7 @@ mod tests {
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         let comp = |d: &str, y: i64| sch::Kind::Component(sch::Component {
             designator: d.into(), part: 1, part_count: 1, placement: coppercraft_model::geom::Placement { at: pt(0, y), ..Default::default() }, symbol: Default::default(),
-            lib_ref: "RES".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None,
+            lib_ref: "RES".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
         });
         for (d, y) in [("R1", 0), ("R?", 10), ("R?", 20), ("C?", 0)] {
             push_sch(&mut s, 0, comp(d, y)).unwrap();

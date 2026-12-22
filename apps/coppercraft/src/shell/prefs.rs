@@ -66,7 +66,7 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
-            units_mm: true,
+            units_mm: false,
             sheet_grid: 635_000,
             board_grid: 100_000,
             sheet_grid_visible: false,
@@ -176,6 +176,18 @@ pub fn auto_increment() -> (i64, i64) {
 pub fn elec_range() -> Coord {
     let p = get();
     if p.elec_grid { p.elec_range } else { 0 }
+}
+
+/// The electrical grid range kept in Preferences, whether the grid is on or not.
+pub fn elec_range_setting() -> Coord {
+    get().elec_range
+}
+
+/// Set how far the schematic electrical grid reaches, and remember it.
+pub fn set_elec_range(range: Coord) -> Result<(), String> {
+    let mut p = get();
+    p.elec_range = range;
+    store(&p)
 }
 
 /// Whether a body grab in the schematic holds the nearest electrical point (Object's Electrical Hot Spot).
@@ -1015,6 +1027,7 @@ mod tests {
     fn defaults_match_the_editor_grids() {
         let d = Prefs::default();
         assert_eq!((grid_label(d.sheet_grid), grid_label(d.board_grid)), ("25mil".to_string(), "0.1mm".to_string()));
+        assert!(!d.units_mm, "units open in mil, as the 25 mil sheet grid reads, so Location X and Y land on the grid");
         assert!(SHEET_GRIDS.iter().any(|g| g.0 == d.sheet_grid) && BOARD_GRIDS.iter().any(|g| g.0 == d.board_grid) && AUTOSAVE.iter().any(|a| a.0 == d.autosave_secs));
     }
 

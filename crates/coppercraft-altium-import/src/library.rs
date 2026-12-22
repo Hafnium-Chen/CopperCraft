@@ -25,6 +25,8 @@ pub struct Harvest {
     pub footprints: usize,
     /// Footprint names read; more footprints than names means some placed copies differ.
     pub footprint_names: usize,
+    /// STEP models by footprint name (model name, bytes): the first body's model of each footprint.
+    pub models: BTreeMap<String, (String, Vec<u8>)>,
 }
 
 /// A symbol and what it says about its part, before pairing with a footprint.
@@ -49,6 +51,7 @@ struct Found {
     placed: Vec<(String, Footprint)>,
     warnings: Vec<String>,
     dropped_models: usize,
+    models: BTreeMap<String, (String, Vec<u8>)>,
 }
 
 fn ext(p: &Path) -> String {
@@ -99,14 +102,18 @@ pub fn close(a: &Footprint, b: &Footprint) -> bool {
 /// A footprint in canonical form, as a library holds it: no nets, ids or origins; the placed
 /// designator and comment strings (`designator`, `comment`) and their positions replaced by one
 /// `.Designator` above the pads; geometry snapped (see [`snap`]), track ends and arcs in one
-/// direction and items in a fixed order; 3D models left out (counted in `dropped`).
+/// direction and items in a fixed order; the STEP models left out (counted in `dropped`; `harvest` keeps the files apart) but their placement kept on the body.
 pub fn canonical(f: Footprint, designator: &str, comment: Option<&str>, dropped: &mut usize) -> Footprint {
     let mut f = f;
     f.items.retain(|it| !matches!(&it.kind, Kind::Text(t) if t.text == designator || t.text == ".Designator" || t.text == ".Comment" || comment == Some(t.text.as_str())));
     for b in &mut f.bodies {
-        *dropped += usize::from(b.model.take().is_some());
+        let had = b.model.take().is_some();
+        *dropped += usize::from(had);
         b.origin = None;
-        b.placement = None;
+        // The model's offset, rotation and height stay with the body, so a part that links the STEP file puts it where the design had it.
+        if !had {
+            b.placement = None;
+        }
     }
     let mut v = serde_json::to_value(&f).expect("footprints serialize");
     snap(&mut v, false);
@@ -167,6 +174,10 @@ impl Found {
         let mut w = vec![];
         let b = board(&mut p, doc, file, &mut w);
         for c in b.components.into_iter().map(|c| c.into_inner()) {
+            let step = c.footprint.bodies.iter().find_map(|bd| bd.model).and_then(|id| p.models.iter().find(|m| m.id == id)).filter(|m| !m.step.is_empty());
+            if let Some(m) = step {
+                self.models.entry(c.footprint.name.clone()).or_insert_with(|| (m.name.clone(), m.step.clone()));
+            }
             let comment = coppercraft_model::param(&c.params, "Comment").map(str::to_string);
             let f = canonical(c.footprint, &c.designator, comment.as_deref(), &mut self.dropped_models);
             let f = self.footprint(f);
@@ -343,7 +354,7 @@ pub fn harvest(paths: &[PathBuf], only: &[String]) -> Result<Harvest, Error> {
     for p in paths {
         f.read(p)?;
     }
-    let mut out = Harvest { footprints: f.fps.values().map(Vec::len).sum(), footprint_names: f.fps.len(), warnings: std::mem::take(&mut f.warnings), ..Default::default() };
+    let mut out = Harvest { footprints: f.fps.values().map(Vec::len).sum(), footprint_names: f.fps.len(), warnings: std::mem::take(&mut f.warnings), models: std::mem::take(&mut f.models), ..Default::default() };
     // Parts by id; a symbol already taken with the same footprint is the same part placed again.
     let mut by_id: BTreeMap<String, Part> = BTreeMap::new();
     for s in f.syms {
@@ -353,6 +364,12 @@ pub fn harvest(paths: &[PathBuf], only: &[String]) -> Result<Harvest, Error> {
         // The part's own board footprint when it was placed, else the library one it names.
         let own = (!s.unique_id.is_empty()).then(|| f.placed.iter().find(|(u, fp)| u.ends_with(s.unique_id.as_str()) && (s.footprints.is_empty() || s.footprints.contains(&fp.name)))).flatten().map(|(_, fp)| fp.clone());
         let fp = own.or_else(|| s.footprints.iter().find_map(|n| f.fps.get(n).and_then(|v| v.first().cloned())));
+        // A symbol with pins and no footprint is a legal Altium part (a net tie, a generic
+        // symbol): it comes over as a symbol-only part, which the rule check flags.
+        let fp = match fp {
+            None if s.footprints.is_empty() && s.units.iter().any(|u| !u.pins.is_empty()) => Some(Footprint::default()),
+            other => other,
+        };
         let Some(fp) = fp else {
             let why = if s.units.iter().all(|u| u.pins.is_empty()) && s.footprints.is_empty() {
                 "has no pins and no footprint (a drawing such as a title block)".to_string()
@@ -360,8 +377,12 @@ pub fn harvest(paths: &[PathBuf], only: &[String]) -> Result<Harvest, Error> {
             out.skipped.push((s.lib_ref, why));
             continue;
         };
-        if let Err(e) = pairing(&s.units, &fp) {
+        if let Err(e) = (!fp.name.is_empty()).then(|| pairing(&s.units, &fp)).unwrap_or(Ok(())) {
             out.skipped.push((s.lib_ref, e));
+            continue;
+        }
+        if s.lib_ref.is_empty() && fp.name.is_empty() {
+            out.skipped.push((String::new(), "has no name and no footprint".to_string()));
             continue;
         }
         let mut id = if s.lib_ref.is_empty() { fp.name.clone() } else { s.lib_ref.clone() };
@@ -390,8 +411,12 @@ pub fn harvest(paths: &[PathBuf], only: &[String]) -> Result<Harvest, Error> {
         };
         by_id.insert(id, part);
     }
+    let symbol_only = by_id.values().filter(|p| p.symbol_only()).count();
+    if symbol_only > 0 {
+        out.warnings.push(format!("{symbol_only} parts are symbol-only (they name no footprint): they place on schematics, stay off the board, and sch.tools.component_rule_check flags them"));
+    }
     if f.dropped_models > 0 {
-        out.warnings.push(format!("{} 3D models were left out (the body outlines and heights are kept)", f.dropped_models));
+        out.warnings.push(format!("{} placed 3D models were not linked to a part (the body outlines and heights are kept)", f.dropped_models));
     }
     out.parts = by_id.into_values().collect();
     // A symbol placed many times is skipped once.

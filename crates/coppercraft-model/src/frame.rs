@@ -514,7 +514,9 @@ pub fn areas(sheet: &Sheet, t: &Template) -> Option<(Rect, Rect, Rect)> {
     }
     let paper = Rect::new(Point::ZERO, sheet.size);
     let outer = paper.inflate(-t.margin);
-    let inner = outer.inflate(-t.strip);
+    // The sheet's own margin width replaces the template's zone strip.
+    let strip = if sheet.frame.margin > 0 && t.strip > 0 { sheet.frame.margin } else { t.strip };
+    let inner = outer.inflate(-strip);
     (!inner.is_empty()).then_some((paper, outer, inner))
 }
 
@@ -547,7 +549,7 @@ pub fn item_box(item: &crate::sch::Item) -> Rect {
             }
             r
         }
-        Kind::Wire { points } | Kind::Bus { points } | Kind::SignalHarness { points, .. } => points.iter().copied().collect(),
+        Kind::Wire { points, .. } | Kind::Bus { points, .. } | Kind::SignalHarness { points, .. } => points.iter().copied().collect(),
         Kind::HarnessConnector(c) => Rect::new(c.at, c.at + pt(c.size.x, -c.size.y)),
         Kind::NetLabel(l) => Rect::new(l.at, l.at + pt(1_524_000 * l.text.len().max(1) as Coord, 2_540_000)),
         Kind::PowerPort(p) => Rect::new(p.at, Point::polar(p.at, 5_080_000, p.angle)).inflate(1_270_000),
@@ -633,19 +635,20 @@ pub fn logo_png(project_logo: &[u8], coppercraft_logo: bool) -> &[u8] {
 pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
     let Some((_, outer, inner)) = areas(sheet, t) else { return vec![] };
     let mut out = vec![];
-    let rect = |min: Point, max: Point, width: Coord| Prim::Rect { min, max, width, rgb: INK, fill: None };
+    let (ink, rule) = sheet.frame.border_color.map_or((INK, RULE), |c| (c, c));
+    let rect = |min: Point, max: Point, width: Coord| Prim::Rect { min, max, width, rgb: ink, fill: None };
     if t.frame_width > 0 {
         if t.strip > 0 {
             let w = if t.outer_width > 0 { t.outer_width } else { t.frame_width };
-            out.push(Prim::Rect { min: outer.min, max: outer.max, width: w, rgb: if t.outer_width > 0 { RULE } else { INK }, fill: None });
+            out.push(Prim::Rect { min: outer.min, max: outer.max, width: w, rgb: if t.outer_width > 0 { rule } else { ink }, fill: None });
         }
         out.push(rect(inner.min, inner.max, t.frame_width));
     }
     // A zone divider: from the outer line towards the border, the whole strip or a tick.
     let tick = if t.zone_ticks > 0 { t.zone_ticks.min(t.strip) } else { t.strip };
     if t.strip > 0 && t.zone > 0 {
-        let count = |len: Coord| ((len as f64 / t.zone as f64).round() as usize).max(2);
-        let (nx, ny) = (count(inner.width()), count(inner.height()));
+        let count = |len: Coord, own: u32| if own > 0 { own as usize } else { ((len as f64 / t.zone as f64).round() as usize).max(2) };
+        let (nx, ny) = (count(inner.width(), sheet.frame.x_zones), count(inner.height(), sheet.frame.y_zones));
         let h = (t.strip * 2 / 5).max(mm(1.0));
         let label = |text: String, at: Point| Prim::Text { text, at, height: h, anchor: (0.5, 0.5), bold: false, rgb: LABEL, fit: 0 };
         let mid = |a: Coord, b: Coord| (a + b) / 2;
@@ -653,7 +656,7 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
             let (x0, x1) = (inner.min.x + inner.width() * i as Coord / nx as Coord, inner.min.x + inner.width() * (i + 1) as Coord / nx as Coord);
             if i > 0 {
                 for (a, b) in [(outer.max.y, outer.max.y - tick), (outer.min.y, outer.min.y + tick)] {
-                    out.push(Prim::Line { a: pt(x0, a), b: pt(x0, b), width: t.line_width, rgb: RULE });
+                    out.push(Prim::Line { a: pt(x0, a), b: pt(x0, b), width: t.line_width, rgb: rule });
                 }
             }
             out.push(label((i + 1).to_string(), pt(mid(x0, x1), mid(outer.max.y, inner.max.y))));
@@ -664,7 +667,7 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
             let (y1, y0) = (inner.max.y - inner.height() * j as Coord / ny as Coord, inner.max.y - inner.height() * (j + 1) as Coord / ny as Coord);
             if j > 0 {
                 for (a, b) in [(outer.min.x, outer.min.x + tick), (outer.max.x, outer.max.x - tick)] {
-                    out.push(Prim::Line { a: pt(a, y1), b: pt(b, y1), width: t.line_width, rgb: RULE });
+                    out.push(Prim::Line { a: pt(a, y1), b: pt(b, y1), width: t.line_width, rgb: rule });
                 }
             }
             out.push(label(zone_letter(j), pt(mid(outer.min.x, inner.min.x), mid(y0, y1))));
@@ -832,6 +835,26 @@ mod tests {
     fn zone_letters_skip_i_and_o() {
         let l: Vec<String> = (0..16).map(zone_letter).collect();
         assert_eq!(l.join(""), "ABCDEFGHJKLMNPQR");
+    }
+}
+
+#[cfg(test)]
+mod sheet_frame_tests {
+    use super::*;
+
+    #[test]
+    fn a_sheet_sets_its_own_zones_margin_and_border_colour() {
+        let project = Project::default();
+        let t = template(&project, DEFAULT).unwrap();
+        let mut sheet = Sheet { size: pt(280_000_000, 200_000_000), ..Default::default() };
+        let numbers = |sheet: &Sheet| draw_with(sheet, &t, &Fields::default()).iter().filter(|p| matches!(p, Prim::Text { text, .. } if text.parse::<u32>().is_ok() && text.len() < 3)).count();
+        let own = numbers(&sheet);
+        sheet.frame = crate::sch::SheetFrame { x_zones: 6, y_zones: 4, margin: 8_000_000, border_color: Some(0x112233) };
+        // Six zones across, labelled top and bottom.
+        assert_eq!(numbers(&sheet), 12, "was {own} from the template");
+        let (_, outer, inner) = areas(&sheet, &t).unwrap();
+        assert_eq!(outer.min.x + 8_000_000, inner.min.x);
+        assert!(draw_with(&sheet, &t, &Fields::default()).iter().any(|p| matches!(p, Prim::Rect { rgb: 0x112233, .. })));
     }
 }
 

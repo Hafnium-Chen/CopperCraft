@@ -33,6 +33,17 @@ pub(crate) struct SheetFields {
     pub template: Option<String>,
     pub width: Option<Len>,
     pub height: Option<Len>,
+    /// How many zones run across (X Region Count) and down (Y Region Count); 0 for the template's.
+    pub x_zones: Option<u32>,
+    pub y_zones: Option<u32>,
+    /// The zone strip width (Altium's Margin Width); 0 for the template's.
+    pub margin: Option<Len>,
+    /// The border colour as #RRGGBB, or null for the template's.
+    pub border_color: Option<Value>,
+    /// The document font pin names and numbers are drawn in: "stroke" or a bundled family.
+    pub font: Option<String>,
+    /// The document font's height.
+    pub font_size: Option<Len>,
     pub title: Option<String>,
     pub rev: Option<String>,
     pub drawn_by: Option<String>,
@@ -73,6 +84,24 @@ pub(crate) fn apply_sheet_fields(templates: &[coppercraft_model::frame::Template
     if let Some(h) = f.height {
         sheet.size.y = h.0;
     }
+    if let Some(name) = &f.font {
+        sheet.system_font.face = super::board::font_arg(&sheet.system_font.face, Some(name), None, None)?;
+    }
+    if let Some(h) = f.font_size {
+        sheet.system_font.size = h.0.max(0);
+    }
+    if let Some(n) = f.x_zones {
+        sheet.frame.x_zones = n;
+    }
+    if let Some(n) = f.y_zones {
+        sheet.frame.y_zones = n;
+    }
+    if let Some(m) = f.margin {
+        sheet.frame.margin = m.0.max(0);
+    }
+    if let Some(c) = &f.border_color {
+        sheet.frame.border_color = colour(c)?;
+    }
     for (name, value) in [("Title", f.title), ("Rev", f.rev), ("DrawnBy", f.drawn_by), ("CheckedBy", f.checked_by), ("DocumentNumber", f.number), ("Date", f.date), ("Company", f.company)] {
         if let Some(v) = value {
             set_param(&mut sheet.params, name, v);
@@ -84,7 +113,7 @@ pub(crate) fn apply_sheet_fields(templates: &[coppercraft_model::frame::Template
     Ok(())
 }
 
-cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper (`size`: A4 A3 A2 A1 A0 or ANSI A B C D E, also Letter and Tabloid; or `width` and `height`), `orientation` (landscape or portrait), `template` (the border and title block, see sch.sheet.template.list) and title block parameters (`title`, `number`, `rev`, `drawn_by`, `checked_by`, `date`, `company`, or any `params`). A sheet parameter wins over the project parameter of the same name; leave Revision and Date unset to get them from version control and the last save.", edits: true,
+cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper (`size`: A4 A3 A2 A1 A0 or ANSI A B C D E, also Letter and Tabloid; or `width` and `height`), `orientation` (landscape or portrait), `x_zones`, `y_zones` and `margin` (the zone count across, down and the zone strip width; 0 keeps the template's) `border_color` (#RRGGBB), the document font (`font`: stroke or a bundled family, `font_size`), `template` (the border and title block, see sch.sheet.template.list) and title block parameters (`title`, `number`, `rev`, `drawn_by`, `checked_by`, `date`, `company`, or any `params`). A sheet parameter wins over the project parameter of the same name; leave Revision and Date unset to get them from version control and the last save.", edits: true,
     example: json!({"sheet": 0, "size": "A3", "orientation": "landscape", "template": "Standard", "title": "Power", "drawn_by": "TH"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -123,7 +152,7 @@ fn find_sheet(s: &Session, v: &Value) -> Result<usize> {
     }
 }
 
-cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet symbol for `child_sheet` (index or name) with its top left corner at `at`. A sheet entry is made for each port on the child sheet (inputs and bidirectional ports on the left, outputs on the right); `size` defaults to fit them. Without `child_sheet`, give `name`, `file` and `entries` yourself. Set `create_child` to also create the named sheet in the same undo step.", edits: true,
+cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet symbol for `child_sheet` (index or name) with its top left corner at `at`. A sheet entry is made for each port on the child sheet (inputs and bidirectional ports on the left, outputs on the right); `size` defaults to fit them. Without `child_sheet`, give `name`, `file` and `entries` yourself. Set `create_child` to also create the named sheet in the same undo step. Place several symbols for one child sheet, or name one `Repeat(Name, 1, 4)`, to use its circuit several times: each use gets its own parts (R1.1, R1.2).", edits: true,
     example: json!({"sheet": 0, "at": ["1600mil", "1400mil"], "child_sheet": "Power"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -134,7 +163,7 @@ cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet 
         }
         let (mut name, mut file) = (a.name.unwrap_or_default(), a.file.unwrap_or_default());
         if a.create_child && file.is_empty() {
-            file = format!("{name}.SchDoc");
+            file = format!("{}.SchDoc", coppercraft_connect::channels::symbol_name(&name));
         }
         let mut entries: Vec<sch::SheetEntry> = a.entries.into_iter().map(EntryArgs::entry).collect();
         if let Some(c) = &a.child_sheet {
@@ -196,10 +225,11 @@ cmd!(SCH_SHEET_FROM_SYMBOL, "sch.design.create_sheet_from_symbol", "Create Sheet
         if coppercraft_connect::child_sheet(&s.project, &ss).is_some() {
             return Err(Error::Refused(format!("a sheet for {} already exists; open it, or rename the symbol to make another", ss.name)));
         }
+        let name = coppercraft_connect::channels::symbol_name(&ss.name).to_string();
         let id = s.project.new_id();
-        let file = if ss.file.is_empty() { format!("{}.SchDoc", ss.name) } else { ss.file.clone() };
+        let file = if ss.file.is_empty() { format!("{name}.SchDoc") } else { ss.file.clone() };
         let size = s.project.sheets[a.sheet].size;
-        s.project.sheets.push(sch::Sheet { id, name: ss.name.clone(), file, size, ..Default::default() }.into());
+        s.project.sheets.push(sch::Sheet { id, name, file, size, ..Default::default() }.into());
         let child = s.project.sheets.len() - 1;
         let (mut l, mut r) = (0, 0);
         for e in &ss.entries {
@@ -207,7 +237,7 @@ cmd!(SCH_SHEET_FROM_SYMBOL, "sch.design.create_sheet_from_symbol", "Create Sheet
             let slot = if out { &mut r } else { &mut l };
             *slot += 1;
             let at = pt(mil(if out { 3000.0 } else { 1000.0 }), mil(4000.0 - 200.0 * *slot as f64));
-            push_sch(s, child, sch::Kind::Port(sch::Port { at, name: e.name.clone(), io: e.io, width: mil(600.0), height: mil(100.0), vertical: false, ..Default::default() }))?;
+            push_sch(s, child, sch::Kind::Port(sch::Port { at, name: coppercraft_connect::channels::port_name(&e.name).into(), io: e.io, width: mil(600.0), height: mil(100.0), vertical: false, ..Default::default() }))?;
         }
         Ok(json!({"sheet": child, "ports": ss.entries.len()}))
     });
@@ -331,13 +361,13 @@ cmd!(SCH_SYNC_ENTRIES, "sch.design.synchronize_sheet_entries_and_ports", "Synchr
                         low = Some(low.map_or(p.at.y, |y: i64| y.min(p.at.y)));
                     }
                 }
-                let missing: Vec<_> = ss.entries.iter().filter(|e| names.insert(e.name.as_str())).cloned().collect();
+                let missing: Vec<_> = ss.entries.iter().filter(|e| names.insert(coppercraft_connect::channels::port_name(&e.name))).cloned().collect();
                 let low = low.unwrap_or(mil(4200.0));
                 // New ports go in a column at the left, below the ports already there.
                 for (k, e) in missing.into_iter().enumerate() {
                     let at = pt(mil(1000.0), (low - mil(200.0) * (k as i64 + 1)).max(mil(200.0)));
-                    let r = push_sch(s, ci, sch::Kind::Port(sch::Port { at, name: e.name.clone(), io: e.io, width: mil(600.0), height: mil(100.0), vertical: false, ..Default::default() }))?;
-                    ports_added.push(json!({"sheet": ci, "id": r["id"], "name": e.name}));
+                    let r = push_sch(s, ci, sch::Kind::Port(sch::Port { at, name: coppercraft_connect::channels::port_name(&e.name).into(), io: e.io, width: mil(600.0), height: mil(100.0), vertical: false, ..Default::default() }))?;
+                    ports_added.push(json!({"sheet": ci, "id": r["id"], "name": coppercraft_connect::channels::port_name(&e.name)}));
                 }
             }
         }
@@ -354,12 +384,12 @@ cmd!(SCH_SYNC_ENTRIES, "sch.design.synchronize_sheet_entries_and_ports", "Synchr
                 seen
             };
             let Some(sch::Kind::SheetSymbol(ss)) = s.project.sheets[si].items.iter().find(|i| i.id == id).map(|i| i.kind.clone()) else { continue };
-            let missing_entries: Vec<_> = ports.iter().filter(|(n, _)| !ss.entries.iter().any(|e| e.name == *n)).cloned().collect();
+            let missing_entries: Vec<_> = ports.iter().filter(|(n, _)| !ss.entries.iter().any(|e| coppercraft_connect::channels::port_name(&e.name) == *n)).cloned().collect();
             for (n, _) in missing_entries.iter().filter(|_| a.report_only || !want_entries) {
                 unmatched.push(json!({"sheet": si, "id": id.0, "symbol": ss.name, "name": n, "problem": "port with no sheet entry"}));
             }
             if a.report_only || !want_ports {
-                for e in ss.entries.iter().filter(|e| !ports.iter().any(|(n, _)| *n == e.name)) {
+                for e in ss.entries.iter().filter(|e| !ports.iter().any(|(n, _)| *n == coppercraft_connect::channels::port_name(&e.name))) {
                     unmatched.push(json!({"sheet": si, "id": id.0, "symbol": ss.name, "name": e.name, "problem": "sheet entry with no port"}));
                 }
             }
@@ -397,7 +427,7 @@ cmd!(EDIT_BREAK_WIRE, "edit.break_wire", "Break Wire", "Cut the wire (or bus) un
         // The wire and segment nearest `at`, within 10 mil.
         let mut best: Option<(f64, usize, usize)> = None;
         for (ii, it) in sh.items.iter().enumerate() {
-            let (sch::Kind::Wire { points } | sch::Kind::Bus { points }) = &it.kind else { continue };
+            let (sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. }) = &it.kind else { continue };
             for k in 1..points.len() {
                 let d = coppercraft_model::geom::distance_to_segment(at, points[k - 1], points[k]);
                 if d <= mil(10.0) as f64 && best.is_none_or(|b| d < b.0) {
@@ -407,7 +437,7 @@ cmd!(EDIT_BREAK_WIRE, "edit.break_wire", "Break Wire", "Cut the wire (or bus) un
         }
         let Some((_, ii, k)) = best else { return Err(Error::Refused(format!("no wire at ({:.0} mil, {:.0} mil) on sheet {}; give `at` a point on a wire", at.x as f64 / 25400.0, at.y as f64 / 25400.0, a.sheet))) };
         let item = sh.items[ii].clone();
-        let (sch::Kind::Wire { points } | sch::Kind::Bus { points }) = &item.kind else { unreachable!() };
+        let (sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. }) = &item.kind else { unreachable!() };
         let (p, q) = (points[k - 1], points[k]);
         let (dx, dy) = ((q.x - p.x) as f64, (q.y - p.y) as f64);
         let len = dx.hypot(dy);
@@ -423,7 +453,7 @@ cmd!(EDIT_BREAK_WIRE, "edit.break_wire", "Break Wire", "Cut the wire (or bus) un
         if !keep(&first) && !keep(&second) {
             return Err(Error::Refused("the gap is longer than the wire; delete the wire instead".into()));
         }
-        let make = |pts: Vec<Point>| match item.kind { sch::Kind::Bus { .. } => sch::Kind::Bus { points: pts }, _ => sch::Kind::Wire { points: pts } };
+        let make = |pts: Vec<Point>| match item.kind { sch::Kind::Bus { style, .. } => sch::Kind::Bus { points: pts, style }, sch::Kind::Wire { style, .. } => sch::Kind::Wire { points: pts, style }, _ => sch::Kind::Wire { points: pts, style: Default::default() } };
         let mut ids = vec![];
         let sh = sheet_mut(s, a.sheet)?;
         let old = sh.items.remove(ii);
@@ -474,12 +504,13 @@ cmd!(SCH_BUS, "sch.place.bus", "Bus", "Place a bus through `points`. Name it wit
     example: json!({"sheet": 0, "points": [["1500mil", "900mil"], ["1500mil", "600mil"]]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, points: Vec<P> }
+        struct A { sheet: usize, points: Vec<P>, width: Option<Value>, color: Option<Value> }
         let a: A = params("sch.place.bus", v)?;
+        let style = line_style(&a.width, &a.color)?;
         if a.points.len() < 2 {
             return Err(Error::Refused("a bus needs two points".into()));
         }
-        push_sch(s, a.sheet, sch::Kind::Bus { points: a.points.into_iter().map(P::pt).collect() })
+        push_sch(s, a.sheet, sch::Kind::Bus { points: a.points.into_iter().map(P::pt).collect(), style })
     });
 
 cmd!(SCH_BUS_ENTRY, "sch.place.bus_entry", "Bus Entry", "Place a 45 degree bus entry whose first end is at `at` (put it on the wire) and whose other end is 100 mil away in `dir` (down_right, up_right, down_left, up_left; default down_right) where it meets the bus.", edits: true,
@@ -512,6 +543,45 @@ cmd!(SCH_TEXT, "sch.place.text", "Text", "Place a text string. `font` is \"strok
     });
 
 /// Sets `key` (font, bold or italic) of a schematic text's font; false for any other key.
+/// Set a wire or bus `width` or `colour`. The kind's default width is stored as nothing,
+/// so a wire left at Small keeps the file line it had.
+fn line_prop(style: &mut sch::LineStyle, default: sch::LineWidth, key: &str, v: &Value) -> Result<()> {
+    match key {
+        "width" | "line_width" => style.width = line_width(v)?.filter(|w| *w != default),
+        "colour" | "color" => style.color = colour(v)?,
+        _ => return Err(Error::Refused(format!("a wire or bus has no property `{key}` (it has width: Smallest, Small, Medium, Large or null; and colour: #RRGGBB or null; move or redraw it for the rest)"))),
+    }
+    Ok(())
+}
+
+/// A wire or bus width: Smallest, Small, Medium or Large, or null for the default.
+pub(super) fn line_width(v: &Value) -> Result<Option<sch::LineWidth>> {
+    match v {
+        Value::Null => Ok(None),
+        Value::String(t) if t.trim().is_empty() || t.trim().eq_ignore_ascii_case("default") => Ok(None),
+        Value::String(t) => sch::LineWidth::parse(t).map(Some).ok_or_else(|| Error::Refused(format!("width `{t}` is not Smallest, Small, Medium or Large"))),
+        other => Err(Error::Refused(format!("width {other} is not Smallest, Small, Medium or Large"))),
+    }
+}
+
+/// The optional `width` and `color` of a placed wire or bus.
+pub(super) fn line_style(width: &Option<Value>, color: &Option<Value>) -> Result<sch::LineStyle> {
+    Ok(sch::LineStyle { width: width.as_ref().map_or(Ok(None), line_width)?, color: color.as_ref().map_or(Ok(None), colour)? })
+}
+
+/// A colour as `#RRGGBB` (or `RRGGBB`), or null/empty for the sheet's own colour.
+fn colour(v: &Value) -> Result<Option<u32>> {
+    let t = match v {
+        Value::Null => return Ok(None),
+        Value::String(t) => t.trim().trim_start_matches('#').to_string(),
+        other => return Err(Error::Refused(format!("colour {other} is not text like #FFCC00"))),
+    };
+    if t.is_empty() {
+        return Ok(None);
+    }
+    coppercraft_model::sch_look::parse_hex6(&t).map(Some).ok_or_else(|| Error::Refused(format!("colour `{t}` is not six hex digits like FFCC00")))
+}
+
 fn set_font(font: &mut coppercraft_model::pcb::TextFont, key: &str, v: &Value) -> Result<bool> {
     *font = match key {
         "font" => super::board::font_arg(font, Some(&val::<String>("font", v)?), None, None)?,
@@ -526,7 +596,7 @@ fn val<T: serde::de::DeserializeOwned>(name: &str, v: &Value) -> Result<T> {
     serde_json::from_value(v.clone()).map_err(|e| Error::Refused(format!("`{name}`: {e}")))
 }
 
-cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, font, bold, italic. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, font, bold, italic. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
+cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, font, bold, italic. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, align (left, centre, right), word_wrap, border_color and fill_color (#RRGGBB), x1, y1, x2, y2 (its corners), font, bold, italic. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, type (Standard, Mechanical, Graphical, Net Tie, Standard (No BOM), Jumper), locked, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
     example: json!({"sheet": 0, "id": 12, "name": "text", "value": "SDA"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -671,6 +741,11 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                     "angle" | "rotation" => c.placement.rotation = val::<f64>("rotation", val_)?.rem_euclid(360.0),
                     "mirror" | "mirrored" => c.placement.mirror = val("mirror", val_)?,
                     "description" => c.description = text,
+                    "type" | "part_type" => {
+                        c.attrs.kind = coppercraft_model::sch::PartType::ALL.into_iter().find(|t| t.label().eq_ignore_ascii_case(&text) || format!("{t:?}").eq_ignore_ascii_case(&text.replace([' ', '(', ')'], "")))
+                            .ok_or_else(|| Error::Refused(format!("unknown part type '{text}'; use Standard, Mechanical, Graphical, Net Tie, Standard (No BOM) or Jumper")))?
+                    }
+                    "locked" | "lock" => c.attrs.locked = val("locked", val_)?,
                     "footprint" => {
                         c.footprints.retain(|f| *f != text);
                         c.footprints.insert(0, text);
@@ -685,8 +760,29 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 "fill" => f.fill = val("fill", val_)?,
                 "note" => f.note = val("note", val_)?,
                 "author" => f.author = val("author", val_)?,
+                "align" | "alignment" => {
+                    let t: String = val("align", val_)?;
+                    f.style.align = match t.to_ascii_lowercase().as_str() {
+                        "left" => sch::FrameAlign::Left,
+                        "centre" | "center" => sch::FrameAlign::Centre,
+                        "right" => sch::FrameAlign::Right,
+                        _ => return Err(Error::Refused(format!("alignment `{t}` is not left, centre or right"))),
+                    }
+                }
+                "word_wrap" | "wrap" => f.style.no_wrap = !val::<bool>("word_wrap", val_)?,
+                "border_color" | "border_colour" => f.style.border_color = colour(val_)?,
+                "fill_color" | "fill_colour" => f.style.fill_color = colour(val_)?,
+                "x1" | "y1" | "x2" | "y2" => {
+                    let l = val::<Len>(&key, val_)?.0;
+                    match key.as_str() {
+                        "x1" => f.a.x = l,
+                        "y1" => f.a.y = l,
+                        "x2" => f.b.x = l,
+                        _ => f.b.y = l,
+                    }
+                }
                 k if set_font(&mut f.font, k, val_)? => {}
-                _ => return Err(unknown("text frame", "text, size, border, fill, note, author, font, bold, italic")),
+                _ => return Err(unknown("text frame", "text, size, border, fill, note, author, align, word_wrap, border_color, fill_color, x1, y1, x2, y2, font, bold, italic")),
             },
             sch::Kind::ParameterSet(p) => match key.as_str() {
                 "name" | "text" => p.name = val("name", val_)?,
@@ -723,7 +819,9 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 ("filled", sch::Shape::Polygon { filled, .. } | sch::Shape::Rect { filled, .. } | sch::Shape::RoundRect { filled, .. } | sch::Shape::Ellipse { filled, .. }) => *filled = val("filled", val_)?,
                 _ => return Err(unknown("drawing shape", "width, and filled for closed shapes; move or redraw it for the rest")),
             },
-            sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::BusEntry { .. } | sch::Kind::CompileMask { .. } => return Err(Error::Refused("wires, buses and compile masks have no properties to set; move or redraw them".into())),
+            sch::Kind::Wire { style, .. } => line_prop(style, sch::LineWidth::Small, &key, val_)?,
+            sch::Kind::Bus { style, .. } => line_prop(style, sch::LineWidth::Large, &key, val_)?,
+            sch::Kind::BusEntry { .. } | sch::Kind::CompileMask { .. } => return Err(Error::Refused("wires, buses and compile masks have no properties to set; move or redraw them".into())),
         }
         Ok(())
 }
@@ -838,6 +936,31 @@ mod tests {
         assert!(s.project.sch_components().all(|(_, component)| coppercraft_model::param(&component.params, "Value") == Some("47k")));
         assert!(s.undo().is_some());
         assert!(s.project.sch_components().all(|(_, component)| coppercraft_model::param(&component.params, "Value") != Some("47k")));
+    }
+
+    #[test]
+    fn wires_and_buses_take_a_width_and_colour_that_default_to_nothing() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        let line = |s: &Session, i: usize| match &s.project.sheets[0].items[i].kind {
+            sch::Kind::Wire { style, .. } | sch::Kind::Bus { style, .. } => *style,
+            _ => unreachable!(),
+        };
+        let w = s.run("sch.place.wire", json!({"sheet": 0, "points": [[0, 0], ["100mil", 0]], "width": "Medium", "color": "#FF8000"})).unwrap()["id"].clone();
+        assert_eq!(line(&s, 0), sch::LineStyle { width: Some(sch::LineWidth::Medium), color: Some(0xFF8000) });
+        // Back to the default width stores nothing, so the file line is as it was before styling.
+        s.run("sch.set_property", json!({"sheet": 0, "id": w, "props": {"width": "Small", "colour": null}})).unwrap();
+        assert!(line(&s, 0).is_default());
+        let plain = serde_json::to_string(&s.project.sheets[0].items[0].kind).unwrap();
+        assert!(!plain.contains("style"), "{plain}");
+        let b = s.run("sch.place.bus", json!({"sheet": 0, "points": [[0, 500], ["100mil", 500]]})).unwrap()["id"].clone();
+        s.run("sch.set_property", json!({"sheet": 0, "id": b, "name": "width", "value": "Large"})).unwrap();
+        assert!(line(&s, 1).is_default(), "Large is the bus default");
+        s.run("sch.set_property", json!({"sheet": 0, "id": b, "name": "width", "value": "Smallest"})).unwrap();
+        assert_eq!(line(&s, 1).width, Some(sch::LineWidth::Smallest));
+        let e = s.run("sch.set_property", json!({"sheet": 0, "id": w, "name": "width", "value": "Huge"})).unwrap_err().to_string();
+        assert!(e.contains("Smallest, Small, Medium or Large"), "{e}");
+        s.run("sch.set_property", json!({"sheet": 0, "id": w, "name": "colour", "value": "#112233"})).unwrap();
     }
 
     #[test]

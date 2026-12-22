@@ -1,5 +1,5 @@
 //! Explorer (the project's folder), Storage Manager (revisions through the `vcs.*` commands) and
-//! Output Jobs (the default job, run per container through `outjob.run`).
+//! the Output Job runner (the default job, run per container through `outjob.run`).
 
 use super::heading;
 use crate::shell::Shell;
@@ -249,50 +249,6 @@ impl Shell {
         }
         if let Some(sel) = pick {
             self.pn_select(vec![sel]);
-        }
-    }
-
-    /// The Output Jobs panel: the project's Output Job files, each opening in its own document tab
-    /// (the editor with Run All), the default job for a project without one, and the last results.
-    pub(super) fn pn_outjobs(&mut self, ui: &mut Ui) {
-        let files = crate::shell::outjob_doc::list(crate::shell::outjob_doc::project_dir(self.session.path.as_deref()).as_deref());
-        let mut open = None;
-        let mut run_default = false;
-        let mut new_job = false;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            heading(ui, "Output Job Files", Some(files.len()));
-            for f in &files {
-                let name = f.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                if ui.selectable_label(false, name).on_hover_text("Open in its own tab: outputs, containers and Run All").clicked() {
-                    open = Some(f.clone());
-                }
-            }
-            if files.is_empty() {
-                ui.weak("No Output Job files yet (save the project first)");
-                if ui.button("New Output Job").on_hover_text("Add the default job (fabrication zip, assembly, documentation) to the project and open it").clicked() {
-                    new_job = true;
-                }
-                if ui.button("Run Default Job").on_hover_text("Gerbers, drill, BOM, pick and place and PDFs into the output folder").clicked() {
-                    run_default = true;
-                }
-            }
-            let log = crate::shell::outjob_doc::log();
-            if !log.is_empty() {
-                ui.separator();
-                heading(ui, "Results", None);
-                for l in &log {
-                    ui.monospace(l);
-                }
-            }
-        });
-        if let Some(f) = open {
-            self.open_outjob(f);
-        }
-        if new_job {
-            self.new_outjob();
-        }
-        if run_default {
-            self.oj_run(None, None);
         }
     }
 }

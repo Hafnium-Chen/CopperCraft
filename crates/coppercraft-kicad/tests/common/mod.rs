@@ -59,7 +59,7 @@ pub fn resistor(designator: &str, value: &str, at: Point, uid: &str) -> sch::Com
         params: vec![Param { name: "Value".into(), value: value.into() }, Param { name: "Tolerance".into(), value: "1%".into() }],
         footprints: vec!["R_0805".into()],
         unique_id: uid.into(),
-        shown: None,
+        shown: None, attrs: Default::default(),
     }
 }
 
@@ -68,7 +68,7 @@ pub fn item(id: u64, kind: sch::Kind) -> sch::Item {
 }
 
 pub fn wire(id: u64, a: Point, b: Point) -> sch::Item {
-    item(id, sch::Kind::Wire { points: vec![a, b] })
+    item(id, sch::Kind::Wire { points: vec![a, b], style: Default::default() })
 }
 
 pub fn label(id: u64, at: Point, text: &str) -> sch::Item {

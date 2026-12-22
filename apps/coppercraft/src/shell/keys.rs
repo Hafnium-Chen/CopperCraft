@@ -5,7 +5,7 @@ use super::{DocKind, Shell};
 use serde_json::json;
 use coppercraft_engine::Sel;
 use coppercraft_model::pcb::{Kind, Layer};
-use coppercraft_keymap::{ChordState, Context, Keymap, Outcome, Stroke};
+use coppercraft_keymap::{ChordState, Context, Keymap, Outcome, Stroke, When};
 
 #[cfg(test)]
 pub use super::presets::ALTIUM;
@@ -637,7 +637,7 @@ impl Shell {
     fn place_enter(&mut self) {
         use super::tools::Tool;
         let drawing = match &self.tool {
-            Tool::Wire { points } | Tool::Route { points, .. } | Tool::Pour { points } | Tool::Lasso { points } | Tool::Shape { points, rect: false } => !points.is_empty(),
+            Tool::Wire { points, .. } | Tool::Route { points, .. } | Tool::Pour { points } | Tool::Lasso { points } | Tool::Shape { points, rect: false } => !points.is_empty(),
             _ => false,
         };
         if drawing {
@@ -803,6 +803,77 @@ mod tests {
                 assert_eq!(resolves(&mut keys, &stroke, context).as_deref(), Some("app.save"));
             }
         }
+    }
+
+    /// Every direct Ctrl chord of both presets arrives the same from a macOS Command key and from a
+    /// physical Control key, so Cmd+S saves and Ctrl+S still works. Cmd+W (close) and Tab are the two
+    /// deliberate exceptions.
+    #[test]
+    fn macos_command_and_control_resolve_every_direct_chord_alike() {
+        use super::super::presets::{Preset, builtin};
+        let mut checked = 0;
+        for preset in [Preset::Altium, Preset::KiCad] {
+            let map = builtin(preset);
+            for b in &map.bindings {
+                let [stroke] = b.keys.as_slice() else { continue };
+                let name = stroke.to_string();
+                let key_name = name.rsplit('+').next().unwrap_or_default();
+                let Some(key) = egui::Key::from_name(key_name).filter(|k| stroke.ctrl && *k != egui::Key::Tab) else { continue };
+                if key == egui::Key::W && name == "Ctrl+W" {
+                    continue;
+                }
+                let (shift, alt) = (stroke.shift, stroke.alt);
+                let cmd = egui::Modifiers { mac_cmd: true, command: true, shift, alt, ..Default::default() };
+                let ctrl = egui::Modifiers { ctrl: true, shift, alt, ..Default::default() };
+                assert_eq!(&stroke_of(key, &cmd), stroke, "Cmd on {name}");
+                assert_eq!(&stroke_of(key, &ctrl), stroke, "Ctrl on {name}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 20, "only {checked} chords checked");
+        // Cmd+W closes the document tab; physical Ctrl+W stays the wiring chord.
+        let cmd = egui::Modifiers { mac_cmd: true, command: true, ..Default::default() };
+        assert_eq!(stroke_of(egui::Key::W, &cmd).to_string(), "Ctrl+F4");
+        assert_eq!(stroke_of(egui::Key::W, &egui::Modifiers::CTRL).to_string(), "Ctrl+W");
+    }
+
+    /// Choosing a menu item and typing its shortcut run the same command id, for every item of both menus.
+    #[test]
+    fn every_menu_item_and_its_chord_run_the_same_command() {
+        use super::super::outline::{Node, Ui};
+        fn leaves<'a>(ns: &'a [Node], out: &mut Vec<&'a str>) {
+            for n in ns {
+                match &n.command {
+                    Some(c) if n.children.is_empty() => out.push(c),
+                    _ => leaves(&n.children, out),
+                }
+            }
+        }
+        let mut ui = Ui::load();
+        let mut keys = Keys::altium();
+        bind_menus(&mut ui, &mut keys);
+        let (mut checked, mut bad) = (0, Vec::new());
+        for (menus, ctx) in [(&ui.sch_menus, Context::Schematic), (&ui.pcb_menus, Context::Pcb)] {
+            let mut commands = Vec::new();
+            leaves(menus, &mut commands);
+            for command in commands {
+                for b in keys.map.bindings.iter().filter(|b| b.command == command && (b.context == ctx || b.context == Context::Any)) {
+                    let mut k = Keys::new(keys.map.clone());
+                    // X, Y and Space act only while something is held (`when = "active"`).
+                    let active = b.when == When::Active;
+                    let got = b.keys.iter().fold(None, |_, s| k.press_text(&s.to_string(), ctx, active));
+                    let chord = b.keys.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(",");
+                    if got.as_deref() != Some(command) {
+                        bad.push(format!("{chord} in {ctx:?} must run {command}, the id its menu item runs, but runs {got:?}"));
+                    }
+                    checked += 1;
+                }
+            }
+        }
+        bad.sort();
+        bad.dedup();
+        assert!(bad.is_empty(), "{} menu chords run another command:\n{}", bad.len(), bad.join("\n"));
+        assert!(checked > 100, "only {checked} menu chords checked");
     }
 
     #[test]

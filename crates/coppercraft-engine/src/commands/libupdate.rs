@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&UPDATE_FOOTPRINT, &UPDATE_ALL, &REANNOTATE]
+    vec![&UPDATE_FOOTPRINT, &UPDATE_ALL, &UPDATE_PREVIEW, &REANNOTATE]
 }
 
 #[derive(Deserialize)]
@@ -37,16 +37,21 @@ fn update(s: &mut Session, board_i: usize, names: Vec<String>) -> Result<Value> 
             missing.push(json!({"designator": d, "footprint": name}));
         }
     }
-    let mut updated = vec![];
+    let (mut updated, mut warnings) = (vec![], vec![]);
     for (d, name, before) in todo {
-        s.run("pcb.component.set", json!({"board": board_i, "designator": &d, "footprint": name}))?;
+        let r = s.run("pcb.component.set", json!({"board": board_i, "designator": &d, "footprint": name}))?;
+        for w in r["component"]["warnings"].as_array().into_iter().flatten() {
+            if !warnings.contains(w) {
+                warnings.push(w.clone());
+            }
+        }
         let after = board(s, board_i)?.components.iter().find(|c| c.designator == d).map(|c| &c.footprint);
         let pads = |f: &pcb::Footprint| f.items.iter().filter(|i| !matches!(i.kind, pcb::Kind::Text(_))).map(|i| (i.kind.clone(), i.net)).collect::<Vec<_>>();
         if after.is_some_and(|a| pads(a) != pads(&before) || a.bodies != before.bodies) {
             updated.push(d);
         }
     }
-    Ok(json!({"updated": updated, "unchanged": names.len() - updated.len() - missing.len(), "missing": missing}))
+    Ok(json!({"updated": updated, "unchanged": names.len() - updated.len() - missing.len(), "missing": missing, "warnings": warnings}))
 }
 
 cmd!(UPDATE_FOOTPRINT, "pcb.tools.update_footprint_from_library", "Update Footprint From Library", "Reload the footprint of the selected board parts (or `designators`) from the library, by footprint name, after the library part was edited. Pad nets carry over by pad number; placement, designator and parameters stay. Returns the `updated` designators, how many were `unchanged`, and any whose footprint is in no library (`missing`).", edits: true,
@@ -70,6 +75,41 @@ cmd!(UPDATE_ALL, "pcb.tools.update_from_pcb_libraries", "Update From PCB Librari
         let a: A = params("pcb.tools.update_from_pcb_libraries", v)?;
         let names = board(s, a.board)?.components.iter().map(|c| c.designator.clone()).collect();
         update(s, a.board, names)
+    });
+
+cmd!(UPDATE_PREVIEW, "pcb.tools.update_from_library", "Update From Library (Preview)", "Show what reloading board parts from the library would change, then apply it. Without `apply` it only lists, per part, the pads added, removed or changed, a silkscreen or other graphics change, the body or 3D model change, and counts the unchanged; with `apply: true` the listed parts are reloaded as pcb.tools.update_footprint_from_library does (pad nets carry over by pad number). `designators` limits it; the default is every part on the board. Parts whose footprint is in no library are listed in `missing`.", edits: true,
+    example: json!({"board": 0, "apply": false}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct P { #[serde(default)] board: usize, designators: Option<Vec<String>>, #[serde(default)] apply: bool }
+        let a: P = params("pcb.tools.update_from_library", v)?;
+        let b = board(s, a.board)?;
+        if let Some(d) = a.designators.as_ref().and_then(|d| d.iter().find(|d| !b.components.iter().any(|c| c.designator == **d))) {
+            return Err(Error::Refused(format!("no component {d} on the board")));
+        }
+        let (mut changes, mut missing, mut same) = (vec![], vec![], 0);
+        for c in b.components.iter().filter(|c| a.designators.as_ref().is_none_or(|d| d.contains(&c.designator))) {
+            let Some(p) = s.library.parts.iter().rev().find(|p| p.footprint.name.eq_ignore_ascii_case(&c.footprint.name)) else {
+                missing.push(json!({"designator": c.designator, "footprint": c.footprint.name}));
+                continue;
+            };
+            match super::libsync::footprint_changes(c, p) {
+                Some(mut e) => {
+                    e["designator"] = json!(c.designator);
+                    e["footprint"] = json!(c.footprint.name);
+                    changes.push(e);
+                }
+                None => same += 1,
+            }
+        }
+        let names: Vec<String> = changes.iter().filter_map(|e| e["designator"].as_str().map(String::from)).collect();
+        let applied = a.apply && !names.is_empty();
+        let mut warnings = json!([]);
+        if applied {
+            warnings = update(s, a.board, names)?["warnings"].take();
+        }
+        Ok(json!({"applied": applied, "warnings": warnings, "changes": changes, "count": changes.len(), "up_to_date": same, "missing": missing,
+            "next": if applied { "run pcb.drc: pads that moved or grew can break clearances" } else if changes.is_empty() { "nothing to update" } else { "pcb.tools.update_from_library {\"apply\": true} applies these" }}))
     });
 
 /// The letters a designator starts with (R for R12, LED for LED3).
