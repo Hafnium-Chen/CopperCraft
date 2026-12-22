@@ -69,11 +69,13 @@ impl Key {
     /// write either, and both must be the same key.
     pub fn new(name: &str) -> Key {
         let name = name.split_whitespace().collect::<String>().to_uppercase();
+        // The plus key stays spelled PLUS: a "+" key would end its stroke text with the separator and
+        // break chords such as "Ctrl+Plus,W" when they are saved and read back.
         let symbol = match name.as_str() {
+            "+" => return Key("PLUS".into()),
             "COMMA" => ",",
             "PERIOD" => ".",
             "MINUS" => "-",
-            "PLUS" => "+",
             "EQUALS" => "=",
             "SEMICOLON" => ";",
             "COLON" => ":",
@@ -404,6 +406,14 @@ mod tests {
         }
         let odd = Keymap::from_toml("[[bind]]\nkeys = \"Ctrl+,\"\ncommand = \"a\"\n[[bind]]\nkeys = \"\\\\\"\ncommand = \"b\"\n[[bind]]\nkeys = \"Ctrl++\"\ncommand = \"c\"\ncontext = \"pcb\"").unwrap();
         assert_eq!(Keymap::from_toml(&odd.to_toml()).unwrap().bindings, odd.bindings);
+        // The plus and comma keys keep both strokes of a chord through save and load, however they are spelled.
+        for spelled in ["Ctrl+Plus,W", "Ctrl+Comma,W", "Ctrl+,,W", "W,Ctrl+Plus", "Ctrl+Alt+K,Ctrl+,"] {
+            let km = Keymap::from_toml(&format!("[[bind]]\nkeys = \"{spelled}\"\ncommand = \"a\"")).unwrap();
+            assert_eq!(km.bindings[0].keys.len(), 2, "{spelled}");
+            let again = Keymap::from_toml(&km.to_toml()).unwrap();
+            assert_eq!(again.bindings, km.bindings, "{spelled}");
+        }
+        assert_eq!("Ctrl++".parse::<Stroke>().unwrap(), "Ctrl+Plus".parse::<Stroke>().unwrap());
     }
 
     #[test]
