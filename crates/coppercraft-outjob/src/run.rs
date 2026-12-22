@@ -127,6 +127,7 @@ fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant
     let board = &project.boards[bi];
     if matches!(out.kind, Kind::Gerber(_) | Kind::NcDrill(_) | Kind::GerberJob(_)) {
         coppercraft_gerber::check_vias(board).map_err(Error::Vias)?;
+        warnings.extend(coppercraft_gerber::blind_warning(board).filter(|w| !warnings.contains(w)));
     }
     Ok(match &out.kind {
         Kind::Gerber(s) => gerber_files(board, s, &[".gbr"], true),

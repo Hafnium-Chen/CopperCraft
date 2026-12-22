@@ -64,3 +64,28 @@ fn footprint_vias_follow_the_stack_and_stray_vias_refuse_export() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn exports_with_blind_vias_say_so_and_name_the_parts() {
+    let mut s = Session::default();
+    s.run("pcb.board.add", json!({"name": "T"})).unwrap();
+    s.run("pcb.stackup", json!({"layers": 4})).unwrap();
+    s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R1"})).unwrap();
+    let b = &mut s.project.boards[0];
+    let c = [pt(0, 0), pt(mm(30.0), 0), pt(mm(30.0), mm(20.0)), pt(0, mm(20.0))];
+    b.outline = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
+    let dir = std::env::temp_dir().join(format!("cc-blind-said-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let exports = [("export.gerbers", json!({"dir": dir.join("g")})), ("export.ipc2581", json!({"path": dir.join("t.xml")})), ("outjob.run", json!({"dir": dir.join("job")}))];
+    for (cmd, args) in &exports {
+        assert!(!s.run(cmd, args.clone()).unwrap().to_string().contains("blind or buried"), "{cmd}");
+    }
+    let id = s.project.new_id();
+    let via = Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) };
+    s.project.boards[0].components[0].footprint.items.push(Item { id, origin: None, net: None, kind: Kind::Via(via) });
+    for (cmd, args) in &exports {
+        let r = s.run(cmd, args.clone()).unwrap().to_string();
+        assert!(r.contains("blind or buried vias: 1 (L1-L2), some in the footprints of R1."), "{cmd}: {r}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
