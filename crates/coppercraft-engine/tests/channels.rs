@@ -829,3 +829,20 @@ fn a_rule_whose_pattern_misses_the_new_name_is_named() {
     let w = warnings(&r);
     assert!(w.len() == 1 && ["3V3 became +3V3", "rule Starts", "'3V3*'", "rules.set"].iter().all(|t| w[0].contains(t)), "{w:?}");
 }
+
+#[test]
+fn constraints_on_every_channel_but_a_new_one_are_named() {
+    let (mut s, _) = two_copies();
+    update(&mut s);
+    s.run("pcb.class.set", json!({"name": "Power", "nets": ["MID.1", "MID.2"]})).unwrap();
+    s.run("pcb.class.set", json!({"name": "First", "nets": ["MID.1"]})).unwrap();
+    width_rule(&mut s, "Supply", "InNet('MID.1') or InNet('MID.2')");
+    use_channel(&mut s, "R12", 1000);
+    let r = update(&mut s);
+    assert_eq!(pad_net(&s, "R1.3", "2"), "MID.3");
+    assert_eq!(class(&s, "Power"), ["MID.1", "MID.2"]);
+    // First is on one channel only, so nothing says it is meant for the others.
+    let w = warnings(&r);
+    assert!(w.len() == 1 && ["class Power, rule Supply cover MID.1, MID.2 but not MID.3", "pcb.class.set", "rules.set"].iter().all(|t| w[0].contains(t)) && !w[0].contains("First"), "{w:?}");
+    assert_eq!(warnings(&update(&mut s)), [""; 0]);
+}

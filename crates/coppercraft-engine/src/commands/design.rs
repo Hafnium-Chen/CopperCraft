@@ -6,6 +6,7 @@ use coppercraft_model::geom::{Coord, Placement, Point, Rect, mm, pt};
 use coppercraft_model::{Param, pcb, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub fn all() -> Vec<&'static Command> {
     vec![&SCH_PLACE_PART, &SCH_PART_SWITCH, &SCH_CONNECT, &INSPECT_PINS, &DESIGN_NETLIST, &PCB_UPDATE, &PCB_OUTLINE_RECT, &LIB_SEARCH, &EXPORT_GERBERS, &PCB_DRC, &OUTJOB_RUN]
@@ -412,10 +413,20 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         more_warnings.append(&mut followed.warnings);
         // Parts whose sheet was there once and is in several channels now (R1 to R1.1, a level
         // deeper), and the parts added beside each.
-        let drawn: std::collections::HashMap<&str, &str> = wants.iter().map(|w| (w.part.designator.as_str(), w.drawn.as_str())).collect();
+        let drawn: HashMap<&str, &str> = wants.iter().map(|w| (w.part.designator.as_str(), w.drawn.as_str())).collect();
         let deeper = renames.iter().filter(|(from, to)| to.matches('.').count() > from.matches('.').count());
-        let same = deeper.map(|(_, to)| (to.as_str(), added.iter().map(String::as_str).filter(|d| drawn.get(d) == drawn.get(to.as_str())).collect())).collect();
-        more_warnings.extend(super::netedit::left_out(b, &pads_were, &followed, &same));
+        let same: BTreeMap<&str, Vec<&str>> = deeper.map(|(_, to)| (to.as_str(), added.iter().map(String::as_str).filter(|d| drawn.get(d) == drawn.get(to.as_str())).collect())).collect();
+        // The other drawn parts with new channels: the parts there before, and the new ones.
+        let mut more: BTreeMap<&str, (Vec<&str>, Vec<&str>)> = BTreeMap::new();
+        let new: HashSet<&str> = added.iter().map(String::as_str).collect();
+        for w in wants.iter().filter(|w| w.channel) {
+            let (before, after) = more.entry(&w.drawn).or_default();
+            let d = w.part.designator.as_str();
+            if new.contains(d) { after.push(d) } else { before.push(d) }
+        }
+        for d in same.keys().filter_map(|d| drawn.get(d)) { more.remove(d); }
+        let more: Vec<_> = more.into_values().filter(|(before, after)| before.len() > 1 && !after.is_empty()).collect();
+        more_warnings.extend(super::netedit::left_out(b, &pads_were, &followed, &same, &more));
         let super::netedit::Followed { copper_moved, constraints_renamed, .. } = followed;
         more_warnings.extend(super::channels::follow_variants(&mut s.project, a.board, &was, &renames, &gone_names, &wants));
         let mut out = json!({"added": added, "removed": removed, "pads_changed": changed, "params_changed": params_changed, "nets": netlist.nets.len(), "warnings": netlist.warnings, "no_footprint": no_footprint});
