@@ -99,6 +99,19 @@ impl Shell {
                 ask_supplier = true;
             }
         });
+        ui.menu_button("New Part", |ui| {
+            for (label, id, hint) in [
+                ("Draw it", "app.new.library.schematic_library", "A new part: place pins and a body, then draw its footprint"),
+                ("From a pin table...", "design.make_part", "Paste the datasheet's pin table and pick a footprint"),
+                ("Import KiCad Library...", "app.import.kicad_library", "Symbols and footprints from KiCad files"),
+                ("Add Existing Library...", "app.library.add_existing", "A .cclib file on this computer"),
+            ] {
+                if ui.button(label).on_hover_text(hint).clicked() {
+                    self.dispatch(id);
+                    ui.close();
+                }
+            }
+        });
         self.pn_filters(ui);
         if ask_supplier && !self.opts.search.trim().is_empty() {
             let q = self.opts.search.clone();

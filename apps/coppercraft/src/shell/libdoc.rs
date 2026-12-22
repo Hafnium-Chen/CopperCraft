@@ -57,6 +57,19 @@ impl Shell {
         self.show_panel("view.panel.properties");
     }
 
+    /// Open `id` at its symbol or footprint tab: the open copy if there is one, else from the library.
+    pub(super) fn lib_open_part(&mut self, id: &str, kind: DocKind) {
+        let open = if self.session.editing.iter().any(|p| p.id == id) {
+            Some(id.to_string())
+        } else {
+            self.engine("part.open", json!({"part": id})).and_then(|v| v["part"].as_str().map(str::to_string))
+        };
+        if let Some(open) = open {
+            self.closed_part_tabs.retain(|(hidden, k)| *hidden != open || *k != kind);
+            self.lib_show(&open, kind);
+        }
+    }
+
     /// Open library part `id` in the editor at its footprint (a built-in opens as an editable copy).
     pub(super) fn lib_edit_footprint(&mut self, id: &str) {
         if let Some(v) = self.engine("part.open", json!({"part": id}))
@@ -99,6 +112,14 @@ impl Shell {
 
     /// Save the open part, then offer to bring its placed copies up to date.
     fn lib_save(&mut self, id: &str) {
+        // A new part in an unsaved project has nowhere to go: ask where the project goes, then save.
+        if self.session.path.is_none() && !self.session.part_files.contains_key(id) {
+            self.messages.push(format!("{id} is kept in the project's library, so first choose where to save the project"));
+            if !self.save_design(false) {
+                self.messages.push(format!("{id} is not saved: the project needs a place first (Save again to choose one)"));
+                return;
+            }
+        }
         let Some(v) = self.engine("part.save", json!({"part": id})) else { return };
         let fp = v["footprint"].as_str().unwrap_or_default().to_string();
         if let Some(shared) = v["shared_updated"].as_array().filter(|a| !a.is_empty()) {
@@ -140,6 +161,19 @@ impl Shell {
                     self.pe_command("part.tool.pad");
                     self.messages.push(format!("New footprint {id}: place pads (P,P), overlay lines (P,L) and arcs (P,A), set the reference (E,F,C), then Save to the project library; its symbol is the other tab"));
                 }
+                return true;
+            }
+            "app.library.add_existing" => {
+                self.lib_add_dialog();
+                return true;
+            }
+            // Dev hook for the dialog's answer: `app.library.add_existing:/path/team.cclib`.
+            c if c.starts_with("app.library.add_existing:") => {
+                self.lib_add(std::path::Path::new(&c["app.library.add_existing:".len()..]));
+                return true;
+            }
+            "sch.design.add_remove_library" => {
+                self.pn.libs_open = true;
                 return true;
             }
             "pcb.edit_footprint" => {

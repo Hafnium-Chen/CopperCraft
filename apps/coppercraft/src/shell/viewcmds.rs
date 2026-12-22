@@ -194,7 +194,7 @@ impl Shell {
             "project.add_new_to_project.pcb" => self.add_document(DocKind::Pcb),
             "project.remove_from_project" => self.vw_remove_document(),
             "project.add_existing_to_project" => {
-                let mut dlg = crate::shell::dialog::FileDialog::new().set_title("Sheet, board or project to add to this one").add_filter("CopperCraft document", &["ccsch", "ccpcb", "ccprj"]);
+                let mut dlg = crate::shell::dialog::FileDialog::new().set_title("Sheet, board, project or library to add to this one").add_filter("CopperCraft document or library", &["ccsch", "ccpcb", "ccprj", "cclib"]);
                 if let Some(dir) = self.session.path.as_deref().and_then(|p| p.parent()) {
                     dlg = dlg.set_directory(dir);
                 }

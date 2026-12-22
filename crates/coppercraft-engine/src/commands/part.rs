@@ -516,8 +516,8 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
             q
         }).collect();
         coppercraft_parts::cclib::merge_into(&path, std::iter::once(part.clone()).chain(shared.iter().cloned())).map_err(|e| Error::Refused(format!("cannot write {}: {e}", path.display())))?;
-        if pinned.is_some() {
-            // Edited in place in a pinned library's checkout: reload it, and commit there to review the change.
+        if pinned.is_some() || super::libs::is_added_file(s, &path) {
+            // Edited in place in an added library or a pinned library's checkout: reload it, and commit there to review the change.
             s.load_project_parts();
         } else {
             s.add_project_part(part.clone());
