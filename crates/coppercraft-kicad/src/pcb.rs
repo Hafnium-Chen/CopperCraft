@@ -154,14 +154,22 @@ fn fill_corners(a: Point, b: Point, angle: f64) -> [Point; 4] {
     [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)].map(|(x, y)| Point { x, y }.rotated(angle) + c)
 }
 
-fn text_effects(height: Coord, stroke_w: Coord, mirror: bool) -> Node {
+/// Our board text starts at its lower left corner, or its lower right when mirrored (it runs the
+/// other way); KiCad centres text unless told otherwise. Where it would read upside down the
+/// Gerbers turn it 180 degrees in place (`font::board_text`), so here the angle turns and the
+/// anchor moves to the opposite corner. Returns the angle to write and the effects.
+fn text_effects(height: Coord, stroke_w: Coord, angle: f64, mirror: bool) -> (f64, Node) {
+    let reads = norm_angle(if mirror { -angle } else { angle }).round();
+    let turned = reads > 90.0 && reads <= 270.0;
     let h = if height > 0 { mm(height) } else { 1.0 };
     let t = if stroke_w > 0 { mm(stroke_w) } else { h * 0.15 };
-    let mut e = node("effects").child(node("font").child(node("size").num(h).num(h)).child(node("thickness").num(t)));
+    let e = node("effects").child(node("font").child(node("size").num(h).num(h)).child(node("thickness").num(t)));
+    let (x, y) = if turned { ("right", "top") } else { ("left", "bottom") };
+    let mut justify = node("justify").atom(x).atom(y);
     if mirror {
-        e = e.child(node("justify").atom("mirror"));
+        justify = justify.atom("mirror");
     }
-    e
+    (norm_angle(if turned { angle + 180.0 } else { angle }), e.child(justify))
 }
 
 /// Items with each dimension replaced by the lines and text it draws (KiCad gets them as graphics).
@@ -244,15 +252,21 @@ pub fn footprint_items(
             }
             Kind::Text(t) => {
                 let l = lm.name(t.layer, fl);
-                let mirror = t.mirror != fl || l.starts_with("B.");
+                // Placed as the Gerbers place it: a part on the bottom mirrors its text and
+                // turns it the other way.
+                let mirror = t.mirror != frame.place.mirror;
+                let angle = if frame.place.mirror { frame.place.rotation - t.angle } else { frame.place.rotation + t.angle };
                 let (x, y) = frame.pt(t.at);
+                let (angle, effects) = text_effects(t.height, t.stroke, angle, mirror);
                 out.push(
                     node("fp_text")
                         .atom("user")
                         .str(&t.text)
-                        .child(at_angle(x, y, frame.angle(t.angle)))
+                        .child(at_angle(x, y, angle))
+                        // Stops KiCad turning part text by its own rule.
+                        .child(node("unlocked").atom("yes"))
                         .child(node("layer").str(&l))
-                        .child(text_effects(t.height, t.stroke, mirror))
+                        .child(effects)
                         .child(node("uuid").str(&uuid(&s))),
                 );
             }
@@ -309,6 +323,9 @@ fn component_node(
     let (silk, fab) = if c.placement.mirror { ("B.SilkS", "B.Fab") } else { ("F.SilkS", "F.Fab") };
     let value = param(&c.params, "Value").or_else(|| param(&c.params, "Comment")).unwrap_or(&c.footprint.name);
     let (x, y) = (mm(c.placement.at.x), -mm(c.placement.at.y));
+    // The footprint's own designator text is the one the Gerbers plot; KiCad's field would add a
+    // second one over the pads.
+    let has_designator_text = c.footprint.items.iter().any(|i| matches!(&i.kind, Kind::Text(t) if t.layer == Layer::TopOverlay && t.text == c.designator));
     let mut n = node("footprint").str(&format!("{fp_nick}:{lib_name}"));
     if c.locked {
         n = n.child(node("locked").atom("yes"));
@@ -318,7 +335,7 @@ fn component_node(
         .child(node("uuid").str(&uuid(seed)))
         .child(at_angle(x, y, frame.orientation()))
         .child(node("descr").str(&c.footprint.description))
-        .child(field("Reference", &c.designator, silk, false, &format!("{seed}/ref"), bottom))
+        .child(field("Reference", &c.designator, silk, has_designator_text, &format!("{seed}/ref"), bottom))
         .child(field("Value", value, fab, false, &format!("{seed}/val"), bottom))
         .child(field("Datasheet", "", fab, true, &format!("{seed}/ds"), bottom))
         .child(field("Description", "", fab, true, &format!("{seed}/desc"), bottom));
@@ -669,15 +686,15 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
             }
             Kind::Text(t) => {
                 let l = lm.name(t.layer, false);
-                let mirror = t.mirror || l.starts_with("B.");
                 let (x, y) = frame_pt(t.at);
+                let (angle, effects) = text_effects(t.height, t.stroke, t.angle, t.mirror);
                 n = n.child(
                     node("gr_text")
                         .str(&t.text)
-                        .child(at_angle(x, y, norm_angle(t.angle)))
+                        .child(at_angle(x, y, angle))
                         .child(node("layer").str(&l))
                         .child(node("uuid").str(&uuid(&s)))
-                        .child(text_effects(t.height, t.stroke, mirror)),
+                        .child(effects),
                 );
             }
             Kind::Pour(p) => {

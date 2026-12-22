@@ -384,3 +384,82 @@ fn what_cannot_be_written_is_warned_about_by_part() {
     let board = std::fs::read_to_string(&files.boards[0]).unwrap();
     assert!(!board.contains("(fp_poly"), "a keepout is not copper");
 }
+
+/// KiCad's own plot of the silkscreen: every text starts where our Gerber starts it, on both
+/// sides, for board text and part text.
+#[test]
+fn kicad_plots_silkscreen_text_where_our_gerbers_do() {
+    let Some(cli) = kicad_cli() else {
+        eprintln!("kicad-cli not found, skipping");
+        return;
+    };
+    const H: f64 = 2.0;
+    let text = |layer, at, angle, mirror| pcb::Text { layer, at, text: "HIH".into(), height: mm(H), stroke: mm(0.15), angle, mirror, font: Default::default() };
+    let it = |kind| pcb::Item { id: Id(300), origin: None, net: None, kind };
+    let mut p = project();
+    let b = &mut p.boards[0];
+    let mut template = b.components[0].clone();
+    b.components.clear();
+    b.items.clear();
+    // What our Gerber plots: the layer and the placed text of each case.
+    let mut want = Vec::new();
+    for (column, angle) in [0.0, 45.0, 90.0, 180.0, 270.0].into_iter().enumerate() {
+        let x = 20.0 * column as f64;
+        for (row, bottom) in [false, true].into_iter().enumerate() {
+            let layer = if bottom { Layer::BottomOverlay } else { Layer::TopOverlay };
+            let t = text(layer, pt(mm(x), mm(20.0 * row as f64)), angle, bottom);
+            want.push((bottom, t.clone()));
+            b.items.push(it(pcb::Kind::Text(t)).into());
+            // Part text, in a part turned 90 degrees.
+            let local = text(Layer::TopOverlay, pt(mm(3.0), mm(1.0)), angle, false);
+            let at = pt(mm(x), mm(40.0 + 20.0 * row as f64));
+            let place = Placement { at, rotation: 90.0, mirror: bottom };
+            want.push((bottom, coppercraft_gerber::font::placed_text(&local, &place)));
+            // The usual designator text: KiCad's own reference field must not print a second one.
+            template.designator = "HIH".into();
+            template.placement = coppercraft_model::geom::BoardPlacement::from_xf(place);
+            template.footprint = Footprint { name: "T".into(), description: String::new(), items: vec![it(pcb::Kind::Text(local))], bodies: vec![] };
+            b.components.push(template.clone());
+        }
+    }
+    let dir = temp_dir("silk");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let out = dir.join("gerbers");
+    let o = run(&cli, &["pcb", "export", "gerbers", "--layers", "F.SilkS,B.SilkS", "--no-protel-ext", "-o", out.to_str().unwrap(), files.boards[0].to_str().unwrap()]);
+    check_ok(&o, "gerber export");
+    let plot = |suffix: &str| -> Vec<(f64, f64)> {
+        let file = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().path()).find(|p| p.to_string_lossy().ends_with(suffix)).unwrap();
+        let number = |s: &str| s.parse::<f64>().unwrap() / 1e6;
+        std::fs::read_to_string(file)
+            .unwrap()
+            .lines()
+            .filter_map(|l| {
+                let (x, rest) = l.strip_prefix('X')?.split_once('Y')?;
+                Some((number(x), number(&rest[..rest.find(['D', 'I'])?])))
+            })
+            .collect()
+    };
+    let (top, bottom) = (plot("F_Silkscreen.gbr"), plot("B_Silkscreen.gbr"));
+    let mut wrong = Vec::new();
+    for (under, t) in &want {
+        // The box in the text's own frame: x along the reading direction, y up the letters.
+        let (sin, cos) = t.angle.to_radians().sin_cos();
+        let (ax, ay) = (t.at.x as f64 / 1e6, t.at.y as f64 / 1e6);
+        let local = |(x, y): (f64, f64)| {
+            let (dx, dy) = (x - ax, y - ay);
+            let u = dx * cos + dy * sin;
+            (if t.mirror { -u } else { u }, dy * cos - dx * sin)
+        };
+        let points: Vec<_> = if *under { &bottom } else { &top }.iter().map(|&p| local(p)).filter(|&(u, v)| u.abs() < 6.0 && v.abs() < 6.0).collect();
+        let low = points.iter().fold((f64::MAX, f64::MAX), |a, p| (a.0.min(p.0), a.1.min(p.1)));
+        let high = points.iter().fold((f64::MIN, f64::MIN), |a, p| (a.0.max(p.0), a.1.max(p.1)));
+        // The fonts differ, so only the anchored corner and the letter height are the same.
+        // KiCad's glyphs sit a side bearing (0.3 of the height) in from the corner; centred
+        // text would be a whole height or more out.
+        let near = |a: f64, b: f64, within: f64| (a - b).abs() < within * H;
+        if points.is_empty() || !(near(low.0, 0.0, 0.35) && near(low.1, 0.0, 0.2) && near(high.1, H, 0.2) && high.0 > H) {
+            wrong.push(format!("{:?} at {},{} angle {} mirror {}: {low:.2?} to {high:.2?}", t.layer, ax, ay, t.angle, t.mirror));
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {} texts moved:\n{}", wrong.len(), want.len(), wrong.join("\n"));
+}
