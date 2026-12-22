@@ -415,7 +415,8 @@ impl Shell {
             let hit = coppercraft_3d::pick(&b3, o, d);
             eprintln!("3d-timing pick {:.2} ms ({})", t.elapsed().as_secs_f64() * 1000.0, if hit.is_some() { "hit" } else { "miss" });
         }
-        if !wheel_over_panel && let Some(hover) = resp.hover_pos() {
+        // Some 3DxWare profiles also send wheel events for the same cap motion.
+        if !device_moving && !wheel_over_panel && let Some(hover) = resp.hover_pos() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
                 let a = anchor(cam, hover);
