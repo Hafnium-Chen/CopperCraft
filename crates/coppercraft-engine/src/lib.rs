@@ -192,7 +192,7 @@ impl Session {
         let Some(file) = self.path.as_ref().map(|p| coppercraft_model::file::locate(p).unwrap_or_else(|_| p.clone())) else { return };
         let dir = file.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
         let own = self.project_lib_path();
-        let builtin = coppercraft_parts::builtin();
+        let builtin = coppercraft_parts::starter();
         // A library entry names a file in the project folder, or (with a url) in the shared checkout.
         self.pinned.clear();
         for pin in self.project.libraries.clone().iter().filter(|l| !l.path.is_empty()) {

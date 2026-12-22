@@ -279,7 +279,7 @@ pub struct Library {
 
 impl Default for Library {
     fn default() -> Library {
-        let parts = builtin();
+        let parts = starter();
         Library { base: parts.len(), parts }
     }
 }
@@ -431,9 +431,48 @@ pub fn builtin() -> Vec<Part> {
     }).collect()
 }
 
+/// What a new project can place with no setup: the hand-picked [`builtin`] parts plus the
+/// generated standard library ([`stdlib::families`]: every chip resistor and capacitor value,
+/// LEDs, headers, USB, crystals). Generated parts are all unverified and carry their
+/// `footprint_source`; the ones that fail [`stdlib::check`] or repeat a built-in id are left out.
+/// Built once per process.
+pub fn starter() -> Vec<Part> {
+    static CACHE: std::sync::OnceLock<Vec<Part>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        let mut parts = builtin();
+        let mut seen: std::collections::HashSet<String> = parts.iter().map(|p| p.id.to_ascii_lowercase()).collect();
+        for fam in stdlib::families() {
+            for mut p in fam.parts {
+                if seen.contains(&p.id.to_ascii_lowercase()) || !stdlib::check(&p).is_empty() {
+                    continue;
+                }
+                seen.insert(p.id.to_ascii_lowercase());
+                p.verified = None;
+                p.checked_against.clear();
+                tidy::finish_footprint(&mut p.footprint);
+                parts.push(p);
+            }
+        }
+        parts
+    }).clone()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_project_can_place_an_0603_resistor_from_the_starter_library() {
+        let lib = Library::default();
+        let p = lib.get("RES-0603-10k").expect("generated 0603 10k");
+        assert!(p.trust() == Trust::Unverified && p.footprint_source.is_some());
+        assert!(lib.parts.len() > 300 && lib.base == lib.parts.len());
+        let mut ids: Vec<String> = lib.parts.iter().map(|p| p.id.to_ascii_lowercase()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), lib.parts.len(), "ids are unique");
+        assert!(lib.parts.iter().filter(|p| p.id.starts_with("RES-0603-")).all(|p| p.trust() == Trust::Unverified));
+    }
 
     #[test]
     fn search_finds_kind_words() {
