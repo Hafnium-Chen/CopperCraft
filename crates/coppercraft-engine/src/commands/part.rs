@@ -76,12 +76,13 @@ fn pin_type(t: &str) -> Result<sch::PinType> {
         "in" | "input" => Input,
         "out" | "output" => Output,
         "bidir" | "io" | "inout" => Io,
-        "power" | "power_in" | "power_out" | "pwr" => Power,
+        "power" | "power_in" | "pwr" => Power,
+        "power_out" | "power_output" => PowerOutput,
         "passive" | "nc" | "" => Passive,
         "open_collector" | "oc" => OpenCollector,
         "open_emitter" | "oe" => OpenEmitter,
         "hiz" | "hi_z" | "tristate" => HiZ,
-        t => return Err(Error::Refused(format!("`{t}` is not a pin type (use in, out, bidir, power, passive, open_collector, open_emitter or hiz)"))),
+        t => return Err(Error::Refused(format!("`{t}` is not a pin type (use in, out, bidir, power, power_out, passive, open_collector, open_emitter or hiz)"))),
     })
 }
 
