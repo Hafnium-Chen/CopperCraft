@@ -691,7 +691,7 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
                 r.add(p.at);
                 r.add(Point::polar(p.at, 5_842_000, p.angle));
             }
-            sch::Kind::Junction { at } | sch::Kind::NoErc { at } => r.add(*at),
+            sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => r.add(*at),
             sch::Kind::Port(p) => port_outline(p).into_iter().for_each(|q| r.add(q)),
             sch::Kind::SheetSymbol(s) => {
                 r.add(s.at);
@@ -798,10 +798,14 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
             }
             sch::Kind::BusEntry { a, b } => v.polyline(&[*a, *b], thin, WIRE, 255, false),
             sch::Kind::Junction { at } => v.disc(*at, look::JUNCTION_R, v.px(2.5), WIRE, 255),
-            sch::Kind::NoErc { at } => {
+            sch::Kind::NoErc { at, violation } => {
                 let d = 762_000;
                 v.polyline(&[*at - pt(d, d), *at + pt(d, d)], v.px(1.5), 0xFF0000, 255, false);
                 v.polyline(&[*at - pt(d, -d), *at + pt(d, -d)], v.px(1.5), 0xFF0000, 255, false);
+                if violation.is_some() {
+                    let corners = [*at + pt(-d, -d), *at + pt(-d, d), *at + pt(d, d), *at + pt(d, -d)];
+                    v.polyline(&corners, v.px(1.5), 0xFF0000, 255, true);
+                }
             }
             sch::Kind::NetLabel(l) => {
                 // Upright, with its baseline on the hot spot, as the canvas draws it and `Label::rect` hits it.

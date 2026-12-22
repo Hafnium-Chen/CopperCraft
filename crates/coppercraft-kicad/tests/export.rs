@@ -24,7 +24,7 @@ fn sheet(id: u64, name: &str, ref_: &str, with_port: bool) -> Sheet {
         item(4, Kind::Junction { at: gnd }),
         item(5, Kind::Text(sch::Text { at: pt(mm(60.0), mm(150.0)), text: "note \"quoted\"".into(), size: mm(1.27), angle: 0.0, justify: sch::Justify::BottomLeft, font: Default::default() })),
         item(6, Kind::Shape(sch::Shape::Line { a: pt(mm(10.0), mm(10.0)), b: pt(mm(20.0), mm(20.0)), width: mm(0.2) })),
-        item(7, Kind::NoErc { at: pt(mm(150.0), mm(150.0)) }),
+        item(7, Kind::NoErc { at: pt(mm(150.0), mm(150.0)), violation: None }),
     ];
     if with_port {
         items.push(wire(8, pt(mm(80.0), mm(100.0)), p1));

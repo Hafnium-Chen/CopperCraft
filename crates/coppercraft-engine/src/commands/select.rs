@@ -126,7 +126,7 @@ fn sheet_geo(item: &sch::Item) -> Geo {
         sch::Kind::HarnessConnector(c) => Geo::Boxed(Rect::new(c.at, c.at + pt(c.size.x, -c.size.y))),
         sch::Kind::NetLabel(l) => Geo::Boxed(l.rect()),
         sch::Kind::PowerPort(p) => Geo::Boxed(Rect::new(p.at, Point::polar(p.at, 5_080_000, p.angle)).inflate(2_540_000)),
-        sch::Kind::Junction { at: q } | sch::Kind::NoErc { at: q } => at(*q, 1_270_000),
+        sch::Kind::Junction { at: q } | sch::Kind::NoErc { at: q, .. } => at(*q, 1_270_000),
         sch::Kind::BusEntry { a, b } => Geo::Path(vec![*a, *b], 0),
         sch::Kind::Port(p) => Geo::Boxed(Rect::new(p.at - pt(0, p.height / 2), p.at + pt(p.width, p.height / 2))),
         sch::Kind::SheetSymbol(s) => Geo::Boxed(Rect::new(s.at, s.at + pt(s.size.x, -s.size.y))),
@@ -256,7 +256,7 @@ fn connection(s: &Session, sheet: usize, seed: u64) -> Result<Vec<Sel>> {
     let on = |pts: &[Point], q: Point| pts.windows(2).any(|w| coppercraft_model::geom::distance_to_segment(q, w[0], w[1]) <= 1.0);
     // The seed is a wire, or a part that sits on one by a point of its own.
     let point_of = |k: &sch::Kind| match k {
-        sch::Kind::Junction { at } | sch::Kind::NoErc { at } => Some(*at),
+        sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => Some(*at),
         sch::Kind::NetLabel(l) => Some(l.at),
         sch::Kind::PowerPort(p) => Some(p.at),
         sch::Kind::BusEntry { a, .. } => Some(*a),

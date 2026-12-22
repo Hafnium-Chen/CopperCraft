@@ -34,7 +34,7 @@ fn sheet_points(s: &Sheet) -> Vec<Point> {
             Kind::Component(c) => v.push(c.placement.at),
             Kind::Wire { points } | Kind::Bus { points } => v.extend(points),
             Kind::BusEntry { a, b } => v.extend([*a, *b]),
-            Kind::Junction { at } | Kind::NoErc { at } => v.push(*at),
+            Kind::Junction { at } | Kind::NoErc { at, .. } => v.push(*at),
             Kind::NetLabel(l) => v.push(l.at),
             Kind::PowerPort(p) => v.push(p.at),
             Kind::Port(p) => v.push(p.at),
@@ -560,10 +560,12 @@ pub fn render_sheet(ctx: &mut Ctx, si: usize) -> Rendered {
                     page,
                 ));
             }
-            Kind::NoErc { at: p } => {
+            Kind::NoErc { at: p, violation: None } => {
                 let (x, y) = pt(*p);
                 body = body.child(node("no_connect").child(at(x, y)).child(node("uuid").str(&uuid(&seed))));
             }
+            // KiCad's no-connect marker cannot encode a waiver for one CopperCraft rule.
+            Kind::NoErc { violation: Some(_), .. } => {}
             Kind::Text(t) => body = body.child(text_node(t, &pt, Some(&seed))),
             Kind::Shape(s) => body = body.children(shape_nodes(s, &pt, Some(&seed))),
             // KiCad has no text frames, parameter sets or compile masks: frames go out as text

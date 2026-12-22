@@ -253,7 +253,7 @@ Place
     Parameter Set                               sch.place.directives.parameter_set
     Differential Pair                           sch.place.directives.differential_pair
     Blanket                                     sch.place.directives.blanket
-    Generic No ERC                              sch.place.directives.generic_no_erc
+    Specific No ERC                              sch.place.directives.specific_no_erc
     Net Class                                   sch.place.directives.net_class
   Device Sheet Symbol                           sch.place.device_sheet_symbol
   Manual Junction                               sch.place.manual_junction

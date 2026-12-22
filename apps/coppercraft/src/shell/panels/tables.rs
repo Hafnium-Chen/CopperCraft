@@ -101,7 +101,7 @@ impl Shell {
                     sch::Kind::PowerPort(p) => (p.net.clone(), Some(p.at), None),
                     sch::Kind::Port(p) => (p.name.clone(), Some(p.at), None),
                     sch::Kind::SheetSymbol(s) => (s.name.clone(), Some(s.at), None),
-                    sch::Kind::NoErc { at } => (String::new(), Some(*at), None),
+                    sch::Kind::NoErc { at, .. } => (String::new(), Some(*at), None),
                     sch::Kind::HarnessConnector(c) => (c.type_name.clone(), Some(c.at), None),
                     sch::Kind::SignalHarness { points, name } => (name.clone(), points.first().copied(), None),
                     sch::Kind::Text(t) => (t.text.clone(), Some(t.at), None),

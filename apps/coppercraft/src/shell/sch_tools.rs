@@ -5,7 +5,7 @@
 use super::tools::{Click, tidy, xy};
 use super::{DocKind, Shell};
 use crate::view;
-use coppercraft_engine::commands::{PASTE_ARRAY_LIMIT, paste_array_copies};
+use coppercraft_engine::commands::{NO_ERC_RULES, PASTE_ARRAY_LIMIT, paste_array_copies};
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::sch;
 use egui::{Align2, Color32, FontId, Shape, Stroke, StrokeKind, Ui, vec2};
@@ -24,7 +24,7 @@ pub enum Tool {
     Text,
     /// Place > Parameter: a free parameter, typed as Name=Value.
     Parameter,
-    NoErc,
+    NoErc { specific: bool },
     /// Edit > Break Wire: each click cuts a gap in the wire under it.
     BreakWire,
     /// Edit > Select / Deselect by box, line, connection or click (`AREAS`): click one corner or end, then the other.
@@ -132,6 +132,7 @@ pub struct State {
     pset_class: String,
     /// The differential pair directive places the negative side.
     pair_neg: bool,
+    no_erc_rule: usize,
     /// Blanket: pair the _P/_N nets inside, and the impedance target ("90R diff").
     blanket_pairs: bool,
     blanket_imp: String,
@@ -150,7 +151,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, symbol_menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, blanket_pairs: false, blanket_imp: String::new(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, fit: true }
+        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, symbol_menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, no_erc_rule: 0, blanket_pairs: false, blanket_imp: String::new(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, fit: true }
     }
 }
 
@@ -191,7 +192,8 @@ impl Tool {
             Tool::BusEntry => "Bus Entry",
             Tool::Text => "Text String",
             Tool::Parameter => "Parameter",
-            Tool::NoErc => "No ERC",
+            Tool::NoErc { specific: false } => "No ERC",
+            Tool::NoErc { specific: true } => "Specific No ERC",
             Tool::BreakWire => "Break Wire",
             Tool::Area { kind, .. } => AREAS[*kind].1,
             Tool::SignalHarness { .. } => "Signal Harness",
@@ -237,7 +239,8 @@ impl Shell {
             "sch.place.signal_harness" => Tool::SignalHarness { points: vec![] },
             "sch.place.harness_connector" => Tool::HarnessConnector,
             "sch.place.harness_entry" => Tool::HarnessEntry,
-            "sch.place.directives.no_erc" | "sch.place.directives.generic_no_erc" | "sch.place.no_erc" => Tool::NoErc,
+            "sch.place.directives.no_erc" | "sch.place.directives.generic_no_erc" | "sch.place.no_erc" => Tool::NoErc { specific: false },
+            "sch.place.directives.specific_no_erc" => Tool::NoErc { specific: true },
             c if DRAWS.iter().any(|d| d.0 == c) => Tool::Draw { kind: DRAWS.iter().position(|d| d.0 == c).unwrap_or(0), points: vec![] },
             "edit.break_wire" => Tool::BreakWire,
             c if sheet && AREAS.iter().any(|a| a.0 == c) => Tool::Area { kind: AREAS.iter().position(|a| a.0 == c).unwrap_or(0), first: None },
@@ -491,8 +494,9 @@ impl Shell {
                 }
                 None => self.messages.push("click inside a harness connector to add an entry at that height".into()),
             },
-            Tool::NoErc => {
-                self.engine("sch.place.no_erc", json!({"sheet": sheet, "at": [at.x, at.y]}));
+            Tool::NoErc { specific } => {
+                let violation = specific.then(|| NO_ERC_RULES[self.st.no_erc_rule].0);
+                self.engine("sch.place.no_erc", json!({"sheet": sheet, "at": [at.x, at.y], "violation": violation}));
             }
             Tool::Area { kind, first } => {
                 let (cmd, _, mode) = AREAS[kind];
@@ -765,12 +769,7 @@ impl Shell {
                 let value = self.st.text.split_once('=').map_or("", |x| x.1);
                 p.text(c, Align2::LEFT_BOTTOM, value, font, Color32::BLACK);
             }
-            Tool::NoErc => {
-                let s = xf.len(40 * MIL).max(4.0);
-                let red = Stroke::new(2.0, Color32::RED);
-                p.line_segment([c - vec2(s, s), c + vec2(s, s)], red);
-                p.line_segment([c - vec2(s, -s), c + vec2(s, -s)], red);
-            }
+            Tool::NoErc { specific } => view::no_erc(p, c, xf.len(40 * MIL).max(4.0), *specific, 2.0),
             Tool::Area { kind, first } => {
                 cross();
                 if let Some(a) = first {
@@ -932,8 +931,20 @@ impl Shell {
                     ui.end_row();
                     ui.weak("Click inside a harness connector, at the height of the new entry");
                 }
-                Tool::NoErc => {
-                    ui.weak("Click a pin end so ERC does not report it");
+                Tool::NoErc { specific: false } => {
+                    ui.weak("Click a pin end or blanket edge");
+                }
+                Tool::NoErc { specific: true } => {
+                    ui.label("Violation");
+                    egui::ComboBox::from_id_salt("specific_no_erc")
+                        .selected_text(NO_ERC_RULES[st.no_erc_rule].1)
+                        .show_ui(ui, |ui| {
+                            for (i, (_, label)) in NO_ERC_RULES.iter().enumerate() {
+                                ui.selectable_value(&mut st.no_erc_rule, i, *label);
+                            }
+                        });
+                    ui.end_row();
+                    ui.weak("Click a pin, sheet entry or blanket edge");
                 }
                 Tool::Area { kind, first } => {
                     ui.weak(match (AREAS[kind].2, first.is_some()) {
@@ -1227,6 +1238,19 @@ mod tests {
         assert!(shell.opts.drag_text.is_some(), "the existing wire grip takes priority over the entry");
         assert_eq!(shell.session.selection, [wire]);
         assert!(shell.selected_sheet_entry().is_none());
+    }
+
+    #[test]
+    fn specific_no_erc_uses_its_selected_rule() {
+        use super::*;
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.dispatch("sch.place.directives.specific_no_erc");
+        assert_eq!(shell.sch_tool_name(), Some("Specific No ERC"));
+        shell.st.no_erc_rule = NO_ERC_RULES.iter().position(|(id, _)| *id == "wire_through_pin").unwrap();
+        assert!(shell.sch_tool_click(coppercraft_model::geom::pt(1000 * MIL, 1500 * MIL), Click::Left));
+        assert!(matches!(&shell.session.project.sheets[0].items[0].kind,
+            sch::Kind::NoErc { violation: Some(rule), .. } if rule == "wire_through_pin"));
     }
 
     #[test]

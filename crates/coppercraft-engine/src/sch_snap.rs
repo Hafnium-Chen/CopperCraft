@@ -192,7 +192,7 @@ fn anchor(i: &sch::Item) -> Option<Point> {
         sch::Kind::NetLabel(l) => l.at,
         sch::Kind::PowerPort(p) => p.at,
         sch::Kind::Port(p) => p.at,
-        sch::Kind::Junction { at } | sch::Kind::NoErc { at } => *at,
+        sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => *at,
         sch::Kind::BusEntry { a, .. } => *a,
         sch::Kind::SheetSymbol(x) => x.at,
         sch::Kind::HarnessConnector(x) => x.at,

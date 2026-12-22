@@ -95,6 +95,7 @@ pub const BUILT: &[&str] = &[
     "sch.place.harness_entry",
     "sch.place.directives.no_erc",
     "sch.place.directives.generic_no_erc",
+    "sch.place.directives.specific_no_erc",
     "sch.place.directives.parameter_set",
     "sch.place.directives.compile_mask",
     "sch.place.directives.blanket",

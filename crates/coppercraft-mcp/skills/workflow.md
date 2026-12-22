@@ -516,6 +516,10 @@ Then save and make fab files:
 ]
 ```
 
+## Electrical rule waivers
+
+- Use `sch.place.no_erc {pin: "J1.SBU1"}` to waive the unconnected or single-pin check at a pin. Add `violation: "pin_conflict"` or another electrical kind reported by `sch.erc` to waive only that kind. A marker at `{sheet, at}` on a blanket edge applies the same rule inside the blanket. Rule-specific waivers are stored in the native project and omitted from Altium and KiCad exports.
+
 ## Hierarchy, buses and sheet properties
 
 - Sheets and title blocks: `sch.sheet.add {name}` makes an A4 landscape sheet. `sch.sheet.set {sheet, size, orientation, template}` changes it: `size` is A4 A3 A2 A1 A0 or ANSI A B C D E (Letter, Tabloid), `orientation` is landscape or portrait, `template` is a border and title block from `sch.sheet.template.list` (built in: Standard, the default; CopperCraft, with a right-edge title column and revision history; Compact; Border; Altium Border; None). `sch.sheet.template.apply {template, size, orientation}` does every sheet at once.

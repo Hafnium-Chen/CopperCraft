@@ -478,12 +478,7 @@ fn sheet_items(
                 let colour = if highlight_ids.is_none() { cache.junction_colours.get(at).copied() } else { None };
                 p.circle_filled(xf.p(*at), xf.len(look::JUNCTION_R).max(2.5), colour.unwrap_or_else(|| rgb(WIRE)));
             }
-            sch::Kind::NoErc { at } => {
-                let (c, r) = (xf.p(*at), xf.len(762_000));
-                let s = Stroke::new(1.5, Color32::RED);
-                p.line_segment([c - vec2(r, r), c + vec2(r, r)], s);
-                p.line_segment([c - vec2(r, -r), c + vec2(r, -r)], s);
-            }
+            sch::Kind::NoErc { at, violation } => no_erc(p, xf.p(*at), xf.len(762_000), violation.is_some(), 1.5),
             sch::Kind::NetLabel(l) => {
                 let (angle, anchor) = l.readable();
                 let align = if anchor.0 > 0.5 { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM };
@@ -557,7 +552,7 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> coppercraft_model::geom::Rect {
             }
             sch::Kind::NetLabel(l) => r.add(l.at),
             sch::Kind::PowerPort(p) => r.add(p.at),
-            sch::Kind::Junction { at } | sch::Kind::NoErc { at } => r.add(*at),
+            sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => r.add(*at),
             sch::Kind::Port(p) => r.add(p.at),
             sch::Kind::SheetSymbol(s) => r.add(s.at),
             sch::Kind::Text(t) => r.add(t.at),
@@ -1503,7 +1498,7 @@ pub fn sheet_item_box(item: &sch::Item) -> coppercraft_model::geom::Rect {
             let tip = Point::polar(p.at, 5_080_000, p.angle);
             coppercraft_model::geom::Rect::new(p.at, tip).inflate(2_540_000)
         }
-        sch::Kind::Junction { at: q } | sch::Kind::NoErc { at: q } => at(*q, 1_270_000),
+        sch::Kind::Junction { at: q } | sch::Kind::NoErc { at: q, .. } => at(*q, 1_270_000),
         sch::Kind::BusEntry { a, b } => coppercraft_model::geom::Rect::new(*a, *b),
         sch::Kind::Port(p) => coppercraft_model::geom::Rect::new(p.at - coppercraft_model::geom::pt(0, p.height / 2), p.at + coppercraft_model::geom::pt(p.width, p.height / 2)),
         sch::Kind::SheetSymbol(s) => coppercraft_model::geom::Rect::new(s.at, s.at + coppercraft_model::geom::pt(s.size.x, -s.size.y)),
@@ -1559,6 +1554,16 @@ pub fn sheet_item_outline(item: &sch::Item, min_r: Coord) -> Option<Vec<Vec<Poin
         sch::Kind::BusEntry { a, b } => Some(vec![capsule(*a, *b, r)]),
         sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => Some(vec![capsule(*a, *b, r)]),
         _ => None,
+    }
+}
+
+/// A boxed marker identifies a waiver scoped to one electrical rule.
+pub fn no_erc(p: &egui::Painter, c: Pos2, r: f32, specific: bool, width: f32) {
+    let stroke = Stroke::new(width, Color32::RED);
+    p.line_segment([c - vec2(r, r), c + vec2(r, r)], stroke);
+    p.line_segment([c - vec2(r, -r), c + vec2(r, -r)], stroke);
+    if specific {
+        p.rect_stroke(egui::Rect::from_center_size(c, vec2(2.0 * r, 2.0 * r)), 0.0, stroke, egui::StrokeKind::Middle);
     }
 }
 

@@ -66,7 +66,11 @@ pub enum Kind {
     PowerPort(PowerPort),
     Port(Port),
     SheetSymbol(SheetSymbol),
-    NoErc { at: Point },
+    NoErc {
+        at: Point,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        violation: Option<String>,
+    },
     Text(Text),
     Shape(Shape),
     HarnessConnector(HarnessConnector),
@@ -328,7 +332,7 @@ pub fn masked(sheet: &Sheet) -> std::collections::HashSet<Id> {
             }
             Kind::Wire { points } | Kind::Bus { points } | Kind::SignalHarness { points, .. } => inside(points),
             Kind::BusEntry { a, b } => inside(&[*a, *b]),
-            Kind::Junction { at } | Kind::NoErc { at } => inside(&[*at]),
+            Kind::Junction { at } | Kind::NoErc { at, .. } => inside(&[*at]),
             Kind::NetLabel(l) => inside(&[l.at]),
             Kind::PowerPort(p) => inside(&[p.at]),
             Kind::Port(p) => inside(&[p.at]),

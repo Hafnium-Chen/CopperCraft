@@ -549,7 +549,7 @@ pub fn item_box(item: &crate::sch::Item) -> Rect {
         Kind::HarnessConnector(c) => Rect::new(c.at, c.at + pt(c.size.x, -c.size.y)),
         Kind::NetLabel(l) => Rect::new(l.at, l.at + pt(1_524_000 * l.text.len().max(1) as Coord, 2_540_000)),
         Kind::PowerPort(p) => Rect::new(p.at, Point::polar(p.at, 5_080_000, p.angle)).inflate(1_270_000),
-        Kind::Junction { at: q } | Kind::NoErc { at: q } => at(*q, 1_270_000),
+        Kind::Junction { at: q } | Kind::NoErc { at: q, .. } => at(*q, 1_270_000),
         Kind::BusEntry { a, b } => Rect::new(*a, *b),
         Kind::Port(p) => Rect::new(p.at - pt(0, p.height / 2), p.at + pt(p.width, p.height / 2)),
         Kind::SheetSymbol(s) => Rect::new(s.at, s.at + pt(s.size.x, -s.size.y)),

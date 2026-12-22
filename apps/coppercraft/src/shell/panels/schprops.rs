@@ -181,7 +181,13 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
                 f(g, "Filled", "filled", Ed::Check, v.to_string());
             }
         }
-        sch::Kind::BusEntry { .. } | sch::Kind::Junction { .. } | sch::Kind::NoErc { .. } | sch::Kind::CompileMask { .. } => {}
+        sch::Kind::NoErc { violation, .. } => {
+            let rule = violation.as_deref().map_or("Unconnected pins and single-pin nets", |kind| {
+                coppercraft_engine::commands::NO_ERC_RULES.iter().find(|(id, _)| *id == kind).map_or(kind, |(_, label)| *label)
+            });
+            f(g, "Violation", "violation", Ed::Info, rule.to_string());
+        }
+        sch::Kind::BusEntry { .. } | sch::Kind::Junction { .. } | sch::Kind::CompileMask { .. } => {}
     }
     if located {
         f("Location", "X", "x", Ed::Len, len(at.x));

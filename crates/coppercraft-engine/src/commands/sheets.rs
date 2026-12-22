@@ -655,7 +655,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 k if set_font(&mut t.font, k, val_)? => {}
                 _ => return Err(unknown("text", "text, size, angle, at, justify, font, bold, italic")),
             },
-            sch::Kind::Junction { at } | sch::Kind::NoErc { at } => match key.as_str() {
+            sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => match key.as_str() {
                 "at" => *at = at_of(val_)?,
                 _ => return Err(unknown("marker", "at")),
             },

@@ -82,6 +82,7 @@ mod paste_special;
 mod backanno;
 mod board;
 mod check;
+pub use check::NO_ERC_RULES;
 mod classes;
 mod comp_params;
 mod design;
@@ -445,7 +446,7 @@ pub fn sch_anchor(i: &sch::Item) -> Point {
             sch::Kind::NetLabel(l) => l.at,
             sch::Kind::PowerPort(p) => p.at,
             sch::Kind::Port(p) => p.at,
-            sch::Kind::Junction { at } | sch::Kind::NoErc { at } => *at,
+            sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => *at,
             sch::Kind::BusEntry { a, .. } => *a,
             sch::Kind::SheetSymbol(x) => x.at,
             sch::Kind::HarnessConnector(x) => x.at,
@@ -493,7 +494,7 @@ pub(crate) fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, t
                 }
                 sch::Kind::Wire { points } | sch::Kind::Bus { points } => points.iter_mut().for_each(|p| *p = f(*p)),
                 sch::Kind::BusEntry { a, b } => (*a, *b) = (f(*a), f(*b)),
-                sch::Kind::Junction { at } | sch::Kind::NoErc { at } => *at = f(*at),
+                sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => *at = f(*at),
                 sch::Kind::NetLabel(l) => (l.at, l.angle) = (f(l.at), (l.angle + turn).rem_euclid(360.0)),
                 sch::Kind::PowerPort(p) => (p.at, p.angle) = (f(p.at), (p.angle + turn).rem_euclid(360.0)),
                 sch::Kind::Port(p) => p.at = f(p.at),

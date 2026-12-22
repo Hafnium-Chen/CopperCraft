@@ -435,7 +435,7 @@ fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: 
             }
             set_vertices(r, a, b);
         }
-        (Kind::Junction { at: a }, Kind::Junction { at: b }) | (Kind::NoErc { at: a }, Kind::NoErc { at: b }) => move_at(r, *b - *a),
+        (Kind::Junction { at: a }, Kind::Junction { at: b }) | (Kind::NoErc { at: a, .. }, Kind::NoErc { at: b, .. }) => move_at(r, *b - *a),
         (Kind::BusEntry { a, b }, Kind::BusEntry { a: c, b: d }) => {
             move_at(r, *c - *a);
             move_pair(r, "CORNER.X", "CORNER.Y", *d - *b);
@@ -647,7 +647,7 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
                 set_coord(&mut r, &format!("Y{}", i + 1), e5(p.y));
             }
         }
-        Kind::Junction { at } | Kind::NoErc { at } => set_at(&mut r, *at),
+        Kind::Junction { at } | Kind::NoErc { at, violation: None } => set_at(&mut r, *at),
         Kind::BusEntry { a, b } => {
             set_at(&mut r, *a);
             set_coord(&mut r, "CORNER.X", e5(b.x));

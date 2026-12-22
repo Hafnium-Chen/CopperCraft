@@ -40,7 +40,7 @@ impl Shell {
     /// Whether the active tool places something electrical, so the electrical grid applies.
     fn electrical_tool(&self) -> bool {
         match &self.st.tool {
-            Some(t) => matches!(t, SchTool::Port | SchTool::Bus { .. } | SchTool::BusEntry | SchTool::NoErc | SchTool::SignalHarness { .. }),
+            Some(t) => matches!(t, SchTool::Port | SchTool::Bus { .. } | SchTool::BusEntry | SchTool::NoErc { .. } | SchTool::SignalHarness { .. }),
             None => matches!(self.tool, Tool::Wire { .. } | Tool::Power { .. } | Tool::Label { .. } | Tool::Junction | Tool::NoErc),
         }
     }

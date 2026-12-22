@@ -704,7 +704,7 @@ fn sheet_doc(sheet: &Sheet, file: &str, renamed: &BTreeMap<String, String>, link
             Kind::Bus { points } => R::new(T::Bus).s("LINEWIDTH", 2).s("COLOR", BLUE).points(points),
             Kind::BusEntry { a, b } => R::new(T::BusEntry).s("LINEWIDTH", 1).s("COLOR", BLUE).at(*a).corner(*b),
             Kind::Junction { at } => R::new(T::Junction).s("COLOR", BLUE).at(*at),
-            Kind::NoErc { at } => R::new(T::NoErc).s("COLOR", LINE).at(*at),
+            Kind::NoErc { at, violation: None } => R::new(T::NoErc).s("COLOR", LINE).at(*at),
             Kind::NetLabel(l) => {
                 let font = w.font_in(l.height(), &l.font);
                 R::new(T::NetLabel).s("COLOR", LINE).s("FONTID", font).at(l.at).int("ORIENTATION", quarter(l.angle)).text("TEXT", &l.text)
@@ -816,6 +816,7 @@ fn kind_name(k: &Kind) -> &'static str {
         Kind::SignalHarness { .. } => "signal harnesses",
         Kind::TextFrame(_) => "text frames",
         Kind::CompileMask { .. } => "compile masks",
+        Kind::NoErc { violation: Some(_), .. } => "specific ERC waivers",
         _ => "objects of other kinds",
     }
 }

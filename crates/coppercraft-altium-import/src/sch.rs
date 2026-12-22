@@ -271,7 +271,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
             Some(T::Bus) => Kind::Bus { points: vertices(r) },
             Some(T::BusEntry) => Kind::BusEntry { a: at(r), b: corner(r) },
             Some(T::Junction) => Kind::Junction { at: at(r) },
-            Some(T::NoErc) => Kind::NoErc { at: at(r) },
+            Some(T::NoErc) => Kind::NoErc { at: at(r), violation: None },
             Some(T::NetLabel) => Kind::NetLabel(Label { at: at(r), text: text(r, "TEXT"), angle: int(r, "ORIENTATION") as f64 * 90.0, size: fonts.size(r), font: fonts.font(r) }),
             Some(T::PowerPort) => Kind::PowerPort(PowerPort {
                 at: at(r),
