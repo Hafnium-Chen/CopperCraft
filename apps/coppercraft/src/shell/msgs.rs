@@ -241,11 +241,13 @@ pub struct View {
     pub sort: (usize, bool),
     pub widths: [f32; COLS.len()],
     pub sel: Option<u32>,
+    /// The row to scroll to when the panel is next drawn: a failure must not land out of sight.
+    pub reveal: Option<u32>,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { on: [true; 5], filter: String::new(), sort: (6, true), widths: [26.0, 72.0, 84.0, 0.0, 62.0, DATE_WIDTH, 36.0], sel: None }
+        View { on: [true; 5], filter: String::new(), sort: (6, true), widths: [26.0, 72.0, 84.0, 0.0, 62.0, DATE_WIDTH, 36.0], sel: None, reveal: None }
     }
 }
 
@@ -315,6 +317,8 @@ fn in_view(tops: &[f32], min: f32, max: f32) -> std::ops::Range<usize> {
     tops.partition_point(|&t| t <= min).saturating_sub(1).min(end)..end
 }
 
+const FAILED: &str = " failed: see Messages";
+
 impl Shell {
     /// Every warning in an import's or export's result, listed in the Messages panel, which
     /// opens, with one status line such as "Imported with 7 warnings: see Messages". With
@@ -332,6 +336,23 @@ impl Shell {
         self.messages.push(line.clone());
         self.notice = line;
         self.show_panel("view.panel.messages");
+    }
+
+    /// A refused import or export: the reason in full in Messages, which opens, and one status
+    /// line such as "Gerber Files failed: see Messages".
+    pub(super) fn transfer_failed(&mut self, name: &str, error: &str) {
+        let row = self.messages.note(Sev::Error, Kind::Transfer, "", error.to_string());
+        row.source = name.into();
+        self.msg_view.reveal = Some(row.no);
+        self.notice = format!("{name}{FAILED}");
+        self.show_panel("view.panel.messages");
+    }
+
+    /// An import or export that worked takes the last failure's line off the status bar.
+    pub(super) fn transfer_succeeded(&mut self) {
+        if self.notice.ends_with(FAILED) {
+            self.notice.clear();
+        }
     }
 
     pub(super) fn messages_panel(&mut self, ui: &mut egui::Ui) {
@@ -435,6 +456,7 @@ impl Shell {
         let mut clear_all = false;
         let newest_last = matches!(self.msg_view.sort, (4..=6, true));
         let area = egui::ScrollArea::vertical().id_salt("messages").max_height(h).auto_shrink([false, false]).stick_to_bottom(newest_last && !wraps);
+        let reveal = self.msg_view.reveal.take();
         // Only a wrapped row needs its text laid out to know its height (egui keeps the layout).
         let wrap = |ui: &egui::Ui, m: &Msg| (m.kind == Kind::Transfer && widths[3] > 16.0).then(|| ui.painter().layout(m.text.clone(), FontId::proportional(12.0), ui.visuals().text_color(), widths[3] - 12.0));
         let row_height = |g: &Option<std::sync::Arc<egui::Galley>>| g.as_ref().map_or(ROW, |g| (g.size().y + 6.0).max(ROW));
@@ -534,6 +556,10 @@ impl Shell {
                     }
                 });
             }
+        };
+        let area = match order.iter().position(|&i| Some(self.messages.items[i].no) == reveal) {
+            Some(row) => area.vertical_scroll_offset(tops[row]),
+            None => area,
         };
         // The whole height is allocated for the scroll bar; only the rows in view are drawn.
         area.show_viewport(ui, |ui, view| {
@@ -714,6 +740,29 @@ mod tests {
         // A later clean one does not leave the last one's line in the status bar.
         shell.transfer_warnings("Exported", "Export", &serde_json::json!({}));
         assert!(shell.notice.is_empty() && shell.messages.design_len() == rows + 2);
+    }
+
+    #[test]
+    fn a_refused_export_says_why_and_a_clean_one_clears_the_status_line() {
+        let mut shell = crate::shell::Shell::new(&egui::Context::default(), None);
+        let dir = std::env::temp_dir().join(format!("cc-refused-{}", std::process::id()));
+        let errors = |shell: &Shell| shell.messages.items.iter().filter(|m| m.dest() == Dest::Messages && m.sev == Sev::Error).map(|m| (m.source.clone(), m.text.clone())).collect::<Vec<_>>();
+        // A new project's board has no outline, so there is nothing to make Gerbers of.
+        shell.dispatch("app.fabrication_outputs.gerber_files");
+        let rows = errors(&shell);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].0, "Gerber Files");
+        assert!(rows[0].1.contains("outline"), "{rows:?}");
+        assert_eq!(shell.notice, "Gerber Files failed: see Messages");
+        assert!(shell.messages.items.iter().any(|m| m.dest() == Dest::Log && m.text == rows[0].1), "the Log keeps it too");
+        shell.messages.source = "Netlist".into();
+        assert!(shell.engine("export.netlist", serde_json::json!({"dir": dir})).is_some());
+        assert_eq!(shell.notice, "");
+        assert_eq!(errors(&shell).len(), 1);
+        // Other commands' refusals stay in the Log.
+        assert!(shell.engine("pcb.route", serde_json::json!({})).is_none());
+        assert!(shell.notice.is_empty() && errors(&shell).len() == 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// One frame of the Messages panel, and the message rows it painted: text and place.
