@@ -3,7 +3,8 @@
 
 use crate::index::{Field, Index, Ob};
 use crate::pair::net_length;
-use coppercraft_geom::{Coord, Point, pt};
+use coppercraft_drc::world::{Shape, distance};
+use coppercraft_geom::{Coord, Point, Rect, pt};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, Board, NetId};
 use coppercraft_model::rules::ObjectKind;
@@ -187,12 +188,89 @@ fn segs(board: &Board, ix: &Index, net: NetId) -> Vec<Seg> {
     v
 }
 
+/// Own-net copper other than track `s` itself: branches, pads, vias, its other tracks.
+fn own<'a>(s: &Seg, net: NetId) -> impl Fn(&Ob) -> bool + 'a {
+    let at = s.at;
+    move |o| o.info.is_some() && o.net == Some(net) && o.src != Some(at)
+}
+
+/// The own-net copper touching the straight track `s`.
+fn touching<'a>(ix: &'a Index, s: &Seg, net: NetId) -> impl Iterator<Item = &'a Ob> {
+    let cap = Shape::capsule(s.a, s.b, s.width);
+    let (mine, layer) = (own(s, net), s.layer);
+    ix.near(layer, Rect::new(s.a, s.b).inflate(s.width)).map(|i| &ix.obs[i]).filter(move |o| mine(o) && distance(&cap, &o.shape).0 < 0.5)
+}
+
+/// Where something joins a track part-way along: the stretch of it (from `a`) the joint covers.
+struct Joint {
+    lo: f64,
+    hi: f64,
+    what: String,
+}
+
+fn joints(board: &Board, ix: &Index, s: &Seg, net: NetId) -> Vec<Joint> {
+    let l = s.a.distance(s.b);
+    let step = (s.width as f64 / 2.0).max(1.0);
+    let mm = |v: Coord| format!("{:.3}mm", v as f64 / 1e6);
+    touching(ix, s, net)
+        .filter_map(|o| {
+            let hit: Vec<f64> = (0..=(l / step).ceil() as usize)
+                .map(|i| (i as f64 * step).min(l))
+                .filter(|x| {
+                    let p = on(s, *x);
+                    distance(&Shape::capsule(p, p, s.width), &o.shape).0 < 0.5
+                })
+                .collect();
+            let (lo, hi) = (hit.first()? - step, hit.last()? + step);
+            // What reaches an end is that end's connection, not a joint part-way.
+            (lo > 0.0 && hi < l).then(|| {
+                let at = on(s, (lo + hi) / 2.0);
+                let name = o.key.as_ref().map_or_else(|| "copper".into(), |k| coppercraft_drc::names::describe(board, k));
+                Joint { lo, hi, what: format!("{name} joins it at ({}, {}), and bumps keep clear of that", mm(at.x), mm(at.y)) }
+            })
+        })
+        .collect()
+}
+
+/// The point `x` along `s` from `a`.
+fn on(s: &Seg, x: f64) -> Point {
+    let k = x / s.a.distance(s.b);
+    pt(s.a.x + ((s.b.x - s.a.x) as f64 * k).round() as Coord, s.a.y + ((s.b.y - s.a.y) as f64 * k).round() as Coord)
+}
+
+/// The stretches of `lo..hi` no joint covers.
+fn free(lo: f64, hi: f64, joints: &[Joint]) -> Vec<(f64, f64)> {
+    let mut taken: Vec<(f64, f64)> = joints.iter().map(|j| (j.lo, j.hi)).collect();
+    taken.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out = vec![];
+    let mut x = lo;
+    for (a, b) in taken {
+        if a.min(hi) > x {
+            out.push((x, a.min(hi)));
+        }
+        x = x.max(b);
+    }
+    if hi > x {
+        out.push((x, hi));
+    }
+    out
+}
+
 /// The path keeps clear of everything but its own net (and the track `skip`, which moves too).
+/// Its bumps (the parts off the track's line) keep clear of the net's own copper too, and whatever
+/// touched the track still touches what is left of the straight line.
 fn clear(board: &Board, ix: &Index, s: &Seg, net: NetId, skip: Option<usize>, path: &[Point]) -> bool {
     let info = ix.world.info(board, ObjectKind::Track, Some(net), Some(s.layer), None);
     let moving = |o: &Ob| skip.is_some() && o.src == skip;
     let f = Field::new(ix, s.layer, s.width, &info, Some(net), &moving, &[]);
-    path.windows(2).all(|w| f.clear(w[0], w[1]))
+    let mine = own(s, net);
+    let mut bumps = Field::new(ix, s.layer, s.width, &info, Some(net), &moving, &[]);
+    bumps.own = Some(&mine);
+    let l = s.a.distance(s.b);
+    let off = |p: Point| (((s.b.x - s.a.x) as f64 * (p.y - s.a.y) as f64 - (s.b.y - s.a.y) as f64 * (p.x - s.a.x) as f64) / l).abs() > 10.0;
+    let straight = |w: &[Point]| !off(w[0]) && !off(w[1]);
+    path.windows(2).all(|w| if straight(w) { f.clear(w[0], w[1]) } else { bumps.clear(w[0], w[1]) })
+        && touching(ix, s, net).all(|o| path.windows(2).any(|w| straight(w) && distance(&Shape::capsule(w[0], w[1], s.width), &o.shape).0 < 0.5))
 }
 
 /// The track from `a` to `b` with `k` bumps of height `h` to `side` (+1 left, -1 right), legs `u`
@@ -264,15 +342,28 @@ fn along(board: &Board, ix: &Index, s: &Seg, net: NetId, partner: Option<(&Seg, 
     let amp = opts.amplitude.map_or(style.default_amplitude(w), |a| a as f64);
     let u = opts.spacing.map_or(3.0 * w, |g| g as f64) + w + d;
     let margin = u.max(if style == Style::Trombone { u } else { amp }) + w + d / 2.0;
+    // Bumps stay between joints: in the stretch where they were started.
+    let mut taken = joints(board, ix, s, net);
+    if let Some((q, qn)) = partner {
+        taken.extend(joints(board, ix, q, qn).into_iter().map(|j| {
+            let (x, y) = (local(on(q, j.lo)).0, local(on(q, j.hi)).0);
+            Joint { lo: x.min(y), hi: x.max(y), what: j.what }
+        }));
+    }
+    let start = local(al.from).0.clamp(lo, hi);
+    let away = |r: &(f64, f64)| (r.0 - start).max(start - r.1).max(0.0);
+    let (lo, hi) = free(lo, hi, &taken).into_iter().min_by(|a, b| away(a).total_cmp(&away(b))).unwrap_or((lo, lo));
+    let why = taken.first().map_or(String::new(), |j| format!(" (on track {}, {})", al.track.0, j.what));
+    let short = || format!("track {} is too short for bumps {} apart (pick a longer track, or lower the gap){why}", al.track.0, mm(u));
     if hi - lo - 2.0 * margin < u {
-        return Err(format!("track {} is too short for bumps {} apart (pick a longer track, or lower the gap)", al.track.0, mm(u)));
+        return Err(short());
     }
     let clamp = |p: Point| local(p).0.clamp(lo + margin, hi - margin);
     let (t0, t1) = (clamp(al.from), clamp(al.to));
     let span = (t1 - t0).abs();
     let fit = style.fit(span, u);
     if fit == 0 {
-        return Err(format!("move further along track {} to make room for a bump (each takes {} of track)", al.track.0, mm(2.0 * u)));
+        return Err(format!("move further along track {} to make room for a bump (each takes {} of track){why}", al.track.0, mm(2.0 * u)));
     }
     let want = (need / style.gain(amp, u)).ceil().max(1.0) as usize;
     let want = if style == Style::Trombone { 1 } else { want };
@@ -323,7 +414,7 @@ fn along(board: &Board, ix: &Index, s: &Seg, net: NetId, partner: Option<(&Seg, 
     let (k, side) = best;
     if k == 0 {
         let where_ = if sides.len() == 1 { "on that side (try the other side" } else { "on either side (move the neighbours" };
-        return Err(format!("no room beside track {} for a {} bump {where_}, or lower the amplitude)", al.track.0, mm(height(1).min(amp))));
+        return Err(format!("no room beside track {} for a {} bump {where_}, or lower the amplitude){why}", al.track.0, mm(height(1).min(amp))));
     }
     Ok((k, paths(k, height(k), side)))
 }
@@ -355,10 +446,21 @@ pub fn tune_length(board: &Board, net: NetId, opts: &TuneOptions) -> Result<Tune
         }
         return Ok(out);
     }
-    // Room at full amplitude: (segment, bumps, side, run), longest tracks first.
+    // Each track is tuned in its stretches between joints.
+    let mut joint = None;
+    let mut parts: Vec<Seg> = vec![];
+    for s in &segs {
+        let taken = joints(board, &ix, s, net);
+        if let Some(j) = taken.first() {
+            joint.get_or_insert_with(|| format!("; on track {}, {}", s.id.0, j.what));
+        }
+        parts.extend(free(0.0, s.a.distance(s.b), &taken).into_iter().map(|(x, y)| Seg { id: s.id, at: s.at, layer: s.layer, a: on(s, x), b: on(s, y), width: s.width }));
+    }
+    parts.sort_by(|x, y| y.a.distance(y.b).total_cmp(&x.a.distance(x.b)));
+    // Room at full amplitude: (segment, bumps, side, run), longest stretches first.
     let mut slots: Vec<(usize, usize, f64, f64)> = vec![];
     let mut have = 0.0;
-    for (i, s) in segs.iter().enumerate() {
+    for (i, s) in parts.iter().enumerate() {
         if have >= need {
             break;
         }
@@ -388,10 +490,11 @@ pub fn tune_length(board: &Board, net: NetId, opts: &TuneOptions) -> Result<Tune
     }
     if have < need {
         return Err(format!(
-            "only room for {} more on {name}, it needs {} more to reach {} (give a larger amplitude or smaller spacing, or reroute {name} with longer straight runs clear of other copper)",
+            "only room for {} more on {name}, it needs {} more to reach {} (give a larger amplitude or smaller spacing, or reroute {name} with longer straight runs clear of other copper){}",
             mm(have.round() as Coord),
             mm(need.round() as Coord),
-            mm(opts.target)
+            mm(opts.target),
+            joint.unwrap_or_default()
         ));
     }
     // As few bumps as reach the target at full amplitude, each slot's bumps a little lower so the
@@ -401,7 +504,7 @@ pub fn tune_length(board: &Board, net: NetId, opts: &TuneOptions) -> Result<Tune
         if left < 1.0 {
             break;
         }
-        let s = &segs[i];
+        let s = &parts[i];
         let w = s.width as f64;
         let amp = opts.amplitude.map_or(style.default_amplitude(w), |a| a as f64);
         let u = opts.spacing.map_or(3.0 * w, |g| g as f64) + w;
@@ -414,7 +517,28 @@ pub fn tune_length(board: &Board, net: NetId, opts: &TuneOptions) -> Result<Tune
         left -= length(&path) - s.a.distance(s.b);
         gained_into(&mut out, s, path, take);
     }
+    stitch(&mut out, &segs);
     Ok(out)
+}
+
+/// One path per track: its tuned stretches in order, with the straight copper between them.
+fn stitch(out: &mut Tuned, segs: &[Seg]) {
+    let mut tracks: Vec<(Id, Vec<Vec<Point>>)> = vec![];
+    for (id, path) in out.replace.drain(..) {
+        match tracks.iter_mut().find(|t| t.0 == id) {
+            Some(t) => t.1.push(path),
+            None => tracks.push((id, vec![path])),
+        }
+    }
+    for (id, mut paths) in tracks {
+        let Some(s) = segs.iter().find(|s| s.id == id) else { continue };
+        paths.sort_by(|x, y| s.a.distance(x[0]).total_cmp(&s.a.distance(y[0])));
+        let mut path = vec![s.a];
+        path.extend(paths.into_iter().flatten());
+        path.push(s.b);
+        path.dedup();
+        out.replace.push((id, path));
+    }
 }
 
 /// Lengthen both nets of a pair together with bumps on track `al.track` and the partner's track
