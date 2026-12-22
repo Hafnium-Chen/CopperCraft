@@ -19,24 +19,94 @@ pub struct Eco {
     /// Board to schematic (back annotation) rather than schematic to board.
     back: bool,
     changes: Vec<Change>,
+    /// The command's warnings, and the parts it leaves off the board.
+    notes: Vec<String>,
     /// Why the update cannot run, in the engine's words.
     error: Option<String>,
     validated: bool,
     done: bool,
 }
 
+#[derive(Default)]
+struct Preview {
+    changes: Vec<Change>,
+    notes: Vec<String>,
+}
+
+/// The command's `warnings`, and the parts it cannot put on the board.
+fn notes(r: &serde_json::Value) -> Vec<String> {
+    let list = |k: &str| r[k].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect::<Vec<_>>();
+    let mut out = list("warnings");
+    let none = list("no_footprint");
+    if !none.is_empty() {
+        out.push(format!("No footprint in the library, so not added to the board: {}", none.join(", ")));
+    }
+    out
+}
+
+/// Parameter and footprint changes to the parts that stay on the board.
+fn component_changes(old: &pcb::Board, new: &pcb::Board) -> Vec<Change> {
+    // Pad nets are listed on their own.
+    let shape = |f: &pcb::Footprint| {
+        let mut f = f.clone();
+        for item in &mut f.items {
+            item.net = None;
+            if let pcb::Kind::Pad(p) = &mut item.kind {
+                p.net = None;
+            }
+        }
+        f
+    };
+    let mut out = vec![];
+    for c in &new.components {
+        let Some(o) = old.components.iter().find(|o| o.designator == c.designator) else { continue };
+        let (mut internal, mut listed) = (false, false);
+        for p in &c.params {
+            let was = o.params.iter().find(|q| q.name.eq_ignore_ascii_case(&p.name)).map(|q| q.value.as_str());
+            if was == Some(p.value.as_str()) {
+                continue;
+            }
+            if p.name.starts_with('_') {
+                internal = true;
+                continue;
+            }
+            listed = true;
+            let shown = |v: &str| if v.is_empty() { "(empty)".to_string() } else { v.to_string() };
+            out.push(("Change Parameter".into(), format!("{}.{}", c.designator, p.name), format!("{} to {}", was.map_or("(none)".into(), shown), shown(&p.value))));
+        }
+        // Execute must stay possible when nothing with a name to show changed.
+        if internal && !listed {
+            out.push(("Change Parameter".into(), c.designator.clone(), "internal data".into()));
+        }
+        if shape(&o.footprint) != shape(&c.footprint) {
+            let (was, now) = (&o.footprint.name, &c.footprint.name);
+            let detail = if was == now { format!("{now}: pads or artwork") } else { format!("{was} to {now}") };
+            out.push(("Change Footprint".into(), c.designator.clone(), detail));
+        }
+    }
+    out
+}
+
+impl Eco {
+    /// Whether the Validate and Execute buttons are live.
+    fn can_execute(&self) -> bool {
+        self.error.is_none() && !self.changes.is_empty() && !self.done
+    }
+}
+
 /// What running the update would change, found by running it on a copy of the project.
-fn preview(s: &Session, board: usize, back: bool) -> Result<Vec<Change>, String> {
+fn preview(s: &Session, board: usize, back: bool) -> Result<Preview, String> {
     let mut copy = Session::new(s.project.clone());
     copy.library = s.library.clone();
     if back {
         let r = copy.run("sch.update_from_pcb", json!({"board": board})).map_err(|e| e.to_string())?;
         let field = |c: &serde_json::Value, k: &str| c[k].as_str().unwrap_or_default().to_string();
-        return Ok(r["changes"].as_array().into_iter().flatten().map(|c| (field(c, "action"), field(c, "object"), field(c, "detail"))).collect());
+        let changes = r["changes"].as_array().into_iter().flatten().map(|c| (field(c, "action"), field(c, "object"), field(c, "detail"))).collect();
+        return Ok(Preview { changes, notes: notes(&r) });
     }
-    copy.run("pcb.update_from_schematic", json!({"board": board})).map_err(|e| e.to_string())?;
-    let (Some(old), Some(new)) = (s.project.boards.get(board), copy.project.boards.get(board)) else { return Ok(vec![]) };
-    let mut out: Vec<Change> = vec![];
+    let r = copy.run("pcb.update_from_schematic", json!({"board": board})).map_err(|e| e.to_string())?;
+    let (Some(old), Some(new)) = (s.project.boards.get(board), copy.project.boards.get(board)) else { return Ok(Preview::default()) };
+    let mut out = component_changes(old, new);
     for c in &new.components {
         if !old.components.iter().any(|o| o.designator == c.designator) {
             out.push(("Add Component".into(), c.designator.clone(), c.footprint.name.clone()));
@@ -101,7 +171,7 @@ fn preview(s: &Session, board: usize, back: bool) -> Result<Vec<Change>, String>
     }
     let order = |a: &str| ["Remove Component", "Add Component", "Add Net", "Change Pad Net"].iter().position(|x| *x == a).unwrap_or(9);
     out.sort_by(|a, b| order(&a.0).cmp(&order(&b.0)).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-    Ok(out)
+    Ok(Preview { changes: out, notes: notes(&r) })
 }
 
 impl Shell {
@@ -120,11 +190,11 @@ impl Shell {
             self.messages.push("there is no PCB in this project yet: add one with File > New > PCB first".into());
             return;
         }
-        let (changes, error) = match preview(&self.session, board, back) {
-            Ok(c) => (c, None),
-            Err(e) => (vec![], Some(e)),
+        let (Preview { changes, notes }, error) = match preview(&self.session, board, back) {
+            Ok(p) => (p, None),
+            Err(e) => (Preview::default(), Some(e)),
         };
-        self.eco = Eco { open: true, board, back, changes, error, validated: false, done: false };
+        self.eco = Eco { open: true, board, back, changes, notes, error, validated: false, done: false };
     }
 
     /// Draw the dialog and act on its buttons.
@@ -150,7 +220,7 @@ impl Shell {
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
-                    let can = e.error.is_none() && !e.changes.is_empty() && !e.done;
+                    let can = e.can_execute();
                     validate = ui.add_enabled(can, egui::Button::new("Validate Changes")).clicked();
                     execute = ui.add_enabled(can, egui::Button::new("Execute Changes")).clicked();
                     close = ui.button("Close").clicked();
@@ -182,6 +252,13 @@ impl Shell {
                     if e.changes.is_empty() && e.error.is_none() {
                         ui.label(if e.back { "The schematic already matches the PCB: nothing to change." } else { "The PCB already matches the schematic: nothing to change." });
                     }
+                    if !e.notes.is_empty() {
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("Warnings").strong());
+                        for note in &e.notes {
+                            ui.add(egui::Label::new(note).wrap());
+                        }
+                    }
                 });
             });
         });
@@ -204,12 +281,16 @@ impl Shell {
     pub(super) fn eco_validate(&mut self) {
         let board = self.eco.board;
         match preview(&self.session, board, self.eco.back) {
-            Ok(c) => (self.eco.changes, self.eco.validated) = (c, true),
+            Ok(p) => (self.eco.changes, self.eco.notes, self.eco.validated) = (p.changes, p.notes, true),
             Err(err) => self.eco.error = Some(err),
         }
     }
 
     pub(super) fn eco_execute(&mut self) {
+        // A scripted run can only do what a click could.
+        if !self.eco.can_execute() {
+            return;
+        }
         let board = self.eco.board;
         let id = if self.eco.back { "sch.update_from_pcb" } else { "pcb.update_from_schematic" };
         if self.engine(id, json!({"board": board})).is_some() {
@@ -222,5 +303,71 @@ impl Shell {
                 self.docs[i].fit = Some(Fit::Objects);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 10k resistor on a sheet and, updated from it, on a board.
+    fn placed() -> Session {
+        let mut s = Session::default();
+        // A symbol with no footprint, for the parts the board never gets.
+        let mut tie = s.library.get("RES-0603").unwrap().clone();
+        (tie.id, tie.footprint, tie.mpn) = ("NET-TIE".into(), Default::default(), String::new());
+        s.library.add([tie]);
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "10k", "mpn": "OLD-MPN"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        s
+    }
+
+    /// Change one parameter on the sheet, check the change order lists it, execute, read the BOM.
+    fn follows(name: &str, was: &str, now: &str, column: &str) {
+        let mut s = placed();
+        s.run("sch.set_param", json!({"designator": "R1", "name": name, "value": now})).unwrap();
+        let p = preview(&s, 0, false).unwrap();
+        assert_eq!(p.changes, vec![("Change Parameter".to_string(), format!("R1.{name}"), format!("{was} to {now}"))]);
+        assert!(Eco { changes: p.changes, ..Eco::default() }.can_execute(), "the Execute button is live");
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        let bom = s.run("reports.bill_of_materials", json!({"columns": [column]})).unwrap();
+        assert_eq!(bom["rows"][0][0], now, "{bom}");
+        assert!(preview(&s, 0, false).unwrap().changes.is_empty());
+    }
+
+    #[test]
+    fn a_changed_value_is_listed_and_reaches_the_bom() {
+        follows("Value", "10k", "47k", "Comment");
+    }
+
+    #[test]
+    fn a_changed_mpn_is_listed_and_reaches_the_bom() {
+        follows("MPN", "OLD-MPN", "NEW-MPN", "MPN");
+    }
+
+    #[test]
+    fn a_board_that_matches_lists_nothing() {
+        let p = preview(&placed(), 0, false).unwrap();
+        assert!(p.changes.is_empty() && p.notes.is_empty(), "{:?} {:?}", p.changes, p.notes);
+    }
+
+    #[test]
+    fn a_footprint_the_update_changes_is_listed() {
+        let s = placed();
+        let old = &s.project.boards[0];
+        let mut new = old.clone();
+        new.components[0].footprint.items.pop();
+        let lines = component_changes(old, &new);
+        assert_eq!(lines.iter().map(|l| (l.0.as_str(), l.1.as_str())).collect::<Vec<_>>(), [("Change Footprint", "R1")]);
+    }
+
+    #[test]
+    fn a_part_with_no_footprint_is_said_even_with_nothing_to_change() {
+        let mut s = placed();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "NET-TIE", "at": ["3000mil", "1000mil"], "designator": "NT1"})).unwrap();
+        let p = preview(&s, 0, false).unwrap();
+        assert!(p.notes.iter().any(|n| n.contains("NT1")), "{:?}", p.notes);
     }
 }
