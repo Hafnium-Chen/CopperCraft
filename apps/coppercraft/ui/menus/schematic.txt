@@ -156,6 +156,7 @@ View
   Pan                                           view.pan
   Refresh                                       view.refresh
   ---
+  View Configuration...                         view.view_configuration
   Full Screen                                   view.full_screen
   Panels
     Projects                                    view.panel.projects
@@ -169,6 +170,7 @@ View
     Differences                                 view.panel.differences
     Snippets                                    view.panel.snippets
     To-Do                                       view.panel.todo
+    View Configuration                          view.panel.view_configuration
   Toolbars
     Navigation                                  view.toolbars.navigation
     Schematic Standard                          view.toolbars.schematic_standard
