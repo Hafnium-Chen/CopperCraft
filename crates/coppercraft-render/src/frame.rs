@@ -37,7 +37,7 @@ pub fn draw_prims(v: &mut View, prims: &[Prim], native_text: bool) {
                 }
             }
             Prim::Text { .. } | Prim::Logo { .. } if native_text => {}
-            Prim::Text { text, at, height, anchor, bold, rgb, fit } => label(v, text, *at, *height, *anchor, *bold, *rgb, *fit),
+            Prim::Text { text, at, height, anchor, bold, rgb, fit, .. } => label(v, text, *at, *height, *anchor, *bold, *rgb, *fit),
             Prim::Logo { min, max, fallback, .. } => {
                 let h = ((max.y - min.y) / 5).min(3_000_000);
                 let c = pt((min.x + max.x) / 2, (min.y + max.y) / 2);

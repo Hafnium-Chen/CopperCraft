@@ -31,8 +31,22 @@ impl Prj {
         self.sections("Document").filter_map(|kv| get(kv, "DocumentPath")).map(str::to_string).collect()
     }
 
+    /// A warning when the project names a net identifier scope that is not read. Only 0, the
+    /// default (Automatic), is understood: no other value's meaning is known for certain.
+    pub fn scope_warning(&self, p: &Project) -> Option<String> {
+        let mode = self.sections.iter().filter(|(n, _)| n.eq_ignore_ascii_case("Design")).find_map(|(_, kv)| get(kv, "HierarchyMode"))?;
+        let opens = coppercraft_connect::net_scope(p).name();
+        (mode != "0").then(|| format!("the project sets a Net Identifier Scope (HierarchyMode={mode}) that is not read yet, so it opens as {opens} and nets may join or split differently: check the scope in Altium's Project Options and set the same one with sch.set_net_scope"))
+    }
+
     /// Project parameters and variants.
     pub fn apply(&self, p: &mut Project) {
+        // One [ParameterN] section each, as we export them, or all of them in [Parameters].
+        for kv in self.sections("Parameter") {
+            if let (Some(name), Some(value)) = (get(kv, "Name"), get(kv, "Value")) {
+                p.params.push(Param { name: name.into(), value: value.into() });
+            }
+        }
         if let Some((_, kv)) = self.sections.iter().find(|(n, _)| n == "Parameters") {
             let n: usize = get(kv, "ParameterCount").and_then(|v| v.parse().ok()).unwrap_or(0);
             for i in 0..=n {

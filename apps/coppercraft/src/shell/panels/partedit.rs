@@ -297,7 +297,7 @@ fn pick(part: &coppercraft_parts::Part, symbol: bool, q: Point, tol: Coord, unit
         pcb::Kind::Track { a, b, width, .. } => seg_dist(q, *a, *b) <= tol + *width as f64 / 2.0,
         pcb::Kind::Arc { arc, .. } => (((q.x - arc.centre.x) as f64).hypot((q.y - arc.centre.y) as f64) - arc.radius as f64).abs() <= tol,
         pcb::Kind::Text(t) => seg_dist(q, t.at, t.at) <= tol * 3.0,
-        pcb::Kind::Fill { a, b, .. } => (a.x.min(b.x)..=a.x.max(b.x)).contains(&q.x) && (a.y.min(b.y)..=a.y.max(b.y)).contains(&q.y),
+        pcb::Kind::Fill { a, b, angle, .. } => view::inside(&coppercraft_model::outline::fill_ring(*a, *b, *angle), q),
         pcb::Kind::Region { polygon, .. } => polygon.contains(q),
         _ => false,
     }).map(|i| PeSel::Item(i.id.0))
@@ -822,7 +822,7 @@ impl Shell {
                     }
                     pcb::Kind::Track { a, b, .. } => drop(p.line_segment([xf.p(*a), xf.p(*b)], hl)),
                     pcb::Kind::Arc { arc, .. } => drop(p.circle_stroke(xf.p(arc.centre), xf.len(arc.radius), hl)),
-                    pcb::Kind::Fill { a, b, .. } => drop(p.rect_stroke(egui::Rect::from_two_pos(xf.p(*a), xf.p(*b)), 0.0, hl, egui::StrokeKind::Outside)),
+                    pcb::Kind::Fill { a, b, angle, .. } => drop(p.add(egui::Shape::closed_line(coppercraft_model::outline::fill_ring(*a, *b, *angle).into_iter().map(|q| xf.p(q)).collect(), hl))),
                     pcb::Kind::Region { polygon, .. } => drop(p.add(egui::Shape::closed_line(polygon.outline.iter().map(|q| xf.p(*q)).collect(), hl))),
                     pcb::Kind::Text(t) => drop(p.circle_stroke(xf.p(t.at), 4.0, hl)),
                     _ => {}

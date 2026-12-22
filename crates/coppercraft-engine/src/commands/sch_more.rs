@@ -78,6 +78,7 @@ cmd!(DIFF_PAIR_DIRECTIVE, "sch.place.directives.differential_pair", "Differentia
                 angle: 0.0,
                 name: "Differential Pair".into(),
                 params: vec![Param { name: "DifferentialPairs".into(), value: "True".into() }],
+                hidden: vec![],
             }));
         }
         let pol = match a.polarity.to_ascii_lowercase().as_str() {
@@ -89,7 +90,7 @@ cmd!(DIFF_PAIR_DIRECTIVE, "sch.place.directives.differential_pair", "Differentia
             return Err(Error::Refused("give the pair a `name`; its positive and negative nets share it".into()));
         }
         let ps = vec![Param { name: "DifferentialPair".into(), value: a.name }, Param { name: "Polarity".into(), value: pol.into() }];
-        let mut out = push_sch(s, a.sheet, sch::Kind::ParameterSet(sch::ParameterSet { at, angle: 0.0, name: String::new(), params: ps }))?;
+        let mut out = push_sch(s, a.sheet, sch::Kind::ParameterSet(sch::ParameterSet { at, angle: 0.0, name: String::new(), params: ps, hidden: vec![] }))?;
         let netlist = coppercraft_connect::netlist(&s.project);
         let id = coppercraft_model::Id(out["id"].as_u64().unwrap_or(0));
         match super::drawing::touching_net(s, a.sheet, id, &netlist) {
@@ -105,11 +106,17 @@ pub fn pairs_from_netlist(b: &mut pcb::Board, netlist: &coppercraft_connect::Net
     let mut sides: std::collections::BTreeMap<String, (Option<String>, Option<String>)> = Default::default();
     for (net, ps) in &netlist.params {
         let Some(name) = coppercraft_model::param(ps, "DifferentialPair").filter(|n| !n.is_empty()) else { continue };
-        let e = sides.entry(name.to_string()).or_default();
-        match coppercraft_model::param(ps, "Polarity").map(str::to_ascii_lowercase).as_deref() {
-            Some("negative") => e.1 = Some(net.clone()),
-            _ => e.0 = Some(net.clone()),
-        }
+        // Altium's directive says only `True`: the net's name (_P / _N) says which pair and side.
+        let (name, positive) = match name.to_ascii_lowercase().as_str() {
+            "false" => continue,
+            "true" => match super::blanket::pair_side(net) {
+                Some(side) => side,
+                None => continue,
+            },
+            _ => (name.to_string(), !coppercraft_model::param(ps, "Polarity").is_some_and(|p| p.eq_ignore_ascii_case("negative"))),
+        };
+        let e = sides.entry(name).or_default();
+        if positive { e.0 = Some(net.clone()) } else { e.1 = Some(net.clone()) }
     }
     let mut added = vec![];
     for (name, (positive, negative)) in sides {

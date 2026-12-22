@@ -22,6 +22,10 @@ impl PageSetup {
     pub fn remembered() -> Self {
         Self { settings: prefs::get().page, ..Default::default() }
     }
+
+    pub(super) fn forget(&mut self) {
+        self.tex = None;
+    }
 }
 
 impl Shell {

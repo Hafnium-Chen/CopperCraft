@@ -74,11 +74,19 @@ pub fn export(project: &Project, source: &Path, dir: &Path) -> Result<Report, Er
 pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)>, Report), Error> {
     let src_dir = source.parent().unwrap_or(Path::new(".")).to_path_buf();
     let mut rel: Vec<PathBuf> = vec![];
+    let mut changed_params = None;
     match ext(source).as_str() {
         "prjpcb" => {
             let text = std::fs::read(source).map_err(io(source))?;
             rel.push(PathBuf::from(file_name(source)));
-            for d in crate::prj::Prj::parse(&String::from_utf8_lossy(&text)).documents() {
+            let prj = crate::prj::Prj::parse(&String::from_utf8_lossy(&text));
+            // The project file is copied as it is, so say when its parameters no longer match.
+            let mut was = Project::new("");
+            prj.apply(&mut was);
+            if was.params != project.params {
+                changed_params = Some(format!("{}: changed project parameters (the Net Identifier Scope and ERC settings are among them) are not written back to the .PrjPcb yet: change them in Altium under Project Options", file_name(source)));
+            }
+            for d in prj.documents() {
                 let r = PathBuf::from(d.replace('\\', "/"));
                 if src_dir.join(&r).is_file() {
                     rel.push(r);
@@ -88,7 +96,25 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         "pcbdoc" | "schdoc" => rel.push(PathBuf::from(file_name(source))),
         _ => return Err(Error::NotAltium(file_name(source))),
     }
+    // The project as the import made it, to read each sheet again with: its special strings
+    // (=ProjectName, =Title) then show what they showed at import, however the project has been
+    // renamed or edited since, and an untouched one is not mistaken for an edit.
+    let mut imported = Project::new(&source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+    if ext(source) == "prjpcb" {
+        let text = std::fs::read(source).map_err(io(source))?;
+        crate::prj::Prj::parse(&String::from_utf8_lossy(&text)).apply(&mut imported);
+    }
+    for r in &rel {
+        let name = file_name(r);
+        if ext(r) == "schdoc"
+            && let Some(s) = project.sheets.iter().find(|s| s.file.eq_ignore_ascii_case(&name))
+            && s.imported < crate::sch::IMPORT_REV
+        {
+            return Err(Error::Reimport(s.name.clone()));
+        }
+    }
     let mut report = Report::default();
+    report.warnings.extend(changed_params);
     let mut files = vec![];
     for r in rel {
         let from = src_dir.join(&r);
@@ -104,8 +130,12 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
                 Some(sheet) => {
                     let err = |e: coppercraft_altium::Error| Error::Read { path: name.clone(), msg: e.to_string() };
                     let mut doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).map_err(err)?).map_err(err)?;
-                    sch::write_sheet(project, sheet, &mut doc, &mut report);
-                    coppercraft_altium::patch::sch_doc(&doc, &bytes).map_err(err)?
+                    let storage = sch::write_sheet(project, &imported, sheet, &mut doc, &mut report);
+                    let patched = coppercraft_altium::patch::sch_doc(&doc, &bytes).map_err(err)?;
+                    match storage {
+                        Some(s) => coppercraft_altium::patch::patch_streams(&patched, &[("/Storage", &s)]).map_err(err)?,
+                        None => patched,
+                    }
                 }
                 None => bytes,
             },
@@ -429,7 +459,7 @@ fn fmt_mil(units: i32) -> String {
 /// The Altium font of a text: (name, bold, italic) for TrueType, none for stroke.
 fn true_type(t: &coppercraft_model::pcb::Text) -> Option<(&str, bool, bool)> {
     match &t.font {
-        coppercraft_model::pcb::TextFont::Stroke => None,
+        coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => None,
         coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => Some((family.as_str(), *bold, *italic)),
     }
 }
@@ -585,8 +615,14 @@ pub(super) fn footprint_layer(doc: &PcbDoc, file: &str, pl: Placement, l: Layer)
     let cv = Conv { cx: Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect() }, nets: 0 };
     let id = cv.side(Some(pl), l)? as u8;
     let al = AL::from_id(id);
-    let name = v7_name(al).or_else(|| {
-        Some(match al {
+    let name = object_layer_name(al)?;
+    Some((id, name))
+}
+
+/// The `V7_LAYER` name of any layer a footprint object can be on.
+fn object_layer_name(l: AL) -> Option<String> {
+    v7_name(l).or_else(|| {
+        Some(match l {
             AL::Mechanical(k) => format!("MECHANICAL{k}"),
             AL::Plane(k) => format!("PLANE{k}"),
             AL::KeepOut => "KEEPOUT".into(),
@@ -595,11 +631,10 @@ pub(super) fn footprint_layer(doc: &PcbDoc, file: &str, pl: Placement, l: Layer)
             AL::DrillDrawing => "DRILLDRAWING".into(),
             _ => return None,
         })
-    })?;
-    Some((id, name))
+    })
 }
 
-/// The `V7_LAYER` name of a layer that can change side.
+/// The `V7_LAYER` name of a signal, overlay, paste or solder layer.
 fn v7_name(l: AL) -> Option<String> {
     Some(match l {
         AL::Top => "TOP".into(),
@@ -626,7 +661,7 @@ fn carry(doc: &mut PcbDoc, cv: &Conv, ci: u16, m: Move, seen: &dyn Fn(u32) -> bo
     let side = |props: &mut PropRecord, now: AL| -> Option<u8> {
         let to = flipped(cv, props.get("V7_LAYER").and_then(|n| AL::from_v7_name(&n)).unwrap_or(now))?;
         if props.get("V7_LAYER").is_some() {
-            props.set("V7_LAYER", &v7_name(to)?);
+            props.set("V7_LAYER", &object_layer_name(to)?);
         }
         to.id()
     };
@@ -1420,5 +1455,20 @@ mod tests {
         assert_eq!(fmt_mil(43_700_000), "4370mil");
         assert_eq!(fmt_mil(43_705_000), "4370.5mil");
         assert_eq!(fmt_mil(-5), "-0.0005mil");
+    }
+}
+
+#[cfg(test)]
+mod side_tests {
+    use super::*;
+
+    #[test]
+    fn a_flipped_part_takes_its_paired_mechanical_layers_across() {
+        let cv = Conv { cx: Ctx { file: "a.PcbDoc", copper: vec![1, 32] }, nets: 0 };
+        for (from, to) in [(15, 16), (16, 15)] {
+            let now = flipped(&cv, AL::Mechanical(from));
+            assert_eq!(now, Some(AL::Mechanical(to)));
+            assert_eq!(now.and_then(object_layer_name), Some(format!("MECHANICAL{to}")));
+        }
     }
 }

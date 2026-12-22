@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 pub mod impedance;
 pub mod library;
 mod pcb;
+mod pictures;
 pub mod writeback;
 mod prj;
 mod sch;
@@ -26,6 +27,8 @@ pub enum Error {
     NotAltiumLibrary(String),
     #[error("{0} lists no schematic or board documents that could be found next to it")]
     Empty(String),
+    #[error("sheet {0} was imported by an older CopperCraft, and writing it back would lose pictures and dates from the Altium file; import it again first (nothing was written)")]
+    Reimport(String),
 }
 
 /// An imported project, and what could not be brought across.
@@ -56,6 +59,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             let text = std::fs::read(path).map_err(|e| Error::Read { path: path.display().to_string(), msg: e.to_string() })?;
             let prj = prj::Prj::parse(&String::from_utf8_lossy(&text));
             prj.apply(&mut out.project);
+            out.warnings.extend(prj.scope_warning(&out.project));
             let dir = path.parent().unwrap_or(Path::new("."));
             let mut docs = vec![];
             for d in prj.documents() {
