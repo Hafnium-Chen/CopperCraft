@@ -554,6 +554,34 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A polygon Altium never poured has no copper to take as current, so it stays unpoured.
+    #[test]
+    fn an_imported_empty_polygon_is_not_exported() {
+        use coppercraft_altium::ole::Compound;
+        use coppercraft_altium::pcb::{PcbDoc, PropRecord};
+        let dir = std::env::temp_dir().join(format!("coppercraft-pour-bare-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Board.PcbDoc");
+        let mut doc = PcbDoc::from_compound(Compound::default());
+        doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NAME", "Top Layer")]));
+        doc.nets_mut().push(PropRecord::from_pairs(&[("NAME", "GND")]));
+        doc.polygons_mut().push(PropRecord::from_pairs(&[("LAYER", "TOP"), ("NET", "0"), ("NAME", "Ground"), ("KIND0", "0"), ("VX0", "0mil"), ("VY0", "0mil"), ("KIND1", "0"), ("VX1", "900mil"), ("VY1", "0mil"), ("KIND2", "0"), ("VX2", "900mil"), ("VY2", "900mil")]));
+        doc.to_compound().write(&path).unwrap();
+
+        let mut s = Session::default();
+        s.run("project.import_altium", json!({"path": path})).unwrap();
+        // Altium's "UnpouredPolygon" rule, which this hand-made file lacks.
+        use coppercraft_model::rules::{Rule, RuleKind};
+        s.project.boards[0].rules.push(Rule::new(RuleKind::ModifiedPolygon, "UnpouredPolygon", 1));
+        let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
+        assert!(drc["violations"].as_array().unwrap().iter().any(|v| v["kind"] == "unpoured_polygon" && v["message"].as_str().unwrap().contains("has not been poured")), "{drc}");
+        let err = s.run("export.gerbers", json!({"dir": dir.join("out")})).unwrap_err().to_string();
+        let id = s.project.boards[0].items.iter().find(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Pour(_))).unwrap().id.0;
+        assert!(err.contains("\"Ground\"") && err.contains(&format!("pcb.pour.repour {{\"board\": 0, \"ids\": [{id}]}}")), "{err}");
+        assert!(!dir.join("out").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn a_via_dropped_on_a_pour_stitches_it() {
         let mut s = led();

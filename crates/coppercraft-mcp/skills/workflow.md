@@ -342,6 +342,9 @@ parameters from the schematic part with the same designator (a PcbDoc holds only
     which a fab does not build; Mechanical 16 is still written when the board has its own objects on it, such as fab notes; `export.gerbers {"mechanical": [1, 15, 16]}` plots only those (courtyards included), and an
     outjob's Gerber settings take `layers` (file suffixes to keep), `exclude` (suffixes to drop) and `mechanical`.
     Drill files carry the local date and time they were written.
+    `export.gerbers`, `export.ipc2581` and an output job's Gerber or IPC-2581 outputs are refused, writing nothing, while a
+    polygon pour is out of date (something moved or was added near it since it was poured): the error names the pours, and
+    `pcb.pour.repour {"board": 0}` (Tools > Polygon Pours > Repour All) fixes it.
     Say what the fab builds first: `pcb.stackup {"board": 0, "thickness": "1.6mm", "copper": "1oz", "finish": "ENIG", "mask": "green", "silk": "white"}`
     (`pcb.stackup {"board": 0}` alone shows it; the default is 1.6 mm, 1 oz, lead-free HASL, green, white).
     More copper layers: `pcb.stackup {"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, {"name": "PWR", "kind": "plane"}, "Bottom Layer"]}`
