@@ -27,6 +27,17 @@ pub(super) struct ParamManager {
     new_column: String,
     rename: Option<(String, String)>,
     sort: Option<(usize, bool)>,
+    /// The table as last built, reused until an edit, an option, the filter or the sort changes.
+    cache: Option<Cache>,
+}
+
+/// The table for one state of the design and of the dialog's controls.
+struct Cache {
+    key: (u64, String, String, Option<(usize, bool)>),
+    table: Value,
+    columns: Vec<String>,
+    /// Filtered and sorted.
+    rows: Vec<Value>,
 }
 
 struct Change {
@@ -48,7 +59,7 @@ impl Shell {
 
     pub(super) fn show_param_manager(&mut self) {
         let selection = self.session.selection.iter().filter_map(|s| if let Sel::Sheet { sheet, id } = s { Some((*sheet, *id)) } else { None }).collect();
-        self.param_manager = Some(ParamManager { options: true, parts: true, ports: false, symbols: false, selected_only: false, exclude_system: true, selection, pending: BTreeMap::new(), review: None, filter: String::new(), new_column: String::new(), rename: None, sort: None });
+        self.param_manager = Some(ParamManager { options: true, parts: true, ports: false, symbols: false, selected_only: false, exclude_system: true, selection, pending: BTreeMap::new(), review: None, filter: String::new(), new_column: String::new(), rename: None, sort: None, cache: None });
     }
 
     pub(super) fn param_manager_dialog(&mut self, ctx: &egui::Context) {
@@ -85,22 +96,28 @@ impl Shell {
         if pm.selected_only {
             args["only"] = pm.selection.iter().map(|(s, i)| json!({"sheet": s, "id": i})).collect();
         }
-        let table = self.session.run("sch.parameters.table", args).unwrap_or_else(|e| json!({"columns": [], "rows": [], "error": e.to_string()}));
-        let columns: Vec<String> = table["columns"].as_array().map(|c| c.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
-        let mut rows: Vec<Value> = table["rows"].as_array().cloned().unwrap_or_default();
-        let filter = pm.filter.trim().to_lowercase();
+        let key = (self.session.edits, args.to_string(), pm.filter.trim().to_lowercase(), pm.sort);
+        if pm.cache.as_ref().is_none_or(|c| c.key != key) {
+            let table = self.session.run("sch.parameters.table", args).unwrap_or_else(|e| json!({"columns": [], "rows": [], "error": e.to_string()}));
+            let columns: Vec<String> = table["columns"].as_array().map(|c| c.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            let mut rows: Vec<Value> = table["rows"].as_array().cloned().unwrap_or_default();
+            let cell = |r: &Value, name: &str| r["values"][name].as_str().unwrap_or("").to_string();
+            if !key.2.is_empty() {
+                rows.retain(|r| r["designator"].as_str().unwrap_or("").to_lowercase().contains(&key.2) || columns.iter().any(|c| cell(r, c).to_lowercase().contains(&key.2)));
+            }
+            match pm.sort {
+                Some((0, _)) => rows.sort_by_cached_key(|r| coppercraft_model::designator_key(r["designator"].as_str().unwrap_or(""))),
+                Some((c, _)) if c <= columns.len() => rows.sort_by_cached_key(|r| cell(r, &columns[c - 1]).to_lowercase()),
+                _ => {}
+            }
+            if let Some((_, false)) = pm.sort {
+                rows.reverse();
+            }
+            pm.cache = Some(Cache { key, table, columns, rows });
+        }
+        let cache = pm.cache.take().unwrap_or_else(|| unreachable!("the cache was just built"));
+        let (table, columns, rows) = (&cache.table, &cache.columns, &cache.rows);
         let cell_now = |r: &Value, name: &str| r["values"][name].as_str().unwrap_or("").to_string();
-        if !filter.is_empty() {
-            rows.retain(|r| r["designator"].as_str().unwrap_or("").to_lowercase().contains(&filter) || columns.iter().any(|c| cell_now(r, c).to_lowercase().contains(&filter)));
-        }
-        match pm.sort {
-            Some((0, _)) => rows.sort_by_cached_key(|r| coppercraft_model::designator_key(r["designator"].as_str().unwrap_or(""))),
-            Some((c, _)) if c <= columns.len() => rows.sort_by_cached_key(|r| cell_now(r, &columns[c - 1]).to_lowercase()),
-            _ => {}
-        }
-        if let Some((_, false)) = pm.sort {
-            rows.reverse();
-        }
         let (mut accept, mut revert, mut cross, mut column_op): (bool, bool, Option<(usize, u64)>, Option<(String, Option<String>, i32)>) = (false, false, None, None);
         let mut add_column: Option<String> = None;
         dialog::window(ctx, "Parameter Table Editor", Size::Large).id(egui::Id::new("pm_table")).open(open).show(ctx, |ui| {
@@ -152,8 +169,9 @@ impl Shell {
                 return;
             }
             let heads: Vec<&str> = std::iter::once("Designator").chain(columns.iter().map(String::as_str)).collect();
-            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-                egui::Grid::new("pm_grid").striped(true).num_columns(heads.len()).spacing([8.0, 2.0]).show(ui, |ui| {
+            // The header stays put; only the rows in view are built.
+            egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
+                ui.horizontal(|ui| {
                     for (c, h) in heads.iter().enumerate() {
                         let arrow = match pm.sort {
                             Some((s, up)) if s == c => if up { " ^" } else { " v" },
@@ -198,14 +216,17 @@ impl Shell {
                             });
                         }
                     }
-                    ui.end_row();
-                    for r in rows.iter().take(2000) {
+                });
+                let row_h = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_h, rows.len(), |ui, range| {
+                    for r in &rows[range] {
+                      ui.horizontal(|ui| {
                         let (sheet, id) = (r["sheet"].as_u64().unwrap_or(0) as usize, r["id"].as_u64().unwrap_or(0));
                         let readonly = r["readonly"].as_bool().unwrap_or(false);
                         let key = (sheet, id, "Designator".to_string());
                         let designator = r["designator"].as_str().unwrap_or("");
                         let mut cells: Vec<(String, String, bool)> = vec![("Designator".into(), pm.pending.get(&key).cloned().unwrap_or_else(|| designator.to_string()), designator.starts_with('~'))];
-                        for c in &columns {
+                        for c in columns {
                             cells.push((c.clone(), pm.pending.get(&(sheet, id, c.clone())).cloned().unwrap_or_else(|| cell_now(r, c)), false));
                         }
                         for (i, (name, mut text, _)) in cells.into_iter().enumerate() {
@@ -236,7 +257,7 @@ impl Shell {
                                 cross = Some((sheet, id));
                             }
                         }
-                        ui.end_row();
+                      });
                     }
                 });
             });
@@ -290,5 +311,6 @@ impl Shell {
                 }
             }
         }
+        pm.cache = Some(cache);
     }
 }
