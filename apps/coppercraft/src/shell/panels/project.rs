@@ -215,6 +215,10 @@ impl Shell {
             lib_todo = super::project_libs::tree(ui, &libs);
         });
         head.header_response.context_menu(|ui| {
+            if ui.button("Compile PCB Project").clicked() {
+                todo = Some(Do::Command("project.compile_pcb_project"));
+                ui.close();
+            }
             ui.menu_button("Add New to Project", |ui| {
                 if ui.button("Schematic").clicked() {
                     todo = Some(Do::Add(DocKind::Schematic));
@@ -241,8 +245,16 @@ impl Shell {
                     }
                 });
             });
+            if ui.button("Add Existing to Project...").on_hover_text("A sheet, a board or a .cclib library from disk").clicked() {
+                todo = Some(Do::Command("project.add_existing_to_project"));
+                ui.close();
+            }
             if ui.button("Save Project").clicked() {
                 todo = Some(Do::Save);
+                ui.close();
+            }
+            if ui.button("Project Options...").clicked() {
+                todo = Some(Do::Command("project.project_options"));
                 ui.close();
             }
             // What is not built yet sits below the built actions, so the top of the menu always works.
