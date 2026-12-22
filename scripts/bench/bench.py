@@ -40,11 +40,19 @@ def timed(cmd):
         mb = int(re.search(r"Maximum resident set size \(kbytes\): (\d+)", err).group(1)) / 1e3
     return p.returncode == 0, secs, mb, out
 
-def row(name, phase, r, base=None):
-    ok, secs, mb, _ = r
-    net = f"{secs - base:.2f}" if base is not None and ok else ""
-    result = {True: "ok", False: "FAILED", None: f"over {LIMIT} s"}[ok]
-    print(f"| {name} | {phase} | {result} | {secs:.2f} | {net} | {mb:.0f} |", flush=True)
+def findings(out):
+    """ERC and DRC counts from the command's JSON result, whatever the CLI's exit status was."""
+    count = re.search(r'"count"\s*:\s*(\d+)', out)
+    errors = re.search(r'"errors"\s*:\s*(\d+)', out)
+    return f"{count.group(1)} ({errors.group(1) if errors else '?'} errors)" if count else ""
+
+def row(name, phase, r, base=None, counts=False):
+    ok, secs, mb, out = r
+    net = f"{secs - base:.2f}" if base is not None and ok is not None else ""
+    found = findings(out) if counts else ""
+    # A check that ran and reported problems is a result, not a failure: the counts say what it found.
+    result = {True: "ok", False: "ran, problems" if found else "FAILED", None: f"over {LIMIT} s"}[ok]
+    print(f"| {name} | {phase} | {result} | {found} | {secs:.2f} | {net} | {mb:.0f} |", flush=True)
 
 def project(cli, src, work):
     name = Path(src).stem
@@ -69,7 +77,7 @@ def project(cli, src, work):
         ("DRC, board 0", "pcb.drc", "{}"),
         ("Gerbers, board 0", "export.gerbers", json.dumps({"dir": str(work / f"{name}-gerbers")})),
     ]:
-        row(name, phase, do(cmd, params), b)
+        row(name, phase, do(cmd, params), b, counts=phase.startswith(("ERC", "DRC")))
 
 def edits(cli, work):
     for sheets in (1, 2, 4, 8, 16):
@@ -84,7 +92,7 @@ def main():
     ap.add_argument("--edits", action="store_true")
     ap.add_argument("projects", nargs="*")
     a = ap.parse_args()
-    print("| design | phase | result | wall s | minus open s | peak MB |\n|---|---|---|---|---|---|")
+    print("| design | phase | result | findings | wall s | minus open s | peak MB |\n|---|---|---|---|---|---|---|")
     with tempfile.TemporaryDirectory(prefix="ccbench-") as t:
         work = Path(t)
         for p in a.projects:
