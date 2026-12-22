@@ -127,7 +127,8 @@ impl Shell {
             self.page.preview_open |= preview;
             self.page.setup_open = open && !close;
         }
-        if self.page.settings != prefs::get().page
+        // Saved once a drag has ended (or the dialog closed), not on every step of a drag.
+        if !ctx.input(|i| i.pointer.any_down()) && self.page.settings != prefs::get().page
             && let Err(e) = prefs::set_page(self.page.settings)
         {
             self.messages.push(format!("Page Setup: could not remember the settings: {e}"));
