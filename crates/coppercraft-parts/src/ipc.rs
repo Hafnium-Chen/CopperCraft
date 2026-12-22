@@ -728,7 +728,8 @@ fn no_lead(d: &mut Dims) -> Result<Footprint, String> {
         for m in [n.saturating_sub(1), n + 1] {
             if (1..=pins).contains(&m) && same_side(*n, m) {
                 let room = if given_widths.contains_key(&m) { pitch - PAD_GAP } else { 2.0 * (pitch - PAD_GAP) - x };
-                l.2 = round(l.2.min(room));
+                // A trimmed width rounds down, so the 0.01 mm grid never eats into the gap.
+                l.2 = if l.2 > room { (room * 100.0 + 1e-9).floor() / 100.0 } else { round(l.2) };
             }
         }
     }
@@ -1450,6 +1451,13 @@ mod against_datasheets {
         let (fp, _) = generate("dfn", &json!({"pins": 10, "pitch": 0.5, "body_w": [0.9, 1.1], "body_l": [2.4, 2.6], "lead_len": [0.3, 0.43], "lead_w": [0.15, 0.25],
             "lead_overrides": [{"pins": [2, 3], "lead_w": [0.25, 0.3]}]})).unwrap();
         check("USON-10 pair", &fp, &[("2", -c, 0.5, len, 0.29), ("3", -c, 0.0, len, 0.29), ("1", -c, 1.0, len, 0.22)]);
+        // A fractional pitch: the wide override is capped without rounding up, so both gaps stay at 0.2 mm or more.
+        let (fp, _) = generate("dfn", &json!({"pins": 10, "pitch": 0.503, "body_w": [0.9, 1.1], "body_l": [2.4, 2.6], "lead_len": [0.3, 0.43], "lead_w": [0.15, 0.25],
+            "lead_overrides": [{"pins": [3], "lead_w": [0.35, 0.45]}]})).unwrap();
+        let got = pads(&fp);
+        let w = |n: &str| got.iter().find(|p| p.0 == n).unwrap().4;
+        let gap = |a: &str, b: &str| 0.503 - (w(a) + w(b)) / 2.0;
+        assert!(gap("2", "3") >= 0.2 - 1e-9 && gap("3", "4") >= 0.2 - 1e-9, "{} {}", gap("2", "3"), gap("3", "4"));
         let bad = |o: Value| generate("dfn", &json!({"pins": 10, "pitch": 0.5, "body_w": [0.9, 1.1], "body_l": [2.4, 2.6], "lead_len": [0.3, 0.43], "lead_w": [0.15, 0.25], "lead_overrides": o})).unwrap_err();
         assert!(bad(json!([{"pins": [11], "lead_w": 0.4}])).contains("from 1 to 10"));
         assert!(bad(json!([{"pins": [3], "lead_w": 0.4}, {"pins": [3], "lead_w": 0.3}])).contains("more than one"));
