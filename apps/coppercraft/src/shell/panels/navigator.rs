@@ -31,7 +31,7 @@ impl Shell {
 
     /// The Navigator's rows for a documents view. Compiling the project walks every part and pin,
     /// so it is done once per edit, not per frame.
-    fn pn_nav(&mut self, view: usize) -> Result<Value, String> {
+    pub(in crate::shell) fn pn_nav(&mut self, view: usize) -> Result<Value, String> {
         let key = (self.session.edits, view.min(2));
         if self.pn.nav_cache.as_ref().is_none_or(|(k, _)| *k != key) {
             let r = self.session.run("project.navigator", json!({"view": VIEWS[key.1].0})).map_err(|e| e.to_string());

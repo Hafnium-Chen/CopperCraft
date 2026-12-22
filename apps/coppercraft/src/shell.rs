@@ -31,6 +31,7 @@ mod jump;
 mod sch_extra;
 mod fp_manager;
 mod reports;
+mod measure_snap;
 mod rules_editor;
 mod sch_menu;
 mod sch_tools;
@@ -399,6 +400,10 @@ impl Shell {
         session.track_document_saves();
         self.session = session;
         self.v3_reset();
+        self.param_manager = None;
+        // Compare and its chooser are about the old project's documents.
+        self.cmp = Default::default();
+        self.forget_variant_part();
         self.docs.clear();
         self.closed_part_tabs.clear();
         self.cancel_pending_tab_close();
@@ -417,6 +422,12 @@ impl Shell {
         self.board_cache = Default::default();
         self.board_pick_cache = Default::default();
         self.cross.netlist = None;
+        // These are kept by edit count, which another project may have too.
+        self.forget_variant_rows();
+        self.pn.forget();
+        self.align.pours.forget();
+        self.page.forget();
+        outjob_doc::forget();
         self.st.hierarchy_parents.clear();
         self.st.menu = None;
         self.st.selected_entry = None;
@@ -430,6 +441,10 @@ impl Shell {
     fn refresh_project_references(&mut self, previous_generation: u64, previous_replacement: u64) {
         if self.session.project_replacement() != previous_replacement {
             self.v3_reset();
+            self.param_manager = None;
+            // Compare and its chooser are about the old project's documents.
+            self.cmp = Default::default();
+            self.forget_variant_part();
             self.docs.clear();
             self.closed_part_tabs.clear();
             self.cancel_pending_tab_close();
@@ -984,6 +999,7 @@ impl Shell {
                     let committed = self.cross.netlist.as_ref()
                         .filter(|_| net_colours && self.drag_view.is_none()).map(|(_, nets)| nets);
                     self.sheet_cache.update(key, project, doc.index, committed);
+                    view::load_pictures(p.ctx(), &project.images);
                     view::sheet_cached(&p, &xf, &self.sheet_cache, sheet);
                     if let Some((_, ids)) = self.pn.sch_mask.as_ref().filter(|(s, _)| *s == doc.index) {
                         view::sheet_mask(&p, &xf, &self.sheet_cache, sheet, ids);
@@ -1375,6 +1391,41 @@ mod sheet_cache_tests {
             shell.replace_project_session(session);
             assert_eq!(shell.sheet_netlist().items.get(&(0, wire)).map(String::as_str), Some(name));
         }
+    }
+
+    #[test]
+    fn an_unedited_project_does_not_show_the_last_ones_rows() {
+        let project = |des: &str, net: &str| {
+            let mut s = Session::default();
+            s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+            s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": des})).unwrap();
+            s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+            s.run("pcb.pour.add", json!({"board": 0, "net": net, "layer": "top", "points": [[0, 0], ["5mm", 0], ["5mm", "5mm"]], "settings": {"remove_islands": false}})).unwrap();
+            s.project
+        };
+        let (a, b) = (project("R1", "NETA"), project("C7", "NETB"));
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        let mut check = |shell: &mut Shell, des: &str, net: &str, not: &str| {
+            let (rows, nav) = (shell.variant_rows().to_string(), shell.pn_nav(0).unwrap().to_string());
+            assert!(rows.contains(des) && !rows.contains(not), "Variant Management: {rows}");
+            assert!(nav.contains(des) && !nav.contains(not), "Navigator: {nav}");
+            assert_eq!(shell.pour_rows(0)[0].net.as_deref(), Some(net));
+        };
+        // Another project opened: a new session, whose edit count starts at 0 again.
+        for (p, des, net, not) in [(&a, "R1", "NETA", "C7"), (&b, "C7", "NETB", "R1")] {
+            shell.replace_project_session(Session::new(p.clone()));
+            assert_eq!(shell.session.edits, 0);
+            check(&mut shell, des, net, not);
+            shell.show_param_manager();
+        }
+        // The same session with another project in it, as restoring a revision does.
+        let (generation, replacement) = (shell.session.project_generation(), shell.session.project_replacement());
+        shell.session.replace(a, None);
+        shell.refresh_project_references(generation, replacement);
+        assert_eq!(shell.session.edits, 0);
+        check(&mut shell, "R1", "NETA", "C7");
+        // Values typed for the old project's parts are not kept for the new one's.
+        assert!(shell.param_manager.is_none());
     }
 
     #[test]

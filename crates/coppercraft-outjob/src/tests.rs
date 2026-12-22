@@ -63,7 +63,7 @@ fn default_fab_runs_on_led_board() {
         let o = rep.outputs.iter().find(|o| o.output == n).unwrap();
         assert!(o.files[0].ends_with(file), "{:?}", o.files);
         let b = pdf(n);
-        assert!(b.starts_with(b"%PDF-1.4") && b.ends_with(b"%%EOF\n"), "{n}");
+        assert!(b.starts_with(b"%PDF-1.5") && b.ends_with(b"%%EOF\n"), "{n}");
         assert_eq!(pages(&b), count, "{n}");
     }
     let fab = coppercraft_render::pdf::text(&pdf("Fab Drawing"));
@@ -72,11 +72,10 @@ fn default_fab_runs_on_led_board() {
     }
     let asm = coppercraft_render::pdf::text(&pdf("Assembly Drawing"));
     assert!(asm.contains("(Bill of materials)") && asm.contains("(R1)") && asm.contains("(2 of 2)"), "assembly text");
-    // The schematic is printed on the sheet's own paper with its template's title block.
+    // The schematic is printed on the smallest ISO paper that holds the sheet, with its template's title block.
     let sch = coppercraft_render::pdf::text(&pdf("Schematic"));
-    let size = p.sheets[0].size;
-    let media = format!("/MediaBox [0 0 {:.2} {:.2}]", to_mm_f(size.x), to_mm_f(size.y));
-    assert!(sch.contains(&media) && sch.to_ascii_uppercase().contains("(TITLE)") && sch.contains("(1 of 1)"), "schematic frame {media}");
+    let media = "/MediaBox [0 0 841.89 595.28]";
+    assert!(sch.contains(media) && sch.to_ascii_uppercase().contains("(TITLE)") && sch.contains("(1 of 1)"), "schematic frame {media}");
     let mut readme = String::new();
     z.by_name("readme.txt").unwrap().read_to_string(&mut readme).unwrap();
     assert!(readme.contains("DRILL TABLE") && readme.contains("HASL") && readme.contains("F_Cu"), "{readme}");
@@ -111,6 +110,23 @@ fn default_fab_runs_on_led_board() {
     check("R1", 13.0, 10.0, 0.0);
     check("D1", 19.0, 10.0, 180.0);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_sheet_of_a_paper_size_prints_on_it_at_one_to_one() {
+    let fit = |w: f32, h: f32| crate::pdfs::paper_fit(w * 72.0 / 25.4, h * 72.0 / 25.4);
+    for (w, h, paper) in [
+        (297.0, 210.0, (841.89, 595.28)),
+        (210.0, 297.0, (595.28, 841.89)),
+        (420.0, 297.0, (1190.55, 841.89)),
+        (279.4, 215.9, (792.0, 612.0)),
+    ] {
+        assert_eq!(fit(w, h), (paper, 1.0), "{w} x {h}");
+    }
+    // Altium's A4 sheet style (11500 x 7600 mil) is smaller than the paper: scaled into the margin.
+    let (paper, scale) = fit(292.1, 193.04);
+    assert_eq!(paper, (841.89, 595.28));
+    assert!((scale - 1.0006).abs() < 1e-3, "{scale}");
 }
 
 #[test]
@@ -295,10 +311,6 @@ fn board_only_project_skips_the_schematic_pdf() {
     assert!(sch.files.is_empty() && sch.warnings.iter().any(|w| w.contains("sch.sheet.add")), "{:?}", sch.warnings);
     assert!(!sch.path.exists(), "{}", sch.path.display());
     std::fs::remove_dir_all(&root).ok();
-}
-
-fn to_mm_f(c: coppercraft_geom::Coord) -> f32 {
-    coppercraft_geom::to_mm(c) as f32 * coppercraft_render::pdf::PT_PER_MM
 }
 
 #[test]
@@ -511,6 +523,38 @@ fn schematic_pdf_uses_the_face_recorded_on_text() {
     assert!(pdf.contains("/LiberationSerif-BoldItalic"));
     assert!(pdf.contains("(Measured 10 kΩ) Tj"));
     assert!(pdf.contains("(At 25°C) Tj"));
+}
+
+#[test]
+fn the_schematic_pdf_follows_its_job_options_and_variant() {
+    use crate::ColourSet;
+    let mut p = led_project();
+    let d = p.sch_components().next().unwrap().1.designator.clone();
+    p.variants.push(serde_json::from_value(serde_json::json!({"name": "Lite", "not_fitted": [d]})).unwrap());
+    let text = |settings, variant| coppercraft_render::pdf::text(&crate::pdfs::schematic_variant(&p, "2026-12-21", settings, variant).unwrap());
+    let base = text(SchematicPdfSettings::default(), None);
+    assert!(base.contains("/Type /OCG /Name (Components)") && base.contains("/Type /OCG /Name (Wires)"), "layers");
+    assert!(!base.contains("/Name (Not fitted)"));
+    assert!(text(SchematicPdfSettings::default(), Some("Lite")).contains("/Type /OCG /Name (Not fitted)"), "the variant crosses out {d}");
+    assert!(crate::pdfs::schematic_variant(&p, "2026-12-21", Default::default(), Some("Nope")).is_err());
+    // An empty name is the base design even when a variant is active.
+    let mut active = p.clone();
+    active.variants[0].active = true;
+    let on = |v| coppercraft_render::pdf::text(&crate::pdfs::schematic_variant(&active, "2026-12-21", Default::default(), v).unwrap());
+    assert!(!on(Some("")).contains("/Name (Not fitted)"));
+    assert!(on(None).contains("/Name (Not fitted)"));
+    assert!(base.contains("/Outlines"));
+    assert!(!text(SchematicPdfSettings { include_bookmarks: false, ..Default::default() }, None).contains("/Outlines"));
+    // Mono and grey pages hold no coloured fills or strokes.
+    for colour_set in [ColourSet::Gray, ColourSet::Mono] {
+        let t = text(SchematicPdfSettings { colour_set, ..Default::default() }, None);
+        for line in t.lines().filter(|l| l.ends_with(" rg") || l.contains(" RG ") || l.contains(" rg ")) {
+            let nums: Vec<f32> = line.split_whitespace().filter_map(|w| w.parse().ok()).take(3).collect();
+            if let [r, g, b] = nums[..] {
+                assert!(r == g && g == b, "{colour_set:?} wrote a colour: {line}");
+            }
+        }
+    }
 }
 
 #[test]

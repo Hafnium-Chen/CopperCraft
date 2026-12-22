@@ -15,6 +15,11 @@ pub const fn all(n: usize) -> u16 {
 
 /// The "All" button and one button per kind of `objects`; clicking flips that bit of `filter`.
 pub fn buttons(ui: &mut egui::Ui, objects: &[&str], filter: &AtomicU16) {
+    buttons_for(ui, objects, filter, "Whether clicks and box selection pick");
+}
+
+/// The same buttons for another choice of kinds; each one's hover text is `tip` and its name.
+pub fn buttons_for(ui: &mut egui::Ui, objects: &[&str], filter: &AtomicU16, tip: &str) {
     let every = all(objects.len());
     let f = filter.load(Relaxed);
     ui.horizontal_wrapped(|ui| {
@@ -23,7 +28,7 @@ pub fn buttons(ui: &mut egui::Ui, objects: &[&str], filter: &AtomicU16) {
             filter.store(if f == every { 0 } else { every }, Relaxed);
         }
         for (i, name) in objects.iter().enumerate() {
-            if ui.selectable_label(on(f, i), *name).on_hover_text(format!("Whether clicks and box selection pick {}", name.to_lowercase())).clicked() {
+            if ui.selectable_label(on(f, i), *name).on_hover_text(format!("{tip} {}", name.to_lowercase())).clicked() {
                 filter.fetch_xor(1 << i, Relaxed);
             }
         }

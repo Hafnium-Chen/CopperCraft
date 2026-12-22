@@ -177,6 +177,7 @@
 - Snap To Guides
 + Snap To Axes
 + Snap To Objects
++ Objects To Snap To
 # Snapping Distance
 + Snap Distance
 + Axis Snap Range

@@ -475,6 +475,7 @@ pub fn sch_anchor(i: &sch::Item) -> Point {
             sch::Kind::Text(t) => t.at,
             sch::Kind::Shape(sh) => sh.bbox().centre(),
             sch::Kind::TextFrame(f) => f.a,
+            sch::Kind::Image(m) => m.a,
             sch::Kind::ParameterSet(p) => p.at,
             sch::Kind::CompileMask { a, .. } => *a,
             sch::Kind::Blanket(b) => b.points.first().copied().unwrap_or_default(),
@@ -525,7 +526,7 @@ pub(crate) fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, t
                 sch::Kind::Text(t) => (t.at, t.angle) = (f(t.at), (t.angle + turn).rem_euclid(360.0)),
                 sch::Kind::Shape(sh) => sh.map(f, turn),
                 sch::Kind::ParameterSet(p) => (p.at, p.angle) = (f(p.at), (p.angle + turn).rem_euclid(360.0)),
-                sch::Kind::TextFrame(sch::TextFrame { a, b, .. }) | sch::Kind::CompileMask { a, b } => (*a, *b) = (f(*a), f(*b)),
+                sch::Kind::TextFrame(sch::TextFrame { a, b, .. }) | sch::Kind::Image(sch::Image { a, b, .. }) | sch::Kind::CompileMask { a, b } => (*a, *b) = (f(*a), f(*b)),
                 sch::Kind::Blanket(b) => b.points.iter_mut().for_each(|q| *q = f(*q)),
             }
         }
@@ -593,7 +594,7 @@ fn reflect(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, swap_x: bool) 
 
 pub(crate) fn push_sch(s: &mut Session, sheet: usize, kind: sch::Kind) -> Result<Value> {
     let id = s.project.new_id();
-    sheet_mut(s, sheet)?.items.push(sch::Item { id, origin: None, kind }.into());
+    sheet_mut(s, sheet)?.items.push(sch::Item { id, origin: None, style: Default::default(), kind }.into());
     Ok(json!({"id": id.0}))
 }
 

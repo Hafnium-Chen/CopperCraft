@@ -7,13 +7,13 @@ description = "Polygon pour (copper fill) for a Coppercraft board"
 
 [dependencies]
 coppercraft-geom = { path = "../coppercraft-geom" }
+coppercraft-gerber = { path = "../coppercraft-gerber" }
 coppercraft-model = { path = "../coppercraft-model" }
 i_overlay = "9.3"
 
 [dev-dependencies]
 coppercraft-drc = { path = "../coppercraft-drc" }
 coppercraft-engine = { path = "../coppercraft-engine" }
-coppercraft-gerber = { path = "../coppercraft-gerber" }
 serde_json.workspace = true
 
 [lints]

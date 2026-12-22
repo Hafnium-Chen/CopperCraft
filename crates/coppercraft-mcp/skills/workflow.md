@@ -71,6 +71,15 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    A part with no schematic symbol (a mounting hole, a test point) goes straight on the board with
    `pcb.place.footprint {"board": 0, "part": "RES-0603", "at": ["10mm", "5mm"]}`; note that
    `pcb.update_from_schematic` removes footprints the schematic does not have.
+   When a net is renamed its tracks, vias and pours follow the pads (`copper_moved`), and so do the
+   net classes, differential pairs and `InNet('...')` rules made on the board (`constraints_renamed`).
+   Read `warnings`. They name nets whose copper was left because the pads split between several nets
+   (use `pcb.set_net`), and placed parts that still have another footprint than the schematic's part.
+   They also name classes, pairs and rules that DRC may not apply where you expect: ones left on the
+   old net after a split or a join with a net in use, ones that followed the rename but miss the old
+   name (other parts are on it) or MID.2 of a new channel, and rules whose pattern
+   (`Net Like '3V3*'`) does not match the new name. Fix them with `pcb.class.set`,
+   `pcb.diff_pair.set` or `rules.set`.
    Change a placed part with `pcb.component.set {"designator": "R1", "new_designator": "R10", "comment": "1k",
    "footprint": "RES-0805", "layer": "bottom", "rotation": 90, "x": "13mm", "y": "10mm", "locked": true}`;
    only the fields you give change. A new designator is also given to the schematic part, and a new
@@ -322,7 +331,7 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     `outjob.run {"board": 0}` (Gerbers, drill, BOM and pick-and-place zipped; `dir` defaults to the saved project's Project Outputs folder).
     Every mechanical layer with something on it gets its own Gerber (`Mechanical_1` for dimensions, `V_Score` for
     Mechanical 9), as Altium's "Used On", except the assembly drawing (13), board-edge marks (14) and courtyards (15, and 16 for bottom-side parts),
-    which a fab does not build; `export.gerbers {"mechanical": [1, 15, 16]}` plots only those (courtyards included), and an
+    which a fab does not build; Mechanical 16 is still written when the board has its own objects on it, such as fab notes; `export.gerbers {"mechanical": [1, 15, 16]}` plots only those (courtyards included), and an
     outjob's Gerber settings take `layers` (file suffixes to keep), `exclude` (suffixes to drop) and `mechanical`.
     Drill files carry the local date and time they were written.
     Say what the fab builds first: `pcb.stackup {"board": 0, "thickness": "1.6mm", "copper": "1oz", "finish": "ENIG", "mask": "green", "silk": "white"}`
@@ -388,7 +397,7 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     outjob.run's `warnings` name the BOM lines an assembler will query: `no LCSC part for C2, C3` (set the LCSC
     parameter only to a number checked on jlcpcb.com/parts for that MPN, never from memory) and `no Comment for J1`
     (no Value parameter, so nothing to check the part against).
-    PDFs for people: `export.pdf.schematic {}` (every sheet, vector), `export.pdf.assembly {"board": 0}` (top and,
+    PDFs for people: `export.pdf.schematic {}` (every sheet, vector, full-resolution pictures, one PDF layer per object kind; options `include_hover_notes`, `include_bookmarks`, and `variant` to cross out the parts it leaves off), `export.pdf.assembly {"board": 0}` (top and,
     if any parts are there, bottom views with courtyards, designators and pin-1 dots, then a BOM table) and
     `export.pdf.fab_drawing {"board": 0}` (outline with dimensions, drill table, stackup, notes from the rules template).
     Each takes an optional `path` (file or folder, relative to the project; default `Project Outputs`) and `variant`, and
@@ -553,6 +562,7 @@ Then save and make fab files:
 - Schematic fonts: `sch.place.text`, `sch.place.net_label` and text frames and notes take `font` (`"stroke"`, the schematic default, or `"Inter"`, `"JetBrains Mono"`, `"Liberation Sans"`) with `bold` and `italic`; change one later with `sch.set_property` names `font`, `bold`, `italic`. Altium imports keep each text's font: Arial and most others come in as Liberation Sans (same widths), monospaced ones as JetBrains Mono.
 - Drawings (no electrical meaning): `sch.place.drawing_tools.line {points}` (more than two points make a polyline), `rectangle {a, b}`, `rounded_rectangle {a, b, radius}`, `arc {centre, radius, start, end}`, `full_circle {centre, radius}`, `ellipse {centre, radius: [x, y]}`, `polygon {points}` (filled by default), `bezier {points}` (4, 7, 10... points: each curve is start, two control points, end), all with `sheet` and optional `width`, `filled`. They move, turn and copy like anything else; `sch.set_property` sets `width` and `filled`.
 - Text frames and notes: `sch.place.drawing_tools.text_frame {sheet, a, b, text, size?, border?, fill?}` wraps the text inside the box; `note` is the same with a yellow note look and an `author`. The result says how many `lines` it made, and has a `warning` when the text does not fit (make the box taller or the text smaller).
+- Images: `sch.place.drawing_tools.graphic {sheet, path, a, b | width, keep_aspect?, border?}` places a PNG (relative paths are from the project folder) and keeps it in the project as `images/<hash>.png`; the sheet file only holds the hash. Altium SchDoc images (PNG, BMP, JPEG) are imported the same way and written back on export.
 - Parameter Set: `sch.place.directives.parameter_set {sheet, at, params: {"ClassName": "Power"}, name?}` with its tip `at` on a wire. `ClassName` puts that net in a PCB net class on `pcb.update_from_schematic`; other parameters ride along in the netlist (`params`). The result names the `net`, or has a `warning` when the tip touches no wire. Edit parameters with `sch.set_property` (an empty value removes one).
 - Compile Mask: `sch.place.directives.compile_mask {sheet, a, b}` leaves every part wholly inside the box out of the netlist, ERC and the PCB (for a not-fitted option kept on the sheet). The result lists the masked `parts`; delete the mask to bring them back.
 - Off Sheet Connector: `sch.place.off_sheet_connector {sheet, at, name, width?, vertical?}`. Connectors with the same name on any sheets are one net, even in a hierarchical design (plain ports only join through sheet symbols).
@@ -634,6 +644,7 @@ A part with several units (library id `OPAMP-DUAL-SOIC8`, a dual op-amp) is plac
 - The same sheet several times (multi-channel): place one `sch.place.sheet_symbol` with the same `child_sheet` for each copy, or one symbol named `Repeat(Name, First, Last)`, such as `Repeat(Channel, 1, 4)`. Draw the sheet once: its R1 stays R1 there, and the board gets R1.1, R1.2 and so on (R1.2.1 is channel 1 inside channel 2). A sheet used once keeps plain R1. Plain copies are numbered in the order they were added; this order has not been checked against Altium, so use `Repeat` when the numbers must match an Altium project.
   - Each channel has its own nets (`MID.1`, `MID.2`); power ports are shared, as are labels and ports when `sch.set_net_scope` makes them global. Each symbol's entries reach only its own channel. On a Repeat symbol an entry `SIG` joins that port of every channel; an entry `Repeat(SIG)` wired to a bus `D[1..4]` gives each channel one member, in order.
   - `pcb.update_from_schematic` adds, renames and removes channels and keeps each part where it is. It returns `renamed`, for example R1 to R1.1 when a second symbol is added. When a copy is deleted the later ones move up a number.
+  - On an imported Altium board the channel parts may have other names (R1A, R1_CH1). `pcb.update_from_schematic` then refuses, because it would replace the placed parts: tie each to its channel with `pcb.component_link.set {"component": "R1A", "schematic": "R1.1"}` and run it again.
   - Change the drawn part (`sch.set_param {designator: "R1"}`) to change every channel. Variants, the BOM and pick and place use the board names (R1.1). `sch.update_from_pcb` carries a pin or footprint swap back only when every channel has it, and `warnings` says what is missing.
   - ERC reports a bad range, two Repeats with the same channel number and a sheet that contains itself as `repeated_sheet`, and `pcb.update_from_schematic` refuses until they are fixed.
 - `sch.design.create_sheet_from_symbol {sheet, id}` makes the sheet a symbol stands for, with a port per entry. `sch.sheet_entry.set {sheet, id, entry, name?, io?}` edits one entry by its zero-based index without moving its wire anchor. `sch.design.create_symbol_from_sheet {sheet, at, child_sheet}` goes the other way.
@@ -650,7 +661,7 @@ A part with several units (library id `OPAMP-DUAL-SOIC8`, a dual op-amp) is plac
 - A library is one text file: a header line, then one line per symbol, footprint and part, sorted by id. Parts name their symbol and footprint by id, and identical footprints are stored once, so a change to a shared footprint is a one-line diff. Never edit a .cclib by hand; use `part.*`, `library.*` and the import commands.
 - The project's own library is `<project>.cclib` beside the .ccprj and is listed in it. `project.save` fills it with every part the design uses (built-ins included), so the project opens on a machine with no other library. `library.create_part`, `library.import.kicad` and `part.save` write into it.
 - How to verify a part against its datasheet before `library.verify`: see docs/verifying-parts.md (check every pin number, name and type, the pads against the recommended land pattern, pin 1 and the courtyard; a match with another library is Reference-checked, not Verified).
-- A part with no footprint (a net tie, a generic Altium symbol) is a symbol-only part: Altium library import brings it over, it places on schematics, `pcb.update_from_schematic` leaves it off the board and lists it in `no_footprint`, and `sch.tools.component_rule_check` flags it as `missing_footprint`.
+- A part with no footprint (a net tie, a generic Altium symbol) is a symbol-only part: Altium library import brings it over, it places on schematics, `pcb.update_from_schematic` does not add it to the board and lists it in `no_footprint` (one that is on the board already is kept, with a warning), and `sch.tools.component_rule_check` flags it as `missing_footprint`.
 - `library.search` returns at most `limit` parts (default 25), each as `{id, mpn, manufacturer, description, category, package, trust, pins (a count), params, source, duplicate_mpn}`; `pins: true` adds the pin lists. Narrow it with `package` (a word of the footprint name), `category` (Resistor, Capacitor, Inductor, Diode, Transistor, IC, Crystal, Connector, Switch), `trust`, `has_mpn` and `params` (`{"Tolerance": "1%"}`). `duplicate_mpn` marks a part whose MPN another part with a different id also carries.
 - `library.search` lists the best match first: the exact id or MPN, then whole words, starts of words, anywhere in the text, and a misspelt word last (`resitor`, `conector`; words with digits such as `100nf` are never matched loosely). Equal matches list the project's own parts first, then pinned libraries, then the built-ins. A project part with the same id as a built-in wins.
 - `library.import.kicad {symbols, footprints, out}`: `out` is one .cclib (default: the project's library). `coppercraft-cli lib import-kicad` writes `<symbol library name>.cclib`.
