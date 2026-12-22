@@ -1333,7 +1333,7 @@ fn warn_pad_flags(board: &Board, reference: &Board, cur: &BTreeMap<(String, u32)
     }
 
     // The flags each via still on the board came with, and so has in the written file.
-    let kept: std::collections::HashMap<_, _> = cur.iter().filter_map(|(k, (i, _))| Some((i.id, reference.stripped_layers(old.get(k)?.0.id, None)))).collect();
+    let kept: std::collections::HashMap<_, _> = cur.iter().filter(|(_, (i, _))| matches!(i.kind, Kind::Via(_))).filter_map(|(k, (i, _))| Some((i.id, reference.stripped_layers(old.get(k)?.0.id, None)))).collect();
     let items: std::collections::HashMap<_, _> = board.items.iter().map(|i| (i.id, (&**i, None))).chain(board.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| (i.id, (i, Some(c.placement.xf())))))).collect();
     let mut full = vec![];
     for s in &board.stripped {
@@ -1540,7 +1540,11 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, file: 
             doc.arcs().len() - 1
         }
         Kind::Via(_) => {
-            let t = doc.vias().iter().find(|t| owner.is_none() && free(t.prim())).cloned().unwrap_or_else(build::via);
+            let mut t = doc.vias().iter().find(|t| owner.is_none() && free(t.prim())).cloned().unwrap_or_else(build::via);
+            // The copy must not bring the other via's removed pads with it.
+            if !t.unused_layer_ids().is_empty() {
+                t.patch(210, &[0; 30]);
+            }
             doc.vias_mut().push(t);
             doc.vias().len() - 1
         }
