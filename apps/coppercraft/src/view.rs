@@ -1894,7 +1894,7 @@ mod tests {
     #[test]
     fn default_schematic_text_scales_within_a_raster_bucket() {
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
             let p = ui.painter();
             let raster = laid_out(p, "Schematic label", 16.0, Color32::BLACK);
             let first = laid_out(p, "Schematic label", 16.1, Color32::BLACK);
@@ -1905,7 +1905,7 @@ mod tests {
             assert_eq!(second.rows[0].row.visuals.mesh.vertices[0].uv, raster.rows[0].row.visuals.mesh.vertices[0].uv);
             let stationary = laid_out(p, "Schematic label", 16.4, Color32::BLACK);
             assert!(std::sync::Arc::ptr_eq(&second, &stationary));
-        });
+        }).drop_without_applying_deltas();
     }
 
     #[test]
