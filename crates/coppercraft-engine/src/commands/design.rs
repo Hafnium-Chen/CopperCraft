@@ -508,7 +508,7 @@ pub(crate) fn board_pad(b: &pcb::Board, r: &str) -> Result<(Point, pcb::Layer, O
     Ok((c.placement.apply(pad.at), layer, pad.net))
 }
 
-cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, Excellon drill files and a job file for a board into `dir`. A relative `dir` is taken from the project's folder (or the working folder when unsaved). Every mechanical layer with objects on it gets its own file (Altium's \"Used On\"), but for the assembly (13), board-edge (14) and courtyard (15, 16) layers a fab does not build (16 is written when the board has its own objects on it, not only bottom-side parts' courtyards); `mechanical` lists the layer numbers to plot instead (`[]` for none). Refused while a polygon pour is out of date (repour first).", edits: false,
+cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, Excellon drill files and a job file for a board into `dir`. A relative `dir` is taken from the project's folder (or the working folder when unsaved). Every mechanical layer with objects on it gets its own file (Altium's \"Used On\"), but for the assembly (13), board-edge (14) and courtyard (15, 16) layers a fab does not build (16 is written when the board has its own objects on it, not only bottom-side parts' courtyards); `mechanical` lists the layer numbers to plot instead (`[]` for none). Blind and buried vias are not in the PTH file: each pair of layers they join has its own plated drill file (`<board>-L1-L2.drl`); tell the fab, as not every process offers them. Refused while a polygon pour is out of date (repour first).", edits: false,
     example: json!({"board": 0, "dir": "gerbers"}),
     run: |s, v| {
         #[derive(Deserialize)]

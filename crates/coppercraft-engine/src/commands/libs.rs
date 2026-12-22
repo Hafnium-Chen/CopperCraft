@@ -362,7 +362,7 @@ cmd!(LIB_UPDATE, "library.update", "Update Library", "Move a pinned library to a
             }
         }
         removed.extend(old.iter().filter(|o| !new.iter().any(|n| n.id == o.id)).map(|o| o.id.clone()));
-        let used: Vec<String> = s.project.sch_components().map(|(_, c)| c.lib_ref.clone()).collect();
+        let used: Vec<String> = s.project.sch_components().flat_map(|(_, c)| [Some(c.lib_ref.as_str()), super::choosefp::chosen_id(c)]).flatten().map(String::from).collect();
         let mut used_by_design: Vec<String> = changed.iter().filter_map(|c| c["id"].as_str()).map(String::from).chain(removed.iter().cloned()).filter(|id| used.contains(id)).collect();
         used_by_design.sort();
         used_by_design.dedup();
@@ -763,6 +763,13 @@ mod tests {
         assert_eq!(r["changed"][0]["differs"], json!(["fields"]));
         assert_eq!((&r["new"], &r["removed"], &r["used_by_design"]), (&json!(["TEAM-R3"]), &json!(["TEAM-R2"]), &json!(["TEAM-R1"])));
         assert_eq!(s.project.libraries[0].rev, rev1, "showing the diff does not move the pin");
+        // A part used only for the footprint chosen from it is used too.
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "1000mil"], "designator": "R2"})).unwrap();
+        s.run("sch.tools.footprint_manager.set", json!({"designators": ["R2"], "footprint": "TEAM-R2"})).unwrap();
+        let r = s.run("library.update", json!({"name": "team"})).unwrap();
+        assert_eq!(r["used_by_design"], json!(["TEAM-R1", "TEAM-R2"]), "{r}");
+        s.run("edit.undo", json!({})).unwrap();
+        s.run("edit.undo", json!({})).unwrap();
         assert!(s.library.get("TEAM-R3").is_none());
         let r = s.run("library.update", json!({"name": "team", "apply": true})).unwrap();
         let rev2 = r["to"].as_str().unwrap().to_string();

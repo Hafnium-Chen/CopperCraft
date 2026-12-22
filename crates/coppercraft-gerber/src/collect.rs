@@ -75,11 +75,27 @@ impl Xf {
     }
 }
 
+/// The copper layers from top to bottom.
+fn copper_layers(board: &Board) -> Vec<Layer> {
+    let layers: Vec<Layer> = board.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).filter_map(|l| l.layer).collect();
+    if layers.is_empty() { vec![Layer::Copper(0), Layer::Copper(1)] } else { layers }
+}
+
+/// The copper positions (0 is the top) a via is drilled between, when it does not go right
+/// through: a blind or buried via.
+pub fn via_span(board: &Board, v: &Via) -> Option<(u8, u8)> {
+    span(&copper_layers(board), v)
+}
+
+fn span(layers: &[Layer], v: &Via) -> Option<(u8, u8)> {
+    let pos = |l: Layer| layers.iter().position(|x| *x == l);
+    let (a, b) = (pos(v.from)?, pos(v.to)?);
+    let (a, b) = (a.min(b), a.max(b));
+    (a != 0 || b + 1 != layers.len()).then_some((a as u8, b as u8))
+}
+
 pub fn collect(board: &Board, opts: &Options) -> Collected {
-    let mut layers: Vec<Layer> = board.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).filter_map(|l| l.layer).collect();
-    if layers.is_empty() {
-        layers = vec![Layer::Copper(0), Layer::Copper(1)];
-    }
+    let layers = copper_layers(board);
     let mut mask_exp = opts.mask_expansion;
     let mut paste_exp = opts.paste_expansion;
     let wide = |k: RuleKind| coppercraft_model::rules::board_wide(&board.rules, &k).and_then(|r| r.length("EXPANSION"));
@@ -358,7 +374,8 @@ impl Ctx {
             let attr = self.attr("ViaPad", None);
             self.out.copper[p].push((Prim::Flash(at, Ap::C(v.diameter)), attr));
         }
-        self.out.drills.push(Drill { at, dia: v.hole, slot: None, plated: true });
+        let span = span(&self.layers, v);
+        self.out.drills.push(Drill { at, dia: v.hole, slot: None, plated: true, span });
     }
 
     fn pad(&mut self, pad: &Pad, xf: Xf) {
@@ -370,7 +387,9 @@ impl Ctx {
             l => self.cu_pos(l).into_iter().collect(),
         };
         // A non-plated hole with no pad bigger than the hole has no copper, only a mask opening.
-        let bare = pad.hole.as_ref().is_some_and(|h| !h.plated && pad.size.x.max(pad.size.y) <= h.diameter);
+        // A slot runs along the pad's x axis: its length is compared with that side.
+        let slot_len = pad.hole.as_ref().map(|h| h.slot.map_or(h.diameter, |s| s.max(h.diameter)));
+        let bare = pad.hole.as_ref().zip(slot_len).is_some_and(|(h, len)| !h.plated && pad.size.x <= len && pad.size.y <= h.diameter);
         let func = match (&pad.hole, &self.comp) {
             // A panel's fiducial (a free pad called Fiducial).
             (None, None) if pad.name == "Fiducial" => "FiducialPad,Global",
@@ -388,7 +407,12 @@ impl Ctx {
                 self.out.copper[wp].extend(pad_prims(at, angle, shape, size, 0).into_iter().map(|q| (q, attr.clone())));
             }
             if let Some(side) = self.side(wp) {
-                let m = pad_prims(at, angle, shape, size, pad.expansion.mask.unwrap_or(self.mask_exp));
+                // The opening of a bare slot covers the whole slot.
+                let open = match (&pad.hole, slot_len) {
+                    (Some(h), Some(len)) if bare => pt(size.x.max(len), size.y.max(h.diameter)),
+                    _ => size,
+                };
+                let m = pad_prims(at, angle, shape, open, pad.expansion.mask.unwrap_or(self.mask_exp));
                 self.out.mask[side].extend(m);
                 // A paste expansion that shrinks the pad to nothing (fiducials) means no stencil opening.
                 let no_paste = pad.expansion.paste.is_some_and(|e| 2 * e <= -size.x.min(size.y));
@@ -403,7 +427,7 @@ impl Ctx {
                 let half = pt((len - h.diameter) / 2, 0).rotated(angle);
                 (at - half, at + half)
             });
-            self.out.drills.push(Drill { at, dia: h.diameter, slot, plated: h.plated });
+            self.out.drills.push(Drill { at, dia: h.diameter, slot, plated: h.plated, span: None });
         }
     }
 }

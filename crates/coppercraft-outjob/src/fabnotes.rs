@@ -17,7 +17,19 @@ fn oz(t: Coord) -> String {
 }
 
 /// What a file in the fab zip is, from its name.
+/// "L1-L2" of a blind or buried span's drill file, `<stem>-L1-L2.drl`.
+fn span_of(name: &str) -> Option<&str> {
+    let base = name.strip_suffix(".drl")?;
+    let at = base.rmatch_indices("-L").nth(1)?.0;
+    let span = &base[at + 1..];
+    let layer = |s: &str| s.strip_prefix('L').is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()));
+    span.split_once('-').is_some_and(|(a, b)| layer(a) && layer(b)).then_some(span)
+}
+
 fn describe(name: &str) -> &'static str {
+    if span_of(name).is_some() {
+        return "blind or buried via drill, between those layers only (Excellon, mm)";
+    }
     let base = name.rsplit_once('.').map_or(name, |x| x.0);
     let suffix = base.rsplit_once('-').map_or(base, |x| x.1);
     match suffix {
@@ -112,8 +124,9 @@ pub(crate) fn readme(board: &Board, files: &[(String, String)]) -> String {
     let mut rows = vec![];
     for (name, text) in files.iter().filter(|f| f.0.ends_with(".drl")) {
         let plated = !name.ends_with("-NPTH.drl");
+        let kind = span_of(name).unwrap_or(if plated { "PTH" } else { "NPTH" });
         for (t, d, n) in drill_table(text) {
-            rows.push((if plated { "PTH" } else { "NPTH" }, t, d, n));
+            rows.push((kind, t, d, n));
         }
     }
     if let Some(min) = rows.iter().filter(|r| r.3 > 0).map(|r| r.2).reduce(f64::min) {
