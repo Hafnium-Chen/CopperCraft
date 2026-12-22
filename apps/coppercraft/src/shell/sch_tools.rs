@@ -1408,7 +1408,8 @@ mod tests {
         assert!(shell.change_picked(), "the picked label is what Properties shows");
         let ctx = egui::Context::default();
         let mut shown = true;
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| shown = shell.sch_tool_props(ui));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| shown = shell.sch_tool_props(ui));
+        out.textures_delta.clear();
         assert!(!shown, "the tool's options step aside for the object");
     }
 

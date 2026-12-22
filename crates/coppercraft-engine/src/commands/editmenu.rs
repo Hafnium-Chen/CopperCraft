@@ -208,8 +208,9 @@ mod tests {
         s.run("edit.deselect.all_open_documents", json!({"sheets": [0, 1]})).unwrap();
         assert!(s.selection.is_empty());
 
-        // Bring R1 to just above the wire, then send it back below the first label.
-        assert_eq!(order(&s), vec![w, l1, r]);
+        // R1 is placed first (the wire runs to its pin), so it starts at the back. Bring it to
+        // just above the wire, then send it back below the wire again.
+        assert_eq!(order(&s), vec![r, w, l1]);
         s.run("edit.select", json!({"items": [{"in": "sheet", "sheet": 0, "id": r}]})).unwrap();
         s.run("edit.move.bring_to_front_of", json!({"sheet": 0, "at": ["450mil", 0]})).unwrap();
         assert_eq!(order(&s), vec![w, r, l1]);
