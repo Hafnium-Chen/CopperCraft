@@ -247,6 +247,12 @@ cmd!(REMOVE_UNUSED, "pcb.tools.remove_unused_pad_shapes", "Remove Unused Pad Sha
         Ok(json!({"objects": objects, "pad_shapes_removed": removed}))
     });
 
+/// For an export that writes every pad shape: what it says when some were removed.
+pub(super) fn full_pads_warning(p: &coppercraft_model::Project) -> Option<String> {
+    let n: usize = p.boards.iter().map(|b| b.stripped_count()).sum();
+    (n > 0).then(|| format!("{n} vias or pads have unused pad shapes removed, which this export does not write: they come back as full pads on inner layers and can short, so check the inner layers there (DRC) before making fab files"))
+}
+
 // ---- via style
 
 /// The selected vias, or every via on the board with `all`.
@@ -367,6 +373,27 @@ mod tests {
         let all = vias(&s);
         assert!(all.iter().all(|(_, v)| v.from == pcb::Layer::Copper(0) && v.to == pcb::Layer::Copper(1) && v.hole < v.diameter));
         assert!(all.iter().find(|x| x.0 == id).unwrap().1.diameter != 800_000, "back to the rule's size");
+    }
+
+    #[test]
+    fn exports_that_cannot_write_removed_pads_refuse_or_warn() {
+        let mut s = usb_led();
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        s.run("pcb.tools.remove_unused_pad_shapes", json!({"all": true})).unwrap();
+        let n = s.project.boards[0].stripped_count();
+        assert!(n > 0);
+        let dir = std::env::temp_dir().join(format!("coppercraft-stripped-exports-{}", std::process::id()));
+        let e = s.run("export.ipc2581", json!({"path": dir})).unwrap_err().to_string();
+        assert!(e.contains(&format!("{n} vias or pads")) && e.contains("restore"), "{e}");
+        for id in ["export.kicad", "export.altium"] {
+            let r = s.run(id, json!({"dir": dir.join(id)})).unwrap();
+            assert!(r["warnings"].to_string().contains(&format!("{n} vias or pads")), "{id}: {r}");
+        }
+        // Layer 2 of 4 becomes the bottom of 2: no pad there may stay removed.
+        s.run("pcb.stackup", json!({"board": 0, "layers": 2})).unwrap();
+        assert!(s.project.boards[0].stripped.is_empty());
+        s.run("export.ipc2581", json!({"path": dir})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
