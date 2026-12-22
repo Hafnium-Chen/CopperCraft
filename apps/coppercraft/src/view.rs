@@ -470,6 +470,28 @@ impl SheetCache {
     }
 }
 
+/// Draw a net label.
+pub fn net_label(p: &egui::Painter, xf: &Xf, l: &sch::Label) {
+    let (angle, anchor) = l.readable();
+    let align = if anchor.0 > 0.5 { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM };
+    text_in(p, xf, &l.font, l.at, &l.text, l.height(), align, angle, rgb(NET_LABEL));
+}
+
+/// The connection points to mark on the canvas: those of net labels that are selected (`ids`) or
+/// that the netlist of `sheet` (at `index`) says touch nothing.
+pub fn label_marks(sheet: &sch::Sheet, index: usize, nets: Option<&coppercraft_connect::Netlist>, ids: &[u64]) -> Vec<Point> {
+    let loose = |id| nets.is_some_and(|n| n.loose_labels.contains(&(index, id)));
+    sheet.items.iter().filter_map(|i| match &i.kind {
+        sch::Kind::NetLabel(l) if ids.contains(&i.id.0) || loose(i.id) => Some(l.at),
+        _ => None,
+    }).collect()
+}
+
+/// The small hollow box on a net label's connection point, the same size at every zoom. Canvas only.
+pub fn label_mark(p: &egui::Painter, xf: &Xf, at: Point) {
+    p.rect_stroke(egui::Rect::from_center_size(xf.p(at), egui::Vec2::splat(7.0)), 0.0, Stroke::new(1.0, Color32::from_gray(0x60)), egui::StrokeKind::Middle);
+}
+
 /// Draw a sheet from a cache built from it; items whose box is outside the painter's clip
 /// rectangle are skipped.
 pub fn sheet_cached(p: &egui::Painter, xf: &Xf, cache: &SheetCache, sheet: &sch::Sheet) {
@@ -521,11 +543,7 @@ fn sheet_items(
                 p.circle_filled(xf.p(*at), xf.len(look::JUNCTION_R).max(2.5), colour.unwrap_or_else(|| rgb(WIRE)));
             }
             sch::Kind::NoErc { at, violation } => no_erc(p, xf.p(*at), xf.len(762_000), violation.is_some(), 1.5),
-            sch::Kind::NetLabel(l) => {
-                let (angle, anchor) = l.readable();
-                let align = if anchor.0 > 0.5 { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM };
-                text_in(p, xf, &l.font, l.at, &l.text, l.height(), align, angle, rgb(NET_LABEL))
-            }
+            sch::Kind::NetLabel(l) => net_label(p, xf, l),
             sch::Kind::PowerPort(pp) => power_port(p, xf, pp),
             sch::Kind::Port(port) => {
                 let outline: Vec<Pos2> = port.shape().iter().map(|q| xf.p(*q)).collect();
@@ -2204,6 +2222,44 @@ mod tests {
         }).expect("symbol ellipse path");
         assert!(matches!(&path.stroke.color, egui::epaint::ColorMode::Solid(c) if *c == rgb(BODY_LINE)));
         assert_eq!(path.fill, fill_rgb(BODY_FILL));
+    }
+
+    #[test]
+    fn net_label_box_marks_the_connection_point() {
+        let mil = 25_400;
+        let mut items = vec![wire(1, pt(0, 0), pt(1000 * mil, 0))];
+        for (k, angle) in [0.0, 90.0, 180.0, 270.0].into_iter().enumerate() {
+            for (id, y) in [(10 + k as u64, 0), (20 + k as u64, 700 * mil)] {
+                let mut l = label(id, pt((k as i64 + 1) * 200 * mil, y), "SIG");
+                if let sch::Kind::NetLabel(l) = &mut l.kind {
+                    l.angle = angle;
+                }
+                items.push(l);
+            }
+        }
+        let sheet = sheet_of(items);
+        let n = nets_of(&sheet);
+        let off: Vec<Point> = (1..5).map(|k| pt(k * 200 * mil, 700 * mil)).collect();
+        assert_eq!(label_marks(&sheet, 0, Some(&n), &[]), off, "only the labels off the wire, at every rotation");
+        assert_eq!(label_marks(&sheet, 0, Some(&n), &[12]).len(), 5, "a selected label shows its box on a wire too");
+        // The text starts or ends at the box: to its right at 0 degrees, to its left at 180.
+        let text = |id: u64| sheet.items.iter().find(|i| i.id.0 == id).map(|i| sheet_item_box(i)).unwrap();
+        assert!(text(20).max.x > off[0].x && text(20).min.x >= off[0].x - mil);
+        assert!(text(22).min.x < off[2].x && text(22).max.x <= off[2].x + mil);
+        // Only the canvas overlay draws it, never the sheet itself (which pictures are made from).
+        let xf = Xf { screen: Pos2::new(400.0, 400.0), centre: Pos2::new(400.0, 400.0), zoom: 1.0 };
+        let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
+        let mut cache = SheetCache::default();
+        cache.update(0, &project, 0, None);
+        let drawn = scene(|p| sheet_cached(p, &xf, &cache, &sheet));
+        assert!(!drawn.iter().any(|s| matches!(s, Shape::Rect(r) if (r.rect.width() - 7.0).abs() < 0.01)));
+        // The same size at every zoom, centred on the point.
+        for zoom in [0.05, 1.0, 8.0] {
+            let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(200.0, 700.0), zoom };
+            let shapes = scene(|p| label_mark(p, &xf, off[0]));
+            let r = shapes.iter().find_map(|s| if let Shape::Rect(r) = s { Some(r.rect) } else { None }).expect("a box");
+            assert!((r.center() - xf.p(off[0])).length() < 0.6 && (r.width() - 7.0).abs() < 0.01);
+        }
     }
 
     #[test]

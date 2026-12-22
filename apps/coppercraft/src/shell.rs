@@ -877,9 +877,10 @@ impl Shell {
         }
         let kind = self.kind();
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        // Net colours need the netlist (kept until the next edit); work it out only when shown.
+        // Net colours and the boxes on unconnected net labels need the netlist (kept until the next edit).
         let net_colours = [&view::SHOW_NET_COLORS, &view::NET_OVERRIDE].iter().any(|f| f.load(std::sync::atomic::Ordering::Relaxed));
-        if net_colours && self.drag_view.is_none() && self.docs.get(self.active).is_some_and(|d| d.kind == DocKind::Schematic) {
+        let labels = |d: &Doc| self.session.project.sheets.get(d.index).is_some_and(|s| s.items.iter().any(|i| matches!(i.kind, coppercraft_model::sch::Kind::NetLabel(_))));
+        if self.drag_view.is_none() && self.docs.get(self.active).is_some_and(|d| d.kind == DocKind::Schematic && (net_colours || labels(d))) {
             self.sheet_netlist();
         }
         let Some(doc) = self.docs.get_mut(self.active) else { return };
