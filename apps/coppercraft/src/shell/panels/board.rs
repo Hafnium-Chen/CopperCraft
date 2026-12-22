@@ -129,19 +129,8 @@ fn class_list(ui: &mut Ui, b: &pcb::Board, bi: usize, lit: Option<(usize, pcb::N
 impl Shell {
     pub(super) fn pn_navigator(&mut self, ui: &mut Ui) {
         let mut act: Option<Act> = None;
-        // Nets come from the connectivity of the whole design.
-        let sch_nets: Vec<(String, usize)> = if self.pn_sheet().is_none() {
-            vec![]
-        } else {
-            self.session
-                .run("design.netlist", json!({}))
-                .ok()
-                .and_then(|v| v.get("nets").and_then(Value::as_array).cloned())
-                .unwrap_or_default()
-                .iter()
-                .map(|n| (n.get("name").and_then(Value::as_str).unwrap_or("?").to_string(), n.get("pins").and_then(Value::as_array).map_or(0, Vec::len)))
-                .collect()
-        };
+        // Nets come from the connectivity of the whole design, compiled once per edit (not per frame).
+        let sch_nets: Vec<(String, usize)> = if self.pn_sheet().is_none() { vec![] } else { self.sheet_netlist().nets.iter().map(|n| (n.name.clone(), n.pins.len())).collect() };
         egui::ScrollArea::vertical().show(ui, |ui| {
             heading(ui, "Documents", Some(self.docs.len()));
             for (i, d) in self.docs.iter().enumerate() {
