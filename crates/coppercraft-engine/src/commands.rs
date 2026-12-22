@@ -576,16 +576,47 @@ pub(crate) fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, t
     Ok(())
 }
 
+/// Mirror one object: `f` moves its points, `swap_x` says left to right (else top to bottom).
+/// Angles that describe geometry are reflected; text keeps its angle, so it stays readable.
 fn reflect(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, swap_x: bool) -> Result<()> {
-    transform(s, sel, f, 0.0)?;
-    if let Sel::Sheet { sheet, id } = sel
-        && let Some(sch::Item { kind: sch::Kind::Component(c), .. }) = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)).map(|i| &mut **i)
+    // A direction at `a` degrees points at `half_turn - a` once mirrored.
+    let half_turn = if swap_x { 180.0 } else { 0.0 };
+    let flip = |a: f64| (half_turn - a).rem_euclid(360.0);
+    // An arc runs counter-clockwise either way round, so its old end is its new start.
+    let flip_arc = |arc: &mut coppercraft_model::geom::Arc| arc.start = flip(arc.start + arc.sweep);
+    // A footprint cannot be mirrored: moving only its origin would take its pads off their tracks.
+    if let Sel::Board { board, id } = sel
+        && let Some(c) = board_mut(s, board)?.components.iter().find(|c| c.id == Id(id))
     {
-        // A placement mirrors in local coordinates before it rotates. A document-axis
-        // reflection reverses that rotation and, for a Y flip, adds a half turn.
-        let half_turn = if swap_x { 0.0 } else { 180.0 };
-        c.placement.rotation = (half_turn - c.placement.rotation).rem_euclid(360.0);
-        c.placement.mirror = !c.placement.mirror;
+        return Err(Error::Refused(format!("{} is a placed part and cannot be mirrored: flip it to the other side (pcb.flip, or L) or rotate it, or leave it out of the selection", c.designator)));
+    }
+    if let Sel::Board { board, id } = sel
+        && let Some(pcb::Kind::Dimension(d)) = board_mut(s, board)?.items.iter_mut().find(|i| i.id == Id(id)).map(|i| &mut i.kind)
+    {
+        // A dimension also has a side its line is drawn on, so it needs the whole reflection.
+        d.transform(&coppercraft_model::geom::Placement { at: f(Point::default()), rotation: if swap_x { 0.0 } else { 180.0 }, mirror: true });
+        return Ok(());
+    }
+    transform(s, sel, f, 0.0)?;
+    match sel {
+        Sel::Sheet { sheet, id } => match sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)).map(|i| &mut i.kind) {
+            Some(sch::Kind::Component(c)) => {
+                // A placement mirrors in local coordinates before it rotates. A document-axis
+                // reflection reverses that rotation and, for a Y flip, adds a half turn.
+                let half_turn = if swap_x { 0.0 } else { 180.0 };
+                c.placement.rotation = (half_turn - c.placement.rotation).rem_euclid(360.0);
+                c.placement.mirror = !c.placement.mirror;
+            }
+            Some(sch::Kind::Shape(sch::Shape::Arc { arc, .. })) => flip_arc(arc),
+            _ => {}
+        },
+        Sel::Board { board, id } => match board_mut(s, board)?.items.iter_mut().find(|i| i.id == Id(id)).map(|i| &mut i.kind) {
+            Some(pcb::Kind::Arc { arc, .. }) => flip_arc(arc),
+            // Pad and fill shapes are the same either way up, so only the turn changes sense.
+            Some(pcb::Kind::Fill { angle, .. }) => *angle = (360.0 - *angle).rem_euclid(360.0),
+            Some(pcb::Kind::Pad(p)) => p.angle = (360.0 - p.angle).rem_euclid(360.0),
+            _ => {}
+        },
     }
     Ok(())
 }

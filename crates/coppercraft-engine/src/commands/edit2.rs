@@ -272,7 +272,7 @@ pub(super) fn extent(s: &Session, sel: Sel) -> Option<Rect> {
                 pcb::Kind::Arc { arc, width, .. } => arc.bbox().inflate(width / 2),
                 pcb::Kind::Via(v) => Rect::new(v.at, v.at).inflate(v.diameter / 2),
                 pcb::Kind::Pad(p) => Rect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2),
-                pcb::Kind::Fill { a, b, .. } => pts(&[*a, *b]),
+                pcb::Kind::Fill { a, b, angle, .. } => pts(&coppercraft_model::outline::fill_ring(*a, *b, *angle)),
                 pcb::Kind::Region { polygon, .. } => polygon.bbox(),
                 pcb::Kind::Pour(p) => pts(&p.outline),
                 pcb::Kind::Text(t) => super::align::board_text_box(t),
@@ -401,7 +401,7 @@ cmd!(EDIT_SPACING, "edit.spacing", "Set Spacing", "Change the gaps between `item
         Ok(json!({"moved": n, "step": step * sign}))
     });
 
-cmd!(EDIT_MIRROR, "edit.mirror", "Mirror", "Flip `items` (or the selection) about `about`, or about the middle of the selection. `axis` \"x\" swaps left and right, \"y\" swaps top and bottom. Schematic parts also flip their symbol; board footprints only move (use the bottom side for a real flip).", edits: true,
+cmd!(EDIT_MIRROR, "edit.mirror", "Mirror", "Flip `items` (or the selection) about `about`, or about the middle of the selection. `axis` \"x\" swaps left and right, \"y\" swaps top and bottom. Schematic parts also flip their symbol. A placed board part cannot be mirrored (the command changes nothing): flip it to the other side with pcb.flip or rotate it.", edits: true,
     example: json!({"axis": "x"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -637,6 +637,97 @@ mod tests {
         // A single wire mirrors about its own middle: its start swaps with its end.
         assert_eq!(wire_x(&s, ids[0]), 25_400 * 1100);
         assert!(s.run("edit.mirror", json!({"items": [ids[0]], "axis": "z"})).is_err());
+    }
+
+    #[test]
+    fn mirror_reflects_board_angles_and_twice_gives_the_original() {
+        use coppercraft_model::geom::{Point, pt};
+        for axis in ["x", "y"] {
+            let mut s = Session::default();
+            s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+            s.run("pcb.place.arc", json!({"board": 0, "layer": "top", "centre": ["10mm", "10mm"], "radius": "2mm", "start": 20, "end": 110, "width": "0.2mm"})).unwrap();
+            let ends = |s: &Session| {
+                let pcb::Kind::Arc { arc, .. } = &s.project.boards[0].items[0].kind else { panic!() };
+                [arc.start, arc.start + arc.sweep].map(|a| arc.centre + pt(arc.radius, 0).rotated(a))
+            };
+            for (i, end) in ends(&s).into_iter().enumerate() {
+                let from = [format!("{}mm", 4 * i), "1mm".into()];
+                s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [from, [end.x, end.y]], "width": "0.2mm"})).unwrap();
+            }
+            s.run("pcb.place.fill", json!({"board": 0, "a": ["1mm", "3mm"], "b": ["5mm", "4mm"]})).unwrap();
+            s.run("pcb.place.pad", json!({"board": 0, "at": ["3mm", "6mm"], "size": ["2mm", "1mm"], "shape": "rect", "name": "1"})).unwrap();
+            s.run("pcb.place.dimension", json!({"board": 0, "a": [0, 0], "b": ["25mm", "3mm"], "direction": "horizontal"})).unwrap();
+            for i in &mut s.project.boards[0].items {
+                match &mut i.kind {
+                    pcb::Kind::Fill { angle, .. } => *angle = 30.0,
+                    pcb::Kind::Pad(p) => p.angle = 30.0,
+                    pcb::Kind::Dimension(d) => d.angle = 30.0,
+                    _ => {}
+                }
+            }
+            let before = s.project.boards[0].clone();
+            let corners = |s: &Session| -> Vec<Point> {
+                let p = s.project.boards[0].items.iter().find_map(|i| match &i.kind { pcb::Kind::Pad(p) => Some(p), _ => None }).unwrap();
+                [(1, 1), (-1, 1), (-1, -1), (1, -1)].into_iter().map(|(x, y)| p.at + pt(x * p.size.x / 2, y * p.size.y / 2).rotated(p.angle)).collect()
+            };
+            let outline = corners(&s);
+            let value = |s: &Session| s.project.boards[0].items.iter().find_map(|i| match &i.kind { pcb::Kind::Dimension(d) => Some(d.values()[0].round()), _ => None }).unwrap();
+            let measured = value(&s);
+            let items: Vec<Sel> = before.items.iter().map(|i| Sel::Board { board: 0, id: i.id.0 }).collect();
+            s.run("edit.mirror", json!({"items": items, "axis": axis, "about": [0, 0]})).unwrap();
+
+            let flip = |p: Point| if axis == "x" { pt(-p.x, p.y) } else { pt(p.x, -p.y) };
+            let now = ends(&s);
+            let track_ends: Vec<Point> = s.project.boards[0].items.iter().filter_map(|i| match &i.kind { pcb::Kind::Track { b, .. } => Some(*b), _ => None }).collect();
+            assert_eq!(track_ends.len(), 2);
+            for c in corners(&s) {
+                assert!(outline.iter().map(|&o| flip(o)).any(|o| (o.x - c.x).abs() <= 2 && (o.y - c.y).abs() <= 2), "{axis}: the pad does not cover its mirror image: {c:?}");
+            }
+            for t in track_ends {
+                assert!(now.iter().any(|e| (e.x - t.x).abs() <= 2 && (e.y - t.y).abs() <= 2), "{axis}: the arc left the track at {t:?}: {now:?}");
+            }
+            for i in &s.project.boards[0].items {
+                match &i.kind {
+                    pcb::Kind::Fill { angle, .. } => assert_eq!(*angle, 330.0, "{axis}: fill"),
+                    pcb::Kind::Pad(p) => assert_eq!(p.angle, 330.0, "{axis}: pad"),
+                    _ => {}
+                }
+            }
+            assert_eq!(value(&s), measured, "{axis}: a mirrored dimension measures the same");
+
+            s.run("edit.mirror", json!({"items": items, "axis": axis, "about": [0, 0]})).unwrap();
+            for (a, b) in before.items.iter().zip(&s.project.boards[0].items) {
+                assert_eq!(a.kind, b.kind, "{axis}: twice gives it back");
+            }
+        }
+    }
+
+    #[test]
+    fn mirror_refuses_a_placed_part_and_changes_nothing() {
+        for axis in ["x", "y"] {
+            let mut s = board_with(&[("R1", 10, 5)]);
+            s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["1mm", "1mm"], ["5mm", "2mm"]], "width": "0.2mm"})).unwrap();
+            let before = s.project.boards[0].clone();
+            let items = [Sel::Board { board: 0, id: before.items[0].id.0 }, Sel::Board { board: 0, id: before.components[0].id.0 }];
+            let e = s.run("edit.mirror", json!({"items": items, "axis": axis})).unwrap_err().to_string();
+            assert!(e.contains("R1 is a placed part and cannot be mirrored"), "{e}");
+            assert_eq!(s.project.boards[0].items[0].kind, before.items[0].kind, "{axis}: the track stayed");
+            assert_eq!(s.project.boards[0].components[0].placement, before.components[0].placement);
+        }
+    }
+
+    #[test]
+    fn mirror_reflects_sheet_arcs() {
+        use coppercraft_model::sch::Shape;
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
+        s.run("sch.place.drawing_tools.arc", json!({"sheet": 0, "centre": ["1000mil", "1000mil"], "radius": "100mil", "start": 20, "end": 110})).unwrap();
+        let start = |s: &Session| s.project.sheets[0].items.iter().find_map(|i| match &i.kind { sch::Kind::Shape(Shape::Arc { arc, .. }) => Some(arc.start), _ => None }).unwrap();
+        let id = s.project.sheets[0].items.last().unwrap().id.0;
+        for (axis, want) in [("x", 70.0), ("y", 200.0)] {
+            s.run("edit.mirror", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "axis": axis})).unwrap();
+            assert_eq!(start(&s), want, "{axis}");
+        }
     }
 
     #[test]

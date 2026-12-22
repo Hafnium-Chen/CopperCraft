@@ -433,7 +433,11 @@ pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
     for i in &c.footprint.items {
         let mut k = i.kind.clone();
         match &mut k {
-            pcb::Kind::Track { layer, a, b, .. } | pcb::Kind::Fill { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
+            pcb::Kind::Track { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
+            pcb::Kind::Fill { layer, a, b, angle } => {
+                *layer = side(*layer);
+                coppercraft_model::outline::place_fill(a, b, angle, &pl);
+            }
             pcb::Kind::Arc { layer, arc, .. } => {
                 *layer = side(*layer);
                 let s = pl.apply(arc.start_point());
@@ -1003,7 +1007,7 @@ fn dash_path(p: &[Xy], close: bool, pattern: &[f32]) -> Vec<Vec<Xy>> {
 fn text_box(font: &coppercraft_model::pcb::TextFont, text: &str, at: Point, height: Coord, angle: f64, anchor: (f64, f64)) -> Rect {
     match font {
         coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => coppercraft_gerber::ttf::placed(text, family, *bold, *italic, height, at, angle, anchor).iter().flat_map(|p| p.outline.iter().copied()).collect(),
-        coppercraft_model::pcb::TextFont::Stroke => text_segments(text, at, height, angle, false, anchor).iter().flat_map(|(a, b)| [*a, *b]).collect(),
+        coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => text_segments(text, at, height, angle, false, anchor).iter().flat_map(|(a, b)| [*a, *b]).collect(),
     }
 }
 

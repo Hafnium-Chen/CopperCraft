@@ -68,6 +68,11 @@ Dimension
   Baseline Dimension                            pcb.place.dimension.baseline icon=dimension
   Center Dimension                              pcb.place.dimension.center icon=dimension
   Ordinate Dimension                            pcb.place.dimension.ordinate icon=dimension
+Snapping
+  Snap Options...                               view.snap.options icon=select
+  Snap To Objects                               view.grids.toggle_electrical_grid icon=select
+  Snap To Axes                                  view.snap.toggle_axes icon=select
+  Snap To Grids                                 view.grids.toggle_snap_grid icon=select
 Measure
   Measure Distance                              pcb.reports.measure_distance icon=dimension
   Measure Primitives                            pcb.reports.measure_primitives icon=dimension

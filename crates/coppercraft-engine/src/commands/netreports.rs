@@ -134,7 +134,7 @@ cmd!(MEASURE_SELECTED, "reports.measure_selected_objects", "Measure Selected Obj
                     pcb::Kind::Via(v) => vec![v.at],
                     pcb::Kind::Pad(p) => vec![p.at],
                     pcb::Kind::Arc { arc, .. } => vec![arc.centre],
-                    pcb::Kind::Fill { a, b, .. } => vec![*a, *b],
+                    pcb::Kind::Fill { a, b, angle, .. } => coppercraft_model::outline::fill_ring(*a, *b, *angle),
                     _ => continue,
                 });
             }

@@ -59,6 +59,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             let text = std::fs::read(path).map_err(|e| Error::Read { path: path.display().to_string(), msg: e.to_string() })?;
             let prj = prj::Prj::parse(&String::from_utf8_lossy(&text));
             prj.apply(&mut out.project);
+            out.warnings.extend(prj.scope_warning(&out.project));
             let dir = path.parent().unwrap_or(Path::new("."));
             let mut docs = vec![];
             for d in prj.documents() {

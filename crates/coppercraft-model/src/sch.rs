@@ -65,7 +65,7 @@ impl SheetFrame {
 pub struct Font {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub size: i64,
-    #[serde(default, skip_serializing_if = "crate::pcb::TextFont::is_stroke")]
+    #[serde(default, skip_serializing_if = "crate::pcb::TextFont::is_default")]
     pub face: crate::pcb::TextFont,
 }
 
@@ -366,7 +366,7 @@ pub struct TextFrame {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub author: String,
     /// The font: `Stroke` is the schematic's default look, or a bundled TrueType family.
-    #[serde(default, skip_serializing_if = "crate::pcb::TextFont::is_stroke")]
+    #[serde(default, skip_serializing_if = "crate::pcb::TextFont::is_default")]
     pub font: crate::pcb::TextFont,
     /// The text's colour as `0xRRGGBB` (the item's colour is the box's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -769,7 +769,7 @@ pub struct Label {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub size: i64,
     /// The font: `Stroke` is the schematic's default look, or a bundled TrueType family.
-    #[serde(default, skip_serializing_if = "crate::pcb::TextFont::is_stroke")]
+    #[serde(default, skip_serializing_if = "crate::pcb::TextFont::is_default")]
     pub font: crate::pcb::TextFont,
 }
 
@@ -1114,7 +1114,7 @@ pub struct Text {
     pub angle: f64,
     pub justify: Justify,
     /// The font: `Stroke` is the schematic's default look, or a bundled TrueType family.
-    #[serde(default, skip_serializing_if = "crate::pcb::TextFont::is_stroke")]
+    #[serde(default, skip_serializing_if = "crate::pcb::TextFont::is_default")]
     pub font: crate::pcb::TextFont,
 }
 

@@ -168,7 +168,7 @@ impl Shell {
                 }
                 self.messages.push(format!("Corner mode: {}", CORNERS[self.ssnap.corner as usize]));
             }
-            "view.grids.toggle_electrical_grid" => {
+            "view.grids.toggle_electrical_grid" if self.kind() == super::DocKind::Schematic => {
                 let on = prefs::elec_range() == 0;
                 let _ = prefs::set_elec_grid(on);
                 self.messages.push(format!("Electrical grid {}", if on { "on" } else { "off" }));

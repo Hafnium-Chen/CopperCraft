@@ -145,6 +145,8 @@ impl Shell {
             ui.selectable_value(&mut self.pn.list_selected, true, format!("Selected ({})", selection.len()));
         });
         ui.separator();
+        // Board Planning Mode leaves the board's objects alone.
+        let read_only = !sch && self.plan_on();
         let mut changes = vec![];
         let mut pick = None;
         let units = if self.units_mm { "mm" } else { "mil" };
@@ -172,7 +174,7 @@ impl Shell {
                                 changes.push(Change::Param(*sheet, *id, "Value", v));
                             }
                         }
-                        (false, Sel::Board { board, .. }, _) if r.kind == "Component" => {
+                        (false, Sel::Board { board, .. }, _) if r.kind == "Component" && !read_only => {
                             if let Some(v) = cell(ui, &mut cells, format!("{key}d"), &r.name, 90.0) {
                                 changes.push(Change::Component(*board, r.name.clone(), json!({"new_designator": v})));
                             }
@@ -188,6 +190,10 @@ impl Shell {
                         _ => None,
                     };
                     match r.at {
+                        Some(at) if read_only => {
+                            ui.label(fmt(at.x));
+                            ui.label(fmt(at.y));
+                        }
                         Some(at) => {
                             if let Some(v) = cell(ui, &mut cells, format!("{key}x"), &fmt(at.x), 84.0).and_then(|v| self.pn_parse(&v)) {
                                 changes.push(match component {
@@ -232,5 +238,49 @@ impl Shell {
                 }
             };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::shell::{DocKind, Shell};
+    use serde_json::json;
+
+    #[test]
+    fn the_list_panel_is_read_only_in_planning_mode() {
+        use egui::{Event, Key, Modifiers, PointerButton, Rect, pos2, vec2};
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        let bi = shell.board_index().unwrap();
+        shell.session.run("pcb.place.footprint", json!({"board": bi, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R7"})).unwrap();
+        let frame = |shell: &mut Shell, events| {
+            let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 400.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| shell.pn_pcb_list(ui));
+            out.textures_delta.clear();
+            out
+        };
+        // Click the designator, type another character and press Enter.
+        let retype = |shell: &mut Shell| {
+            let name = shell.session.project.boards[bi].components[0].designator.clone();
+            frame(shell, vec![]);
+            let shown = frame(shell, vec![]).shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == name => Some(t.pos + t.galley.rect.center().to_vec2()),
+                _ => None,
+            });
+            let pos = shown.expect("the part is listed");
+            frame(shell, vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(shell, vec![Event::PointerButton { pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE }]);
+            }
+            frame(shell, vec![Event::Text("9".into())]);
+            frame(shell, vec![Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+            frame(shell, vec![]);
+            shell.session.project.boards[bi].components[0].designator.clone()
+        };
+        shell.dispatch("view.board_planning_mode");
+        assert_eq!(retype(&mut shell), "R7");
+        shell.dispatch("view.2d_layout_mode");
+        assert_ne!(retype(&mut shell), "R7", "the list edits in 2D");
     }
 }

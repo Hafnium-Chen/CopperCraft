@@ -97,6 +97,11 @@ fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// Drop what was worked out from the project as it was.
+pub(super) fn forget() {
+    state(|s| (s.ready, s.layers) = (None, None));
+}
+
 /// The project's folder: beside its .ccprj (or the folder it was saved as).
 pub(super) fn project_dir(path: Option<&Path>) -> Option<PathBuf> {
     path.map(|p| if p.is_dir() { p.to_path_buf() } else { p.parent().map(Path::to_path_buf).unwrap_or_default() })
