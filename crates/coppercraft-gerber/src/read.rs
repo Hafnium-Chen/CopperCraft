@@ -53,6 +53,9 @@ pub struct Layer {
     /// Copper layer number from the top, 1 based, when the file says.
     pub copper: Option<u32>,
     pub objs: Vec<Obj>,
+    /// The file is in negative (`TF.FilePolarity,Negative`, Altium's internal planes and the
+    /// masks): what it draws is where there is no copper or mask.
+    pub negative: bool,
     /// Lines the reader skipped as not understood, for the warning list.
     pub skipped: usize,
 }
@@ -193,7 +196,8 @@ fn read_text_inner(name: &str, text: &str, x2: Option<&mut X2>) -> Layer {
     if kind == Kind::Copper && copper.is_none() {
         copper = text.lines().take(40).find_map(|l| l.split("Layer_Physical_Order=").nth(1)).and_then(|n| n.trim_end_matches('*').trim().parse().ok());
     }
-    Layer { name: name.to_string(), function, kind, side, copper, objs, skipped }
+    let negative = text.lines().take(60).any(|l| l.contains("TF.FilePolarity,Negative"));
+    Layer { name: name.to_string(), function, kind, side, copper, objs, negative, skipped }
 }
 
 /// Read a zip of fabrication files, a folder of them, or one file. Files that are not Gerber or

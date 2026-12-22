@@ -3,7 +3,7 @@
 //! pick-and-place CSV as rows, netlists as nets. A report holds only counts and pass/fail, never
 //! names, values or pictures from the files, so it is safe to run on a customer corpus.
 
-use coppercraft_gerber::read::{Geom, Kind, Layer, X2, read_text_with_x2};
+use coppercraft_gerber::read::{Geom, Kind, Layer, Obj, X2, read_text_with_x2};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay::{Overlay, ShapeType};
 use i_overlay::core::overlay_rule::OverlayRule;
@@ -419,6 +419,28 @@ fn board_area(profile: &Layer) -> Vec<Ring> {
     image(profile).iter().flat_map(|sh| sh.iter().skip(1)).max_by(|a, b| ring(a).total_cmp(&ring(b))).map(|r| vec![ccw(r.clone())]).unwrap_or_default()
 }
 
+/// Turn each negative copper layer (Altium's internal planes) into a positive one for drawing:
+/// the board, from the first outline layer (or the layer's own extent), with what the file draws
+/// erased from it.
+pub fn positive(layers: &mut [Layer]) {
+    let board = layers.iter().find(|l| l.kind == Kind::Profile).map(board_area).unwrap_or_default();
+    for l in layers.iter_mut().filter(|l| l.negative && l.kind == Kind::Copper) {
+        let ring: Vec<coppercraft_geom::Point> = match board.first() {
+            Some(r) => r.iter().map(|p| coppercraft_geom::pt(p.x, p.y)).collect(),
+            None => {
+                let e = l.extent();
+                if e.is_empty() {
+                    continue;
+                }
+                vec![e.min, coppercraft_geom::pt(e.max.x, e.min.y), e.max, coppercraft_geom::pt(e.min.x, e.max.y)]
+            }
+        };
+        let objs = std::mem::take(&mut l.objs).into_iter().map(|o| Obj { clear: !o.clear, ..o });
+        l.objs = std::iter::once(Obj { geom: Geom::Poly(ring), clear: false }).chain(objs).collect();
+        l.negative = false;
+    }
+}
+
 /// What a layer leaves as copper: its image, or for a negative layer the board less its image.
 fn shown(l: &Layer, neg: bool, board: &[Ring]) -> Vec<Ring> {
     let s = flat(&image(l));
@@ -754,7 +776,7 @@ mod tests {
 
     #[test]
     fn xor_area_of_shapes() {
-        let sq = |x: i64, w: i64| Layer { name: "a.gbr".into(), function: String::new(), kind: Kind::Copper, side: coppercraft_gerber::read::Side::Top, copper: Some(1), skipped: 0,
+        let sq = |x: i64, w: i64| Layer { name: "a.gbr".into(), function: String::new(), kind: Kind::Copper, side: coppercraft_gerber::read::Side::Top, copper: Some(1), negative: false, skipped: 0,
             objs: vec![coppercraft_gerber::read::Obj { geom: Geom::Poly(vec![coppercraft_geom::pt(x, 0), coppercraft_geom::pt(x + w, 0), coppercraft_geom::pt(x + w, w), coppercraft_geom::pt(x, w)]), clear: false }] };
         let mm = 1_000_000;
         assert!(xor_mm2(&sq(0, mm), &sq(0, mm)) < 1e-9);
@@ -836,6 +858,21 @@ mod tests {
         assert!(xor(&[outline(), plane("X5000000Y5000000D03*")]) < 1e-4);
         // Without the clearance the reference has a 2 mm disc of copper more.
         assert!((xor(&[outline(), plane("")]) - std::f64::consts::PI).abs() < 0.01);
+    }
+
+    #[test]
+    fn positive_draws_a_negative_plane_as_the_board_less_its_clearances() {
+        let read = |rel: &str, body: &str| coppercraft_gerber::read::read_text(rel, &format!("%FSLAX46Y46*%%MOMM*%{body}M02*"));
+        let mut layers = vec![
+            read("board.gm1", "%ADD10C,0.1*%D10*X0Y0D02*X10000000Y0D01*X10000000Y10000000D01*X0Y10000000D01*X0Y0D01*"),
+            read("board.GP1", "G04 Layer_Physical_Order=2*\nG04 #@! TF.FilePolarity,Negative*\n%ADD11C,2*%D11*X5000000Y5000000D03*"),
+        ];
+        assert!(layers[1].negative && layers[1].kind == Kind::Copper);
+        positive(&mut layers);
+        let p = &layers[1];
+        assert!(!p.negative && matches!(&p.objs[0].geom, Geom::Poly(r) if r.len() >= 4) && !p.objs[0].clear);
+        assert!(p.objs[1].clear, "the antipad erases the board");
+        assert!(p.dark_at(coppercraft_geom::pt(1_000_000, 1_000_000)) && !p.dark_at(coppercraft_geom::pt(5_000_000, 5_000_000)));
     }
 
     #[test]
