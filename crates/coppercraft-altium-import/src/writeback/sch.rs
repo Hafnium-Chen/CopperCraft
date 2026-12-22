@@ -14,7 +14,7 @@ use super::{Report, fmt_float, letters};
 use coppercraft_altium::sch::{Record, RecordType as T, SchDoc};
 use coppercraft_model::geom::Point;
 use coppercraft_model::sch::{Component, Item, Kind, PortIo, PowerStyle, SheetSymbol, Side, Sheet};
-use coppercraft_model::{Origin, Project};
+use coppercraft_model::{Origin, Param, Project};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Nanometres to Altium's 1/100000 mil, rounded.
@@ -332,13 +332,36 @@ fn place_part(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, o: &Frame5, n: &F
     Ok(())
 }
 
-/// `b` is `a` with only its placement, designator, parameter values and unique id changed.
+/// CopperCraft's own parameters (label places, a chosen footprint), which Altium has no record
+/// for: they never stop a part being written.
+fn own_param(p: &&Param) -> bool {
+    !p.name.starts_with('_')
+}
+
+/// What of `b`'s own parameters the SchDoc cannot take, so the export has to say so.
+fn unwritten(a: Option<&Component>, b: &Component) -> Vec<&'static str> {
+    let differs = |name: &str| coppercraft_model::param(&b.params, name) != a.and_then(|a| coppercraft_model::param(&a.params, name));
+    let mut out = vec![];
+    if differs(coppercraft_model::sch::DESIGNATOR_OFFSET) || differs(coppercraft_model::sch::COMMENT_OFFSET) {
+        out.push("where its designator or comment text was moved to");
+    }
+    if differs("_Footprint") || differs("_FootprintName") {
+        out.push("the footprint chosen for it");
+    }
+    out
+}
+
+/// `b` is `a` with only its placement, designator, parameter values, unique id and CopperCraft's
+/// own parameters (with the footprint list a footprint choice rewrites) changed.
 fn same_part(a: &Component, b: &Component) -> bool {
     let mut same = a.clone();
     same.placement = b.placement;
     same.designator.clone_from(&b.designator);
     same.unique_id.clone_from(&b.unique_id);
-    a.params.len() == b.params.len() && a.params.iter().zip(&b.params).all(|(p, q)| p.name == q.name) && {
+    if unwritten(Some(a), b).contains(&"the footprint chosen for it") {
+        same.footprints.clone_from(&b.footprints);
+    }
+    a.params.iter().filter(own_param).map(|p| &p.name).eq(b.params.iter().filter(own_param).map(|p| &p.name)) && {
         same.params.clone_from(&b.params);
         &same == b
     }
@@ -350,7 +373,7 @@ fn part_texts(doc: &mut SchDoc, i: usize, a: &Component, b: &Component) -> Resul
         let Some(k) = doc.designator_record(i) else { return Err("designators of parts without a designator record") };
         put_text(&mut doc.objects_mut()[k], "TEXT", &b.designator)?;
     }
-    for (p, q) in a.params.iter().zip(&b.params).filter(|(p, q)| p.value != q.value) {
+    for (p, q) in a.params.iter().filter(own_param).zip(b.params.iter().filter(own_param)).filter(|(p, q)| p.value != q.value) {
         let k = doc
             .children(i)
             .find(|&k| doc.objects()[k].kind() == Some(T::Parameter) && doc.objects()[k].get_str("NAME").is_some_and(|n| n.eq_ignore_ascii_case(&p.name)))
@@ -847,6 +870,11 @@ fn delete(doc: &mut SchDoc, kids: &[Vec<usize>], gone: &[usize]) -> usize {
 /// Write `sheet` into `doc`, the SchDoc it was imported from. `imported` is the project as that
 /// import made it (its name and parameters).
 /// Returns the new `Storage` stream when pictures were added (the caller patches it in).
+/// The warning for a part written without some of CopperCraft's changes to it.
+fn left_out(file: &str, c: &Component, what: &[&str]) -> Option<String> {
+    (!what.is_empty()).then(|| format!("{file}: part {} was written back, but not {} (Altium's copy keeps its own: change it there)", c.designator, what.join(" or ")))
+}
+
 pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, doc: &mut SchDoc, report: &mut Report) -> Option<Vec<u8>> {
     let file = sheet.file.as_str();
     let mut scratch = imported.clone();
@@ -888,10 +916,18 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
             if it.origin.is_none() {
                 let snapshot = doc.header.records.len();
                 match add(doc, &kids, &refs, &it.kind, &mut ids, &format!("{file}/new/{n}"), &project.images, &mut pics) {
-                    Ok(()) => added += doc.header.records.len() - snapshot,
+                    Ok(()) => {
+                        added += doc.header.records.len() - snapshot;
+                        if let Kind::Component(c) = &it.kind {
+                            report.warnings.extend(left_out(file, c, &unwritten(None, c)));
+                        }
+                    }
                     Err(what) => {
                         doc.header.records.truncate(snapshot);
-                        *stuck.entry(what).or_default() += 1;
+                        match &it.kind {
+                            Kind::Component(c) => report.warnings.push(format!("{file}: new part {} was not written back ({what} are not written to SchDoc yet), though wires drawn to it were: add it in Altium", c.designator)),
+                            _ => *stuck.entry(what).or_default() += 1,
+                        }
                     }
                 }
             }
@@ -920,9 +956,20 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
             continue;
         }
         let snapshot = doc.header.records.clone();
-        if let Err(what) = write_item(doc, &kids, k.1, &was.kind, &it.kind) {
-            doc.header.records = snapshot;
-            *stuck.entry(what).or_default() += 1;
+        let written = write_item(doc, &kids, k.1, &was.kind, &it.kind);
+        match (written, &was.kind, &it.kind) {
+            (Ok(()), Kind::Component(a), Kind::Component(b)) => report.warnings.extend(left_out(file, b, &unwritten(Some(a), b))),
+            (Ok(()), ..) => {}
+            (Err(what), was, now) => {
+                doc.header.records = snapshot;
+                match (was, now) {
+                    (Kind::Component(a), Kind::Component(b)) => {
+                        let moved = if a.placement == b.placement { "" } else { ". It was moved, and its wires are written where it now is, so they may no longer meet it: check it in Altium" };
+                        report.warnings.push(format!("{file}: part {} was not written back ({what} are not written to SchDoc yet){moved}", b.designator));
+                    }
+                    _ => *stuck.entry(what).or_default() += 1,
+                }
+            }
         }
     }
     let gone: Vec<usize> = old.keys().filter(|k| !seen.contains(*k)).filter(|k| k.0 == "FileHeader").map(|k| k.1).collect();
