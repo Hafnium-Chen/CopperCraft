@@ -237,6 +237,8 @@ impl Shell {
             {
                 self.active = i;
             }
+            // Panels the timing should include (COPPERCRAFT_PANELS), as a shot run opens them.
+            self.pn_dev();
             return;
         }
         // A 3D timing run counts its frames once the models are in.

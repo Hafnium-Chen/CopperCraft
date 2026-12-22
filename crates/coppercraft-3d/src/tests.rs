@@ -7,7 +7,7 @@ fn usb_board() -> pcb::Board {
     let at = steps.iter().position(|c| c["command"] == "project.save").unwrap_or(steps.len());
     let mut s = coppercraft_engine::Session::default();
     s.run_script(&serde_json::Value::Array(steps[..at].to_vec())).unwrap();
-    s.project.boards[0].clone()
+    (*s.project.boards[0]).clone()
 }
 
 fn tris(b: &Board3d, what: What) -> usize {
@@ -136,7 +136,7 @@ fn hub_parts() -> pcb::Board {
     // The USB-A receptacle is in the standard library, not the built-in one.
     s.library.add(coppercraft_parts::stdlib::usb());
     s.run("pcb.place.footprint", serde_json::json!({"part": "USB-A-RECEPTACLE-THT", "at": ["20mm", "17.5mm"], "rotation": 180, "designator": "J1"})).unwrap();
-    s.project.boards[0].clone()
+    (*s.project.boards[0]).clone()
 }
 
 #[test]
@@ -191,6 +191,11 @@ fn a_rebuild_reuses_the_bodies_of_unchanged_parts() {
     let third = build_cached(&board, &NoModels, &mut cache);
     let (a, b) = (board_meshes(&second), board_meshes(&third));
     assert!(!a.is_empty() && a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| Arc::ptr_eq(a, b)), "an unchanged board keeps its copper and core");
+
+    let display = build_display_cached(&board, &NoModels, &mut cache);
+    assert!(meshes(&third, 0).iter().zip(meshes(&display, 0)).all(|(a, b)| !Arc::ptr_eq(a, &b)));
+    let display_again = build_display_cached(&board, &NoModels, &mut cache);
+    assert!(meshes(&display, 0).iter().zip(meshes(&display_again, 0)).all(|(a, b)| Arc::ptr_eq(a, &b)));
 }
 
 /// A QFN's body is the 6 x 6 mm package its footprint name gives, not its courtyard, so the

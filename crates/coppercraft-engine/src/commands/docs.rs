@@ -101,7 +101,7 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
                 return Err(Error::Refused(format!("{d} is already on the board: pick another designator for {}", a.designator)));
             }
         }
-        let c = &mut b.components[ci];
+        let c = &mut *b.components[ci];
         if c.locked && a.locked != Some(false) && (a.x.is_some() || a.y.is_some() || a.rotation.is_some() || bottom.is_some()) {
             return Err(Error::Refused(format!("{0} is locked; unlock it first (pcb.unlock or locked: false) before moving it", c.designator)));
         }

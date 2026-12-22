@@ -36,9 +36,10 @@ pub fn dir() -> Option<PathBuf> {
 }
 
 /// The STEP file's mesh: from the cache when it is there, otherwise made by `make` and stored.
-pub fn mesh(step: &[u8], make: impl FnOnce(&[u8]) -> Option<Mesh>) -> Option<Mesh> {
+/// Viewport-quality meshes (`display`) are kept apart from the ones checks and exports read.
+pub fn mesh(step: &[u8], display: bool, make: impl FnOnce(&[u8]) -> Option<Mesh>) -> Option<Mesh> {
     match dir() {
-        Some(d) => mesh_in(&d, step, make),
+        Some(d) => mesh_in(&if display { d.join("display") } else { d }, step, make),
         None => make(step),
     }
 }

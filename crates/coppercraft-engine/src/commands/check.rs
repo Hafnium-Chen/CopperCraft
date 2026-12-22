@@ -3,7 +3,7 @@
 use super::{P, push_sch};
 use crate::{Command, Error, params};
 use coppercraft_connect::erc_options::{ErcOptions, Level, SLOTS, slot};
-use coppercraft_model::geom::{Point, distance_to_segment, ring_contains, to_mm};
+use coppercraft_model::geom::{Point, Rect, RectGrid, distance_to_segment, ring_contains, to_mm};
 use coppercraft_model::sch::PinType;
 use coppercraft_model::{Project, param, pcb, sch};
 use serde::{Deserialize, Serialize};
@@ -151,8 +151,9 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
     }
 
     // Pins on no net, and nets with one pin.
+    let on_net: HashSet<(&str, &str)> = netlist.nets.iter().flat_map(|net| net.pins.iter().map(|r| (r.designator.as_str(), r.pin.as_str()))).collect();
     for ((d, n), pi) in &pins {
-        if d.ends_with('?') || waived(pi.sheet, pi.at, None) || waived_pin(pi, "unconnected_pin") || netlist.net_of(d, n).is_some() {
+        if d.ends_with('?') || waived(pi.sheet, pi.at, None) || waived_pin(pi, "unconnected_pin") || on_net.contains(&(d.as_str(), n.as_str())) {
             continue;
         }
         out.push(ErcViolation { kind: "unconnected_pin", severity: "error", message: format!("{d}.{n} ({}) is not connected to anything", pi.name), fix: format!("wire it with sch.connect {{\"from\": \"{d}.{n}\", ...}}, or mark it unused with sch.place.no_erc {{\"pin\": \"{d}.{n}\"}}"), at: Some(pi.at), items: vec![pref(d, n, pi)] });
@@ -233,9 +234,21 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
     // A wire passing over a pin end it does not stop at leaves that pin unconnected (a pin joins
     // a wire only at the wire's ends, corners or a junction), which looks connected but is not.
     for (si, sheet) in p.sheets.iter().enumerate() {
+        // The sheet's pin ends in a grid: each wire tests only the pins near it, in pin order.
+        let here: Vec<(&(String, String), &PinInfo)> = pins.iter().filter(|(_, pi)| pi.sheet == si).collect();
+        let grid = RectGrid::from_entries(10_160_000, here.iter().enumerate().map(|(i, (_, pi))| (i, Rect::new(pi.at, pi.at))).collect());
         for item in &sheet.items {
             let sch::Kind::Wire { points } = &item.kind else { continue };
-            for ((d, n), pi) in pins.iter().filter(|(_, pi)| pi.sheet == si) {
+            let mut near = vec![];
+            for w in points.windows(2) {
+                grid.any_candidate(Rect::new(w[0], w[1]).inflate(1), |i, _| {
+                    near.push(i);
+                    false
+                });
+            }
+            near.sort_unstable();
+            near.dedup();
+            for ((d, n), pi) in near.into_iter().map(|i| here[i]) {
                 let hit = points.windows(2).any(|w| distance_to_segment(pi.at, w[0], w[1]) < 1.0) && !points.iter().any(|v| v.distance(pi.at) < 1.0);
                 if hit && !waived_pin(pi, "wire_through_pin") {
                     out.push(ErcViolation { kind: "wire_through_pin", severity: "warning", message: format!("a wire runs over the end of {d}.{n} ({}) without stopping at it, so {d}.{n} is not connected to it", pi.name), fix: format!("to connect {d}.{n}, end the wire on it or place a junction there (sch.place.manual_junction); otherwise route the wire clear of the pin (sch.connect detours on its own)"), at: Some(pi.at), items: vec![SchRef { sheet: si, id: item.id.0, pin: None }, pref(d, n, pi)] });
@@ -497,7 +510,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         struct A { #[serde(default)] board: usize }
         let a: A = params("design.check", v)?;
         let p = &s.project;
-        p.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {} (pcb.board.add first)", a.board)))?;
+        p.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {} (pcb.board.add first)", a.board)))?;
         // A panel is checked with every copy of its embedded boards in place.
         let flat = super::pour::flat_for_checks(p, a.board).map_err(Error::Refused)?;
         let b = &flat;
@@ -695,6 +708,27 @@ mod tests {
         assert!(!has(&s, "wire_through_pin", "R1.1"));
         assert!(has(&s, "wire_through_pin", "R2.1"));
         assert!(has(&s, "unconnected_pin", "R1.2"));
+    }
+
+    /// ERC finds a wire over a pin end anywhere along a long or diagonal wire, and only there.
+    #[test]
+    fn wire_through_pin_along_long_and_diagonal_wires() {
+        use coppercraft_model::geom::mil;
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        let mut ends = vec![];
+        for (designator, x, y) in [("R1", 20000.0, 2000.0), ("R2", 40000.0, 2000.0), ("R3", 6000.0, 20000.0)] {
+            s.run("sch.place.part", json!({"sheet": 0, "at": [mil(x), mil(y)], "part": "RES-0603", "designator": designator})).unwrap();
+            let pins = s.run("inspect.pins", json!({"designator": designator})).unwrap();
+            let at = &pins["pins"].as_array().unwrap().iter().find(|p| p["pin"] == "1").unwrap()["at"];
+            ends.push((at["x"].as_i64().unwrap(), at["y"].as_i64().unwrap()));
+        }
+        // A long horizontal wire through both pins of R1 and R2, and a diagonal one through R3.1.
+        let (r1, r3) = (ends[0], ends[2]);
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[r1.0 - mil(15000.0), r1.1], [ends[1].0 + mil(500.0), r1.1]]})).unwrap();
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[r3.0 - mil(3000.0), r3.1 - mil(3000.0)], [r3.0 + mil(3000.0), r3.1 + mil(3000.0)]]})).unwrap();
+        let through: Vec<String> = super::erc(&s.project).into_iter().filter(|v| v.kind == "wire_through_pin").filter_map(|v| v.items.iter().find_map(|r| r.pin.clone())).collect();
+        assert_eq!(through, ["R1.1", "R1.2", "R2.1", "R2.2", "R3.1"]);
     }
 
     #[test]
@@ -995,7 +1029,7 @@ mod tests {
         let mut bad = vec![];
         for part in coppercraft_parts::builtin() {
             let comp = Component { id: coppercraft_model::Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(mm(30.0), mm(30.0)), rotation: 0.0, mirror: false }, footprint: part.footprint.clone(), params: vec![], unique_id: String::new(), locked: false };
-            let b = Board { outline: outline.clone(), components: vec![comp], rules: coppercraft_model::rules::RuleSet::starter().rules, ..Default::default() };
+            let b = Board { outline: outline.clone(), components: vec![comp.into()], rules: coppercraft_model::rules::RuleSet::starter().rules, ..Default::default() };
             for v in coppercraft_drc::check_rules(&b, &b.rules) {
                 bad.push(format!("{}: {:?} {}", part.id, v.kind, v.message));
             }

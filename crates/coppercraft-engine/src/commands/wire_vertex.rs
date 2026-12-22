@@ -57,7 +57,7 @@ cmd!(SCH_WIRE_VERTEX, "sch.wire.vertex", "Edit Wire Vertex", "Edit one vertex of
             let mut moved = points.clone();
             move_segment(&mut moved, i, by);
             moved.dedup();
-            if changes_connections(kind, points, &moved, before.iter().chain(after.iter())) {
+            if changes_connections(kind, points, &moved, before.iter().chain(after.iter()).map(|i| &**i)) {
                 return Err(Error::Refused("moving this segment would disconnect or join an existing junction or terminal".into()));
             }
             *points = moved;

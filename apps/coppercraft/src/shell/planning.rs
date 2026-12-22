@@ -210,7 +210,7 @@ impl Shell {
                 true
             }
             Tool::Select if is_on(bi) && click == Click::Left => {
-                let hit = self.session.project.boards.get(bi).map(planning::regions).and_then(|r| planning::region_at(&r, raw).map(|_| raw));
+                let hit = self.session.project.boards.get(bi).map(|b| planning::regions(b)).and_then(|r| planning::region_at(&r, raw).map(|_| raw));
                 st().on.insert(bi, hit);
                 let _ = self.session.run("edit.select", json!({"items": []}));
                 true

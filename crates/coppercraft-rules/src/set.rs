@@ -14,7 +14,7 @@ pub struct RuleSet {
 
 /// Enabled rules of `kind` in `rules`, highest priority (lowest number) first; ties keep order.
 pub fn of_kind<'a>(rules: &'a [Rule], kind: &RuleKind) -> Vec<&'a Rule> {
-    let mut v: Vec<&Rule> = rules.iter().filter(|r| r.enabled() && &r.kind() == kind).collect();
+    let mut v: Vec<&Rule> = rules.iter().filter(|r| r.enabled() && r.is_kind(kind)).collect();
     v.sort_by_key(|r| r.priority());
     v
 }

@@ -199,47 +199,57 @@ pub fn build_display_cached(b: &pcb::Board, models: &dyn Models, cache: &mut Bod
 
 fn build_scene(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache, display: bool) -> Board3d {
     let t = board::thickness(b);
-    let look = Look::of(b);
-    let mut pieces: Vec<Piece> = match cache.board.take() {
-        Some((was, was_display, pieces)) if was == *b && was_display == display => pieces,
-        _ => {
-            let meshes = if display { board::display_meshes } else { board::meshes };
-            meshes(&board::Flat::of(b), t).into_iter().map(|(m, mesh)| Piece::new(What::Board(m), look.colour(m), Arc::new(mesh))).collect()
-        }
-    };
-    cache.board = Some((b.clone(), display, pieces.clone()));
-    let (mut bytes, mut tris) = (pieces.iter().map(|p| gpu_bytes(&p.mesh)).sum::<usize>(), pieces.iter().map(|p| p.mesh.triangles.len()).sum::<usize>());
+    let previous = cache.board.take();
+    if previous.as_ref().is_some_and(|(_, was_display, _)| *was_display != display) {
+        cache.parts.clear();
+    }
+    let cached = previous.and_then(|(was, was_display, pieces)| {
+        (was == *b && was_display == display).then_some(pieces)
+    });
     let fresh = |c: &pcb::Component| !cache.parts.get(&c.id).is_some_and(|e| e.0 == *c && e.1 == t);
     let wanted: Vec<ModelRef> = b.components.iter().filter(|c| fresh(c)).filter_map(|c| bodies::model_of(c).map(|(r, _)| r)).collect();
-    models.prefetch(&wanted);
-    let (mut infos, mut kept) = (vec![], HashMap::new());
+    let build_board = || {
+        let look = Look::of(b);
+        let meshes = if display { board::display_meshes } else { board::meshes };
+        meshes(&board::Flat::of(b), t).into_iter()
+            .map(|(m, mesh)| Piece::new(What::Board(m), look.colour(m), Arc::new(mesh))).collect::<Vec<_>>()
+    };
+
+    let mut build_parts = || {
+        models.prefetch(&wanted);
+        part_entries(b, t, models, cache)
+    };
+    let (mut pieces, parts) = match cached {
+        Some(pieces) => (pieces, build_parts()),
+        None if display && b.items.len() >= 4_096 && !wanted.is_empty()
+            && std::thread::available_parallelism().is_ok_and(|cores| cores.get() >= 4) =>
+        {
+            // The board and model builders share immutable design data. Keep the
+            // model provider on the worker that owns it, alongside its body cache.
+            std::thread::scope(|scope| {
+                let board = scope.spawn(build_board);
+                let parts = build_parts();
+                (board.join().unwrap(), parts)
+            })
+        }
+        None => (build_board(), build_parts()),
+    };
+    cache.board = Some((b.clone(), display, pieces.clone()));
+
+    // The limits count the board too, so they are applied once both are built.
+    let (mut bytes, mut tris) = (pieces.iter().map(|p| gpu_bytes(&p.mesh)).sum::<usize>(), pieces.iter().map(|p| p.mesh.triangles.len()).sum::<usize>());
+    let (mut infos, mut kept) = (Vec::with_capacity(parts.len()), HashMap::new());
     let (mut missing, mut capped) = (0, 0);
     // Each distinct mesh is counted (and its box found) once, however many parts use it.
     let mut seen: HashMap<*const Mesh, Bounds> = HashMap::new();
     let limits = cache.limits;
-    for (i, c) in b.components.iter().enumerate() {
-        let frame = bodies::Frame::new(c, t + board::COPPER, -board::COPPER);
-        let generated = |c: &pcb::Component, stand: Stand| {
-            let body = bodies::generated(c, &frame);
-            let info = BodyInfo { designator: body.designator, source: body.source, height: body.height, bottom: body.bottom };
-            (c.clone(), t, info, body.pieces.into_iter().map(|(col, m)| (col, Arc::new(m), None)).collect(), stand)
-        };
-        let mut entry: Part = match cache.parts.remove(&c.id) {
-            Some(e) if e.0 == *c && e.1 == t => e,
-            _ => match bodies::placed(c, &frame, models) {
-                Some(pl) => {
-                    let info = BodyInfo { designator: c.designator.clone(), source: Source::Model(pl.model), height: pl.height, bottom: frame.flips() };
-                    (c.clone(), t, info, vec![(pl.colour, pl.mesh, Some(pl.xf))], Stand::No)
-                }
-                None => generated(c, if bodies::model_of(c).is_some() { Stand::Missing } else { Stand::No }),
-            },
-        };
+    for (i, (c, mut entry)) in b.components.iter().zip(parts).enumerate() {
         if let Some(lim) = limits
             && let Some((_, m, Some(_))) = entry.3.first()
         {
             let more = if seen.contains_key(&Arc::as_ptr(m)) { 0 } else { gpu_bytes(m) };
             if bytes + more > lim.bytes || tris + m.triangles.len() > lim.triangles {
-                entry = generated(c, Stand::Capped);
+                entry = generated_part(c, t, Stand::Capped);
             }
         }
         missing += usize::from(entry.4 == Stand::Missing);
@@ -265,6 +275,31 @@ fn build_scene(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache, displ
     }
     cache.parts = kept;
     assembled(pieces, infos, t, missing, capped)
+}
+
+/// A part drawn from its footprint.
+fn generated_part(c: &pcb::Component, t: f64, stand: Stand) -> Part {
+    let frame = bodies::Frame::new(c, t + board::COPPER, -board::COPPER);
+    let body = bodies::generated(c, &frame);
+    let info = BodyInfo { designator: body.designator, source: body.source, height: body.height, bottom: body.bottom };
+    (c.clone(), t, info, body.pieces.into_iter().map(|(col, m)| (col, Arc::new(m), None)).collect(), stand)
+}
+
+/// Every component's part, in board order: from the cache when unchanged, else built.
+fn part_entries(b: &pcb::Board, t: f64, models: &dyn Models, cache: &mut BodyCache) -> Vec<Part> {
+    b.components.iter().map(|c| match cache.parts.remove(&c.id) {
+        Some(e) if e.0 == **c && e.1 == t => e,
+        _ => {
+            let frame = bodies::Frame::new(c, t + board::COPPER, -board::COPPER);
+            match bodies::placed(c, &frame, models) {
+                Some(pl) => {
+                    let info = BodyInfo { designator: c.designator.clone(), source: Source::Model(pl.model), height: pl.height, bottom: frame.flips() };
+                    ((**c).clone(), t, info, vec![(pl.colour, pl.mesh, Some(pl.xf))], Stand::No)
+                }
+                None => generated_part(c, t, if bodies::model_of(c).is_some() { Stand::Missing } else { Stand::No }),
+            }
+        }
+    }).collect()
 }
 
 fn assembled(pieces: Vec<Piece>, infos: Vec<BodyInfo>, t: f64, missing: usize, capped: usize) -> Board3d {

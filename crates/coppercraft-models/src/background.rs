@@ -13,7 +13,7 @@ use cad_mesh::Mesh;
 use coppercraft_3d::{ModelRef, Models};
 use coppercraft_model::Project;
 
-use crate::{Source, StepModels, disk, mesh_of_step};
+use crate::{Source, StepModels, disk, mesh_step};
 
 /// Triangles kept per model for drawing: a connector or a BGA of a few hundred thousand comes
 /// down to this, and a chip resistor of a few hundred is left as it is.
@@ -55,7 +55,7 @@ impl Background {
 
     /// The models of `project`, from what has been read so far.
     pub fn models<'a>(&'a self, project: &'a Project) -> BackgroundModels<'a> {
-        BackgroundModels { bg: self, step: StepModels::new(project) }
+        BackgroundModels { bg: self, step: StepModels::for_display(project) }
     }
 
     /// Goes up each time a model is read (or found unreadable).
@@ -107,7 +107,7 @@ fn work(shared: &Shared) {
             Owned::Bytes(b) => Some(b),
             Owned::File(p) => std::fs::read(p).ok(),
         };
-        let mesh = bytes.and_then(|b| disk::mesh(&b, mesh_of_step)).map(|m| Arc::new(coppercraft_3d::simplify::simplify(&m, shared.budget)));
+        let mesh = bytes.and_then(|b| disk::mesh(&b, true, |b| mesh_step(b, true))).map(|m| Arc::new(coppercraft_3d::simplify::simplify(&m, shared.budget)));
         let Ok(mut s) = shared.state.lock() else { return };
         s.done.insert(key, mesh);
         s.queued.remove(&key);

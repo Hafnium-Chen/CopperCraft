@@ -29,14 +29,37 @@ pub fn body_clearance(board: &Board, bodies: &[BodyShape], found: &[Violation]) 
     let named = |v: &Violation, kind: Kind, d: &str| v.kind == kind && v.items.iter().any(|i| matches!(i, ItemRef::Part { designator, .. } if designator == d));
     let info = |c: &Component| Info { kind: ObjectKind::Component, net: None, classes: vec![], component: Some(c.designator.clone()), footprint: Some(c.footprint.name.clone()), layer: Some(if c.placement.mirror { "Bottom Layer" } else { "Top Layer" }.into()), polygon: None, name: None, hole: None };
     let geos: Vec<Geo> = bodies.iter().map(|b| Geo::polygon(vec![b.hull.clone()])).collect();
+    // Only pairs whose boxes come within the widest gap of any rule can break one: sweep the
+    // boxes left to right instead of trying every pair, then keep the pairs in their old order.
+    let widest = rules.iter().filter(|r| r.kind() == RuleKind::ComponentClearance).filter_map(|r| r.length("GAP")).map(|l| l.0).max().unwrap_or(0).max(0);
+    let mut by_x: Vec<usize> = (0..bodies.len()).collect();
+    by_x.sort_by_key(|&i| geos[i].bbox.min.x);
+    let mut pairs = vec![];
+    for (k, &i) in by_x.iter().enumerate() {
+        let reach = geos[i].bbox.inflate(widest);
+        for &j in &by_x[k + 1..] {
+            if geos[j].bbox.min.x > reach.max.x {
+                break;
+            }
+            if reach.intersects(&geos[j].bbox) {
+                pairs.push((i.min(j), i.max(j)));
+            }
+        }
+    }
+    pairs.sort_unstable();
+    let reported: HashSet<(&str, &str)> = found.iter().filter(|v| v.kind == Kind::ComponentClearance).flat_map(|v| {
+        let names: Vec<&str> = v.items.iter().filter_map(|i| match i { ItemRef::Part { designator, .. } => Some(designator.as_str()), _ => None }).collect();
+        names.iter().flat_map(|&a| names.iter().map(move |&b| (a, b))).collect::<Vec<_>>()
+    }).collect();
     let mut seen: HashSet<(usize, usize)> = HashSet::new();
-    for (i, a) in bodies.iter().enumerate() {
-        for (j, b) in bodies.iter().enumerate().skip(i + 1) {
+    for (i, j) in pairs {
+        let (a, b) = (&bodies[i], &bodies[j]);
+        {
             let (ca, cb) = (&board.components[a.component], &board.components[b.component]);
             if off || a.component == b.component || seen.contains(&(a.component, b.component)) {
                 continue;
             }
-            if found.iter().any(|v| named(v, Kind::ComponentClearance, &ca.designator) && named(v, Kind::ComponentClearance, &cb.designator)) {
+            if reported.contains(&(ca.designator.as_str(), cb.designator.as_str())) {
                 continue;
             }
             let (ia, ib) = (info(ca), info(cb));
@@ -96,7 +119,7 @@ mod tests {
         for i in 0..n {
             let footprint = Footprint { name: "X".into(), description: String::new(), items: vec![], bodies: vec![] };
             let placement = coppercraft_model::geom::BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror: false };
-            b.components.push(Component { id: Id(0), origin: None, designator: format!("U{}", i + 1), placement, footprint, params: vec![], unique_id: String::new(), locked: false });
+            b.components.push(Component { id: Id(0), origin: None, designator: format!("U{}", i + 1), placement, footprint, params: vec![], unique_id: String::new(), locked: false }.into());
         }
         b
     }

@@ -212,7 +212,7 @@ impl Gpu {
         queue.write_buffer(&self.uniform, 0, &uniforms(b3, cam, aspect));
         // Only the copies in view are drawn.
         let (vp, _) = coppercraft_3d::gpu_view(b3, cam, aspect);
-        let (data, draws) = self.mesh.in_view(&vp);
+        let (data, draws) = self.mesh.in_view(&vp, (self.instances.size() / INSTANCE) as usize);
         if !data.is_empty() {
             queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&data));
         }
@@ -295,13 +295,14 @@ struct Group {
 
 impl Meshes {
     /// The copies in view from `vp` (column-major view-projection), grouped by mesh, and the
-    /// draws that show them: each span of each mesh with the range of its copies.
-    fn in_view(&self, vp: &[[f32; 4]; 4]) -> (Vec<f32>, Vec<(&Span, Range<u32>)>) {
+    /// draws that show them: each span of each mesh with the range of its copies. At most `room`
+    /// copies, as many as the instance buffer holds.
+    fn in_view(&self, vp: &[[f32; 4]; 4], room: usize) -> (Vec<f32>, Vec<(&Span, Range<u32>)>) {
         let (mut data, mut draws) = (vec![], vec![]);
         for g in &self.groups {
             let first = (data.len() / 16) as u32;
             for (inst, b) in &g.copies {
-                if !off_screen(vp, b) {
+                if data.len() / 16 < room && !off_screen(vp, b) {
                     data.extend_from_slice(inst);
                 }
             }
@@ -427,7 +428,7 @@ fn plan(pieces: &[Piece], max: u64) -> Plan {
 }
 
 /// The plan on the device: the vertex and index buffers, and an instance buffer big enough for
-/// every copy.
+/// every copy the device's largest buffer can hold.
 fn upload(device: &wgpu::Device, b3: &Board3d) -> (Meshes, wgpu::Buffer) {
     let max = device.limits().max_buffer_size.min(MAX_BUFFER);
     let p = plan(&b3.pieces, max);
@@ -437,7 +438,7 @@ fn upload(device: &wgpu::Device, b3: &Board3d) -> (Meshes, wgpu::Buffer) {
         .iter()
         .map(|(v, ix)| Chunk { vertices: buf("board-3d vertices", bytemuck::cast_slice(v), wgpu::BufferUsages::VERTEX), indices: buf("board-3d indices", bytemuck::cast_slice(ix), wgpu::BufferUsages::INDEX) })
         .collect();
-    let instances = device.create_buffer(&wgpu::BufferDescriptor { label: Some("board-3d copies"), size: (p.copies.max(1) as u64) * INSTANCE, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+    let instances = device.create_buffer(&wgpu::BufferDescriptor { label: Some("board-3d copies"), size: (p.copies.max(1) as u64).min(device.limits().max_buffer_size / INSTANCE) * INSTANCE, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
     (Meshes { chunks, groups: p.groups, bytes: p.bytes }, instances)
 }
 
@@ -523,9 +524,9 @@ mod tests {
     #[test]
     fn a_mesh_bigger_than_a_buffer_is_split_and_still_counted() {
         let m = Arc::new(tetra());
-        let pieces = vec![Piece::new(What::Body(0), Rgb(0, 0, 0), m.clone()); 3];
+        let pieces = [Piece::new(What::Body(0), Rgb(0, 0, 0), m.clone())];
         // Room for about one triangle's three vertices at a time.
-        let p = plan(&pieces[..1], 3 * STRIDE);
+        let p = plan(&pieces, 3 * STRIDE);
         assert!(p.chunks.len() > 1);
         assert_eq!(p.groups.len(), 1);
         assert_eq!(p.groups[0].spans.len(), p.chunks.len());

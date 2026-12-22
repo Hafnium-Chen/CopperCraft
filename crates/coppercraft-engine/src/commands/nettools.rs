@@ -15,7 +15,7 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 fn board_ref(s: &Session, i: usize) -> Result<&pcb::Board> {
-    s.project.boards.get(i).ok_or_else(|| Error::Refused(format!("no board {i} (the project has {})", s.project.boards.len())))
+    s.project.boards.get(i).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {i} (the project has {})", s.project.boards.len())))
 }
 
 /// A layer given by name or number (`"top"`, `1`, `"mechanical1"`) or as the file format writes

@@ -221,7 +221,7 @@ cmd!(PCB_PANEL_NEW, "pcb.panel.new", "New Panel", "Make a panel of board `board`
     example: json!({"board": 0, "rows": 2, "cols": 3, "separation": "mousebite", "rails": {"width": "5mm", "sides": "top_bottom"}, "preset": "JLCPCB"}),
     run: |s, v| {
         let a: A = params("pcb.panel.new", v)?;
-        let child = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {} (the project has {})", a.board, s.project.boards.len())))?;
+        let child = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {} (the project has {})", a.board, s.project.boards.len())))?;
         if child.outline.is_empty() {
             return Err(Error::Refused(format!("board `{}` has no outline (Design > Board Shape first)", child.name)));
         }
@@ -237,7 +237,7 @@ cmd!(PCB_PANEL_NEW, "pcb.panel.new", "New Panel", "Make a panel of board `board`
         let child_ref = if child.file.is_empty() { child_name.clone() } else { child.file.clone() };
         let id = s.project.new_id();
         let array = EmbeddedBoard { id: s.project.new_id(), child: child_ref, at: Point::ZERO - bb.min, rows: 1, cols: 1, spacing: pt(bb.width(), bb.height()), rotation: 0.0, mirror: false };
-        s.project.boards.push(Board { id, name: name.clone(), file: format!("{name}.ccpcb"), stack, classes, rules, fab, arrays: vec![array], ..Default::default() });
+        s.project.boards.push(Board { id, name: name.clone(), file: format!("{name}.ccpcb"), stack, classes, rules, fab, arrays: vec![array], ..Default::default() }.into());
         let pi = s.project.boards.len() - 1;
         if !a.auto {
             return Ok(json!({"board": pi, "name": name, "child": child_name, "copies": 1}));
@@ -249,7 +249,7 @@ cmd!(PCB_PANEL_AUTO, "pcb.panel.auto", "Auto Panel", "Lay out panel `board` from
     example: json!({"board": 1, "rows": 2, "cols": 3, "separation": "vscore", "rails": {"sides": "all"}, "preset": "JLCPCB"}),
     run: |s, v| {
         let a: A = params("pcb.panel.auto", v)?;
-        let p = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {} (the project has {})", a.board, s.project.boards.len())))?;
+        let p = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {} (the project has {})", a.board, s.project.boards.len())))?;
         let child = match (&a.child, p.arrays.first()) {
             (Some(c), _) => c.clone(),
             (None, Some(x)) => x.child.clone(),
@@ -554,7 +554,7 @@ fn auto_panel(s: &mut Session, pi: usize, ci: usize, a: &A) -> crate::Result<Val
         let items: Vec<Item> = m.items.drain(..).map(|k| Item { id: s.project.new_id(), origin: Some(origin.clone()), net: None, kind: k }).collect();
         let pb = &mut s.project.boards[pi];
         pb.items.retain(|i| !is_auto(i));
-        pb.items.extend(items);
+        pb.items.extend(items.into_iter().map(Into::into));
         (pb.outline, pb.cutouts, pb.arrays) = (outline, cutouts, vec![array]);
         Ok(json!({"board": pi, "name": pb.name, "child": child.name, "copies": a.rows * a.cols, "size_mm": [wmm, hmm], "separation": format!("{sep:?}").to_ascii_lowercase(), "gap": gap, "rail_width": if any_rail { rw } else { 0 },
             "vscores": m.vscores, "vcut_labels": m.vcut_labels, "tabs": m.tabs, "mouse_bites": m.bites, "fiducials": m.fiducials, "tooling_holes": m.tooling, "preset": r.name, "warnings": warnings}))
@@ -569,7 +569,7 @@ cmd!(PCB_PLACE_EMBEDDED, "pcb.place.embedded_board", "Embedded Board Array", "Pl
         if a.mirror {
             return Err(Error::Refused("bottom-side (mirrored) copies are not built yet: leave `mirror` out and place the copies top side up".into()));
         }
-        let pb = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {} (the project has {})", a.board, s.project.boards.len())))?;
+        let pb = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {} (the project has {})", a.board, s.project.boards.len())))?;
         let mut arr = match a.id {
             Some(id) => pb.arrays.iter().find(|x| x.id.0 == id).cloned().ok_or_else(|| {
                 let ids: Vec<String> = pb.arrays.iter().map(|x| x.id.0.to_string()).collect();
