@@ -16,7 +16,7 @@ fn ascii(v: &str) -> bool {
 
 /// Set `key`, and its `%UTF8%` twin where there is one or the text needs it. A line break Altium
 /// left behind the old value stays. False, with nothing set, for text no property can hold.
-fn set_text<const P: usize>(rec: &mut PropRec<P>, key: &str, value: &str) -> bool {
+pub(super) fn set_text<const P: usize>(rec: &mut PropRec<P>, key: &str, value: &str) -> bool {
     if value.contains('|') || value.chars().any(char::is_control) {
         return false;
     }

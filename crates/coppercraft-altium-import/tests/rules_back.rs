@@ -3,7 +3,7 @@
 use coppercraft_altium::ole::{Compound, Stream};
 use coppercraft_altium::pcb::{PcbDoc, PropRecord, Record, RuleRecord};
 use coppercraft_altium_import::writeback::{Report, export, export_new};
-use coppercraft_altium_import::{Import, import};
+use coppercraft_altium_import::{Imported, import};
 use coppercraft_model::rules::{Rule, RuleKind};
 use std::path::PathBuf;
 
@@ -37,7 +37,7 @@ impl Dir {
     fn source(&self) -> PathBuf {
         self.0.join("in").join(FILE)
     }
-    fn export(&self, imp: &Import, name: &str) -> (Report, PathBuf) {
+    fn export(&self, imp: &Imported, name: &str) -> (Report, PathBuf) {
         let to = self.0.join(name);
         (export(&imp.project, &self.source(), &to).unwrap(), to.join(FILE))
     }
@@ -49,11 +49,11 @@ impl Drop for Dir {
     }
 }
 
-fn rules(imp: &mut Import) -> &mut Vec<Rule> {
+fn rules(imp: &mut Imported) -> &mut Vec<Rule> {
     &mut imp.project.boards[0].rules
 }
 
-fn rule<'a>(imp: &'a mut Import, name: &str) -> &'a mut Rule {
+fn rule<'a>(imp: &'a mut Imported, name: &str) -> &'a mut Rule {
     rules(imp).iter_mut().find(|r| r.name() == name).unwrap_or_else(|| panic!("no rule {name}"))
 }
 
@@ -153,6 +153,6 @@ fn a_component_boundary_check_is_reported_and_not_written() {
     assert!(r.unwritten.iter().any(|u| u.object == "Parts" && u.what.contains("component boundary")), "{:?}", r.unwritten);
     let pcb = std::fs::read_dir(&to).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|e| e == "PcbDoc")).unwrap();
     let doc = PcbDoc::read(&pcb).unwrap();
-    assert!(doc.rules().iter().any(|r| r.get("NAME") == Some("Parts")));
+    assert!(doc.rules().iter().any(|r| r.get("NAME").as_deref() == Some("Parts")));
     assert!(doc.rules().iter().all(|r| r.get("CC_BOUNDARYCHECK").is_none()));
 }

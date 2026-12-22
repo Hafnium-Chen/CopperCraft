@@ -4,7 +4,7 @@
 use coppercraft_altium::ole::Compound;
 use coppercraft_altium::pcb::{PcbDoc, PropRecord, Record, RuleRecord};
 use coppercraft_altium_import::writeback::{Report, export};
-use coppercraft_altium_import::{Import, import};
+use coppercraft_altium_import::{Imported, import};
 use coppercraft_model::pcb::{Layer, Ply, StackKind, StackLayer};
 use std::path::{Path, PathBuf};
 
@@ -22,7 +22,7 @@ impl Dir {
     fn source(&self) -> PathBuf {
         self.0.join("in").join(FILE)
     }
-    fn out(&self, imp: &Import, name: &str) -> (Report, Vec<u8>, PathBuf) {
+    fn out(&self, imp: &Imported, name: &str) -> (Report, Vec<u8>, PathBuf) {
         let to = self.0.join(name);
         let r = export(&imp.project, &self.source(), &to).unwrap();
         (r, std::fs::read(to.join(FILE)).unwrap(), to.join(FILE))
@@ -105,21 +105,21 @@ fn both() -> Kv {
     [vec![("RECORD".to_string(), "Board".to_string())], current(), older()].concat()
 }
 
-fn stack(imp: &mut Import) -> &mut Vec<StackLayer> {
+fn stack(imp: &mut Imported) -> &mut Vec<StackLayer> {
     &mut imp.project.boards[0].stack.layers
 }
 
-fn layer<'a>(imp: &'a mut Import, name: &str) -> &'a mut StackLayer {
+fn layer<'a>(imp: &'a mut Imported, name: &str) -> &'a mut StackLayer {
     stack(imp).iter_mut().find(|l| l.name == name).unwrap_or_else(|| panic!("no layer {name}"))
 }
 
-fn named(imp: &mut Import, name: &str) -> usize {
+fn named(imp: &mut Imported, name: &str) -> usize {
     imp.project.boards[0].rules.iter().position(|r| r.name() == name).unwrap_or_else(|| panic!("no rule {name}"))
 }
 
 /// The stack as (name, kind, thickness, material, Dk, ply).
 type Seen = Vec<(String, StackKind, i64, String, Option<f64>, Option<Ply>)>;
-fn seen(imp: &Import) -> Seen {
+fn seen(imp: &Imported) -> Seen {
     imp.project.boards[0].stack.layers.iter().map(|l| (l.name.clone(), l.kind, l.thickness, l.material.clone(), l.dielectric_constant, l.ply)).collect()
 }
 
