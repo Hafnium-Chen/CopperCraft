@@ -582,15 +582,16 @@ mod tests {
     fn removing_a_library_keeps_the_parts_the_design_uses() {
         let root = std::env::temp_dir().join(format!("coppercraft-remove-lib-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("proj/libs")).unwrap();
         let mut part = coppercraft_parts::builtin().into_iter().find(|p| p.id == "RES-0603").unwrap();
         (part.id, part.mpn) = ("TEAM-R1".into(), "R-ONE".into());
-        let lib = root.join("proj/libs/team.cclib");
-        coppercraft_parts::cclib::save(&lib, &[part]).unwrap();
 
         // Saved before the library is removed, and never saved until after it.
         for (name, saved_first) in [("saved", true), ("unsaved", false)] {
-            let file = root.join(format!("proj/{name}.ccprj"));
+            // A folder holds one project, so each has its own, with its own copy of the library.
+            std::fs::create_dir_all(root.join(name).join("libs")).unwrap();
+            let lib = root.join(name).join("libs/team.cclib");
+            coppercraft_parts::cclib::save(&lib, std::slice::from_ref(&part)).unwrap();
+            let file = root.join(name).join(format!("{name}.ccprj"));
             let mut s = Session::default();
             if saved_first {
                 s.run("project.save", json!({"path": file})).unwrap();
