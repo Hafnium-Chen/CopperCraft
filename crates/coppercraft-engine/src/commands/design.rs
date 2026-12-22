@@ -472,6 +472,8 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         let super::netedit::Followed { copper_moved, constraints_renamed, .. } = followed;
         more_warnings.extend(super::channels::follow_variants(&mut s.project, a.board, &was, &renames, &gone_names, &wants));
         more_warnings.extend(wanted.iter().zip(&parts).filter(|(w, _)| !no_footprint.contains(&w.designator)).filter_map(|(w, part)| super::choosefp::pins_off_board(s, a.board, w, part, pins.get(&w.designator)?)));
+        more_warnings.extend(super::libupdate::chosen_changed(s, a.board));
+        more_warnings.extend(super::libupdate::copies_not_given(s, a.board, None));
         let mut out = json!({"added": added, "removed": removed, "pads_changed": changed, "params_changed": params_changed, "nets": netlist.nets.len(), "warnings": netlist.warnings, "no_footprint": no_footprint});
         if !renames.is_empty() {
             out["renamed"] = json!(renames.iter().map(|(from, to)| json!({"from": from, "to": to})).collect::<Vec<_>>());

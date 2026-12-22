@@ -174,3 +174,134 @@ fn a_renamed_copy_is_still_offered_to_the_parts_it_was_opened_for() {
     assert!(s.run("pcb.tools.update_footprint_from_library", json!({"part": "NOPE", "designators": ["R1"]})).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn board_updates_never_pass_over_an_edited_copy_in_silence() {
+    let dir = dir("silent");
+    let mut s = design(&dir);
+    let old = width(&s, "R1");
+    let warned = |v: &Value, words: &[&str]| v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()).any(|w| words.iter().all(|x| w.contains(x)));
+    let quiet = s.run("pcb.tools.update_from_pcb_libraries", json!({})).unwrap();
+    assert_eq!(quiet["warnings"], json!([]));
+    edit(&mut s, "1.7mm");
+    // Nobody gave R1 and R2 the copy, so they stay, and every way of updating says how to give it.
+    for (id, p) in [("pcb.update_from_schematic", json!({})), ("pcb.tools.update_from_library", json!({"apply": true})), ("pcb.tools.update_from_pcb_libraries", json!({}))] {
+        let r = s.run(id, p).unwrap();
+        assert!(warned(&r, &["R1, R2", "RES-0603-EDIT", "update_footprint_from_library"]), "{id}: {r}");
+        assert_eq!(["R1", "R2"].map(|d| width(&s, d)), [old; 2], "{id}");
+    }
+    // By `designators`, as the warning says.
+    s.run("pcb.tools.update_footprint_from_library", json!({"board": 0, "designators": ["R1", "R2"], "part": "RES-0603-EDIT"})).unwrap();
+    assert_eq!(["R1", "R2"].map(|d| width(&s, d)), [1_700_000; 2]);
+    // From now on a new edit arrives with Update From PCB Libraries; Update PCB says so.
+    edit(&mut s, "1.9mm");
+    let r = s.run("pcb.update_from_schematic", json!({})).unwrap();
+    assert!(warned(&r, &["R1, R2", "update_from_pcb_libraries"]), "{r}");
+    let r = s.run("pcb.tools.update_from_pcb_libraries", json!({})).unwrap();
+    assert_eq!((&r["updated"], &r["warnings"]), (&json!(["R1", "R2"]), &json!([])));
+    assert_eq!(["R1", "R2"].map(|d| width(&s, d)), [1_900_000; 2]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Pad 1's width in library file `lib`'s RES-0603-EDIT.
+fn saved_width(lib: &Path) -> i64 {
+    let parts = coppercraft_parts::cclib::load(lib).unwrap();
+    let p = parts.iter().find(|p| p.id == "RES-0603-EDIT").expect("the copy is in the library");
+    p.footprint.items.iter().find_map(|i| if let Kind::Pad(p) = &i.kind { (p.name == "1").then_some(p.size.x) } else { None }).unwrap()
+}
+
+#[test]
+fn a_part_saved_after_save_as_goes_to_the_new_projects_library() {
+    for (command, name) in [("project.save_as", "saveas"), ("project.save", "savepath")] {
+        let dir = dir(name);
+        std::fs::create_dir_all(dir.join("v2")).unwrap();
+        let mut s = design(&dir);
+        edit(&mut s, "1.7mm");
+        s.run("project.save", json!({})).unwrap();
+        // Left open across Save As, as a tab in the app is.
+        s.run("part.open", json!({"part": "RES-0603-EDIT"})).unwrap();
+        s.run(command, json!({"path": dir.join("v2/d.ccprj")})).unwrap();
+        let v1 = std::fs::read(dir.join("d.cclib")).unwrap();
+        s.run("part.pad.set", json!({"part": "RES-0603-EDIT", "pad": "1", "size": ["1.9mm", "1mm"]})).unwrap();
+        s.run("part.save", json!({"part": "RES-0603-EDIT"})).unwrap();
+        assert!(std::fs::read(dir.join("d.cclib")).unwrap() == v1, "{command}: the first project's library is untouched");
+        assert_eq!(saved_width(&dir.join("v2/d.cclib")), 1_900_000, "{command}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_part_saved_after_opening_another_project_goes_to_that_projects_library() {
+    let (a, b) = (dir("open-a"), dir("open-b"));
+    edit(&mut design(&b), "1.5mm");
+    let mut s = design(&a);
+    edit(&mut s, "1.7mm");
+    // A part of the first project kept in a file of its own: the second has one with the same id.
+    let own = a.join("own.cclib");
+    s.run("part.open", json!({"part": "CAP-0603", "as": "RES-0603-B"})).unwrap();
+    s.run("part.save", json!({"part": "RES-0603-B", "path": own})).unwrap();
+    s.run("part.close", json!({"part": "RES-0603-B"})).unwrap();
+    // A copy with an id of its own: the second project's part of that id is no copy of RES-0603.
+    s.run("part.open", json!({"part": "RES-0603", "as": "MYRES"})).unwrap();
+    s.run("part.close", json!({"part": "MYRES"})).unwrap();
+    let before = [a.join("d.cclib"), own.clone()].map(|f| std::fs::read(f).unwrap());
+
+    s.run("project.open", json!({"path": b.join("d.ccprj")})).unwrap();
+    edit(&mut s, "1.9mm");
+    for (from, id) in [("CAP-0603", "RES-0603-B"), ("CAP-0603", "MYRES")] {
+        s.run("part.open", json!({"part": from, "as": id})).unwrap();
+        s.run("part.save", json!({"part": id})).unwrap();
+    }
+    assert!([a.join("d.cclib"), own].map(|f| std::fs::read(f).unwrap()) == before, "the first project's libraries are untouched");
+    assert_eq!(saved_width(&b.join("d.cclib")), 1_900_000);
+    let ids: Vec<String> = coppercraft_parts::cclib::load(&b.join("d.cclib")).unwrap().into_iter().map(|p| p.id).collect();
+    assert!(["RES-0603-B", "MYRES"].iter().all(|id| ids.iter().any(|i| i == id)), "{ids:?}");
+    assert_eq!(saved_users(&s, "MYRES"), [], "a capacitor is not offered to the resistors");
+    let _ = (std::fs::remove_dir_all(&a), std::fs::remove_dir_all(&b));
+}
+
+#[test]
+fn a_part_opened_from_another_library_file_still_saves_back_there() {
+    let dir = dir("outside");
+    let mut s = design(&dir);
+    let file = dir.join("team.cclib");
+    s.run("part.open", json!({"part": "RES-0603", "as": "TEAM-R"})).unwrap();
+    s.run("part.save", json!({"part": "TEAM-R", "path": file})).unwrap();
+    s.run("part.close", json!({"part": "TEAM-R"})).unwrap();
+    s.run("part.open", json!({"path": file, "part": "TEAM-R"})).unwrap();
+    s.run("part.set", json!({"part": "TEAM-R", "value": "47k"})).unwrap();
+    std::fs::create_dir_all(dir.join("v2")).unwrap();
+    s.run("project.save_as", json!({"path": dir.join("v2/d.ccprj")})).unwrap();
+    let r = s.run("part.save", json!({"part": "TEAM-R"})).unwrap();
+    assert_eq!(r["path"], json!(file));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_part_left_open_does_not_follow_into_the_next_project() {
+    let (a, b) = (dir("left-a"), dir("left-b"));
+    edit(&mut design(&b), "1.5mm");
+    let mut s = design(&a);
+    // Saved but not closed, as part.save leaves it.
+    s.run("part.open", json!({"part": "RES-0603"})).unwrap();
+    s.run("part.pad.set", json!({"part": "RES-0603-EDIT", "pad": "1", "size": ["1.7mm", "1mm"]})).unwrap();
+    s.run("part.save", json!({"part": "RES-0603-EDIT"})).unwrap();
+    let before = std::fs::read(a.join("d.cclib")).unwrap();
+
+    // An open that fails closes nothing.
+    assert!(s.run("project.open", json!({"path": b.join("none.ccprj")})).is_err());
+    assert_eq!(s.editing.len(), 1);
+    let r = s.run("project.open", json!({"path": b.join("d.ccprj")})).unwrap();
+    assert_eq!(r["parts_closed"], json!(["RES-0603-EDIT"]), "{r}");
+    s.run("part.open", json!({"part": "RES-0603"})).unwrap();
+    let open = s.editing[0].footprint.items.iter().find_map(|i| if let Kind::Pad(p) = &i.kind { (p.name == "1").then_some(p.size.x) } else { None });
+    assert_eq!(open, Some(1_500_000), "the second project's own copy");
+    s.run("part.pad.set", json!({"part": "RES-0603-EDIT", "pad": "1", "size": ["1.9mm", "1mm"]})).unwrap();
+    s.run("part.save", json!({"part": "RES-0603-EDIT"})).unwrap();
+    assert_eq!(saved_width(&b.join("d.cclib")), 1_900_000);
+    assert!(std::fs::read(a.join("d.cclib")).unwrap() == before, "the first project's library is untouched");
+
+    let r = s.run("project.new", json!({"name": "Next"})).unwrap();
+    assert_eq!((s.editing.len(), &r["parts_closed"]), (0, &json!(["RES-0603-EDIT"])), "{r}");
+    let _ = (std::fs::remove_dir_all(&a), std::fs::remove_dir_all(&b));
+}

@@ -81,7 +81,8 @@ pub struct Session {
     /// Parts open in the symbol and footprint editor (`part.*` commands). Undo covers them as it
     /// does the project.
     pub editing: Vec<coppercraft_parts::Part>,
-    /// The .cclib file each part opened by path came from (part.save writes it back there).
+    /// The .cclib file each part opened by path came from (part.save writes it back there). Never
+    /// the project's own library, which changes with Save As: see `record_part_file`.
     pub part_files: std::collections::HashMap<String, std::path::PathBuf>,
     /// Editable copies of built-in parts made by part.open: copy id -> built-in id.
     pub(crate) copied_from: std::collections::HashMap<String, String>,
@@ -144,6 +145,10 @@ impl Session {
         self.altium_source = None;
         // The old project's parts must not be carried into this one.
         self.project_parts.clear();
+        self.copied_from.clear();
+        // Only parts still open keep the file they save to.
+        let editing = &self.editing;
+        self.part_files.retain(|id, _| editing.iter().any(|p| p.id == *id));
         self.seen_parts.clear();
         self.load_project_parts();
         self.selection.clear();
@@ -161,6 +166,17 @@ impl Session {
     /// Changes when switching projects within the session. Undo and redo keep the same project.
     pub fn project_replacement(&self) -> u64 {
         self.project_replacement
+    }
+
+    /// Remember that part.save writes part `id` to `file`, unless that is the project's own
+    /// library: a part with no entry goes to whichever project is open when it is saved.
+    pub(crate) fn record_part_file(&mut self, id: &str, file: &std::path::Path) {
+        let real = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        if self.project_lib_path().is_some_and(|own| real(&own) == real(file)) {
+            self.part_files.remove(id);
+        } else {
+            self.part_files.insert(id.into(), file.into());
+        }
     }
 
     /// The project's own library: `<project>.cclib` beside the `.ccprj`, once it has a path.
