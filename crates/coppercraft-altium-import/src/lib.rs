@@ -128,7 +128,8 @@ pub(crate) fn params_from_schematic(sheets: &[Shared<Sheet>], board: &mut Board)
     }
     for c in &mut board.components {
         for p in by_designator.get(c.designator.as_str()).copied().into_iter().flatten() {
-            if coppercraft_model::param(&c.params, &p.name).is_none() {
+            // Names starting `_` are the schematic's own (where its texts sit), not the part's.
+            if !p.name.starts_with('_') && coppercraft_model::param(&c.params, &p.name).is_none() {
                 c.params.push(p.clone());
             }
         }
