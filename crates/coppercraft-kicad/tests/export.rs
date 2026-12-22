@@ -116,6 +116,7 @@ fn board() -> Board {
         fab: None,
         arrays: vec![],
         rooms: vec![],
+        schematic_constraints: Default::default(),
         shelved: vec![],
         tables: vec![],
         impedance: vec![],
