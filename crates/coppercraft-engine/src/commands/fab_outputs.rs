@@ -270,13 +270,7 @@ mod tests {
         // schematic (the BOM falls back to the schematic part), whatever the library gave it.
         let strip = |params: &mut Vec<coppercraft_model::Param>| params.retain(|p| !p.name.eq_ignore_ascii_case("Value") && !p.name.eq_ignore_ascii_case("LCSC"));
         strip(&mut s.project.boards[0].components.iter_mut().find(|c| c.designator == "J1").unwrap().params);
-        for item in s.project.sheets.iter_mut().flat_map(|sh| sh.items.iter_mut()) {
-            if let coppercraft_model::sch::Kind::Component(c) = &mut item.kind {
-                if c.designator == "J1" {
-                    strip(&mut c.params);
-                }
-            }
-        }
+        crate::commands::edit_sch_parts(&mut s, |c| c.designator == "J1", |c| strip(&mut c.params));
         let job = format!("{}/../../templates/outjobs/JLCPCB.ccoutjob", env!("CARGO_MANIFEST_DIR"));
         let r = s.run("outjob.run", json!({"dir": "out", "job": job})).unwrap();
         let w: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();

@@ -97,3 +97,51 @@ fn a_parameter_edit_copies_only_the_sheets_it_changes() {
     let names: Vec<String> = s.project.sch_components().map(|(_, c)| c.designator.clone()).collect();
     assert_eq!(names.iter().filter(|d| *d == "U5").count(), 2, "{names:?}");
 }
+
+/// Three sheets holding one resistor each (R1, R2, R3), every pin on its own named net, and a board
+/// made from them.
+fn a_resistor_on_each_of_three_sheets() -> Session {
+    let mut s = Session::default();
+    for (sheet, name) in ["A", "B", "C"].into_iter().enumerate() {
+        s.run("sch.sheet.add", json!({"name": name})).unwrap();
+        s.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": format!("R{}", sheet + 1)})).unwrap();
+        for (end, at) in ["800mil", "1200mil"].into_iter().enumerate() {
+            s.run("sch.place.net_label", json!({"sheet": sheet, "at": [at, "1000mil"], "text": format!("{name}{end}")})).unwrap();
+        }
+    }
+    s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    s
+}
+
+/// Which of the three sheets are still shared with `before`.
+fn still_shared(before: &coppercraft_model::Project, s: &Session) -> Vec<bool> {
+    (0..3).map(|i| Shared::same(&before.sheets[i], &s.project.sheets[i])).collect()
+}
+
+#[test]
+fn back_annotate_copies_only_the_sheets_it_renames_on() {
+    let mut s = a_resistor_on_each_of_three_sheets();
+    let before = s.project.clone();
+    s.run("sch.back_annotate", json!({"mapping": [{"from": "R2", "to": "R9"}]})).unwrap();
+    assert_eq!(still_shared(&before, &s), [true, false, true]);
+}
+
+/// Update Schematics in Project: each kind of board change copies only the sheet of its part.
+#[test]
+fn update_from_pcb_copies_only_the_sheets_it_changes() {
+    let update = |s: &mut Session, action: &str, shared: [bool; 3]| {
+        let before = s.project.clone();
+        let r = s.run("sch.update_from_pcb", json!({})).unwrap();
+        let actions: Vec<&str> = r["changes"].as_array().unwrap().iter().map(|c| c["action"].as_str().unwrap()).collect();
+        assert_eq!(actions, [action], "{r}");
+        assert_eq!(still_shared(&before, s), shared, "{action}");
+    };
+    let mut s = a_resistor_on_each_of_three_sheets();
+    s.project.boards[0].components.iter_mut().find(|c| c.designator == "R3").unwrap().designator = "R7".into();
+    update(&mut s, "Change Designator", [true, true, false]);
+    s.run("pcb.component.set", json!({"designator": "R2", "footprint": "RES-0805"})).unwrap();
+    update(&mut s, "Change Footprint", [true, false, true]);
+    s.run("pcb.swap_pins", json!({"pins": ["R1.1", "R1.2"]})).unwrap();
+    update(&mut s, "Swap Pins", [false, true, true]);
+}

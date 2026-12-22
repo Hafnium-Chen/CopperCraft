@@ -691,14 +691,24 @@ pub(crate) fn set_sch_param(s: &mut Session, sheet: usize, id: u64, name: &str, 
     Ok(())
 }
 
-/// Runs `f` on every schematic item `hit` picks. Only the sheets holding one are copied: the
-/// rest stay shared with the undo snapshot.
-fn edit_sch_items(s: &mut Session, hit: impl Fn(&sch::Item) -> bool, mut f: impl FnMut(&mut sch::Item)) {
+/// Runs `f` on every schematic item `hit` picks. Only the sheets and items it picks are copied:
+/// the rest stay shared with the undo snapshot.
+pub(crate) fn edit_sch_items(s: &mut Session, hit: impl Fn(&sch::Item) -> bool, mut f: impl FnMut(&mut sch::Item)) {
     for sheet in s.project.sheets.iter_mut().filter(|sh| sh.items.iter().any(|i| hit(i))) {
         for it in sheet.items.iter_mut().filter(|i| hit(i)) {
             f(it);
         }
     }
+}
+
+/// Runs `f` on every schematic part `hit` picks, copying only the sheets and items it changes.
+pub(crate) fn edit_sch_parts(s: &mut Session, hit: impl Fn(&sch::Component) -> bool, mut f: impl FnMut(&mut sch::Component)) {
+    let part = |i: &sch::Item| matches!(&i.kind, sch::Kind::Component(c) if hit(c));
+    edit_sch_items(s, part, |i| {
+        if let sch::Kind::Component(c) = &mut i.kind {
+            f(c);
+        }
+    });
 }
 
 /// Rename all units of the selected schematic component's package.
@@ -708,12 +718,7 @@ pub(crate) fn rename_sch_component(s: &mut Session, sheet: usize, id: u64, name:
     let old = std::mem::replace(&mut c.designator, name.to_string());
     if c.part_count > 1 {
         let lib = c.lib_ref.clone();
-        let unit = |it: &sch::Item| matches!(&it.kind, sch::Kind::Component(u) if u.designator == old && u.lib_ref == lib && u.part_count > 1);
-        edit_sch_items(s, unit, |it| {
-            if let sch::Kind::Component(u) = &mut it.kind {
-                u.designator = name.to_string();
-            }
-        });
+        edit_sch_parts(s, |u| u.designator == old && u.lib_ref == lib && u.part_count > 1, |u| u.designator = name.to_string());
     }
     Ok(())
 }
