@@ -211,8 +211,7 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
         }
         // Waiving one pin does not change what drives its net or waive other pins.
         let outputs = refs("output_conflict", PinType::Output);
-        // Pins of one placed symbol (a part's two VOUT pins) do not fight each other; another unit does.
-        if outputs.iter().any(|r| (r.sheet, r.id) != (outputs[0].sheet, outputs[0].id)) && let Some(severity) = opts.pins(PinType::Output, PinType::Output).report_code() {
+        if outputs.len() > 1 && let Some(severity) = opts.pins(PinType::Output, PinType::Output).report_code() {
             out.push(ErcViolation { kind: "output_conflict", severity, message: format!("net {}: {} outputs drive each other", net.name, outputs.len()), fix: "only one output per net: split the net or use open-collector pins".into(), at: None, items: outputs });
         }
         // The first pin of each type covers unlike pairs. Same-type pairs need one more pin, which
@@ -898,7 +897,7 @@ mod tests {
     }
 
     #[test]
-    fn two_output_pins_of_one_part_do_not_clash_but_another_part_does() {
+    fn only_supply_outputs_of_one_symbol_may_share_a_net() {
         for kind in [PinType::Output, PinType::PowerOutput] {
             let mut s = Session::default();
             s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
@@ -912,7 +911,7 @@ mod tests {
             }
             let clashes = |s: &mut Session| kinds(&s.run("sch.erc", json!({})).unwrap()).iter().filter(|k| *k == "pin_conflict" || *k == "output_conflict").count();
             s.run("sch.connect", json!({"from": "R1.1", "to": "R1.2"})).unwrap();
-            assert_eq!(clashes(&mut s), 0, "{kind:?}");
+            assert_eq!(clashes(&mut s), usize::from(kind == PinType::Output), "{kind:?}");
             s.run("sch.connect", json!({"from": "R2.1", "to": "R1.1"})).unwrap();
             assert_eq!(clashes(&mut s), 1, "{kind:?}");
         }
