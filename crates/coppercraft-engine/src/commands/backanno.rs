@@ -85,13 +85,18 @@ cmd!(PCB_COMPONENT_LINKS, "pcb.component_links", "Component Links", "List how ea
         for c in &b.components {
             let by_id = (!c.unique_id.is_empty()).then(|| parts.iter().position(|p| p.1 == c.unique_id)).flatten();
             let by_name = || parts.iter().position(|p| p.0 == c.designator && !p.0.ends_with('?'));
-            let (hit, how) = match by_id { Some(i) => (Some(i), Some("unique_id")), None => (by_name(), by_name().map(|_| "designator")) };
+            let (hit, how) = match by_id {
+                Some(i) => (Some(i), Some("unique_id")),
+                None => {
+                    let named = by_name();
+                    (named, named.map(|_| "designator"))
+                }
+            };
             if let Some(i) = hit { used[i] = true }
             links.push(json!({"designator": c.designator, "component": c.id.0, "schematic": hit.map(|i| &parts[i].0), "link": how, "footprint": c.footprint.name,
                 "schematic_footprint": hit.map(|i| &parts[i].2), "status": if hit.is_some() { "linked" } else { "board only" }}));
         }
-        for (i, p) in parts.iter().enumerate().filter(|(i, _)| !used[*i]) {
-            let _ = i;
+        for p in parts.iter().zip(&used).filter(|(_, u)| !**u).map(|(p, _)| p) {
             links.push(json!({"designator": null, "component": null, "schematic": p.0, "link": null, "footprint": null, "schematic_footprint": p.2, "status": "schematic only"}));
         }
         let n = |st: &str| links.iter().filter(|l| l["status"] == st).count();

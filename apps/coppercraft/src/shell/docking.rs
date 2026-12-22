@@ -494,15 +494,17 @@ impl Docking {
                 s.tabs.iter().find(|t| egui_rect(t.bounds).contains(p)).map_or_else(|| s.instance.clone(), |t| t.instance.clone())
             })
         };
+        // The host draws the panel headers and gives us no ui for them, so we cannot use
+        // `ui.interact` on a header button here; its press and release are tracked on the raw
+        // pointer events instead. (A header hook in the ui-kit would replace this.)
         let buttons = self.header_button_rects();
         let over = |p: egui::Pos2| buttons.iter().find(|(_, _, r)| r.contains(p)).map(|(i, k, r)| (i.clone(), *k, *r));
         let (mut held, mut clicked) = (self.held.clone(), None);
         let mut opened = None;
         raw.events.retain(|e| match e {
             egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } => match over(*pos) {
-                Some((i, k, r)) if *pressed => {
+                Some((i, k, _)) if *pressed => {
                     held = Some((i, k));
-                    let _ = r;
                     false
                 }
                 Some((i, k, r)) if held.as_ref() == Some(&(i.clone(), k)) => {

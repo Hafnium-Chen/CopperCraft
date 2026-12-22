@@ -104,9 +104,7 @@ pub(super) fn project_dir(path: Option<&Path>) -> Option<PathBuf> {
 
 /// The .ccoutjob files in the project's folder, sorted by name.
 pub(super) fn list(dir: Option<&Path>) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = dir.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "ccoutjob")).collect();
-    files.sort();
-    files
+    dir.map(OutJob::files_in).unwrap_or_default()
 }
 
 fn stem(p: &Path) -> String {
@@ -638,17 +636,13 @@ impl Shell {
             self.messages.push("Save the project first: an Output Job is a file in the project folder".into());
             return;
         };
-        let project = self.session.project.name.clone();
-        let stem: String = project.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-        let stem = if stem.is_empty() { "Outputs".to_string() } else { stem };
-        let path = (0..).map(|n| dir.join(if n == 0 { format!("{stem}.ccoutjob") } else { format!("{stem}-{n}.ccoutjob") })).find(|p| !p.exists()).unwrap_or_default();
-        match std::fs::write(&path, OutJob::default_fab(&project).to_text()) {
-            Ok(()) => {
+        match OutJob::create_default_in(&dir, &self.session.project.name) {
+            Ok(path) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 self.open_outjob(path);
                 self.messages.push(format!("  {name} added to the project: press Generate All to write the files to Project Outputs"));
             }
-            Err(e) => self.messages.push(format!("could not write {}: {e}", path.display())),
+            Err(e) => self.messages.push(format!("could not write the Output Job in {}: {e}", dir.display())),
         }
     }
 

@@ -451,6 +451,23 @@ impl OutJob {
         OutJob { format: FORMAT.into(), name: name.into(), variant: None, stop_on_validation_errors: false, containers: vec![], extra: Extra::new() }
     }
 
+    /// The .ccoutjob files in `dir`, sorted by name.
+    pub fn files_in(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "ccoutjob")).collect();
+        files.sort();
+        files
+    }
+
+    /// Writes the default job as `<project>.ccoutjob` in `dir` (`<project>-1`, `-2`... if that name
+    /// is taken) and returns its path.
+    pub fn create_default_in(dir: &std::path::Path, project_name: &str) -> std::io::Result<std::path::PathBuf> {
+        let stem: String = project_name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        let stem = if stem.is_empty() { "Outputs".to_string() } else { stem };
+        let path = (0..).map(|n| dir.join(if n == 0 { format!("{stem}.ccoutjob") } else { format!("{stem}-{n}.ccoutjob") })).find(|p| !p.exists()).unwrap_or_default();
+        std::fs::write(&path, Self::default_fab(project_name).to_text())?;
+        Ok(path)
+    }
+
     /// Fabrication (zipped Gerber, drill, job file, readme and fab drawing), assembly (a generic BOM, pick and
     /// place and assembly drawing) and documentation (the schematic PDF). Fab
     /// specific layouts come from templates (`project.add_template`).

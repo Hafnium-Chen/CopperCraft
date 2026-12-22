@@ -81,7 +81,7 @@ struct One {
     output: String,
 }
 
-cmd!(OUTJOB_SETUP, "outjob.setup", "Output Setup", "Find the settings of the Gerber or NC Drill output the Gerber Setup and NC Drill Setup dialogs edit. `kind` is gerber or nc_drill. It uses the first Output Job file in the project (or `job`), adds the default job when the project has none, and adds an output of that kind when the job has none. Returns the job, the output (\"Container/Output\") and its current settings; change them with outjob.output.set, so the dialog, the Output Job document and agents all edit the same settings.", edits: false,
+cmd!(OUTJOB_SETUP, "outjob.setup", "Output Setup", "Find the settings of the Gerber or NC Drill output the Gerber Setup and NC Drill Setup dialogs edit. `kind` is gerber or nc_drill. It uses the first Output Job file in the project (or `job`), writes the default job into the project folder when the project has none, and adds an output of that kind when the job has none (so it writes files). Returns the job, the output (\"Container/Output\") and its current settings; change them with outjob.output.set, so the dialog, the Output Job document and agents all edit the same settings.", edits: false,
     example: json!({"kind": "gerber"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -97,16 +97,9 @@ cmd!(OUTJOB_SETUP, "outjob.setup", "Output Setup", "Find the settings of the Ger
             None => {
                 let p = s.path.as_deref().ok_or_else(|| Error::Refused("save the project first: an Output Job is a file in the project folder".into()))?;
                 let dir = project_dir(p);
-                let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "ccoutjob")).collect();
-                files.sort();
-                match files.into_iter().next() {
+                match OutJob::files_in(&dir).into_iter().next() {
                     Some(f) => f,
-                    None => {
-                        let stem: String = s.project.name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-                        let f = dir.join(format!("{}.ccoutjob", if stem.is_empty() { "Outputs" } else { &stem }));
-                        std::fs::write(&f, OutJob::default_fab(&s.project.name).to_text()).map_err(|e| Error::Refused(format!("could not write {}: {e}", f.display())))?;
-                        f
-                    }
+                    None => OutJob::create_default_in(&dir, &s.project.name).map_err(|e| Error::Refused(format!("could not write the default Output Job in {}: {e}", dir.display())))?,
                 }
             }
         };
