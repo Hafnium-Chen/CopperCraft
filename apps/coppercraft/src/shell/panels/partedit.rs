@@ -1417,13 +1417,26 @@ impl Shell {
         let value = coppercraft_model::param(&part.params, "Value").unwrap_or_default().to_string();
         let mut set = None;
         egui::Grid::new("pe_part").num_columns(2).show(ui, |ui| {
-            for (label, key, now) in [("ID", "id", part.id.clone()), ("Designator", "prefix", part.prefix.clone()), ("Value", "value", value), ("Description", "description", part.description.clone()), ("MPN", "mpn", part.mpn.clone()), ("Manufacturer", "manufacturer", part.manufacturer.clone()), ("Datasheet", "datasheet", part.datasheet.clone()), ("Footprint", "footprint", part.footprint.name.clone())] {
+            for (label, key, now) in [("ID", "id", part.id.clone()), ("Designator", "prefix", part.prefix.clone()), ("Value", "value", value), ("Description", "description", part.description.clone()), ("MPN", "mpn", part.mpn.clone()), ("Manufacturer", "manufacturer", part.manufacturer.clone()), ("Datasheet", "datasheet", part.datasheet.clone())] {
                 ui.label(label);
                 if let Some(v) = self.pe_field(ui, &format!("part.{key}"), &now) {
                     set = Some(json!({key: v}));
                 }
                 ui.end_row();
             }
+            ui.label("Footprint");
+            ui.horizontal(|ui| {
+                ui.label(&part.footprint.name);
+                if ui.button("Choose...").on_hover_text("Use an existing footprint from the library or a .kicad_mod file (part.footprint.use)").clicked() {
+                    self.choose_footprint(crate::shell::fp_choose::Target::Part(part.id.clone()));
+                }
+            });
+            ui.end_row();
+            ui.label("Rename footprint").on_hover_text("Changes this footprint's name only, not its pads");
+            if let Some(v) = self.pe_field(ui, "part.footprint", &part.footprint.name) {
+                set = Some(json!({"footprint": v}));
+            }
+            ui.end_row();
             ui.label("Contents");
             let pins = part.pins().count();
             ui.label(format!("{} pins in {} part{}, {} pads", pins, part.unit_count(), if part.unit_count() == 1 { "" } else { "s" }, part.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count()));

@@ -65,6 +65,7 @@ mod pad_array;
 mod selmore;
 mod aligndlg;
 mod netdlg;
+mod fp_choose;
 mod via_pick;
 mod pour_mgr;
 mod pair_offer;

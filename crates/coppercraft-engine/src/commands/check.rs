@@ -619,6 +619,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         let mut by_part: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
         for (_, c) in p.sch_components() {
             let status = match s.library.get(&c.lib_ref) {
+                _ if super::choosefp::changed(s, c) => "no".to_string(),
                 Some(part) => part.trust().label().to_string(),
                 None => param(&c.params, "Verified").unwrap_or("no").to_string(),
             };
