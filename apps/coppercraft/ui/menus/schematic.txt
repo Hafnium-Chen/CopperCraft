@@ -33,6 +33,7 @@ File
   Save Project As...                            app.save_project_as
   Import
     Altium Project...                           app.import.altium
+    Altium Library...                           app.import.altium_library
     Import Wizard...                            app.import.import_wizard
     KiCad Project...                            app.import.kicad_project
     KiCad Library...                            app.import.kicad_library

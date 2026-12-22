@@ -64,6 +64,7 @@ pub const BUILT: &[&str] = &[
     "pcb.tools.cross_select_mode",
     "app.open",
     "app.open_project",
+    "app.import.altium_library",
     "app.import.kicad_library",
     "app.import.kicad_folders",
     "app.save",

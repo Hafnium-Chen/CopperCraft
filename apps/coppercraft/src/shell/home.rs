@@ -218,7 +218,10 @@ impl Shell {
                 if let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("Altium project or document", &["PrjPcb", "SchDoc", "PcbDoc"]).pick_file() {
                     let mut s = coppercraft_engine::Session::default();
                     match s.run("project.import_altium", serde_json::json!({"path": path})) {
-                        Ok(_) => self.np_use(s, format!("imported {} (File > Save Project As to keep it)", path.display())),
+                        Ok(v) => {
+                            self.np_use(s, format!("imported {} (File > Save Project As to keep it)", path.display()));
+                            self.transfer_warnings("Imported", "Import Altium Project", &v);
+                        }
                         Err(e) => self.home.error = Some(format!("Could not import {}: {e}", path.display())),
                     }
                 }

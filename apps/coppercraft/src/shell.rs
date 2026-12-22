@@ -205,6 +205,8 @@ pub struct Shell {
     active: usize,
     messages: msgs::Msgs,
     msg_view: msgs::View,
+    /// The status bar's line about the last import or export, empty when there is nothing to say.
+    notice: String,
     log_view: msgs::LogView,
     /// What the panels that come forward by themselves saw last frame (shell/autopanel.rs).
     auto: autopanel::Auto,
@@ -309,6 +311,7 @@ impl Shell {
             active: 0,
             messages: { let mut m = msgs::Msgs::default(); m.push("CopperCraft started".into()); m },
             msg_view: Default::default(),
+            notice: String::new(),
             log_view: Default::default(),
             auto: Default::default(),
             layers: default_layers(),
@@ -402,6 +405,8 @@ impl Shell {
         self.session = session;
         self.v3_reset();
         self.param_manager = None;
+        // The last project's import and export notice (its Messages rows go with the clear below).
+        self.notice.clear();
         // Compare and its chooser are about the old project's documents.
         self.cmp = Default::default();
         self.forget_variant_part();
@@ -484,16 +489,16 @@ impl Shell {
                 let mut s = Session::default();
                 s.run_script(&script).map_err(|e| e.to_string())?;
                 s.reset_history();
-                Ok(s)
+                Ok((s, serde_json::Value::Null))
             })
         } else {
             // An Altium project or document is imported; File > Save Project As keeps it.
             let altium = path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["prjpcb", "schdoc", "pcbdoc"].contains(&e.to_ascii_lowercase().as_str()));
             let mut s = Session::default();
-            s.run(if altium { "project.import_altium" } else { "project.open" }, json!({"path": path})).map(|_| s).map_err(|e| e.to_string())
+            s.run(if altium { "project.import_altium" } else { "project.open" }, json!({"path": path})).map(|v| (s, v)).map_err(|e| e.to_string())
         };
         match result {
-            Ok(s) => {
+            Ok((s, opened)) => {
                 self.replace_project_session(s);
                 // The document name, as the tab shows it: the .ccprj file, or the project a script builds.
                 let name = self.session.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| self.session.project.name.clone());
@@ -504,6 +509,7 @@ impl Shell {
                 self.offer_recovery(Some(path));
                 // A folder opens its .ccprj; Recent lists the file.
                 self.home_opened(&coppercraft_model::file::locate(path).unwrap_or_else(|_| path.to_path_buf()));
+                self.transfer_warnings("Imported", "Import Altium Project", &opened);
             }
             Err(e) => {
                 self.messages.push(format!("could not open {}: {e}", path.display()));
@@ -548,6 +554,11 @@ impl Shell {
                 let m = self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", short(&v));
                 m.source = title.to_string();
                 self.rebuild_docs();
+                match id {
+                    "export.altium" | "export.kicad" | "export.gerbers" => self.transfer_warnings("Exported", title, &v),
+                    "library.import.kicad" | "library.import.altium" => self.transfer_warnings("Imported", title, &v),
+                    _ => {}
+                }
                 Some(v)
             }
             Err(e) => {
@@ -910,6 +921,10 @@ impl Shell {
                 ui.monospace(if net == "No Net" { net.clone() } else { format!("Net: {net}") });
             }
             self.dr_badges(ui);
+            if !self.notice.is_empty() {
+                ui.separator();
+                ui.monospace(&self.notice);
+            }
             self.panels_button(ui);
         });
     }
