@@ -248,14 +248,6 @@ impl Shell {
             });
         });
         head.header_response.context_menu(|ui| {
-            let soon = crate::shell::panel_fields::soon_entries("panel.projects", "Project Tree");
-            let w = soon.iter().map(|l| crate::shell::soon::row_width(ui, l, None, false)).fold(180.0, f32::max);
-            for l in &soon {
-                crate::shell::soon::menu_row(ui, w, None, l, None, None, false);
-            }
-            if !soon.is_empty() {
-                ui.separator();
-            }
             ui.menu_button("Add New to Project", |ui| {
                 if ui.button("Schematic").clicked() {
                     todo = Some(Do::Add(DocKind::Schematic));
@@ -281,6 +273,15 @@ impl Shell {
             if ui.button("Save Project").clicked() {
                 todo = Some(Do::Save);
                 ui.close();
+            }
+            // What is not built yet sits below the built actions, so the top of the menu always works.
+            let soon = crate::shell::panel_fields::soon_entries("panel.projects", "Project Tree");
+            if !soon.is_empty() {
+                ui.separator();
+            }
+            let w = soon.iter().map(|l| crate::shell::soon::row_width(ui, l, None, false)).fold(180.0, f32::max);
+            for l in &soon {
+                crate::shell::soon::menu_row(ui, w, None, l, None, None, false);
             }
         });
         match todo {
