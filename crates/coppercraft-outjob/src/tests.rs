@@ -693,3 +693,33 @@ fn ipc2581_of_a_v_scored_panel_says_to_send_the_score_gerber() {
     let w = ipc(&p).1;
     assert!(w.iter().any(|w| w.contains("V-score") && w.contains("V_Score.gbr")), "{w:?}");
 }
+
+#[test]
+fn the_schematic_pdf_crosses_out_dnp_parts_and_names_the_channel_of_a_repeated_one() {
+    let mut s = coppercraft_engine::Session::default();
+    for (id, p) in [
+        ("sch.sheet.add", serde_json::json!({"name": "Main"})),
+        ("sch.sheet.add", serde_json::json!({"name": "Channel"})),
+        ("sch.place.part", serde_json::json!({"sheet": 1, "part": "RES-0603", "at": [0, 0], "designator": "R1"})),
+        ("sch.place.sheet_symbol", serde_json::json!({"sheet": 0, "at": ["4000mil", "5000mil"], "name": "Repeat(Ch, 1, 2)", "file": "Channel", "entries": []})),
+        ("pcb.board.add", serde_json::json!({"name": "B"})),
+        ("pcb.update_from_schematic", serde_json::json!({"board": 0})),
+    ] {
+        s.run(id, p).unwrap();
+    }
+    let mut p = s.project;
+    let pdf = |p: &coppercraft_model::Project| coppercraft_render::pdf::text(&crate::pdfs::schematic_variant(p, "2026-12-23", Default::default(), None).unwrap());
+    let crossed = |t: &str| t.contains("1.000 0.000 0.000 RG");
+    assert!(!crossed(&pdf(&p)));
+    let dnp = || coppercraft_model::Param { name: "DNP".into(), value: "yes".into() };
+    // One channel left off: the one drawing stands for both, so it is named, not crossed out.
+    let b = &mut *p.boards[0];
+    b.components.iter_mut().find(|c| c.designator == "R1.2").unwrap().params.push(dnp());
+    let t = pdf(&p);
+    assert!(t.contains("not fitted: R1.2") && !crossed(&t));
+    // Both left off: crossed out.
+    let b = &mut *p.boards[0];
+    b.components.iter_mut().find(|c| c.designator == "R1.1").unwrap().params.push(dnp());
+    let t = pdf(&p);
+    assert!(crossed(&t) && !t.contains("not fitted: "));
+}

@@ -87,9 +87,52 @@ pub fn via_span(board: &Board, v: &Via) -> Option<(u8, u8)> {
     span(&copper_layers(board), v)
 }
 
+/// The position of copper layer `l`: where the stack lists it, else by its number (a stack that
+/// lists an internal plane as `Plane` still has copper layer `i` in position `i`).
+fn cu_pos(layers: &[Layer], l: Layer) -> Option<usize> {
+    layers.iter().position(|x| *x == l).or(match l {
+        Layer::Copper(i) if (i as usize) < layers.len() => Some(i as usize),
+        _ => None,
+    })
+}
+
+/// Refuse a via, free or in a footprint, that starts or ends on a layer the stack does not have:
+/// it cannot be drilled as drawn.
+pub fn check_vias(board: &Board) -> Result<(), String> {
+    let layers = copper_layers(board);
+    let name = |l: Layer| match l {
+        Layer::Copper(i) => format!("copper layer {}", u16::from(i) + 1),
+        l => format!("{l:?}"),
+    };
+    let mut bad = vec![];
+    let mut note = |v: &Via, at: Point, owner: &str| {
+        if cu_pos(&layers, v.from).is_none() || cu_pos(&layers, v.to).is_none() {
+            bad.push(format!("the via at ({:.3}, {:.3}) mm{owner} from {} to {}", at.x as f64 / 1e6, at.y as f64 / 1e6, name(v.from), name(v.to)));
+        }
+    };
+    for it in &board.items {
+        if let Kind::Via(v) = &it.kind {
+            note(v, v.at, "");
+        }
+    }
+    for c in &board.components {
+        let xf = c.placement.xf();
+        for it in &c.footprint.items {
+            if let Kind::Via(v) = &it.kind {
+                note(v, xf.apply(v.at), &format!(" (in {}'s footprint)", c.designator));
+            }
+        }
+    }
+    if bad.is_empty() {
+        return Ok(());
+    }
+    let more = if bad.len() > 5 { format!("; and {} more", bad.len() - 5) } else { String::new() };
+    bad.truncate(5);
+    Err(format!("vias use copper layers that this {}-layer stack does not have: {}{more}. Delete or replace them (or the footprint holding them), or give the board those layers again with pcb.stackup", layers.len(), bad.join("; ")))
+}
+
 fn span(layers: &[Layer], v: &Via) -> Option<(u8, u8)> {
-    let pos = |l: Layer| layers.iter().position(|x| *x == l);
-    let (a, b) = (pos(v.from)?, pos(v.to)?);
+    let (a, b) = (cu_pos(layers, v.from)?, cu_pos(layers, v.to)?);
     let (a, b) = (a.min(b), a.max(b));
     (a != 0 || b + 1 != layers.len()).then_some((a as u8, b as u8))
 }
@@ -233,10 +276,7 @@ impl Ctx {
     }
 
     fn cu_pos(&self, l: Layer) -> Option<usize> {
-        self.layers.iter().position(|x| *x == l).or(match l {
-            Layer::Copper(i) if (i as usize) < self.n() => Some(i as usize),
-            _ => None,
-        })
+        cu_pos(&self.layers, l)
     }
 
     fn side(&self, pos: usize) -> Option<usize> {

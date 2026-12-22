@@ -184,6 +184,11 @@ pub(crate) fn bom(project: &Project, board: Option<&Board>, variant: Option<&str
     Ok(bom_text(columns, rows, s.format))
 }
 
+/// [`not_fitted`] by the schematic alone, for parts that are not on a board.
+pub(crate) fn not_fitted_on_sheets(project: &Project, variant: Option<&str>) -> Vec<String> {
+    lines_with(project, None, variant, &mut vec![], true).into_iter().filter(|l| !l.fitted).map(|l| l.designator).collect()
+}
+
 /// The designators the variant or a DNP parameter leaves off the board, in designator order.
 pub fn not_fitted(project: &Project, board: &Board, variant: Option<&str>) -> Vec<String> {
     lines_with(project, Some(board), variant, &mut vec![], true).into_iter().filter(|l| !l.fitted).map(|l| l.designator).collect()

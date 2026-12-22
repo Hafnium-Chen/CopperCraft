@@ -344,6 +344,7 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
     if board.outline.is_empty() {
         return Err("the board has no outline (Design > Board Shape first)".into());
     }
+    coppercraft_gerber::check_vias(board)?;
     let var = variant.and_then(|v| project.variants.iter().find(|x| x.name == v));
     if let (Some(v), None) = (variant, var) {
         warnings.push(format!("variant `{v}` is not in the project: building the base design"));

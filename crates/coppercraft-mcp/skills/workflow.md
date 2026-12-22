@@ -344,6 +344,8 @@ It also names parts with a special Altium type (such as No BOM), which come in a
     `outjob.run {"board": 0}` (Gerbers, drill, BOM and pick-and-place zipped; `dir` defaults to the saved project's Project Outputs folder).
     Blind and buried vias are drilled from their own files (`<board>-L1-L2.drl`, IPC-2581 layer `Drill_L1-L2`), never in
     the PTH file. They cost more and not every fab offers them: use through vias unless the design needs them.
+    A via on a layer the stack does not have refuses the Gerber, drill, IPC-2581 and KiCad exports and names the via:
+    delete or replace it, or give the board the layer again with `pcb.stackup`.
     Every mechanical layer with something on it gets its own Gerber (`Mechanical_1` for dimensions, `V_Score` for
     Mechanical 9), as Altium's "Used On", except the assembly drawing (13), board-edge marks (14) and courtyards (15, and 16 for bottom-side parts),
     which a fab does not build; Mechanical 16 is still written when the board has its own objects on it, such as fab notes; `export.gerbers {"mechanical": [1, 15, 16]}` plots only those (courtyards included), and an
