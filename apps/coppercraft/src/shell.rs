@@ -35,7 +35,7 @@ mod sheet_frame;
 mod soon;
 #[cfg(test)]
 mod dead_buttons;
-mod dialog;
+pub(crate) mod dialog;
 mod net_pick;
 mod panel_fields;
 mod boardtools;
@@ -1192,7 +1192,7 @@ impl eframe::App for Shell {
         }
         self.sync_recent_menus();
         self.native_menu_frame(&ctx);
-        if !Self::native_menu_on() || (!self.home.active && self.kind() == DocKind::Schematic) {
+        if self.window_menu_bar() {
             egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         }
         if viewcmds::status_shown() {

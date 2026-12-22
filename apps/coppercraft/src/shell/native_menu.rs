@@ -176,6 +176,13 @@ pub struct Native {
 }
 
 impl Shell {
+    /// Whether the menu bar is drawn inside the window: when there is no native menu (other
+    /// platforms, and automated or headless runs on a Mac, which never install one), and on a
+    /// schematic. Every document kind keeps a bar this way, footprint tabs included.
+    pub(super) fn window_menu_bar(&self) -> bool {
+        !Self::native_menu_on() || super::recovery::automated() || crate::splash::headless() || (!self.home.active && self.kind() == DocKind::Schematic)
+    }
+
     /// Whether the system menu bar replaces the in-window one.
     pub(super) fn native_menu_on() -> bool {
         cfg!(target_os = "macos") && std::env::var_os("COPPERCRAFT_MENU").is_none()
