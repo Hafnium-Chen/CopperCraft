@@ -191,6 +191,11 @@ fn a_rebuild_reuses_the_bodies_of_unchanged_parts() {
     let third = build_cached(&board, &NoModels, &mut cache);
     let (a, b) = (board_meshes(&second), board_meshes(&third));
     assert!(!a.is_empty() && a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| Arc::ptr_eq(a, b)), "an unchanged board keeps its copper and core");
+
+    let display = build_display_cached(&board, &NoModels, &mut cache);
+    assert!(meshes(&third, 0).iter().zip(meshes(&display, 0)).all(|(a, b)| !Arc::ptr_eq(a, &b)));
+    let display_again = build_display_cached(&board, &NoModels, &mut cache);
+    assert!(meshes(&display, 0).iter().zip(meshes(&display_again, 0)).all(|(a, b)| Arc::ptr_eq(a, &b)));
 }
 
 /// A QFN's body is the 6 x 6 mm package its footprint name gives, not its courtyard, so the
