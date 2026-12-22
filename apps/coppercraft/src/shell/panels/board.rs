@@ -294,8 +294,56 @@ impl Shell {
         }
     }
 
-    /// Design > Classes: make, rename and delete net classes and move nets in and out of them.
-    pub(super) fn pn_classes(&mut self, ui: &mut Ui) {
+    /// Design > Classes: the Object Class Explorer window, while it is open.
+    pub(in crate::shell) fn class_window(&mut self, ctx: &egui::Context) {
+        if !self.pn.classes_open {
+            return;
+        }
+        let mut open = true;
+        crate::shell::dialog::window(ctx, "Object Class Explorer", crate::shell::dialog::Size::Large).id(egui::Id::unique("class_window")).open(&mut open).fade_in(false).show(ctx, |ui| {
+            let kinds = ["Net Classes", "Differential Pair Classes", "Component Classes", "Design Channel Classes", "From-To Classes", "Layer Classes", "Pad Classes", "Polygon Classes", "Structure Classes"];
+            // The model has net classes and differential pairs; the rest are listed as Soon.
+            let built = 2;
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(200.0);
+                    for (i, k) in kinds.iter().enumerate() {
+                        let r = ui.add_enabled(i < built, egui::Button::selectable(self.pn.class_kind == i, *k).min_size(vec2(ui.available_width(), 0.0)));
+                        if i >= built {
+                            crate::shell::soon::pill(ui, r.rect.right() - 4.0, r.rect.center().y);
+                        } else if r.clicked() {
+                            self.pn.class_kind = i;
+                        }
+                    }
+                });
+                ui.separator();
+                ui.vertical(|ui| match self.pn.class_kind {
+                    1 => self.pair_classes(ui),
+                    _ => self.pn_classes(ui),
+                });
+            });
+        });
+        self.pn.classes_open = open;
+    }
+
+    /// The pairs of the Differential Pairs Editor, as the Object Class Explorer lists them.
+    fn pair_classes(&mut self, ui: &mut Ui) {
+        let Some(bi) = self.pn_board() else {
+            ui.weak("Open a PCB document");
+            return;
+        };
+        let Some(b) = self.session.project.boards.get(bi) else { return };
+        heading(ui, "Differential Pair Classes", Some(b.pairs.len()));
+        if b.pairs.is_empty() {
+            ui.weak("No differential pairs yet. Define them in Design > Differential Pairs Editor.");
+        }
+        for p in &b.pairs {
+            ui.label(format!("{}: {} / {}", p.name, p.positive, p.negative));
+        }
+    }
+
+    /// Make, rename and delete net classes and move nets in and out of them.
+    fn pn_classes(&mut self, ui: &mut Ui) {
         let Some(bi) = self.pn_board() else {
             ui.weak("Open a PCB document");
             return;

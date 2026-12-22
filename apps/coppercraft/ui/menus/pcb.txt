@@ -222,7 +222,6 @@ View
     PCB Filter                                  view.panel.pcb_filter
     View Configuration                          view.panel.view_configuration
     PCB List                                    view.panel.pcb_list
-    Net Class Panel                             view.panel.net_classes
     PCB Rules And Violations                    view.panel.pcb_rules_and_violations
   Toolbars
     Navigation                                  view.toolbars.navigation

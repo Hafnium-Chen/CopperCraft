@@ -597,7 +597,7 @@ impl Shell {
                 self.pn.stack_open = true;
                 return;
             }
-            "pcb.design.classes" if self.kind() == DocKind::Pcb => return self.show_panel("view.panel.net_classes"),
+            "pcb.design.classes" if self.kind() == DocKind::Pcb => self.pn.classes_open = true,
             // File > New > Output Job from Template, Design > Import Rules from Template.
             c if c.starts_with("template.") => {
                 if let Some((kind, name)) = c["template.".len()..].split_once('.')
@@ -1235,6 +1235,7 @@ impl eframe::App for Shell {
         self.pour_manager(&ctx);
         self.bom_window(&ctx);
         self.param_window(&ctx);
+        self.class_window(&ctx);
         self.bpaste_window(&ctx);
         self.stitch_window(&ctx);
         self.pad_array_window(&ctx);

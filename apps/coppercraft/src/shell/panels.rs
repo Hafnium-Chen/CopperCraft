@@ -148,6 +148,9 @@ pub struct State {
     query_go: bool,
     /// Net Classes: the name typed for a new class.
     class_new: String,
+    /// The Object Class Explorer window is open, and the class kind it shows.
+    pub(in crate::shell) classes_open: bool,
+    class_kind: usize,
     /// Design > Layer Stack Manager is open (a modal over the board).
     pub stack_open: bool,
 }
@@ -191,7 +194,6 @@ impl Shell {
             "view.panel.pcb_list" => self.pn_pcb_list(ui),
             "view.panel.sch_list" => self.pn_sch_list(ui),
             "view.panel.view_configuration" => self.pn_view_config(ui, true),
-            "view.panel.net_classes" => self.pn_classes(ui),
             "view.panel.pcb_filter" => self.pn_filter(ui),
             "view.panel.pcb_rules_and_violations" => self.pn_rules(ui),
             "view.panel.explorer" => self.pn_explorer(ui),
