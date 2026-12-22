@@ -150,7 +150,11 @@ pub(super) fn follow_variants(p: &mut Project, board: usize, was: &BTreeMap<Stri
         }
     }
     let now: HashSet<&str> = wanted.iter().map(|w| w.part.designator.as_str()).collect();
-    let to: BTreeMap<&str, &str> = renames.iter().map(|(from, to)| (from.as_str(), to.as_str())).collect();
+    // A part renamed on the sheet (R1.2 to R5.2) has taken its entries already (variant_follow),
+    // so its board part catching up must not move them again: after a swap they would go back.
+    let followed = |from: &str, to: &str| now.contains(from) && wanted.iter().any(|w| w.part.designator == to
+        && to.strip_prefix(w.drawn.as_str()).is_some_and(|suffix| !suffix.is_empty() && from.strip_suffix(suffix).is_some_and(|d| d != w.drawn)));
+    let to: BTreeMap<&str, &str> = renames.iter().filter(|(from, to)| !followed(from, to)).map(|(from, to)| (from.as_str(), to.as_str())).collect();
     let of = |d: &str| -> Vec<String> {
         if done && now.contains(d) {
             return vec![d.to_string()];
