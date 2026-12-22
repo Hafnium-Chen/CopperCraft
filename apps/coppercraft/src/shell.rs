@@ -561,6 +561,11 @@ impl Shell {
         if self.pe_command(command) || self.dt_command(command) || self.file_command(command) {
             return;
         }
+        if self.plan_refuses(command) {
+            self.plan_guard();
+            self.messages.push(format!("{}: not available in Board Planning Mode (press 2 for 2D layout)", self.messages.source));
+            return;
+        }
         if self.snap_command(command) || self.tool_key(command) || self.board_clip_command(command) || self.clip_command(command) {
             return;
         }

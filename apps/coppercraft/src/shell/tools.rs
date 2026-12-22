@@ -384,7 +384,7 @@ impl Shell {
         if self.opts.resume() && matches!(click, Click::Left | Click::Double) {
             return;
         }
-        if click == Click::Ctrl {
+        if click == Click::Ctrl && !self.plan_on() {
             // Highlight the net under the cursor on every document; on nothing, or copper on no
             // net, clear it.
             let name = match (self.board_index(), self.sheet_index()) {
@@ -539,6 +539,7 @@ impl Shell {
 
     /// Canvas input and the tool overlay, after the document is drawn.
     pub(super) fn tool_frame(&mut self, resp: &egui::Response, p: &egui::Painter, xf: view::Xf) {
+        self.plan_guard();
         let tol = (PICK_PX / xf.zoom * view::NM_PER_MIL) as Coord;
         let raw = self.dev.cursor.or_else(|| resp.hover_pos().map(|s| xf.world(s)));
         if let Some(raw) = raw {
@@ -574,7 +575,7 @@ impl Shell {
         // The net under the cursor, for the status bar.
         self.lib_board_menu(resp, raw, tol);
         self.sch_sheet_symbol_menu(resp, raw);
-        self.hover_net = raw.and_then(|q| {
+        self.hover_net = raw.filter(|_| !self.plan_on()).and_then(|q| {
             let b = self.session.project.boards.get(self.board_index()?)?;
             Some(view::copper_at(b, q, tol)?.and_then(|n| b.net_name(n)).unwrap_or("No Net").to_string())
         });
@@ -654,7 +655,10 @@ impl Shell {
     }
 
     /// What is under a raw point in the active document.
-    fn pick_at(&self, raw: Point, tol: Coord) -> Option<Sel> {
+    pub(super) fn pick_at(&self, raw: Point, tol: Coord) -> Option<Sel> {
+        if self.plan_on() {
+            return None;
+        }
         let (sheet, board) = (self.sheet_index(), self.board_index());
         match (sheet, board) {
             (Some(sheet), _) => self.session.project.sheets.get(sheet).and_then(|s| super::sch_filter::pick(s, raw, tol, super::sch_filter::filter())).map(|id| Sel::Sheet { sheet, id }),
@@ -670,6 +674,9 @@ impl Shell {
 
     /// Press on an object to drag it (and the rest of the selection, if it was selected).
     pub(super) fn drag_begin(&mut self, start: Point, tol: Coord) {
+        if self.plan_on() {
+            return;
+        }
         self.st.selected_entry = None;
         self.opts.drag_refused = None;
         // A component's designator drags on its own, as in Altium.
