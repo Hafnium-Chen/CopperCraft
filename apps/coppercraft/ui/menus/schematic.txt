@@ -348,6 +348,7 @@ Tools
   Component Rule Check...                       sch.tools.component_rule_check
   Footprint Manager...                          sch.tools.footprint_manager
   Update Symbols From Libraries...              sch.tools.update_from_libraries
+  Replace Component...                          sch.component.replace
   Schematic Preferences...                      sch.tools.schematic_preferences
   Convert
     Convert Part To Normal                      sch.tools.convert.convert_part_to_normal

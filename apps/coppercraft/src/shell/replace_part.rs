@@ -43,7 +43,8 @@ impl Shell {
             }
         }
         let Some(sheet) = found.first().map(|f| f.0) else {
-            self.messages.push("Replace Component: select a part on the schematic first".into());
+            self.messages.note(Sev::Warning, Kind::Transfer, "", "Replace Component: click the part to replace on the schematic first, then choose it again".into()).source = "Replace Component".into();
+            self.show_panel("view.panel.messages");
             return;
         };
         found.retain(|f| f.0 == sheet);
@@ -100,9 +101,14 @@ impl Shell {
         }
         let Some(p) = self.replace_pending() else { return };
         let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        egui::Window::new("Replace Component").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_TOP, [0.0, 130.0]).show(ctx, |ui| {
-            ui.label(format!("Replacing {}: double-click the new part in the Components panel.", p.names));
-            cancel |= ui.button("Cancel").clicked();
+        // A banner, not a dialog: the Components panel has to stay usable beside it.
+        egui::Area::new(egui::Id::new("replace_component")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_TOP, [0.0, 130.0]).show(ctx, |ui| {
+            egui::Frame::window(ui.style()).show(ui, |ui| {
+                ui.set_width(330.0);
+                ui.strong("Replace Component");
+                ui.label(format!("Replacing {}: double-click the new part in the Components panel.", p.names));
+                cancel |= ui.button("Cancel").clicked();
+            });
         });
         if cancel {
             set(None);
