@@ -509,7 +509,9 @@ impl Shell {
                 self.offer_recovery(Some(path));
                 // A folder opens its .ccprj; Recent lists the file.
                 self.home_opened(&coppercraft_model::file::locate(path).unwrap_or_else(|_| path.to_path_buf()));
-                self.transfer_warnings("Imported", "Import Altium Project", &opened);
+                // project.open answers with `recovery`; an import does not.
+                let (done, source) = if opened.get("recovery").is_some() { ("Opened", "Open Project") } else { ("Imported", "Import Altium Project") };
+                self.transfer_warnings(done, source, &opened);
             }
             Err(e) => {
                 self.messages.push(format!("could not open {}: {e}", path.display()));
@@ -554,8 +556,12 @@ impl Shell {
         self.refresh_project_references(previous_generation, previous_replacement);
         // These have no dialog or tab of their own that says why they were refused.
         let transfer = id.starts_with("export.") || id.starts_with("library.import.") || ["rules.import", "rules.export", "reports.export_csv", "reports.export_xlsx", "reports.test_point_report"].contains(&id);
+        let save = ["project.save", "project.save_as", "project.save_copy"].contains(&id);
         match result {
             Ok(v) => {
+                if save {
+                    self.save_succeeded();
+                }
                 if transfer || id == "outjob.run" {
                     self.transfer_succeeded();
                 }
@@ -574,7 +580,9 @@ impl Shell {
                 let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
                 let m = self.messages.note(msgs::Sev::Error, msgs::Kind::General, "", e.to_string());
                 m.source = title.to_string();
-                if transfer {
+                if save {
+                    self.transfer_failed(msgs::SAVE, &e.to_string());
+                } else if transfer {
                     // Named as the menu item that was picked; a panel's button has only the command.
                     let menu = !self.messages.source.is_empty() && !id.starts_with("reports.export");
                     let name = if menu { self.messages.source.clone() } else { title.to_string() };

@@ -318,6 +318,8 @@ fn in_view(tops: &[f32], min: f32, max: f32) -> std::ops::Range<usize> {
 }
 
 const FAILED: &str = " failed: see Messages";
+/// The name a refused save, save as or save copy goes under.
+pub(super) const SAVE: &str = "Save";
 
 impl Shell {
     /// Every warning in an import's or export's result, listed in the Messages panel, which
@@ -351,6 +353,13 @@ impl Shell {
     /// An import or export that worked takes the last failure's line off the status bar.
     pub(super) fn transfer_succeeded(&mut self) {
         if self.notice.ends_with(FAILED) {
+            self.notice.clear();
+        }
+    }
+
+    /// A save that worked takes a refused save's line off the status bar, and no other failure's.
+    pub(super) fn save_succeeded(&mut self) {
+        if self.notice.strip_suffix(FAILED) == Some(SAVE) {
             self.notice.clear();
         }
     }
@@ -762,6 +771,23 @@ mod tests {
         // Other commands' refusals stay in the Log.
         assert!(shell.engine("pcb.route", serde_json::json!({})).is_none());
         assert!(shell.notice.is_empty() && errors(&shell).len() == 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_refused_save_says_why_and_a_later_save_clears_only_its_own_line() {
+        let mut shell = crate::shell::Shell::new(&egui::Context::default(), None);
+        let dir = std::env::temp_dir().join(format!("cc-refused-save-{}", std::process::id()));
+        let file = dir.join("x.ccprj");
+        // No file yet and no path given.
+        assert!(shell.engine("project.save", serde_json::json!({})).is_none());
+        assert_eq!(shell.notice, "Save failed: see Messages");
+        assert!(shell.messages.items.iter().any(|m| m.dest() == Dest::Messages && m.sev == Sev::Error && m.source == "Save"));
+        assert!(shell.engine("project.save", serde_json::json!({"path": file})).is_some());
+        assert_eq!(shell.notice, "");
+        shell.transfer_failed("Gerber Files", "no outline");
+        assert!(shell.engine("project.save", serde_json::json!({})).is_some());
+        assert_eq!(shell.notice, "Gerber Files failed: see Messages");
         let _ = std::fs::remove_dir_all(dir);
     }
 
