@@ -13,15 +13,15 @@ Move
   Mirror Horizontally                           edit.mirror_x icon=move
   Mirror Vertically                             edit.mirror_y icon=move
 Align
-  Align Left                                    sch.align.left icon=align
-  Align Right                                   sch.align.right icon=align
-  Align Horizontal Centers                      sch.align.horizontal_centers icon=align
-  Distribute Horizontally                       sch.align.distribute_horizontally icon=align
-  Align Top                                     sch.align.top icon=align
-  Align Bottom                                  sch.align.bottom icon=align
-  Align Vertical Centers                        sch.align.vertical_centers icon=align
-  Distribute Vertically                         sch.align.distribute_vertically icon=align
-  Align To Grid                                 sch.align.to_grid icon=align
+  Align Left                                    edit.align.align_left icon=align
+  Align Right                                   edit.align.align_right icon=align
+  Align Horizontal Centers                      edit.align.align_horizontal_centers icon=align
+  Distribute Horizontally                       edit.align.distribute_horizontally icon=align
+  Align Top                                     edit.align.align_top icon=align
+  Align Bottom                                  edit.align.align_bottom icon=align
+  Align Vertical Centers                        edit.align.align_vertical_centers icon=align
+  Distribute Vertically                         edit.align.distribute_vertically icon=align
+  Align To Grid                                 edit.align.align_to_grid icon=align
 Wire
   Wire                                          sch.place.wire icon=wire
   Bus                                           sch.place.bus icon=bus
