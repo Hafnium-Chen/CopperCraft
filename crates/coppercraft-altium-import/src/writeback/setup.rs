@@ -47,10 +47,10 @@ const OURS: [&str; 3] = ["DRCCHECK", "IMPEDANCEPROFILE", BOUNDARY];
 
 /// Component Clearance's "Check clearance by component boundary". No Altium file seen so far shows
 /// a key for it (66 such rules in 42 public boards), so it is reported, not written.
-const BOUNDARY: &str = "CC_BOUNDARYCHECK";
-const BOUNDARY_LOST: &str = "\"Check clearance by component boundary\" (set it in Altium under Design > Rules)";
+pub(super) const BOUNDARY: &str = "CC_BOUNDARYCHECK";
+pub(super) const BOUNDARY_LOST: &str = "\"Check clearance by component boundary\" (set it in Altium under Design > Rules)";
 
-fn by_boundary(r: &Rule) -> bool {
+pub(super) fn by_boundary(r: &Rule) -> bool {
     r.get(BOUNDARY).is_some_and(|v| v.eq_ignore_ascii_case("TRUE"))
 }
 

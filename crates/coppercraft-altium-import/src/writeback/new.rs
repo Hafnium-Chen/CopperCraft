@@ -436,6 +436,7 @@ fn rules(b: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut skipped = BTreeSet::new();
     let mut all = b.rules.clone();
     crate::impedance::to_altium(&mut all, &b.impedance);
+    let mut unwritten = Vec::new();
     for (i, r) in all.iter().enumerate() {
         let Some(code) = r.kind().rules6_code() else {
             skipped.insert(r.kind().name().to_string());
@@ -445,8 +446,13 @@ fn rules(b: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
         if r.unique_id().is_empty() {
             r.set_unique_id(&letters(&format!("{file}/rule/{i}/{}", r.name()), 0));
         }
+        if super::setup::by_boundary(&r) {
+            unwritten.push((r.name().into(), super::setup::BOUNDARY_LOST.into()));
+        }
+        r.remove(super::setup::BOUNDARY);
         doc.rules_mut().push(super::setup::rule_record(code, &r));
     }
+    report.lost(file, "the design rules", unwritten);
     if !skipped.is_empty() {
         let kinds: Vec<String> = skipped.into_iter().collect();
         report.warnings.push(format!("{file}: rules of kind {} have no Altium rule number and are not written", kinds.join(", ")));

@@ -2,7 +2,7 @@
 
 use coppercraft_altium::ole::{Compound, Stream};
 use coppercraft_altium::pcb::{PcbDoc, PropRecord, Record, RuleRecord};
-use coppercraft_altium_import::writeback::{Report, export};
+use coppercraft_altium_import::writeback::{Report, export, export_new};
 use coppercraft_altium_import::{Import, import};
 use coppercraft_model::rules::{Rule, RuleKind};
 use std::path::PathBuf;
@@ -146,4 +146,13 @@ fn a_component_boundary_check_is_reported_and_not_written() {
     assert_eq!(r.added.get("Rules6"), Some(&1));
     assert!(r.unwritten.iter().any(|u| u.object == "Parts" && u.what.contains("component boundary")), "{:?}", r.unwritten);
     assert!(PcbDoc::read(&file).unwrap().rules().iter().all(|r| r.get("CC_BOUNDARYCHECK").is_none()));
+    // The same for a file written from nothing.
+    let to = d.0.join("new");
+    std::fs::create_dir_all(&to).unwrap();
+    let r = export_new(&imp.project, &to).unwrap();
+    assert!(r.unwritten.iter().any(|u| u.object == "Parts" && u.what.contains("component boundary")), "{:?}", r.unwritten);
+    let pcb = std::fs::read_dir(&to).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|e| e == "PcbDoc")).unwrap();
+    let doc = PcbDoc::read(&pcb).unwrap();
+    assert!(doc.rules().iter().any(|r| r.get("NAME") == Some("Parts")));
+    assert!(doc.rules().iter().all(|r| r.get("CC_BOUNDARYCHECK").is_none()));
 }
