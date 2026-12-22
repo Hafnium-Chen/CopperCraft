@@ -24,6 +24,7 @@ enum How {
     TouchingLine,
     Connection,
     Toggle,
+    Lasso,
 }
 
 #[derive(Clone, Copy)]
@@ -81,6 +82,16 @@ impl Geo {
             Geo::Path(p, w) => p.windows(2).any(|s| coppercraft_model::geom::distance_to_segment(q, s[0], s[1]) <= (tol + w) as f64),
             Geo::Rings(rs) => coppercraft_model::outline::near(&coppercraft_model::outline::hull(rs), q, tol),
             Geo::Area(p) => coppercraft_model::outline::near(p, q, tol),
+        }
+    }
+
+    /// The corners and vertices that must all lie in a lasso for the object to be wholly inside it.
+    fn points(&self) -> Vec<Point> {
+        match self {
+            Geo::Boxed(r) => vec![r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)],
+            Geo::Path(p, w) if *w > 0 => Geo::Boxed(p.iter().copied().collect::<Rect>().inflate(*w)).points(),
+            Geo::Path(p, _) | Geo::Area(p) => p.clone(),
+            Geo::Rings(rs) => rs.iter().flatten().copied().collect(),
         }
     }
 
@@ -188,6 +199,8 @@ struct A {
     /// A point to pick the object under (toggle, connection).
     at: Option<P>,
     item: Option<Sel>,
+    /// Corners of a lasso.
+    points: Option<Vec<P>>,
     tolerance: Option<Len>,
     #[serde(default)]
     replace: bool,
@@ -237,6 +250,23 @@ fn picked(s: &Session, id: &str, a: &A, doc: Doc, geos: &[(Sel, Geo)]) -> Result
         [one] => Ok(*one),
         _ => Err(Error::Refused(format!("{id}: give `item` or the point `at`, or select exactly one object"))),
     }
+}
+
+/// The object `item` names, else the one under the point `at` on `sheet` or `board` (Edit > Change,
+/// Bring To Front Of): the same pick as Toggle Selection.
+pub(super) fn object_at(s: &Session, id: &str, v: &Value) -> Result<Sel> {
+    let mut p = serde_json::Map::new();
+    for k in ["sheet", "board", "at", "item", "tolerance"] {
+        if let Some(x) = v.get(k) {
+            p.insert(k.into(), x.clone());
+        }
+    }
+    let a: A = params(id, Value::Object(p))?;
+    if a.item.is_none() && a.at.is_none() {
+        return Err(Error::Refused(format!("{id}: give the point `at` (and its `sheet` or `board`) or the `item`")));
+    }
+    let doc = document(s, &a)?;
+    picked(s, id, &a, doc, &geos(s, doc))
 }
 
 /// The wires of the physical connection holding `seed`, and what sits on them.
@@ -304,6 +334,11 @@ fn connection(s: &Session, sheet: usize, seed: u64) -> Result<Vec<Sel>> {
     Ok(out)
 }
 
+/// Lasso Select on a schematic sheet (edit.select.lasso_select with `sheet`).
+pub(super) fn lasso(s: &mut Session, v: Value) -> Result<Value> {
+    run(s, v, "edit.select.lasso_select", How::Lasso, true)
+}
+
 fn run(s: &mut Session, v: Value, id: &str, how: How, add: bool) -> Result<Value> {
     let a: A = params(id, v)?;
     let doc = document(s, &a)?;
@@ -323,6 +358,13 @@ fn run(s: &mut Session, v: Value, id: &str, how: How, add: bool) -> Result<Value
             g.iter().filter(|(_, geo)| geo.touches_segment(p, q)).map(|(sel, _)| *sel).collect()
         }
         How::Toggle => vec![picked(s, id, &a, doc, &g)?],
+        How::Lasso => {
+            let ring: Vec<Point> = a.points.as_deref().unwrap_or_default().iter().map(|p| p.pt()).collect();
+            if ring.len() < 3 {
+                return Err(Error::Refused(format!("{id}: give `points`, at least three corners of the lasso")));
+            }
+            g.iter().filter(|(_, geo)| geo.points().iter().all(|&q| coppercraft_model::geom::ring_contains(&ring, q))).map(|(sel, _)| *sel).collect()
+        }
         How::Connection => match (doc, picked(s, id, &a, doc, &g)?) {
             (Doc::Sheet(_), Sel::Sheet { sheet, id: seed }) => connection(s, sheet, seed)?,
             _ => return Err(Error::Refused(format!("{id}: connections are selected on a schematic sheet (see pcb.select_connected for copper)"))),

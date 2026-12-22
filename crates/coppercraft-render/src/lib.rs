@@ -716,7 +716,9 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
     r
 }
 
-pub fn sheet_png(sheet: &sch::Sheet, size: u32) -> Result<Vec<u8>, String> {
+/// Sheet `i` of `project` as a PNG, port cross references included.
+pub fn sheet_png(project: &coppercraft_model::Project, i: usize, size: u32) -> Result<Vec<u8>, String> {
+    let sheet = project.sheets.get(i).ok_or_else(|| format!("no sheet {i}"))?;
     let extent = sheet_extent(sheet);
     if extent.is_empty() {
         return Err(format!("sheet `{}` is empty: place parts first (sch.place.part)", sheet.name));
@@ -726,7 +728,16 @@ pub fn sheet_png(sheet: &sch::Sheet, size: u32) -> Result<Vec<u8>, String> {
     let (w, h) = (pm.width() as f32, pm.height() as f32);
     let mut v = View::fit(&mut pm, extent, (MARGIN_PX, MARGIN_PX, w - 2.0 * MARGIN_PX, h - 2.0 * MARGIN_PX), true, false);
     draw_sheet(&mut v, sheet);
+    draw_port_xrefs(&mut v, project, i);
     encode(&pm)
+}
+
+/// The port cross references of sheet `i`, if it shows them ([`coppercraft_connect::xref`]).
+pub fn draw_port_xrefs(v: &mut View, project: &coppercraft_model::Project, i: usize) {
+    let thin = v.len(THIN).max(v.px(1.0));
+    for x in coppercraft_connect::xref::port_xrefs(project, i) {
+        v.text(&x.text, x.at, look::PORT_TEXT_H, 0.0, false, anchor(x.justify), thin, PORT_TEXT);
+    }
 }
 
 /// Everything on a sheet, in Altium's default schematic colours (the paper is the caller's).

@@ -103,7 +103,7 @@ pub fn gpu_bytes(m: &Mesh) -> usize {
 pub struct BodyCache {
     /// The board as last built (pads and footprint silk come from its components), with its
     /// copper, mask, silk and core pieces.
-    board: Option<(pcb::Board, Vec<Piece>)>,
+    board: Option<(pcb::Board, bool, Vec<Piece>)>,
     parts: HashMap<coppercraft_model::Id, Part>,
     /// No limits unless set: exports and checks see every model.
     pub limits: Option<Limits>,
@@ -165,15 +165,43 @@ pub fn build(b: &pcb::Board, models: &dyn Models) -> Board3d {
     build_cached(b, models, &mut BodyCache::default())
 }
 
+/// A lightweight board and footprint bodies for interactive use while the detailed
+/// scene is being prepared. Its board has the real outline and routed cutouts.
+pub fn preview(b: &pcb::Board) -> Board3d {
+    let t = board::thickness(b);
+    let mut pieces = vec![Piece::new(What::Board(Material::Mask), Look::of(b).colour(Material::Mask), Arc::new(board::preview_mesh(b, t)))];
+    let mut infos = Vec::with_capacity(b.components.len());
+    for (i, c) in b.components.iter().enumerate() {
+        let frame = bodies::Frame::new(c, t + board::COPPER, -board::COPPER);
+        let body = bodies::body(c, &frame, &NoModels);
+        infos.push(BodyInfo { designator: body.designator, source: body.source, height: body.height, bottom: body.bottom });
+        pieces.extend(body.pieces.into_iter().map(|(col, mesh)| Piece::new(What::Body(i), col, Arc::new(mesh))));
+    }
+    assembled(pieces, infos, t, 0, 0)
+}
+
 /// [`build`], taking the bodies of unchanged parts from `cache` and leaving this build's there.
 pub fn build_cached(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache) -> Board3d {
+    build_scene(b, models, cache, false)
+}
+
+/// Detailed geometry for the interactive viewer. Planar board faces can be
+/// triangulated independently of their outer walls since no solid is exported.
+pub fn build_display_cached(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache) -> Board3d {
+    build_scene(b, models, cache, true)
+}
+
+fn build_scene(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache, display: bool) -> Board3d {
     let t = board::thickness(b);
     let look = Look::of(b);
     let mut pieces: Vec<Piece> = match cache.board.take() {
-        Some((was, pieces)) if was == *b => pieces,
-        _ => board::meshes(&board::Flat::of(b), t).into_iter().map(|(m, mesh)| Piece::new(What::Board(m), look.colour(m), Arc::new(mesh))).collect(),
+        Some((was, was_display, pieces)) if was == *b && was_display == display => pieces,
+        _ => {
+            let meshes = if display { board::display_meshes } else { board::meshes };
+            meshes(&board::Flat::of(b), t).into_iter().map(|(m, mesh)| Piece::new(What::Board(m), look.colour(m), Arc::new(mesh))).collect()
+        }
     };
-    cache.board = Some((b.clone(), pieces.clone()));
+    cache.board = Some((b.clone(), display, pieces.clone()));
     let (mut bytes, mut tris) = (pieces.iter().map(|p| gpu_bytes(&p.mesh)).sum::<usize>(), pieces.iter().map(|p| p.mesh.triangles.len()).sum::<usize>());
     let fresh = |c: &pcb::Component| !cache.parts.get(&c.id).is_some_and(|e| e.0 == *c && e.1 == t);
     let wanted: Vec<ModelRef> = b.components.iter().filter(|c| fresh(c)).filter_map(|c| bodies::model_of(c).map(|(r, _)| r)).collect();
@@ -230,6 +258,10 @@ pub fn build_cached(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache) 
         kept.insert(c.id, entry);
     }
     cache.parts = kept;
+    assembled(pieces, infos, t, missing, capped)
+}
+
+fn assembled(pieces: Vec<Piece>, infos: Vec<BodyInfo>, t: f64, missing: usize, capped: usize) -> Board3d {
     let mut bounds = Bounds::EMPTY;
     for p in &pieces {
         if !p.bounds.is_empty() {

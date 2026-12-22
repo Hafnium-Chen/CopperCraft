@@ -1,27 +1,19 @@
-//! The 3D view on the GPU: the board's meshes go up once per board change, each distinct mesh
-//! once however many parts use it (a model shared by a hundred capacitors is one mesh drawn a
-//! hundred times). A new camera rewrites a small uniform and the list of parts in view, and a
-//! new selection only a small buffer of lit parts. The lighting matches the CPU rasterizer
+//! The 3D view on the GPU: the board's meshes go up once per board change in batches
+//! that fit the device's buffer limits. A new camera only rewrites a small uniform, and a new
+//! selection only a small buffer of lit parts. The lighting matches the CPU rasterizer
 //! (coppercraft_3d::png) used for headless pictures and MCP screenshots.
 
-use std::collections::HashMap;
-use std::ops::Range;
-
-use coppercraft_3d::{Board3d, Camera, Vec3};
+use coppercraft_3d::{Board3d, Camera};
 use eframe::egui_wgpu::RenderState;
 use eframe::wgpu::{self, util::DeviceExt};
 
 const SAMPLES: u32 = 4;
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// Position and normal: six f32 per vertex.
-const STRIDE: u64 = 24;
-/// Per placed copy: the map's three columns and its move, the colour, and the part (its
-/// component index plus one, 0 for the board): sixteen f32.
-const INSTANCE: u64 = 64;
-/// No vertex or index buffer is made bigger than this: every GPU takes it, and a board too big
-/// for one buffer goes up in several.
-const MAX_BUFFER: u64 = 128 << 20;
+/// Position, normal, colour and part (its component index plus one, 0 for the board): ten f32
+/// per vertex.
+const STRIDE: u64 = 40;
+const FLOATS: usize = 10;
 
 const SHADER: &str = r"
 struct U { vp: mat4x4<f32>, view: vec4<f32>, key: vec4<f32>, half: vec4<f32> };
@@ -29,10 +21,10 @@ struct U { vp: mat4x4<f32>, view: vec4<f32>, key: vec4<f32>, half: vec4<f32> };
 // One word per part: non-zero when it is selected.
 @group(0) @binding(1) var<storage, read> lit: array<u32>;
 struct V { @builtin(position) pos: vec4<f32>, @location(0) n: vec3<f32>, @location(1) c: vec3<f32> };
-@vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) x: vec3<f32>, @location(3) y: vec3<f32>, @location(4) z: vec3<f32>, @location(5) t: vec3<f32>, @location(6) c: vec3<f32>, @location(7) part: f32) -> V {
+@vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec3<f32>, @location(3) part: f32) -> V {
     var o: V;
-    o.pos = u.vp * vec4<f32>(x * p.x + y * p.y + z * p.z + t, 1.0);
-    o.n = x * n.x + y * n.y + z * n.z;
+    o.pos = u.vp * vec4<f32>(p, 1.0);
+    o.n = n;
     o.c = c;
     // Selected parts in the selection colour, as coppercraft_3d::highlighted mixes it.
     let k = u32(part + 0.5);
@@ -63,15 +55,19 @@ pub(super) struct Gpu {
     uniform: wgpu::Buffer,
     layout: wgpu::BindGroupLayout,
     bind: wgpu::BindGroup,
-    mesh: Meshes,
-    /// The copies in view, written for each camera.
-    instances: wgpu::Buffer,
+    batches: Vec<Batch>,
     /// One word per part, non-zero when selected, and the selection it holds.
     lit: wgpu::Buffer,
     shown: Vec<usize>,
     /// The build the buffers hold.
     pub(super) scene: u64,
     target: Option<Target>,
+}
+
+struct Batch {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    count: u32,
 }
 
 struct Target {
@@ -83,6 +79,11 @@ struct Target {
 }
 
 impl Gpu {
+    /// Bytes of meshes on the GPU.
+    pub(super) fn bytes(&self) -> u64 {
+        self.batches.iter().map(|b| b.vertices.size() + b.indices.size()).sum()
+    }
+
     pub(super) fn new(rs: &RenderState, b3: &Board3d, edits: u64) -> Gpu {
         let device = &rs.device;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("board-3d"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
@@ -104,8 +105,7 @@ impl Gpu {
             ],
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("board-3d"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
-        let inst = wgpu::vertex_attr_array![2 => Float32x3, 3 => Float32x3, 4 => Float32x3, 5 => Float32x3, 6 => Float32x3, 7 => Float32];
+        let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("board-3d"),
             layout: Some(&pl),
@@ -113,10 +113,7 @@ impl Gpu {
                 module: &module,
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
-                buffers: &[
-                    Some(wgpu::VertexBufferLayout { array_stride: STRIDE, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs }),
-                    Some(wgpu::VertexBufferLayout { array_stride: INSTANCE, step_mode: wgpu::VertexStepMode::Instance, attributes: &inst }),
-                ],
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: STRIDE, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs })],
             },
             // Both sides drawn, as the CPU path does: the meshes are not all closed.
             primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
@@ -138,18 +135,17 @@ impl Gpu {
             cache: None,
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor { label: Some("board-3d"), size: 112, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let (mesh, instances) = upload(device, b3);
+        let batches = upload(device, b3);
         let (lit, bind) = lit_buffer(device, &layout, &uniform, b3);
-        Gpu { rs: rs.clone(), pipeline, uniform, layout, bind, mesh, instances, lit, shown: vec![], scene: edits, target: None }
+        Gpu { rs: rs.clone(), pipeline, uniform, layout, bind, batches, lit, shown: vec![], scene: edits, target: None }
     }
 
     /// Puts a rebuilt board on the GPU; the same board costs nothing.
     pub(super) fn set_scene(&mut self, b3: &Board3d, edits: u64) {
         if self.scene != edits {
             let device = &self.rs.device;
-            // The old buffers go first, so the two boards are never on the GPU together.
-            (self.mesh, self.instances) = (Meshes::default(), device.create_buffer(&wgpu::BufferDescriptor { label: None, size: INSTANCE, usage: wgpu::BufferUsages::VERTEX, mapped_at_creation: false }));
-            (self.mesh, self.instances) = upload(device, b3);
+            self.batches.clear();
+            self.batches = upload(device, b3);
             (self.lit, self.bind) = lit_buffer(device, &self.layout, &self.uniform, b3);
             self.shown.clear();
             self.scene = edits;
@@ -208,14 +204,7 @@ impl Gpu {
             });
         }
         let Some(t) = &self.target else { unreachable!() };
-        let aspect = f64::from(size[0]) / f64::from(size[1]);
-        queue.write_buffer(&self.uniform, 0, &uniforms(b3, cam, aspect));
-        // Only the copies in view are drawn.
-        let (vp, _) = coppercraft_3d::gpu_view(b3, cam, aspect);
-        let (data, draws) = self.mesh.in_view(&vp);
-        if !data.is_empty() {
-            queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&data));
-        }
+        queue.write_buffer(&self.uniform, 0, &uniforms(b3, cam, f64::from(size[0]) / f64::from(size[1])));
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("board-3d") });
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -237,16 +226,10 @@ impl Gpu {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind, &[]);
-            pass.set_vertex_buffer(1, self.instances.slice(..));
-            let mut bound = usize::MAX;
-            for (span, copies) in draws {
-                if span.chunk != bound {
-                    let c = &self.mesh.chunks[span.chunk];
-                    pass.set_vertex_buffer(0, c.vertices.slice(..));
-                    pass.set_index_buffer(c.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    bound = span.chunk;
-                }
-                pass.draw_indexed(span.indices.clone(), span.base, copies);
+            for batch in &self.batches {
+                pass.set_vertex_buffer(0, batch.vertices.slice(..));
+                pass.set_index_buffer(batch.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..batch.count, 0, 0..1);
             }
         }
         queue.submit([enc.finish()]);
@@ -266,167 +249,83 @@ impl Drop for Gpu {
     }
 }
 
-/// The distinct meshes on the GPU and the copies of each.
-#[derive(Default)]
-struct Meshes {
-    chunks: Vec<Chunk>,
-    groups: Vec<Group>,
-    /// Bytes of vertex and index buffers.
-    bytes: u64,
-}
-
-struct Chunk {
-    vertices: wgpu::Buffer,
-    indices: wgpu::Buffer,
-}
-
-/// Where one mesh (or a part of a big one) lies: its buffers, its indices and its first vertex.
-struct Span {
-    chunk: usize,
-    indices: Range<u32>,
-    base: i32,
-}
-
-/// A distinct mesh: where it lies, and each copy of it with its box in board space.
-struct Group {
-    spans: Vec<Span>,
-    copies: Vec<([f32; 16], [f32; 6])>,
-}
-
-impl Meshes {
-    /// The copies in view from `vp` (column-major view-projection), grouped by mesh, and the
-    /// draws that show them: each span of each mesh with the range of its copies.
-    fn in_view(&self, vp: &[[f32; 4]; 4]) -> (Vec<f32>, Vec<(&Span, Range<u32>)>) {
-        let (mut data, mut draws) = (vec![], vec![]);
-        for g in &self.groups {
-            let first = (data.len() / 16) as u32;
-            for (inst, b) in &g.copies {
-                if !off_screen(vp, b) {
-                    data.extend_from_slice(inst);
-                }
-            }
-            let last = (data.len() / 16) as u32;
-            if last > first {
-                draws.extend(g.spans.iter().map(|s| (s, first..last)));
-            }
+/// Pack each piece once, preserving its indexed vertices when it fits in one buffer.
+fn pack(b3: &Board3d, max_bytes: usize, mut emit: impl FnMut(&[f32], &[u32])) {
+    let max_vertices = max_bytes / STRIDE as usize;
+    let max_indices = max_bytes / size_of::<u32>();
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    let mut flush = |v: &mut Vec<f32>, i: &mut Vec<u32>| {
+        if !i.is_empty() {
+            emit(v, i);
         }
-        (data, draws)
-    }
-}
-
-/// Whether the box (min and max corners) lies wholly beyond one side of the view. Boxes reaching
-/// behind the eye are kept.
-fn off_screen(vp: &[[f32; 4]; 4], b: &[f32; 6]) -> bool {
-    let mut outside = [true; 4];
-    for i in 0..8 {
-        let p = [b[if i & 1 == 0 { 0 } else { 3 }], b[if i & 2 == 0 { 1 } else { 4 }], b[if i & 4 == 0 { 2 } else { 5 }]];
-        let c = |r: usize| vp[0][r] * p[0] + vp[1][r] * p[1] + vp[2][r] * p[2] + vp[3][r];
-        let (x, y, w) = (c(0), c(1), c(3));
-        if w <= 0.0 {
-            return false;
-        }
-        outside[0] &= x < -w;
-        outside[1] &= x > w;
-        outside[2] &= y < -w;
-        outside[3] &= y > w;
-    }
-    outside.iter().any(|o| *o)
-}
-
-/// Each distinct mesh once, in as many buffers as it takes, and the copies of each; returns the
-/// meshes and an instance buffer big enough for every copy.
-fn upload(device: &wgpu::Device, b3: &Board3d) -> (Meshes, wgpu::Buffer) {
-    let mut order: Vec<usize> = vec![];
-    let mut groups: HashMap<usize, (usize, Vec<([f32; 16], [f32; 6])>)> = HashMap::new();
-    for (i, p) in b3.pieces.iter().enumerate() {
+        v.clear();
+        i.clear();
+    };
+    for p in b3.pieces.iter().filter(|p| !p.mesh.triangles.is_empty()) {
         let c = p.color.f();
         let part = match p.what {
             coppercraft_3d::What::Body(i) => (i + 1) as f32,
             coppercraft_3d::What::Board(_) => 0.0,
         };
-        let xf = p.xf.unwrap_or(coppercraft_3d::Xf { cols: [Vec3::X, Vec3::Y, Vec3::Z], t: Vec3::new(0.0, 0.0, 0.0) });
-        let [x, y, z] = xf.cols;
-        let f = |v: f64| v as f32;
-        let inst = [f(x.x), f(x.y), f(x.z), f(y.x), f(y.y), f(y.z), f(z.x), f(z.y), f(z.z), f(xf.t.x), f(xf.t.y), f(xf.t.z), c[0] as f32, c[1] as f32, c[2] as f32, part];
-        let (lo, hi) = (p.bounds.min, p.bounds.max);
-        let b = [f(lo.x), f(lo.y), f(lo.z), f(hi.x), f(hi.y), f(hi.z)];
-        let key = std::sync::Arc::as_ptr(&p.mesh) as usize;
-        groups
-            .entry(key)
-            .or_insert_with(|| {
-                order.push(key);
-                (i, vec![])
-            })
-            .1
-            .push((inst, b));
-    }
-    let mut out = Meshes::default();
-    let (mut v, mut ix): (Vec<f32>, Vec<u32>) = (vec![], vec![]);
-    let flush = |out: &mut Meshes, v: &mut Vec<f32>, ix: &mut Vec<u32>| {
-        if ix.is_empty() {
-            return;
-        }
-        let buf = |label, contents: &[u8], usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage });
-        out.bytes += (v.len() * 4 + ix.len() * 4) as u64;
-        out.chunks.push(Chunk { vertices: buf("board-3d vertices", bytemuck::cast_slice(v), wgpu::BufferUsages::VERTEX), indices: buf("board-3d indices", bytemuck::cast_slice(ix), wgpu::BufferUsages::INDEX) });
-        v.clear();
-        ix.clear();
-    };
-    let room = |v: &Vec<f32>, ix: &Vec<u32>, verts: usize, tris: usize| (v.len() / 6 + verts) as u64 * STRIDE <= MAX_BUFFER && (ix.len() + tris * 3) as u64 * 4 <= MAX_BUFFER;
-    let mut copies = 0;
-    for key in order {
-        let Some((first, list)) = groups.remove(&key) else { continue };
-        let m = &b3.pieces[first].mesh;
-        copies += list.len();
-        let mut spans = vec![];
-        // A mesh goes up whole when it fits in a buffer, else a run of its triangles at a time,
-        // each with the vertices it uses.
-        let vertex = |v: &mut Vec<f32>, k: usize| {
-            let (q, n) = (m.positions[k], m.normals.get(k).copied().unwrap_or(Vec3::Z));
-            v.extend_from_slice(&[q.x as f32, q.y as f32, q.z as f32, n.x as f32, n.y as f32, n.z as f32]);
+        let append = |out: &mut Vec<f32>, i: usize| {
+            // Parts that share a model share its mesh in the model's own frame; each goes up
+            // through its own map into board space.
+            let (q, n) = (p.mesh.positions[i], p.mesh.normals.get(i).copied().unwrap_or(coppercraft_3d::Vec3::Z));
+            let (q, n) = match &p.xf {
+                Some(xf) => (xf.p(q), xf.d(n)),
+                None => (q, n),
+            };
+            out.extend_from_slice(&[q.x as f32, q.y as f32, q.z as f32, n.x as f32, n.y as f32, n.z as f32, c[0] as f32, c[1] as f32, c[2] as f32, part]);
         };
-        if room(&vec![], &vec![], m.positions.len(), m.triangles.len()) {
-            if !room(&v, &ix, m.positions.len(), m.triangles.len()) {
-                flush(&mut out, &mut v, &mut ix);
+        let (nv, ni) = (p.mesh.positions.len(), p.mesh.triangles.len() * 3);
+        if vertices.len() / FLOATS + nv > max_vertices || indices.len() + ni > max_indices {
+            flush(&mut vertices, &mut indices);
+        }
+        if nv <= max_vertices && ni <= max_indices {
+            let base = (vertices.len() / FLOATS) as u32;
+            vertices.reserve(nv * FLOATS);
+            indices.reserve(ni);
+            for i in 0..nv {
+                append(&mut vertices, i);
             }
-            let (base, start) = (v.len() / 6, ix.len() as u32);
-            (0..m.positions.len()).for_each(|k| vertex(&mut v, k));
-            ix.extend(m.triangles.iter().flatten());
-            spans.push(Span { chunk: out.chunks.len(), indices: start..ix.len() as u32, base: base as i32 });
+            indices.extend(p.mesh.triangles.iter().flatten().map(|k| base + k));
         } else {
-            let mut tri = 0;
-            while tri < m.triangles.len() {
-                if !room(&v, &ix, 3, 1) {
-                    flush(&mut out, &mut v, &mut ix);
+            // One material or model can alone exceed a device buffer. Remap its
+            // triangle indices into local vertices for each batch.
+            let mut remap = vec![u32::MAX; nv];
+            for tri in &p.mesh.triangles {
+                if vertices.len() / FLOATS + 3 > max_vertices || indices.len() + 3 > max_indices {
+                    flush(&mut vertices, &mut indices);
+                    remap.fill(u32::MAX);
                 }
-                let (base, start) = (v.len() / 6, ix.len() as u32);
-                let mut local: HashMap<u32, u32> = HashMap::new();
-                while tri < m.triangles.len() && room(&v, &ix, 3, 1) {
-                    for k in m.triangles[tri] {
-                        let next = local.len() as u32;
-                        let at = *local.entry(k).or_insert_with(|| {
-                            vertex(&mut v, k as usize);
-                            next
-                        });
-                        ix.push(at);
+                for &source in tri {
+                    let i = &mut remap[source as usize];
+                    if *i == u32::MAX {
+                        *i = (vertices.len() / FLOATS) as u32;
+                        append(&mut vertices, source as usize);
                     }
-                    tri += 1;
+                    indices.push(*i);
                 }
-                spans.push(Span { chunk: out.chunks.len(), indices: start..ix.len() as u32, base: base as i32 });
             }
         }
-        out.groups.push(Group { spans, copies: list });
     }
-    flush(&mut out, &mut v, &mut ix);
-    let instances = device.create_buffer(&wgpu::BufferDescriptor { label: Some("board-3d copies"), size: (copies.max(1) as u64) * INSTANCE, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-    (out, instances)
+    flush(&mut vertices, &mut indices);
 }
 
-impl Gpu {
-    /// Bytes of meshes and copies on the GPU.
-    pub(super) fn bytes(&self) -> u64 {
-        self.mesh.bytes + self.instances.size()
-    }
+fn upload(device: &wgpu::Device, b3: &Board3d) -> Vec<Batch> {
+    let mut batches = vec![];
+    let max_bytes = device.limits().max_buffer_size.min(128 * 1024 * 1024) as usize;
+    let buf = |label, contents: &[u8], usage| {
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage })
+    };
+    pack(b3, max_bytes, |vertices, indices| {
+        batches.push(Batch {
+            vertices: buf("board-3d vertices", bytemuck::cast_slice(vertices), wgpu::BufferUsages::VERTEX),
+            indices: buf("board-3d indices", bytemuck::cast_slice(indices), wgpu::BufferUsages::INDEX),
+            count: indices.len() as u32,
+        });
+    });
+    batches
 }
 
 /// The buffer of lit parts, one word per part plus one for the board, all clear, and the bind
@@ -455,4 +354,36 @@ fn uniforms(b3: &Board3d, cam: &Camera, aspect: f64) -> Vec<u8> {
 /// The render state eframe draws with, so the 3D view can draw with it too.
 pub(super) fn render_state(frame: &eframe::Frame) -> Option<RenderState> {
     frame.wgpu_render_state().cloned()
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packing_small_buffers_preserves_every_triangle_and_its_attributes() {
+        let mut board = coppercraft_3d::preview(&coppercraft_model::pcb::Board::default());
+        board.pieces.push(board.pieces[0].clone());
+        board.pieces[1].what = coppercraft_3d::What::Body(0);
+        let triangles = |max_bytes: usize| {
+            let mut output = vec![];
+            pack(&board, max_bytes, |vertices, indices| {
+                assert!(std::mem::size_of_val(vertices) <= max_bytes);
+                assert!(std::mem::size_of_val(indices) <= max_bytes);
+                assert!(!indices.is_empty());
+                for tri in indices.chunks_exact(3) {
+                    output.push([tri[0], tri[1], tri[2]].map(|i| {
+                        let start = i as usize * FLOATS;
+                        <[f32; FLOATS]>::try_from(&vertices[start..start + FLOATS]).unwrap()
+                    }));
+                }
+            });
+            output
+        };
+        let all = triangles(128 * 1024 * 1024);
+        assert!(!all.is_empty());
+        assert_eq!(triangles(board.pieces[0].mesh.positions.len() * STRIDE as usize), all);
+        assert_eq!(triangles(4 * STRIDE as usize), all);
+    }
 }

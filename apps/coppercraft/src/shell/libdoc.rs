@@ -169,6 +169,10 @@ impl Shell {
                 self.messages.push("Pad Array places a row of pads in a footprint: open one first (right-click a component > Edit Footprint, or File > New > Library > PCB Library)".into());
                 return true;
             }
+            if command.starts_with("part.tool.") || command.starts_with("part.unit.") {
+                self.messages.push("The library editor tools work in a symbol or footprint tab: open a part first (File > New > Library, or right-click a component > Edit Footprint)".into());
+                return true;
+            }
             if command == "part.wizard" {
                 self.messages.push("The Footprint Wizard works in a footprint tab: open one first (right-click a component > Edit Footprint, or File > New > Library > PCB Library)".into());
                 return true;

@@ -66,6 +66,8 @@ fn sample() -> Project {
             params: vec![],
             template: if name == "Power" { "Compact".into() } else { String::new() },
             system_font: if name == "Power" { sch::Font { size: mil(100.0), face: pcb::TextFont::TrueType { family: "Liberation Serif".into(), bold: false, italic: false } } } else { Default::default() },
+            // Round-trips the header flag that shows port cross references.
+            port_xrefs: name == "Power",
         });
     }
     let bid = p.new_id();

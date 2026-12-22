@@ -37,7 +37,7 @@ mod sheet_frame;
 mod soon;
 #[cfg(test)]
 mod dead_buttons;
-mod dialog;
+pub(crate) mod dialog;
 mod net_pick;
 mod panel_fields;
 mod boardtools;
@@ -68,6 +68,7 @@ mod outputs;
 mod cross;
 mod live_route;
 mod home;
+mod release_notes;
 mod new_project;
 pub(crate) mod prefs;
 mod presets;
@@ -290,7 +291,7 @@ impl Shell {
         let mut keys = keys::Keys::new(presets::load(prefs::get().keymap));
         keys::bind_menus(&mut ui, &mut keys);
         let mut shell = Self {
-            session: { let mut s = Session::default(); s.follow_pours = true; s },
+            session: { let mut s = Session::default(); s.follow_pours = true; s.device_sheet_folders = prefs::device_sheet_folders(); s },
             docs: vec![],
             closed_part_tabs: vec![],
             document_changes: Default::default(),
@@ -398,6 +399,7 @@ impl Shell {
         self.st.sheet_sync = None;
         self.pn.fpm = None;
         self.session.follow_pours = true;
+        self.session.device_sheet_folders = prefs::device_sheet_folders();
         self.reset_project_references();
     }
 
@@ -585,6 +587,7 @@ impl Shell {
             "app.new.schematic" => return self.add_document(DocKind::Schematic),
             "app.new.pcb" => return self.add_document(DocKind::Pcb),
             "app.home" => return self.home_show(),
+            "help.release_notes" => return self.home_notes(),
             "app.preferences" => return self.prefs_show(),
             "sch.tools.schematic_preferences" => return self.prefs_show_page("schematic"),
             "sch.tools.cross_select_mode" | "pcb.tools.cross_select_mode" => return self.prefs_toggle_cross_select(),
@@ -660,6 +663,12 @@ impl Shell {
             "window.previous_document" => self.active = (self.active + self.docs.len() - 1) % self.docs.len(),
             // Cmd+Q, File > Exit and the Dock's Quit close the window as its red button does.
             "app.exit" => self.guard(recovery::After::Window),
+            // Shift+C, Clear Filter: lift the SCH Filter or Find Similar mask, the net highlight and the selection.
+            "edit.clear_filter" => {
+                self.pn.sch_mask = None;
+                self.set_net_hl(None);
+                let _ = self.session.run("edit.select", serde_json::json!({"items": []}));
+            }
             // Outside a tool, Properties shows the selection's properties.
             "edit.properties" => self.show_panel("view.panel.properties"),
             // Outside routing, the corner mode is set for the next track.
@@ -681,7 +690,7 @@ impl Shell {
     }
 
     fn menus(&self) -> &[outline::Node] {
-        if self.kind() == DocKind::Schematic { &self.ui.sch_menus } else { &self.ui.pcb_menus }
+        self.menus_of(self.menu_set())
     }
 
     /// 0 left, 1 right, 2 bottom.
@@ -695,7 +704,7 @@ impl Shell {
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         let mut chosen = None;
-        let (keys, context) = (&self.keys, self.context());
+        let (keys, context) = (&self.keys, self.menu_set().context());
         egui::MenuBar::new().ui(ui, |ui| {
             for menu in self.menus() {
                 let title = accel::job(&menu.label, menu.accel, egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label), Color32::PLACEHOLDER);
@@ -925,6 +934,9 @@ impl Shell {
                         .filter(|_| net_colours && self.drag_view.is_none()).map(|(_, nets)| nets);
                     self.sheet_cache.update(key, project, doc.index, committed);
                     view::sheet_cached(&p, &xf, &self.sheet_cache, sheet);
+                    if let Some((_, ids)) = self.pn.sch_mask.as_ref().filter(|(s, _)| *s == doc.index) {
+                        view::sheet_mask(&p, &xf, &self.sheet_cache, sheet, ids);
+                    }
                 }
             }
             DocKind::Pcb => {
@@ -968,6 +980,7 @@ impl Shell {
         }
         if kind == DocKind::Schematic {
             let si = self.docs.get(self.active).map_or(0, |d| d.index);
+            view::port_xrefs(&p, &xf, &self.session.project, si);
             self.cross_draw_sheet(&p, &xf, si);
         }
         if let Some(d) = self.docs.get(self.active) {

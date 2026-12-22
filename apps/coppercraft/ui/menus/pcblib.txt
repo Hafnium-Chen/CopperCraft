@@ -1,0 +1,56 @@
+# Altium Designer PCB Library editor menus: the ones that differ from the PCB Editor. File, Edit, View, Project, Window and Help are the PCB Editor's (see Ui::load). The item lists and their order are written from working knowledge of the editor and are not checked against a techdocs.altium.com page; items not built show Soon.
+Place
+  Arc
+    Arc (Center)                                pcb.place.arc
+    Arc (Edge)                                  pcb.place.arc.arc_edge
+    Arc (Any Angle)                             pcb.place.arc.arc_any_angle
+    Full Circle                                 pcb.place.arc.full_circle
+  Pad                                           pcb.place.pad
+  Pad Array...                                  pcb.place.pad_array
+  Via                                           pcb.place.via
+  String                                        pcb.place.string
+  Line                                          pcb.place.line
+  Fill                                          pcb.place.fill
+  Solid Region                                  pcb.place.solid_region
+  Keepout
+    Arc                                         pcb.place.keepout.arc
+    Full Circle                                 pcb.place.keepout.full_circle
+    Track                                       pcb.place.keepout.track
+    Fill                                        pcb.place.keepout.fill
+    Region                                      pcb.place.keepout.region
+  Dimension
+    Linear Dimension                            pcb.place.dimension
+    Radial Dimension                            pcb.place.dimension.radial_dimension
+    Leader Dimension                            pcb.place.dimension.leader_dimension
+  Coordinate                                    pcb.place.coordinate
+  3D Body                                       pcb.place.3d_body
+  Component Outline                             pcb.place.component_outline
+Tools
+  New Blank Footprint                           app.new.library.pcb_library
+  Footprint Wizard...                           part.wizard
+  IPC Compliant Footprint Wizard...             pcblib.tools.ipc_compliant_footprint_wizard
+  IPC Footprint Batch Generator...              pcblib.tools.ipc_footprint_batch_generator
+  Remove Footprint                              pcblib.tools.remove_footprint
+  Footprint Properties...                       pcblib.tools.footprint_properties
+  Next Footprint                                pcblib.tools.next_footprint
+  Previous Footprint                            pcblib.tools.previous_footprint
+  First Footprint                               pcblib.tools.first_footprint
+  Last Footprint                                pcblib.tools.last_footprint
+  Set Reference
+    Pin 1                                       edit.set_reference.pin1
+    Center                                      edit.set_reference.center
+    Location                                    edit.set_reference.location
+  Update PCB With Current Footprint             pcblib.tools.update_pcb_with_current_footprint
+  Update All PCBs With All Footprints           pcblib.tools.update_all_pcbs
+  Copy Footprint                                pcblib.tools.copy_footprint
+  Paste Footprints                              pcblib.tools.paste_footprints
+  Polygon Pours
+    Polygon Manager...                          pcb.tools.polygon_pours.polygon_manager
+  Preferences...                                app.preferences
+Reports
+  Component Rule Check...                       reports.component_rule_check
+  Measure Distance                              reports.measure_distance
+  Measure Primitives                            reports.measure_primitives
+  Footprint Report                              pcblib.reports.footprint_report
+  Library List                                  pcblib.reports.library_list
+  Library Report                                pcblib.reports.library_report
