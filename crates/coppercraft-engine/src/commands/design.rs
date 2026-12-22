@@ -297,6 +297,21 @@ fn board_bbox(b: &pcb::Board) -> Rect {
     }).collect()
 }
 
+/// Give a footprint its schematic part's parameters, as Update PCB does (ones set only on the
+/// board stay); returns how many changed. design.check asks what this would change.
+pub(super) fn follow_params(sheet: &[Param], board: &mut Vec<Param>) -> usize {
+    let mut changed = 0;
+    for p in sheet.iter().filter(|p| !p.name.starts_with('_')) {
+        match board.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&p.name)) {
+            Some(q) if q.value == p.value => continue,
+            Some(q) => q.value = p.value.clone(),
+            None => board.push(p.clone()),
+        }
+        changed += 1;
+    }
+    changed
+}
+
 cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: add missing footprints (packed in rows to the right of the board, one block per sheet), remove ones no longer in the schematic, and set every pad's net. When all of a net's pads go to one other net (a renamed net), its tracks, vias and pours go too (`copper_moved`), and so do the board's own net classes, differential pairs and InNet rule scopes that name it (`constraints_renamed`); what it cannot place, when pads split between nets or join a net in use, is named in `warnings`, and so are classes, pairs and rules that miss another net after a rename: the old name when other parts are on it, or a new channel's, and so are placed parts whose footprint is not the schematic's, and symbol pins with no pad of the same number on the board, which stay unconnected. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; `renamed` lists parts that changed name when a sheet symbol was added or removed (they keep their place). Parts with no footprint (symbol-only) are not added and are listed in `no_footprint`; one that is on the board already is kept, with a warning.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
@@ -406,14 +421,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         let mut params_changed = 0;
         for comp in &mut b.components {
             let Some(w) = wanted.iter().find(|w| w.designator == comp.designator) else { continue };
-            for p in w.params.iter().filter(|p| !p.name.starts_with('_')) {
-                match comp.params.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&p.name)) {
-                    Some(q) if q.value == p.value => continue,
-                    Some(q) => q.value = p.value.clone(),
-                    None => comp.params.push(p.clone()),
-                }
-                params_changed += 1;
-            }
+            params_changed += follow_params(&w.params, &mut comp.params);
         }
         // What only the board says about ordering and fitting is kept (an imported board may have
         // its own), but the BOM uses it, so say so: it may be left from a part since replaced.

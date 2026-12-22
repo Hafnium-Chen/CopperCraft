@@ -954,3 +954,19 @@ fn an_alternate_part_in_a_repeated_sheet_has_no_order_number_of_the_original() {
     update(&mut s);
     assert_eq!(bom(&mut s), [alt("R1.1"), alt("R1.2")]);
 }
+
+#[test]
+fn each_channel_is_compared_with_the_drawn_part() {
+    let (mut s, _) = two_copies();
+    update(&mut s);
+    let said = |s: &mut Session| {
+        let v = s.run("design.check", json!({})).unwrap();
+        v["checks"].as_array().unwrap().iter().find(|c| c["name"] == "board_matches_schematic").unwrap()["details"].as_array().unwrap().iter().map(|d| d.as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(said(&mut s), Vec::<String>::new());
+    s.run("sch.set_param", json!({"designator": "R1", "name": "MPN", "value": "NEW-R1"})).unwrap();
+    let d = said(&mut s);
+    assert!(d.len() == 2 && d[0].starts_with("R1.1: MPN is ") && d[1].starts_with("R1.2: MPN is "), "{d:?}");
+    update(&mut s);
+    assert_eq!(said(&mut s), Vec::<String>::new());
+}
