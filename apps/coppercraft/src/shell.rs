@@ -224,7 +224,7 @@ pub struct Shell {
     /// The last board the ratsnest was worked out for, and its connections.
     rats: Option<(pcb::Board, Vec<coppercraft_drc::Rat>)>,
     /// Violation markers from the last Design Rule Check, by board.
-    drc: Option<(usize, Vec<coppercraft_model::geom::Point>)>,
+    drc: Option<(usize, Vec<checks::DrcMarker>)>,
     check_reports: Vec<drc_doc::Report>,
     /// Messages that point at a place: (message index, board, location).
     /// State of the panels in shell/panels.rs.
@@ -950,7 +950,8 @@ impl Shell {
                         viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board));
                     }
                     if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == doc.index) {
-                        checks::draw_marks(&p, &xf, marks);
+                        let mark_hover = (!over_panel && self.tool == tools::Tool::Select).then(|| resp.hover_pos()).flatten();
+                        checks::draw_marks(&p, &xf, doc.index, marks, mark_hover);
                     }
                 }
             }
@@ -1169,10 +1170,11 @@ fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Optio
 }
 
 impl eframe::App for Shell {
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         native_menu::note_cmd_w(&raw.events);
         self.dock_raw_input(raw);
         self.dev_raw_input(raw);
+        self.pcb_tab_raw_input(ctx, raw);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {

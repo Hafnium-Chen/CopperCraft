@@ -11,7 +11,7 @@ use i_overlay::core::overlay::{Overlay, ShapeType};
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::i_float::int::point::IntPoint;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// The bundled families, in the order the font picker lists them. An unknown family draws in
 /// the first. Liberation Sans and Liberation Serif have Arial's and Times New Roman's metrics, so
@@ -76,9 +76,23 @@ fn family_index(family: &str) -> usize {
     }
 }
 
-/// Resolve a font name and style to a bundled face, with real bold and italic where the family
-/// has them (Liberation Sans and Serif have all four; Inter has bold; JetBrains Mono regular).
+/// Resolve a font name and style, preferring embeddable system Arial or Times New Roman
+/// when requested and falling back to the bundled faces.
 pub fn face(family: &str, bold: bool, italic: bool) -> Face {
+    resolve(family, bold, italic, true)
+}
+
+/// Whether `family` names exactly Arial (`Some(false)`) or Times New Roman (`Some(true)`), the
+/// two families a system font may stand in for. Liberation, Helvetica and the like stay bundled.
+fn system_family(family: &str) -> Option<bool> {
+    match family.trim().to_ascii_lowercase().as_str() {
+        "arial" => Some(false),
+        "times new roman" => Some(true),
+        _ => None,
+    }
+}
+
+fn resolve(family: &str, bold: bool, italic: bool, use_system: bool) -> Face {
     let i = family_index(family);
     let (data, name, has_bold, has_italic): (&'static [u8], &'static str, bool, bool) = match i {
         0 => (if bold { INTER_BOLD } else { INTER }, if bold { "Inter-Bold" } else { "Inter-Regular" }, true, false),
@@ -96,11 +110,150 @@ pub fn face(family: &str, bold: bool, italic: bool) -> Face {
                 (_, 2) => "LiberationSerif-Italic",
                 _ => "LiberationSerif-BoldItalic",
             };
-            (set[k], ps, true, true)
+            let wanted = system_family(family).filter(|serif| *serif == (i == 3));
+            match wanted.filter(|_| use_system).and_then(|serif| system(serif, k)) {
+                Some((data, ps)) => (data, ps, true, true),
+                None => (set[k], ps, true, true),
+            }
         }
         _ => unreachable!(),
     };
     Face { family: FAMILIES[i], ps_name: name, data, synth_bold: bold && !has_bold, synth_italic: italic && !has_italic }
+}
+
+/// Tables required when embedding a standalone TrueType face as a PDF subset.
+pub const PDF_SUBSET_TABLES: [&[u8; 4]; 10] = [b"cmap", b"head", b"hhea", b"hmtx", b"maxp", b"name", b"OS/2", b"post", b"glyf", b"loca"];
+
+/// Read the same validated table directory for choosing a system font and embedding it.
+fn pdf_subset_tables(bytes: &[u8]) -> Option<BTreeMap<[u8; 4], &[u8]>> {
+    if !matches!(bytes.get(..4), Some([0, 1, 0, 0] | b"true")) {
+        return None;
+    }
+    let n = usize::from(u16::from_be_bytes(bytes.get(4..6)?.try_into().ok()?));
+    let mut tables = BTreeMap::new();
+    for record in bytes.get(12..12 + 16 * n)?.chunks_exact(16) {
+        let tag = record[..4].try_into().ok()?;
+        let off = u32::from_be_bytes(record[8..12].try_into().ok()?) as usize;
+        let len = u32::from_be_bytes(record[12..16].try_into().ok()?) as usize;
+        if tables.insert(tag, bytes.get(off..off.checked_add(len)?)?).is_some() {
+            return None;
+        }
+    }
+    PDF_SUBSET_TABLES.iter().all(|tag| tables.contains_key(*tag)).then_some(tables)
+}
+
+/// A TrueType face with the validated tables and glyph locations used for PDF subsetting.
+pub struct PdfSubsetSource<'a> {
+    pub face: ttf_parser::Face<'a>,
+    pub tables: BTreeMap<[u8; 4], &'a [u8]>,
+    pub glyph_offsets: Vec<usize>,
+}
+
+impl<'a> PdfSubsetSource<'a> {
+    pub fn parse(bytes: &'a [u8]) -> Option<Self> {
+        let tables = pdf_subset_tables(bytes)?;
+        let face = ttf_parser::Face::parse(bytes, 0).ok()?;
+        let count = usize::from(face.number_of_glyphs());
+        let loca = tables[b"loca"];
+        let offsets = match tables[b"head"].get(50..52)? {
+            [0, 0] => loca.get(..2 * (count + 1))?.chunks_exact(2)
+                .map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])) * 2).collect::<Vec<_>>(),
+            [0, 1] => loca.get(..4 * (count + 1))?.chunks_exact(4)
+                .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize).collect(),
+            _ => return None,
+        };
+        if offsets.windows(2).any(|pair| pair[0] > pair[1]) || *offsets.last()? > tables[b"glyf"].len() {
+            return None;
+        }
+        Some(Self { face, tables, glyph_offsets: offsets })
+    }
+
+    /// Glyph IDs a composite references. Check every record against its glyph and the font.
+    pub fn glyph_components(&self, id: usize) -> Option<Vec<usize>> {
+        let count = usize::from(self.face.number_of_glyphs());
+        let offsets = self.glyph_offsets.get(id..)?.get(..2)?;
+        let glyph = self.tables[b"glyf"].get(offsets[0]..offsets[1])?;
+        let mut components = Vec::new();
+        if glyph.is_empty() {
+            return Some(components);
+        }
+        let mut record = glyph.get(10..)?;
+        if i16::from_be_bytes([glyph[0], glyph[1]]) >= 0 {
+            return Some(components);
+        }
+        loop {
+            let flags = u16::from_be_bytes(record.get(..2)?.try_into().ok()?);
+            let part = usize::from(u16::from_be_bytes(record.get(2..4)?.try_into().ok()?));
+            if part >= count {
+                return None;
+            }
+            let args = if flags & 0x01 != 0 { 4 } else { 2 };
+            let transform = match flags & 0xc8 {
+                0 => 0,
+                0x08 => 2,
+                0x40 => 4,
+                0x80 => 8,
+                _ => return None,
+            };
+            record = record.get(4 + args + transform..)?;
+            components.push(part);
+            if flags & 0x20 == 0 {
+                if flags & 0x100 != 0 {
+                    let len = usize::from(u16::from_be_bytes(record.get(..2)?.try_into().ok()?));
+                    record.get(2..2 + len)?;
+                }
+                return Some(components);
+            }
+        }
+    }
+}
+
+/// Whether a system font can be subsetted and embedded under its OS/2 embedding flags.
+pub fn embeddable(bytes: &[u8]) -> bool {
+    let Some(source) = PdfSubsetSource::parse(bytes) else { return false };
+    let Some([a, b]) = source.tables[b"OS/2"].get(8..10) else { return false };
+    let fs_type = u16::from_be_bytes([*a, *b]);
+    fs_type & (0x0002 | 0x0100 | 0x0200) == 0
+        && (0..usize::from(source.face.number_of_glyphs())).all(|id| source.glyph_components(id).is_some())
+}
+
+/// The first candidate file that [`embeddable`] accepts, so one unusable file does not hide a
+/// good one further down the search.
+pub fn first_embeddable(candidates: impl IntoIterator<Item = Vec<u8>>) -> Option<Vec<u8>> {
+    candidates.into_iter().find(|b| embeddable(b))
+}
+
+/// The system's own Arial or Times New Roman in a style, when the machine has it: Altium draws
+/// with these, and Liberation's capitals are a little shorter, so text placed from their metrics
+/// only matches Altium's output pixel for pixel in the real face. Used only for a font named
+/// exactly Arial or Times New Roman. The file is read once and kept for the run (never copied
+/// into the repo or a release); every readable candidate is checked with [`embeddable`] before
+/// the search stops, and `COPPERCRAFT_SYSTEM_FONTS=0` turns the lookup off. The PostScript name
+/// differs from Liberation's, so glyph caches and PDF font names keep the two apart.
+fn system(serif: bool, k: usize) -> Option<(&'static [u8], &'static str)> {
+    static FOUND: std::sync::OnceLock<[[Option<(&'static [u8], &'static str)>; 4]; 2]> = std::sync::OnceLock::new();
+    let all = FOUND.get_or_init(|| {
+        let mut out = [[None; 4]; 2];
+        if std::env::var("COPPERCRAFT_SYSTEM_FONTS").is_ok_and(|v| v == "0") {
+            return out;
+        }
+        const PS: [[&str; 4]; 2] = [["ArialMT", "Arial-BoldMT", "Arial-ItalicMT", "Arial-BoldItalicMT"], ["TimesNewRomanPSMT", "TimesNewRomanPS-BoldMT", "TimesNewRomanPS-ItalicMT", "TimesNewRomanPS-BoldItalicMT"]];
+        const FILES: [[[&str; 2]; 4]; 2] = [
+            [["Arial.ttf", "arial.ttf"], ["Arial Bold.ttf", "arialbd.ttf"], ["Arial Italic.ttf", "ariali.ttf"], ["Arial Bold Italic.ttf", "arialbi.ttf"]],
+            [["Times New Roman.ttf", "times.ttf"], ["Times New Roman Bold.ttf", "timesbd.ttf"], ["Times New Roman Italic.ttf", "timesi.ttf"], ["Times New Roman Bold Italic.ttf", "timesbi.ttf"]],
+        ];
+        let dirs = ["/System/Library/Fonts/Supplemental", "/Library/Fonts", "C:\\Windows\\Fonts", "/usr/share/fonts/truetype/msttcorefonts"];
+        for fam in 0..2 {
+            for k in 0..4 {
+                let files = dirs.iter().flat_map(|d| FILES[fam][k].iter().map(move |f| std::path::Path::new(d).join(f)));
+                if let Some(bytes) = first_embeddable(files.filter_map(|p| std::fs::read(p).ok())) {
+                    out[fam][k] = Some((&*Box::leak(bytes.into_boxed_slice()), PS[fam][k]));
+                }
+            }
+        }
+        out
+    });
+    all[usize::from(serif)][k]
 }
 
 /// Whether the family has a bold face of its own. Only JetBrains Mono does not; its bold draws
@@ -109,7 +262,7 @@ pub fn has_bold(family: &str) -> bool {
     family_index(family) != 1
 }
 
-/// The TrueType file of a bundled face, for embedding (a PDF carries its fonts).
+/// The TrueType file of the resolved face, for embedding in a PDF.
 pub fn font_file(family: &str, bold: bool) -> &'static [u8] {
     face(family, bold, false).data
 }
@@ -316,11 +469,75 @@ pub fn placed(text: &str, family: &str, bold: bool, italic: bool, height: Coord,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_system_arial_or_times_stands_in_for_liberation_with_the_same_widths() {
+        for (name, liberation) in [("Arial", "LiberationSans"), ("Times New Roman", "LiberationSerif")] {
+            for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+                let f = face(name, bold, italic);
+                let parsed = ttf_parser::Face::parse(f.data, 0).expect("the chosen face parses");
+                // Whichever face is used, a different PostScript name tells the two apart in caches
+                // and PDFs, and Arial and Liberation Sans (Times and Liberation Serif) advance alike.
+                if !f.ps_name.starts_with(liberation) {
+                    let lib = ttf_parser::Face::parse(face_liberation(name, bold, italic), 0).unwrap();
+                    let adv = |p: &ttf_parser::Face, c: char| p.glyph_index(c).and_then(|g| p.glyph_hor_advance(g)).map(|a| f64::from(a) / f64::from(p.units_per_em()));
+                    for c in "Hxg0.".chars() {
+                        let (a, b) = (adv(&parsed, c).unwrap(), adv(&lib, c).unwrap());
+                        assert!((a - b).abs() < 0.002, "{name} {c}: {a} vs {b}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A copy of Liberation Sans with its OS/2 `fsType` set to `fs`.
+    fn with_fs_type(fs: u16) -> Vec<u8> {
+        let mut b = SANS[0].to_vec();
+        let n = usize::from(u16::from_be_bytes([b[4], b[5]]));
+        let r = (0..n).map(|i| 12 + 16 * i).find(|&r| &b[r..r + 4] == b"OS/2").expect("an OS/2 table");
+        let off = u32::from_be_bytes([b[r + 8], b[r + 9], b[r + 10], b[r + 11]]) as usize;
+        b[off + 8..off + 10].copy_from_slice(&fs.to_be_bytes());
+        b
+    }
+
+    #[test]
+    fn only_faces_the_pdf_subsetter_can_embed_are_chosen_and_the_search_goes_on_past_bad_ones() {
+        assert!(embeddable(&with_fs_type(0)) && embeddable(&with_fs_type(0x0004)) && embeddable(SERIF[0]));
+        for (why, fs) in [("restricted", 0x0002), ("no subsetting", 0x0100), ("bitmap only", 0x0200)] {
+            assert!(!embeddable(&with_fs_type(fs)), "{why}");
+        }
+        assert!(!embeddable(b"not a font") && !embeddable(&SANS[0][..200]));
+        let mut otto = SANS[0].to_vec();
+        otto[..4].copy_from_slice(b"OTTO");
+        assert!(!embeddable(&otto), "CFF outlines have no glyf table to subset");
+        let good = with_fs_type(0);
+        let picked = first_embeddable([b"junk".to_vec(), with_fs_type(0x0100), with_fs_type(0x0200), good.clone(), SERIF[0].to_vec()]);
+        assert_eq!(picked, Some(good));
+        assert_eq!(first_embeddable([with_fs_type(0x0002)]), None);
+    }
+
+    #[test]
+    fn only_arial_and_times_new_roman_may_use_a_system_font() {
+        assert_eq!(system_family(" Arial "), Some(false));
+        assert_eq!(system_family("times new roman"), Some(true));
+        for other in ["Liberation Sans", "Liberation Serif", "Helvetica", "Times", "Inter", "Courier New"] {
+            assert_eq!(system_family(other), None, "{other}");
+            // Explicit Liberation stays bundled whatever the host has installed.
+            assert_eq!(face(other, false, false).ps_name, resolve(other, false, false, false).ps_name);
+        }
+        assert_eq!(face("Liberation Sans", true, false).ps_name, "LiberationSans-Bold");
+        assert_eq!(face("Liberation Serif", false, true).ps_name, "LiberationSerif-Italic");
+    }
+
+    fn face_liberation(name: &str, bold: bool, italic: bool) -> &'static [u8] {
+        let k = usize::from(bold) + 2 * usize::from(italic);
+        if name == "Arial" { SANS[k] } else { SERIF[k] }
+    }
+
     use super::*;
 
     #[test]
     fn font_names_resolve_to_bundled_faces_with_real_styles() {
-        let name = |f: &str, b, i| face(f, b, i).ps_name;
+        let name = |f: &str, b, i| resolve(f, b, i, false).ps_name;
         assert_eq!(name("Times New Roman", false, false), "LiberationSerif");
         assert_eq!(name("Times New Roman", true, true), "LiberationSerif-BoldItalic");
         assert_eq!(name("Arial", true, false), "LiberationSans-Bold");
@@ -329,7 +546,7 @@ mod tests {
         assert_eq!(name("Inter", true, false), "Inter-Bold");
         assert_eq!(name("Wingdings", false, false), "Inter-Regular");
         // Real faces are not synthesised; missing ones are.
-        let f = face("Times New Roman", true, true);
+        let f = resolve("Times New Roman", true, true, false);
         assert!(!f.synth_bold && !f.synth_italic);
         let m = face("Courier New", true, true);
         assert!(m.synth_bold && m.synth_italic);

@@ -503,9 +503,9 @@ mod tests {
     fn text_keeps_its_altium_font() {
         let f = fonts(Some(&rec("|RECORD=31|FONTIDCOUNT=3|SIZE1=10|FONTNAME1=Times New Roman|SIZE2=8|FONTNAME2=Arial|BOLD2=T|SIZE3=9|FONTNAME3=Courier New|ITALIC3=T|")));
         let tt = |family: &str, bold, italic| TextFont::TrueType { family: family.into(), bold, italic };
-        assert_eq!(f.font(&rec("|RECORD=4|FONTID=2|")), tt("Liberation Sans", true, false));
+        assert_eq!(f.font(&rec("|RECORD=4|FONTID=2|")), tt("Arial", true, false));
         assert_eq!(f.font(&rec("|RECORD=4|FONTID=3|")), tt("JetBrains Mono", false, true));
-        assert_eq!((f.font(&rec("|RECORD=4|")), f.size(&rec("|RECORD=4|"))), (tt("Liberation Sans", false, false), mil(100.0)));
+        assert_eq!((f.font(&rec("|RECORD=4|")), f.size(&rec("|RECORD=4|"))), (tt("Times New Roman", false, false), mil(100.0)));
         assert_eq!(fonts(None).font(&rec("|RECORD=4|")), TextFont::Stroke, "no font table: the schematic default");
     }
 
@@ -515,7 +515,7 @@ mod tests {
     fn port_and_pin_fonts_come_from_the_table() {
         let f = fonts(Some(&rec("|RECORD=31|FONTIDCOUNT=2|SIZE1=10|FONTNAME1=Times New Roman|SIZE2=8|FONTNAME2=Arial|BOLD2=T|")));
         let tt = |family: &str, bold| TextFont::TrueType { family: family.into(), bold, italic: false };
-        assert_eq!(f.of(&rec("|RECORD=18|FONTID=2|"), "FONTID"), Font { size: mil(80.0), face: tt("Liberation Sans", true) });
+        assert_eq!(f.of(&rec("|RECORD=18|FONTID=2|"), "FONTID"), Font { size: mil(80.0), face: tt("Arial", true) });
         assert_eq!(f.of(&rec("|RECORD=16|TEXTFONTID=1|"), "TEXTFONTID"), Font { size: mil(100.0), face: f.nth(1).face.clone() });
         assert_eq!(f.of(&rec("|RECORD=17|"), "FONTID"), f.nth(1), "no FONTID: font 1, as Altium");
         assert!(fonts(None).of(&rec("|RECORD=18|FONTID=2|"), "FONTID").is_default());
@@ -544,7 +544,7 @@ mod tests {
             Kind::Port(port) => Some((port.name.as_str(), &port.font)),
             _ => None,
         }).collect();
-        let sans = Font { size: mil(100.0), face: TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false } };
+        let sans = Font { size: mil(100.0), face: TextFont::TrueType { family: "Arial".into(), bold: false, italic: false } };
         assert_eq!(ports, [("Named", &sans), ("Legacy", &sans), ("Default", &sheet.system_font)]);
         let power = sheet.items.iter().find_map(|item| match &item.kind {
             Kind::PowerPort(port) => Some(&port.font),
