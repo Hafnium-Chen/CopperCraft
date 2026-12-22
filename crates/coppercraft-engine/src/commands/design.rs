@@ -366,7 +366,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
             let Some(c) = b.components.iter().find(|c| c.designator == w.designator) else { continue };
             let on = &c.footprint.name;
             if !on.is_empty() && *on != fp.name && !w.footprints.contains(on) {
-                more_warnings.push(format!("{} has footprint {on} on the board but {} in the schematic, and the update leaves placed footprints alone: use pcb.component.set {{\"designator\": \"{}\", \"footprint\": \"{}\"}} to change the board, or sch.update_from_pcb to keep the board's", w.designator, fp.name, w.designator, w.lib_ref));
+                more_warnings.push(format!("{} has footprint {on} on the board but {} in the schematic, and the update leaves placed footprints alone: use pcb.component.set {{\"designator\": \"{}\", \"footprint\": \"{}\"}} to change the board, or sch.update_from_pcb to keep the board's", w.designator, fp.name, w.designator, part.id));
             }
         }
         let kept: Vec<&str> = no_footprint.iter().map(String::as_str).filter(|d| b.components.iter().any(|c| c.designator == *d)).collect();

@@ -296,7 +296,7 @@ cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part
         for bi in 0..s.project.boards.len() {
             for d in swapped.iter().flat_map(|d| coppercraft_connect::channels::names(&s.project, d)).collect::<Vec<_>>() {
                 if s.project.boards[bi].components.iter().any(|c| c.designator == d) {
-                    s.run("pcb.component.set", json!({"board": bi, "designator": d, "footprint": part.footprint.name}))?;
+                    s.run("pcb.component.set", json!({"board": bi, "designator": d, "footprint": part.id}))?;
                 }
             }
         }
@@ -490,6 +490,38 @@ mod tests {
         assert!(err.contains("same pin numbers"), "{err}");
         assert!(s.run("sch.tools.swap_parts", json!({"designators": ["R1"], "part": "NOPE"})).is_err());
         assert!(s.run("sch.tools.swap_parts", json!({"designators": ["R9"], "part": "RES-0805"})).is_err());
+    }
+
+    #[test]
+    fn swap_parts_puts_that_parts_pads_on_the_board() {
+        let mut s = two_resistors();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        // Two parts name their footprint the same but have different pads; the other loads later.
+        let small = coppercraft_parts::Part { id: "SAME-SMALL".into(), ..s.library.get("RES-0603").unwrap().clone() };
+        let mut other = coppercraft_parts::Part { id: "SAME-WIDE".into(), footprint: s.library.get("RES-0805").unwrap().footprint.clone(), ..small.clone() };
+        other.footprint.name = small.footprint.name.clone();
+        let sizes = |f: &coppercraft_model::pcb::Footprint| f.items.iter().filter_map(|i| if let coppercraft_model::pcb::Kind::Pad(p) = &i.kind { Some((p.name.clone(), p.size)) } else { None }).collect::<Vec<_>>();
+        let (want, wrong) = (sizes(&small.footprint), sizes(&other.footprint));
+        assert_ne!(want, wrong);
+        s.library.add([small, other]);
+        for (part, pads) in [("SAME-SMALL", &want), ("SAME-WIDE", &wrong)] {
+            s.run("sch.tools.swap_parts", json!({"designators": ["R1"], "part": part})).unwrap();
+            let on_board = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap();
+            assert_eq!(&sizes(&on_board.footprint), pads, "{part}");
+        }
+    }
+
+    #[test]
+    fn update_pcb_names_the_chosen_footprints_part_in_its_fix() {
+        let mut s = two_resistors();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        s.run("sch.tools.footprint_manager.set", json!({"designators": ["R1"], "footprint": "RES-0805"})).unwrap();
+        s.run("pcb.component.set", json!({"designator": "R1", "footprint": "RES-0402"})).unwrap();
+        let r = s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        // The sheet has the 0805 footprint chosen for it, so that is what the fix must put on.
+        assert!(r.to_string().contains(r#"\"footprint\": \"RES-0805\""#), "{r}");
     }
 
     #[test]
