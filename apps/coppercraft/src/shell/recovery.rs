@@ -36,6 +36,10 @@ pub(super) enum After {
     Open(PathBuf),
     /// Open one of the bundled examples.
     Example(usize),
+    /// File > New > Project, with the dialog's answers still in it.
+    Create,
+    /// Replace the project with this Altium one.
+    Import(PathBuf),
     /// Close only the selected document tabs.
     Tabs(Vec<DocKey>),
 }
@@ -72,6 +76,10 @@ impl Shell {
     pub(super) fn guard(&mut self, after: After) {
         self.rec.closing = Some(after);
         self.rec.problem = None;
+    }
+
+    pub(super) fn quit_or_replace_waiting(&self) -> bool {
+        self.rec.closing.is_some()
     }
 
     pub(super) fn cancel_pending_tab_close(&mut self) {
@@ -114,10 +122,22 @@ impl Shell {
     }
 
     /// Whether `after` would lose work, so must ask first.
-    fn needs_save(&mut self, after: &After) -> bool {
+    pub(super) fn needs_save(&mut self, after: &After) -> bool {
         match after {
             After::Tabs(docs) => self.dt_need_save(docs),
+            // A library or a fab preview opens beside the project.
+            After::Open(path) if super::gerber_doc::is_fab(path) || path.extension().is_some_and(|e| e == coppercraft_parts::cclib::EXT) => false,
             _ => self.unsaved(),
+        }
+    }
+
+    /// Open now if nothing would be lost, else ask first.
+    pub(super) fn open_or_ask(&mut self, path: PathBuf) {
+        let after = After::Open(path.clone());
+        if self.needs_save(&after) {
+            self.guard(after);
+        } else {
+            self.open_reporting(&path);
         }
     }
 
@@ -174,6 +194,8 @@ impl Shell {
                 After::Close => "closing it",
                 After::Open(_) => "opening another project",
                 After::Example(_) => "opening the example",
+                After::Create => "creating the new project",
+                After::Import(_) => "importing the Altium project",
                 After::Tabs(_) => "closing the selected tabs",
             };
             let mut text = format!("{name} has changes that are not saved. Save them before {doing}?");
@@ -215,7 +237,11 @@ impl Shell {
                     self.carry_out(ctx, after);
                 }
             }
-            Some(Choice::Cancel) => self.rec.closing = None,
+            Some(Choice::Cancel) => {
+                if matches!(self.rec.closing.take(), Some(After::Create)) {
+                    self.np_reopen();
+                }
+            }
             None => {}
         }
     }
@@ -231,8 +257,10 @@ impl Shell {
                 self.home_show();
                 self.messages.push("closed the project".into());
             }
-            After::Open(path) => self.open(&path),
+            After::Open(path) => self.open_reporting(&path),
             After::Example(i) => self.open_home_example(i),
+            After::Create => self.np_create(),
+            After::Import(path) => self.home_import_now(&path),
             After::Tabs(docs) => self.dt_finish_close(docs),
         }
     }
@@ -402,6 +430,65 @@ mod tests {
         assert!(!shell.needs_save(&super::After::Window));
         let library = shell.session.project_lib_path().unwrap();
         assert!(coppercraft_parts::cclib::load(&library).unwrap().iter().any(|part| part.id == "NEW-1"));
+    }
+
+    /// A shell with a saved project and an unsaved edit to a library part.
+    fn with_part_edit(name: &str) -> (egui::Context, Shell, std::path::PathBuf) {
+        use serde_json::json;
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let dir = std::env::temp_dir().join(format!("cc-replace-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let library = dir.join("parts.cclib");
+        let mut part = shell.session.library.get("RES-0603").unwrap().clone();
+        part.id = "LOCAL-R".into();
+        coppercraft_parts::cclib::merge_into(&library, [part]).unwrap();
+        shell.session.run("part.open", json!({"part": "LOCAL-R", "path": library})).unwrap();
+        shell.session.run("part.pin.set", json!({"part": "LOCAL-R", "pin": "1", "name": "IN"})).unwrap();
+        shell.session.run("project.save", json!({"path": dir.join("Working.ccprj")})).unwrap();
+        (ctx, shell, dir)
+    }
+
+    #[test]
+    fn a_new_project_asks_before_making_its_folder() {
+        let (_ctx, mut shell, dir) = with_part_edit("create");
+        let previous = shell.session.path.clone();
+        shell.np_fill("Fresh", &dir);
+        shell.np_go();
+        assert!(matches!(shell.rec.closing, Some(super::After::Create)));
+        assert!(!dir.join("Fresh").exists());
+        assert_eq!(shell.session.path, previous);
+        assert!(shell.save_all());
+        let _ = _ctx.run_logic(&egui::RawInput::default(), |ctx| shell.finish_guard_if_ready(ctx));
+        assert_eq!(shell.session.path, Some(dir.join("Fresh").join("Fresh.ccprj")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn recent_import_and_finder_ask_before_replacing_the_project() {
+        let (ctx, mut shell, dir) = with_part_edit("routes");
+        let previous = shell.session.path.clone();
+        let other = dir.join("Other.ccprj");
+
+        shell.home_open_recent(other.clone());
+        assert!(matches!(&shell.rec.closing, Some(super::After::Open(p)) if *p == other));
+        shell.rec.closing = None;
+
+        let altium = dir.join("Board.PrjPcb");
+        shell.home_import(altium.clone());
+        assert!(matches!(&shell.rec.closing, Some(super::After::Import(p)) if *p == altium));
+        shell.rec.closing = None;
+
+        shell.open_from_os(&ctx, &other);
+        assert!(matches!(&shell.rec.closing, Some(super::After::Open(p)) if *p == other));
+        shell.rec.closing = None;
+
+        // A library is added to the project, so there is nothing to ask.
+        assert!(!shell.needs_save(&super::After::Open(dir.join("parts.cclib"))));
+        assert_eq!(shell.session.path, previous);
+        assert_eq!(shell.session.editing.len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
