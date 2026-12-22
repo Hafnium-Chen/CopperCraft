@@ -5,13 +5,24 @@ use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::{pcb, sch};
 use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, vec2};
 
-/// View > Show Hidden Pins: also draw the pins a symbol hides (power pins joined by name).
 /// View Configuration on a schematic: what the sheet shows. Exports and checks do not change.
 pub static SHOW_NO_ERC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 /// Parameter sets (differential pair and rule directives), blankets and compile masks.
 pub static SHOW_DIRECTIVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub static SHOW_PIN_NUMBERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub static SHOW_PIN_NAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Whether View Configuration shows items of this kind. A hidden item is not drawn and cannot be
+/// clicked or box-selected.
+pub fn sch_shown(kind: &sch::Kind) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    match kind {
+        sch::Kind::NoErc { .. } => SHOW_NO_ERC.load(Relaxed),
+        sch::Kind::ParameterSet(_) | sch::Kind::Blanket(_) | sch::Kind::CompileMask { .. } => SHOW_DIRECTIVES.load(Relaxed),
+        _ => true,
+    }
+}
+
+/// View > Show Hidden Pins: also draw the pins a symbol hides (power pins joined by name).
 pub static SHOW_HIDDEN_PINS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// View > Show Hidden Fields: also write a component's other parameters under it.
@@ -501,7 +512,7 @@ fn sheet_items(
         {
             continue;
         }
-        if matches!(item.kind, sch::Kind::ParameterSet(_) | sch::Kind::Blanket(_) | sch::Kind::CompileMask { .. }) && !SHOW_DIRECTIVES.load(std::sync::atomic::Ordering::Relaxed) {
+        if !sch_shown(&item.kind) {
             continue;
         }
         match &item.kind {
@@ -529,11 +540,7 @@ fn sheet_items(
                 let colour = if highlight_ids.is_none() { cache.junction_colours.get(at).copied() } else { None };
                 p.circle_filled(xf.p(*at), xf.len(look::JUNCTION_R).max(2.5), colour.unwrap_or_else(|| rgb(WIRE)));
             }
-            sch::Kind::NoErc { at, violation } => {
-                if SHOW_NO_ERC.load(std::sync::atomic::Ordering::Relaxed) {
-                    no_erc(p, xf.p(*at), xf.len(762_000), violation.is_some(), 1.5);
-                }
-            }
+            sch::Kind::NoErc { at, violation } => no_erc(p, xf.p(*at), xf.len(762_000), violation.is_some(), 1.5),
             sch::Kind::NetLabel(l) => {
                 let (angle, anchor) = l.readable();
                 let align = if anchor.0 > 0.5 { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM };
@@ -1805,7 +1812,7 @@ pub fn pick_sheet_where(sheet: &sch::Sheet, q: Point, tol: Coord, allow: &dyn Fn
         }
         _ => sheet_item_box(i).inflate(tol).contains(q),
     };
-    sheet.items.iter().rev().filter(|i| allow(i) && hit(i)).min_by_key(|i| rank(&i.kind)).map(|i| i.id.0)
+    sheet.items.iter().rev().filter(|i| sch_shown(&i.kind) && allow(i) && hit(i)).min_by_key(|i| rank(&i.kind)).map(|i| i.id.0)
 }
 
 /// Every pin's wire end on a sheet, where a wire may finish.
