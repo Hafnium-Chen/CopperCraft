@@ -337,7 +337,7 @@ cmd!(CONTAINER_ADD, "outjob.container.add", "Add Output Container", "Add an outp
         Ok(json!({"job": path, "container": name, "zip": zip, "message": format!("Added container {name}")}))
     });
 
-cmd!(CONTAINER_SET, "outjob.container.set", "Output Container Properties", "Change an output container of an Output Job: `name` renames it, `folder` is where it writes under Project Outputs ({project}, {date}, {variant} and {board} expand), `zip` true writes one zip file instead of a folder. Only the values you give change. `job` is the .ccoutjob (relative to the project folder).", edits: false,
+cmd!(CONTAINER_SET, "outjob.container.set", "Output Container Properties", "Change an output container of an Output Job: `name` renames it, `folder` is where it writes under Project Outputs ({project}, {date}, {variant} and {board} expand; in a project with more than one board or panel, a folder without {board} gets the board's name added, so one board's files do not overwrite another's), `zip` true writes one zip file instead of a folder. Only the values you give change. `job` is the .ccoutjob (relative to the project folder).", edits: false,
     example: json!({"job": "JLCPCB.ccoutjob", "container": "Assembly", "zip": true}),
     run: |s, v| {
         #[derive(Deserialize)]
