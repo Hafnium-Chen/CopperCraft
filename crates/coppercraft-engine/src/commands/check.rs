@@ -627,20 +627,26 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         checks.push(check("acute_angles", false, coppercraft_drc::acute_angles(b).iter().map(|x| json!({"message": x.message, "at": x.at})).collect(), "reroute each listed corner so the tracks meet at 90 degrees or more (two 45-degree bends); acid traps can over-etch"));
         checks.push(check("erc_warnings", false, warns.iter().map(|x| json!(x.message)).collect(), ""));
         let unverified: Vec<Value> = b.components.iter().filter(|c| c.footprint.name.to_ascii_lowercase().contains("verify") || c.footprint.description.to_ascii_lowercase().contains("verify")).map(|c| json!(format!("{}: footprint {} is drawn from memory; check it against the datasheet before ordering", c.designator, c.footprint.name))).collect();
-        // Parts nobody checked against a datasheet (AGENTS.md rule 6), one line per library part.
-        let mut by_part: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+        // Parts nobody checked against a datasheet (AGENTS.md rule 6), one line per library part
+        // and status: one part's components differ when a footprint was chosen for some of them.
+        let mut by_part: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+        let mut gone: Vec<Value> = vec![];
         for (_, c) in p.sch_components() {
+            if let Some(id) = super::choosefp::chosen_id(c).filter(|id| s.library.get(id).is_none()) {
+                gone.push(json!(format!("{}: its footprint was chosen from `{id}`, which is not in the library; add the library that has it (library.add), or choose another footprint (sch.tools.footprint_manager.set)", c.designator)));
+                continue;
+            }
             let status = match s.library.get(&c.lib_ref) {
                 _ if super::choosefp::changed(s, c) => "no".to_string(),
                 Some(part) => part.trust().label().to_string(),
                 None => param(&c.params, "Verified").unwrap_or("no").to_string(),
             };
             if status != "yes" {
-                by_part.entry(c.lib_ref.clone()).or_insert((status, vec![])).1.push(c.designator.clone());
+                by_part.entry((c.lib_ref.clone(), status)).or_default().push(c.designator.clone());
             }
         }
-        let unverified_parts: Vec<Value> = by_part.into_iter().map(|(id, (status, ds))| json!(format!("{} ({id}) is {}: check its pins and footprint against the manufacturer datasheet",
-            ds.join(", "), if status == "reference-checked" { "reference-checked only (compared with KiCad's library, not the datasheet)" } else { "unverified" }))).collect();
+        let unverified_parts: Vec<Value> = gone.into_iter().chain(by_part.into_iter().map(|((id, status), ds)| json!(format!("{} ({id}) is {}: check its pins and footprint against the manufacturer datasheet",
+            ds.join(", "), if status == "reference-checked" { "reference-checked only (compared with KiCad's library, not the datasheet)" } else { "unverified" })))).collect();
         checks.push(check("unverified_parts", false, unverified_parts, "read the datasheet, then library.verify {part, by, notes} on a project part (library.create_part makes one from a built-in); parts with no datasheet URL need `datasheet` first"));
         checks.push(check("designators", false, super::designators::crowded(b), "pcb.designators.tidy {} moves each designator to a clear spot beside its part, or pcb.text.move one by hand"));
         checks.push(check("edge_connectors", false, if panel.is_null() { edge_connectors(b) } else { vec![] }, "pcb.component.place the connector so the front of its body (its courtyard) meets the board outline; rotate it so the mouth faces out"));
@@ -998,6 +1004,25 @@ mod tests {
             assert!(failing.contains(&want), "{want} not in {failing:?}");
         }
         assert!(!failing.contains(&"outline"));
+    }
+
+    #[test]
+    fn design_check_reports_each_status_of_one_part_on_its_own_line() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        for (d, x) in [("R1", "0mil"), ("R2", "1000mil")] {
+            s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, 0], "designator": d})).unwrap();
+        }
+        s.library.parts.iter_mut().find(|p| p.id == "RES-0603").unwrap().checked_against = "KiCad".into();
+        s.run("sch.tools.footprint_manager.set", json!({"designators": ["R2"], "footprint": "RES-0805"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let said = |s: &mut Session| s.run("design.check", json!({})).unwrap()["checks"].as_array().unwrap().iter().find(|c| c["name"] == "unverified_parts").unwrap().to_string();
+        let v = said(&mut s);
+        assert!(v.contains("R1 (RES-0603) is reference-checked") && v.contains("R2 (RES-0603) is unverified"), "{v}");
+        s.library.parts.retain(|p| p.id != "RES-0805");
+        let v = said(&mut s);
+        assert!(v.contains("R2: its footprint was chosen from `RES-0805`, which is not in the library; add the library that has it (library.add), or choose another footprint (sch.tools.footprint_manager.set)"), "{v}");
+        assert!(!v.contains("R2 (RES-0603)"), "{v}");
     }
 
     /// The USB-C LED board example builds from commands alone, is ready to order, and its
