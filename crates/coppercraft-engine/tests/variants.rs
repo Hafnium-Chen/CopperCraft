@@ -399,7 +399,7 @@ fn rows(s: &mut Session, id: &str, variant: &str, columns: &[&str]) -> std::coll
 fn a_comment_an_altium_variant_changes_reaches_its_bom() {
     // Designator, own Value, own Comment, what the variant gives, and the value its BOM shows.
     type Case = (&'static str, &'static str, &'static str, &'static [(&'static str, &'static str)], &'static str);
-    const CASES: [Case; 8] = [
+    const CASES: [Case; 11] = [
         ("R1", "10k", "", &[], "10k"),
         ("R2", "10k", "", &[("Value", "2k2")], "2k2"),
         ("R3", "10k", "", &[("Comment", "4k7"), ("Value", "2k2")], "2k2"),
@@ -409,7 +409,13 @@ fn a_comment_an_altium_variant_changes_reaches_its_bom() {
         ("R7", "10k", "", &[("Comment", "4k7")], "4k7"),
         // A comment that names the part, not its value.
         ("R8", "3.3V", "LM1117", &[("Comment", "LM1117-5")], "LM1117-5"),
+        ("R9", "", "=MPN", &[("MPN", "NEW-9")], "NEW-9"),
+        ("R10", "", "=Value", &[("Value", "9k1")], "9k1"),
+        // An alternate never shows the original's Comment.
+        ("R11", "", "10k", &[("LibReference", "ALT-11")], "ALT-11"),
     ];
+    // What the base design shows: the part's Value, else its Comment. R10's leads nowhere.
+    let own = |d: &str, value: &'static str| match d { "R6" | "R11" => "10k", "R9" => "OWN", _ => value };
     let mut s = Session::default();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     for (i, (d, value, comment, _, _)) in CASES.iter().enumerate() {
@@ -442,8 +448,22 @@ fn a_comment_an_altium_variant_changes_reaches_its_bom() {
     let bom = rows(&mut s, "reports.bill_of_materials", "Lite", &["Value", "Comment"]);
     let pnp = rows(&mut s, "reports.pick_place", "Lite", &[]);
     let xml = coppercraft_outjob::ipc2581::write(&s.project, 0, Some("Lite"), "2026-12-23T00:00:00", &mut vec![]).unwrap();
+    // Every copy on a panel shows what its board does.
+    let panel = s.run("pcb.panel.new", json!({"board": 0, "rows": 1, "cols": 2})).unwrap()["board"].clone();
+    let copies = |s: &mut Session, id: &str, variant: &str| -> std::collections::BTreeMap<String, String> {
+        let r = s.run(id, json!({"board": panel, "variant": variant, "columns": ["Designator", "Comment"], "group": false})).unwrap();
+        r["rows"].as_array().unwrap().iter().map(|r| (r[0].as_str().unwrap().to_string(), r[1].as_str().unwrap().to_string())).collect()
+    };
+    let panels = [copies(&mut s, "reports.bill_of_materials", ""), copies(&mut s, "reports.bill_of_materials", "Lite"), copies(&mut s, "reports.pick_place", "Lite")];
+    let flat = coppercraft_model::panel::flatten_project(&s.project, panel.as_u64().unwrap() as usize).unwrap();
+    let panel_xml = coppercraft_outjob::ipc2581::write(&flat, panel.as_u64().unwrap() as usize, None, "2026-12-23T00:00:00", &mut vec![]).unwrap();
+    assert!(panel_xml.contains("\"OWN\"") && !panel_xml.contains("=MPN"));
     for (d, value, _, _, want) in CASES {
+        let value = own(d, value);
         assert_eq!(base[d], [value, value], "{d} in the base design");
+        for n in 1..=2 {
+            assert_eq!(panels.each_ref().map(|p| p[&format!("{d}_{n}")].as_str()), [value, want, want], "{d}_{n} on the panel");
+        }
         assert_eq!((&bom[d], pnp[d][0].as_str()), (&vec![want.to_string(); 2], want), "{d}");
         assert!(xml.contains(&format!("\"{want}\"")), "{d}: {want}");
     }
@@ -497,4 +517,34 @@ fn design_check_asks_for_the_order_numbers_the_active_variants_bom_needs() {
     let mpn = r["checks"].as_array().unwrap().iter().find(|c| c["name"] == "mpn").unwrap();
     assert_eq!(mpn["details"], json!(["R2 (emptied in variant Lite)"]));
     assert!(mpn["fix"].as_str().unwrap().starts_with("project.variant.set_param {"), "{mpn}");
+}
+
+#[test]
+fn design_check_asks_nothing_of_a_part_the_bom_drops_and_takes_a_comment_for_a_value() {
+    let mut s = nearly_ready();
+    let base = order_checks(&mut s);
+    let part = |s: &mut Session, name: &str, value: &str| {
+        s.run("sch.set_param", json!({"designator": "R1", "name": name, "value": value})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+    };
+    // The Comment is the value, as in the BOM; one that leads nowhere is not.
+    part(&mut s, "Comment", "=Nothing");
+    assert_eq!(order_checks(&mut s), base);
+    part(&mut s, "Comment", "5.1k");
+    assert_eq!(order_checks(&mut s), (false, [base.1[0].clone(), base.1[1].clone(), json!([])]));
+    assert_eq!(rows(&mut s, "reports.bill_of_materials", "", &["Value"])["R1"], ["5.1k"]);
+    part(&mut s, "Comment", "");
+    assert_eq!(order_checks(&mut s), base);
+
+    // DNP leaves it out of the BOM, so the board is ready without its numbers.
+    let ready = (true, [json!([]), json!([]), json!([])]);
+    part(&mut s, "DNP", "yes");
+    assert!(!rows(&mut s, "reports.bill_of_materials", "", &["Value"]).contains_key("R1"));
+    assert_eq!(order_checks(&mut s), ready);
+    // A variant can fit it again, or leave another part out.
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    assert_eq!(order_checks(&mut s), ready);
+    s.project.variants[0].overrides = vec![("R1".into(), coppercraft_model::Param { name: "DNP".into(), value: "no".into() })];
+    assert!(rows(&mut s, "reports.bill_of_materials", "Lite", &["Value"]).contains_key("R1"));
+    assert_eq!(order_checks(&mut s).0, false);
 }
