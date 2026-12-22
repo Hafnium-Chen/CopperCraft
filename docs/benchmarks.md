@@ -14,25 +14,34 @@ Use a release build. A phase that takes more than 300 s is reported as a timeout
 
 ## Projects
 
-Open-hardware Altium projects with licences that allow redistribution. They stay outside the repo.
-Only their names, commits and licences are recorded here.
+Open-hardware Altium projects, used with thanks to their authors. They stay outside the repo:
+nothing from them, converted or not, is committed. Only their names, sources, commits and licences
+are recorded here.
 
-| Project | Repository | Commit | Licence | Sheets | Copper layers | Project file |
-|---|---|---|---|---|---|---|
-| AFC v3.1 (AMC FMC Carrier) | github.com/lnls-dig/afc-hw | `8946039f1b7c5e5a9324316df3dfafda3a873482` | CERN-OHL v1.1 | 37 | 12 | `circuit_board/AMC_FMC_Carrier.PrjPcb` |
-| LimeSDR-PCIe v1.3 | github.com/myriadrf/LimeSDR-PCIe | `b0b70191b52c477b37b69770c12d45d5bb7047e3` | CC-BY 3.0 | 16 | 12 | `hardware/1v3/EDA/LimeSDR-PCIe_1v3.PrjPcb` |
+| Project | Authors | Source | Commit | Licence | Sheets | Copper layers | Project file | Cache name |
+|---|---|---|---|---|---|---|---|---|
+| AFC v3.1 (AMC FMC Carrier) | LNLS and Warsaw University of Technology | [https://github.com/lnls-dig/afc-hw](https://github.com/lnls-dig/afc-hw) | `8946039f` | [CERN-OHL v1.1](https://github.com/lnls-dig/afc-hw/blob/8946039f1b7c5e5a9324316df3dfafda3a873482/LICENSE.txt) | 38 | 12 | `circuit_board/AMC_FMC_Carrier.PrjPcb` | `afc-v3` |
+| AFC v4, DUNE variant | University of Bristol HEP, after the AFC by LNLS and Warsaw University of Technology | [https://github.com/uob-hep-cad/DUNE-Variant-AMC-FMC-Carrier-AFC](https://github.com/uob-hep-cad/DUNE-Variant-AMC-FMC-Carrier-AFC) | `183a8efe` | [CERN-OHL v1.1](https://github.com/uob-hep-cad/DUNE-Variant-AMC-FMC-Carrier-AFC/blob/183a8efeef0109269c56410594a01636b5fbf63c/LICENSE.txt) | 42 | 12 | `circuit_board/AMC_FMC_Carrier v4.PrjPcb` | `afc-v4-dune` |
+| LimeSDR-PCIe v1.3 | Lime Microsystems | [https://github.com/myriadrf/LimeSDR-PCIe](https://github.com/myriadrf/LimeSDR-PCIe) | `b0b70191` | [CC-BY 3.0](https://github.com/myriadrf/LimeSDR-PCIe/blob/b0b70191b52c477b37b69770c12d45d5bb7047e3/hardware/COPYING) | 16 | 12 | `hardware/1v3/EDA/LimeSDR-PCIe_1v3.PrjPcb` | `limesdr-pcie` |
+| LimeSDR-QPCIe v1.2 | Lime Microsystems | [https://github.com/myriadrf/LimeSDR-QPCIe](https://github.com/myriadrf/LimeSDR-QPCIe) | `b956ed9b` | [CC-BY 3.0, licence stated in README](https://github.com/myriadrf/LimeSDR-QPCIe/blob/b956ed9b38742895941aad578ae080a9f8116a9d/README.md) | 29 | 14 | `hardware/1v2/LimeSDR-QPCIe_1v2.PrjPcb` | `limesdr-qpcie` |
+| LimeSDR-USB v1.4 | Lime Microsystems | [https://github.com/myriadrf/LimeSDR-USB](https://github.com/myriadrf/LimeSDR-USB) | `c6ea7cea` | [CC-BY 3.0, licence stated in README](https://github.com/myriadrf/LimeSDR-USB/blob/c6ea7cea27b90e94625b8e49b71ee2a10a5345bb/README.md) | 15 | 12 | `hardware/plug/1v4/LimeSDR-USB_1v4.PrjPcb` | `limesdr-usb` |
 
-AFC is the large hierarchical schematic: 1,485 schematic parts and 1,343 nets. Its board has
-34,300 tracks, 4,651 vias and 134 pours. LimeSDR is the dense board: 831 parts, 15,994 tracks,
-1,751 vias and 32 pours.
+Sheet counts are the `.SchDoc` files in each project folder. The two LimeSDR boards marked
+"licence stated in README" have no licence file; their README gives CC-BY 3.0.
 
-To fetch one:
+The AFC boards are the large hierarchical schematics (AFC v3.1: 1,485 schematic parts, 1,343 nets).
+LimeSDR-PCIe is the dense board: 831 parts, 15,994 tracks, 1,751 vias and 32 pours.
+
+To fetch them (about 620 MB in all), into `~/.cache/coppercraft-bench` or `$COPPERCRAFT_BENCH`:
 
 ```sh
-git init afc-hw && cd afc-hw
-git fetch --depth 1 https://github.com/lnls-dig/afc-hw 8946039f1b7c5e5a9324316df3dfafda3a873482
-git checkout FETCH_HEAD
+scripts/bench/fetch.sh               # all five
+scripts/bench/fetch.sh afc-v3        # one, by cache name
 ```
+
+Each is a shallow, blobless fetch of the pinned commit with only the project folder checked out,
+less Altium's generated `Project Outputs`. Sizes on disk: afc-v3 112 MB, afc-v4-dune 131 MB,
+limesdr-pcie 95 MB, limesdr-qpcie 185 MB, limesdr-usb 97 MB.
 
 ## Results
 
@@ -62,6 +71,32 @@ The small differences outside DRC are run-to-run noise.
 
 The DRC reports the same violations as before: 10,532 on LimeSDR and 17,376 on AFC. One LimeSDR
 marker moved by 2 µm, to a different point of a pair whose closest points tie.
+
+The other three boards, after only:
+
+| design | phase | after s | after minus open s | after peak MB |
+|---|---|---|---|---|
+| AFC v4 DUNE | import Altium + save | 26.0 | | 4,106 |
+| AFC v4 DUNE | open | 0.46 | | 302 |
+| AFC v4 DUNE | netlist | 0.61 | 0.15 | 316 |
+| AFC v4 DUNE | ERC | 0.80 | 0.34 | 326 |
+| AFC v4 DUNE | schematic PDF | 0.79 | 0.33 | 327 |
+| AFC v4 DUNE | DRC | 201.6 | 201.1 | 2,352 |
+| AFC v4 DUNE | Gerbers | 2.29 | 1.83 | 481 |
+| LimeSDR-QPCIe | import Altium + save | 1.77 | | 354 |
+| LimeSDR-QPCIe | open | 0.29 | | 201 |
+| LimeSDR-QPCIe | netlist | 0.45 | 0.16 | 213 |
+| LimeSDR-QPCIe | ERC | 0.68 | 0.39 | 224 |
+| LimeSDR-QPCIe | schematic PDF | 0.61 | 0.32 | 212 |
+| LimeSDR-QPCIe | DRC | 42.6 | 42.3 | 1,190 |
+| LimeSDR-QPCIe | Gerbers | 3.64 | 3.35 | 331 |
+| LimeSDR-USB | import Altium + save | 0.65 | | 171 |
+| LimeSDR-USB | open | 0.13 | | 101 |
+| LimeSDR-USB | netlist | 0.17 | 0.04 | 105 |
+| LimeSDR-USB | ERC | 0.23 | 0.10 | 110 |
+| LimeSDR-USB | schematic PDF | 0.25 | 0.12 | 109 |
+| LimeSDR-USB | DRC | 11.4 | 11.3 | 689 |
+| LimeSDR-USB | Gerbers | 0.72 | 0.59 | 172 |
 
 Edit scripts on the synthetic schematic (60 ports and 240 resistors a sheet, one script per row):
 
