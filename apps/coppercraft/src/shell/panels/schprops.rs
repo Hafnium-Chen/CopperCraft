@@ -35,6 +35,8 @@ struct Field {
 const MIXED: &str = "*";
 
 const ROTATIONS: &[(&str, &str)] = &[("0 Degrees", "0"), ("90 Degrees", "90"), ("180 Degrees", "180"), ("270 Degrees", "270")];
+const PORT_STYLE: &[(&str, &str)] = &[("Automatic", "\"auto\""), ("None", "\"none\""), ("Left", "\"left\""), ("Right", "\"right\""), ("Left & Right", "\"left_right\"")];
+const PORT_ALIGN: &[(&str, &str)] = &[("Left", "\"left\""), ("Center", "\"center\""), ("Right", "\"right\"")];
 const PORT_IO: &[(&str, &str)] = &[("Unspecified", "\"unspecified\""), ("Output", "\"output\""), ("Input", "\"input\""), ("Bidirectional", "\"bidirectional\""), ("Off Sheet", "\"off_sheet\"")];
 const POWER_STYLES: &[(&str, &str)] = &[
     ("Circle", "\"circle\""),
@@ -123,6 +125,8 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
             f(g, "Width", "width", Ed::Len, len(p.width));
             f(g, "Height", "height", Ed::Len, len(p.height));
             f(g, "Vertical", "vertical", Ed::Check, p.vertical.to_string());
+            f(g, "Style", "style", Ed::Pick(PORT_STYLE), lit(json!(p.style)));
+            f(g, "Alignment", "align", Ed::Pick(PORT_ALIGN), lit(json!(p.align)));
         }
         sch::Kind::SheetSymbol(x) => {
             f(g, "Designator", "name", Ed::Text, x.name.clone());
