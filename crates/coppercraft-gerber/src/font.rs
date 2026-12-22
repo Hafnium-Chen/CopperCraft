@@ -1,7 +1,7 @@
 //! Board text as strokes and outlines. The stroke font itself is
 //! [`coppercraft_model::stroke_font`].
 
-use coppercraft_geom::{Coord, Point, pt};
+use coppercraft_geom::{Point, pt};
 pub use coppercraft_model::stroke_font::strokes;
 
 /// A footprint's text as it lands on the board under `pl`: a part on the bottom side mirrors its

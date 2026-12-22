@@ -287,13 +287,28 @@ impl Flat<'_> {
                 self.put(*layer, xf, net, Geo::Poly(rings), role, idx);
             }
             Kind::Text(t) if t.layer.is_copper() => {
-                let w = coppercraft_model::stroke_font::width(&t.text, t.height);
-                let (x0, x1) = if t.mirror { (-w, 0) } else { (0, w) };
-                let ring = [pt(x0, 0), pt(x1, 0), pt(x1, t.height), pt(x0, t.height)].iter().map(|p| xf.p(t.at + p.rotated(t.angle))).collect::<Vec<_>>();
-                // Strokes reach half their width past the glyph box.
-                let s = t.stroke as f64 / 2.0;
-                for i in 0..ring.len() {
-                    self.put(t.layer, xf, net, Geo::Cap(ring[i], ring[(i + 1) % ring.len()], s), Role::Copper, idx);
+                // The box of what is plotted: an outline font can be much wider than the stroke font.
+                let (lo, hi, s) = match &t.font {
+                    TextFont::Stroke => {
+                        let w = coppercraft_model::stroke_font::width(&t.text, t.height);
+                        let (x0, x1) = if t.mirror { (-w, 0) } else { (0, w) };
+                        // Strokes reach half their width past the glyph box.
+                        (pt(x0, 0), pt(x1, t.height), t.stroke as f64 / 2.0)
+                    }
+                    TextFont::TrueType { family, bold, italic } => {
+                        let drawn = coppercraft_gerber::ttf::outlines(&t.text, family, *bold, *italic, t.height, t.mirror);
+                        let points = || drawn.iter().flat_map(|p| p.outline.iter().copied());
+                        let Some(first) = points().next() else { return };
+                        let lo = points().fold(first, |m, p| pt(m.x.min(p.x), m.y.min(p.y)));
+                        let hi = points().fold(first, |m, p| pt(m.x.max(p.x), m.y.max(p.y)));
+                        (lo, hi, 0.0)
+                    }
+                };
+                let ring = [lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)].iter().map(|p| xf.p(t.at + p.rotated(t.angle))).collect::<Vec<_>>();
+                if s > 0.0 {
+                    for i in 0..ring.len() {
+                        self.put(t.layer, xf, net, Geo::Cap(ring[i], ring[(i + 1) % ring.len()], s), Role::Copper, idx);
+                    }
                 }
                 self.put(t.layer, xf, net, Geo::Poly(vec![ring]), Role::Copper, idx);
             }
