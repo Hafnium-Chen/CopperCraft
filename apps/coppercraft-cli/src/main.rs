@@ -159,6 +159,9 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             for w in r["warnings"].as_array().into_iter().flatten() {
                 eprintln!("warning: {}", w.as_str().unwrap_or_default());
             }
+            for i in r["info"].as_array().into_iter().flatten() {
+                eprintln!("info: {}", i.as_str().unwrap_or_default());
+            }
             let n = |k: &str| r[k].as_u64().unwrap_or(0);
             eprintln!("{} sheets, {} boards, {} schematic components, {} board components, {} tracks, {} vias, {} pours, {} nets", n("sheets"), n("boards"), n("sheet_components"), n("board_components"), n("tracks"), n("vias"), n("pours"), n("nets"));
             println!("{}", written.display());
