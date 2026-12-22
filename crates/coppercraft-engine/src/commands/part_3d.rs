@@ -267,7 +267,9 @@ pub fn footprint_with_model(s: &mut Session, part: &Part) -> (pcb::Footprint, Op
             id
         }
     };
-    match fp.bodies.first_mut() {
+    // An imported body keeps its model's placement without the model: that one takes it.
+    let at = fp.bodies.iter().position(|b| b.placement.is_some()).unwrap_or(0);
+    match fp.bodies.get_mut(at) {
         Some(b) => b.model = Some(id),
         None => {
             let r = pad_box(&fp);
@@ -391,6 +393,39 @@ mod tests {
         assert_eq!(r["model"], "");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn a_models_placement_survives_altium_export_and_library_import() {
+        let (mut s, dir) = project("part-altium-model");
+        part(&mut s);
+        let step = dir.join("box.step");
+        std::fs::write(&step, STEP).unwrap();
+        s.run("part.body.add", json!({"part": "BOX-1", "height": "2mm", "standoff": "0.3mm"})).unwrap();
+        s.run("part.body.set", json!({"part": "BOX-1", "body": 1, "offset": ["0.5mm", "-0.25mm"], "angle": 90, "rotation": [90, 0, 180], "dz": "0.2mm"})).unwrap();
+        s.run("part.model.set", json!({"part": "BOX-1", "path": step})).unwrap();
+        s.run("part.save", json!({"part": "BOX-1"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "BOX-1", "at": ["1000mil", "1000mil"]})).unwrap();
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "30mm"]})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        let out = dir.join("altium");
+        s.run("export.altium", json!({"dir": out})).unwrap();
+        let find = |ext: &str| std::fs::read_dir(&out).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))).unwrap_or_else(|| panic!("no .{ext} written"));
+        let lib = dir.join("imported.cclib");
+        let r = s.run("library.import.altium", json!({"files": [find("SchDoc"), find("PcbDoc")], "out": lib})).unwrap();
+        assert_eq!(r["imported"], 1, "{r}");
+        assert_eq!(r["models"], 1, "{r}");
+        let part = coppercraft_parts::cclib::load(&lib).unwrap().remove(0);
+        assert!(part.model3d.starts_with("models/") && dir.join(&part.model3d).is_file(), "{}", part.model3d);
+        assert_eq!(std::fs::read(dir.join(&part.model3d)).unwrap(), STEP);
+        let b = &part.footprint.bodies[0];
+        let near = |a: i64, b: i64| (a - b).abs() < 20_000;
+        let mp = b.placement.expect("the model keeps its placement");
+        assert!(near(b.standoff, 300_000) && near(b.height, 2_000_000), "{b:?}");
+        assert!(near(mp.offset.x, 500_000) && near(mp.offset.y, -250_000) && near(mp.dz, 200_000), "{mp:?}");
+        assert!((mp.angle - 90.0).abs() < 0.01 && (mp.rotation[0] - 90.0).abs() < 0.01 && mp.rotation[1].abs() < 0.01 && (mp.rotation[2] - 180.0).abs() < 0.01, "{mp:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

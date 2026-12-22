@@ -102,14 +102,18 @@ pub fn close(a: &Footprint, b: &Footprint) -> bool {
 /// A footprint in canonical form, as a library holds it: no nets, ids or origins; the placed
 /// designator and comment strings (`designator`, `comment`) and their positions replaced by one
 /// `.Designator` above the pads; geometry snapped (see [`snap`]), track ends and arcs in one
-/// direction and items in a fixed order; 3D models left out (counted in `dropped`; `harvest` keeps the STEP files apart).
+/// direction and items in a fixed order; the STEP models left out (counted in `dropped`; `harvest` keeps the files apart) but their placement kept on the body.
 pub fn canonical(f: Footprint, designator: &str, comment: Option<&str>, dropped: &mut usize) -> Footprint {
     let mut f = f;
     f.items.retain(|it| !matches!(&it.kind, Kind::Text(t) if t.text == designator || t.text == ".Designator" || t.text == ".Comment" || comment == Some(t.text.as_str())));
     for b in &mut f.bodies {
-        *dropped += usize::from(b.model.take().is_some());
+        let had = b.model.take().is_some();
+        *dropped += usize::from(had);
         b.origin = None;
-        b.placement = None;
+        // The model's offset, rotation and height stay with the body, so a part that links the STEP file puts it where the design had it.
+        if !had {
+            b.placement = None;
+        }
     }
     let mut v = serde_json::to_value(&f).expect("footprints serialize");
     snap(&mut v, false);
@@ -398,7 +402,7 @@ pub fn harvest(paths: &[PathBuf], only: &[String]) -> Result<Harvest, Error> {
         by_id.insert(id, part);
     }
     if f.dropped_models > 0 {
-        out.warnings.push(format!("{} placed 3D models were not linked to a part (the body outlines and heights are kept; the model's position is not kept)", f.dropped_models));
+        out.warnings.push(format!("{} placed 3D models were not linked to a part (the body outlines and heights are kept)", f.dropped_models));
     }
     out.parts = by_id.into_values().collect();
     // A symbol placed many times is skipped once.
