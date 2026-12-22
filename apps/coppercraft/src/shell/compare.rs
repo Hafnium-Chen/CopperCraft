@@ -425,4 +425,17 @@ mod tests {
         assert!(s.cmp.on.is_none(), "still comparing the old project's documents");
         assert!(s.cmp.chooser.is_none(), "the chooser lists the old project's documents");
     }
+
+    #[test]
+    fn undo_and_redo_keep_compare_on() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.engine("sch.sheet.add", json!({"name": "Second"})).expect("a sheet");
+        s.rebuild_docs();
+        s.compare_documents(1);
+        s.compare_choose();
+        s.engine("edit.undo", json!({})).expect("undo");
+        assert!(s.cmp.on.is_some() && s.cmp.chooser.is_some(), "undo closed Compare");
+        s.engine("edit.redo", json!({})).expect("redo");
+        assert!(s.cmp.on.is_some() && s.cmp.chooser.is_some(), "redo closed Compare");
+    }
 }
