@@ -316,7 +316,7 @@ fn half_extent(p: &FanPad, deg: f64) -> f64 {
     (a.cos().abs() * p.size.x as f64 + a.sin().abs() * p.size.y as f64) / 2.0
 }
 
-cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for example GND) with a short track and a via each, so the net can drop to a plane or the other side. Limit it to a `component` (\"U1\") or a list of `pads`; `layer` is where the via leads (default: the other side). Each stub goes straight out from the part (away from the middle of its pads, never in under it), at 45 degree steps, and keeps the clearance rules; pads with no room are listed in `skipped` with why the outward stub did not fit. With `via_in_pad` the via goes in the middle of each pad instead, with no stub (a QFN's exposed pad, fine-pitch parts).", edits: true,
+cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for example GND) with a short track and a via each, so the net can drop to a plane or the other side. Limit it to a `component` (\"U1\") or a list of `pads`; `layer` is where the via leads (default: the other side). Each stub goes straight out from the part (away from the middle of its pads, never in under it), at 45 degree steps, and keeps the clearance rules; pads with no room are listed in `skipped` with why the outward stub did not fit. With `via_in_pad` the via goes in the middle of each pad instead, with no stub (a QFN's exposed pad, fine-pitch parts). Pours the new vias cross are repoured.", edits: true,
     example: json!({"board": 0, "net": "GND", "component": "U1", "layer": "bottom"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -453,8 +453,21 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
         if fanned.is_empty() {
             return Err(Error::Refused(format!("no pad on {} could be fanned out: {}. Move the part, or route these pads by hand", a.net, skipped.iter().map(|x| format!("{} ({})", x["pad"].as_str().unwrap_or(""), x["why"].as_str().unwrap_or(""))).collect::<Vec<_>>().join(", "))));
         }
+        // The new vias go through the pours around them.
+        let mut area = coppercraft_model::geom::Rect::EMPTY;
+        for i in work.items.iter().filter(|i| ids.contains(&i.id.0)) {
+            match i.kind {
+                pcb::Kind::Track { a, b, .. } => {
+                    area.add(a);
+                    area.add(b);
+                }
+                pcb::Kind::Via(ref v) => area.add(v.at),
+                _ => {}
+            }
+        }
+        let repoured = repour_crossed(&mut work, area)?;
         *board_mut(s, a.board)? = work;
-        Ok(json!({"ids": ids, "fanned": fanned, "skipped": skipped}))
+        Ok(json!({"ids": ids, "fanned": fanned, "skipped": skipped, "repoured": repoured}))
     });
 
 
