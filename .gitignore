@@ -6,3 +6,5 @@ apps/coppercraft/assets/brand/render/out/
 # Local fabrication and assembly exports
 /Project Outputs/
 /crates/coppercraft-engine/Project Outputs/
+__pycache__/
+*.pyc
