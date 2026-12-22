@@ -481,7 +481,7 @@ fn edge_connectors(b: &pcb::Board) -> Vec<Value> {
             continue;
         }
         let mut pts: Vec<Point> = c.footprint.items.iter().filter_map(|i| match &i.kind {
-            pcb::Kind::Track { layer, a, b, .. } if *layer == pcb::Layer::COURTYARD => Some([*a, *b]),
+            pcb::Kind::Track { layer, a, b, .. } if layer.is_courtyard() => Some([*a, *b]),
             _ => None,
         }).flatten().collect();
         if pts.is_empty() {
@@ -1040,6 +1040,34 @@ mod tests {
             hits += 1;
         }
         assert!(hits >= 16, "only {hits} plated holes");
+    }
+
+    #[test]
+    fn a_connector_courtyard_on_either_courtyard_layer_reaches_the_edge() {
+        use coppercraft_model::geom::{BoardPlacement, mm, pt};
+        use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer};
+        let c = [pt(0, 0), pt(mm(30.0), 0), pt(mm(30.0), mm(30.0)), pt(0, mm(30.0))];
+        let outline: Vec<Edge> = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
+        for layer in [Layer::COURTYARD, Layer::BOTTOM_COURTYARD] {
+            // The body reaches the left edge; the part's own centre is 5 mm in.
+            let mut fp = coppercraft_parts::builtin()[0].footprint.clone();
+            fp.name = "USB_C".into();
+            let q = [pt(mm(-5.0), mm(-2.0)), pt(mm(2.0), mm(-2.0)), pt(mm(2.0), mm(2.0)), pt(mm(-5.0), mm(2.0))];
+            // A pad well inboard, so ignoring the courtyard would report the part.
+            let mut pad = fp.items.iter().find(|i| matches!(i.kind, Kind::Pad(_))).unwrap().clone();
+            if let Kind::Pad(p) = &mut pad.kind {
+                p.at = pt(0, 0);
+            }
+            fp.items = (0..4).map(|i| Item { id: coppercraft_model::Id(i as u64 + 1), origin: None, net: None, kind: Kind::Track { layer, a: q[i], b: q[(i + 1) % 4], width: 50_000 } }).chain([pad]).collect();
+            let comp = Component { id: coppercraft_model::Id(9), origin: None, designator: "J1".into(), placement: BoardPlacement { at: pt(mm(5.0), mm(15.0)), rotation: 0.0, mirror: false }, footprint: fp, params: vec![], unique_id: String::new(), locked: false };
+            let mut b = Board { outline: outline.clone(), components: vec![comp.into()], ..Default::default() };
+            assert_eq!(super::edge_connectors(&b), Vec::<serde_json::Value>::new(), "{layer:?}");
+            // Moved in, it is still reported.
+            let mut far = (*b.components[0]).clone();
+            far.placement.at = pt(mm(15.0), mm(15.0));
+            b.components[0] = far.into();
+            assert_eq!(super::edge_connectors(&b).len(), 1, "{layer:?}");
+        }
     }
 
     #[test]
