@@ -12,7 +12,7 @@ const HEIGHT: f64 = 6.0;
 /// leaves one stroke width of clear space at the default 0.15 mm stroke.
 const GAP: f64 = 1.8;
 /// A space's own width.
-const SPACE: f64 = 2.2;
+const SPACE: f64 = 3.2;
 
 fn glyph(c: char) -> &'static str {
     match c {
