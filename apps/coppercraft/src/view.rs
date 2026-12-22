@@ -1829,6 +1829,12 @@ pub fn board_item_box(b: &pcb::Board, id: u64) -> Option<coppercraft_model::geom
 
 /// The board item or component at `q`: vias and tracks first, then footprints.
 pub fn pick_board(b: &pcb::Board, q: Point, tol: Coord) -> Option<u64> {
+    // A click on the via itself picks it even when a newer track ends on top of it.
+    if let Some(via) = b.items.iter().rev().find(|i| {
+        matches!(&i.kind, pcb::Kind::Via(v) if q.distance(v.at) <= (v.diameter / 2) as f64)
+    }) {
+        return Some(via.id.0);
+    }
     let item = b.items.iter().rev().find(|i| match &i.kind {
         pcb::Kind::Track { a, b, width, .. } => seg_dist(q, *a, *b) <= (width / 2 + tol) as f64,
         pcb::Kind::Via(v) => q.distance(v.at) <= (v.diameter / 2 + tol) as f64,
