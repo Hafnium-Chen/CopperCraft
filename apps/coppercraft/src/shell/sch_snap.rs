@@ -49,7 +49,15 @@ impl Shell {
     /// range for electrical tools, else the snap grid point.
     pub(super) fn sch_point(&self, raw: Point) -> Point {
         let range = if self.electrical_tool() { prefs::elec_range() } else { 0 };
-        sch_snap::point(self.snap_sheet(), raw, viewcmds::sheet_step(), range).0
+        let sheet = self.snap_sheet();
+        let (at, hot) = sch_snap::point(sheet, raw, viewcmds::sheet_step(), range);
+        if matches!(self.st.tool, Some(SchTool::NoErc { .. }))
+            && !matches!(hot, Some(sch_snap::Hot::PinEnd | sch_snap::Hot::Object))
+            && let Some(edge) = sheet.and_then(|sheet| sch_snap::blanket_edge(sheet, raw, range))
+        {
+            return edge;
+        }
+        at
     }
 
     /// The rest of a wire or bus from `last` to `at` in the corner mode (the other corner if

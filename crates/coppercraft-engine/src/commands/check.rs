@@ -72,6 +72,9 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
     let waivers: Vec<_> = p.sheets.iter().enumerate().flat_map(|(sheet, data)| {
         data.items.iter().filter_map(move |item| {
             let sch::Kind::NoErc { at, violation } = &item.kind else { return None };
+            if violation.as_deref().is_some_and(|kind| !waivable_kind(kind)) {
+                return None;
+            }
             let blankets: Vec<_> = data.items.iter().filter_map(|other| {
                 let sch::Kind::Blanket(blanket) = &other.kind else { return None };
                 super::blanket::on_edge(blanket, *at).then_some(blanket)
@@ -85,6 +88,7 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
                 && (*pos == point || blankets.iter().any(|blanket| blanket.contains(point)))
         })
     };
+    let waived_pin = |pi: &PinInfo, kind| waived(pi.sheet, pi.at, Some(kind));
     let opts = ErcOptions::from_params(&p.params);
     let pref = |d: &str, n: &str, pi: &PinInfo| SchRef { sheet: pi.sheet, id: pi.id, pin: Some(format!("{d}.{n}")) };
 
@@ -148,7 +152,7 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
 
     // Pins on no net, and nets with one pin.
     for ((d, n), pi) in &pins {
-        if d.ends_with('?') || waived(pi.sheet, pi.at, None) || netlist.net_of(d, n).is_some() {
+        if d.ends_with('?') || waived(pi.sheet, pi.at, None) || waived_pin(pi, "unconnected_pin") || netlist.net_of(d, n).is_some() {
             continue;
         }
         out.push(ErcViolation { kind: "unconnected_pin", severity: "error", message: format!("{d}.{n} ({}) is not connected to anything", pi.name), fix: format!("wire it with sch.connect {{\"from\": \"{d}.{n}\", ...}}, or mark it unused with sch.place.no_erc {{\"pin\": \"{d}.{n}\"}}"), at: Some(pi.at), items: vec![pref(d, n, pi)] });
@@ -156,7 +160,7 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
     for net in &netlist.nets {
         let [only] = net.pins.as_slice() else { continue };
         let Some(pi) = pins.get(&(only.designator.clone(), only.pin.clone())) else { continue };
-        if waived(pi.sheet, pi.at, None) {
+        if waived(pi.sheet, pi.at, None) || waived_pin(pi, "single_pin_net") {
             continue;
         }
         out.push(ErcViolation { kind: "single_pin_net", severity: "error", message: format!("net {} has only one pin, {}.{}", net.name, only.designator, only.pin), fix: format!("connect another pin to {} (a power port or net label of the same name joins it), or mark {}.{} with sch.place.no_erc", net.name, only.designator, only.pin), at: Some(pi.at), items: vec![pref(&only.designator, &only.pin, pi)] });
@@ -176,22 +180,34 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
     for net in &netlist.nets {
         let kinds: Vec<(&coppercraft_connect::PinRef, &PinInfo)> = net.pins.iter().filter_map(|r| pins.get(&(r.designator.clone(), r.pin.clone())).map(|pi| (r, pi))).collect();
         let has = |f: &dyn Fn(PinType) -> bool| kinds.iter().any(|(_, pi)| f(pi.kind));
-        let refs = |f: &dyn Fn(PinType) -> bool| kinds.iter().filter(|(_, pi)| f(pi.kind)).map(|(r, pi)| pref(&r.designator, &r.pin, pi)).collect::<Vec<_>>();
+        let refs = |rule, kind| kinds.iter()
+            .filter(|(_, pi)| pi.kind == kind && !waived_pin(pi, rule))
+            .map(|(r, pi)| pref(&r.designator, &r.pin, pi))
+            .collect::<Vec<_>>();
         let drives = |k: PinType| !matches!(k, PinType::Input | PinType::Power);
-        if has(&|k| k == PinType::Input) && !has(&drives) && !has(&|k| k == PinType::Power) {
-            out.push(ErcViolation { kind: "undriven_input", severity: "error", message: format!("net {}: inputs with nothing driving them", net.name), fix: "connect an output, a pull resistor or a connector pin to the net".into(), at: None, items: refs(&|k| k == PinType::Input) });
+        if !has(&drives) && !has(&|k| k == PinType::Power) {
+            let items = refs("undriven_input", PinType::Input);
+            if !items.is_empty() {
+                out.push(ErcViolation { kind: "undriven_input", severity: "error", message: format!("net {}: inputs with nothing driving them", net.name), fix: "connect an output, a pull resistor or a connector pin to the net".into(), at: None, items });
+            }
         }
-        if has(&|k| k == PinType::Power) && !has(&drives) && !powered_nets.contains(net.name.as_str()) {
-            out.push(ErcViolation { kind: "power_without_source", severity: "error", message: format!("power net {}: power pins with no source", net.name), fix: "connect a regulator output, a connector or another supply to the net".into(), at: None, items: refs(&|k| k == PinType::Power) });
+        if !has(&drives) && !powered_nets.contains(net.name.as_str()) {
+            let items = refs("power_without_source", PinType::Power);
+            if !items.is_empty() {
+                out.push(ErcViolation { kind: "power_without_source", severity: "error", message: format!("power net {}: power pins with no source", net.name), fix: "connect a regulator output, a connector or another supply to the net".into(), at: None, items });
+            }
         }
-        // Pin types sharing a net, by the connection matrix (Output with Output is the usual one).
-        let outputs = refs(&|k| k == PinType::Output);
+        // Waiving one pin does not change what drives its net or waive other pins.
+        let outputs = refs("output_conflict", PinType::Output);
         if outputs.len() > 1 && let Some(severity) = opts.pins(PinType::Output, PinType::Output).report_code() {
             out.push(ErcViolation { kind: "output_conflict", severity, message: format!("net {}: {} outputs drive each other", net.name, outputs.len()), fix: "only one output per net: split the net or use open-collector pins".into(), at: None, items: outputs });
         }
         // The first pin of each type covers unlike pairs. Same-type pairs need one more pin.
         let mut representatives = [[None; 2]; SLOTS];
         for (i, (_, pin)) in kinds.iter().enumerate() {
+            if waived_pin(pin, "pin_conflict") {
+                continue;
+            }
             if let Some(rep) = representatives[slot(pin.kind)].iter_mut().find(|rep| rep.is_none()) {
                 *rep = Some(i);
             }
@@ -221,7 +237,7 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
             let sch::Kind::Wire { points } = &item.kind else { continue };
             for ((d, n), pi) in pins.iter().filter(|(_, pi)| pi.sheet == si) {
                 let hit = points.windows(2).any(|w| distance_to_segment(pi.at, w[0], w[1]) < 1.0) && !points.iter().any(|v| v.distance(pi.at) < 1.0);
-                if hit {
+                if hit && !waived_pin(pi, "wire_through_pin") {
                     out.push(ErcViolation { kind: "wire_through_pin", severity: "warning", message: format!("a wire runs over the end of {d}.{n} ({}) without stopping at it, so {d}.{n} is not connected to it", pi.name), fix: format!("to connect {d}.{n}, end the wire on it or place a junction there (sch.place.manual_junction); otherwise route the wire clear of the pin (sch.connect detours on its own)"), at: Some(pi.at), items: vec![SchRef { sheet: si, id: item.id.0, pin: None }, pref(d, n, pi)] });
                 }
             }
@@ -249,13 +265,16 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
                 if ports.contains(&e.name.as_str()) {
                     continue;
                 }
-                let at = Some(coppercraft_connect::entry_point(ss, e));
+                let at = coppercraft_connect::entry_point(ss, e);
                 let items = vec![SchRef { sheet: si, id: item.id.0, pin: None }];
                 let width = coppercraft_connect::expand(&e.name).len();
                 if width > 1 && let Some(other) = ports.iter().find(|n| base(n) == base(&e.name) && coppercraft_connect::expand(n).len() != width) {
-                    out.push(ErcViolation { kind: "bus_width_mismatch", severity: "error", message: format!("sheet entry {} on {} is {width} wide but port {other} on {} is {} wide", e.name, sheet.name, child.name, coppercraft_connect::expand(other).len()), fix: format!("make both the same range: rename the entry or the port (sch.set_property {{\"name\": \"name\"}}) so they read alike, for example {}", e.name), at, items });
-                } else {
-                    out.push(ErcViolation { kind: "sheet_entry_no_port", severity: "warning", message: format!("sheet entry {} on {} has no port {} on sheet {}", e.name, sheet.name, e.name, child.name), fix: format!("place a port named {} on sheet {} (sch.place.port), or remove the entry", e.name, child.name), at, items });
+                    if waived(si, at, Some("bus_width_mismatch")) {
+                        continue;
+                    }
+                    out.push(ErcViolation { kind: "bus_width_mismatch", severity: "error", message: format!("sheet entry {} on {} is {width} wide but port {other} on {} is {} wide", e.name, sheet.name, child.name, coppercraft_connect::expand(other).len()), fix: format!("make both the same range: rename the entry or the port (sch.set_property {{\"name\": \"name\"}}) so they read alike, for example {}", e.name), at: Some(at), items });
+                } else if !waived(si, at, Some("sheet_entry_no_port")) {
+                    out.push(ErcViolation { kind: "sheet_entry_no_port", severity: "warning", message: format!("sheet entry {} on {} has no port {} on sheet {}", e.name, sheet.name, e.name, child.name), fix: format!("place a port named {} on sheet {} (sch.place.port), or remove the entry", e.name, child.name), at: Some(at), items });
                 }
             }
         }
@@ -266,15 +285,6 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
         }
         let short = w.starts_with("net ") && w.contains(" also named ");
         out.push(ErcViolation { kind: if short { "net_short" } else { "netlist" }, severity: if short { "error" } else { "warning" }, message: w.clone(), fix: "give each net one name".into(), at: None, items: vec![] });
-    }
-    if waivers.iter().any(|(_, _, rule, _)| rule.is_some()) {
-        out.retain(|v| !v.items.iter().any(|item| {
-            let pin_at = item.pin.as_deref().and_then(|name| name.rsplit_once('.')).and_then(|(d, n)| {
-                let pin = pins.get(&(d.to_string(), n.to_string()))?;
-                (pin.sheet == item.sheet && pin.id == item.id).then_some(pin.at)
-            });
-            pin_at.or(v.at).is_some_and(|at| waived(item.sheet, at, Some(v.kind)))
-        }));
     }
     // Error levels from Project Options: a level set for a kind replaces the built-in one.
     out.retain_mut(|v| match opts.levels.get(v.kind) {
@@ -375,6 +385,10 @@ pub const NO_ERC_RULES: &[(&str, &str)] = &[
     ("bus_width_mismatch", "Bus width mismatch"),
 ];
 
+fn waivable_kind(kind: &str) -> bool {
+    NO_ERC_RULES.iter().any(|(rule, _)| *rule == kind)
+}
+
 cmd!(SCH_NO_ERC, "sch.place.no_erc", "Generic No ERC", "Mark a pin as deliberately unconnected (`pin`: \"J1.SBU1\") or place the marker at `at` on `sheet`, so ERC does not report it. Set `violation` to an ERC kind such as `pin_conflict` to waive only that check. On a blanket edge the marker applies within that blanket.", edits: true,
     example: json!({"pin": "J1.SBU1"}),
     run: |s, v| {
@@ -382,7 +396,7 @@ cmd!(SCH_NO_ERC, "sch.place.no_erc", "Generic No ERC", "Mark a pin as deliberate
         struct A { pin: Option<String>, sheet: Option<usize>, at: Option<P>, violation: Option<String> }
         let a: A = params("sch.place.no_erc", v)?;
         if let Some(rule) = a.violation.as_deref()
-            && !NO_ERC_RULES.iter().any(|(kind, _)| *kind == rule)
+            && !waivable_kind(rule)
         {
             return Err(Error::Refused(format!("`{rule}` cannot be waived by a marker; choose a supported electrical violation such as `unconnected_pin` or `pin_conflict`")));
         }
@@ -681,6 +695,42 @@ mod tests {
         assert!(!has(&s, "wire_through_pin", "R1.1"));
         assert!(has(&s, "wire_through_pin", "R2.1"));
         assert!(has(&s, "unconnected_pin", "R1.2"));
+    }
+
+    #[test]
+    fn a_specific_waiver_preserves_other_conflicts_on_the_same_net() {
+        let mut s = Session::default();
+        for (sheet, name) in [(0, "First"), (1, "Second"), (2, "Third")] {
+            s.run("sch.sheet.add", json!({"name": name})).unwrap();
+            s.run("sch.place.part", json!({
+                "sheet": sheet, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": format!("R{}", sheet + 1),
+            })).unwrap();
+            s.run("sch.place.net_label", json!({"sheet": sheet, "at": ["800mil", "1000mil"], "text": "NET"})).unwrap();
+        }
+        let set_pin = |s: &mut Session, sheet: usize, kind| {
+            let sch::Kind::Component(part) = &mut s.project.sheets[sheet].items[0].kind else { panic!("missing part") };
+            part.symbol.pins.iter_mut().find(|pin| pin.number == "1").unwrap().electrical = kind;
+        };
+        let pins = |s: &Session, kind| super::erc(&s.project).into_iter().find(|v| v.kind == kind)
+            .map(|v| v.items.into_iter().filter_map(|item| item.pin).collect::<Vec<_>>()).unwrap_or_default();
+        for sheet in 0..3 {
+            set_pin(&mut s, sheet, PinType::Output);
+        }
+        s.run("sch.place.no_erc", json!({"pin": "R1.1", "violation": "output_conflict"})).unwrap();
+        assert_eq!(pins(&s, "output_conflict"), ["R2.1", "R3.1"]);
+
+        set_pin(&mut s, 2, PinType::Power);
+        s.run("sch.erc.set_matrix", json!({"a": "Output", "b": "Power", "level": "Error"})).unwrap();
+        s.run("sch.place.no_erc", json!({"pin": "R1.1", "violation": "pin_conflict"})).unwrap();
+        assert_eq!(pins(&s, "pin_conflict"), ["R2.1", "R3.1"]);
+
+        for sheet in 0..3 {
+            set_pin(&mut s, sheet, PinType::Input);
+        }
+        s.run("sch.place.no_erc", json!({"pin": "R1.1", "violation": "undriven_input"})).unwrap();
+        assert_eq!(pins(&s, "undriven_input"), ["R2.1", "R3.1"]);
+        set_pin(&mut s, 0, PinType::Output);
+        assert!(pins(&s, "undriven_input").is_empty());
     }
 
     #[test]

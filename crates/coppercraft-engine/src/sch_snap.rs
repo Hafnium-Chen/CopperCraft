@@ -94,6 +94,23 @@ fn along(a: Point, b: Point, raw: Point, grid: Coord) -> Point {
     pt(a.x + (ab.x as f64 * t).round() as Coord, a.y + (ab.y as f64 * t).round() as Coord)
 }
 
+/// Closest point on a blanket outline within the tool's electrical snap range.
+pub fn blanket_edge(sheet: &sch::Sheet, raw: Point, range: Coord) -> Option<Point> {
+    if range <= 0 {
+        return None;
+    }
+    sheet.items.iter().filter_map(|item| match &item.kind {
+        sch::Kind::Blanket(blanket) => Some(&blanket.points),
+        _ => None,
+    }).flat_map(|points| {
+        points.iter().zip(points.iter().cycle().skip(1))
+            .map(|(&a, &b)| along(a, b, raw, 1))
+    }).map(|at| (at, at.distance(raw)))
+        .filter(|(_, distance)| *distance <= range as f64)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(at, _)| at)
+}
+
 /// Where a tool puts something for a raw cursor point: the electrical hot spot in `range` (0 is
 /// off), else the nearest grid point.
 pub fn point(sheet: Option<&sch::Sheet>, raw: Point, grid: Coord, range: Coord) -> (Point, Option<Hot>) {

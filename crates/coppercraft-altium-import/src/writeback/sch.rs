@@ -435,7 +435,7 @@ fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: 
             }
             set_vertices(r, a, b);
         }
-        (Kind::Junction { at: a }, Kind::Junction { at: b }) | (Kind::NoErc { at: a, .. }, Kind::NoErc { at: b, .. }) => move_at(r, *b - *a),
+        (Kind::Junction { at: a }, Kind::Junction { at: b }) | (Kind::NoErc { at: a, violation: None }, Kind::NoErc { at: b, violation: None }) => move_at(r, *b - *a),
         (Kind::BusEntry { a, b }, Kind::BusEntry { a: c, b: d }) => {
             move_at(r, *c - *a);
             move_pair(r, "CORNER.X", "CORNER.Y", *d - *b);

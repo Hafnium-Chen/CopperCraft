@@ -1248,9 +1248,15 @@ mod tests {
         shell.dispatch("sch.place.directives.specific_no_erc");
         assert_eq!(shell.sch_tool_name(), Some("Specific No ERC"));
         shell.st.no_erc_rule = NO_ERC_RULES.iter().position(|(id, _)| *id == "wire_through_pin").unwrap();
-        assert!(shell.sch_tool_click(coppercraft_model::geom::pt(1000 * MIL, 1500 * MIL), Click::Left));
-        assert!(matches!(&shell.session.project.sheets[0].items[0].kind,
-            sch::Kind::NoErc { violation: Some(rule), .. } if rule == "wire_through_pin"));
+        shell.session.run("sch.place.directives.blanket", json!({
+            "sheet": 0, "a": ["1003mil", "1000mil"], "b": ["2200mil", "2000mil"],
+        })).unwrap();
+        let raw = coppercraft_model::geom::pt(1007 * MIL, 1500 * MIL);
+        let preview = shell.sch_point(raw);
+        assert_eq!(preview, coppercraft_model::geom::pt(1003 * MIL, 1500 * MIL));
+        assert!(shell.sch_tool_click(raw, Click::Left));
+        assert!(matches!(&shell.session.project.sheets[0].items[1].kind,
+            sch::Kind::NoErc { at, violation: Some(rule) } if *at == preview && rule == "wire_through_pin"));
     }
 
     #[test]
