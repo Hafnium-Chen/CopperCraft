@@ -14,6 +14,7 @@ use serde_json::json;
 mod array;
 mod nav;
 pub(super) mod paste;
+pub(super) mod sheet_sync;
 
 #[derive(Clone, PartialEq)]
 pub enum Tool {
@@ -119,6 +120,8 @@ pub struct State {
     child: Option<usize>,
     pub(super) selected_entry: Option<SelectedEntry>,
     pub(super) symbol_menu: Option<(coppercraft_model::Id, coppercraft_model::Id)>,
+    /// Design > Synchronize Sheet Entries and Ports, while its modal is open.
+    pub(super) sheet_sync: Option<sheet_sync::Dialog>,
     /// For each visited child sheet, the symbol used to enter it.
     pub(super) hierarchy_parents: std::collections::HashMap<coppercraft_model::Id, coppercraft_model::Id>,
     text: String,
@@ -154,7 +157,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, symbol_menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, no_erc_rule: 0, blanket_pairs: false, blanket_imp: String::new(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, fit: true, paste_ghost: None }
+        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, symbol_menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, no_erc_rule: 0, blanket_pairs: false, blanket_imp: String::new(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, fit: true, paste_ghost: None, sheet_sync: None }
     }
 }
 
@@ -632,16 +635,23 @@ impl Shell {
         }
         let Some(sch::Kind::SheetSymbol(symbol)) = document.items.iter().find(|item| item.id == id).map(|item| &item.kind) else { return };
         let unlinked = coppercraft_connect::child_sheet(&self.session.project, symbol).is_none();
-        let mut create = false;
+        let (mut create, mut sync) = (false, false);
         resp.context_menu(|ui| {
             ui.weak(&symbol.name);
             if ui.add_enabled(unlinked, egui::Button::new("Create Sheet From Sheet Symbol")).clicked() {
                 create = true;
                 ui.close();
             }
+            if ui.add_enabled(!unlinked, egui::Button::new("Synchronize Sheet Entries and Ports")).clicked() {
+                sync = true;
+                ui.close();
+            }
         });
         if create {
             self.engine("sch.design.create_sheet_from_symbol", json!({"sheet": sheet, "id": id.0}));
+        }
+        if sync {
+            self.sheet_sync_open(Some((sheet, id.0)));
         }
     }
 

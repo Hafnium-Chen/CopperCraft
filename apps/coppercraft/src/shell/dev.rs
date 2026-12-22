@@ -15,7 +15,8 @@
 //! (mils, default the view centre) a little further each frame without dropping it; both also
 //! print the time of the click or drag step itself ("op ms").
 //! `ui:x,y` clicks the window at screen point x,y (logical points from the top left, so a
-//! button in a dialog) with real pointer events, `dbl:x,y` double-clicks there, `type:text` types into the focused field and
+//! button in a dialog) with real pointer events, `dbl:x,y` double-clicks there, `rui:x,y` right-clicks
+//! there (a context menu), `type:text` types into the focused field and
 //! `press:Enter` presses a key the same way; the steps after one wait until it has landed.
 //! The control channel replaces this later.
 
@@ -61,6 +62,8 @@ fn shot_deadline() -> f32 {
 enum Raw {
     /// A point and whether to double-click it.
     Click(egui::Pos2, bool),
+    /// A right click at a point (opens context menus).
+    RightClick(egui::Pos2),
     Text(String),
     Key(String),
 }
@@ -118,8 +121,11 @@ impl Shell {
         let mut steps = std::mem::take(&mut self.dev.clicks).into_iter();
         while let Some(c) = steps.next() {
             let at = self.dev.cursor.unwrap_or_default();
-            let raw = if let Some((how, q)) = c.split_once(':').filter(|(h, _)| *h == "ui" || *h == "dbl") {
-                q.split_once(',').and_then(|(x, y)| Some(Raw::Click(egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?), how == "dbl")))
+            let raw = if let Some((how, q)) = c.split_once(':').filter(|(h, _)| ["ui", "dbl", "rui"].contains(h)) {
+                q.split_once(',').and_then(|(x, y)| {
+                    let p = egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?);
+                    Some(if how == "rui" { Raw::RightClick(p) } else { Raw::Click(p, how == "dbl") })
+                })
             } else if let Some(t) = c.strip_prefix("type:") {
                 Some(Raw::Text(t.to_string()))
             } else {
@@ -404,10 +410,11 @@ impl Shell {
     /// frames for a click, one frame for text or a key, then a frame for the UI to answer.
     pub(super) fn dev_raw_input(&mut self, raw: &mut egui::RawInput) {
         let Some((step, n)) = self.dev.raw.as_mut() else { return };
-        if matches!(step, Raw::Click(..)) && *n == 0 && self.dev.clicked.is_some_and(|t| t.elapsed().as_secs_f32() < 0.5) {
+        let click = matches!(step, Raw::Click(..) | Raw::RightClick(..));
+        if click && *n == 0 && self.dev.clicked.is_some_and(|t| t.elapsed().as_secs_f32() < 0.5) {
             return;
         }
-        if matches!(step, Raw::Click(..)) && *n == 2 {
+        if click && *n == 2 {
             self.dev.clicked = Some(std::time::Instant::now());
         }
         // A headless shot window never has focus, and the panel host ignores input without it
@@ -415,7 +422,8 @@ impl Shell {
         raw.focused = true;
         let ev = &mut raw.events;
         match (&*step, *n) {
-            (Raw::Click(p, _), 0) => ev.push(egui::Event::PointerMoved(*p)),
+            (Raw::Click(p, _) | Raw::RightClick(p), 0) => ev.push(egui::Event::PointerMoved(*p)),
+            (Raw::RightClick(p), 1 | 2) => ev.push(egui::Event::PointerButton { pos: *p, button: egui::PointerButton::Secondary, pressed: *n == 1, modifiers: egui::Modifiers::NONE }),
             (Raw::Click(p, double), 1 | 2) => {
                 // A double-click sends its second click in the same frame as the first release:
                 // headless frames are slower than egui's double-click window.
@@ -438,7 +446,7 @@ impl Shell {
             }
             _ => {}
         }
-        let last = if matches!(step, Raw::Click(..)) { 3 } else { 1 };
+        let last = if click { 3 } else { 1 };
         *n += 1;
         if *n > last {
             self.dev.raw = None;

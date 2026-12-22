@@ -137,6 +137,7 @@ mod sch_route;
 mod rules;
 mod harness;
 mod sheets;
+pub mod sheet_sync;
 mod select;
 mod frames;
 pub(crate) use frames::stamp as frame_stamp;
@@ -233,6 +234,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(save_as::all());
     v.extend(add_existing::all());
     v.extend(sheets::all());
+    v.extend(sheet_sync::all());
     v.extend(select::all());
     v.extend(frames::all());
     v.extend(harness::all());

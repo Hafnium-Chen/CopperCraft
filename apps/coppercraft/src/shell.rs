@@ -385,6 +385,8 @@ impl Shell {
         self.cancel_pending_tab_close();
         self.document_change_revision = None;
         self.annotation = None;
+        // A preview of the old project's sheet symbols means nothing in the new one.
+        self.st.sheet_sync = None;
         self.pn.fpm = None;
         self.session.follow_pours = true;
         self.reset_project_references();
@@ -1226,6 +1228,7 @@ impl eframe::App for Shell {
         });
         self.rules_editor(&ctx);
         self.pn_stack_window(&ctx);
+        self.sheet_sync_window(&ctx);
         self.pn_similar_window(&ctx);
         self.part_wizard(&ctx);
         self.eco_window(&ctx);
