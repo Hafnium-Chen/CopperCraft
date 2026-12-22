@@ -713,6 +713,11 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
             sch::Kind::Blanket(b) => r = r.union(b.bbox()),
         }
     }
+    // Text reaches past the points above: a long note or a part's value must not be cut off.
+    for t in sch::sheet_texts(sheet) {
+        r.add(t.rect.min);
+        r.add(t.rect.max);
+    }
     r
 }
 

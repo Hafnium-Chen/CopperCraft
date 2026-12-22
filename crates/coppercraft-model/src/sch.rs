@@ -1036,10 +1036,8 @@ impl LabelRoom {
                 Kind::Wire { points } => boxes.extend(points.windows(2).map(|w| (0, seg_box(w[0], w[1])))),
                 Kind::NetLabel(l) => boxes.push((0, l.rect())),
                 Kind::PowerPort(pp) => {
-                    let mut b = coppercraft_geom::Rect::new(pp.at, pp.at);
                     let (at, anchor) = crate::sch_look::power_label(pp);
-                    b.add(at);
-                    boxes.push((0, b.inflate(500_000)));
+                    boxes.push((0, power_box(pp)));
                     if pp.show_net {
                         boxes.push((0, text_rect(&pp.net, at, anchor, pp.font.height(crate::sch_look::POWER_TEXT_H), 0.0)));
                     }
@@ -1296,14 +1294,31 @@ pub fn text_hits(sheet: &Sheet, texts: &[SheetText], t: &SheetText) -> Vec<Strin
                 }
             }
             Kind::Wire { points } if points.windows(2).any(|w| seg_meets_rect(w[0], w[1], mine)) => out.push("a wire".into()),
+            Kind::PowerPort(p) if i.id != t.item && rects_meet(mine, shrink(power_box(p), 100_000)) => out.push(format!("the symbol of power port {}", p.net)),
             _ => {}
         }
     }
     out
 }
 
-/// Pairs of text that overlap each other, a part body or a wire: `(text, what it hits, where)`.
-pub fn text_overlaps(sheet: &Sheet) -> Vec<(SheetText, String)> {
+/// The box a power port's symbol (stem and ground bars, arrow and so on) covers.
+pub fn power_box(pp: &PowerPort) -> coppercraft_geom::Rect {
+    let look = crate::sch_look::power_port(pp);
+    let mut r = coppercraft_geom::Rect::EMPTY;
+    for [a, b] in look.lines {
+        r.add(a);
+        r.add(b);
+    }
+    if let Some((c, radius)) = look.ring {
+        r.add(c - Point { x: radius, y: radius });
+        r.add(c + Point { x: radius, y: radius });
+    }
+    r
+}
+
+/// Text that overlaps other text, a part body, a wire or a power port symbol: the text, what it
+/// hits by name, and the item hit.
+pub fn text_overlaps(sheet: &Sheet) -> Vec<(SheetText, String, Id)> {
     use coppercraft_geom::RectGrid;
 
     let texts = sheet_texts(sheet);
@@ -1316,6 +1331,7 @@ pub fn text_overlaps(sheet: &Sheet) -> Vec<(SheetText, String)> {
         match &item.kind {
             Kind::Component(c) => item_boxes.push((i, shrink(component_extent(c), 100_000))),
             Kind::Wire { points } => item_boxes.extend(points.windows(2).map(|w| (i, seg_box(w[0], w[1])))),
+            Kind::PowerPort(p) => item_boxes.push((i, shrink(power_box(p), 100_000))),
             _ => {}
         }
     }
@@ -1337,16 +1353,115 @@ pub fn text_overlaps(sheet: &Sheet) -> Vec<(SheetText, String)> {
     for t in &texts {
         let mine = shrink(t.rect, 100_000);
         let text_hits = meeting(&text_boxes, mine).into_iter().map(|i| &texts[i])
-            .filter(|o| (o.item, o.label) != (t.item, t.label)).map(|o| o.what.clone());
-        let item_hits = meeting(&item_boxes, mine).into_iter().map(|i| match &sheet.items[i].kind {
-            Kind::Component(c) => format!("the body of {}", part_designator(c)),
-            _ => "a wire".into(),
+            .filter(|o| (o.item, o.label) != (t.item, t.label)).map(|o| (o.what.clone(), o.item));
+        let item_hits = meeting(&item_boxes, mine).into_iter().filter_map(|i| {
+            let item = &sheet.items[i];
+            let what = match &item.kind {
+                Kind::Component(c) => format!("the body of {}", part_designator(c)),
+                Kind::PowerPort(p) if item.id != t.item => format!("the symbol of power port {}", p.net),
+                Kind::PowerPort(_) => return None,
+                _ => "a wire".into(),
+            };
+            Some((what, item.id))
         });
         let mut seen = std::collections::BTreeSet::new();
         // A text pair is found in both directions. Keep the one whose name sorts first.
-        for h in text_hits.chain(item_hits) {
+        for (h, other) in text_hits.chain(item_hits) {
             if (!names.contains(h.as_str()) || t.what <= h) && seen.insert(h.clone()) {
-                out.push((t.clone(), h));
+                out.push((t.clone(), h, other));
+            }
+        }
+    }
+    out
+}
+
+/// Two drawn objects (not text) that sit on top of each other, and where.
+#[derive(Debug, Clone)]
+pub struct Collision {
+    pub what: [String; 2],
+    pub items: [Id; 2],
+    pub at: Point,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+enum Drawn {
+    Wire,
+    Body,
+    Pin,
+    Port,
+}
+
+/// Wires through part bodies or pins, power port symbols on wires, pins, parts or each other, and
+/// parts on parts. Wires meeting wires and pins is connection, not collision.
+pub fn symbol_overlaps(sheet: &Sheet) -> Vec<Collision> {
+    use coppercraft_geom::{Rect, RectGrid};
+
+    // Shrunk so that touching edges do not count; a flat box stays as it is.
+    let inner = |r: Rect| if r.max.x - r.min.x > 200_000 && r.max.y - r.min.y > 200_000 { shrink(r, 100_000) } else { r };
+    // (kind, item index, box, name, connection point of a pin or port)
+    let mut drawn: Vec<(Drawn, usize, Rect, String, Point)> = vec![];
+    for (i, item) in sheet.items.iter().enumerate() {
+        match &item.kind {
+            Kind::Wire { points } => drawn.extend(points.windows(2).map(|w| (Drawn::Wire, i, seg_box(w[0], w[1]), "a wire".to_string(), w[0]))),
+            Kind::PowerPort(p) => drawn.push((Drawn::Port, i, inner(power_box(p)), format!("the symbol of power port {}", p.net), p.at)),
+            Kind::Component(c) => {
+                let mut body = Rect::EMPTY;
+                for s in &c.symbol.shapes {
+                    let pts: Vec<Point> = match s {
+                        Shape::Line { a, b, .. } | Shape::Rect { a, b, .. } | Shape::RoundRect { a, b, .. } => vec![*a, *b],
+                        Shape::Polyline { points, .. } | Shape::Polygon { points, .. } | Shape::Bezier { points, .. } => points.clone(),
+                        Shape::Ellipse { centre, radius, .. } => vec![*centre - *radius, *centre + *radius],
+                        Shape::Arc { arc, .. } => { let b = arc.bbox(); vec![b.min, b.max] }
+                        Shape::Text(_) => continue,
+                    };
+                    for q in pts {
+                        body.add(c.placement.apply(q));
+                    }
+                }
+                let name = part_designator(c);
+                if !body.is_empty() {
+                    drawn.push((Drawn::Body, i, inner(body), format!("the body of {name}"), c.placement.at));
+                }
+                for p in c.symbol.pins.iter().filter(|p| !p.hidden && (p.part == 0 || p.part == c.part)) {
+                    let (a, h) = (c.placement.apply(p.at), c.placement.apply(p.hot()));
+                    // The pin's line short of its ends, where wires and ports may touch it.
+                    let len = (h.x - a.x).abs() + (h.y - a.y).abs();
+                    if len <= 400_000 {
+                        continue;
+                    }
+                    let step = Point { x: (h.x - a.x).signum() * 100_000, y: (h.y - a.y).signum() * 100_000 };
+                    drawn.push((Drawn::Pin, i, seg_box(a + step, h - step), format!("pin {name}.{}", p.number), h));
+                }
+            }
+            _ => {}
+        }
+    }
+    let grid = RectGrid::from_entries(SHEET_GRID_CELL, drawn.iter().enumerate().map(|(n, d)| (n, d.2)).collect());
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = vec![];
+    for (n, a) in drawn.iter().enumerate() {
+        let mut near = vec![];
+        grid.any_candidate(a.2, |m, bounds| {
+            if m > n && rects_meet(a.2, bounds) {
+                near.push(m);
+            }
+            false
+        });
+        near.sort_unstable();
+        near.dedup();
+        for m in near {
+            let b = &drawn[m];
+            let (first, second) = if a.0 <= b.0 { (a, b) } else { (b, a) };
+            let collides = first.1 != second.1
+                && match (first.0, second.0) {
+                    (Drawn::Wire, Drawn::Wire) | (Drawn::Pin, Drawn::Pin) => false,
+                    // A port may sit straight on a pin.
+                    (Drawn::Pin, Drawn::Port) => first.4 != second.4,
+                    _ => true,
+                };
+            if collides && seen.insert((first.1, second.1)) {
+                let overlap = Point { x: (a.2.min.x.max(b.2.min.x) + a.2.max.x.min(b.2.max.x)) / 2, y: (a.2.min.y.max(b.2.min.y) + a.2.max.y.min(b.2.max.y)) / 2 };
+                out.push(Collision { what: [first.3.clone(), second.3.clone()], items: [sheet.items[first.1].id, sheet.items[second.1].id], at: overlap });
             }
         }
     }
@@ -1439,7 +1554,7 @@ mod tests {
         }
         assert!(expected.iter().any(|(_, h)| h == "net label AB"));
         assert!(expected.iter().any(|(_, h)| h == "a wire"));
-        let indexed: Vec<_> = text_overlaps(&sheet).into_iter().map(|(t, h)| (t.item, h)).collect();
+        let indexed: Vec<_> = text_overlaps(&sheet).into_iter().map(|(t, h, _)| (t.item, h)).collect();
         assert_eq!(indexed, expected);
     }
 
