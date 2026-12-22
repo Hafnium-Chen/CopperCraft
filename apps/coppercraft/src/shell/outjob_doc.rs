@@ -620,6 +620,15 @@ impl Shell {
         }
     }
 
+    /// Project > Output Jobs: open the project's first Output Job file in its tab, or add the default job
+    /// when there is none.
+    pub(super) fn show_output_jobs(&mut self) {
+        match list(project_dir(self.session.path.as_deref()).as_deref()).into_iter().next() {
+            Some(f) => self.open_outjob(f),
+            None => self.new_outjob(),
+        }
+    }
+
     /// File > New > Output Job File: write the default job (fabrication zip, assembly, documentation)
     /// as `<project>.ccoutjob` beside the project, numbered if that name is taken, and open it.
     pub(super) fn new_outjob(&mut self) {

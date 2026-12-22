@@ -173,8 +173,6 @@ fn about(id: &str) -> &'static str {
         "view.panel.differences" => "Compare two revisions of a document or the schematic against the board, and list what changed.",
         "view.panel.snippets" => "Save a selection as a reusable snippet and place it into any sheet or board.",
         "view.panel.todo" => "Notes and tasks pinned to the project, ticked off as the design moves along.",
-        "view.panel.board_insight" => "A magnified lens and a readout of the objects under the cursor.",
-        "view.panel.polygon_manager" => "Every copper pour on the board: net, layer, pour order, and repour or shelve them in one place.",
         "view.panel.sch_filter" => "Select schematic objects with a query, such as every part whose Value is 10k.",
         _ => "This panel is on the way.",
     }
@@ -190,11 +188,9 @@ impl Shell {
             "view.panel.sch_list" => self.pn_sch_list(ui),
             "view.panel.parameter_manager" => self.pn_parameters(ui),
             "view.panel.view_configuration" => self.pn_view_config(ui, true),
-            "view.panel.layers" => self.pn_view_config(ui, false),
             "view.panel.net_classes" => self.pn_classes(ui),
             "view.panel.pcb_filter" => self.pn_filter(ui),
             "view.panel.pcb_rules_and_violations" => self.pn_rules(ui),
-            "view.panel.output_jobs" => self.pn_outjobs(ui),
             "view.panel.explorer" => self.pn_explorer(ui),
             "view.panel.storage_manager" => self.pn_storage(ui),
             "view.panel.differences" => self.compare_panel(ui),
@@ -330,7 +326,7 @@ impl Shell {
             }
             "view.panel.messages" => lines(self.messages.design_len(), 1, 320.0),
             "view.panel.log" => lines(self.messages.len() - self.messages.design_len(), 1, 320.0),
-            "view.panel.storage_manager" | "view.panel.output_jobs" | "view.panel.differences" => Some(320.0),
+            "view.panel.storage_manager" | "view.panel.differences" => Some(320.0),
             _ => None,
         }
     }

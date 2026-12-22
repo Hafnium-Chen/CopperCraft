@@ -567,6 +567,7 @@ impl Shell {
             }
             "pcb.design.update_schematics_in_project" => return self.open_eco_back(board),
             "project.show_differences" => return self.compare_start("HEAD"),
+            "project.output_jobs" => return self.show_output_jobs(),
             "app.new.project" => return self.np_show(),
             "app.new.schematic" => return self.add_document(DocKind::Schematic),
             "app.new.pcb" => return self.add_document(DocKind::Pcb),

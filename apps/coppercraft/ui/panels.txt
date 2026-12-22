@@ -9,7 +9,6 @@ Log  view.panel.log  dock=bottom  editors=sch,pcb
 Storage Manager  view.panel.storage_manager  dock=bottom  editors=sch,pcb
 Explorer  view.panel.explorer  dock=left  editors=sch,pcb
 Differences  view.panel.differences  dock=bottom  editors=sch,pcb
-Output Jobs  view.panel.output_jobs  dock=bottom  editors=sch,pcb
 Bill of Materials  view.panel.bill_of_materials  dock=bottom  editors=sch,pcb
 Snippets  view.panel.snippets  dock=right  editors=sch,pcb
 To-Do  view.panel.todo  dock=bottom  editors=sch,pcb
@@ -22,6 +21,3 @@ PCB List  view.panel.pcb_list  dock=bottom  editors=pcb
 View Configuration  view.panel.view_configuration  dock=right  editors=pcb
 Net Classes  view.panel.net_classes  dock=left  editors=pcb
 PCB Rules and Violations  view.panel.pcb_rules_and_violations  dock=bottom  editors=pcb
-Board Insight  view.panel.board_insight  dock=right  editors=pcb
-Polygon Manager  view.panel.polygon_manager  dock=bottom  editors=pcb
-Layers  view.panel.layers  dock=right  editors=pcb
