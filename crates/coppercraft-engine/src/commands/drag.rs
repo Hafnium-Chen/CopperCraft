@@ -124,7 +124,7 @@ pub(super) fn refuse_locked(s: &Session, items: &[Sel]) -> Result<()> {
     Ok(())
 }
 
-cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, dragging the ends of wires attached to moved pins and ports, and of wires teed onto a moved wire, so the wires stay square. Net labels, No ERC markers, parameter set directives and junctions on a moved pin, or on a wire that moves or stretches, stay on it. With `angle` (degrees counter-clockwise) or `mirror` (\"x\" swaps left and right, \"y\" top and bottom) about `about` it turns or flips them instead, the wires still following, as Space, X and Y do in the middle of an Altium drag.", edits: true,
+cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, dragging the ends of wires attached to moved pins and ports, and of wires teed onto a moved wire, so the wires stay square. Net labels, No ERC markers, parameter set directives and junctions on a moved pin, or on a wire that moves or stretches, stay on it, except that a net label or junction also on a wire that stays is left there. With `angle` (degrees counter-clockwise) or `mirror` (\"x\" swaps left and right, \"y\" top and bottom) about `about` it turns or flips them instead, the wires still following, as Space, X and Y do in the middle of an Altium drag.", edits: true,
     example: json!({"dx": "100mil", "dy": 0}),
     run: |s, v| {
         let a: SchDragArgs = params("sch.drag", v)?;
@@ -202,6 +202,8 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                 }
             }
             let mut changed: Vec<Stretched> = vec![];
+            // The legs of wires that neither move nor stretch.
+            let mut staying: Vec<(Point, Point)> = vec![];
             for item in &mut sheet_mut(s, si)?.items {
                 let id = item.id;
                 if items.contains(&Sel::Sheet { sheet: si, id: id.0 }) {
@@ -216,6 +218,7 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                 let (first, last) = (held(points[0], &sides), held(points[n - 1], &sides));
                 let moving = moving_wires.contains(&id);
                 if !moving && !first && !last {
+                    staying.extend(points.windows(2).map(|w| (w[0], w[1])));
                     continue;
                 }
                 let sch::Kind::Wire { points, .. } = &mut item.kind else { continue };
@@ -236,9 +239,12 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
             // What is pinned to a moved pin or wire goes with it (turning with it); what sits
             // on a stretched wire stays on the wire.
             let marks: Vec<(Id, Point)> = s.project.sheets[si].items.iter().filter_map(|item| {
+                // A net label or junction also on a wire that stays belongs to that wire.
+                let stays = |at: Point| staying.iter().any(|&g| on_segment(at, g));
                 let at = match &item.kind {
-                    sch::Kind::NetLabel(l) => l.at,
-                    sch::Kind::NoErc { at, .. } | sch::Kind::Junction { at } => *at,
+                    sch::Kind::NetLabel(l) if !stays(l.at) => l.at,
+                    sch::Kind::Junction { at } if !stays(*at) => *at,
+                    sch::Kind::NoErc { at, .. } => *at,
                     sch::Kind::ParameterSet(p) => p.at,
                     _ => return None,
                 };
@@ -738,5 +744,31 @@ mod follow_tests {
             assert_eq!(at(&s, near[i]), pin - pt(2 * G, 0));
             assert_eq!(at(&s, further[i]), pin - pt(5 * G, 0));
         }
+    }
+
+    #[test]
+    fn a_net_label_on_a_wire_that_stays_is_left_on_it() {
+        let mut s = session();
+        let (r, pin) = resistor(&mut s);
+        // Passes through the pin end mid-segment.
+        place(&mut s, "sch.place.wire", json!({"points": [[pin.x, pin.y - 4 * G], [pin.x, pin.y + 4 * G]]}));
+        let label = place(&mut s, "sch.place.net_label", json!({"text": "A", "at": [pin.x, pin.y]}));
+        let no_erc = place(&mut s, "sch.place.no_erc", json!({"at": [pin.x, pin.y]}));
+        let out = drag(&mut s, r, json!({"dx": 2 * G, "dy": G}));
+        assert_eq!(out["wires_stretched"], 0);
+        assert_eq!(at(&s, label), pin);
+        assert_eq!(at(&s, no_erc), pin + pt(2 * G, G), "the pin's own mark still follows");
+    }
+
+    #[test]
+    fn the_junction_of_two_wires_that_stay_is_left_on_them() {
+        let mut s = session();
+        let (r, pin) = resistor(&mut s);
+        place(&mut s, "sch.place.wire", json!({"points": [[pin.x, pin.y - 4 * G], [pin.x, pin.y + 4 * G]]}));
+        place(&mut s, "sch.place.wire", json!({"points": [[pin.x - 4 * G, pin.y], [pin.x + 2 * G, pin.y]]}));
+        let junction = place(&mut s, "sch.place.manual_junction", json!({"at": [pin.x, pin.y]}));
+        let out = drag(&mut s, r, json!({"dx": 2 * G, "dy": G}));
+        assert_eq!(out["wires_stretched"], 0);
+        assert_eq!(at(&s, junction), pin);
     }
 }
