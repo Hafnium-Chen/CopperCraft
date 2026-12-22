@@ -312,18 +312,15 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         let no_footprint: Vec<String> = wants.iter().filter(|w| super::choosefp::chosen_id(&w.part).is_none() && s.library.get(&w.part.lib_ref).is_some_and(|p| p.symbol_only())).map(|w| w.part.designator.clone()).collect();
         let sheet_of: Vec<(usize, usize)> = wants.iter().map(|w| w.block).collect();
         let wanted: Vec<sch::Component> = wants.iter().map(|w| w.part.clone()).collect();
-        let mut footprints = vec![];
+        let mut parts = vec![];
         let mut more_warnings: Vec<String> = vec![];
         for c in &wanted {
             // A chosen footprint is never quietly swapped for the part's own.
             let part = match super::choosefp::chosen_id(c) {
                 Some(id) => s.library.get(id).ok_or_else(|| Error::Refused(format!("{}: its footprint was chosen from library part `{id}`, which is not in the library; add the library that has it (library.add), or choose another footprint (sch.tools.footprint_manager.set)", c.designator)))?,
                 None => s.library.get(&c.lib_ref).ok_or_else(|| Error::Refused(format!("{}: part `{}` is not in the library", c.designator, c.lib_ref)))?,
-            }
-            .clone();
-            let (fp, warning) = if part.symbol_only() { Default::default() } else { super::part_3d::footprint_with_model(s, &part) };
-            more_warnings.extend(warning);
-            footprints.push(fp);
+            };
+            parts.push(part.clone());
         }
         let ids: Vec<coppercraft_model::Id> = wanted.iter().map(|_| s.project.new_id()).collect();
         let sheet_ids = super::channels::sheet_ids(&s.project);
@@ -339,6 +336,14 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
             if !keep { removed.push(c.designator.clone()) }
             keep
         });
+        // Only a part not yet on the board needs a footprint, and so its STEP model read and embedded.
+        let missing: Vec<bool> = wanted.iter().map(|w| !b.components.iter().any(|k| k.designator == w.designator)).collect();
+        let footprints: Vec<Option<pcb::Footprint>> = parts.iter().zip(missing).map(|(part, missing)| (missing && !part.symbol_only()).then(|| {
+            let (fp, warning) = super::part_3d::footprint_with_model(s, part);
+            more_warnings.extend(warning);
+            fp
+        })).collect();
+        let b = board_mut(s, a.board)?;
         for n in &netlist.nets {
             if b.net(&n.name).is_none() { b.nets.push(pcb::Net { name: n.name.clone() }) }
         }
@@ -346,7 +351,8 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         // until then is the board's, and follows the pads.
         super::blanket::drop_schematic_constraints(b);
         // A placed part keeps its footprint, so say when the schematic's part has another one now.
-        for (w, fp) in wanted.iter().zip(&footprints).filter(|(w, _)| !no_footprint.contains(&w.designator)) {
+        for (w, part) in wanted.iter().zip(&parts).filter(|(w, _)| !no_footprint.contains(&w.designator)) {
+            let fp = &part.footprint;
             let Some(c) = b.components.iter().find(|c| c.designator == w.designator) else { continue };
             let on = &c.footprint.name;
             if !on.is_empty() && *on != fp.name && !w.footprints.contains(on) {
@@ -366,8 +372,9 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         let wrap = if area.is_empty() { mm(40.0) } else { area.width().max(mm(30.0)) };
         let (mut x, mut y, mut row_h, mut block) = (x0, if area.is_empty() { 0 } else { area.max.y }, 0, None);
         let mut added = vec![];
-        for ((((c, mut fp), id), sheet), want) in wanted.iter().zip(footprints).zip(ids).zip(sheet_of).zip(&wants) {
-            if no_footprint.contains(&c.designator) || b.components.iter().any(|k| k.designator == c.designator) { continue }
+        for ((((c, fp), id), sheet), want) in wanted.iter().zip(footprints).zip(ids).zip(sheet_of).zip(&wants) {
+            let Some(mut fp) = fp else { continue };
+            if b.components.iter().any(|k| k.designator == c.designator) { continue }
             for item in &mut fp.items {
                 if let pcb::Kind::Text(t) = &mut item.kind { t.text = t.text.replace(".Designator", &c.designator) }
             }
