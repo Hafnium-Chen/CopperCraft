@@ -38,4 +38,4 @@ TABLE = """number, name, type, side
 23,VDD33,power,top
 37,VSS,power,bottom
 """
-DIMS = {"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [3.7, 3.7]}
+DIMS = {"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.5, 0.75], "lead_w": [0.18, 0.3], "ep": [3.7, 3.7]}
