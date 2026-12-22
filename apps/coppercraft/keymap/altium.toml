@@ -291,6 +291,10 @@ command = "view.fit_document"
 keys = "Shift+F"
 command = "edit.find_similar"
 
+[[bind]]
+keys = "Shift+C"
+command = "edit.clear_filter"
+
 # Added by the shortcut completion pass (Altium defaults).
 
 [[bind]]

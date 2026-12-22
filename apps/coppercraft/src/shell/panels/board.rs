@@ -627,34 +627,19 @@ impl Shell {
             ui.weak("Open a PCB document");
             return;
         };
-        let mut apply = std::mem::take(&mut self.pn.query_go);
-        ui.weak("Select objects with the query language design rules use for their scope.");
-        let r = ui.add(egui::TextEdit::multiline(&mut self.pn.query).hint_text("InNet('GND') and IsVia").desired_rows(2).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
-        if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command) {
-            apply = true;
-        }
-        ui.horizontal(|ui| {
-            if ui.button("Apply").on_hover_text("Select the matches (Ctrl+Enter)").clicked() {
-                apply = true;
-            }
+        let examples = ["IsVia", "InNet('GND')", "InNetClass('Power')", "IsComponent and OnLayer('Bottom Layer')", "IsTrack and OnLayer('Top Layer')", "IsPolygon"];
+        let act = super::query::query_box(ui, &mut self.pn.query, "Select objects with the query language design rules use for their scope.", "InNet('GND') and IsVia", &examples, |_| {}, |ui, q| {
+            // A net from the picker joins the query as InNet('..'); Apply runs it.
             if let Some(n) = crate::shell::net_pick::button(ui, "pn_filter_net") {
-                crate::shell::net_pick::add_in_net(&mut self.pn.query, &n);
+                crate::shell::net_pick::add_in_net(q, &n);
             }
-            if ui.button("Clear").clicked() {
-                self.pn.query.clear();
-                self.pn.query_out = None;
-                self.pn_select(vec![]);
-            }
+            false
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.weak("Examples:");
-            for q in ["IsVia", "InNet('GND')", "InNetClass('Power')", "IsComponent and OnLayer('Bottom Layer')", "IsTrack and OnLayer('Top Layer')", "IsPolygon"] {
-                if ui.small_button(q).clicked() {
-                    self.pn.query = q.into();
-                    apply = true;
-                }
-            }
-        });
+        let apply = std::mem::take(&mut self.pn.query_go) || act == super::query::Act::Apply;
+        if act == super::query::Act::Clear {
+            self.pn.query_out = None;
+            self.pn_select(vec![]);
+        }
         if apply {
             self.pn.query_out = Some(self.session.run("pcb.select.query", json!({"board": bi, "query": self.pn.query})).map_err(|e| e.to_string()));
             if let (Some(Ok(_)), Some(b)) = (&self.pn.query_out, self.session.project.boards.get(bi)) {
@@ -672,33 +657,21 @@ impl Shell {
                 }
             }
         }
-        ui.separator();
-        match &self.pn.query_out {
-            None => {
-                ui.weak("Type a query and Apply");
-            }
-            Some(Err(e)) => {
-                ui.colored_label(solidcraft_theme::Tokens::get().error, e);
-            }
-            Some(Ok(v)) => {
-                let n = v["selected"].as_u64().unwrap_or(0);
-                let pads: Vec<&str> = v["pads"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-                ui.label(format!("{n} object{} selected", if n == 1 { "" } else { "s" }));
-                if !pads.is_empty() {
-                    ui.label(format!("{} component pad{} match:", pads.len(), if pads.len() == 1 { "" } else { "s" }));
-                    egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            for p in &pads {
-                                ui.monospace(*p);
-                            }
-                        });
+        super::query::query_result(ui, &self.pn.query_out, |ui, v| {
+            let n = v["selected"].as_u64().unwrap_or(0);
+            let pads: Vec<&str> = v["pads"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            ui.label(format!("{n} object{} selected", if n == 1 { "" } else { "s" }));
+            if !pads.is_empty() {
+                ui.label(format!("{} component pad{} match:", pads.len(), if pads.len() == 1 { "" } else { "s" }));
+                egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for p in &pads {
+                            ui.monospace(*p);
+                        }
                     });
-                }
-                for w in v["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                    ui.weak(w);
-                }
+                });
             }
-        }
+        });
     }
 
     pub(super) fn pn_run_drc(&mut self, board: usize) {

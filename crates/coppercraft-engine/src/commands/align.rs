@@ -250,6 +250,19 @@ mod tests {
     }
 
     #[test]
+    fn schematic_parts_snap_to_the_sheet_grid() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        let r = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["630mil", "2080mil"], "designator": "R1"})).unwrap();
+        let sel = json!({"in": "sheet", "sheet": 0, "id": r["id"]});
+        s.run("edit.select", json!({"items": [sel]})).unwrap();
+        let r = s.run("edit.align.align_to_grid", json!({"grid": "100mil"})).unwrap();
+        assert_eq!(r["moved"], 1, "{r:#}");
+        let at = s.project.sheets[0].items.iter().find_map(|i| if let coppercraft_model::sch::Kind::Component(c) = &i.kind { Some(c.placement.at) } else { None }).unwrap();
+        assert_eq!((at.x, at.y), (600 * 25_400, 2100 * 25_400));
+    }
+
+    #[test]
     fn origins_snap_to_the_grid() {
         let mut s = board();
         let r = s.run("edit.align.move_all_components_origin_to_grid", json!({"board": 0, "grid": "0.5mm"})).unwrap();

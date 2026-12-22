@@ -32,12 +32,13 @@ fn layer_arg(l: pcb::Layer) -> Option<Value> {
 impl Shell {
     /// The select and deselect menu commands above. False for anything else, or with no board open.
     pub(super) fn selmore_command(&mut self, command: &str) -> bool {
+        if command == "edit.select.lasso_select" && (self.board_index().is_some() || self.sheet_index().is_some()) {
+            self.tool = Tool::Lasso { points: vec![] };
+            self.messages.push("Lasso Select: click around the objects, right-click to close the lasso".into());
+            return true;
+        }
         let Some(board) = self.board_index() else { return false };
         match command {
-            "edit.select.lasso_select" => {
-                self.tool = Tool::Lasso { points: vec![] };
-                self.messages.push("Lasso Select: click around the objects, right-click to close the lasso".into());
-            }
             "edit.select.all_on_layer" | "edit.deselect.all_on_layer" => {
                 let l = self.layers.get(self.active_layer).map_or(pcb::Layer::Copper(0), |l| l.id);
                 match layer_arg(l) {
@@ -69,13 +70,19 @@ impl Shell {
     /// leave the tool.
     pub(super) fn lasso_finish(&mut self) {
         let Tool::Lasso { points } = self.tool.clone() else { return };
-        let Some(board) = self.board_index() else { return };
+        let doc = match (self.board_index(), self.sheet_index()) {
+            (Some(b), _) => json!({"board": b}),
+            (_, Some(s)) => json!({"sheet": s}),
+            _ => return,
+        };
         if points.len() < 3 {
             self.tool = Tool::Select;
             return;
         }
-        let pts: Vec<Value> = points.iter().map(|q| json!([q.x, q.y])).collect();
-        self.engine("edit.select.lasso_select", json!({"board": board, "points": pts, "replace": true}));
+        let mut v = doc;
+        v["points"] = points.iter().map(|q| json!([q.x, q.y])).collect();
+        v["replace"] = json!(true);
+        self.engine("edit.select.lasso_select", v);
         self.tool = Tool::Lasso { points: vec![] };
     }
 
@@ -121,5 +128,22 @@ mod tests {
         assert_eq!(s.session.selection.len(), 2);
         assert!(s.selmore_command("edit.deselect.free_objects"));
         assert!(s.session.selection.is_empty());
+    }
+
+    #[test]
+    fn lasso_on_a_sheet() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic).unwrap();
+        let sheet = s.sheet_index().unwrap();
+        let mil = 25_400;
+        s.session.run("sch.place.wire", json!({"sheet": sheet, "points": [[1000 * mil, 1000 * mil], [2000 * mil, 1000 * mil]]})).unwrap();
+        s.session.run("sch.place.wire", json!({"sheet": sheet, "points": [[5000 * mil, 5000 * mil], [6000 * mil, 5000 * mil]]})).unwrap();
+        s.session.selection.clear();
+        assert!(s.selmore_command("edit.select.lasso_select"));
+        for q in [pt(500 * mil, 500 * mil), pt(2500 * mil, 500 * mil), pt(1500 * mil, 2000 * mil)] {
+            s.tool_click(q, Click::Left, mil);
+        }
+        s.tool_click(pt(0, 0), Click::Right, mil);
+        assert_eq!(s.session.selection.len(), 1);
     }
 }

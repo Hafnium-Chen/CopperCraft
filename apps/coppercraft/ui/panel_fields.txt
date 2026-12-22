@@ -475,6 +475,28 @@
 - Mask Mode
 + Clear Filter
 
+[panel.sch_filter]
+# Consider Objects In
++ Current Document
++ Open Documents
+- Open Documents Of The Same Project
+# Find Items Matching
++ Filter Text Box
++ Examples
++ History
+- Helper
+- Favorites
+# Objects Passing The Filter
++ Select
++ Zoom
+- Deselect
+# Objects Not Passing The Filter
++ Mask Out
+# Apply
++ Apply
++ Clear Filter
+- Clear Existing
+
 [panel.layer_stack_manager]
 # Stackup
 + Stackup Table

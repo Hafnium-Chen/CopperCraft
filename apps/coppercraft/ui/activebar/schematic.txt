@@ -1,10 +1,10 @@
 # Altium Designer (AD24/AD25) Schematic Editor Active Bar groups, per public Altium documentation and product knowledge.
 Filter and Selection
-  Filter and Selection                          sch.select.filter icon=select
-  Lasso Select                                  sch.select.lasso icon=select
-  Rectangle Select                              sch.select.rectangle icon=select
-  Select Connected                              sch.select.connection icon=select
-  Select All                                    sch.select.all icon=select
+  Filter and Selection                          view.panel.sch_filter icon=select
+  Lasso Select                                  edit.select.lasso_select icon=select
+  Rectangle Select                              edit.select.inside_area icon=select
+  Select Connected                              edit.select.connection icon=select
+  Select All                                    edit.select.all icon=select
 Move
   Move                                          sch.move.move icon=move
   Drag                                          sch.move.drag icon=move
@@ -13,15 +13,15 @@ Move
   Mirror Horizontally                           edit.mirror_x icon=move
   Mirror Vertically                             edit.mirror_y icon=move
 Align
-  Align Left                                    sch.align.left icon=align
-  Align Right                                   sch.align.right icon=align
-  Align Horizontal Centers                      sch.align.horizontal_centers icon=align
-  Distribute Horizontally                       sch.align.distribute_horizontally icon=align
-  Align Top                                     sch.align.top icon=align
-  Align Bottom                                  sch.align.bottom icon=align
-  Align Vertical Centers                        sch.align.vertical_centers icon=align
-  Distribute Vertically                         sch.align.distribute_vertically icon=align
-  Align To Grid                                 sch.align.to_grid icon=align
+  Align Left                                    edit.align.align_left icon=align
+  Align Right                                   edit.align.align_right icon=align
+  Align Horizontal Centers                      edit.align.align_horizontal_centers icon=align
+  Distribute Horizontally                       edit.align.distribute_horizontally icon=align
+  Align Top                                     edit.align.align_top icon=align
+  Align Bottom                                  edit.align.align_bottom icon=align
+  Align Vertical Centers                        edit.align.align_vertical_centers icon=align
+  Distribute Vertically                         edit.align.distribute_vertically icon=align
+  Align To Grid                                 edit.align.align_to_grid icon=align
 Wire
   Wire                                          sch.place.wire icon=wire
   Bus                                           sch.place.bus icon=bus
