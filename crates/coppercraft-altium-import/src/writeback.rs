@@ -242,7 +242,10 @@ struct Conv<'a> {
 impl Conv<'_> {
     /// The one byte Altium layer that imports as `l`.
     fn layer(&self, l: Layer) -> Option<f64> {
-        self.cx.copper.iter().copied().chain(1..=74u8).find(|&id| self.cx.layer(AL::from_id(id)) == l).map(f64::from)
+        // A Mid-Layer outside the stack is unused: an internal plane's position has no other
+        // signal layer, so nothing new can go there.
+        let other = (1..=74u8).filter(|&id| !matches!(AL::from_id(id), AL::Mid(_)));
+        self.cx.copper.iter().copied().chain(other).find(|&id| self.cx.layer(AL::from_id(id)) == l).map(f64::from)
     }
     /// Board-space layer of a footprint item.
     fn side(&self, pl: Option<Placement>, l: Layer) -> Option<f64> {
@@ -1522,7 +1525,7 @@ pub(crate) fn altium_id(native: &str) -> String {
 fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, shelved: bool, file: &str, report: &mut Report) {
     let warn = |report: &mut Report, msg: &str| report.warnings.push(format!("{file}: new polygon {} {msg}", p.name));
     let Some(layer) = cv.layer(p.layer).map(|l| AL::from_id(l as u8)).and_then(v7_name) else {
-        return warn(report, "is not on a signal layer and was not written");
+        return warn(report, &format!("was not written: layer {:?} has no Altium signal layer in this file", p.layer));
     };
     let Some(net) = cv.net(net) else { return warn(report, "is on a net the file does not have and was not written") };
     if p.outline.len() < 3 {
