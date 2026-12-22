@@ -361,7 +361,8 @@ impl Shell {
                 shot_deadline(), self.dev.frame, self.dev.raw.as_ref().map(|r| r.1), self.dev.clicks.len(), self.dev.clicks.first(), self.dev.held, self.dev.quiet
             );
         }
-        if (late || self.dev.frame >= 10.max(self.dev.quiet + 5))
+        // A shot of the 3D view waits for its models, which arrive in the background.
+        if (late || (self.dev.frame >= 10.max(self.dev.quiet + 5) && !super::view3d::loading()))
             && let Some(path) = self.dev.shot.take()
         {
             let ctx2 = ctx.clone();
