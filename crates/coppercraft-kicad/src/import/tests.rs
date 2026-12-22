@@ -229,3 +229,81 @@ fn kicad_power_out_is_a_power_output() {
     assert_eq!(super::pin_type("power_out"), PinType::PowerOutput);
     assert_eq!(super::pin_type("power_in"), PinType::Power);
 }
+
+/// A MOSFET as KiCad draws one: the drain's extra pads are hidden pins stacked on the visible one.
+const STACKED: &str = r#"(kicad_symbol_lib (version 20241209) (generator "x")
+  (symbol "Q" (property "Reference" "Q") (property "Value" "Q")
+    (symbol "Q_1_1"
+      (pin passive line (at 0 5.08 270) (length 2.54) (name "D") (number "1"))
+      (pin passive line (at 0 5.08 270) (length 2.54) (hide yes) (name "D") (number "2"))
+      (pin passive line (at 0 5.08 270) (length 2.54) (hide yes) (name "D") (number "5"))
+      (pin passive line (at 0 -5.08 90) (length 2.54) (name "S") (number "3"))
+      (pin no_connect line (at -5.08 0 0) (length 2.54) (hide yes) (name "NC") (number "6"))
+      (pin no_connect line (at -5.08 0 0) (length 2.54) (hide yes) (name "NC") (number "7"))
+      (pin power_in line (at 5.08 0 180) (length 2.54) hide (name "VDD") (number "8")))))
+"#;
+
+#[test]
+fn only_hidden_power_pins_join_by_name() {
+    use coppercraft_model::sch::{Component, Item, Kind as S, Label, Sheet};
+    let (parsed, _) = parse_symbols(STACKED, "Fix").unwrap();
+    let symbol = parsed[0].0.part.symbol.clone();
+    let mut sheet = Sheet { id: Id(1), name: "Main".into(), ..Default::default() };
+    let mut add = |kind| {
+        let id = Id(sheet.items.len() as u64 + 2);
+        sheet.items.push(Item { id, origin: None, style: Default::default(), kind }.into());
+    };
+    for (designator, x) in [("Q1", 0.0), ("Q2", 50.8)] {
+        add(S::Component(Component { designator: designator.into(), part: 1, part_count: 1, placement: coppercraft_model::geom::Placement { at: pt(mm(x), 0), rotation: 0.0, mirror: false }, symbol: symbol.clone(), lib_ref: "Q".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: designator.into(), shown: None, attrs: Default::default() }));
+        // A labelled wire on the drain, and another over the unconnected pins.
+        for (from, to, name) in [((x, 5.08), (x, 12.7), "DRAIN"), ((x - 5.08, 0.0), (x - 12.7, 0.0), "OTHER")] {
+            let (a, b) = (pt(mm(from.0), mm(from.1)), pt(mm(to.0), mm(to.1)));
+            add(S::Wire { points: vec![a, b], style: Default::default() });
+            add(S::NetLabel(Label { at: b, text: format!("{name}_{designator}"), angle: 0.0, size: 0, font: Default::default() }));
+        }
+    }
+    let mut project = coppercraft_model::Project::new("stacked");
+    project.sheets = vec![sheet.into()];
+    let nets = coppercraft_connect::netlist(&project);
+    let members = |d: &str, pin: &str| {
+        let net = nets.nets.iter().find(|n| n.pins.iter().any(|p| p.designator == d && p.pin == pin));
+        let mut v: Vec<String> = net.map_or_else(Vec::new, |n| n.pins.iter().map(|p| format!("{}.{}", p.designator, p.pin)).collect());
+        v.sort();
+        v
+    };
+    assert_eq!(members("Q1", "1"), ["Q1.1", "Q1.2", "Q1.5"]);
+    assert_eq!(members("Q2", "1"), ["Q2.1", "Q2.2", "Q2.5"]);
+    for pin in ["6", "7"] {
+        assert!(members("Q1", pin).len() <= 1, "no_connect pin {pin} joined {:?}", members("Q1", pin));
+    }
+    assert_eq!(members("Q1", "8"), ["Q1.8", "Q2.8"]);
+    // Only the supply pin stays hidden; an unconnected pin is never drawn.
+    let hidden: Vec<&str> = symbol.pins.iter().filter(|p| p.hidden).map(|p| p.number.as_str()).collect();
+    assert_eq!(hidden, ["6", "7", "8"]);
+}
+
+fn pads(f: &Footprint) -> Vec<&Pad> {
+    f.items.iter().filter_map(|i| match &i.kind { Kind::Pad(p) => Some(p), _ => None }).collect()
+}
+
+#[test]
+fn a_slot_along_the_pads_y_turns_the_pad() {
+    let text = r#"(footprint "SLOT"
+      (pad "1" thru_hole oval (at 0 0) (size 1.0 2.1) (drill oval 0.6 1.7) (layers "*.Cu" "*.Mask"))
+      (pad "2" thru_hole rect (at 3 0 90) (size 1.0 2.1) (drill oval 0.6 1.7) (layers "*.Cu" "*.Mask"))
+      (pad "3" thru_hole custom (at 6 0) (size 1.0 2.1) (drill oval 0.6 1.7) (layers "*.Cu" "*.Mask")
+        (options (anchor rect)) (primitives (gr_poly (pts (xy 0 0) (xy 2 0) (xy 2 1)) (width 0) (fill yes))))
+      (pad "4" thru_hole oval (at 9 0) (size 2.1 1.0) (drill oval 1.7 0.6) (layers "*.Cu" "*.Mask")))"#;
+    let f = parse_footprint(text).unwrap().footprint;
+    let got: Vec<_> = pads(&f).iter().map(|p| (p.angle, p.size, p.hole.as_ref().map(|h| (h.diameter, h.slot)))).collect();
+    let slot = Some((mm(0.6), Some(mm(1.7))));
+    let size = pt(mm(2.1), mm(1.0));
+    assert_eq!(got, [(90.0, size, slot), (180.0, size, slot), (90.0, size, slot), (0.0, size, slot)]);
+    // The custom pad's own shapes do not turn with its anchor.
+    assert!(f.items.iter().any(|i| matches!(&i.kind, Kind::Region { polygon, .. } if polygon.outline.contains(&pt(mm(8.0), 0)))));
+    // Written back as a KiCad footprint it reads the same.
+    let lm = crate::layers::LayerMap::new(&Board::default());
+    let again = parse_footprint(&crate::pcb::footprint_file(&lm, &f, "SLOT").to_text()).unwrap().footprint;
+    let back: Vec<_> = pads(&again).iter().map(|p| (p.angle, p.size, p.hole.as_ref().map(|h| (h.diameter, h.slot)))).collect();
+    assert_eq!(back, got);
+}
