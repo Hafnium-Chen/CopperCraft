@@ -6,6 +6,7 @@
 
 use super::*;
 use coppercraft_model::pcb::NetId;
+use flat::Geo;
 
 #[derive(Clone, Copy)]
 enum Join {
@@ -60,10 +61,8 @@ pub(crate) fn fill(board: &Board, cu: &[Cu], layers: &[Layer], net: Option<NetId
                 c.geo.grown(0.0, tol, &mut obstacles);
                 continue;
             }
-            Role::KeepOut => {
-                c.geo.grown(s.clearance as f64, tol, &mut obstacles);
-                continue;
-            }
+            // Altium's planes ignore keep-outs: only the pullback keeps them off the board edge.
+            Role::KeepOut => continue,
             // Other copper on the plane layer (another pour, a region) keeps clear if it is not ours.
             Role::Copper if net.is_none() || c.net != net => {
                 c.geo.grown(s.clearance as f64, tol, &mut obstacles);
@@ -90,8 +89,13 @@ pub(crate) fn fill(board: &Board, cu: &[Cu], layers: &[Layer], net: Option<NetId
                 for i in 0..spokes.max(1) {
                     let a = (c.angle + 45.0 + 360.0 * f64::from(i) / f64::from(spokes.max(1))).to_radians();
                     let d = (a.cos(), a.sin());
-                    let len = c.geo.reach(c.at, d) + expansion + gap + width;
-                    let from = (c.at.x as f64, c.at.y as f64);
+                    // A slot's spokes leave from the centre of its nearer round end, as Altium's do.
+                    let at = match c.geo {
+                        Geo::Cap(a, b, _) => if (b.x - a.x) as f64 * d.0 + (b.y - a.y) as f64 * d.1 >= 0.0 { b } else { a },
+                        _ => c.at,
+                    };
+                    let len = c.geo.reach(at, d) + expansion + gap + width;
+                    let from = (at.x as f64, at.y as f64);
                     bars.extend(geo::bar(from, (from.0 + d.0 * len, from.1 + d.1 * len), width / 2.0 - 2.0));
                 }
             }
