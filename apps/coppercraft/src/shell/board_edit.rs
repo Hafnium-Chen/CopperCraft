@@ -612,12 +612,12 @@ impl Shell {
         true
     }
 
-    /// The dialogs, and the board's grid and units, once a frame.
     /// Close Move Selection by X, Y. False when it was not open.
     pub(super) fn close_move_dialog(&mut self) -> bool {
         std::mem::take(&mut self.be.move_open)
     }
 
+    /// The dialogs, and the board's grid and units, once a frame.
     pub(super) fn edit_windows(&mut self, ctx: &egui::Context) {
         let bi = self.board_index();
         let opts = self.be_board().and_then(|b| b.options.clone());
@@ -645,7 +645,7 @@ impl Shell {
         if !self.be.move_open {
             return;
         }
-        let (mut open, mut go) = (true, false);
+        let (mut open, mut go, mut enter) = (true, false, false);
         let n = self.session.selection.len();
         let s = &mut self.be;
         let focus = std::mem::take(&mut s.move_focus);
@@ -667,10 +667,11 @@ impl Shell {
                         field.state.cursor.set_char_range(Some(all));
                         field.state.store(ui.ctx(), field.response.id);
                     }
+                    // Only Enter typed here: one pressed in Properties or any other field is not ours.
+                    enter |= field.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     ui.end_row();
                 }
             });
-            let enter = !focus && ui.input(|i| i.key_pressed(egui::Key::Enter));
             go = ui.add_enabled(n > 0, egui::Button::new("Move")).clicked() || enter && n > 0;
         });
         self.be.move_open = open;
@@ -978,6 +979,37 @@ mod tests {
             assert_eq!(at(&s), coppercraft_model::geom::pt(start.x + 2_000_000, start.y - 2_540_000), "{kind:?}");
             s.session.run("edit.undo", json!({})).unwrap();
             assert_eq!(at(&s), start, "{kind:?}: one undo takes the move back");
+            // Enter in a field elsewhere is not the dialog's.
+            open(&mut s);
+            let mut other = String::new();
+            for (grab, events) in [(true, vec![]), (false, vec![]), (false, vec![key(Key::Enter)])] {
+                let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                    let field = ui.text_edit_singleline(&mut other);
+                    if grab {
+                        field.request_focus();
+                    }
+                    s.handle_keys(ui.ctx());
+                    s.edit_windows(ui.ctx());
+                });
+                out.textures_delta.clear();
+            }
+            assert!(s.be.move_open, "{kind:?}: Enter elsewhere leaves the dialog open");
+            assert_eq!(at(&s), start, "{kind:?}: Enter elsewhere moves nothing");
+            frame(&mut s, vec![key(Key::Escape)]);
+            frame(&mut s, vec![]);
+            // Enter straight after opening moves by the last values, and so does Enter on Move.
+            for tabs in [0, 2] {
+                open(&mut s);
+                for _ in 0..tabs {
+                    frame(&mut s, vec![key(Key::Tab)]);
+                    frame(&mut s, vec![]);
+                }
+                frame(&mut s, vec![key(Key::Enter)]);
+                assert!(!s.be.move_open, "{kind:?}: Enter after {tabs} tabs closes");
+                assert_eq!(at(&s), coppercraft_model::geom::pt(start.x + 2_000_000, start.y - 2_540_000), "{kind:?} after {tabs} tabs");
+                s.session.run("edit.undo", json!({})).unwrap();
+                frame(&mut s, vec![]);
+            }
             // M,X is the short chord for the same dialog.
             for (k, t) in [(Key::M, "m"), (Key::X, "x")] {
                 frame(&mut s, typed(k, t));
