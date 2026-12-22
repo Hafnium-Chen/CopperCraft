@@ -114,6 +114,8 @@ pub(super) struct Docking {
     native: InAppNativeAdapter,
     store: DirectLayoutStore,
     registry: PanelRegistry,
+    /// panels.txt, kept to rebuild the runtime when Allow Dock changes a panel's zones.
+    nodes: Vec<super::outline::Node>,
     /// Write layout.json when the layout changes (not in automated runs).
     save: bool,
     saved_revision: u64,
@@ -154,14 +156,36 @@ fn zone_of(dock: Option<&str>) -> Zone {
 
 /// The registry of every panel in panels.txt.
 pub(super) fn registry(panels: &[super::outline::Node]) -> PanelRegistry {
+    registry_allowing(panels, &Default::default())
+}
+
+/// The zones a panel may be docked in: floating always, the bottom edge when it may dock
+/// horizontally, the left and right edges when it may dock vertically.
+fn allowed_zones((horizontal, vertical): (bool, bool)) -> std::collections::BTreeSet<Zone> {
+    let mut zones: std::collections::BTreeSet<Zone> = [Zone::Floating].into_iter().collect();
+    if horizontal {
+        zones.insert(Zone::Bottom);
+    }
+    if vertical {
+        zones.insert(Zone::Left);
+        zones.insert(Zone::Right);
+    }
+    zones
+}
+
+/// The registry with each panel's Allow Dock choice applied: the host offers drop targets only in
+/// the zones a spec allows, so a barred side shows none while that panel is dragged.
+fn registry_allowing(panels: &[super::outline::Node], allow: &std::collections::HashMap<String, (bool, bool)>) -> PanelRegistry {
     let mut registry = PanelRegistry::default();
     for p in panels {
         let Some(kind) = p.command.as_deref().and_then(|c| PanelKind::new(c).ok()) else { continue };
+        let allowed_zones = allowed_zones(allow.get(&kind.0).copied().unwrap_or((true, true)));
+        let default_zone = Some(zone_of(p.attr("dock"))).filter(|z| allowed_zones.contains(z)).unwrap_or(Zone::Floating);
         let spec = PanelSpec {
             title_key: format!("{}.title", kind.0),
             icon: "list".into(),
-            allowed_zones: [Zone::Left, Zone::Right, Zone::Bottom, Zone::Floating].into_iter().collect(),
-            default_zone: zone_of(p.attr("dock")),
+            allowed_zones,
+            default_zone,
             min_size: Size { width: 180.0, height: 120.0 },
             default_size: Size { width: 280.0, height: 260.0 },
             max_size: Size { width: 1600.0, height: 1200.0 },
@@ -180,6 +204,30 @@ pub(super) fn registry(panels: &[super::outline::Node]) -> PanelRegistry {
         let _ = registry.register(spec);
     }
     registry
+}
+
+/// A runtime over `layout` with a controller registered for every panel in panels.txt.
+fn build_runtime(panels: &[super::outline::Node], registry: &PanelRegistry, layout: Layout) -> PanelResult<PanelRuntime> {
+    let service = LayoutService::new(registry.clone(), layout, HostCapabilities { native_windows: false, persistence: true, max_native_hosts: 0 })?;
+    let environment = RuntimeEnvironment {
+        workspace: WorkspaceId::new(WORKSPACE)?,
+        document: Some(DocumentId::new("coppercraft.project")?),
+        window: HostId::new("coppercraft.window")?,
+        viewport: ViewportId::new("coppercraft.viewport")?,
+        direction: Direction::Ltr,
+        motion: Motion::Reduced,
+    };
+    let mut runtime = PanelRuntime::new(service, environment)?;
+    for p in panels {
+        let Some(kind) = p.command.as_deref().and_then(|c| PanelKind::new(c).ok()) else { continue };
+        let title = p.label.clone();
+        let editors: Option<Vec<String>> = p.attr("editors").map(|e| e.split(',').map(str::to_string).collect());
+        runtime.register(
+            kind,
+            ControllerBinding { ownership: Ownership::Workspace, create: Box::new(move |_, _| Ok(Box::new(Panel { title: title.clone(), editors: editors.clone() }))) },
+        )?;
+    }
+    Ok(runtime)
 }
 
 fn section(name: &str) -> SectionId {
@@ -270,25 +318,7 @@ impl Docking {
         let automated = cfg!(test) || recovery::automated() || std::env::vars_os().any(|(k, _)| { let k = k.to_string_lossy(); k.starts_with("COPPERCRAFT_") && k != "COPPERCRAFT_TIMING" });
         let saved = if automated { None } else { file().and_then(|f| std::fs::read(f).ok()) };
         let layout = load_bytes(saved.as_deref(), &registry).or_else(|_| default_layout(&registry))?;
-        let service = LayoutService::new(registry.clone(), layout, HostCapabilities { native_windows: false, persistence: true, max_native_hosts: 0 })?;
-        let environment = RuntimeEnvironment {
-            workspace: WorkspaceId::new(WORKSPACE)?,
-            document: Some(DocumentId::new("coppercraft.project")?),
-            window: HostId::new("coppercraft.window")?,
-            viewport: ViewportId::new("coppercraft.viewport")?,
-            direction: Direction::Ltr,
-            motion: Motion::Reduced,
-        };
-        let mut runtime = PanelRuntime::new(service, environment)?;
-        for p in panels {
-            let Some(kind) = p.command.as_deref().and_then(|c| PanelKind::new(c).ok()) else { continue };
-            let title = p.label.clone();
-            let editors: Option<Vec<String>> = p.attr("editors").map(|e| e.split(',').map(str::to_string).collect());
-            runtime.register(
-                kind,
-                ControllerBinding { ownership: Ownership::Workspace, create: Box::new(move |_, _| Ok(Box::new(Panel { title: title.clone(), editors: editors.clone() }))) },
-            )?;
-        }
+        let runtime = build_runtime(panels, &registry, layout)?;
         // As SolidCraft's own panels: cards that let the canvas show through their edges.
         let mut options = HostOptions::default();
         options.geometry.default_opaque = false;
@@ -298,7 +328,7 @@ impl Docking {
         let mut host = WorkspacePanelHost::new(options)?;
         host.set_float_on_empty_drop(true);
         let saved_revision = runtime.layout().inspect().revision;
-        Ok(Self { runtime, host, native: InAppNativeAdapter, store: DirectLayoutStore, registry, save: !automated, saved_revision, script: Script::default(), wheel_started_on_panel: false, trackpad_gesture: false, dark: solidcraft_theme::is_dark(), restore: None, menu: None, menu_id: egui::Id::unique("panel-menu"), allow: Default::default(), unmaximized: Default::default() })
+        Ok(Self { runtime, host, native: InAppNativeAdapter, store: DirectLayoutStore, registry, nodes: panels.to_vec(), save: !automated, saved_revision, script: Script::default(), wheel_started_on_panel: false, trackpad_gesture: false, dark: solidcraft_theme::is_dark(), restore: None, menu: None, menu_id: egui::Id::unique("panel-menu"), allow: Default::default(), unmaximized: Default::default() })
     }
 
     fn apply(&mut self, models: &Models, mutations: Vec<Mutation>) -> PanelResult<LayoutReply> {
@@ -746,22 +776,11 @@ impl Docking {
             self.menu = None;
         }
         let pick = pick?;
+        if let Pick::Allow(nh, nv) = pick {
+            return self.set_allow(models, &panel, at, nh, nv).err().map(|e| format!("panels: {e}"));
+        }
         let mutations = match pick {
-            Pick::Allow(nh, nv) => {
-                self.allow.insert(panel.0.clone(), (nh, nv));
-                // A panel in a dock it is no longer allowed in moves to one it is.
-                let zone = section_now.location.zone();
-                let barred = (!nh && is_dock_zone(zone, true)) || (!nv && is_dock_zone(zone, false));
-                if !barred {
-                    vec![]
-                } else if nv {
-                    vec![Mutation::Move { instance: panel.clone(), destination: self.dock_destination(Zone::Right, &panel) }]
-                } else if nh {
-                    vec![Mutation::Move { instance: panel.clone(), destination: self.dock_destination(Zone::Bottom, &panel) }]
-                } else {
-                    vec![self.float_move(&panel, at)]
-                }
-            }
+            Pick::Allow(..) => vec![],
             Pick::Float => vec![self.float_move(&panel, at)],
             Pick::Group(id) => {
                 let index = self.runtime.layout().layout().sections.iter().find(|s| s.id == id).map_or(0, |s| s.tabs.len());
@@ -787,6 +806,43 @@ impl Docking {
             return None;
         }
         self.apply(models, mutations).err().map(|e| format!("panels: {e}"))
+    }
+
+    /// Allow Dock for `panel`: a panel in a dock it is no longer allowed in moves to one it is
+    /// (else floats), then the registry is rebuilt so the host offers no drop target on a barred
+    /// side while it is dragged.
+    pub(super) fn set_allow(&mut self, models: &Models, panel: &InstanceId, at: egui::Pos2, nh: bool, nv: bool) -> PanelResult<()> {
+        let zone = self.runtime.layout().layout().containing(panel)?.location.zone();
+        let barred = (!nh && is_dock_zone(zone, true)) || (!nv && is_dock_zone(zone, false));
+        if barred {
+            let mutation = if nv {
+                Mutation::Move { instance: panel.clone(), destination: self.dock_destination(Zone::Right, panel) }
+            } else if nh {
+                Mutation::Move { instance: panel.clone(), destination: self.dock_destination(Zone::Bottom, panel) }
+            } else {
+                self.float_move(panel, at)
+            };
+            self.apply(models, vec![mutation])?;
+        }
+        let before = self.allow.insert(panel.0.clone(), (nh, nv));
+        let registry = registry_allowing(&self.nodes, &self.allow);
+        let layout = self.runtime.layout().layout().clone();
+        match build_runtime(&self.nodes, &registry, layout) {
+            Ok(runtime) => {
+                self.saved_revision = u64::MAX;
+                self.runtime = runtime;
+                self.registry = registry;
+                self.host.invalidate_geometry();
+                Ok(())
+            }
+            Err(e) => {
+                match before {
+                    Some(b) => self.allow.insert(panel.0.clone(), b),
+                    None => self.allow.remove(&panel.0),
+                };
+                Err(e)
+            }
+        }
     }
 
     fn float_move(&self, panel: &InstanceId, at: egui::Pos2) -> Mutation {
@@ -915,6 +971,33 @@ mod tests {
         docking.intercept_menu(&mut raw);
         assert_eq!(raw.events.len(), 1);
         assert!(docking.menu.is_none());
+    }
+
+    #[test]
+    fn allow_dock_removes_the_drop_targets_of_a_barred_side() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let docking = shell.docking.as_mut().unwrap();
+        let models = Models("sch");
+        let projects = InstanceId::new("view.panel.projects").unwrap();
+        let zones = |d: &Docking| d.runtime.layout().registry().get(&PanelKind::new("view.panel.projects").unwrap()).unwrap().allowed_zones.clone();
+        let at = egui::pos2(100.0, 100.0);
+        assert!(zones(docking).contains(&Zone::Bottom));
+        // Projects is docked on the left: barring the bottom edge keeps it there and offers no bottom target.
+        docking.set_allow(&models, &projects, at, false, true).unwrap();
+        let z = zones(docking);
+        assert!(!z.contains(&Zone::Bottom) && z.contains(&Zone::Left) && z.contains(&Zone::Right) && z.contains(&Zone::Floating));
+        assert_eq!(docking.runtime.layout().layout().containing(&projects).unwrap().location.zone(), Zone::Left);
+        // Barring the left and right edges as well sends it to float, and only floating is left.
+        docking.set_allow(&models, &projects, at, false, false).unwrap();
+        assert_eq!(zones(docking), [Zone::Floating].into_iter().collect());
+        assert_eq!(docking.runtime.layout().layout().containing(&projects).unwrap().location.zone(), Zone::Floating);
+        // Other panels are unaffected.
+        let props = PanelKind::new("view.panel.properties").unwrap();
+        assert!(docking.runtime.layout().registry().get(&props).unwrap().allowed_zones.contains(&Zone::Right));
+        // Allowing again restores the sides.
+        docking.set_allow(&models, &projects, at, true, true).unwrap();
+        assert!(zones(docking).contains(&Zone::Left));
     }
 
     fn panels() -> Vec<super::super::outline::Node> {
