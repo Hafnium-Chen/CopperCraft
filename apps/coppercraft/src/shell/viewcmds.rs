@@ -223,7 +223,7 @@ impl Shell {
                     self.messages.push("Revert: save the project first; an unsaved project has no revision to go back to".into());
                 } else if crate::shell::dialog::MessageDialog::new()
                     .set_title("Revert")
-                    .set_description("Throw away every change since the last saved revision? Changed and deleted files are put back. This cannot be undone.")
+                    .set_description("Throw away every change since the last saved revision? Changed and deleted files are put back, in the project's folder; other files in the same git repository are left alone. This cannot be undone.")
                     .set_buttons(crate::shell::dialog::MessageButtons::YesNo)
                     .show()
                     == crate::shell::dialog::MessageDialogResult::Yes
