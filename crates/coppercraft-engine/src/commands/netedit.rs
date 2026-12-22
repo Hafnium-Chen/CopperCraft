@@ -5,10 +5,11 @@ use super::board_mut;
 use super::selmore::pieces;
 use crate::{Command, Error, Result, params};
 use coppercraft_model::geom::Coord;
+use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, NetId};
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub fn all() -> Vec<&'static Command> {
     vec![&EDIT_NETS, &FROM_COPPER]
@@ -40,6 +41,61 @@ fn set_net(i: &mut pcb::Item, net: Option<NetId>) {
     if let pcb::Kind::Pad(p) = &mut i.kind {
         p.net = net;
     }
+}
+
+/// The parts' pads by net, as (part, index in its footprint).
+pub(super) type PadNets = BTreeMap<NetId, Vec<(Id, usize)>>;
+
+pub(super) fn pad_nets(b: &pcb::Board) -> PadNets {
+    let mut out = PadNets::new();
+    for c in &b.components {
+        for (k, i) in c.footprint.items.iter().enumerate().filter(|(_, i)| matches!(i.kind, pcb::Kind::Pad(_))) {
+            if let Some(n) = net_of(i) { out.entry(n).or_default().push((c.id, k)) }
+        }
+    }
+    out
+}
+
+/// After an update gave the pads new nets: move the copper of each net whose pads (`was`, before)
+/// all went to one other net along with them. All nets move at once, so two may swap. Returns
+/// the moves as JSON, and warnings for copper left behind: its pads split between several nets,
+/// or went with their parts while other parts took over the net.
+pub(super) fn follow_pads(b: &mut pcb::Board, was: &PadNets) -> (Vec<serde_json::Value>, Vec<String>) {
+    let copper_net = |i: &pcb::Item| match &i.kind {
+        pcb::Kind::Pour(p) => p.net.or(i.net),
+        _ => net_of(i),
+    };
+    let mut copper: BTreeMap<NetId, usize> = BTreeMap::new();
+    for n in b.items.iter().chain(&b.shelved).filter_map(|i| copper_net(i)) {
+        *copper.entry(n).or_default() += 1;
+    }
+    let parts: HashMap<Id, &pcb::Component> = b.components.iter().map(|c| (c.id, &**c)).collect();
+    let now: BTreeMap<NetId, BTreeSet<Option<NetId>>> = was.iter().map(|(n, pads)| (*n, pads.iter().filter_map(|(c, k)| parts.get(c).map(|c| net_of(&c.footprint.items[*k]))).collect())).collect();
+    let name = |n: NetId| b.net_name(n).unwrap_or("?").to_string();
+    let (mut to, mut moved, mut warnings) = (BTreeMap::new(), vec![], vec![]);
+    for (&n, dests) in &now {
+        let items = copper.get(&n).copied().unwrap_or(0);
+        let others: Vec<NetId> = dests.iter().flatten().copied().filter(|m| *m != n).collect();
+        if let (1, [m]) = (dests.len(), &others[..]) {
+            to.insert(n, *m);
+            if items > 0 { moved.push(json!({"from": name(n), "to": name(*m), "items": items})) }
+        } else if items > 0 && !others.is_empty() {
+            let all: Vec<String> = dests.iter().map(|d| d.map_or("no net".into(), name)).collect();
+            warnings.push(format!("the pads of net {} are now on several nets ({}), so its tracks, vias and pours were left on {}: check them, and put each on its net with pcb.set_net", name(n), all.join(", "), name(n)));
+        } else if items > 0 && dests.is_empty() && now.values().any(|d| d.contains(&Some(n))) {
+            warnings.push(format!("the parts that were on net {} were removed and other parts are on a net of that name now, but the tracks, vias and pours of the removed ones are still there: delete them", name(n)));
+        }
+    }
+    let inside = b.components.iter_mut().filter(|c| c.footprint.items.iter().any(|i| !matches!(i.kind, pcb::Kind::Pad(_)) && i.net.is_some_and(|n| to.contains_key(&n))));
+    for i in inside.flat_map(|c| c.footprint.items.iter_mut()).filter(|i| !matches!(i.kind, pcb::Kind::Pad(_))) {
+        if let Some(m) = i.net.and_then(|n| to.get(&n)) { i.net = Some(*m) }
+    }
+    for i in b.items.iter_mut().chain(b.shelved.iter_mut()) {
+        let Some(m) = copper_net(i).and_then(|n| to.get(&n)) else { continue };
+        set_net(i, Some(*m));
+        if let pcb::Kind::Pour(p) = &mut i.kind { p.net = Some(*m) }
+    }
+    (moved, warnings)
 }
 
 /// A part's pad, written "U1.3".

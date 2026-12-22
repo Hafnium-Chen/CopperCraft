@@ -71,6 +71,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    A part with no schematic symbol (a mounting hole, a test point) goes straight on the board with
    `pcb.place.footprint {"board": 0, "part": "RES-0603", "at": ["10mm", "5mm"]}`; note that
    `pcb.update_from_schematic` removes footprints the schematic does not have.
+   When a net is renamed its tracks, vias and pours follow the pads (`copper_moved`). Read `warnings`:
+   they name nets whose copper was left because the pads split between several nets (use
+   `pcb.set_net`), and placed parts that still have another footprint than the schematic's part.
    Change a placed part with `pcb.component.set {"designator": "R1", "new_designator": "R10", "comment": "1k",
    "footprint": "RES-0805", "layer": "bottom", "rotation": 90, "x": "13mm", "y": "10mm", "locked": true}`;
    only the fields you give change. A new designator is also given to the schematic part, and a new
@@ -633,6 +636,7 @@ A part with several units (library id `OPAMP-DUAL-SOIC8`, a dual op-amp) is plac
 - The same sheet several times (multi-channel): place one `sch.place.sheet_symbol` with the same `child_sheet` for each copy, or one symbol named `Repeat(Name, First, Last)`, such as `Repeat(Channel, 1, 4)`. Draw the sheet once: its R1 stays R1 there, and the board gets R1.1, R1.2 and so on (R1.2.1 is channel 1 inside channel 2). A sheet used once keeps plain R1. Plain copies are numbered in the order they were added; this order has not been checked against Altium, so use `Repeat` when the numbers must match an Altium project.
   - Each channel has its own nets (`MID.1`, `MID.2`); power ports are shared, as are labels and ports when `sch.set_net_scope` makes them global. Each symbol's entries reach only its own channel. On a Repeat symbol an entry `SIG` joins that port of every channel; an entry `Repeat(SIG)` wired to a bus `D[1..4]` gives each channel one member, in order.
   - `pcb.update_from_schematic` adds, renames and removes channels and keeps each part where it is. It returns `renamed`, for example R1 to R1.1 when a second symbol is added. When a copy is deleted the later ones move up a number.
+  - On an imported Altium board the channel parts may have other names (R1A, R1_CH1). `pcb.update_from_schematic` then refuses, because it would replace the placed parts: tie each to its channel with `pcb.component_link.set {"component": "R1A", "schematic": "R1.1"}` and run it again.
   - Change the drawn part (`sch.set_param {designator: "R1"}`) to change every channel. Variants, the BOM and pick and place use the board names (R1.1). `sch.update_from_pcb` carries a pin or footprint swap back only when every channel has it, and `warnings` says what is missing.
   - ERC reports a bad range, two Repeats with the same channel number and a sheet that contains itself as `repeated_sheet`, and `pcb.update_from_schematic` refuses until they are fixed.
 - `sch.design.create_sheet_from_symbol {sheet, id}` makes the sheet a symbol stands for, with a port per entry. `sch.sheet_entry.set {sheet, id, entry, name?, io?}` edits one entry by its zero-based index without moving its wire anchor. `sch.design.create_symbol_from_sheet {sheet, at, child_sheet}` goes the other way.
