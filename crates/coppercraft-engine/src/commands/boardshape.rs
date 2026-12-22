@@ -48,7 +48,7 @@ fn outline_from(b: &pcb::Board, ids: &[u64]) -> Result<Vec<pcb::Edge>> {
             pcb::Kind::Track { a, b, .. } if a != b => pieces.push(pcb::Edge::Line { a: *a, b: *b }),
             pcb::Kind::Arc { arc, .. } if arc.is_circle() => whole.push(vec![pcb::Edge::Arc { arc: *arc }]),
             pcb::Kind::Arc { arc, .. } => pieces.push(pcb::Edge::Arc { arc: *arc }),
-            pcb::Kind::Fill { a, b, .. } => whole.push(ring(&coppercraft_model::geom::Polygon::rect(coppercraft_model::geom::Rect::new(*a, *b)).outline)),
+            pcb::Kind::Fill { a, b, angle, .. } => whole.push(ring(&coppercraft_model::outline::fill_ring(*a, *b, *angle))),
             pcb::Kind::Region { polygon, .. } => whole.push(ring(&polygon.outline)),
             _ => {}
         }

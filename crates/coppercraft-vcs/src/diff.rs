@@ -540,7 +540,12 @@ fn pcb_changed(ba: &Board, x: &pcb::Item, bb: &Board, y: &pcb::Item) -> String {
             }
             points(&[p.at], &[q.at], &mut parts);
         }
-        (Fill { a: a1, b: b1, .. }, Fill { a: a2, b: b2, .. }) => points(&[*a1, *b1], &[*a2, *b2], &mut parts),
+        (Fill { a: a1, b: b1, angle: r1, .. }, Fill { a: a2, b: b2, angle: r2, .. }) => {
+            points(&[*a1, *b1], &[*a2, *b2], &mut parts);
+            if r1 != r2 {
+                parts.push(format!("rotated {} to {}", deg(*r1), deg(*r2)));
+            }
+        }
         _ => {}
     }
     summary(pcb_label(ba, x), parts)
