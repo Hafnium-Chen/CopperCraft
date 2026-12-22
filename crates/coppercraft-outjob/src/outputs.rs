@@ -159,7 +159,20 @@ pub(crate) fn bom(project: &Project, board: Option<&Board>, variant: Option<&str
     if s.format == BomFormat::Xlsx {
         return crate::xlsx::workbook("Bill of Materials", &columns, &rows, &["Quantity", "Qty", "Item #", "Item"]);
     }
-    Ok(std::iter::once(columns).chain(rows).map(|r| csv_line(&r)).collect::<String>().into_bytes())
+    match s.format {
+        BomFormat::Tsv => Ok(std::iter::once(columns).chain(rows).map(|r| r.iter().map(|f| f.replace(['\t', '\n', '\r'], " ")).collect::<Vec<_>>().join("\t") + "\n").collect::<String>().into_bytes()),
+        BomFormat::Html => {
+            let esc = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+            let row = |cells: &[String], tag: &str| format!("<tr>{}</tr>\n", cells.iter().map(|c| format!("<{tag}>{}</{tag}>", esc(c))).collect::<String>());
+            let mut out = format!("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>Bill of Materials</title></head>\n<body>\n<table border=\"1\" cellspacing=\"0\" cellpadding=\"4\">\n{}", row(&columns, "th"));
+            for r in &rows {
+                out.push_str(&row(r, "td"));
+            }
+            out.push_str("</table>\n</body></html>\n");
+            Ok(out.into_bytes())
+        }
+        _ => Ok(std::iter::once(columns).chain(rows).map(|r| csv_line(&r)).collect::<String>().into_bytes()),
+    }
 }
 
 /// The BOM as an .xlsx workbook (the table `bom_table` builds).

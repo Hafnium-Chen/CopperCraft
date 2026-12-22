@@ -140,6 +140,20 @@ pub enum Units {
 pub enum BomFormat {
     Csv,
     Xlsx,
+    /// Tab-separated text, as Altium's .txt export.
+    Tsv,
+    Html,
+}
+
+impl BomFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            BomFormat::Csv => "csv",
+            BomFormat::Xlsx => "xlsx",
+            BomFormat::Tsv => "tsv",
+            BomFormat::Html => "html",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
