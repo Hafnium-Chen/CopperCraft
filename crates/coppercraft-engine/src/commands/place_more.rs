@@ -321,8 +321,8 @@ fn outline_of(b: &pcb::Board, ids: &[u64]) -> Result<(Vec<Point>, pcb::Layer, Op
                 segs.push(arc.flatten(10_000));
                 layers.push(*layer);
             }
-            pcb::Kind::Fill { layer, a, b, .. } => {
-                direct = Some(Polygon::rect(Rect::new(*a, *b)).outline);
+            pcb::Kind::Fill { layer, a, b, angle } => {
+                direct = Some(coppercraft_model::outline::fill_ring(*a, *b, *angle));
                 layers.push(*layer);
             }
             pcb::Kind::Region { layer, polygon, .. } => {
@@ -721,5 +721,45 @@ mod tests {
         s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["2mm", "5mm"], ["15mm", "5mm"]], "net": "SIG", "width": "0.25mm"})).unwrap();
         assert_eq!(s.run("pcb.tools.polygon_pours.repour_modified", json!({})).unwrap()["repoured"].as_array().unwrap().len(), 1);
         assert_eq!(s.run("pcb.tools.polygon_pours.repour_modified", json!({})).unwrap()["repoured"], json!([]));
+    }
+
+    #[test]
+    fn commands_read_a_turned_fill_as_turned() {
+        use crate::{Sel, Session};
+        use coppercraft_model::geom::{Rect, mm};
+        use coppercraft_model::pcb;
+        use serde_json::json;
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let id = s.run("pcb.place.fill", json!({"board": 0, "a": ["3mm", "2.9mm"], "b": ["7mm", "3.1mm"]})).unwrap()["id"].as_u64().unwrap();
+        for i in s.project.boards[0].items.iter_mut() {
+            if let pcb::Kind::Fill { angle, .. } = &mut i.kind {
+                *angle = 45.0;
+            }
+        }
+        // 4 by 0.2 mm at 45 degrees reaches 2.1 / root 2 = 1.485 mm each way from (5, 3).
+        let turned = |what: &str, r: Rect| assert!((r.max.x - mm(6.485)).abs() < 1000 && (r.max.y - mm(4.485)).abs() < 1000, "{what}: {r:?}");
+        let sel = Sel::Board { board: 0, id };
+        turned("extent", crate::commands::edit2::extent(&s, sel).unwrap());
+        s.selection = vec![sel];
+        let m = s.run("reports.measure_selected_objects", json!({"board": 0})).unwrap();
+        assert!((m["width_mm"].as_f64().unwrap() - 2.97).abs() < 0.01, "{m}");
+        let part = pcb::Component {
+            id: coppercraft_model::Id(999), origin: None, designator: "U1".into(), placement: Default::default(),
+            footprint: pcb::Footprint { items: vec![pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: s.project.boards[0].items[0].kind.clone() }], ..Default::default() },
+            params: vec![], unique_id: String::new(), locked: false,
+        };
+        turned("part box", crate::commands::align::body_box(&part));
+        let region = s.run("pcb.tools.convert.create_region_from_selected_primitives", json!({"board": 0, "items": [id]})).unwrap()["id"].as_u64().unwrap();
+        turned("region", s.project.boards[0].items.iter().find_map(|i| match &i.kind {
+            pcb::Kind::Region { polygon, .. } if i.id.0 == region => Some(polygon.bbox()),
+            _ => None,
+        }).unwrap());
+        s.run("pcb.design.board_shape.define_from_selected_objects", json!({"board": 0, "items": [id]})).unwrap();
+        let corners: Rect = s.project.boards[0].outline.iter().map(|e| match e {
+            pcb::Edge::Line { a, .. } => *a,
+            pcb::Edge::Arc { arc } => arc.start_point(),
+        }).collect();
+        turned("board shape", corners);
     }
 }

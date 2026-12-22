@@ -272,7 +272,7 @@ pub(super) fn extent(s: &Session, sel: Sel) -> Option<Rect> {
                 pcb::Kind::Arc { arc, width, .. } => arc.bbox().inflate(width / 2),
                 pcb::Kind::Via(v) => Rect::new(v.at, v.at).inflate(v.diameter / 2),
                 pcb::Kind::Pad(p) => Rect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2),
-                pcb::Kind::Fill { a, b, .. } => pts(&[*a, *b]),
+                pcb::Kind::Fill { a, b, angle, .. } => pts(&coppercraft_model::outline::fill_ring(*a, *b, *angle)),
                 pcb::Kind::Region { polygon, .. } => polygon.bbox(),
                 pcb::Kind::Pour(p) => pts(&p.outline),
                 pcb::Kind::Text(t) => super::align::board_text_box(t),
