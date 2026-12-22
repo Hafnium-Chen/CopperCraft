@@ -1,10 +1,12 @@
-//! The board's setup over the original file: its design rules (Rules6). Only values that differ from
-//! what the import reads out of the file are written; what has no place in the file is reported.
+//! The board's setup over the original file: design rules (Rules6) and the layer stack (Board6).
+//! Only values that differ from what the import reads out of the file are written, each to every
+//! key the file keeps it under; what has no place in the file is reported.
 
 use super::{Report, letters};
-use crate::pcb::checked_kinds;
-use coppercraft_altium::pcb::{PcbDoc, PropRec, Record, RuleRecord};
-use coppercraft_model::pcb::Board;
+use crate::pcb::{BOARD_REV, Ctx, checked_kinds, stack_rev1, stack_rows};
+use coppercraft_altium::pcb::stack::{CORE, PREPREG};
+use coppercraft_altium::pcb::{PcbDoc, PropRec, Record, RuleRecord, build::mil, nm_to_units, units};
+use coppercraft_model::pcb::{Board, Layer, Ply, StackKind, StackLayer};
 use coppercraft_model::rules::Rule;
 use std::collections::BTreeSet;
 
@@ -78,7 +80,7 @@ pub(super) fn write_rules(board: &Board, reference: &Board, doc: &mut PcbDoc, fi
     let profiles = doc.board().map(crate::impedance::read_profiles).unwrap_or_default();
     let checked = checked_kinds(doc);
     // Imports before revision 2 may lack a property of ours; that is not an edit.
-    let first_import = board.imported < 2;
+    let first_import = board.imported < BOARD_REV;
     let mut unwritten: Vec<(String, String)> = vec![];
     let pairs = pair_rules(&board.rules, was);
     // Altium's keys for the profile rule `r` follows.
@@ -173,4 +175,145 @@ pub(super) fn write_rules(board: &Board, reference: &Board, doc: &mut PcbDoc, fi
         }
     }
     report.lost(file, "the design rules", unwritten);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Layer stack
+
+/// Where a stack's layers are: copper in order, the plies in each gap below it, and the rest.
+struct Layout {
+    copper: Vec<usize>,
+    gaps: Vec<Vec<usize>>,
+    sides: Vec<usize>,
+}
+
+fn layout(ls: &[StackLayer]) -> Layout {
+    let mut out = Layout { copper: vec![], gaps: vec![], sides: vec![] };
+    for (i, l) in ls.iter().enumerate() {
+        match l.kind {
+            StackKind::Signal | StackKind::Plane => {
+                out.copper.push(i);
+                out.gaps.push(vec![]);
+            }
+            StackKind::Dielectric => match out.gaps.last_mut() {
+                Some(g) => g.push(i),
+                None => out.sides.push(i),
+            },
+            _ => out.sides.push(i),
+        }
+    }
+    out
+}
+
+/// A Dk as Altium writes it, with more digits when three do not hold it.
+pub(super) fn fmt_dk(v: f64) -> String {
+    let s = format!("{v:.3}");
+    if s.parse() == Ok(v) { s } else { v.to_string() }
+}
+
+pub(super) fn ply_code(p: Ply) -> u8 {
+    match p {
+        Ply::Core => CORE,
+        Ply::Prepreg => PREPREG,
+    }
+}
+
+pub(super) fn write_stack(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
+    let cx = Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect() };
+    let read = stack_rows(doc, &cx);
+    let (now, was) = (&board.stack.layers, &read.stack.layers);
+    // A project from an older import has the stack as that import read it.
+    let old = (board.imported < BOARD_REV).then(|| stack_rev1(doc, &cx).layers);
+    if now == was || old.as_ref() == Some(now) {
+        return;
+    }
+    let (n, w, o) = (layout(now), layout(was), old.as_deref().map(layout));
+    let mut lost: Vec<(String, String)> = vec![];
+    // Now, as the file has it, and as the older import had it.
+    let mut pairs: Vec<(&StackLayer, usize, Option<&StackLayer>)> = vec![];
+    let older = |pick: &dyn Fn(&Layout) -> Option<usize>| o.as_ref().and_then(pick).and_then(|i| old.as_ref()?.get(i));
+    for (k, (&a, &b)) in n.copper.iter().zip(&w.copper).enumerate() {
+        pairs.push((&now[a], b, older(&|o| o.copper.get(k).copied())));
+    }
+    for (g, (a, b)) in n.gaps.iter().zip(&w.gaps).enumerate() {
+        let one = older(&|o| o.gaps.get(g)?.first().copied());
+        if a.len() == b.len() {
+            pairs.extend(a.iter().zip(b).map(|(&a, &b)| (&now[a], b, one.filter(|_| w.gaps[g].len() == 1))));
+        } else if !(a.len() == 1 && one == Some(&now[a[0]])) {
+            lost.push((now[n.copper[g]].name.clone(), format!("{} dielectrics below it, where the file has {}", a.len(), b.len())));
+        }
+    }
+    for &a in &n.sides {
+        match w.sides.iter().find(|&&b| was[b].layer == now[a].layer) {
+            Some(&b) => pairs.push((&now[a], b, older(&|o| o.sides.iter().copied().find(|&i| old.as_ref().is_some_and(|l| l[i].layer == now[a].layer))))),
+            None => lost.push((now[a].name.clone(), "the added layer".into())),
+        }
+    }
+    lost.extend(w.sides.iter().filter(|&&b| !n.sides.iter().any(|&a| now[a].layer == was[b].layer)).map(|&b| (was[b].name.clone(), "that it was removed".to_string())));
+
+    let Some(rec) = doc.board().cloned() else { return };
+    let mut out = rec.clone();
+    for (l, b, old) in pairs {
+        let was = &was[b];
+        let row = read.rows[b].map(|r| &read.file.rows[r]);
+        let copper = matches!(was.kind, StackKind::Signal | StackKind::Plane);
+        let coated = was.kind == StackKind::SolderMask || was.kind == StackKind::Dielectric;
+        // The keys a value goes to, none when the file has no place for it.
+        let mut put = |what: &str, edited: bool, keys: Option<(&[String], &[String])>, value: Option<String>| {
+            if !edited {
+                return;
+            }
+            let ok = match (keys.filter(|k| !k.0.is_empty()), value) {
+                (Some((keys, _)), Some(v)) => keys.iter().all(|k| set_text(&mut out, k, &v)),
+                _ => false,
+            };
+            if !ok {
+                lost.push((l.name.clone(), what.into()));
+            } else if let Some((_, stale)) = keys.filter(|k| !k.1.is_empty()) {
+                lost.push((l.name.clone(), format!("{what} in {}, which already differed from the rest of the file", stale.join(", "))));
+            }
+        };
+        let units = nm_to_units(l.thickness);
+        put("name", l.name != was.name && old.is_none_or(|o| o.name != l.name), row.filter(|_| copper || was.kind == StackKind::Dielectric).map(|r| r.name.places()), Some(l.name.clone()));
+        put("thickness", units != nm_to_units(was.thickness) && old.is_none_or(|o| o.thickness != l.thickness), row.filter(|_| copper || coated).map(|r| r.thickness.places()), Some(mil(units)));
+        put("material", l.material != was.material && old.is_none_or(|o| o.material != l.material), row.filter(|_| coated).map(|r| r.material.places()), Some(l.material.clone()));
+        put("Dk", l.dielectric_constant != was.dielectric_constant && old.is_none_or(|o| o.dielectric_constant != l.dielectric_constant), row.filter(|_| coated).map(|r| r.constant.places()), l.dielectric_constant.map(fmt_dk));
+        put("type (core or prepreg)", l.ply != was.ply && old.is_none_or(|o| o.ply != l.ply), row.filter(|_| was.kind == StackKind::Dielectric).map(|r| r.ply.places()), l.ply.map(|p| ply_code(p).to_string()));
+        put("kind (signal or plane)", l.kind != was.kind, None, None);
+    }
+    // Several plies share one older height: it follows them where it was their total.
+    let total = |l: &[StackLayer], g: &[usize]| g.iter().map(|&i| l[i].thickness).sum::<i64>();
+    for (g, id) in cx.copper.iter().enumerate() {
+        let (Some(a), Some(b)) = (n.gaps.get(g), w.gaps.get(g)) else { continue };
+        let key = format!("LAYER{id}DIELHEIGHT");
+        if a.len() == b.len() && b.len() > 1 && total(now, a) != total(was, b) && out.get(&key).and_then(|v| units::parse_length(&v)).is_some_and(|v| (v - nm_to_units(total(was, b))).abs() <= b.len() as i32) {
+            set_text(&mut out, &key, &mil(nm_to_units(total(now, a))));
+        }
+    }
+    if out != rec {
+        doc.board_records_mut()[0] = out;
+        *report.changed.entry("Board6".into()).or_default() += 1;
+    }
+    report.lost(file, "the layer stack (change these in Altium under Design > Layer Stack Manager)", lost);
+}
+
+/// Impedance profiles live with the Altium stack and are solved there.
+pub(super) fn check_profiles(board: &Board, reference: &Board, file: &str, report: &mut Report) {
+    let list = |b: &Board| b.impedance.iter().map(|p| (p.name.clone(), p.differential, p.target.to_bits())).collect::<Vec<_>>();
+    if list(board) != list(reference) && !(board.imported < BOARD_REV && board.impedance.is_empty()) {
+        report.lost(file, "the impedance profiles (change these in Altium under Design > Layer Stack Manager > Impedance)", vec![("Impedance profiles".into(), "the changes to them".into())]);
+    }
+}
+
+/// A new board record's solder mask keys, where the stack gives the mask.
+pub(super) fn mask_keys(board: &Board, rec: &mut coppercraft_altium::pcb::PropRecord) {
+    for (layer, p) in [(Layer::TopSolder, "TOP"), (Layer::BottomSolder, "BOTTOM")] {
+        let Some(l) = board.stack.layers.iter().find(|l| l.layer == Some(layer) && l.kind == StackKind::SolderMask) else { continue };
+        rec.set(&format!("{p}TYPE"), "3");
+        if let Some(dk) = l.dielectric_constant {
+            rec.set(&format!("{p}CONST"), &fmt_dk(dk));
+        }
+        rec.set(&format!("{p}HEIGHT"), &mil(nm_to_units(l.thickness)));
+        set_text(rec, &format!("{p}MATERIAL"), &l.material);
+    }
 }

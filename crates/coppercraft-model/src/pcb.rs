@@ -86,6 +86,25 @@ pub struct StackLayer {
     pub material: String,
     #[serde(default)]
     pub dielectric_constant: Option<f64>,
+    /// Core or prepreg, for a dielectric that says which.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ply: Option<Ply>,
+}
+
+/// What a dielectric is made as: a cured core, or prepreg that bonds the layers in the press.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ply {
+    Core,
+    Prepreg,
+}
+
+impl Ply {
+    /// From a layer's name or material, when it says (`FR-4 core`, `Prepreg 1`).
+    pub fn of(text: &str) -> Option<Ply> {
+        let t = text.to_ascii_lowercase();
+        if t.contains("prepreg") { Some(Ply::Prepreg) } else if t.contains("core") { Some(Ply::Core) } else { None }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

@@ -202,13 +202,123 @@ fn region_polygon(r: &ap::Region) -> Polygon {
     Polygon { outline: ring(&r.outline(false)), holes: r.holes(false).unwrap_or_default().iter().map(|h| ring(h)).filter(|h| h.len() > 2).collect() }
 }
 
-/// The import revision boards are stamped with: from 2 their rules are written back.
+/// The import revision boards are stamped with: 2 reads the whole stack (mask, plies, types), and
+/// rules and stack are written back.
 pub(crate) const BOARD_REV: u32 = 2;
 
-fn stack(d: &PcbDoc, cx: &Ctx) -> LayerStack {
+/// A board's stack and the file row behind each of its layers.
+pub(crate) struct StackRead {
+    pub(crate) file: ap::stack::Stack,
+    pub(crate) stack: LayerStack,
+    /// For each layer of `stack`, its row in `file`.
+    pub(crate) rows: Vec<Option<usize>>,
+    /// Values the file does not give, as assumed here.
+    assumed: Vec<String>,
+    /// Rows of the file that were not brought across.
+    skipped: Vec<String>,
+}
+
+impl StackRead {
+    fn push(&mut self, l: StackLayer, row: Option<usize>) {
+        self.stack.layers.push(l);
+        self.rows.push(row);
+    }
+}
+
+pub(crate) fn stack_rows(d: &PcbDoc, cx: &Ctx) -> StackRead {
+    use ap::stack::{CORE, PREPREG, Row, RowKind};
+    let mut out = StackRead { file: ap::stack::Stack::default(), stack: LayerStack::default(), rows: vec![], assumed: vec![], skipped: vec![] };
+    let file = d.stack();
+    let thick = |out: &mut StackRead, r: Option<&Row>, name: &str, or: Coord| {
+        r.and_then(|r| r.thickness.value).map(nm).unwrap_or_else(|| {
+            out.assumed.push(format!("{name} {} um thick", or / 1000));
+            or
+        })
+    };
+    let side = |out: &mut StackRead, al: AL, name: &str, kind: StackKind| {
+        let at = file.rows.iter().position(|r| r.kind == RowKind::Side(al));
+        let r = at.map(|i| &file.rows[i]);
+        let mask = r.filter(|_| kind == StackKind::SolderMask);
+        let thickness = if kind == StackKind::SolderMask { thick(out, r, name, 10_000) } else { 0 };
+        let l = StackLayer { layer: Some(cx.layer(al)), name: name.into(), kind, thickness, material: mask.and_then(|r| r.material.value.clone()).unwrap_or_default(), dielectric_constant: mask.and_then(|r| r.constant.value), ply: None };
+        out.push(l, at);
+    };
+    side(&mut out, AL::TopOverlay, "Top Overlay", StackKind::Overlay);
+    side(&mut out, AL::TopPaste, "Top Paste", StackKind::Paste);
+    side(&mut out, AL::TopSolder, "Top Solder", StackKind::SolderMask);
+    let is_copper = |r: &Row| matches!(r.kind, RowKind::Copper(_));
+    let first = file.rows.iter().position(is_copper).unwrap_or(0);
+    let last = file.rows.iter().rposition(is_copper).unwrap_or(0);
+    let copper = |name: &str, layer: Layer, plane: bool, thickness: Coord| StackLayer { layer: Some(layer), name: name.into(), kind: if plane { StackKind::Plane } else { StackKind::Signal }, thickness, material: "Copper".into(), dielectric_constant: None, ply: None };
+    let (mut n, mut plies) = (0usize, 0usize);
+    for (i, r) in file.rows.iter().enumerate() {
+        match r.kind {
+            RowKind::Copper(al) => {
+                if n > 0 && plies == 0 {
+                    let name = format!("Dielectric {n}");
+                    let l = StackLayer { layer: None, thickness: thick(&mut out, None, &name, 200_000), name, kind: StackKind::Dielectric, material: String::new(), dielectric_constant: None, ply: None };
+                    out.push(l, None);
+                }
+                let name = r.name.value.clone().unwrap_or_else(|| al.name());
+                let t = thick(&mut out, Some(r), &name, 35_000);
+                out.push(copper(&name, cx.layer(al), matches!(al, AL::Plane(_)), t), Some(i));
+                (n, plies) = (n + 1, 0);
+            }
+            RowKind::Dielectric if i > first && i < last => {
+                plies += 1;
+                let name = r.name.value.clone().unwrap_or_else(|| if plies == 1 { format!("Dielectric {n}") } else { format!("Dielectric {n}.{plies}") });
+                let ply = match r.ply.value {
+                    Some(CORE) => Some(Ply::Core),
+                    Some(PREPREG) => Some(Ply::Prepreg),
+                    _ => None,
+                };
+                let thickness = thick(&mut out, Some(r), &name, 200_000);
+                out.push(StackLayer { layer: None, name, kind: StackKind::Dielectric, thickness, material: r.material.value.clone().unwrap_or_default(), dielectric_constant: r.constant.value, ply }, Some(i));
+            }
+            RowKind::Side(_) => {}
+            RowKind::Dielectric | RowKind::Other => out.skipped.push(r.name.value.clone().unwrap_or_else(|| format!("row {}", i + 1))),
+        }
+    }
+    if n == 0 {
+        for l in d.copper_layers() {
+            let al = AL::from_id(l.id);
+            out.push(copper(&l.name, cx.layer(al), matches!(al, AL::Plane(_)), 35_000), None);
+        }
+    }
+    side(&mut out, AL::BottomSolder, "Bottom Solder", StackKind::SolderMask);
+    side(&mut out, AL::BottomPaste, "Bottom Paste", StackKind::Paste);
+    side(&mut out, AL::BottomOverlay, "Bottom Overlay", StackKind::Overlay);
+    out.file = file;
+    out
+}
+
+/// The stack, with a warning for all of it the file did not say.
+fn stack(d: &PcbDoc, cx: &Ctx, warnings: &mut Vec<String>) -> LayerStack {
+    let r = stack_rows(d, cx);
+    let some = |v: &[String]| if v.len() > 8 { format!("{} and {} more", v[..8].join(", "), v.len() - 8) } else { v.join(", ") };
+    let fix = "set it under Design > Layer Stack Manager (pcb.stackup.layer)";
+    if r.file.copper().count() == 0 {
+        warnings.push(format!("{}: the file gives no layer stack, so the board has {} copper layer(s) at assumed thicknesses; {fix}, or pcb.stackup for the layer count", cx.file, r.stack.copper_count()));
+    } else if !r.assumed.is_empty() {
+        warnings.push(format!("{}: the file does not give all of the layer stack, so these are assumed: {}; {fix}", cx.file, some(&r.assumed)));
+    }
+    if !r.skipped.is_empty() {
+        warnings.push(format!("{}: layer stack rows outside the copper or of a kind not known here were not imported: {}", cx.file, some(&r.skipped)));
+    }
+    if let Some(b) = d.board().filter(|_| r.file.newer) {
+        let (now, older) = (r.file.copper().map(|c| c.0).collect::<Vec<_>>(), ap::stack::Stack::older_copper(b));
+        if older.len() > 1 && older != now {
+            warnings.push(format!("{}: the file keeps two layer stacks that differ ({} and {} copper layers); the newer one was imported, so check the layers", cx.file, now.len(), older.len()));
+        }
+    }
+    r.stack
+}
+
+/// The stack as boards of import revision 1 have it, to tell their edits from what they lack.
+pub(crate) fn stack_rev1(d: &PcbDoc, cx: &Ctx) -> LayerStack {
     let b = d.board();
     let key = |k: String| b.and_then(|b| b.get(&k));
-    let side = |layer, name: &str, kind, thick: Coord| StackLayer { layer: Some(layer), name: name.into(), kind, thickness: thick, material: String::new(), dielectric_constant: None };
+    let side = |layer, name: &str, kind, thick: Coord| StackLayer { layer: Some(layer), name: name.into(), kind, thickness: thick, material: String::new(), dielectric_constant: None, ply: None };
     let mut layers = vec![
         side(Layer::TopOverlay, "Top Overlay", StackKind::Overlay, 0),
         side(Layer::TopPaste, "Top Paste", StackKind::Paste, 0),
@@ -220,11 +330,12 @@ fn stack(d: &PcbDoc, cx: &Ctx) -> LayerStack {
         let layer = cx.layer(al);
         layers.push(StackLayer {
             layer: Some(layer),
-            name: l.name.clone(),
+            name: key(format!("LAYER{}NAME", l.id)).unwrap_or_else(|| l.name.clone()),
             kind: if plane { StackKind::Plane } else { StackKind::Signal },
             thickness: len(key(format!("LAYER{}COPTHICK", l.id))).unwrap_or(35_000),
             material: "Copper".into(),
             dielectric_constant: None,
+            ply: None,
         });
         if i + 1 < cx.copper.len() {
             layers.push(StackLayer {
@@ -234,6 +345,7 @@ fn stack(d: &PcbDoc, cx: &Ctx) -> LayerStack {
                 thickness: len(key(format!("LAYER{}DIELHEIGHT", l.id))).unwrap_or(200_000),
                 material: key(format!("LAYER{}DIELMATERIAL", l.id)).unwrap_or_default(),
                 dielectric_constant: key(format!("LAYER{}DIELCONST", l.id)).and_then(|v| v.trim().parse().ok()),
+                ply: None,
             });
         }
     }
@@ -258,7 +370,7 @@ fn font_of(tt: Option<(String, bool, bool)>) -> coppercraft_model::pcb::TextFont
 pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>) -> Board {
     let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
     let cx = Ctx { file, copper };
-    let mut b = Board { id: id(project), name: file.trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx), imported: BOARD_REV, ..Default::default() };
+    let mut b = Board { id: id(project), name: file.trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), imported: BOARD_REV, ..Default::default() };
 
     b.outline = d.board().map(outline_edges).unwrap_or_default();
     if b.outline.is_empty() {
@@ -697,7 +809,7 @@ mod tests {
     #[test]
     fn a_plane_fills_positive_with_clearance_and_split_lines() {
         let mm = |v: f64| (v * 1e6) as Coord;
-        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None };
+        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
         let mut b = Board { stack: LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] }, ..Default::default() };
         let c = [pt(0, 0), pt(mm(20.0), 0), pt(mm(20.0), mm(20.0)), pt(0, mm(20.0))];
         b.outline = (0..4).map(|k| Edge::Line { a: c[k], b: c[(k + 1) % 4] }).collect();

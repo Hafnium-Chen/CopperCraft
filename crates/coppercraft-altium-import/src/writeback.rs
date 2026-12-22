@@ -10,7 +10,8 @@
 //! and flips (Components6 plus every record the component owns, 3D bodies and regions included),
 //! pours (net, name, order, island removal, a moved or reshaped outline; the fill stays as Altium
 //! poured it, so the report asks for a repour), deleted primitives, and new objects with fresh unique ids: tracks, arcs, vias, pads, fills, texts,
-//! pours, nets, and components with their footprint primitives, and design rules (see `setup`).
+//! pours, nets, and components with their footprint primitives, design rules and the values of the
+//! layer stack (see `setup`).
 //! In a SchDoc: moved components with everything they own, designators and parameter values,
 //! wires, buses, junctions, net labels, power ports, ports and free texts (see `sch`).
 //! Everything else that was edited is listed in [`Report::warnings`], never dropped silently.
@@ -44,7 +45,7 @@ pub struct Report {
     pub deleted: BTreeMap<String, usize>,
     pub warnings: Vec<String>,
     /// Edits the files do not hold, one by one, for a caller that must not lose any. Each is in
-    /// `warnings` too. Design rules only so far: the other edits are in `warnings` alone.
+    /// `warnings` too. Design rules and the layer stack only so far: the other edits are in `warnings` alone.
     pub unwritten: Vec<Unwritten>,
 }
 
@@ -150,8 +151,8 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         {
             return Err(Error::ReimportBoard(b.name.clone()));
         }
-        // The layer stack is not written back, so copper is only placed right when the count
-        // matches. (With the same count each copper item keeps its position, and `Conv::layer` refuses a
+        // Copper layers are not added to or taken out of the file, so copper is only placed right
+        // when the count matches. (With the same count each copper item keeps its position, and `Conv::layer` refuses a
         // position where the file has no signal layer.)
         if ext(r) == "pcbdoc"
             && let Some(b) = project.boards.iter().find(|b| b.file.eq_ignore_ascii_case(&name))
@@ -1064,7 +1065,7 @@ fn voids<'a>(b: &'a Board, file: &str) -> BTreeMap<(&'a str, u32), Vec<(Layer, &
 }
 
 /// Patch `doc` so it matches `board`, recording what changed in `report`. `setup` includes the
-/// design rules, which a file written from scratch already has.
+/// design rules and layer stack, which a file written from scratch already has.
 fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: &str, setup: bool, report: &mut Report) {
     let mut scratch = Project::new("reference");
     let mut reference = crate::pcb::board(&mut scratch, doc, file, &mut vec![]);
@@ -1234,6 +1235,8 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
     add_new(board, doc, &cv, report, file);
     if setup {
         setup::write_rules(board, &reference, doc, file, report);
+        setup::write_stack(board, doc, file, report);
+        setup::check_profiles(board, &reference, file, report);
     }
 }
 

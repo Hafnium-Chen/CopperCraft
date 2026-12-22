@@ -35,6 +35,7 @@ mod update_symbols;
 mod reports;
 mod measure_snap;
 mod rules_editor;
+mod replace_part;
 mod sch_menu;
 mod sch_tools;
 mod sch_snap;
@@ -1413,6 +1414,7 @@ impl eframe::App for Shell {
         self.reports_windows(&ctx);
         self.jump_window(&ctx);
         self.sx_windows(&ctx);
+        self.replace_window(&ctx);
         self.fpm_window(&ctx);
         self.usym_window(&ctx);
         self.view_windows(&ctx);
