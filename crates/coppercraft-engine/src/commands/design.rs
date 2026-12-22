@@ -385,6 +385,12 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
             if !on.is_empty() && *on != fp.name && !w.footprints.contains(on) {
                 more_warnings.push(format!("{} has footprint {on} on the board but {} in the schematic, and the update leaves placed footprints alone: use pcb.component.set {{\"designator\": \"{}\", \"footprint\": \"{}\"}} to change the board, or sch.update_from_pcb to keep the board's", w.designator, fp.name, w.designator, part.id));
             }
+            // A replaced part is only swapped by footprint name (replace::swap_footprints), so old pads
+            // can stay under the new part's name. Said on every run, as long as they differ.
+            if *on == fp.name && coppercraft_model::param(&w.params, super::replace::REPLACED).is_some() && super::libsync::footprint_changes(b, c, part).is_some_and(|d| ["pads_added", "pads_removed", "pads_changed"].iter().any(|k| d[*k].as_array().is_some_and(|a| !a.is_empty()))) {
+                let board = if a.board == 0 { String::new() } else { format!("\"board\": {}, ", a.board) };
+                more_warnings.push(format!("{}: its pads on the board differ from the footprint of library part {} (it was replaced, and the footprint name alone does not show which pads the board has, or they were edited on the board): to take the library's pads, losing any board edits to them, use pcb.component.set {{{board}\"designator\": \"{}\", \"footprint\": \"{}\"}}", w.designator, part.id, w.designator, part.id));
+            }
         }
         let kept: Vec<&str> = no_footprint.iter().map(String::as_str).filter(|d| b.components.iter().any(|c| c.designator == *d)).collect();
         if !kept.is_empty() {
