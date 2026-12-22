@@ -127,6 +127,7 @@ pub use paste::{PASTE_ARRAY_LIMIT, paste_array_copies, paste_array_position};
 pub mod part;
 pub mod part_fp;
 pub mod part_3d;
+pub mod libsync;
 mod side;
 mod place;
 mod pour;
@@ -229,6 +230,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(part::all());
     v.extend(part_fp::all());
     v.extend(part_3d::all());
+    v.extend(libsync::all());
     v.extend(side::all());
     v.extend(rules::all());
     v.extend(pcb_route::all());
