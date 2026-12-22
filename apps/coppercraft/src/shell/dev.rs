@@ -228,7 +228,8 @@ impl Shell {
             }
             return;
         }
-        if self.dev.frame < 5 {
+        // A 3D timing run counts its frames once the models are in.
+        if self.dev.frame < 5 || super::view3d::loading() {
             return;
         }
         let now = std::time::Instant::now();

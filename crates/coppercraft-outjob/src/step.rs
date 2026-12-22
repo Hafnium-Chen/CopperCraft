@@ -399,8 +399,9 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
     let mut shape: Vec<Vec<usize>> = vec![vec![]; b3.bodies.len()];
     for p in &b3.pieces {
         if let What::Body(i) = p.what {
-            points[i].extend(p.mesh.positions.iter().map(|q| [q.x, q.y, q.z]));
-            shape[i].push(p.mesh.positions.len());
+            let m = p.world();
+            points[i].extend(m.positions.iter().map(|q| [q.x, q.y, q.z]));
+            shape[i].push(m.positions.len());
         }
     }
     let mut firsts: Vec<usize> = vec![];
@@ -433,7 +434,7 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
             continue;
         }
         let instanced = matches!(p.what, What::Body(i) if placed.values().any(|t| t.0 == i));
-        for id in solid_breps(&mut d, &name, &p.mesh) {
+        for id in solid_breps(&mut d, &name, &p.world()) {
             board_body |= matches!(p.what, What::Board(_));
             solids.push((id, (p.color.0, p.color.1, p.color.2), !instanced));
             if let What::Body(i) = p.what

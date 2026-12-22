@@ -9,6 +9,7 @@
 //! Meshing a STEP file is slow, so meshes are also kept on disk (see [`disk`]) by the hash of the
 //! file's bytes: the next session, or the next DRC run from the CLI, skips the mesher.
 
+pub mod background;
 pub mod disk;
 
 use cad_mesh::Mesh;
