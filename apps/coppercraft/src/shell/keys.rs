@@ -40,6 +40,7 @@ struct PcbTabSelection {
     seed: Sel,
     previous: Vec<Sel>,
     next: usize,
+    layer: Option<Layer>,
     edits: u64,
     generation: u64,
 }
@@ -308,6 +309,14 @@ impl Shell {
             }
             return;
         }
+        if self.keys.pcb_tab_selection.is_some() && self.board_index().is_some()
+            && !self.tool_active() && self.st.tool.is_none()
+            && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key {
+                key: egui::Key::Tab, pressed: true, repeat: true, modifiers, ..
+            } if !modifiers.any())))
+        {
+            Self::keep_pcb_tab_focus(ctx);
+        }
         let mut strokes = Vec::new();
         let mut pasted = None;
         ctx.input(|i| {
@@ -350,9 +359,7 @@ impl Shell {
                     let chord = std::mem::take(&mut self.keys.typed).join(",");
                     self.keys.pending = None;
                     if c == "edit.properties" && chord == "Tab" && self.expand_pcb_tab_selection() {
-                        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
-                        // egui already scheduled focus navigation from the raw Tab event.
-                        ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+                        Self::keep_pcb_tab_focus(ctx);
                     } else if is_save_shortcut(&c) {
                         self.queue_key_save(ctx, c, Some(chord));
                     } else {
@@ -528,6 +535,12 @@ impl Shell {
         }
     }
 
+    fn keep_pcb_tab_focus(ctx: &egui::Context) {
+        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+        // egui schedules focus navigation from raw events, before shortcuts run.
+        ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+    }
+
     fn expand_pcb_tab_selection(&mut self) -> bool {
         let Some(board) = self.board_index() else { return false };
         if self.tool_active() || self.st.tool.is_some() {
@@ -538,8 +551,8 @@ impl Shell {
                 && state.previous == self.session.selection
                 && matches!(state.seed, Sel::Board { board: b, .. } if b == board)
         });
-        let (seed, step) = if let Some(state) = expected {
-            (state.seed, state.next)
+        let (seed, step, layer) = if let Some(state) = expected {
+            (state.seed, state.next, state.layer)
         } else {
             let sel = &self.session.selection;
             let Some(&first) = sel.first() else { return false };
@@ -549,16 +562,18 @@ impl Shell {
             {
                 return false;
             }
-            (first, 0)
+            let layer = self.layers.get(self.active_layer).map(|l| l.id)
+                .filter(|l| matches!(l, Layer::Copper(_) | Layer::Plane(_)));
+            (first, 0, layer)
         };
 
         let mut args = json!({"board": board, "item": seed, "scope": ["layer", "vias", "all"][step], "replace": true});
-        if let Some(layer) = self.layers.get(self.active_layer).map(|l| l.id).filter(|l| matches!(l, Layer::Copper(_) | Layer::Plane(_))) {
+        if let Some(layer) = layer {
             args["layer"] = super::areas::layer_arg(layer);
         }
         if self.engine("edit.select.physical_connection", args).is_some() {
             self.keys.pcb_tab_selection = Some(PcbTabSelection {
-                seed, previous: self.session.selection.clone(), next: (step + 1).min(2),
+                seed, previous: self.session.selection.clone(), next: (step + 1).min(2), layer,
                 edits: self.session.edits, generation: self.session.project_generation(),
             });
         }
@@ -756,10 +771,10 @@ mod tests {
             shell.set_keymap(Keys::altium().base);
             shell.active = shell.docs.iter().position(|d| d.kind == super::super::DocKind::Pcb).unwrap();
             let run = |shell: &mut Shell, id, args| shell.session.run(id, args).unwrap();
-            run(&mut shell, "pcb.place.line", json!({"board": 0, "layer": "top", "points": [[0, 0], ["5mm", "2mm"], ["10mm", 0]], "width": "0.25mm"}));
+            run(&mut shell, "pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], ["5mm", "2mm"], ["10mm", 0]], "width": "0.25mm"}));
             run(&mut shell, "pcb.place.via", json!({"board": 0, "at": ["10mm", 0], "diameter": "0.6mm", "hole": "0.3mm"}));
-            run(&mut shell, "pcb.place.line", json!({"board": 0, "layer": "bottom", "points": [["10mm", 0], ["15mm", 0]], "width": "0.25mm"}));
-            run(&mut shell, "pcb.place.line", json!({"board": 0, "layer": "top", "points": [[0, "5mm"], ["5mm", "5mm"]], "width": "0.25mm"}));
+            run(&mut shell, "pcb.place.line", json!({"board": 0, "layer": 1, "points": [["10mm", 0], ["15mm", 0]], "width": "0.25mm"}));
+            run(&mut shell, "pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, "5mm"], ["5mm", "5mm"]], "width": "0.25mm"}));
             let ids: Vec<_> = shell.session.project.boards[0].items.iter().map(|i| i.id).collect();
             assert_eq!(ids.len(), 5);
             let sel = |ids: &[coppercraft_model::Id]| -> Vec<_> {
@@ -768,11 +783,11 @@ mod tests {
             shell.session.selection = sel(&ids[..1]);
 
             let mut panel_field = String::new();
-            let mut frame = |shell: &mut Shell, key: Option<egui::Key>| {
+            let mut frame = |shell: &mut Shell, keys: &[(egui::Key, bool)]| {
                 let input = egui::RawInput {
-                    events: key.into_iter().flat_map(|key| [true, false].map(|pressed| egui::Event::Key {
+                    events: keys.iter().map(|&(key, pressed)| egui::Event::Key {
                         key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE,
-                    })).collect(),
+                    }).collect(),
                     ..Default::default()
                 };
                 let _ = ctx.run_ui(input, |ui| {
@@ -780,15 +795,21 @@ mod tests {
                     ui.text_edit_singleline(&mut panel_field);
                 });
             };
-            frame(&mut shell, None);
-            for count in [2, 3, 4, 4] {
-                frame(&mut shell, Some(egui::Key::Tab));
+            let tab = egui::Key::Tab;
+            let mut assert_stage = |shell: &mut Shell, events: &[(egui::Key, bool)], count| {
+                frame(shell, events);
                 let expected = sel(&ids[..count]);
                 assert_eq!(shell.session.selection.len(), count);
                 assert!(expected.iter().all(|s| shell.session.selection.contains(s)));
                 assert!(!ctx.egui_wants_keyboard_input(), "Tab must leave focus on the canvas");
+            };
+            assert_stage(&mut shell, &[(tab, true)], 2);
+            assert_stage(&mut shell, &[(tab, true)], 2);
+            assert_stage(&mut shell, &[(tab, false)], 2);
+            for count in [3, 4, 4] {
+                assert_stage(&mut shell, &[(tab, true), (tab, false)], count);
             }
-            frame(&mut shell, Some(delete_key));
+            frame(&mut shell, &[(delete_key, true), (delete_key, false)]);
             assert_eq!(shell.session.project.boards[0].items.iter().map(|i| i.id).collect::<Vec<_>>(), [ids[4]]);
             assert!(shell.session.selection.is_empty());
         }

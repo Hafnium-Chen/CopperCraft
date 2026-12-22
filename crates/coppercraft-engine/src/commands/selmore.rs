@@ -104,9 +104,7 @@ fn seg_hits_rect(segs: &[(Point, Point)], r: Rect) -> bool {
 }
 
 fn arc_segs(arc: &coppercraft_model::geom::Arc) -> Vec<(Point, Point)> {
-    let n = 12;
-    let p = |i: usize| Point::polar(arc.centre, arc.radius, arc.start + arc.sweep * i as f64 / n as f64);
-    (0..n).map(|i| (p(i), p(i + 1))).collect()
+    arc.flatten(2_000).windows(2).map(|p| (p[0], p[1])).collect()
 }
 
 fn world_rect(pl: &coppercraft_model::geom::Placement, r: Rect) -> Rect {
