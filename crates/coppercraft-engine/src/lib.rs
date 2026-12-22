@@ -242,9 +242,13 @@ impl Session {
             // A part identical to a built-in stays the built-in (its trust is fixed in the program).
             // A part of the same id in a pinned library that is checked out wins: the project's copy is only a record of what it used.
             let pinned = &self.pinned;
-            let keep: Vec<_> = parts.into_iter().filter(|p| !builtin.contains(p) && !pinned.contains_key(&p.id)).collect();
+            let keep: Vec<_> = parts.into_iter().filter(|p| !pinned.contains_key(&p.id)).collect();
             for p in keep {
+                // Had from the file even when it is the built-in the program already holds.
                 self.seen_parts.insert((own.clone(), p.id.to_ascii_lowercase()));
+                if builtin.contains(&p) {
+                    continue;
+                }
                 self.add_project_part(p);
             }
         }
@@ -280,11 +284,15 @@ impl Session {
         } else {
             vec![]
         };
+        let builtin = coppercraft_parts::builtin();
         for o in old {
             // A part of an added library wins over the project's copy, which only records it.
             let pinned = self.pinned.contains_key(&o.id);
             let seen = self.seen_parts.contains(&(path.to_path_buf(), o.id.to_ascii_lowercase()));
-            match parts.iter().find(|p| p.id.eq_ignore_ascii_case(&o.id)) {
+            match parts.iter_mut().find(|p| p.id.eq_ignore_ascii_case(&o.id)) {
+                // The file's copy of a built-in was changed after it was read (part.save shares a
+                // footprint with it) while the session holds the untouched built-in: the file's stays.
+                Some(p) if seen && !pinned && *p != o && builtin.contains(p) => *p = o,
                 Some(p) if *p == o || seen || pinned => {}
                 Some(p) => return Err(Error::Refused(format!("nothing was saved: {} already has a part `{}` that differs from the design's `{}`, and saving would replace it. Save the project under another name (project.save_as), or move that file elsewhere, then save again", path.display(), o.id, p.id))),
                 // Had from this file and gone since: deleted.

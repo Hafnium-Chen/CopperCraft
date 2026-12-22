@@ -90,3 +90,29 @@ fn a_first_save_beside_another_library_keeps_its_parts() {
     std::fs::remove_dir_all(&dir).ok();
     std::fs::remove_dir_all(&dir2).ok();
 }
+
+#[test]
+fn a_footprint_edit_of_a_built_in_saves_and_stays_in_the_library() {
+    for reopen in [true, false] {
+        let dir = folder(&format!("lib-edit-{reopen}"));
+        let (path, lib) = (dir.join("foo.ccprj"), dir.join("foo.cclib"));
+        let mut s = design();
+        s.run("project.save", json!({"path": path})).unwrap();
+        if reopen {
+            s = Session::default();
+            s.run("project.open", json!({"path": path})).unwrap();
+        }
+        s.run("part.open", json!({"part": "RES-0603"})).unwrap();
+        s.run("part.footprint.origin", json!({"part": "RES-0603-EDIT", "to": "pin1"})).unwrap();
+        s.run("part.save", json!({"part": "RES-0603-EDIT"})).unwrap();
+        let footprint = |id: &str| coppercraft_parts::cclib::load(&lib).unwrap().into_iter().find(|p| p.id == id).unwrap().footprint;
+        let edited = footprint("RES-0603-EDIT");
+        assert_eq!(footprint("RES-0603"), edited, "part.save shares the footprint");
+        s.run("project.save", json!({})).unwrap_or_else(|e| panic!("reopen {reopen}: {e}"));
+        assert_eq!(footprint("RES-0603"), edited, "reopen {reopen}");
+        let first = files(&dir);
+        s.run("project.save", json!({})).unwrap();
+        assert_eq!(files(&dir), first);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
