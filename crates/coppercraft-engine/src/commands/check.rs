@@ -530,7 +530,7 @@ fn check(name: &'static str, blocking: bool, details: Vec<Value>, fix: &str) -> 
     Check { name, ok: details.is_empty(), blocking, count: details.len(), details: details.into_iter().take(50).collect(), fix: if fix.is_empty() { String::new() } else { fix.into() } }
 }
 
-cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, board out of step with the schematic, parts off the board, copper in keepouts, and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it. The part number, value and datasheet checks cover the active variant's alternate parts in place of the parts they replace. As in its BOM, a part number or value the variant gives counts, and a part it does not fit needs none.", edits: false,
+cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, board out of step with the schematic (parts, pad nets, and a Value or order number changed there since the last Update PCB), parts off the board, copper in keepouts, and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it. The part number, value and datasheet checks cover the active variant's alternate parts in place of the parts they replace. As in its BOM, a part number or value the variant gives counts, and a part it does not fit needs none.", edits: false,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -608,7 +608,9 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         checks.push(check("value", false, b.components.iter().filter(|c| ordered(c) && !has(c, "Value") && param(&c.params, "Value").or_else(|| parts.sch_components().find(|(_, k)| k.designator == c.designator).and_then(|(_, k)| param(&k.params, "Value"))).unwrap_or("").trim().is_empty() && !c.designator.starts_with("FID")).map(|c| json!(format!("{}: no Value, so its BOM line has no Comment to check against", c.designator))).collect(), "sch.set_param {\"name\": \"Value\", \"value\": \"10k\"} (or the part name) on the schematic part, then pcb.update_from_schematic"));
         checks.push(check("annotated", true, unann, "sch.tools.annotate {}, then pcb.update_from_schematic"));
 
-        // Board against schematic: every part present, every pad on the schematic's net.
+        // Board against schematic: every part present, every pad on the schematic's net, and the
+        // value and order fields the BOM takes from the board not left over from before an edit.
+        let wants = super::channels::wanted(&coppercraft_connect::channels::expand(p));
         let netlist = coppercraft_connect::netlist(p);
         let mut mismatch = vec![];
         let sch_des: std::collections::BTreeSet<&str> = parts.sch_components().map(|(_, c)| c.designator.as_str()).collect();
@@ -630,6 +632,16 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
                 let want = netlist.net_of(&d, &pad.name);
                 if have != want {
                     mismatch.push(json!(format!("{}.{} is on {} on the board but {} in the schematic", c.designator, pad.name, have.unwrap_or("no net"), want.unwrap_or("no net"))));
+                }
+            }
+            // A field the board lacks is fine: the BOM takes the schematic's.
+            let Some(w) = wants.iter().find(|w| w.part.designator == d) else { continue };
+            let mut updated = c.params.clone();
+            super::design::follow_params(&w.part.params, &mut updated);
+            for name in ["Value"].iter().chain(&coppercraft_model::ORDER_FIELDS) {
+                if let (Some(old), Some(new)) = (param(&c.params, name), param(&updated, name)) && old != new {
+                    let show = |v: &str| if v.is_empty() { "empty".to_string() } else { format!("`{v}`") };
+                    mismatch.push(json!(format!("{}: {name} is {} on the board but {} in the schematic", c.designator, show(old), show(new))));
                 }
             }
         }
