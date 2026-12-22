@@ -332,10 +332,12 @@ fn place_part(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, o: &Frame5, n: &F
     Ok(())
 }
 
-/// CopperCraft's own parameters (label places, a chosen footprint), which Altium has no record
-/// for: they never stop a part being written.
-fn own_param(p: &&Param) -> bool {
-    !p.name.starts_with('_')
+/// Whether `p` is an Altium parameter, not one of CopperCraft's own (label places, a chosen
+/// footprint), which Altium has no record for and which never stop a part being written. Only
+/// the names CopperCraft writes: an Altium sheet may have its own that start with `_`.
+fn altium_param(p: &&Param) -> bool {
+    use coppercraft_model::sch::{COMMENT_OFFSET, DESIGNATOR_OFFSET};
+    ![DESIGNATOR_OFFSET, COMMENT_OFFSET, "_Footprint", "_FootprintName"].contains(&p.name.as_str())
 }
 
 /// What of `b`'s own parameters the SchDoc cannot take, so the export has to say so.
@@ -361,7 +363,7 @@ fn same_part(a: &Component, b: &Component) -> bool {
     if unwritten(Some(a), b).contains(&"the footprint chosen for it") {
         same.footprints.clone_from(&b.footprints);
     }
-    a.params.iter().filter(own_param).map(|p| &p.name).eq(b.params.iter().filter(own_param).map(|p| &p.name)) && {
+    a.params.iter().filter(altium_param).map(|p| &p.name).eq(b.params.iter().filter(altium_param).map(|p| &p.name)) && {
         same.params.clone_from(&b.params);
         &same == b
     }
@@ -373,7 +375,7 @@ fn part_texts(doc: &mut SchDoc, i: usize, a: &Component, b: &Component) -> Resul
         let Some(k) = doc.designator_record(i) else { return Err("designators of parts without a designator record") };
         put_text(&mut doc.objects_mut()[k], "TEXT", &b.designator)?;
     }
-    for (p, q) in a.params.iter().filter(own_param).zip(b.params.iter().filter(own_param)).filter(|(p, q)| p.value != q.value) {
+    for (p, q) in a.params.iter().filter(altium_param).zip(b.params.iter().filter(altium_param)).filter(|(p, q)| p.value != q.value) {
         let k = doc
             .children(i)
             .find(|&k| doc.objects()[k].kind() == Some(T::Parameter) && doc.objects()[k].get_str("NAME").is_some_and(|n| n.eq_ignore_ascii_case(&p.name)))
@@ -867,14 +869,14 @@ fn delete(doc: &mut SchDoc, kids: &[Vec<usize>], gone: &[usize]) -> usize {
     del.len()
 }
 
-/// Write `sheet` into `doc`, the SchDoc it was imported from. `imported` is the project as that
-/// import made it (its name and parameters).
-/// Returns the new `Storage` stream when pictures were added (the caller patches it in).
 /// The warning for a part written without some of CopperCraft's changes to it.
 fn left_out(file: &str, c: &Component, what: &[&str]) -> Option<String> {
     (!what.is_empty()).then(|| format!("{file}: part {} was written back, but not {} (Altium's copy keeps its own: change it there)", c.designator, what.join(" or ")))
 }
 
+/// Write `sheet` into `doc`, the SchDoc it was imported from. `imported` is the project as that
+/// import made it (its name and parameters).
+/// Returns the new `Storage` stream when pictures were added (the caller patches it in).
 pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, doc: &mut SchDoc, report: &mut Report) -> Option<Vec<u8>> {
     let file = sheet.file.as_str();
     let mut scratch = imported.clone();
