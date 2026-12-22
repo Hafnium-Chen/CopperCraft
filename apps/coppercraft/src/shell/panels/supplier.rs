@@ -1,6 +1,6 @@
-//! Supplier Search: look a part up at the JLC/LCSC catalogue, then put its MPN and LCSC
+//! Manufacturer Part Search: look a part up at the JLC/LCSC catalogue, then put its MPN and LCSC
 //! number on the selected component or make a part from the result. The download runs on a
-//! background thread so a slow network never freezes the app; the Supplier Search panel
+//! background thread so a slow network never freezes the app; the Manufacturer Part Search panel
 //! and the "From supplier" section of the Components panel share this code and state.
 
 use super::super::Shell;
