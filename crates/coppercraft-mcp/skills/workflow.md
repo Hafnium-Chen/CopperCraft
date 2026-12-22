@@ -124,10 +124,7 @@ It also names parts with a special Altium type (such as No BOM), which come in a
    `project.variant.fit {"variant": "Lite", "designators": ["D1", "R5"], "fitted": false}`. `project.variant.set_active
    {"variant": "Lite"}` (null for the base design) picks the one the BOM, pick and place, IPC-2581, STEP and output jobs build when
    none is named; the BOM then lists the variant's `not_fitted` parts apart. `project.variant.list`, `.rename` and
-   `.remove` manage them. Variants name parts by designator and follow a part that is renamed or annotated (on the sheet or the board). A rename
-   that would lose an entry is refused: `sch.tools.annotation.reset_schematic_designators` on parts a variant names (use
-   `...force_annotate_all_schematics` to number again), or giving a part the name of one the variant treats differently (swap names with
-   `sch.back_annotate`). `project.variant.exclude {"designators": ["J1"]}` fits parts in every variant. A variant can also change a part instead of leaving it off:
+   `.remove` manage them; `project.variant.exclude {"designators": ["J1"]}` fits parts in every variant. A variant can also change a part instead of leaving it off:
    `project.variant.set_param {"variant": "Lite", "designator": "R1", "name": "Value", "value": "4k7"}` (an empty value
    removes the change), or `project.variant.alternate {"designator": "U2", "part": "<library id>"}` fits another library
    part with the same footprint: its value, description and order fields (MPN, Manufacturer, LCSC, Supplier and their part numbers) go to
