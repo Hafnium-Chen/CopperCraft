@@ -109,6 +109,8 @@ impl Shell {
                 ui.add(egui::TextEdit::singleline(&mut c.search).hint_text("name or package, such as 0805 or SOT-23").desired_width(280.0));
             });
             ui.horizontal_top(|ui| {
+                // The separator would otherwise take the whole screen and push OK off it.
+                ui.set_max_height(350.0);
                 ui.vertical(|ui| {
                     ui.set_width(440.0);
                     let found: Vec<&Row> = c.rows.iter().filter(|r| words.iter().all(|w| r.text.contains(w))).collect();

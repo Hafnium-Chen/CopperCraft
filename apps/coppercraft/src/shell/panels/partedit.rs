@@ -1426,10 +1426,10 @@ impl Shell {
             }
             ui.label("Footprint");
             ui.horizontal(|ui| {
-                ui.label(&part.footprint.name);
                 if ui.button("Choose...").on_hover_text("Use an existing footprint from the library or a .kicad_mod file (part.footprint.use)").clicked() {
                     self.choose_footprint(crate::shell::fp_choose::Target::Part(part.id.clone()));
                 }
+                ui.label(&part.footprint.name);
             });
             ui.end_row();
             ui.label("Rename footprint").on_hover_text("Changes this footprint's name only, not its pads");
