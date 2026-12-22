@@ -91,6 +91,7 @@ Edit
   ---
   Find Text...                                  edit.find
   Find Similar Objects...                       edit.find_similar
+  Clear Filter                                  edit.clear_filter
   Replace Text...                               edit.replace_text
   Find Next                                     edit.find_next
   Jump
@@ -549,6 +550,7 @@ Window
   Reset Panel Layout                            view.workspace_panels.reset_panel_layout
 Help
   Getting Started...                            help.getting_started
+  Release Notes                                 help.release_notes
   ---
   Altium Help                                   help.altium_help
   Shortcut Keys                                 help.shortcut_keys

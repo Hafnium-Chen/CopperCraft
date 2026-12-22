@@ -257,6 +257,12 @@ pub fn draw_grip(p: &egui::Painter, xf: &Xf, at: Point, hot: bool) {
     p.rect(r, 0.0, if hot { blue } else { Color32::WHITE }, Stroke::new(1.0, blue), egui::StrokeKind::Middle);
 }
 
+/// The SCH Filter's Mask: everything but the sheet objects `ids` fades behind a veil.
+pub fn sheet_mask(p: &egui::Painter, xf: &Xf, cache: &SheetCache, sheet: &sch::Sheet, ids: &[u64]) {
+    p.rect_filled(p.clip_rect(), 0.0, Color32::from_rgba_unmultiplied(0xF0, 0xF0, 0xF0, 0xC8));
+    sheet_items(p, xf, cache, sheet, Some(ids));
+}
+
 /// The sheet objects `ids` drawn again in `color` (translucent) with strokes `widen` pixels
 /// wider, over the sheet: the selection or hover highlight, shaped as each object is.
 #[allow(clippy::too_many_arguments)]
@@ -750,6 +756,13 @@ fn harness_connector(p: &egui::Painter, xf: &Xf, c: &sch::HarnessConnector) {
     p.rect_filled(egui::Rect::from_center_size(ex, vec2(s, s)), 0.0, rgb(HARNESS));
 }
 
+/// The port cross references of sheet `si`, worked out from the design when the sheet shows them.
+pub fn port_xrefs(p: &egui::Painter, xf: &Xf, project: &coppercraft_model::Project, si: usize) {
+    for x in coppercraft_connect::xref::port_xrefs(project, si) {
+        text(p, xf, x.at, &x.text, look::PORT_TEXT_H, anchor(x.justify), 0.0, rgb(PORT_TEXT));
+    }
+}
+
 fn anchor(j: sch::Justify) -> Align2 {
     use sch::Justify::*;
     match j {
@@ -1145,19 +1158,35 @@ impl Tess {
             if poly.outline.len() < 3 {
                 continue;
             }
-            let base = t.pts.len() as u32;
-            let mut flat: Vec<f64> = vec![];
-            let mut starts = vec![];
-            for (i, ring) in std::iter::once(&poly.outline).chain(&poly.holes).enumerate() {
-                if i > 0 {
-                    starts.push(flat.len() / 2);
-                }
-                t.pts.extend_from_slice(ring);
-                flat.extend(ring.iter().flat_map(|q| [q.x as f64, q.y as f64]));
+            let rings = std::iter::once(&poly.outline).chain(&poly.holes);
+            if rings.clone().map(Vec::len).sum::<usize>() <= coppercraft_3d::geo::FACE_REGION_VERTICES {
+                t.add_polygon(rings.map(|ring| ring.iter().copied()));
+            } else {
+                use coppercraft_3d::geo;
+                let mut contours = vec![];
+                geo::polygon(&poly.outline, &poly.holes, &mut contours);
+                geo::face_regions(&contours, |part| {
+                    t.add_polygon(part.iter().map(|ring| ring.iter().map(|p| pt(p.x, p.y))));
+                });
             }
-            t.tris.extend(earcutr::earcut(&flat, &starts, 2).unwrap_or_default().into_iter().map(|i| base + i as u32));
         }
         t
+    }
+
+    fn add_polygon(&mut self, rings: impl IntoIterator<Item = impl Iterator<Item = Point>>) {
+        let base = self.pts.len() as u32;
+        let mut flat: Vec<f64> = vec![];
+        let mut starts = vec![];
+        for (i, ring) in rings.into_iter().enumerate() {
+            if i > 0 {
+                starts.push(flat.len() / 2);
+            }
+            for q in ring {
+                flat.extend([q.x as f64, q.y as f64]);
+                self.pts.push(q);
+            }
+        }
+        self.tris.extend(earcutr::earcut(&flat, &starts, 2).unwrap_or_default().into_iter().map(|i| base + i as u32));
     }
 
     fn mesh(&self, xf: &Xf, c: Color32) -> Shape {

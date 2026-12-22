@@ -12,6 +12,8 @@ mod navigator;
 pub(super) use library::{PartDrag, footprint_preview};
 mod objects;
 mod params;
+mod query;
+mod schfilter;
 mod schprops;
 mod partedit;
 pub(super) use partedit::{PART_DOC, PeTool};
@@ -150,6 +152,14 @@ pub struct State {
     query_out: Option<Result<serde_json::Value, String>>,
     /// Apply the query on the next frame (the `query:` dev hook).
     query_go: bool,
+    /// SCH Filter: the query, its result, the Select/Zoom/Mask choices and the queries applied.
+    sch_query: String,
+    sch_query_out: Option<Result<serde_json::Value, String>>,
+    sch_query_go: bool,
+    sch_opts: Option<[bool; 4]>,
+    sch_history: Vec<String>,
+    /// The SCH Filter's Mask: the sheet and the objects left clear (the rest fades).
+    pub(in crate::shell) sch_mask: Option<(usize, Vec<u64>)>,
     /// Net Classes: the name typed for a new class.
     class_new: String,
     /// The Object Class Explorer window is open, and the class kind it shows.
@@ -188,6 +198,8 @@ fn about(id: &str) -> &'static str {
         "view.panel.snippets" => "Save a selection as a reusable snippet and place it into any sheet or board.",
         "view.panel.todo" => "Notes and tasks pinned to the project, ticked off as the design moves along.",
         "view.panel.sch_filter" => "Select schematic objects with a query, such as every part whose Value is 10k.",
+        "view.panel.board_insight" => "A magnified lens and a readout of the objects under the cursor.",
+        "view.panel.polygon_manager" => "Every copper pour on the board: net, layer, pour order, and repour or shelve them in one place.",
         _ => "This panel is on the way.",
     }
 }
@@ -202,6 +214,7 @@ impl Shell {
             "view.panel.sch_list" => self.pn_sch_list(ui),
             "view.panel.view_configuration" => self.pn_view_config(ui, true),
             "view.panel.pcb_filter" => self.pn_filter(ui),
+            "view.panel.sch_filter" => self.pn_sch_filter(ui),
             "view.panel.pcb_rules_and_violations" => self.pn_rules(ui),
             "view.panel.explorer" => self.pn_explorer(ui),
             "view.panel.storage_manager" => self.pn_storage(ui),
@@ -269,7 +282,7 @@ impl Shell {
     /// Dev hook: `COPPERCRAFT_PANELS="view.panel.pcb,popup"` opens panels (and the Panels list);
     /// `cmd:<id>` runs a menu command, such as `cmd:sch.place.port`; `after:<id>` runs one after
     /// the COPPERCRAFT_CLICKS, such as `after:edit.find_similar` on the clicked object; `query:<q>`
-    /// applies a PCB Filter query (`+` for spaces), `hl:<net>` highlights a net and `be:` drives
+    /// applies a PCB Filter query (`+` for spaces), `schquery:<q>` an SCH Filter one, `hl:<net>` highlights a net and `be:` drives
     /// the board editing dialogs (shell/board_edit.rs), `bp:` the board's Properties (shell/board_props.rs).
     pub(super) fn pn_dev(&mut self) {
         let Ok(list) = std::env::var("COPPERCRAFT_PANELS") else { return };
@@ -279,6 +292,10 @@ impl Shell {
                 "pm:ok" => self.pm_dev_ok(),
                 "components" => self.pn.pcb_mode = PcbMode::Components,
                 "classes" => self.pn.pcb_mode = PcbMode::NetClasses,
+                p if p.starts_with("schquery:") => {
+                    self.pn.sch_query = p[9..].replace('+', " ");
+                    self.pn.sch_query_go = true;
+                }
                 p if p.starts_with("query:") => {
                     self.pn.query = p[6..].replace('+', " ");
                     self.pn.query_go = true;

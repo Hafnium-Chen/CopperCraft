@@ -91,6 +91,9 @@ pub struct Session {
     /// Repour the poured pours near anything a command moves, adds or removes (Altium's "repour
     /// all dependent polygons after editing"). The app turns it on; scripts repour when they ask.
     pub follow_pours: bool,
+    /// Folders searched for device sheets besides `Device Sheets` beside the project (Altium's
+    /// Device Sheets preference; `preferences.device_sheets` sets it, the app from its preferences).
+    pub device_sheet_folders: Vec<std::path::PathBuf>,
 }
 
 /// Where pinned libraries are checked out, shared by every project: `COPPERCRAFT_LIBRARIES`, else
@@ -111,7 +114,7 @@ impl Default for Session {
 
 impl Session {
     pub fn new(project: Project) -> Session {
-        let mut s = Session { project, document_baseline: None, project_generation: 0, project_replacement: 0, path: None, selection: vec![], undo: VecDeque::new(), redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: coppercraft_parts::Library::default(), project_parts: vec![], editing: vec![], part_files: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, follow_pours: false };
+        let mut s = Session { project, document_baseline: None, project_generation: 0, project_replacement: 0, path: None, selection: vec![], undo: VecDeque::new(), redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: coppercraft_parts::Library::default(), project_parts: vec![], editing: vec![], part_files: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, follow_pours: false, device_sheet_folders: vec![] };
         s.refresh_stamp();
         s
     }
@@ -259,6 +262,13 @@ impl Session {
 
     pub fn command(&self, id: &str) -> Option<&'static Command> {
         self.registry.iter().copied().find(|c| c.id == id)
+    }
+
+    /// Run command `id` as one step of the command that calls it: no undo step or message of its
+    /// own (the caller's undo step and snapshot cover it).
+    pub(crate) fn run_within(&mut self, id: &str, params: Value) -> Result<Value> {
+        let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        (cmd.run)(self, params)
     }
 
     /// Run one command. On error the project is left as it was.

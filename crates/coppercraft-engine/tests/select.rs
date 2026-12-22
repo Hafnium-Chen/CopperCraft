@@ -52,6 +52,16 @@ fn inside_area_takes_only_what_is_wholly_in_it() {
 }
 
 #[test]
+fn lasso_on_a_sheet_takes_what_is_wholly_in_it() {
+    let mut f = fixture();
+    // A pentagon round the branch wire and its junction; the L and the label poke out of it.
+    let pts = json!([["1900mil", "1400mil"], ["3050mil", "1400mil"], ["3050mil", "1600mil"], ["2500mil", "1700mil"], ["1900mil", "1600mil"]]);
+    let r = f.s.run("edit.select.lasso_select", json!({"sheet": 0, "points": pts, "replace": true})).unwrap();
+    assert_eq!(selected(&f.s), sorted(vec![f.branch, f.junction]), "{r}");
+    assert!(f.s.run("edit.select.lasso_select", json!({"sheet": 0, "points": [["0mil", "0mil"], ["1mil", "1mil"]]})).is_err());
+}
+
+#[test]
 fn touching_rectangle_takes_what_crosses_it() {
     let mut f = fixture();
     f.s.run("edit.select.touching_rectangle", json!({"sheet": 0, "a": ["1900mil", "1400mil"], "b": ["3100mil", "1600mil"]})).unwrap();
