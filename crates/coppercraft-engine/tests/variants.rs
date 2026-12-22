@@ -326,3 +326,64 @@ fn verifying_an_alternate_part_later_reaches_the_variant() {
     assert_eq!((s.project.variants[0].not_fitted.clone(), s.project.variants[0].value("R1", "Verified")), (vec!["R1".to_string()], Some("no")));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_alternate_shows_the_comment_typed_for_it_until_another_is_chosen() {
+    let mut s = ordered();
+    add_part(&mut s, "NO-VALUE", |p| p.params.retain(|q| q.name != "Value"));
+    s.run("project.variant.alternate", json!({"designator": "R1", "part": "NO-VALUE"})).unwrap();
+    s.run("project.variant.set_param", json!({"designator": "R1", "name": "Comment", "value": "22k 1%"})).unwrap();
+    assert_eq!((cell(&mut s, "Lite", "Value"), cell(&mut s, "Lite", "Comment"), cell(&mut s, "", "Comment")), ("22k 1%".into(), "22k 1%".into(), "10k".into()));
+    assert!(ipc(&s).contains("22k 1%"));
+    s.run("project.variant.set_param", json!({"designator": "R1", "name": "Value", "value": "22k"})).unwrap();
+    assert_eq!(cell(&mut s, "Lite", "Comment"), "22k");
+    // Emptying a value does not bring the original's back, and the comment was for that alternate.
+    s.run("project.variant.set_param", json!({"designator": "R1", "name": "Value", "value": ""})).unwrap();
+    assert_eq!(cell(&mut s, "Lite", "Value"), "22k 1%");
+    s.run("project.variant.alternate", json!({"designator": "R1", "part": "NO-VALUE"})).unwrap();
+    assert_eq!(cell(&mut s, "Lite", "Value"), "NO-VALUE");
+}
+
+#[test]
+fn a_board_is_not_ready_while_an_alternate_part_has_no_order_number() {
+    let script: Value = serde_json::from_str(include_str!("../../../examples/usb_led_board.json")).unwrap();
+    let steps = script.as_array().unwrap();
+    let mut s = Session::default();
+    s.run_script(&Value::Array(steps.iter().take_while(|c| c["command"] != "project.save").cloned().collect())).unwrap();
+    let base = s.run("design.check", json!({})).unwrap();
+    assert_eq!(base["ready"], true, "{base:#}");
+    let by = |r: &Value, n: &str| r["checks"].as_array().unwrap().iter().find(|c| c["name"] == n).unwrap().clone();
+    add_part(&mut s, "ALT", |p| {
+        p.mpn.clear();
+        p.params.retain(|q| q.name != "Value" && !coppercraft_model::ORDER_FIELDS.contains(&q.name.as_str()));
+    });
+    s.run("project.variant.add", json!({"name": "Lite"})).unwrap();
+    s.run("project.variant.alternate", json!({"variant": "Lite", "designator": "R1", "part": "ALT"})).unwrap();
+    // The base design has the original.
+    assert_eq!(s.run("design.check", json!({})).unwrap(), base);
+
+    s.run("project.variant.set_active", json!({"variant": "Lite"})).unwrap();
+    let r = s.run("design.check", json!({})).unwrap();
+    assert_eq!((r["ready"].clone(), r["failing"].clone()), (json!(false), json!(["mpn"])), "{r:#}");
+    let mpn = by(&r, "mpn");
+    assert_eq!(mpn["details"], json!(["R1 (ALT, the alternate in variant Lite)"]));
+    let fix = mpn["fix"].as_str().unwrap();
+    assert!(fix.starts_with("project.variant.set_param {") && fix.contains("\"R1\"") && fix.contains("\"Lite\""), "{fix}");
+    assert_eq!(by(&r, "lcsc")["details"], json!(["R1 (ALT, the alternate in variant Lite): no LCSC number"]));
+    assert_eq!(by(&r, "value")["count"], 0, "its library reference is its value");
+
+    for (n, v) in [("MPN", "ALT-1"), ("LCSC", "C1")] {
+        s.run("project.variant.set_param", json!({"designator": "R1", "name": n, "value": v})).unwrap();
+    }
+    let r = s.run("design.check", json!({})).unwrap();
+    assert_eq!((r["ready"].clone(), by(&r, "mpn")["count"].clone(), by(&r, "lcsc")["count"].clone()), (json!(true), json!(0), json!(0)), "{r:#}");
+
+    // A schematic part with no number is fixed on the schematic, and each fix is given.
+    s.run("project.variant.set_param", json!({"designator": "R1", "name": "MPN", "value": ""})).unwrap();
+    s.run("sch.set_param", json!({"designator": "R2", "name": "MPN", "value": ""})).unwrap();
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    let mpn = by(&s.run("design.check", json!({})).unwrap(), "mpn");
+    assert_eq!(mpn["details"], json!(["R1 (ALT, the alternate in variant Lite)", "R2"]));
+    let fix = mpn["fix"].as_str().unwrap();
+    assert!(fix.contains("sch.set_param {") && fix.contains("project.variant.set_param {"), "{fix}");
+}

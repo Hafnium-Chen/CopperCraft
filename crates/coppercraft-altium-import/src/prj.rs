@@ -52,7 +52,7 @@ impl Prj {
         let more = found.len().saturating_sub(10);
         found.truncate(10);
         let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-        (!found.is_empty()).then(|| format!("no order number was read for the alternate part of {}{more}: its MPN and supplier numbers are empty in that variant's BOM, and a value it does not list is the original part's. Set them with project.variant.set_param, or choose the library part with project.variant.alternate", found.join(", ")))
+        (!found.is_empty()).then(|| format!("no order number was read for the alternate part of {}{more}: its MPN and supplier numbers are empty in that variant's BOM, and a value it does not list is shown as the alternate's Comment or library reference. Set them with project.variant.set_param, or choose the library part with project.variant.alternate", found.join(", ")))
     }
 
     /// Project parameters and variants.
@@ -134,12 +134,33 @@ mod tests {
         // U2's own number does not stand for the alternate's.
         let mut params = vec![Param { name: "MPN".into(), value: "OLD".into() }, Param { name: "Value".into(), value: "3.3V".into() }];
         pr.variants[0].apply("U2", &mut params);
-        assert_eq!((coppercraft_model::param(&params, "MPN"), coppercraft_model::param(&params, "Value")), (Some(""), Some("3.3V")));
+        assert_eq!((coppercraft_model::param(&params, "MPN"), coppercraft_model::param(&params, "Value")), (Some(""), Some("LM1117-3.3")));
         let w = p.alternate_warning(&pr).unwrap();
         assert!(w.contains("U2 in Hi (LM1117-3.3)") && !w.contains("R7"), "{w}");
         // One the project file gives a number for keeps it.
         pr.variants[0].overrides.push(("U2".into(), Param { name: "MPN".into(), value: "NEW".into() }));
         pr.variants[0].apply("U2", &mut params);
         assert_eq!((coppercraft_model::param(&params, "MPN"), p.alternate_warning(&pr)), (Some("NEW"), None));
+    }
+
+    #[test]
+    fn an_alternate_part_shows_the_value_or_comment_the_project_file_gives() {
+        let shown = |given: &[(&str, &str)]| {
+            let more: String = given.iter().enumerate().map(|(i, (n, v))| format!("ParamVariation{0}=ParameterName={n}|VariantValue={v}\nParamDesignator{0}=U2\n", i + 1)).collect();
+            let p = Prj::parse(&format!("[ProjectVariant1]\nDescription=Hi\nVariationCount=1\nVariation1=Designator=U2|UniqueId=\\X|Kind=2|AlternatePart=LM1117-3.3\n{more}"));
+            let mut pr = Project::new("x");
+            p.apply(&mut pr);
+            let mut params = vec![Param { name: "Value".into(), value: "OLD".into() }, Param { name: "Comment".into(), value: "OLD".into() }];
+            pr.variants[0].apply("U2", &mut params);
+            ["Value", "Comment"].map(|n| coppercraft_model::param(&params, n).unwrap().to_string())
+        };
+        assert_eq!(shown(&[]), ["LM1117-3.3", "LM1117-3.3"]);
+        assert_eq!(shown(&[("Value", "3.3V")]), ["3.3V", "3.3V"]);
+        assert_eq!(shown(&[("Comment", "LDO 3.3V")]), ["LDO 3.3V", "LDO 3.3V"]);
+        assert_eq!(shown(&[("Comment", "LDO 3.3V"), ("Value", "3.3V")]), ["3.3V", "LDO 3.3V"], "a Value wins");
+        // An empty one gives nothing, and an indirect one never reaches the BOM as `=Name`.
+        assert_eq!(shown(&[("Value", ""), ("Comment", "")]), ["LM1117-3.3", "LM1117-3.3"]);
+        assert_eq!(shown(&[("Comment", "=Value")]), ["LM1117-3.3", "LM1117-3.3"]);
+        assert_eq!(shown(&[("Comment", "=MPN"), ("MPN", "NEW-1")]), ["NEW-1", "NEW-1"]);
     }
 }

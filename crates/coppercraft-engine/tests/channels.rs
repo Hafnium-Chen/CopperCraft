@@ -941,6 +941,8 @@ fn an_alternate_part_in_a_repeated_sheet_has_no_order_number_of_the_original() {
     let check = s.run("design.check", json!({})).unwrap();
     let said = check["checks"].as_array().unwrap().iter().find(|c| c["name"] == "unverified_parts").unwrap()["details"].to_string();
     assert!(said.contains("\"R1.2 (CAP-0603, the alternate in variant Lite) is unverified") && said.contains("R1.1, ") && said.contains("(RES-0603) is"), "{said}");
+    let mpn = check["checks"].as_array().unwrap().iter().find(|c| c["name"] == "mpn").unwrap().to_string();
+    assert!(mpn.contains("\"R1.2 (CAP-0603, the alternate in variant Lite)\"") && !mpn.contains("R1.1"), "{mpn}");
     s.run("project.variant.alternate", json!({"designator": "R1.2", "part": ""})).unwrap();
     assert_eq!(bom(&mut s), [own("R1.1"), own("R1.2")]);
     // Chosen while the sheet was used once: both channels have it, before the update and after.

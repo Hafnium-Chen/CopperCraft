@@ -569,7 +569,8 @@ impl Shell {
                         ui.weak(own.as_str());
                         let buf = r.edits.entry(n.clone()).or_insert_with(|| over.clone().unwrap_or_default());
                         let its_own = has_alternate && coppercraft_model::ORDER_FIELDS.iter().chain(&["Description", "Verified"]).any(|f| f.eq_ignore_ascii_case(n));
-                        let hint = if its_own { "none for the alternate" } else { "same as the part" };
+                        let shown = v.alternate_value(&d).filter(|_| ["Value", "Comment"].iter().any(|f| f.eq_ignore_ascii_case(n)));
+                        let hint = shown.unwrap_or(if its_own { "none for the alternate" } else { "same as the part" });
                         let e = ui.add(egui::TextEdit::singleline(buf).hint_text(hint).desired_width(160.0));
                         if e.lost_focus() && *buf != over.clone().unwrap_or_default() {
                             run.push(("project.variant.set_param", json!({"variant": v.name, "designator": d, "name": n, "value": buf.trim()})));
