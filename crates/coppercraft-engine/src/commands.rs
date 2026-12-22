@@ -267,17 +267,25 @@ pub fn all() -> Vec<&'static Command> {
 
 // ---- project
 
-cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the current one is closed without saving).", edits: false,
+/// Close the parts open in the editor, returning their ids: one left open would be saved into the
+/// next project, over its part of the same id. Not in `Session::replace`, which recovery and
+/// version control use on the same project.
+fn close_parts(s: &mut Session) -> Vec<String> {
+    s.editing.drain(..).map(|p| p.id).collect()
+}
+
+cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the current one is closed without saving). Parts open in the editor are closed without saving; `parts_closed` lists them.", edits: false,
     example: json!({"name": "Demo"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { name: String }
         let a: A = params("project.new", v)?;
+        let closed = close_parts(s);
         s.replace(coppercraft_model::Project::new(&a.name), None);
-        Ok(json!({}))
+        Ok(if closed.is_empty() { json!({}) } else { json!({"parts_closed": closed}) })
     });
 
-cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave newer than the files is waiting (after a crash), the result has `recovery`; run project.recover to get it back.", edits: false,
+cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave newer than the files is waiting (after a crash), the result has `recovery`; run project.recover to get it back. Parts open in the editor are closed without saving; `parts_closed` lists them.", edits: false,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -285,9 +293,14 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         let a: A = params("project.open", v)?;
         let p = coppercraft_model::file::open(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
         let recovery = crate::autosave::pending(Some(&a.path));
+        let closed = close_parts(s);
         s.replace(p, Some(a.path));
         let warnings: Vec<String> = s.project_lib_path().filter(|f| f.is_file()).and_then(|f| coppercraft_parts::cclib::load(&f).err().map(|e| format!("cannot read {}: {e}. Its parts are not loaded, and saving is refused while the design uses parts: mend the file or move it elsewhere", f.display()))).into_iter().collect();
-        Ok(json!({"recovery": recovery, "warnings": warnings}))
+        let mut out = json!({"recovery": recovery, "warnings": warnings});
+        if !closed.is_empty() {
+            out["parts_closed"] = json!(closed);
+        }
+        Ok(out)
     });
 
 cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. The first save of a new project outside any git repository makes one there (see vcs.commit).", edits: false,

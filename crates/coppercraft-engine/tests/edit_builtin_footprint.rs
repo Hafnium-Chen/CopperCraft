@@ -276,3 +276,32 @@ fn a_part_opened_from_another_library_file_still_saves_back_there() {
     assert_eq!(r["path"], json!(file));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_part_left_open_does_not_follow_into_the_next_project() {
+    let (a, b) = (dir("left-a"), dir("left-b"));
+    edit(&mut design(&b), "1.5mm");
+    let mut s = design(&a);
+    // Saved but not closed, as part.save leaves it.
+    s.run("part.open", json!({"part": "RES-0603"})).unwrap();
+    s.run("part.pad.set", json!({"part": "RES-0603-EDIT", "pad": "1", "size": ["1.7mm", "1mm"]})).unwrap();
+    s.run("part.save", json!({"part": "RES-0603-EDIT"})).unwrap();
+    let before = std::fs::read(a.join("d.cclib")).unwrap();
+
+    // An open that fails closes nothing.
+    assert!(s.run("project.open", json!({"path": b.join("none.ccprj")})).is_err());
+    assert_eq!(s.editing.len(), 1);
+    let r = s.run("project.open", json!({"path": b.join("d.ccprj")})).unwrap();
+    assert_eq!(r["parts_closed"], json!(["RES-0603-EDIT"]), "{r}");
+    s.run("part.open", json!({"part": "RES-0603"})).unwrap();
+    let open = s.editing[0].footprint.items.iter().find_map(|i| if let Kind::Pad(p) = &i.kind { (p.name == "1").then_some(p.size.x) } else { None });
+    assert_eq!(open, Some(1_500_000), "the second project's own copy");
+    s.run("part.pad.set", json!({"part": "RES-0603-EDIT", "pad": "1", "size": ["1.9mm", "1mm"]})).unwrap();
+    s.run("part.save", json!({"part": "RES-0603-EDIT"})).unwrap();
+    assert_eq!(saved_width(&b.join("d.cclib")), 1_900_000);
+    assert!(std::fs::read(a.join("d.cclib")).unwrap() == before, "the first project's library is untouched");
+
+    let r = s.run("project.new", json!({"name": "Next"})).unwrap();
+    assert_eq!((s.editing.len(), &r["parts_closed"]), (0, &json!(["RES-0603-EDIT"])), "{r}");
+    let _ = (std::fs::remove_dir_all(&a), std::fs::remove_dir_all(&b));
+}
