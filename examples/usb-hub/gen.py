@@ -316,19 +316,22 @@ def via_stub(net, points, layer=0):
     x, y = points[-1]
     cmd("pcb.place.via", board=0, at=[mm(x), mm(y)], diameter="0.6mm", hole="0.3mm", net=net)
 
+# USB-C-16P's board edge mark is 3.185 mm in front of its origin: placing the origin that far in
+# puts the mark on the outline, and the shell overhangs it by 0.49 mm as the land drawing shows.
+USB_EDGE = 3.185
 UX, UY = 40, 28
 put("U1", UX, UY)
 # Downstream ports down the left edge, each with its ESD array in line with the pair.
 PORT_Y = [46, 34, 22, 10]
 for i, y in enumerate(PORT_Y):
     j, d = f"J{i + 2}", f"D{i + 2}"
-    put(j, 3.65, y, 270)
+    put(j, USB_EDGE, y, 270)
     put(d, 15.5, y + 0.5)
     put(f"R{4 + 2 * i}", 11.5, y + 3.4, 90)       # CC1 to VBUS
     put(f"R{5 + 2 * i}", 11.5, y - 3.0, 90)       # CC2 to VBUS
     put(f"C{15 + i}", 15.5, y - 3.2, 0)           # 10u VBUS
 # Upstream port on the top edge.
-put("J1", 47, H - 3.65, 180)
+put("J1", 47, H - USB_EDGE, 180)
 put("D1", 47, 41, 270)
 put("R2", 51.6, 44.6, 90)
 put("R3", 42.4, 44.6, 90)
@@ -372,9 +375,9 @@ for p in PAIRS:
 # Supply escapes the fanout command cannot make: the connectors' VBUS and GND pads, the ESD
 # arrays' middle pads (boxed in by the pair), and the hub's supply pins hemmed in by the pairs.
 for j in ["J1", "J2", "J3", "J4", "J5"]:
-    for lx, net_ in ((-3.25, "GND"), (3.25, "GND"), (-2.45, "VBUS"), (2.45, "VBUS")):
-        a = world(j, lx, 4.045)
-        b = world(j, lx, 4.045 + 1.4)
+    for lx, net_ in ((-3.2, "GND"), (3.2, "GND"), (-2.4, "VBUS"), (2.4, "VBUS")):
+        a = world(j, lx, 3.675)
+        b = world(j, lx, 3.675 + 1.4)
         via_stub(net_, [a, b])
 for d in ["D1", "D2", "D3", "D4", "D5"]:
     for lx, net_ in ((-1.1375, "GND"), (1.1375, "VBUS")):
