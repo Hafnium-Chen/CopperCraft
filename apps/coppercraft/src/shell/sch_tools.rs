@@ -1197,7 +1197,7 @@ mod tests {
             "sheet": 0, "at": ["1000mil", "2000mil"], "name": "Child", "file": "Child.SchDoc",
         })).unwrap()["id"].as_u64().unwrap();
         shell.dispatch("sch.place.sheet_entry");
-        let top = pt(1535 * MIL, 1990 * MIL);
+        let top = pt(1500 * MIL, 1990 * MIL);
         let (id, sheet_symbol, preview) = shell.sch_entry_placement(0, top).unwrap();
         assert_eq!((id, preview.side), (symbol, sch::Side::Top));
         let anchor = coppercraft_connect::entry_point(sheet_symbol, &preview);
