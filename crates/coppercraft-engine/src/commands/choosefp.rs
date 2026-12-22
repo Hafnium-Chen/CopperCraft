@@ -6,7 +6,7 @@ use coppercraft_model::{Param, pcb, sch};
 use coppercraft_parts::{Part, Trust};
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 pub fn all() -> Vec<&'static Command> {
     vec![&PART_FOOTPRINT_USE]
@@ -35,6 +35,34 @@ pub fn mismatch_text(pins_without_pad: &[String], pads_without_pin: &[String]) -
         out.push(format!("pads with no pin (they will have no net): {}", pads_without_pin.join(", ")));
     }
     (!out.is_empty()).then(|| out.join("; "))
+}
+
+/// The pin numbers of every component on the sheets, by designator, with all units of a part together.
+pub(super) fn pin_numbers(p: &coppercraft_model::Project) -> HashMap<String, BTreeSet<String>> {
+    let mut out: HashMap<String, BTreeSet<String>> = HashMap::new();
+    for (_, c) in p.sch_components() {
+        out.entry(c.designator.clone()).or_default().extend(c.symbol.pins.iter().map(|p| p.number.clone()).filter(|n| !n.is_empty()));
+    }
+    out
+}
+
+/// Update PCB's warning for a part whose symbol has pins with no pad on the board: their nets
+/// never reach the copper. Says which side is out of date against the library, and so what to update.
+pub(super) fn pins_off_board(s: &Session, board: usize, c: &sch::Component, part: &Part, pins: &BTreeSet<String>) -> Option<String> {
+    let d = &c.designator;
+    let fp = &s.project.boards.get(board)?.components.iter().find(|k| k.designator == *d)?.footprint;
+    let pins = || pins.iter().map(String::as_str);
+    let (off, _) = pairing(pins(), fp);
+    if off.is_empty() { return None }
+    let fits = |p: &Part| pairing(p.pins().map(|p| p.number.as_str()), fp).0.is_empty();
+    let fix = if s.library.get(&c.lib_ref).is_some_and(fits) {
+        format!("the symbol on the sheet is older than library part {}: delete {d} from the sheet and place the part again, or run library.update_symbols {{\"designators\": [\"{d}\"], \"apply\": true, \"allow_pin_changes\": true}}; then check the wire on every pin, because pins may have moved, and update the PCB again", c.lib_ref)
+    } else if pairing(pins(), &part.footprint).0.is_empty() {
+        format!("the footprint on the board is older than library part {}: on the PCB, select {d} and use Tools > Update Footprint From Library (pcb.tools.update_from_library {{\"designators\": [\"{d}\"], \"apply\": true}}), then update the PCB again", part.id)
+    } else {
+        "choose a footprint with the same numbers (sch.tools.footprint_manager), or correct the pin numbers in the library part (part.open)".into()
+    };
+    Some(format!("{d} has pins with no pad on the board, so they are not connected there: {}; {fix}", off.join(", ")))
 }
 
 /// The id of the library part a placed component's footprint was chosen from, while the choice
@@ -135,3 +163,92 @@ cmd!(PART_FOOTPRINT_USE, "part.footprint.use", "Choose Footprint", "Give a part 
         Ok(out)
     });
 
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use coppercraft_model::{pcb, sch};
+    use serde_json::json;
+
+    /// A design saved before the starter USB-C part was numbered by contact (#501): the sheet has
+    /// the old symbol, with signal names for pin numbers.
+    fn old_usb_c() -> Session {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "USB-C-16P", "at": ["2000mil", "3000mil"], "designator": "J1"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
+        use coppercraft_parts::generate::{Side, ic_symbol};
+        let pin = |n, side| (n, n, side);
+        let old = [pin("VBUS", Side::Left), pin("CC1", Side::Left), pin("CC2", Side::Left), pin("SBU1", Side::Left), pin("SBU2", Side::Left), pin("D+", Side::Right), pin("D-", Side::Right), pin("GND", Side::Bottom), pin("SHIELD", Side::Bottom)];
+        for it in &mut s.project.sheets[0].items {
+            if let sch::Kind::Component(c) = &mut it.kind { c.symbol = ic_symbol(&old) }
+        }
+        // Wired as a user would: out from each pin to a power port.
+        for (net, from, to) in [("VBUS", [1500, 3200], [1200, 3200]), ("CC1", [1500, 3100], [1200, 3100]), ("DP", [2500, 3200], [2800, 3200]), ("DM", [2500, 3100], [2800, 3100]), ("GND", [1900, 2500], [1900, 2200])] {
+            let at = |p: [i64; 2]| json!([format!("{}mil", p[0]), format!("{}mil", p[1])]);
+            s.run("sch.place.wire", json!({"sheet": 0, "points": [at(from), at(to)]})).unwrap();
+            s.run("sch.place.power_port", json!({"sheet": 0, "at": at(to), "net": net})).unwrap();
+        }
+        s
+    }
+
+    /// The new symbol's VBUS pins, wired by hand: its pins are further out than the old ones, so
+    /// the old wires do not reach them.
+    fn update_and_wire(s: &mut Session) {
+        s.run("library.update_symbols", json!({"designators": ["J1"], "apply": true, "allow_pin_changes": true})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert_eq!((pad_net(s, "A4B9"), pad_net(s, "A5")), (None, None));
+        for y in ["3300mil", "3200mil"] {
+            s.run("sch.place.power_port", json!({"sheet": 0, "at": ["1400mil", y], "net": "VBUS"})).unwrap();
+        }
+    }
+
+    fn pad_net(s: &Session, pad: &str) -> Option<String> {
+        let b = &s.project.boards[0];
+        let c = b.components.iter().find(|c| c.designator == "J1").unwrap();
+        c.footprint.items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind && p.name == pad { p.net } else { None }).and_then(|n| b.net_name(n)).map(str::to_string)
+    }
+
+    fn pin_warnings(r: &serde_json::Value) -> Vec<String> {
+        r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains("no pad")).map(str::to_string).collect()
+    }
+
+    #[test]
+    fn update_pcb_names_the_pins_of_an_old_symbol_that_have_no_pad() {
+        let mut s = old_usb_c();
+        let r = s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert_eq!(pad_net(&s, "A4B9"), None);
+        let w = pin_warnings(&r);
+        assert_eq!(w.len(), 1, "{r}");
+        for part in ["J1", "VBUS", "SHIELD", "library.update_symbols"] { assert!(w[0].contains(part), "{part}: {}", w[0]) }
+        // The way out it names: the new symbol, wired again, with the footprint that is there.
+        update_and_wire(&mut s);
+        let r = s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert!(pin_warnings(&r).is_empty(), "{r}");
+        assert_eq!((pad_net(&s, "A4B9").as_deref(), pad_net(&s, "B4A9").as_deref()), (Some("VBUS"), Some("VBUS")));
+    }
+
+    #[test]
+    fn an_old_symbol_keeps_its_nets_on_the_old_footprint() {
+        let mut s = old_usb_c();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        // The board of that time: pads named by signal.
+        let names: std::collections::HashMap<String, String> = s.library.get("USB-C-16P").unwrap().symbol.pins.iter().map(|p| (p.number.clone(), p.name.clone())).collect();
+        for c in s.project.boards[0].components.iter_mut().filter(|c| c.designator == "J1") {
+            for i in &mut c.footprint.items {
+                if let pcb::Kind::Pad(p) = &mut i.kind && let Some(n) = names.get(&p.name) { p.name = n.clone() }
+            }
+        }
+        let r = s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert!(pin_warnings(&r).is_empty(), "{r}");
+        assert_eq!(pad_net(&s, "VBUS").as_deref(), Some("VBUS"));
+        // Only the symbol brought up to date: the footprint on the board is the old one now.
+        update_and_wire(&mut s);
+        let w = pin_warnings(&s.run("pcb.update_from_schematic", json!({})).unwrap());
+        assert!(w.len() == 1 && w[0].contains("A4B9") && w[0].contains("pcb.tools.update_from_library"), "{w:?}");
+        s.run("pcb.tools.update_from_library", json!({"apply": true})).unwrap();
+        let r = s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert!(pin_warnings(&r).is_empty(), "{r}");
+        assert_eq!(pad_net(&s, "A4B9").as_deref(), Some("VBUS"));
+    }
+}
