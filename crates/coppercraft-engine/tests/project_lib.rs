@@ -116,3 +116,19 @@ fn a_footprint_edit_of_a_built_in_saves_and_stays_in_the_library() {
         std::fs::remove_dir_all(&dir).ok();
     }
 }
+
+#[test]
+fn a_changed_copy_of_a_generated_part_stays_in_the_library() {
+    let dir = folder("lib-generated");
+    let (path, lib) = (dir.join("foo.ccprj"), dir.join("foo.cclib"));
+    let mut s = design();
+    s.run("sch.place.part", json!({"sheet": 0, "part": "RC0603FR-0710KL", "at": ["30mm", "10mm"]})).unwrap();
+    s.run("project.save", json!({"path": path})).unwrap();
+    let mut parts = coppercraft_parts::cclib::load(&lib).unwrap();
+    parts.iter_mut().find(|p| p.id == "RC0603FR-0710KL").unwrap().description = "changed in the file".into();
+    coppercraft_parts::cclib::save(&lib, &parts).unwrap();
+    s.run("project.save", json!({})).unwrap();
+    let kept = coppercraft_parts::cclib::load(&lib).unwrap().into_iter().find(|p| p.id == "RC0603FR-0710KL").unwrap();
+    assert_eq!(kept.description, "changed in the file");
+    std::fs::remove_dir_all(&dir).ok();
+}

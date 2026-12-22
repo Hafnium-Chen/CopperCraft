@@ -284,7 +284,7 @@ impl Session {
         } else {
             vec![]
         };
-        let builtin = coppercraft_parts::builtin();
+        let builtin = coppercraft_parts::starter();
         for o in old {
             // A part of an added library wins over the project's copy, which only records it.
             let pinned = self.pinned.contains_key(&o.id);
