@@ -75,6 +75,27 @@ fn errors_are_results_that_say_what_to_do() {
     assert_eq!(r["isError"], true);
 }
 
+/// A panel that cannot be drawn with its boards says why, instead of a picture without them.
+#[test]
+fn a_screenshot_of_a_panel_with_the_wrong_layers_says_so() {
+    let mut s = server(None, false).unwrap();
+    let steps = json!([
+        {"command": "pcb.board.add", "params": {"name": "R"}},
+        {"command": "pcb.outline.rect", "params": {"board": 0, "a": [0, 0], "b": ["30mm", "20mm"]}},
+        {"command": "pcb.panel.new", "params": {"board": 0, "cols": 2}},
+        {"command": "pcb.stackup", "params": {"board": 0, "layers": 4}},
+    ]);
+    let r = rpc(&mut s, 1, "tools/call", json!({"name": "run_script", "arguments": {"steps": steps}}));
+    assert_ne!(r["isError"], true, "{r}");
+    for (n, extra) in [json!({}), json!({"view3d": "iso", "size": 300})].into_iter().enumerate() {
+        let mut a = extra;
+        a["doc"] = json!("board:1");
+        let r = rpc(&mut s, 2 + n as i64, "tools/call", json!({"name": "screenshot", "arguments": a}));
+        assert_eq!(r["isError"], true, "a picture came back");
+        assert!(text(&r).as_str().unwrap().contains("4 copper layers"), "{r}");
+    }
+}
+
 #[test]
 fn every_command_example_passes_its_own_schema() {
     let mut t = CoppercraftTools::new(Session::default());

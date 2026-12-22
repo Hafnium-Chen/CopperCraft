@@ -554,6 +554,10 @@ pub struct Board {
     /// per layer from the stack, which Width and DiffPairsRouting rules can refer to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub impedance: Vec<crate::impedance::ImpedanceProfile>,
+    /// The Altium importer's revision that read this board (0 for one not imported, or imported
+    /// before it was recorded). Write-back refuses an old one.
+    #[serde(default, skip_serializing_if = "crate::file::is_zero")]
+    pub imported: u32,
 }
 
 /// A table on a fab drawing layer that fills itself from the board.

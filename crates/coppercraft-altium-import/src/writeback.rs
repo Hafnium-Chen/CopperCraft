@@ -112,6 +112,12 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         {
             return Err(Error::Reimport(s.name.clone()));
         }
+        if ext(r) == "pcbdoc"
+            && let Some(b) = project.boards.iter().find(|b| b.file.eq_ignore_ascii_case(&name))
+            && b.imported < crate::sch::IMPORT_REV
+        {
+            return Err(Error::ReimportBoard(b.name.clone()));
+        }
     }
     let mut report = Report::default();
     report.warnings.extend(changed_params);
@@ -259,7 +265,7 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
         Kind::Text(t) => {
             let q = at(pl, t.at);
             let mirror = t.mirror ^ pl.is_some_and(|pl| pl.mirror);
-            vec![u(q.x), u(q.y), pl.map_or(t.angle, |pl| norm(t.angle + pl.rotation)), net, lay(t.layer)?, u(t.height), u(t.stroke), f64::from(u8::from(mirror))]
+            vec![u(q.x), u(q.y), pl.map_or(t.angle, |pl| norm(if pl.mirror { pl.rotation - t.angle } else { pl.rotation + t.angle })), net, lay(t.layer)?, u(t.height), u(t.stroke), f64::from(u8::from(mirror))]
         }
         Kind::Fill { layer, a, b, angle } => {
             let (mut a, mut b, mut ang) = (*a, *b, *angle);
@@ -701,14 +707,15 @@ fn carry(doc: &mut PcbDoc, cv: &Conv, ci: u16, m: Move, seen: &dyn Fn(u32) -> bo
             count(report, s);
         }
     }
-    let dr = m.new.rotation - m.old.rotation;
     for (i, t) in doc.texts_mut().iter_mut().enumerate() {
         if t.component() == Some(ci) && !seen(i as u32) {
             let (x, y) = m.p(f64::from(t.x()), f64::from(t.y()));
             t.set_x(x.round() as i32);
             t.set_y(y.round() as i32);
-            if dr != 0.0 {
-                t.set_rotation(norm(t.rotation() + dr));
+            // Record angles, not frame angles: this is also right for a text that changes side.
+            let turned = m.angle(t.rotation());
+            if turned != norm(t.rotation()) {
+                t.set_rotation(turned);
             }
             if flips {
                 t.set_mirrored(!t.mirrored());

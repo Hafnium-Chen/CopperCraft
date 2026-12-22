@@ -1,0 +1,87 @@
+//! Length tuning keeps what joins a track part-way along (a branch, a pad, a via) connected, and
+//! keeps its bumps off the net's own copper.
+
+use coppercraft_engine::Session;
+use serde_json::{Value, json};
+
+fn pad(s: &mut Session, name: &str, x: f64, y: f64) {
+    s.run("pcb.place.pad", json!({"name": name, "at": [format!("{x}mm"), format!("{y}mm")], "size": ["0.6mm", "0.6mm"], "shape": "round", "net": "A"})).unwrap();
+}
+
+fn line(s: &mut Session, a: (f64, f64), b: (f64, f64)) -> u64 {
+    let p = |p: (f64, f64)| [format!("{}mm", p.0), format!("{}mm", p.1)];
+    s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [p(a), p(b)], "width": "0.2mm", "net": "A"})).unwrap();
+    s.project.boards[0].items.last().unwrap().id.0
+}
+
+/// A 20 mm track between two pads, and its id.
+fn board() -> (Session, u64) {
+    let mut s = Session::default();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    pad(&mut s, "a", 0.0, 0.0);
+    pad(&mut s, "b", 20.0, 0.0);
+    let id = line(&mut s, (0.0, 0.0), (20.0, 0.0));
+    (s, id)
+}
+
+/// Unrouted and clearance violations.
+fn faults(s: &mut Session) -> Vec<Value> {
+    let r = s.run("pcb.drc", json!({"board": 0})).unwrap();
+    r["violations"].as_array().unwrap().iter().filter(|v| v["severity"] == "error").cloned().collect()
+}
+
+fn tune(s: &mut Session, params: Value) -> Result<Value, String> {
+    s.run("pcb.route.tune_length", params).map_err(|e| e.to_string())
+}
+
+#[test]
+fn a_branch_in_the_middle_stays_connected() {
+    let (mut s, _) = board();
+    line(&mut s, (9.2, 0.0), (9.2, -5.0));
+    pad(&mut s, "c", 9.2, -5.0);
+    assert_eq!(faults(&mut s), Vec::<Value>::new());
+    let r = tune(&mut s, json!({"net": "A", "target": "28mm"})).unwrap();
+    assert_eq!(faults(&mut s), Vec::<Value>::new(), "{r}");
+}
+
+#[test]
+fn a_via_under_the_bumps_along_a_track_stays_connected() {
+    for side in ["left", "right"] {
+        let (mut s, id) = board();
+        s.run("pcb.place.via", json!({"board": 0, "at": ["10mm", "0mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "A"})).unwrap();
+        let t = |from: &str, to: &str| json!({"item": id, "target": "30mm", "from": [from, "0mm"], "to": [to, "0mm"], "side": side});
+        let r = tune(&mut s, t("3mm", "17mm")).unwrap();
+        let pcb = &s.project.boards[0];
+        let on_via = pcb.items.iter().any(|i| match i.kind {
+            coppercraft_model::pcb::Kind::Track { a, b, .. } => a.y == 0 && b.y == 0 && a.x.min(b.x) <= 10_000_000 && a.x.max(b.x) >= 10_000_000,
+            _ => false,
+        });
+        assert!(on_via, "{side}: the via lost its track: {r}");
+        assert_eq!(faults(&mut s), Vec::<Value>::new(), "{side}");
+    }
+}
+
+#[test]
+fn no_room_between_joints_names_one() {
+    let (mut s, id) = board();
+    for i in 1..20 {
+        line(&mut s, (f64::from(i), 0.0), (f64::from(i), -2.0));
+    }
+    let before = s.project.boards[0].clone();
+    for params in [json!({"net": "A", "target": "80mm"}), json!({"item": id, "target": "80mm"})] {
+        let e = tune(&mut s, params).unwrap_err();
+        assert!(e.contains("joins it at"), "{e}");
+    }
+    assert_eq!(s.project.boards[0].items.len(), before.items.len(), "nothing changed");
+}
+
+#[test]
+fn bumps_keep_off_the_nets_own_copper() {
+    let (mut s, id) = board();
+    // The net's own copper running alongside, where bumps to the left would stand.
+    line(&mut s, (2.0, 0.5), (18.0, 0.5));
+    let e = tune(&mut s, json!({"item": id, "target": "48mm", "side": "left"})).unwrap_err();
+    assert!(e.contains("no room"), "{e}");
+    let r = tune(&mut s, json!({"item": id, "target": "38mm"})).unwrap();
+    assert!(s.project.boards[0].items.iter().all(|i| !matches!(i.kind, coppercraft_model::pcb::Kind::Track { a, b, .. } if a.y > 500_000 || b.y > 500_000)), "{r}");
+}

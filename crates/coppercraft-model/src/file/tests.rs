@@ -76,6 +76,7 @@ fn sample() -> Project {
     p.boards.push(pcb::Board {
         id: bid,
         name: "Main".into(),
+        imported: 1,
         nets: vec![pcb::Net { name: "GND".into() }, pcb::Net { name: "VCC".into() }],
         outline: vec![pcb::Edge::Line { a: pt(0, 0), b: pt(1000, 0) }, pcb::Edge::Line { a: pt(1000, 0), b: pt(0, 0) }],
         items: vec![pcb::Item {
