@@ -370,4 +370,27 @@ mod tests {
         let p = preview(&s, 0, false).unwrap();
         assert!(p.notes.iter().any(|n| n.contains("NT1")), "{:?}", p.notes);
     }
+
+    #[test]
+    fn an_edited_copy_chosen_as_footprint_lists_what_the_update_does() {
+        let mut s = placed();
+        let mut edited = s.library.get("RES-0603").unwrap().clone();
+        edited.id = "RES-0603-EDIT".into();
+        for item in &mut edited.footprint.items {
+            if let pcb::Kind::Pad(p) = &mut item.kind {
+                p.size.x += 100_000;
+            }
+        }
+        s.library.add([edited]);
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["3000mil", "1000mil"], "designator": "R2"})).unwrap();
+        s.run("sch.tools.footprint_manager.set", json!({"designators": ["R1", "R2"], "footprint": "RES-0603-EDIT"})).unwrap();
+        let p = preview(&s, 0, false).unwrap();
+        let before = s.project.boards[0].clone();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        let did = component_changes(&before, &s.project.boards[0]);
+        let listed: Vec<Change> = p.changes.iter().filter(|c| c.0.starts_with("Change P") || c.0 == "Change Footprint").filter(|c| c.0 != "Change Pad Net").cloned().collect();
+        assert_eq!(listed, did);
+        assert!(p.changes.iter().any(|c| c.0 == "Add Component" && c.1 == "R2"), "{:?}", p.changes);
+        println!("changes {:?}\nnotes {:?}", p.changes, p.notes);
+    }
 }
