@@ -606,13 +606,14 @@ impl OutJob {
     pub fn to_text(&self) -> String {
         // Going through Value sorts keys (serde_json's map is a BTreeMap).
         let mut v = serde_json::to_value(self).unwrap_or(Value::Null);
-        // Preserve existing records when the optional PDF notes are disabled.
+        // Default PDF settings are left out, so existing records and templates stay as they were.
+        let defaults = serde_json::to_value(SchematicPdfSettings::default()).unwrap_or(Value::Null);
         if let Some(containers) = v.get_mut("containers").and_then(Value::as_array_mut) {
             for output in containers.iter_mut().filter_map(|container| {
                 container.get_mut("outputs").and_then(Value::as_array_mut)
             }).flatten() {
                 if output["kind"] == "schematic_pdf"
-                    && (output["settings"].is_null() || output["settings"] == serde_json::json!({"include_hover_notes": false}))
+                    && (output["settings"].is_null() || output["settings"] == defaults)
                     && let Some(output) = output.as_object_mut()
                 {
                     output.remove("settings");
