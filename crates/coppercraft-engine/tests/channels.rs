@@ -628,3 +628,27 @@ fn a_replaced_part_with_another_footprint_is_named() {
     s.run("sch.update_from_pcb", json!({})).unwrap();
     assert_eq!(warnings(&update(&mut s)), [""; 0]);
 }
+
+#[test]
+fn a_placed_part_whose_library_part_loses_its_footprint_stays() {
+    let mut s = channel();
+    use_channel(&mut s, "R10", 5000);
+    update(&mut s);
+    place(&mut s, "R1", 11);
+    let was = at(&s, "R1");
+    let part = s.library.parts.iter_mut().find(|p| p.id == "RES-0603").unwrap();
+    part.footprint = Default::default();
+    assert!(part.symbol_only());
+    // It stays, and still takes its channel's name and nets; parts not on the board stay off it.
+    use_channel(&mut s, "R11", 3000);
+    let r = update(&mut s);
+    assert_eq!((&r["removed"], &r["added"]), (&json!([]), &json!([])), "{r}");
+    assert_eq!((on_board(&s), at(&s, "R1.1")), (["R1.1", "R10", "R2.1"].map(String::from).to_vec(), was));
+    assert_eq!(pad_net(&s, "R1.1", "2"), "MID.1");
+    let w = warnings(&r);
+    assert!(w.len() == 1 && ["R1.1", "R2.1", "R10", "no footprint"].iter().all(|t| w[0].contains(t)) && !w[0].contains("R1.2"), "{w:?}");
+    // Taken off the sheet, it goes from the board as any part does.
+    let r2 = s.project.sheets[1].items.iter().find(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == "R2")).unwrap().id.0;
+    s.run("edit.delete", json!({"items": [{"in": "sheet", "sheet": 1, "id": r2}]})).unwrap();
+    assert_eq!(update(&mut s)["removed"], json!(["R2.1"]));
+}
