@@ -590,7 +590,7 @@ fn recent_row(ui: &mut egui::Ui, path: &Path, when: Option<&str>) -> bool {
     let home = std::env::var("HOME").unwrap_or_default();
     let dir = path.parent().map(|d| d.display().to_string()).unwrap_or_default();
     let dir = if !home.is_empty() && dir.starts_with(&home) { format!("~{}", &dir[home.len()..]) } else { dir };
-    paint_glyph(ui.painter(), Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), Vec2::splat(16.0)), "board", if missing { t.file_dim } else { COPPER });
+    super::icons::doc(ui.painter(), Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), Vec2::splat(16.0)), super::icons::doc_type(&path.to_string_lossy()));
     let ink = if missing { t.file_dim } else { t.text };
     // The time sits at the right of the name line; the name gives way to it.
     let time = when.map(|w| ui.painter().layout_no_wrap(w.to_string(), FontId::proportional(11.5), t.file_dim));
@@ -699,7 +699,7 @@ mod tests {
     fn times_read_naturally() {
         assert_eq!(ago(1000, 990), "just now");
         assert_eq!(ago(1000, 1000 - 60), "1 minute ago");
-        assert_eq!(ago(10_000, 10_000 - 3 * 3600), "3 hours ago");
+        assert_eq!(ago(100_000, 100_000 - 3 * 3600), "3 hours ago");
         assert_eq!(ago(1_000_000, 1_000_000 - 86_400), "yesterday");
         assert_eq!(ago(1_000_000, 1_000_000 - 5 * 86_400), "5 days ago");
         assert_eq!(ago(10_000_000, 10_000_000 - 3 * 604_800), "3 weeks ago");
