@@ -19,10 +19,12 @@ pub enum Kind {
     Drc,
     Erc,
     Output,
+    /// A warning from an import or export: something did not come across as it was.
+    Transfer,
 }
 
 /// The panel a message belongs to. Messages holds what is wrong with the design (ERC and DRC
-/// violations, as Altium's does); everything else the app says, from command results and
+/// violations, as Altium's does, and what an import or export could not carry across); everything else the app says, from command results and
 /// placements to exports, file and agent activity, goes to the Log panel. This is the one place
 /// that decides.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -33,7 +35,7 @@ pub enum Dest {
 
 pub fn route(kind: Kind) -> Dest {
     match kind {
-        Kind::Drc | Kind::Erc => Dest::Messages,
+        Kind::Drc | Kind::Erc | Kind::Transfer => Dest::Messages,
         Kind::General | Kind::Output => Dest::Log,
     }
 }
@@ -256,7 +258,7 @@ impl View {
             Kind::General => true,
             Kind::Drc => self.on[3],
             Kind::Erc => self.on[4],
-            Kind::Output => true,
+            Kind::Output | Kind::Transfer => true,
         };
         let f = self.filter.trim().to_lowercase();
         m.dest() == Dest::Messages && sev && kind && (f.is_empty() || [m.class(), m.doc.clone(), m.source.clone(), m.text.clone(), m.detail.clone()].iter().any(|s| s.to_lowercase().contains(&f)))
@@ -307,6 +309,23 @@ fn icon(p: &egui::Painter, c: egui::Pos2, sev: Sev) {
 const ROW: f32 = 20.0;
 
 impl Shell {
+    /// Every warning in an import's or export's result, listed in the Messages panel, which
+    /// opens, with one status line such as "Imported with 7 warnings: see Messages". Nothing at
+    /// all when there are none.
+    pub(super) fn transfer_warnings(&mut self, done: &str, source: &str, result: &serde_json::Value) {
+        let list: Vec<&str> = result["warnings"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
+        if list.is_empty() {
+            return;
+        }
+        for w in &list {
+            self.messages.note(Sev::Warning, Kind::Transfer, "", w.to_string()).source = source.into();
+        }
+        let line = format!("{done} with {} warning{}: see Messages", list.len(), if list.len() == 1 { "" } else { "s" });
+        self.messages.push(line.clone());
+        self.notice = line;
+        self.show_panel("view.panel.messages");
+    }
+
     pub(super) fn messages_panel(&mut self, ui: &mut egui::Ui) {
         // Chips with counts, the text filter and Clear.
         let counts: Vec<usize> = (0..5).map(|c| self.messages.items.iter().filter(|m| m.dest() == Dest::Messages && in_chip(m, c) && !(matches!(c, 3 | 4) && m.sev == Sev::Info)).count()).collect();
@@ -336,6 +355,11 @@ impl Shell {
             // Keep the severity icon, message and date at the default dock width.
             (widths[1], widths[2], widths[4], widths[5], widths[6]) = (0.0, 0.0, 0.0, DATE_WIDTH, 0.0);
             widths[0] = 24.0;
+        }
+        // Import and export warnings are sentences: their rows wrap, so each can be read in full.
+        let wraps = self.messages.items.iter().any(|m| m.kind == Kind::Transfer && self.msg_view.shows(m));
+        if wraps && !wide {
+            widths[5] = 0.0;
         }
         let fixed: f32 = (0..COLS.len()).filter(|&i| i != 3).map(|i| widths[i]).sum();
         widths[3] = (total - fixed).max(if wide { 120.0 } else { 0.0 });
@@ -388,10 +412,13 @@ impl Shell {
         let mut clear: Option<usize> = None;
         let mut clear_all = false;
         let newest_last = matches!(self.msg_view.sort, (4..=6, true));
-        egui::ScrollArea::vertical().id_salt("messages").max_height(h).auto_shrink([false, false]).stick_to_bottom(newest_last).show_rows(ui, ROW, order.len(), |ui, range| {
+        let area = egui::ScrollArea::vertical().id_salt("messages").max_height(h).auto_shrink([false, false]).stick_to_bottom(newest_last && !wraps);
+        let rows = |ui: &mut egui::Ui, range: std::ops::Range<usize>| {
             for &i in &order[range] {
                 let m = &self.messages.items[i];
-                let (r, resp) = ui.allocate_exact_size(vec2(total, ROW), Sense::click());
+                let wrapped = (m.kind == Kind::Transfer && widths[3] > 16.0).then(|| ui.painter().layout(m.text.clone(), FontId::proportional(12.0), ui.visuals().text_color(), widths[3] - 12.0));
+                let height = wrapped.as_ref().map_or(ROW, |g| (g.size().y + 6.0).max(ROW));
+                let (r, resp) = ui.allocate_exact_size(vec2(total, height), Sense::click());
                 let sel = self.msg_view.sel == Some(m.no);
                 let bg = if sel { ui.visuals().selection.bg_fill } else if m.no % 2 == 0 { ui.visuals().faint_bg_color } else { Color32::TRANSPARENT };
                 ui.painter().rect_filled(r, 0.0, bg);
@@ -409,8 +436,10 @@ impl Shell {
                     cell(1, &m.doc, 6.0);
                     cell(2, &m.source, 6.0);
                 }
-                if widths[3] > 4.0 {
-                    cell(3, &m.text, 6.0);
+                match wrapped {
+                    Some(galley) => p.galley(r.min + vec2(xs[3] + 6.0, 3.0), galley, txt),
+                    None if widths[3] > 4.0 => cell(3, &m.text, 6.0),
+                    None => {}
                 }
                 if wide {
                     cell(4, &clock(m.secs, off), 6.0);
@@ -475,7 +504,16 @@ impl Shell {
                     }
                 });
             }
-        });
+        };
+        // Rows of one height are drawn only where visible; wrapped ones are all laid out.
+        if wraps {
+            area.show(ui, |ui| {
+                let mut rows = rows;
+                rows(ui, 0..order.len());
+            });
+        } else {
+            area.show_rows(ui, ROW, order.len(), rows);
+        }
         // The chosen message in full, with its fix.
         if let Some(m) = self.msg_view.sel.and_then(|n| self.messages.items.iter().find(|m| m.no == n)) {
             egui::ScrollArea::vertical().id_salt("messages_detail").max_height(strip - 4.0).show(ui, |ui| {
@@ -628,6 +666,18 @@ mod tests {
         assert_eq!(m.items[3].class(), "[Clearance Constraint]");
         assert_eq!(m.items[0].class(), "Error");
         assert_eq!(m.last().unwrap(), "U1.3 floats");
+    }
+
+    #[test]
+    fn import_warnings_are_listed_in_messages_and_none_say_nothing() {
+        let mut shell = crate::shell::Shell::new(&egui::Context::default(), None);
+        let (rows, log) = (shell.messages.design_len(), shell.messages.len());
+        shell.transfer_warnings("Imported", "Import", &serde_json::json!({"warnings": []}));
+        assert!(shell.notice.is_empty() && shell.messages.len() == log);
+        shell.transfer_warnings("Imported", "Import", &serde_json::json!({"warnings": ["first", "second"]}));
+        assert_eq!(shell.messages.design_len(), rows + 2);
+        assert_eq!(shell.notice, "Imported with 2 warnings: see Messages");
+        assert_eq!(View::default().order(&shell.messages.items).len(), rows + 2);
     }
 
     #[test]

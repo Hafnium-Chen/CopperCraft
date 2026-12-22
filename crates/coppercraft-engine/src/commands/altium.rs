@@ -40,7 +40,7 @@ cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "R
         {
             let named = missing.iter().take(10).copied().collect::<Vec<_>>().join(", ");
             let more = if missing.len() > 10 { ", ..." } else { "" };
-            warnings.push(json!(format!("{} parts on the sheets are not in the library ({named}{more}), so pcb.update_from_schematic cannot use them: project.save, then library.import.altium {}", missing.len(), json!({"files": a.path}))));
+            warnings.push(json!(format!("{} parts on the sheets are not in the library ({named}{more}), so Design > Update PCB Document (pcb.update_from_schematic) cannot use them: save the project (File > Save Project As; project.save), then File > Import > Altium Library and pick the same project (library.import.altium {})", missing.len(), json!({"files": a.path}))));
         }
         Ok(out)
     });

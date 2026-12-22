@@ -48,8 +48,6 @@ impl Shell {
                 self.messages.note(Sev::Warning, Kind::Output, "", format!("Nets with no test point: {}", missing.join(", ")));
             }
         }
-        for w in v["warnings"].as_array().into_iter().flatten() {
-            self.messages.note(Sev::Warning, Kind::Output, "", w.as_str().unwrap_or("").to_string());
-        }
+        self.transfer_warnings("Exported", "Export", v);
     }
 }

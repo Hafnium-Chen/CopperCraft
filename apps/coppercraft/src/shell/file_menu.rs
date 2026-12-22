@@ -109,6 +109,19 @@ impl Shell {
                     }
                 }
             }
+            "app.import.altium_library" => {
+                if self.session.path.is_none() {
+                    // The parts go in the project's own library, beside its file.
+                    let line = "Save the project first (File > Save Project As), then File > Import > Altium Library".to_string();
+                    self.messages.push(line.clone());
+                    self.notice = line;
+                } else if let Some(files) = crate::shell::dialog::FileDialog::new().set_title("Altium libraries or designs to take parts from").add_filter("Altium library or design", &["SchLib", "PcbLib", "IntLib", "SchDoc", "PcbDoc", "PrjPcb"]).pick_files()
+                    && let Some(v) = self.engine("library.import.altium", json!({"files": files}))
+                {
+                    let n = |k: &str| v[k].as_u64().unwrap_or(0);
+                    self.messages.push(format!("imported {} Altium parts as Unverified ({} skipped); find them in the Components panel", n("imported"), n("skipped_count")));
+                }
+            }
             "app.import.kicad_library" | "app.import.kicad_folders" => {
                 let folders_mode = command.ends_with("folders");
                 let (symbols, fps) = if folders_mode {
