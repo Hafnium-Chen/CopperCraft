@@ -301,7 +301,14 @@ impl Shell {
                 None => return,
             },
         };
-        let Some(v) = self.engine("outjob.run", json!({"board": board, "dir": dir})) else { return };
+        let Some(v) = self.engine("outjob.run", json!({"board": board, "dir": dir})) else {
+            // Not in `engine`, because the Output Job tab shows its own runs' errors.
+            if let Some(e) = self.messages.last().cloned() {
+                let name = self.messages.source.clone();
+                self.transfer_failed(&name, &e);
+            }
+            return;
+        };
         for o in v["outputs"].as_array().into_iter().flatten() {
             self.messages.note(Sev::Info, Kind::Output, "", format!("{}: {}", o["output"].as_str().unwrap_or("?"), o["path"].as_str().unwrap_or(""))).source = "Fabrication Outputs".into();
             for f in o["files"].as_array().into_iter().flatten() {

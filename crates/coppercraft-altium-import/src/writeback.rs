@@ -119,6 +119,18 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         {
             return Err(Error::ReimportBoard(b.name.clone()));
         }
+        // The layer stack is not written back, so copper is only placed right when the count
+        // matches. (With the same count each copper layer keeps its position in the stack.)
+        if ext(r) == "pcbdoc"
+            && let Some(b) = project.boards.iter().find(|b| b.file.eq_ignore_ascii_case(&name))
+        {
+            let from = src_dir.join(r);
+            let doc = PcbDoc::from_bytes(&std::fs::read(&from).map_err(io(&from))?).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
+            let (now, was) = (b.stack.copper_count(), doc.copper_layers().len());
+            if now != was {
+                return Err(Error::LayerCount { board: b.name.clone(), now, file: name, was });
+            }
+        }
     }
     let mut report = Report::default();
     report.warnings.extend(changed_params);
@@ -230,7 +242,10 @@ struct Conv<'a> {
 impl Conv<'_> {
     /// The one byte Altium layer that imports as `l`.
     fn layer(&self, l: Layer) -> Option<f64> {
-        self.cx.copper.iter().copied().chain(1..=74u8).find(|&id| self.cx.layer(AL::from_id(id)) == l).map(f64::from)
+        // A Mid-Layer outside the stack is unused: an internal plane's position has no other
+        // signal layer, so nothing new can go there.
+        let other = (1..=74u8).filter(|&id| !matches!(AL::from_id(id), AL::Mid(_)));
+        self.cx.copper.iter().copied().chain(other).find(|&id| self.cx.layer(AL::from_id(id)) == l).map(f64::from)
     }
     /// Board-space layer of a footprint item.
     fn side(&self, pl: Option<Placement>, l: Layer) -> Option<f64> {
@@ -951,6 +966,44 @@ fn write_shelf(board: &Board, reference: &Board, doc: &mut PcbDoc, file: &str, r
     wrote
 }
 
+/// The pours whose copper in the file, which is what Altium poured, no longer suits the board:
+/// their fill is not the imported one, or something they are poured around or from changed.
+/// Judged against `reference`, the board as the file has it, so an untouched board has none.
+fn pours_to_repour(board: &Board, reference: &Board, doc: &PcbDoc, file: &str) -> Vec<String> {
+    fn of<'a>(it: &'a Item, file: &str) -> Option<(u32, &'a Pour)> {
+        match (&it.kind, &it.origin) {
+            (Kind::Pour(p), Some(o)) if o.file == file && o.stream == "Polygons6" => Some((o.index, p)),
+            _ => None,
+        }
+    }
+    let was: BTreeMap<u32, &Pour> = reference.items.iter().filter_map(|it| of(it, file)).collect();
+    if was.is_empty() {
+        return vec![];
+    }
+    // Stamp the reference's pours, then ask which of those stamps the board's pours still match.
+    let mut stamped = reference.clone();
+    let ids: Vec<_> = stamped.items.iter().filter(|it| of(it, file).is_some()).map(|it| it.id).collect();
+    coppercraft_pour::restamp(&mut stamped, &ids);
+    let stamps: BTreeMap<u32, u64> = stamped.items.iter().filter_map(|it| of(it, file)).map(|(i, p)| (i, p.poured)).collect();
+    let mut now = board.clone();
+    for it in &mut now.items {
+        let Some(&stamp) = of(it, file).and_then(|(i, _)| stamps.get(&i)) else { continue };
+        if let Kind::Pour(p) = &mut it.kind {
+            p.poured = stamp;
+        }
+    }
+    let stale = coppercraft_pour::stale(&now);
+    // A polygon with no copper in the file, poured solid or hatched, has nothing to be wrong.
+    let has_copper = |i: u32, p: &Pour| !p.fill.is_empty()
+        || doc.tracks().iter().any(|t| t.polygon() == Some(i as u16))
+        || doc.arcs().iter().any(|a| a.polygon() == Some(i as u16));
+    now.items.iter().filter_map(|it| {
+        let (i, p) = of(it, file)?;
+        let was = *was.get(&i)?;
+        (p.fill != was.fill || stale.contains(&it.id) && has_copper(i, was)).then(|| if p.name.is_empty() { i.to_string() } else { p.name.clone() })
+    }).collect()
+}
+
 /// Patch `doc` so it matches `board`, recording what changed in `report`.
 fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut scratch = Project::new("reference");
@@ -1102,6 +1155,10 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
         if !written_pours.contains(&i) {
             *report.changed.entry("Polygons6".into()).or_default() += 1;
         }
+    }
+    let pours = pours_to_repour(board, &reference, doc, file);
+    if !pours.is_empty() {
+        warn(report, format!("the copper of polygon {} in the file is still what Altium poured, and it no longer suits the board: repour in Altium (Tools > Polygon Pours > Repour All) before making outputs", pours.join(", ")));
     }
     add_new(board, doc, &cv, report, file);
 }
@@ -1468,7 +1525,7 @@ pub(crate) fn altium_id(native: &str) -> String {
 fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, shelved: bool, file: &str, report: &mut Report) {
     let warn = |report: &mut Report, msg: &str| report.warnings.push(format!("{file}: new polygon {} {msg}", p.name));
     let Some(layer) = cv.layer(p.layer).map(|l| AL::from_id(l as u8)).and_then(v7_name) else {
-        return warn(report, "is not on a signal layer and was not written");
+        return warn(report, &format!("was not written: layer {:?} has no Altium signal layer in this file", p.layer));
     };
     let Some(net) = cv.net(net) else { return warn(report, "is on a net the file does not have and was not written") };
     if p.outline.len() < 3 {

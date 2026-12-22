@@ -25,13 +25,20 @@ impl Shell {
         if ids.is_empty() {
             self.messages.push("Smart PDF: nothing to print yet (add a schematic sheet or a board first)".into());
         }
+        // One refused PDF keeps its status line, though the others are written after it.
+        let mut failed = None;
         for id in ids {
             let params = if id == "export.pdf.schematic" { self.page_setup_params(json!({"board": board, "path": dir})) } else { json!({"board": board, "path": dir}) };
             if let Some(v) = self.engine(id, params) {
                 for w in v["warnings"].as_array().into_iter().flatten() {
                     self.messages.push(format!("  warning: {}", w.as_str().unwrap_or("")));
                 }
+            } else {
+                failed = Some(self.notice.clone());
             }
+        }
+        if let Some(line) = failed {
+            self.notice = line;
         }
     }
 
