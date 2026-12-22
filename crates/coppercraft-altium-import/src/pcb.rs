@@ -460,6 +460,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         };
         let netid = pr.get_i64("NET").and_then(|v| u32::try_from(v).ok()).filter(|&v| (v as usize) < b.nets.len()).map(NetId);
         let outline = edge_points(&outline_edges(pr));
+        let shelved = pr.get_bool("SHELVED") == Some(true);
         let pour = Pour {
             name: pr.get("NAME").unwrap_or_else(|| format!("Polygon {i}")),
             layer,
@@ -468,10 +469,13 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
             order: pr.get_i64("POURINDEX").and_then(|v| u32::try_from(v).ok()).unwrap_or(i as u32),
             remove_islands: pr.get_bool("REMOVEDEAD").unwrap_or(true),
             settings: Default::default(),
-            fill: if pr.get_bool("SHELVED") == Some(true) { Default::default() } else { fill.into() },
+            fill: if shelved { Default::default() } else { fill.into() },
             poured: 0,
         };
         put(&mut b, project, None, "Polygons6", i, netid, Kind::Pour(pour));
+        if shelved && let Some(it) = b.items.pop() {
+            b.shelved.push(it);
+        }
     }
     bodies(project, d, &cx, &frames, &mut b, warnings);
     planes(d, &cx, &mut b, project, warnings);

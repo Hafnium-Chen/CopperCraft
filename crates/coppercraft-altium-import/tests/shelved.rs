@@ -1,0 +1,135 @@
+//! A shelved Altium polygon is shelved here too, not copper, and write-back keeps it that way.
+//! Hand-made files only.
+
+use coppercraft_altium::ole::Compound;
+use coppercraft_altium::pcb::{OutlineVertex, PcbDoc, Primitive, PropRecord, Record, Region, build};
+use coppercraft_altium_import::writeback::{Report, export};
+use coppercraft_model::pcb::{Kind, Pour};
+use coppercraft_model::{Project, Shared};
+use std::path::PathBuf;
+
+/// A board with one GND polygon on the top layer and its stored fill.
+fn synthetic(name: &str, shelved: &str) -> (PathBuf, Project) {
+    let dir = std::env::temp_dir().join(format!("coppercraft-shelved-{}", std::process::id())).join(name);
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(dir.join("in")).unwrap();
+    let mut doc = PcbDoc::from_compound(Compound::default());
+    doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NAME", "Top Layer")]));
+    doc.nets_mut().push(PropRecord::from_pairs(&[("NAME", "GND")]));
+    let mut kv = vec![("LAYER".to_string(), "TOP".to_string()), ("NET".into(), "0".into()), ("NAME".into(), "Ground".into()), ("POURINDEX".into(), "0".into()), ("SHELVED".into(), shelved.into())];
+    let corners = [(0, 0), (1000, 0), (1000, 1000), (0, 1000)];
+    for (k, (x, y)) in corners.iter().chain(corners.first()).enumerate() {
+        kv.extend([(format!("KIND{k}"), "0".into()), (format!("VX{k}"), format!("{x}mil")), (format!("VY{k}"), format!("{y}mil"))]);
+    }
+    doc.polygons_mut().push(PropRecord::from_pairs(&kv));
+    let outline: Vec<OutlineVertex> = corners.iter().map(|&(x, y)| OutlineVertex { x: x * 10_000, y: y * 10_000, arc: None }).collect();
+    let region = build::region(1, &PropRecord::from_pairs(&[("V7_LAYER", "TOP")]), &outline, false);
+    let mut raw = region.raw().to_vec();
+    // The polygon the region fills, in the common header after the type, length, layer, flags and net.
+    raw[10..12].copy_from_slice(&0u16.to_le_bytes());
+    let region = Region::from_raw(raw);
+    assert_eq!(region.polygon(), Some(0));
+    doc.regions_mut().push(region);
+    let src = dir.join("in/Board.PcbDoc");
+    doc.to_compound().write(&src).unwrap();
+    let project = coppercraft_altium_import::import(&src).unwrap().project;
+    (src, project)
+}
+
+fn write_back(p: &Project, src: &PathBuf) -> (Report, PcbDoc, Vec<u8>) {
+    let out = src.parent().unwrap().parent().unwrap().join("out");
+    let r = export(p, src, &out).unwrap();
+    let bytes = std::fs::read(out.join("Board.PcbDoc")).unwrap();
+    (r, PcbDoc::from_bytes(&bytes).unwrap(), bytes)
+}
+
+fn pours(items: &[Shared<coppercraft_model::pcb::Item>]) -> Vec<&Pour> {
+    items.iter().filter_map(|i| if let Kind::Pour(p) = &i.kind { Some(p) } else { None }).collect()
+}
+
+/// Move the pour from the board to the shelf or back, as shelving and restoring do.
+fn flip(p: &mut Project) {
+    let b = &mut p.boards[0];
+    if let Some(mut it) = b.shelved.pop() {
+        let Kind::Pour(pour) = &mut it.kind else { unreachable!() };
+        pour.fill = vec![coppercraft_model::geom::Polygon { outline: pour.outline.clone(), holes: vec![] }].into();
+        pour.poured = 1;
+        b.items.push(it);
+    } else {
+        let k = b.items.iter().position(|i| matches!(i.kind, Kind::Pour(_))).unwrap();
+        let mut it = b.items.remove(k);
+        let Kind::Pour(pour) = &mut it.kind else { unreachable!() };
+        pour.fill.clear();
+        b.shelved.push(it);
+    }
+}
+
+#[test]
+fn an_unchanged_shelved_polygon_is_shelved_here_and_written_back_as_it_was() {
+    let (src, p) = synthetic("same", "TRUE");
+    let b = &p.boards[0];
+    assert_eq!((pours(&b.items).len(), pours(&b.shelved).len()), (0, 1), "shelved, not copper");
+    assert!(pours(&b.shelved)[0].fill.is_empty());
+    let (r, _, bytes) = write_back(&p, &src);
+    assert!(r.changed.is_empty() && r.deleted.is_empty() && r.added.is_empty() && r.warnings.is_empty(), "{:?} {:?}", r.changed, r.warnings);
+    assert!(bytes == std::fs::read(&src).unwrap());
+}
+
+#[test]
+fn restoring_a_shelved_polygon_clears_shelved() {
+    let (src, mut p) = synthetic("restore", "TRUE");
+    flip(&mut p);
+    let (r, doc, _) = write_back(&p, &src);
+    assert_eq!(doc.polygons()[0].get("SHELVED").as_deref(), Some("FALSE"));
+    assert_eq!(r.changed.get("Polygons6"), Some(&1));
+    assert!(r.warnings.iter().any(|w| w.contains("Ground") && w.contains("repour")), "{:?}", r.warnings);
+}
+
+#[test]
+fn shelving_a_pour_sets_shelved_and_writes_no_fill() {
+    let (src, mut p) = synthetic("shelve", "FALSE");
+    assert_eq!(pours(&p.boards[0].items).len(), 1);
+    flip(&mut p);
+    let (r, doc, _) = write_back(&p, &src);
+    assert_eq!(doc.polygons()[0].get("SHELVED").as_deref(), Some("TRUE"));
+    assert!(doc.regions().is_empty(), "no fill");
+    assert_eq!((r.changed.get("Polygons6"), r.deleted.get("Regions6")), (Some(&1), Some(&1)));
+}
+
+#[test]
+fn a_shelved_pour_is_in_an_export_as_new_files() {
+    let (src, p) = synthetic("fresh", "TRUE");
+    let out = src.parent().unwrap().parent().unwrap().join("fresh");
+    coppercraft_altium_import::writeback::export_new(&p, &out).unwrap();
+    let pcb = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().path()).find(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("PcbDoc"))).unwrap();
+    let doc = PcbDoc::from_bytes(&std::fs::read(pcb).unwrap()).unwrap();
+    assert_eq!(doc.polygons().len(), 1);
+    assert_eq!(doc.polygons()[0].get("SHELVED").as_deref(), Some("TRUE"));
+}
+
+#[test]
+fn a_new_shelved_pour_is_written_shelved() {
+    let (src, mut p) = synthetic("new", "FALSE");
+    let mut it = p.boards[0].items.iter().find(|i| matches!(i.kind, Kind::Pour(_))).unwrap().clone();
+    it.id = p.new_id();
+    it.origin = None;
+    let Kind::Pour(pour) = &mut it.kind else { unreachable!() };
+    pour.name = "Spare".into();
+    pour.fill.clear();
+    p.boards[0].shelved.push(it);
+    let (r, doc, _) = write_back(&p, &src);
+    assert_eq!(doc.polygons().len(), 2);
+    assert_eq!(doc.polygons()[1].get("SHELVED").as_deref(), Some("TRUE"));
+    assert_eq!(r.added.get("Polygons6"), Some(&1));
+}
+
+#[test]
+fn an_older_import_that_kept_a_shelved_polygon_on_the_board_leaves_it_shelved() {
+    let (src, mut p) = synthetic("older", "TRUE");
+    let b = &mut p.boards[0];
+    let it = b.shelved.pop().unwrap();
+    b.items.push(it);
+    let (r, _, bytes) = write_back(&p, &src);
+    assert!(r.changed.is_empty() && r.warnings.is_empty(), "{:?} {:?}", r.changed, r.warnings);
+    assert!(bytes == std::fs::read(&src).unwrap());
+}

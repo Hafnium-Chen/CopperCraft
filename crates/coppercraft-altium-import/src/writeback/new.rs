@@ -160,7 +160,7 @@ fn planes_to_signal(b: &mut Board, file: &str, report: &mut Report) {
             *l = new;
         }
     };
-    for it in &mut b.items {
+    for it in b.items.iter_mut().chain(&mut b.shelved) {
         match &mut it.kind {
             PcbKind::Track { layer, .. } | PcbKind::Arc { layer, .. } | PcbKind::Fill { layer, .. } | PcbKind::Region { layer, .. } => to(layer),
             PcbKind::Pad(p) => to(&mut p.layer),
@@ -214,7 +214,7 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, links: 
     cutouts(b, &mut doc, report);
     classes(b, &mut doc, file);
     rules(b, &mut doc, file, report);
-    for it in &mut nb.items {
+    for it in nb.items.iter_mut().chain(&mut nb.shelved) {
         it.origin = None;
     }
     for c in &mut nb.components {
