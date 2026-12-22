@@ -14,7 +14,7 @@ impl Shell {
             // The engine lists what the folders hold, and says where it looked when they are empty.
             let r = self.engine("sch.place.device_sheet_symbol", json!({"sheet": sheet}))?;
             let Some(first) = r["device_sheets"].get(0).and_then(|d| d["path"].as_str()).map(std::path::PathBuf::from) else {
-                self.messages.push("Device Sheet Symbol: no device sheets found; put .ccsch files in a Device Sheets folder beside the project, or list folders in COPPERCRAFT_DEVICE_SHEETS".into());
+                self.messages.push("Device Sheet Symbol: no device sheets found; put .ccsch files in a Device Sheets folder beside the project, or add folders in Preferences > Data Management > Device Sheets".into());
                 return None;
             };
             dlg = dlg.set_title("Device sheet to place").add_filter("CopperCraft sheet", &["ccsch"]);

@@ -5,7 +5,7 @@
 //! the output folder, new sheets' paper and template, and the board layer colours. The Schematic
 //! branch has Altium's eight pages; settings not built yet show greyed with a Soon badge. Every setting
 //! takes effect on OK or Apply. Dev: `COPPERCRAFT_PREFS=<page>` (general, autosave, keys,
-//! navigation, outputs, schematic, schematic.grids and the other schematic pages, pcb, colors) opens the dialog on that page and
+//! navigation, outputs, device_sheets, schematic, schematic.grids and the other schematic pages, pcb, colors) opens the dialog on that page and
 //! `COPPERCRAFT_THEME=light` starts in the light theme; dev runs never write the file.
 
 use super::presets::{self, Preset};
@@ -51,6 +51,9 @@ pub struct Prefs {
     /// Interactive Routing started on a differential pair asks once per session (Route as pair or
     /// Single track) and keeps the answer; off asks every time.
     pub pair_remember: bool,
+    /// Folders Device Sheet Symbol looks in (Data Management > Device Sheets), besides the
+    /// `Device Sheets` folder beside the project.
+    pub device_sheets: Vec<String>,
 }
 
 impl Default for Prefs {
@@ -74,6 +77,7 @@ impl Default for Prefs {
             cross_net: true,
             key_feedback: true,
             pair_remember: true,
+            device_sheets: vec![],
         }
     }
 }
@@ -127,6 +131,11 @@ fn test_prefs() -> Prefs {
 #[cfg(not(test))]
 fn test_prefs() -> Prefs {
     unreachable!("only tests have test preferences")
+}
+
+/// The Device Sheets folders, as paths.
+pub fn device_sheet_folders() -> Vec<std::path::PathBuf> {
+    get().device_sheets.iter().map(Into::into).collect()
 }
 
 pub fn sheet_grid() -> Coord {
@@ -255,6 +264,7 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         cross_net: flag("cross_highlight_nets", d.cross_net),
         key_feedback: flag("shortcut_feedback", d.key_feedback),
         pair_remember: flag("remember_pair_route_choice", d.pair_remember),
+        device_sheets: v["device_sheet_folders"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).map(str::trim).filter(|f| !f.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
     }
 }
 
@@ -279,6 +289,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "cross_highlight_nets": p.cross_net,
         "shortcut_feedback": p.key_feedback,
         "remember_pair_route_choice": p.pair_remember,
+        "device_sheet_folders": p.device_sheets,
     })
 }
 
@@ -311,6 +322,8 @@ enum Page {
     Keys,
     Navigation,
     Outputs,
+    /// Data Management > Device Sheets.
+    DeviceSheets,
     /// Schematic > one of Altium's eight schematic pages.
     Sch(SchPage),
     Pcb,
@@ -327,6 +340,7 @@ impl Page {
             "colors" => Page::Colors,
             "navigation" => Page::Navigation,
             "outputs" => Page::Outputs,
+            "device_sheets" => Page::DeviceSheets,
             n => match n.strip_prefix("schematic.").and_then(|n| SCH_PAGES.iter().find(|s| s.1 == n)) {
                 Some(s) => Page::Sch(s.0),
                 None => Page::General,
@@ -370,8 +384,9 @@ const SCH_TREE: [(Page, &str); 8] = {
     out
 };
 
-const TREE: [(&str, &[(Page, &str)]); 3] = [
+const TREE: [(&str, &[(Page, &str)]); 4] = [
     ("System", &[(Page::General, "General"), (Page::Autosave, "Autosave"), (Page::Keys, "Keyboard Shortcuts"), (Page::Navigation, "Cross Probing"), (Page::Outputs, "Outputs")]),
+    ("Data Management", &[(Page::DeviceSheets, "Device Sheets")]),
     ("Schematic", &SCH_TREE),
     ("PCB Editor", &[(Page::Pcb, "Grids"), (Page::Colors, "Layer Colors")]),
 ];
@@ -444,6 +459,9 @@ impl Shell {
         }
         self.units_mm = p.units_mm;
         solidcraft_theme::set_dark(p.dark);
+        if let Err(e) = self.session.run("preferences.device_sheets", json!({"folders": p.device_sheets})) {
+            self.messages.push(e.to_string());
+        }
         self.prefs_ui.error = store(&p).err();
     }
 
@@ -651,6 +669,27 @@ impl Shell {
                     p.output_dir = OUTPUTS.into();
                 }
             }
+            Page::DeviceSheets => {
+                title(ui, "Device Sheets", "Folders of ready-made sheets (.ccsch) that Place > Device Sheet Symbol offers. A Device Sheets folder beside the project is always searched too.");
+                let mut gone = None;
+                egui::Grid::new("prefs-device-sheets").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+                    for (i, f) in p.device_sheets.iter_mut().enumerate() {
+                        ui.add(egui::TextEdit::singleline(f).desired_width(360.0));
+                        if ui.button("Remove").clicked() {
+                            gone = Some(i);
+                        }
+                        ui.end_row();
+                    }
+                });
+                if let Some(i) = gone {
+                    p.device_sheets.remove(i);
+                }
+                if ui.button("Add...").clicked()
+                    && let Some(d) = crate::shell::dialog::FileDialog::new().set_title("Device sheet folder").pick_folder()
+                {
+                    p.device_sheets.push(d.display().to_string());
+                }
+            }
             Page::Colors => self.colors_page(ui, p),
         }
         super::panel_fields::draw(ui, match self.prefs_ui.page {
@@ -659,7 +698,7 @@ impl Shell {
             Page::Keys => "prefs.keys",
             Page::Sch(page) => return super::panel_fields::draw(ui, &format!("prefs.schematic.{}", SCH_PAGES.iter().find(|s| s.0 == page).map_or("", |s| s.1))),
             Page::Pcb | Page::Colors => "prefs.pcb",
-            Page::Navigation | Page::Outputs => "",
+            Page::Navigation | Page::Outputs | Page::DeviceSheets => "",
         });
     }
 
@@ -972,6 +1011,7 @@ mod tests {
             cross_net: false,
             key_feedback: false,
             pair_remember: false,
+            device_sheets: vec!["/tmp/Device Sheets".into()],
         };
         save_to(&f, &p).unwrap();
         let back = load_from(&f);

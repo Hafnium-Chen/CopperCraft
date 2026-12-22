@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_ADD_SHEET_FROM_FILE, &SCH_DEVICE_SHEET, &SCH_UPDATE_DEVICE_SHEETS, &PORT_XREF_ADD, &PORT_XREF_REMOVE]
+    vec![&SCH_ADD_SHEET_FROM_FILE, &DEVICE_SHEET_FOLDERS, &SCH_DEVICE_SHEET, &SCH_UPDATE_DEVICE_SHEETS, &PORT_XREF_ADD, &PORT_XREF_REMOVE]
 }
 
 /// The sheet parameter that records the device sheet file a sheet came from.
@@ -47,12 +47,14 @@ cmd!(SCH_ADD_SHEET_FROM_FILE, "sch.place.add_sheet_from_file", "Add Sheet From F
     });
 
 /// The folders searched for device sheets: `folder` if given, else `Device Sheets` beside the
-/// project and the folders in `COPPERCRAFT_DEVICE_SHEETS` (separated like PATH).
+/// project, the Device Sheets preference and, for scripts, the folders in
+/// `COPPERCRAFT_DEVICE_SHEETS` (separated like PATH).
 fn device_folders(s: &Session, folder: Option<PathBuf>) -> Vec<PathBuf> {
     if let Some(f) = folder {
         return vec![f];
     }
     let mut v: Vec<PathBuf> = project_dir(s).map(|d| d.join("Device Sheets")).into_iter().collect();
+    v.extend(s.device_sheet_folders.iter().cloned());
     if let Some(env) = std::env::var_os("COPPERCRAFT_DEVICE_SHEETS") {
         v.extend(std::env::split_paths(&env));
     }
@@ -74,7 +76,20 @@ fn device_sheets(folders: &[PathBuf]) -> Vec<(String, PathBuf)> {
     v
 }
 
-cmd!(SCH_DEVICE_SHEET, "sch.place.device_sheet_symbol", "Device Sheet Symbol", "Place a sheet symbol for a device sheet: a ready-made sheet (`name`) kept in a shared folder so many designs can reuse it. The sheet is copied into the project and remembers its file, so Update Schematics in Sheet can refresh it later. Folders searched: `folder`, else `Device Sheets` beside the project and those in COPPERCRAFT_DEVICE_SHEETS. Without `name` the result lists the device sheets found.", edits: true,
+cmd!(DEVICE_SHEET_FOLDERS, "preferences.device_sheets", "Device Sheet Folders", "The folders Device Sheet Symbol looks in for ready-made sheets (.ccsch files), as in Preferences > Data Management > Device Sheets. Give `folders` to set the list; leave it out to read it. A Device Sheets folder beside the project is always searched too.", edits: false,
+    example: json!({"folders": ["/path/to/Device Sheets"]}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { folders: Option<Vec<PathBuf>> }
+        let a: A = params("preferences.device_sheets", v)?;
+        if let Some(f) = a.folders {
+            s.device_sheet_folders = f.into_iter().filter(|p| !p.as_os_str().is_empty()).collect();
+        }
+        let found = device_sheets(&device_folders(s, None));
+        Ok(json!({"folders": s.device_sheet_folders, "device_sheets": found.iter().map(|(n, p)| json!({"name": n, "path": p})).collect::<Vec<_>>()}))
+    });
+
+cmd!(SCH_DEVICE_SHEET, "sch.place.device_sheet_symbol", "Device Sheet Symbol", "Place a sheet symbol for a device sheet: a ready-made sheet (`name`) kept in a shared folder so many designs can reuse it. The sheet is copied into the project and remembers its file, so Update Schematics in Sheet can refresh it later. Folders searched: `folder`, else `Device Sheets` beside the project and the folders set with preferences.device_sheets (Preferences > Data Management > Device Sheets). Without `name` the result lists the device sheets found.", edits: true,
     example: json!({"sheet": 0, "at": ["1600mil", "1400mil"], "name": "USB-C Power", "folder": "/path/to/Device Sheets"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -259,6 +274,12 @@ mod tests {
         // Without a name it lists what it found; an unknown name is refused with the list.
         let r = s.run("sch.place.device_sheet_symbol", json!({"sheet": 0})).unwrap();
         assert_eq!(r["device_sheets"][0]["name"], "Regulator");
+        // Folders from the Device Sheets preference are searched as well.
+        std::fs::create_dir_all(dir.join("Shared")).unwrap();
+        std::fs::copy(&dev, dir.join("Shared").join("Buck.ccsch")).unwrap();
+        let r = s.run("preferences.device_sheets", json!({"folders": [dir.join("Shared")]})).unwrap();
+        assert_eq!((r["folders"].as_array().map(Vec::len), r["device_sheets"].as_array().map(Vec::len)), (Some(1), Some(2)), "{r}");
+        assert!(!s.dirty, "a preference is not a design change");
         let e = s.run("sch.place.device_sheet_symbol", json!({"sheet": 0, "at": [0, 0], "name": "Nope"})).unwrap_err().to_string();
         assert!(e.contains("Regulator"), "{e}");
         let r = s.run("sch.place.device_sheet_symbol", json!({"sheet": 0, "at": ["1000mil", "5000mil"], "name": "regulator"})).unwrap();

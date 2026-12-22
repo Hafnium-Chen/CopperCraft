@@ -285,7 +285,7 @@ impl Shell {
         let mut keys = keys::Keys::new(presets::load(prefs::get().keymap));
         keys::bind_menus(&mut ui, &mut keys);
         let mut shell = Self {
-            session: { let mut s = Session::default(); s.follow_pours = true; s },
+            session: { let mut s = Session::default(); s.follow_pours = true; s.device_sheet_folders = prefs::device_sheet_folders(); s },
             docs: vec![],
             closed_part_tabs: vec![],
             document_changes: Default::default(),
@@ -389,6 +389,7 @@ impl Shell {
         self.st.sheet_sync = None;
         self.pn.fpm = None;
         self.session.follow_pours = true;
+        self.session.device_sheet_folders = prefs::device_sheet_folders();
         self.reset_project_references();
     }
 
