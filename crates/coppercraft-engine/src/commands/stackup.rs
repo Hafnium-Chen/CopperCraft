@@ -258,24 +258,34 @@ fn layers_of(k: &mut pcb::Kind) -> Vec<&mut pcb::Layer> {
     }
 }
 
-/// Renumber the free copper of `b` for a stack of `m` copper layers: the old bottom's moves to the
+/// Renumber the copper of `b`, free and in its footprints, for a stack of `m` copper layers: the old bottom's moves to the
 /// new bottom; copper on an inner layer the new stack drops is refused.
 pub(super) fn renumber(b: &mut pcb::Board, m: usize) -> Result<()> {
     let n = b.stack.copper_count().max(2);
     let map = |l: pcb::Layer| -> std::result::Result<pcb::Layer, usize> {
         match l {
             pcb::Layer::Copper(i) if i as usize + 1 == n => Ok(pcb::Layer::Copper(m as u8 - 1)),
+            // Already outside the stack: leave it, so adding the layer back mends it.
+            pcb::Layer::Copper(i) if i as usize >= n => Ok(l),
             pcb::Layer::Copper(i) if i > 0 && i as usize + 1 >= m => Err(i as usize),
             _ => Ok(l),
         }
     };
     let mut gone: Vec<usize> = vec![];
-    for it in b.items.iter_mut() {
+    let mut apply = |it: &mut pcb::Item| {
         for l in layers_of(&mut it.kind) {
             match map(*l) {
                 Ok(x) => *l = x,
                 Err(i) => gone.push(i),
             }
+        }
+    };
+    b.items.iter_mut().for_each(|it| apply(it));
+    for c in &mut b.components {
+        // Parts are shared: copy one only when a layer of its footprint changes.
+        let moves = c.footprint.items.iter().any(|it| layers_of(&mut it.kind.clone()).into_iter().any(|l| map(*l) != Ok(*l)));
+        if moves {
+            c.footprint.items.iter_mut().for_each(&mut apply);
         }
     }
     if let Some(i) = gone.iter().min() {
@@ -286,7 +296,7 @@ pub(super) fn renumber(b: &mut pcb::Board, m: usize) -> Result<()> {
 }
 
 /// Rebuild the copper layers (top to bottom) with FR-4 between them, keeping the finished
-/// thickness and the outer copper weight. Free copper on the old bottom moves to the new bottom;
+/// thickness and the outer copper weight. Copper on the old bottom moves to the new bottom;
 /// copper on an inner layer the new stack drops is refused.
 fn set_layers(b: &mut pcb::Board, arg: LayersArg) -> Result<()> {
     let list: Vec<(String, StackKind)> = match arg {

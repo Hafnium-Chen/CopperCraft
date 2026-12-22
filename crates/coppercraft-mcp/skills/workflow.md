@@ -132,7 +132,7 @@ parameters from the schematic part with the same designator (a PcbDoc holds only
    CSV (also `pick_place` and `component_cross_reference`). Altium-style BOM: `reports.bill_of_materials` takes
    `group_by` (column names, default Comment, Footprint, MPN), `sort` (`["Quantity desc", "Comment"]`), `include_not_fitted` (also lists DNP and variant-unfitted parts, with a Fitted column) and returns `available` (every column and parameter name
    you can ask for); the columns Manufacturer, MPN, Supplier and Supplier PN read same-named parameters (Supplier falls
-   back to LCSC when an LCSC parameter exists). A part with a `DNP` parameter of yes/true/1 is left off. `reports.export_xlsx
+   back to LCSC when an LCSC parameter exists). A part with a `DNP` parameter of yes/true/1 is left off. So is one whose Type is Standard (No BOM), Net Tie or Graphical (`sch.set_property {sheet, id, "name": "type", "value": "Standard (No BOM)"}`), but it stays in pick and place. `reports.export_xlsx
    {"path": "bom.xlsx"}` writes the same table as an Excel file (same params as the BOM); an output job BOM with
    `"format": "xlsx"` does too. `reports.component_cross_reference {}` lists every part
    with its sheet, footprint, whether it is on the board and whether it is fitted; `reports.report_project_hierarchy {}`
@@ -343,6 +343,8 @@ parameters from the schematic part with the same designator (a PcbDoc holds only
     `outjob.run {"board": 0}` (Gerbers, drill, BOM and pick-and-place zipped; `dir` defaults to the saved project's Project Outputs folder).
     Blind and buried vias are drilled from their own files (`<board>-L1-L2.drl`, IPC-2581 layer `Drill_L1-L2`), never in
     the PTH file. They cost more and not every fab offers them: use through vias unless the design needs them.
+    A via on a layer the stack does not have refuses the Gerber, drill, IPC-2581 and KiCad exports and names the via:
+    delete or replace it, or give the board the layer again with `pcb.stackup`.
     Every mechanical layer with something on it gets its own Gerber (`Mechanical_1` for dimensions, `V_Score` for
     Mechanical 9), as Altium's "Used On", except the assembly drawing (13), board-edge marks (14) and courtyards (15, and 16 for bottom-side parts),
     which a fab does not build; Mechanical 16 is still written when the board has its own objects on it, such as fab notes; `export.gerbers {"mechanical": [1, 15, 16]}` plots only those (courtyards included), and an

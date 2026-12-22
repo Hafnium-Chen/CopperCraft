@@ -117,7 +117,11 @@ impl LayerMap {
     }
 
     fn copper_index(&self, l: Layer) -> Option<usize> {
-        self.copper.iter().position(|c| c.0 == l)
+        // As the Gerbers do: a layer the stack lists as a plane still has its number's position.
+        self.copper.iter().position(|c| c.0 == l).or(match l {
+            Layer::Copper(i) if (i as usize) < self.copper.len() => Some(i as usize),
+            _ => None,
+        })
     }
 
     /// The KiCad name for a model layer; `flip` is for items of a bottom-side footprint.

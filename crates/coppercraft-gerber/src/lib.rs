@@ -17,7 +17,7 @@ use coppercraft_model::pcb::Board;
 use gbr::Gerber;
 /// The flattened board the writers work from, for other exporters (IPC-2581).
 pub use collect::{Collected, collect};
-pub use collect::via_span;
+pub use collect::{check_vias, via_span};
 pub use drill::{Drill, span_name};
 pub use gbr::{Ap, Attr, Prim};
 pub use silkclip::silk_warnings;

@@ -581,3 +581,23 @@ fn blind_and_buried_vias_get_their_own_drill_files() {
         assert!(f["demo-job.gbrjob"].contains(&format!("{function},Drill")) && f["demo-job.gbrjob"].contains(name));
     }
 }
+
+/// A via on a layer the stack lacks is refused by name; a plane stack is read by position.
+#[test]
+fn vias_outside_the_stack_are_refused() {
+    let mut b = board();
+    let via = |from: Layer, to: Layer| Kind::Via(Via { at: pt(mm(8.0), mm(3.0)), diameter: mm(0.6), hole: mm(0.3), from, to });
+    b.stack.layers.clear();
+    b.items.push(item(via(Layer::Copper(0), Layer::Copper(1))).into());
+    assert!(check_vias(&b).is_ok());
+    b.items.push(item(via(Layer::Copper(0), Layer::Copper(3))).into());
+    let why = check_vias(&b).unwrap_err();
+    assert!(why.contains("(8.000, 3.000) mm from copper layer 1 to copper layer 4") && why.contains("pcb.stackup"), "{why}");
+
+    let layer = |l: Layer| StackLayer { layer: Some(l), name: String::new(), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None };
+    b.stack.layers = [Layer::Copper(0), Layer::Plane(0), Layer::Copper(2), Layer::Copper(3)].into_iter().map(layer).collect();
+    b.items.truncate(b.items.len() - 2);
+    b.items.push(item(via(Layer::Copper(0), Layer::Copper(1))).into());
+    assert!(check_vias(&b).is_ok());
+    assert_eq!(via_span(&b, &Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) }), Some((0, 1)));
+}

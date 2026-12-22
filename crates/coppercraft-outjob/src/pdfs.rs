@@ -182,19 +182,44 @@ pub fn schematic_with_settings(project: &Project, date: &str, settings: crate::S
 /// The schematic as built for `variant` (the active one when `None`): parts it leaves off are
 /// crossed out in red on their own layer and carry no hover note.
 pub fn schematic_variant(project: &Project, date: &str, settings: crate::SchematicPdfSettings, variant: Option<&str>) -> Result<Vec<u8>, String> {
-    let unfitted: std::collections::BTreeSet<String> = match variant {
+    let variant = match variant {
         // An empty name asks for the base design, whatever variant is active.
-        Some("") => Default::default(),
-        Some(name) => match project.variants.iter().find(|v| v.name == name) {
-            Some(v) => v.not_fitted.iter().cloned().collect(),
-            None => return Err(format!("no variant named {name} (the project has: {})", project.variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", "))),
-        },
-        None => project.active_variant().map(|v| v.not_fitted.iter().cloned().collect()).unwrap_or_default(),
+        Some("") => None,
+        Some(name) if project.variants.iter().any(|v| v.name == name) => Some(name),
+        Some(name) => return Err(format!("no variant named {name} (the project has: {})", project.variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", "))),
+        None => project.active_variant().map(|v| v.name.as_str()),
     };
-    schematic_pages(project, date, settings, &unfitted)
+    // Parts go by channel name (R1.2); the board decides for those it has, as for the BOM.
+    let design = coppercraft_connect::channels::parts(project);
+    let mut off: std::collections::BTreeSet<String> = crate::outputs::not_fitted_on_sheets(&design.project, variant).into_iter().collect();
+    if let Some(b) = project.boards.first() {
+        for c in &b.components {
+            off.remove(&c.designator);
+        }
+        off.extend(crate::not_fitted(&design.project, b, variant));
+    }
+    // A repeated sheet is drawn once: cross a part out when every channel leaves it off, else name those that do.
+    let mut unfitted = std::collections::BTreeSet::new();
+    let mut partly = std::collections::BTreeMap::new();
+    for (si, sheet) in project.sheets.iter().enumerate() {
+        for it in &sheet.items {
+            let coppercraft_model::sch::Kind::Component(c) = &it.kind else { continue };
+            let mut names = design.designators(si, &c.designator);
+            if names.is_empty() {
+                names.push(c.designator.clone());
+            }
+            let gone: Vec<&str> = names.iter().filter(|n| off.contains(*n)).map(String::as_str).collect();
+            if gone.len() == names.len() {
+                unfitted.insert(c.designator.clone());
+            } else if !gone.is_empty() {
+                partly.insert(c.designator.clone(), gone.join(", "));
+            }
+        }
+    }
+    schematic_pages(project, date, settings, &unfitted, &partly)
 }
 
-fn schematic_pages(project: &Project, date: &str, settings: crate::SchematicPdfSettings, unfitted: &std::collections::BTreeSet<String>) -> Result<Vec<u8>, String> {
+fn schematic_pages(project: &Project, date: &str, settings: crate::SchematicPdfSettings, unfitted: &std::collections::BTreeSet<String>, partly: &std::collections::BTreeMap<String, String>) -> Result<Vec<u8>, String> {
     if project.sheets.is_empty() {
         return Err("the project has no schematic sheets: add one first (sch.sheet.add)".into());
     }
@@ -239,18 +264,24 @@ fn schematic_pages(project: &Project, date: &str, settings: crate::SchematicPdfS
         maps.push(aff);
     }
     // Parts the variant leaves off: a red cross over each.
-    if !unfitted.is_empty() {
+    if !unfitted.is_empty() || !partly.is_empty() {
         for (page, &si) in order.iter().enumerate() {
             let Some(aff) = maps[page] else { continue };
             for it in &project.sheets[si].items {
                 let coppercraft_model::sch::Kind::Component(c) = &it.kind else { continue };
-                if !unfitted.contains(&c.designator) {
+                let named = partly.get(&c.designator);
+                if !unfitted.contains(&c.designator) && named.is_none() {
                     continue;
                 }
                 let r = coppercraft_model::sch::component_extent(c);
                 let (a, b) = (aff.at(r.min), aff.at(r.max));
                 let pg = &mut doc.pages[page];
                 pg.layer(Some("Not fitted"));
+                if let Some(n) = named {
+                    pg.text((a.0, a.1 - 7.0), 6.0, &format!("not fitted: {n}"), 0xFF0000, false, 0.0);
+                    pg.layer(None);
+                    continue;
+                }
                 pg.stroke(&[&[a, b]], false, 0.8, 0xFF0000, 255);
                 pg.stroke(&[&[(a.0, b.1), (b.0, a.1)]], false, 0.8, 0xFF0000, 255);
                 pg.layer(None);
@@ -340,7 +371,7 @@ fn marks(
                     if let Some(f) = c.footprints.first() {
                         t.push(format!("Footprint: {f}"));
                     }
-                    t.extend(c.params.iter().filter(|p| !p.value.is_empty()).map(|p| format!("{}: {}", p.name, p.value)));
+                    t.extend(c.params.iter().filter(|p| !p.value.is_empty() && !p.name.starts_with('_')).map(|p| format!("{}: {}", p.name, p.value)));
                     m.notes.push((coppercraft_model::sch::part_designator(c), t.join("\n"), coppercraft_model::sch::component_extent(c)));
                     for pin in c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)) {
                         if let Some(&name) = pin_nets.get(&(c.designator.as_str(), pin.number.as_str())) {

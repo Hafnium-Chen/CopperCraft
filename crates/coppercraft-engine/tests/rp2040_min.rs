@@ -1,13 +1,12 @@
 //! examples/rp2040-min: a 2-layer RP2040 board built from real parts (USB-C, ESD, LDO, QSPI flash,
 //! crystal, buttons, SWD header), routed with pcb commands and a GND pour on both layers. DRC is
-//! clean and the fab zip opens. The only blocking check left is the MPN of the 15 pF load caps and
-//! the crystal, which the starter library has no datasheet-backed number for.
+//! clean, no check blocks the release and the fab zip opens. The crystal and its load caps are the
+//! ones Raspberry Pi's "Hardware design with RP2040" uses (ABM8-272-T3 with 15 pF and 1k).
 
 use coppercraft_engine::Session;
 use serde_json::{Value, json};
 
 #[test]
-#[ignore = "slow (about 6 min in debug): run with --ignored"]
 fn rp2040_min_example_is_clean_and_exports() {
     let script: Value = serde_json::from_str(include_str!("../../../examples/rp2040-min/design.json")).unwrap();
     let dir = std::env::temp_dir().join(format!("coppercraft-rp2040-min-{}", std::process::id()));
@@ -28,9 +27,7 @@ fn rp2040_min_example_is_clean_and_exports() {
     let r = s.run("design.check", json!({"board": 0})).unwrap();
     let failing: Vec<(&str, bool)> = r["checks"].as_array().unwrap().iter().filter(|c| c["ok"] == false).map(|c| (c["name"].as_str().unwrap(), c["blocking"] == true)).collect();
     let blocking: Vec<&str> = failing.iter().filter(|f| f.1).map(|f| f.0).collect();
-    assert_eq!(blocking, ["mpn"], "{r:#}");
-    let mpn = r["checks"].as_array().unwrap().iter().find(|c| c["name"] == "mpn").unwrap();
-    assert_eq!(mpn["details"], json!(["C2", "C3", "X1"]), "{mpn:#}");
+    assert_eq!(blocking, [""; 0], "{r:#}");
     let unrouted = r["checks"].as_array().unwrap().iter().find(|c| c["name"] == "unrouted").unwrap();
     assert_eq!(unrouted["count"], 0, "{unrouted:#}");
 

@@ -16,7 +16,6 @@ fn oz(t: Coord) -> String {
     if (oz * 2.0 - (oz * 2.0).round()).abs() < 0.02 { format!("{} oz ({:.0} um)", (oz * 2.0).round() / 2.0, t as f64 / 1000.0) } else { format!("{:.0} um", t as f64 / 1000.0) }
 }
 
-/// What a file in the fab zip is, from its name.
 /// "L1-L2" of a blind or buried span's drill file, `<stem>-L1-L2.drl`.
 fn span_of(name: &str) -> Option<&str> {
     let base = name.strip_suffix(".drl")?;
@@ -26,6 +25,7 @@ fn span_of(name: &str) -> Option<&str> {
     span.split_once('-').is_some_and(|(a, b)| layer(a) && layer(b)).then_some(span)
 }
 
+/// What a file in the fab zip is, from its name.
 fn describe(name: &str) -> &'static str {
     if span_of(name).is_some() {
         return "blind or buried via drill, between those layers only (Excellon, mm)";

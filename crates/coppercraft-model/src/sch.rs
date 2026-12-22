@@ -656,6 +656,12 @@ pub enum PartType {
 impl PartType {
     pub const ALL: [PartType; 6] = [PartType::Standard, PartType::Mechanical, PartType::Graphical, PartType::NetTie, PartType::StandardNoBom, PartType::Jumper];
 
+    /// Is a part of this type listed in the BOM? Altium leaves out Graphical, Net Tie and
+    /// Standard (No BOM) parts.
+    pub fn in_bom(self) -> bool {
+        !matches!(self, PartType::Graphical | PartType::NetTie | PartType::StandardNoBom)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             PartType::Standard => "Standard",
