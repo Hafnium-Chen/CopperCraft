@@ -73,6 +73,7 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
             Some(source) => coppercraft_altium_import::writeback::export(&s.project, &source, &dir),
             None if s.project.sheets.is_empty() && s.project.boards.is_empty() => return Err(Error::Refused("the project has no sheets and no boards to write; add a sheet (sch.sheet.add) or a board (pcb.board.add), or give `source`, an Altium .PrjPcb or .PcbDoc this design came from".into())),
             None => coppercraft_altium_import::writeback::export_new(&s.project, &dir).map(|mut r| {
+                r.warnings.extend(super::padvia::full_pads_warning(&s.project));
                 if s.came_from_altium() {
                     r.warnings.insert(0, "this design came from Altium, but with no `source` new files were written from scratch: give `source`, the original .PrjPcb, to keep what Altium had".into());
                 }
