@@ -176,8 +176,12 @@ impl Shell {
             p.rect_stroke(inner, 0.0, Stroke::new(1.0, Color32::from_gray(190)), egui::StrokeKind::Inside);
             let drawn = egui::Rect::from_center_size(rect.center(), vec2(ow, oh) * scale * k);
             match tex {
-                Some(tex) => p.image(tex.id(), drawn, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE),
-                None => p.rect_stroke(drawn, 0.0, Stroke::new(1.0, Color32::from_gray(150)), egui::StrokeKind::Inside),
+                Some(tex) => {
+                    p.image(tex.id(), drawn, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                None => {
+                    p.rect_stroke(drawn, 0.0, Stroke::new(1.0, Color32::from_gray(150)), egui::StrokeKind::Inside);
+                }
             }
             p.rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_gray(90)), egui::StrokeKind::Outside);
             ui.horizontal(|ui| {
