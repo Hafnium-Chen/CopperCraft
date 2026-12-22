@@ -27,6 +27,9 @@ pub struct Cross {
 /// The board parts for selected schematic parts, and the schematic parts (every unit, every
 /// sheet) for selected board parts, matched by designator.
 pub fn counterparts(p: &Project, sel: &[Sel]) -> Vec<Sel> {
+    if sel.is_empty() {
+        return vec![];
+    }
     // A part on a repeated sheet is one board part for each channel: R1 is R1.1 and R1.2.
     let drawn = coppercraft_connect::channels::expand(p).drawn_names();
     let mut names: Vec<(bool, &str)> = vec![];
@@ -159,8 +162,7 @@ impl Shell {
         let Some(sheet) = project.sheets.get(si) else { return };
         let n = self.sheet_netlist();
         // Pins of the net by drawn designator: on a repeated sheet it may be any channel's.
-        let drawn = coppercraft_connect::channels::expand(&project).drawn_names();
-        let pins: std::collections::HashSet<(&str, &str)> = n.get(&name).map(|x| x.pins.iter().map(|p| (drawn.get(&p.designator).unwrap_or(&p.designator).as_str(), p.pin.as_str())).collect()).unwrap_or_default();
+        let pins: std::collections::HashSet<(&str, &str)> = n.get(&name).map(|x| x.pins.iter().map(|p| (n.drawn_names.get(&p.designator).unwrap_or(&p.designator).as_str(), p.pin.as_str())).collect()).unwrap_or_default();
         let glow = Stroke::new(xf.len(25_400 * 12).max(5.0), Color32::from_rgba_unmultiplied(0x20, 0xA0, 0xFF, 110));
         let dot = |at: Point| p.circle_filled(xf.p(at), xf.len(25_400 * 18).max(6.0), Color32::from_rgba_unmultiplied(0x20, 0xA0, 0xFF, 140));
         for i in &sheet.items {
