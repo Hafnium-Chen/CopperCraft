@@ -1,0 +1,287 @@
+//! Tools > Parameter Manager: Parameter Editor Options, then the Parameter Table Editor. Cells are
+//! edited freely; Accept Changes shows the change order (old to new per cell) and applies it in one
+//! undo step through sch.parameters.apply. Doc: https://www.altium.com/documentation/altium-designer/parameters
+
+use super::dialog::{self, Size};
+use super::Shell;
+use coppercraft_engine::Sel;
+use egui::{Color32, RichText};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+pub(super) struct ParamManager {
+    /// Parameter Editor Options is up (the table follows OK).
+    options: bool,
+    parts: bool,
+    ports: bool,
+    symbols: bool,
+    selected_only: bool,
+    exclude_system: bool,
+    /// The objects selected when the manager opened, for Selected Objects Only.
+    selection: Vec<(usize, u64)>,
+    /// Edited cells not yet accepted, by (sheet, id, parameter).
+    pending: BTreeMap<(usize, u64, String), String>,
+    /// The change order being reviewed.
+    review: Option<Vec<Change>>,
+    filter: String,
+    new_column: String,
+    rename: Option<(String, String)>,
+    sort: Option<(usize, bool)>,
+}
+
+struct Change {
+    designator: String,
+    sheet: usize,
+    id: u64,
+    name: String,
+    from: String,
+    to: String,
+}
+
+impl Shell {
+    pub(super) fn show_param_manager(&mut self) {
+        let selection = self.session.selection.iter().filter_map(|s| if let Sel::Sheet { sheet, id } = s { Some((*sheet, *id)) } else { None }).collect();
+        self.param_manager = Some(ParamManager { options: true, parts: true, ports: false, symbols: false, selected_only: false, exclude_system: true, selection, pending: BTreeMap::new(), review: None, filter: String::new(), new_column: String::new(), rename: None, sort: None });
+    }
+
+    pub(super) fn param_manager_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut pm) = self.param_manager.take() else { return };
+        let mut open = true;
+        if pm.options {
+            let mut go = false;
+            dialog::window(ctx, "Parameter Editor Options", Size::Small).id(egui::Id::new("pm_options")).open(&mut open).show(ctx, |ui| {
+                ui.strong("Include Parameters Owned By");
+                ui.checkbox(&mut pm.parts, "Parts");
+                ui.checkbox(&mut pm.ports, "Ports");
+                ui.checkbox(&mut pm.symbols, "Sheet Symbols");
+                ui.separator();
+                ui.checkbox(&mut pm.selected_only, "Selected Objects Only").on_hover_text("List only the objects selected when the manager was opened");
+                ui.checkbox(&mut pm.exclude_system, "Exclude System Parameters");
+                ui.separator();
+                if ui.button("OK").clicked() {
+                    go = true;
+                }
+            });
+            if go {
+                pm.options = false;
+            }
+        } else {
+            self.param_table_window(ctx, &mut pm, &mut open);
+        }
+        if open {
+            self.param_manager = Some(pm);
+        }
+    }
+
+    fn param_table_window(&mut self, ctx: &egui::Context, pm: &mut ParamManager, open: &mut bool) {
+        let mut args = json!({"include": {"parts": pm.parts, "ports": pm.ports, "sheet_symbols": pm.symbols}, "exclude_system": pm.exclude_system});
+        if pm.selected_only {
+            args["only"] = pm.selection.iter().map(|(s, i)| json!({"sheet": s, "id": i})).collect();
+        }
+        let table = self.session.run("sch.parameters.table", args).unwrap_or_else(|e| json!({"columns": [], "rows": [], "error": e.to_string()}));
+        let columns: Vec<String> = table["columns"].as_array().map(|c| c.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        let mut rows: Vec<Value> = table["rows"].as_array().cloned().unwrap_or_default();
+        let filter = pm.filter.trim().to_lowercase();
+        let cell_now = |r: &Value, name: &str| r["values"][name].as_str().unwrap_or("").to_string();
+        if !filter.is_empty() {
+            rows.retain(|r| r["designator"].as_str().unwrap_or("").to_lowercase().contains(&filter) || columns.iter().any(|c| cell_now(r, c).to_lowercase().contains(&filter)));
+        }
+        match pm.sort {
+            Some((0, _)) => rows.sort_by_cached_key(|r| coppercraft_model::designator_key(r["designator"].as_str().unwrap_or(""))),
+            Some((c, _)) if c <= columns.len() => rows.sort_by_cached_key(|r| cell_now(r, &columns[c - 1]).to_lowercase()),
+            _ => {}
+        }
+        if let Some((_, false)) = pm.sort {
+            rows.reverse();
+        }
+        let (mut accept, mut revert, mut cross, mut column_op): (bool, bool, Option<(usize, u64)>, Option<(String, Option<String>, i32)>) = (false, false, None, None);
+        let mut add_column: Option<String> = None;
+        dialog::window(ctx, "Parameter Table Editor", Size::Large).id(egui::Id::new("pm_table")).open(open).show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut pm.filter).hint_text("Filter").desired_width(120.0));
+                let e = ui.add(egui::TextEdit::singleline(&mut pm.new_column).hint_text("New column").desired_width(100.0));
+                let go = ui.add_enabled(!pm.new_column.trim().is_empty(), egui::Button::new("Add Column")).clicked() || (e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !pm.new_column.trim().is_empty());
+                if go {
+                    add_column = Some(std::mem::take(&mut pm.new_column));
+                }
+                ui.separator();
+                revert = ui.add_enabled(!pm.pending.is_empty(), egui::Button::new("Revert")).on_hover_text("Throw away the edits not yet accepted").clicked();
+                accept = ui.add_enabled(!pm.pending.is_empty(), egui::Button::new(format!("Accept Changes ({})", pm.pending.len()))).on_hover_text("Review the change order, then apply it in one step").clicked();
+                ui.weak(format!("{} objects, {} columns. Double-click a designator to cross probe.", rows.len(), columns.len()));
+            });
+            if let Some(e) = table["error"].as_str() {
+                ui.colored_label(Color32::LIGHT_RED, e);
+            }
+            if pm.selected_only && pm.selection.is_empty() {
+                ui.weak("Nothing was selected when the manager opened: close it, select parts, and open it again.");
+            }
+            ui.separator();
+            if let Some(order) = &pm.review {
+                ui.strong("Change Order");
+                egui::ScrollArea::vertical().max_height(ui.available_height() - 40.0).show(ui, |ui| {
+                    egui::Grid::new("pm_review").striped(true).num_columns(4).show(ui, |ui| {
+                        for h in ["Object", "Parameter", "Old", "New"] {
+                            ui.strong(h);
+                        }
+                        ui.end_row();
+                        for c in order {
+                            ui.label(&c.designator);
+                            ui.label(&c.name);
+                            ui.label(&c.from);
+                            ui.label(RichText::new(&c.to).strong());
+                            ui.end_row();
+                        }
+                    });
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Execute").clicked() {
+                        let changes: Vec<Value> = order.iter().map(|c| json!({"sheet": c.sheet, "id": c.id, "name": c.name, "value": c.to})).collect();
+                        column_op = Some((String::new(), Some(json!(changes).to_string()), 99));
+                    }
+                    if ui.button("Back").clicked() {
+                        column_op = Some((String::new(), None, 98));
+                    }
+                });
+                return;
+            }
+            let heads: Vec<&str> = std::iter::once("Designator").chain(columns.iter().map(String::as_str)).collect();
+            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+                egui::Grid::new("pm_grid").striped(true).num_columns(heads.len()).spacing([8.0, 2.0]).show(ui, |ui| {
+                    for (c, h) in heads.iter().enumerate() {
+                        let arrow = match pm.sort {
+                            Some((s, up)) if s == c => if up { " ^" } else { " v" },
+                            _ => "",
+                        };
+                        let r = ui.add_sized([if c == 0 { 90.0 } else { 120.0 }, ui.spacing().interact_size.y], egui::Button::new(RichText::new(format!("{h}{arrow}")).strong()).frame(false));
+                        if r.clicked() {
+                            pm.sort = match pm.sort {
+                                Some((s, true)) if s == c => Some((c, false)),
+                                Some((s, false)) if s == c => None,
+                                _ => Some((c, true)),
+                            };
+                        }
+                        if c > 0 {
+                            r.context_menu(|ui| {
+                                let (old, typed) = pm.rename.get_or_insert_with(|| (h.to_string(), h.to_string()));
+                                if old != h {
+                                    *old = h.to_string();
+                                    *typed = h.to_string();
+                                }
+                                if !coppercraft_model::params::BUILT_IN.iter().any(|b| b.eq_ignore_ascii_case(h)) {
+                                    ui.horizontal(|ui| {
+                                        let e = ui.add(egui::TextEdit::singleline(typed).desired_width(110.0));
+                                        if (ui.button("Rename Column").clicked() || (e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))) && typed.trim() != *h {
+                                            column_op = Some((h.to_string(), Some(typed.trim().to_string()), 0));
+                                            ui.close();
+                                        }
+                                    });
+                                    if ui.button("Remove Column").clicked() {
+                                        column_op = Some((h.to_string(), None, 0));
+                                        ui.close();
+                                    }
+                                }
+                                if ui.add_enabled(c > 1, egui::Button::new("Move Left")).clicked() {
+                                    column_op = Some((h.to_string(), None, -1));
+                                    ui.close();
+                                }
+                                if ui.add_enabled(c < columns.len(), egui::Button::new("Move Right")).clicked() {
+                                    column_op = Some((h.to_string(), None, 1));
+                                    ui.close();
+                                }
+                            });
+                        }
+                    }
+                    ui.end_row();
+                    for r in rows.iter().take(2000) {
+                        let (sheet, id) = (r["sheet"].as_u64().unwrap_or(0) as usize, r["id"].as_u64().unwrap_or(0));
+                        let readonly = r["readonly"].as_bool().unwrap_or(false);
+                        let key = (sheet, id, "Designator".to_string());
+                        let designator = r["designator"].as_str().unwrap_or("");
+                        let mut cells: Vec<(String, String, bool)> = vec![("Designator".into(), pm.pending.get(&key).cloned().unwrap_or_else(|| designator.to_string()), designator.starts_with('~'))];
+                        for c in &columns {
+                            cells.push((c.clone(), pm.pending.get(&(sheet, id, c.clone())).cloned().unwrap_or_else(|| cell_now(r, c)), false));
+                        }
+                        for (i, (name, mut text, _)) in cells.into_iter().enumerate() {
+                            let now = if i == 0 { designator.to_string() } else { cell_now(r, &name) };
+                            let edited = pm.pending.contains_key(&(sheet, id, name.clone()));
+                            if readonly {
+                                let resp = ui.add_sized([if i == 0 { 90.0 } else { 120.0 }, ui.spacing().interact_size.y], egui::Label::new(RichText::new(&text).weak()).sense(egui::Sense::click()));
+                                if i == 0 && resp.double_clicked() {
+                                    cross = Some((sheet, id));
+                                }
+                                continue;
+                            }
+                            if edited {
+                                ui.visuals_mut().override_text_color = Some(Color32::from_rgb(255, 200, 80));
+                            }
+                            let w = if i == 0 { 90.0 } else { 120.0 };
+                            let resp = ui.add_sized([w, ui.spacing().interact_size.y], egui::TextEdit::singleline(&mut text));
+                            ui.visuals_mut().override_text_color = None;
+                            if resp.changed() {
+                                let k = (sheet, id, name.clone());
+                                if text == now {
+                                    pm.pending.remove(&k);
+                                } else {
+                                    pm.pending.insert(k, text.clone());
+                                }
+                            }
+                            if i == 0 && resp.double_clicked() {
+                                cross = Some((sheet, id));
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
+        });
+        if revert {
+            pm.pending.clear();
+        }
+        if accept {
+            // The change order: each edited cell, old to new (cells edited back to the current value are gone already).
+            let order: Vec<Change> = pm
+                .pending
+                .iter()
+                .filter_map(|((sheet, id, name), to)| {
+                    let r = table["rows"].as_array()?.iter().find(|r| r["sheet"] == *sheet && r["id"] == *id)?;
+                    let from = if name == "Designator" { r["designator"].as_str().unwrap_or("").to_string() } else { cell_now(r, name) };
+                    Some(Change { designator: r["designator"].as_str().unwrap_or("").to_string(), sheet: *sheet, id: *id, name: name.clone(), from, to: to.clone() })
+                })
+                .collect();
+            pm.review = Some(order);
+        }
+        if let Some(name) = add_column {
+            self.engine("sch.parameters.add_column", json!({"name": name.trim()}));
+        }
+        if let Some((sheet, id)) = cross {
+            self.nav_go(sheet, vec![id], true, true);
+        }
+        if let Some((name, to, kind)) = column_op {
+            match kind {
+                98 => pm.review = None,
+                99 => {
+                    let changes: Value = serde_json::from_str(&to.unwrap_or_default()).unwrap_or(json!([]));
+                    if self.engine("sch.parameters.apply", json!({"changes": changes})).is_some() {
+                        pm.pending.clear();
+                        pm.review = None;
+                    }
+                }
+                -1 | 1 => {
+                    let mut order = columns.clone();
+                    if let Some(i) = order.iter().position(|c| *c == name) {
+                        let j = (i as i32 + kind).clamp(0, order.len() as i32 - 1) as usize;
+                        order.swap(i, j);
+                        self.engine("sch.parameters.set_columns", json!({"columns": order}));
+                    }
+                }
+                _ => {
+                    pm.pending.retain(|k, _| k.2 != name);
+                    match to {
+                        Some(to) => self.engine("sch.parameters.rename_column", json!({"name": name, "to": to})),
+                        None => self.engine("sch.parameters.remove_column", json!({"name": name})),
+                    };
+                }
+            }
+        }
+    }
+}

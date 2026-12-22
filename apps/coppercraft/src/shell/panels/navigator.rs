@@ -18,7 +18,7 @@ fn text(v: &Value, k: &str) -> String {
 
 impl Shell {
     /// Open `sheet`, then select and/or zoom to its items `ids`.
-    fn nav_go(&mut self, sheet: usize, ids: Vec<u64>, select: bool, zoom: bool) {
+    pub(in crate::shell) fn nav_go(&mut self, sheet: usize, ids: Vec<u64>, select: bool, zoom: bool) {
         self.pn_open_doc(DocKind::Schematic, sheet);
         let rect = self.session.project.sheets.get(sheet).and_then(|s| s.items.iter().filter(|i| ids.contains(&i.id.0)).map(view::sheet_item_box).reduce(|a, b| a.union(b)));
         if select {

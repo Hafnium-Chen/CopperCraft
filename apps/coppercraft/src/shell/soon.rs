@@ -300,7 +300,6 @@ pub const BUILT: &[&str] = &[
     "view.panel.pcb",
     "view.panel.pcb_list",
     "view.panel.sch_list",
-    "view.panel.parameter_manager",
     "view.panel.view_configuration",
     "view.view_configuration",
     "view.panel.layers",

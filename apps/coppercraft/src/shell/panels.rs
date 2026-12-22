@@ -95,11 +95,6 @@ pub struct State {
     git: Option<files::Git>,
     /// Text of the table cell being edited, by cell key.
     cells: HashMap<String, String>,
-    /// Parameter Manager: the filter text, the sorted column and its direction (true = ascending),
-    /// and the column being renamed with the name typed so far.
-    param_filter: String,
-    param_sort: Option<(usize, bool)>,
-    param_rename: Option<(String, String)>,
     /// Sheets and boards (by Id) whose tabs the user closed.
     closed: std::collections::HashSet<u64>,
     /// The document being renamed in the Projects tree, and the name typed so far.
@@ -193,7 +188,6 @@ impl Shell {
             "view.panel.pcb" => self.pn_pcb(ui),
             "view.panel.pcb_list" => self.pn_pcb_list(ui),
             "view.panel.sch_list" => self.pn_sch_list(ui),
-            "view.panel.parameter_manager" => self.pn_parameters(ui),
             "view.panel.view_configuration" => self.pn_view_config(ui, true),
             "view.panel.layers" => self.pn_view_config(ui, false),
             "view.panel.net_classes" => self.pn_classes(ui),

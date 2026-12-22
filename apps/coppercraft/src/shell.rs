@@ -4,6 +4,7 @@
 
 mod accel;
 mod annotation;
+mod param_manager;
 mod autopanel;
 mod dev;
 mod doc_tabs;
@@ -269,6 +270,7 @@ pub struct Shell {
     np: new_project::Dialog,
     /// Schematic annotation preview.
     annotation: Option<annotation::Annotation>,
+    param_manager: Option<param_manager::ParamManager>,
     /// Tools > Preferences (shell/prefs.rs).
     prefs_ui: prefs::Dialog,
     /// Board editing tools and dialogs (shell/board_edit.rs).
@@ -340,6 +342,7 @@ impl Shell {
             home: home::State::new(home::at_start(open.is_some())),
             np: Default::default(),
             annotation: None,
+            param_manager: None,
             prefs_ui: Default::default(),
             be: Default::default(),
             rep: Default::default(),
@@ -1202,6 +1205,7 @@ impl eframe::App for Shell {
         self.new_project_dialog(&ctx);
         self.prefs_dialog(&ctx);
         self.annotation_dialog(&ctx);
+        self.param_manager_dialog(&ctx);
         if self.home_page(ui) {
             self.finish_key_save(&ctx);
             return;

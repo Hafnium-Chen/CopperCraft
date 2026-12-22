@@ -93,6 +93,7 @@ mod outjob_edit;
 mod designators;
 mod annotate;
 mod navigator;
+mod parameter_table;
 mod reset_designators;
 mod place_more;
 mod docs;
@@ -196,6 +197,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(designators::all());
     v.extend(reset_designators::all());
     v.extend(navigator::all());
+    v.extend(parameter_table::all());
     v.extend(place_more::all());
     v.extend(drag::all());
     v.extend(drawing::all());
@@ -669,7 +671,7 @@ cmd!(SCH_SET_PARAM, "sch.set_param", "Set Parameter", "Set a component's designa
     });
 
 /// Rename all units of the selected schematic component's package.
-fn rename_sch_component(s: &mut Session, sheet: usize, id: u64, name: &str) -> Result<()> {
+pub(crate) fn rename_sch_component(s: &mut Session, sheet: usize, id: u64, name: &str) -> Result<()> {
     let item = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
     let sch::Kind::Component(c) = &mut item.kind else { return Err(Error::Refused("not a component".into())) };
     let old = std::mem::replace(&mut c.designator, name.to_string());
