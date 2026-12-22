@@ -162,6 +162,11 @@ impl Session {
         Some(file.with_extension(coppercraft_parts::cclib::EXT))
     }
 
+    /// Whether a component on a sheet came from library part `id`.
+    pub(crate) fn uses_part(&self, id: &str) -> bool {
+        self.project.sheets.iter().flat_map(|s| &s.items).any(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.lib_ref.eq_ignore_ascii_case(id)))
+    }
+
     /// Put one project part into the library, replacing an older one with the same id.
     pub fn add_project_part(&mut self, part: coppercraft_parts::Part) {
         let base = self.library.base;
@@ -190,6 +195,12 @@ impl Session {
     /// Reload the libraries a project lists and its own: pinned `.cclib` files first, then
     /// `<project>.cclib`, so the project's own parts win. Forget the previous project's.
     pub fn load_project_parts(&mut self) {
+        // With no folder yet, parts kept from a removed library exist only here.
+        let held: Vec<coppercraft_parts::Part> = if self.path.is_none() {
+            self.project_parts.iter().filter(|id| self.uses_part(id)).filter_map(|id| self.library.get(id).cloned()).collect()
+        } else {
+            vec![]
+        };
         self.library.parts.truncate(self.library.base);
         self.project_parts.clear();
         // An unsaved project has no folder: only libraries listed by an absolute path (or url) load.
@@ -227,6 +238,11 @@ impl Session {
             let pinned = &self.pinned;
             let keep: Vec<_> = parts.into_iter().filter(|p| !builtin.contains(p) && !pinned.contains_key(&p.id)).collect();
             for p in keep {
+                self.add_project_part(p);
+            }
+        }
+        for p in held {
+            if self.library.get(&p.id).is_none() {
                 self.add_project_part(p);
             }
         }

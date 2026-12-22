@@ -332,8 +332,9 @@ fn add_local(s: &mut Session, name: &str, path: &str, use_library: bool) -> Resu
     }
     // Kept relative when the file is inside the project folder, so the folder can move.
     let dir = s.path.as_deref().map(|p| coppercraft_model::file::locate(p).unwrap_or_else(|_| p.to_path_buf())).and_then(|f| f.parent().map(Path::to_path_buf));
-    let stored = dir.and_then(|d| same(&file).strip_prefix(same(&d)).ok().map(Path::to_path_buf)).unwrap_or_else(|| file.clone());
-    let stored = stored.to_string_lossy().to_string();
+    // Forward slashes, so the project opens on any system.
+    let inside = dir.and_then(|d| same(&file).strip_prefix(same(&d)).ok().map(|r| r.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")));
+    let stored = inside.unwrap_or_else(|| file.to_string_lossy().to_string());
     s.project.libraries.push(LibraryPin { name: name.clone(), url: String::new(), rev: String::new(), path: stored });
     s.load_project_parts();
     Ok(json!({"name": name, "path": file, "parts": parts.len(), "ids": parts.iter().take(100).map(|p| &p.id).collect::<Vec<_>>(), "next": "library.search finds its parts; sch.place.part places them; save the project to keep the library listed"}))
@@ -386,9 +387,23 @@ cmd!(LIB_REMOVE, "library.remove", "Remove Library", "Take a library (git or a l
             Some(l) => l.clone(),
             None => pin_of(s, &a.name)?,
         };
+        // The parts of it the design uses move into the project's own library first.
+        let used: Vec<coppercraft_parts::Part> = s.pinned.iter().filter(|(id, (lib, _))| *lib == pin.name && s.uses_part(id)).filter_map(|(id, _)| s.library.get(id).cloned()).collect();
+        if let Some(own) = s.project_lib_path().filter(|_| !used.is_empty()) {
+            // Never over a part the file already has under that id.
+            let have = if own.is_file() { coppercraft_parts::cclib::load(&own).map_err(|e| refuse(format!("cannot read {}: {e}", own.display())))? } else { vec![] };
+            let new: Vec<_> = used.iter().filter(|p| !have.iter().any(|h| h.id.eq_ignore_ascii_case(&p.id))).cloned().collect();
+            coppercraft_parts::cclib::merge_into(&own, new).map_err(|e| refuse(format!("cannot keep the parts in use in {}: {e}", own.display())))?;
+        }
         s.project.libraries.retain(|l| l.name != pin.name);
         s.load_project_parts();
-        Ok(json!({"removed": pin.name}))
+        let kept: Vec<String> = used.iter().map(|p| p.id.clone()).collect();
+        for part in used {
+            if s.library.get(&part.id).is_none() {
+                s.add_project_part(part);
+            }
+        }
+        Ok(json!({"removed": pin.name, "kept_in_project": kept}))
     });
 
 fn changed_library_paths(dir: &Path, pin: &LibraryPin) -> Result<BTreeSet<String>> {
@@ -556,6 +571,43 @@ mod tests {
         s.run("project.save", json!({"path": file})).unwrap();
         let mpn = |f: &std::path::Path| coppercraft_parts::cclib::load(f).unwrap().iter().map(|p| p.mpn.clone()).collect::<Vec<_>>();
         assert_eq!((mpn(&own), mpn(&team)), (vec!["MINE".to_string()], vec!["THEIRS".to_string()]));
+    }
+
+    #[test]
+    fn removing_a_library_keeps_the_parts_the_design_uses() {
+        let root = std::env::temp_dir().join(format!("coppercraft-remove-lib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("proj/libs")).unwrap();
+        let mut part = coppercraft_parts::builtin().into_iter().find(|p| p.id == "RES-0603").unwrap();
+        (part.id, part.mpn) = ("TEAM-R1".into(), "R-ONE".into());
+        let lib = root.join("proj/libs/team.cclib");
+        coppercraft_parts::cclib::save(&lib, &[part]).unwrap();
+
+        // Saved before the library is removed, and never saved until after it.
+        for (name, saved_first) in [("saved", true), ("unsaved", false)] {
+            let file = root.join(format!("proj/{name}.ccprj"));
+            let mut s = Session::default();
+            if saved_first {
+                s.run("project.save", json!({"path": file})).unwrap();
+            }
+            s.run("library.add", json!({"path": lib})).unwrap();
+            if saved_first {
+                assert_eq!(s.project.libraries[0].path, "libs/team.cclib");
+            }
+            s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+            s.run("sch.place.part", json!({"sheet": 0, "part": "TEAM-R1", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+            let r = s.run("library.remove", json!({"name": "team"})).unwrap();
+            assert_eq!(r["kept_in_project"], json!(["TEAM-R1"]));
+            s.run("project.save", json!({"path": file})).unwrap();
+
+            let mut again = Session::default();
+            again.run("project.open", json!({"path": file})).unwrap();
+            assert_eq!(again.part_source("TEAM-R1"), "Project");
+            again.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
+            again.run("pcb.update_from_schematic", json!({})).unwrap();
+            assert_eq!(again.project.boards[0].components.len(), 1);
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
