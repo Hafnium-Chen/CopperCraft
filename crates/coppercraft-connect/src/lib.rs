@@ -293,6 +293,11 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     let mut item_nodes: Vec<(usize, coppercraft_model::Id, usize)> = vec![];
     let mut port_nodes = Vec::new();
 
+    // With global net labels a power port's name counts from any sheet, otherwise from its own.
+    let every_power: HashSet<&str> = if local_labels { HashSet::new() } else {
+        project.sheets.iter().flat_map(|s| s.items.iter()).filter_map(|i| if let Kind::PowerPort(p) = &i.kind { Some(p.net.as_str()) } else { None }).collect()
+    };
+
     for (si, sheet) in project.sheets.iter().enumerate() {
         // Every connectable thing on this sheet: (node, kind of contact).
         let mut segs: Vec<(usize, Point, Point)> = vec![];
@@ -424,8 +429,10 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                 _ => {}
             }
         }
-        // A net label and a power port of the same name on one sheet are one net, as in Altium.
-        let powers: HashSet<&str> = sheet.items.iter().filter_map(|i| if let Kind::PowerPort(p) = &i.kind { Some(p.net.as_str()) } else { None }).collect();
+        // A net label and a power port of the same name are one net, as in Altium: on one sheet,
+        // or on any sheets when net labels are global.
+        let own_power: HashSet<&str> = sheet.items.iter().filter_map(|i| if let Kind::PowerPort(p) = &i.kind { Some(p.net.as_str()) } else { None }).collect();
+        let powers = if local_labels { &own_power } else { &every_power };
         for i in &sheet.items {
             if let Kind::NetLabel(l) = &i.kind
                 && powers.contains(l.text.as_str())
@@ -643,6 +650,10 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                 unique = format!("{sheet_name}_{name}_{k}");
                 k += 1;
             }
+            // Sheet-local names repeat normally; with global names it means two nets that look like one.
+            if !local_labels {
+                warnings.push(format!("two separate nets are named {name}: the one on sheet {} is called {unique}. If they are one net, name both the same way (net label, power port or port); if not, rename one", project.sheets.get(sheet).map_or("", |s| s.name.as_str())));
+            }
         }
         seen.insert(unique.clone());
         root_name.insert(root, unique.clone());
@@ -755,6 +766,38 @@ mod tests {
             style: Default::default(),
             kind: Kind::PowerPort(PowerPort { at: pt(mil(at.0), mil(at.1)), net: net.into(), style: PowerStyle::Bar, angle: 90.0, show_net: true, label: Default::default(), ..Default::default() }),
         }.into());
+    }
+
+    #[test]
+    fn a_label_and_a_power_port_of_one_name_join_across_sheets_only_with_global_labels() {
+        let sheet = |name: &str, designator: &str, mark: fn(&mut sch::Sheet)| {
+            let mut s = sch::Sheet { name: name.into(), ..Default::default() };
+            place(&mut s, "RES-0603", designator, (1500.0, 1000.0), 0.0); // (1300,1000) (1700,1000)
+            wire(&mut s, &[(1100.0, 1000.0), (1300.0, 1000.0)]);
+            mark(&mut s);
+            s
+        };
+        let labelled = sheet("One", "R1", |s| label(s, "GND", (1200.0, 1000.0)));
+        let powered = sheet("Two", "R2", |s| power(s, "GND", (1100.0, 1000.0)));
+        for (scope, one_net) in [("Global", true), ("Hierarchical", false)] {
+            for sheets in [[&labelled, &powered], [&powered, &labelled]] {
+                let mut p = Project::new("t");
+                p.params.push(coppercraft_model::Param { name: SCOPE_PARAM.into(), value: scope.into() });
+                p.sheets = sheets.into_iter().map(|s| s.clone().into()).collect();
+                let n = netlist(&p);
+                assert_eq!(n.net_of("R1", "1") == n.net_of("R2", "1"), one_net, "{scope:?} {:?} {:?}", n.nets, n.warnings);
+                assert!(!n.warnings.iter().any(|w| w.contains("separate nets")), "{:?}", n.warnings);
+            }
+        }
+        // A port and a label of one name still make two nets: with global labels, say so.
+        let ported = sheet("Two", "R2", |s| port(s, "GND", (1100.0, 1000.0)));
+        let mut p = Project::new("t");
+        p.params.push(coppercraft_model::Param { name: SCOPE_PARAM.into(), value: "Global".into() });
+        p.sheets = vec![labelled.into(), ported.into()];
+        let n = netlist(&p);
+        assert_ne!(n.net_of("R1", "1"), n.net_of("R2", "1"));
+        let w = n.warnings.iter().find(|w| w.contains("two separate nets are named GND")).unwrap_or_else(|| panic!("{:?}", n.warnings));
+        assert!(w.contains("Two_GND") && w.contains("sheet Two"), "{w}");
     }
 
     /// J1 (header) feeds R1 and D1 in series: VCC -> R1 -> D1 -> GND.
