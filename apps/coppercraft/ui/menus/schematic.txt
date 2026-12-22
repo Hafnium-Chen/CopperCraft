@@ -167,7 +167,6 @@ View
     Storage Manager                             view.panel.storage_manager
     Explorer                                    view.panel.explorer
     Differences                                 view.panel.differences
-    Output Jobs                                 view.panel.output_jobs
     Snippets                                    view.panel.snippets
     To-Do                                       view.panel.todo
   Toolbars
@@ -215,6 +214,7 @@ Project
   Add Existing to Project...                    project.add_existing_to_project
   Remove from Project...                        project.remove_from_project
   Show Differences...                           project.show_differences
+  Output Jobs                                   project.output_jobs
   Variants...                                   project.variants
   Version Control
     Save Revision...                            project.version_control.commit

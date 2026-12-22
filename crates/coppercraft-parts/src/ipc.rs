@@ -1005,6 +1005,28 @@ mod against_datasheets {
         check("SOT-23-5", &fp, &[("1", -c, 0.95, len, w), ("2", -c, 0.0, len, w), ("3", -c, -0.95, len, w), ("4", c, -0.95, len, w), ("5", c, 0.95, len, w)]);
     }
 
+    /// TI DBZ0003A (SOT-23-3), drawing 4214838/F in https://www.ti.com/lit/ds/symlink/tlv431.pdf:
+    /// E 2.10 to 2.64, L 0.20 to 0.60, b 0.30 to 0.50, pins 1 and 2 1.9 apart (e 0.95).
+    /// Pin 1 top left, 2 bottom left, 3 right middle.
+    #[test]
+    fn sot23_3_ti_dbz0003a() {
+        let dims = json!({"pins": 3, "pitch": 0.95, "span": [2.1, 2.64], "lead_len": [0.2, 0.6], "lead_w": [0.3, 0.5], "body_w": [1.2, 1.4], "body_l": [2.8, 3.04]});
+        let (fp, _) = generate("sot23", &dims).unwrap();
+        let (c, len, w) = (0.955, 1.44, 0.59);
+        check("SOT-23-3", &fp, &[("1", -c, 0.95, len, w), ("2", -c, -0.95, len, w), ("3", c, 0.0, len, w)]);
+    }
+
+    /// TI DBV0006A (SOT-23-6), drawing 4214840/G in https://www.ti.com/lit/ds/symlink/tlv9061.pdf:
+    /// E 2.60 to 3.00, L 0.30 to 0.60, b 0.25 to 0.50, e 0.95.
+    /// Pin 1 top left, 2 and 3 below it, 4 bottom right, 5 and 6 above it.
+    #[test]
+    fn sot23_6_ti_dbv0006a() {
+        let dims = json!({"pins": 6, "pitch": 0.95, "span": [2.6, 3.0], "lead_len": [0.3, 0.6], "lead_w": [0.25, 0.5], "body_w": [1.45, 1.75], "body_l": [2.75, 3.05]});
+        let (fp, _) = generate("sot23", &dims).unwrap();
+        let (c, len, w) = (1.155, 1.41, 0.58);
+        check("SOT-23-6", &fp, &[("1", -c, 0.95, len, w), ("2", -c, 0.0, len, w), ("3", -c, -0.95, len, w), ("4", c, -0.95, len, w), ("5", c, 0.0, len, w), ("6", c, 0.95, len, w)]);
+    }
+
     /// TI RGT0016C (VQFN-16, 3 x 3 mm): D = E 2.90 to 3.10, e 0.5, L 0.30 to 0.50,
     /// b 0.18 to 0.30, thermal pad 1.68 x 1.68. The inner pad ends keep 0.2 mm from the
     /// thermal pad, so the lands are 0.825 long, centred 1.4525 out.

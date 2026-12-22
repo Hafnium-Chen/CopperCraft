@@ -94,7 +94,11 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
             Some(l) if l == "bottom" || l == "bottom layer" => Some(true),
             Some(l) => return Err(Error::Refused(format!("layer `{l}` is not a side: use \"top\" or \"bottom\""))),
         };
+        let drawn = a.new_designator.as_deref().filter(|d| d.trim() != a.designator).and_then(|_| coppercraft_connect::channels::expand(&s.project).drawn_names().remove(&a.designator));
         let b = board_mut(s, a.board)?;
+        if let Some(d) = drawn.filter(|_| b.components.iter().any(|c| c.designator == a.designator)) {
+            return Err(Error::Refused(format!("{} is one channel of {d}, so it cannot have a name of its own: rename {d} on the sheet (sch.set_param), then run Update PCB", a.designator)));
+        }
         let Some(ci) = b.components.iter().position(|c| c.designator == a.designator) else {
             return Err(Error::Refused(format!("no component {} on board {} (inspect.list shows the designators)", a.designator, a.board)));
         };

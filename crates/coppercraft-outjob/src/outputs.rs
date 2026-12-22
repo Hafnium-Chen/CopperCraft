@@ -65,6 +65,8 @@ fn lines(project: &Project, board: Option<&Board>, variant: Option<&str>, warnin
 }
 
 fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, warnings: &mut Vec<String>, keep_unfitted: bool) -> Vec<Line> {
+    // Every channel of a repeated sheet has its own parts.
+    let project = &*coppercraft_connect::channels::parts(project).project;
     let var = variant.and_then(|v| project.variants.iter().find(|x| x.name == v));
     if let (Some(v), None) = (variant, var) {
         warnings.push(format!("variant `{v}` is not in the project: building the base design"));
@@ -362,7 +364,7 @@ pub fn pnp_table(project: &Project, board: &Board, variant: Option<&str>, s: &Pn
 fn netlist_parts(project: &Project) -> Vec<(String, String, String)> {
     let mut seen = std::collections::BTreeSet::new();
     let mut parts: Vec<(String, String, String)> = vec![];
-    for (_, k) in project.sch_components() {
+    for (_, k) in coppercraft_connect::channels::parts(project).project.sch_components() {
         if !seen.insert(k.designator.clone()) {
             continue;
         }

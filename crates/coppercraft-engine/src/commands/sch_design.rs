@@ -15,7 +15,8 @@ pub fn all() -> Vec<&'static Command> {
 /// The components in the schematic once each (first unit), as (designator, library part, footprint, value, sheet).
 fn parts(project: &coppercraft_model::Project) -> Vec<(String, String, String, String, usize)> {
     let mut out: Vec<(String, String, String, String, usize)> = vec![];
-    for (si, sh) in project.sheets.iter().enumerate() {
+    let design = coppercraft_connect::channels::parts(project);
+    for (si, sh) in design.instances.iter().map(|i| i.sheet).zip(&design.project.sheets) {
         let masked = sch::masked(sh);
         for it in &sh.items {
             let sch::Kind::Component(c) = &it.kind else { continue };
@@ -113,7 +114,8 @@ fn sheet_parts(s: &Session) -> Vec<coppercraft_parts::Part> {
             Some(p) if p.unit(c.part.max(1)) == c.symbol => p.clone(),
             Some(p) => coppercraft_parts::Part { symbol: symbols[0].clone(), units: if symbols.len() > 1 { symbols.clone() } else { vec![] }, verified: None, checked_against: String::new(), source: format!("made from the sheet symbol of {}", c.designator), ..p.clone() },
             None => {
-                let fp = s.project.boards.iter().flat_map(|b| &b.components).find(|k| k.designator == c.designator).map(|k| k.footprint.clone()).unwrap_or_default();
+                let names = coppercraft_connect::channels::names(&s.project, &c.designator);
+                let fp = s.project.boards.iter().flat_map(|b| &b.components).find(|k| names.contains(&k.designator)).map(|k| k.footprint.clone()).unwrap_or_default();
                 let prefix: String = c.designator.chars().take_while(|ch| ch.is_ascii_alphabetic()).collect();
                 coppercraft_parts::Part {
                     id: c.lib_ref.clone(), mpn: coppercraft_model::param(&c.params, "MPN").unwrap_or("").into(), manufacturer: coppercraft_model::param(&c.params, "Manufacturer").unwrap_or("").into(),
@@ -146,7 +148,7 @@ cmd!(MAKE_LIBRARY, "sch.design.make_schematic_library", "Make Schematic Library"
 /// A wire of net `name` and a point on it, as (sheet, point).
 fn wire_of(s: &Session, nl: &coppercraft_connect::Netlist, name: &str, sheet: Option<usize>) -> Option<(usize, Point)> {
     s.project.sheets.iter().enumerate().filter(|(si, _)| sheet.is_none_or(|x| x == *si)).find_map(|(si, sh)| sh.items.iter().find_map(|it| match &it.kind {
-        sch::Kind::Wire { points } if nl.items.get(&(si, it.id)).is_some_and(|n| n == name) => points.first().map(|p| (si, *p)),
+        sch::Kind::Wire { points, .. } if nl.nets_at(si, it.id).any(|n| n == name) => points.first().map(|p| (si, *p)),
         _ => None,
     }))
 }
@@ -190,6 +192,9 @@ cmd!(MARK_PAIRS, "sch.tools.mark_differential_pair_nets", "Mark Differential Pai
             let e = found.entry(base).or_default();
             if pos { e.0 = Some(n.name.clone()) } else { e.1 = Some(n.name.clone()) }
         }
+        // On a repeated sheet one directive marks the pair of every channel, which adds its own number.
+        let suffixes: Vec<String> = coppercraft_connect::channels::expand(&s.project).instances.into_iter().map(|i| i.suffix).filter(|x| !x.is_empty()).collect();
+        let mut marked = vec![];
         let (mut pairs, mut skipped) = (vec![], vec![]);
         for (base, (p, n)) in found {
             let (Some(p), Some(n)) = (p, n) else { continue };
@@ -198,6 +203,9 @@ cmd!(MARK_PAIRS, "sch.tools.mark_differential_pair_nets", "Mark Differential Pai
                 skipped.push(json!(if wire_of(s, &nl, &p, None).is_none() { &p } else { &n }));
                 continue;
             };
+            if marked.contains(&(sp, ap)) { continue }
+            marked.push((sp, ap));
+            let base = suffixes.iter().filter(|_| nl.drawn.iter().filter(|d| **d == sp).count() > 1).filter_map(|x| base.strip_suffix(x.as_str())).min_by_key(|b| b.len()).unwrap_or(&base);
             s.run("sch.place.directives.differential_pair", json!({"sheet": sp, "at": [ap.x, ap.y], "name": base, "polarity": "positive"}))?;
             s.run("sch.place.directives.differential_pair", json!({"sheet": sn, "at": [an.x, an.y], "name": base, "polarity": "negative"}))?;
             pairs.push(json!({"name": base, "positive": p, "negative": n}));

@@ -45,8 +45,8 @@ fn set_net(i: &mut pcb::Item, net: Option<NetId>) {
 /// A part's pad, written "U1.3".
 fn pad_mut<'a>(b: &'a mut pcb::Board, pin: &str) -> Result<&'a mut pcb::Item> {
     let (d, n) = pin.rsplit_once('.').ok_or_else(|| Error::Refused(format!("`{pin}` is not a pad: write it as designator.pad, such as U1.3")))?;
-    let c = b.components.iter_mut().find(|c| c.designator == d).ok_or_else(|| Error::Refused(format!("no component {d} on the board (update the PCB first)")))?;
-    c.footprint.items.iter_mut().find(|i| matches!(&i.kind, pcb::Kind::Pad(p) if p.name == n)).ok_or_else(|| Error::Refused(format!("{d} has no pad {n}")))
+    let k = super::channels::part_index(b, d, n)?;
+    b.components[k].footprint.items.iter_mut().find(|i| matches!(&i.kind, pcb::Kind::Pad(p) if p.name == n)).ok_or_else(|| Error::Refused(format!("{d} has no pad {n}")))
 }
 
 #[derive(Deserialize)]

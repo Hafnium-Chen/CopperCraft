@@ -4,6 +4,8 @@
 
 mod accel;
 mod annotation;
+mod component_links;
+mod stack_doc;
 mod back_annotate;
 mod param_manager;
 mod autopanel;
@@ -53,6 +55,8 @@ mod areas;
 mod board_edit;
 mod board_props;
 mod boxsel;
+mod sch_filter;
+mod sel_filter;
 mod boardpaste;
 mod stitching;
 mod dimtool;
@@ -112,6 +116,7 @@ enum DocKey {
     Erc,
     Drc(coppercraft_model::Id),
     Gerber(std::path::PathBuf),
+    Stack(u64),
     OutputJob(std::path::PathBuf),
 }
 
@@ -585,7 +590,12 @@ impl Shell {
                 return self.open_eco(board);
             }
             "pcb.design.update_schematics_in_project" => return self.open_eco_back(board),
-            "project.show_differences" => return self.compare_start("HEAD"),
+            "project.show_differences" => return self.compare_choose(),
+            "project.component_links" => {
+                self.pn.links_board = Some(board);
+                return;
+            }
+            "project.output_jobs" => return self.show_output_jobs(),
             "app.new.project" => return self.np_show(),
             "app.new.schematic" => return self.add_document(DocKind::Schematic),
             "app.new.pcb" => return self.add_document(DocKind::Pcb),
@@ -613,10 +623,13 @@ impl Shell {
             "app.new.output_job_file" | "project.add_new_to_project.output_job_file" => return self.new_outjob(),
             "pcb.rules" if self.kind() == DocKind::Pcb => return self.open_rules_editor(board),
             "pcb.layer_stack" if self.kind() == DocKind::Pcb => {
-                self.pn.stack_open = true;
+                self.st_open(board);
                 return;
             }
-            "pcb.design.classes" if self.kind() == DocKind::Pcb => return self.show_panel("view.panel.net_classes"),
+            "pcb.design.classes" if self.kind() == DocKind::Pcb => {
+                self.pn.classes_open = true;
+                return;
+            }
             // File > New > Output Job from Template, Design > Import Rules from Template.
             c if c.starts_with("template.") => {
                 if let Some((kind, name)) = c["template.".len()..].split_once('.')
@@ -628,6 +641,8 @@ impl Shell {
                 return;
             }
             "app.fabrication_outputs.gerber_files" | "app.fabrication_outputs.gerber_x2_files" => return self.fab_outputs(board),
+            "app.fabrication_outputs.gerber_setup" => return self.output_setup("gerber"),
+            "app.fabrication_outputs.nc_drill_setup" => return self.output_setup("nc_drill"),
             "app.smart_pdf" => return self.smart_pdf(board),
             "app.export.gerber_files" | "pcb.fabrication.gerber_files" => {
                 if let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for Gerber and drill files").pick_folder() {
@@ -656,14 +671,16 @@ impl Shell {
         }
         match command {
             "view.toggle_units" => self.units_mm = !self.units_mm,
+            // A project can have no document open (a new project with no sheet or board yet).
+            "view.fit_document" | "view.zoom_fit" | "view.fit_board" | "view.zoom_in" | "view.zoom_out" if self.docs.is_empty() => self.messages.push("No document is open; open one from the Projects panel".into()),
             "view.fit_document" => self.docs[self.active].fit = Some(Fit::Document),
             "view.zoom_fit" => self.docs[self.active].fit = Some(Fit::Objects),
             "view.fit_board" => self.docs[self.active].fit = Some(if self.kind() == DocKind::Pcb { Fit::Board } else { Fit::Document }),
             "view.zoom_in" => self.docs[self.active].zoom *= 1.25,
             "view.zoom_out" => self.docs[self.active].zoom /= 1.25,
             "pcb.layer.next_signal" if self.kind() == DocKind::Pcb => self.active_layer = (self.active_layer + 1) % self.layers.len(),
-            "window.next_document" => self.active = (self.active + 1) % self.docs.len(),
-            "window.previous_document" => self.active = (self.active + self.docs.len() - 1) % self.docs.len(),
+            "window.next_document" if !self.docs.is_empty() => self.active = (self.active + 1) % self.docs.len(),
+            "window.previous_document" if !self.docs.is_empty() => self.active = (self.active + self.docs.len() - 1) % self.docs.len(),
             // Cmd+Q, File > Exit and the Dock's Quit close the window as its red button does.
             "app.exit" => self.guard(recovery::After::Window),
             // Shift+C, Clear Filter: lift the SCH Filter or Find Similar mask, the net highlight and the selection.
@@ -748,7 +765,10 @@ impl Shell {
         if self.opts.paused {
             ui.colored_label(ui.visuals().warn_fg_color, "Paused: Enter or a click on the canvas carries on");
         }
-        let doc = &self.docs[self.active];
+        let Some(doc) = self.docs.get(self.active) else {
+            ui.weak("No document is open. Open a sheet or board from the Projects panel.");
+            return;
+        };
         ui.label(if doc.kind == DocKind::Schematic { "Document Options" } else { "Board" });
         egui::Grid::new("props").num_columns(2).show(ui, |ui| {
             ui.label("Units");
@@ -777,6 +797,8 @@ impl Shell {
         }
         // The sheet's options only with no tool in hand: they would push the tool's fields out of sight.
         if self.docs[self.active].kind == DocKind::Schematic && self.session.selection.is_empty() && !self.tool_active() && self.st.tool.is_none() {
+            self.sch_doc_props(ui);
+            ui.add_space(8.0);
             self.sheet_props(ui);
             ui.add_space(8.0);
         }
@@ -827,6 +849,7 @@ impl Shell {
             }
             if self.kind() == DocKind::Pcb
                 && !self.dr_is(self.active)
+                && !self.st_is(self.active)
                 && let Some((_, rats)) = &self.rats
             {
                 ui.separator();
@@ -844,7 +867,7 @@ impl Shell {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui, over_panel: bool) {
-        if self.dr_canvas(ui) || self.gv_canvas(ui, over_panel) || self.pe_canvas(ui, over_panel) || self.oj_canvas(ui) || self.v3_canvas(ui, over_panel) {
+        if self.dr_canvas(ui) || self.st_canvas(ui) || self.gv_canvas(ui, over_panel) || self.pe_canvas(ui, over_panel) || self.oj_canvas(ui) || self.v3_canvas(ui, over_panel) {
             return;
         }
         let kind = self.kind();
@@ -1200,6 +1223,7 @@ impl eframe::App for Shell {
         native_menu::note_cmd_w(&raw.events);
         self.dock_raw_input(raw);
         self.dev_raw_input(raw);
+        self.dock_intercept(raw);
         self.pcb_tab_raw_input(ctx, raw);
     }
 
@@ -1242,7 +1266,7 @@ impl eframe::App for Shell {
         // over the canvas between them.
         self.doc_tab_strip(ui);
         let none = self.pn_none_open();
-        if self.kind() == DocKind::Pcb && !none && !self.dr_is(self.active) {
+        if self.kind() == DocKind::Pcb && !none && !self.dr_is(self.active) && !self.st_is(self.active) {
             egui::Panel::bottom("layer_tabs").show(ui, |ui| self.layer_tabs(ui));
         }
         self.docks(ui, |this, ui, documents, over_panel| {
@@ -1262,12 +1286,16 @@ impl eframe::App for Shell {
             });
         });
         self.rules_editor(&ctx);
-        self.pn_stack_window(&ctx);
         self.sheet_sync_window(&ctx);
         self.pn_similar_window(&ctx);
         self.part_wizard(&ctx);
         self.eco_window(&ctx);
         self.pour_manager(&ctx);
+        self.oj_config_window(&ctx);
+        self.component_links(&ctx);
+        self.bom_window(&ctx);
+        self.class_window(&ctx);
+        self.compare_chooser(&ctx);
         self.bpaste_window(&ctx);
         self.page_setup_window(&ctx);
         self.stitch_window(&ctx);

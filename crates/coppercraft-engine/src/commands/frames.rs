@@ -21,6 +21,10 @@ pub(crate) fn sheet_json(sh: &sch::Sheet) -> Value {
         "size": [sh.size.x, sh.size.y],
         "paper": frame::paper_of(sh.size).map(|p| p.name),
         "orientation": Orientation::of(sh.size).name().to_lowercase(),
+        "x_zones": sh.frame.x_zones,
+        "y_zones": sh.frame.y_zones,
+        "margin": sh.frame.margin,
+        "border_color": sh.frame.border_color.map(|c| format!("#{c:06X}")),
         "template": if sh.template.is_empty() { frame::DEFAULT } else { &sh.template },
         "params": sh.params.iter().map(|p| json!({p.name.clone(): p.value.clone()})).collect::<Vec<_>>(),
     })

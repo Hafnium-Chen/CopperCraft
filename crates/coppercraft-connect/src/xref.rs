@@ -29,7 +29,7 @@ pub fn label(project: &Project, i: usize, name: &str) -> Option<String> {
         for it in &sh.items {
             let at = match &it.kind {
                 Kind::Port(p) if k != i && p.name == name => p.at,
-                Kind::SheetSymbol(ss) if crate::child_sheet(project, ss) == Some(i) && ss.entries.iter().any(|e| e.name == name) => ss.at,
+                Kind::SheetSymbol(ss) if crate::child_sheet(project, ss) == Some(i) && ss.entries.iter().any(|e| crate::channels::port_name(&e.name) == name) => ss.at,
                 _ => continue,
             };
             let r = match coppercraft_model::frame::zone_at(project, k, at) {
@@ -48,7 +48,7 @@ pub fn label(project: &Project, i: usize, name: &str) -> Option<String> {
 /// port's end that no wire meets, 50 mil out.
 pub fn port_xrefs(project: &Project, i: usize) -> Vec<PortXref> {
     let Some(sh) = project.sheets.get(i).filter(|s| shown(s)) else { return vec![] };
-    let wired: Vec<Point> = sh.items.iter().filter_map(|it| if let Kind::Wire { points } = &it.kind { Some([points.first().copied(), points.last().copied()]) } else { None }).flatten().flatten().collect();
+    let wired: Vec<Point> = sh.items.iter().filter_map(|it| if let Kind::Wire { points, .. } = &it.kind { Some([points.first().copied(), points.last().copied()]) } else { None }).flatten().flatten().collect();
     let gap = mil(50.0);
     sh.items
         .iter()

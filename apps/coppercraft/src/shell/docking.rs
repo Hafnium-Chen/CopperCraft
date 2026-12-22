@@ -108,12 +108,23 @@ struct Script {
     events: VecDeque<Vec<egui::Event>>,
 }
 
+/// The icon buttons on a panel's card header.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Header {
+    Menu,
+    Close,
+}
+
+const HEADER_BUTTON: f32 = 20.0;
+
 pub(super) struct Docking {
     runtime: PanelRuntime,
     host: WorkspacePanelHost,
     native: InAppNativeAdapter,
     store: DirectLayoutStore,
     registry: PanelRegistry,
+    /// panels.txt, kept to rebuild the runtime when Allow Dock changes a panel's zones.
+    nodes: Vec<super::outline::Node>,
     /// Write layout.json when the layout changes (not in automated runs).
     save: bool,
     saved_revision: u64,
@@ -126,6 +137,16 @@ pub(super) struct Docking {
     /// back when the tool ends (placing from Components shows Properties, then Components again).
     /// The flag says a tool has been running since (a panel shown without a tool stays).
     restore: Option<(InstanceId, InstanceId, bool)>,
+    /// The Altium-style right-click menu on a panel's title bar or tab: where it was opened and for which panel.
+    menu: Option<(egui::Pos2, InstanceId)>,
+    menu_id: egui::Id,
+    /// The icon button held down on a panel's card header, and one clicked and not yet carried out.
+    held: Option<(InstanceId, Header)>,
+    clicked: Option<(InstanceId, Header, egui::Rect)>,
+    /// Allow Dock per panel: (horizontally, vertically). Missing means both.
+    allow: std::collections::HashMap<String, (bool, bool)>,
+    /// A floating panel's origin and size before Maximize.
+    unmaximized: std::collections::HashMap<String, (Point, Size)>,
 }
 
 /// The id of a panel in panels.txt's command column, as the layout knows it.
@@ -147,14 +168,36 @@ fn zone_of(dock: Option<&str>) -> Zone {
 
 /// The registry of every panel in panels.txt.
 pub(super) fn registry(panels: &[super::outline::Node]) -> PanelRegistry {
+    registry_allowing(panels, &Default::default())
+}
+
+/// The zones a panel may be docked in: floating always, the bottom edge when it may dock
+/// horizontally, the left and right edges when it may dock vertically.
+fn allowed_zones((horizontal, vertical): (bool, bool)) -> std::collections::BTreeSet<Zone> {
+    let mut zones: std::collections::BTreeSet<Zone> = [Zone::Floating].into_iter().collect();
+    if horizontal {
+        zones.insert(Zone::Bottom);
+    }
+    if vertical {
+        zones.insert(Zone::Left);
+        zones.insert(Zone::Right);
+    }
+    zones
+}
+
+/// The registry with each panel's Allow Dock choice applied: the host offers drop targets only in
+/// the zones a spec allows, so a barred side shows none while that panel is dragged.
+fn registry_allowing(panels: &[super::outline::Node], allow: &std::collections::HashMap<String, (bool, bool)>) -> PanelRegistry {
     let mut registry = PanelRegistry::default();
     for p in panels {
         let Some(kind) = p.command.as_deref().and_then(|c| PanelKind::new(c).ok()) else { continue };
+        let allowed_zones = allowed_zones(allow.get(&kind.0).copied().unwrap_or((true, true)));
+        let default_zone = Some(zone_of(p.attr("dock"))).filter(|z| allowed_zones.contains(z)).unwrap_or(Zone::Floating);
         let spec = PanelSpec {
             title_key: format!("{}.title", kind.0),
             icon: "list".into(),
-            allowed_zones: [Zone::Left, Zone::Right, Zone::Bottom, Zone::Floating].into_iter().collect(),
-            default_zone: zone_of(p.attr("dock")),
+            allowed_zones,
+            default_zone,
             min_size: Size { width: 180.0, height: 120.0 },
             default_size: Size { width: 280.0, height: 260.0 },
             max_size: Size { width: 1600.0, height: 1200.0 },
@@ -173,6 +216,30 @@ pub(super) fn registry(panels: &[super::outline::Node]) -> PanelRegistry {
         let _ = registry.register(spec);
     }
     registry
+}
+
+/// A runtime over `layout` with a controller registered for every panel in panels.txt.
+fn build_runtime(panels: &[super::outline::Node], registry: &PanelRegistry, layout: Layout) -> PanelResult<PanelRuntime> {
+    let service = LayoutService::new(registry.clone(), layout, HostCapabilities { native_windows: false, persistence: true, max_native_hosts: 0 })?;
+    let environment = RuntimeEnvironment {
+        workspace: WorkspaceId::new(WORKSPACE)?,
+        document: Some(DocumentId::new("coppercraft.project")?),
+        window: HostId::new("coppercraft.window")?,
+        viewport: ViewportId::new("coppercraft.viewport")?,
+        direction: Direction::Ltr,
+        motion: Motion::Reduced,
+    };
+    let mut runtime = PanelRuntime::new(service, environment)?;
+    for p in panels {
+        let Some(kind) = p.command.as_deref().and_then(|c| PanelKind::new(c).ok()) else { continue };
+        let title = p.label.clone();
+        let editors: Option<Vec<String>> = p.attr("editors").map(|e| e.split(',').map(str::to_string).collect());
+        runtime.register(
+            kind,
+            ControllerBinding { ownership: Ownership::Workspace, create: Box::new(move |_, _| Ok(Box::new(Panel { title: title.clone(), editors: editors.clone() }))) },
+        )?;
+    }
+    Ok(runtime)
 }
 
 fn section(name: &str) -> SectionId {
@@ -263,25 +330,7 @@ impl Docking {
         let automated = cfg!(test) || recovery::automated() || std::env::vars_os().any(|(k, _)| { let k = k.to_string_lossy(); k.starts_with("COPPERCRAFT_") && k != "COPPERCRAFT_TIMING" });
         let saved = if automated { None } else { file().and_then(|f| std::fs::read(f).ok()) };
         let layout = load_bytes(saved.as_deref(), &registry).or_else(|_| default_layout(&registry))?;
-        let service = LayoutService::new(registry.clone(), layout, HostCapabilities { native_windows: false, persistence: true, max_native_hosts: 0 })?;
-        let environment = RuntimeEnvironment {
-            workspace: WorkspaceId::new(WORKSPACE)?,
-            document: Some(DocumentId::new("coppercraft.project")?),
-            window: HostId::new("coppercraft.window")?,
-            viewport: ViewportId::new("coppercraft.viewport")?,
-            direction: Direction::Ltr,
-            motion: Motion::Reduced,
-        };
-        let mut runtime = PanelRuntime::new(service, environment)?;
-        for p in panels {
-            let Some(kind) = p.command.as_deref().and_then(|c| PanelKind::new(c).ok()) else { continue };
-            let title = p.label.clone();
-            let editors: Option<Vec<String>> = p.attr("editors").map(|e| e.split(',').map(str::to_string).collect());
-            runtime.register(
-                kind,
-                ControllerBinding { ownership: Ownership::Workspace, create: Box::new(move |_, _| Ok(Box::new(Panel { title: title.clone(), editors: editors.clone() }))) },
-            )?;
-        }
+        let runtime = build_runtime(panels, &registry, layout)?;
         // As SolidCraft's own panels: cards that let the canvas show through their edges.
         let mut options = HostOptions::default();
         options.geometry.default_opaque = false;
@@ -291,7 +340,7 @@ impl Docking {
         let mut host = WorkspacePanelHost::new(options)?;
         host.set_float_on_empty_drop(true);
         let saved_revision = runtime.layout().inspect().revision;
-        Ok(Self { runtime, host, native: InAppNativeAdapter, store: DirectLayoutStore, registry, save: !automated, saved_revision, script: Script::default(), wheel_started_on_panel: false, trackpad_gesture: false, dark: solidcraft_theme::is_dark(), restore: None })
+        Ok(Self { runtime, host, native: InAppNativeAdapter, store: DirectLayoutStore, registry, nodes: panels.to_vec(), save: !automated, saved_revision, script: Script::default(), wheel_started_on_panel: false, trackpad_gesture: false, dark: solidcraft_theme::is_dark(), restore: None, menu: None, menu_id: egui::Id::unique("panel-menu"), held: None, clicked: None, allow: Default::default(), unmaximized: Default::default() })
     }
 
     fn apply(&mut self, models: &Models, mutations: Vec<Mutation>) -> PanelResult<LayoutReply> {
@@ -436,6 +485,102 @@ impl Docking {
         }
     }
 
+    /// A right-click on a panel's title bar or on one of its tabs is ours: take it out of the input
+    /// (the host would open its own menu) and remember where and on which panel.
+    pub(super) fn intercept_menu(&mut self, raw: &mut egui::RawInput) {
+        let Some(frame) = self.host.frame() else { return };
+        let hit = |p: egui::Pos2| {
+            frame.layout.sections.iter().filter(|s| !s.peek).find(|s| egui_rect(s.header).contains(p)).map(|s| {
+                s.tabs.iter().find(|t| egui_rect(t.bounds).contains(p)).map_or_else(|| s.instance.clone(), |t| t.instance.clone())
+            })
+        };
+        // The host draws the panel headers and gives us no ui for them, so we cannot use
+        // `ui.interact` on a header button here; its press and release are tracked on the raw
+        // pointer events instead. (A header hook in the ui-kit would replace this.)
+        let buttons = self.header_button_rects();
+        let over = |p: egui::Pos2| buttons.iter().find(|(_, _, r)| r.contains(p)).map(|(i, k, r)| (i.clone(), *k, *r));
+        let (mut held, mut clicked) = (self.held.clone(), None);
+        let mut opened = None;
+        raw.events.retain(|e| match e {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } => match over(*pos) {
+                Some((i, k, _)) if *pressed => {
+                    held = Some((i, k));
+                    false
+                }
+                Some((i, k, r)) if held.as_ref() == Some(&(i.clone(), k)) => {
+                    held = None;
+                    clicked = Some((i, k, r));
+                    false
+                }
+                _ => {
+                    if !*pressed {
+                        held = None;
+                    }
+                    true
+                }
+            },
+            _ => true,
+        });
+        self.held = held;
+        if clicked.is_some() {
+            self.clicked = clicked;
+        }
+        raw.events.retain(|e| match e {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, .. } => match hit(*pos) {
+                Some(i) => {
+                    if *pressed {
+                        opened = Some((*pos, i));
+                    }
+                    false
+                }
+                None => true,
+            },
+            _ => true,
+        });
+        if opened.is_some() {
+            self.menu = opened;
+        }
+    }
+
+    /// Where the card header buttons are: right-aligned on each presented section's header.
+    fn header_button_rects(&self) -> Vec<(InstanceId, Header, egui::Rect)> {
+        let Some(frame) = self.host.frame() else { return vec![] };
+        let mut out = vec![];
+        for s in frame.layout.sections.iter().filter(|s| !s.peek) {
+            let h = egui_rect(s.header);
+            if h.width() < 160.0 {
+                continue;
+            }
+            let size = egui::vec2(HEADER_BUTTON, HEADER_BUTTON);
+            let close = egui::Rect::from_center_size(egui::pos2(h.right() - 4.0 - HEADER_BUTTON / 2.0, h.center().y), size);
+            out.push((s.instance.clone(), Header::Close, close));
+            out.push((s.instance.clone(), Header::Menu, close.translate(egui::vec2(-HEADER_BUTTON - 2.0, 0.0))));
+        }
+        out
+    }
+
+    /// Paints the header buttons and carries out a click on one: the menu button opens the panel menu below it, the close button closes the panel.
+    fn header_buttons(&mut self, ctx: &egui::Context, models: &Models) -> Option<String> {
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, self.menu_id.with("header")));
+        let hover = ctx.pointer_hover_pos();
+        let ink = ctx.global_style().visuals.text_color();
+        for (_, kind, r) in self.header_button_rects() {
+            if hover.is_some_and(|p| r.contains(p)) {
+                painter.rect_filled(r, 4.0, ink.gamma_multiply(0.18));
+            }
+            let name = if kind == Header::Menu { "panel-menu" } else { "panel-close" };
+            super::icons::paint(&painter, r.shrink(3.0), name, ink.gamma_multiply(0.8));
+        }
+        let (panel, kind, rect) = self.clicked.take()?;
+        match kind {
+            Header::Menu => {
+                self.menu = Some((rect.left_bottom(), panel));
+                None
+            }
+            Header::Close => self.apply(models, vec![Mutation::Close { instance: panel }]).err().map(|e| format!("panels: {e}")),
+        }
+    }
+
     pub(super) fn scripted(&self) -> bool {
         !self.script.events.is_empty()
     }
@@ -483,6 +628,13 @@ impl Shell {
     pub(super) fn dock_raw_input(&mut self, raw: &mut egui::RawInput) {
         if let Some(d) = self.docking.as_mut() {
             d.raw_input(raw);
+        }
+    }
+
+    /// After the dev clicks are in the input: take right-clicks on panel title bars and tabs.
+    pub(super) fn dock_intercept(&mut self, raw: &mut egui::RawInput) {
+        if let Some(d) = self.docking.as_mut() {
+            d.intercept_menu(raw);
         }
     }
 
@@ -613,6 +765,13 @@ impl Shell {
         if let Err(e) = result {
             log_once(&mut self.messages, format!("panels: {e}"));
         }
+        if let Some(e) = d.header_buttons(ui.ctx(), &models) {
+            log_once(&mut self.messages, e);
+        }
+        let titles: Vec<(String, String)> = self.ui.panels.iter().filter_map(|p| Some((p.command.clone()?, p.label.clone()))).collect();
+        if let Some(e) = d.show_menu(ui.ctx(), &models, &|i: &InstanceId| titles.iter().find(|(c, _)| *c == i.0).map_or_else(|| i.0.clone(), |t| t.1.clone())) {
+            log_once(&mut self.messages, e);
+        }
         self.dev.held = d.scripted();
         if d.scripted() {
             ui.ctx().request_repaint();
@@ -623,6 +782,156 @@ impl Shell {
         self.dock_tab = d.fronts();
         d.save_if_changed();
         self.docking = Some(d);
+    }
+}
+
+/// What a row of the panel menu asks for.
+enum Pick {
+    Allow(bool, bool),
+    Float,
+    Group(SectionId),
+    Maximize,
+    Restore,
+    Close,
+}
+
+fn is_dock_zone(zone: Zone, horizontal: bool) -> bool {
+    if horizontal { zone == Zone::Bottom } else { matches!(zone, Zone::Left | Zone::Right) }
+}
+
+impl Docking {
+    /// Where a panel goes when docked to `zone`: a tab of the section already there, else a section of its own.
+    fn dock_destination(&self, zone: Zone, panel: &InstanceId) -> Destination {
+        let layout = self.runtime.layout().layout();
+        match layout.sections.iter().find(|s| s.location == SectionLocation::Dock { zone } && !s.tabs.contains(panel)) {
+            Some(s) => Destination::JoinTab { section: s.id.clone(), index: s.tabs.len() },
+            None => Destination::NewSection { section: section(&format!("{}.{}", zone_name(zone), panel.0.trim_start_matches("view.panel."))), index: 0, location: SectionLocation::Dock { zone }, size: Size { width: 280.0, height: 260.0 } },
+        }
+    }
+
+    /// Draw the panel menu if one is open, and apply what was picked. `title` names a panel for Group With.
+    fn show_menu(&mut self, ctx: &egui::Context, models: &Models, title: &dyn Fn(&InstanceId) -> String) -> Option<String> {
+        let (at, panel) = self.menu.clone()?;
+        let Ok(section_now) = self.runtime.layout().layout().containing(&panel).cloned() else {
+            self.menu = None;
+            return None;
+        };
+        let (h, v) = self.allow.get(&panel.0).copied().unwrap_or((true, true));
+        let floating = section_now.location.zone() == Zone::Floating;
+        let others: Vec<(SectionId, String)> = self.runtime.layout().layout().sections.iter().filter(|s| s.id != section_now.id).map(|s| (s.id.clone(), title(&s.active))).collect();
+        let maximized = self.unmaximized.contains_key(&panel.0);
+        let mut pick = None;
+        let area = egui::Area::new(self.menu_id).order(egui::Order::Foreground).fixed_pos(egui::pos2(at.x.min(ctx.content_rect().right() - 200.0), at.y.min(ctx.content_rect().bottom() - 160.0))).show(ctx, |ui| {
+            egui::Frame::menu(ui.style()).show(ui, |ui| {
+                ui.set_min_width(170.0);
+                ui.menu_button("Allow Dock", |ui| {
+                    let (mut nh, mut nv) = (h, v);
+                    ui.checkbox(&mut nh, "Horizontally").on_hover_text("May dock to the bottom edge");
+                    ui.checkbox(&mut nv, "Vertically").on_hover_text("May dock to the left and right edges");
+                    if (nh, nv) != (h, v) {
+                        pick = Some(Pick::Allow(nh, nv));
+                        ui.close();
+                    }
+                });
+                ui.add_enabled_ui(!others.is_empty(), |ui| {
+                    ui.menu_button("Group With", |ui| {
+                        for (id, name) in &others {
+                            if ui.button(name).clicked() {
+                                pick = Some(Pick::Group(id.clone()));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                if !floating && ui.button("Float").clicked() {
+                    pick = Some(Pick::Float);
+                }
+                if floating && ui.button(if maximized { "Restore" } else { "Maximize" }).clicked() {
+                    pick = Some(if maximized { Pick::Restore } else { Pick::Maximize });
+                }
+                ui.separator();
+                if ui.button("Close").clicked() {
+                    pick = Some(Pick::Close);
+                }
+            });
+        });
+        let outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p)));
+        if outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) || pick.is_some() {
+            self.menu = None;
+        }
+        let pick = pick?;
+        if let Pick::Allow(nh, nv) = pick {
+            return self.set_allow(models, &panel, at, nh, nv).err().map(|e| format!("panels: {e}"));
+        }
+        let mutations = match pick {
+            Pick::Allow(..) => vec![],
+            Pick::Float => vec![self.float_move(&panel, at)],
+            Pick::Group(id) => {
+                let index = self.runtime.layout().layout().sections.iter().find(|s| s.id == id).map_or(0, |s| s.tabs.len());
+                vec![Mutation::Move { instance: panel.clone(), destination: Destination::JoinTab { section: id, index } }]
+            }
+            Pick::Maximize => {
+                let cap = self.host.frame().map(|f| egui_rect(f.layout.capacity));
+                match (cap, &section_now.location) {
+                    (Some(cap), SectionLocation::Floating { origin }) => {
+                        self.unmaximized.insert(panel.0.clone(), (*origin, section_now.size));
+                        vec![Mutation::SetFloatingRect { section: section_now.id.clone(), origin: Point { x: cap.min.x + 8.0, y: cap.min.y + 8.0 }, size: Size { width: cap.width() - 16.0, height: cap.height() - 16.0 } }]
+                    }
+                    _ => vec![],
+                }
+            }
+            Pick::Restore => match self.unmaximized.remove(&panel.0) {
+                Some((origin, size)) => vec![Mutation::SetFloatingRect { section: section_now.id.clone(), origin, size }],
+                None => vec![],
+            },
+            Pick::Close => vec![Mutation::Close { instance: panel.clone() }],
+        };
+        if mutations.is_empty() {
+            return None;
+        }
+        self.apply(models, mutations).err().map(|e| format!("panels: {e}"))
+    }
+
+    /// Allow Dock for `panel`: a panel in a dock it is no longer allowed in moves to one it is
+    /// (else floats), then the registry is rebuilt so the host offers no drop target on a barred
+    /// side while it is dragged.
+    pub(super) fn set_allow(&mut self, models: &Models, panel: &InstanceId, at: egui::Pos2, nh: bool, nv: bool) -> PanelResult<()> {
+        let zone = self.runtime.layout().layout().containing(panel)?.location.zone();
+        let barred = (!nh && is_dock_zone(zone, true)) || (!nv && is_dock_zone(zone, false));
+        if barred {
+            let mutation = if nv {
+                Mutation::Move { instance: panel.clone(), destination: self.dock_destination(Zone::Right, panel) }
+            } else if nh {
+                Mutation::Move { instance: panel.clone(), destination: self.dock_destination(Zone::Bottom, panel) }
+            } else {
+                self.float_move(panel, at)
+            };
+            self.apply(models, vec![mutation])?;
+        }
+        let before = self.allow.insert(panel.0.clone(), (nh, nv));
+        let registry = registry_allowing(&self.nodes, &self.allow);
+        let layout = self.runtime.layout().layout().clone();
+        match build_runtime(&self.nodes, &registry, layout) {
+            Ok(runtime) => {
+                self.saved_revision = u64::MAX;
+                self.runtime = runtime;
+                self.registry = registry;
+                self.host.invalidate_geometry();
+                Ok(())
+            }
+            Err(e) => {
+                match before {
+                    Some(b) => self.allow.insert(panel.0.clone(), b),
+                    None => self.allow.remove(&panel.0),
+                };
+                Err(e)
+            }
+        }
+    }
+
+    fn float_move(&self, panel: &InstanceId, at: egui::Pos2) -> Mutation {
+        let id = section(&format!("float.{}", panel.0.trim_start_matches("view.panel.")));
+        Mutation::Move { instance: panel.clone(), destination: Destination::NewSection { section: id, index: 0, location: SectionLocation::Floating { origin: Point { x: at.x, y: at.y } }, size: Size { width: 320.0, height: 360.0 } } }
     }
 }
 
@@ -722,6 +1031,61 @@ mod tests {
         assert_ne!(shell.docs[shell.active].zoom, zoom);
     }
 
+    #[test]
+    fn right_click_on_a_panel_header_opens_our_menu_not_the_hosts() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.dock_show("view.panel.projects");
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
+        ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| shell.docks(ui, |shell, ui, _, blocked| shell.canvas(ui, blocked))).textures_delta.clear();
+        let docking = shell.docking.as_mut().unwrap();
+        let frame = docking.host.frame().unwrap();
+        let projects = InstanceId::new("view.panel.projects").unwrap();
+        let header = egui_rect(frame.layout.sections.iter().find(|s| s.instance == projects).unwrap().header).center();
+        let click = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
+        let mut raw = egui::RawInput { events: vec![click(header, true), click(header, false)], ..Default::default() };
+        docking.intercept_menu(&mut raw);
+        assert!(raw.events.is_empty(), "the host must never see a right-click on a panel header");
+        assert_eq!(docking.menu.as_ref().map(|m| m.1.clone()), Some(projects));
+        // A right-click on the canvas is left alone.
+        let canvas = uncovered().unwrap().center();
+        let mut raw = egui::RawInput { events: vec![click(canvas, true)], ..Default::default() };
+        docking.menu = None;
+        docking.intercept_menu(&mut raw);
+        assert_eq!(raw.events.len(), 1);
+        assert!(docking.menu.is_none());
+    }
+
+    #[test]
+    fn allow_dock_removes_the_drop_targets_of_a_barred_side() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
+        ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| shell.docks(ui, |shell, ui, _, blocked| shell.canvas(ui, blocked))).textures_delta.clear();
+        let docking = shell.docking.as_mut().unwrap();
+        let models = Models("sch");
+        let projects = InstanceId::new("view.panel.projects").unwrap();
+        let zones = |d: &Docking| d.runtime.layout().registry().get(&PanelKind::new("view.panel.projects").unwrap()).unwrap().allowed_zones.clone();
+        let at = egui::pos2(100.0, 100.0);
+        assert!(zones(docking).contains(&Zone::Bottom));
+        // Projects is docked on the left: barring the bottom edge keeps it there and offers no bottom target.
+        docking.set_allow(&models, &projects, at, false, true).unwrap();
+        let z = zones(docking);
+        assert!(!z.contains(&Zone::Bottom) && z.contains(&Zone::Left) && z.contains(&Zone::Right) && z.contains(&Zone::Floating));
+        assert_eq!(docking.runtime.layout().layout().containing(&projects).unwrap().location.zone(), Zone::Left);
+        // Barring the left and right edges as well sends it to float, and only floating is left.
+        docking.set_allow(&models, &projects, at, false, false).unwrap();
+        assert_eq!(zones(docking), [Zone::Floating].into_iter().collect());
+        assert_eq!(docking.runtime.layout().layout().containing(&projects).unwrap().location.zone(), Zone::Floating);
+        // Other panels are unaffected.
+        let props = PanelKind::new("view.panel.properties").unwrap();
+        assert!(docking.runtime.layout().registry().get(&props).unwrap().allowed_zones.contains(&Zone::Right));
+        // Allowing again restores the sides.
+        docking.set_allow(&models, &projects, at, true, true).unwrap();
+        assert!(zones(docking).contains(&Zone::Left));
+    }
+
     fn panels() -> Vec<super::super::outline::Node> {
         super::super::outline::Ui::load().panels
     }
@@ -749,7 +1113,7 @@ mod tests {
     fn layout_round_trips_through_layout_json() {
         let registry = registry(&panels());
         let mut service = LayoutService::new(registry.clone(), default_layout(&registry).unwrap(), HostCapabilities { native_windows: false, persistence: true, max_native_hosts: 0 }).unwrap();
-        // Move Properties to a floating card and open the BOM on the left.
+        // Move Properties to a floating card and open Snippets on the left.
         let props = InstanceId::new("view.panel.properties").unwrap();
         service
             .dispatch(LayoutAction::Apply {
@@ -760,8 +1124,8 @@ mod tests {
                         destination: Destination::NewSection { section: section("float"), index: 0, location: SectionLocation::Floating { origin: Point { x: 300.0, y: 200.0 } }, size: Size { width: 300.0, height: 320.0 } },
                     },
                     Mutation::Open {
-                        kind: PanelKind::new("view.panel.bill_of_materials").unwrap(),
-                        instance: InstanceId::new("view.panel.bill_of_materials").unwrap(),
+                        kind: PanelKind::new("view.panel.snippets").unwrap(),
+                        instance: InstanceId::new("view.panel.snippets").unwrap(),
                         destination: Some(Destination::JoinTab { section: section("left"), index: 1 }),
                     },
                     Mutation::Close { instance: InstanceId::new("view.panel.messages").unwrap() },
