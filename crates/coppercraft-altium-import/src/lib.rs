@@ -74,18 +74,32 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
         "schdoc" | "pcbdoc" => vec![path.to_path_buf()],
         _ => return Err(Error::NotAltium(file_name(path))),
     };
+    // COPPERCRAFT_TIMING: how long reading and mapping each kind of document took, in total.
+    let timing = std::env::var_os("COPPERCRAFT_TIMING").is_some_and(|v| !v.is_empty() && v != "0");
+    let mut spent = [std::time::Duration::ZERO; 4];
     for d in docs {
         let name = file_name(&d);
         let read_err = |e: coppercraft_altium::Error| Error::Read { path: name.clone(), msg: e.to_string() };
+        let t = std::time::Instant::now();
         if ext(&d) == "schdoc" {
             let doc = coppercraft_altium::sch::SchDoc::read(&d).map_err(read_err)?;
+            let m = std::time::Instant::now();
+            spent[0] += m - t;
             let s = sheet(&mut out.project, &doc, &name, &mut out.warnings);
             out.project.sheets.push(s.into());
+            spent[1] += m.elapsed();
         } else {
             let doc = coppercraft_altium::pcb::PcbDoc::read(&d).map_err(read_err)?;
+            let m = std::time::Instant::now();
+            spent[2] += m - t;
             let b = board(&mut out.project, &doc, &name, &mut out.warnings);
             out.project.boards.push(b.into());
+            spent[3] += m.elapsed();
         }
+    }
+    if timing {
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
+        eprintln!("COPPERCRAFT_TIMING: import SchDoc read {:.0} ms, map {:.0} ms; PcbDoc read {:.0} ms, map {:.0} ms", ms(spent[0]), ms(spent[1]), ms(spent[2]), ms(spent[3]));
     }
     Ok(out)
 }
