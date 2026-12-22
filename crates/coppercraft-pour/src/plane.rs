@@ -88,21 +88,14 @@ pub(crate) fn fill(board: &Board, cu: &[Cu], layers: &[Layer], net: Option<NetId
             Join::Direct => {}
             Join::Clear => c.geo.grown(clearance, tol, &mut obstacles),
             Join::Relief { expansion, gap, width, spokes } => {
-                let (mut outer, mut inner, mut bars) = (vec![], vec![], vec![]);
+                let (mut outer, mut inner) = (vec![], vec![]);
                 c.geo.grown(expansion + gap, tol, &mut outer);
                 c.geo.grown(expansion, tol, &mut inner);
-                for i in 0..spokes.max(1) {
-                    let a = (c.angle + 45.0 + 360.0 * f64::from(i) / f64::from(spokes.max(1))).to_radians();
-                    let d = (a.cos(), a.sin());
-                    // A slot's spokes leave from the centre of its nearer round end, as Altium's do.
-                    let at = match c.geo {
-                        Geo::Cap(a, b, _) => if (b.x - a.x) as f64 * d.0 + (b.y - a.y) as f64 * d.1 >= 0.0 { b } else { a },
-                        _ => c.at,
-                    };
-                    let len = c.geo.reach(at, d) + expansion + gap + width;
-                    let from = (at.x as f64, at.y as f64);
-                    bars.extend(geo::bar(from, (from.0 + d.0 * len, from.1 + d.1 * len), width / 2.0 - 2.0));
-                }
+                // A slot's spokes leave from the centre of its nearer round end, as Altium's do.
+                let bars = crate::spoke_bars(c, 45.0, spokes, expansion + gap, width, |d| match c.geo {
+                    Geo::Cap(a, b, _) => if (b.x - a.x) as f64 * d.0 + (b.y - a.y) as f64 * d.1 >= 0.0 { b } else { a },
+                    _ => c.at,
+                });
                 let ring = geo::op(&geo::union(&outer), &geo::union(&inner), OverlayRule::Difference);
                 for piece in geo::op(&ring, &geo::union(&bars), OverlayRule::Difference) {
                     if piece.len() == 1 { gaps.extend(piece) } else { holed.push(piece) }

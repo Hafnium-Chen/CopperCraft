@@ -236,7 +236,8 @@ fn svg_dump() {
 
 /// A plane has no pads: a via of another net clears an antipad of the hole plus the clearance on
 /// each side, with no copper ring left inside it, and a via of the plane's net joins through a
-/// thermal relief whose air gap starts 20 mil from the hole.
+/// thermal relief whose air gap starts 20 mil from the hole. The board has no PlaneClearance or
+/// PlaneConnect rules, so this is also Altium's fallback: 20 mil expansion, 10 mil air gap.
 #[test]
 fn a_plane_clears_whole_antipads_and_relieves_its_own_holes() {
     use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer, Via};

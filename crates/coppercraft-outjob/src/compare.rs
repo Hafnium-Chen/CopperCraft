@@ -420,18 +420,9 @@ fn xor_where(a: &[Ring], b: &[Ring]) -> (f64, String) {
     (area(&x) / 1e12, if top.is_empty() { String::new() } else { format!(", largest at {}", top.join(", ")) })
 }
 
-/// Whether a Gerber is drawn in negative (Altium's internal planes): what it draws is cleared.
-fn negative(text: &str) -> bool {
-    text.lines().take(60).any(|l| l.contains("TF.FilePolarity,Negative"))
-}
-
-/// The inside of the board: every closed loop of the outline strokes, filled even-odd, so a panel
-/// keeps each of its boards and a cutout inside a board stays open. Empty when no loop closes.
-fn board_area(profile: &Layer) -> Vec<Ring> {
-    flat(&board_shapes(profile))
-}
-
-/// [`board_area`] as shapes: each board's outer ring, then its cutouts.
+/// The inside of the board as shapes, each board's outer ring then its cutouts: every closed loop
+/// of the outline strokes, filled even-odd, less the strokes, so a panel keeps each of its boards
+/// and a cutout inside a board stays open. Empty when no loop closes.
 fn board_shapes(profile: &Layer) -> Shapes {
     let strokes = image(profile);
     let inside = strokes.iter().flat_map(|sh| sh.iter().skip(1)).fold(Vec::new(), |acc, r| flat(&run(OverlayRule::Xor, &acc, &[ccw(r.clone())])));
@@ -443,27 +434,34 @@ fn board_shapes(profile: &Layer) -> Shapes {
 /// erased from it.
 pub fn positive(layers: &mut [Layer]) {
     let board = layers.iter().find(|l| l.kind == Kind::Profile).map(board_shapes).unwrap_or_default();
-    let poly = |r: &Ring, clear: bool| Obj { geom: Geom::Poly(r.iter().map(|p| coppercraft_geom::pt(p.x, p.y)).collect()), clear };
-    for l in layers.iter_mut().filter(|l| l.negative && l.kind == Kind::Copper) {
-        // Every board of a panel, each with its cutouts erased.
-        let mut base: Vec<Obj> = board.iter().flat_map(|sh| sh.iter().enumerate().map(|(i, r)| poly(r, i > 0))).collect();
-        if base.is_empty() {
-            let e = l.extent();
-            if e.is_empty() {
-                continue;
-            }
-            base.push(Obj { geom: Geom::Poly(vec![e.min, coppercraft_geom::pt(e.max.x, e.min.y), e.max, coppercraft_geom::pt(e.min.x, e.max.y)]), clear: false });
-        }
-        let objs = std::mem::take(&mut l.objs).into_iter().map(|o| Obj { clear: !o.clear, ..o });
-        l.objs = base.into_iter().chain(objs).collect();
-        l.negative = false;
+    for l in layers.iter_mut() {
+        positive_on(l, &board);
     }
 }
 
-/// What a layer leaves as copper: its image, or for a negative layer the board less its image.
-fn shown(l: &Layer, neg: bool, board: &[Ring]) -> Vec<Ring> {
-    let s = flat(&image(l));
-    if neg { flat(&run(OverlayRule::Difference, board, &s)) } else { s }
+/// Whether a layer is a negative copper plane, which [`positive_on`] turns into copper.
+fn is_plane(l: &Layer) -> bool {
+    l.negative && l.kind == Kind::Copper
+}
+
+/// [`positive`] for one layer against a board: every board of a panel, each with its cutouts
+/// erased, then what the file draws erased; without a board, the layer's own extent.
+fn positive_on(l: &mut Layer, board: &Shapes) {
+    if !is_plane(l) {
+        return;
+    }
+    let poly = |r: &Ring, clear: bool| Obj { geom: Geom::Poly(r.iter().map(|p| coppercraft_geom::pt(p.x, p.y)).collect()), clear };
+    let mut base: Vec<Obj> = board.iter().flat_map(|sh| sh.iter().enumerate().map(|(i, r)| poly(r, i > 0))).collect();
+    if base.is_empty() {
+        let e = l.extent();
+        if e.is_empty() {
+            return;
+        }
+        base.push(Obj { geom: Geom::Poly(vec![e.min, coppercraft_geom::pt(e.max.x, e.min.y), e.max, coppercraft_geom::pt(e.min.x, e.max.y)]), clear: false });
+    }
+    let objs = std::mem::take(&mut l.objs).into_iter().map(|o| Obj { clear: !o.clear, ..o });
+    l.objs = base.into_iter().chain(objs).collect();
+    l.negative = false;
 }
 
 /// Hits and slots of a drill layer, rounded to a micron, sorted.
@@ -551,7 +549,7 @@ fn object_attributes<'a>(layer: &Layer, x2: &'a X2) -> Vec<(bool, ObjectGeometry
 }
 
 fn fabs(rep: &mut Report, a: &[File], b: &[File], tol: Tolerance) {
-    let load = |v: &[File]| -> Vec<(String, X2, Layer, bool)> {
+    let load = |v: &[File]| -> Vec<(String, X2, Layer)> {
         let mut seen: BTreeMap<String, usize> = BTreeMap::new();
         v.iter().filter(|f| coppercraft_gerber::read::is_fab_file(&base(f))).map(|f| {
             let text = String::from_utf8_lossy(&f.bytes).into_owned();
@@ -562,19 +560,25 @@ fn fabs(rep: &mut Report, a: &[File], b: &[File], tol: Tolerance) {
             if *n > 1 {
                 key = format!("{key} #{n}");
             }
-            (key, x2, l, negative(&text))
+            (key, x2, l)
         }).collect()
     };
     let (la, lb) = (load(a), load(b));
     // A negative layer is read against the board outline, ours first, else the reference's.
-    let board = la.iter().chain(&lb).find(|t| t.2.kind == Kind::Profile).map(|t| board_area(&t.2)).unwrap_or_default();
+    // Both sides are drawn as the Gerber viewer draws them ([`positive_on`]).
+    let board = la.iter().chain(&lb).find(|t| t.2.kind == Kind::Profile).map(|t| board_shapes(&t.2)).unwrap_or_default();
+    let shown = |l: &Layer| {
+        let mut p = l.clone();
+        positive_on(&mut p, &board);
+        flat(&image(&p))
+    };
     let mut left: Vec<_> = lb.iter().collect();
-    for (key, ta, x, na) in &la {
+    for (key, ta, x) in &la {
         let Some(i) = left.iter().position(|(k, ..)| k == key) else {
             rep.add(if x.kind == Kind::Drill { "drill" } else { "gerber" }, key.clone(), "no such layer in the reference", false);
             continue;
         };
-        let (_, tb, y, nb) = left.remove(i);
+        let (_, tb, y) = left.remove(i);
         if x.skipped != 0 || y.skipped != 0 {
             let kind = if x.kind == Kind::Drill { "drill" } else { "gerber" };
             rep.add(kind, key.clone(), format!("unsupported operations {} / {}", x.skipped, y.skipped), false);
@@ -588,11 +592,11 @@ fn fabs(rep: &mut Report, a: &[File], b: &[File], tol: Tolerance) {
             rep.add("drill", key.clone(), format!("holes {} / {}, unmatched {d}, tool sizes {} / {}", ha.len(), hb.len(), tx.len(), ty.len()), d == 0 && tx == ty);
             continue;
         }
-        if (*na || *nb) && board.is_empty() {
+        if (is_plane(x) || is_plane(y)) && board.is_empty() {
             rep.add("gerber", key.clone(), "a negative plane is read as the board less what it draws, and neither side has a board outline (profile layer) with a closed loop: export the outline layer with the planes", false);
             continue;
         }
-        let (xor, at) = if *na || *nb { xor_where(&shown(x, *na, &board), &shown(y, *nb, &board)) } else { xor_where(&flat(&image(x)), &flat(&image(y))) };
+        let (xor, at) = xor_where(&shown(x), &shown(y));
         let (pa, pb) = (aperture_attributes(ta), aperture_attributes(tb));
         let ad = unmatched(&pa, &pb);
         let fd = unmatched(&file_attributes(ta), &file_attributes(tb));
@@ -600,7 +604,7 @@ fn fabs(rep: &mut Report, a: &[File], b: &[File], tol: Tolerance) {
         let od = unmatched(&oa, &ob);
         rep.add("gerber", key.clone(), format!("XOR {xor:.6} mm2, apertures with attributes {} / {} (unmatched {ad}), file attributes unmatched {fd}, attributed objects {} / {} (unmatched {od}){at}", pa.len(), pb.len(), oa.len(), ob.len()), xor <= tol.xor_mm2 && ad == 0 && fd == 0 && od == 0);
     }
-    for (key, _, x, _) in left {
+    for (key, _, x) in left {
         rep.add(if x.kind == Kind::Drill { "drill" } else { "gerber" }, key.clone(), "no such layer in ours", false);
     }
 }

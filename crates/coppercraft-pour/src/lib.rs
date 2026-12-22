@@ -401,7 +401,8 @@ fn stamp(board: &Board, idx: usize, s: &Settings, cu: &[Cu]) -> Option<u64> {
     if matches!(p.layer, Layer::Plane(_)) {
         for it in &board.items {
             if let Kind::Pour(q) = &it.kind && q.layer == p.layer {
-                format!("{:?}|{:?}", q.outline, q.net.or(it.net)).hash(&mut h);
+                q.outline.hash(&mut h);
+                q.net.or(it.net).hash(&mut h);
             }
         }
     }
@@ -471,7 +472,7 @@ pub fn pour(board: &Board, id: Id, s: &Settings) -> Result<Vec<Polygon>, Error> 
         // Altium splits a plane with polygons on its layer: a hole belongs to the net of the
         // smallest pour on the layer around it (this one included).
         let mut splits: Vec<(f64, Polygon, Option<coppercraft_model::pcb::NetId>)> = board.items.iter().filter_map(|it| match &it.kind {
-            Kind::Pour(q) if q.layer == p.layer => Some((shoelace(&q.outline), Polygon::new(q.outline.clone()), q.net.or(it.net))),
+            Kind::Pour(q) if q.layer == p.layer => Some((coppercraft_geom::ring_area(&q.outline).abs(), Polygon::new(q.outline.clone()), q.net.or(it.net))),
             _ => None,
         }).collect();
         splits.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -518,29 +519,8 @@ pub fn pour(board: &Board, id: Id, s: &Settings) -> Result<Vec<Polygon>, Error> 
     let mut bars: Vec<Contour> = vec![];
     for (c, k) in &reliefs {
         let Connect::Relief { spokes: n, angle, conductor_width, air_gap } = *k else { continue };
-        for i in 0..n.max(1) {
-            let a = (c.angle + angle + 360.0 * f64::from(i) / f64::from(n.max(1))).to_radians();
-            let d = (a.cos(), a.sin());
-            let len = c.geo.reach(c.at, d) + air_gap as f64 + conductor_width as f64;
-            let from = (c.at.x as f64, c.at.y as f64);
-            let to = (from.0 + d.0 * len, from.1 + d.1 * len);
-            bars.extend(geo::bar(from, to, conductor_width as f64 / 2.0 - 2.0));
-        }
+        bars.extend(spoke_bars(c, angle, n, air_gap as f64, conductor_width as f64, |_| c.at));
     }
-    let spokes = spokes(bars, &allowed, &fill);
-    if !spokes.is_empty() {
-        fill = geo::op(&fill, &geo::union(&spokes), OverlayRule::Union);
-    }
-
-    if s.remove_islands && p.remove_islands && net.is_some() {
-        let own = geo::union(&own);
-        fill.retain(|sh| geo::overlaps(sh, &own));
-    }
-    Ok(fill.into_iter().filter(|sh| geo::area(sh) > 0.0).map(to_polygon).collect())
-}
-
-/// The spoke bars, each cut to the allowed area, that reach the fill.
-fn spokes(bars: Vec<Contour>, allowed: &Shapes, fill: &Shapes) -> Vec<Contour> {
     let mut spokes: Vec<Contour> = vec![];
     if !bars.is_empty() {
         let boxes: Vec<geo::Bounds> = bars.iter().map(|b| geo::bounds(b).grow(1000)).collect();
@@ -556,7 +536,30 @@ fn spokes(bars: Vec<Contour>, allowed: &Shapes, fill: &Shapes) -> Vec<Contour> {
             }
         }
     }
-    spokes
+    if !spokes.is_empty() {
+        fill = geo::op(&fill, &geo::union(&spokes), OverlayRule::Union);
+    }
+
+    if s.remove_islands && p.remove_islands && net.is_some() {
+        let own = geo::union(&own);
+        fill.retain(|sh| geo::overlaps(sh, &own));
+    }
+    Ok(fill.into_iter().filter(|sh| geo::area(sh) > 0.0).map(to_polygon).collect())
+}
+
+/// The bars of a relief's `n` spokes, the first at `angle` past the copper's own, each running
+/// from where `from` puts it for its direction, across the copper, `beyond` and one `width` more.
+pub(crate) fn spoke_bars(c: &Cu, angle: f64, n: u8, beyond: f64, width: f64, from: impl Fn((f64, f64)) -> Point) -> Vec<Contour> {
+    let mut bars = vec![];
+    for i in 0..n.max(1) {
+        let a = (c.angle + angle + 360.0 * f64::from(i) / f64::from(n.max(1))).to_radians();
+        let d = (a.cos(), a.sin());
+        let at = from(d);
+        let len = c.geo.reach(at, d) + beyond + width;
+        let p = (at.x as f64, at.y as f64);
+        bars.extend(geo::bar(p, (p.0 + d.0 * len, p.1 + d.1 * len), width / 2.0 - 2.0));
+    }
+    bars
 }
 
 fn to_polygon(sh: Vec<Contour>) -> Polygon {
@@ -638,11 +641,3 @@ fn cutouts(board: &Board, tol: Coord) -> Vec<Vec<Point>> {
 
 #[cfg(test)]
 mod tests;
-
-/// The area a closed outline encloses, either winding.
-fn shoelace(o: &[Point]) -> f64 {
-    (0..o.len()).map(|i| {
-        let (a, b) = (o[i], o[(i + 1) % o.len()]);
-        a.x as f64 * b.y as f64 - b.x as f64 * a.y as f64
-    }).sum::<f64>().abs() / 2.0
-}
