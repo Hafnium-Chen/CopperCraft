@@ -112,11 +112,12 @@ for des, (p, x, y, rot, value, extra) in AT.items():
 # Connectors, ESD arrays and CC resistors.
 for j, d, (p, n), y in ports:
     # VBUS and the two CC resistors on the left.
-    wire((2100, y + 200), (1900, y + 200))
+    wire((2000, y + 300), (2000, y + 200))  # both VBUS contacts
+    wire((2000, y + 200), (1900, y + 200))
     power("VBUS", 1900, y + 200)
     cc1, cc2 = f"{j}_CC1", f"{j}_CC2"
-    wire((2100, y + 100), (1400, y + 100))
-    wire((2100, y), (2000, y), (2000, y - 300), (1400, y - 300))
+    wire((2000, y + 100), (1400, y + 100))
+    wire((2000, y), (1900, y), (1900, y - 300), (1400, y - 300))
     label(cc1, 1420, y + 100)
     label(cc2, 1420, y - 300)
     if j == "J1":  # 5.1k to ground: this port is a device
@@ -129,13 +130,17 @@ for j, d, (p, n), y in ports:
         wire((1000, y - 300), (800, y - 300), (800, y + 100))
         wire((800, y + 100), (800, y + 300))
         power("VBUS", 800, y + 300)
-    wire((2500, y - 500), (2500, y - 600))
-    wire((2800, y - 500), (2800, y - 600), (2500, y - 600))
-    gnd(2500, y - 600)
-    noerc(j, "SBU1"); noerc(j, "SBU2")
+    # Both GND contacts and the shell, on one rail.
+    wire((2300, y - 700), (2300, y - 800), (2600, y - 800))
+    wire((2600, y - 700), (2600, y - 800))
+    wire((2900, y - 700), (2900, y - 800), (2600, y - 800))
+    gnd(2600, y - 800)
+    noerc(j, "A8"); noerc(j, "B8")  # SBU1, SBU2
     # The pair crosses over once, to meet I/O2 (D+) and I/O1 (D-) in the hub's pin order.
-    wire((3100, y + 200), (3400, y + 200), (3400, y - 200), (4400, y - 200))
-    wire((3100, y + 100), (3600, y + 100), (3600, y - 100), (4400, y - 100))
+    wire((3200, y + 300), (3200, y + 200))  # each data contact and its twin
+    wire((3200, y + 100), (3200, y))
+    wire((3200, y + 200), (3400, y + 200), (3400, y - 200), (4400, y - 200))
+    wire((3200, y + 100), (3600, y + 100), (3600, y - 100), (4400, y - 100))
     label(p, 3750, y - 200)
     label(n, 3750, y - 100)
     # Flow-through: I/O1 (pins 1, 6) carries D-, I/O2 (pins 3, 4) D+.
@@ -301,7 +306,7 @@ NETS = {
     "CFG_SEL0": ["U1.24", "R16.2"], "NON_REM1": ["U1.22", "R17.2"], "HS_IND": ["U1.25", "D6.2"],
     "SUSP_IND": ["U1.28", "D7.2"], "CRFILT": ["U1.14", "C13.2"], "PLLFILT": ["U1.34", "C14.2"],
     "RBIAS": ["U1.35", "R12.2"],
-    **{f"J{j}_CC{c}": [f"J{j}.CC{c}", f"R{2 * j + c - 1 if j > 1 else c + 1}.{1 if j > 1 else 2}"] for j in range(1, 6) for c in (1, 2)},
+    **{f"J{j}_CC{c}": [f"J{j}.{('A5', 'B5')[c - 1]}", f"R{2 * j + c - 1 if j > 1 else c + 1}.{1 if j > 1 else 2}"] for j in range(1, 6) for c in (1, 2)},
     "HS_K": ["D6.1", "R18.2"], "SUSP_K": ["D7.1", "R19.2"], "PWR_K": ["D8.1", "R20.2"],
 }
 
@@ -399,7 +404,7 @@ for c in ("C8", "C9"):    # via in the 3V3 pad down to the plane
 # XO in the order the parts sit: Y1.3, then R1.2 just above it, then C2. Going Y1 to C2 to R1
 # sends the second track back out along the first (a 0 degree corner).
 NETS["XO"] = sorted(NETS["XO"], key=lambda p: ["U1.32", "Y1.3", "R1.2", "C2.2"].index(p))
-THROUGH = {"J1.CC2": [["45.25mm", "46.2mm"]]}
+THROUGH = {"J1.B5": [["45.25mm", "46.2mm"]]}
 for name, pins in NETS.items():
     for a, b in zip(pins, pins[1:]):
         extra = {"through": THROUGH[a]} if a in THROUGH else {}

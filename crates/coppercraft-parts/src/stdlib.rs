@@ -260,7 +260,7 @@ fn usb_a_fp() -> (Footprint, Value) {
         it.add(tht(n, mms(x, 0.0), mm(1.5), mm(0.92), n == "1"));
     }
     for x in [-6.57, 6.57] {
-        it.add(pcb::Kind::Pad(Pad { name: "SHIELD".into(), at: mms(x, -2.71), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: mms(3.0, 3.0), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(2.3), slot: None, plated: true }), net: None }));
+        it.add(pcb::Kind::Pad(Pad { name: "S1".into(), at: mms(x, -2.71), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: mms(3.0, 3.0), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(2.3), slot: None, plated: true }), net: None }));
     }
     it.rect(-6.6, 1.5, 6.6, -12.5);
     let fp = it.finish("USB_A_Receptacle_THT_RightAngle", "USB-A receptacle, right angle, through hole; opening at the low Y edge", 2.4);
@@ -275,9 +275,9 @@ pub fn usb() -> Vec<Part> {
     let a = make(
         "USB-A-RECEPTACLE-THT",
         "J",
-        "USB-A receptacle, USB 2.0, right angle, through hole: 1 VBUS, 2 D-, 3 D+, 4 GND, shell SHIELD",
+        "USB-A receptacle, USB 2.0, right angle, through hole: 1 VBUS, 2 D-, 3 D+, 4 GND, shell S1",
         &[("Package", "USB-A")],
-        ic_symbol(&[("VBUS", "1", Side::Left), ("D-", "2", Side::Right), ("D+", "3", Side::Right), ("GND", "4", Side::Bottom), ("SHIELD", "SHIELD", Side::Bottom)]),
+        ic_symbol(&[("VBUS", "1", Side::Left), ("D-", "2", Side::Right), ("D+", "3", Side::Right), ("GND", "4", Side::Bottom), ("SHIELD", "S1", Side::Bottom)]),
         usb_a_fp(),
     );
     vec![with_mpn(c, &m, &maker), a]

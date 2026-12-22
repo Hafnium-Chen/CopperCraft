@@ -291,7 +291,7 @@ mod tests {
         let err = s.run("pcb.tools.equalize_net_lengths", json!({"nets": ["VBUS", "NetSW1_1"]})).unwrap_err().to_string();
         assert!(err.contains("no routing") || err.contains("no net"), "{err}");
         // Two routed nets: the shorter one is tuned, or reported short with the hint.
-        match s.run("pcb.tools.equalize_net_lengths", json!({"nets": ["NetJ1_CC1", "VBUS"]})) {
+        match s.run("pcb.tools.equalize_net_lengths", json!({"nets": ["NetJ1_A5", "VBUS"]})) {
             Ok(r) => assert!(!r["tuned"].as_array().unwrap().is_empty() || r["hint"].is_string(), "{r}"),
             Err(e) => assert!(e.to_string().contains("Interactive Length Tuning"), "{e}"),
         }
