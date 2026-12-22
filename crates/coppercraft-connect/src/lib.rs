@@ -47,6 +47,9 @@ pub struct Netlist {
     /// net in that PCB net class).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, Vec<coppercraft_model::Param>>,
+    /// The net each parameter set directive's tip is on, by (compiled sheet, item id).
+    #[serde(skip)]
+    pub directives: BTreeMap<(usize, coppercraft_model::Id), String>,
     /// The drawn sheet of each compiled one: a sheet used by several channels is compiled once for
     /// each. The first channel keeps the drawn sheet's index, so `items` finds it directly.
     #[serde(skip)]
@@ -263,6 +266,7 @@ pub fn netlist(project: &Project) -> Netlist {
 pub fn netlist_of(design: &channels::Design) -> Netlist {
     let project = &*design.project;
     let mut psets: Vec<(usize, Vec<coppercraft_model::Param>)> = vec![];
+    let mut pset_items: Vec<(usize, coppercraft_model::Id, usize)> = vec![];
     // Parameter sets whose tip sits on a blanket edge belong to the blanket, not to a net.
     let mut on_blanket: HashSet<usize> = HashSet::new();
     let scope = effective_scope(project);
@@ -411,6 +415,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                     let n = uf.add();
                     points.push((n, p.at));
                     psets.push((n, p.params.clone()));
+                    pset_items.push((si, item.id, n));
                     let on_edge = sheet.items.iter().any(|b| matches!(&b.kind, Kind::Blanket(bl) if (0..bl.points.len()).any(|i| coppercraft_model::geom::distance_to_segment(p.at, bl.points[i], bl.points[(i + 1) % bl.points.len()]) < 1.0)));
                     if on_edge {
                         on_blanket.insert(n);
@@ -654,6 +659,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
             None => warnings.push(format!("a parameter set ({}) touches no net; put its tip on a wire", ps.iter().map(|p| format!("{}={}", p.name, p.value)).collect::<Vec<_>>().join(", "))),
         }
     }
+    let directives = pset_items.into_iter().filter_map(|(si, id, n)| Some(((si, id), root_name.get(&uf.find(n))?.clone()))).collect();
     if project.sheets.len() > design.instances.iter().map(|i| i.sheet + 1).max().unwrap_or(0) {
         // Each channel says the same of its own copy of the sheet.
         let mut said = HashSet::new();
@@ -668,7 +674,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
             }
         }
     }
-    Netlist { nets: out, warnings, items, loose_labels, port_groups, params, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel, drawn_names: design.drawn_names() }
+    Netlist { nets: out, warnings, items, loose_labels, port_groups, params, directives, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel, drawn_names: design.drawn_names() }
 }
 
 /// The range name of the bus a `Repeat(port)` entry at `at` reaches: on the bus itself, or through
