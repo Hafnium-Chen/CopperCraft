@@ -966,6 +966,9 @@ impl Shell {
 
     /// Start placing library part `id` (the Components panel, or `part:<id>` in dev clicks).
     pub(super) fn pick_part(&mut self, id: String) {
+        if self.replace_take(&id) {
+            return;
+        }
         self.opts.resume();
         self.st.tool = None;
         {

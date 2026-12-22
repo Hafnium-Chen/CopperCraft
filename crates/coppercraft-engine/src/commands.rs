@@ -107,6 +107,7 @@ mod drag;
 mod drag_push;
 mod drawing;
 mod blanket;
+mod replace;
 mod sch_audit;
 mod sch_design;
 mod sch_more;
@@ -213,6 +214,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(drawing::all());
     v.extend(sch_more::all());
     v.extend(blanket::all());
+    v.extend(replace::all());
     v.extend(sch_audit::all());
     v.extend(sch_design::all());
     v.extend(edit2::all());

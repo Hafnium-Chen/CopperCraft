@@ -1,0 +1,359 @@
+//! Replace Component: swap a placed part for any other library part, pins and all. Swap Parts
+//! (`sch_audit.rs`) is the narrower one for parts with the same pins.
+
+use crate::{Command, Error, Result, Session, params};
+use coppercraft_model::geom::Point;
+use coppercraft_model::{Param, sch};
+use coppercraft_parts::Part;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&REPLACE]
+}
+
+/// The hidden component parameter listing the footprint names a replaced part had, so Update PCB
+/// knows the placed footprint is to be swapped and not one chosen on the board.
+const REPLACED: &str = "_Replaced";
+
+/// Parameters every placed part gets from its library part, so none of them is the user's own.
+const STANDARD: [&str; 4] = ["Value", "Verified", "Comment", "Description"];
+
+/// Does this parameter say what to order or where its data is? Such a one never outlives its part.
+fn order_like(name: &str) -> bool {
+    let n = name.to_lowercase();
+    coppercraft_model::ORDER_FIELDS.iter().any(|f| f.eq_ignore_ascii_case(name))
+        || ["mpn", "manufacturer", "supplier", "lcsc", "digikey", "digi-key", "mouser", "farnell", "datasheet", "componentlink", "part number", "part no", "part #"].iter().any(|w| n.contains(w))
+}
+
+fn has(params: &[Param], name: &str) -> bool {
+    params.iter().any(|p| p.name.eq_ignore_ascii_case(name))
+}
+
+/// The new parameters of `c` as library part `part`, and those of `c` that are the user's own.
+fn new_params(c: &sch::Component, old: Option<&Part>, part: &Part, value: Option<String>) -> (Vec<Param>, Vec<Param>) {
+    let mut out = super::design::schematic_part_params(part, value, vec![], None, None);
+    let mut kept = vec![];
+    for p in c.params.iter().filter(|p| !p.name.starts_with('_')) {
+        if has(&out, &p.name) || STANDARD.iter().any(|n| n.eq_ignore_ascii_case(&p.name)) {
+            continue;
+        }
+        if order_like(&p.name) {
+            // Emptied rather than removed, so that Update PCB clears the board's copy too.
+            out.push(Param { name: p.name.clone(), value: String::new() });
+        } else if !old.is_some_and(|o| has(&o.params, &p.name)) {
+            kept.push(p.clone());
+            out.push(p.clone());
+        }
+    }
+    (out, kept)
+}
+
+fn on_segment(q: Point, a: Point, b: Point) -> bool {
+    let cross = (b.x - a.x) as i128 * (q.y - a.y) as i128 - (b.y - a.y) as i128 * (q.x - a.x) as i128;
+    cross == 0 && q.x >= a.x.min(b.x) && q.x <= a.x.max(b.x) && q.y >= a.y.min(b.y) && q.y <= a.y.max(b.y)
+}
+
+/// What a pin with its hot point at `at` connects to, leaving out the component's own units.
+fn contacts(sheet: &sch::Sheet, at: Point, own: &[u64]) -> BTreeSet<(u64, String)> {
+    let mut out = BTreeSet::new();
+    for it in &sheet.items {
+        let what = match &it.kind {
+            sch::Kind::Wire { points, .. } if points.windows(2).any(|w| on_segment(at, w[0], w[1])) => "a wire".into(),
+            sch::Kind::PowerPort(p) if p.at == at => format!("power port {}", p.net),
+            sch::Kind::NetLabel(l) if l.at == at => format!("net label {}", l.text),
+            sch::Kind::Port(p) if p.at == at => format!("port {}", p.name),
+            sch::Kind::Component(c) if !own.contains(&it.id.0) => match c.symbol.pins.iter().find(|p| c.placement.apply(p.hot()) == at) {
+                Some(p) => format!("pin {}.{}", c.designator, p.number),
+                None => continue,
+            },
+            _ => continue,
+        };
+        out.insert((it.id.0, what));
+    }
+    out
+}
+
+/// The variants with something of their own to say about `designator`, in words.
+fn variant_notes(s: &Session, designator: &str) -> Vec<String> {
+    let mut names = coppercraft_connect::channels::names(&s.project, designator);
+    names.push(designator.to_string());
+    let mut out = vec![];
+    for v in &s.project.variants {
+        for d in names.iter().collect::<BTreeSet<_>>() {
+            if v.not_fitted.contains(d) {
+                out.push(format!("variant {}: {d} is not fitted", v.name));
+            }
+            let set: Vec<&str> = v.overrides.iter().filter(|(o, _)| o == d).map(|(_, p)| p.name.as_str()).collect();
+            if !set.is_empty() {
+                out.push(format!("variant {} still sets its own {} for {d}, made for the old part: check it (project.variant.alternate)", v.name, set.join(", ")));
+            }
+        }
+    }
+    out
+}
+
+/// Every placed unit of the component that item (`sheet`, `id`) belongs to.
+struct Target {
+    designator: String,
+    /// (sheet index, item id, unit number)
+    units: Vec<(usize, u64, u32)>,
+}
+
+fn components(s: &Session) -> impl Iterator<Item = (usize, u64, &sch::Component)> {
+    s.project.sheets.iter().enumerate().flat_map(|(i, sh)| sh.items.iter().filter_map(move |it| match &it.kind {
+        sch::Kind::Component(c) => Some((i, it.id.0, c)),
+        _ => None,
+    }))
+}
+
+fn target(s: &Session, designator: &str) -> Option<Target> {
+    // "U1A", a unit as drawn, names the whole of U1.
+    let name = components(s).find(|(_, _, c)| c.designator.eq_ignore_ascii_case(designator))
+        .or_else(|| components(s).find(|(_, _, c)| sch::part_designator(c).eq_ignore_ascii_case(designator)))?.2.designator.clone();
+    let units = components(s).filter(|(_, _, c)| c.designator == name).map(|(sh, id, c)| (sh, id, c.part)).collect();
+    Some(Target { designator: name, units })
+}
+
+fn targets(s: &Session, designators: &[String], sheet: Option<usize>, ids: &[u64]) -> Result<Vec<Target>> {
+    let mut out: Vec<Target> = vec![];
+    for d in designators {
+        let t = target(s, d).ok_or_else(|| super::channels::no_component(&s.project, d, &format!("no component {d} in the schematic")))?;
+        if t.designator.ends_with('?') {
+            return Err(Error::Refused(format!("{d} is not numbered, so several parts may be called that: annotate first (sch.tools.annotate), or name one by `sheet` and `ids`")));
+        }
+        out.push(t);
+    }
+    for &id in ids {
+        let sheet = sheet.ok_or_else(|| Error::Refused("give the `sheet` the `ids` are on".into()))?;
+        let c = components(s).find(|c| c.0 == sheet && c.1 == id).map(|c| c.2).ok_or_else(|| Error::Refused(format!("no component with id {id} on sheet {sheet}")))?;
+        out.push(match c.designator.ends_with('?') {
+            false => target(s, &c.designator).expect("the component just found"),
+            true if c.part_count < 2 => Target { designator: c.designator.clone(), units: vec![(sheet, id, c.part)] },
+            true => return Err(Error::Refused(format!("{} is one unit of a multi-unit part: annotate first (sch.tools.annotate), so all its units are replaced together", c.designator))),
+        });
+    }
+    let mut seen = BTreeSet::new();
+    out.retain(|t| seen.insert(t.units.iter().map(|u| u.1).collect::<Vec<_>>()));
+    if out.is_empty() {
+        return Err(Error::Refused("name the components: `designators` ([\"R1\"]), or `sheet` and `ids`".into()));
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Names {
+    One(String),
+    Many(Vec<String>),
+}
+
+fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<String>) -> Result<(Value, Vec<String>)> {
+    let d = t.designator.clone();
+    let units = part.unit_count();
+    let over: Vec<String> = t.units.iter().filter(|u| u.2 > units).map(|u| format!("{d}{}", (b'A' + (u.2.clamp(1, 26) - 1) as u8) as char)).collect();
+    if !over.is_empty() {
+        return Err(Error::Refused(format!("{} has {units} unit(s) but {d} has {} placed: delete {} from the sheet first, or pick a part with at least {} units", part.id, t.units.len(), over.join(", "), t.units.iter().map(|u| u.2).max().unwrap_or(1))));
+    }
+    let own: Vec<u64> = t.units.iter().map(|u| u.1).collect();
+    let (mut off, mut gained, mut kept) = (vec![], vec![], vec![]);
+    let (mut before, mut after) = (BTreeSet::new(), BTreeSet::new());
+    let (mut footprint, mut value_change, mut old_part) = (Value::Null, Value::Null, String::new());
+    for &(si, id, unit) in &t.units {
+        let sheet = &s.project.sheets[si];
+        let Some(sch::Kind::Component(c)) = sheet.items.iter().find(|it| it.id.0 == id).map(|it| &it.kind) else { continue };
+        let old = s.library.get(&c.lib_ref);
+        let mut next = c.clone();
+        next.symbol = part.unit(unit.max(1));
+        next.lib_ref = part.id.clone();
+        next.description = part.description.clone();
+        next.footprints = vec![part.footprint.name.clone()];
+        next.part_count = units;
+        let (params, own_params) = new_params(c, old, part, value.clone());
+        next.params = params;
+        let was_fp = c.footprints.first().cloned().unwrap_or_default();
+        let fp_changed = was_fp != part.footprint.name || old.is_none_or(|o| o.footprint != part.footprint);
+        let earlier = coppercraft_model::param(&c.params, REPLACED);
+        let mut names: Vec<&str> = earlier.into_iter().flat_map(|v| v.split('|')).collect();
+        if fp_changed && !was_fp.is_empty() && !names.contains(&was_fp.as_str()) {
+            names.push(&was_fp);
+        }
+        if !names.is_empty() {
+            next.params.push(Param { name: REPLACED.into(), value: names.join("|") });
+        }
+        let shown_value = |p: &[Param]| coppercraft_model::param(p, "Value").unwrap_or("").to_string();
+        footprint = json!({"old": was_fp, "new": part.footprint.name});
+        value_change = json!({"old": shown_value(&c.params), "new": shown_value(&next.params)});
+        old_part = c.lib_ref.clone();
+        for p in own_params {
+            let p = json!({"name": p.name, "value": p.value});
+            if !kept.contains(&p) { kept.push(p) }
+        }
+        before.extend(c.symbol.pins.iter().map(|p| p.number.clone()));
+        after.extend(next.symbol.pins.iter().map(|p| p.number.clone()));
+
+        let drawn = sch::part_designator(&next);
+        for old_pin in &c.symbol.pins {
+            let at = c.placement.apply(old_pin.hot());
+            let was = contacts(sheet, at, &own);
+            if was.is_empty() { continue }
+            let now = next.symbol.pins.iter().find(|p| p.number == old_pin.number).map(|p| next.placement.apply(p.hot()));
+            let still = now.map(|p| contacts(sheet, p, &own)).unwrap_or_default();
+            let lost: Vec<&str> = was.difference(&still).map(|x| x.1.as_str()).collect();
+            if !lost.is_empty() {
+                off.push(json!({"pin": old_pin.number, "unit": drawn, "was_at": [at.x, at.y], "now_at": now.map(|p| [p.x, p.y]), "was_on": lost}));
+            }
+        }
+        for new_pin in &next.symbol.pins {
+            let at = next.placement.apply(new_pin.hot());
+            let now = contacts(sheet, at, &own);
+            let was = c.symbol.pins.iter().find(|p| p.number == new_pin.number).map(|p| contacts(sheet, c.placement.apply(p.hot()), &own)).unwrap_or_default();
+            let new: Vec<&str> = now.difference(&was).map(|x| x.1.as_str()).collect();
+            if !new.is_empty() {
+                gained.push(json!({"pin": new_pin.number, "unit": drawn, "at": [at.x, at.y], "now_on": new}));
+            }
+        }
+        if let Some(it) = s.project.sheets[si].items.iter_mut().find(|it| it.id.0 == id) {
+            it.kind = sch::Kind::Component(next);
+        }
+    }
+    let removed: Vec<String> = before.difference(&after).cloned().collect();
+    let added: Vec<String> = after.difference(&before).cloned().collect();
+    let variants = variant_notes(s, &d);
+
+    let mut warnings = vec![];
+    let words = |v: &Value| v.as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+    for p in &off {
+        warnings.push(format!("{d} pin {} is no longer connected to {}: move the wire to the pin, or the pin to the wire", p["pin"].as_str().unwrap_or(""), words(&p["was_on"])));
+    }
+    for p in &gained {
+        warnings.push(format!("{d} pin {} now connects to {}, which it did not before: check that is meant", p["pin"].as_str().unwrap_or(""), words(&p["now_on"])));
+    }
+    if !removed.is_empty() {
+        warnings.push(format!("{d}: {} has no pin {}", part.id, removed.join(", ")));
+    }
+    if !added.is_empty() {
+        warnings.push(format!("{d}: new pin(s) {} to wire up", added.join(", ")));
+    }
+    if value_change["old"] != value_change["new"] && value_change["old"] != "" {
+        warnings.push(format!("{d}: value is now {} (was {}); change it with sch.component.set_param or in Properties if it should stay", value_change["new"], value_change["old"]));
+    }
+    warnings.extend(variants.iter().cloned());
+    let boards = coppercraft_connect::channels::names(&s.project, &d);
+    if s.project.boards.iter().any(|b| b.components.iter().any(|c| boards.contains(&c.designator))) {
+        warnings.push(format!("{d} is on the board: run Design > Update PCB (pcb.update_from_schematic) to swap its footprint"));
+    }
+    let out = json!({"designator": d, "old_part": old_part, "ids": own, "footprint": footprint, "value": value_change, "kept_parameters": kept,
+        "pins_off_wire": off, "pins_new_contacts": gained, "pins_removed": removed, "pins_added": added, "variants": variants});
+    Ok((out, warnings))
+}
+
+cmd!(REPLACE, "sch.component.replace", "Replace Component", "Swap placed components for another library part, whatever its pins. `designators` (or `sheet` and `ids`) become library part `part`; all units of a multi-unit part go together. Each keeps its id, designator, position, rotation, mirror, DNP and the parameters you added yourself (listed in `kept_parameters`); symbol, footprint, value (or `value`), description, order numbers and datasheet are the new part's. Wires are not moved: `pins_off_wire`, `pins_new_contacts`, `pins_removed`, `pins_added` and `warnings` say what to check. A placed footprint changes at the next Update PCB.", edits: true,
+    example: json!({"designators": ["R1"], "part": "RES-0805"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default, alias = "designator")] designators: Option<Names>, sheet: Option<usize>, #[serde(default)] ids: Vec<u64>, part: String, value: Option<String> }
+        let a: A = params("sch.component.replace", v)?;
+        let part = s.library.get(&a.part).cloned().ok_or_else(|| Error::Refused(format!("no part `{}` in the library (try library.search)", a.part)))?;
+        let names = match a.designators { Some(Names::One(n)) => vec![n], Some(Names::Many(n)) => n, None => vec![] };
+        let (mut replaced, mut warnings) = (vec![], vec![]);
+        for t in targets(s, &names, a.sheet, &a.ids)? {
+            let (r, w) = replace(s, &t, &part, a.value.clone())?;
+            replaced.push(r);
+            warnings.extend(w);
+        }
+        super::variants::refresh_trust(s);
+        Ok(json!({"part": part.id, "replaced": replaced, "warnings": warnings}))
+    });
+
+/// Before Update PCB: give each board part whose schematic part was replaced the new footprint,
+/// where it stands. Returns the designators changed.
+pub(super) fn swap_footprints(s: &mut Session, board: usize) -> Result<Vec<String>> {
+    let Some(b) = s.project.boards.get(board) else { return Ok(vec![]) };
+    let design = coppercraft_connect::channels::expand(&s.project);
+    let mut todo = vec![];
+    for w in super::channels::wanted(&design) {
+        let c = &w.part;
+        let Some(old) = coppercraft_model::param(&c.params, REPLACED) else { continue };
+        let id = super::choosefp::chosen_id(c).unwrap_or(&c.lib_ref);
+        let Some(part) = s.library.get(id).filter(|p| !p.symbol_only()) else { continue };
+        let Some(on) = b.components.iter().find(|k| k.designator == c.designator) else { continue };
+        let name = &on.footprint.name;
+        if old.split('|').any(|n| n == name) && super::libsync::footprint_changes(b, on, part).is_some() {
+            todo.push((c.designator.clone(), part.id.clone()));
+        }
+    }
+    let set = s.command("pcb.component.set").expect("registered PCB component command").run;
+    for (d, part) in &todo {
+        set(s, json!({"board": board, "designator": d, "footprint": part}))?;
+    }
+    Ok(todo.into_iter().map(|t| t.0).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use coppercraft_model::{param, sch};
+    use serde_json::json;
+
+    fn part<'a>(s: &'a Session, designator: &str) -> (u64, &'a sch::Component) {
+        super::components(s).find(|c| c.2.designator == designator).map(|c| (c.1, c.2)).unwrap()
+    }
+
+    #[test]
+    fn replace_takes_the_new_parts_fields_and_update_pcb_swaps_the_footprint() {
+        let mut s = Session::default();
+        s.run("project.new", json!({"name": "T"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "rotation": 90, "designator": "R1", "mpn": "OLD-MPN", "params": [{"name": "Datasheet", "value": "old.pdf"}]})).unwrap();
+        s.run("sch.component.set_param", json!({"designator": "R1", "name": "Shelf", "value": "A3"})).unwrap();
+        let (id, c) = part(&s, "R1");
+        let (placement, pin) = (c.placement, c.placement.apply(c.symbol.pins[0].hot()));
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[pin.x, pin.y], [pin.x + 2_540_000, pin.y]]})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        let at = s.project.boards[0].components[0].placement;
+        let before = (s.project.sheets.clone(), s.project.boards.clone());
+
+        let r = s.run("sch.component.replace", json!({"designator": "R1", "part": "SOIC-8"})).unwrap();
+        let (new_id, c) = part(&s, "R1");
+        assert_eq!((new_id, c.placement, c.lib_ref.as_str()), (id, placement, "SOIC-8"));
+        assert_ne!(param(&c.params, "MPN"), Some("OLD-MPN"));
+        assert_ne!(param(&c.params, "Datasheet"), Some("old.pdf"));
+        assert_eq!(param(&c.params, "Shelf"), Some("A3"));
+        let r1 = &r["replaced"][0];
+        assert_eq!(r1["kept_parameters"], json!([{"name": "Shelf", "value": "A3"}]), "{r}");
+        assert_eq!(r1["pins_off_wire"][0]["pin"], "1", "{r}");
+        assert_eq!(r1["pins_added"].as_array().unwrap().len(), 6, "{r}");
+        assert!(s.project.boards == before.1, "the board waits for Update PCB");
+
+        let u = s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert_eq!(u["swapped_footprints"], json!(["R1"]), "{u}");
+        let on = &s.project.boards[0].components[0];
+        assert_eq!(on.footprint.name, s.library.get("SOIC-8").unwrap().footprint.name);
+        assert_eq!(on.placement, at);
+        assert_ne!(param(&on.params, "MPN"), Some("OLD-MPN"));
+
+        s.run("edit.undo", json!({})).unwrap();
+        s.run("edit.undo", json!({})).unwrap();
+        assert!(s.project.sheets == before.0 && s.project.boards == before.1, "one undo each restores everything");
+    }
+
+    #[test]
+    fn units_that_do_not_fit_are_refused_and_nothing_changes() {
+        let mut s = Session::default();
+        s.run("project.new", json!({"name": "T"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        for x in ["1000mil", "3000mil"] {
+            s.run("sch.place.part", json!({"sheet": 0, "part": "OPAMP-DUAL-SOIC8", "at": [x, "1000mil"], "designator": "U1"})).unwrap();
+        }
+        let before = s.project.sheets.clone();
+        let e = s.run("sch.component.replace", json!({"designators": ["U1A"], "part": "RES-0603"})).unwrap_err().to_string();
+        assert!(e.contains("delete U1B"), "{e}");
+        assert!(s.project.sheets == before);
+        assert!(s.run("sch.component.replace", json!({"designators": ["U9"], "part": "RES-0603"})).is_err());
+        s.run("sch.component.replace", json!({"designators": ["U1B"], "part": "OPAMP-DUAL-SOIC8"})).unwrap();
+        assert_eq!(super::components(&s).filter(|c| c.2.lib_ref == "OPAMP-DUAL-SOIC8").count(), 2);
+    }
+}
