@@ -258,6 +258,7 @@ mod tests {
         let p = pins["pins"].as_array().unwrap().iter().find(|p| p["pin"] == "1").unwrap()["at"].clone();
         let (x, y) = (p["x"].as_i64().unwrap(), p["y"].as_i64().unwrap());
         s.session.run("sch.place.wire", json!({"sheet": 0, "points": [[x, y], [x - 25400 * 500, y]]})).unwrap();
+        s.session.run("sch.place.net_label", json!({"sheet": 0, "at": [x - 25400 * 200, y], "text": "SIG"})).unwrap();
         let id = s.session.project.sheets[0].items.iter().find(|i| matches!(i.kind, sch::Kind::Wire { .. })).unwrap().id.0;
         let first = s.pn_net(0, id);
         assert!(first.is_ok(), "{first:?}");

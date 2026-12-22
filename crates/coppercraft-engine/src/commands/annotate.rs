@@ -206,4 +206,25 @@ mod tests {
         // A scope of a sheet that does not exist is refused with the fix.
         assert!(s.run("sch.tools.annotate", json!({"sheets": [5]})).unwrap_err().to_string().contains("no sheet 5"));
     }
+
+    #[test]
+    fn the_units_of_one_part_share_a_number_and_separate_parts_do_not() {
+        use coppercraft_model::{geom::{Placement, pt}, sch};
+        let comp = |d: &str, lib: &str, part: u32, count: u32, y: i64| sch::Kind::Component(sch::Component {
+            designator: d.into(), part, part_count: count, placement: Placement { at: pt(0, y), ..Default::default() }, symbol: Default::default(),
+            lib_ref: lib.into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None,
+        });
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        // An op-amp's units A and B (still U?), a second op-amp (U?), and two parts that both say U1 and are not units of one part.
+        for (d, lib, part, count, y) in [("U?", "OPA", 1, 2, 0), ("U?", "OPA", 2, 2, 10), ("U?", "OPA", 1, 2, 20), ("U?", "OPA", 2, 2, 30)] {
+            crate::commands::push_sch(&mut s, 0, comp(d, lib, part, count, y)).unwrap();
+        }
+        s.run("sch.tools.annotate", json!({"order": "across_then_down"})).unwrap();
+        let n = names(&s);
+        assert_eq!(n[0], n[1], "units A and B of the first op-amp share a number: {n:?}");
+        assert_eq!(n[2], n[3], "so do the second's: {n:?}");
+        assert_ne!(n[0], n[2], "{n:?}");
+        assert!(n.iter().all(|d| d.starts_with('U') && !d.contains('?')), "{n:?}");
+    }
 }

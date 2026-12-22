@@ -362,7 +362,7 @@ mod tests {
 
     fn frame(shell: &mut Shell, ctx: &egui::Context) {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| shell.param_manager_dialog(&ui.ctx().clone()));
-    out.textures_delta.clear();
+        out.textures_delta.clear();
     }
 
     #[test]
