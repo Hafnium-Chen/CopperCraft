@@ -11,6 +11,7 @@ pub struct Geo {
     pub r: f64,
     /// Filled rings, even-odd (outline first, then holes). Empty for strokes.
     pub rings: Vec<Vec<Point>>,
+    ring_bounds: Vec<Rect>,
     /// Bounds of the segments alone.
     pub core: Rect,
     /// Bounds including the radius.
@@ -22,7 +23,7 @@ impl Geo {
     pub fn capsule(a: Point, b: Point, width: i64) -> Geo {
         let r = width as f64 / 2.0;
         let core = Rect::new(a, b);
-        Geo { segs: vec![(a, b)], r, rings: vec![], core, bbox: core.inflate(r.ceil() as i64) }
+        Geo { segs: vec![(a, b)], r, rings: vec![], ring_bounds: vec![], core, bbox: core.inflate(r.ceil() as i64) }
     }
 
     /// Filled rings, even-odd (outline first, then holes).
@@ -35,11 +36,14 @@ impl Geo {
                 core.add(ring[i]);
             }
         }
-        Geo { segs, r: 0.0, rings, core, bbox: core }
+        let ring_bounds = rings.iter().map(|ring| ring.iter().copied().collect()).collect();
+        Geo { segs, r: 0.0, rings, ring_bounds, core, bbox: core }
     }
 
     fn filled_contains(&self, p: Point) -> bool {
-        self.rings.iter().filter(|r| ring_contains(r, p)).count() % 2 == 1
+        self.rings.iter().zip(&self.ring_bounds).filter(|(ring, bounds)| {
+            bounds.contains(p) && ring_contains(ring, p)
+        }).count() % 2 == 1
     }
 }
 
@@ -82,6 +86,29 @@ fn seg_closest(a: Point, b: Point, c: Point, d: Point) -> (f64, (f64, f64)) {
     best
 }
 
+/// Whether the shapes touch within a nonnegative tolerance. Skip irrelevant
+/// edges and stop at the first contact, since connectivity needs no marker.
+pub fn touches(a: &Geo, b: &Geo, tolerance: f64) -> bool {
+    if b.segs.first().is_some_and(|&(p, _)| a.filled_contains(p))
+        || a.segs.first().is_some_and(|&(p, _)| b.filled_contains(p))
+    {
+        return true;
+    }
+    let margin = (a.r + b.r + tolerance).ceil() as i64;
+    for &(p, q) in &a.segs {
+        let near = Rect::new(p, q).inflate(margin);
+        if !near.intersects(&b.core) {
+            continue;
+        }
+        for &(c, d) in &b.segs {
+            if near.intersects(&Rect::new(c, d)) && seg_closest(p, q, c, d).0 - a.r - b.r <= tolerance {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Edge to edge distance (negative when they overlap) and a point near where it is smallest.
 pub fn distance(a: &Geo, b: &Geo) -> (f64, Point) {
     let mut best = (f64::INFINITY, (0.0, 0.0));
@@ -108,4 +135,29 @@ pub fn distance(a: &Geo, b: &Geo) -> (f64, Point) {
         at = pt((c.min.x + c.max.x) / 2, (c.min.y + c.max.y) / 2);
     }
     (d, at)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contact_query_matches_distance_for_crossings_clearances_and_filled_rings() {
+        let square = |lo, hi| vec![pt(lo, lo), pt(lo, hi), pt(hi, hi), pt(hi, lo)];
+        let ring = Geo::polygon(vec![square(0, 100), square(25, 75)]);
+        let mut shapes = vec![ring, Geo::polygon(vec![square(30, 60)]), Geo::polygon(vec![square(50, 90)])];
+        for x in -5..=105 {
+            shapes.push(Geo::capsule(pt(x, 50), pt(x, 50), 5));
+        }
+        shapes.push(Geo::capsule(pt(-20, 50), pt(120, 50), 1));
+        shapes.push(Geo::capsule(pt(20, 20), pt(80, 80), 3));
+        shapes.push(Geo::capsule(pt(50, -20), pt(50, -4), 6));
+        shapes.push(Geo::capsule(pt(50, -20), pt(50, -5), 9));
+        for a in &shapes {
+            for b in &shapes {
+                assert_eq!(touches(a, b, 1.0), distance(a, b).0 <= 1.0, "{a:?} versus {b:?}");
+            }
+        }
+    }
 }
