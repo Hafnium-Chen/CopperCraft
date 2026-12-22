@@ -558,6 +558,8 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Va
             off_centre && !fixed.iter().any(|p| p.holds(layer, net, q))
         };
         let mut joins = vec![];
+        // Tracks that moved or bent: where each was and the path it takes now.
+        let mut bent = vec![];
         for item in &mut board_mut(s, *bi)?.items {
             if selected(*bi, item.id) {
                 continue;
@@ -573,6 +575,7 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Va
                     mids.sort_by_key(|&m| (m - from).dot(to - from));
                     mids.dedup();
                     let mut hit = !mids.is_empty();
+                    let mut chain: Vec<Point> = vec![];
                     for end in [&mut *a, &mut *b] {
                         if goes(*layer, net, *end) {
                             *end = *end + d;
@@ -580,8 +583,13 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Va
                         }
                     }
                     followed += usize::from(hit);
+                    if hit {
+                        chain = std::iter::once(*a).chain(mids.iter().map(|&m| m + d)).chain([*b]).collect();
+                        if layer.is_copper() {
+                            bent.push((net, *layer, (from, to), chain.clone(), *width));
+                        }
+                    }
                     if !mids.is_empty() {
-                        let chain: Vec<Point> = std::iter::once(*a).chain(mids.iter().map(|&m| m + d)).chain([*b]).collect();
                         *b = chain[1];
                         joins.extend(chain[1..].windows(2).map(|w| (net, *layer, w[0], w[1], *width)));
                     }
@@ -600,6 +608,25 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Va
                 }
                 _ => {}
             }
+        }
+        // What was joined to the middle of one of those, and stayed, gets a piece across to it.
+        let b = &s.project.boards[*bi];
+        let lands = ports(b, &[]);
+        for (net, layer, (from, to), chain, width) in &bent {
+            let (net, layer, ends) = (*net, *layer, (*from, *to));
+            let mid = |q: Point| q != ends.0 && q != ends.1 && on_segment(q, ends);
+            let off = |q: Point| !chain.windows(2).any(|w| on_segment(q, (w[0], w[1])));
+            let mut tees: Vec<Point> = lands.iter().filter(|p| p.on(layer) && same_net(p.net, net) && mid(p.at) && !p.holds(layer, net, nearest_on(chain, p.at))).map(|p| p.at).collect();
+            for item in b.items.iter().filter(|i| same_net(i.net, net)) {
+                match &item.kind {
+                    pcb::Kind::Track { layer: l, a, b, .. } if *l == layer => tees.extend([*a, *b].into_iter().filter(|&q| mid(q) && off(q))),
+                    pcb::Kind::Arc { layer: l, arc, .. } if *l == layer => tees.extend([arc.start_point(), arc.end_point()].into_iter().filter(|&q| mid(q) && off(q))),
+                    _ => {}
+                }
+            }
+            tees.sort_by_key(|p| (p.x, p.y));
+            tees.dedup();
+            joins.extend(tees.into_iter().map(|q| (net, layer, q, nearest_on(chain, q), *width)));
         }
         if d != Point::ZERO {
             added += joins.len();
@@ -1095,6 +1122,20 @@ mod board_tests {
         drag(&mut s, via, MM);
         assert!(joined(&s, pt(0, 0), pt(5 * MM, MM)));
         assert!(joined(&s, pt(5 * MM, MM), pt(10 * MM, 0)));
+    }
+
+    #[test]
+    fn a_bent_track_keeps_what_joins_its_middle() {
+        // A via at 5 mm splits the track; a branch at 2 mm and an arc at 8 mm hang on its middle.
+        let mut s = board();
+        line(&mut s, 0, (0, 0), (10 * MM, 0), "A");
+        line(&mut s, 0, (2 * MM, -3 * MM), (2 * MM, 0), "A");
+        arc(&mut s, (8 * MM, 2 * MM), 270.0, 0.0);
+        let via = s.run("pcb.place.via", json!({"board": 0, "at": [5 * MM, 0], "diameter": "0.6mm", "hole": "0.3mm", "net": "A"})).unwrap()["id"].as_u64().unwrap();
+        assert_eq!(drag(&mut s, via, MM)["tracks_added"], 3, "the split, and a piece for each joint");
+        let joined = |q: Point| s.project.boards[0].items.iter().any(|i| matches!(i.kind, pcb::Kind::Track { a, b, .. } if a == q && b != q && b.y > 0));
+        assert!(joined(pt(2 * MM, 0)));
+        assert!(joined(pt(8 * MM, 0)));
     }
 
     #[test]
