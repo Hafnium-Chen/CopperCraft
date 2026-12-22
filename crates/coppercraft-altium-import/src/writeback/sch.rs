@@ -463,7 +463,7 @@ fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: 
             }
         }
         (Kind::Port(a), Kind::Port(b)) => {
-            if (a.width, a.height, a.vertical) != (b.width, b.height, b.vertical) {
+            if (a.width, a.height, a.vertical, a.style, a.align) != (b.width, b.height, b.vertical, b.style, b.align) {
                 return Err("port sizes and styles");
             }
             move_at(r, b.at - a.at);

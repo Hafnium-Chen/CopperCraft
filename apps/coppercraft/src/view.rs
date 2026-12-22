@@ -510,10 +510,11 @@ fn sheet_items(
             }
             sch::Kind::PowerPort(pp) => power_port(p, xf, pp),
             sch::Kind::Port(port) => {
-                let a = xf.p(port.at);
-                let r = egui::Rect::from_min_size(a - vec2(0.0, xf.len(port.height) / 2.0), vec2(xf.len(port.width), xf.len(port.height)));
-                p.rect(r, 0.0, fill_rgb(PORT_FILL), Stroke::new(1.0 + glow_px(), rgb(PORT_LINE)), egui::StrokeKind::Middle);
-                text_in(p, xf, &port.font.face, port.at + coppercraft_model::geom::pt(look::TEXT_GAP, 0), &port.name, port.font.height(look::PORT_TEXT_H), Align2::LEFT_CENTER, 0.0, rgb(PORT_TEXT));
+                let outline: Vec<Pos2> = port.shape().iter().map(|q| xf.p(*q)).collect();
+                p.add(Shape::convex_polygon(outline, fill_rgb(PORT_FILL), Stroke::new(1.0 + glow_px(), rgb(PORT_LINE))));
+                let (at, angle, anchor) = port.text_place(look::TEXT_GAP);
+                let align = [Align2::LEFT_CENTER, Align2::CENTER_CENTER, Align2::RIGHT_CENTER][if anchor < 0.25 { 0 } else if anchor < 0.75 { 1 } else { 2 }];
+                text_in(p, xf, &port.font.face, at, &port.name, port.font.height(look::PORT_TEXT_H), align, angle, rgb(PORT_TEXT));
             }
             sch::Kind::SheetSymbol(s) => {
                 let r = egui::Rect::from_two_pos(xf.p(s.at), xf.p(s.at + coppercraft_model::geom::pt(s.size.x, -s.size.y)));

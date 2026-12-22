@@ -814,11 +814,11 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
             }
             sch::Kind::PowerPort(pp) => power_port(v, pp, thin),
             sch::Kind::Port(p) => {
-                let r = port_outline(p);
+                let r = p.shape();
                 v.fill(&[&r], PORT_FILL, 255);
                 v.polyline(&r, thin, PORT_LINE, 255, true);
-                let (offset, angle) = if p.vertical { (pt(0, look::TEXT_GAP), 90.0) } else { (pt(look::TEXT_GAP, 0), 0.0) };
-                v.text_in(&p.font.face, &p.name, p.at + offset, p.font.height(look::PORT_TEXT_H), angle, (0.0, 0.5), thin, PORT_TEXT);
+                let (at, angle, anchor) = p.text_place(look::TEXT_GAP);
+                v.text_in(&p.font.face, &p.name, at, p.font.height(look::PORT_TEXT_H), angle, (anchor, 0.5), thin, PORT_TEXT);
             }
             sch::Kind::SheetSymbol(s) => {
                 let r = [s.at, s.at + pt(s.size.x, 0), s.at + pt(s.size.x, -s.size.y), s.at - pt(0, s.size.y)];
