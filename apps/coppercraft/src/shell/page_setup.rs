@@ -2,7 +2,7 @@
 //! colour set. The same settings go to Print and Smart PDF (`export.pdf.schematic`), and the
 //! preview draws the current sheet on the paper they describe.
 
-use super::Shell;
+use super::{Shell, prefs};
 use coppercraft_outjob::{ColourSet, Orientation, Paper, ScaleMode, SchematicPdfSettings};
 use egui::{Color32, Stroke, vec2};
 
@@ -15,6 +15,13 @@ pub struct PageSetup {
     pub settings: SchematicPdfSettings,
     /// The sheet picture the preview shows, with what it was made from.
     tex: Option<((usize, ColourSet, u64), egui::TextureHandle, (f32, f32))>,
+}
+
+impl PageSetup {
+    /// The Page Setup saved with the preferences.
+    pub fn remembered() -> Self {
+        Self { settings: prefs::get().page, ..Default::default() }
+    }
 }
 
 impl Shell {
@@ -120,6 +127,11 @@ impl Shell {
             self.page.preview_open |= preview;
             self.page.setup_open = open && !close;
         }
+        if self.page.settings != prefs::get().page
+            && let Err(e) = prefs::set_page(self.page.settings)
+        {
+            self.messages.push(format!("Page Setup: could not remember the settings: {e}"));
+        }
         if self.page.preview_open {
             self.page_preview(ctx);
         }
@@ -141,8 +153,7 @@ impl Shell {
                 let (w, h) = (img.width() as usize, img.height() as usize);
                 if set.colour_set != ColourSet::Colour {
                     for px in img.pixels_mut() {
-                        let l = (0.299 * f32::from(px[0]) + 0.587 * f32::from(px[1]) + 0.114 * f32::from(px[2])) / 255.0;
-                        let l = if set.colour_set == ColourSet::Mono { if l > 0.92 { 1.0 } else { 0.0 } } else { l };
+                        let l = coppercraft_render::pdf::tone(f32::from(px[0]) / 255.0, f32::from(px[1]) / 255.0, f32::from(px[2]) / 255.0, set.colour_set == ColourSet::Mono);
                         let v = (l * 255.0) as u8;
                         px.0 = [v, v, v, px[3]];
                     }
@@ -165,7 +176,7 @@ impl Shell {
             let margin = set.margin_mm.max(0.0) * 72.0 / 25.4;
             let room = ((page.0 - 2.0 * margin).max(1.0), (page.1 - 2.0 * margin).max(1.0));
             let (ow, oh) = (own.0 * PT_PER_NM, own.1 * PT_PER_NM);
-            let scale = if set.scale_mode == ScaleMode::Percent { set.scale_percent.max(1.0) / 100.0 } else { (room.0 / ow.max(1.0)).min(room.1 / oh.max(1.0)) };
+            let scale = coppercraft_render::pdf::place_scale((ow, oh), page, margin, (set.scale_mode == ScaleMode::Percent).then(|| set.scale_percent.max(1.0) / 100.0));
             ui.label(format!("Page 1 of {total}: {name}   |   {:.0} x {:.0} mm   |   scale {:.0} %", page.0 * 25.4 / 72.0, page.1 * 25.4 / 72.0, scale * 100.0));
             let avail = ui.available_size() - vec2(0.0, 50.0);
             let k = (avail.x / page.0).min(avail.y / page.1).max(0.05);
@@ -189,7 +200,7 @@ impl Shell {
                 close = ui.button("Close").clicked();
             });
         });
-                self.page.preview_open = open && !close;
+        self.page.preview_open = open && !close;
         if print {
             self.print_pdf();
         }

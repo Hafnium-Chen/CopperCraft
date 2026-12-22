@@ -186,6 +186,20 @@ fn pdf_string(s: &str) -> String {
     o
 }
 
+/// The scale [`Page::place`] draws a `(w, h)` drawing at on a page of `size` with `margin` points
+/// round it: `scale` if given, else as large as fits. The Print Preview calls this too.
+pub fn place_scale(drawing: (f32, f32), size: (f32, f32), margin: f32, scale: Option<f32>) -> f32 {
+    let room = ((size.0 - 2.0 * margin).max(1.0), (size.1 - 2.0 * margin).max(1.0));
+    scale.unwrap_or_else(|| (room.0 / drawing.0.max(1.0)).min(room.1 / drawing.1.max(1.0)))
+}
+
+/// The grey a colour (0 to 1 each) becomes in the Gray colour set, or in Mono: anything but
+/// near-white goes black. [`Page::recolour`] and the Print Preview both use this rule.
+pub fn tone(r: f32, g: f32, b: f32, mono: bool) -> f32 {
+    let l = 0.299 * r + 0.587 * g + 0.114 * b;
+    if mono { if l > 0.92 { 1.0 } else { 0.0 } } else { l }
+}
+
 impl Page {
     pub fn new(size: (f32, f32)) -> Page {
         Page { width: size.0, height: size.1, ..Page::default() }
@@ -195,8 +209,7 @@ impl Page {
     /// by `scale` (1.0 is its own size), or as large as fits when `None`. Links and notes move with it.
     pub fn place(&mut self, size: (f32, f32), margin: f32, scale: Option<f32>) {
         let (w, h) = (self.width.max(1.0), self.height.max(1.0));
-        let room = ((size.0 - 2.0 * margin).max(1.0), (size.1 - 2.0 * margin).max(1.0));
-        let s = scale.unwrap_or_else(|| (room.0 / w).min(room.1 / h));
+        let s = place_scale((w, h), size, margin, scale);
         let (tx, ty) = ((size.0 - w * s) / 2.0, (size.1 - h * s) / 2.0);
         self.content = format!("q {s:.5} 0 0 {s:.5} {tx:.2} {ty:.2} cm\n{}Q\n", self.content);
         let map = |r: (f32, f32, f32, f32)| (r.0 * s + tx, r.1 * s + ty, r.2 * s + tx, r.3 * s + ty);
@@ -216,8 +229,7 @@ impl Page {
                 }
                 let v: Vec<Option<f32>> = (i - 3..i).map(|j| t[j].parse().ok()).collect();
                 if let [Some(r), Some(g), Some(b)] = v[..] {
-                    let l = 0.299 * r + 0.587 * g + 0.114 * b;
-                    let l = if mono { if l > 0.92 { 1.0 } else { 0.0 } } else { l };
+                    let l = tone(r, g, b, mono);
                     for j in i - 3..i {
                         t[j] = format!("{l:.3}");
                     }
