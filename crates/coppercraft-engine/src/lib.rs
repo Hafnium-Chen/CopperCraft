@@ -137,6 +137,8 @@ impl Session {
         self.project_generation = self.project_generation.wrapping_add(1);
         self.path = path;
         self.altium_source = None;
+        // The old project's parts must not be carried into this one.
+        self.project_parts.clear();
         self.load_project_parts();
         self.selection.clear();
         self.dirty = false;
