@@ -1291,6 +1291,8 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
     let bottom = |l: pcb::Layer| matches!(l, pcb::Layer::BottomOverlay | pcb::Layer::BottomPaste | pcb::Layer::BottomSolder);
     let last_copper = layers.iter().filter_map(|l| if let pcb::Layer::Copper(n) = l.layer { Some(n) } else { None }).max();
     let from_below = bottom(active) || matches!(active, pcb::Layer::Copper(n) if n > 0 && Some(n) == last_copper);
+    let show_holes = visible(pcb::Layer::MultiLayer);
+    let label_alpha = |l| if l == pcb::Layer::MultiLayer { 1.0 } else { f32::from(color(l).a()) / 255.0 };
     for l in order {
         if !visible(l) {
             continue;
@@ -1307,26 +1309,9 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
                 prim(p, xf, k, cache.tess[i].as_ref(), c, fade(hl, *net) * a);
             }
         }
-        // Holes cut through the copper, including the multi-layer pads and vias. Draw the
-        // labels on this layer after the holes so they can be read across the drill centre.
-        if l == pcb::Layer::MultiLayer {
-            for &i in &on_screen {
-                let (layer, kind, _) = &cache.prims[i];
-                let hole = match kind {
-                    pcb::Kind::Via(v) => Some((v.at, v.hole)),
-                    pcb::Kind::Pad(pad) => pad.hole.as_ref().map(|h| (pad.at, h.diameter)),
-                    _ => None,
-                };
-                if let Some((at, diameter)) = hole
-                    && visible(*layer) && opacity(kind) > 0.0
-                {
-                    p.circle_filled(xf.p(at), xf.len(diameter / 2), rgb(0x404040));
-                }
-            }
-        }
         // Later layers cover this layer's text just as they cover its copper.
-        let layer_alpha = if l == pcb::Layer::MultiLayer { 1.0 } else { f32::from(c.a()) / 255.0 };
-        net_labels(p, xf, b, shown().map(|i| &cache.prims[i]), layer_alpha, hl);
+        let labels = shown().map(|i| &cache.prims[i]).filter(|(_, kind, _)| !show_holes || drill(kind).is_none());
+        net_labels(p, xf, b, labels, &label_alpha, hl);
     }
     // 3D bodies as Altium draws them in 2D: each body's outline on its mechanical layer.
     if SHOW_BODIES.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1341,6 +1326,27 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
             }
         }
     }
+    // Holes show through all display layers. The labels for drilled objects sit over their
+    // holes, while the other labels stay attached to their own copper layers.
+    if show_holes {
+        let drilled = || on_screen.iter().map(|&i| &cache.prims[i]).filter(|(layer, kind, _)| {
+            drill(kind).is_some() && visible(*layer) && opacity(kind) > 0.0
+        });
+        for (_, kind, _) in drilled() {
+            if let Some((at, diameter)) = drill(kind) {
+                p.circle_filled(xf.p(at), xf.len(diameter / 2), rgb(0x404040));
+            }
+        }
+        net_labels(p, xf, b, drilled(), &label_alpha, hl);
+    }
+}
+
+fn drill(kind: &pcb::Kind) -> Option<(Point, Coord)> {
+    match kind {
+        pcb::Kind::Via(v) => Some((v.at, v.hole)),
+        pcb::Kind::Pad(pad) => pad.hole.as_ref().map(|h| (pad.at, h.diameter)),
+        _ => None,
+    }
 }
 
 /// How bright an object on `net` is drawn while `hl` is highlighted.
@@ -1353,7 +1359,7 @@ const PAD_TEXT_MAX: f64 = 500_000.0;
 
 /// Net names on copper, Altium style: pad number and net inside pads, the net along tracks and
 /// inside vias, each only when it is big enough on screen to read.
-fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterator<Item = &'a Prim>, layer_alpha: f32, hl: Option<pcb::NetId>) {
+fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterator<Item = &'a Prim>, layer_alpha: &dyn Fn(pcb::Layer) -> f32, hl: Option<pcb::NetId>) {
     let on = |f: &std::sync::atomic::AtomicBool| f.load(std::sync::atomic::Ordering::Relaxed);
     let numbers = on(&SHOW_PAD_NUMBERS);
     let name = |n: Option<pcb::NetId>, k: &pcb::Kind| {
@@ -1366,11 +1372,11 @@ fn net_labels<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, prims: impl Iterat
     };
     // Characters of the proportional font are about 0.6 of their height wide.
     let fit = |s: &str, room: f64| room / (s.chars().count().max(1) as f64 * 0.6);
-    for (_, k, net) in prims {
+    for (layer, k, net) in prims {
         if !matches!(k, pcb::Kind::Pad(_) | pcb::Kind::Via(_) | pcb::Kind::Track { .. }) {
             continue;
         }
-        let alpha = layer_alpha * opacity(k);
+        let alpha = layer_alpha(*layer) * opacity(k);
         if alpha == 0.0 {
             continue;
         }
@@ -2333,6 +2339,7 @@ mod tests {
                     outline, net: None, order: 0, remove_islands: false, settings: Default::default(), poured: 0,
                 })),
                 item(3, Some(pcb::NetId(1)), pcb::Kind::Via(pcb::Via { at: pt(0, mm), diameter: mm, hole: mm / 2, from: top, to: inner })),
+                item(4, None, pcb::Kind::Fill { layer: pcb::Layer::TopSolder, a: pt(-mm, mm / 2), b: pt(mm, 3 * mm / 2) }),
             ],
             ..Default::default()
         };
@@ -2342,6 +2349,7 @@ mod tests {
                 LayerLook { layer: top, color: rgb(0xFF0000), visible: true },
                 LayerLook { layer: inner, color: rgb(0x0000FF), visible: inner_visible },
                 LayerLook { layer: multi, color: rgb(0xC0C0C0), visible: true },
+                LayerLook { layer: pcb::Layer::TopSolder, color: rgb(0x00FF00), visible: true },
             ];
             scene(|p| board(p, &xf, &b, &looks, active, None))
         };
@@ -2352,7 +2360,9 @@ mod tests {
         let inner_active = shapes(inner, true);
         assert!(pour(&inner_active) < label(&inner_active, "Signal").unwrap(), "the active copper layer and its labels come forward");
         assert_eq!(label(&shapes(top, false), "Signal"), None);
+        let mask = foreground.iter().position(|s| matches!(s, Shape::Rect(r) if r.fill == rgb(0x00FF00))).unwrap();
         let hole = foreground.iter().position(|s| matches!(s, Shape::Circle(c) if c.fill == rgb(0x404040))).unwrap();
+        assert!(mask < hole, "the drill stays visible through later layers");
         assert!(hole < label(&foreground, "Via").unwrap(), "a via label remains legible over its drill hole");
     }
 
