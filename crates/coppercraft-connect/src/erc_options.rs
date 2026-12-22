@@ -113,6 +113,33 @@ pub fn slot(t: PinType) -> usize {
     }
 }
 
+/// Every kind of violation the check reports: its id, its name in plain words and the level it has
+/// unless one is set for it. `None`: the level comes from the connection matrix.
+pub const KINDS: &[(&str, &str, Option<Level>)] = &[
+    ("unannotated", "Part not numbered", Some(Level::Error)),
+    ("duplicate_designator", "Two parts with the same designator", Some(Level::Error)),
+    ("missing_unit", "Unit of a multi-part component not placed", Some(Level::Warning)),
+    ("unconnected_pin", "Pin not connected to anything", Some(Level::Error)),
+    ("single_pin_net", "Net with only one pin", Some(Level::Error)),
+    ("undriven_input", "Inputs with nothing driving them", Some(Level::Error)),
+    ("power_without_source", "Power pins with no source", Some(Level::Error)),
+    ("output_conflict", "Outputs driving each other", None),
+    ("pin_conflict", "Pin types that should not share a net", None),
+    ("wire_through_pin", "Wire running over a pin without connecting", Some(Level::Warning)),
+    ("net_short", "One net with two names", Some(Level::Error)),
+    ("netlist", "Other net naming problems", Some(Level::Warning)),
+    ("bus_width_mismatch", "Bus widths differ between sheet entry and port", Some(Level::Error)),
+    ("sheet_entry_no_port", "Sheet entry with no matching port", Some(Level::Warning)),
+    ("repeated_sheet", "Repeated sheet set up wrongly", Some(Level::Error)),
+    ("harness_entry_unmatched", "Harness entry with no partner", Some(Level::Warning)),
+    ("harness_type_mismatch", "Mixed harness types", Some(Level::Warning)),
+    ("harness_dangling", "Harness connector left unconnected", Some(Level::Warning)),
+    ("overlapping_text", "Text overlapping something", Some(Level::Warning)),
+    ("overlapping_objects", "Objects overlapping", Some(Level::Warning)),
+    ("outside_sheet", "Object outside the sheet border", Some(Level::Warning)),
+    ("under_title_block", "Object under the title block", Some(Level::Warning)),
+];
+
 pub const MATRIX_PARAM: &str = "ErcMatrix";
 pub const LEVEL_PREFIX: &str = "ErcLevel.";
 
