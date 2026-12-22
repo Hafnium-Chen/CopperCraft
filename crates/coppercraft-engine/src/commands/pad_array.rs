@@ -105,7 +105,7 @@ cmd!(PLACE_PAD_ARRAY, "pcb.place.pad_array", "Pad Array", "Place a row, grid or 
     run: |s, v| {
         let a: A = params("pcb.place.pad_array", v.clone())?;
         let spots = spots(&a)?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {} (the project has {})", a.board, s.project.boards.len())))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {} (the project has {})", a.board, s.project.boards.len())))?;
         let first = a.first.unwrap_or_else(|| next_number(b, &a.prefix));
         let place = s.command("pcb.place.pad").ok_or_else(|| Error::Refused("pcb.place.pad is missing".into()))?;
         // What every pad shares, as pcb.place.pad takes it.

@@ -32,6 +32,7 @@ pub fn child<'a>(project: &'a Project, a: &EmbeddedBoard) -> Result<(usize, &'a 
         .iter()
         .enumerate()
         .find(|(_, b)| b.file.eq_ignore_ascii_case(k) || b.name.eq_ignore_ascii_case(k) || stem(&b.file) == stem(k))
+        .map(|(i, b)| (i, &**b))
         .ok_or_else(|| {
             let names: Vec<String> = project.boards.iter().map(|b| format!("\"{}\"", b.file)).collect();
             format!("embedded board `{k}` is not a board of this project (it has {})", names.join(", "))
@@ -119,7 +120,7 @@ fn renet(k: &Kind, net: &impl Fn(NetId) -> NetId) -> Kind {
 /// cutouts join the panel's own (rails, fiducials, tooling holes, breakaway features). A board
 /// with no arrays comes back unchanged.
 pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
-    let panel = project.boards.get(bi).ok_or_else(|| format!("no board {bi} in the project (it has {})", project.boards.len()))?;
+    let panel = project.boards.get(bi).map(|x| &**x).ok_or_else(|| format!("no board {bi} in the project (it has {})", project.boards.len()))?;
     let mut out = panel.clone();
     out.arrays.clear();
     let mut next = project.next_id.max(1).max(max_id(project) + 1);
@@ -171,7 +172,7 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
                 out.components.push(c);
             }
             for it in &child.items {
-                out.items.push(Item { id: id(), origin: it.origin.clone(), net: it.net.map(net), kind: kind(&it.kind, &xf, &net) });
+                out.items.push(Item { id: id(), origin: it.origin.clone(), net: it.net.map(net), kind: kind(&it.kind, &xf, &net) }.into());
             }
         }
     }
@@ -196,7 +197,7 @@ pub fn flatten_project(project: &Project, bi: usize) -> Result<Project, String> 
         v.not_fitted = v.not_fitted.iter().flat_map(|d| std::iter::once(d.clone()).chain(by_base(d))).collect();
         v.overrides = v.overrides.iter().flat_map(|(d, q)| std::iter::once((d.clone(), q.clone())).chain(by_base(d).into_iter().map(|e| (e, q.clone())))).collect();
     }
-    p.boards[bi] = flat;
+    p.boards[bi] = flat.into();
     Ok(p)
 }
 
@@ -212,15 +213,15 @@ mod tests {
         let pad = Pad { name: "1".into(), at: Point::ZERO, angle: 0.0, layer: crate::pcb::Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
         let fp = Footprint { name: "R0603".into(), items: vec![Item { id: Id(3), origin: None, net: Some(NetId(0)), kind: Kind::Pad(pad) }], ..Default::default() };
         let r1 = Component { id: Id(2), origin: None, designator: "R1".into(), placement: coppercraft_geom::BoardPlacement { at: pt(mm(2.0), mm(1.0)), rotation: 90.0, mirror: false }, footprint: fp, params: vec![], unique_id: "u".into(), locked: false };
-        Board { id: Id(1), name: "Child".into(), file: "Child.ccpcb".into(), outline, nets: vec![Net { name: "GND".into() }], components: vec![r1], ..Default::default() }
+        Board { id: Id(1), name: "Child".into(), file: "Child.ccpcb".into(), outline, nets: vec![Net { name: "GND".into() }], components: vec![r1].into_iter().map(Into::into).collect::<Vec<_>>(), ..Default::default() }
     }
 
     #[test]
     fn a_2x3_array_flattens_to_six_copies() {
         let mut p = Project::new("P");
-        p.boards.push(child());
+        p.boards.push(child().into());
         let arr = EmbeddedBoard { id: Id(10), child: "child".into(), at: pt(mm(5.0), mm(5.0)), rows: 2, cols: 3, spacing: pt(mm(12.0), mm(7.0)), rotation: 0.0, mirror: false };
-        p.boards.push(Board { id: Id(9), name: "Panel".into(), file: "Panel.ccpcb".into(), nets: vec![Net { name: "X".into() }], arrays: vec![arr], ..Default::default() });
+        p.boards.push(Board { id: Id(9), name: "Panel".into(), file: "Panel.ccpcb".into(), nets: vec![Net { name: "X".into() }], arrays: vec![arr], ..Default::default() }.into());
         p.next_id = 11;
         let f = flatten(&p, 1).unwrap();
         assert_eq!(f.components.len(), 6);

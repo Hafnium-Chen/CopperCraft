@@ -49,7 +49,7 @@ fn sample() -> Project {
     let mut p = Project::new("Demo");
     p.params.push(Param { name: "Revision".into(), value: "A".into() });
     p.harness_types.push(sch::HarnessType { name: "SPI".into(), signals: vec!["SCK".into(), "MOSI".into()] });
-    p.logo = b"\x89PNG not really".to_vec();
+    p.logo = b"\x89PNG not really".to_vec().into();
     for name in ["Power", "Power/IO: main"] {
         let id = p.new_id();
         p.sheets.push(sch::Sheet {
@@ -58,15 +58,15 @@ fn sample() -> Project {
             file: format!("{name}.SchDoc"),
             size: pt(mil(11000.0), mil(8500.0)),
             items: vec![
-                sch::Item { id: Id(100 + id.0), origin: None, kind: sch::Kind::Wire { points: vec![pt(0, 0), pt(mil(100.0), 0)] } },
-                sch::Item { id: Id(200 + id.0), origin: None, kind: sch::Kind::Junction { at: pt(-5, 7) } },
-                sch::Item { id: Id(300 + id.0), origin: None, kind: sch::Kind::SignalHarness { points: vec![pt(0, 0), pt(mil(500.0), 0)], name: "SPI0".into() } },
-                sch::Item { id: Id(400 + id.0), origin: None, kind: sch::Kind::HarnessConnector(sch::HarnessConnector { at: pt(0, 0), size: pt(mil(1000.0), mil(600.0)), type_name: "SPI".into(), side: sch::Side::Right, entries: vec![sch::HarnessEntry { name: "SCK".into(), offset: mil(200.0) }], exit: None }) },
+                sch::Item { id: Id(100 + id.0), origin: None, kind: sch::Kind::Wire { points: vec![pt(0, 0), pt(mil(100.0), 0)] } }.into(),
+                sch::Item { id: Id(200 + id.0), origin: None, kind: sch::Kind::Junction { at: pt(-5, 7) } }.into(),
+                sch::Item { id: Id(300 + id.0), origin: None, kind: sch::Kind::SignalHarness { points: vec![pt(0, 0), pt(mil(500.0), 0)], name: "SPI0".into() } }.into(),
+                sch::Item { id: Id(400 + id.0), origin: None, kind: sch::Kind::HarnessConnector(sch::HarnessConnector { at: pt(0, 0), size: pt(mil(1000.0), mil(600.0)), type_name: "SPI".into(), side: sch::Side::Right, entries: vec![sch::HarnessEntry { name: "SCK".into(), offset: mil(200.0) }], exit: None }) }.into(),
             ],
             params: vec![],
             template: if name == "Power" { "Compact".into() } else { String::new() },
             system_font: if name == "Power" { sch::Font { size: mil(100.0), face: pcb::TextFont::TrueType { family: "Liberation Serif".into(), bold: false, italic: false } } } else { Default::default() },
-        });
+        }.into());
     }
     let bid = p.new_id();
     p.boards.push(pcb::Board {
@@ -79,10 +79,10 @@ fn sample() -> Project {
             origin: Some(crate::Origin { file: "a.PcbDoc".into(), stream: "Tracks6/Data".into(), index: 3 }),
             net: Some(pcb::NetId(0)),
             kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(mil(50.0), 0), width: mil(10.0) },
-        }],
-        components: vec![component(11, "R1", 1), component(13, "R2", 5), component(14, "R3", 9)],
+        }].into_iter().map(Into::into).collect::<Vec<_>>(),
+        components: vec![component(11, "R1", 1), component(13, "R2", 5), component(14, "R3", 9)].into_iter().map(Into::into).collect::<Vec<_>>(),
         ..Default::default()
-    });
+    }.into());
     p.models.push(Model { id: Id(12), name: "R0603.step".into(), step: b"ISO-10303-21; fake".to_vec() });
     p.next_id = 1000;
     p
@@ -181,14 +181,14 @@ fn recorded_paths_are_kept_and_new_documents_go_beside() {
     assert_eq!(open(&header).unwrap(), p);
     p.sheets[0].name = "Renamed".into();
     let id = p.new_id();
-    p.sheets.push(sch::Sheet { id, name: "Main".into(), ..Default::default() });
+    p.sheets.push(sch::Sheet { id, name: "Main".into(), ..Default::default() }.into());
     save(&p, &header).unwrap();
     let files = tree(&dir);
     assert!(files.contains_key("sch/Supply.ccsch") && !files.contains_key("Renamed.ccsch"));
     assert!(files.contains_key("Main.ccsch"), "{:?}", files.keys());
     // A second new sheet with the same name gets its id in the file name.
     let id2 = p.new_id();
-    p.sheets.push(sch::Sheet { id: id2, name: "main".into(), ..Default::default() });
+    p.sheets.push(sch::Sheet { id: id2, name: "main".into(), ..Default::default() }.into());
     save(&p, &header).unwrap();
     assert!(tree(&dir).contains_key(&format!("main-{}.ccsch", id2.0)));
     assert_eq!(open(&header).unwrap(), p);
@@ -254,8 +254,8 @@ fn newer_files_are_refused_plainly() {
 #[test]
 fn doc_names_match_what_save_writes() {
     let mut p = Project::new("LED Board");
-    p.sheets.push(sch::Sheet { id: Id(1), name: "Main".into(), file: "Main.SchDoc".into(), ..Default::default() });
-    p.boards.push(pcb::Board { id: Id(2), name: "LED Board".into(), file: "LED Board.PcbDoc".into(), ..Default::default() });
+    p.sheets.push(sch::Sheet { id: Id(1), name: "Main".into(), file: "Main.SchDoc".into(), ..Default::default() }.into());
+    p.boards.push(pcb::Board { id: Id(2), name: "LED Board".into(), file: "LED Board.PcbDoc".into(), ..Default::default() }.into());
     let fresh = doc_names(&p, None);
     assert_eq!((fresh.project.as_str(), fresh.sheets.as_slice(), fresh.boards.as_slice()), ("LED Board.ccprj", &["Main.ccsch".to_string()][..], &["LED Board.ccpcb".to_string()][..]));
     let dir = scratch("names");
@@ -276,12 +276,12 @@ fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
     let tt = pcb::TextFont::TrueType { family: "JetBrains Mono".into(), bold: false, italic: true };
     for font in [pcb::TextFont::Stroke, tt.clone()] {
         let id = p.new_id();
-        p.boards[0].items.push(pcb::Item { id, origin: None, net: None, kind: text(font) });
+        p.boards[0].items.push(pcb::Item { id, origin: None, net: None, kind: text(font) }.into());
     }
     p.boards[0].options = Some(pcb::BoardOptions { text_font: pcb::TextFont::TrueType { family: "Inter".into(), bold: true, italic: false }, ..Default::default() });
     let s = board_text(&p.boards[0]).unwrap();
     let back = parse_board(&s, "").unwrap();
-    assert_eq!(back, p.boards[0]);
+    assert_eq!(back, *p.boards[0]);
     let lines: Vec<&str> = s.lines().filter(|l| l.contains("\"T\"")).collect();
     assert_eq!(lines.len(), 2);
     assert!(lines.iter().filter(|l| l.contains("\"font\"")).count() == 1, "stroke text writes no font: {lines:?}");
@@ -296,10 +296,10 @@ fn schematic_text_fonts_round_trip_and_the_default_writes_none() {
     let text = |font| sch::Kind::Text(sch::Text { at: pt(0, 0), text: "Note".into(), size: 1_270_000, angle: 0.0, justify: sch::Justify::BottomLeft, font });
     for kind in [label(pcb::TextFont::Stroke), label(tt.clone()), text(pcb::TextFont::Stroke), text(tt.clone())] {
         let id = p.new_id();
-        p.sheets[0].items.push(sch::Item { id, origin: None, kind });
+        p.sheets[0].items.push(sch::Item { id, origin: None, kind }.into());
     }
     let s = sheet_text(&p.sheets[0]).unwrap();
-    assert_eq!(parse_sheet(&s, "").unwrap(), p.sheets[0]);
+    assert_eq!(parse_sheet(&s, "").unwrap(), *p.sheets[0]);
     let lines: Vec<&str> = s.lines().filter(|l| l.contains("\"SDA\"") || l.contains("\"Note\"")).collect();
     assert_eq!((lines.len(), lines.iter().filter(|l| l.contains("Liberation Sans")).count()), (4, 2));
     assert_eq!(lines.iter().filter(|l| l.contains("\"font\"")).count(), 2, "the default font writes nothing: {lines:?}");
@@ -310,7 +310,7 @@ fn drawing_order_round_trips_and_restacking_one_item_changes_its_line_only() {
     let mut p = sample();
     for n in 0..4 {
         let id = p.new_id();
-        p.sheets[0].items.push(sch::Item { id, origin: None, kind: sch::Kind::Junction { at: pt(n, 0) } });
+        p.sheets[0].items.push(sch::Item { id, origin: None, kind: sch::Kind::Junction { at: pt(n, 0) } }.into());
     }
     let before = sheet_text(&p.sheets[0]).unwrap();
     assert!(!before.contains("\"z\""), "items in Id order write no layer");
@@ -321,7 +321,7 @@ fn drawing_order_round_trips_and_restacking_one_item_changes_its_line_only() {
         let item = sheet.items.remove(from);
         sheet.items.insert(to, item);
         let s = sheet_text(&sheet).unwrap();
-        assert_eq!(parse_sheet(&s, "").unwrap(), sheet, "the order {from} -> {to} survives");
+        assert_eq!(parse_sheet(&s, "").unwrap(), *sheet, "the order {from} -> {to} survives");
         assert_eq!(s.lines().zip(before.lines()).filter(|(a, b)| a != b).count(), 1, "one line changes: {s}");
     }
 }
@@ -332,7 +332,7 @@ fn legacy_schematic_without_layers_reads_items_in_file_order() {
     let sheet = &mut project.sheets[0];
     sheet.items.clear();
     for id in [Id(23), Id(37)] {
-        sheet.items.push(sch::Item { id, origin: None, kind: sch::Kind::Junction { at: pt(0, 0) } });
+        sheet.items.push(sch::Item { id, origin: None, kind: sch::Kind::Junction { at: pt(0, 0) } }.into());
     }
     // Write the original ccsch 1 record directly, without the new layer wrapper.
     let canonical = sheet_text(sheet).unwrap();
@@ -357,7 +357,7 @@ fn restacking_an_already_layered_sheet_has_a_deterministic_round_trip() {
     let sheet = &mut project.sheets[0];
     sheet.items.clear();
     for id in [1, 3, 5, 2, 4, 6] {
-        sheet.items.push(sch::Item { id: Id(id), origin: None, kind: sch::Kind::Junction { at: pt(0, 0) } });
+        sheet.items.push(sch::Item { id: Id(id), origin: None, kind: sch::Kind::Junction { at: pt(0, 0) } }.into());
     }
     let layered = sheet_text(sheet).unwrap();
     assert!(layered.contains("\"z\":"));

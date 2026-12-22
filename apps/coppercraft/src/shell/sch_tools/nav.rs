@@ -23,7 +23,7 @@ fn parent_of(p: &Project, child: usize, entered_by: Option<Id>) -> Option<(usize
 /// The child sheet and selected symbol, or the only symbol on `sheet`.
 fn child_of(p: &Project, sheet: usize, sel: &[Sel]) -> Option<(usize, Id)> {
     let sh = p.sheets.get(sheet)?;
-    let symbols: Vec<&sch::Item> = sh.items.iter().filter(|i| matches!(i.kind, sch::Kind::SheetSymbol(_))).collect();
+    let symbols: Vec<&sch::Item> = sh.items.iter().filter(|i| matches!(i.kind, sch::Kind::SheetSymbol(_))).map(|i| &**i).collect();
     let picked = symbols.iter().find(|i| sel.contains(&Sel::Sheet { sheet, id: i.id.0 })).or(if symbols.len() == 1 { symbols.first() } else { None })?;
     linked_child(p, sheet, picked)
 }

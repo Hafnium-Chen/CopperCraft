@@ -726,7 +726,7 @@ pub(super) fn write_sheet(project: &Project, sheet: &Sheet, doc: &mut SchDoc, re
         Some(Origin { file: f, stream, index }) if f == file => Some((stream.clone(), *index as usize)),
         _ => None,
     };
-    let old: BTreeMap<(String, usize), &Item> = reference.items.iter().filter_map(|it| Some((key(it)?, it))).collect();
+    let old: BTreeMap<(String, usize), &Item> = reference.items.iter().filter_map(|it| Some((key(it)?, &**it))).collect();
     let refs: Vec<(usize, &Item)> = old.iter().filter(|(k, _)| k.0 == "FileHeader").map(|(k, it)| (k.1, *it)).collect();
     let objs = doc.objects();
     let count = objs.len();

@@ -223,7 +223,7 @@ fn sheet_text(sheet: &sch::Sheet) -> Result<String, Error> {
     let mut doc = Doc::default();
     doc.header(&SheetHeader { format: SHEET_FORMAT.into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone(), system_font: sheet.system_font.clone() })?;
     let z = layers(&sheet.items.iter().map(|i| i.id).collect::<Vec<_>>());
-    let mut items: Vec<Stacked<&sch::Item>> = sheet.items.iter().zip(z).map(|(item, z)| Stacked { item, z }).collect();
+    let mut items: Vec<Stacked<&sch::Item>> = sheet.items.iter().zip(z).map(|(item, z)| Stacked { item: &**item, z }).collect();
     items.sort_by_key(|i| i.item.id);
     for item in items {
         doc.line("item", &item)?;
@@ -261,12 +261,12 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     for r in &board.rules {
         doc.line("rule", r)?;
     }
-    let mut comps: Vec<&pcb::Component> = board.components.iter().collect();
+    let mut comps: Vec<&pcb::Component> = board.components.iter().map(|x| &**x).collect();
     comps.sort_by_key(|c| c.id);
     for c in comps {
         doc.line("component", c)?;
     }
-    let mut items: Vec<&pcb::Item> = board.items.iter().collect();
+    let mut items: Vec<&pcb::Item> = board.items.iter().map(|x| &**x).collect();
     items.sort_by_key(|i| i.id);
     for item in items {
         doc.line("item", item)?;
@@ -289,7 +289,7 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     for x in stripped {
         doc.line("stripped", x)?;
     }
-    let mut shelved: Vec<&pcb::Item> = board.shelved.iter().collect();
+    let mut shelved: Vec<&pcb::Item> = board.shelved.iter().map(|x| &**x).collect();
     shelved.sort_by_key(|i| i.id);
     for i in shelved {
         doc.line("shelved", i)?;
@@ -450,7 +450,7 @@ fn render(project: &Project, prev: &Previous) -> Result<Rendered, Error> {
     }
     if !project.logo.is_empty() {
         head.line("logo", &LogoRef { path: LOGO_FILE.into() })?;
-        files.insert(LOGO_FILE.into(), project.logo.clone());
+        files.insert(LOGO_FILE.into(), project.logo.to_vec());
     }
     Ok(Rendered { header: head.0, files })
 }
@@ -521,7 +521,7 @@ fn parse_sheet(text: &str, path: &str) -> Result<sch::Sheet, Error> {
     if items.iter().any(|item| item.z.is_some()) {
         items.sort_by_key(|item| (item.z.unwrap_or(0), item.item.id));
     }
-    let items = items.into_iter().map(|i| i.item).collect();
+    let items = items.into_iter().map(|i| i.item.into()).collect();
     Ok(sch::Sheet { id: h.id, name: h.name, file: h.file, size: h.size, items, params: h.params, template: h.template, system_font: h.system_font })
 }
 
@@ -539,13 +539,13 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             BoardLine::Pair(v) => b.pairs.push(v),
             BoardLine::Options(v) => b.options = Some(v),
             BoardLine::Rule(v) => b.rules.push(v),
-            BoardLine::Component(v) => b.components.push(v),
-            BoardLine::Item(v) => b.items.push(v),
+            BoardLine::Component(v) => b.components.push(v.into()),
+            BoardLine::Item(v) => b.items.push(v.into()),
             BoardLine::Array(v) => b.arrays.push(v),
             BoardLine::Room(v) => b.rooms.push(v),
             BoardLine::Union(v) => b.unions.push(v),
             BoardLine::Stripped(v) => b.stripped.push(v),
-            BoardLine::Shelved(v) => b.shelved.push(v),
+            BoardLine::Shelved(v) => b.shelved.push(v.into()),
             BoardLine::Table(v) => b.tables.push(v),
             BoardLine::Impedance(v) => b.impedance.push(v),
         }
@@ -569,18 +569,18 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
             ProjectLine::Sheet(r) => {
                 let sheet = parse_sheet(&read_text(read, dir, &r.path)?, &r.path)?;
                 check(&r.path, "sheet", sheet.id, r.id)?;
-                p.sheets.push(sheet);
+                p.sheets.push(sheet.into());
             }
             ProjectLine::Board(r) => {
                 let board = parse_board(&read_text(read, dir, &r.path)?, &r.path)?;
                 check(&r.path, "board", board.id, r.id)?;
-                p.boards.push(board);
+                p.boards.push(board.into());
             }
             ProjectLine::Model(m) => {
                 let step = read_bytes(read, dir, &m.path)?;
                 p.models.push(Model { id: m.id, name: m.name, step });
             }
-            ProjectLine::Logo(l) => p.logo = read_bytes(read, dir, &l.path)?,
+            ProjectLine::Logo(l) => p.logo = read_bytes(read, dir, &l.path)?.into(),
         }
     }
     // A merge of two branches can bring in ids past the header's count: never reuse them.
@@ -718,7 +718,7 @@ fn save_lone(project: &Project, path: &Path) -> Result<PathBuf, Error> {
 pub fn open(path: &Path) -> Result<Project, Error> {
     let file = locate(path)?;
     let mut p = open_with(&file, &|p| std::fs::read(p))?;
-    p.templates = crate::frame::load_dir(&dir_of(&file)).0;
+    p.templates = crate::frame::load_dir(&dir_of(&file)).0.into();
     Ok(p)
 }
 
@@ -745,8 +745,8 @@ pub fn open_with(file: &Path, read: Read) -> Result<Project, Error> {
     let tag = format_of(first, &name)?;
     let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut p = match tag.split_once(' ').map(|(k, _)| k) {
-        Some("ccsch") => Project { name: stem, sheets: vec![parse_sheet(&text, &name)?], ..Default::default() },
-        Some("ccpcb") => Project { name: stem, boards: vec![parse_board(&text, &name)?], ..Default::default() },
+        Some("ccsch") => Project { name: stem, sheets: vec![parse_sheet(&text, &name)?.into()], ..Default::default() },
+        Some("ccpcb") => Project { name: stem, boards: vec![parse_board(&text, &name)?.into()], ..Default::default() },
         _ => return parse_project(read, &dir_of(file), &text, &name),
     };
     p.next_id = max_id(&p) + 1;

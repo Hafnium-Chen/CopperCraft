@@ -1352,7 +1352,7 @@ impl Shell {
         if let Some(l) = state(|s| s.layers.as_ref().filter(|(k, _)| *k == key).map(|(_, l)| l.clone())) {
             return l;
         }
-        let l = self.session.project.boards.get(board).map(gerber_layers).unwrap_or_default();
+        let l = self.session.project.boards.get(board).map(|b| gerber_layers(b)).unwrap_or_default();
         state(|s| s.layers = Some((key, l.clone())));
         l
     }

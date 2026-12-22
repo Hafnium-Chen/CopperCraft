@@ -193,9 +193,9 @@ impl Shell {
     fn net_point(&self, name: &str) -> Result<Point, String> {
         let p = &self.session.project;
         if let Some(board) = self.board_index() {
-            let b = p.boards.get(board).ok_or("no such board")?;
+            let b = p.boards.get(board).map(|x| &**x).ok_or("no such board")?;
             let ix = b.nets.iter().position(|n| n.name.eq_ignore_ascii_case(name)).ok_or_else(|| format!("no net `{name}` on this board (try the Navigator for the net names)"))?;
-            return b.components.iter().flat_map(|c| &c.footprint.items).chain(&b.items).find_map(|i| match &i.kind {
+            return b.components.iter().flat_map(|c| &c.footprint.items).chain(b.items.iter().map(|i| &**i)).find_map(|i| match &i.kind {
                 coppercraft_model::pcb::Kind::Pad(p) if p.net.or(i.net).is_some_and(|n| n.0 as usize == ix) => Some(p.at),
                 _ => None,
             }).ok_or_else(|| format!("net `{name}` has no pads to jump to"));

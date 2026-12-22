@@ -331,7 +331,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                 }
             },
         };
-        sh.items.push(Item { id: id(project), origin: origin(file, "FileHeader", i), kind });
+        sh.items.push(Item { id: id(project), origin: origin(file, "FileHeader", i), kind }.into());
     }
     // The sheet's template (its own border and title block) is graphics owned by a template record.
     for &t in &templates {
@@ -345,7 +345,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                     continue;
                 }
             };
-            sh.items.push(Item { id: id(project), origin: origin(file, "FileHeader", k), kind });
+            sh.items.push(Item { id: id(project), origin: origin(file, "FileHeader", k), kind }.into());
         }
     }
     attach_to_blankets(&mut sh.items);
@@ -382,7 +382,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
             {
                 project.harness_types.push(HarnessType { name, signals });
             }
-            sh.items.push(Item { id: id(project), origin: origin(file, if n == 0 { "FileHeader" } else { "Additional" }, i), kind });
+            sh.items.push(Item { id: id(project), origin: origin(file, if n == 0 { "FileHeader" } else { "Additional" }, i), kind }.into());
         }
     }
     if skipped > 0 {
@@ -393,7 +393,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
 
 /// Altium gives a blanket its parameters through a Parameter Set directive touching its edge:
 /// the first such directive becomes the blanket's name and parameters.
-fn attach_to_blankets(items: &mut Vec<Item>) {
+fn attach_to_blankets(items: &mut Vec<coppercraft_model::Shared<Item>>) {
     let on_edge = |pts: &[Point], p: Point| {
         let n = pts.len();
         (0..n).any(|k| {

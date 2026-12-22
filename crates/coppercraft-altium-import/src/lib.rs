@@ -80,11 +80,11 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
         if ext(&d) == "schdoc" {
             let doc = coppercraft_altium::sch::SchDoc::read(&d).map_err(read_err)?;
             let s = sheet(&mut out.project, &doc, &name, &mut out.warnings);
-            out.project.sheets.push(s);
+            out.project.sheets.push(s.into());
         } else {
             let doc = coppercraft_altium::pcb::PcbDoc::read(&d).map_err(read_err)?;
             let b = board(&mut out.project, &doc, &name, &mut out.warnings);
-            out.project.boards.push(b);
+            out.project.boards.push(b.into());
         }
     }
     Ok(out)

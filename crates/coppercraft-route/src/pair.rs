@@ -253,7 +253,7 @@ impl PairRoute {
             for w in path.windows(2) {
                 let id = ids.next().unwrap_or_default();
                 out.push(id);
-                board.items.push(pcb::Item { id, origin: None, net: Some(net), kind: pcb::Kind::Track { layer: self.layer, a: w[0], b: w[1], width: self.width } });
+                board.items.push(pcb::Item { id, origin: None, net: Some(net), kind: pcb::Kind::Track { layer: self.layer, a: w[0], b: w[1], width: self.width } }.into());
             }
         }
         out

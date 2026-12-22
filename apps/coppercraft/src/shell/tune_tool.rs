@@ -478,7 +478,7 @@ mod tests {
     #[test]
     fn the_track_under_the_cursor_is_found_by_its_edge() {
         let mut b = Board { nets: vec![pcb::Net { name: "D+".into() }], ..Default::default() };
-        b.items.push(pcb::Item { id: coppercraft_model::Id(7), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(nm(10.0), 0), width: nm(0.2) } });
+        b.items.push(pcb::Item { id: coppercraft_model::Id(7), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(nm(10.0), 0), width: nm(0.2) } }.into());
         assert_eq!(track_at(&b, pt(nm(5.0), nm(0.15)), nm(0.1)).map(|x| x.0), Some(7));
         assert!(track_at(&b, pt(nm(5.0), nm(0.5)), nm(0.1)).is_none());
         let e = target_for(&b, NetId(0), "", Mode::Single).unwrap_err();

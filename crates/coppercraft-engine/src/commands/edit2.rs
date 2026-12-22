@@ -41,15 +41,15 @@ pub(super) fn collect(s: &Session, items: &[Sel]) -> Result<Clip> {
         }
         match sel {
             Sel::Sheet { sheet, id } => {
-                let sh = s.project.sheets.get(sheet).ok_or_else(|| Error::Refused(format!("no sheet {sheet}")))?;
-                clip.sheet_items.push(sh.items.iter().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?.clone());
+                let sh = s.project.sheets.get(sheet).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no sheet {sheet}")))?;
+                clip.sheet_items.push((**sh.items.iter().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?).clone());
             }
             Sel::Board { board, id } => {
-                let b = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
+                let b = s.project.boards.get(board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
                 if let Some(c) = b.components.iter().find(|c| c.id == Id(id)) {
-                    clip.components.push(c.clone());
+                    clip.components.push((**c).clone());
                 } else {
-                    clip.board_items.push(b.items.iter().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on board {board}")))?.clone());
+                    clip.board_items.push((**b.items.iter().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on board {board}")))?).clone());
                 }
             }
         }
@@ -92,7 +92,7 @@ pub(super) fn insert(s: &mut Session, clip: Clip, delta: Point, target: usize) -
                     c.unique_id.clear();
                 }
                 out.push(Sel::Sheet { sheet: target, id: item.id.0 });
-                sheet_mut(s, target)?.items.push(item);
+                sheet_mut(s, target)?.items.push(item.into());
             }
         }
         "board" => {
@@ -100,7 +100,7 @@ pub(super) fn insert(s: &mut Session, clip: Clip, delta: Point, target: usize) -
                 item.id = s.project.new_id();
                 item.origin = None;
                 out.push(Sel::Board { board: target, id: item.id.0 });
-                board_mut(s, target)?.items.push(item);
+                board_mut(s, target)?.items.push(item.into());
             }
             for mut c in clip.components {
                 c.id = s.project.new_id();
@@ -109,7 +109,7 @@ pub(super) fn insert(s: &mut Session, clip: Clip, delta: Point, target: usize) -
                 rename(&mut c, new);
                 c.unique_id.clear();
                 out.push(Sel::Board { board: target, id: c.id.0 });
-                board_mut(s, target)?.components.push(c);
+                board_mut(s, target)?.components.push(c.into());
             }
         }
         k => return Err(Error::Refused(format!("this is not a CopperCraft clipboard (kind `{k}`); use the JSON edit.copy returned"))),
@@ -370,12 +370,12 @@ cmd!(PCB_SELECT_CONNECTED, "pcb.select_connected", "Select Connected Copper", "S
             None => return Err(Error::Refused("nothing to start from: pass `item` or select a track first".into())),
         };
         let Sel::Board { board, id } = item else { return Err(Error::Refused("select connected copper works on a board object".into())) };
-        let b = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
+        let b = s.project.boards.get(board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
         let net_of = |i: &pcb::Item| match &i.kind {
             pcb::Kind::Pad(p) => i.net.or(p.net),
             _ => i.net,
         };
-        let net = b.items.iter().find(|i| i.id == Id(id)).and_then(net_of).ok_or_else(|| Error::Refused(format!("object {id} is not on a net (route it or assign a net first)")))?;
+        let net = b.items.iter().find(|i| i.id == Id(id)).and_then(|i| net_of(i)).ok_or_else(|| Error::Refused(format!("object {id} is not on a net (route it or assign a net first)")))?;
         let copper = |k: &pcb::Kind| matches!(k, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } | pcb::Kind::Via(_) | pcb::Kind::Pad(_) | pcb::Kind::Pour(_) | pcb::Kind::Region { .. } | pcb::Kind::Fill { .. });
         let sel: Vec<Sel> = b.items.iter().filter(|i| copper(&i.kind) && net_of(i) == Some(net)).map(|i| Sel::Board { board, id: i.id.0 }).collect();
         s.selection = sel.clone();
@@ -594,7 +594,7 @@ mod tests {
 
 /// Board components named by `designators`, or the selected ones.
 fn parts(s: &Session, board: usize, names: &Option<Vec<String>>) -> Result<Vec<Sel>> {
-    let b = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
+    let b = s.project.boards.get(board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
     match names {
         Some(n) => n.iter().map(|d| b.components.iter().find(|c| &c.designator == d).map(|c| Sel::Board { board, id: c.id.0 }).ok_or_else(|| Error::Refused(format!("no component {d} on board {board} (inspect.list shows the designators)")))).collect(),
         None => {

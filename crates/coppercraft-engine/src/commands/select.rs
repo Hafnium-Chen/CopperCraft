@@ -241,7 +241,7 @@ fn picked(s: &Session, id: &str, a: &A, doc: Doc, geos: &[(Sel, Geo)]) -> Result
 
 /// The wires of the physical connection holding `seed`, and what sits on them.
 fn connection(s: &Session, sheet: usize, seed: u64) -> Result<Vec<Sel>> {
-    let sh = s.project.sheets.get(sheet).ok_or_else(|| Error::Refused(format!("no sheet {sheet}")))?;
+    let sh = s.project.sheets.get(sheet).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no sheet {sheet}")))?;
     let start = sh.items.iter().find(|i| i.id == Id(seed)).ok_or_else(|| Error::Refused(format!("no item {seed}")))?;
     let class = |k: &sch::Kind| match k {
         sch::Kind::Wire { .. } => Some(0),

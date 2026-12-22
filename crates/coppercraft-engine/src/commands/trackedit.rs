@@ -62,7 +62,7 @@ cmd!(BREAK_TRACK, "edit.move.break_track", "Break Track", "Break straight track 
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, item: u64, at: P, to: Option<P> }
         let a: A = params("edit.move.break_track", v)?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let Some(pcb::Kind::Track { a: p, b: q, .. }) = b.items.iter().find(|i| i.id.0 == a.item).map(|i| i.kind.clone()) else {
             return Err(Error::Refused(format!("item {} is not a straight track on board {}: pick a track (arcs cannot be broken)", a.item, a.board)));
         };
@@ -137,7 +137,7 @@ cmd!(SLICE_TRACKS, "edit.slice_tracks", "Slice Tracks", "Cut every straight trac
         if c == d {
             return Err(Error::Refused("the slice line needs two different points `a` and `b`".into()));
         }
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let only = a.layer.as_ref().map(|l| super::board::layer(b, l)).transpose()?;
         let cuts: Vec<(Id, Point, Point, Point)> = b
             .items
@@ -161,7 +161,7 @@ cmd!(SLICE_TRACKS, "edit.slice_tracks", "Slice Tracks", "Cut every straight trac
                     pt(from.x + ((toward.x - from.x) as f64 * f).round() as Coord, from.y + ((toward.y - from.y) as f64 * f).round() as Coord)
                 };
                 let b = board_mut(s, a.board)?;
-                for i in &mut b.items {
+                for i in b.items.iter_mut().filter(|i| i.id == id || i.id == new).map(|i| &mut **i) {
                     match &mut i.kind {
                         pcb::Kind::Track { b: e, .. } if i.id == id => *e = back(at, p),
                         pcb::Kind::Track { a: e, .. } if i.id == new => *e = back(at, q),

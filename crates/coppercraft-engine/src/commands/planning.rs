@@ -135,7 +135,7 @@ cmd!(REGIONS, "pcb.board.regions", "Board Regions", "List the board's regions (t
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize }
         let a: A = params("pcb.board.regions", v)?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let regions = planning::regions(b);
         let splits: Vec<Value> = b.options.iter().flat_map(|o| &o.splits).map(|x| json!({"id": x.id.0, "a": [x.a.x, x.a.y], "b": [x.b.x, x.b.y]})).collect();
         Ok(json!({"regions": (0..regions.len()).map(|i| region_json(b, &regions, i)).collect::<Vec<_>>(), "split_lines": splits}))

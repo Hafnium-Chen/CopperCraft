@@ -76,7 +76,7 @@ fn class_rule(b: &Board, class: &str, kind: RuleKind, key: &str) -> Option<f64> 
 }
 
 pub fn project_json(project: &Project, filename: &str) -> Value {
-    let b = project.boards.first();
+    let b = project.boards.first().map(|b| &**b);
     let d = defaults(b);
     let mut classes = vec![class("Default", &d, d.clearance, d.track)];
     let mut patterns = vec![];

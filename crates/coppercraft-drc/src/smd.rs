@@ -89,7 +89,7 @@ mod tests {
         let outline = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
         let pad = Pad { name: "1".into(), at: pt(mm(5.0), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
         let items = vec![Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pad(pad) }];
-        Board { outline, nets: vec![Net { name: "A".into() }], rules, items, ..Default::default() }
+        Board { outline, nets: vec![Net { name: "A".into() }], rules, items: items.into_iter().map(Into::into).collect::<Vec<_>>(), ..Default::default() }
     }
 
     fn track(id: u64, a: (f64, f64), b: (f64, f64), w: f64) -> Item {
@@ -105,9 +105,9 @@ mod tests {
         let mut rule = Rule::new(RuleKind::SmdNeckDown, "SMDNeckDown", 1);
         rule.set("PERCENT", "50");
         let mut b = board(vec![rule]);
-        b.items.push(track(2, (5.0, 10.0), (10.0, 10.0), 0.4));
+        b.items.push(track(2, (5.0, 10.0), (10.0, 10.0), 0.4).into());
         assert!(found(&b, Kind::SmdNeckDown).is_empty());
-        b.items.push(track(3, (5.0, 10.0), (5.0, 15.0), 0.8));
+        b.items.push(track(3, (5.0, 10.0), (5.0, 15.0), 0.8).into());
         let v = found(&b, Kind::SmdNeckDown);
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].contains("wider than 50% of the pad"), "{}", v[0]);
@@ -119,14 +119,14 @@ mod tests {
         rule.set("DISTANCE", coppercraft_rules::format_length(mm(1.0)));
         let mut b = board(vec![rule]);
         // The track leaves the pad edge at x = 5.5 and turns 0.4 mm on.
-        b.items.push(track(2, (5.0, 10.0), (5.9, 10.0), 0.2));
-        b.items.push(track(3, (5.9, 10.0), (5.9, 14.0), 0.2));
+        b.items.push(track(2, (5.0, 10.0), (5.9, 10.0), 0.2).into());
+        b.items.push(track(3, (5.9, 10.0), (5.9, 14.0), 0.2).into());
         let v = found(&b, Kind::SmdToCorner);
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].contains("the rule asks for 1mm"), "{}", v[0]);
         // Run on to 7 mm before turning and it passes.
-        b.items[1] = track(2, (5.0, 10.0), (7.0, 10.0), 0.2);
-        b.items[2] = track(3, (7.0, 10.0), (7.0, 14.0), 0.2);
+        b.items[1] = track(2, (5.0, 10.0), (7.0, 10.0), 0.2).into();
+        b.items[2] = track(3, (7.0, 10.0), (7.0, 14.0), 0.2).into();
         assert!(found(&b, Kind::SmdToCorner).is_empty());
     }
 }

@@ -1,14 +1,15 @@
 //! In-memory save baselines used by the editor's per-document markers.
 
 use crate::Session;
-use coppercraft_model::{Id, Project, pcb, sch};
+use coppercraft_model::{Id, Project, Shared, pcb, sch};
 use coppercraft_parts::Part;
 use std::collections::HashMap;
 
 #[derive(Default)]
 pub(crate) struct Baseline {
-    sheets: HashMap<Id, sch::Sheet>,
-    boards: HashMap<Id, pcb::Board>,
+    // Shared copies: taking a baseline copies nothing, and an unchanged document compares by pointer.
+    sheets: HashMap<Id, Shared<sch::Sheet>>,
+    boards: HashMap<Id, Shared<pcb::Board>>,
     parts: HashMap<String, Part>,
     revision: u64,
 }

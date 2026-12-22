@@ -299,6 +299,18 @@ impl Session {
         }
     }
 
+    /// Run an editing command on a copy of the project and return the copy, leaving the session
+    /// as it was (no undo step, no message). Drag previews use it once per mouse move; the copy
+    /// shares every document the command leaves alone, so it costs what the command changes.
+    pub fn preview(&mut self, id: &str, params: Value) -> Result<Project> {
+        let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        let keep = (self.project.clone(), self.editing.clone(), self.selection.clone(), self.dirty);
+        let ran = (cmd.run)(self, params);
+        let after = std::mem::replace(&mut self.project, keep.0);
+        (self.editing, self.selection, self.dirty) = (keep.1, keep.2, keep.3);
+        ran.map(|_| after)
+    }
+
     /// Run a script: a JSON array of `{"command": id, "params": {...}}`. Stops at the first
     /// failure and says which step it was; earlier steps stay applied. The most recent steps
     /// can be undone one by one.

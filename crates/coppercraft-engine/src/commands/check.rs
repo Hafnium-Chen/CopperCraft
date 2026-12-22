@@ -497,7 +497,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         struct A { #[serde(default)] board: usize }
         let a: A = params("design.check", v)?;
         let p = &s.project;
-        p.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {} (pcb.board.add first)", a.board)))?;
+        p.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {} (pcb.board.add first)", a.board)))?;
         // A panel is checked with every copy of its embedded boards in place.
         let flat = super::pour::flat_for_checks(p, a.board).map_err(Error::Refused)?;
         let b = &flat;
@@ -995,7 +995,7 @@ mod tests {
         let mut bad = vec![];
         for part in coppercraft_parts::builtin() {
             let comp = Component { id: coppercraft_model::Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(mm(30.0), mm(30.0)), rotation: 0.0, mirror: false }, footprint: part.footprint.clone(), params: vec![], unique_id: String::new(), locked: false };
-            let b = Board { outline: outline.clone(), components: vec![comp], rules: coppercraft_model::rules::RuleSet::starter().rules, ..Default::default() };
+            let b = Board { outline: outline.clone(), components: vec![comp.into()], rules: coppercraft_model::rules::RuleSet::starter().rules, ..Default::default() };
             for v in coppercraft_drc::check_rules(&b, &b.rules) {
                 bad.push(format!("{}: {:?} {}", part.id, v.kind, v.message));
             }

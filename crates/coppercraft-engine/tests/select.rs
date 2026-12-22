@@ -153,7 +153,7 @@ fn touching_a_rotated_part_means_touching_its_pads_not_its_box() {
     let pad = |x: i64| pcb::Item { id: Id(0), origin: None, net: None, kind: pcb::Kind::Pad(pcb::Pad { name: "1".into(), at: pt(x, 0), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(mm * 8 / 10, mm * 6 / 10), bottom: None, expansion: Default::default(), hole: None, net: None }) };
     let fp = pcb::Footprint { name: "0603".into(), items: vec![pad(-mm), pad(mm)], ..Default::default() };
     let placement = BoardPlacement { at: pt(10 * mm, 10 * mm), rotation: 23.0, mirror: false };
-    s.project.boards[0].components.push(pcb::Component { id: Id(900), origin: None, designator: "R1".into(), placement, footprint: fp, params: vec![], unique_id: "u".into(), locked: false });
+    s.project.boards[0].components.push(pcb::Component { id: Id(900), origin: None, designator: "R1".into(), placement, footprint: fp, params: vec![], unique_id: "u".into(), locked: false }.into());
     // The upper left corner of the part's old box holds no copper.
     s.run("edit.select.touching_rectangle", json!({"board": 0, "a": ["8.6mm", "10.9mm"], "b": ["9.0mm", "11.4mm"]})).unwrap();
     assert!(s.selection.is_empty(), "{:?}", s.selection);
@@ -170,8 +170,8 @@ fn a_pour_is_touched_by_its_outline_or_when_wholly_inside_not_by_a_rectangle_in_
     let mut s = Session::default();
     s.run("pcb.board.add", json!({"name": "B"})).unwrap();
     let outline = vec![pt(0, 0), pt(20 * mm, 0), pt(20 * mm, 20 * mm), pt(0, 20 * mm)];
-    let pour = pcb::Pour { name: "GND".into(), layer: pcb::Layer::Copper(0), outline, net: None, order: 0, remove_islands: false, settings: Default::default(), fill: vec![], poured: 0 };
-    s.project.boards[0].items.push(pcb::Item { id: Id(901), origin: None, net: None, kind: pcb::Kind::Pour(pour) });
+    let pour = pcb::Pour { name: "GND".into(), layer: pcb::Layer::Copper(0), outline, net: None, order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 };
+    s.project.boards[0].items.push(pcb::Item { id: Id(901), origin: None, net: None, kind: pcb::Kind::Pour(pour) }.into());
     let pick = |s: &mut Session, a: [&str; 2], b: [&str; 2]| {
         s.run("edit.select.touching_rectangle", json!({"board": 0, "a": a, "b": b, "replace": true})).unwrap();
         s.selection.clone()

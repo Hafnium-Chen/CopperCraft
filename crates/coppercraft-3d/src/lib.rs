@@ -96,12 +96,12 @@ pub fn build_cached(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache) 
     let mut kept = HashMap::new();
     for (i, c) in b.components.iter().enumerate() {
         let entry = match cache.parts.remove(&c.id) {
-            Some(e) if e.0 == *c && e.1 == t => e,
+            Some(e) if e.0 == **c && e.1 == t => e,
             _ => {
                 let frame = bodies::Frame::new(c, t + board::COPPER, -board::COPPER);
                 let body = bodies::body(c, &frame, models);
                 let info = BodyInfo { designator: body.designator, source: body.source, height: body.height, bottom: body.bottom };
-                (c.clone(), t, info, body.pieces.into_iter().map(|(col, m)| (col, Arc::new(m))).collect())
+                ((**c).clone(), t, info, body.pieces.into_iter().map(|(col, m)| (col, Arc::new(m))).collect())
             }
         };
         infos.push(entry.2.clone());

@@ -103,10 +103,10 @@ mod tests {
         rule.set("ALLOWED", "FALSE");
         let mut b = board(vec![rule]);
         let pad = Pad { name: "1".into(), at: pt(mm(10.0), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.5), mm(1.5)), bottom: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
-        b.items.push(Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pad(pad) });
-        b.items.push(via(2, 5.0, 5.0));
+        b.items.push(Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pad(pad) }.into());
+        b.items.push(via(2, 5.0, 5.0).into());
         assert!(found(&b, Kind::ViaUnderSmd).is_empty());
-        b.items.push(via(3, 10.0, 10.0));
+        b.items.push(via(3, 10.0, 10.0).into());
         let v = found(&b, Kind::ViaUnderSmd);
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].contains("lies under SMD"), "{}", v[0]);
@@ -119,9 +119,9 @@ mod tests {
         let mut rule = Rule::new(RuleKind::MaximumViaCount, "MaximumViaCount", 1);
         rule.set("LIMIT", "2");
         let mut b = board(vec![rule]);
-        b.items = vec![via(1, 3.0, 3.0), via(2, 6.0, 3.0)];
+        b.items = vec![via(1, 3.0, 3.0).into(), via(2, 6.0, 3.0).into()];
         assert!(found(&b, Kind::ViaCount).is_empty());
-        b.items.push(via(3, 9.0, 3.0));
+        b.items.push(via(3, 9.0, 3.0).into());
         let v = found(&b, Kind::ViaCount);
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].contains("net A has 3 vias, the rule allows 2"), "{}", v[0]);

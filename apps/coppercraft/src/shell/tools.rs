@@ -743,11 +743,9 @@ impl Shell {
             (self.drag_view, self.opts.drag_refused) = (None, None);
             return;
         }
-        let mut tmp = coppercraft_engine::Session::new(self.session.project.clone());
-        tmp.selection = self.session.selection.clone();
         let (cmd, params) = self.drag_command(d);
-        match tmp.run(cmd, params) {
-            Ok(_) => (self.drag_view, self.opts.drag_refused) = (Some((d, tmp.project)), None),
+        match self.session.preview(cmd, params) {
+            Ok(p) => (self.drag_view, self.opts.drag_refused) = (Some((d, p)), None),
             // Keep showing the last offset that worked (Push Obstacles met a pad or the edge).
             Err(_) => self.opts.drag_refused = Some(d),
         }
@@ -817,7 +815,7 @@ impl Shell {
                 continue;
             }
             let r = match *sel {
-                Sel::Sheet { sheet: s, id } if Some(s) == sheet => project.sheets.get(s).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).map(view::sheet_item_box),
+                Sel::Sheet { sheet: s, id } if Some(s) == sheet => project.sheets.get(s).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).map(|i| view::sheet_item_box(i)),
                 Sel::Board { board: b, id } if Some(b) == board => project.boards.get(b).and_then(|bd| view::board_item_box(bd, id)),
                 _ => None,
             };
@@ -1299,7 +1297,7 @@ mod tests {
     fn a_route_started_near_copper_snaps_to_it() {
         let mut b = pcb::Board { nets: vec![pcb::Net { name: "GND".into() }], ..Default::default() };
         let via = pcb::Via { at: pt(0, 0), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1) };
-        b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: Some(pcb::NetId(0)), kind: pcb::Kind::Via(via) });
+        b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: Some(pcb::NetId(0)), kind: pcb::Kind::Via(via) }.into());
         // Two grid steps off the via: past the pick tolerance, but it still starts on GND.
         let near = pt(2 * BOARD_GRID, 0);
         assert_eq!(board_snap(&b, near, 100_000, BOARD_GRID).1, None);
@@ -1312,7 +1310,7 @@ mod tests {
     fn a_route_starts_anywhere_along_a_track() {
         let mut b = pcb::Board { nets: vec![pcb::Net { name: "SDA".into() }], ..Default::default() };
         let track = pcb::Kind::Track { layer: pcb::Layer::Copper(1), a: pt(0, 0), b: pt(20_000_000, 0), width: 250_000 };
-        b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: Some(pcb::NetId(0)), kind: track });
+        b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: Some(pcb::NetId(0)), kind: track }.into());
         // Mid-track, a little off its centre line: it starts on the centre line, on SDA, on the
         // track's layer (as in Altium), not as a free track on no net.
         let (at, copper, layer) = route_start(&b, pt(7_333_000, 90_000), 100_000, BOARD_GRID);

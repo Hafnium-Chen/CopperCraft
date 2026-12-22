@@ -255,7 +255,7 @@ impl Shell {
     pub(in crate::shell) fn pn_sch_props(&mut self, ui: &mut Ui, selection: &[Sel]) {
         let selected: Vec<(Sel, &sch::Item)> = selection.iter().filter_map(|&target| {
             let Sel::Sheet { sheet, id } = target else { return None };
-            let item = self.session.project.sheets.get(sheet)?.items.iter().find(|i| i.id.0 == id)?;
+            let item = self.session.project.sheets.get(sheet)?.items.iter().find(|i| i.id.0 == id).map(|i| &**i)?;
             Some((target, item))
         }).collect();
         let items: Vec<&sch::Item> = selected.iter().map(|&(_, item)| item).collect();

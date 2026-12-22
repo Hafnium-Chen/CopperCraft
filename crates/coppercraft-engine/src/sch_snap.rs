@@ -60,7 +60,7 @@ pub fn electrical(sheet: &sch::Sheet, raw: Point, range: Coord, grid: Coord, ski
         return None;
     }
     let items = || sheet.items.iter().filter(|i| !skip.contains(&i.id));
-    let near = items().flat_map(item_points).filter(|(p, _)| p.distance(raw) <= range as f64).min_by(|a, b| a.0.distance(raw).total_cmp(&b.0.distance(raw)));
+    let near = items().flat_map(|i| item_points(i)).filter(|(p, _)| p.distance(raw) <= range as f64).min_by(|a, b| a.0.distance(raw).total_cmp(&b.0.distance(raw)));
     if near.is_some() {
         return near;
     }
@@ -195,7 +195,7 @@ pub fn orthogonal(points: &[Point]) -> bool {
 /// port nearest the press, else the nearest item's anchor. A drag lands this point on the grid.
 pub fn grab_point(sheet: &sch::Sheet, ids: &[Id], press: Point) -> Point {
     let moved = sheet.items.iter().filter(|i| ids.contains(&i.id));
-    let pts: Vec<Point> = moved.clone().flat_map(item_points).map(|p| p.0).collect();
+    let pts: Vec<Point> = moved.clone().flat_map(|i| item_points(i)).map(|p| p.0).collect();
     let anchors: Vec<Point> = moved.filter_map(|i| anchor(i)).collect();
     let best = |v: &[Point]| v.iter().copied().min_by(|a, b| a.distance(press).total_cmp(&b.distance(press)));
     best(&pts).or_else(|| best(&anchors)).unwrap_or(press)
@@ -236,7 +236,7 @@ pub fn drag_offset(sheet: &sch::Sheet, ids: &[Id], press: Point, now: Point, gri
 /// their electrical points, so pins on the grid stay on it (a quarter turn about a grid point
 /// maps the grid onto itself). With no grid, the middle itself.
 pub fn turn_point(sheet: &sch::Sheet, ids: &[Id], grid: Coord) -> Option<Point> {
-    let moved: Vec<&sch::Item> = sheet.items.iter().filter(|i| ids.contains(&i.id)).collect();
+    let moved: Vec<&sch::Item> = sheet.items.iter().filter(|i| ids.contains(&i.id)).map(|i| &**i).collect();
     let mut pts: Vec<Point> = moved.iter().flat_map(|i| item_points(i)).map(|p| p.0).collect();
     if pts.is_empty() {
         pts = moved.iter().filter_map(|i| anchor(i)).collect();
