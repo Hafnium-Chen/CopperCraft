@@ -268,7 +268,7 @@ impl Shell {
                     });
                 }
                 Win::Remove => {
-                    ui.label("Removes vias that no track or arc ends on.");
+                    ui.label("Removes vias that only join pours: no track or arc on them, and in no pad of their net.");
                     if let Some(n) = super::net_pick::combo(ui, "unstitch_net", s.remove_net.as_deref(), &nets, Some("Every net")) {
                         s.remove_net = n;
                     }
