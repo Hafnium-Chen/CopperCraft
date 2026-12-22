@@ -69,6 +69,36 @@ pub struct Variant {
     pub active: bool,
 }
 
+/// The parameters that say what to order.
+pub const ORDER_FIELDS: [&str; 6] = ["MPN", "Manufacturer", "LCSC", "LCSC Part #", "Supplier", "Supplier PN"];
+
+impl Variant {
+    /// What this variant gives `name` of part `designator`, when it is not empty.
+    pub fn value(&self, designator: &str, name: &str) -> Option<&str> {
+        self.overrides.iter().find(|(d, q)| d == designator && q.name.eq_ignore_ascii_case(name)).map(|(_, q)| q.value.as_str()).filter(|v| !v.trim().is_empty())
+    }
+    /// The library part fitted in place of `designator`'s own.
+    pub fn alternate(&self, designator: &str) -> Option<&str> {
+        self.value(designator, "LibReference")
+    }
+    /// Turn a part's parameters into the ones it has in this variant. The order fields of the
+    /// part itself never stand for its alternate: one the variant does not give is empty.
+    pub fn apply(&self, designator: &str, params: &mut Vec<Param>) {
+        let mut set = |name: &str, value: &str| match params.iter_mut().find(|q| q.name.eq_ignore_ascii_case(name)) {
+            Some(q) => q.value = value.to_string(),
+            None => params.push(Param { name: name.to_string(), value: value.to_string() }),
+        };
+        if self.alternate(designator).is_some() {
+            ORDER_FIELDS.iter().for_each(|n| set(n, ""));
+        }
+        self.overrides.iter().filter(|(d, _)| d == designator).for_each(|(_, q)| set(&q.name, &q.value));
+    }
+    /// The alternate of `designator` when this variant has no number to order it by.
+    pub fn unorderable(&self, designator: &str) -> Option<&str> {
+        self.alternate(designator).filter(|_| ["MPN", "LCSC", "LCSC Part #", "Supplier PN"].iter().all(|n| self.value(designator, n).is_none()))
+    }
+}
+
 /// A part library the project uses, like a lockfile entry. A pinned library is one `.cclib`
 /// file (`path`) in a git repository (`url`) at a commit (`rev`). With no `url` the file is
 /// local, `path` relative to the project: the project's own library is listed this way.

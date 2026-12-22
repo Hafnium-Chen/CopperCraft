@@ -765,3 +765,19 @@ fn the_schematic_pdf_crosses_out_dnp_parts_and_names_the_channel_of_a_repeated_o
     let t = pdf(&p);
     assert!(crossed(&t) && !t.contains("not fitted: "));
 }
+
+#[test]
+fn a_bom_without_a_board_gives_an_alternate_part_only_its_own_order_numbers() {
+    use serde_json::json;
+    let mut s = coppercraft_engine::Session::default();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1", "value": "10k"})).unwrap();
+    s.run("sch.set_param", json!({"designator": "R1", "name": "MPN", "value": "OWN-1"})).unwrap();
+    s.run("sch.set_param", json!({"designator": "R1", "name": "LCSC", "value": "C98220"})).unwrap();
+    s.run("project.variant.add", json!({"name": "Lite"})).unwrap();
+    s.run("project.variant.alternate", json!({"variant": "Lite", "designator": "R1", "part": "CAP-0603"})).unwrap();
+    let set = BomSettings { columns: ["Designator", "Value", "MPN", "LCSC"].map(String::from).to_vec(), ..BomSettings::default() };
+    let bom = |v| String::from_utf8(crate::outputs::bom(&s.project, None, v, &set, &mut vec![]).unwrap()).unwrap();
+    assert!(bom(None).contains("R1,10k,OWN-1,C98220"), "{}", bom(None));
+    assert!(bom(Some("Lite")).contains("R1,100n,,"), "{}", bom(Some("Lite")));
+}

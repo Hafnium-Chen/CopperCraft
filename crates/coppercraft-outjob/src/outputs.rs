@@ -73,6 +73,7 @@ fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, w
     if let (Some(v), None) = (variant, var) {
         warnings.push(format!("variant `{v}` is not in the project: building the base design"));
     }
+    let described = |d: &str, own: &str| var.and_then(|v| v.value(d, "Description")).unwrap_or(own).to_string();
     let mut out: Vec<Line> = vec![];
     // A project without a board takes its bill from the schematic, one line per part.
     let Some(board) = board else {
@@ -87,14 +88,7 @@ fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, w
                 if !keep(&mut fitted, v.not_fitted.contains(&k.designator), keep_unfitted) {
                     continue;
                 }
-                for (d, p) in &v.overrides {
-                    if *d == k.designator {
-                        match params.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&p.name)) {
-                            Some(q) => q.value = p.value.clone(),
-                            None => params.push(p.clone()),
-                        }
-                    }
-                }
+                v.apply(&k.designator, &mut params);
             }
             if !keep(&mut fitted, is_dnp(&params), keep_unfitted) {
                 continue;
@@ -103,7 +97,7 @@ fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, w
                 let value = coppercraft_model::params::comment_with_params(k, &params).unwrap_or_else(|| k.lib_ref.clone());
                 params.push(Param { name: "Value".into(), value });
             }
-            out.push(Line { designator: k.designator.clone(), params, footprint: k.footprints.first().cloned().unwrap_or_default(), description: k.description.clone(), fitted, in_bom: k.attrs.kind.in_bom() });
+            out.push(Line { designator: k.designator.clone(), params, footprint: k.footprints.first().cloned().unwrap_or_default(), description: described(&k.designator, &k.description), fitted, in_bom: k.attrs.kind.in_bom() });
         }
         out.sort_by_key(|l| designator_key(&l.designator));
         return out;
@@ -115,21 +109,14 @@ fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, w
         }
         let mut params = c.params.clone();
         if let Some(v) = var {
-            for (d, p) in &v.overrides {
-                if *d == c.designator {
-                    match params.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&p.name)) {
-                        Some(q) => q.value = p.value.clone(),
-                        None => params.push(p.clone()),
-                    }
-                }
-            }
+            v.apply(&c.designator, &mut params);
         }
         // A panel copy (`R1_3`) takes the schematic part of the board it came from.
         let sch = project.sch_components().map(|(_, k)| k).find(|k| k.designator == c.designator).or_else(|| {
             let base = coppercraft_model::panel::base_designator(&c.designator)?;
             project.sch_components().map(|(_, k)| k).find(|k| k.designator == base)
         });
-        let description = sch.map(|k| k.description.clone()).unwrap_or_default();
+        let description = described(&c.designator, sch.map_or("", |k| &k.description));
         if let Some(k) = sch {
             for p in &k.params {
                 if param(&params, &p.name).is_none() {

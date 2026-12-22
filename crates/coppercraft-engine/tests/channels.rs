@@ -916,3 +916,35 @@ fn a_swapped_part_drops_the_old_order_numbers_in_every_channel() {
     s.undo();
     assert_eq!(serde_json::to_value(&s.project).unwrap(), before, "one undo step");
 }
+
+#[test]
+fn an_alternate_part_in_a_repeated_sheet_has_no_order_number_of_the_original() {
+    let bom = |s: &mut Session| {
+        let r = s.run("reports.bill_of_materials", json!({"group": false, "columns": ["Designator", "Value", "MPN", "LCSC"]})).unwrap();
+        r["rows"].as_array().unwrap().iter().filter(|r| r[0].as_str().unwrap().starts_with("R1.")).cloned().collect::<Vec<_>>()
+    };
+    let own = |d: &str| json!([d, "10k", "RC0603FR-0710KL", "C98220"]);
+    let alt = |d: &str| json!([d, "100n", "", ""]);
+    let start = |s: &mut Session| {
+        for (n, v) in [("MPN", "RC0603FR-0710KL"), ("LCSC", "C98220")] {
+            s.run("sch.set_param", json!({"designator": "R1", "name": n, "value": v})).unwrap();
+        }
+        update(s);
+        s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    };
+    // One channel only, and back.
+    let (mut s, _) = two_copies();
+    start(&mut s);
+    s.run("project.variant.alternate", json!({"designator": "R1.2", "part": "CAP-0603"})).unwrap();
+    assert_eq!(bom(&mut s), [own("R1.1"), alt("R1.2")]);
+    s.run("project.variant.alternate", json!({"designator": "R1.2", "part": ""})).unwrap();
+    assert_eq!(bom(&mut s), [own("R1.1"), own("R1.2")]);
+    // Chosen while the sheet was used once: both channels have it, before the update and after.
+    let mut s = channel();
+    use_channel(&mut s, "R10", 5000);
+    start(&mut s);
+    s.run("project.variant.alternate", json!({"designator": "R1", "part": "CAP-0603"})).unwrap();
+    use_channel(&mut s, "R11", 3000);
+    update(&mut s);
+    assert_eq!(bom(&mut s), [alt("R1.1"), alt("R1.2")]);
+}

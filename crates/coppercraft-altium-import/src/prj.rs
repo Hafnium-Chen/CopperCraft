@@ -39,6 +39,22 @@ impl Prj {
         (mode != "0").then(|| format!("the project sets a Net Identifier Scope (HierarchyMode={mode}) that is not read yet, so it opens as {opens} and nets may join or split differently: check the scope in Altium's Project Options and set the same one with sch.set_net_scope"))
     }
 
+    /// A warning naming the alternate parts the project file gives no order number for.
+    pub fn alternate_warning(&self, p: &Project) -> Option<String> {
+        let mut found: Vec<String> = vec![];
+        for v in &p.variants {
+            for (d, _) in v.overrides.iter().filter(|(_, q)| q.name == "LibReference") {
+                if let Some(alt) = v.unorderable(d) {
+                    found.push(format!("{d} in {} ({alt})", v.name));
+                }
+            }
+        }
+        let more = found.len().saturating_sub(10);
+        found.truncate(10);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        (!found.is_empty()).then(|| format!("no order number was read for the alternate part of {}{more}: its MPN and supplier numbers are empty in that variant's BOM, and a value it does not list is the original part's. Set them with project.variant.set_param, or choose the library part with project.variant.alternate", found.join(", ")))
+    }
+
     /// Project parameters and variants.
     pub fn apply(&self, p: &mut Project) {
         // One [ParameterN] section each, as we export them, or all of them in [Parameters].
@@ -115,5 +131,15 @@ mod tests {
         let o: Vec<(&str, &str, &str)> = pr.variants[0].overrides.iter().map(|(d, q)| (d.as_str(), q.name.as_str(), q.value.as_str())).collect();
         assert_eq!(o, [("U2", "LibReference", "LM1117-3.3"), ("R7", "Comment", "4k7")]);
         assert!(pr.variants[0].not_fitted.is_empty());
+        // U2's own number does not stand for the alternate's.
+        let mut params = vec![Param { name: "MPN".into(), value: "OLD".into() }, Param { name: "Value".into(), value: "3.3V".into() }];
+        pr.variants[0].apply("U2", &mut params);
+        assert_eq!((coppercraft_model::param(&params, "MPN"), coppercraft_model::param(&params, "Value")), (Some(""), Some("3.3V")));
+        let w = p.alternate_warning(&pr).unwrap();
+        assert!(w.contains("U2 in Hi (LM1117-3.3)") && !w.contains("R7"), "{w}");
+        // One the project file gives a number for keeps it.
+        pr.variants[0].overrides.push(("U2".into(), Param { name: "MPN".into(), value: "NEW".into() }));
+        pr.variants[0].apply("U2", &mut params);
+        assert_eq!((coppercraft_model::param(&params, "MPN"), p.alternate_warning(&pr)), (Some("NEW"), None));
     }
 }

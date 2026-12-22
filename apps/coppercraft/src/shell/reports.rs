@@ -535,14 +535,25 @@ impl Shell {
                     ui.colored_label(red, "Not Fitted");
                 }
                 ui.add(egui::TextEdit::singleline(&mut r.alt).hint_text("alternate library part").desired_width(140.0));
-                if ui.add_enabled(!r.alt.trim().is_empty(), egui::Button::new("Use Alternate Part")).on_hover_text("Fit this library part instead (same footprint), with its value and MPN").clicked() {
+                if ui.add_enabled(!r.alt.trim().is_empty(), egui::Button::new("Use Alternate Part")).on_hover_text("Fit this library part instead (same footprint), with its value and order numbers").clicked() {
                     run.push(("project.variant.alternate", json!({"variant": v.name, "designator": d, "part": r.alt.trim()})));
                 }
             });
+            if let Some(alt) = v.unorderable(&d) {
+                ui.colored_label(red, format!("{alt} has no order number, so {d} has none in the BOM of {} (its own is for another part): type an MPN or LCSC number below", v.name));
+            }
             let mut names: Vec<String> = c.params.iter().map(|p| p.name.clone()).filter(|n| !n.starts_with('_')).collect();
             for (x, q) in &v.overrides {
                 if *x == d && !names.iter().any(|n| n.eq_ignore_ascii_case(&q.name)) {
                     names.push(q.name.clone());
+                }
+            }
+            let has_alternate = v.alternate(&d).is_some();
+            if has_alternate {
+                for n in ["MPN", "LCSC"] {
+                    if !names.iter().any(|x| x.eq_ignore_ascii_case(n)) {
+                        names.push(n.into());
+                    }
                 }
             }
             egui::ScrollArea::vertical().id_salt("vm_params").auto_shrink([false, true]).show(ui, |ui| {
@@ -557,7 +568,9 @@ impl Shell {
                         ui.label(n.as_str());
                         ui.weak(own.as_str());
                         let buf = r.edits.entry(n.clone()).or_insert_with(|| over.clone().unwrap_or_default());
-                        let e = ui.add(egui::TextEdit::singleline(buf).hint_text("same as the part").desired_width(160.0));
+                        let order = has_alternate && coppercraft_model::ORDER_FIELDS.iter().any(|f| f.eq_ignore_ascii_case(n));
+                        let hint = if order { "none for the alternate" } else { "same as the part" };
+                        let e = ui.add(egui::TextEdit::singleline(buf).hint_text(hint).desired_width(160.0));
                         if e.lost_focus() && *buf != over.clone().unwrap_or_default() {
                             run.push(("project.variant.set_param", json!({"variant": v.name, "designator": d, "name": n, "value": buf.trim()})));
                         }

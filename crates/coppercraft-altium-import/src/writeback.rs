@@ -76,6 +76,7 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
     let src_dir = source.parent().unwrap_or(Path::new(".")).to_path_buf();
     let mut rel: Vec<PathBuf> = vec![];
     let mut changed_params = None;
+    let mut changed_variants = None;
     match ext(source).as_str() {
         "prjpcb" => {
             let text = std::fs::read(source).map_err(io(source))?;
@@ -86,6 +87,11 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
             prj.apply(&mut was);
             if was.params != project.params {
                 changed_params = Some(format!("{}: changed project parameters (the Net Identifier Scope and ERC settings are among them) are not written back to the .PrjPcb yet: change them in Altium under Project Options", file_name(source)));
+            }
+            // Which variant is active is ours alone.
+            let built = |p: &Project| p.variants.iter().map(|v| coppercraft_model::Variant { active: false, ..v.clone() }).collect::<Vec<_>>();
+            if built(&was) != built(project) {
+                changed_variants = Some(format!("{}: changed variants (parts not fitted, alternate parts and variant parameters) are not written back to the .PrjPcb yet: change them in Altium under Project > Variants", file_name(source)));
             }
             for d in prj.documents() {
                 let r = PathBuf::from(d.replace('\\', "/"));
@@ -135,6 +141,7 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
     }
     let mut report = Report::default();
     report.warnings.extend(changed_params);
+    report.warnings.extend(changed_variants);
     report.warnings.extend(documents_left_out(project, source, &rel));
     let mut files = vec![];
     // The sheets as the import read them, for the part parameters it gave each board.

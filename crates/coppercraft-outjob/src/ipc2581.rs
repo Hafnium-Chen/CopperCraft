@@ -384,12 +384,7 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
     for comp in &board.components {
         let mut params = comp.params.clone();
         if let Some(v) = var {
-            for (_, p) in v.overrides.iter().filter(|(d, _)| *d == comp.designator) {
-                match params.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&p.name)) {
-                    Some(q) => q.value = p.value.clone(),
-                    None => params.push(p.clone()),
-                }
-            }
+            v.apply(&comp.designator, &mut params);
         }
         if let Some((_, k)) = parts.sch_components().find(|(_, k)| k.designator == comp.designator) {
             for p in &k.params {
