@@ -253,7 +253,7 @@ pub(super) fn refresh_trust(s: &mut Session) {
     }
 }
 
-cmd!(SET_PARAM, "project.variant.set_param", "Variant Parameter", "Give part `designator` a different parameter value in `variant` (default the active one), as Altium's Variant Management does: `name` such as Comment, Value or MPN, and `value`. An empty `value` removes the override, so the part's own value comes back (for a part with an alternate, an order field such as MPN or LCSC and the Description are empty instead: the part's own are not the alternate's). The part is fitted in that variant; the BOM of the variant shows the new value.", edits: true,
+cmd!(SET_PARAM, "project.variant.set_param", "Variant Parameter", "Give part `designator` a different parameter value in `variant` (default the active one), as Altium's Variant Management does: `name` such as Comment, Value or MPN, and `value`. An empty `value` removes the override, so the part's own value comes back (for a part with an alternate, an order field such as MPN or LCSC and the Description are empty instead, and the Value is the alternate's Comment or library reference: the part's own are not the alternate's). The part is fitted in that variant; the BOM of the variant shows the new value.", edits: true,
     example: json!({"variant": "Lite", "designator": "R1", "name": "Value", "value": "4k7"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -279,7 +279,7 @@ cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part
         let a: A = params("project.variant.alternate", v)?;
         let i = variant_or_active(&s.project, a.variant.as_ref())?;
         known(&s.project, &a.designator)?;
-        const NAMES: [&str; 4] = ["LibReference", "Value", "Description", "Verified"];
+        const NAMES: [&str; 5] = ["LibReference", "Value", "Comment", "Description", "Verified"];
         split_channels(&mut s.project, i);
         let part = a.part.trim();
         if part.is_empty() {
@@ -298,9 +298,10 @@ cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part
         if let Some(fp) = own.filter(|fp| !fp.is_empty() && *fp != lib.footprint.name) {
             warnings.push(format!("{part} has footprint {} but {} has {fp}: the board keeps {fp}, so check the alternate fits", lib.footprint.name, a.designator));
         }
-        let value = lib.param("Value").filter(|v| !v.trim().is_empty()).unwrap_or(&lib.id).to_string();
+        // With no value the BOM shows a Comment typed for it, or its library reference.
+        let value = lib.param("Value").unwrap_or_default().trim().to_string();
         let var = &mut s.project.variants[i];
-        for (n, val) in NAMES.iter().zip([lib.id.clone(), value, lib.description.clone(), trust.label().to_string()]) {
+        for (n, val) in NAMES.iter().zip([lib.id.clone(), value, String::new(), lib.description.clone(), trust.label().to_string()]) {
             set_override(var, &a.designator, n, &val);
         }
         for n in ORDER_FIELDS {
