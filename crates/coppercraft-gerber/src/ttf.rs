@@ -573,6 +573,7 @@ mod tests {
             fill: false,
             note: false,
             author: String::new(),
+            color: None,
         };
         let width = 6_000_000;
         for family in FAMILIES {

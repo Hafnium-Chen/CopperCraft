@@ -13,10 +13,12 @@ pub const UNIT: Coord = 254_000;
 pub const LINE_W: Coord = UNIT;
 pub const BUS_W: Coord = 3 * UNIT;
 pub const HARNESS_W: Coord = 6 * UNIT;
-pub const JUNCTION_R: Coord = 3 * UNIT;
+/// Measured from Altium's PDF of its automatic junctions.
+pub const JUNCTION_R: Coord = 2 * UNIT;
 
-pub const PIN_NUMBER_H: Coord = 1_524_000;
-pub const PIN_NAME_H: Coord = 5 * UNIT;
+/// Pin names and numbers are set in the sheet's system font; these are their heights without one.
+pub const PIN_NUMBER_H: Coord = 1_219_200;
+pub const PIN_NAME_H: Coord = 4 * UNIT;
 pub const PORT_TEXT_H: Coord = 8 * UNIT;
 pub const POWER_TEXT_H: Coord = 8 * UNIT;
 pub const SHEET_NAME_H: Coord = 10 * UNIT;
@@ -31,17 +33,22 @@ pub const TEXT_GAP: Coord = UNIT;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PinNumber {
     pub at: Point,
+    pub angle: f64,
     pub anchor: (f64, f64),
 }
 
-/// The number of a pin from `a` to `b` (sheet frame): halfway along, one unit above a
-/// horizontal pin, two units left of a vertical one.
+/// The number of a pin from `a` (body end) to `b` (sheet frame).
 pub fn pin_number(a: Point, b: Point) -> PinNumber {
-    let mid = Point { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    // Altium sets the number at the body end of the pin (`a`), 60 mil along it, above a flat pin
+    // and left of a vertical one.
+    const ALONG: Coord = 80 * 25_400;
     if a.x == b.x {
-        PinNumber { at: Point { x: mid.x - 2 * UNIT, y: mid.y }, anchor: (1.0, 0.5) }
+        let dir = if b.y >= a.y { 1 } else { -1 };
+        // Read bottom to top, its baseline left of the pin.
+        PinNumber { at: Point { x: a.x - UNIT, y: a.y + dir * ALONG }, angle: 90.0, anchor: (if dir > 0 { 0.0 } else { 1.0 }, 0.0) }
     } else {
-        PinNumber { at: Point { x: mid.x, y: mid.y + UNIT }, anchor: (0.5, 0.0) }
+        let dir = if b.x >= a.x { 1 } else { -1 };
+        PinNumber { at: Point { x: a.x + dir * ALONG, y: a.y + UNIT }, angle: 0.0, anchor: (if dir > 0 { 0.0 } else { 1.0 }, 0.0) }
     }
 }
 
@@ -63,13 +70,19 @@ fn power_transform(pp: &PowerPort) -> impl Fn(f64, f64) -> Point {
 }
 
 fn power_label_at(pp: &PowerPort, dir: impl Fn(f64, f64) -> Point) -> (Point, (f64, f64)) {
+    // A name beside a sideways port starts just past its symbol, centred on the stem.
+    let quarter = (pp.angle / 90.0).round().rem_euclid(4.0) as i32;
+    let sideways = quarter % 2 == 0;
     let distance = match pp.style {
+        PowerStyle::PowerGround if sideways => 220.0,
         PowerStyle::PowerGround | PowerStyle::SignalGround | PowerStyle::Earth | PowerStyle::GostPowerGround | PowerStyle::GostEarth => 230.0,
         PowerStyle::Circle => 180.0,
+        PowerStyle::Bar if sideways => 120.0,
+        PowerStyle::Bar => 110.0,
         _ => 140.0,
     };
-    let below = (pp.angle.rem_euclid(360.0) - 270.0).abs() < 45.0;
-    (dir(distance, 0.0) + pp.label, (0.5, if below { 1.0 } else { 0.0 }))
+    let anchor = [(0.0, 0.5), (0.5, 0.0), (1.0, 0.5), (0.5, 1.0)][quarter as usize];
+    (dir(distance, 0.0) + pp.label, anchor)
 }
 
 /// Where the net name is drawn, without building the symbol's line segments.
@@ -83,7 +96,7 @@ pub fn power_port(pp: &PowerPort) -> PowerLook {
     let mut ring = None;
     match pp.style {
         PowerStyle::PowerGround => {
-            for (i, half) in [100.0, 65.0, 30.0].iter().enumerate() {
+            for (i, half) in [100.0, 70.0, 40.0, 10.0].iter().enumerate() {
                 let l = 100.0 + i as f64 * 30.0;
                 lines.push([dir(l, -half), dir(l, *half)]);
             }
@@ -97,7 +110,7 @@ pub fn power_port(pp: &PowerPort) -> PowerLook {
             lines[0][1] = dir(120.0, 0.0);
         }
         PowerStyle::Bar => {
-            lines.push([dir(100.0, -100.0), dir(100.0, 100.0)]);
+            lines.push([dir(100.0, -50.0), dir(100.0, 50.0)]);
         }
         PowerStyle::Wave => {
             let wave = [(100.0, -100.0), (125.0, -50.0), (100.0, 0.0), (75.0, 50.0), (100.0, 100.0)];
@@ -122,7 +135,7 @@ pub fn power_port(pp: &PowerPort) -> PowerLook {
             lines.push([dir(100.0, 0.0), dir(70.0, 30.0)]);
         }
         PowerStyle::GostBar => {
-            lines.push([dir(100.0, -50.0), dir(100.0, 50.0)]);
+            lines.push([dir(100.0, -30.0), dir(100.0, 30.0)]);
         }
         PowerStyle::GostPowerGround => {
             for (i, half) in [100.0, 60.0, 20.0].iter().enumerate() {
@@ -141,6 +154,62 @@ pub fn power_port(pp: &PowerPort) -> PowerLook {
     PowerLook { lines, ring, label, anchor }
 }
 
+/// The differential pair directive at `at`, turned by `angle`: a short stem from the wire to a pair
+/// of lines that swell apart and close again (stem, upper line, lower line), measured from
+/// Altium's PDF.
+pub fn diff_pair(at: Point, angle: f64) -> [Vec<Point>; 3] {
+    const MIL: f64 = 25_400.0;
+    let (sn, cs) = angle.to_radians().sin_cos();
+    let p = |x: f64, y: f64| Point { x: at.x + ((x * cs - y * sn) * MIL).round() as Coord, y: at.y + ((x * sn + y * cs) * MIL).round() as Coord };
+    let line = |s: f64| vec![p(51.0, 61.0 + s * 14.0), p(112.0, 61.0 + s * 14.0), p(127.0, 61.0 + s * 38.0), p(173.0, 61.0 + s * 38.0), p(191.0, 61.0 + s * 14.0), p(235.0, 61.0 + s * 14.0)];
+    [vec![p(31.0, 31.0), p(51.0, 61.0)], line(1.0), line(-1.0)]
+}
+
+/// A blanket's marks beside its dashed outline: the small triangle at the top left and the
+/// "i" circle on a stem where its directive touches the outline (Altium's look, measured from
+/// its PDF), with the name above or beside the circle.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlanketLook {
+    pub triangle: [Point; 3],
+    pub stem: [Point; 2],
+    pub circle: (Point, Coord),
+    pub label: Point,
+    pub anchor: (f64, f64),
+}
+
+pub fn blanket(b: &crate::sch::Blanket) -> Option<BlanketLook> {
+    const MIL: f64 = 25_400.0;
+    let bb = b.bbox();
+    if b.points.is_empty() {
+        return None;
+    }
+    let p = |x: f64, y: f64| Point { x: bb.min.x + (x * MIL) as Coord, y: bb.max.y + (y * MIL) as Coord };
+    let triangle = [p(10.0, -87.0), p(93.0, -87.0), p(51.0, -23.0)];
+    let (at, angle) = b.tag.unwrap_or((Point { x: (bb.min.x + bb.max.x) / 2, y: bb.max.y }, 90.0));
+    let d = directive(at, angle);
+    Some(BlanketLook { triangle, stem: d.stem, circle: d.circle, label: d.label, anchor: d.anchor })
+}
+
+/// A parameter set directive at `at`, its stem pointing along `angle` (Altium's ORIENTATION):
+/// a stem, an "i" circle and the name beyond it, on a blanket or on a wire.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DirectiveLook {
+    pub stem: [Point; 2],
+    pub circle: (Point, Coord),
+    pub label: Point,
+    pub anchor: (f64, f64),
+}
+
+pub fn directive(at: Point, angle: f64) -> DirectiveLook {
+    const MIL: f64 = 25_400.0;
+    let dir = (angle / 90.0).round().rem_euclid(4.0) as i32;
+    let (dx, dy) = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)][dir as usize];
+    let along = |d: f64| Point { x: at.x + (dx * d * MIL) as Coord, y: at.y + (dy * d * MIL) as Coord };
+    let (stem, r) = (70.0, 63.0);
+    let anchor = [(0.0, 0.5), (0.5, 0.0), (1.0, 0.5), (0.5, 1.0)][dir as usize];
+    DirectiveLook { stem: [at, along(stem)], circle: (along(stem + r), (r * MIL) as Coord), label: along(stem + 2.0 * r + 40.0), anchor }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,8 +217,40 @@ mod tests {
     #[test]
     fn pin_numbers_sit_above_or_beside_the_pin() {
         let mil = |x: i64, y: i64| Point { x: x * 25_400, y: y * 25_400 };
-        assert_eq!(pin_number(mil(0, 0), mil(200, 0)), PinNumber { at: mil(100, 10), anchor: (0.5, 0.0) });
-        assert_eq!(pin_number(mil(0, 0), mil(0, -200)), PinNumber { at: mil(-20, -100), anchor: (1.0, 0.5) });
+        assert_eq!(pin_number(mil(0, 0), mil(200, 0)), PinNumber { at: mil(80, 10), angle: 0.0, anchor: (0.0, 0.0) });
+        assert_eq!(pin_number(mil(0, 0), mil(0, -200)), PinNumber { at: mil(-10, -80), angle: 90.0, anchor: (1.0, 0.0) });
+    }
+
+    #[test]
+    fn a_directive_is_a_ring_on_a_stem_along_its_angle() {
+        for (angle, x, y) in [(0.0, 1, 0), (90.0, 0, 1), (180.0, -1, 0), (270.0, 0, -1)] {
+            let d = directive(Point::ZERO, angle);
+            assert_eq!((d.stem[1].x.signum(), d.stem[1].y.signum()), (x, y));
+            assert_eq!((d.circle.0.x.signum(), d.circle.0.y.signum()), (x, y));
+            assert!(d.label.x.abs() + d.label.y.abs() > d.circle.0.x.abs() + d.circle.0.y.abs() + d.circle.1);
+        }
+    }
+
+    #[test]
+    fn a_diff_pair_directive_swells_and_turns_with_its_angle() {
+        let [stem, up, down] = diff_pair(Point::ZERO, 0.0);
+        assert!(stem[0].x > 0 && stem[0].y > 0);
+        assert!(up[3].y > up[0].y && down[3].y < down[0].y && up[5].x > up[0].x);
+        let [_, up90, _] = diff_pair(Point::ZERO, 90.0);
+        assert!(up90[5].y > up90[0].y && up90[3].x < up90[0].x);
+    }
+
+    #[test]
+    fn a_blanket_directive_points_out_of_its_edge() {
+        let mil = |x: i64, y: i64| Point { x: x * 25_400, y: y * 25_400 };
+        let b = crate::sch::Blanket { points: vec![mil(0, 0), mil(400, 0), mil(400, 200), mil(0, 200)], tag: Some((mil(100, 200), 90.0)), ..Default::default() };
+        let l = blanket(&b).unwrap();
+        assert_eq!(l.stem[0], mil(100, 200));
+        assert_eq!(l.circle.0.x, mil(100, 0).x);
+        assert!(l.circle.0.y > l.stem[1].y && l.label.y > l.circle.0.y && l.anchor == (0.5, 0.0));
+        let left = crate::sch::Blanket { tag: Some((mil(0, 100), 180.0)), ..b };
+        let l = blanket(&left).unwrap();
+        assert!(l.circle.0.x < 0 && l.label.x < l.circle.0.x && l.anchor == (1.0, 0.5));
     }
 
     #[test]
@@ -179,7 +280,7 @@ mod tests {
     fn a_ground_hangs_its_name_below() {
         let pp = PowerPort { at: Point::ZERO, net: "GND".into(), style: PowerStyle::PowerGround, angle: 270.0, show_net: true, label: Point::ZERO, ..Default::default() };
         let l = power_port(&pp);
-        assert_eq!(l.lines.len(), 4);
+        assert_eq!(l.lines.len(), 5);
         assert_eq!(l.anchor, (0.5, 1.0));
         assert!(l.label.y < -200 * 25_400 && l.label.x.abs() < 10);
     }
@@ -192,7 +293,7 @@ mod tests {
 
         let pp = PowerPort { at: pt(500_000, 100_000), net: "GND".into(), style: PowerStyle::Earth, angle: 270.0, show_net: true, label: pt(300_000, 400_000), ..Default::default() };
         let look = power_port(&pp);
-        let sheet = Sheet { items: vec![Item { id: Id(1), origin: None, kind: Kind::PowerPort(pp) }.into()], ..Default::default() };
+        let sheet = Sheet { items: vec![Item { id: Id(1), origin: None, style: Default::default(), kind: Kind::PowerPort(pp) }.into()], ..Default::default() };
         let labels = sheet_texts(&sheet);
         assert_eq!(labels.len(), 1);
         assert_eq!(labels[0].rect.max.y, look.label.y);

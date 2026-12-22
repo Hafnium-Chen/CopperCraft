@@ -113,7 +113,7 @@ pub fn ic_symbol(pins: &[(&str, &str, Side)]) -> Symbol {
     put(&r, &|i, _| (mils(w as f64, (y0 - 100 * i) as f64), 0.0));
     put(&t, &|i, n| (mils((tp * i - offset(n as usize, tp)) as f64, top as f64), 90.0));
     put(&b, &|i, n| (mils((bp * i - offset(n as usize, bp)) as f64, bottom as f64), 270.0));
-    let mut s = Symbol { pins: out, shapes: vec![Shape::Rect { a: mils(-w as f64, top as f64), b: mils(w as f64, bottom as f64), width: LINE, filled: false }] };
+    let mut s = Symbol { pins: out, shapes: vec![Shape::Rect { a: mils(-w as f64, top as f64), b: mils(w as f64, bottom as f64), width: LINE, filled: false }], styles: vec![] };
     label(&mut s, top as f64 + if t.is_empty() { 20.0 } else { 250.0 });
     s
 }
@@ -154,8 +154,7 @@ pub(crate) fn transistor_symbol(control: (&str, &str), upper: (&str, &str), lowe
             pin(upper.1, upper.0, mils(100.0, 100.0), 90.0, mil(100.0)),
             pin(lower.1, lower.0, mils(100.0, -100.0), 270.0, mil(100.0)),
         ],
-        shapes,
-    };
+        shapes, styles: vec![] };
     s.shapes.push(Shape::Text(Text { at: mils(160.0, 0.0), text: ".Designator".into(), size: mil(60.0), angle: 0.0, justify: Justify::BottomLeft, font: Default::default() }));
     s
 }
@@ -211,8 +210,7 @@ pub(crate) fn crystal_symbol() -> Symbol {
             Shape::Line { a: mils(-50.0, 40.0), b: mils(-50.0, -40.0), width: LINE * 2 },
             Shape::Line { a: mils(50.0, 40.0), b: mils(50.0, -40.0), width: LINE * 2 },
             Shape::Rect { a: mils(-20.0, 30.0), b: mils(20.0, -30.0), width: LINE, filled: false },
-        ],
-    };
+        ], styles: vec![] };
     label(&mut s, 120.0);
     s
 }
@@ -336,7 +334,7 @@ pub fn pin_header(rows: usize, cols: usize) -> Part {
     let symbol = if rows == 1 {
         let pins = (0..cols).map(|i| pin(&(i + 1).to_string(), &(i + 1).to_string(), mils(0.0, -100.0 * i as f64), 180.0, mil(100.0))).collect();
         let body = Shape::Rect { a: mils(0.0, 50.0), b: mils(100.0, -100.0 * (cols as f64 - 1.0) - 50.0), width: LINE, filled: false };
-        Symbol { pins, shapes: vec![body] }
+        Symbol { pins, shapes: vec![body], styles: vec![] }
     } else {
         let names: Vec<String> = (1..=cols * 2).map(|i| i.to_string()).collect();
         let list: Vec<_> = names.iter().enumerate().map(|(i, s)| (s.as_str(), s.as_str(), if i % 2 == 0 { Side::Left } else { Side::Right })).collect();

@@ -29,6 +29,11 @@ pub struct Sheet {
     /// Zone counts, margin width and border colour that replace the template's own.
     #[serde(default, skip_serializing_if = "SheetFrame::is_default")]
     pub frame: SheetFrame,
+    /// Which revision of the Altium importer made this sheet, 0 for one it did not make (or one
+    /// made before revisions). Write-back refuses a sheet whose importer read less than it now
+    /// writes.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub imported: u32,
 }
 
 /// Per-sheet overrides of the frame the template draws (Altium's Page Options: X Region
@@ -114,7 +119,66 @@ pub struct Item {
     pub id: Id,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
+    /// The colours and line style the object was drawn with; the default draws it in the
+    /// schematic's own colours.
+    #[serde(default, skip_serializing_if = "Style::is_default")]
+    pub style: Style,
     pub kind: Kind,
+}
+
+/// How a line is broken up (Altium's line style).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Dash {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+    DashDot,
+}
+
+impl Dash {
+    /// Altium's `LINESTYLE` number: 0 solid, 1 dashed, 2 dotted, 3 dash-dotted.
+    pub fn from_altium(n: i64) -> Dash {
+        match n {
+            1 => Dash::Dashed,
+            2 => Dash::Dotted,
+            3 => Dash::DashDot,
+            _ => Dash::Solid,
+        }
+    }
+
+    pub fn to_altium(self) -> i64 {
+        self as i64
+    }
+}
+
+/// Colours (`0xRRGGBB`) and line style of one drawn object. `None` is the schematic's usual colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Style {
+    /// Lines and text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
+    /// The inside of a closed shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<u32>,
+    #[serde(default, skip_serializing_if = "Dash::is_solid")]
+    pub dash: Dash,
+    /// A closed shape that is drawn as an outline only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hollow: bool,
+}
+
+impl Dash {
+    pub fn is_solid(&self) -> bool {
+        *self == Dash::Solid
+    }
+}
+
+impl Style {
+    pub fn is_default(&self) -> bool {
+        *self == Style::default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,6 +218,8 @@ pub enum Kind {
     /// Altium's Blanket: an area whose parameter set (`ClassName`, `DifferentialPairs`, `Impedance`)
     /// applies to every net with a wire or label inside it.
     Blanket(Blanket),
+    /// A picture (Altium's Image): the PNG lives in the project's image store under `hash`.
+    Image(Image),
 }
 
 impl Kind {
@@ -189,20 +255,38 @@ impl Kind {
             Kind::ParameterSet(_) => "Parameter Set",
             Kind::CompileMask { .. } => "Compile Mask",
             Kind::Blanket(_) => "Blanket",
+            Kind::Image(_) => "Image",
         }
     }
 }
 
 /// A polygon on the sheet (a rectangle is four points) carrying parameters for the nets inside.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Blanket {
     pub points: Vec<Point>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
     pub params: Vec<Param>,
+    /// Where the parameter directive touches the outline and which way (degrees, 90 is up) its
+    /// stem points; None puts it at the middle of the first edge, pointing out of the area.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<(Point, f64)>,
+    /// Names of `params` the directive keeps off the sheet (Altium's ISHIDDEN), kept for export.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<String>,
+}
+
+/// Whether a parameter set of this name is Altium's Differential Pair directive.
+fn diff_pair_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("DIFFPAIR") || name.eq_ignore_ascii_case("Differential Pair")
 }
 
 impl Blanket {
+    /// Whether the directive attached to it is a Differential Pair one.
+    pub fn is_diff_pair(&self) -> bool {
+        diff_pair_name(&self.name)
+    }
+
     pub fn bbox(&self) -> coppercraft_geom::Rect {
         self.points.iter().copied().collect()
     }
@@ -252,6 +336,20 @@ impl Blanket {
     }
 }
 
+/// A picture on a sheet. `hash` is the SHA-256 (hex) of the PNG bytes in `Project::images`, so
+/// the sheet file stays small and the same picture used twice is stored once.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Image {
+    pub a: Point,
+    pub b: Point,
+    pub hash: String,
+    /// Keep the picture's proportions (fit inside the box) instead of stretching it.
+    #[serde(default)]
+    pub keep_aspect: bool,
+    #[serde(default)]
+    pub border: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextFrame {
     pub a: Point,
@@ -270,6 +368,9 @@ pub struct TextFrame {
     /// The font: `Stroke` is the schematic's default look, or a bundled TrueType family.
     #[serde(default, skip_serializing_if = "crate::pcb::TextFont::is_stroke")]
     pub font: crate::pcb::TextFont,
+    /// The text's colour as `0xRRGGBB` (the item's colour is the box's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
     /// Alignment, wrapping and colours (Altium's text frame Properties).
     #[serde(default, skip_serializing_if = "FrameStyle::is_default")]
     pub style: FrameStyle,
@@ -306,6 +407,42 @@ impl FrameStyle {
     }
 }
 
+impl TextFrame {
+    /// Its box, lower left and upper right.
+    pub fn corners(&self) -> (Point, Point) {
+        let (a, b) = (self.a, self.b);
+        (Point { x: a.x.min(b.x), y: a.y.min(b.y) }, Point { x: a.x.max(b.x), y: a.y.max(b.y) })
+    }
+
+    /// The margin beside and above the text: a third of its size, less when the box is so low
+    /// that the first line would otherwise not fit.
+    pub fn margin(&self) -> (crate::geom::Coord, crate::geom::Coord) {
+        let (lo, hi) = self.corners();
+        let pad = self.size / 3;
+        (pad, pad.min(((hi.y - lo.y - self.size) / 2).max(0)))
+    }
+
+    /// Where each wrapped line that fits goes: the point and the fraction of its width left of it.
+    /// The first line is drawn even in a box lower than the text, as Altium draws it.
+    pub fn line_places(&self, lines: usize) -> impl Iterator<Item = (Point, f64)> + '_ {
+        let (lo, hi) = self.corners();
+        let (px, py) = self.margin();
+        let (x, ax) = match self.style.align {
+            FrameAlign::Left => (lo.x + px, 0.0),
+            FrameAlign::Centre => ((lo.x + hi.x) / 2, 0.5),
+            FrameAlign::Right => (hi.x - px, 1.0),
+        };
+        (0..lines as crate::geom::Coord).map(move |i| (i, hi.y - py - i * self.size * 3 / 2)).take_while(move |&(i, y)| i == 0 || y - self.size >= lo.y).map(move |(_, y)| (Point { x, y }, ax))
+    }
+}
+
+impl ParameterSet {
+    /// Altium's Differential Pair directive, drawn as a pair of lines that swell apart.
+    pub fn is_diff_pair(&self) -> bool {
+        diff_pair_name(&self.name)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ParameterSet {
     /// The tip that touches a wire.
@@ -314,6 +451,9 @@ pub struct ParameterSet {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
     pub params: Vec<Param>,
+    /// Names of the parameters Altium keeps off the printed page (its Hidden switch).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<String>,
 }
 
 impl Shape {
@@ -436,7 +576,7 @@ pub fn masked(sheet: &Sheet) -> std::collections::HashSet<Id> {
             Kind::ParameterSet(p) => inside(&[p.at]),
             Kind::SheetSymbol(x) => inside(&[x.at, coppercraft_geom::pt(x.at.x + x.size.x, x.at.y - x.size.y)]),
             Kind::HarnessConnector(x) => inside(&[x.at, coppercraft_geom::pt(x.at.x + x.size.x, x.at.y - x.size.y)]),
-            Kind::Text(_) | Kind::Shape(_) | Kind::TextFrame(_) | Kind::CompileMask { .. } | Kind::Blanket(_) => false,
+            Kind::Text(_) | Kind::Shape(_) | Kind::TextFrame(_) | Kind::CompileMask { .. } | Kind::Blanket(_) | Kind::Image(_) => false,
         })
         .map(|i| i.id)
         .collect()
@@ -549,6 +689,25 @@ impl PartAttrs {
 pub struct Symbol {
     pub pins: Vec<Pin>,
     pub shapes: Vec<Shape>,
+    /// How each shape was drawn, by position in `shapes`; shapes past the end (or all of them,
+    /// when empty) are drawn in the symbol colours.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub styles: Vec<Style>,
+}
+
+impl Symbol {
+    /// The style of shape `i`.
+    pub fn style(&self, i: usize) -> Style {
+        self.styles.get(i).copied().unwrap_or_default()
+    }
+
+    /// Remove shape `i`, and its style.
+    pub fn remove_shape(&mut self, i: usize) -> Shape {
+        if i < self.styles.len() {
+            self.styles.remove(i);
+        }
+        self.shapes.remove(i)
+    }
 }
 
 /// A symbol pin. As in Altium, `at` is where the pin meets the body and the electrical end is
@@ -564,8 +723,18 @@ pub struct Pin {
     pub angle: f64,
     pub electrical: PinType,
     pub hidden: bool,
+    /// Altium's per-pin switches for printing the number and the name beside the pin.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_number: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_name: bool,
     /// Which part of a multi-part symbol; 0 means every part.
     pub part: u32,
+    /// Altium's custom font sizes for this pin's number and name; 0 is the sheet's system font.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub number_size: i64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub name_size: i64,
 }
 
 impl Pin {
@@ -984,6 +1153,15 @@ pub fn parse_overbar(name: &str) -> (String, Vec<(f64, f64)>) {
             text.extend(&cs[1..]);
             ranges.push((0, text.chars().count()));
             break;
+        } else if cs.get(i + 1) == Some(&'\\') {
+            // Altium's own form: a backslash after each barred character (`E\N\`).
+            let start = text.chars().count();
+            text.push(cs[i]);
+            match ranges.last_mut() {
+                Some(last) if last.1 == start => last.1 += 1,
+                _ => ranges.push((start, start + 1)),
+            }
+            i += 2;
         } else {
             text.push(cs[i]);
             i += 1;
@@ -1033,7 +1211,7 @@ pub fn has_body(symbol: &Symbol) -> bool {
 /// The label for `pin` placed with `pl`, or None when the name adds nothing (empty, the same as
 /// the number) or the symbol has no body to put it in.
 pub fn pin_label(symbol: &Symbol, pin: &Pin, pl: &crate::geom::Placement) -> Option<PinLabel> {
-    if pin.hidden || pin.name.is_empty() || pin.name == pin.number || pin.name == "~" || pin.name == "*" {
+    if pin.hidden || pin.hide_name || pin.name.is_empty() || (pin.name == pin.number && !pin.hide_number) || pin.name == "~" || pin.name == "*" {
         return None;
     }
     if !has_body(symbol) {
@@ -1041,7 +1219,8 @@ pub fn pin_label(symbol: &Symbol, pin: &Pin, pl: &crate::geom::Placement) -> Opt
     }
     let (body, hot) = (pl.apply(pin.at), pl.apply(pin.hot()));
     let (dx, dy) = (body.x - hot.x, body.y - hot.y);
-    let gap = 600_000;
+    // 70 mil inside the body, as Altium prints it.
+    let gap = 1_778_000;
     let (text, bars) = parse_overbar(&pin.name);
     Some(if dx.abs() >= dy.abs() {
         let s = dx.signum();
@@ -1064,13 +1243,30 @@ mod pin_label_tests {
         assert_eq!(t, "AWRB");
         assert_eq!(b, vec![(0.25, 0.75)]);
         assert_eq!(parse_overbar("~").0, "~");
+        assert_eq!(parse_overbar("E\\N\\"), ("EN".into(), vec![(0.0, 1.0)]));
+    }
+
+    #[test]
+    fn a_name_equal_to_a_hidden_number_is_still_printed() {
+        let pin = Pin { number: "2".into(), name: "2".into(), at: Point::ZERO, length: 2_540_000, angle: 180.0, electrical: PinType::Passive, hidden: false, hide_number: true, hide_name: false, part: 0, number_size: 0, name_size: 0 };
+        let s = Symbol { pins: vec![pin.clone()], shapes: vec![Shape::Rect { a: Point::ZERO, b: Point { x: 7_620_000, y: 7_620_000 }, width: 0, filled: false }], ..Default::default() };
+        let pl = crate::geom::Placement::default();
+        assert_eq!(pin_label(&s, &pin, &pl).map(|l| l.text), Some("2".into()));
+        assert!(pin_label(&s, &Pin { hide_number: false, ..pin }, &pl).is_none());
+    }
+
+    #[test]
+    fn a_text_frame_lower_than_its_text_still_prints_one_line() {
+        let f = TextFrame { a: Point::ZERO, b: Point { x: 10_000_000, y: 2_000_000 }, text: "NF".into(), size: 3_500_000, border: false, fill: false, note: false, author: String::new(), font: Default::default(), color: None, style: FrameStyle { align: FrameAlign::Centre, ..Default::default() } };
+        let at: Vec<_> = f.line_places(3).collect();
+        assert_eq!((at.len(), at[0].0.x, at[0].1), (1, 5_000_000, 0.5));
     }
 
     #[test]
     fn a_triangle_body_gets_pin_names_but_small_arrows_do_not() {
         let mil = |x: i64, y: i64| Point { x: x * 25_400, y: y * 25_400 };
         let line = |a, b| Shape::Line { a, b, width: 254_000 };
-        let pin = Pin { number: "3".into(), name: "IN+".into(), at: mil(-200, 100), length: 200 * 25_400, angle: 180.0, electrical: PinType::Input, hidden: false, part: 0 };
+        let pin = Pin { number: "3".into(), name: "IN+".into(), at: mil(-200, 100), length: 200 * 25_400, angle: 180.0, electrical: PinType::Input, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0 };
         let mut s = Symbol { pins: vec![pin.clone()], ..Default::default() };
         s.shapes = vec![line(mil(-200, 300), mil(-200, -300)), line(mil(-200, -300), mil(300, 0)), line(mil(300, 0), mil(-200, 300))];
         let l = pin_label(&s, &pin, &crate::geom::Placement::default()).expect("op-amp triangle of lines is a body");
@@ -1083,6 +1279,11 @@ mod pin_label_tests {
         assert!(!has_body(&s));
         s.shapes = vec![Shape::Polygon { points: vec![mil(-200, 300), mil(-200, -300), mil(300, 0)], width: 254_000, filled: false }];
         assert!(has_body(&s));
+
+        // A pin whose name Altium keeps off the page gets no label.
+        s.shapes = vec![line(mil(-200, 300), mil(-200, -300)), line(mil(-200, -300), mil(300, 0)), line(mil(300, 0), mil(-200, 300))];
+        let quiet = Pin { hide_name: true, ..pin.clone() };
+        assert!(pin_label(&s, &quiet, &crate::geom::Placement::default()).is_none());
     }
 }
 
@@ -1101,6 +1302,8 @@ pub struct LabelPlace {
     /// Text height and angle (upright: within -90..90 degrees).
     pub size: i64,
     pub angle: f64,
+    /// Turned half round inside its box, as Altium keeps a part's text set at 180 degrees.
+    pub flipped: bool,
 }
 
 /// Text of a symbol turned with its part, kept readable as Altium does: text that would read
@@ -1198,7 +1401,7 @@ pub fn component_labels(c: &Component) -> (LabelPlace, Option<LabelPlace>) {
             l.at = l.at + off;
             l
         });
-        let designator = find("Designator", d).unwrap_or(LabelPlace { text: String::new(), at: c.placement.at, anchor: (0.0, 0.0), size: LABEL_H, angle: 0.0 });
+        let designator = find("Designator", d).unwrap_or(LabelPlace { text: String::new(), at: c.placement.at, anchor: (0.0, 0.0), size: LABEL_H, angle: 0.0, flipped: false });
         return (designator, find("Comment", label_offset(c, COMMENT_OFFSET)));
     }
     let r = component_extent(c);
@@ -1211,8 +1414,8 @@ pub fn component_labels(c: &Component) -> (LabelPlace, Option<LabelPlace>) {
         (Point { x: r.centre().x, y: r.max.y + gap }, (0.5, 0.0), Point { x: r.centre().x, y: r.min.y - gap }, (0.5, 1.0))
     };
     let k = label_offset(c, COMMENT_OFFSET);
-    let designator = LabelPlace { text: part_designator(c), at: dpos + d, anchor: danchor, size: LABEL_H, angle: 0.0 };
-    let comment = crate::params::comment(c).filter(|v| !v.is_empty()).map(|v| LabelPlace { text: v, at: cpos + k, anchor: canchor, size: LABEL_H, angle: 0.0 });
+    let designator = LabelPlace { text: part_designator(c), at: dpos + d, anchor: danchor, size: LABEL_H, angle: 0.0, flipped: false };
+    let comment = crate::params::comment(c).filter(|v| !v.is_empty()).map(|v| LabelPlace { text: v, at: cpos + k, anchor: canchor, size: LABEL_H, angle: 0.0, flipped: false });
     (designator, comment)
 }
 
@@ -1802,7 +2005,7 @@ mod tests {
     }
 
     fn wires(ws: &[(Point, Point)]) -> Sheet {
-        let items = ws.iter().enumerate().map(|(i, (a, b))| Item { id: Id(i as u64 + 1), origin: None, kind: Kind::Wire { points: vec![*a, *b], style: Default::default() } }).map(Into::into).collect();
+        let items = ws.iter().enumerate().map(|(i, (a, b))| Item { id: Id(i as u64 + 1), origin: None, style: Default::default(), kind: Kind::Wire { points: vec![*a, *b], style: Default::default() } }).map(Into::into).collect();
         Sheet { items, ..Default::default() }
     }
 
@@ -1857,7 +2060,7 @@ mod tests {
         let row = a.rect().centre().y;
         let mut sheet = wires(&[(pt(-300_000_000, row), pt(300_000_000, row)), (pt(-500_000, row), pt(500_000, row))]);
         for (i, label) in [a, label("AB", 0), label("Away", 140_000_000)].into_iter().enumerate() {
-            sheet.items.push(Item { id: Id(10 + i as u64), origin: None, kind: Kind::NetLabel(label) }.into());
+            sheet.items.push(Item { id: Id(10 + i as u64), origin: None, style: Default::default(), kind: Kind::NetLabel(label) }.into());
         }
         let texts = sheet_texts(&sheet);
         let mut expected = Vec::new();

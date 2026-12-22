@@ -8,6 +8,7 @@ description = "Coppercraft's native design model: projects, schematics, boards, 
 [dependencies]
 coppercraft-geom = { path = "../coppercraft-geom" }
 coppercraft-rules = { path = "../coppercraft-rules" }
+jiff = "1"
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2 = "0.10"

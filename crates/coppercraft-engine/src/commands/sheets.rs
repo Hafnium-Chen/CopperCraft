@@ -461,7 +461,7 @@ cmd!(EDIT_BREAK_WIRE, "edit.break_wire", "Break Wire", "Cut the wire (or bus) un
         for part in [first, second] {
             if keep(&part) {
                 let id = if ids.is_empty() { old.id } else { s.project.new_id() };
-                s.project.sheets[a.sheet].items.insert(at_i, sch::Item { id, origin: None, kind: make(part) }.into());
+                s.project.sheets[a.sheet].items.insert(at_i, sch::Item { id, origin: None, style: Default::default(), kind: make(part) }.into());
                 at_i += 1;
                 ids.push(id.0);
             }
@@ -818,6 +818,11 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 ("width", sch::Shape::Line { width, .. } | sch::Shape::Polyline { width, .. } | sch::Shape::Polygon { width, .. } | sch::Shape::Rect { width, .. } | sch::Shape::RoundRect { width, .. } | sch::Shape::Arc { width, .. } | sch::Shape::Ellipse { width, .. } | sch::Shape::Bezier { width, .. }) => *width = val::<Len>("width", val_)?.0,
                 ("filled", sch::Shape::Polygon { filled, .. } | sch::Shape::Rect { filled, .. } | sch::Shape::RoundRect { filled, .. } | sch::Shape::Ellipse { filled, .. }) => *filled = val("filled", val_)?,
                 _ => return Err(unknown("drawing shape", "width, and filled for closed shapes; move or redraw it for the rest")),
+            },
+            sch::Kind::Image(m) => match key.as_str() {
+                "keep_aspect" => m.keep_aspect = val("keep_aspect", val_)?,
+                "border" => m.border = val("border", val_)?,
+                _ => return Err(unknown("image", "keep_aspect and border; move or resize it with the handles")),
             },
             sch::Kind::Wire { style, .. } => line_prop(style, sch::LineWidth::Small, &key, val_)?,
             sch::Kind::Bus { style, .. } => line_prop(style, sch::LineWidth::Large, &key, val_)?,
