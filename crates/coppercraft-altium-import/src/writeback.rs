@@ -56,7 +56,7 @@ fn io(path: &Path) -> impl Fn(std::io::Error) -> Error + '_ {
 /// `.PrjPcb` with its documents, or one `.PcbDoc`/`.SchDoc`). Files whose design was not edited
 /// are copied unchanged byte for byte. Refuses to write over `source`.
 pub fn export(project: &Project, source: &Path, dir: &Path) -> Result<Report, Error> {
-    let src_dir = source.parent().unwrap_or(Path::new("."));
+    let src_dir = folder_of(source);
     if std::fs::canonicalize(dir).ok().is_some_and(|d| std::fs::canonicalize(src_dir).ok() == Some(d)) {
         return Err(Error::Read { path: dir.display().to_string(), msg: "is the folder the Altium originals are in; choose another folder so the originals are kept".into() });
     }
@@ -71,9 +71,23 @@ pub fn export(project: &Project, source: &Path, dir: &Path) -> Result<Report, Er
     Ok(report)
 }
 
+/// The folder `source` is in: "." for a bare file name, whose `parent` is empty.
+fn folder_of(source: &Path) -> &Path {
+    source.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
+/// Refuse when a net of the Altium file (Nets6 record `k`, model net `k`) is no longer net `k` of
+/// the board: the file's records are kept by position, so copper would be written on other nets.
+/// Nets appended after them are fine.
+fn check_nets(board: &Board, doc: &PcbDoc, file: &str) -> Result<(), Error> {
+    let was = crate::pcb::board(&mut Project::new("reference"), doc, file, &mut vec![]).nets;
+    let Some((k, net)) = was.iter().enumerate().find(|(k, n)| board.nets.get(*k).is_none_or(|b| b.name != n.name)) else { return Ok(()) };
+    Err(Error::Read { path: file.into(), msg: format!("board {}: nets that were in the Altium file were deleted, renamed or reordered here (the first is net {} \"{}\"), and writing back would put copper on the wrong nets (nothing was written); undo that change, or make it in Altium and import the project again", board.name, k + 1, net.name) })
+}
+
 /// [`export`] in memory: each file's path relative to the output folder and its bytes.
 pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)>, Report), Error> {
-    let src_dir = source.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let src_dir = folder_of(source).to_path_buf();
     let mut rel: Vec<PathBuf> = vec![];
     let mut changed_params = None;
     let mut changed_variants = None;
@@ -94,7 +108,11 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
                 changed_variants = Some(format!("{}: changed variants (parts not fitted, alternate parts and variant parameters) are not written back to the .PrjPcb yet: change them in Altium under Project > Variants", file_name(source)));
             }
             for d in prj.documents() {
-                let r = PathBuf::from(d.replace('\\', "/"));
+                let slashed = d.replace('\\', "/");
+                if slashed.starts_with('/') || slashed.as_bytes().get(1) == Some(&b':') || slashed.split('/').any(|c| c == "..") {
+                    return Err(Error::Read { path: file_name(source), msg: format!("document {d} is outside the project's folder (an absolute path, a drive letter or `..`), so writing it back could overwrite the original (nothing was written); move it into the project's folder in Altium and import the project again") });
+                }
+                let r = PathBuf::from(slashed);
                 if src_dir.join(&r).is_file() {
                     rel.push(r);
                 }
@@ -133,6 +151,7 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         {
             let from = src_dir.join(r);
             let doc = PcbDoc::from_bytes(&std::fs::read(&from).map_err(io(&from))?).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
+            check_nets(b, &doc, &name)?;
             let (now, was) = (b.stack.copper_count(), doc.copper_layers().len());
             if now != was {
                 return Err(Error::LayerCount { board: b.name.clone(), now, file: name, was });
