@@ -19,7 +19,14 @@ cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir
             _ => a.dir.clone(),
         };
         let name = if a.name.is_empty() { s.project.name.clone() } else { a.name };
-        let f = coppercraft_kicad::write_project(&s.project, &dir, &name).map_err(|e| Error::Refused(format!("could not write the KiCad project: {e}")))?;
+        let mut f = coppercraft_kicad::write_project(&s.project, &dir, &name).map_err(|e| Error::Refused(format!("could not write the KiCad project: {e}")))?;
+        // KiCad has no embedded boards: a panel is written with its outline and rails alone.
+        for b in s.project.boards.iter().filter(|b| !b.arrays.is_empty()) {
+            let mut boards: Vec<String> = b.arrays.iter().map(|a| format!("`{}`", a.child)).collect();
+            boards.sort();
+            boards.dedup();
+            f.warnings.push(format!("panel `{}` is written without the boards on it ({}): order the panel from export.gerbers or outjob.run instead", b.name, boards.join(", ")));
+        }
         let base = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         Ok(json!({
             "dir": dir,
