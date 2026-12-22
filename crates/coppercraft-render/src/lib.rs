@@ -897,9 +897,9 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                 }
             }
             sch::Kind::NetLabel(l) => {
-                // Upright, just off the hot spot; `Label::rect` covers both.
+                // Upright, just off the hot spot, where the canvas draws it and `Label::rect` hits it.
                 let (angle, anchor) = l.readable();
-                v.text_in(&l.font, &l.text, l.baseline(), l.height(), angle, anchor, thin, NET_LABEL);
+                v.text_in(&l.font, &l.text, l.box_bottom(), l.height(), angle, anchor, thin, NET_LABEL);
             }
             sch::Kind::PowerPort(pp) => power_port(v, pp, thin),
             sch::Kind::Port(p) => {
@@ -1254,7 +1254,53 @@ fn power_port(v: &mut View, pp: &sch::PowerPort, thin: f32) {
         v.ring(c, r, thin, POWER);
     }
     if pp.show_net {
+        // In the stroke font the look places the baseline itself, so the name is not lifted by its descent.
+        let lifted = v.box_bottom;
+        v.box_bottom &= !pp.font.face.is_stroke();
         v.text_in(&pp.font.face, &pp.net, l.label, pp.font.height(look::POWER_TEXT_H), 0.0, l.anchor, thin, POWER);
+        v.box_bottom = lifted;
+    }
+}
+
+#[cfg(test)]
+mod text_gap_tests {
+    use super::*;
+    use coppercraft_model::geom::pt;
+    use coppercraft_model::pcb::TextFont;
+
+    const MIL: i64 = 25_400;
+
+    #[test]
+    fn net_label_text_clears_its_wire_in_every_rotation() {
+        for angle in [0.0, 90.0, 180.0, 270.0] {
+            let mut l = sch::Label { at: pt(100 * MIL, 100 * MIL), text: "USB_D-".into(), angle, size: 0, font: TextFont::Stroke };
+            let (drawn, anchor) = l.readable();
+            // How far `p` is off the wire, on the side the text is read from above.
+            let above = |l: &sch::Label, p: Point| if drawn == 0.0 { p.y - l.at.y } else { l.at.x - p.x };
+            assert_eq!(above(&l, l.box_bottom()), 15 * MIL / 2, "{angle}");
+            assert!(l.rect().contains(l.at), "{angle}");
+            // A TrueType face stands its box on the point, where Altium has it.
+            l.font = TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false };
+            assert_eq!(l.box_bottom(), l.at, "{angle}");
+            let glyphs = coppercraft_gerber::ttf::placed(&l.text, "Liberation Sans", false, false, l.height(), l.baseline(), drawn, anchor);
+            let lowest = glyphs.iter().flat_map(|g| &g.outline).map(|&p| above(&l, p)).min().expect("glyphs");
+            assert!((0..30 * MIL).contains(&lowest), "{angle}: {lowest}");
+        }
+    }
+
+    #[test]
+    fn power_names_keep_a_small_even_gap_from_their_symbol() {
+        let port = |net: &str, angle: f64| sch::PowerPort { at: pt(0, 0), net: net.into(), style: sch::PowerStyle::Bar, angle, show_net: true, label: pt(0, 0), font: Default::default() };
+        // The bar is 100 mil out; the name starts 20 mil past it, whichever way the port points.
+        for (angle, at) in [(0.0, pt(120 * MIL, 0)), (90.0, pt(0, 120 * MIL)), (180.0, pt(-120 * MIL, 0)), (270.0, pt(0, -120 * MIL))] {
+            assert_eq!(look::power_label(&port("VBUS", angle)).0, at, "{angle}");
+        }
+        // Above the symbol an underscore hangs below the baseline, so the baseline sits higher.
+        assert!(look::power_label(&port("USB_D-", 90.0)).0.y > 135 * MIL);
+        // An imported (TrueType) name stays where Altium puts it.
+        let mut p = port("VBUS", 90.0);
+        p.font.face = coppercraft_model::pcb::TextFont::TrueType { family: "Times New Roman".into(), bold: false, italic: false };
+        assert_eq!(look::power_label(&p).0, pt(0, 110 * MIL));
     }
 }
 

@@ -491,7 +491,9 @@ impl SheetCache {
 pub fn net_label(p: &egui::Painter, xf: &Xf, l: &sch::Label) {
     let (angle, anchor) = l.readable();
     let align = if anchor.0 > 0.5 { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM };
-    text_in(p, xf, &l.font, l.at, &l.text, l.height(), align, angle, rgb(NET_LABEL));
+    // The stroke font's galley stands on its bottom, a TrueType face on its baseline.
+    let at = if l.font.is_stroke() { l.box_bottom() } else { l.baseline() };
+    text_in(p, xf, &l.font, at, &l.text, l.height(), align, angle, rgb(NET_LABEL));
 }
 
 /// The connection points to mark on the canvas: those of net labels that are selected (`ids`) or
@@ -987,7 +989,17 @@ pub fn power_port(p: &egui::Painter, xf: &Xf, pp: &sch::PowerPort) {
         p.circle_stroke(xf.p(c), xf.len(r), s);
     }
     if pp.show_net {
-        text_in(p, xf, &pp.font.face, l.label, &pp.net, pp.font.height(look::POWER_TEXT_H), align(l.anchor), 0.0, rgb(POWER));
+        let h = pp.font.height(look::POWER_TEXT_H);
+        // The stroke font's galley is its whole line: move it so the letters themselves stand
+        // where the look puts them, above a descent and below the room over the capitals.
+        let shift = match l.anchor.1 {
+            _ if !pp.font.face.is_stroke() => 0.0,
+            y if y < 0.25 => -sch::EM * sch::DESCENT,
+            y if y > 0.75 => 0.15,
+            _ => 0.0,
+        };
+        let at = l.label + pt(0, (h as f64 * shift).round() as Coord);
+        text_in(p, xf, &pp.font.face, at, &pp.net, h, align(l.anchor), 0.0, rgb(POWER));
     }
 }
 
