@@ -94,7 +94,21 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
             Some(l) if l == "bottom" || l == "bottom layer" => Some(true),
             Some(l) => return Err(Error::Refused(format!("layer `{l}` is not a side: use \"top\" or \"bottom\""))),
         };
-        let drawn = a.new_designator.as_deref().filter(|d| d.trim() != a.designator).and_then(|_| coppercraft_connect::channels::expand(&s.project).drawn_names().remove(&a.designator));
+        let (mut drawn, mut taken) = (None, None);
+        if let Some(d) = a.new_designator.as_deref().map(str::trim).filter(|d| *d != a.designator) {
+            let mut names = coppercraft_connect::channels::expand(&s.project).drawn_names();
+            drawn = names.remove(&a.designator);
+            let on_sheet = |d: &str| s.project.sch_components().any(|(_, c)| c.designator == d);
+            // The sheet's part is renamed too, so it must not end up sharing a name there.
+            let channels: Vec<&str> = names.iter().filter(|(n, of)| *n == d || *of == d).map(|(n, _)| n.as_str()).collect();
+            taken = if !channels.is_empty() {
+                Some(format!("{d} is taken by a part on a sheet used more than once ({} on the board): pick another designator for {}", channels.join(", "), a.designator))
+            } else if on_sheet(&a.designator) && on_sheet(d) {
+                Some(format!("{d} is already on the schematic: pick another designator for {}", a.designator))
+            } else {
+                None
+            };
+        }
         let b = board_mut(s, a.board)?;
         if let Some(d) = drawn.filter(|_| b.components.iter().any(|c| c.designator == a.designator)) {
             return Err(Error::Refused(format!("{} is one channel of {d}, so it cannot have a name of its own: rename {d} on the sheet (sch.set_param), then run Update PCB", a.designator)));
@@ -109,6 +123,9 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
             }
             if b.components.iter().any(|c| c.designator == d) {
                 return Err(Error::Refused(format!("{d} is already on the board: pick another designator for {}", a.designator)));
+            }
+            if let Some(why) = taken {
+                return Err(Error::Refused(why));
             }
         }
         let c = &mut *b.components[ci];
