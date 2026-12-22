@@ -287,9 +287,7 @@ impl Flat<'_> {
                 self.put(*layer, xf, net, Geo::Poly(rings), role, idx);
             }
             Kind::Text(t) if t.layer.is_copper() => {
-                // The stroke font advances 6 units per glyph on a 6-unit height; glyphs are 4 wide.
-                let n = t.text.chars().count().max(1) as f64;
-                let w = ((n * 6.0 - 2.0) / 6.0 * t.height as f64).round() as Coord;
+                let w = coppercraft_model::stroke_font::width(&t.text, t.height);
                 let (x0, x1) = if t.mirror { (-w, 0) } else { (0, w) };
                 let ring = [pt(x0, 0), pt(x1, 0), pt(x1, t.height), pt(x0, t.height)].iter().map(|p| xf.p(t.at + p.rotated(t.angle))).collect::<Vec<_>>();
                 // Strokes reach half their width past the glyph box.
