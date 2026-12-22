@@ -88,7 +88,7 @@ mod tests {
 
     /// Every board item of `board`, by id.
     fn snapshot(s: &Session, board: usize) -> std::collections::BTreeMap<u64, coppercraft_model::pcb::Item> {
-        s.project.boards[board].items.iter().map(|i| (i.id.0, i.clone())).collect()
+        s.project.boards[board].items.iter().map(|i| (i.id.0, (**i).clone())).collect()
     }
 
     /// Export the session and check every file is the original byte for byte, except the board,

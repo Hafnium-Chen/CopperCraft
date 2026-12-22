@@ -212,10 +212,10 @@ fn connection_for(board: &Board, c: &Cu, layers: &[Layer], settings: &Settings, 
     let selected = if rules.is_empty() {
         None
     } else {
-        let component = c.footprint_item.map(|(index, _)| &board.components[index]);
+        let component = c.footprint_item.map(|(index, _)| &*board.components[index]);
         let source = match (component, c.footprint_item, c.item) {
             (Some(owner), Some((_, index)), _) => Some(&owner.footprint.items[index]),
-            (_, _, Some(index)) => Some(&board.items[index]),
+            (_, _, Some(index)) => Some(&*board.items[index]),
             _ => None,
         };
         source.and_then(|source| {
@@ -323,7 +323,7 @@ pub fn repour(board: &mut Board, id: Id, s: &Settings) -> Result<(), Error> {
 fn store(board: &mut Board, id: Id, fill: Vec<Polygon>, s: &Settings) {
     let Some(idx) = board.items.iter().position(|it| it.id == id) else { return };
     if let Kind::Pour(p) = &mut board.items[idx].kind {
-        p.fill = fill;
+        p.fill = fill.into();
     }
     let cu = flat::flatten(board, s.tolerance.max(100));
     let h = stamp(board, idx, s, &cu).unwrap_or(0);

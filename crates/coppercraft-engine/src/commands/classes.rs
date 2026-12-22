@@ -93,7 +93,7 @@ cmd!(PCB_SELECT_QUERY, "pcb.select.query", "PCB Filter", "Select the board objec
         struct A { #[serde(default)] board: usize, query: String }
         let a: A = params("pcb.select.query", v)?;
         let q = Query::parse(&a.query).map_err(|e| Error::Refused(format!("{e}. Write queries like InNet('GND') and IsVia, InNetClass('Power'), OnLayer('Top Layer'), IsComponent")))?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let found = coppercraft_drc::query(b, &q);
         let (mut items, mut pads, mut parts) = (vec![], vec![], 0);
         for r in &found {

@@ -33,7 +33,7 @@ fn sheet(id: u64, name: &str, ref_: &str, with_port: bool) -> Sheet {
         items.push(wire(8, pt(mm(80.0), mm(100.0)), p1));
         items.push(label(9, pt(mm(80.0), mm(100.0)), "LOCAL"));
     }
-    Sheet { id: Id(id), name: name.into(), file: format!("{name}.SchDoc"), size: pt(mm(297.0), mm(210.0)), items, params: vec![], template: String::new(), ..Default::default() }
+    Sheet { id: Id(id), name: name.into(), file: format!("{name}.SchDoc"), size: pt(mm(297.0), mm(210.0)), items: items.into_iter().map(Into::into).collect::<Vec<_>>(), params: vec![], template: String::new(), ..Default::default() }
 }
 
 fn footprint() -> Footprint {
@@ -99,6 +99,7 @@ fn board() -> Board {
         Edge::Line { a: pt(0, mm(20.0)), b: pt(0, 0) },
     ];
     Board {
+        schematic_constraints: Default::default(),
         id: Id(50),
         name: "Main".into(),
         file: "Main.PcbDoc".into(),
@@ -116,7 +117,6 @@ fn board() -> Board {
         fab: None,
         arrays: vec![],
         rooms: vec![],
-        schematic_constraints: Default::default(),
         shelved: vec![],
         tables: vec![],
         impedance: vec![],
@@ -128,7 +128,7 @@ fn board() -> Board {
             rule(pcb::RuleKind::Clearance, "Clearance", &[("GAP", "0.15mm")]),
             rule(pcb::RuleKind::Width, "Width", &[("MINLIMIT", "0.15mm"), ("PREFEREDWIDTH", "0.25mm"), ("MAXLIMIT", "2mm")]),
         ],
-        components: vec![comp(1, "R1", pt(mm(20.0), mm(10.0)), 0.0, false), comp(2, "R2", pt(mm(40.0), mm(10.0)), 90.0, true)],
+        components: vec![comp(1, "R1", pt(mm(20.0), mm(10.0)), 0.0, false), comp(2, "R2", pt(mm(40.0), mm(10.0)), 90.0, true)].into_iter().map(Into::into).collect::<Vec<_>>(),
         items: vec![
             it(Some(0), pcb::Kind::Track { layer: Layer::Copper(0), a: pt(mm(21.0), mm(10.0)), b: pt(mm(30.0), mm(10.0)), width: mm(0.25) }),
             it(Some(0), pcb::Kind::Arc { layer: Layer::Copper(0), arc: Arc::from_angles(pt(mm(30.0), mm(15.0)), mm(5.0), 270.0, 360.0), width: mm(0.25) }),
@@ -144,18 +144,18 @@ fn board() -> Board {
                     order: 1,
                     remove_islands: true,
                     settings: Default::default(),
-                    fill: vec![Polygon::new(vec![pt(mm(2.0), mm(2.0)), pt(mm(58.0), mm(2.0)), pt(mm(58.0), mm(18.0)), pt(mm(2.0), mm(18.0))])],
+                    fill: vec![Polygon::new(vec![pt(mm(2.0), mm(2.0)), pt(mm(58.0), mm(2.0)), pt(mm(58.0), mm(18.0)), pt(mm(2.0), mm(18.0))])].into(),
                     poured: 0,
                 }),
             ),
-        ],
+        ].into_iter().map(Into::into).collect::<Vec<_>>(),
     }
 }
 
 fn project() -> Project {
     let mut p = Project::new("demo");
-    p.sheets = vec![sheet(1, "Power", "R1", true), sheet(2, "Logic", "R2", false)];
-    p.boards = vec![board()];
+    p.sheets = vec![sheet(1, "Power", "R1", true).into(), sheet(2, "Logic", "R2", false).into()];
+    p.boards = vec![board().into()];
     p
 }
 
@@ -247,8 +247,8 @@ fn hierarchy_connects_sheet_entries_to_ports() {
         return;
     };
     let mut top = Sheet { id: Id(1), name: "Top".into(), file: "Top.SchDoc".into(), size: pt(mm(297.0), mm(210.0)), items: vec![], params: vec![], template: String::new(), ..Default::default() };
-    top.items.push(item(1, Kind::Component(resistor("R1", "1k", pt(mm(60.0), mm(140.0)), "a"))));
-    top.items.push(wire(2, pt(mm(65.08), mm(140.0)), pt(mm(100.0), mm(140.0))));
+    top.items.push(item(1, Kind::Component(resistor("R1", "1k", pt(mm(60.0), mm(140.0)), "a"))).into());
+    top.items.push(wire(2, pt(mm(65.08), mm(140.0)), pt(mm(100.0), mm(140.0))).into());
     top.items.push(item(
         3,
         Kind::SheetSymbol(sch::SheetSymbol {
@@ -259,13 +259,13 @@ fn hierarchy_connects_sheet_entries_to_ports() {
             entries: vec![sch::SheetEntry { name: "SIG".into(), side: sch::Side::Left, offset: mm(10.0), io: sch::PortIo::Bidirectional, ..Default::default() }],
             ..Default::default()
         }),
-    ));
+    ).into());
     let mut child = Sheet { id: Id(2), name: "Child".into(), file: "Child.SchDoc".into(), size: pt(mm(297.0), mm(210.0)), items: vec![], params: vec![], template: String::new(), ..Default::default() };
-    child.items.push(item(1, Kind::Component(resistor("R2", "1k", pt(mm(100.0), mm(100.0)), "b"))));
-    child.items.push(wire(2, pt(mm(80.0), mm(100.0)), pt(mm(94.92), mm(100.0))));
-    child.items.push(item(3, Kind::Port(sch::Port { at: pt(mm(80.0), mm(100.0)), name: "SIG".into(), io: sch::PortIo::Bidirectional, width: mm(10.0), height: mm(2.0), vertical: false, ..Default::default() })));
+    child.items.push(item(1, Kind::Component(resistor("R2", "1k", pt(mm(100.0), mm(100.0)), "b"))).into());
+    child.items.push(wire(2, pt(mm(80.0), mm(100.0)), pt(mm(94.92), mm(100.0))).into());
+    child.items.push(item(3, Kind::Port(sch::Port { at: pt(mm(80.0), mm(100.0)), name: "SIG".into(), io: sch::PortIo::Bidirectional, width: mm(10.0), height: mm(2.0), vertical: false, ..Default::default() })).into());
     let mut project = Project::new("hier");
-    project.sheets = vec![child, top];
+    project.sheets = vec![child.into(), top.into()];
     let dir = temp_dir("hier");
     let files = coppercraft_kicad::write_project(&project, &dir, "hier").unwrap();
     assert_eq!(files.schematics.len(), 2, "the top sheet is the root, no synthetic one");
@@ -290,14 +290,14 @@ fn board_extras_reach_the_files() {
     if let Some(pcb::Kind::Pour(pour)) = b.items.iter_mut().find_map(|i| matches!(i.kind, pcb::Kind::Pour(_)).then_some(&mut i.kind)) {
         pour.settings.clearance = Some(mm(0.4));
         pour.settings.pads = Some(pcb::PourConnect::Direct);
-        pour.fill = vec![Polygon { outline: vec![pt(mm(2.0), mm(2.0)), pt(mm(58.0), mm(2.0)), pt(mm(58.0), mm(18.0)), pt(mm(2.0), mm(18.0))], holes: vec![vec![pt(mm(10.0), mm(5.0)), pt(mm(20.0), mm(5.0)), pt(mm(20.0), mm(10.0))]] }];
+        pour.fill = vec![Polygon { outline: vec![pt(mm(2.0), mm(2.0)), pt(mm(58.0), mm(2.0)), pt(mm(58.0), mm(18.0)), pt(mm(2.0), mm(18.0))], holes: vec![vec![pt(mm(10.0), mm(5.0)), pt(mm(20.0), mm(5.0)), pt(mm(20.0), mm(10.0))]] }].into();
     }
     b.items.push(pcb::Item {
         id: Id(101),
         origin: None,
         net: None,
         kind: pcb::Kind::Pad(Pad { name: "".into(), at: pt(mm(5.0), mm(5.0)), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(3.0), mm(3.0)), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(3.0), slot: None, plated: false }), net: None }),
-    });
+    }.into());
     let dir = temp_dir("extras");
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let pcb = std::fs::read_to_string(&files.boards[0]).unwrap();

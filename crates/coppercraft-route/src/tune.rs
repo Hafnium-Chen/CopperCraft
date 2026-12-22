@@ -155,7 +155,7 @@ impl Tuned {
             for w in path[1..].windows(2) {
                 let nid = ids.next().unwrap_or_default();
                 out.push(nid);
-                board.items.push(pcb::Item { id: nid, origin: None, net, kind: pcb::Kind::Track { layer, a: w[0], b: w[1], width } });
+                board.items.push(pcb::Item { id: nid, origin: None, net, kind: pcb::Kind::Track { layer, a: w[0], b: w[1], width } }.into());
             }
         }
         out
@@ -484,7 +484,7 @@ mod tests {
     use coppercraft_geom::mm;
 
     fn track(b: &mut Board, id: u64, net: u32, a: Point, e: Point) {
-        b.items.push(pcb::Item { id: Id(id), origin: None, net: Some(NetId(net)), kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a, b: e, width: mm(0.2) } });
+        b.items.push(pcb::Item { id: Id(id), origin: None, net: Some(NetId(net)), kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a, b: e, width: mm(0.2) } }.into());
     }
 
     fn seg_dist(p: Point, a: Point, b: Point) -> f64 {
