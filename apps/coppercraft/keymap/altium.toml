@@ -729,3 +729,25 @@ context = "schematic"
 [[bind]]
 keys = "Ctrl+,"
 command = "app.preferences"
+
+# Edit > Move > Move Selection by X, Y.
+[[bind]]
+keys = "E,M,X"
+command = "edit.move.move_selection_by_x_y"
+context = "schematic"
+
+[[bind]]
+keys = "E,M,X"
+command = "edit.move.move_selection_by_x_y"
+context = "pcb"
+
+# Altium lists M,X for it on boards; on schematics the same chord is our choice, to match.
+[[bind]]
+keys = "M,X"
+command = "edit.move.move_selection_by_x_y"
+context = "schematic"
+
+[[bind]]
+keys = "M,X"
+command = "edit.move.move_selection_by_x_y"
+context = "pcb"

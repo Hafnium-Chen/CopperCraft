@@ -322,6 +322,10 @@ impl Shell {
         if self.prefs_capturing() {
             return;
         }
+        // Esc only closes the move dialog: it must not also run Cancel and drop the selection.
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.close_move_dialog() {
+            return;
+        }
         if ctx.egui_wants_keyboard_input() {
             // A project can still be saved while the keyboard is in an editor field.
             let context = self.context();

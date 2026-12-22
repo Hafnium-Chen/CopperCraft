@@ -111,6 +111,7 @@ Edit
     Drag                                        edit.move.drag
     Move                                        edit.move.move
     Move Selection                              edit.move.move_selection
+    Move Selection by X, Y...                   edit.move.move_selection_by_x_y
     Rotate Selection                            edit.rotate
     Rotate Selection Clockwise                  edit.move.rotate_selection_clockwise
     Bring To Front                              edit.move.bring_to_front
