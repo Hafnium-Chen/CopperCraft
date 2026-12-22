@@ -713,6 +713,11 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
             sch::Kind::Blanket(b) => r = r.union(b.bbox()),
         }
     }
+    // Text reaches past the points above: a long note or a part's value must not be cut off.
+    for t in sch::sheet_texts(sheet) {
+        r.add(t.rect.min);
+        r.add(t.rect.max);
+    }
     r
 }
 
@@ -811,9 +816,9 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                 }
             }
             sch::Kind::NetLabel(l) => {
-                // Upright, with its baseline on the hot spot, as the canvas draws it and `Label::rect` hits it.
+                // Upright, just off the hot spot; `Label::rect` covers both.
                 let (angle, anchor) = l.readable();
-                v.text_in(&l.font, &l.text, l.at, l.height(), angle, anchor, thin, NET_LABEL);
+                v.text_in(&l.font, &l.text, l.baseline(), l.height(), angle, anchor, thin, NET_LABEL);
             }
             sch::Kind::PowerPort(pp) => power_port(v, pp, thin),
             sch::Kind::Port(p) => {

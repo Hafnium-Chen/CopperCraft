@@ -129,11 +129,17 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
         }
     }
 
-    // Text on top of other text, a part body or a wire.
+    // Text on top of other text, a part body, a wire or a port symbol; then symbols and wires
+    // on top of each other.
     for (si, sheet) in drawing.sheets.iter().enumerate() {
-        for (t, hit) in sch::text_overlaps(sheet) {
-            let fix = if t.label != 0 { "sch.labels.tidy {} moves part text to a clear spot, or sch.label.move one by hand" } else { "move the text, port or wire so they no longer cross" };
-            out.push(ErcViolation { kind: "overlapping_text", severity: "warning", message: format!("{} overlaps {hit}", t.what), fix: fix.into(), at: Some(t.rect.centre()), items: vec![SchRef { sheet: si, id: t.item.0, pin: None }] });
+        let r = |id: coppercraft_model::Id| SchRef { sheet: si, id: id.0, pin: None };
+        for (t, hit, other) in sch::text_overlaps(sheet) {
+            let fix = if t.label != 0 { "sch.labels.tidy {} moves part text to a clear spot, or sch.label.move one by hand; if neither finds room, move the part, port or wire (edit.move)" } else { "move the text, port or wire so they no longer cross (edit.move), or shorten the text" };
+            out.push(ErcViolation { kind: "overlapping_text", severity: "warning", message: format!("{} overlaps {hit} on sheet {}", t.what, sheet.name), fix: fix.into(), at: Some(t.rect.centre()), items: vec![r(t.item), r(other)] });
+        }
+        for c in sch::symbol_overlaps(sheet) {
+            let [a, b] = &c.what;
+            out.push(ErcViolation { kind: "overlapping_objects", severity: "warning", message: format!("{a} overlaps {b} on sheet {}", sheet.name), fix: "move one of them apart (edit.move) or redraw the wire around it; for pin names, shorten or hide them in the symbol".into(), at: Some(c.at), items: vec![r(c.items[0]), r(c.items[1])] });
         }
     }
 

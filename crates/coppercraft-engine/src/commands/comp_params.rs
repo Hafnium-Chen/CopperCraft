@@ -393,9 +393,22 @@ mod tests {
     #[test]
     fn a_connector_comment_that_repeats_its_library_name_is_dropped_when_it_has_no_room() {
         let mut s = Session::default();
-        let script: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap();
-        let end = script.iter().position(|c| c["command"] == "project.save").unwrap_or(script.len());
-        s.run_script(&serde_json::Value::Array(script[..end].to_vec())).unwrap();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        // A header with wires leaving both pins up and down, and a capacitor close on its right.
+        for (part, at, rotation) in [("HDR-1x02-2.54", ["2000mil", "3500mil"], 0), ("CAP-0603", ["2300mil", "3300mil"], 90)] {
+            s.run("sch.place.part", json!({"sheet": 0, "part": part, "at": at, "rotation": rotation})).unwrap();
+        }
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        for points in [
+            [["1900mil", "3500mil"], ["1800mil", "3500mil"]],
+            [["1800mil", "3500mil"], ["1800mil", "3700mil"]],
+            [["1800mil", "3700mil"], ["2500mil", "3700mil"]],
+            [["1900mil", "3400mil"], ["1800mil", "3400mil"]],
+            [["1800mil", "3400mil"], ["1800mil", "3000mil"]],
+            [["1800mil", "3000mil"], ["2300mil", "3000mil"]],
+        ] {
+            s.run("sch.place.wire", json!({"sheet": 0, "points": points})).unwrap();
+        }
         let sheet = &s.project.sheets[0];
         let room = coppercraft_model::sch::LabelRoom::new(sheet);
         let (_, j1) = s.project.sch_components().find(|(_, c)| c.designator == "J1").unwrap();

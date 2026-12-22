@@ -40,7 +40,7 @@ pub fn touching_nets(b: &pcb::Board, at: Point, diameter: Coord) -> Vec<pcb::Net
     nets
 }
 
-/// "VIN and GND", "VIN, GND and 3V3".
+/// "VIN and GND", "VIN, GND and +3V3".
 pub(crate) fn and_list(names: &[&str]) -> String {
     match names {
         [] => String::new(),

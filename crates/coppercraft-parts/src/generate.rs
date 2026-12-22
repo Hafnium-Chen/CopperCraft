@@ -200,8 +200,9 @@ pub(crate) fn crystal_symbol() -> Symbol {
         pins: vec![
             pin("1", "1", mils(-100.0, 0.0), 180.0, mil(100.0)),
             pin("3", "3", mils(100.0, 0.0), 0.0, mil(100.0)),
-            pin("2", "GND", mils(-100.0, -100.0), 270.0, mil(100.0)),
-            pin("4", "GND", mils(100.0, -100.0), 270.0, mil(100.0)),
+            // Both are the grounded case: a "GND" name would not fit inside the small body.
+            pin("2", "2", mils(-100.0, -100.0), 270.0, mil(100.0)),
+            pin("4", "4", mils(100.0, -100.0), 270.0, mil(100.0)),
         ],
         shapes: vec![
             Shape::Rect { a: mils(-100.0, 100.0), b: mils(100.0, -100.0), width: LINE, filled: false },

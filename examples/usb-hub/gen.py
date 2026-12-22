@@ -7,10 +7,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from hubpart import TABLE, DIMS
 
-SYMS = json.load(open(os.path.join(HERE, 'syms.json')))
-SYMS['CAP-0805'] = SYMS['CAP-0603']
-MIL = 25400
-
 steps = []
 def cmd(c, **p):
     steps.append({"command": c, "params": p})
@@ -18,64 +14,33 @@ def cmd(c, **p):
 def mil(v):
     return f"{round(v)}mil"
 
-placed = {}  # designator -> (part, x, y, rot)
+def pos(x, y):
+    return [mil(x), mil(y)]
 
-def part(p, des, x, y, rot=0, value=None, **extra):
-    placed[des] = (p, x, y, rot)
-    prm = {"sheet": 0, "part": p, "at": [mil(x), mil(y)], "designator": des}
-    if rot:
-        prm["rotation"] = rot
-    if value:
-        prm["value"] = value
-    prm.update(extra)
-    cmd("sch.place.part", **prm)
+def wire(*points):
+    cmd("sch.place.wire", sheet=0, points=[pos(*p) for p in points])
 
-def rotate(x, y, rot):
-    r = math.radians(rot)
-    return (x * math.cos(r) - y * math.sin(r), x * math.sin(r) + y * math.cos(r))
+def rail(y, *xs):
+    """One wire per gap, so every pin along a rail has a wire end on it."""
+    for a, b in zip(xs, xs[1:]):
+        wire((a, y), (b, y))
 
-def pin_geom(des, number):
-    p, x, y, rot = placed[des]
-    for n, _name, ax, ay, ln, ang in SYMS[p]:
-        if n == number:
-            hx, hy = ax + ln * math.cos(math.radians(ang)), ay + ln * math.sin(math.radians(ang))
-            hx, hy = rotate(hx / MIL, hy / MIL, rot)
-            dx, dy = rotate(math.cos(math.radians(ang)), math.sin(math.radians(ang)), rot)
-            return (x + round(hx), y + round(hy)), (round(dx), round(dy))
-    raise KeyError(f"{des}.{number}")
+def power(name, x, y):
+    style = {"style": "power_ground", "angle": 270} if name == "GND" else {"angle": 90}
+    cmd("sch.place.power_port", sheet=0, at=pos(x, y), net=name, **style)
 
-POWER = {"GND", "VBUS", "+3V3"}
+def gnd(x, y):
+    power("GND", x, y)
 
-NETS = {}
-def net(des, number, name, stub=200):
-    """A short wire out of the pin ending in a net label, or a power port for supplies."""
-    NETS.setdefault(name, []).append(f"{des}.{number}")
-    (hx, hy), (dx, dy) = pin_geom(des, number)
-    end = (hx + dx * stub, hy + dy * stub)
-    cmd("sch.connect", **{"from": f"{des}.{number}", "to": [mil(end[0]), mil(end[1])]})
-    if name in POWER:
-        style = {"style": "power_ground", "angle": 270} if name == "GND" else {"angle": 90}
-        cmd("sch.place.power_port", sheet=0, at=[mil(end[0]), mil(end[1])], net=name, **style)
-    else:
-        lab = {"angle": 180} if dx < 0 else {}
-        cmd("sch.place.net_label", sheet=0, at=[mil(end[0]), mil(end[1])], text=name, **lab)
+def label(text, x, y, angle=0):
+    extra = {"angle": angle} if angle else {}
+    cmd("sch.place.net_label", sheet=0, at=pos(x, y), text=text, **extra)
 
 def noerc(des, number):
     cmd("sch.place.no_erc", pin=f"{des}.{number}")
 
-# Two-pin parts go in a grid of slots, upright: pin 1 at the bottom, pin 2 on top.
-slots = iter([(x, y) for y in (9400, 8000, 6600, 5200, 3800, 2400, 1000) for x in range(9600, 13800, 600)])
-def two_pin(p, des, value, top, bottom, **extra):
-    x, y = next(slots)
-    part(p, des, x, y, 90, value, **extra)
-    net(des, "2", top)
-    net(des, "1", bottom)
-
-def led(des, value, anode, cathode):
-    x, y = next(slots)
-    part("LED-0603", des, x, y, 270, value)
-    net(des, "2", anode)   # A on top
-    net(des, "1", cathode)
+def note(x, y, text):
+    cmd("sch.place.text", sheet=0, at=pos(x, y), size="100mil", text=text)
 
 # ---------------------------------------------------------------- project and the hub part
 cmd("project.new", name="USB Hub")
@@ -91,92 +56,203 @@ cmd("part.set", part="USB2514B", value="USB2514B", mpn="USB2514B-I/M2", manufact
 cmd("part.save", part="USB2514B")
 
 # ---------------------------------------------------------------- schematic
-part("USB2514B", "U1", 7400, 5800, value="USB2514B")
+# The drawing reads left to right: connectors and their ESD arrays, the hub, then what hangs off
+# each hub pin. Power is along the top.
 UP = ("UP_D+", "UP_D-")
 DN = [(f"DN{i}_D+", f"DN{i}_D-") for i in range(1, 5)]
-net("U1", "31", UP[0]); net("U1", "30", UP[1])
-for i, (p, n) in enumerate(DN):
-    pin_p, pin_n = [("2", "1"), ("4", "3"), ("7", "6"), ("9", "8")][i]
-    net("U1", pin_p, p); net("U1", pin_n, n)
+# Connectors upstream at the top of the column, then downstream 1 to 4.
+ports = [("J1", "D1", UP, 9500)] + [(f"J{i + 2}", f"D{i + 2}", DN[i], 7700 - 1800 * i) for i in range(4)]
+UX, UY = 8200, 6300
+
+# Every part, in the order the board is built from: designator -> (library part, x, y, rotation, value).
+AT = {"U1": ("USB2514B", UX, UY, 0, "USB2514B")}
+def at(des, p, x, y, rot=0, value=None, **extra):
+    AT[des] = (p, x, y, rot, value, extra)
+AT["U1"] += ({},)
+for j, d, _pair, y in ports:
+    at(j, "USB-C-16P", 2600, y, value="USB-C")
+    at(d, "USBLC6-2SC6", 4900, y - 200, value="USBLC6-2SC6")
+at("U2", "AP2112K-3.3TRG1", 11200, 10300, value="AP2112K-3.3")
+at("Y1", "XTAL-3225", 13400, 7600, value="24MHz")
+at("C1", "CAP-0603", 12800, 7300, 90, "18pF")
+at("C2", "CAP-0603", 14000, 7300, 90, "18pF")
+at("R1", "RES-0603", 13400, 8300, value="1M")
+at("R2", "RES-0603", 1200, ports[0][3] + 100, value="5.1k")
+at("R3", "RES-0603", 1200, ports[0][3] - 300, value="5.1k")
+for k, (j, d, _pair, y) in enumerate(ports[1:]):
+    at(f"R{4 + 2 * k}", "RES-0603", 1200, y + 100, 180, "56k")
+    at(f"R{5 + 2 * k}", "RES-0603", 1200, y - 300, 180, "56k")
+at("R12", "RES-0603", 12400, 4300, 90, "12k 1%", mpn="0603WAF1202T5E", manufacturer="UNI-ROYAL")
+at("R13", "RES-0603", 10000, 7900, 90, "10k")
+at("C3", "CAP-0603", 10000, 7300, 90, "100n")
+at("R14", "RES-0603", 11100, 7900, 90, "47k")
+at("R15", "RES-0603", 11100, 7300, 90, "100k")
+at("R16", "RES-0603", 10000, 6000, 90, "10k")
+at("R17", "RES-0603", 11100, 6000, 90, "10k")
+at("D6", "LED-0603", 12400, 6200, 270, "green")
+at("R18", "RES-0603", 12400, 5500, 90, "470")
+at("D7", "LED-0603", 13600, 6200, 270, "yellow")
+at("R19", "RES-0603", 13600, 5500, 90, "470")
+at("D8", "LED-0603", 14800, 9200, 270, "blue")
+at("R20", "RES-0603", 14800, 8600, 90, "1k")
+at("C4", "CAP-0603", 10200, 10200, 90, "1u")
+at("C5", "CAP-0603", 12200, 10200, 90, "1u")
+for k in range(6):
+    at(f"C{6 + k}", "CAP-0603", 12700 + 500 * k, 10200, 90, "100n")
+at("C12", "CAP-0805", 15700, 10200, 90, "4.7u")
+at("C13", "CAP-0603", 10000, 4300, 90, "1u")
+at("C14", "CAP-0603", 11200, 4300, 90, "1u")
+for k in range(4):
+    at(f"C{15 + k}", "CAP-0805", 10400 + 600 * k, 9000, 90, "10u")
+for des, (p, x, y, rot, value, extra) in AT.items():
+    prm = {"sheet": 0, "part": p, "at": pos(x, y), "designator": des}
+    if rot:
+        prm["rotation"] = rot
+    prm["value"] = value
+    cmd("sch.place.part", **prm, **extra)
+
+# Connectors, ESD arrays and CC resistors.
+for j, d, (p, n), y in ports:
+    # VBUS and the two CC resistors on the left.
+    wire((2100, y + 200), (1900, y + 200))
+    power("VBUS", 1900, y + 200)
+    cc1, cc2 = f"{j}_CC1", f"{j}_CC2"
+    wire((2100, y + 100), (1400, y + 100))
+    wire((2100, y), (2000, y), (2000, y - 300), (1400, y - 300))
+    label(cc1, 1420, y + 100)
+    label(cc2, 1420, y - 300)
+    if j == "J1":  # 5.1k to ground: this port is a device
+        wire((1000, y + 100), (800, y + 100), (800, y - 300))
+        wire((1000, y - 300), (800, y - 300))
+        wire((800, y - 300), (800, y - 500))
+        gnd(800, y - 500)
+    else:  # 56k to VBUS: these ports supply power
+        wire((1000, y + 100), (800, y + 100))
+        wire((1000, y - 300), (800, y - 300), (800, y + 100))
+        wire((800, y + 100), (800, y + 300))
+        power("VBUS", 800, y + 300)
+    wire((2500, y - 500), (2500, y - 600))
+    wire((2800, y - 500), (2800, y - 600), (2500, y - 600))
+    gnd(2500, y - 600)
+    noerc(j, "SBU1"); noerc(j, "SBU2")
+    # The pair crosses over once, to meet I/O2 (D+) and I/O1 (D-) in the hub's pin order.
+    wire((3100, y + 200), (3400, y + 200), (3400, y - 200), (4400, y - 200))
+    wire((3100, y + 100), (3600, y + 100), (3600, y - 100), (4400, y - 100))
+    label(p, 3750, y - 200)
+    label(n, 3750, y - 100)
+    # Flow-through: I/O1 (pins 1, 6) carries D-, I/O2 (pins 3, 4) D+.
+    wire((5400, y - 100), (5600, y - 100))
+    wire((5400, y - 200), (5600, y - 200))
+    label(p, 5500, y - 100)
+    label(n, 5500, y - 200)
+    # Supplies leave sideways, so the part's name and number sit straight above and below it.
+    wire((4900, y + 300), (4400, y + 300))
+    power("VBUS", 4400, y + 300)
+    wire((4900, y - 600), (4400, y - 600))
+    gnd(4400, y - 600)
+
+# The hub. Its left pins are the five pairs, inside the USB 90R blanket.
+for k, pair in enumerate([UP] + DN):
+    for i, name in enumerate(pair):
+        y = UY + 1100 - 200 * k - 100 * i
+        wire((UX - 800, y), (UX - 1000, y))
+        label(name, UX - 1000, y, 180)
+cmd("sch.place.directives.blanket", sheet=0, a=pos(UX - 2000, UY + 1900), b=pos(UX - 850, UY + 100),
+    name="USB 90R", **{"class": "USB90", "differential_pairs": True, "impedance": "90R diff"})
 # The six supply pins on top share one rail and one port.
-rail = []
-for n in ("5", "10", "29", "36", "15", "23"):
-    (hx, hy), _d = pin_geom("U1", n)
-    cmd("sch.connect", **{"from": f"U1.{n}", "to": [mil(hx), mil(hy + 200)]})
-    rail.append(hx)
-cmd("sch.place.wire", sheet=0, points=[[mil(min(rail)), mil(hy + 200)], [mil(max(rail)), mil(hy + 200)]])
-for x in sorted(rail)[1:-1]:
-    cmd("sch.place.manual_junction", sheet=0, at=[mil(x), mil(hy + 200)])
-cmd("sch.place.wire", sheet=0, points=[[mil(max(rail)), mil(hy + 200)], [mil(max(rail) + 200), mil(hy + 200)]])
-cmd("sch.place.power_port", sheet=0, at=[mil(max(rail) + 200), mil(hy + 200)], net="+3V3", angle=90)
-net("U1", "37", "GND")  # the exposed pad, numbered after the last lead
-net("U1", "33", "XI"); net("U1", "32", "XO")
-net("U1", "26", "RESET_N"); net("U1", "27", "VBUS_DET"); net("U1", "11", "GND")
-net("U1", "24", "CFG_SEL0"); net("U1", "22", "NON_REM1")
-net("U1", "25", "HS_IND"); net("U1", "28", "SUSP_IND")
-net("U1", "14", "CRFILT"); net("U1", "34", "PLLFILT"); net("U1", "35", "RBIAS")
+for x in (-200, -100, 0, 100, 200, 300):
+    wire((UX + x, UY + 1700), (UX + x, UY + 1900))
+rail(UY + 1900, *[UX + x for x in (-200, -100, 0, 100, 200, 300, 500)])
+power("+3V3", UX + 500, UY + 1900)
+wire((UX, UY - 1600), (UX, UY - 1800))
+gnd(UX, UY - 1800)
+# Right pins: a short stub to the name of the circuit drawn further right.
+for dy, name in ((1100, "XI"), (1000, "RESET_N"), (900, "VBUS_DET"), (700, "CFG_SEL0"), (100, "XO"), (-500, "NON_REM1"),
+                 (-600, "HS_IND"), (-700, "SUSP_IND"), (-900, "CRFILT"), (-1000, "PLLFILT"), (-1100, "RBIAS")):
+    wire((UX + 800, UY + dy), (UX + 1000, UY + dy))
+    label(name, UX + 1000, UY + dy)
+wire((UX + 800, UY + 800), (10000, UY + 800))  # TEST, to the ground of the reset capacitor
 for n in ("13", "17", "19", "21", "12", "16", "18", "20"):
     noerc("U1", n)  # over-current inputs (internal pull-ups) and port power outputs: no power switches on this test board
 
-# The USB 90R blanket covers every D+/D- label at the hub.
-lx = 7400 - 500 - 300 - 200
-cmd("sch.place.directives.blanket", sheet=0, a=[mil(lx - 600), mil(5800 + 1100 + 150)], b=[mil(lx + 150), mil(5800 + 200 - 150)],
-    name="USB 90R", **{"class": "USB90", "differential_pairs": True, "impedance": "90R diff"})
-
-# Connectors and their ESD arrays, upstream at the top of the column, then downstream 1 to 4.
-ports = [("J1", "D1", UP, 9800)] + [(f"J{i + 2}", f"D{i + 2}", DN[i], 8200 - 1600 * i) for i in range(4)]
-for j, d, (p, n), y in ports:
-    # In from the sheet's left border so the CC labels on the connector's left side clear it.
-    part("USB-C-16P", j, 2300, y, value="USB-C")
-    net(j, "D+", p); net(j, "D-", n)
-    net(j, "VBUS", "VBUS"); net(j, "GND", "GND"); net(j, "SHIELD", "GND")
-    noerc(j, "SBU1"); noerc(j, "SBU2")
-    cc = (f"{j}_CC1", f"{j}_CC2")
-    net(j, "CC1", cc[0]); net(j, "CC2", cc[1])
-    part("USBLC6-2SC6", d, 4500, y, value="USBLC6-2SC6")
-    # Flow-through: I/O1 (pins 1, 6) carries D-, I/O2 (pins 3, 4) D+, to match the hub's pin order.
-    net(d, "1", n); net(d, "6", n); net(d, "3", p); net(d, "4", p)
-    net(d, "5", "VBUS"); net(d, "2", "GND")
-
-# Regulator: VBUS to 3.3 V.
-part("AP2112K-3.3TRG1", "U2", 6300, 9800, value="AP2112K-3.3")
-net("U2", "1", "VBUS"); net("U2", "3", "VBUS"); net("U2", "5", "+3V3"); net("U2", "2", "GND"); noerc("U2", "4")
+# Regulator: VBUS to 3.3 V, with the 3V3 decoupling along its output.
+rail(10400, 9900, 10200, 10500, 10700)
+power("VBUS", 9900, 10400)
+wire((10700, 10300), (10500, 10300), (10500, 10400))
+caps = [12200] + [12700 + 500 * k for k in range(6)] + [15700]
+rail(10400, 11700, 11950, *caps)
+power("+3V3", 11950, 10400)
+for x in [10200] + caps:
+    gnd(x, 10000)
+wire((11200, 9900), (11200, 9800))
+gnd(11200, 9800)
+noerc("U2", "4")
+note(12200, 9550, "C6-C11: 100n per hub supply pin")
+# 10u on VBUS beside each downstream connector.
+rail(9200, 9900, 10400, 11000, 11600, 12200)
+power("VBUS", 9900, 9200)
+for k in range(4):
+    gnd(10400 + 600 * k, 8800)
+note(12600, 9000, "C15-C18: one per downstream port")
+# Power LED.
+power("+3V3", 14800, 9400)
+wire((14800, 9000), (14800, 8800))
+label("PWR_K", 14800, 8900)
+gnd(14800, 8400)
 
 # Crystal, 24 MHz with its load capacitors and a 1M across it.
-part("XTAL-3225", "Y1", 9800, 10400, value="24MHz")
-net("Y1", "1", "XI"); net("Y1", "3", "XO"); net("Y1", "2", "GND"); net("Y1", "4", "GND")
+wire((12600, 7600), (12800, 7600))
+wire((12800, 7600), (13200, 7600))
+wire((13600, 7600), (14000, 7600))
+wire((14000, 7600), (14200, 7600))
+label("XI", 12600, 7600, 180)
+label("XO", 14200, 7600)
+wire((12800, 7500), (12800, 7600))
+wire((14000, 7500), (14000, 7600))
+wire((12800, 7600), (12800, 8300), (13200, 8300))
+wire((13600, 8300), (14000, 8300), (14000, 7600))
+gnd(12800, 7100); gnd(14000, 7100)
+wire((13300, 7400), (13300, 7300), (13400, 7300))
+wire((13500, 7400), (13500, 7300), (13400, 7300))
+gnd(13400, 7300)
 
-two_pin("CAP-0603", "C1", "18pF", "XI", "GND")
-two_pin("CAP-0603", "C2", "18pF", "XO", "GND")
-two_pin("RES-0603", "R1", "1M", "XO", "XI")
-two_pin("RES-0603", "R2", "5.1k", "J1_CC1", "GND")
-two_pin("RES-0603", "R3", "5.1k", "J1_CC2", "GND")
-for k, (j, *_rest) in enumerate(ports[1:]):
-    two_pin("RES-0603", f"R{4 + 2 * k}", "56k", "VBUS", f"{j}_CC1")
-    two_pin("RES-0603", f"R{5 + 2 * k}", "56k", "VBUS", f"{j}_CC2")
-two_pin("RES-0603", "R12", "12k 1%", "RBIAS", "GND", mpn="0603WAF1202T5E", manufacturer="UNI-ROYAL")
-two_pin("RES-0603", "R13", "10k", "+3V3", "RESET_N")
-two_pin("CAP-0603", "C3", "100n", "RESET_N", "GND")
-two_pin("RES-0603", "R14", "47k", "VBUS", "VBUS_DET")
-two_pin("RES-0603", "R15", "100k", "VBUS_DET", "GND")
-two_pin("RES-0603", "R16", "10k", "CFG_SEL0", "GND")
-two_pin("RES-0603", "R17", "10k", "NON_REM1", "GND")
-led("D6", "green", "HS_IND", "HS_K")
-two_pin("RES-0603", "R18", "470", "HS_K", "GND")
-led("D7", "yellow", "SUSP_IND", "SUSP_K")
-two_pin("RES-0603", "R19", "470", "SUSP_K", "GND")
-led("D8", "blue", "+3V3", "PWR_K")
-two_pin("RES-0603", "R20", "1k", "PWR_K", "GND")
-two_pin("CAP-0603", "C4", "1u", "VBUS", "GND")
-two_pin("CAP-0603", "C5", "1u", "+3V3", "GND")
-for k in range(6):
-    two_pin("CAP-0603", f"C{6 + k}", "100n", "+3V3", "GND")
-two_pin("CAP-0805", "C12", "4.7u", "+3V3", "GND")
-two_pin("CAP-0603", "C13", "1u", "CRFILT", "GND")
-two_pin("CAP-0603", "C14", "1u", "PLLFILT", "GND")
-for k in range(4):
-    two_pin("CAP-0805", f"C{15 + k}", "10u", "VBUS", "GND")
+# Reset: pulled up, with 100n to ground.
+power("+3V3", 10000, 8100)
+wire((10000, 7700), (10000, 7600))
+wire((10000, 7500), (10000, 7600))
+wire((10000, 7600), (10200, 7600))
+label("RESET_N", 10200, 7600)
+gnd(10000, 7100)
+# VBUS detect: a divider.
+power("VBUS", 11100, 8100)
+wire((11100, 7700), (11100, 7600))
+wire((11100, 7500), (11100, 7600))
+wire((11100, 7600), (11300, 7600))
+label("VBUS_DET", 11300, 7600)
+gnd(11100, 7100)
+# Straps.
+for x, name in ((10000, "CFG_SEL0"), (11100, "NON_REM1")):
+    wire((x, 6200), (x, 6400))
+    label(name, x, 6400)
+    gnd(x, 5800)
+# Status LEDs.
+for x, ind, k in ((12400, "HS_IND", "HS_K"), (13600, "SUSP_IND", "SUSP_K")):
+    wire((x, 6400), (x, 6600))
+    label(ind, x, 6600)
+    wire((x, 6000), (x, 5700))
+    label(k, x, 5850)
+    gnd(x, 5300)
+# Core regulator filters and the bias resistor.
+for x, name in ((10000, "CRFILT"), (11200, "PLLFILT"), (12400, "RBIAS")):
+    wire((x, 4500), (x, 4700))
+    label(name, x, 4700)
+    gnd(x, 4100)
+note(9700, 3400, "Each name matches a hub pin. R12 sets the USB bias current.")
+note(600, 500, "J1 5.1k to GND: upstream (device). J2-J5 56k to VBUS: downstream (host).")
 cmd("sch.labels.tidy", sheet=0)
+# The hub's name goes under its lower left corner, clear of the pins and their nets.
+cmd("sch.label.move", designator="U1", dx="600mil", dy="-1850mil")
+cmd("sch.label.move", designator="U1", which="comment", dx="600mil", dy="-1850mil")
 # Part numbers by designator (no item ids): the MPN where the library's default is not the one
 # wanted, and the LCSC number for each, read from the JLC/LCSC catalogue. LCSC fills itself in
 # from the MPN only at placement, so a part whose MPN changes afterwards gets it here too.
@@ -219,6 +295,17 @@ def world(des, lx, ly):
     x, y, rot = BP[des]
     r = math.radians(rot)
     return (x + lx * math.cos(r) - ly * math.sin(r), y + lx * math.sin(r) + ly * math.cos(r))
+
+# Signal pins in the order they are routed, pad to pad.
+NETS = {
+    "XI": ["U1.33", "Y1.1", "C1.2", "R1.1"], "XO": ["U1.32", "Y1.3", "R1.2", "C2.2"],
+    "RESET_N": ["U1.26", "R13.1", "C3.2"], "VBUS_DET": ["U1.27", "R14.1", "R15.2"],
+    "CFG_SEL0": ["U1.24", "R16.2"], "NON_REM1": ["U1.22", "R17.2"], "HS_IND": ["U1.25", "D6.2"],
+    "SUSP_IND": ["U1.28", "D7.2"], "CRFILT": ["U1.14", "C13.2"], "PLLFILT": ["U1.34", "C14.2"],
+    "RBIAS": ["U1.35", "R12.2"],
+    **{f"J{j}_CC{c}": [f"J{j}.CC{c}", f"R{2 * j + c - 1 if j > 1 else c + 1}.{1 if j > 1 else 2}"] for j in range(1, 6) for c in (1, 2)},
+    "HS_K": ["D6.1", "R18.2"], "SUSP_K": ["D7.1", "R19.2"], "PWR_K": ["D8.1", "R20.2"],
+}
 
 def via_stub(net, points, layer=0):
     """A short track from a pad through `points` to a via at the last one."""
@@ -316,8 +403,6 @@ for c in ("C8", "C9"):    # via in the 3V3 pad down to the plane
 NETS["XO"] = sorted(NETS["XO"], key=lambda p: ["U1.32", "Y1.3", "R1.2", "C2.2"].index(p))
 THROUGH = {"J1.CC2": [["45.25mm", "46.2mm"]]}
 for name, pins in NETS.items():
-    if name in POWER or name.endswith(("_D+", "_D-")):
-        continue
     for a, b in zip(pins, pins[1:]):
         extra = {"through": THROUGH[a]} if a in THROUGH else {}
         cmd("pcb.route", board=0, **{"from": a, "to": b}, **extra)
