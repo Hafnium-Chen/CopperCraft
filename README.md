@@ -38,13 +38,21 @@ cargo build --release
 
 `led/Project Outputs` now holds a zip of Gerber and drill files, a BOM, a pick-and-place file and a schematic PDF.
 
-A script is a list of commands:
+A script is a list of commands. This one places a resistor and an LED, wires them together, then routes the track on a new board:
 
 ```json
 [
-  {"command": "sch.place.part", "params": {"part": "RES-0603", "at": ["1000mil", "500mil"], "value": "1k"}},
-  {"command": "sch.connect",    "params": {"from": "R1.2", "to": "D1.2"}},
-  {"command": "pcb.route",      "params": {"from": "R1.2", "to": "D1.2", "width": "0.25mm"}}
+  {"command": "sch.sheet.add", "params": {"name": "Main"}},
+  {"command": "sch.place.part", "params": {"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "value": "1k"}},
+  {"command": "sch.place.part", "params": {"sheet": 0, "part": "LED-0603", "at": ["2000mil", "1000mil"]}},
+  {"command": "sch.tools.annotate", "params": {}},
+  {"command": "sch.connect", "params": {"from": "R1.2", "to": "D1.2"}},
+  {"command": "pcb.board.add", "params": {"name": "Main"}},
+  {"command": "pcb.outline.rect", "params": {"a": [0, 0], "b": ["20mm", "10mm"]}},
+  {"command": "pcb.update_from_schematic", "params": {}},
+  {"command": "pcb.component.place", "params": {"board": 0, "designator": "R1", "at": ["5mm", "5mm"]}},
+  {"command": "pcb.component.place", "params": {"board": 0, "designator": "D1", "at": ["15mm", "5mm"], "rotation": 180}},
+  {"command": "pcb.route", "params": {"from": "R1.2", "to": "D1.2", "width": "0.25mm"}}
 ]
 ```
 
@@ -105,7 +113,7 @@ Press the keys one after another. [Getting started](docs/getting-started.md) cov
 Known limits:
 
 - STEP export uses simple bodies for parts, not their own 3D models.
-- Parts whose footprint has not been checked against the manufacturer's datasheet are flagged as unverified. Check those before you order.
+- Parts not checked against the manufacturer's datasheet are flagged as unverified, or as reference-checked if they were only compared with KiCad's library. Check both kinds before you order.
 
 The [roadmap](docs/roadmap.md) says what comes next, and [benchmarks](docs/benchmarks.md) covers speed on large designs.
 
@@ -122,7 +130,7 @@ The [roadmap](docs/roadmap.md) says what comes next, and [benchmarks](docs/bench
 
 Schematics and boards have a header line, then one line of JSON per object, sorted by a stable id. Moving a part changes one line.
 
-Libraries are the one place CopperCraft does not follow Altium. A library is one text file in git, each part is based on its manufacturer part number, and you find parts by searching.
+Libraries are the one place CopperCraft does not follow Altium. A library is one text file in git, and you find parts by searching, for example by manufacturer part number.
 
 ## Contributing
 
