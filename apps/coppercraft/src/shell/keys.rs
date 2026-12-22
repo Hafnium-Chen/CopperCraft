@@ -172,9 +172,20 @@ fn key_name(key: egui::Key) -> &'static str {
     }
 }
 
-/// The symbol editor's chords, as in Altium's schematic library editor: P,P places a pin, P,R a
-/// rectangle, P,L a line and P,T text. They replace the schematic's own while a symbol tab is active.
-pub const SYMBOL_CHORDS: [(&str, &str); 4] = [("P,P", "part.tool.pin"), ("P,R", "part.tool.rect"), ("P,L", "part.tool.line"), ("P,T", "part.tool.text")];
+/// The symbol editor's chords, as in Altium's schematic library editor's Place menu: P,P places a
+/// pin, P,R a rectangle, P,O a rounded one, P,L a line, P,A an arc, P,Y a polygon, P,E an ellipse,
+/// P,B a bezier and P,T text. They replace the schematic's own while a symbol tab is active.
+pub const SYMBOL_CHORDS: [(&str, &str); 9] = [
+    ("P,P", "part.tool.pin"),
+    ("P,R", "part.tool.rect"),
+    ("P,O", "schlib.place.rounded_rectangle"),
+    ("P,L", "part.tool.line"),
+    ("P,A", "part.tool.arc"),
+    ("P,Y", "schlib.place.polygon"),
+    ("P,E", "schlib.place.ellipse"),
+    ("P,B", "schlib.place.bezier"),
+    ("P,T", "part.tool.text"),
+];
 
 /// `map` with [`SYMBOL_CHORDS`] taking over those keys in the schematic.
 fn with_symbol_chords(map: &Keymap) -> Keymap {

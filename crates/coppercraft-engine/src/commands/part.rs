@@ -169,6 +169,28 @@ fn make_pad(name: String, at: Point, size: Point, shape: Option<&str>, hole: Opt
     })
 }
 
+/// A radius as one length (round) or [x, y] (an ellipse, a corner).
+#[derive(Deserialize, Clone, Copy)]
+#[serde(untagged)]
+enum Radius {
+    One(Len),
+    Two(P),
+}
+
+impl Radius {
+    /// The radius as [x, y]; both must be more than 0.
+    fn xy(self, what: &str) -> Result<Point> {
+        let r = match self {
+            Radius::One(l) => pt(l.0, l.0),
+            Radius::Two(p) => p.pt(),
+        };
+        if r.x <= 0 || r.y <= 0 {
+            return Err(Error::Refused(format!("`{what}` must be more than 0, such as \"50mil\" or [\"80mil\", \"40mil\"]")));
+        }
+        Ok(r)
+    }
+}
+
 fn summary(p: &Part) -> Value {
     json!({"part": p.id, "pins": p.pins().count(), "units": p.unit_count(), "shapes": p.symbol.shapes.len(), "pads": pads(&p.footprint).count(), "footprint": p.footprint.name, "verified": p.trust().label()})
 }
@@ -529,12 +551,12 @@ cmd!(PART_PIN_REMOVE, "part.pin.remove", "Delete Pin", "Remove a pin from an ope
         Ok(json!({"pins": p.pins().count()}))
     });
 
-cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open part's symbol: `shape` line (a to b), rect (corners a and b, `filled` optional), arc (`centre`, `radius`, `start` and `end` angles counter-clockwise) or text (`text` at `at`, `size` default 50 mil, `angle`, `justify` such as middle_centre). Width defaults to 10 mil. `unit` (from 1) draws on that unit of a multi-unit part. Returns the shape's `index` for part.shape.remove.", edits: true,
+cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open part's symbol: `shape` line (a to b, or `points` for a polyline), rect (corners a and b), round_rect (corners a and b, `corner` radius default 20 mil, or [x, y]), arc (`centre`, `radius`, `start` and `end` angles counter-clockwise), ellipse (`centre`, `radius` [x, y] or one length), polygon (3 or more `points`), bezier (`points`: 4, 7, 10... each curve 3 more) or text (`text` at `at`, `size` default 50 mil, `angle`, `justify` such as middle_centre). `filled` fills a rect, round_rect, ellipse or polygon. Width defaults to 10 mil. `unit` (from 1) draws on that unit of a multi-unit part. Returns the shape's `index` for part.shape.remove.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "shape": "rect", "a": ["-100mil", "40mil"], "b": ["100mil", "-40mil"]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, shape: String, a: Option<P>, b: Option<P>, centre: Option<P>, radius: Option<Len>, #[serde(default)] start: f64, #[serde(default = "full")] end: f64, width: Option<Len>, #[serde(default)] filled: bool,
-            at: Option<P>, #[serde(default)] text: String, size: Option<Len>, #[serde(default)] angle: f64, justify: Option<sch::Justify>, unit: Option<u32> }
+        struct A { part: String, shape: String, a: Option<P>, b: Option<P>, centre: Option<P>, radius: Option<Radius>, #[serde(default)] start: f64, #[serde(default = "full")] end: f64, width: Option<Len>, #[serde(default)] filled: bool,
+            at: Option<P>, #[serde(default)] text: String, size: Option<Len>, #[serde(default)] angle: f64, justify: Option<sch::Justify>, unit: Option<u32>, #[serde(default)] points: Vec<P>, corner: Option<Radius> }
         fn full() -> f64 {
             360.0
         }
@@ -544,7 +566,9 @@ cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open 
             (Some(x), Some(y)) if x.pt() != y.pt() => Ok((x.pt(), y.pt())),
             _ => Err(Error::Refused(format!("a {} needs two different points `a` and `b`", a.shape))),
         };
-        let shape = match a.shape.to_ascii_lowercase().as_str() {
+        let points: Vec<Point> = a.points.iter().map(|q| q.pt()).collect();
+        let shape = match a.shape.to_ascii_lowercase().replace([' ', '-'], "_").as_str() {
+            "line" | "polyline" if points.len() >= 2 => sch::Shape::Polyline { points, width },
             "line" => {
                 let (x, y) = ends()?;
                 sch::Shape::Line { a: x, b: y, width }
@@ -553,10 +577,23 @@ cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open 
                 let (x, y) = ends()?;
                 sch::Shape::Rect { a: x, b: y, width, filled: a.filled }
             }
-            "arc" | "circle" => {
-                let (Some(c), Some(r)) = (a.centre, a.radius.filter(|r| r.0 > 0)) else { return Err(Error::Refused("an arc needs `centre` and a `radius` more than 0".into())) };
-                sch::Shape::Arc { arc: Arc::from_angles(c.pt(), r.0, a.start, a.end), width }
+            "round_rect" | "rounded_rectangle" | "roundrect" => {
+                let (x, y) = ends()?;
+                let radius = a.corner.map_or(Ok(pt(mm(0.508), mm(0.508))), |r| r.xy("corner"))?;
+                sch::Shape::RoundRect { a: x, b: y, radius, width, filled: a.filled }
             }
+            "arc" | "circle" => {
+                let (Some(c), Some(r)) = (a.centre, a.radius.map(|r| r.xy("radius")).transpose()?.map(|r| r.x)) else { return Err(Error::Refused("an arc needs `centre` and a `radius` more than 0".into())) };
+                sch::Shape::Arc { arc: Arc::from_angles(c.pt(), r, a.start, a.end), width }
+            }
+            "ellipse" => {
+                let (Some(c), Some(radius)) = (a.centre, a.radius.map(|r| r.xy("radius")).transpose()?) else { return Err(Error::Refused("an ellipse needs `centre` and `radius` [x, y]".into())) };
+                sch::Shape::Ellipse { centre: c.pt(), radius, width, filled: a.filled }
+            }
+            "polygon" if points.len() >= 3 => sch::Shape::Polygon { points, width, filled: a.filled },
+            "polygon" => return Err(Error::Refused("a polygon needs 3 or more `points`, such as [[0, 0], [\"100mil\", 0], [0, \"100mil\"]]".into())),
+            "bezier" if points.len() >= 4 && (points.len() - 1) % 3 == 0 => sch::Shape::Bezier { points, width },
+            "bezier" => return Err(Error::Refused(format!("a bezier takes 4, 7, 10... `points` (a start, then two control points and an end for each curve); {} were given", points.len()))),
             "text" | "label" => {
                 let Some(at) = a.at.or(a.a) else { return Err(Error::Refused("text needs `at`, the point it is anchored to".into())) };
                 if a.text.trim().is_empty() {
@@ -568,7 +605,7 @@ cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open 
                 }
                 sch::Shape::Text(sch::Text { at: at.pt(), text: a.text.clone(), size, angle: a.angle.rem_euclid(360.0), justify: a.justify.unwrap_or_default(), font: Default::default() })
             }
-            k => return Err(Error::Refused(format!("`{k}` is not a symbol shape (use line, rect, arc or text)"))),
+            k => return Err(Error::Refused(format!("`{k}` is not a symbol shape (use line, rect, round_rect, arc, ellipse, polygon, bezier or text)"))),
         };
         let p = edit(s, &a.part)?;
         let index = on_unit(p, a.unit, |u| {
@@ -873,6 +910,27 @@ cmd!(PART_SYMBOL_FROM_PINS, "part.symbol.from_pins", "Symbol From Pin Table", "R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn symbol_polygons_ellipses_beziers_and_rounded_rectangles_are_drawn() {
+        let mut s = Session::default();
+        s.run("part.new", json!({"id": "SHAPES"})).unwrap();
+        let add = |s: &mut Session, v: Value| s.run("part.shape.add", v).map(|r| r["index"].as_u64().unwrap());
+        assert_eq!(add(&mut s, json!({"part": "SHAPES", "shape": "polygon", "points": [[0, 0], ["100mil", 0], [0, "100mil"]], "filled": true})).unwrap(), 0);
+        add(&mut s, json!({"part": "SHAPES", "shape": "ellipse", "centre": [0, 0], "radius": ["80mil", "40mil"]})).unwrap();
+        add(&mut s, json!({"part": "SHAPES", "shape": "bezier", "points": [[0, 0], ["50mil", "50mil"], ["100mil", "50mil"], ["150mil", 0]]})).unwrap();
+        add(&mut s, json!({"part": "SHAPES", "shape": "round_rect", "a": [0, 0], "b": ["200mil", "100mil"], "corner": "30mil"})).unwrap();
+        add(&mut s, json!({"part": "SHAPES", "shape": "line", "points": [[0, 0], ["100mil", 0], ["100mil", "100mil"]]})).unwrap();
+        let shapes = &s.editing[0].symbol.shapes;
+        assert!(matches!(&shapes[0], sch::Shape::Polygon { points, filled: true, .. } if points.len() == 3));
+        assert!(matches!(&shapes[1], sch::Shape::Ellipse { radius, .. } if *radius == pt(mm(2.032), mm(1.016))));
+        assert!(matches!(&shapes[2], sch::Shape::Bezier { points, .. } if points.len() == 4));
+        assert!(matches!(&shapes[3], sch::Shape::RoundRect { radius, .. } if *radius == pt(762_000, 762_000)));
+        assert!(matches!(&shapes[4], sch::Shape::Polyline { points, .. } if points.len() == 3));
+        let e = add(&mut s, json!({"part": "SHAPES", "shape": "bezier", "points": [[0, 0], [1, 1], [2, 2]]})).unwrap_err().to_string();
+        assert!(e.contains("4, 7, 10"), "{e}");
+        assert!(add(&mut s, json!({"part": "SHAPES", "shape": "polygon", "points": [[0, 0], [1, 1]]})).unwrap_err().to_string().contains("3 or more"));
+    }
 
     #[test]
     fn a_new_part_is_drawn_saved_and_placed() {
