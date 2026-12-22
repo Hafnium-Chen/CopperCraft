@@ -1,0 +1,36 @@
+# Release notes shown on the Home page (What's new) and in Help > Release Notes.
+# Newest release first. `version` is matched against the running version; a development build
+# (dated version) shows the newest entry. Describe only what is in the app.
+
+[[release]]
+version = "0.1.0"
+date = "2026-12-22"
+title = "Schematic capture and PCB design, end to end"
+
+[[release.item]]
+title = "Hierarchical schematics"
+about = "Sheet symbols, ports and sheet entries with a preview before port and entry sync is applied."
+
+[[release.item]]
+title = "Differential pair routing"
+about = "Route pairs with guidance to the destination pad, tune them to the group's measured target, and keep pair and class rules in step with the schematic."
+
+[[release.item]]
+title = "Checks you can trust"
+about = "Many more design rules (length, parallel segments, polygon connect, vias under SMD) and electrical rule waivers that apply to one rule at a time."
+
+[[release.item]]
+title = "Fab files in one click"
+about = "A JLCPCB output job makes Gerbers, drill, BOM and pick and place, and the CLI can compare outputs against a reference."
+
+[[release.item]]
+title = "Searchable schematic PDF"
+about = "Smart PDF keeps text searchable in its own font and can add hover notes with part parameters and net members."
+
+[[release.item]]
+title = "Team part libraries"
+about = "Save a part you made into a team library, commit it and publish it, with the pin editor showing every pin of every unit in one table."
+
+[[release.item]]
+title = "Home page and examples"
+about = "Start from a bundled example board, pick up a recent project, and open the new guides from one place."

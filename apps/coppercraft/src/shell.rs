@@ -66,6 +66,7 @@ mod outputs;
 mod cross;
 mod live_route;
 mod home;
+mod release_notes;
 mod new_project;
 pub(crate) mod prefs;
 mod presets;
