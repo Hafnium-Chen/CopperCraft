@@ -22,7 +22,8 @@ use crate::{Error, file_name};
 use coppercraft_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRecord};
 use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, pt};
 use coppercraft_model::pcb::{Board, Item, Kind, Layer, NetId, PadShape, Pour};
-use coppercraft_model::{Origin, Project};
+use coppercraft_model::sch::Sheet;
+use coppercraft_model::{Origin, Project, Shared};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -121,7 +122,18 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
     }
     let mut report = Report::default();
     report.warnings.extend(changed_params);
+    report.warnings.extend(documents_left_out(project, source, &rel));
     let mut files = vec![];
+    // The sheets as the import read them, for the part parameters it gave each board.
+    let mut sheets = vec![];
+    if rel.iter().any(|r| ext(r) == "pcbdoc") {
+        let mut scratch = imported.clone();
+        for r in rel.iter().filter(|r| ext(r) == "schdoc") {
+            let from = src_dir.join(r);
+            let doc = coppercraft_altium::sch::SchDoc::read(&from).map_err(|e| Error::Read { path: file_name(&from), msg: e.to_string() })?;
+            sheets.push(crate::sheet(&mut scratch, &doc, &file_name(&from), &mut vec![]).into());
+        }
+    }
     for r in rel {
         let from = src_dir.join(&r);
         let bytes = std::fs::read(&from).map_err(io(&from))?;
@@ -129,7 +141,7 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         let out = match (ext(&from).as_str(), project.boards.iter().find(|b| b.file.eq_ignore_ascii_case(&name))) {
             ("pcbdoc", Some(board)) => {
                 let mut doc = PcbDoc::from_bytes(&bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
-                write_board(board, &mut doc, &name, &mut report);
+                write_board(board, &sheets, &mut doc, &name, &mut report);
                 coppercraft_altium::patch::pcb_doc(&doc, &bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?
             }
             ("schdoc", _) => match project.sheets.iter().find(|s| s.file.eq_ignore_ascii_case(&name)) {
@@ -152,6 +164,32 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         files.push((rel, out));
     }
     Ok((files, report))
+}
+
+/// Only the documents of `source` are written: name the sheets and boards it does not have, and
+/// its documents the design no longer has. A lone document as `source` speaks for its own kind.
+fn documents_left_out(project: &Project, source: &Path, rel: &[PathBuf]) -> Vec<String> {
+    let lone = ext(source);
+    let sheets = project.sheets.iter().map(|s| ("schdoc", "sheet", &s.file, &s.name));
+    let boards = project.boards.iter().map(|b| ("pcbdoc", "board", &b.file, &b.name));
+    let design: Vec<_> = sheets.chain(boards).filter(|d| lone == "prjpcb" || lone == d.0).collect();
+    let mut out: Vec<String> = design.iter()
+        .filter(|(_, _, file, _)| !rel.iter().any(|r| file_name(r).eq_ignore_ascii_case(file)))
+        .map(|(_, kind, file, name)| {
+            let doc = if file.is_empty() { name } else { file };
+            format!("{doc}: {kind} {name} is not in the Altium original, so it was not written: export.altium writes only the documents `source` has (add it in Altium, or export the whole design as new files with no `source`)")
+        })
+        .collect();
+    let listed = if lone == "prjpcb" { " and the .PrjPcb still lists it" } else { "" };
+    for r in rel.iter().filter(|r| matches!(ext(r).as_str(), "schdoc" | "pcbdoc")) {
+        let name = file_name(r);
+        let kind = ext(r);
+        let kept = project.sheets.iter().any(|s| kind == "schdoc" && s.file.eq_ignore_ascii_case(&name)) || project.boards.iter().any(|b| kind == "pcbdoc" && b.file.eq_ignore_ascii_case(&name));
+        if !kept {
+            out.push(format!("{name}: no longer in the design, but it was copied as the original has it{listed}: remove it in Altium"));
+        }
+    }
+    out
 }
 
 /// Every object of `b` that came from `file`, keyed by (stream, record), with the placement of
@@ -869,9 +907,10 @@ fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Pour, Option<
 }
 
 /// Patch `doc` so it matches `board`, recording what changed in `report`.
-fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
+fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut scratch = Project::new("reference");
-    let reference = crate::pcb::board(&mut scratch, doc, file, &mut vec![]);
+    let mut reference = crate::pcb::board(&mut scratch, doc, file, &mut vec![]);
+    crate::params_from_schematic(sheets, &mut reference);
     add_nets(board, doc, report);
     sync_pairs(board, doc, file, report);
     let cv = Conv { cx: Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect() }, nets: doc.nets().len() };

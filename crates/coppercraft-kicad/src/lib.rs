@@ -11,6 +11,7 @@ pub mod sexpr;
 mod dru;
 mod layers;
 pub mod models;
+mod netdiff;
 mod pcb;
 mod pro;
 mod sch;
@@ -153,6 +154,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     }
     files.root_sheet = dir.join(&plan.root_file);
     files.warnings = sch::unwritten(project);
+    files.warnings.extend(netdiff::warnings(project));
 
     // Boards.
     for (bi, b) in project.boards.iter().enumerate() {

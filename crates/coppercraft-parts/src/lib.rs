@@ -632,7 +632,12 @@ mod tests {
         assert_eq!(part.mpn, "TYPE-C-31-M-12");
         let got = pads("USB-C-16P");
         let contacts: Vec<_> = got.iter().take(12).collect();
-        let want = [("GND", -3.25, 0.6), ("VBUS", -2.45, 0.6), ("SBU2", -1.75, 0.3), ("CC1", -1.25, 0.3), ("D-", -0.75, 0.3), ("D+", -0.25, 0.3), ("D-", 0.25, 0.3), ("D+", 0.75, 0.3), ("SBU1", 1.25, 0.3), ("CC2", 1.75, 0.3), ("VBUS", 2.45, 0.6), ("GND", 3.25, 0.6)];
+        let want = [("A1B12", -3.25, 0.6), ("A4B9", -2.45, 0.6), ("B8", -1.75, 0.3), ("A5", -1.25, 0.3), ("B7", -0.75, 0.3), ("A6", -0.25, 0.3), ("A7", 0.25, 0.3), ("B6", 0.75, 0.3), ("A8", 1.25, 0.3), ("B5", 1.75, 0.3), ("B4A9", 2.45, 0.6), ("B1A12", 3.25, 0.6)];
+        let signals = [("A1B12", "GND"), ("A4B9", "VBUS"), ("B8", "SBU2"), ("A5", "CC1"), ("B7", "D-"), ("A6", "D+"), ("A7", "D-"), ("B6", "D+"), ("A8", "SBU1"), ("B5", "CC2"), ("B4A9", "VBUS"), ("B1A12", "GND"), ("S1", "SHIELD")];
+        assert_eq!(part.symbol.pins.len(), signals.len());
+        for (number, name) in signals {
+            assert!(part.symbol.pins.iter().any(|p| p.number == number && p.name == name), "{number} is {name}");
+        }
         for (g, w) in contacts.iter().zip(want) {
             assert!(g.0 == w.0 && (g.1 - w.1).abs() < 1e-9 && (g.2 - 4.045).abs() < 1e-9 && (g.3 - w.2).abs() < 1e-9 && (g.4 - 1.45).abs() < 1e-9, "{g:?}");
         }
@@ -641,7 +646,7 @@ mod tests {
         let holes: Vec<&Pad> = part.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).skip(12).collect();
         assert_eq!(holes.len(), 6);
         // Four plated shield slots (0.6 x 1.7 and 0.6 x 1.2), two 0.65 mm NPTH pegs.
-        let slots: Vec<_> = holes.iter().filter(|p| p.name == "SHIELD").map(|p| (p.at.x / 10_000, p.at.y / 10_000, p.hole.as_ref().unwrap().diameter, p.hole.as_ref().unwrap().slot.unwrap())).collect();
+        let slots: Vec<_> = holes.iter().filter(|p| p.name == "S1").map(|p| (p.at.x / 10_000, p.at.y / 10_000, p.hole.as_ref().unwrap().diameter, p.hole.as_ref().unwrap().slot.unwrap())).collect();
         assert_eq!(slots, vec![(-432, 313, mm(0.6), mm(1.7)), (-432, -105, mm(0.6), mm(1.2)), (432, 313, mm(0.6), mm(1.7)), (432, -105, mm(0.6), mm(1.2))]);
         assert!(holes.iter().filter(|p| p.name.is_empty()).all(|p| p.hole.as_ref().is_some_and(|h| !h.plated && h.diameter == mm(0.65) && p.at.y == mm(2.6))));
     }
@@ -825,6 +830,41 @@ mod tests {
         }
         let note = lib.get("BSS138").unwrap().footprint_source.as_ref().unwrap()["note"].to_string();
         assert!(note.contains("unconfirmed"), "{note}");
+    }
+
+    /// A pin number is the contact's or pad's designator (`4`, `A6`, `A1B12`, `S1`), never a
+    /// signal name: a name there draws outside the symbol and hides the pin's name.
+    #[test]
+    fn pin_numbers_are_designators_not_signal_names() {
+        // Letters then digits, once or more; "EP" is the exposed pad.
+        let designator = |n: &str| {
+            let mut rest = n;
+            while !rest.is_empty() {
+                let letters = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_uppercase()).len();
+                let after = rest[letters..].trim_start_matches(|c: char| c.is_ascii_digit());
+                if letters > 2 || after.len() == rest.len() - letters {
+                    return false;
+                }
+                rest = after;
+            }
+            !n.is_empty()
+        };
+        let mut bad = vec![];
+        for p in &Library::default().parts {
+            for pin in p.pins() {
+                if !designator(&pin.number) && pin.number != "EP" {
+                    bad.push(format!("{}: pin {} ({})", p.id, pin.number, pin.name));
+                }
+            }
+            for i in &p.footprint.items {
+                if let pcb::Kind::Pad(a) = &i.kind
+                    && !a.name.is_empty() && !designator(&a.name) && a.name != "EP"
+                {
+                    bad.push(format!("{}: pad {}", p.id, a.name));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} names used as numbers:\n{}", bad.len(), bad.join("\n"));
     }
 
     /// Pin numbers and pin names are drawn as text next to the pins; no two of either may overlap on a symbol.

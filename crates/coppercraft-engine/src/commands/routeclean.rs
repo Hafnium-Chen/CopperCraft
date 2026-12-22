@@ -5,7 +5,7 @@ use super::board_mut;
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_drc::ItemRef;
 use coppercraft_drc::world::{Shape, World};
-use coppercraft_model::geom::{Coord, Point, distance_to_segment};
+use coppercraft_model::geom::{Coord, Point, Rect, distance_to_segment};
 use coppercraft_model::pcb;
 use coppercraft_model::rules::ObjectKind;
 use serde::Deserialize;
@@ -41,7 +41,8 @@ struct Graph {
     edges: Vec<(u64, [usize; 2], Option<[Point; 2]>)>,
     /// Per edge, its copper.
     runs: Vec<Run>,
-    pads: Vec<coppercraft_model::geom::Rect>,
+    /// Each pad's layer (none or MultiLayer: every layer) and copper box.
+    pads: Vec<(Option<pcb::Layer>, Rect)>,
     /// Via id, place and radius.
     vias: Vec<(u64, Point, Coord)>,
 }
@@ -51,9 +52,16 @@ struct Run {
     layer: pcb::Layer,
     line: Vec<Point>,
     width: Coord,
+    /// Round the copper: runs whose boxes don't touch can't touch.
+    bbox: Rect,
 }
 
 impl Run {
+    fn new(layer: pcb::Layer, line: Vec<Point>, width: Coord) -> Run {
+        let bbox = line.iter().copied().collect::<Rect>().inflate(width / 2 + 1);
+        Run { layer, line, width, bbox }
+    }
+
     fn distance(&self, p: Point) -> f64 {
         self.line.windows(2).map(|w| distance_to_segment(p, w[0], w[1])).fold(f64::MAX, f64::min)
     }
@@ -82,12 +90,17 @@ fn near(p: Point, q: Point) -> bool {
     ((p.x - q.x) as f64).hypot((p.y - q.y) as f64) <= 1_000.0
 }
 
+/// Whether a pad on `pad` has copper on layer `l`.
+fn on(pad: Option<pcb::Layer>, l: pcb::Layer) -> bool {
+    pad.is_none_or(|p| p == l || p == pcb::Layer::MultiLayer)
+}
+
 fn graph(b: &pcb::Board, net: pcb::NetId) -> Graph {
-    let pads: Vec<(Option<pcb::Layer>, coppercraft_model::geom::Rect)> = super::selmore::pieces(b, 0).into_iter().filter_map(|(p, _)| Some((p.layer, p.pad?))).collect();
+    let pads: Vec<(Option<pcb::Layer>, Rect)> = super::selmore::pieces(b, 0).into_iter().filter_map(|(p, _)| Some((p.layer, p.pad?))).collect();
     let vias: Vec<(u64, Point, Coord)> = b.items.iter().filter(|i| i.net == Some(net)).filter_map(|i| match &i.kind { pcb::Kind::Via(v) => Some((i.id.0, v.at, v.diameter / 2)), _ => None }).collect();
-    let mut g = Graph { nodes: vias.iter().map(|v| Node::Via(v.0)).collect(), edges: vec![], runs: vec![], pads: pads.iter().map(|p| p.1).collect(), vias: vias.clone() };
+    let mut g = Graph { nodes: vias.iter().map(|v| Node::Via(v.0)).collect(), edges: vec![], runs: vec![], pads: pads.clone(), vias: vias.clone() };
     let node = |g: &mut Graph, p: Point, l: pcb::Layer| -> usize {
-        let key = if let Some(k) = pads.iter().position(|(pl, r)| pl.is_none_or(|pl| pl == l || pl == pcb::Layer::MultiLayer) && r.contains(p)) {
+        let key = if let Some(k) = pads.iter().position(|(pl, r)| on(*pl, l) && r.contains(p)) {
             Node::Pad(k)
         } else if let Some(v) = vias.iter().find(|v| ((p.x - v.1.x) as f64).hypot((p.y - v.1.y) as f64) <= v.2 as f64) {
             Node::Via(v.0)
@@ -108,7 +121,7 @@ fn graph(b: &pcb::Board, net: pcb::NetId) -> Graph {
             }
             _ => continue,
         };
-        g.runs.push(Run { layer: l, line, width });
+        g.runs.push(Run::new(l, line, width));
         let ends = [node(&mut g, a, l), node(&mut g, z, l)];
         g.edges.push((i.id.0, ends, straight.then_some([a, z])));
     }
@@ -123,10 +136,10 @@ fn part_way(b: &pcb::Board, world: &World, net: pcb::NetId, g: &mut Graph) -> Ve
         ItemRef::Item(id) => b.items.iter().any(|i| i.id == *id && matches!(i.kind, pcb::Kind::Pad(_))),
         _ => true,
     };
-    let solid: Vec<_> = world.objs.iter().filter(|o| o.net == Some(net) && pad_obj(&o.key)).filter_map(|o| Some((o, g.pads.iter().position(|r| r.contains(o.shape.bbox.centre()))?))).collect();
+    let solid: Vec<_> = world.objs.iter().filter(|o| o.net == Some(net) && pad_obj(&o.key)).filter_map(|o| Some((o, g.pads.iter().position(|(pl, r)| pl.is_none_or(|pl| pl == pcb::Layer::MultiLayer || world.layer_pos(pl) == Some(o.layer)) && r.contains(o.shape.bbox.centre()))?))).collect();
     let mut mids = vec![vec![]; runs.len()];
     for (e, run) in runs.iter().enumerate() {
-        for (other, r) in runs.iter().enumerate().filter(|(o, r)| *o != e && r.layer == run.layer) {
+        for (other, r) in runs.iter().enumerate().filter(|(o, r)| *o != e && r.layer == run.layer && r.bbox.intersects(&run.bbox)) {
             for (p, n) in [(r.line[0], g.edges[other].1[0]), (r.line[r.line.len() - 1], g.edges[other].1[1])] {
                 if run.joined_at(p, r.width) {
                     mids[e].push(n);
@@ -134,13 +147,13 @@ fn part_way(b: &pcb::Board, world: &World, net: pcb::NetId, g: &mut Graph) -> Ve
             }
         }
         for v in &g.vias {
-            if run.distance(v.1) <= v.2 as f64 + run.width as f64 / 2.0 {
+            if run.bbox.intersects(&Rect::new(v.1, v.1).inflate(v.2)) && run.distance(v.1) <= v.2 as f64 + run.width as f64 / 2.0 {
                 mids[e].extend(g.nodes.iter().position(|n| *n == Node::Via(v.0)));
             }
         }
         let layer = world.layer_pos(run.layer);
         for (o, k) in &solid {
-            if Some(o.layer) == layer && run.line.windows(2).any(|w| coppercraft_drc::world::distance(&Shape::capsule(w[0], w[1], run.width), &o.shape).0 < 0.5) {
+            if Some(o.layer) == layer && run.bbox.intersects(&o.shape.bbox) && run.line.windows(2).any(|w| coppercraft_drc::world::distance(&Shape::capsule(w[0], w[1], run.width), &o.shape).0 < 0.5) {
                 let n = g.nodes.iter().position(|n| *n == Node::Pad(*k)).unwrap_or_else(|| {
                     g.nodes.push(Node::Pad(*k));
                     g.nodes.len() - 1
@@ -153,7 +166,7 @@ fn part_way(b: &pcb::Board, world: &World, net: pcb::NetId, g: &mut Graph) -> Ve
     for i in 0..runs.len() {
         for j in i + 1..runs.len() {
             let (r, q) = (&runs[i], &runs[j]);
-            if r.layer != q.layer {
+            if r.layer != q.layer || !r.bbox.intersects(&q.bbox) {
                 continue;
             }
             let x = r.line.windows(2).flat_map(|a| q.line.windows(2).filter_map(|c| crossing(a[0], a[1], c[0], c[1]))).next();
@@ -492,6 +505,22 @@ mod tests {
             assert!(s.project.boards[0].items.iter().any(|i| i.id.0 == old[1]), "{r}");
             assert_eq!(r["removed"].as_array().unwrap().len(), 1, "via {via}: {r}");
         }
+    }
+
+    #[test]
+    fn remove_loops_tells_pads_face_to_face_apart() {
+        let mut s = board();
+        for (name, layer) in [("TOP", 0), ("BOT", 1)] {
+            s.run("pcb.place.pad", json!({"at": ["5mm", "5mm"], "layer": layer, "name": name, "net": "GND", "size": ["1.6mm", "1.6mm"]})).unwrap();
+        }
+        // One route from the top pad to the bottom one: top track, via, bottom track. No loop.
+        line(&mut s, json!([["5mm", "5mm"], ["10mm", "5mm"]]), "GND");
+        s.run("pcb.place.via", json!({"board": 0, "at": ["10mm", "5mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "GND"})).unwrap();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 1, "points": [["10mm", "5mm"], ["5mm", "5mm"]], "width": "0.25mm", "net": "GND"})).unwrap();
+        assert_eq!(unrouted(&mut s), Vec::<serde_json::Value>::new());
+        let r = s.run("pcb.route.remove_loops", json!({})).unwrap();
+        assert_eq!(r["removed"], json!([]));
+        assert_eq!(tracks(&s), 2);
     }
 
     #[test]

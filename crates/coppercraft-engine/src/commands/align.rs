@@ -163,7 +163,7 @@ fn place_text(c: &mut pcb::Component, comment: bool, cell: (i8, i8), gap: Coord)
     let pcb::Kind::Text(t) = &mut item.kind else { return false };
     // Upright on the board (the world angle 0 taken back into the footprint frame, as pcb.text.move does).
     let d = -pl.rotation;
-    t.angle = (if pl.mirror { 180.0 - d } else { d }).rem_euclid(360.0);
+    t.angle = (if pl.mirror { -d } else { d }).rem_euclid(360.0);
     let tb = text_box(&pl, t, &shown);
     let (w, h) = (tb.max.x - tb.min.x, tb.max.y - tb.min.y);
     let x = match cell.0 {
