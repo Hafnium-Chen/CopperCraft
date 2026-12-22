@@ -1,0 +1,176 @@
+//! Editing a built-in part's footprint from the board: the copy that is saved reaches the parts it
+//! is given to (pads and Gerber copper), only those, and is never replaced by a fresh copy.
+
+use coppercraft_engine::Session;
+use coppercraft_engine::commands::libupdate::saved_users;
+use coppercraft_model::pcb::Kind;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+fn dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("cc-edit-builtin-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// R1 and R2 from the sheet, R7 placed on the board only, all RES-0603, saved in `dir`.
+fn design(dir: &Path) -> Session {
+    let mut s = Session::default();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    for (d, x) in [("R1", "0mil"), ("R2", "1000mil")] {
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, 0], "designator": d})).unwrap();
+    }
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "20mm"]})).unwrap();
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["30mm", "10mm"], "designator": "R7"})).unwrap();
+    for (d, x) in [("R1", "10mm"), ("R2", "20mm")] {
+        s.run("pcb.component.place", json!({"board": 0, "designator": d, "at": [x, "10mm"]})).unwrap();
+    }
+    s.run("project.save", json!({"path": dir.join("d.ccprj")})).unwrap();
+    s
+}
+
+/// Pad 1's width on the board, in nm.
+fn width(s: &Session, d: &str) -> i64 {
+    let c = s.project.boards[0].components.iter().find(|c| c.designator == d).unwrap();
+    c.footprint.items.iter().find_map(|i| if let Kind::Pad(p) = &i.kind { (p.name == "1").then_some(p.size.x) } else { None }).unwrap()
+}
+
+/// Open RES-0603 for editing, make pad 1 `size` wide, save and close it. Returns part.open's answer.
+fn edit(s: &mut Session, size: &str) -> Value {
+    let o = s.run("part.open", json!({"part": "RES-0603"})).unwrap();
+    let id = o["part"].as_str().unwrap().to_string();
+    s.run("part.pad.set", json!({"part": id, "pad": "1", "size": [size, "1mm"]})).unwrap();
+    s.run("part.save", json!({"part": id})).unwrap();
+    s.run("part.close", json!({"part": id})).unwrap();
+    o
+}
+
+fn copper(s: &mut Session, dir: &Path) -> String {
+    let _ = std::fs::remove_dir_all(dir);
+    s.run("export.gerbers", json!({"dir": dir})).unwrap();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()).collect();
+    files.sort();
+    files.iter().map(|f| std::fs::read_to_string(f).unwrap()).filter(|t| t.contains("TF.FileFunction,Copper,L1,")).collect()
+}
+
+fn give(s: &mut Session, ds: &[&str]) -> Value {
+    let placed: Vec<Value> = ds.iter().map(|d| json!({"board": 0, "designator": d})).collect();
+    s.run("pcb.tools.update_footprint_from_library", json!({"part": "RES-0603-EDIT", "placed": placed})).unwrap()
+}
+
+#[test]
+fn a_saved_copy_reaches_the_parts_it_is_given_to_and_the_gerbers() {
+    let dir = dir("gerber");
+    let mut s = design(&dir);
+    let (old, before) = (width(&s, "R1"), copper(&mut s, &dir.join("g1")));
+    assert!(!before.is_empty(), "a top copper file");
+    edit(&mut s, "1.7mm");
+    let users: Vec<String> = saved_users(&s, "RES-0603-EDIT").into_iter().map(|(_, d)| d).collect();
+    assert_eq!(users, ["R1", "R2", "R7"]);
+
+    let last = s.can_undo().map(str::to_string);
+    let r = give(&mut s, &["R1", "R7"]);
+    assert_eq!(r["updated"], json!(["R1", "R7"]), "{r}");
+    assert_eq!(["R1", "R2", "R7"].map(|d| width(&s, d)), [1_700_000, old, 1_700_000]);
+    let after = copper(&mut s, &dir.join("g2"));
+    assert!(before != after && !before.contains("1.7") && after.contains("1.7"), "the copper has the new pads");
+
+    // One undo step, which takes the sheet's choice back too.
+    s.undo();
+    assert_eq!(["R1", "R2", "R7"].map(|d| width(&s, d)), [old; 3]);
+    assert_eq!(s.can_undo().map(str::to_string), last);
+    s.redo();
+    assert_eq!(["R1", "R2", "R7"].map(|d| width(&s, d)), [1_700_000, old, 1_700_000]);
+
+    // Saved and opened again: R2 is still the built-in, and later updates keep each part's own.
+    s.run("project.save", json!({})).unwrap();
+    let mut s = Session::default();
+    s.run("project.open", json!({"path": dir.join("d.ccprj")})).unwrap();
+    s.run("pcb.tools.update_footprint_from_library", json!({"designators": ["R1", "R2"]})).unwrap();
+    assert_eq!(["R1", "R2", "R7"].map(|d| width(&s, d)), [1_700_000, old, 1_700_000]);
+    // The sheet's update keeps them too (it takes R7, which has no symbol, off the board).
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    assert_eq!(["R1", "R2"].map(|d| width(&s, d)), [1_700_000, old]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn editing_the_builtin_again_keeps_the_first_edit() {
+    let dir = dir("again");
+    let mut s = design(&dir);
+    assert_eq!(edit(&mut s, "1.7mm")["copy"], true);
+    let kept = |s: &mut Session| {
+        let o = s.run("part.open", json!({"part": "RES-0603"})).unwrap();
+        assert_eq!((o["part"].as_str(), o["existing_copy_of"].as_str(), o["copy"].as_bool()), (Some("RES-0603-EDIT"), Some("RES-0603"), Some(false)), "{o}");
+        let w = s.editing[0].footprint.items.iter().find_map(|i| if let Kind::Pad(p) = &i.kind { (p.name == "1").then_some(p.size.x) } else { None });
+        s.run("part.close", json!({"part": "RES-0603-EDIT"})).unwrap();
+        w
+    };
+    assert_eq!(kept(&mut s), Some(1_700_000));
+    // Opened again without saving the project, then after saving it.
+    for save in [false, true] {
+        if save {
+            s.run("project.save", json!({})).unwrap();
+        }
+        s = Session::default();
+        s.run("project.open", json!({"path": dir.join("d.ccprj")})).unwrap();
+        assert_eq!(s.part_source("RES-0603"), "Built-in", "the copy's save leaves the built-in alone");
+        assert_eq!(kept(&mut s), Some(1_700_000));
+    }
+    // The second edit reaches a part that has the first, and one still on the built-in.
+    give(&mut s, &["R1"]);
+    edit(&mut s, "1.9mm");
+    assert_eq!(saved_users(&s, "RES-0603-EDIT").len(), 3);
+    give(&mut s, &["R1", "R2"]);
+    assert_eq!((width(&s, "R1"), width(&s, "R2")), (1_900_000, 1_900_000));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn every_channel_of_a_repeated_sheet_takes_the_copy_and_other_parts_are_not_offered_it() {
+    let dir = dir("channels");
+    let mut s = Session::default();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    s.run("sch.sheet.add", json!({"name": "Channel"})).unwrap();
+    s.run("sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R1"})).unwrap();
+    // Another part with the same footprint name, which is not RES-0603.
+    let mut other = s.library.get("RES-0603").unwrap().clone();
+    other.id = "OTHER-R".into();
+    s.library.add([other]);
+    s.run("sch.place.part", json!({"sheet": 0, "part": "OTHER-R", "at": ["1000mil", "1000mil"], "designator": "R5"})).unwrap();
+    for y in ["5000mil", "3000mil"] {
+        s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", y], "child_sheet": "Channel"})).unwrap();
+    }
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    s.run("project.save", json!({"path": dir.join("d.ccprj")})).unwrap();
+    edit(&mut s, "1.7mm");
+    let users: Vec<String> = saved_users(&s, "RES-0603-EDIT").into_iter().map(|(_, d)| d).collect();
+    assert_eq!(users, ["R1.1", "R1.2"]);
+    // The channels share one drawn part, so giving it to one gives it to both.
+    let r = give(&mut s, &["R1.1"]);
+    assert_eq!(r["updated"], json!(["R1.1", "R1.2"]), "{r}");
+    assert_eq!((width(&s, "R1.1"), width(&s, "R1.2")), (1_700_000, 1_700_000));
+    assert_ne!(width(&s, "R5"), 1_700_000);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_renamed_copy_is_still_offered_to_the_parts_it_was_opened_for() {
+    let dir = dir("renamed");
+    let mut s = design(&dir);
+    s.run("part.open", json!({"part": "RES-0603"})).unwrap();
+    s.run("part.pad.set", json!({"part": "RES-0603-EDIT", "pad": "1", "size": ["1.7mm", "1mm"]})).unwrap();
+    s.run("part.set", json!({"part": "RES-0603-EDIT", "id": "MY-R", "footprint": "MY_R"})).unwrap();
+    s.run("part.save", json!({"part": "MY-R"})).unwrap();
+    // R7 is on the board only: nothing says it is RES-0603, and its footprint name is another one now.
+    let users: Vec<String> = saved_users(&s, "MY-R").into_iter().map(|(_, d)| d).collect();
+    assert_eq!(users, ["R1", "R2"]);
+    s.run("pcb.tools.update_footprint_from_library", json!({"part": "MY-R", "designators": ["R1"]})).unwrap();
+    assert_eq!(width(&s, "R1"), 1_700_000);
+    assert!(s.run("pcb.tools.update_footprint_from_library", json!({"part": "NOPE", "designators": ["R1"]})).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

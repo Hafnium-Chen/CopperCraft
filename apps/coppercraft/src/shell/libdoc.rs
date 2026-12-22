@@ -9,18 +9,40 @@
 //! placing, the shared-footprint warning and Update From Library for placed copies after a save.
 
 use super::{DocKind, Fit, Shell, panels::PART_DOC, tools::Tool};
-use coppercraft_engine::commands::{libupdate::part_to_edit, part_fp};
+use coppercraft_engine::commands::{libupdate::{part_to_edit, saved_users}, part_fp};
 use coppercraft_model::geom::{Coord, Point, pt};
 use egui::{Color32, RichText, Ui, vec2};
 use serde_json::json;
 use std::sync::Mutex;
 
+/// What a save offers to bring up to date.
+#[derive(Clone)]
+struct Prompt {
+    /// The saved library part, and its footprint's name.
+    part: String,
+    footprint: String,
+    /// The board parts to update (board, designator).
+    placed: Vec<(usize, String)>,
+    /// Parts with a footprint of that name that come from another library part, so stay as they are.
+    others: Vec<String>,
+}
+
+impl Prompt {
+    /// Whether that is all of them.
+    fn scope(&self) -> String {
+        match self.others.is_empty() {
+            true => format!("every part on the board with footprint {}", self.footprint),
+            false => format!("{} come from another library part and stay as they are", self.others.join(", ")),
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     /// Set Reference > Location: the next click on the footprint becomes its origin.
     origin_pick: bool,
-    /// After a save: the footprint and its placed copies (board, designator) to bring up to date.
-    prompt: Option<(String, Vec<(usize, String)>)>,
+    /// After a save: the placed parts to bring up to date.
+    prompt: Option<Prompt>,
     /// Parts sharing a footprint in its library, by (part, footprint, library file time).
     shared: Option<((String, String, Option<std::time::SystemTime>), Vec<String>)>,
     /// The board component the canvas menu opened on: (board, designator).
@@ -68,7 +90,11 @@ impl Shell {
         let open = if self.session.editing.iter().any(|p| p.id == id) {
             Some(id.to_string())
         } else {
-            self.engine("part.open", json!({"part": id})).and_then(|v| v["part"].as_str().map(str::to_string))
+            let v = self.engine("part.open", json!({"part": id}));
+            if let Some(note) = v.as_ref().and_then(|v| v["note"].as_str()) {
+                self.messages.push(note.to_string());
+            }
+            v.and_then(|v| v["part"].as_str().map(str::to_string))
         };
         if let Some(open) = open {
             self.closed_part_tabs.retain(|(hidden, k)| *hidden != open || *k != kind);
@@ -85,6 +111,8 @@ impl Shell {
             self.lib_show(&open, DocKind::Pcb);
             if v["copy"] == true {
                 self.messages.push(format!("{id} is a built-in part, so its footprint opens as the copy {open}; Save puts it in the project's library"));
+            } else if let Some(note) = v["note"].as_str() {
+                self.messages.push(note.to_string());
             }
         }
     }
@@ -124,26 +152,37 @@ impl Shell {
             let ids: Vec<&str> = shared.iter().filter_map(|x| x.as_str()).collect();
             self.messages.push(format!("Footprint {fp} is shared, so {} took the saved copy too; they are unverified until checked against their datasheets", ids.join(", ")));
         }
-        let placed = part_fp::placed(&self.session, &fp);
-        if !placed.is_empty() {
-            self.messages.push(format!("{} placed with footprint {fp}: Update From Library brings them up to date", placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", ")));
-            state(|s| s.prompt = Some((fp, placed)));
+        let placed = saved_users(&self.session, id);
+        let others = part_fp::placed(&self.session, &fp).into_iter().filter(|p| !placed.contains(p)).map(|p| p.1).collect();
+        let prompt = (!placed.is_empty()).then(|| Prompt { part: id.into(), footprint: fp, placed, others });
+        if let Some(p) = &prompt {
+            self.messages.push(format!("Update From Library gives {} the saved footprint of {id} ({})", p.placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", "), p.scope()));
         }
+        state(|s| s.prompt = prompt);
     }
 
-    /// Update From Library for the placed copies the last save offered.
+    /// Update From Library for the parts the last save offered: they take the saved part's footprint.
     fn lib_update_placed(&mut self) {
-        let Some((fp, placed)) = state(|s| s.prompt.take()) else { return };
-        let mut boards: Vec<usize> = placed.iter().map(|p| p.0).collect();
-        boards.dedup();
-        let mut done = vec![];
-        for b in boards {
-            let des: Vec<&str> = placed.iter().filter(|p| p.0 == b).map(|p| p.1.as_str()).collect();
-            if let Some(v) = self.engine("pcb.tools.update_footprint_from_library", json!({"board": b, "designators": des})) {
-                done.extend(v["updated"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)));
+        let Some(p) = state(|s| s.prompt.take()) else { return };
+        let placed: Vec<_> = p.placed.iter().map(|(board, d)| json!({"board": board, "designator": d})).collect();
+        match self.session.run("pcb.tools.update_footprint_from_library", json!({"part": p.part, "placed": placed})) {
+            Ok(v) => {
+                self.transfer_succeeded();
+                let done: Vec<&str> = v["updated"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
+                self.messages.push(if done.is_empty() {
+                    format!("Placed {} footprints were already up to date", p.footprint)
+                } else {
+                    format!("Updated {} to the footprint of {} ({}); their pads keep their nets", done.join(", "), p.part, p.scope())
+                });
+                for w in v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
+                    self.messages.push(w.to_string());
+                }
+            }
+            Err(e) => {
+                self.transfer_failed("Update From Library", &e.to_string());
+                state(|s| s.prompt = Some(p));
             }
         }
-        self.messages.push(if done.is_empty() { format!("Placed {fp} footprints were already up to date") } else { format!("Updated {} from the library; their pads keep their nets", done.join(", ")) });
     }
 
     /// The library editor's commands, run before the part editor's own (pe_command). True when handled.
@@ -324,12 +363,15 @@ impl Shell {
                 });
             });
         }
-        let Some((fp, placed)) = state(|s| s.prompt.clone()) else { return };
+        let Some(p) = state(|s| s.prompt.clone()) else { return };
         let mut choice = None;
         super::dialog::window(ui.ctx(), "Update From Library", super::dialog::Size::Small).show(ui.ctx(), |ui| {
-            ui.label(format!("{} component{} on the board use{} footprint {fp}:", placed.len(), if placed.len() == 1 { "" } else { "s" }, if placed.len() == 1 { "s" } else { "" }));
-            ui.strong(placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", "));
-            ui.label("Bring them up to date with the saved footprint? Their pads keep their nets.");
+            ui.label(format!("Give {} component{} the saved footprint of {}?", p.placed.len(), if p.placed.len() == 1 { "" } else { "s" }, p.part));
+            ui.strong(p.placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", "));
+            ui.label(match p.others.is_empty() {
+                true => format!("This is {}. Their pads keep their nets.", p.scope()),
+                false => format!("{}. The updated pads keep their nets.", p.scope()),
+            });
             ui.horizontal(|ui| {
                 if ui.button("Update").on_hover_text("pcb.tools.update_footprint_from_library").clicked() {
                     choice = Some("part.update_placed");
@@ -577,5 +619,38 @@ mod tests {
         s.transfer_failed("Gerber Files", "no outline");
         s.lib_edit_footprint("CAP-0603");
         assert_eq!(s.notice, "Gerber Files failed: see Messages");
+    }
+
+    #[test]
+    fn a_builtins_edited_footprint_reaches_the_board_and_a_second_edit_keeps_the_first() {
+        let dir = std::env::temp_dir().join(format!("cc-libdoc-edit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = shell();
+        for (d, x) in [("R1", "0mil"), ("R2", "1000mil")] {
+            s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, 0], "designator": d})).unwrap();
+        }
+        s.session.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        s.session.run("project.save", json!({"path": dir.join("d.ccprj")})).unwrap();
+        s.rebuild_docs();
+        let widths = |s: &Shell| -> Vec<i64> {
+            s.session.project.boards[0].components.iter().map(|c| c.footprint.items.iter().find_map(|i| if let coppercraft_model::pcb::Kind::Pad(p) = &i.kind { Some(p.size.x) } else { None }).unwrap()).collect()
+        };
+        let old = widths(&s);
+        assert_eq!(edit_from_board(&mut s, "R1").unwrap(), "RES-0603-EDIT");
+        s.session.run("part.pad.set", json!({"part": "RES-0603-EDIT", "pad": "1", "size": ["1.7mm", "1mm"]})).unwrap();
+        s.dispatch("part.save");
+        assert!(s.messages.last().unwrap().contains("every part"), "{:?}", s.messages.last());
+        assert_eq!(widths(&s), old, "nothing changes before Update");
+        s.dispatch("part.update_placed");
+        assert_eq!(widths(&s), [1_700_000, 1_700_000]);
+        let said = s.messages.last().unwrap();
+        assert!(["R1", "R2", "RES-0603-EDIT", "every part"].iter().all(|w| said.contains(w)), "{said}");
+        // The built-in itself, opened again: the saved copy, not a fresh one.
+        s.session.editing.clear();
+        s.lib_edit_footprint("RES-0603");
+        assert_eq!(s.session.editing[0].footprint, s.session.library.get("RES-0603-EDIT").unwrap().footprint);
+        assert!(s.messages.last().unwrap().contains("already"), "{:?}", s.messages.last());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
