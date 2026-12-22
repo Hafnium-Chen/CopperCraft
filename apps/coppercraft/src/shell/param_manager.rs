@@ -39,6 +39,13 @@ struct Change {
 }
 
 impl Shell {
+    /// Dev hook (COPPERCRAFT_PANELS=pm:ok): press OK in Parameter Editor Options.
+    pub(super) fn pm_dev_ok(&mut self) {
+        if let Some(m) = &mut self.param_manager {
+            m.options = false;
+        }
+    }
+
     pub(super) fn show_param_manager(&mut self) {
         let selection = self.session.selection.iter().filter_map(|s| if let Sel::Sheet { sheet, id } = s { Some((*sheet, *id)) } else { None }).collect();
         self.param_manager = Some(ParamManager { options: true, parts: true, ports: false, symbols: false, selected_only: false, exclude_system: true, selection, pending: BTreeMap::new(), review: None, filter: String::new(), new_column: String::new(), rename: None, sort: None });

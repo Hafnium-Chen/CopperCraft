@@ -268,6 +268,7 @@ impl Shell {
         for p in list.split(',').map(str::trim).filter(|p| !p.is_empty()) {
             match p {
                 "popup" => self.pn.popup = true,
+                "pm:ok" => self.pm_dev_ok(),
                 "components" => self.pn.pcb_mode = PcbMode::Components,
                 "classes" => self.pn.pcb_mode = PcbMode::NetClasses,
                 p if p.starts_with("query:") => {
