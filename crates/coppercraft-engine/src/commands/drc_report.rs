@@ -27,9 +27,7 @@ pub fn rule_class(kind: &str) -> String {
     }
 }
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
+use coppercraft_outjob::xml_escape as esc;
 
 /// What a violation points at, for finding it on the board.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -225,8 +225,25 @@ impl Builder {
 
     /// A solid prism: the shapes from `z0` up to `z1`, closed top and bottom.
     pub fn prism(&mut self, shapes: &Shapes, z0: f64, z1: f64) {
+        let first_vertex = self.mesh.positions.len();
+        let first_triangle = self.mesh.triangles.len();
         self.flat(shapes, z1, true);
-        self.flat(shapes, z0, false);
+        let vertex_end = self.mesh.positions.len();
+        let triangle_end = self.mesh.triangles.len();
+
+        // The bottom has exactly the top's triangulation, at a different height and with the
+        // opposite winding. In particular, do not run earcut twice across all a board's holes.
+        let offset = (vertex_end - first_vertex) as u32;
+        self.mesh.positions.extend_from_within(first_vertex..vertex_end);
+        for p in &mut self.mesh.positions[vertex_end..] {
+            p.z = z0;
+        }
+        self.mesh.normals.extend(std::iter::repeat_n(-Vec3::Z, offset as usize));
+        self.mesh.triangles.extend_from_within(first_triangle..triangle_end);
+        for t in &mut self.mesh.triangles[triangle_end..] {
+            *t = [t[0] + offset, t[2] + offset, t[1] + offset];
+        }
+        self.mesh.tri_face.extend_from_within(first_triangle..triangle_end);
         self.walls(shapes, z0, z1);
     }
 
@@ -242,7 +259,39 @@ impl Builder {
         }
     }
 
+    /// Append finished geometry without rebuilding vertices or normals.
+    pub(crate) fn merge(&mut self, mut other: Self) {
+        let base = self.mesh.positions.len() as u32;
+        self.mesh.positions.append(&mut other.mesh.positions);
+        self.mesh.normals.append(&mut other.mesh.normals);
+        self.mesh.triangles.extend(other.mesh.triangles.into_iter().map(|t| t.map(|i| i + base)));
+        self.mesh.tri_face.append(&mut other.mesh.tri_face);
+    }
+
     pub fn is_empty(&self) -> bool {
         self.mesh.triangles.is_empty()
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_prism_reuses_the_same_faces_with_opposite_winding() {
+        let outer = |x| vec![Ip::new(x, 0), Ip::new(x + 40, 0), Ip::new(x + 40, 40), Ip::new(x, 40)];
+        let hole = vec![Ip::new(10, 10), Ip::new(10, 30), Ip::new(30, 30), Ip::new(30, 10)];
+        let shapes = vec![vec![outer(0), hole], vec![outer(60)]];
+        let mut reference = Builder::default();
+        reference.flat(&shapes, 1.6, true);
+        reference.flat(&shapes, 0.0, false);
+        reference.walls(&shapes, 0.0, 1.6);
+        let mut prism = Builder::default();
+        prism.prism(&shapes, 0.0, 1.6);
+        assert_eq!(prism.mesh.positions, reference.mesh.positions);
+        assert_eq!(prism.mesh.normals, reference.mesh.normals);
+        assert_eq!(prism.mesh.triangles, reference.mesh.triangles);
+        assert_eq!(prism.mesh.tri_face, reference.mesh.tri_face);
     }
 }

@@ -41,16 +41,8 @@ pub fn object_of(k: &pcb::Kind) -> usize {
 }
 
 /// The board item or component at `q` that the filter `f` lets through.
-pub fn pick(b: &pcb::Board, q: Point, tol: Coord, f: u16) -> Option<u64> {
-    if f == ALL {
-        return view::pick_board(b, q, tol);
-    }
-    let mut c = b.clone();
-    c.items.retain(|i| on(f, object_of(&i.kind)));
-    if !on(f, 0) {
-        c.components.clear();
-    }
-    view::pick_board(&c, q, tol)
+pub fn pick(b: &pcb::Board, cache: &view::BoardPickCache, q: Point, tol: Coord, f: u16) -> Option<u64> {
+    view::pick_board_filtered(b, Some(cache), q, tol, on(f, 0), |k| on(f, object_of(k)))
 }
 
 /// Snap Options and Snapping Distance.
@@ -357,8 +349,10 @@ mod tests {
     fn the_filter_gates_clicks() {
         let b = board();
         let vias = 1 << 6;
-        assert_eq!(pick(&b, pt(1_000_000, 2_000_000), 10_000, ALL), Some(1));
-        assert_eq!(pick(&b, pt(1_000_000, 2_000_000), 10_000, ALL & !vias), None);
+        let mut cache = view::BoardPickCache::default();
+        cache.update(0, 0, &b);
+        assert_eq!(pick(&b, &cache, pt(1_000_000, 2_000_000), 10_000, ALL), Some(1));
+        assert_eq!(pick(&b, &cache, pt(1_000_000, 2_000_000), 10_000, ALL & !vias), None);
     }
 
     #[test]

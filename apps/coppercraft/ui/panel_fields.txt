@@ -417,8 +417,8 @@
 
 [panel.navigator]
 # Toolbar
-- Interactive Navigation
-- Highlight Methods
++ Interactive Navigation
++ Highlight Methods
 - Zoom Precision
 - Display Options
 # Sections

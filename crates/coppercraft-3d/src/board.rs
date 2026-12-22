@@ -159,6 +159,18 @@ fn hole(at: Point, angle: f64, h: &pcb::Hole) -> Contour {
     }
 }
 
+/// On a large board the top and bottom have independent clipping and triangulation work.
+fn on_both_sides<T: Send>(work: usize, build: impl Fn(usize) -> T + Sync) -> [T; 2] {
+    if work < 4_096 || std::thread::available_parallelism().map_or(1, |n| n.get()) < 2 {
+        return [build(0), build(1)];
+    }
+    std::thread::scope(|scope| {
+        let top = scope.spawn(|| build(0));
+        let bottom = build(1);
+        [top.join().unwrap(), bottom]
+    })
+}
+
 impl Flat {
     pub fn of(b: &pcb::Board) -> Flat {
         let copper = b.stack.copper_count().max(2);
@@ -235,10 +247,14 @@ impl Flat {
         let outline_shape = geo::minus(&geo::union(&edge), &geo::union(&cut));
         let hole_shape = geo::union(&drilled);
         let board = geo::minus(&outline_shape, &hole_shape);
-        let side = |cs: &[Contour]| geo::and(&geo::union(cs), &board);
-        let openings = [side(&open[0]), side(&open[1])];
-        let silk = [0, 1].map(|s| geo::minus(&side(&silk[s]), &openings[s]));
-        Flat { copper: [side(&cu[0]), side(&cu[1])], openings, silk, holes, board }
+        let work = cu.iter().chain(&open).chain(&silk).flatten().map(Vec::len).sum();
+        let [[top_cu, top_mask, top_silk], [bottom_cu, bottom_mask, bottom_silk]] = on_both_sides(work, |s| {
+            let side = |cs: &[Contour]| geo::and(&geo::union(cs), &board);
+            let mask = side(&open[s]);
+            let silk = geo::minus(&side(&silk[s]), &mask);
+            [side(&cu[s]), mask, silk]
+        });
+        Flat { copper: [top_cu, bottom_cu], openings: [top_mask, bottom_mask], silk: [top_silk, bottom_silk], holes, board }
     }
 }
 
@@ -268,13 +284,15 @@ pub fn meshes(flat: &Flat, thickness: f64) -> Vec<(Material, Mesh)> {
             plating.ring_wall(&ring_ccw(inset, false), -COPPER, t + COPPER);
         }
     }
-    let mut mask = Builder::default();
-    let mut covered = Builder::default();
-    let mut finish = Builder::default();
-    let mut silk = Builder::default();
-    for s in 0..2 {
+    let work = flat.board.iter().chain(flat.openings.iter().flatten()).chain(flat.copper.iter().flatten())
+        .chain(flat.silk.iter().flatten()).flatten().map(Vec::len).sum();
+    let [mut top, bottom] = on_both_sides(work, |s| {
         let up = s == 0;
         let z = |d: f64| if up { t + d } else { -d };
+        let mut mask = Builder::default();
+        let mut covered = Builder::default();
+        let mut finish = Builder::default();
+        let mut silk = Builder::default();
         let face_mask = geo::minus(&flat.board, &flat.openings[s]);
         mask.flat(&face_mask, z(MASK), up);
         let bare = geo::and(&flat.copper[s], &flat.openings[s]);
@@ -282,7 +300,12 @@ pub fn meshes(flat: &Flat, thickness: f64) -> Vec<(Material, Mesh)> {
         let under = geo::minus(&flat.copper[s], &flat.openings[s]);
         covered.flat(&under, z(COVERED), up);
         silk.flat(&flat.silk[s], z(SILK), up);
+        [mask, covered, finish, silk]
+    });
+    for (top, bottom) in top.iter_mut().zip(bottom) {
+        top.merge(bottom);
     }
+    let [mask, covered, finish, silk] = top;
     let mut out = vec![];
     for (m, b) in [(Material::Core, core), (Material::Mask, mask), (Material::CoveredCopper, covered), (Material::Finish, finish), (Material::Plating, plating), (Material::Silk, silk)] {
         if !b.is_empty() {

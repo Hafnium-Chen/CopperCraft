@@ -128,6 +128,9 @@ fn class_list(ui: &mut Ui, b: &pcb::Board, bi: usize, lit: Option<(usize, pcb::N
 
 impl Shell {
     pub(super) fn pn_navigator(&mut self, ui: &mut Ui) {
+        if self.pn_board().is_none() && self.pn_sheet().is_some() {
+            return self.pn_nav_sch(ui);
+        }
         let mut act: Option<Act> = None;
         // Nets come from the connectivity of the whole design.
         let sch_nets: Vec<(String, usize)> = if self.pn_sheet().is_none() {

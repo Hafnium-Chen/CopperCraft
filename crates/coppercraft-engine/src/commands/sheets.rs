@@ -680,8 +680,10 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 "width" => p.width = val::<Len>("width", val_)?.0,
                 "height" => p.height = val::<Len>("height", val_)?.0,
                 "vertical" => p.vertical = val("vertical", val_)?,
+                "style" => p.style = val("style", val_)?,
+                "align" | "alignment" => p.align = val("align", val_)?,
                 "at" => p.at = at_of(val_)?,
-                _ => return Err(unknown("port", "name, io, width, height, vertical, at")),
+                _ => return Err(unknown("port", "name, io, width, height, vertical, style, align, at")),
             },
             sch::Kind::SheetSymbol(x) => match key.as_str() {
                 "name" => x.name = val("name", val_)?,

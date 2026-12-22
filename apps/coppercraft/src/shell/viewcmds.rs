@@ -202,7 +202,7 @@ impl Shell {
                     self.engine("project.add_existing_to_project", json!({"path": path}));
                 }
             }
-            "project.project_options" => vw().options = true,
+            "project.project_options" | "sch.tools.net_identifier_scope" => vw().options = true,
             "project.version_control.diff" => self.compare_start("HEAD"),
             "project.version_control.revert" => {
                 if self.session.path.is_none() {
@@ -455,8 +455,10 @@ impl Shell {
 
     fn vw_options_window(&mut self, ctx: &egui::Context) {
         let mut open = true;
+        let mut scope_pick: Option<&'static str> = None;
         let s = &self.session;
         let p = &s.project;
+        let scope = coppercraft_model::param(&p.params, "NetIdentifierScope").unwrap_or("Automatic").to_string();
         super::dialog::window(ctx, "Project Options", super::dialog::Size::Medium).open(&mut open).show(ctx, |ui| {
             egui::Grid::new("vw_options").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
                 let mut row = |k: &str, v: String| {
@@ -472,9 +474,22 @@ impl Shell {
                 row("Output folder", s.path.as_ref().map_or("-".into(), |f| prefs::output_dir(f).display().to_string()));
                 row("Unsaved changes", if s.dirty { "yes" } else { "no" }.into());
             });
+            ui.horizontal(|ui| {
+                ui.label("Net Identifier Scope");
+                egui::ComboBox::from_id_salt("net_scope").selected_text(&scope).show_ui(ui, |ui| {
+                    for o in ["Automatic", "Flat", "Hierarchical", "Strict Hierarchical", "Global"] {
+                        if ui.selectable_label(scope == o, o).clicked() {
+                            scope_pick = Some(o);
+                        }
+                    }
+                });
+            });
             ui.label(egui::RichText::new("Parameters, variants and outputs are edited in Properties, Project > Variants and Output Jobs.").small());
         });
         vw().options = open;
+        if let Some(o) = scope_pick.filter(|o| *o != scope) {
+            self.engine("sch.set_net_scope", json!({"scope": o}));
+        }
     }
 }
 
