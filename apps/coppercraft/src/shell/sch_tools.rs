@@ -257,6 +257,7 @@ impl Shell {
         let command = match command {
             "sch.place.text_frame" => "sch.place.drawing_tools.text_frame",
             "sch.place.note" => "sch.place.drawing_tools.note",
+            "sch.tools.compile_mask" => "sch.place.directives.compile_mask",
             other => other,
         };
         if self.sch_nav_command(command) {
