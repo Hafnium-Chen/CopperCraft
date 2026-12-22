@@ -1773,10 +1773,19 @@ pub fn pin_ends(sheet: &sch::Sheet) -> Vec<Point> {
 
 /// Every pad on a board: centre, half its larger side, and net.
 pub fn pads(b: &pcb::Board) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
-    primitives(b).into_iter().filter_map(|(_, k, net)| match k {
-        pcb::Kind::Pad(p) => Some((p.at, p.size.x.max(p.size.y) / 2, net)),
+    let half = |pad: &pcb::Pad| pad.size.x.max(pad.size.y) / 2;
+    let free = b.items.iter().filter_map(|i| match &i.kind {
+        pcb::Kind::Pad(pad) => Some((pad.at, half(pad), i.net)),
         _ => None,
-    }).collect()
+    });
+    let placed = b.components.iter().flat_map(|c| {
+        let xf = c.placement.xf();
+        c.footprint.items.iter().filter_map(move |i| match &i.kind {
+            pcb::Kind::Pad(pad) => Some((xf.apply(pad.at), half(pad), pad.net.or(i.net))),
+            _ => None,
+        })
+    });
+    free.chain(placed).collect()
 }
 
 /// Every place a track may start or end on copper: pads, vias and track ends, each with the

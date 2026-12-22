@@ -400,10 +400,21 @@ impl Shell {
         if click == Click::Left && self.opts.pour_net.is_none() && matches!(&self.tool, Tool::Pour { points } if points.is_empty()) {
             self.opts.pour_net = self.board_index().and_then(|i| self.session.project.boards.get(i)).and_then(|b| view::copper_at(b, raw, tol).flatten().and_then(|n| b.net_name(n)).map(str::to_string));
         }
-        if self.edit_tool_click(raw, self.tool_point(raw, tol), click, tol) {
-            return;
-        }
-        if self.plan_click(raw, self.tool_point(raw, tol), click) || self.board_tool_click(self.tool_point(raw, tol), click) || self.pair_tool_click(self.tool_point(raw, tol), click, tol) || self.tune_click(self.tool_point(raw, tol), click, tol) || self.area_tool_click(self.tool_point(raw, tol), click) || self.bpaste_click(self.tool_point(raw, tol), click) || self.stitch_click(self.tool_point(raw, tol), click) || self.pad_array_click(self.tool_point(raw, tol), click) || self.dim_click(self.tool_point(raw, tol), click) || self.track_click(raw, self.tool_point(raw, tol), click, tol) || self.lasso_click(raw, click) {
+        // Picking uses the raw pointer. Placement tools share one snap result for the click.
+        let at = if self.tool == Tool::Select { raw } else { self.tool_point(raw, tol) };
+        if self.edit_tool_click(raw, at, click, tol)
+            || self.plan_click(raw, at, click)
+            || self.board_tool_click(at, click)
+            || self.pair_tool_click(at, click, tol)
+            || self.tune_click(at, click, tol)
+            || self.area_tool_click(at, click)
+            || self.bpaste_click(at, click)
+            || self.stitch_click(at, click)
+            || self.pad_array_click(at, click)
+            || self.dim_click(at, click)
+            || self.track_click(raw, at, click, tol)
+            || self.lasso_click(raw, click)
+        {
             return;
         }
         if click == Click::Double && self.tool == Tool::Select && self.opts.carry == 0 && !self.opts.shift {
@@ -424,7 +435,6 @@ impl Shell {
         if self.tool == Tool::Select && self.carry_click(raw, tol) {
             return;
         }
-        let at = self.tool_point(raw, tol);
         let (sheet, board) = (self.sheet_index().unwrap_or(0), self.board_index().unwrap_or(0));
         match self.tool.clone() {
             Tool::Edit(_) => {}
@@ -580,7 +590,9 @@ impl Shell {
         }
         self.paste_ghost_sync();
         if let Some(raw) = raw {
-            self.draw_tool(p, &xf, self.tool_point(raw, tol));
+            if self.tool != Tool::Select {
+                self.draw_tool(p, &xf, self.tool_point(raw, tol));
+            }
             if self.kind() == DocKind::Schematic {
                 self.snap_marker(p, &xf, raw);
             }
