@@ -415,6 +415,24 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
                 params_changed += 1;
             }
         }
+        // What only the board says about ordering and fitting is kept (an imported board may have
+        // its own), but the BOM uses it, so say so: it may be left from a part since replaced.
+        let mut only_board = vec![];
+        for comp in &b.components {
+            let Some(w) = wanted.iter().find(|w| w.designator == comp.designator) else { continue };
+            for name in super::sch_audit::ORDER_FIELDS.iter().chain(&["DNP", "Do Not Populate"]) {
+                let Some(p) = comp.params.iter().find(|p| p.name.eq_ignore_ascii_case(name) && !p.value.is_empty()) else { continue };
+                if !w.params.iter().any(|q| q.name.eq_ignore_ascii_case(name)) {
+                    only_board.push(format!("{}: {} {}", comp.designator, p.name, p.value));
+                }
+            }
+        }
+        if !only_board.is_empty() {
+            let more = only_board.len().saturating_sub(10);
+            only_board.truncate(10);
+            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+            more_warnings.push(format!("{}{more}: on the board but not on the schematic, and the BOM will use what the board has; set the parameter on the schematic part (sch.set_param, empty to clear it)", only_board.join(", ")));
+        }
         let mut changed = 0;
         for comp in &mut b.components {
             // Work out the new nets first, so a component whose pads keep theirs is not copied.

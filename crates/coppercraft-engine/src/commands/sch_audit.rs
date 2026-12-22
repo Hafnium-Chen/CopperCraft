@@ -250,7 +250,26 @@ cmd!(RULE_CHECK, "sch.tools.component_rule_check", "Component Rule Check", "Chec
         Ok(json!({"ok": count == 0, "count": count, "findings": findings}))
     });
 
-cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part of components with another that has the same pins: `designators` become library part `part` (same pin numbers, so the wires stay). Position, designator and unit stay; the symbol, description, footprint and part parameters follow the new part, and a board's footprint changes with it. Refuses when the pin numbers differ and lists them.", edits: true,
+/// The parameters that say what to order.
+pub(super) const ORDER_FIELDS: [&str; 6] = ["MPN", "Manufacturer", "LCSC", "LCSC Part #", "Supplier", "Supplier PN"];
+
+/// Make the order fields the new part's: one it lacks is emptied, not removed, so that it
+/// reaches a board that has the old part's number.
+fn order_as(params: &mut Vec<coppercraft_model::Param>, part: &coppercraft_parts::Part) {
+    for name in ORDER_FIELDS {
+        let own = match name {
+            "MPN" => part.mpn.as_str(),
+            "Manufacturer" => part.manufacturer.as_str(),
+            _ => "",
+        };
+        let val = part.param(name).filter(|v| !v.is_empty()).unwrap_or(own);
+        if !val.is_empty() || params.iter().any(|p| p.name.eq_ignore_ascii_case(name)) {
+            set_param(params, name, val);
+        }
+    }
+}
+
+cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part of components with another that has the same pins: `designators` become library part `part` (same pin numbers, so the wires stay). Position, designator and unit stay; the symbol, description, footprint and part parameters follow the new part, and a board's footprint changes with it. The order fields (MPN, Manufacturer, LCSC, Supplier and their part numbers) are the new part's on both; one the new part lacks is left empty. Refuses when the pin numbers differ and lists them.", edits: true,
     example: json!({"designators": ["R1"], "part": "RES-0805"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -275,15 +294,10 @@ cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part
                 c.description = part.description.clone();
                 c.footprints = vec![part.footprint.name.clone()];
                 c.part_count = part.unit_count();
-                for name in ["Value", "MPN", "Manufacturer"] {
-                    match (name, part.param(name)) {
-                        (_, Some(val)) if !val.is_empty() => set_param(&mut c.params, name, val),
-                        ("MPN", _) if !part.mpn.is_empty() => set_param(&mut c.params, name, &part.mpn),
-                        ("Manufacturer", _) if !part.manufacturer.is_empty() => set_param(&mut c.params, name, &part.manufacturer),
-                        ("MPN", _) => c.params.retain(|p| !p.name.eq_ignore_ascii_case("MPN")),
-                        _ => {}
-                    }
+                if let Some(val) = part.param("Value").filter(|v| !v.is_empty()) {
+                    set_param(&mut c.params, "Value", val);
                 }
+                order_as(&mut c.params, &part);
                 set_param(&mut c.params, "Verified", part.trust().label());
                 super::choosefp::forget(c);
                 if !swapped.contains(&c.designator) { swapped.push(c.designator.clone()) }
@@ -297,6 +311,9 @@ cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part
             for d in swapped.iter().flat_map(|d| coppercraft_connect::channels::names(&s.project, d)).collect::<Vec<_>>() {
                 if s.project.boards[bi].components.iter().any(|c| c.designator == d) {
                     s.run("pcb.component.set", json!({"board": bi, "designator": d, "footprint": part.id}))?;
+                    for c in s.project.boards[bi].components.iter_mut().filter(|c| c.designator == d) {
+                        order_as(&mut c.params, &part);
+                    }
                 }
             }
         }
