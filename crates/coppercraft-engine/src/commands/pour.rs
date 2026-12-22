@@ -563,7 +563,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("Board.PcbDoc");
         let mut doc = PcbDoc::from_compound(Compound::default());
-        doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NAME", "Top Layer")]));
+        // With the board's outline, which Gerbers need: adding one later would itself date the pour.
+        doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NAME", "Top Layer"), ("KIND0", "0"), ("VX0", "0mil"), ("VY0", "0mil"), ("KIND1", "0"), ("VX1", "1000mil"), ("VY1", "0mil"), ("KIND2", "0"), ("VX2", "1000mil"), ("VY2", "1000mil")]));
         doc.nets_mut().push(PropRecord::from_pairs(&[("NAME", "GND")]));
         doc.polygons_mut().push(PropRecord::from_pairs(&[("LAYER", "TOP"), ("NET", "0"), ("NAME", "Ground"), ("KIND0", "0"), ("VX0", "0mil"), ("VY0", "0mil"), ("KIND1", "0"), ("VX1", "900mil"), ("VY1", "0mil"), ("KIND2", "0"), ("VX2", "900mil"), ("VY2", "900mil")]));
         doc.to_compound().write(&path).unwrap();
