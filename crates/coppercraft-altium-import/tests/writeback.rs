@@ -1404,3 +1404,60 @@ fn copper_on_an_internal_plane_is_not_written() {
     }
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn exports_that_would_damage_files_are_refused() {
+    use coppercraft_altium_import::writeback::{export, export_new};
+    let dir = scratch("refusals");
+    let src = dir.join("in").join("Board.PcbDoc");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    synthetic(&src);
+    let orig = std::fs::read(&src).unwrap();
+    let p = coppercraft_altium_import::import(&src).unwrap().project;
+    let out = dir.join("out");
+
+    for rename in [false, true] {
+        let mut q = p.clone();
+        if rename {
+            q.boards[0].nets[0].name = "AGND".into();
+        } else {
+            q.boards[0].nets.remove(0);
+        }
+        let e = export(&q, &src, &out).expect_err("refused").to_string();
+        assert!(e.contains("board Board") && e.contains("net 1 \"GND\""), "{e}");
+        assert!(!out.exists(), "nothing was written");
+    }
+    let mut q = p.clone();
+    q.boards[0].nets.push(coppercraft_model::pcb::Net { name: "NEW".into() });
+    export(&q, &src, &dir.join("appended")).unwrap();
+
+    // From scratch never writes over a file that is there.
+    let e = export_new(&p, src.parent().unwrap()).expect_err("refused").to_string();
+    assert!(e.contains("Board.PcbDoc") && e.contains("already exists"), "{e}");
+    assert!(std::fs::read(&src).unwrap() == orig);
+    assert_eq!(std::fs::read_dir(src.parent().unwrap()).unwrap().count(), 1, "nothing was written");
+
+    // A document outside the project's folder.
+    let prj = src.parent().unwrap().join("P.PrjPcb");
+    std::fs::write(&prj, "[Document1]\r\nDocumentPath=..\\in\\Board.PcbDoc\r\n").unwrap();
+    let e = export(&p, &prj, &out).expect_err("refused").to_string();
+    assert!(e.contains("..\\in\\Board.PcbDoc"), "{e}");
+    assert!(!out.exists() && std::fs::read(&src).unwrap() == orig);
+
+    // A library outside the folder is left where it is, and said so.
+    let lib = dir.join("Libs").join("x.PcbLib");
+    std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+    std::fs::write(&lib, b"library").unwrap();
+    std::fs::write(&prj, "[Document1]\r\nDocumentPath=Board.PcbDoc\r\n[Document2]\r\nDocumentPath=..\\Libs\\x.PcbLib\r\n[Document3]\r\nDocumentPath=..\\gone.OutJob\r\n").unwrap();
+    let r = export(&p, &prj, &dir.join("lib-out")).unwrap();
+    let warned: Vec<_> = r.warnings.iter().filter(|w| w.contains("outside the project's folder")).collect();
+    assert!(warned.len() == 1 && warned[0].starts_with("..\\Libs\\x.PcbLib"), "{warned:?}");
+    assert_eq!(std::fs::read(&lib).unwrap(), b"library");
+
+    // A bare file name is in the current folder.
+    let cwd = std::env::current_dir().unwrap();
+    let e = export(&p, Path::new("Cargo.toml.PcbDoc"), Path::new(".")).expect_err("refused").to_string();
+    assert!(e.contains("originals are in"), "{e}");
+    assert_eq!(std::env::current_dir().unwrap(), cwd);
+    std::fs::remove_dir_all(dir).ok();
+}
