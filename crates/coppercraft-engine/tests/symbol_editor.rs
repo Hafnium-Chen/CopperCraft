@@ -112,3 +112,19 @@ fn symbol_editor_refusals_say_what_to_do() {
     let p = s.editing.iter().find(|p| p.id == "X1").unwrap();
     assert!(p.units.is_empty() && p.symbol.pins.len() == 1);
 }
+
+#[test]
+fn pin_numbers_follow_the_secondary_increment_up_or_down() {
+    let mut s = Session::default();
+    s.run("project.new", json!({"name": "Inc"})).unwrap();
+    s.run("part.new", json!({"id": "STEPS", "prefix": "U"})).unwrap();
+    let add = |s: &mut Session, y: i64, increment: i64| s.run("part.pin.add", json!({"part": "STEPS", "at": ["-400mil", format!("{y}mil")], "side": "left", "increment": increment})).unwrap()["pin"].as_str().unwrap().to_string();
+    assert_eq!(add(&mut s, 0, 1), "1");
+    assert_eq!(add(&mut s, 100, 2), "3");
+    assert_eq!(add(&mut s, 200, 2), "5");
+    // Counting down starts from the lowest number and stops at 0.
+    assert_eq!(add(&mut s, 300, -1), "0");
+    // 0 is taken now, so the next one down is refused with the fix rather than numbered twice.
+    let e = s.run("part.pin.add", json!({"part": "STEPS", "at": ["-400mil", "400mil"], "side": "left", "increment": -1})).unwrap_err().to_string();
+    assert!(e.contains("already has pin 0"), "{e}");
+}
