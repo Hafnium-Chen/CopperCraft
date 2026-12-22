@@ -119,6 +119,18 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         {
             return Err(Error::ReimportBoard(b.name.clone()));
         }
+        // The layer stack is not written back, so copper is only placed right when the count
+        // matches. (With the same count each copper layer keeps its position in the stack.)
+        if ext(r) == "pcbdoc"
+            && let Some(b) = project.boards.iter().find(|b| b.file.eq_ignore_ascii_case(&name))
+        {
+            let from = src_dir.join(r);
+            let doc = PcbDoc::from_bytes(&std::fs::read(&from).map_err(io(&from))?).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
+            let (now, was) = (b.stack.copper_count(), doc.copper_layers().len());
+            if now != was {
+                return Err(Error::LayerCount { board: b.name.clone(), now, file: name, was });
+            }
+        }
     }
     let mut report = Report::default();
     report.warnings.extend(changed_params);

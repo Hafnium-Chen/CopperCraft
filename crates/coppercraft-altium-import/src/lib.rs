@@ -34,6 +34,8 @@ pub enum Error {
     Reimport(String),
     #[error("board {0} was imported by an older CopperCraft, and writing it back could move bottom-side courtyards between Mechanical 15 and 16 in the Altium file; import it again first (nothing was written)")]
     ReimportBoard(String),
+    #[error("board {board} has {now} copper layers and {file} has {was}: writing back keeps the original's layer stack, so copper would land on the wrong layers (nothing was written); set the board back to {was} copper layers (pcb.stackup), or to keep {now} write new Altium files instead: save the project (project.save), open it again (project.open) and run export.altium without `source`")]
+    LayerCount { board: String, now: usize, file: String, was: usize },
 }
 
 /// An imported project, and what could not be brought across.
