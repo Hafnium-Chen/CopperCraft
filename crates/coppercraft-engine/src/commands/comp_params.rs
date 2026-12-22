@@ -77,7 +77,7 @@ fn next_place(room: &sch::LabelRoom, c: &sch::Component, name: &str) -> ParamTex
     let right = own.iter().map(|b| b.max.x).fold(r.max.x, i64::max) + 600_000;
     let left = own.iter().map(|b| b.min.x).fold(r.min.x, i64::min) - 600_000;
     let text = coppercraft_model::param(&c.params, name).filter(|v| !v.is_empty()).unwrap_or(name).to_string();
-    let at = |x, y, anchor| LabelPlace { text: text.clone(), at: Point { x, y }, anchor, size: LABEL_H, angle: 0.0 };
+    let at = |x, y, anchor| LabelPlace { text: text.clone(), at: Point { x, y }, anchor, size: LABEL_H, angle: 0.0, flipped: false };
     let tries = [at(r.min.x, low, (0.0, 1.0)), at(r.min.x, high, (0.0, 0.0)), at(right, r.max.y, (0.0, 1.0)), at(left, r.max.y, (1.0, 1.0))];
     let fits = |l: &LabelPlace| {
         // With a margin: the drawn font runs a little wider than the estimate.
@@ -393,9 +393,22 @@ mod tests {
     #[test]
     fn a_connector_comment_that_repeats_its_library_name_is_dropped_when_it_has_no_room() {
         let mut s = Session::default();
-        let script: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap();
-        let end = script.iter().position(|c| c["command"] == "project.save").unwrap_or(script.len());
-        s.run_script(&serde_json::Value::Array(script[..end].to_vec())).unwrap();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        // A header with wires leaving both pins up and down, and a capacitor close on its right.
+        for (part, at, rotation) in [("HDR-1x02-2.54", ["2000mil", "3500mil"], 0), ("CAP-0603", ["2300mil", "3300mil"], 90)] {
+            s.run("sch.place.part", json!({"sheet": 0, "part": part, "at": at, "rotation": rotation})).unwrap();
+        }
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        for points in [
+            [["1900mil", "3500mil"], ["1800mil", "3500mil"]],
+            [["1800mil", "3500mil"], ["1800mil", "3700mil"]],
+            [["1800mil", "3700mil"], ["2500mil", "3700mil"]],
+            [["1900mil", "3400mil"], ["1800mil", "3400mil"]],
+            [["1800mil", "3400mil"], ["1800mil", "3000mil"]],
+            [["1800mil", "3000mil"], ["2300mil", "3000mil"]],
+        ] {
+            s.run("sch.place.wire", json!({"sheet": 0, "points": points})).unwrap();
+        }
         let sheet = &s.project.sheets[0];
         let room = coppercraft_model::sch::LabelRoom::new(sheet);
         let (_, j1) = s.project.sch_components().find(|(_, c)| c.designator == "J1").unwrap();

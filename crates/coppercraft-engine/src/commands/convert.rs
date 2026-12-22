@@ -138,12 +138,13 @@ pub(super) fn placed(k: &pcb::Kind, pl: &Placement, last: u8, designator: &str) 
             p.at = pl.apply(p.at);
             p.angle = pl.angle(p.angle).rem_euclid(360.0);
             p.layer = side(p.layer);
+            // A part's top and bottom shapes are its own sides; a free pad's are the board's.
+            if pl.mirror && let Some(bottom) = p.bottom.replace((p.shape, p.size)) {
+                (p.shape, p.size) = bottom;
+            }
         }
         pcb::Kind::Fill { layer, a, b, angle } => {
-            let c = pl.apply(coppercraft_model::geom::Point { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
-            let (hx, hy) = ((b.x - a.x).abs() / 2, (b.y - a.y).abs() / 2);
-            (*a, *b) = (coppercraft_model::geom::Point { x: c.x - hx, y: c.y - hy }, coppercraft_model::geom::Point { x: c.x + hx, y: c.y + hy });
-            *angle = pl.angle(*angle).rem_euclid(360.0);
+            coppercraft_model::outline::place_fill(a, b, angle, &pl);
             *layer = side(*layer);
         }
         pcb::Kind::Region { layer, polygon, .. } => {
@@ -152,10 +153,7 @@ pub(super) fn placed(k: &pcb::Kind, pl: &Placement, last: u8, designator: &str) 
             polygon.holes.iter_mut().flatten().for_each(|q| *q = pl.apply(*q));
         }
         pcb::Kind::Text(t) => {
-            t.at = pl.apply(t.at);
-            t.angle = pl.angle(t.angle).rem_euclid(360.0);
-            t.layer = side(t.layer);
-            t.mirror ^= pl.mirror;
+            *t = pcb::Text { layer: side(t.layer), ..coppercraft_gerber::font::placed_text(t, pl) };
             t.text = t.text.replace(".Designator", designator);
         }
         pcb::Kind::Pour(p) => {
@@ -188,11 +186,11 @@ cmd!(EXPLODE, "pcb.tools.convert.explode_component_to_free_primitives", "Explode
             return Err(Error::Refused(format!("{} is locked: unlock it in its properties first", c.designator)));
         }
         let last = (b.stack.copper_count().max(2) - 1) as u8;
-        let mut made: Vec<(String, Vec<pcb::Item>)> = vec![];
+        let mut made: Vec<(String, Id, Vec<pcb::Item>)> = vec![];
         for &k in &comps {
             let c = &b.components[k];
             let pl = c.placement.xf();
-            made.push((c.designator.clone(), c.footprint.items.iter().map(|i| {
+            made.push((c.designator.clone(), c.id, c.footprint.items.iter().map(|i| {
                 let mut i = i.clone();
                 i.kind = placed(&i.kind, &pl, last, &c.designator);
                 if let pcb::Kind::Pad(p) = &i.kind {
@@ -203,10 +201,19 @@ cmd!(EXPLODE, "pcb.tools.convert.explode_component_to_free_primitives", "Explode
             }).collect()));
         }
         let mut out = serde_json::Map::new();
-        for (d, mut items) in made {
+        for (d, comp, mut items) in made {
             for i in &mut items {
                 i.id = s.project.new_id();
             }
+            // Inner pads removed on the part stay removed on its free pads.
+            let b = board_mut(s, a.board)?;
+            let bare: Vec<pcb::Stripped> = items.iter().filter_map(|i| {
+                let pcb::Kind::Pad(p) = &i.kind else { return None };
+                let layers = b.stripped_layers(comp, Some(&p.name)).to_vec();
+                (!layers.is_empty()).then_some(pcb::Stripped { id: i.id, pad: None, layers })
+            }).collect();
+            b.stripped.retain(|x| x.id != comp);
+            b.stripped.extend(bare);
             out.insert(d, json!(items.iter().map(|i| i.id.0).collect::<Vec<_>>()));
             board_mut(s, a.board)?.items.extend(items.into_iter().map(Into::into));
         }
@@ -352,6 +359,50 @@ mod tests {
         }
         assert_eq!(coppercraft_drc::ratsnest(b).len(), pads, "the free pads stay connected as before");
         assert!(s.run("pcb.tools.convert.explode_component_to_free_primitives", json!({"designators": ["R3"]})).is_err());
+    }
+
+    /// Exploding changes what a part is, not what the fab gets: the Gerber shapes stay the same.
+    #[test]
+    fn explode_plots_the_same_copper_silk_and_mask_on_either_side() {
+        use coppercraft_model::geom::pt;
+        use pcb::{Hole, Kind, Layer, Pad, PadShape, Stripped, Text};
+        let mm = |v: f64| (v * 1e6) as i64;
+        for (mirror, rotation) in [(false, 30.0), (true, 0.0), (true, 30.0), (true, 90.0)] {
+            let mut s = usb_led();
+            s.run("pcb.stackup", json!({"layers": 4})).unwrap();
+            let k = s.project.boards[0].components.iter().position(|c| c.designator == "R3").unwrap();
+            let id = s.project.boards[0].components[k].id;
+            let new: Vec<_> = (0..3).map(|_| s.project.new_id()).collect();
+            let b = &mut s.project.boards[0];
+            let mut c = (*b.components[k]).clone();
+            (c.placement.mirror, c.placement.rotation) = (mirror, rotation);
+            let pad = |name: &str, x: f64, bottom| Kind::Pad(Pad {
+                name: name.into(), at: pt(mm(x), mm(3.0)), angle: 20.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom,
+                expansion: Default::default(), hole: Some(Hole { diameter: mm(0.5), slot: None, plated: true }), net: None,
+            });
+            let text = Text { layer: Layer::TopOverlay, at: pt(mm(1.0), mm(-2.0)), text: "AB".into(), height: mm(1.0), stroke: mm(0.1), angle: 25.0, mirror: false, font: Default::default() };
+            for (id, kind) in new.into_iter().zip([pad("T", 0.0, Some((PadShape::Rect, pt(mm(2.0), mm(1.5))))), pad("U", 4.0, None), Kind::Text(text)]) {
+                c.footprint.items.push(pcb::Item { id, origin: None, net: None, kind });
+            }
+            b.components[k] = c.into();
+            b.stripped = vec![Stripped { id, pad: Some("T".into()), layers: vec![Layer::Copper(1), Layer::Copper(2)] }, Stripped { id, pad: Some("U".into()), layers: vec![Layer::Copper(1)] }];
+            let plot = |b: &pcb::Board| {
+                let c = coppercraft_gerber::collect(b, &Default::default());
+                let sorted = |v: Vec<String>| { let mut v = v; v.sort(); v };
+                let dbg = |v: &[coppercraft_gerber::Prim]| sorted(v.iter().map(|x| format!("{x:?}")).collect());
+                let mut out: Vec<(String, Vec<String>)> = c.copper.iter().enumerate().map(|(i, l)| (format!("copper {i}"), sorted(l.iter().map(|x| format!("{:?}", x.0)).collect()))).collect();
+                for (n, two) in [("silk", &c.silk), ("mask", &c.mask), ("paste", &c.paste)] {
+                    out.extend(two.iter().enumerate().map(|(i, v)| (format!("{n} {i}"), dbg(v))));
+                }
+                out
+            };
+            let before = plot(&s.project.boards[0]);
+            s.run("pcb.tools.convert.explode_component_to_free_primitives", json!({"designators": ["R3"]})).unwrap();
+            let wrong: Vec<String> = before.into_iter().zip(plot(&s.project.boards[0])).filter(|(x, y)| x != y).map(|(x, _)| x.0).collect();
+            assert!(wrong.is_empty(), "mirror {mirror}, {rotation} degrees: {wrong:?} changed");
+            let b = &s.project.boards[0];
+            assert!(b.stripped.len() == 2 && b.stripped.iter().all(|x| x.pad.is_none() && b.items.iter().any(|i| i.id == x.id)), "{:?}", b.stripped);
+        }
     }
 
     #[test]

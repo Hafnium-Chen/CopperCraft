@@ -322,6 +322,10 @@ impl Shell {
         if self.prefs_capturing() {
             return;
         }
+        // Esc only closes the move dialog: it must not also run Cancel and drop the selection.
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.close_move_dialog() {
+            return;
+        }
         if ctx.egui_wants_keyboard_input() {
             // A project can still be saved while the keyboard is in an editor field.
             let context = self.context();
@@ -466,6 +470,11 @@ impl Shell {
             }
             "sch.tools.annotation.reset_schematic_designators" | "sch.tools.annotation.reset_duplicate_schematic_designators" => {
                 self.engine(command, json!({}));
+            }
+            "sch.labels.tidy" => {
+                if let Some(sheet) = self.sheet_index() {
+                    self.engine("sch.labels.tidy", json!({"sheet": sheet}));
+                }
             }
             "sch.tools.reset_schematic_designators" => {
                 self.engine("sch.tools.annotation.reset_schematic_designators", json!({}));
@@ -1014,7 +1023,7 @@ mod tests {
     #[test]
     fn every_chord_resolves_to_a_registered_command() {
         const NOT_BUILT_YET: &[&str] = &[
-            "edit.select.board", "help.altium_help", "help.shortcut_keys", "pcb.route.interactive_multi_routing",
+            "edit.select.board", "help.altium_help", "pcb.route.interactive_multi_routing",
             "window.tile",
         ];
         let engine: std::collections::HashSet<&str> = coppercraft_engine::commands::all().iter().map(|c| c.id).collect();

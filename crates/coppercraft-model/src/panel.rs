@@ -4,7 +4,7 @@
 //! suffixed by copy number (`R1_1`, `R1_2`...), counted row by row from the bottom-left, and so
 //! do their nets (`GND_1`).
 
-use crate::pcb::{Board, Edge, EmbeddedBoard, Item, Kind, NetId};
+use crate::pcb::{Board, Edge, EmbeddedBoard, Expansion, Item, Kind, NetId, RuleKind, Stripped};
 use crate::{Id, Project};
 use coppercraft_geom::{Arc, Placement, Polygon, Rect, pt};
 
@@ -49,6 +49,20 @@ pub fn copies(a: &EmbeddedBoard) -> Vec<Placement> {
         }
     }
     v
+}
+
+/// Copper layers are numbered from the top, so `child` fits on `panel` only when both have as many:
+/// else its inner layers land on the panel's outer ones. A board with no stack has two.
+pub fn check_layers(panel: &Board, child: &Board) -> Result<(), String> {
+    let count = |b: &Board| if b.stack.layers.is_empty() { 2 } else { b.stack.copper_count() };
+    let (p, c) = (count(panel), count(child));
+    if p == c {
+        return Ok(());
+    }
+    Err(format!(
+        "board `{}` has {c} copper layers and the panel `{}` has {p}, so its copper would land on the wrong layers: run pcb.panel.auto on the panel (Design > Panelization) to lay it out again with the board's layer stack, or give the panel {c} layers with pcb.stackup (Design > Layer Stack Manager) to keep a layout made by hand (boards with different layer counts need a panel each)",
+        child.name, panel.name
+    ))
 }
 
 /// `R1_3` -> `R1`: the designator a panel copy came from, if it has a copy suffix.
@@ -116,9 +130,24 @@ fn renet(k: &Kind, net: &impl Fn(NetId) -> NetId) -> Kind {
     k
 }
 
+/// The mask and paste expansion a board's rules give its pads.
+fn expansion(b: &Board) -> Expansion {
+    let rule = |k| crate::rules::board_wide(&b.rules, &k).and_then(|r| r.length("EXPANSION")).map(|l| l.0);
+    Expansion { mask: rule(RuleKind::SolderMaskExpansion), paste: rule(RuleKind::PasteMaskExpansion) }
+}
+
+/// Gives a pad the expansions it does not set itself.
+fn expand(k: &mut Kind, e: Expansion) {
+    if let Kind::Pad(p) = k {
+        p.expansion = Expansion { mask: p.expansion.mask.or(e.mask), paste: p.expansion.paste.or(e.paste) };
+    }
+}
+
 /// Board `bi` with its embedded board arrays stamped in: the copies' components, primitives and
 /// cutouts join the panel's own (rails, fiducials, tooling holes, breakaway features). A board
-/// with no arrays comes back unchanged.
+/// with no arrays comes back unchanged. The panel's rules stay its own, so each copied pad carries
+/// the mask and paste expansion its board's rules give it. A panel whose layer count is not its boards' is refused
+/// ([`check_layers`]).
 pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
     let panel = project.boards.get(bi).map(|x| &**x).ok_or_else(|| format!("no board {bi} in the project (it has {})", project.boards.len()))?;
     let mut out = panel.clone();
@@ -140,6 +169,8 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
         if a.mirror {
             return Err(format!("embedded board `{}` is mirrored, and bottom-side copies are not built yet: set mirror false", a.child));
         }
+        check_layers(panel, child)?;
+        let own = expansion(child);
         for xf in copies(a) {
             n += 1;
             // Each copy has its own nets, named like its designators (`GND_2`), so checks see
@@ -159,21 +190,30 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
             for c in &child.cutouts {
                 out.cutouts.push(c.iter().map(|e| edge(e, &xf)).collect());
             }
+            let mut ids = std::collections::HashMap::new();
             for c in &child.components {
                 let mut c = c.clone();
-                c.id = id();
+                let old = std::mem::replace(&mut c.id, id());
+                ids.insert(old, c.id);
                 c.designator = format!("{}_{n}", c.designator);
                 c.placement.at = xf.apply(c.placement.at);
                 c.placement.rotation = (c.placement.rotation + xf.rotation).rem_euclid(360.0);
                 for it in &mut c.footprint.items {
                     it.kind = renet(&it.kind, &net);
+                    expand(&mut it.kind, own);
                     it.net = it.net.map(net);
                 }
                 out.components.push(c);
             }
             for it in &child.items {
-                out.items.push(Item { id: id(), origin: it.origin.clone(), net: it.net.map(net), kind: kind(&it.kind, &xf, &net) }.into());
+                let new = id();
+                ids.insert(it.id, new);
+                let mut kind = kind(&it.kind, &xf, &net);
+                expand(&mut kind, own);
+                out.items.push(Item { id: new, origin: it.origin.clone(), net: it.net.map(net), kind }.into());
             }
+            // Inner pads removed on the board stay removed on its copies.
+            out.stripped.extend(child.stripped.iter().filter_map(|s| Some(Stripped { id: *ids.get(&s.id)?, ..s.clone() })));
         }
     }
     Ok(out)
@@ -245,5 +285,28 @@ mod tests {
         // Errors name the fix.
         p.boards[1].arrays[0].child = "nope".into();
         assert!(flatten(&p, 1).unwrap_err().contains("not a board of this project"));
+    }
+
+    /// Remove Unused Pad Shapes on the board holds on each copy, whose vias, pads and parts have
+    /// ids of their own.
+    #[test]
+    fn copies_keep_their_removed_inner_pads() {
+        use crate::pcb::{Layer, Via};
+        let mut c = child();
+        let via = Via { at: pt(mm(4.0), mm(2.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(3) };
+        c.items.push(Item { id: Id(4), origin: None, net: Some(NetId(0)), kind: Kind::Via(via) }.into());
+        c.stripped = vec![Stripped { id: Id(4), pad: None, layers: vec![Layer::Copper(1)] }, Stripped { id: Id(2), pad: Some("1".into()), layers: vec![Layer::Copper(2)] }];
+        let mut p = Project::new("P");
+        p.boards.push(c.into());
+        let arr = EmbeddedBoard { id: Id(10), child: "child".into(), at: Point::ZERO, rows: 1, cols: 2, spacing: pt(mm(12.0), 0), rotation: 0.0, mirror: false };
+        // The panel's own record stays with its own via.
+        let own = Stripped { id: Id(8), pad: None, layers: vec![Layer::Copper(2)] };
+        p.boards.push(Board { id: Id(9), name: "Panel".into(), file: "Panel.ccpcb".into(), arrays: vec![arr], stripped: vec![own.clone()], ..Default::default() }.into());
+        p.next_id = 11;
+        let f = flatten(&p, 1).unwrap();
+        assert_eq!((f.items.len(), f.components.len(), f.stripped.len()), (2, 2, 5));
+        assert!(f.items.iter().all(|i| f.stripped_layers(i.id, None) == [Layer::Copper(1)]));
+        assert!(f.components.iter().all(|c| f.stripped_layers(c.id, Some("1")) == [Layer::Copper(2)]));
+        assert_eq!(f.stripped[0], own);
     }
 }

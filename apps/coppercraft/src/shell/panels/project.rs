@@ -20,8 +20,6 @@ enum Do {
     Command(&'static str),
     /// Make a variant active (None: the base design, every part fitted).
     Variant(Option<String>),
-    /// Open a project library part in the symbol editor.
-    EditPart(String),
 }
 
 impl Shell {
@@ -124,9 +122,8 @@ impl Shell {
         let jobs = crate::shell::outjob_doc::list(crate::shell::outjob_doc::project_dir(self.session.path.as_deref()).as_deref());
         let title = format!("{}{}", names.project, if self.session.dirty { " *" } else { "" });
         let variants: Vec<(String, bool, usize)> = p.variants.iter().map(|v| (v.name.clone(), v.active, v.not_fitted.len())).collect();
-        let lib_file = self.session.project_lib_path().and_then(|l| l.file_name().map(|n| n.to_string_lossy().to_string()));
-        let mut lib_parts = self.session.project_parts.clone();
-        lib_parts.sort();
+        let libs = self.pn_libs();
+        let mut lib_todo = None;
         let changed = &self.document_changes;
         let rename = &mut self.pn.renaming;
         let head = egui::CollapsingHeader::new(title).id_salt("pn_project").default_open(true).show(ui, |ui| {
@@ -215,40 +212,13 @@ impl Shell {
                     ui.close();
                 }
             });
-            // Keyed on having parts, so a library that fills after the first frame (a project opened
-            // from the command line) still opens with its parts showing.
-            egui::CollapsingHeader::new("Libraries").id_salt(("libraries", lib_parts.is_empty())).default_open(!lib_parts.is_empty()).show(ui, |ui| {
-                // The project's own .cclib, as a schematic library: a double click opens a part's symbol.
-                if let Some(file) = &lib_file {
-                    egui::CollapsingHeader::new(file).id_salt("pn_cclib").default_open(true).show(ui, |ui| {
-                        if lib_parts.is_empty() {
-                            ui.weak("No parts yet (File > New > Library > Schematic Library)");
-                        }
-                        for id in &lib_parts {
-                            ui.horizontal(|ui| {
-                                let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                                icons::doc(ui.painter(), r, "schematic");
-                                let dirty = self.session.editing.iter().position(|part| part.id == *id)
-                                    .and_then(|i| changed.parts.get(i)).is_some_and(|&(symbol, footprint)| symbol || footprint);
-                                let label = if dirty { format!("{id} *") } else { id.clone() };
-                                let r = ui.selectable_label(false, label).on_hover_text("Double-click to edit its symbol and footprint");
-                                if r.double_clicked() {
-                                    todo = Some(Do::EditPart(id.clone()));
-                                }
-                                r.context_menu(|ui| {
-                                    if ui.button("Edit Symbol").clicked() {
-                                        todo = Some(Do::EditPart(id.clone()));
-                                        ui.close();
-                                    }
-                                });
-                            });
-                        }
-                    });
-                }
-                ui.weak("Pinned part libraries (git)");
-            });
+            lib_todo = super::project_libs::tree(ui, &libs);
         });
         head.header_response.context_menu(|ui| {
+            if ui.button("Compile PCB Project").clicked() {
+                todo = Some(Do::Command("project.compile_pcb_project"));
+                ui.close();
+            }
             ui.menu_button("Add New to Project", |ui| {
                 if ui.button("Schematic").clicked() {
                     todo = Some(Do::Add(DocKind::Schematic));
@@ -262,6 +232,10 @@ impl Shell {
                     todo = Some(Do::Command("project.add_new_to_project.schematic_library"));
                     ui.close();
                 }
+                if ui.button("PCB Library").on_hover_text("A new part in the project's library, opened at its footprint").clicked() {
+                    todo = Some(Do::Command("project.add_new_to_project.pcb_library"));
+                    ui.close();
+                }
                 ui.menu_button("Output Job File", |ui| {
                     for (label, id) in [("JLCPCB", "template.outjob.jlcpcb"), ("PCBWay", "template.outjob.pcbway")] {
                         if ui.button(label).clicked() {
@@ -271,8 +245,16 @@ impl Shell {
                     }
                 });
             });
+            if ui.button("Add Existing to Project...").on_hover_text("A sheet, a board or a .cclib library from disk").clicked() {
+                todo = Some(Do::Command("project.add_existing_to_project"));
+                ui.close();
+            }
             if ui.button("Save Project").clicked() {
                 todo = Some(Do::Save);
+                ui.close();
+            }
+            if ui.button("Project Options...").clicked() {
+                todo = Some(Do::Command("project.project_options"));
                 ui.close();
             }
             // What is not built yet sits below the built actions, so the top of the menu always works.
@@ -315,7 +297,9 @@ impl Shell {
             Some(Do::Variant(v)) => {
                 self.engine("project.variant.set_active", json!({"variant": v}));
             }
-            Some(Do::EditPart(id)) => self.pe_open(json!({"part": id})),
+        }
+        if let Some(what) = lib_todo {
+            self.pn_lib_do(what);
         }
     }
 

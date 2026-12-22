@@ -212,7 +212,7 @@ cmd!(PCB_VIA_SHIELD, "pcb.via_shield", "Add Shielding", "Fence the tracks of `ne
         add_vias(s, a.board, n, via, pts, "shielding")
     });
 
-cmd!(PCB_VIA_STITCH_REMOVE, "pcb.via_stitch.remove", "Remove Stitching Vias", "Remove stitching and shielding vias: vias (of `net`, or every net) that no track or arc ends on. Pours are repoured. Returns how many went.", edits: true,
+cmd!(PCB_VIA_STITCH_REMOVE, "pcb.via_stitch.remove", "Remove Stitching Vias", "Remove stitching and shielding vias: vias (of `net`, or every net) that no track or arc on their net touches and that sit in no pad of their net. Pours are repoured. Returns how many went.", edits: true,
     example: json!({"board": 0, "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -226,3 +226,24 @@ cmd!(PCB_VIA_STITCH_REMOVE, "pcb.via_stitch.remove", "Remove Stitching Vias", "R
         repour(b)?;
         Ok(json!({"removed": gone.len()}))
     });
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use serde_json::json;
+
+    #[test]
+    fn remove_stitching_keeps_vias_in_their_pads_and_under_their_tracks() {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.place.pad", json!({"board": 0, "at": ["10mm", "10mm"], "size": ["3mm", "3mm"], "shape": "rect", "name": "EP", "net": "GND"})).unwrap();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["20mm", "10mm"], ["30mm", "10mm"]], "width": "0.3mm", "net": "GND"})).unwrap();
+        s.run("pcb.place.arc", json!({"board": 0, "layer": "top", "centre": ["40mm", "10mm"], "radius": "3mm", "start": 0, "end": 180, "width": "0.3mm", "net": "GND"})).unwrap();
+        let mut via = |x: &str, y: &str| s.run("pcb.place.via", json!({"board": 0, "at": [x, y], "diameter": "0.6mm", "hole": "0.3mm", "net": "GND"})).unwrap();
+        via("10.8mm", "10.8mm"); // in the exposed pad
+        via("25mm", "10mm"); // under the middle of the track
+        via("40mm", "13mm"); // under the middle of the arc
+        via("25mm", "20mm"); // on its own
+        assert_eq!(s.run("pcb.via_stitch.remove", json!({})).unwrap()["removed"], 1);
+    }
+}

@@ -92,6 +92,7 @@ enum ProjectLine {
     Board(DocRef),
     Model(ModelRef),
     Logo(LogoRef),
+    Image(LogoRef),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -101,6 +102,12 @@ struct LogoRef {
 
 /// Where a project's logo is saved, next to its `.ccprj`.
 pub const LOGO_FILE: &str = "logo.png";
+/// Where pictures placed on sheets are saved, next to the `.ccprj`.
+pub const IMAGE_DIR: &str = "images";
+
+pub(crate) fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
 
 #[derive(Serialize, Deserialize)]
 struct SheetHeader {
@@ -119,6 +126,8 @@ struct SheetHeader {
     frame: sch::SheetFrame,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     port_xrefs: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    imported: u32,
 }
 
 #[derive(Deserialize)]
@@ -167,6 +176,8 @@ struct BoardHeader {
     file: String,
     #[serde(default, skip_serializing_if = "pcb::SchematicConstraints::is_empty")]
     schematic_constraints: pcb::SchematicConstraints,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    imported: u32,
 }
 
 #[derive(Deserialize)]
@@ -225,7 +236,7 @@ impl Doc {
 
 fn sheet_text(sheet: &sch::Sheet) -> Result<String, Error> {
     let mut doc = Doc::default();
-    doc.header(&SheetHeader { format: SHEET_FORMAT.into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone(), system_font: sheet.system_font.clone(), frame: sheet.frame, port_xrefs: sheet.port_xrefs })?;
+    doc.header(&SheetHeader { format: SHEET_FORMAT.into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone(), system_font: sheet.system_font.clone(), frame: sheet.frame, port_xrefs: sheet.port_xrefs, imported: sheet.imported })?;
     let z = layers(&sheet.items.iter().map(|i| i.id).collect::<Vec<_>>());
     let mut items: Vec<Stacked<&sch::Item>> = sheet.items.iter().zip(z).map(|(item, z)| Stacked { item: &**item, z }).collect();
     items.sort_by_key(|i| i.item.id);
@@ -237,7 +248,7 @@ fn sheet_text(sheet: &sch::Sheet) -> Result<String, Error> {
 
 fn board_text(board: &pcb::Board) -> Result<String, Error> {
     let mut doc = Doc::default();
-    doc.header(&BoardHeader { format: BOARD_FORMAT.into(), id: board.id, name: board.name.clone(), file: board.file.clone(), schematic_constraints: board.schematic_constraints.clone() })?;
+    doc.header(&BoardHeader { format: BOARD_FORMAT.into(), id: board.id, name: board.name.clone(), file: board.file.clone(), schematic_constraints: board.schematic_constraints.clone(), imported: board.imported })?;
     for l in &board.stack.layers {
         doc.line("stack", l)?;
     }
@@ -319,6 +330,11 @@ fn sanitise(name: &str, fallback: &str) -> String {
     if s.is_empty() { fallback.into() } else { s }
 }
 
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Paths the previous `.ccprj` gave each sheet and board, by Id.
 #[derive(Default)]
 struct Previous {
@@ -343,7 +359,7 @@ fn previous(header: &str) -> Previous {
                 out.boards.insert(r.id, r.path);
             }
             ProjectLine::Model(m) if relative(&m.path).is_ok() => out.files.push(m.path),
-            ProjectLine::Logo(l) if relative(&l.path).is_ok() => out.files.push(l.path),
+            ProjectLine::Logo(l) | ProjectLine::Image(l) if relative(&l.path).is_ok() => out.files.push(l.path),
             _ => {}
         }
     }
@@ -451,6 +467,16 @@ fn render(project: &Project, prev: &Previous) -> Result<Rendered, Error> {
         head.line("logo", &LogoRef { path: LOGO_FILE.into() })?;
         files.insert(LOGO_FILE.into(), project.logo.to_vec());
     }
+    // Only pictures a sheet still uses are saved.
+    let used: std::collections::BTreeSet<&str> = project.sheets.iter().flat_map(|s| s.items.iter()).filter_map(|i| if let sch::Kind::Image(m) = &i.kind { Some(m.hash.as_str()) } else { None }).collect();
+    for (hash, png) in project.images.iter() {
+        if !used.contains(hash.as_str()) {
+            continue;
+        }
+        let path = format!("{IMAGE_DIR}/{hash}.png");
+        head.line("image", &LogoRef { path: path.clone() })?;
+        files.insert(path, png.clone());
+    }
     Ok(Rendered { header: head.0, files })
 }
 
@@ -521,12 +547,12 @@ fn parse_sheet(text: &str, path: &str) -> Result<sch::Sheet, Error> {
         items.sort_by_key(|item| (item.z.unwrap_or(0), item.item.id));
     }
     let items = items.into_iter().map(|i| i.item.into()).collect();
-    Ok(sch::Sheet { id: h.id, name: h.name, file: h.file, size: h.size, items, params: h.params, template: h.template, system_font: h.system_font, frame: h.frame, port_xrefs: h.port_xrefs })
+    Ok(sch::Sheet { id: h.id, name: h.name, file: h.file, size: h.size, items, params: h.params, template: h.template, system_font: h.system_font, frame: h.frame, port_xrefs: h.port_xrefs, imported: h.imported })
 }
 
 fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
     let (h, lines): (BoardHeader, Vec<BoardLine>) = parse_doc(text, BOARD_FORMAT, path)?;
-    let mut b = pcb::Board { id: h.id, name: h.name, file: h.file, schematic_constraints: h.schematic_constraints, ..Default::default() };
+    let mut b = pcb::Board { id: h.id, name: h.name, file: h.file, schematic_constraints: h.schematic_constraints, imported: h.imported, ..Default::default() };
     for l in lines {
         match l {
             BoardLine::Stack(v) => b.stack.layers.push(v),
@@ -582,6 +608,10 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
                 p.models.push(Model { hash: hash.map(|h| StepHash::known(h.into())).unwrap_or_default(), ..Model::new(m.id, m.name, step) });
             }
             ProjectLine::Logo(l) => p.logo = read_bytes(read, dir, &l.path)?.into(),
+            ProjectLine::Image(l) => {
+                let png = read_bytes(read, dir, &l.path)?;
+                p.images.insert(sha256_hex(&png), png);
+            }
         }
     }
     // A merge of two branches can bring in ids past the header's count: never reuse them.
@@ -689,7 +719,7 @@ pub fn save(project: &Project, path: &Path) -> Result<PathBuf, Error> {
     }
     write_atomic(&header, rendered.header.as_bytes())?;
     // Only our own kinds of file: a hand-edited `.ccprj` cannot make a save delete anything else.
-    let ours = |p: &str| has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step")) || p == LOGO_FILE;
+    let ours = |p: &str| has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step")) || p == LOGO_FILE || (p.starts_with("images/") && has_ext(Path::new(p), "png"));
     for old in prev.files {
         if ours(&old) && !rendered.files.contains_key(&old) {
             remove_if_present(&dir.join(relative(&old)?))?;

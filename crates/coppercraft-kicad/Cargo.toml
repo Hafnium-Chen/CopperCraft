@@ -14,6 +14,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+coppercraft-gerber = { path = "../coppercraft-gerber" }
 coppercraft-drc = { path = "../coppercraft-drc" }
 
 [lints]

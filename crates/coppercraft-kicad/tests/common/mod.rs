@@ -35,7 +35,11 @@ pub fn pin(number: &str, at: Point, angle: f64) -> Pin {
         angle,
         electrical: PinType::Passive,
         hidden: false,
+        hide_number: false,
+        hide_name: false,
         part: 0,
+        number_size: 0,
+        name_size: 0,
     }
 }
 
@@ -44,6 +48,7 @@ pub fn resistor_symbol() -> Symbol {
     Symbol {
         pins: vec![pin("1", pt(mm(-2.54), 0), 180.0), pin("2", pt(mm(2.54), 0), 0.0)],
         shapes: vec![sch::Shape::Rect { a: pt(mm(-2.54), mm(-1.0)), b: pt(mm(2.54), mm(1.0)), width: mm(0.2), filled: false }],
+        styles: vec![],
     }
 }
 
@@ -64,7 +69,7 @@ pub fn resistor(designator: &str, value: &str, at: Point, uid: &str) -> sch::Com
 }
 
 pub fn item(id: u64, kind: sch::Kind) -> sch::Item {
-    sch::Item { id: Id(id), origin: None, kind }
+    sch::Item { id: Id(id), origin: None, style: Default::default(), kind }
 }
 
 pub fn wire(id: u64, a: Point, b: Point) -> sch::Item {

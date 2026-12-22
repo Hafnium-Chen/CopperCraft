@@ -223,3 +223,9 @@ fn kicad_fill_types_map_to_our_body_fill() {
     assert_eq!(shapes.iter().filter(|s| matches!(s, coppercraft_model::sch::Shape::Polyline { .. })).count(), 1);
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn kicad_power_out_is_a_power_output() {
+    assert_eq!(super::pin_type("power_out"), PinType::PowerOutput);
+    assert_eq!(super::pin_type("power_in"), PinType::Power);
+}

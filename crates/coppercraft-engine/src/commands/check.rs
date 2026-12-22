@@ -129,11 +129,17 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
         }
     }
 
-    // Text on top of other text, a part body or a wire.
+    // Text on top of other text, a part body, a wire or a port symbol; then symbols and wires
+    // on top of each other.
     for (si, sheet) in drawing.sheets.iter().enumerate() {
-        for (t, hit) in sch::text_overlaps(sheet) {
-            let fix = if t.label != 0 { "sch.labels.tidy {} moves part text to a clear spot, or sch.label.move one by hand" } else { "move the text, port or wire so they no longer cross" };
-            out.push(ErcViolation { kind: "overlapping_text", severity: "warning", message: format!("{} overlaps {hit}", t.what), fix: fix.into(), at: Some(t.rect.centre()), items: vec![SchRef { sheet: si, id: t.item.0, pin: None }] });
+        let r = |id: coppercraft_model::Id| SchRef { sheet: si, id: id.0, pin: None };
+        for (t, hit, other) in sch::text_overlaps(sheet) {
+            let fix = if t.label != 0 { "sch.labels.tidy {} moves part text to a clear spot, or sch.label.move one by hand; if neither finds room, move the part, port or wire (edit.move)" } else { "move the text, port or wire so they no longer cross (edit.move), or shorten the text" };
+            out.push(ErcViolation { kind: "overlapping_text", severity: "warning", message: format!("{} overlaps {hit} on sheet {}", t.what, sheet.name), fix: fix.into(), at: Some(t.rect.centre()), items: vec![r(t.item), r(other)] });
+        }
+        for c in sch::symbol_overlaps(sheet) {
+            let [a, b] = &c.what;
+            out.push(ErcViolation { kind: "overlapping_objects", severity: "warning", message: format!("{a} overlaps {b} on sheet {}", sheet.name), fix: "move one of them apart (edit.move) or redraw the wire around it; for pin names, shorten or hide them in the symbol".into(), at: Some(c.at), items: vec![r(c.items[0]), r(c.items[1])] });
         }
     }
 
@@ -208,14 +214,18 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
         if outputs.len() > 1 && let Some(severity) = opts.pins(PinType::Output, PinType::Output).report_code() {
             out.push(ErcViolation { kind: "output_conflict", severity, message: format!("net {}: {} outputs drive each other", net.name, outputs.len()), fix: "only one output per net: split the net or use open-collector pins".into(), at: None, items: outputs });
         }
-        // The first pin of each type covers unlike pairs. Same-type pairs need one more pin.
+        // The first pin of each type covers unlike pairs. Same-type pairs need one more pin, which
+        // for a supply output must be on another symbol.
         let mut representatives = [[None; 2]; SLOTS];
         for (i, (_, pin)) in kinds.iter().enumerate() {
             if waived_pin(pin, "pin_conflict") {
                 continue;
             }
-            if let Some(rep) = representatives[slot(pin.kind)].iter_mut().find(|rep| rep.is_none()) {
-                *rep = Some(i);
+            let [first, second] = &mut representatives[slot(pin.kind)];
+            match *first {
+                None => *first = Some(i),
+                Some(f) if second.is_none() && (pin.kind != PinType::PowerOutput || (kinds[f].1.sheet, kinds[f].1.id) != (pin.sheet, pin.id)) => *second = Some(i),
+                _ => {}
             }
         }
         let mut pairs = Vec::new();
@@ -356,8 +366,9 @@ cmd!(SCH_ERC_OPTIONS, "sch.erc.options", "ERC Options", "Show the ERC options: t
     example: json!({}),
     run: |s, _| {
         let o = ErcOptions::from_params(&s.project.params);
-        let pins = ["Input", "IO", "Output", "Open Collector", "Passive", "HiZ", "Open Emitter", "Power"];
-        let rows: Vec<String> = o.matrix.iter().take(8).map(|r| r.iter().take(8).map(|l| l.name().chars().next().unwrap_or('N')).collect()).collect();
+        let pins = ["Input", "IO", "Output", "Open Collector", "Passive", "HiZ", "Open Emitter", "Power", "Power Output"];
+        let shown = [0, 1, 2, 3, 4, 5, 6, 7, slot(PinType::PowerOutput)];
+        let rows: Vec<String> = shown.iter().map(|&a| shown.iter().map(|&b| o.matrix[a][b].name().chars().next().unwrap_or('N')).collect()).collect();
         Ok(json!({"pin_types": pins, "matrix": rows, "levels": o.levels.iter().map(|(k, l)| (k.clone(), l.name())).collect::<BTreeMap<_, _>>()}))
     });
 
@@ -374,7 +385,7 @@ cmd!(SCH_ERC_SET_LEVEL, "sch.erc.set_level", "Set ERC Level", "Choose how a kind
         Ok(json!({"kind": a.kind, "level": level.name()}))
     });
 
-cmd!(SCH_ERC_SET_MATRIX, "sch.erc.set_matrix", "Set ERC Connection Matrix Cell", "Choose how two pin types sharing a net are reported (`a`, `b`: Input, IO, Output, Open Collector, Passive, HiZ, Open Emitter or Power; `level`: No Report, Warning, Error or Fatal Error).", edits: true,
+cmd!(SCH_ERC_SET_MATRIX, "sch.erc.set_matrix", "Set ERC Connection Matrix Cell", "Choose how two pin types sharing a net are reported (`a`, `b`: Input, IO, Output, Open Collector, Passive, HiZ, Open Emitter, Power (a supply input) or Power Output (a supply's output); `level`: No Report, Warning, Error or Fatal Error).", edits: true,
     example: json!({"a": "Output", "b": "Power", "level": "No Report"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -390,7 +401,8 @@ cmd!(SCH_ERC_SET_MATRIX, "sch.erc.set_matrix", "Set ERC Connection Matrix Cell",
                 "hiz" => PinType::HiZ,
                 "openemitter" => PinType::OpenEmitter,
                 "power" => PinType::Power,
-                _ => return Err(Error::Refused(format!("`{n}` is not a pin type (Input, IO, Output, Open Collector, Passive, HiZ, Open Emitter, Power)"))),
+                "poweroutput" | "powerout" => PinType::PowerOutput,
+                _ => return Err(Error::Refused(format!("`{n}` is not a pin type (Input, IO, Output, Open Collector, Passive, HiZ, Open Emitter, Power, Power Output)"))),
             })
         };
         let level = Level::parse(&a.level).ok_or_else(|| Error::Refused(format!("`{}` is not a level (No Report, Warning, Error or Fatal Error)", a.level)))?;
@@ -475,7 +487,7 @@ fn edge_connectors(b: &pcb::Board) -> Vec<Value> {
             continue;
         }
         let mut pts: Vec<Point> = c.footprint.items.iter().filter_map(|i| match &i.kind {
-            pcb::Kind::Track { layer, a, b, .. } if *layer == pcb::Layer::COURTYARD => Some([*a, *b]),
+            pcb::Kind::Track { layer, a, b, .. } if layer.is_courtyard() => Some([*a, *b]),
             _ => None,
         }).flatten().collect();
         if pts.is_empty() {
@@ -800,11 +812,11 @@ mod tests {
         assert_eq!(sev(&mut s, "unannotated"), None);
         assert!(s.run("sch.erc.set_level", json!({"kind": "unannotated", "level": "loud"})).is_err());
         let m = s.run("sch.erc.options", json!({})).unwrap();
-        assert_eq!(m["matrix"][2].as_str(), Some("NWEENEEE"), "{m}");
+        assert_eq!(m["matrix"][2].as_str(), Some("NWEENEEEE"), "{m}");
         s.run("sch.erc.set_matrix", json!({"a": "Output", "b": "Power", "level": "No Report"})).unwrap();
         let m = s.run("sch.erc.options", json!({})).unwrap();
-        assert_eq!(m["matrix"][2].as_str(), Some("NWEENEEN"), "{m}");
-        assert_eq!(m["matrix"][7].as_str(), Some("NWNENEEN"), "{m}");
+        assert_eq!(m["matrix"][2].as_str(), Some("NWEENEENE"), "{m}");
+        assert_eq!(m["matrix"][7].as_str(), Some("NWNENEENN"), "{m}");
         assert_eq!(m["levels"]["unannotated"], "No Report");
         assert!(s.run("sch.erc.set_matrix", json!({"a": "Nope", "b": "Power", "level": "Error"})).is_err());
     }
@@ -847,6 +859,74 @@ mod tests {
         let erc = s.run("sch.erc", json!({})).unwrap();
         let row = erc["violations"].as_array().unwrap().iter().find(|r| r["kind"] == "pin_conflict").unwrap();
         assert_eq!(row["severity"], "fatal");
+    }
+
+    #[test]
+    fn a_power_output_sources_supply_pins_and_clashes_with_other_outputs() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "at": ["2000mil", "3000mil"], "part": "AP2112K-3.3TRG1", "designator": "U1"})).unwrap();
+        for (designator, x) in [("R1", "4000mil"), ("R2", "5000mil")] {
+            s.run("sch.place.part", json!({"sheet": 0, "at": [x, "2000mil"], "part": "RES-0603", "designator": designator})).unwrap();
+        }
+        let set = |s: &mut Session, designator: &str, kind: PinType| {
+            let c = s.project.sheets[0].items.iter_mut().find_map(|i| match &mut i.kind {
+                sch::Kind::Component(c) if c.designator == designator => Some(c),
+                _ => None,
+            }).unwrap();
+            c.symbol.pins.iter_mut().find(|p| p.number == "1").unwrap().electrical = kind;
+        };
+        set(&mut s, "R1", PinType::Power);
+        s.run("sch.connect", json!({"from": "U1.5", "to": "R1.1"})).unwrap();
+        let found = |s: &mut Session| kinds(&s.run("sch.erc", json!({})).unwrap());
+        // No power port on the net: the regulator output alone sources it.
+        let k = found(&mut s);
+        assert!(!k.iter().any(|k| k == "pin_conflict" || k == "power_without_source"), "{k:?}");
+
+        s.run("sch.connect", json!({"from": "R2.1", "to": "R1.1"})).unwrap();
+        for other in [PinType::Output, PinType::PowerOutput] {
+            set(&mut s, "R2", other);
+            let erc = s.run("sch.erc", json!({})).unwrap();
+            let row = erc["violations"].as_array().unwrap().iter().find(|v| v["kind"] == "pin_conflict").unwrap();
+            assert_eq!(row["severity"], "error", "{other:?}");
+        }
+        s.run("sch.erc.set_matrix", json!({"a": "Power Output", "b": "Power Output", "level": "No Report"})).unwrap();
+        assert!(!found(&mut s).iter().any(|k| k == "pin_conflict"));
+        let o = s.run("sch.erc.options", json!({})).unwrap();
+        assert_eq!(o["pin_types"][8], "Power Output");
+        assert_eq!(o["matrix"].as_array().unwrap().len(), 9);
+    }
+
+    #[test]
+    fn only_supply_outputs_of_one_symbol_may_share_a_net() {
+        for kind in [PinType::Output, PinType::PowerOutput] {
+            let mut s = Session::default();
+            s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+            for (designator, x) in [("R1", "2000mil"), ("R2", "4000mil")] {
+                s.run("sch.place.part", json!({"sheet": 0, "at": [x, "2000mil"], "part": "RES-0603", "designator": designator})).unwrap();
+                let c = s.project.sheets[0].items.iter_mut().find_map(|i| match &mut i.kind {
+                    sch::Kind::Component(c) if c.designator == designator => Some(c),
+                    _ => None,
+                }).unwrap();
+                c.symbol.pins.iter_mut().for_each(|p| p.electrical = kind);
+            }
+            let clashes = |s: &mut Session| kinds(&s.run("sch.erc", json!({})).unwrap()).iter().filter(|k| *k == "pin_conflict" || *k == "output_conflict").count();
+            s.run("sch.connect", json!({"from": "R1.1", "to": "R1.2"})).unwrap();
+            assert_eq!(clashes(&mut s), usize::from(kind == PinType::Output), "{kind:?}");
+            s.run("sch.connect", json!({"from": "R2.1", "to": "R1.1"})).unwrap();
+            assert_eq!(clashes(&mut s), 1, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn outputs_of_two_units_of_one_part_still_clash() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        for (unit, x) in [(1, "2000mil"), (2, "4000mil")] {
+            s.run("sch.place.part", json!({"sheet": 0, "at": [x, "2000mil"], "part": "LM358DR", "designator": "U1", "unit": unit})).unwrap();
+        }
+        s.run("sch.connect", json!({"from": "U1.1", "to": "U1.7"})).unwrap();
+        assert!(kinds(&s.run("sch.erc", json!({})).unwrap()).iter().any(|k| k == "output_conflict"));
     }
 
     #[test]
@@ -1035,6 +1115,34 @@ mod tests {
             hits += 1;
         }
         assert!(hits >= 16, "only {hits} plated holes");
+    }
+
+    #[test]
+    fn a_connector_courtyard_on_either_courtyard_layer_reaches_the_edge() {
+        use coppercraft_model::geom::{BoardPlacement, mm, pt};
+        use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer};
+        let c = [pt(0, 0), pt(mm(30.0), 0), pt(mm(30.0), mm(30.0)), pt(0, mm(30.0))];
+        let outline: Vec<Edge> = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
+        for layer in [Layer::COURTYARD, Layer::BOTTOM_COURTYARD] {
+            // The body reaches the left edge; the part's own centre is 5 mm in.
+            let mut fp = coppercraft_parts::builtin()[0].footprint.clone();
+            fp.name = "USB_C".into();
+            let q = [pt(mm(-5.0), mm(-2.0)), pt(mm(2.0), mm(-2.0)), pt(mm(2.0), mm(2.0)), pt(mm(-5.0), mm(2.0))];
+            // A pad well inboard, so ignoring the courtyard would report the part.
+            let mut pad = fp.items.iter().find(|i| matches!(i.kind, Kind::Pad(_))).unwrap().clone();
+            if let Kind::Pad(p) = &mut pad.kind {
+                p.at = pt(0, 0);
+            }
+            fp.items = (0..4).map(|i| Item { id: coppercraft_model::Id(i as u64 + 1), origin: None, net: None, kind: Kind::Track { layer, a: q[i], b: q[(i + 1) % 4], width: 50_000 } }).chain([pad]).collect();
+            let comp = Component { id: coppercraft_model::Id(9), origin: None, designator: "J1".into(), placement: BoardPlacement { at: pt(mm(5.0), mm(15.0)), rotation: 0.0, mirror: false }, footprint: fp, params: vec![], unique_id: String::new(), locked: false };
+            let mut b = Board { outline: outline.clone(), components: vec![comp.into()], ..Default::default() };
+            assert_eq!(super::edge_connectors(&b), Vec::<serde_json::Value>::new(), "{layer:?}");
+            // Moved in, it is still reported.
+            let mut far = (*b.components[0]).clone();
+            far.placement.at = pt(mm(15.0), mm(15.0));
+            b.components[0] = far.into();
+            assert_eq!(super::edge_connectors(&b).len(), 1, "{layer:?}");
+        }
     }
 
     #[test]

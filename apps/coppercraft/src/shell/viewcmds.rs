@@ -63,6 +63,7 @@ struct View {
     conn_off: bool,
     conn_except: BTreeSet<String>,
     grid_win: bool,
+    snap_win: bool,
     grid_text: String,
     options: bool,
 }
@@ -150,6 +151,11 @@ impl Shell {
                 let on = if pcb { super::board_props::toggle_visible() } else { { let on = !super::prefs::sheet_grid_visible(); let _ = super::prefs::set_sheet_grid_visible(on); on} };
                 self.messages.push(format!("Visible grid {}", if on { "on" } else { "off" }));
             }
+            // Shift+E on a board, as Altium's electrical grid key: Snap To Objects.
+            "view.grids.toggle_electrical_grid" if pcb => {
+                let on = super::board_props::toggle_snap_objects();
+                self.messages.push(format!("Snap to objects {}", if on { "on" } else { "off" }));
+            }
             "view.grids.toggle_snap_grid" => {
                 let on = if pcb { super::board_props::toggle_snap_grids() } else { !SHEET_SNAP.fetch_xor(true, Relaxed) };
                 self.messages.push(format!("Snap to grid {}", if on { "on" } else { "off" }));
@@ -160,6 +166,14 @@ impl Shell {
                 v.grid_text.clear();
             }
             "view.grids.grid_manager" => self.show_panel("view.panel.properties"),
+            "view.snap.options" => {
+                let mut v = vw();
+                v.snap_win = !v.snap_win;
+            }
+            "view.snap.toggle_axes" => {
+                let on = super::board_props::toggle_snap_axes();
+                self.messages.push(format!("Snap to axes {}", if on { "on" } else { "off" }));
+            }
             "view.view_configuration" => self.show_panel("view.panel.view_configuration"),
             "view.highlight_nets" => start(Pick::Highlight, &mut self.messages, "Highlight Nets: click copper or a wire of the net"),
             "view.clear_highlights" => self.set_net_hl(None),
@@ -194,7 +208,7 @@ impl Shell {
             "project.add_new_to_project.pcb" => self.add_document(DocKind::Pcb),
             "project.remove_from_project" => self.vw_remove_document(),
             "project.add_existing_to_project" => {
-                let mut dlg = crate::shell::dialog::FileDialog::new().set_title("Sheet, board or project to add to this one").add_filter("CopperCraft document", &["ccsch", "ccpcb", "ccprj"]);
+                let mut dlg = crate::shell::dialog::FileDialog::new().set_title("Sheet, board, project or library to add to this one").add_filter("CopperCraft document or library", &["ccsch", "ccpcb", "ccprj", "cclib"]);
                 if let Some(dir) = self.session.path.as_deref().and_then(|p| p.parent()) {
                     dlg = dlg.set_directory(dir);
                 }
@@ -406,6 +420,11 @@ impl Shell {
         };
         if grid_win {
             self.vw_grid_window(ctx);
+        }
+        if vw().snap_win {
+            let mut open = true;
+            super::dialog::window(ctx, "Snap Options", super::dialog::Size::Small).open(&mut open).show(ctx, super::board_props::snap_options);
+            vw().snap_win &= open;
         }
         if options {
             self.vw_options_window(ctx);
