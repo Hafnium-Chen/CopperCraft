@@ -288,7 +288,7 @@ cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part
     });
 
 /// Eight letters from a counter, in the style of Altium unique ids.
-fn unique_letters(mut n: u64) -> String {
+pub(super) fn unique_letters(mut n: u64) -> String {
     n = n.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA5A5_5A5A;
     (0..8).map(|_| { let c = (b'A' + (n % 26) as u8) as char; n /= 26; c }).collect()
 }

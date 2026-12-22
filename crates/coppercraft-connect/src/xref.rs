@@ -48,7 +48,7 @@ pub fn label(project: &Project, i: usize, name: &str) -> Option<String> {
 /// port's end that no wire meets, 50 mil out.
 pub fn port_xrefs(project: &Project, i: usize) -> Vec<PortXref> {
     let Some(sh) = project.sheets.get(i).filter(|s| shown(s)) else { return vec![] };
-    let wired: Vec<Point> = sh.items.iter().filter_map(|it| if let Kind::Wire { points } = &it.kind { Some([points.first().copied(), points.last().copied()]) } else { None }).flatten().flatten().collect();
+    let wired: Vec<Point> = sh.items.iter().filter_map(|it| if let Kind::Wire { points, .. } = &it.kind { Some([points.first().copied(), points.last().copied()]) } else { None }).flatten().flatten().collect();
     let gap = mil(50.0);
     sh.items
         .iter()

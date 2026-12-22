@@ -211,7 +211,7 @@ impl Shell {
     pub(super) fn snap_backspace(&mut self) -> bool {
         let clicks = &mut self.ssnap.clicks;
         match (&mut self.st.tool, &mut self.tool) {
-            (Some(SchTool::Bus { points } | SchTool::SignalHarness { points }), _) | (None, Tool::Wire { points }) if !points.is_empty() => {
+            (Some(SchTool::Bus { points, .. } | SchTool::SignalHarness { points }), _) | (None, Tool::Wire { points, .. }) if !points.is_empty() => {
                 // Clicks from another wire (or none, for points set some other way) fall back to
                 // one point.
                 clicks.retain(|&n| n <= points.len());
@@ -268,7 +268,7 @@ mod tests {
     }
 
     fn wires(s: &Shell) -> Vec<Vec<Point>> {
-        sheet(s).items.iter().filter_map(|i| if let sch::Kind::Wire { points } = &i.kind { Some(points.clone()) } else { None }).collect()
+        sheet(s).items.iter().filter_map(|i| if let sch::Kind::Wire { points, .. } = &i.kind { Some(points.clone()) } else { None }).collect()
     }
 
     fn part(s: &Shell, id: u64) -> sch::Component {
@@ -316,7 +316,7 @@ mod tests {
         assert_eq!(w.len(), 1, "the wire was placed when it reached the pin");
         assert_eq!(*w[0].last().unwrap(), end);
         assert!(sch_snap::orthogonal(&w[0]), "{:?}", w[0]);
-        assert!(matches!(&s.tool, Tool::Wire { points } if points.is_empty()), "the wire tool is ready for the next wire");
+        assert!(matches!(&s.tool, Tool::Wire { points, .. } if points.is_empty()), "the wire tool is ready for the next wire");
     }
 
     #[test]
@@ -464,7 +464,7 @@ mod tests {
         s.sch_tool_click(pt(0, 0), Click::Left);
         s.sch_tool_click(pt(3 * G, 2 * G), Click::Left);
         assert!(s.snap_backspace());
-        assert!(matches!(&s.st.tool, Some(SchTool::Bus { points }) if points == &[pt(0, 0)]), "the whole click goes, its corner too");
+        assert!(matches!(&s.st.tool, Some(SchTool::Bus { points, .. }) if points == &[pt(0, 0)]), "the whole click goes, its corner too");
     }
 
     #[test]
@@ -475,11 +475,11 @@ mod tests {
         s.tool_click(pt(8 * G, 9 * G), Click::Left, TOL);
         s.tool_click(pt(10 * G, 7 * G), Click::Left, TOL);
         s.key_command("place.backspace");
-        assert!(matches!(&s.tool, Tool::Wire { points } if points == &[pt(5 * G, 5 * G), pt(8 * G, 5 * G), pt(8 * G, 9 * G)]), "{:?}", s.tool);
+        assert!(matches!(&s.tool, Tool::Wire { points, .. } if points == &[pt(5 * G, 5 * G), pt(8 * G, 5 * G), pt(8 * G, 9 * G)]), "{:?}", s.tool);
         s.key_command("place.backspace");
-        assert!(matches!(&s.tool, Tool::Wire { points } if points == &[pt(5 * G, 5 * G)]), "{:?}", s.tool);
+        assert!(matches!(&s.tool, Tool::Wire { points, .. } if points == &[pt(5 * G, 5 * G)]), "{:?}", s.tool);
         s.key_command("place.backspace");
-        assert!(matches!(&s.tool, Tool::Wire { points } if points.is_empty()), "{:?}", s.tool);
+        assert!(matches!(&s.tool, Tool::Wire { points, .. } if points.is_empty()), "{:?}", s.tool);
         assert!(wires(&s).is_empty());
     }
 
@@ -491,10 +491,10 @@ mod tests {
         s.tool_click(pt(10 * G, 0), Click::Left, TOL);
         s.tool_click(pt(10 * G, 0), Click::Left, TOL);
         assert_eq!(wires(&s), vec![vec![pt(0, 0), pt(10 * G, 0)]], "clicking the end again places the wire");
-        assert!(matches!(&s.tool, Tool::Wire { points } if points.is_empty()));
+        assert!(matches!(&s.tool, Tool::Wire { points, .. } if points.is_empty()));
         // Started on that wire, horizontal first would double it: the wire goes up first.
         s.tool_click(pt(3 * G, 0), Click::Left, TOL);
         s.tool_click(pt(7 * G, 4 * G), Click::Left, TOL);
-        assert!(matches!(&s.tool, Tool::Wire { points } if points == &[pt(3 * G, 0), pt(3 * G, 4 * G), pt(7 * G, 4 * G)]), "{:?}", s.tool);
+        assert!(matches!(&s.tool, Tool::Wire { points, .. } if points == &[pt(3 * G, 0), pt(3 * G, 4 * G), pt(7 * G, 4 * G)]), "{:?}", s.tool);
     }
 }

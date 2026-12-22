@@ -58,7 +58,7 @@ fn sample() -> Project {
             file: format!("{name}.SchDoc"),
             size: pt(mil(11000.0), mil(8500.0)),
             items: vec![
-                sch::Item { id: Id(100 + id.0), origin: None, kind: sch::Kind::Wire { points: vec![pt(0, 0), pt(mil(100.0), 0)] } }.into(),
+                sch::Item { id: Id(100 + id.0), origin: None, kind: sch::Kind::Wire { points: vec![pt(0, 0), pt(mil(100.0), 0)], style: Default::default() } }.into(),
                 sch::Item { id: Id(200 + id.0), origin: None, kind: sch::Kind::Junction { at: pt(-5, 7) } }.into(),
                 sch::Item { id: Id(300 + id.0), origin: None, kind: sch::Kind::SignalHarness { points: vec![pt(0, 0), pt(mil(500.0), 0)], name: "SPI0".into() } }.into(),
                 sch::Item { id: Id(400 + id.0), origin: None, kind: sch::Kind::HarnessConnector(sch::HarnessConnector { at: pt(0, 0), size: pt(mil(1000.0), mil(600.0)), type_name: "SPI".into(), side: sch::Side::Right, entries: vec![sch::HarnessEntry { name: "SCK".into(), offset: mil(200.0) }], exit: None }) }.into(),
@@ -66,6 +66,7 @@ fn sample() -> Project {
             params: vec![],
             template: if name == "Power" { "Compact".into() } else { String::new() },
             system_font: if name == "Power" { sch::Font { size: mil(100.0), face: pcb::TextFont::TrueType { family: "Liberation Serif".into(), bold: false, italic: false } } } else { Default::default() },
+            frame: if name == "Power" { sch::SheetFrame { x_zones: 6, y_zones: 4, margin: mil(200.0), border_color: Some(0x112233) } } else { Default::default() },
             // Round-trips the header flag that shows port cross references.
             port_xrefs: name == "Power",
         }.into());
@@ -85,7 +86,7 @@ fn sample() -> Project {
         components: vec![component(11, "R1", 1), component(13, "R2", 5), component(14, "R3", 9)].into_iter().map(Into::into).collect::<Vec<_>>(),
         ..Default::default()
     }.into());
-    p.models.push(Model { id: Id(12), name: "R0603.step".into(), step: b"ISO-10303-21; fake".to_vec() });
+    p.models.push(Model::new(Id(12), "R0603.step".into(), b"ISO-10303-21; fake".to_vec()));
     p.next_id = 1000;
     p
 }
@@ -385,4 +386,28 @@ fn pcb_round_trips_schematic_constraint_ownership() {
     };
     let text = board_text(&board).unwrap();
     assert_eq!(parse_board(&text, "board.ccpcb").unwrap().schematic_constraints, board.schematic_constraints);
+}
+
+/// A model's file is named by the SHA-256 of its bytes. The hash is worked out once and kept
+/// by copies; a project opened from disk takes it from the file name, so the next save names the
+/// file the same without hashing it again.
+#[test]
+fn model_files_are_named_by_a_hash_worked_out_once() {
+    use sha2::Digest;
+    let p = sample();
+    let want: String = sha2::Sha256::digest(&p.models[0].step).iter().map(|b| format!("{b:02x}")).collect();
+    assert!(p.models[0].hash.0.get().is_none());
+    assert_eq!(p.models[0].sha256(), want);
+    let copy = p.models[0].clone();
+    assert_eq!(copy.hash.0.get().map(String::as_str), Some(want.as_str()));
+    assert_eq!(copy, Model::new(Id(12), "R0603.step".into(), b"ISO-10303-21; fake".to_vec()), "the remembered hash never makes models unequal");
+
+    let dir = scratch("modelhash");
+    let header = save(&p, &dir).unwrap();
+    assert!(dir.join(format!("models/{want}.step")).is_file());
+    let back = open(&header).unwrap();
+    assert_eq!(back.models[0].hash.0.get().map(String::as_str), Some(want.as_str()), "taken from the file name");
+    let before = tree(&dir);
+    save(&back, &header).unwrap();
+    assert_eq!(tree(&dir), before);
 }

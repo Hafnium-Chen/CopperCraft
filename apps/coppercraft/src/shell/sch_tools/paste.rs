@@ -109,7 +109,7 @@ mod tests {
         let mut v: Vec<(i64, i64)> = sheet.items.iter().filter(|i| ids.is_empty() || ids.contains(&i.id.0)).filter_map(|i| match &i.kind {
             sch::Kind::Component(c) => Some((c.placement.at.x, c.placement.at.y)),
             sch::Kind::NetLabel(l) => Some((l.at.x, l.at.y)),
-            sch::Kind::Wire { points } => points.first().map(|q| (q.x, q.y)),
+            sch::Kind::Wire { points, .. } => points.first().map(|q| (q.x, q.y)),
             _ => None,
         }).collect();
         v.sort();

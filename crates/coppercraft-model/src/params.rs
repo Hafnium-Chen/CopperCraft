@@ -120,7 +120,7 @@ mod tests {
             params: params.iter().map(|(n, v)| Param { name: (*n).into(), value: (*v).into() }).collect(),
             footprints: vec![],
             unique_id: String::new(),
-            shown: None,
+            shown: None, attrs: Default::default(),
         }
     }
 

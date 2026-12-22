@@ -32,7 +32,7 @@ fn sheet_points(s: &Sheet) -> Vec<Point> {
     for it in &s.items {
         match &it.kind {
             Kind::Component(c) => v.push(c.placement.at),
-            Kind::Wire { points } | Kind::Bus { points } => v.extend(points),
+            Kind::Wire { points, .. } | Kind::Bus { points, .. } => v.extend(points),
             Kind::BusEntry { a, b } => v.extend([*a, *b]),
             Kind::Junction { at } | Kind::NoErc { at, .. } => v.push(*at),
             Kind::NetLabel(l) => v.push(l.at),
@@ -468,7 +468,7 @@ pub fn render_sheet(ctx: &mut Ctx, si: usize) -> Rendered {
                 note_use(ctx, &sym, &mut used);
                 body = body.child(n);
             }
-            Kind::Wire { points } | Kind::Bus { points } => {
+            Kind::Wire { points, .. } | Kind::Bus { points, .. } => {
                 let head = if matches!(it.kind, Kind::Wire { .. }) { "wire" } else { "bus" };
                 for (k, w) in points.windows(2).enumerate() {
                     body = body.child(

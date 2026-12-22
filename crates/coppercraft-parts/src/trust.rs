@@ -113,8 +113,22 @@ pub fn annotate(mut p: Part) -> Part {
     if let Some(m) = model_for(&p.footprint.name) {
         p.model3d = format!("{MODEL_DIR}/{}.3dshapes/{}.step", m.split_once('/').map_or("", |x| x.0), m.split_once('/').map_or("", |x| x.1));
     }
-    // Footprints of everything but the generic inductors were compared with KiCad's stock library.
-    if !p.id.starts_with("IND-") && p.checked_against.is_empty() {
+    // SOT-23 footprints are worked from package drawing ranges and have not been compared with
+    // KiCad's library or with the datasheet the part names, so they claim no check.
+    let sot23 = p.footprint.name.strip_prefix("SOT-23-").and_then(|n| n.parse::<usize>().ok());
+    if let Some(pins) = sot23
+        && let Ok((_, mut record)) = crate::ipc::generate("sot23", &serde_json::json!({ "pins": pins }))
+    {
+        record["note"] = if pins == 3 {
+            "not compared with KiCad or this part's datasheet; the 0.40 mm minimum lead length (JEDEC TO-236) is unconfirmed, TI DBZ0003A gives 0.20"
+        } else {
+            "not compared with KiCad or this part's datasheet"
+        }
+        .into();
+        p.footprint_source = Some(record);
+    }
+    // Footprints of everything else but the generic inductors were compared with KiCad's stock library.
+    if !p.id.starts_with("IND-") && sot23.is_none() && p.checked_against.is_empty() {
         p.checked_against = format!("KiCad 10 stock footprint library (pad positions and sizes), footprint {}", p.footprint.name);
         // Generic chip passives follow the IPC-7351B standard, not one manufacturer's part, so they are never Verified.
         if (p.id.starts_with("RES-") || p.id.starts_with("CAP-")) && p.footprint.name.contains("Metric") {
@@ -142,12 +156,16 @@ pub fn annotate(mut p: Part) -> Part {
     if let Some(land) = crate::datasheet::lands().into_iter().find(|l| l.part_id == p.id) {
         let d = crate::datasheet::compare(&p.footprint, &land);
         let r = |x: f64| (x * 1000.0).round() / 1000.0;
+        let generator = p.footprint_source.take();
         p.footprint_source = Some(serde_json::json!({
             "kind": "datasheet_land_pattern", "document": land.datasheet, "revision": land.rev, "dims": land.dims,
             "max_pad_centre_delta_mm": r(d.centre), "max_pad_size_delta_mm": r(d.size),
             "footprint_matches_within_0.05mm": d.within(0.05),
             "land_pads": land.pads.iter().map(|q| serde_json::json!({"name": q.number, "x": q.x, "y": q.y, "w": q.w, "h": q.h})).collect::<Vec<_>>(),
         }));
+        if let (Some(g), Some(f)) = (generator, p.footprint_source.as_mut()) {
+            f["generator"] = g;
+        }
         if p.datasheet.is_empty() {
             p.datasheet = land.datasheet.into();
         }
@@ -155,7 +173,8 @@ pub fn annotate(mut p: Part) -> Part {
             p.datasheet_rev = land.rev.into();
         }
         if d.within(0.05) {
-            p.checked_against = format!("{} and the {} recommended land pattern ({}), pad positions and sizes within 0.05 mm", p.checked_against, land.manufacturer, land.rev);
+            let also = if p.checked_against.is_empty() { String::new() } else { format!("{} and ", p.checked_against) };
+            p.checked_against = format!("{also}the {} recommended land pattern ({}), pad positions and sizes within 0.05 mm", land.manufacturer, land.rev);
         }
     }
     p

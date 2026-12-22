@@ -139,7 +139,7 @@ impl Shell {
                     }
                     false
                 }
-                sch::Kind::Wire { points } => points.windows(2).any(|w| distance_to_segment(raw, w[0], w[1]) <= tol as f64),
+                sch::Kind::Wire { points, .. } => points.windows(2).any(|w| distance_to_segment(raw, w[0], w[1]) <= tol as f64),
                 sch::Kind::NetLabel(l) => l.at.distance(raw) <= tol as f64,
                 sch::Kind::PowerPort(p) => p.at.distance(raw) <= tol as f64,
                 sch::Kind::Port(p) => p.at.distance(raw) <= tol as f64,
@@ -174,7 +174,7 @@ impl Shell {
                     }
                 }
                 _ if !n.nets_at(si, i.id).any(|x| x == name) => {}
-                sch::Kind::Wire { points } => {
+                sch::Kind::Wire { points, .. } => {
                     p.add(egui::Shape::line(points.iter().map(|q| xf.p(*q)).collect(), glow));
                 }
                 sch::Kind::NetLabel(l) => {

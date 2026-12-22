@@ -335,3 +335,25 @@ fn a_repeat_entry_is_its_port_when_sheets_are_synchronized() {
     update(&mut s);
     assert_eq!(on_board(&s), ["R1.1", "R1.2"]);
 }
+
+#[test]
+fn links_and_rooms_go_by_channel() {
+    let (mut s, _) = two_copies();
+    update(&mut s);
+    let r = s.run("pcb.component_links", json!({})).unwrap();
+    assert_eq!((&r["linked"], &r["board_only"], &r["schematic_only"]), (&json!(6), &json!(0), &json!(0)), "{r}");
+    let id = |s: &Session, d: &str| s.project.boards[0].components.iter().find(|c| c.designator == d).unwrap().id;
+    // Linking the other channel's part changes which one it is, and nothing on the sheet.
+    let (one, sheets) = (id(&s, "R1.1"), s.project.sheets.clone());
+    s.run("pcb.component_link.set", json!({"component": "R1.1", "schematic": "R1.2"})).unwrap();
+    assert!(sheets == s.project.sheets);
+    update(&mut s);
+    assert_eq!((id(&s, "R1.2"), on_board(&s).len()), (one, 6));
+    let e = refusal(&mut s, "pcb.component_link.set", json!({"component": "R1.1", "schematic": "R1"}));
+    assert!(e.contains("R1.1, R1.2"), "{e}");
+    s.run("pcb.outline.rect", json!({"board": 0, "a": ["0mm", "0mm"], "b": ["50mm", "50mm"]})).unwrap();
+    s.run("pcb.arrange.by_sheet", json!({"board": 0})).unwrap();
+    let mut rooms: Vec<String> = s.project.boards[0].rooms.iter().map(|r| r.name.clone()).collect();
+    rooms.sort();
+    assert_eq!(rooms, ["Channel.1", "Channel.2", "Main"]);
+}

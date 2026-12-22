@@ -114,6 +114,13 @@ fn quarter(a: f64) -> Result<i64, &'static str> {
     Ok(q.round() as i64 % 4)
 }
 
+/// A wire's or bus's width and colour, as Altium's LINEWIDTH and COLOR (BGR).
+fn set_line_style(r: &mut Record, style: &coppercraft_model::sch::LineStyle, bus: bool) {
+    let (width, color) = crate::sch::line_fields(style, if bus { crate::sch::BUS_WIDTH } else { crate::sch::WIRE_WIDTH });
+    set_int(r, "LINEWIDTH", width);
+    set_int(r, "COLOR", color);
+}
+
 /// Set a whole-number field, leaving it out when zero as Altium does.
 fn set_int(r: &mut Record, key: &str, v: i64) {
     if r.get_i64(key).unwrap_or(0) != v {
@@ -354,6 +361,9 @@ fn part_texts(doc: &mut SchDoc, i: usize, a: &Component, b: &Component) -> Resul
 }
 
 fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: &Component) -> Result<(), &'static str> {
+    if a.attrs != b.attrs {
+        return Err("part Type and lock (set them back, or edit the SchDoc in Altium)");
+    }
     if !same_part(a, b) {
         return Err("part symbols, footprints and parameter lists");
     }
@@ -418,7 +428,7 @@ fn sheet_symbol(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &SheetSymbol
 }
 
 /// Write one item's changes into record `i`; the error names what could not be written.
-fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: &Kind) -> Result<(), &'static str> {
+pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: &Kind) -> Result<(), &'static str> {
     match (was, now) {
         (Kind::Component(a), Kind::Component(b)) => return component(doc, kids, i, a, b),
         (Kind::SheetSymbol(a), Kind::SheetSymbol(b)) => return sheet_symbol(doc, kids, i, a, b),
@@ -429,11 +439,14 @@ fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: 
         return Err("binary records");
     }
     match (was, now) {
-        (Kind::Wire { points: a }, Kind::Wire { points: b }) | (Kind::Bus { points: a }, Kind::Bus { points: b }) => {
+        (Kind::Wire { points: a, style: sa }, Kind::Wire { points: b, style: sb }) | (Kind::Bus { points: a, style: sa }, Kind::Bus { points: b, style: sb }) => {
             if b.len() < 2 {
                 return Err("wires with fewer than two points");
             }
             set_vertices(r, a, b);
+            if sa != sb {
+                set_line_style(r, sb, matches!(now, Kind::Bus { .. }));
+            }
         }
         (Kind::Junction { at: a }, Kind::Junction { at: b }) | (Kind::NoErc { at: a, violation: None }, Kind::NoErc { at: b, violation: None }) => move_at(r, *b - *a),
         (Kind::BusEntry { a, b }, Kind::BusEntry { a: c, b: d }) => {
@@ -637,10 +650,11 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
     let mut r = doc.objects()[ti].clone();
     clear_points(&mut r);
     match it {
-        Kind::Wire { points } | Kind::Bus { points } => {
+        Kind::Wire { points, style } | Kind::Bus { points, style } => {
             if points.len() < 2 {
                 return Err("wires with fewer than two points");
             }
+            set_line_style(&mut r, style, matches!(it, Kind::Bus { .. }));
             r.set("LOCATIONCOUNT", points.len().to_string());
             for (i, p) in points.iter().enumerate() {
                 set_coord(&mut r, &format!("X{}", i + 1), e5(p.x));

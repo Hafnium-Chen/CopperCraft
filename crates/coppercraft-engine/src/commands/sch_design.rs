@@ -148,7 +148,7 @@ cmd!(MAKE_LIBRARY, "sch.design.make_schematic_library", "Make Schematic Library"
 /// A wire of net `name` and a point on it, as (sheet, point).
 fn wire_of(s: &Session, nl: &coppercraft_connect::Netlist, name: &str, sheet: Option<usize>) -> Option<(usize, Point)> {
     s.project.sheets.iter().enumerate().filter(|(si, _)| sheet.is_none_or(|x| x == *si)).find_map(|(si, sh)| sh.items.iter().find_map(|it| match &it.kind {
-        sch::Kind::Wire { points } if nl.nets_at(si, it.id).any(|n| n == name) => points.first().map(|p| (si, *p)),
+        sch::Kind::Wire { points, .. } if nl.nets_at(si, it.id).any(|n| n == name) => points.first().map(|p| (si, *p)),
         _ => None,
     }))
 }

@@ -637,7 +637,7 @@ impl Shell {
     fn place_enter(&mut self) {
         use super::tools::Tool;
         let drawing = match &self.tool {
-            Tool::Wire { points } | Tool::Route { points, .. } | Tool::Pour { points } | Tool::Lasso { points } | Tool::Shape { points, rect: false } => !points.is_empty(),
+            Tool::Wire { points, .. } | Tool::Route { points, .. } | Tool::Pour { points } | Tool::Lasso { points } | Tool::Shape { points, rect: false } => !points.is_empty(),
             _ => false,
         };
         if drawing {

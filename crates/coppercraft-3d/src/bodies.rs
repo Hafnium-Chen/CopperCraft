@@ -20,10 +20,19 @@ pub enum ModelRef {
     Path(String),
 }
 
-/// Finds and tessellates 3D models: `None` when the model cannot be read (or STEP reading is
-/// not built in), and the body is generated instead.
+/// Whether a requested model can contribute geometry to this build.
+pub enum ModelStatus {
+    Ready(Arc<Mesh>),
+    Pending,
+    Unavailable,
+}
+
+/// Finds and tessellates 3D models.
 pub trait Models {
     fn mesh(&self, model: &ModelRef) -> Option<Arc<Mesh>>;
+    fn status(&self, model: &ModelRef) -> ModelStatus {
+        self.mesh(model).map_or(ModelStatus::Unavailable, ModelStatus::Ready)
+    }
     /// Called before a build with every model it will ask for, so slow ones can be read
     /// together (STEP files in parallel) instead of one at a time.
     fn prefetch(&self, _models: &[ModelRef]) {}
@@ -43,6 +52,8 @@ impl Models for NoModels {
 pub enum Source {
     /// From its 3D model.
     Model(ModelRef),
+    /// The model is loading in the background.
+    Loading,
     /// Extruded from the footprint's body outlines, courtyard or pads.
     Generated { from: &'static str },
 }
@@ -618,10 +629,12 @@ fn altium_colour(s: &str) -> Option<Rgb> {
 /// then the turn on the board, then the offset and height above the layer.
 fn model_xf(body: Option<&pcb::Body>) -> impl Fn(Vec3) -> Vec3 + Clone {
     let pl = body.and_then(|b| b.placement).unwrap_or_default();
-    let standoff = body.map_or(0.0, |b| mm(b.standoff));
+    // An explicit placement offsets the STEP origin. The body standoff describes
+    // its underside and is the placement fallback for bodies without that transform.
+    let height = body.map_or(0, |b| b.placement.map_or(b.standoff, |placement| placement.dz));
     let [rx, ry, rz] = pl.rotation.map(f64::to_radians);
     let a = pl.angle.to_radians();
-    let (ox, oy, dz) = (mm(pl.offset.x), mm(pl.offset.y), mm(pl.dz) + standoff);
+    let (ox, oy, dz) = (mm(pl.offset.x), mm(pl.offset.y), mm(height));
     move |v: Vec3| {
         let (s, c) = rx.sin_cos();
         let v = Vec3::new(v.x, v.y * c - v.z * s, v.y * s + v.z * c);
@@ -660,6 +673,10 @@ pub struct Placed {
 pub fn placed(c: &Component, frame: &Frame, models: &dyn Models) -> Option<Placed> {
     let (r, b) = model_of(c)?;
     let mesh = models.mesh(&r)?;
+    Some(place(c, frame, r, b, mesh))
+}
+
+pub(crate) fn place(c: &Component, frame: &Frame, r: ModelRef, b: Option<&pcb::Body>, mesh: Arc<Mesh>) -> Placed {
     let mxf = model_xf(b);
     // Measured over a metre so the nanometre rounding of board points does not show.
     let at = |v: Vec3| frame.p(mxf(v));
@@ -671,7 +688,7 @@ pub fn placed(c: &Component, frame: &Frame, models: &dyn Models) -> Option<Place
     let xf = Xf { cols: [col(Vec3::X), col(Vec3::Y), col(Vec3::Z)], t: o };
     let height = mesh.positions.iter().map(|p| mxf(*p).z).fold(0.0_f64, f64::max);
     let colour = model_colour(b).unwrap_or_else(|| default_colour(c));
-    Some(Placed { model: r, mesh, xf, colour, height })
+    Placed { model: r, mesh, xf, colour, height }
 }
 
 fn default_colour(c: &Component) -> Rgb {
@@ -732,4 +749,22 @@ fn named_size(name: &str) -> Option<(f64, f64)> {
         let (w, d) = (w.parse::<f64>().ok()?, d.parse::<f64>().ok()?);
         (w > 0.0 && d > 0.0 && w < 100.0 && d < 100.0).then_some((w, d))
     })
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_step_height_places_the_origin_without_adding_standoff() {
+        let mut body = pcb::Body {
+            model: None, layer: pcb::Layer::TopOverlay, outline: vec![], height: 5_732_412,
+            standoff: 2_000_000, params: vec![], origin: None,
+            placement: Some(pcb::ModelPlacement { rotation: [90.0, 0.0, 90.0], dz: 3_000_000, ..Default::default() }),
+        };
+        let bottom = Vec3::new(0.0, -1.0, 0.0);
+        assert!((model_xf(Some(&body))(bottom).z - 2.0).abs() < 1e-10);
+        body.placement = None;
+        assert!((model_xf(Some(&body))(Vec3::ZERO).z - 2.0).abs() < 1e-10);
+    }
 }

@@ -238,7 +238,7 @@ fn sch_label(k: &sch::Kind) -> String {
     use sch::Kind::*;
     match k {
         Component(c) => c.designator.clone(),
-        Wire { points } | Bus { points } => format!("{} from {}", sch_object(k), points.first().map(|p| at(*p)).unwrap_or_default()),
+        Wire { points, .. } | Bus { points, .. } => format!("{} from {}", sch_object(k), points.first().map(|p| at(*p)).unwrap_or_default()),
         BusEntry { a, .. } => format!("bus entry at {}", at(*a)),
         Junction { at: p } => format!("junction at {}", at(*p)),
         NetLabel(l) => format!("net label {}", l.text),
@@ -288,7 +288,7 @@ fn sch_changed(a: &sch::Kind, b: &sch::Kind) -> String {
             parts.extend(params(&x.params, &y.params));
             return summary(label, parts);
         }
-        (Wire { points: p }, Wire { points: q }) | (Bus { points: p }, Bus { points: q }) => points(p, q, &mut parts),
+        (Wire { points: p, .. }, Wire { points: q, .. }) | (Bus { points: p, .. }, Bus { points: q, .. }) => points(p, q, &mut parts),
         (NetLabel(x), NetLabel(y)) => {
             if x.text != y.text {
                 return format!("net label {} renamed to {}", x.text, y.text);
