@@ -223,7 +223,7 @@ pub struct Shell {
     /// The last board the ratsnest was worked out for, and its connections.
     rats: Option<(pcb::Board, Vec<coppercraft_drc::Rat>)>,
     /// Violation markers from the last Design Rule Check, by board.
-    drc: Option<(usize, Vec<coppercraft_model::geom::Point>)>,
+    drc: Option<(usize, Vec<checks::DrcMarker>)>,
     check_reports: Vec<drc_doc::Report>,
     /// Messages that point at a place: (message index, board, location).
     /// State of the panels in shell/panels.rs.
@@ -949,7 +949,8 @@ impl Shell {
                         viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board));
                     }
                     if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == doc.index) {
-                        checks::draw_marks(&p, &xf, marks);
+                        let mark_hover = (!over_panel && self.tool == tools::Tool::Select).then(|| resp.hover_pos()).flatten();
+                        checks::draw_marks(&p, &xf, doc.index, marks, mark_hover);
                     }
                 }
             }

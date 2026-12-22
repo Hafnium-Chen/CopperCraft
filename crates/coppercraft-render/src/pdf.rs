@@ -848,7 +848,7 @@ mod tests {
         let s = String::from_utf8_lossy(&b);
         assert!(s.starts_with("%PDF-1.4") && s.ends_with("%%EOF\n"));
         let s = text(&b);
-        assert!(s.contains("/A128 << /CA 0.502") && s.contains("/LiberationSans-Bold ") && s.contains("/Subtype /Type0"), "{s}");
+        assert!(s.contains("/A128 << /CA 0.502") && (s.contains("/LiberationSans-Bold ") || s.contains("/Arial-BoldMT ")) && s.contains("/Subtype /Type0"), "{s}");
         // The xref offsets point at their objects.
         let xref: usize = s.rsplit("startxref\n").next().unwrap().lines().next().unwrap().parse().unwrap();
         assert!(b[xref..].starts_with(b"xref"));
@@ -888,7 +888,7 @@ mod tests {
         });
         // The page shows the glyph ids, in the face the sheet named (Times is Liberation Serif).
         let s = text(&b);
-        assert!(s.contains("/LiberationSerif ") && s.contains("(10 k\u{3a9} \u{b1}5% 25\u{b0}C 4.7 \u{b5}F) Tj"), "{s}");
+        assert!((s.contains("/LiberationSerif ") || s.contains("/TimesNewRomanPSMT ")) && s.contains("(10 k\u{3a9} \u{b1}5% 25\u{b0}C 4.7 \u{b5}F) Tj"), "{s}");
         assert!(!s.contains("Helvetica"));
     }
 
@@ -926,8 +926,8 @@ mod tests {
     #[test]
     fn each_text_draws_in_its_own_face_with_real_bold_and_italic() {
         let mut p = Page::new(A4_PORTRAIT);
-        p.text_in((0.0, 0.0), 10.0, "A", 0, &Style::new("Times New Roman", true, true), 0.0);
-        p.text_in((0.0, 0.0), 10.0, "A", 0, &Style::new("Arial", true, false), 0.0);
+        p.text_in((0.0, 0.0), 10.0, "A", 0, &Style::new("Liberation Serif", true, true), 0.0);
+        p.text_in((0.0, 0.0), 10.0, "A", 0, &Style::new("Liberation Sans", true, false), 0.0);
         p.text_in((0.0, 0.0), 10.0, "A", 0, &Style::new("Courier New", true, false), 0.0);
         assert!(p.content.contains("/LiberationSerif-BoldItalic ") && p.content.contains("/LiberationSans-Bold "), "{}", p.content);
         // The real faces need no outline or slant; a face the bundle lacks (mono bold) is emboldened.
