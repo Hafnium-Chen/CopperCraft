@@ -5,7 +5,7 @@
 //! the output folder, new sheets' paper and template, and the board layer colours. The Schematic
 //! branch has Altium's eight pages; settings not built yet show greyed with a Soon badge. Every setting
 //! takes effect on OK or Apply. Dev: `COPPERCRAFT_PREFS=<page>` (general, autosave, keys,
-//! navigation, outputs, schematic, schematic.grids and the other schematic pages, pcb, colors) opens the dialog on that page and
+//! navigation, outputs, device_sheets, schematic, schematic.grids and the other schematic pages, pcb, colors) opens the dialog on that page and
 //! `COPPERCRAFT_THEME=light` starts in the light theme; dev runs never write the file.
 
 use super::presets::{self, Preset};
@@ -30,6 +30,8 @@ pub struct Prefs {
     /// The electrical grid: schematic tools jump to a pin end, wire or port within `elec_range`.
     pub elec_grid: bool,
     pub elec_range: Coord,
+    /// Object's Electrical Hot Spot (true): grabbing a schematic object by its body holds its nearest pin end, port end or wire vertex. Center Of Object (false): it holds the object's reference point.
+    pub hot_spot: bool,
     pub autosave_secs: u64,
     pub keymap: Preset,
     /// The dark theme (else light).
@@ -56,6 +58,9 @@ pub struct Prefs {
     pub auto_secondary: i64,
     /// File > Page Setup for schematic printing and Smart PDF.
     pub page: coppercraft_outjob::SchematicPdfSettings,
+    /// Folders Device Sheet Symbol looks in (Data Management > Device Sheets), besides the
+    /// `Device Sheets` folder beside the project.
+    pub device_sheets: Vec<String>,
 }
 
 impl Default for Prefs {
@@ -67,6 +72,7 @@ impl Default for Prefs {
             sheet_grid_visible: false,
             elec_grid: true,
             elec_range: 40 * 25_400,
+            hot_spot: true,
             autosave_secs: 60,
             keymap: Preset::default(),
             dark: true,
@@ -82,6 +88,7 @@ impl Default for Prefs {
             auto_primary: 1,
             auto_secondary: 1,
             page: Default::default(),
+            device_sheets: vec![],
         }
     }
 }
@@ -137,6 +144,11 @@ fn test_prefs() -> Prefs {
     unreachable!("only tests have test preferences")
 }
 
+/// The Device Sheets folders, as paths.
+pub fn device_sheet_folders() -> Vec<std::path::PathBuf> {
+    get().device_sheets.iter().map(Into::into).collect()
+}
+
 pub fn sheet_grid() -> Coord {
     get().sheet_grid
 }
@@ -164,6 +176,11 @@ pub fn auto_increment() -> (i64, i64) {
 pub fn elec_range() -> Coord {
     let p = get();
     if p.elec_grid { p.elec_range } else { 0 }
+}
+
+/// Whether a body grab in the schematic holds the nearest electrical point (Object's Electrical Hot Spot).
+pub fn hot_spot() -> bool {
+    get().hot_spot
 }
 
 /// Turn the schematic electrical grid on or off, and remember it.
@@ -264,6 +281,7 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         sheet_grid_visible: flag("sheet_grid_visible", d.sheet_grid_visible),
         elec_grid: flag("electrical_grid", d.elec_grid),
         elec_range: pick("electrical_grid_range_nm", &ELEC_RANGES.map(|g| g.0), d.elec_range),
+        hot_spot: flag("electrical_hot_spot", d.hot_spot),
         autosave_secs: v["autosave_seconds"].as_u64().filter(|s| AUTOSAVE.iter().any(|a| a.0 == *s)).unwrap_or(d.autosave_secs),
         keymap: v["keymap"].as_str().and_then(Preset::from_id).unwrap_or(d.keymap),
         dark: v["theme"].as_str().map_or(d.dark, |t| t != "light"),
@@ -279,6 +297,7 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         auto_primary: v["auto_increment_primary"].as_i64().unwrap_or(d.auto_primary),
         auto_secondary: v["auto_increment_secondary"].as_i64().unwrap_or(d.auto_secondary),
         page: serde_json::from_value(v["page_setup"].clone()).unwrap_or_default(),
+        device_sheets: v["device_sheet_folders"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).map(str::trim).filter(|f| !f.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
     }
 }
 
@@ -291,6 +310,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "sheet_grid_visible": p.sheet_grid_visible,
         "electrical_grid": p.elec_grid,
         "electrical_grid_range_nm": p.elec_range,
+        "electrical_hot_spot": p.hot_spot,
         "autosave_seconds": p.autosave_secs,
         "keymap": p.keymap.id(),
         "theme": if p.dark { "dark" } else { "light" },
@@ -306,6 +326,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "auto_increment_primary": p.auto_primary,
         "auto_increment_secondary": p.auto_secondary,
         "page_setup": p.page,
+        "device_sheet_folders": p.device_sheets,
     })
 }
 
@@ -338,6 +359,8 @@ enum Page {
     Keys,
     Navigation,
     Outputs,
+    /// Data Management > Device Sheets.
+    DeviceSheets,
     /// Schematic > one of Altium's eight schematic pages.
     Sch(SchPage),
     Pcb,
@@ -354,6 +377,7 @@ impl Page {
             "colors" => Page::Colors,
             "navigation" => Page::Navigation,
             "outputs" => Page::Outputs,
+            "device_sheets" => Page::DeviceSheets,
             n => match n.strip_prefix("schematic.").and_then(|n| SCH_PAGES.iter().find(|s| s.1 == n)) {
                 Some(s) => Page::Sch(s.0),
                 None => Page::General,
@@ -397,8 +421,9 @@ const SCH_TREE: [(Page, &str); 8] = {
     out
 };
 
-const TREE: [(&str, &[(Page, &str)]); 3] = [
+const TREE: [(&str, &[(Page, &str)]); 4] = [
     ("System", &[(Page::General, "General"), (Page::Autosave, "Autosave"), (Page::Keys, "Keyboard Shortcuts"), (Page::Navigation, "Cross Probing"), (Page::Outputs, "Outputs")]),
+    ("Data Management", &[(Page::DeviceSheets, "Device Sheets")]),
     ("Schematic", &SCH_TREE),
     ("PCB Editor", &[(Page::Pcb, "Grids"), (Page::Colors, "Layer Colors")]),
 ];
@@ -471,6 +496,9 @@ impl Shell {
         }
         self.units_mm = p.units_mm;
         solidcraft_theme::set_dark(p.dark);
+        if let Err(e) = self.session.run("preferences.device_sheets", json!({"folders": p.device_sheets})) {
+            self.messages.push(e.to_string());
+        }
         self.prefs_ui.error = store(&p).err();
     }
 
@@ -504,7 +532,7 @@ impl Shell {
                             .max_height((body_height - 16.0).max(1.0))
                             .min_scrolled_height(0.0)
                             .auto_shrink([false, false])
-                            .show(ui, |ui| {
+                            .show(ui, |ui| ui.vertical(|ui| {
                                 for (group, pages) in TREE {
                                     egui::CollapsingHeader::new(RichText::new(group).strong()).default_open(true).show(ui, |ui| {
                                         for (page, label) in pages {
@@ -514,7 +542,7 @@ impl Shell {
                                         }
                                     });
                                 }
-                            });
+                            }));
                     });
                     ui.separator();
                     egui::ScrollArea::both()
@@ -522,7 +550,7 @@ impl Shell {
                         .max_height(body_height)
                         .min_scrolled_height(0.0)
                         .auto_shrink([false, false])
-                        .show(ui, |ui| self.prefs_page(ui, &mut p));
+                        .show(ui, |ui| ui.vertical(|ui| self.prefs_page(ui, &mut p)));
                 });
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -632,6 +660,12 @@ impl Shell {
                 schematic_grid_controls(ui, p);
                 return;
             }
+            Page::Sch(SchPage::Graphical) => {
+                title(ui, "Schematic - Graphical Editing", "How objects are grabbed and edited on a sheet.");
+                ui.label("Object grab reference");
+                ui.radio_value(&mut p.hot_spot, false, "Center Of Object").on_hover_text("A drag holds the object's own reference point, wherever on it you grab.");
+                ui.radio_value(&mut p.hot_spot, true, "Object's Electrical Hot Spot").on_hover_text("A drag holds the pin end, port end or wire vertex nearest where you grab.");
+            }
             Page::Sch(page) => {
                 let name = SCH_PAGES.iter().find(|s| s.0 == page).map_or("", |s| s.2);
                 title(ui, &format!("Schematic - {name}"), "Nothing on this page is built yet; these are the settings it will hold.");
@@ -678,6 +712,27 @@ impl Shell {
                     p.output_dir = OUTPUTS.into();
                 }
             }
+            Page::DeviceSheets => {
+                title(ui, "Device Sheets", "Folders of ready-made sheets (.ccsch) that Place > Device Sheet Symbol offers. A Device Sheets folder beside the project is always searched too.");
+                let mut gone = None;
+                egui::Grid::new("prefs-device-sheets").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+                    for (i, f) in p.device_sheets.iter_mut().enumerate() {
+                        ui.add(egui::TextEdit::singleline(f).desired_width(360.0));
+                        if ui.button("Remove").clicked() {
+                            gone = Some(i);
+                        }
+                        ui.end_row();
+                    }
+                });
+                if let Some(i) = gone {
+                    p.device_sheets.remove(i);
+                }
+                if ui.button("Add...").clicked()
+                    && let Some(d) = crate::shell::dialog::FileDialog::new().set_title("Device sheet folder").pick_folder()
+                {
+                    p.device_sheets.push(d.display().to_string());
+                }
+            }
             Page::Colors => self.colors_page(ui, p),
         }
         super::panel_fields::draw(ui, match self.prefs_ui.page {
@@ -686,7 +741,7 @@ impl Shell {
             Page::Keys => "prefs.keys",
             Page::Sch(page) => return super::panel_fields::draw(ui, &format!("prefs.schematic.{}", SCH_PAGES.iter().find(|s| s.0 == page).map_or("", |s| s.1))),
             Page::Pcb | Page::Colors => "prefs.pcb",
-            Page::Navigation | Page::Outputs => "",
+            Page::Navigation | Page::Outputs | Page::DeviceSheets => "",
         });
     }
 
@@ -995,6 +1050,7 @@ mod tests {
             sheet_grid_visible: true,
             elec_grid: false,
             elec_range: 1_524_000,
+            hot_spot: false,
             autosave_secs: 300,
             keymap: Preset::KiCad,
             dark: false,
@@ -1010,6 +1066,7 @@ mod tests {
             auto_primary: -2,
             auto_secondary: 5,
             page: coppercraft_outjob::SchematicPdfSettings { paper: coppercraft_outjob::Paper::A3, margin_mm: 12.5, ..Default::default() },
+            device_sheets: vec!["/tmp/Device Sheets".into()],
         };
         save_to(&f, &p).unwrap();
         let back = load_from(&f);

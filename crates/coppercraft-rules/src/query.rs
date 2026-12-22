@@ -43,6 +43,11 @@ impl ObjectKind {
 /// Names compare case-insensitively; layer names also ignore spaces (`Top Layer` = `TopLayer`).
 pub trait ObjectInfo {
     fn kind(&self) -> ObjectKind;
+    /// The object's kind by name when [`ObjectKind`] has no variant for it, such as a schematic
+    /// `Net Label`; `ObjectKind = '...'` also matches it, ignoring case and spaces.
+    fn kind_name(&self) -> Option<&str> {
+        None
+    }
     fn net(&self) -> Option<&str> {
         None
     }
@@ -723,7 +728,7 @@ fn compare(prop: &str, op: CmpOp, lit: &Literal, o: &dyn ObjectInfo) -> bool {
     };
     match key.as_str() {
         "objectkind" => {
-            let names = o.kind().names();
+            let names: Vec<&str> = o.kind().names().iter().copied().chain(o.kind_name()).collect();
             match op {
                 CmpOp::Eq => names.iter().any(|n| layer_eq(n, s)),
                 CmpOp::Ne => !names.iter().any(|n| layer_eq(n, s)),

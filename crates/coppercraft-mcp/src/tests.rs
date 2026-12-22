@@ -56,7 +56,7 @@ fn round_trip_builds_the_led_board() {
     assert_eq!(bad["isError"], true, "{bad}");
     let png = render::board_png(&s.tools().session.project.boards[0], None, 1200).unwrap();
     assert_eq!(&png[1..4], b"PNG");
-    let sheet = render::sheet_png(&s.tools().session.project.sheets[0], 1200).unwrap();
+    let sheet = render::sheet_png(&s.tools().session.project, 0, 1200).unwrap();
     if let Ok(dir) = std::env::var("COPPERCRAFT_MCP_SHOT_DIR") {
         std::fs::write(Path::new(&dir).join("mcp_board.png"), &png).unwrap();
         std::fs::write(Path::new(&dir).join("mcp_sheet.png"), &sheet).unwrap();

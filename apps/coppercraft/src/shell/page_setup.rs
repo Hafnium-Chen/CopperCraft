@@ -149,7 +149,7 @@ impl Shell {
             let sheet = &self.session.project.sheets[si];
             let extent = coppercraft_render::sheet_extent(sheet);
             let own = if sheet.size.x > 0 && sheet.size.y > 0 { (sheet.size.x as f32, sheet.size.y as f32) } else { (extent.width() as f32, extent.height() as f32) };
-            self.page.tex = coppercraft_render::sheet_png(sheet, 1400).ok().and_then(|png| image::load_from_memory(&png).ok()).map(|img| {
+            self.page.tex = coppercraft_render::sheet_png(&self.session.project, si, 1400).ok().and_then(|png| image::load_from_memory(&png).ok()).map(|img| {
                 let mut img = img.to_rgba8();
                 let (w, h) = (img.width() as usize, img.height() as usize);
                 if set.colour_set != ColourSet::Colour {

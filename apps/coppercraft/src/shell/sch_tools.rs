@@ -15,6 +15,7 @@ mod array;
 mod nav;
 pub(super) mod paste;
 pub(super) mod sheet_sync;
+mod sheet_files;
 
 #[derive(Clone, PartialEq)]
 pub enum Tool {
@@ -38,6 +39,8 @@ pub enum Tool {
     Draw { kind: usize, points: Vec<Point> },
     SmartPaste,
     PasteArray,
+    /// Add Sheet From File or Device Sheet Symbol: the file is chosen, the click places its symbol.
+    SheetFrom { device: bool, path: String },
 }
 
 const ENTRY_MARGIN: Coord = 100 * MIL;
@@ -102,6 +105,9 @@ const AREAS: &[(&str, &str, &str)] = &[
     ("edit.deselect.touching_rectangle", "Deselect Touching Rectangle", "box"),
     ("edit.deselect.touching_line", "Deselect Touching Line", "line"),
     ("edit.deselect.toggle_selection", "Toggle Selection", "click"),
+    ("edit.change", "Change", "click"),
+    ("edit.move.bring_to_front_of", "Bring To Front Of", "click"),
+    ("edit.move.send_to_back_of", "Send To Back Of", "click"),
 ];
 
 #[derive(Clone, Copy)]
@@ -234,6 +240,8 @@ impl Tool {
             Tool::Draw { kind, .. } => DRAWS[*kind].1,
             Tool::SmartPaste => "Smart Paste",
             Tool::PasteArray => "Paste Array",
+            Tool::SheetFrom { device: false, .. } => "Add Sheet From File",
+            Tool::SheetFrom { device: true, .. } => "Device Sheet Symbol",
         }
     }
 }
@@ -277,6 +285,17 @@ impl Shell {
             "edit.break_wire" => Tool::BreakWire,
             c if sheet && AREAS.iter().any(|a| a.0 == c) => Tool::Area { kind: AREAS.iter().position(|a| a.0 == c).unwrap_or(0), first: None },
             "edit.smart_paste" => Tool::SmartPaste,
+            "sch.place.add_sheet_from_file" | "sch.place.device_sheet_symbol" if sheet => {
+                let device = command == "sch.place.device_sheet_symbol";
+                match self.sheet_file_pick(device) {
+                    Some(path) => Tool::SheetFrom { device, path },
+                    None => return true,
+                }
+            }
+            "sch.design.update_schematics_in_sheet" | "reports.port_cross_reference.add_to_sheet" | "reports.port_cross_reference.remove_from_sheet" if sheet => {
+                self.sheet_file_command(command);
+                return true;
+            }
             "edit.paste_array" if self.keys.clip.as_ref().is_some_and(|c| c["kind"] == "sheet") => Tool::PasteArray,
             "edit.paste_array" if sheet => {
                 self.messages.push("Paste Array: copy something on a sheet first (select it and press Ctrl+C)".into());
@@ -534,13 +553,32 @@ impl Shell {
                 let (cmd, _, mode) = AREAS[kind];
                 match (first, mode) {
                     (_, "click") => {
-                        self.engine(cmd, json!({"sheet": sheet, "at": [raw.x, raw.y]}));
+                        let done = self.engine(cmd, json!({"sheet": sheet, "at": [raw.x, raw.y]})).is_some();
+                        if cmd == "edit.change" && done {
+                            // As Altium: the picked object opens in Properties and the tool keeps
+                            // running for the next pick (sch_tool_props steps aside for it).
+                            self.show_panel("view.panel.properties");
+                        } else if cmd.ends_with("_of") && done {
+                            self.st.tool = None;
+                        }
                     }
                     (None, _) => self.st.tool = Some(Tool::Area { kind, first: Some(at) }),
                     (Some(a), _) => {
                         self.engine(cmd, json!({"sheet": sheet, "a": [a.x, a.y], "b": [at.x, at.y]}));
                         self.st.tool = None;
                     }
+                }
+            }
+            Tool::SheetFrom { device, path } => {
+                let path = std::path::Path::new(&path);
+                let p = if device {
+                    json!({"sheet": sheet, "at": [at.x, at.y], "name": path.file_stem().map(|s| s.to_string_lossy()), "folder": path.parent()})
+                } else {
+                    json!({"sheet": sheet, "at": [at.x, at.y], "path": path})
+                };
+                let cmd = if device { "sch.place.device_sheet_symbol" } else { "sch.place.add_sheet_from_file" };
+                if self.engine(cmd, p).is_some() {
+                    self.st.tool = None;
                 }
             }
             Tool::BreakWire => {
@@ -869,6 +907,11 @@ impl Shell {
                     p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, format!("Limit: {PASTE_ARRAY_LIMIT} copies"), font, solidcraft_theme::Tokens::get().error);
                 }
             }
+            Tool::SheetFrom { path, .. } => {
+                cross();
+                let name = std::path::Path::new(path).file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
+                p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, name, font, navy);
+            }
             Tool::SmartPaste | Tool::PasteArray => {
                 cross();
                 let what = if matches!(tool, Tool::PasteArray) { format!("{} copies", self.st.count) } else if self.st.names.trim().is_empty() { "names from the last copy".into() } else { self.st.names.split(['\n', ',', '\t']).filter(|n| !n.trim().is_empty()).map(str::trim).collect::<Vec<_>>().join(", ") };
@@ -883,8 +926,20 @@ impl Shell {
     }
 
     /// The active tool's options in the Properties panel. Returns false when none is active.
+    /// Change is running and has picked an object, which Properties shows.
+    pub(super) fn change_picked(&self) -> bool {
+        matches!(self.st.tool, Some(Tool::Area { kind, .. }) if AREAS[kind].0 == "edit.change") && !self.session.selection.is_empty()
+    }
+
     pub(super) fn sch_tool_props(&mut self, ui: &mut Ui) -> bool {
         let Some(tool) = self.st.tool.clone() else { return false };
+        // Change with an object picked: Properties edits that object while the tool runs on.
+        if self.change_picked() {
+            ui.strong(tool.name());
+            ui.weak("Click another object to change it; Esc ends");
+            ui.add_space(6.0);
+            return false;
+        }
         ui.strong(tool.name());
         let sheets: Vec<(usize, String)> = self.session.project.sheets.iter().enumerate().map(|(i, s)| (i, s.name.clone())).collect();
         let me = self.sheet_index();
@@ -996,6 +1051,9 @@ impl Shell {
                 }
                 Tool::BreakWire => {
                     ui.weak("Click a wire to cut a 100 mil gap in it");
+                }
+                Tool::SheetFrom { path, .. } => {
+                    ui.weak(format!("Click where the top left corner of the sheet symbol for {path} goes"));
                 }
                 Tool::Draw { kind, .. } => {
                     let id = DRAWS[kind].0;
@@ -1203,6 +1261,36 @@ mod tests {
     }
 
     #[test]
+    fn add_sheet_from_file_places_on_click_and_cross_references_ports() {
+        use super::*;
+        let dir = std::env::temp_dir().join(format!("coppercraft-app-sheetfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut other = coppercraft_engine::Session::default();
+        other.run("project.new", json!({"name": "P"})).unwrap();
+        other.run("sch.sheet.add", json!({"name": "Power"})).unwrap();
+        other.run("sch.place.port", json!({"sheet": 0, "at": ["1000mil", "3000mil"], "name": "VIN", "io": "input"})).unwrap();
+        let file = dir.join("Power.ccsch");
+        other.run("project.save", json!({"path": file})).unwrap();
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.st.tool = Some(Tool::SheetFrom { device: false, path: file.display().to_string() });
+        assert_eq!(shell.sch_tool_name(), Some("Add Sheet From File"));
+        assert!(shell.sch_tool_click(coppercraft_model::geom::pt(1000 * MIL, 2000 * MIL), Click::Left));
+        assert!(shell.st.tool.is_none(), "one click places it");
+        assert_eq!(shell.session.project.sheets.len(), 2);
+        assert!(shell.session.project.sheets[0].items.iter().any(|i| matches!(&i.kind, sch::Kind::SheetSymbol(s) if s.entries.len() == 1)));
+        // A port on the top sheet with the same name points at the one on Power.
+        shell.session.run("sch.place.port", json!({"sheet": 0, "at": ["5000mil", "3000mil"], "name": "VIN", "io": "output"})).unwrap();
+        shell.sheet_file_command("reports.port_cross_reference.add_to_sheet");
+        let xrefs = |shell: &Shell| coppercraft_connect::xref::port_xrefs(&shell.session.project, 0).iter().filter(|x| x.text.starts_with("[Power")).count();
+        assert_eq!(xrefs(&shell), 1);
+        shell.sheet_file_command("reports.port_cross_reference.remove_from_sheet");
+        assert_eq!(xrefs(&shell), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn sheet_symbol_stays_unlinked_until_the_child_is_created_explicitly() {
         use super::*;
         let mut shell = Shell::new(&egui::Context::default(), None);
@@ -1337,6 +1425,25 @@ mod tests {
         assert!(matches!(&shell.st.tool, Some(Tool::Draw { points, .. }) if points.is_empty()), "the resume click does not place a corner");
         shell.any_click(a, Click::Left, MIL);
         assert!(matches!(&shell.st.tool, Some(Tool::Draw { points, .. }) if points.len() == 1));
+    }
+
+    #[test]
+    fn change_keeps_running_and_properties_shows_the_pick() {
+        use super::*;
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.session.run("sch.place.net_label", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "text": "SDA"})).unwrap();
+        shell.session.selection.clear();
+        shell.dispatch("edit.change");
+        assert!(!shell.change_picked());
+        assert!(shell.sch_tool_click(coppercraft_model::geom::pt(1000 * MIL, 1000 * MIL), Click::Left));
+        assert!(matches!(shell.st.tool, Some(Tool::Area { .. })), "Change keeps running after a pick");
+        assert!(shell.change_picked(), "the picked label is what Properties shows");
+        let ctx = egui::Context::default();
+        let mut shown = true;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| shown = shell.sch_tool_props(ui));
+        out.textures_delta.clear();
+        assert!(!shown, "the tool's options step aside for the object");
     }
 
     #[test]
