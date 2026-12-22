@@ -493,7 +493,7 @@ impl Shell {
             }
             Tool::Power { net, style } => {
                 let style = power_style(&net, style);
-                let ground = matches!(style, sch::PowerStyle::PowerGround | sch::PowerStyle::SignalGround | sch::PowerStyle::Earth);
+                let ground = style.is_ground();
                 let p = json!({"sheet": sheet, "at": [at.x, at.y], "net": net, "style": style, "angle": self.sch_power_angle(ground)});
                 self.engine("sch.place.power_port", p);
             }
@@ -900,7 +900,7 @@ impl Shell {
             }
             Tool::Power { net, style } => {
                 let style = power_style(net, *style);
-                let ground = matches!(style, sch::PowerStyle::PowerGround | sch::PowerStyle::SignalGround | sch::PowerStyle::Earth);
+                let ground = style.is_ground();
                 view::power_port(p, xf, &sch::PowerPort { at, net: net.clone(), style, angle: self.sch_power_angle(ground), show_net: true, label: Default::default(), ..Default::default() });
             }
             Tool::Label { text } => {
@@ -968,12 +968,7 @@ impl Shell {
                         }
                         ui.end_row();
                         ui.label("Style");
-                        use sch::PowerStyle::*;
-                        let styles = [
-                            (None, "Automatic"), (Some(Bar), "Bar"), (Some(Arrow), "Arrow"),
-                            (Some(Circle), "Circle"), (Some(Wave), "Wave"), (Some(PowerGround), "Power Ground"),
-                            (Some(SignalGround), "Signal Ground"), (Some(Earth), "Earth"),
-                        ];
+                        let styles: Vec<(Option<sch::PowerStyle>, &str)> = std::iter::once((None, "Automatic")).chain(sch::PowerStyle::ALL.iter().map(|s| (Some(*s), s.label()))).collect();
                         let name = styles.iter().find(|(candidate, _)| *candidate == *style).map_or("Automatic", |(_, name)| *name);
                         egui::ComboBox::from_id_salt("power_port_style").selected_text(name).show_ui(ui, |ui| {
                             for (value, label) in styles {

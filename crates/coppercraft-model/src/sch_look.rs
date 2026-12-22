@@ -64,7 +64,7 @@ fn power_transform(pp: &PowerPort) -> impl Fn(f64, f64) -> Point {
 
 fn power_label_at(pp: &PowerPort, dir: impl Fn(f64, f64) -> Point) -> (Point, (f64, f64)) {
     let distance = match pp.style {
-        PowerStyle::PowerGround | PowerStyle::SignalGround | PowerStyle::Earth => 230.0,
+        PowerStyle::PowerGround | PowerStyle::SignalGround | PowerStyle::Earth | PowerStyle::GostPowerGround | PowerStyle::GostEarth => 230.0,
         PowerStyle::Circle => 180.0,
         _ => 140.0,
     };
@@ -115,6 +115,27 @@ pub fn power_port(pp: &PowerPort) -> PowerLook {
                 lines.push([dir(100.0, side), dir(160.0, side - 40.0)]);
             }
         }
+        // The GOST (Russian drawing standard) set: a narrower head on the same stem.
+        PowerStyle::GostArrow => {
+            lines.push([dir(70.0, -30.0), dir(120.0, 0.0)]);
+            lines.push([dir(120.0, 0.0), dir(70.0, 30.0)]);
+            lines[0][1] = dir(120.0, 0.0);
+        }
+        PowerStyle::GostBar => {
+            lines.push([dir(100.0, -50.0), dir(100.0, 50.0)]);
+        }
+        PowerStyle::GostPowerGround => {
+            for (i, half) in [100.0, 60.0, 20.0].iter().enumerate() {
+                let l = 100.0 + i as f64 * 40.0;
+                lines.push([dir(l, -half), dir(l, *half)]);
+            }
+        }
+        PowerStyle::GostEarth => {
+            lines.push([dir(100.0, -100.0), dir(100.0, 100.0)]);
+            for side in [-80.0, -40.0, 0.0, 40.0, 80.0] {
+                lines.push([dir(100.0, side), dir(140.0, side - 30.0)]);
+            }
+        }
     }
     let (label, anchor) = power_label_at(pp, dir);
     PowerLook { lines, ring, label, anchor }
@@ -132,9 +153,19 @@ mod tests {
     }
 
     #[test]
+    fn every_power_style_has_a_file_key_and_the_gost_ones_follow_altiums_numbering() {
+        for style in PowerStyle::ALL {
+            assert_eq!(serde_json::to_string(&style).unwrap(), format!("\"{}\"", style.key()));
+        }
+        assert_eq!(PowerStyle::ALL[7], PowerStyle::GostArrow);
+        assert_eq!(PowerStyle::ALL[10], PowerStyle::GostBar);
+        assert!(PowerStyle::GostEarth.is_ground() && !PowerStyle::GostBar.is_ground());
+    }
+
+    #[test]
     fn power_port_styles_have_distinct_geometry_at_the_same_connection_point() {
         use PowerStyle::*;
-        let styles = [Bar, Arrow, Wave, Circle, PowerGround, SignalGround, Earth];
+        let styles = PowerStyle::ALL;
         let mut drawn = Vec::new();
         for style in styles {
             let port = PowerPort { style, ..Default::default() };
