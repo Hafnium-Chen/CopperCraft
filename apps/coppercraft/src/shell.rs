@@ -1180,6 +1180,7 @@ impl eframe::App for Shell {
         native_menu::note_cmd_w(&raw.events);
         self.dock_raw_input(raw);
         self.dev_raw_input(raw);
+        self.dock_intercept(raw);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
