@@ -245,6 +245,27 @@ mod tests {
             assert!(s.tool == chosen, "the dashed line still starts at the selected pad");
             assert_eq!(s.session.project.boards[0].items, before);
         }
+
+        // An explicit pair may share the negative net of a pair inferred from names.
+        s.session.run("pcb.diff_pair.delete", json!({"name": "USB_D"})).unwrap();
+        s.session.run("pcb.diff_pair.set", json!({"name": "AUX", "positive": "SLOW", "negative": "USB_D_N"})).unwrap();
+        let board = &mut s.session.project.boards[0];
+        let neg = board.net("USB_D_N").unwrap();
+        let r2 = board.components.iter_mut().find(|c| c.designator == "R2").unwrap();
+        for item in &mut r2.footprint.items {
+            if let coppercraft_model::pcb::Kind::Pad(p) = &mut item.kind
+                && p.name == "1"
+            {
+                p.net = Some(neg);
+                item.net = Some(neg);
+            }
+        }
+        let first = coppercraft_route::pairs(board).into_iter().find(|p| p.pos == neg || p.neg == neg).unwrap();
+        assert_eq!(first.name, "AUX");
+        let error = s.session.run("pcb.route.diff_pair", json!({"board": 0, "from": "R1", "to": "R2", "pair": "USB_D"})).unwrap_err();
+        assert!(s.pair_tool_click(incomplete, Click::Left, 100_000));
+        assert_eq!(s.messages.items.last().unwrap().text, error.to_string());
+        assert!(s.tool == chosen, "the selected pair and its start pad stay fixed");
     }
 
     #[test]
