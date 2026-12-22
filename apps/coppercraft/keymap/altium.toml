@@ -202,8 +202,10 @@ keys = "Esc"
 command = "app.cancel"
 
 [[bind]]
+# V,F is Fit Board in the PCB editor (see below).
 keys = "V,F"
 command = "view.zoom_fit"
+context = "schematic"
 
 [[bind]]
 keys = "PageUp"

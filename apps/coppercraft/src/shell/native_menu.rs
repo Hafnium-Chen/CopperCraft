@@ -380,7 +380,7 @@ mod tests {
             }
         }
         let ui = Ui::load();
-        let mut seen = 0;
+        let (mut seen, mut bad) = (0, Vec::<String>::new());
         for (menus, ctx) in [(&ui.sch_menus, Context::Schematic), (&ui.pcb_menus, Context::Pcb)] {
             let d = dump(&bar(menus, &Keys::altium(), ctx));
             let mut items = vec![];
@@ -394,10 +394,16 @@ mod tests {
                 if rest == "W" {
                     stroke = "Ctrl+F4".parse().unwrap();
                 }
-                assert_eq!(keys.press_text(&stroke.to_string(), ctx, false).as_deref(), Some(id.as_str()), "{shortcut} in {ctx:?}");
+                let got = keys.press_text(&stroke.to_string(), ctx, false);
+                if got.as_deref() != Some(id.as_str()) {
+                    bad.push(format!("{shortcut} in {ctx:?} must run {id} but runs {got:?}"));
+                }
                 seen += 1;
             }
         }
+        bad.sort();
+        bad.dedup();
+        assert!(bad.is_empty(), "{} native key equivalents run another command:\n{}", bad.len(), bad.join("\n"));
         assert!(seen >= 10, "only {seen} key equivalents checked");
     }
 

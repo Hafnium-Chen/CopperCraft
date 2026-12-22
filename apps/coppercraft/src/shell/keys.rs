@@ -789,7 +789,7 @@ mod tests {
         let mut ui = Ui::load();
         let mut keys = Keys::altium();
         bind_menus(&mut ui, &mut keys);
-        let mut checked = 0;
+        let (mut checked, mut bad) = (0, Vec::new());
         for (menus, ctx) in [(&ui.sch_menus, Context::Schematic), (&ui.pcb_menus, Context::Pcb)] {
             let mut commands = Vec::new();
             leaves(menus, &mut commands);
@@ -800,11 +800,16 @@ mod tests {
                     let active = b.when == When::Active;
                     let got = b.keys.iter().fold(None, |_, s| k.press_text(&s.to_string(), ctx, active));
                     let chord = b.keys.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(",");
-                    assert_eq!(got.as_deref(), Some(command), "{chord} in {ctx:?} must run {command}, the id its menu item runs");
+                    if got.as_deref() != Some(command) {
+                        bad.push(format!("{chord} in {ctx:?} must run {command}, the id its menu item runs, but runs {got:?}"));
+                    }
                     checked += 1;
                 }
             }
         }
+        bad.sort();
+        bad.dedup();
+        assert!(bad.is_empty(), "{} menu chords run another command:\n{}", bad.len(), bad.join("\n"));
         assert!(checked > 100, "only {checked} menu chords checked");
     }
 
