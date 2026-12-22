@@ -5,7 +5,7 @@ use super::{DocKind, Shell};
 use serde_json::json;
 use coppercraft_engine::Sel;
 use coppercraft_model::pcb::{Kind, Layer};
-use coppercraft_keymap::{ChordState, Context, Keymap, Outcome, Stroke};
+use coppercraft_keymap::{ChordState, Context, Keymap, Outcome, Stroke, When};
 
 #[cfg(test)]
 pub use super::presets::ALTIUM;
@@ -796,7 +796,9 @@ mod tests {
             for command in commands {
                 for b in keys.map.bindings.iter().filter(|b| b.command == command && (b.context == ctx || b.context == Context::Any)) {
                     let mut k = Keys::new(keys.map.clone());
-                    let got = b.keys.iter().fold(None, |_, s| k.press_text(&s.to_string(), ctx, false));
+                    // X, Y and Space act only while something is held (`when = "active"`).
+                    let active = b.when == When::Active;
+                    let got = b.keys.iter().fold(None, |_, s| k.press_text(&s.to_string(), ctx, active));
                     let chord = b.keys.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(",");
                     assert_eq!(got.as_deref(), Some(command), "{chord} in {ctx:?} must run {command}, the id its menu item runs");
                     checked += 1;

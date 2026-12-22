@@ -704,3 +704,8 @@ context = "schematic"
 keys = "T,A,I"
 command = "sch.tools.annotation.reset_duplicate_schematic_designators"
 context = "schematic"
+
+# The macOS Settings shortcut (Cmd+,), which the native menu also carries.
+[[bind]]
+keys = "Ctrl+,"
+command = "app.preferences"

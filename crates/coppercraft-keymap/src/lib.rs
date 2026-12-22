@@ -65,8 +65,30 @@ impl When {
 pub struct Key(String);
 
 impl Key {
+    /// Punctuation keys have one spelling, the symbol: egui calls the key "Comma" and a keymap may
+    /// write either, and both must be the same key.
     pub fn new(name: &str) -> Key {
-        Key(name.split_whitespace().collect::<String>().to_uppercase())
+        let name = name.split_whitespace().collect::<String>().to_uppercase();
+        let symbol = match name.as_str() {
+            "COMMA" => ",",
+            "PERIOD" => ".",
+            "MINUS" => "-",
+            "PLUS" => "+",
+            "EQUALS" => "=",
+            "SEMICOLON" => ";",
+            "COLON" => ":",
+            "SLASH" => "/",
+            "BACKSLASH" => "\\",
+            "OPENBRACKET" => "[",
+            "CLOSEBRACKET" => "]",
+            "BACKTICK" => "`",
+            "QUOTE" => "'",
+            "PIPE" => "|",
+            "QUESTIONMARK" => "?",
+            "EXCLAMATIONMARK" => "!",
+            _ => return Key(name),
+        };
+        Key(symbol.into())
     }
     pub fn as_str(&self) -> &str {
         &self.0
