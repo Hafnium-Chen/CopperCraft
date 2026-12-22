@@ -287,7 +287,7 @@ fn board_bbox(b: &pcb::Board) -> Rect {
     }).collect()
 }
 
-cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: add missing footprints (packed in rows to the right of the board, one block per sheet), remove ones no longer in the schematic, and set every pad's net. When all of a net's pads go to one other net (a renamed net), its tracks, vias and pours go too (`copper_moved`), and so do the board's own net classes, differential pairs and InNet rule scopes that name it (`constraints_renamed`); what it cannot place, when pads split between nets or join a net in use, is named in `warnings`, and so are classes, pairs and rules that cover only the first of several channels, and so are placed parts whose footprint is not the schematic's. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; `renamed` lists parts that changed name when a sheet symbol was added or removed (they keep their place). Parts with no footprint (symbol-only) are not added and are listed in `no_footprint`; one that is on the board already is kept, with a warning.", edits: true,
+cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: add missing footprints (packed in rows to the right of the board, one block per sheet), remove ones no longer in the schematic, and set every pad's net. When all of a net's pads go to one other net (a renamed net), its tracks, vias and pours go too (`copper_moved`), and so do the board's own net classes, differential pairs and InNet rule scopes that name it (`constraints_renamed`); what it cannot place, when pads split between nets or join a net in use, is named in `warnings`, and so are classes, pairs and rules that miss another net after a rename: the old name when other parts are on it, or a new channel's, and so are placed parts whose footprint is not the schematic's. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; `renamed` lists parts that changed name when a sheet symbol was added or removed (they keep their place). Parts with no footprint (symbol-only) are not added and are listed in `no_footprint`; one that is on the board already is kept, with a warning.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -407,15 +407,16 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
                 item.net = net;
             }
         }
-        let super::netedit::Followed { copper_moved, constraints_renamed, warnings: left } = super::netedit::follow_pads(b, &pads_were);
+        let mut followed = super::netedit::follow_pads(b, &pads_were);
         super::blanket::update_schematic_constraints(b, &netlist, &blankets);
-        more_warnings.extend(left);
+        more_warnings.append(&mut followed.warnings);
         // Parts whose sheet was there once and is in several channels now (R1 to R1.1, a level
         // deeper), and the parts added beside each.
         let drawn: std::collections::HashMap<&str, &str> = wants.iter().map(|w| (w.part.designator.as_str(), w.drawn.as_str())).collect();
         let deeper = renames.iter().filter(|(from, to)| to.matches('.').count() > from.matches('.').count());
         let same = deeper.map(|(_, to)| (to.as_str(), added.iter().map(String::as_str).filter(|d| drawn.get(d) == drawn.get(to.as_str())).collect())).collect();
-        more_warnings.extend(super::netedit::new_channels_uncovered(b, &pads_were, &constraints_renamed, &same));
+        more_warnings.extend(super::netedit::left_out(b, &pads_were, &followed, &same));
+        let super::netedit::Followed { copper_moved, constraints_renamed, .. } = followed;
         more_warnings.extend(super::channels::follow_variants(&mut s.project, a.board, &was, &renames, &gone_names, &wants));
         let mut out = json!({"added": added, "removed": removed, "pads_changed": changed, "params_changed": params_changed, "nets": netlist.nets.len(), "warnings": netlist.warnings, "no_footprint": no_footprint});
         if !renames.is_empty() {

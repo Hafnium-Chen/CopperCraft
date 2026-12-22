@@ -787,7 +787,7 @@ fn constraints_that_miss_a_new_channel_are_named() {
         let w = warnings(&r);
         if constrained {
             assert_eq!((class(&s, "Power"), scope(&s, "Supply")), (vec![first.clone()], format!("InNet('{first}')")), "{r}");
-            let says = ["class Power", "rule Supply", &format!("{first} but not {second}."), "pcb.class.set", "rules.set"].iter().all(|t| w[0].contains(t));
+            let says = ["class Power", "rule Supply", &format!("{first} but not {second} of"), "pcb.class.set", "rules.set"].iter().all(|t| w[0].contains(t));
             assert!(w.len() == 1 && says && !w[0].contains("Drawn") && !w[0].contains("pair"), "{w:?}");
         } else {
             assert_eq!(w, [""; 0]);
@@ -795,4 +795,37 @@ fn constraints_that_miss_a_new_channel_are_named() {
         // Said once.
         assert_eq!(warnings(&update(&mut s)), [""; 0]);
     }
+}
+
+#[test]
+fn constraints_that_leave_a_net_still_in_use_are_named() {
+    let (mut s, [a, _]) = two_nets();
+    update(&mut s);
+    s.run("pcb.class.set", json!({"name": "Power", "nets": ["A"]})).unwrap();
+    width_rule(&mut s, "Supply", "InNet('A')");
+    // R1 and R2 go to VCCA, and new parts take the name A.
+    relabel(&mut s, a[1], 2000, "VCCA");
+    res(&mut s, 0, "R5", 2000, 4000);
+    res(&mut s, 0, "R6", 3000, 4000);
+    wire(&mut s, 0, &[(2200, 4000), (2800, 4000)]);
+    label(&mut s, 2500, 4000, "A");
+    let r = update(&mut s);
+    assert_eq!((class(&s, "Power"), scope(&s, "Supply").as_str()), (vec!["VCCA".to_string()], "InNet('VCCA')"), "{r}");
+    let w = warnings(&r);
+    assert!(w.len() == 1 && ["class Power", "rule Supply", "VCCA but not A, which R5.2 is on", "add A to the class", "rules.set"].iter().all(|t| w[0].contains(t)), "{w:?}");
+    assert_eq!(warnings(&update(&mut s)), [""; 0]);
+}
+
+#[test]
+fn a_rule_whose_pattern_misses_the_new_name_is_named() {
+    let (mut s, [a, _]) = two_nets();
+    let old = relabel(&mut s, a[1], 2000, "3V3");
+    update(&mut s);
+    width_rule(&mut s, "Starts", "Net Like '3V3*'");
+    width_rule(&mut s, "Ends", "Net Like '*3V3'");
+    relabel(&mut s, old, 2000, "+3V3");
+    let r = update(&mut s);
+    assert_eq!(scope(&s, "Starts"), "Net Like '3V3*'");
+    let w = warnings(&r);
+    assert!(w.len() == 1 && ["3V3 became +3V3", "rule Starts", "'3V3*'", "rules.set"].iter().all(|t| w[0].contains(t)), "{w:?}");
 }

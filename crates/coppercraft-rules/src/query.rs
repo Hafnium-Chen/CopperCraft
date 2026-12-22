@@ -444,6 +444,14 @@ fn lex(src: &str) -> Result<Vec<(usize, Tok)>, ParseError> {
     Ok(out)
 }
 
+/// The patterns in a query (`Net Like '3V3*'`) that match the net name `old` but not `new`.
+pub fn patterns_lost(src: &str, old: &str, new: &str) -> Vec<String> {
+    lex(src).unwrap_or_default().windows(3).filter_map(|w| match w {
+        [(_, Tok::Ident(p)), (_, Tok::Op(CmpOp::Like)), (_, Tok::Str(pat) | Tok::Ident(pat))] if p.eq_ignore_ascii_case("net") => Some(pat),
+        _ => None,
+    }).filter(|pat| like(old, pat) && !like(new, pat)).cloned().collect()
+}
+
 /// Where a query names a net (`InNet('GND')`, `Net = 'GND'`): the characters of the name with its
 /// quotes, and the name. Empty for a query that does not read.
 fn net_refs(src: &str) -> Vec<(std::ops::Range<usize>, String)> {
@@ -825,5 +833,14 @@ mod tests {
             assert!(want.is_none_or(|w| Query::parse(w).is_ok()), "{q}");
         }
         assert!(names_net("IsVia and Net = 'gnd'", "GND") && !names_net("InNetClass('GND')", "GND"));
+    }
+
+    #[test]
+    fn patterns_that_lose_a_renamed_net_are_found() {
+        let lost = |q: &str| patterns_lost(q, "3V3", "+3V3");
+        assert_eq!(lost("Net Like '3v3*' or net like '*3V3' or Net Like 'GND*'"), ["3v3*"]);
+        for q in ["Net = '3V3'", "Layer Like '3V3*'", "InNet(12)", "Net Like 12", "Net Like '3V3*"] {
+            assert!(lost(q).is_empty(), "{q}");
+        }
     }
 }

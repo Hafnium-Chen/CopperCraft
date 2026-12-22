@@ -7,7 +7,7 @@ use crate::{Command, Error, Result, params};
 use coppercraft_model::geom::Coord;
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, NetId};
-use coppercraft_model::rules::query::{names_net, rename_nets};
+use coppercraft_model::rules::query::{names_net, patterns_lost, rename_nets};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -89,6 +89,8 @@ pub(super) struct Followed {
     pub copper_moved: Vec<serde_json::Value>,
     /// Old name, new name, and the classes, pairs and rules that took it.
     pub constraints_renamed: Vec<(String, String, Vec<String>)>,
+    /// The nets that took over all the pads of another one.
+    pub taken_over: BTreeSet<NetId>,
     pub warnings: Vec<String>,
 }
 
@@ -123,6 +125,13 @@ pub(super) fn follow_pads(b: &mut pcb::Board, was: &PadNets) -> Followed {
         if let Some(m) = went(n) {
             to.insert(n, m);
             if items > 0 { moved.push(json!({"from": name(n), "to": name(m), "items": items})) }
+            for r in &b.rules {
+                let mut lost = [r.scope1(), r.scope2()].map(|q| patterns_lost(q, &name(n), &name(m))).concat();
+                lost.dedup();
+                if !lost.is_empty() {
+                    warnings.push(format!("net {} became {}: rule {} does not match it any more, by its pattern {}. If it is meant for {}, change its scope with rules.set", name(n), name(m), r.name(), lost.iter().map(|p| format!("'{p}'")).collect::<Vec<_>>().join(", "), name(m)));
+                }
+            }
             let alone = !now.get(&m).is_some_and(|d| d.contains(&Some(m))) && now.keys().filter(|k| went(**k) == Some(m)).count() == 1;
             if alone {
                 names.insert(name(n), name(m));
@@ -148,41 +157,57 @@ pub(super) fn follow_pads(b: &mut pcb::Board, was: &PadNets) -> Followed {
         if let pcb::Kind::Pour(p) = &mut i.kind { p.net = Some(*m) }
     }
     rename_constraints(b, &names);
-    Followed { copper_moved: moved, constraints_renamed: renamed, warnings }
+    Followed { copper_moved: moved, constraints_renamed: renamed, taken_over: to.into_values().collect(), warnings }
 }
 
-/// Warnings for a sheet that went from one channel to several: a class, pair or rule on its net
-/// MID followed to MID.1 (`renamed`), and the same net of the new channels has none of it. `same`
-/// gives the new parts (R1.2) drawn as the same part as a renamed one (R1.1).
-pub(super) fn new_channels_uncovered(b: &pcb::Board, was: &PadNets, renamed: &[(String, String, Vec<String>)], same: &BTreeMap<&str, Vec<&str>>) -> Vec<String> {
-    let pads = |d: &str| b.components.iter().find(|c| c.designator == d).into_iter().flat_map(|c| &c.footprint.items).filter_map(|i| match &i.kind {
+/// Warnings for the nets that classes, pairs and rules no longer reach, or do not reach yet, after
+/// they followed a renamed net: the old name when other pads are on it now, and MID.2 of a new
+/// channel when MID became MID.1. `same` gives the new parts (R1.2) drawn as the same part as a
+/// renamed one (R1.1).
+pub(super) fn left_out(b: &pcb::Board, was: &PadNets, did: &Followed, same: &BTreeMap<&str, Vec<&str>>) -> Vec<String> {
+    if did.constraints_renamed.is_empty() { return vec![] }
+    let parts: HashMap<&str, Vec<(&str, NetId)>> = b.components.iter().map(|c| (c.designator.as_str(), c.footprint.items.iter().filter_map(|i| match &i.kind {
         pcb::Kind::Pad(p) => Some((p.name.as_str(), net_of(i)?)),
         _ => None,
-    }).collect::<Vec<_>>();
+    }).collect())).collect();
+    let pads = |d: &str| parts.get(d).map_or(&[][..], |p| p);
     // The nets new channels have where the first has each net; ones in use before are not theirs.
     let mut twins: BTreeMap<NetId, BTreeSet<NetId>> = BTreeMap::new();
     for (first, new) in same {
         let on = pads(first);
         for (pad, net) in new.iter().flat_map(|d| pads(d)).filter(|(_, n)| !was.contains_key(n)) {
-            for (_, m) in on.iter().filter(|(p, m)| *p == pad && *m != net) { twins.entry(*m).or_default().insert(net); }
+            for (_, m) in on.iter().filter(|(p, m)| p == pad && m != net) { twins.entry(*m).or_default().insert(*net); }
         }
     }
-    renamed.iter().filter_map(|(old, new, on)| {
-        let (mut nets, mut left) = (vec![], BTreeSet::new());
-        for t in twins.get(&b.net(new)?)?.iter().filter_map(|t| b.net_name(*t)) {
-            let has = constraints_on(b, t);
-            let lacks: Vec<&String> = on.iter().filter(|c| !has.contains(c)).collect();
-            if !lacks.is_empty() { nets.push(t) }
-            left.extend(lacks);
+    let mut on_net: BTreeMap<NetId, String> = BTreeMap::new();
+    for c in &b.components {
+        for (pad, n) in pads(&c.designator) { on_net.entry(*n).or_insert_with(|| format!("{}.{pad}", c.designator)); }
+    }
+    let mut out = vec![];
+    for (old, new, on) in &did.constraints_renamed {
+        // The ones of `on` that do not reach all of `nets`, and those nets.
+        let mut say = |nets: Vec<&str>, why: &str| {
+            let lacks = |net: &str| { let has = constraints_on(b, net); on.iter().filter(|c| !has.contains(c)).map(String::as_str).collect::<Vec<_>>() };
+            let nets: Vec<(&str, Vec<&str>)> = nets.into_iter().map(|n| (n, lacks(n))).filter(|(_, l)| !l.is_empty()).collect();
+            if nets.is_empty() { return }
+            let list: Vec<&str> = on.iter().map(String::as_str).filter(|c| nets.iter().any(|(_, l)| l.contains(c))).collect();
+            let names = nets.iter().map(|n| n.0).collect::<Vec<_>>().join(", ");
+            let fixes: Vec<String> = [
+                ("class ", format!("add {names} to the class with pcb.class.set")),
+                ("differential pair ", "make another pair with pcb.diff_pair.set".into()),
+                ("rule ", format!("add {names} to the rule's scope with rules.set")),
+            ].into_iter().filter(|(k, _)| list.iter().any(|c| c.starts_with(k))).map(|(_, f)| f).collect();
+            let (cover, they) = if list.len() == 1 { ("covers", "it is") } else { ("cover", "they are") };
+            out.push(format!("net {old} became {new}: {} {cover} {new} but not {names}{why}. If {they} meant for both, {}", list.join(", "), fixes.join("; ")));
+        };
+        if let Some(n) = b.net(old) && !did.taken_over.contains(&n) && let Some(pad) = on_net.get(&n) {
+            say(vec![old], &format!(", which {pad} is on now"));
         }
-        let list: Vec<&str> = on.iter().filter(|c| left.contains(c)).map(String::as_str).collect();
-        let fixes: Vec<&str> = [
-            ("class ", "add the nets to the class with pcb.class.set `add`"),
-            ("differential pair ", "make a pair for each new channel with pcb.diff_pair.set"),
-            ("rule ", "add the nets to the rule's scope with rules.set, or give it a net class"),
-        ].into_iter().filter(|(k, _)| list.iter().any(|c| c.starts_with(k))).map(|(_, f)| f).collect();
-        (!nets.is_empty()).then(|| format!("net {old} is now a net in each channel: {} cover{} {new} but not {}. If the new channels need the same, {}", list.join(", "), if list.len() == 1 { "s" } else { "" }, nets.join(", "), fixes.join("; ")))
-    }).collect()
+        if let Some(t) = b.net(new).and_then(|n| twins.get(&n)) {
+            say(t.iter().filter_map(|t| b.net_name(*t)).collect(), " of the new channels");
+        }
+    }
+    out
 }
 
 /// A part's pad, written "U1.3".
