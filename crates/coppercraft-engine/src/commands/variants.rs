@@ -134,7 +134,7 @@ fn lookup(p: &Project, index: &Index, x: &Which) -> Result<Named> {
     }
     if hits.len() > 1 {
         let each: Vec<String> = hits.iter().map(|(k, at)| format!("{{\"part\": \"{k}\"}} {}{}", at.join(" and "), index.name_of(k).filter(|d| *d != n).map(|d| format!(" (called {d} on the sheets)")).unwrap_or_default())).collect();
-        return Err(Error::Refused(format!("{n} is more than one part: {}. Update the PCB (design.update_pcb) first, or name the one you mean by its key", each.join(", "))));
+        return Err(Error::Refused(format!("{n} is more than one part: {}. Update the PCB (pcb.update_from_schematic) first, or name the one you mean by its key", each.join(", "))));
     }
     if let Some((k, _)) = hits.into_iter().next() {
         let name = index.name_of(&k).unwrap_or(n).to_string();
@@ -212,7 +212,7 @@ fn new_name(p: &Project, name: &str, except: Option<usize>) -> Result<String> {
     Ok(name.to_string())
 }
 
-cmd!(LIST, "project.variant.list", "Variants", "List the project's variants: each one's name, whether it is the active one, and the designators it does not fit. A variant is one build of the design with some parts left off (DNP, do not populate), such as a cheaper version without a USB port. `components` lists every designator.", edits: false,
+cmd!(LIST, "project.variant.list", "Variants", "List the project's variants: each one's name, whether it is the active one, and the designators it does not fit. A variant is one build of the design with some parts left off (DNP, do not populate), such as a cheaper version without a USB port. `components` lists every designator. `entries` are what the variant holds: each names a part itself (`part`, a key that stays the same when the part is renamed), with its `designator` now, the names boards that are behind call it (`boards`) and `dormant` when the part is gone.", edits: false,
     example: json!({}),
     run: |s, _v| {
         let p = &s.project;
@@ -262,7 +262,7 @@ cmd!(REMOVE, "project.variant.remove", "Remove Variant", "Remove variant `varian
         Ok(json!({"removed": gone.name, "variants": s.project.variants.len()}))
     });
 
-cmd!(FIT, "project.variant.fit", "Fit or Not Fit", "Mark parts `designators` (a list, or one as \"R5\") as fitted (`fitted: true`) or not fitted (`fitted: false`, DNP) in `variant`, which defaults to the active one. Not-fitted parts stay in the design but leave the BOM and pick and place of that variant; the editors cross them out while it is active.", edits: true,
+cmd!(FIT, "project.variant.fit", "Fit or Not Fit", "Mark parts `designators` (a list, or one as \"R5\") as fitted (`fitted: true`) or not fitted (`fitted: false`, DNP) in `variant`, which defaults to the active one. Not-fitted parts stay in the design but leave the BOM and pick and place of that variant; the editors cross them out while it is active. The variant keeps the part itself, so renaming or renumbering it changes nothing. A name that means different parts on the sheets and on a board that is behind is refused: run Update PCB, or pass {\"part\": \"<key>\"} from project.variant.list in place of the name.", edits: true,
     example: json!({"variant": "Lite", "designators": ["R1"], "fitted": false}),
     run: |s, v| {
         #[derive(Deserialize)]

@@ -124,8 +124,13 @@ It also names parts with a special Altium type (such as No BOM), which come in a
    `project.variant.fit {"variant": "Lite", "designators": ["D1", "R5"], "fitted": false}`. `project.variant.set_active
    {"variant": "Lite"}` (null for the base design) picks the one the BOM, pick and place, IPC-2581, STEP and output jobs build when
    none is named; the BOM then lists the variant's `not_fitted` parts apart. `project.variant.list`, `.rename` and
-   `.remove` manage them. Variants name parts by designator and do not follow a part that is renamed or annotated on the schematic:
-   after a rename, check `project.variant.list` and set the part again under its new name. `project.variant.exclude {"designators": ["J1"]}` fits parts in every variant. A variant can also change a part instead of leaving it off:
+   `.remove` manage them. A variant holds the part itself, not its designator: renaming, annotating or renumbering
+   keeps it, on the sheets and on every board, before and after Update PCB. A part that is deleted and placed again is a
+   new part, fitted in every variant: the command that removes a named part says so in `warnings`, and `design.check`
+   fails until you say again (`project.variant.exclude` on the name, then set it). `project.variant.list` gives each
+   variant's `entries` with the part's key (`part`), its `designator` now, the names boards that are behind still call it
+   (`boards`) and `dormant` for one whose part is gone. When a name means one part on the sheets and another on a board
+   that is behind, the command is refused: run `pcb.update_from_schematic`, or pass `{"part": "<key>"}` in place of the name. `project.variant.exclude {"designators": ["J1"]}` fits parts in every variant. A variant can also change a part instead of leaving it off:
    `project.variant.set_param {"variant": "Lite", "designator": "R1", "name": "Value", "value": "4k7"}` (an empty value
    removes the change), or `project.variant.alternate {"designator": "U2", "part": "<library id>"}` fits another library
    part with the same footprint: its value, description and order fields (MPN, Manufacturer, LCSC, Supplier and their part numbers) go to
