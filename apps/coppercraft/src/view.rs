@@ -2139,28 +2139,6 @@ mod tests {
     }
 
     #[test]
-    fn turned_fills_are_drawn_and_boxed_turned() {
-        let mm = 1_000_000;
-        let kind = pcb::Kind::Fill { layer: pcb::Layer::Copper(0), a: pt(-mm, -mm), b: pt(mm, mm), angle: 0.0 };
-        let footprint = pcb::Footprint { name: "F".into(), items: vec![pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind }], ..Default::default() };
-        let part = pcb::Component { id: coppercraft_model::Id(2), origin: None, designator: "U1".into(), placement: coppercraft_model::geom::BoardPlacement { at: pt(0, 0), rotation: 45.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false };
-        let b = pcb::Board { components: vec![part.into()], ..Default::default() };
-        let (_, fill, _) = primitives(&b).pop().unwrap();
-        // Turned 45 degrees, the 2 mm square reaches root two millimetres along each axis.
-        let half = 1_414_214;
-        let r = bounds(&fill, None);
-        assert!((r.max.x - half).abs() <= 2 && (r.max.y - half).abs() <= 2, "{r:?}");
-        let xf = Xf { screen: Pos2::new(250.0, 250.0), centre: Pos2::ZERO, zoom: 1.0 };
-        let drawn = scene(|p| prim(p, &xf, &fill, None, Color32::WHITE, 1.0));
-        let [Shape::Path(path)] = &drawn[..] else { panic!("{drawn:?}") };
-        assert_eq!(path.points.len(), 4);
-        assert!(path.points.iter().any(|q| (q.x - xf.p(pt(0, 0)).x).abs() < 0.01), "no corner above the centre: {:?}", path.points);
-        let mut free = pcb::Board::default();
-        free.items = vec![pcb::Item { id: coppercraft_model::Id(3), origin: None, net: None, kind: fill }.into()].into();
-        assert_eq!(board_item_box(&free, 3), Some(r));
-    }
-
-    #[test]
     fn truetype_text_reuses_outlines_across_visible_and_clipped_placements() {
         let xf = Xf { screen: Pos2::new(250.0, 250.0), centre: Pos2::ZERO, zoom: 1.0 };
         let font = pcb::TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false };
@@ -2728,6 +2706,28 @@ mod tests {
         let a = anchors(&b);
         assert!(a.contains(&(pt(10_000_000, 0), 125_000, vin)) && a.contains(&(pt(0, 5_000_000), 300_000, None)));
     }
+    #[test]
+    fn turned_fills_are_drawn_and_boxed_turned() {
+        let mm = 1_000_000;
+        let kind = pcb::Kind::Fill { layer: pcb::Layer::Copper(0), a: pt(-mm, -mm), b: pt(mm, mm), angle: 0.0 };
+        let footprint = pcb::Footprint { name: "F".into(), items: vec![pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind }], ..Default::default() };
+        let part = pcb::Component { id: coppercraft_model::Id(2), origin: None, designator: "U1".into(), placement: coppercraft_model::geom::BoardPlacement { at: pt(0, 0), rotation: 45.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false };
+        let b = pcb::Board { components: vec![part.into()], ..Default::default() };
+        let (_, fill, _) = primitives(&b).pop().unwrap();
+        // Turned 45 degrees, the 2 mm square reaches root two millimetres along each axis.
+        let half = 1_414_214;
+        let r = bounds(&fill, None);
+        assert!((r.max.x - half).abs() <= 2 && (r.max.y - half).abs() <= 2, "{r:?}");
+        let xf = Xf { screen: Pos2::new(250.0, 250.0), centre: Pos2::ZERO, zoom: 1.0 };
+        let drawn = scene(|p| prim(p, &xf, &fill, None, Color32::WHITE, 1.0));
+        let [Shape::Path(path)] = &drawn[..] else { panic!("{drawn:?}") };
+        assert_eq!(path.points.len(), 4);
+        assert!(path.points.iter().any(|q| (q.x - xf.p(pt(0, 0)).x).abs() < 0.01), "no corner above the centre: {:?}", path.points);
+        let mut free = pcb::Board::default();
+        free.items = vec![pcb::Item { id: coppercraft_model::Id(3), origin: None, net: None, kind: fill }.into()].into();
+        assert_eq!(board_item_box(&free, 3), Some(r));
+    }
+
     #[test]
     fn the_text_hit_box_is_the_gerber_extent() {
         // Free text at several angles, mirrored or not: the app's hit and selection box is the
