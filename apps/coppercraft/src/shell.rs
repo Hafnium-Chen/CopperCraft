@@ -1191,8 +1191,7 @@ impl eframe::App for Shell {
             self.handle_keys(&ctx);
         }
         self.sync_recent_menus();
-        self.native_menu_frame(&ctx);
-        if !Self::native_menu_on() || (!self.home.active && self.kind() == DocKind::Schematic) {
+        if !self.native_menu_frame(&ctx) {
             egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         }
         if viewcmds::status_shown() {
