@@ -80,7 +80,7 @@ fn mesh_step(bytes: &[u8], display: bool) -> Option<Mesh> {
         let export = || solidcraft_io::export_mesh_at(&b.body, solidcraft_io::MeshQuality::Standard);
         let mesh = if display {
             b.body.mesh(&solidcraft_kernel::display_tolerance(b.body.size()))
-                .ok().filter(|mesh| !mesh.triangles.is_empty()).or_else(|| export().ok())
+                .ok().filter(|mesh| covers_faces(mesh, b.body.face_count())).or_else(|| export().ok())
         } else {
             export().ok()
         };
@@ -92,6 +92,18 @@ fn mesh_step(bytes: &[u8], display: bool) -> Option<Mesh> {
         out.tri_face.extend(std::iter::repeat_n(0, m.triangles.len()));
     }
     (!out.triangles.is_empty() && out.normals.len() == out.positions.len()).then_some(out)
+}
+
+// The viewport mesher can return a partial mesh. Use the strict mesher
+// whenever the display mesh omitted a face of the original body.
+fn covers_faces(mesh: &Mesh, face_count: usize) -> bool {
+    let mut covered = vec![false; face_count];
+    for &face in &mesh.tri_face {
+        if let Some(seen) = covered.get_mut(face as usize) {
+            *seen = true;
+        }
+    }
+    !mesh.triangles.is_empty() && covered.into_iter().all(|seen| seen)
 }
 
 fn cached(key: u64, read: impl FnOnce() -> Option<Mesh>) -> Option<Arc<Mesh>> {
@@ -185,6 +197,14 @@ mod tests {
     #[test]
     fn garbage_is_not_a_model() {
         assert!(mesh_of_step(b"not a step file").is_none());
+    }
+
+    #[test]
+    fn a_viewport_mesh_must_include_each_source_face() {
+        let mut mesh = Mesh { triangles: vec![[0, 1, 2], [0, 2, 3]], tri_face: vec![0, 0], ..Mesh::default() };
+        assert!(!covers_faces(&mesh, 2));
+        mesh.tri_face[1] = 1;
+        assert!(covers_faces(&mesh, 2));
     }
 
     /// A box written as STEP by CopperCraft's own exporter reads back as a mesh 10 x 4 x 2 mm.
