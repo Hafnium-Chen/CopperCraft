@@ -1078,7 +1078,7 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
 
     let cur = by_origin(board, file);
     let old = by_origin(&reference, file);
-    warn_returned_pads(board, &reference, file, report);
+    warn_pad_flags(board, &reference, &cur, &old, file, report);
     let seen = |i: u32| cur.contains_key(&("Texts6".to_string(), i));
 
     // Components first: their records, then their primitives follow through the comparison below
@@ -1310,29 +1310,57 @@ fn delete(doc: &mut PcbDoc, stream: &str, idx: &[usize]) {
     }
 }
 
-/// A pad that has come back where the original via record says removed: the record is not
-/// rewritten yet, so the written file would still be missing it.
-fn warn_returned_pads(board: &coppercraft_model::pcb::Board, reference: &coppercraft_model::pcb::Board, file: &str, report: &mut Report) {
-    use coppercraft_model::pcb::{Board, Item, Kind};
-    fn items(b: &Board) -> impl Iterator<Item = &Item> {
-        b.items.iter().map(|i| &**i).chain(b.components.iter().flat_map(|c| &c.footprint.items))
-    }
-    let was: std::collections::HashMap<_, &Item> = items(reference).map(|i| (i.id, i)).collect();
-    let now: std::collections::HashMap<_, &Item> = items(board).filter_map(|i| i.origin.as_ref().filter(|o| o.file == file).map(|o| ((o.stream.as_str(), o.index), i))).collect();
-    let back: Vec<String> = reference
-        .stripped
+/// Via records keep the removed-pad flags they were imported with: they are not rewritten yet, so
+/// say where the written file differs, either way. `cur` and `old` are the board's and the
+/// original's items by record.
+fn warn_pad_flags(board: &Board, reference: &Board, cur: &BTreeMap<(String, u32), (&Item, Option<Placement>)>, old: &BTreeMap<(String, u32), (&Item, Option<Placement>)>, file: &str, report: &mut Report) {
+    let spot = |p: coppercraft_model::geom::Point| format!("({:.3}, {:.3}) mm", p.x as f64 / 1e6, p.y as f64 / 1e6);
+    let list = |v: &[String]| {
+        let more = if v.len() > 5 { format!(" and {} more", v.len() - 5) } else { String::new() };
+        format!("{}{more}", v[..v.len().min(5)].join(", "))
+    };
+    let back: Vec<String> = old
         .iter()
-        .filter_map(|s| {
-            let o = was.get(&s.id)?.origin.as_ref()?;
-            let i = now.get(&(o.stream.as_str(), o.index))?;
+        .filter_map(|(k, (was, _))| {
+            let (i, pl) = cur.get(k)?;
             let Kind::Via(v) = &i.kind else { return None };
             let removed = board.stripped_layers(i.id, None);
-            s.layers.iter().any(|l| !removed.contains(l)).then(|| format!("({:.3}, {:.3}) mm", v.at.x as f64 / 1e6, v.at.y as f64 / 1e6))
+            reference.stripped_layers(was.id, None).iter().any(|l| !removed.contains(l)).then(|| spot(pl.map_or(v.at, |p| p.apply(v.at))))
         })
         .collect();
     if !back.is_empty() {
-        let more = if back.len() > 5 { format!(" and {} more", back.len() - 5) } else { String::new() };
-        report.warnings.push(format!("{file}: inner pads have come back on {} vias, which the written file still marks as removed (not written back yet): restore those pads in Altium before making outputs: vias at {}{more}", back.len(), back[..back.len().min(5)].join(", ")));
+        report.warnings.push(format!("{file}: inner pads have come back on {} vias, which the written file still marks as removed (not written back yet): restore those pads in Altium before making outputs: vias at {}", back.len(), list(&back)));
+    }
+
+    // The flags each via still on the board came with, and so has in the written file.
+    let kept: std::collections::HashMap<_, _> = cur.iter().filter_map(|(k, (i, _))| Some((i.id, reference.stripped_layers(old.get(k)?.0.id, None)))).collect();
+    let items: std::collections::HashMap<_, _> = board.items.iter().map(|i| (i.id, (&**i, None))).chain(board.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| (i.id, (i, Some(c.placement.xf())))))).collect();
+    let mut full = vec![];
+    for s in &board.stripped {
+        if let Some(name) = &s.pad {
+            let Some(c) = board.components.iter().find(|c| c.id == s.id) else { continue };
+            for i in &c.footprint.items {
+                if let Kind::Pad(p) = &i.kind
+                    && p.name == *name
+                    && !s.layers.is_empty()
+                {
+                    full.push(spot(c.placement.xf().apply(p.at)));
+                }
+            }
+        } else if let Some((i, pl)) = items.get(&s.id) {
+            let at = match &i.kind {
+                Kind::Via(v) => v.at,
+                Kind::Pad(p) => p.at,
+                _ => continue,
+            };
+            let was = kept.get(&s.id).copied().unwrap_or_default();
+            if s.layers.iter().any(|l| !was.contains(l)) {
+                full.push(spot(pl.map_or(at, |p| p.apply(at))));
+            }
+        }
+    }
+    if !full.is_empty() {
+        report.warnings.push(format!("{file}: {} vias or through-hole pads have inner pads removed that the written file still has full (not written back yet), so they can short to copper placed near them: do Remove Unused Pad Shapes in Altium and run its DRC before making outputs: at {}", full.len(), list(&full)));
     }
 }
 

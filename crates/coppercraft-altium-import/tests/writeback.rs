@@ -1461,3 +1461,63 @@ fn exports_that_would_damage_files_are_refused() {
     assert_eq!(std::env::current_dir().unwrap(), cwd);
     std::fs::remove_dir_all(dir).ok();
 }
+
+/// Removed via pad flags are not written back yet: every difference from the original is warned.
+#[test]
+fn removed_pads_the_written_file_does_not_have_are_warned() {
+    use coppercraft_altium::pcb::{Primitive, build};
+    use coppercraft_model::pcb::{Component, Layer, Pad, Stripped};
+    let dir = scratch("pad-flags");
+    let src = dir.join("Board.PcbDoc");
+    let mut doc = PcbDoc::from_compound(Compound::default());
+    doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "2"), ("LAYER2NEXT", "3"), ("LAYER3NEXT", "32"), ("LAYER32NEXT", "0")]));
+    // The first via came with its layer 2 pad removed, the second with all pads.
+    for k in 0..2 {
+        let mut v = build::via();
+        v.set_x(10_000_000 * (k + 1));
+        v.set_diameter(500_000);
+        v.set_hole(250_000);
+        v.set_layers(1, 32);
+        if k == 0 {
+            v.patch(203, &[0x0f, 0, 3, 1]);
+            v.patch(210, &[1]);
+        }
+        doc.vias_mut().push(v);
+    }
+    doc.to_compound().write(&src).unwrap();
+    let p = coppercraft_altium_import::import(&src).unwrap().project;
+    let warned = |p: &coppercraft_model::Project| coppercraft_altium_import::writeback::render(p, &src).unwrap().1.warnings.into_iter().filter(|w| w.contains("inner pads")).collect::<Vec<_>>();
+    assert!(warned(&p).is_empty(), "{:?}", warned(&p));
+    let ids: Vec<_> = p.boards[0].items.iter().map(|i| i.id).collect();
+    let layers = vec![Layer::Copper(1)];
+    let one = |q: &coppercraft_model::Project, what: &str| {
+        let w = warned(q);
+        assert!(w.len() == 1 && w[0].contains(what), "{what}: {w:?}");
+    };
+
+    let mut q = p.clone();
+    q.boards[0].stripped.push(Stripped { id: ids[1], pad: None, layers: layers.clone() });
+    one(&q, "1 vias or through-hole pads have inner pads removed");
+    let mut q = p.clone();
+    q.boards[0].stripped.clear();
+    one(&q, "come back on 1 vias");
+
+    // A via added since the import.
+    let mut q = p.clone();
+    let mut new = (*q.boards[0].items[0]).clone();
+    new.id = q.new_id();
+    new.origin = None;
+    q.boards[0].stripped.push(Stripped { id: new.id, pad: None, layers: layers.clone() });
+    q.boards[0].items.push(new.into());
+    one(&q, "1 vias or through-hole pads have inner pads removed");
+
+    // A through-hole pad of a component.
+    let mut q = p.clone();
+    let (cid, iid) = (q.new_id(), q.new_id());
+    let pad: Pad = serde_json::from_value(serde_json::json!({"name": "1", "at": {"x": 0, "y": 0}, "angle": 0.0, "layer": "multi_layer", "shape": "round", "size": {"x": 1000000, "y": 1000000}, "hole": {"diameter": 500000, "plated": true}})).unwrap();
+    let mut c: Component = serde_json::from_value(serde_json::json!({"id": cid.0, "designator": "J1", "placement": {"at": {"x": 0, "y": 0}, "rotation": 0.0, "mirror": false}, "footprint": {"name": "J", "description": "", "items": []}, "params": [], "unique_id": "J1", "locked": false})).unwrap();
+    c.footprint.items.push(Item { id: iid, origin: None, net: None, kind: Kind::Pad(pad) });
+    q.boards[0].components.push(c.into());
+    q.boards[0].stripped.push(Stripped { id: cid, pad: Some("1".into()), layers });
+    one(&q, "1 vias or through-hole pads have inner pads removed");
+}
