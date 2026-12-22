@@ -26,10 +26,26 @@ struct Change {
     after: String,
 }
 
-fn preview(project: &Project, scope: Scope) -> Result<Vec<Change>, String> {
+const ORDERS: [(&str, &str); 4] = [("up_then_across", "Up Then Across"), ("down_then_across", "Down Then Across"), ("across_then_up", "Across Then Up"), ("across_then_down", "Across Then Down")];
+
+/// What the dialog's controls say, as the engine command's parameters.
+#[derive(Clone, PartialEq)]
+struct Options {
+    order: usize,
+    start: u32,
+    suffix: String,
+}
+
+impl Options {
+    fn params(&self) -> serde_json::Value {
+        json!({"order": ORDERS[self.order].0, "start_index": self.start, "suffix": self.suffix})
+    }
+}
+
+fn preview(project: &Project, scope: Scope, options: &Options) -> Result<Vec<Change>, String> {
     let mut draft = Session::default();
     draft.project = project.clone();
-    draft.run(scope.command(), json!({})).map_err(|error| error.to_string())?;
+    draft.run(scope.command(), options.params()).map_err(|error| error.to_string())?;
     Ok(project.sch_components().zip(draft.project.sch_components())
         .filter_map(|((sheet, before), (_, after))| {
             let before = sch::part_designator(before);
@@ -41,6 +57,7 @@ fn preview(project: &Project, scope: Scope) -> Result<Vec<Change>, String> {
 
 pub(super) struct Annotation {
     scope: Scope,
+    options: Options,
     revision: u64,
     changes: Result<Vec<Change>, String>,
 }
@@ -49,8 +66,9 @@ impl Shell {
     pub(super) fn show_annotation(&mut self, scope: Scope) {
         self.annotation = Some(Annotation {
             scope,
+            options: Options { order: 3, start: 1, suffix: String::new() },
             revision: self.session.edits,
-            changes: preview(&self.session.project, scope),
+            changes: preview(&self.session.project, scope, &Options { order: 3, start: 1, suffix: String::new() }),
         });
     }
 
@@ -59,13 +77,25 @@ impl Shell {
         let result = egui::Modal::new(egui::Id::new("annotate_schematics")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() * 0.8).min(530.0));
             ui.heading("Annotate Schematics");
-            let previous_scope = dialog.scope;
+            let (previous_scope, previous_options) = (dialog.scope, dialog.options.clone());
             ui.horizontal_wrapped(|ui| {
-                ui.radio_value(&mut dialog.scope, Scope::Unnumbered, "Unnumbered parts");
-                ui.radio_value(&mut dialog.scope, Scope::All, "Reannotate all parts");
+                ui.radio_value(&mut dialog.scope, Scope::Unnumbered, "Only unannotated parts");
+                ui.radio_value(&mut dialog.scope, Scope::All, "Reannotate all parts (locked designators stay)");
             });
-            if previous_scope != dialog.scope || dialog.revision != self.session.edits {
-                dialog.changes = preview(&self.session.project, dialog.scope);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Order of processing");
+                egui::ComboBox::from_id_salt("annotate_order").selected_text(ORDERS[dialog.options.order].1).show_ui(ui, |ui| {
+                    for (i, (_, label)) in ORDERS.iter().enumerate() {
+                        ui.selectable_value(&mut dialog.options.order, i, *label);
+                    }
+                });
+                ui.label("Start index");
+                ui.add(egui::DragValue::new(&mut dialog.options.start).range(0..=9999));
+                ui.label("Suffix");
+                ui.add(egui::TextEdit::singleline(&mut dialog.options.suffix).desired_width(40.0));
+            });
+            if previous_scope != dialog.scope || previous_options != dialog.options || dialog.revision != self.session.edits {
+                dialog.changes = preview(&self.session.project, dialog.scope, &dialog.options);
                 dialog.revision = self.session.edits;
             }
             match &dialog.changes {
@@ -96,12 +126,12 @@ impl Shell {
                 }
                 ui.add_enabled(
                     dialog.changes.as_ref().is_ok_and(|changes| !changes.is_empty()),
-                    egui::Button::new("Apply"),
+                    egui::Button::new("Accept Changes"),
                 ).clicked()
             }).inner
         });
         if result.inner {
-            self.engine(dialog.scope.command(), json!({}));
+            self.engine(dialog.scope.command(), dialog.options.params());
         } else if !result.should_close() {
             self.annotation = Some(dialog);
         }

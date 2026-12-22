@@ -26,6 +26,9 @@ fn reset(s: &mut Session, mut pick: impl FnMut(usize, usize, &sch::Component) ->
         for (i, item) in sheet.items.iter_mut().enumerate() {
             let sch::Kind::Component(c) = &mut item.kind else { continue };
             let Some(new) = unnumbered(&c.designator) else { continue };
+            if super::annotate::locked(c) {
+                continue;
+            }
             if pick(si, i, c) {
                 changed.push(std::mem::replace(&mut c.designator, new));
             }
