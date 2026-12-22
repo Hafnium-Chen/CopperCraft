@@ -258,7 +258,7 @@ pub(super) fn refresh_trust(s: &mut Session) {
     }
 }
 
-cmd!(SET_PARAM, "project.variant.set_param", "Variant Parameter", "Give part `designator` a different parameter value in `variant` (default the active one), as Altium's Variant Management does: `name` such as Comment, Value or MPN, and `value`. An empty `value` removes the override, so the part's own value comes back (for a part with an alternate, an order field such as MPN or LCSC and the Description are empty instead, and the Value is the alternate's Comment or library reference: the part's own are not the alternate's). The part is fitted in that variant; the BOM of the variant shows the new value.", edits: true,
+cmd!(SET_PARAM, "project.variant.set_param", "Variant Parameter", "Give part `designator` a different parameter value in `variant` (default the active one), as Altium's Variant Management does: `name` such as Comment, Value or MPN, and `value`. An empty `value` removes the override, so the part's own value comes back (for a part with an alternate, an order field such as MPN or LCSC and the Description are empty instead, and the Value is the alternate's Comment or library reference: the part's own are not the alternate's). The part is fitted in that variant; the BOM of the variant shows the new value, and a Comment changed without a Value is shown as the value (`=Name` follows that parameter).", edits: true,
     example: json!({"variant": "Lite", "designator": "R1", "name": "Value", "value": "4k7"}),
     run: |s, v| {
         #[derive(Deserialize)]

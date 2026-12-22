@@ -87,19 +87,27 @@ impl Variant {
         let own = if self.alternate(designator).is_some() { "" } else { own };
         self.value(designator, "Description").unwrap_or(own)
     }
-    /// What the BOM shows as the value of `designator`'s alternate: the Value this variant gives,
-    /// else its Comment (`=Name` is another field the variant gives), else its library reference.
-    pub fn alternate_value(&self, designator: &str) -> Option<&str> {
-        let alt = self.alternate(designator)?;
-        let plain = |v: &&str| params::reference_name(v).is_none();
-        let comment = || self.value(designator, "Comment").and_then(|c| params::reference_name(c).map_or(Some(c), |n| self.value(designator, n)));
-        Some(self.value(designator, "Value").filter(plain).or_else(|| comment().filter(plain)).unwrap_or(alt))
+    /// What this variant gives `name` of a part with parameters `params`, `=Name` followed one step
+    /// (for an alternate only to a field the variant gives). None when that leads nowhere.
+    fn resolved<'a>(&'a self, designator: &str, name: &str, params: &'a [Param]) -> Option<&'a str> {
+        let given = self.value(designator, name)?;
+        let own = |n| param(params, n).filter(|_| self.alternate(designator).is_none()).filter(|v| !v.trim().is_empty());
+        let v = params::reference_name(given).map_or(Some(given), |n| self.value(designator, n).or_else(|| own(n)));
+        v.filter(|v| params::reference_name(v).is_none())
     }
-    /// Turn a part's parameters into the ones it has in this variant. The part's own order
-    /// fields, description, value and datasheet check never stand for its alternate: an order
-    /// field or description the variant does not give is empty, the value is
-    /// [`Self::alternate_value`], and the alternate is unverified.
+    /// What the BOM shows as the value of `designator`, a part with parameters `params`, when this
+    /// variant changes it: the Value it gives, else its Comment, as Altium variants change a value
+    /// through the Comment, else the library reference of an alternate. None is the part's own.
+    pub fn shown_value<'a>(&'a self, designator: &str, params: &'a [Param]) -> Option<&'a str> {
+        self.resolved(designator, "Value", params).or_else(|| self.resolved(designator, "Comment", params)).or_else(|| self.alternate(designator))
+    }
+    /// Turn a part's parameters into the ones it has in this variant, its value being
+    /// [`Self::shown_value`]. The part's own order fields, description, value and datasheet check
+    /// never stand for its alternate: an order field or description the variant does not give is
+    /// empty, and the alternate is unverified.
     pub fn apply(&self, designator: &str, params: &mut Vec<Param>) {
+        let value = self.shown_value(designator, params).map(str::to_string);
+        let comment = self.resolved(designator, "Comment", params).map(str::to_string).or_else(|| value.clone().filter(|_| self.alternate(designator).is_some()));
         let mut set = |name: &str, value: &str| match params.iter_mut().find(|q| q.name.eq_ignore_ascii_case(name)) {
             Some(q) => q.value = value.to_string(),
             None => params.push(Param { name: name.to_string(), value: value.to_string() }),
@@ -109,9 +117,10 @@ impl Variant {
             set("Verified", "no");
         }
         self.overrides.iter().filter(|(d, _)| d == designator).for_each(|(_, q)| set(&q.name, &q.value));
-        if let Some(value) = self.alternate_value(designator) {
-            set("Value", value);
-            set("Comment", self.value(designator, "Comment").filter(|c| params::reference_name(c).is_none()).unwrap_or(value));
+        for (name, v) in [("Value", value), ("Comment", comment)] {
+            if let Some(v) = v {
+                set(name, &v);
+            }
         }
     }
     /// The alternate of `designator` when this variant has no number to order it by.
