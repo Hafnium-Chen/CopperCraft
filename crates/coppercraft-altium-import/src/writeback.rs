@@ -606,8 +606,14 @@ pub(super) fn footprint_layer(doc: &PcbDoc, file: &str, pl: Placement, l: Layer)
     let cv = Conv { cx: Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect() }, nets: 0 };
     let id = cv.side(Some(pl), l)? as u8;
     let al = AL::from_id(id);
-    let name = v7_name(al).or_else(|| {
-        Some(match al {
+    let name = object_layer_name(al)?;
+    Some((id, name))
+}
+
+/// The `V7_LAYER` name of any layer a footprint object can be on.
+fn object_layer_name(l: AL) -> Option<String> {
+    v7_name(l).or_else(|| {
+        Some(match l {
             AL::Mechanical(k) => format!("MECHANICAL{k}"),
             AL::Plane(k) => format!("PLANE{k}"),
             AL::KeepOut => "KEEPOUT".into(),
@@ -616,11 +622,10 @@ pub(super) fn footprint_layer(doc: &PcbDoc, file: &str, pl: Placement, l: Layer)
             AL::DrillDrawing => "DRILLDRAWING".into(),
             _ => return None,
         })
-    })?;
-    Some((id, name))
+    })
 }
 
-/// The `V7_LAYER` name of a layer that can change side.
+/// The `V7_LAYER` name of a signal, overlay, paste or solder layer.
 fn v7_name(l: AL) -> Option<String> {
     Some(match l {
         AL::Top => "TOP".into(),
@@ -647,7 +652,7 @@ fn carry(doc: &mut PcbDoc, cv: &Conv, ci: u16, m: Move, seen: &dyn Fn(u32) -> bo
     let side = |props: &mut PropRecord, now: AL| -> Option<u8> {
         let to = flipped(cv, props.get("V7_LAYER").and_then(|n| AL::from_v7_name(&n)).unwrap_or(now))?;
         if props.get("V7_LAYER").is_some() {
-            props.set("V7_LAYER", &v7_name(to)?);
+            props.set("V7_LAYER", &object_layer_name(to)?);
         }
         to.id()
     };
@@ -1441,5 +1446,20 @@ mod tests {
         assert_eq!(fmt_mil(43_700_000), "4370mil");
         assert_eq!(fmt_mil(43_705_000), "4370.5mil");
         assert_eq!(fmt_mil(-5), "-0.0005mil");
+    }
+}
+
+#[cfg(test)]
+mod side_tests {
+    use super::*;
+
+    #[test]
+    fn a_flipped_part_takes_its_paired_mechanical_layers_across() {
+        let cv = Conv { cx: Ctx { file: "a.PcbDoc", copper: vec![1, 32] }, nets: 0 };
+        for (from, to) in [(15, 16), (16, 15)] {
+            let now = flipped(&cv, AL::Mechanical(from));
+            assert_eq!(now, Some(AL::Mechanical(to)));
+            assert_eq!(now.and_then(object_layer_name), Some(format!("MECHANICAL{to}")));
+        }
     }
 }
