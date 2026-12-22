@@ -82,6 +82,7 @@ mod paste_special;
 mod backanno;
 mod back_annotate;
 mod board;
+mod channels;
 mod check;
 pub use check::NO_ERC_RULES;
 mod classes;
@@ -126,6 +127,8 @@ mod paste;
 pub use paste::{PASTE_ARRAY_LIMIT, paste_array_copies, paste_array_position};
 pub mod part;
 pub mod part_fp;
+pub mod part_3d;
+pub mod libsync;
 mod side;
 mod place;
 mod pour;
@@ -227,6 +230,8 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(variants::all());
     v.extend(part::all());
     v.extend(part_fp::all());
+    v.extend(part_3d::all());
+    v.extend(libsync::all());
     v.extend(side::all());
     v.extend(rules::all());
     v.extend(pcb_route::all());
@@ -657,7 +662,7 @@ cmd!(SCH_SET_PARAM, "sch.set_param", "Set Parameter", "Set a component's designa
             (None, Some(d)) => {
                 // Every unit of a multi-unit part takes a parameter, so set it on each one.
                 let hits: Vec<(usize, u64)> = s.project.sheets.iter().enumerate().flat_map(|(si, sh)| sh.items.iter().filter(|i| matches!(&i.kind, sch::Kind::Component(c) if c.designator == *d)).map(move |i| (si, i.id.0))).collect();
-                let Some(&first) = hits.first() else { return Err(Error::Refused(format!("no component {d} on any sheet (sch.tools.find_component lists them)"))) };
+                let Some(&first) = hits.first() else { return Err(channels::no_component(&s.project, d, &format!("no component {d} on any sheet (sch.tools.find_component lists them)"))) };
                 if !a.name.eq_ignore_ascii_case("designator") {
                     for &(si, id) in &hits[1..] {
                         if let Some(sch::Kind::Component(c)) = s.project.sheets[si].items.iter_mut().find(|i| i.id == Id(id)).map(|i| &mut i.kind) {

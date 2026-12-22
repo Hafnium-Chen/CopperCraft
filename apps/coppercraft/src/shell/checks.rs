@@ -23,7 +23,7 @@ fn erc_target(project: &Project, violation: &serde_json::Value) -> Option<(Id, P
         let id = Id(r["id"].as_u64()?);
         let item = sheet.items.iter().find(|i| i.id == id)?;
         if let (sch::Kind::Component(c), Some(pin)) = (&item.kind, r["pin"].as_str())
-            && let Some(number) = pin.strip_prefix(c.designator.as_str()).and_then(|s| s.strip_prefix('.'))
+            && let Some(number) = pin.strip_prefix(c.designator.as_str()).and_then(|s| s.strip_prefix('.')).map(|s| s.rsplit('.').next().unwrap_or(s))
             && let Some(pin) = c.symbol.pins.iter().find(|p| p.number == number && (p.part == 0 || p.part == c.part))
         {
             return Some((sheet.id, c.placement.apply(pin.hot())));
