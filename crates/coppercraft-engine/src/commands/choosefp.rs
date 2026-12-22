@@ -86,6 +86,13 @@ pub(super) fn changed(s: &Session, c: &sch::Component) -> bool {
     !same_land(&new.footprint, &own.footprint)
 }
 
+/// How far library part `alt`, fitted in place of `c` in a variant, can be trusted. The board
+/// keeps `c`'s footprint, so a check of the alternate counts only when it was made with that one.
+pub(super) fn alternate_trust(s: &Session, c: &sch::Component, alt: &Part) -> Trust {
+    let land = if chosen_id(c).is_some() { chosen(s, c) } else { s.library.get(&c.lib_ref) };
+    if land.is_some_and(|p| same_land(&p.footprint, &alt.footprint)) { alt.trust() } else { Trust::Unverified }
+}
+
 fn same_land(a: &pcb::Footprint, b: &pcb::Footprint) -> bool {
     let pads = |f: &pcb::Footprint| f.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { let mut p = p.clone(); p.net = None; Some(p) } else { None }).collect::<Vec<_>>();
     a.name == b.name && pads(a) == pads(b)

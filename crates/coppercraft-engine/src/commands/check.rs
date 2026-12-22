@@ -530,7 +530,7 @@ fn check(name: &'static str, blocking: bool, details: Vec<Value>, fix: &str) -> 
     Check { name, ok: details.is_empty(), blocking, count: details.len(), details: details.into_iter().take(50).collect(), fix: if fix.is_empty() { String::new() } else { fix.into() } }
 }
 
-cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, board out of step with the schematic, parts off the board, copper in keepouts, and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it.", edits: false,
+cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, board out of step with the schematic, parts off the board, copper in keepouts, and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it. `unverified_parts` covers the active variant's alternate parts in place of the parts they replace.", edits: false,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -634,10 +634,31 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         // and status: one part's components differ when a footprint was chosen for some of them.
         let mut by_part: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
         let mut gone: Vec<Value> = vec![];
+        // The active variant's alternates are checked in place of the parts they replace.
+        let active = parts.active_variant().filter(|v| v.overrides.iter().any(|(_, q)| q.name.eq_ignore_ascii_case("LibReference")));
+        let channels = active.map(|_| coppercraft_connect::channels::expand(p).channels_of()).unwrap_or_default();
         for (_, c) in p.sch_components() {
             if let Some(id) = super::choosefp::chosen_id(c).filter(|id| s.library.get(id).is_none()) {
                 gone.push(json!(format!("{}: its footprint was chosen from `{id}`, which is not in the library; add the library that has it (library.add), or choose another footprint (sch.tools.footprint_manager.set)", c.designator)));
                 continue;
+            }
+            let mut own = vec![c.designator.clone()];
+            if let Some(v) = active {
+                let names = channels.get(&c.designator).cloned().unwrap_or_else(|| own.clone());
+                let (alternates, rest): (Vec<_>, Vec<_>) = names.into_iter().partition(|d| v.alternate(d).is_some());
+                if !alternates.is_empty() {
+                    own = rest;
+                }
+                for d in alternates {
+                    let id = v.alternate(&d).unwrap_or_default();
+                    let status = s.library.get(id).map_or_else(|| v.value(&d, "Verified").unwrap_or("no"), |alt| super::choosefp::alternate_trust(s, c, alt).label());
+                    if status != "yes" {
+                        by_part.entry((format!("{id}, the alternate in variant {}", v.name), status.to_string())).or_default().push(d);
+                    }
+                }
+                if own.is_empty() {
+                    continue;
+                }
             }
             let status = match s.library.get(&c.lib_ref) {
                 _ if super::choosefp::changed(s, c) => "no".to_string(),
@@ -645,7 +666,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
                 None => param(&c.params, "Verified").unwrap_or("no").to_string(),
             };
             if status != "yes" {
-                by_part.entry((c.lib_ref.clone(), status)).or_default().push(c.designator.clone());
+                by_part.entry((c.lib_ref.clone(), status)).or_default().extend(own);
             }
         }
         let unverified_parts: Vec<Value> = gone.into_iter().chain(by_part.into_iter().map(|((id, status), ds)| json!(format!("{} ({id}) is {}: check its pins and footprint against the manufacturer datasheet",

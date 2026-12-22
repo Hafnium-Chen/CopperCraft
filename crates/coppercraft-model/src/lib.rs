@@ -81,15 +81,23 @@ impl Variant {
     pub fn alternate(&self, designator: &str) -> Option<&str> {
         self.value(designator, "LibReference")
     }
-    /// Turn a part's parameters into the ones it has in this variant. The order fields of the
-    /// part itself never stand for its alternate: one the variant does not give is empty.
+    /// The description of `designator` in this variant, `own` being the part's. The part's never
+    /// stands for its alternate.
+    pub fn description<'a>(&'a self, designator: &str, own: &'a str) -> &'a str {
+        let own = if self.alternate(designator).is_some() { "" } else { own };
+        self.value(designator, "Description").unwrap_or(own)
+    }
+    /// Turn a part's parameters into the ones it has in this variant. The part's own order
+    /// fields, description and datasheet check never stand for its alternate: what the variant
+    /// does not give is empty, and the alternate is unverified.
     pub fn apply(&self, designator: &str, params: &mut Vec<Param>) {
         let mut set = |name: &str, value: &str| match params.iter_mut().find(|q| q.name.eq_ignore_ascii_case(name)) {
             Some(q) => q.value = value.to_string(),
             None => params.push(Param { name: name.to_string(), value: value.to_string() }),
         };
         if self.alternate(designator).is_some() {
-            ORDER_FIELDS.iter().for_each(|n| set(n, ""));
+            ORDER_FIELDS.iter().chain(&["Description"]).for_each(|n| set(n, ""));
+            set("Verified", "no");
         }
         self.overrides.iter().filter(|(d, _)| d == designator).for_each(|(_, q)| set(&q.name, &q.value));
     }

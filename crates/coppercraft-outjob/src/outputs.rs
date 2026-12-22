@@ -73,7 +73,7 @@ fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, w
     if let (Some(v), None) = (variant, var) {
         warnings.push(format!("variant `{v}` is not in the project: building the base design"));
     }
-    let described = |d: &str, own: &str| var.and_then(|v| v.value(d, "Description")).unwrap_or(own).to_string();
+    let described = |d: &str, own: &str| var.map_or(own, |v| v.description(d, own)).to_string();
     let mut out: Vec<Line> = vec![];
     // A project without a board takes its bill from the schematic, one line per part.
     let Some(board) = board else {

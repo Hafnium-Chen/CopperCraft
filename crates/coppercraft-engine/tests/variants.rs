@@ -207,3 +207,122 @@ fn an_alternate_part_brings_its_own_order_numbers() {
     s.run("project.variant.alternate", json!({"designator": "R1", "part": ""})).unwrap();
     assert_eq!(r1(&mut s), OWN);
 }
+
+/// RES-0603 as another library part, changed by `f`, on the same footprint.
+fn add_part(s: &mut Session, id: &str, f: impl FnOnce(&mut coppercraft_parts::Part)) {
+    let mut part = s.library.get("RES-0603").unwrap().clone();
+    part.id = id.into();
+    f(&mut part);
+    s.library.add([part]);
+}
+
+/// Mark a library part as checked against its datasheet, or as not checked at all.
+fn checked(s: &mut Session, id: &str, yes: bool) {
+    let part = s.library.parts.iter_mut().rev().find(|p| p.id == id).unwrap();
+    part.checked_against.clear();
+    part.verified = yes.then(coppercraft_parts::Verification::default);
+}
+
+/// R1's cell in one column of the BOM of `variant` ("" for the base design).
+fn cell(s: &mut Session, variant: &str, column: &str) -> String {
+    let r = s.run("reports.bill_of_materials", json!({"variant": variant, "columns": [column]})).unwrap();
+    r["rows"][0][0].as_str().unwrap().to_string()
+}
+
+/// What design.check says of parts nobody checked against a datasheet.
+fn unverified(s: &mut Session) -> String {
+    s.run("design.check", json!({})).unwrap()["checks"].as_array().unwrap().iter().find(|c| c["name"] == "unverified_parts").unwrap()["details"].to_string()
+}
+
+#[test]
+fn an_alternate_without_a_value_or_description_does_not_show_the_originals() {
+    let mut s = ordered();
+    s.run("sch.set_param", json!({"designator": "R1", "name": "Description", "value": "Own words"})).unwrap();
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    add_part(&mut s, "NO-VALUE", |p| p.params.retain(|q| q.name != "Value"));
+    add_part(&mut s, "NO-WORDS", |p| {
+        p.description.clear();
+        p.params.retain(|q| q.name != "Value");
+        p.params.push(coppercraft_model::Param { name: "Value".into(), value: "22k".into() });
+    });
+    s.run("project.variant.alternate", json!({"designator": "R1", "part": "NO-VALUE"})).unwrap();
+    assert_eq!((cell(&mut s, "Lite", "Value"), cell(&mut s, "Lite", "Comment")), ("NO-VALUE".into(), "NO-VALUE".into()));
+    let pnp = s.run("reports.pick_place", json!({})).unwrap()["rows"].to_string();
+    assert!(pnp.contains("NO-VALUE") && !pnp.contains("10k"), "{pnp}");
+
+    s.run("project.variant.alternate", json!({"designator": "R1", "part": "NO-WORDS"})).unwrap();
+    assert_eq!((cell(&mut s, "Lite", "Value"), cell(&mut s, "Lite", "Description")), ("22k".into(), String::new()));
+    assert!(!cell(&mut s, "", "Description").is_empty(), "the base design keeps its own");
+    let x = ipc(&s);
+    assert!(!x.contains("Own words"), "{x}");
+}
+
+#[test]
+fn an_alternate_part_has_its_own_verified_status() {
+    let mut s = ordered();
+    add_part(&mut s, "ALT", |_| {});
+    // A verified part with an unverified alternate.
+    checked(&mut s, "RES-0603", true);
+    checked(&mut s, "ALT", false);
+    s.run("sch.set_param", json!({"designator": "R1", "name": "Verified", "value": "yes"})).unwrap();
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    assert_eq!((cell(&mut s, "", "Verified"), unverified(&mut s)), ("yes".into(), "[]".into()));
+    s.run("project.variant.alternate", json!({"designator": "R1", "part": "ALT"})).unwrap();
+    assert_eq!((cell(&mut s, "Lite", "Verified"), cell(&mut s, "", "Verified")), ("no".into(), "yes".into()));
+    let said = unverified(&mut s);
+    assert!(said.contains("R1 (ALT, the alternate in variant Lite) is unverified") && !said.contains("RES-0603"), "{said}");
+    // The base design has the verified part.
+    s.run("project.variant.set_active", json!({"variant": null})).unwrap();
+    assert_eq!(unverified(&mut s), "[]");
+    s.run("project.variant.set_active", json!({"variant": "Lite"})).unwrap();
+
+    // The reverse: an unverified part with a verified alternate.
+    checked(&mut s, "RES-0603", false);
+    checked(&mut s, "ALT", true);
+    s.run("sch.set_param", json!({"designator": "R1", "name": "Verified", "value": "no"})).unwrap();
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    s.run("project.variant.alternate", json!({"designator": "R1", "part": "ALT"})).unwrap();
+    assert_eq!((cell(&mut s, "Lite", "Verified"), cell(&mut s, "", "Verified"), unverified(&mut s)), ("yes".into(), "no".into(), "[]".into()));
+
+    // An alternate that was checked with another footprint is unverified on this one.
+    checked(&mut s, "CAP-0603", true);
+    s.run("project.variant.alternate", json!({"designator": "R1", "part": "CAP-0603"})).unwrap();
+    assert_eq!(cell(&mut s, "Lite", "Verified"), "no");
+    assert!(unverified(&mut s).contains("R1 (CAP-0603, the alternate in variant Lite) is unverified"));
+
+    // One known only by name, as from an Altium project, is unverified.
+    s.project.variants[0].overrides = vec![("R1".into(), coppercraft_model::Param { name: "LibReference".into(), value: "ELSEWHERE".into() })];
+    s.run("sch.set_param", json!({"designator": "R1", "name": "Verified", "value": "yes"})).unwrap();
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    assert_eq!(cell(&mut s, "Lite", "Verified"), "no");
+    assert!(unverified(&mut s).contains("R1 (ELSEWHERE, the alternate in variant Lite) is unverified"));
+
+    s.run("project.variant.alternate", json!({"designator": "R1", "part": ""})).unwrap();
+    assert!(s.project.variants[0].overrides.is_empty());
+    assert_eq!(cell(&mut s, "Lite", "Verified"), "yes");
+}
+
+#[test]
+fn verifying_an_alternate_part_later_reaches_the_variant() {
+    let mut s = ordered();
+    let dir = std::env::temp_dir().join(format!("cc-alternate-trust-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    s.run("project.save", json!({"path": dir.join("a.ccprj")})).unwrap();
+    add_part(&mut s, "ALT", |_| {});
+    checked(&mut s, "ALT", false);
+    s.project_parts.push("ALT".into());
+    s.run("project.variant.alternate", json!({"designator": "R1", "part": "ALT"})).unwrap();
+    assert_eq!(cell(&mut s, "Lite", "Verified"), "no");
+    s.run("library.verify", json!({"part": "ALT", "by": "test", "datasheet": "https://example.com/a.pdf"})).unwrap();
+    assert_eq!(cell(&mut s, "Lite", "Verified"), "yes");
+    // Another footprint on the board is not the one that was checked.
+    s.run("sch.tools.footprint_manager.set", json!({"designators": ["R1"], "footprint": "RES-0805"})).unwrap();
+    assert_eq!(cell(&mut s, "Lite", "Verified"), "no");
+    // A new status does not fit a part the variant leaves out.
+    s.run("sch.tools.footprint_manager.set", json!({"designators": ["R1"], "footprint": "RES-0603"})).unwrap();
+    assert_eq!(cell(&mut s, "Lite", "Verified"), "yes");
+    s.run("project.variant.fit", json!({"designators": ["R1"], "fitted": false})).unwrap();
+    s.run("library.unverify", json!({"part": "ALT"})).unwrap();
+    assert_eq!((s.project.variants[0].not_fitted.clone(), s.project.variants[0].value("R1", "Verified")), (vec!["R1".to_string()], Some("no")));
+    let _ = std::fs::remove_dir_all(&dir);
+}

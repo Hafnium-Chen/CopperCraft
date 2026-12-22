@@ -219,6 +219,7 @@ cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give co
                 }
             }
         }
+        super::variants::refresh_trust(s);
         Ok(json!({"footprint": name, "from": part.id, "changed": changed, "on_board": on_board}))
     });
 
@@ -321,6 +322,7 @@ cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part
                 }
             }
         }
+        super::variants::refresh_trust(s);
         Ok(json!({"part": part.id, "swapped": swapped, "status": part.trust().label()}))
     });
 
