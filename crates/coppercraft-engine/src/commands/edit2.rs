@@ -207,6 +207,7 @@ pub(super) fn insert(s: &mut Session, mut clip: Clip, delta: Point, target: usiz
                     named &= bind_nets(i, &clip.nets, b);
                 }
                 c.unique_id.clear();
+                c.part.clear();
                 out.push(Sel::Board { board: target, id: c.id.0 });
                 board_mut(s, target)?.components.push(c.into());
             }

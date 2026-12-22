@@ -744,7 +744,7 @@ mod tests {
         s.selection = vec![sel];
         let m = s.run("reports.measure_selected_objects", json!({"board": 0})).unwrap();
         assert!((m["width_mm"].as_f64().unwrap() - 2.97).abs() < 0.01, "{m}");
-        let part = pcb::Component {
+        let part = pcb::Component { part: Default::default(),
             id: coppercraft_model::Id(999), origin: None, designator: "U1".into(), placement: Default::default(),
             footprint: pcb::Footprint { items: vec![pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: s.project.boards[0].items[0].kind.clone() }], ..Default::default() },
             params: vec![], unique_id: String::new(), locked: false,

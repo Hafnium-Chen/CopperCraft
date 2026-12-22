@@ -328,6 +328,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         let netlist = coppercraft_connect::netlist_of(&design);
         let blankets = super::blanket::plan_blankets(&design.project, &netlist);
         let wants = super::channels::wanted(&design);
+        let keys = coppercraft_connect::channels::part_keys(&design);
         let pins = super::choosefp::pin_numbers(&design.project);
         drop(design);
         // A symbol-only part (a net tie, a drawing symbol, an imported part with no footprint)
@@ -414,8 +415,15 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
             x += bb.width() + mm(2.0);
             row_h = row_h.max(bb.height());
             let params = c.params.clone();
-            b.components.push(pcb::Component { id, origin: None, designator: c.designator.clone(), placement: coppercraft_model::geom::BoardPlacement { at, rotation: 0.0, mirror: false }, footprint: fp, params, unique_id: if want.channel { want.link.clone() } else { String::new() }, locked: false }.into());
+            b.components.push(pcb::Component { part: Default::default(), id, origin: None, designator: c.designator.clone(), placement: coppercraft_model::geom::BoardPlacement { at, rotation: 0.0, mirror: false }, footprint: fp, params, unique_id: if want.channel { want.link.clone() } else { String::new() }, locked: false }.into());
             added.push(c.designator.clone());
+        }
+        // Each part says which schematic part it is, whatever either is called later.
+        for k in 0..b.components.len() {
+            let c = &b.components[k];
+            if let Some(key) = keys.get(&c.designator).filter(|key| **key != c.part) {
+                b.components[k].part = key.clone();
+            }
         }
         // Parameters follow the schematic part (as Altium's ECO does); ones set only on the PCB stay.
         let mut params_changed = 0;
