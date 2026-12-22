@@ -31,6 +31,7 @@ mod jump;
 mod sch_extra;
 mod fp_manager;
 mod reports;
+mod measure_snap;
 mod rules_editor;
 mod sch_menu;
 mod sch_tools;

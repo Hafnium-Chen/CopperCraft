@@ -494,6 +494,8 @@ pub const BUILT: &[&str] = &[
     "view.grids.cycle_snap_grid",
     "view.grids.toggle_visible_grid",
     "view.grids.toggle_snap_grid",
+    "view.snap.options",
+    "view.snap.toggle_axes",
     "view.grids.set_snap_grid",
     "view.grids.set_global_snap_grid",
     "view.grids.grid_manager",

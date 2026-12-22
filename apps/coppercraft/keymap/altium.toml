@@ -348,6 +348,11 @@ command = "reports.measure_distance"
 context = "pcb"
 
 [[bind]]
+keys = "Shift+E"
+command = "view.grids.toggle_electrical_grid"
+context = "pcb"
+
+[[bind]]
 keys = "Ctrl+G"
 command = "view.grids.set_snap_grid"
 context = "pcb"
