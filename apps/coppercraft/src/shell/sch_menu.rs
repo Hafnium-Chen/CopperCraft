@@ -50,6 +50,9 @@ impl Shell {
                 Line,
             ]);
         }
+        if matches!(kind, Some(sch::Kind::Component(_))) {
+            rows.extend([Item("Update Symbol From Library...", "sch.tools.update_from_libraries", true), Line]);
+        }
         if matches!(kind, Some(sch::Kind::Wire { .. } | sch::Kind::Bus { .. })) {
             rows.extend([Item("Break Wire", "edit.break_wire", true), Line]);
         }

@@ -30,6 +30,7 @@ mod remote;
 mod jump;
 mod sch_extra;
 mod fp_manager;
+mod update_symbols;
 mod reports;
 mod measure_snap;
 mod rules_editor;
@@ -640,7 +641,7 @@ impl Shell {
         if self.snap_command(command) || self.tool_key(command) || self.board_clip_command(command) || self.clip_command(command) {
             return;
         }
-        if self.jump_command(command) || self.reports_command(command) || self.sch_tool_command(command) || self.fpm_command(command) || self.sx_command(command) || self.pn_command(command) {
+        if self.jump_command(command) || self.reports_command(command) || self.sch_tool_command(command) || self.fpm_command(command) || self.usym_command(command) || self.sx_command(command) || self.pn_command(command) {
             return;
         }
         if self.plan_command(command) || self.tool_command(command) || self.view_cmd(command) || self.v3_command(command) {
@@ -1412,6 +1413,7 @@ impl eframe::App for Shell {
         self.jump_window(&ctx);
         self.sx_windows(&ctx);
         self.fpm_window(&ctx);
+        self.usym_window(&ctx);
         self.view_windows(&ctx);
         self.finish_key_save(&ctx);
     }
