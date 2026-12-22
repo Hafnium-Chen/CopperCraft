@@ -891,6 +891,32 @@ mod tests {
         assert_ne!(shell.docs[shell.active].zoom, zoom);
     }
 
+    #[test]
+    fn right_click_on_a_panel_header_opens_our_menu_not_the_hosts() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.dock_show("view.panel.projects");
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
+        let _ = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| shell.docks(ui, |shell, ui, _, blocked| shell.canvas(ui, blocked)));
+        let docking = shell.docking.as_mut().unwrap();
+        let frame = docking.host.frame().unwrap();
+        let projects = InstanceId::new("view.panel.projects").unwrap();
+        let header = egui_rect(frame.layout.sections.iter().find(|s| s.instance == projects).unwrap().header).center();
+        let click = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
+        let mut raw = egui::RawInput { events: vec![click(header, true), click(header, false)], ..Default::default() };
+        docking.intercept_menu(&mut raw);
+        assert!(raw.events.is_empty(), "the host must never see a right-click on a panel header");
+        assert_eq!(docking.menu.as_ref().map(|m| m.1.clone()), Some(projects));
+        // A right-click on the canvas is left alone.
+        let canvas = uncovered().unwrap().center();
+        let mut raw = egui::RawInput { events: vec![click(canvas, true)], ..Default::default() };
+        docking.menu = None;
+        docking.intercept_menu(&mut raw);
+        assert_eq!(raw.events.len(), 1);
+        assert!(docking.menu.is_none());
+    }
+
     fn panels() -> Vec<super::super::outline::Node> {
         super::super::outline::Ui::load().panels
     }
