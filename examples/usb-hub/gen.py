@@ -193,7 +193,7 @@ rail(9200, 9900, 10400, 11000, 11600, 12200)
 power("VBUS", 9900, 9200)
 for k in range(4):
     gnd(10400 + 600 * k, 8800)
-note(12700, 9000, "C15-C18: one per downstream port")
+note(12600, 9000, "C15-C18: one per downstream port")
 # Power LED.
 power("+3V3", 14800, 9400)
 wire((14800, 9000), (14800, 8800))
