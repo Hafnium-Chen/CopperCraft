@@ -79,6 +79,8 @@ const DRAWS: &[(&str, &str, usize)] = &[
     ("sch.place.directives.differential_pair", "Differential Pair", 1),
     ("sch.place.directives.blanket", "Blanket", 2),
 ];
+/// Paste Array increment Direction: (label, engine key), as Altium offers them.
+const ARRAY_DIRECTION: [(&str, &str); 3] = [("Vertical First", "vertical_first"), ("Horizontal First", "horizontal_first"), ("None", "none")];
 const PASTE_AS: [&str; 5] = ["automatic", "net_labels", "ports", "power_ports", "text"];
 
 const DIRS: [&str; 4] = ["down_right", "up_right", "up_left", "down_left"];
@@ -150,6 +152,8 @@ pub struct State {
     cols: u32,
     col_step: i64,
     increment: i64,
+    /// Index into `ARRAY_DIRECTION`: which way the text increment counts.
+    direction: usize,
     fit: bool,
     /// The paste tool's ghost (sch_tools/paste.rs).
     paste_ghost: Option<paste::Ghost>,
@@ -157,7 +161,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, symbol_menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, no_erc_rule: 0, blanket_pairs: false, blanket_imp: String::new(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, fit: true, paste_ghost: None, sheet_sync: None }
+        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, symbol_menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, no_erc_rule: 0, blanket_pairs: false, blanket_imp: String::new(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, direction: 0, fit: true, paste_ghost: None, sheet_sync: None }
     }
 }
 
@@ -575,7 +579,7 @@ impl Shell {
                         self.messages.push("Paste Array step is outside the coordinate range. Reduce the step in Properties.".to_string());
                         return true;
                     };
-                    let p = json!({"sheet": sheet, "clipboard": clip, "at": [at.x, at.y], "count": self.st.count, "step": [step.x, step.y], "columns": self.st.cols, "column_step": [across.x, across.y], "increment": self.st.increment});
+                    let p = json!({"sheet": sheet, "clipboard": clip, "at": [at.x, at.y], "count": self.st.count, "step": [step.x, step.y], "columns": self.st.cols, "column_step": [across.x, across.y], "increment": self.st.increment, "direction": ARRAY_DIRECTION[self.st.direction.min(2)].1});
                     if self.engine("edit.paste_array", p).is_some() {
                         self.st.tool = None;
                     }
@@ -1095,6 +1099,13 @@ impl Shell {
                     }
                     ui.label("Text increment");
                     ui.add(egui::DragValue::new(&mut st.increment));
+                    ui.end_row();
+                    ui.label("Direction");
+                    egui::ComboBox::from_id_salt("paste_array_direction").selected_text(ARRAY_DIRECTION[st.direction.min(2)].0).show_ui(ui, |ui| {
+                        for (i, (label, _)) in ARRAY_DIRECTION.iter().enumerate() {
+                            ui.selectable_value(&mut st.direction, i, *label);
+                        }
+                    });
                     ui.end_row();
                     if paste_array_copies(st.count as usize, st.cols as usize).is_some() {
                         ui.weak("Click where the first copy goes");
