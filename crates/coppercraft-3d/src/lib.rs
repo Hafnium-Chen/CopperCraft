@@ -108,19 +108,45 @@ pub fn build_display_cached(b: &pcb::Board, models: &dyn Models, cache: &mut Bod
 
 fn build_scene(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache, display: bool) -> Board3d {
     let t = board::thickness(b);
-    let look = Look::of(b);
-    let mut pieces: Vec<Piece> = match cache.board.take() {
-        Some((was, was_display, pieces)) if was == *b && was_display == display => pieces,
-        _ => {
-            let meshes = if display { board::display_meshes } else { board::meshes };
-            meshes(&board::Flat::of(b), t).into_iter().map(|(m, mesh)| Piece::new(What::Board(m), look.colour(m), Arc::new(mesh))).collect()
-        }
-    };
-    cache.board = Some((b.clone(), display, pieces.clone()));
+    let cached = cache.board.take().and_then(|(was, was_display, pieces)| {
+        (was == *b && was_display == display).then_some(pieces)
+    });
     let fresh = |c: &pcb::Component| !cache.parts.get(&c.id).is_some_and(|e| e.0 == *c && e.1 == t);
     let wanted: Vec<ModelRef> = b.components.iter().filter(|c| fresh(c)).filter_map(|c| bodies::model_of(c).map(|(r, _)| r)).collect();
-    models.prefetch(&wanted);
-    let mut infos = vec![];
+    let build_board = || {
+        let look = Look::of(b);
+        let meshes = if display { board::display_meshes } else { board::meshes };
+        meshes(&board::Flat::of(b), t).into_iter()
+            .map(|(m, mesh)| Piece::new(What::Board(m), look.colour(m), Arc::new(mesh))).collect::<Vec<_>>()
+    };
+
+    let mut build_parts = || {
+        models.prefetch(&wanted);
+        part_pieces(b, t, models, cache)
+    };
+    let (mut pieces, (parts, infos)) = match cached {
+        Some(pieces) => (pieces, build_parts()),
+        None if display && b.items.len() >= 4_096 && !wanted.is_empty()
+            && std::thread::available_parallelism().is_ok_and(|cores| cores.get() >= 4) =>
+        {
+            // The board and model builders share immutable design data. Keep the
+            // model provider on the worker that owns it, alongside its body cache.
+            std::thread::scope(|scope| {
+                let board = scope.spawn(build_board);
+                let parts = build_parts();
+                (board.join().unwrap(), parts)
+            })
+        }
+        None => (build_board(), build_parts()),
+    };
+    cache.board = Some((b.clone(), display, pieces.clone()));
+    pieces.extend(parts);
+    assembled(pieces, infos, t)
+}
+
+fn part_pieces(b: &pcb::Board, t: f64, models: &dyn Models, cache: &mut BodyCache) -> (Vec<Piece>, Vec<BodyInfo>) {
+    let mut pieces = vec![];
+    let mut infos = Vec::with_capacity(b.components.len());
     let mut kept = HashMap::new();
     for (i, c) in b.components.iter().enumerate() {
         let entry = match cache.parts.remove(&c.id) {
@@ -137,7 +163,7 @@ fn build_scene(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache, displ
         kept.insert(c.id, entry);
     }
     cache.parts = kept;
-    assembled(pieces, infos, t)
+    (pieces, infos)
 }
 
 fn assembled(pieces: Vec<Piece>, infos: Vec<BodyInfo>, t: f64) -> Board3d {
