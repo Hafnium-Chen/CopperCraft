@@ -307,3 +307,47 @@ fn a_slot_along_the_pads_y_turns_the_pad() {
     let back: Vec<_> = pads(&again).iter().map(|p| (p.angle, p.size, p.hole.as_ref().map(|h| (h.diameter, h.slot)))).collect();
     assert_eq!(back, got);
 }
+
+/// Whether an SMD pad with this expansion gets no opening.
+fn closed(size: Point, grow: Option<i64>) -> bool {
+    grow.is_some_and(|g| size.x.min(size.y) + 2 * g <= 0)
+}
+
+#[test]
+fn pad_layers_decide_copper_mask_and_paste() {
+    let text = r#"(footprint "LAYERS"
+      (pad "1" smd rect (at 0 0) (size 1 2) (layers "F.Cu" "F.Mask"))
+      (pad "2" smd rect (at 3 0) (size 1 2) (layers "F.Cu" "F.Paste"))
+      (pad "3" smd rect (at 6 0) (size 1 2) (layers "F.Cu" "F.Mask" "F.Paste"))
+      (pad "4" smd rect (at 9 0) (size 1 2) (layers "B.Cu" "B.Mask" "B.Paste"))
+      (pad "" smd rect (at 0 4) (size 1 2) (layers "F.Paste"))
+      (pad "" smd circle (at 3 4) (size 1 1) (layers "F.Mask"))
+      (pad "" smd roundrect (at 6 4) (size 1 2) (layers "B.Paste" "B.Mask")))"#;
+    let p = parse_footprint(text).unwrap();
+    let got: Vec<_> = pads(&p.footprint).iter().map(|d| (d.name.as_str(), d.layer, closed(d.size, d.expansion.mask), closed(d.size, d.expansion.paste))).collect();
+    assert_eq!(got, [("1", Layer::Copper(0), false, true), ("2", Layer::Copper(0), true, false), ("3", Layer::Copper(0), false, false)]);
+    let openings = |f: &Footprint| {
+        let mut v: Vec<Layer> = f.items.iter().filter_map(|i| match &i.kind { Kind::Region { layer, .. } => Some(*layer), _ => None }).collect();
+        v.sort_by_key(|l| format!("{l:?}"));
+        v
+    };
+    let want = [Layer::BottomPaste, Layer::BottomSolder, Layer::TopPaste, Layer::TopSolder];
+    assert_eq!(openings(&p.footprint), want);
+    // A back pad would land on an inner layer of a four layer board, so it is left out and named.
+    assert!(p.warnings.iter().any(|w| w.contains("pad 4") && w.contains("back")), "{:?}", p.warnings);
+    let lm = crate::layers::LayerMap::new(&Board::default());
+    let again = parse_footprint(&crate::pcb::footprint_file(&lm, &p.footprint, "LAYERS").to_text()).unwrap().footprint;
+    assert_eq!(openings(&again), want);
+    assert_eq!(pads(&again).iter().map(|d| (closed(d.size, d.expansion.mask), closed(d.size, d.expansion.paste))).collect::<Vec<_>>(), [(false, true), (true, false), (false, false)]);
+}
+
+#[test]
+fn what_a_custom_pad_loses_is_said() {
+    let text = r#"(footprint "CUSTOM"
+      (pad "1" smd custom (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask" "F.Paste") (options (anchor rect))
+        (primitives (gr_poly (pts (xy 0 0) (xy 2 0) (xy 2 1)) (width 0) (fill yes))
+          (gr_arc (start 0 0) (mid 1 1) (end 2 0) (width 0.2)))))"#;
+    let w = parse_footprint(text).unwrap().warnings;
+    assert!(w.iter().any(|w| w.contains("pad 1") && w.contains("mask and paste") && w.contains("anchor")), "{w:?}");
+    assert!(w.iter().any(|w| w.contains("pad 1") && w.contains("gr_arc") && w.contains("dropped")), "{w:?}");
+}
