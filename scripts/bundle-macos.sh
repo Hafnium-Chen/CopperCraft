@@ -6,7 +6,7 @@
 #   NO_INSTALL=1 scripts/bundle-macos.sh   skip the ~/Applications copy
 #   UNIVERSAL=1 scripts/bundle-macos.sh    build for Apple Silicon and Intel
 #   RELEASE=1 scripts/bundle-macos.sh      plain app icon, no version stamp
-#   BETA_DATE=2026.12.21.2102 scripts/bundle-macos.sh   dated beta bundle and icon
+#   BETA_DATE=2026.12.21 scripts/bundle-macos.sh   dated beta bundle and icon
 #
 # The menus, keymap and splash art are compiled into the binary, so the bundle
 # needs no data files at run time. Resources holds the icon and brand assets.
@@ -19,35 +19,40 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
-# Dev builds are versioned by build date and time; the app reads
-# COPPERCRAFT_VERSION at compile time (apps/coppercraft/build.rs).
-version="${COPPERCRAFT_VERSION:-$(date +%Y.%m.%d.%H%M)}"
+# Keep the build's date, clock time and monotonically ordered CI version separate.
+read -r local_date local_time <<< "$(date '+%Y.%m.%d %H%M')"
+version="${COPPERCRAFT_VERSION:-${BETA_DATE:-$local_date}}"
+build_time="${COPPERCRAFT_BUILD_TIME:-$local_time}"
 export COPPERCRAFT_VERSION="$version"
+export COPPERCRAFT_BUILD_TIME="$build_time"
 
 display_name=CopperCraft
 bundle_name=Coppercraft
 short_version="$version"
 bundle_version="$version"
+build_id=""
 if [ -n "${BETA_DATE:-}" ]; then
-  if [[ ! "$BETA_DATE" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{4}$ ]]; then
-    echo "BETA_DATE must be YYYY.MM.DD.HHMM" >&2
+  if [[ ! "$BETA_DATE" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}$ ]]; then
+    echo "BETA_DATE must be YYYY.MM.DD" >&2
     exit 1
   fi
   display_name="CopperCraft Beta"
-  bundle_name="$display_name $BETA_DATE"
-  short_version="${BETA_DATE%.*}"
-  bundle_version="$short_version"
+  bundle_name="$display_name $version"
+  short_version="$BETA_DATE"
+  bundle_version="$BETA_DATE"
   if [[ "$version" =~ ^"$BETA_DATE"\.([1-9][0-9]*)$ ]]; then
-    # Encode the increasing CI run ID in macOS's three-part build version.
+    # Keep the existing increasing Sparkle build version across the display-version change.
     build_id="${BASH_REMATCH[1]}"
     bundle_version="$((build_id / 10000 + 1)).$((build_id / 100 % 100)).$((build_id % 100))"
   fi
 fi
 
 # Sparkle uses the bundle identifier and filename to replace the installed app.
-# Keep its on-disk name stable while showing the beta date in the product UI.
 if [ -n "${BETA_FEED_URL:-}" ]; then
-  test -n "${BETA_DATE:-}"
+  if [ -z "$build_id" ]; then
+    echo "Sparkle beta versions must be YYYY.MM.DD.RUN" >&2
+    exit 1
+  fi
   test -n "${SPARKLE_PUBLIC_KEY:-}"
   test -d "${SPARKLE_DIR:?set the verified Sparkle directory}/Sparkle.framework"
   bundle_name=Coppercraft
@@ -88,7 +93,7 @@ done
 stamped=""
 if [ -z "${RELEASE:-}" ] || [ -n "${BETA_DATE:-}" ]; then
   iconset="$(mktemp -d)/Coppercraft.iconset"
-  icon_args=("$brand/png" "${BETA_DATE:-$version}" "$iconset")
+  icon_args=("$brand/png" "${BETA_DATE:-$local_date}.$build_time" "$iconset")
   if [ -n "${BETA_DATE:-}" ]; then
     icon_args+=(--beta)
   fi

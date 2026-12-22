@@ -190,6 +190,11 @@ fn paint_card(painter: &egui::Painter, rect: Rect, art: &Art, card: &Card<'_>, o
     y += 28.0 * s;
     p.text(pos2(x, y), Align2::LEFT_TOP, format!("Version {}", crate::version_label()), FontId::proportional(13.0 * s), dim.gamma_multiply(0.8));
 
+    if let Some(built_at) = crate::build_time_label() {
+        y += 20.0 * s;
+        p.text(pos2(x, y), Align2::LEFT_TOP, built_at, FontId::proportional(13.0 * s), dim);
+    }
+
     // Status and copyright along the bottom.
     let base = rect.bottom() - 30.0 * s;
     p.text(pos2(x, base), Align2::LEFT_BOTTOM, card.status, FontId::proportional(13.0 * s), Color32::from_rgb(0xD6, 0xDA, 0xE1));

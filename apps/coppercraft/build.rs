@@ -1,13 +1,26 @@
-//! Dev builds take their version from the build date and time (2026.12.20.1430);
-//! scripts/bundle-macos.sh sets COPPERCRAFT_VERSION to the same form for the bundle.
+//! Give local builds a date version and a separate clock time. Packaging supplies both in CI.
 fn main() {
-    println!("cargo:rerun-if-env-changed=COPPERCRAFT_VERSION");
-    // Without these the script would rerun on every build; with them it reruns only when the
-    // app's own sources change, which recompiles the app anyway.
+    for key in ["COPPERCRAFT_VERSION", "COPPERCRAFT_BUILD_TIME"] {
+        println!("cargo:rerun-if-env-changed={key}");
+    }
+    // A fresh timestamp belongs to a recompiled app, not an unchanged Cargo invocation.
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=build.rs");
-    if std::env::var_os("COPPERCRAFT_VERSION").is_none() {
-        let stamp = std::process::Command::new("date").arg("+%Y.%m.%d.%H%M").output().ok().and_then(|o| String::from_utf8(o.stdout).ok()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-        println!("cargo:rustc-env=COPPERCRAFT_BUILD_TIME={}", stamp.unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()));
+
+    let needs_date = std::env::var_os("COPPERCRAFT_VERSION").is_none();
+    let needs_time = std::env::var_os("COPPERCRAFT_BUILD_TIME").is_none();
+    if !needs_date && !needs_time {
+        return;
+    }
+    let stamp = std::process::Command::new("date").arg("+%Y.%m.%d %H%M").output().ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok());
+    if let Some((date, time)) = stamp.as_deref().map(str::trim).and_then(|stamp| stamp.split_once(' ')) {
+        if needs_date {
+            println!("cargo:rustc-env=COPPERCRAFT_VERSION={date}");
+        }
+        if needs_time {
+            println!("cargo:rustc-env=COPPERCRAFT_BUILD_TIME={time}");
+        }
     }
 }

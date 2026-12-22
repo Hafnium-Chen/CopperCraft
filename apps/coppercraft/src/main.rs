@@ -6,35 +6,31 @@ mod shell;
 mod splash;
 mod view;
 
-/// The app version: the build date and time, as 2026.12.20.1430 (`COPPERCRAFT_VERSION` from
-/// scripts/bundle-macos.sh, or the time build.rs ran for a dev build).
+/// A build date, followed by the run number when packaged by CI.
 pub fn version() -> &'static str {
-    match option_env!("COPPERCRAFT_VERSION") {
-        Some(v) => v,
-        None => match option_env!("COPPERCRAFT_BUILD_TIME") {
-            Some(v) => v,
-            None => env!("CARGO_PKG_VERSION"),
-        },
-    }
+    option_env!("COPPERCRAFT_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
-/// Human-readable build timestamp for the Home page, splash and About dialog.
 pub fn version_label() -> String {
-    format_version(version())
+    version().to_string()
 }
 
-fn format_version(version: &str) -> String {
-    let parts: Vec<_> = version.split('.').collect();
-    let ([year, month, day, time] | [year, month, day, time, _]) = parts.as_slice() else {
-        return version.to_string();
-    };
-    if [(*year, 4), (*month, 2), (*day, 2), (*time, 4)].iter().any(|(part, len)| {
-        part.len() != *len || !part.bytes().all(|b| b.is_ascii_digit())
-    }) || parts.get(4).is_some_and(|run| run.is_empty() || !run.bytes().all(|b| b.is_ascii_digit())) {
-        return version.to_string();
+fn build_time_label() -> Option<String> {
+    format_build_time(option_env!("COPPERCRAFT_BUILD_TIME")?)
+}
+
+fn format_build_time(time: &str) -> Option<String> {
+    if time.len() != 4 || !time.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
     }
     let (hour, minute) = time.split_at(2);
-    format!("{year}.{month}.{day} {hour}:{minute}")
+    let (hour, minute) = (hour.parse::<u8>().ok()?, minute.parse::<u8>().ok()?);
+    if hour >= 24 || minute >= 60 {
+        return None;
+    }
+    let suffix = if hour < 12 { "am" } else { "pm" };
+    let hour = (hour + 11) % 12 + 1;
+    Some(format!("Built at {hour}:{minute:02}{suffix}"))
 }
 
 fn main() -> eframe::Result {
@@ -51,12 +47,19 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod version_tests {
     #[test]
-    fn version_label_formats_dev_and_beta_timestamps() {
-        use super::format_version;
-        assert_eq!(format_version("2026.12.22.0859"), "2026.12.22 08:59");
-        assert_eq!(format_version("2026.12.22.0859.2504"), "2026.12.22 08:59");
-        assert_eq!(format_version("0.1.0"), "0.1.0");
-        assert_eq!(format_version("2026.12.22.bad!"), "2026.12.22.bad!");
-        assert_eq!(super::shell::home_version_line(), format!("Schematic capture and PCB design  ·  Version {}", super::version_label()));
+    fn splash_formats_the_build_time_separately() {
+        use super::format_build_time;
+        for (time, label) in [
+            ("1030", "Built at 10:30am"),
+            ("0005", "Built at 12:05am"),
+            ("1200", "Built at 12:00pm"),
+            ("2130", "Built at 9:30pm"),
+        ] {
+            assert_eq!(format_build_time(time).as_deref(), Some(label));
+        }
+        for time in ["2430", "1260", "", "1:30", "083"] {
+            assert_eq!(format_build_time(time), None);
+        }
+        assert_eq!(super::shell::home_version_line(), format!("Schematic capture and PCB design  ·  Version {}", super::version()));
     }
 }

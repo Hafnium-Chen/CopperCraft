@@ -27,10 +27,9 @@ ET.SubElement(channel, "title").text = "CopperCraft Beta"
 ET.SubElement(channel, f"{{{SPARKLE}}}bundleIdentifier").text = bundle["CFBundleIdentifier"]
 item = ET.SubElement(channel, "item")
 version = bundle["CopperCraftBuildVersion"]
-date_code = version.rsplit(".", 1)[0]
-ET.SubElement(item, "title").text = f"CopperCraft Beta {date_code}"
+ET.SubElement(item, "title").text = f"CopperCraft Beta {version}"
 ET.SubElement(item, f"{{{SPARKLE}}}version").text = bundle["CFBundleVersion"]
-ET.SubElement(item, f"{{{SPARKLE}}}shortVersionString").text = date_code
+ET.SubElement(item, f"{{{SPARKLE}}}shortVersionString").text = bundle["CFBundleShortVersionString"]
 ET.SubElement(item, f"{{{SPARKLE}}}minimumSystemVersion").text = bundle["LSMinimumSystemVersion"]
 ET.SubElement(item, "pubDate").text = format_datetime(datetime.now(timezone.utc))
 ET.SubElement(
