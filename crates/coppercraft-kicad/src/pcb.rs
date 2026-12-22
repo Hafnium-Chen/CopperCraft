@@ -323,9 +323,6 @@ fn component_node(
     let (silk, fab) = if c.placement.mirror { ("B.SilkS", "B.Fab") } else { ("F.SilkS", "F.Fab") };
     let value = param(&c.params, "Value").or_else(|| param(&c.params, "Comment")).unwrap_or(&c.footprint.name);
     let (x, y) = (mm(c.placement.at.x), -mm(c.placement.at.y));
-    // The footprint's own designator text is the one the Gerbers plot; KiCad's field would add a
-    // second one over the pads.
-    let has_designator_text = c.footprint.items.iter().any(|i| matches!(&i.kind, Kind::Text(t) if t.layer == Layer::TopOverlay && t.text == c.designator));
     let mut n = node("footprint").str(&format!("{fp_nick}:{lib_name}"));
     if c.locked {
         n = n.child(node("locked").atom("yes"));
@@ -335,7 +332,8 @@ fn component_node(
         .child(node("uuid").str(&uuid(seed)))
         .child(at_angle(x, y, frame.orientation()))
         .child(node("descr").str(&c.footprint.description))
-        .child(field("Reference", &c.designator, silk, has_designator_text, &format!("{seed}/ref"), bottom))
+        // Hidden: the footprint's own text is what the Gerbers plot, and it may be turned off.
+        .child(field("Reference", &c.designator, silk, true, &format!("{seed}/ref"), bottom))
         .child(field("Value", value, fab, false, &format!("{seed}/val"), bottom))
         .child(field("Datasheet", "", fab, true, &format!("{seed}/ds"), bottom))
         .child(field("Description", "", fab, true, &format!("{seed}/desc"), bottom));

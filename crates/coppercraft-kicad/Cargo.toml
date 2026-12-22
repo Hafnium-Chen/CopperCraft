@@ -6,6 +6,7 @@ license.workspace = true
 description = "Writes Coppercraft projects as KiCad 10 projects, schematics, boards and libraries"
 
 [dependencies]
+coppercraft-connect = { path = "../coppercraft-connect" }
 coppercraft-model = { path = "../coppercraft-model" }
 coppercraft-parts = { path = "../coppercraft-parts" }
 coppercraft-pour = { path = "../coppercraft-pour" }
@@ -14,6 +15,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+coppercraft-engine = { path = "../coppercraft-engine" }
 coppercraft-gerber = { path = "../coppercraft-gerber" }
 coppercraft-drc = { path = "../coppercraft-drc" }
 
