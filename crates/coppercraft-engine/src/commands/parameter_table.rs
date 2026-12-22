@@ -163,7 +163,7 @@ mod tests {
         for i in 0..n {
             s.run("sch.place.part", json!({"sheet": i % 2, "part": "RES-0603", "at": [format!("{}mil", 1000 + 500 * i), "1000mil"], "designator": format!("R{}", i + 1)})).unwrap();
         }
-        s.run("sch.set_param", json!({"designator": "R1", "name": "MPN", "value": "X1"})).unwrap();
+        s.run("sch.set_param", json!({"designator": "R1", "name": "Zeta", "value": "X1"})).unwrap();
         s
     }
 
@@ -175,9 +175,9 @@ mod tests {
         assert_eq!(t["rows"].as_array().unwrap().len() as u64, summary);
         assert_eq!(summary, 5);
         // A part without the parameter has no value (an empty cell), and the column exists.
-        assert!(t["columns"].as_array().unwrap().iter().any(|c| c == "MPN"));
+        assert!(t["columns"].as_array().unwrap().iter().any(|c| c == "Zeta"));
         let r2 = t["rows"].as_array().unwrap().iter().find(|r| r["designator"] == "R2").unwrap();
-        assert!(r2["values"].get("MPN").is_none());
+        assert!(r2["values"].get("Zeta").is_none());
         let one = s.run("sch.parameters.table", json!({"sheet": 1})).unwrap();
         assert_eq!(one["rows"].as_array().unwrap().len(), 2);
         let some = s.run("sch.parameters.table", json!({"only": [{"sheet": 0, "id": t["rows"][0]["id"]}]})).unwrap();
@@ -188,22 +188,22 @@ mod tests {
     fn accept_changes_is_one_undo_step_and_an_empty_cell_creates_the_parameter() {
         let mut s = parts(3);
         let undo = s.undo.len();
-        let changes = json!([{"designator": "R2", "name": "MPN", "value": "Y2"}, {"designator": "R3", "name": "MPN", "value": "Y3"}, {"designator": "R1", "name": "MPN", "value": "X1"}, {"designator": "R1", "name": "Designator", "value": "R9"}]);
+        let changes = json!([{"designator": "R2", "name": "Zeta", "value": "Y2"}, {"designator": "R3", "name": "Zeta", "value": "Y3"}, {"designator": "R1", "name": "Zeta", "value": "X1"}, {"designator": "R1", "name": "Designator", "value": "R9"}]);
         let p = s.run("sch.parameters.apply", json!({"changes": changes, "preview": true})).unwrap();
-        assert_eq!(p["changes"].as_array().unwrap().len(), 3, "R1's unchanged MPN is skipped");
+        assert_eq!(p["changes"].as_array().unwrap().len(), 3, "R1's unchanged Zeta is skipped");
         assert_eq!(p["changes"][0]["from"], "");
-        assert!(s.project.sch_components().all(|(_, c)| coppercraft_model::param(&c.params, "MPN") != Some("Y2")), "a preview changes nothing");
+        assert!(s.project.sch_components().all(|(_, c)| coppercraft_model::param(&c.params, "Zeta") != Some("Y2")), "a preview changes nothing");
         s.run("sch.parameters.apply", json!({"changes": changes})).unwrap();
         assert_eq!(s.undo.len(), undo + 1);
         fn mpn(s: &Session, d: &str) -> Option<String> {
-            s.project.sch_components().find(|(_, c)| c.designator == d).map(|(_, c)| coppercraft_model::param(&c.params, "MPN").unwrap_or("").to_string())
+            s.project.sch_components().find(|(_, c)| c.designator == d).map(|(_, c)| coppercraft_model::param(&c.params, "Zeta").unwrap_or("").to_string())
         }
         assert_eq!((mpn(&s, "R2").as_deref(), mpn(&s, "R3").as_deref(), mpn(&s, "R9").as_deref()), (Some("Y2"), Some("Y3"), Some("X1")));
         s.undo();
         assert_eq!(mpn(&s, "R1").as_deref(), Some("X1"));
         assert!(mpn(&s, "R2").as_deref() == Some(""));
         // A bad row refuses the whole order.
-        let e = s.run("sch.parameters.apply", json!({"changes": [{"designator": "R2", "name": "MPN", "value": "Z"}, {"designator": "R77", "name": "MPN", "value": "Z"}]})).unwrap_err();
+        let e = s.run("sch.parameters.apply", json!({"changes": [{"designator": "R2", "name": "Zeta", "value": "Z"}, {"designator": "R77", "name": "Zeta", "value": "Z"}]})).unwrap_err();
         assert!(e.to_string().contains("R77"));
         assert_eq!(mpn(&s, "R2").as_deref(), Some(""));
     }
@@ -212,10 +212,10 @@ mod tests {
     fn column_order_is_saved_with_the_project() {
         let mut s = parts(2);
         s.run("sch.set_param", json!({"designator": "R2", "name": "Alpha", "value": "1"})).unwrap();
-        s.run("sch.parameters.set_columns", json!({"columns": ["Alpha", "MPN"]})).unwrap();
+        s.run("sch.parameters.set_columns", json!({"columns": ["Alpha", "Zeta"]})).unwrap();
         let cols = s.run("sch.parameters.table", json!({})).unwrap()["columns"].clone();
         let names: Vec<&str> = cols.as_array().unwrap().iter().filter_map(|c| c.as_str()).collect();
-        assert_eq!(&names[..2], ["Alpha", "MPN"]);
+        assert_eq!(&names[..2], ["Alpha", "Zeta"]);
         assert!(s.run("sch.parameters.set_columns", json!({"columns": ["a|b"]})).is_err());
     }
 }

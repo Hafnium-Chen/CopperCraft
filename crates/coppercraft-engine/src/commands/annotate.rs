@@ -156,6 +156,7 @@ mod tests {
     /// Parts A (0,1000) B (1000,1000) C (0,0) D (1000,0) mil, all `R?`, in that order on the sheet.
     fn grid() -> Session {
         let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         for (x, y) in [(0, 1000), (1000, 1000), (0, 0), (1000, 0)] {
             s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{x}mil"), format!("{y}mil")], "designator": "R?"})).unwrap();
         }
