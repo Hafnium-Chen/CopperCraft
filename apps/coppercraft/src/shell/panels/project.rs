@@ -54,6 +54,7 @@ impl Shell {
         let mut docs: Vec<_> = all.iter().filter(|d| !self.pn.closed.contains(&d.3)).map(|d| (d.0.clone(), d.1, d.2)).collect();
         docs.extend(self.pe_docs());
         docs.extend(self.dr_docs());
+        docs.extend(self.st_docs());
         docs.extend(crate::shell::gerber_doc::docs());
         docs.extend(crate::shell::outjob_doc::docs(crate::shell::outjob_doc::project_dir(self.session.path.as_deref()).as_deref()));
         // Keep a backing document when there are no actual tabs.

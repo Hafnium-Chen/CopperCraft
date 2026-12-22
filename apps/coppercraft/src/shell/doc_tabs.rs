@@ -142,6 +142,9 @@ impl Shell {
             let report = self.check_reports.get(index - super::drc_doc::DRC_DOC)?;
             return Some(if report.erc { DocKey::Erc } else { DocKey::Drc(report.board_id) });
         }
+        if index >= super::stack_doc::STACK_DOC {
+            return self.pn.stacks.get(index - super::stack_doc::STACK_DOC).map(|&id| DocKey::Stack(id));
+        }
         if index >= PART_DOC {
             return self.session.editing.get(index - PART_DOC).map(|p| DocKey::Part(kind, p.id.clone()));
         }
@@ -159,6 +162,9 @@ impl Shell {
         }
         if self.gv_is(i) {
             return "gerber";
+        }
+        if self.st_is(i) {
+            return "pcb";
         }
         match (d.kind, d.index >= PART_DOC) {
             (DocKind::Schematic, true) => "symbol",
@@ -183,6 +189,9 @@ impl Shell {
     }
 
     pub(super) fn document_changed(&self, kind: DocKind, index: usize) -> bool {
+        if let Some(b) = self.st_board_of(index) {
+            return self.document_changes.boards.get(b).copied().unwrap_or(false);
+        }
         if index >= PART_DOC {
             return self.document_changes.parts.get(index - PART_DOC).is_some_and(|&(symbol, footprint)| {
                 if kind == DocKind::Schematic { symbol } else { footprint }
@@ -203,7 +212,7 @@ impl Shell {
 
     /// The colour of the active document's editor, which its tab takes.
     fn dt_fill(&self) -> Color32 {
-        match (self.docs.get(self.active).map(|d| d.kind), self.oj_is(self.active) || self.gv_is(self.active) || self.dr_is(self.active)) {
+        match (self.docs.get(self.active).map(|d| d.kind), self.oj_is(self.active) || self.gv_is(self.active) || self.dr_is(self.active) || self.st_is(self.active)) {
             (Some(DocKind::Schematic), false) => Color32::from_gray(0xD8),
             (Some(DocKind::Pcb), false) => Color32::from_gray(0x1C),
             _ => solidcraft_theme::Tokens::get().file_background,
@@ -387,6 +396,8 @@ impl Shell {
             self.gv_close(i);
         } else if self.dr_is(i) {
             self.dr_close(i);
+        } else if self.st_is(i) {
+            self.st_close(i);
         } else if index >= PART_DOC {
             if let Some(part) = self.session.editing.get(index - PART_DOC) {
                 let id = part.id.clone();

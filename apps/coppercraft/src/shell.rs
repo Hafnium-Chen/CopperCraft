@@ -5,6 +5,7 @@
 mod accel;
 mod annotation;
 mod component_links;
+mod stack_doc;
 mod autopanel;
 mod dev;
 mod doc_tabs;
@@ -109,6 +110,7 @@ enum DocKey {
     Erc,
     Drc(coppercraft_model::Id),
     Gerber(std::path::PathBuf),
+    Stack(u64),
     OutputJob(std::path::PathBuf),
 }
 
@@ -599,7 +601,7 @@ impl Shell {
             "app.new.output_job_file" | "project.add_new_to_project.output_job_file" => return self.new_outjob(),
             "pcb.rules" if self.kind() == DocKind::Pcb => return self.open_rules_editor(board),
             "pcb.layer_stack" if self.kind() == DocKind::Pcb => {
-                self.pn.stack_open = true;
+                self.st_open(board);
                 return;
             }
             "pcb.design.classes" if self.kind() == DocKind::Pcb => self.pn.classes_open = true,
@@ -809,6 +811,7 @@ impl Shell {
             }
             if self.kind() == DocKind::Pcb
                 && !self.dr_is(self.active)
+                && !self.st_is(self.active)
                 && let Some((_, rats)) = &self.rats
             {
                 ui.separator();
@@ -826,7 +829,7 @@ impl Shell {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui, over_panel: bool) {
-        if self.dr_canvas(ui) || self.gv_canvas(ui, over_panel) || self.pe_canvas(ui, over_panel) || self.oj_canvas(ui) || self.v3_canvas(ui, over_panel) {
+        if self.dr_canvas(ui) || self.st_canvas(ui) || self.gv_canvas(ui, over_panel) || self.pe_canvas(ui, over_panel) || self.oj_canvas(ui) || self.v3_canvas(ui, over_panel) {
             return;
         }
         let kind = self.kind();
@@ -1216,7 +1219,7 @@ impl eframe::App for Shell {
         // over the canvas between them.
         self.doc_tab_strip(ui);
         let none = self.pn_none_open();
-        if self.kind() == DocKind::Pcb && !none && !self.dr_is(self.active) {
+        if self.kind() == DocKind::Pcb && !none && !self.dr_is(self.active) && !self.st_is(self.active) {
             egui::Panel::bottom("layer_tabs").show(ui, |ui| self.layer_tabs(ui));
         }
         self.docks(ui, |this, ui, documents, over_panel| {
@@ -1234,7 +1237,6 @@ impl eframe::App for Shell {
             });
         });
         self.rules_editor(&ctx);
-        self.pn_stack_window(&ctx);
         self.sheet_sync_window(&ctx);
         self.pn_similar_window(&ctx);
         self.part_wizard(&ctx);

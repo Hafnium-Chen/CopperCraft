@@ -154,8 +154,8 @@ pub struct State {
     /// Component Links: the board it shows while open, and the schematic part picked for each unlinked part.
     pub(in crate::shell) links_board: Option<usize>,
     pub(in crate::shell) links_pick: std::collections::HashMap<String, String>,
-    /// Design > Layer Stack Manager is open (a modal over the board).
-    pub stack_open: bool,
+    /// The boards (by id) whose Layer Stack Manager tab is open.
+    pub(in crate::shell) stacks: Vec<u64>,
 }
 
 type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), coppercraft_model::file::DocNames);
