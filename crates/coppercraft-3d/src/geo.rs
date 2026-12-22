@@ -14,6 +14,53 @@ pub type Contour = Vec<Ip>;
 pub type Shape = Vec<Contour>;
 pub type Shapes = Vec<Shape>;
 
+/// Point count below which subdividing a planar polygon is unnecessary.
+pub const FACE_REGION_VERTICES: usize = 2_048;
+
+/// Visit disjoint regions of a polygon for display tessellation. The subject's
+/// outer contour and holes must have opposite winding. Clipping is in integer nm.
+pub fn face_regions(shape: &Shape, mut visit: impl FnMut(&Shape)) {
+    visit_region(shape, 5, &mut visit);
+}
+
+fn visit_region(shape: &Shape, splits_left: u8, visit: &mut impl FnMut(&Shape)) {
+    let vertices: usize = shape.iter().map(Vec::len).sum();
+    if vertices <= FACE_REGION_VERTICES || splits_left == 0 {
+        visit(shape);
+        return;
+    }
+
+    let bounds: coppercraft_geom::Rect = shape.iter().flatten().map(|p| Point { x: p.x, y: p.y }).collect();
+    let (lo, hi) = (bounds.min, bounds.max);
+    let (width, height) = (hi.x - lo.x, hi.y - lo.y);
+    if width <= 1 || height <= 1 {
+        visit(shape);
+        return;
+    }
+    let mut halves = [(lo, hi); 2];
+    if width >= height {
+        let mid = lo.x + width / 2;
+        halves[0].1.x = mid;
+        halves[1].0.x = mid;
+    } else {
+        let mid = lo.y + height / 2;
+        halves[0].1.y = mid;
+        halves[1].0.y = mid;
+    }
+    let parts = halves.map(|(a, b)| {
+        let clip = [ip(a), Ip::new(b.x, a.y), ip(b), Ip::new(a.x, b.y)];
+        let mut overlay = Overlay::<i64>::new(vertices + clip.len());
+        for contour in shape {
+            overlay.add_contour(contour, ShapeType::Subject);
+        }
+        overlay.add_contour(&clip, ShapeType::Clip);
+        overlay.overlay(OverlayRule::Intersect, FillRule::NonZero)
+    });
+    for part in parts.iter().flatten() {
+        visit_region(part, splits_left - 1, visit);
+    }
+}
+
 /// How far a flattened arc may stray from the true one: 10 um.
 pub const TOL: f64 = 10_000.0;
 
@@ -153,7 +200,7 @@ impl Builder {
     }
 
     /// The shapes filled flat at height `z`, facing up or down.
-    pub fn flat(&mut self, shapes: &Shapes, z: f64, up: bool) {
+    pub fn flat(&mut self, shapes: &[Shape], z: f64, up: bool) {
         let n = if up { Vec3::Z } else { Vec3::new(0.0, 0.0, -1.0) };
         for shape in shapes {
             let mut flat = vec![];
@@ -180,6 +227,13 @@ impl Builder {
                 self.mesh.triangles.push(if ccw == up { [i, j, k] } else { [i, k, j] });
                 self.mesh.tri_face.push(0);
             }
+        }
+    }
+
+    /// Draw a planar face without bridging all the holes of a large polygon at once.
+    pub(crate) fn subdivided_face(&mut self, shapes: &Shapes, z: f64, up: bool) {
+        for shape in shapes {
+            face_regions(shape, |part| self.flat(std::slice::from_ref(part), z, up));
         }
     }
 
@@ -225,9 +279,19 @@ impl Builder {
 
     /// A solid prism: the shapes from `z0` up to `z1`, closed top and bottom.
     pub fn prism(&mut self, shapes: &Shapes, z0: f64, z1: f64) {
+        self.extrude(shapes, z0, z1, |mesh, shapes, z| mesh.flat(shapes, z, true));
+    }
+
+    /// For display only: subdivision can put vertices along a face edge that
+    /// do not have matching vertices along the corresponding side wall.
+    pub(crate) fn display_prism(&mut self, shapes: &Shapes, z0: f64, z1: f64) {
+        self.extrude(shapes, z0, z1, |mesh, shapes, z| mesh.subdivided_face(shapes, z, true));
+    }
+
+    fn extrude(&mut self, shapes: &Shapes, z0: f64, z1: f64, top: impl FnOnce(&mut Self, &Shapes, f64)) {
         let first_vertex = self.mesh.positions.len();
         let first_triangle = self.mesh.triangles.len();
-        self.flat(shapes, z1, true);
+        top(self, shapes, z1);
         let vertex_end = self.mesh.positions.len();
         let triangle_end = self.mesh.triangles.len();
 
@@ -277,6 +341,47 @@ impl Builder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subdivided_mask_keeps_area_holes_and_face_direction() {
+        let square = |x, y, side| vec![Ip::new(x, y), Ip::new(x + side, y), Ip::new(x + side, y + side), Ip::new(x, y + side)];
+        let mut shape = vec![square(0, 0, 24_000_000)];
+        for row in 0..24 {
+            for col in 0..24 {
+                let mut hole = square(700_000 + row * 970_000, 500_000 + col * 970_000, 650_000);
+                hole.reverse();
+                shape.push(hole);
+            }
+        }
+        let shapes = vec![shape];
+        let mut unsplit = Builder::default();
+        unsplit.flat(&shapes, 0.0, true);
+        let mut split = Builder::default();
+        split.subdivided_face(&shapes, 0.0, true);
+        let area = |m: &Mesh| -> f64 {
+            m.triangles.iter().map(|t| {
+                let [a, b, c] = t.map(|i| m.positions[i as usize]);
+                let twice = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                assert!(twice >= 0.0);
+                twice / 2.0
+            }).sum()
+        };
+        let expected = 24.0 * 24.0 - 24.0 * 24.0 * 0.65 * 0.65;
+        assert!((area(&unsplit.mesh) - expected).abs() < 1e-8);
+        assert!((area(&split.mesh) - expected).abs() < 1e-8);
+        assert!(split.mesh.positions.iter().any(|p| p.x == 12.0));
+        assert!(!unsplit.mesh.positions.iter().any(|p| p.x == 12.0));
+        let inside_hole = Vec3::new(12.4, 12.4, 0.0);
+        let covers = |m: &Mesh, p: Vec3| m.triangles.iter().any(|t| {
+            let pts = t.map(|i| m.positions[i as usize]);
+            (0..3).all(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % 3]);
+                (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) >= 0.0
+            })
+        });
+        assert!(!covers(&unsplit.mesh, inside_hole));
+        assert!(!covers(&split.mesh, inside_hole));
+    }
 
     #[test]
     fn the_prism_reuses_the_same_faces_with_opposite_winding() {

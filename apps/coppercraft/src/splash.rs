@@ -72,6 +72,14 @@ pub fn logo_texture(ctx: &egui::Context) -> TextureHandle {
 /// line up.
 const HEADLESS: Vec2 = vec2(1600.0, 1000.0);
 
+/// `COPPERCRAFT_WINDOW=2560x1440` sets the size of an automated run (logical points), to check how a page lays out.
+fn headless_size() -> Vec2 {
+    std::env::var("COPPERCRAFT_WINDOW")
+        .ok()
+        .and_then(|v| v.split_once('x').and_then(|(w, h)| Some(vec2(w.trim().parse().ok()?, h.trim().parse().ok()?))))
+        .unwrap_or(HEADLESS)
+}
+
 /// An automated run (COPPERCRAFT_SHOT, _SHOT_SPLASH, _CLICKS, _KEYS, _FPS, or COPPERCRAFT_NO_PROMPT
 /// other than 0): the window must never be seen or take focus. It opens borderless far off
 /// screen (a hidden window is never painted, so it could not take a screenshot), does not
@@ -87,7 +95,7 @@ pub fn native_options(splash: bool) -> eframe::NativeOptions {
     if headless() {
         let viewport = egui::ViewportBuilder::default()
             .with_title("CopperCraft")
-            .with_inner_size(if splash { SPLASH } else { HEADLESS })
+            .with_inner_size(if splash { SPLASH } else { headless_size() })
             .with_position([-20_000.0, -20_000.0])
             .with_decorations(false)
             .with_active(false)
@@ -330,7 +338,7 @@ impl Boot {
             if headless() {
                 // Stay borderless and off screen: no frame, no maximise, no focus, never hidden
                 // (a hidden window would not paint the shots).
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(HEADLESS));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(headless_size()));
                 self.phase = Phase::Fading(Instant::now());
             } else {
                 Self::grow(&ctx);
@@ -416,7 +424,7 @@ impl Boot {
         let screen = ctx.content_rect();
         let w = (screen.width() * 0.8).clamp(320.0, SPLASH.x);
         let size = vec2(w, w * SPLASH.y / SPLASH.x);
-        let modal = egui::Modal::new(egui::Id::unique("about")).frame(egui::Frame::NONE).backdrop_color(Color32::from_black_alpha(150)).show(ctx, |ui| {
+        let modal = crate::shell::dialog::modal(egui::Id::unique("about")).frame(egui::Frame::NONE).backdrop_color(Color32::from_black_alpha(150)).show(ctx, |ui| {
             let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
             let status = "Free and open source, GPL-3.0-or-later. Click to close.";
             paint_card(ui.painter(), rect, art, &Card { status, progress: None }, 1.0);

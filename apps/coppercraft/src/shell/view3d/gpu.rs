@@ -1,5 +1,5 @@
-//! The 3D view on the GPU: the board's meshes go up once per board change, all of them in one
-//! vertex buffer and one draw call. A new camera only rewrites a small uniform, and a new
+//! The 3D view on the GPU: the board's meshes go up once per board change in batches
+//! that fit the device's buffer limits. A new camera only rewrites a small uniform, and a new
 //! selection only a small buffer of lit parts. The lighting matches the CPU rasterizer
 //! (coppercraft_3d::png) used for headless pictures and MCP screenshots.
 
@@ -55,15 +55,19 @@ pub(super) struct Gpu {
     uniform: wgpu::Buffer,
     layout: wgpu::BindGroupLayout,
     bind: wgpu::BindGroup,
-    vertices: wgpu::Buffer,
-    indices: wgpu::Buffer,
-    count: u32,
+    batches: Vec<Batch>,
     /// One word per part, non-zero when selected, and the selection it holds.
     lit: wgpu::Buffer,
     shown: Vec<usize>,
     /// The build the buffers hold.
     pub(super) scene: u64,
     target: Option<Target>,
+}
+
+struct Batch {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    count: u32,
 }
 
 struct Target {
@@ -126,16 +130,17 @@ impl Gpu {
             cache: None,
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor { label: Some("board-3d"), size: 112, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let (vertices, indices, count) = upload(device, b3);
+        let batches = upload(device, b3);
         let (lit, bind) = lit_buffer(device, &layout, &uniform, b3);
-        Gpu { rs: rs.clone(), pipeline, uniform, layout, bind, vertices, indices, count, lit, shown: vec![], scene: edits, target: None }
+        Gpu { rs: rs.clone(), pipeline, uniform, layout, bind, batches, lit, shown: vec![], scene: edits, target: None }
     }
 
     /// Puts a rebuilt board on the GPU; the same board costs nothing.
     pub(super) fn set_scene(&mut self, b3: &Board3d, edits: u64) {
         if self.scene != edits {
             let device = &self.rs.device;
-            (self.vertices, self.indices, self.count) = upload(device, b3);
+            self.batches.clear();
+            self.batches = upload(device, b3);
             (self.lit, self.bind) = lit_buffer(device, &self.layout, &self.uniform, b3);
             self.shown.clear();
             self.scene = edits;
@@ -216,9 +221,11 @@ impl Gpu {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind, &[]);
-            pass.set_vertex_buffer(0, self.vertices.slice(..));
-            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..self.count, 0, 0..1);
+            for batch in &self.batches {
+                pass.set_vertex_buffer(0, batch.vertices.slice(..));
+                pass.set_index_buffer(batch.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..batch.count, 0, 0..1);
+            }
         }
         queue.submit([enc.finish()]);
         if wait {
@@ -237,34 +244,78 @@ impl Drop for Gpu {
     }
 }
 
-/// Every piece in one vertex and one index buffer, its colour and part in each vertex.
-fn upload(device: &wgpu::Device, b3: &Board3d) -> (wgpu::Buffer, wgpu::Buffer, u32) {
-    let verts: usize = b3.pieces.iter().map(|p| p.mesh.positions.len()).sum();
-    let tris: usize = b3.pieces.iter().map(|p| p.mesh.triangles.len()).sum();
-    let (mut v, mut ix) = (Vec::<f32>::with_capacity(verts * FLOATS), Vec::<u32>::with_capacity(tris * 3));
-    let mut base = 0u32;
-    for p in &b3.pieces {
+/// Pack each piece once, preserving its indexed vertices when it fits in one buffer.
+fn pack(b3: &Board3d, max_bytes: usize, mut emit: impl FnMut(&[f32], &[u32])) {
+    let max_vertices = max_bytes / STRIDE as usize;
+    let max_indices = max_bytes / size_of::<u32>();
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    let mut flush = |v: &mut Vec<f32>, i: &mut Vec<u32>| {
+        if !i.is_empty() {
+            emit(v, i);
+        }
+        v.clear();
+        i.clear();
+    };
+    for p in b3.pieces.iter().filter(|p| !p.mesh.triangles.is_empty()) {
         let c = p.color.f();
         let part = match p.what {
             coppercraft_3d::What::Body(i) => (i + 1) as f32,
             coppercraft_3d::What::Board(_) => 0.0,
         };
-        let normals = &p.mesh.normals;
-        for (i, q) in p.mesh.positions.iter().enumerate() {
-            let n = normals.get(i).copied().unwrap_or(coppercraft_3d::Vec3::Z);
-            v.extend_from_slice(&[q.x as f32, q.y as f32, q.z as f32, n.x as f32, n.y as f32, n.z as f32, c[0] as f32, c[1] as f32, c[2] as f32, part]);
+        let append = |out: &mut Vec<f32>, i: usize| {
+            let q = p.mesh.positions[i];
+            let n = p.mesh.normals.get(i).copied().unwrap_or(coppercraft_3d::Vec3::Z);
+            out.extend_from_slice(&[q.x as f32, q.y as f32, q.z as f32, n.x as f32, n.y as f32, n.z as f32, c[0] as f32, c[1] as f32, c[2] as f32, part]);
+        };
+        let (nv, ni) = (p.mesh.positions.len(), p.mesh.triangles.len() * 3);
+        if vertices.len() / FLOATS + nv > max_vertices || indices.len() + ni > max_indices {
+            flush(&mut vertices, &mut indices);
         }
-        ix.extend(p.mesh.triangles.iter().flatten().map(|k| base + k));
-        base += p.mesh.positions.len() as u32;
+        if nv <= max_vertices && ni <= max_indices {
+            let base = (vertices.len() / FLOATS) as u32;
+            vertices.reserve(nv * FLOATS);
+            indices.reserve(ni);
+            for i in 0..nv {
+                append(&mut vertices, i);
+            }
+            indices.extend(p.mesh.triangles.iter().flatten().map(|k| base + k));
+        } else {
+            // One material or model can alone exceed a device buffer. Remap its
+            // triangle indices into local vertices for each batch.
+            let mut remap = vec![u32::MAX; nv];
+            for tri in &p.mesh.triangles {
+                if vertices.len() / FLOATS + 3 > max_vertices || indices.len() + 3 > max_indices {
+                    flush(&mut vertices, &mut indices);
+                    remap.fill(u32::MAX);
+                }
+                for &source in tri {
+                    let i = &mut remap[source as usize];
+                    if *i == u32::MAX {
+                        *i = (vertices.len() / FLOATS) as u32;
+                        append(&mut vertices, source as usize);
+                    }
+                    indices.push(*i);
+                }
+            }
+        }
     }
-    let count = ix.len() as u32;
-    // wgpu refuses empty buffers.
-    if count == 0 {
-        v.resize(FLOATS, 0.0);
-        ix.resize(3, 0);
-    }
-    let buf = |label, contents: &[u8], usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage });
-    (buf("board-3d vertices", bytemuck::cast_slice(&v), wgpu::BufferUsages::VERTEX), buf("board-3d indices", bytemuck::cast_slice(&ix), wgpu::BufferUsages::INDEX), count)
+    flush(&mut vertices, &mut indices);
+}
+
+fn upload(device: &wgpu::Device, b3: &Board3d) -> Vec<Batch> {
+    let mut batches = vec![];
+    let max_bytes = device.limits().max_buffer_size.min(128 * 1024 * 1024) as usize;
+    let buf = |label, contents: &[u8], usage| {
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage })
+    };
+    pack(b3, max_bytes, |vertices, indices| {
+        batches.push(Batch {
+            vertices: buf("board-3d vertices", bytemuck::cast_slice(vertices), wgpu::BufferUsages::VERTEX),
+            indices: buf("board-3d indices", bytemuck::cast_slice(indices), wgpu::BufferUsages::INDEX),
+            count: indices.len() as u32,
+        });
+    });
+    batches
 }
 
 /// The buffer of lit parts, one word per part plus one for the board, all clear, and the bind
@@ -293,4 +344,36 @@ fn uniforms(b3: &Board3d, cam: &Camera, aspect: f64) -> Vec<u8> {
 /// The render state eframe draws with, so the 3D view can draw with it too.
 pub(super) fn render_state(frame: &eframe::Frame) -> Option<RenderState> {
     frame.wgpu_render_state().cloned()
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packing_small_buffers_preserves_every_triangle_and_its_attributes() {
+        let mut board = coppercraft_3d::preview(&coppercraft_model::pcb::Board::default());
+        board.pieces.push(board.pieces[0].clone());
+        board.pieces[1].what = coppercraft_3d::What::Body(0);
+        let triangles = |max_bytes: usize| {
+            let mut output = vec![];
+            pack(&board, max_bytes, |vertices, indices| {
+                assert!(std::mem::size_of_val(vertices) <= max_bytes);
+                assert!(std::mem::size_of_val(indices) <= max_bytes);
+                assert!(!indices.is_empty());
+                for tri in indices.chunks_exact(3) {
+                    output.push([tri[0], tri[1], tri[2]].map(|i| {
+                        let start = i as usize * FLOATS;
+                        <[f32; FLOATS]>::try_from(&vertices[start..start + FLOATS]).unwrap()
+                    }));
+                }
+            });
+            output
+        };
+        let all = triangles(128 * 1024 * 1024);
+        assert!(!all.is_empty());
+        assert_eq!(triangles(board.pieces[0].mesh.positions.len() * STRIDE as usize), all);
+        assert_eq!(triangles(4 * STRIDE as usize), all);
+    }
 }

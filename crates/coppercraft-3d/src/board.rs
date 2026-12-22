@@ -107,6 +107,21 @@ fn outline(b: &pcb::Board) -> Vec<Point> {
     vec![pt(r.min.x - m, r.min.y - m), pt(r.max.x + m, r.min.y - m), pt(r.max.x + m, r.max.y + m), pt(r.min.x - m, r.max.y + m)]
 }
 
+/// Board outline with routed cutouts, before subtracting the drill holes.
+fn outline_shape(b: &pcb::Board) -> Shapes {
+    let mut edge = vec![];
+    geo::polygon(&outline(b), &[], &mut edge);
+    let cut: Vec<Contour> = coppercraft_render::cutout_points(b).iter().map(|c| geo::ring(c, true)).collect();
+    geo::minus(&geo::union(&edge), &geo::union(&cut))
+}
+
+/// Laminate silhouette for the view shown while the detailed surface is being built.
+pub(crate) fn preview_mesh(b: &pcb::Board, thickness: f64) -> Mesh {
+    let mut mesh = Builder::default();
+    mesh.display_prism(&outline_shape(b), 0.0, thickness);
+    mesh.mesh
+}
+
 /// The contours a primitive covers on its layer, `grow` wider all round.
 fn contours(k: &Kind, bottom_pad: bool, grow: Coord, out: &mut Vec<Contour>) {
     let g = grow as f64;
@@ -240,13 +255,8 @@ impl Flat {
                 }
             }
         }
-        let mut edge = vec![];
-        geo::polygon(&outline(b), &[], &mut edge);
-        let cut: Vec<Contour> = coppercraft_render::cutout_points(b).iter().map(|c| geo::ring(c, true)).collect();
         let drilled: Vec<Contour> = holes.iter().map(|(c, _)| c.clone()).collect();
-        let outline_shape = geo::minus(&geo::union(&edge), &geo::union(&cut));
-        let hole_shape = geo::union(&drilled);
-        let board = geo::minus(&outline_shape, &hole_shape);
+        let board = geo::minus(&outline_shape(b), &geo::union(&drilled));
         let work = cu.iter().chain(&open).chain(&silk).flatten().map(Vec::len).sum();
         let [[top_cu, top_mask, top_silk], [bottom_cu, bottom_mask, bottom_silk]] = on_both_sides(work, |s| {
             let side = |cs: &[Contour]| geo::and(&geo::union(cs), &board);
@@ -261,11 +271,19 @@ impl Flat {
 /// The bare board's meshes by material, in mm, the bottom face at z = 0 and the top at
 /// `thickness`.
 pub fn meshes(flat: &Flat, thickness: f64) -> Vec<(Material, Mesh)> {
+    meshes_with(flat, thickness, Builder::prism)
+}
+
+pub(crate) fn display_meshes(flat: &Flat, thickness: f64) -> Vec<(Material, Mesh)> {
+    meshes_with(flat, thickness, Builder::display_prism)
+}
+
+fn meshes_with(flat: &Flat, thickness: f64, prism: fn(&mut Builder, &Shapes, f64, f64)) -> Vec<(Material, Mesh)> {
     let t = thickness;
     let mut core = Builder::default();
     // The laminate's faces are hidden under the mask everywhere but in mask openings off
     // copper; its edge and unplated hole walls show.
-    core.prism(&flat.board, 0.0, t);
+    prism(&mut core, &flat.board, 0.0, t);
     let mut plating = Builder::default();
     for (c, plated) in &flat.holes {
         if *plated {
@@ -294,11 +312,11 @@ pub fn meshes(flat: &Flat, thickness: f64) -> Vec<(Material, Mesh)> {
         let mut finish = Builder::default();
         let mut silk = Builder::default();
         let face_mask = geo::minus(&flat.board, &flat.openings[s]);
-        mask.flat(&face_mask, z(MASK), up);
+        mask.subdivided_face(&face_mask, z(MASK), up);
         let bare = geo::and(&flat.copper[s], &flat.openings[s]);
-        finish.prism(&bare, if up { t } else { -COPPER }, if up { t + COPPER } else { 0.0 });
+        prism(&mut finish, &bare, if up { t } else { -COPPER }, if up { t + COPPER } else { 0.0 });
         let under = geo::minus(&flat.copper[s], &flat.openings[s]);
-        covered.flat(&under, z(COVERED), up);
+        covered.subdivided_face(&under, z(COVERED), up);
         silk.flat(&flat.silk[s], z(SILK), up);
         [mask, covered, finish, silk]
     });

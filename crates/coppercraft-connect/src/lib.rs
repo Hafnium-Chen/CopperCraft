@@ -8,6 +8,7 @@
 
 pub mod erc_options;
 pub mod harness;
+pub mod xref;
 
 use coppercraft_model::Project;
 use coppercraft_model::geom::{Point, distance_to_segment, pt};

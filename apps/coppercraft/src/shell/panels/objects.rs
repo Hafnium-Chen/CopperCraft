@@ -4,8 +4,9 @@
 
 use super::{cell, len_text};
 use crate::shell::{DocKind, Shell, tools};
+use crate::view;
 use coppercraft_engine::Sel;
-use coppercraft_model::geom::Coord;
+use coppercraft_model::geom::{Coord, Rect as GRect};
 use coppercraft_model::pcb;
 use egui::{Ui, vec2};
 use serde_json::{Map, Value, json};
@@ -19,9 +20,19 @@ pub struct Similar {
     different: BTreeSet<String>,
     drafts: BTreeMap<String, String>,
     count: usize,
-    /// Look on every schematic sheet, not just the reference object's (Altium's Open Documents).
-    all_sheets: bool,
+    /// Index into [`SCOPES`]: the reference object's sheet, the open sheets, or every sheet.
+    scope: usize,
+    select: bool,
+    zoom: bool,
+    /// Replace the selection (Altium's Clear Existing); off adds the matches to it.
+    clear: bool,
+    /// Fade everything that does not match (schematics).
+    mask: bool,
+    open_props: bool,
 }
+
+/// Find Similar's Scope choices on a schematic.
+const SCOPES: [&str; 3] = ["Current Document", "Open Documents", "All Project Documents"];
 
 /// Property order and labels in the Find Similar window.
 const PROPS: &[(&str, &str)] = &[
@@ -293,11 +304,25 @@ impl Shell {
                 let item = self.session.selection.first().copied();
                 let props = v["props"].as_object().cloned().unwrap_or_default();
                 if let Some(item) = item {
-                    self.pn.similar = Some(Similar { item, props, same: same.iter().map(|s| s.to_string()).collect(), different: BTreeSet::new(), drafts: BTreeMap::new(), count: v["count"].as_u64().unwrap_or(0) as usize, all_sheets: false });
+                    self.pn.similar = Some(Similar {
+                        item, props, same: same.iter().map(|s| s.to_string()).collect(), different: BTreeSet::new(), drafts: BTreeMap::new(),
+                        count: v["count"].as_u64().unwrap_or(0) as usize, scope: 0, select: true, zoom: true, clear: true, mask: true, open_props: true,
+                    });
                 }
             }
             Err(e) => self.messages.push(format!("Find Similar Objects: {e}")),
         }
+    }
+
+    /// edit.find_similar's params for the open window: its reference object, tests and scope.
+    fn pn_similar_params(&self, select: bool) -> Option<Value> {
+        let s = self.pn.similar.as_ref()?;
+        let sheets: Option<Vec<usize>> = match s.scope {
+            0 => None,
+            1 => Some(self.docs.iter().filter(|d| d.kind == DocKind::Schematic).map(|d| d.index).collect()),
+            _ => Some((0..self.session.project.sheets.len()).collect()),
+        };
+        Some(json!({"item": s.item, "same": s.same, "different": s.different, "select": select, "add": !s.clear, "sheets": sheets}))
     }
 
     /// The Find Similar Objects window, when open (once a frame).
@@ -309,7 +334,7 @@ impl Shell {
         }
         let Some(sim) = &mut self.pn.similar else { return };
         let mm = self.units_mm;
-        let (mut open, mut changed, mut select, mut apply) = (true, false, false, None::<(String, String)>);
+        let (mut open, mut changed, mut go, mut expression, mut apply) = (true, false, None::<bool>, false, None::<(String, String)>);
         crate::shell::dialog::window(ctx, "Find Similar Objects", crate::shell::dialog::Size::Medium).id(egui::Id::unique("pn_find_similar")).open(&mut open).show(ctx, |ui| {
             ui.weak("Choose how each property should compare with the reference object.");
             egui::Grid::new("pn_similar").num_columns(4).spacing(vec2(10.0, 3.0)).striped(true).show(ui, |ui| {
@@ -363,44 +388,114 @@ impl Shell {
                 }
             });
             ui.add_space(6.0);
-            if matches!(sim.item, Sel::Sheet { .. }) && ui.checkbox(&mut sim.all_sheets, "Every sheet").on_hover_text("Look on every schematic sheet, not only this one").changed() {
-                changed = true;
+            let sheet = matches!(sim.item, Sel::Sheet { .. });
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut sim.zoom, "Zoom Matching").on_hover_text("Fit the view to the matches");
+                ui.checkbox(&mut sim.select, "Select Matching").on_hover_text("Make the matches the selection");
+                ui.checkbox(&mut sim.clear, "Clear Existing").on_hover_text("Replace the selection; off adds the matches to it");
+                if sheet {
+                    ui.checkbox(&mut sim.mask, "Mask Matching").on_hover_text("Fade everything that does not match (Shift+C clears)");
+                }
+                ui.checkbox(&mut sim.open_props, "Open Properties").on_hover_text("Show the matches in Properties to edit them together");
+            });
+            if sheet {
+                ui.horizontal(|ui| {
+                    ui.label("Scope");
+                    let before = sim.scope;
+                    egui::ComboBox::from_id_salt("similar_scope").selected_text(SCOPES[sim.scope]).show_ui(ui, |ui| {
+                        for (i, s) in SCOPES.iter().enumerate() {
+                            ui.selectable_value(&mut sim.scope, i, *s);
+                        }
+                    });
+                    changed |= sim.scope != before;
+                });
             }
             ui.horizontal(|ui| {
                 ui.label(format!("{} matching object(s)", sim.count));
-                if ui.button("Select Matching").clicked() {
-                    select = true;
+                if ui.button("Apply").on_hover_text("Run with these settings and keep this window open").clicked() {
+                    go = Some(false);
+                }
+                if ui.button("OK").clicked() {
+                    go = Some(true);
+                }
+                if ui.button("Create Expression").on_hover_text(if sheet { "Open these tests as a query in SCH Filter" } else { "Open these tests as a query in PCB Filter" }).clicked() {
+                    expression = true;
                 }
             });
             ui.weak("Type in \"Set all to\" and press Enter to change every matching object.");
         });
-        let item = sim.item;
-        let same: Vec<_> = sim.same.iter().cloned().collect();
-        let different: Vec<_> = sim.different.iter().cloned().collect();
-        let all = sim.all_sheets;
         if !open {
             self.pn.similar = None;
             return;
         }
         if changed
-            && let Ok(v) = self.session.run("edit.find_similar", json!({"item": item, "same": same, "different": different, "select": false, "all_sheets": all}))
+            && let Some(p) = self.pn_similar_params(false)
+            && let Ok(v) = self.session.run("edit.find_similar", p)
             && let Some(s) = &mut self.pn.similar
         {
             s.count = v["count"].as_u64().unwrap_or(0) as usize;
         }
-        if select {
-            self.engine("edit.find_similar", json!({"item": item, "same": same, "different": different, "select": true, "all_sheets": all}));
-            // As Altium's Run Inspector: the set is ready to edit together in Properties.
-            self.show_panel("view.panel.properties");
+        if let Some(close) = go {
+            self.pn_similar_go();
+            if close {
+                self.pn.similar = None;
+            }
+        }
+        if expression && let Some(p) = self.pn_similar_params(false) && let Ok(v) = self.session.run("edit.find_similar", p) {
+            let q = v["expression"].as_str().unwrap_or("All").to_string();
+            if matches!(self.pn.similar.as_ref().map(|s| s.item), Some(Sel::Sheet { .. })) {
+                self.pn.sch_query = q;
+                self.show_panel("view.panel.sch_filter");
+            } else {
+                self.pn.query = q;
+                self.show_panel("view.panel.pcb_filter");
+            }
         }
         if let Some((key, text)) = apply {
-            self.pn_similar_apply(item, &same, &different, all, &key, &text);
+            self.pn_similar_apply(&key, &text);
         }
     }
 
-    /// Set `key` to `text` on every object matching `item` in `same`.
-    fn pn_similar_apply(&mut self, item: Sel, same: &[String], different: &[String], all: bool, key: &str, text: &str) {
-        let Some(found) = self.engine("edit.find_similar", json!({"item": item, "same": same, "different": different, "select": true, "all_sheets": all})) else { return };
+    /// Apply / OK: select, zoom to and mask the matches as the window's options say.
+    fn pn_similar_go(&mut self) {
+        let Some(s) = &self.pn.similar else { return };
+        let (select, zoom, mask, open_props) = (s.select, s.zoom, s.mask && matches!(s.item, Sel::Sheet { .. }), s.open_props);
+        let Some(p) = self.pn_similar_params(select) else { return };
+        let Some(found) = self.engine("edit.find_similar", p) else { return };
+        if let Some(s) = &mut self.pn.similar {
+            s.count = found["count"].as_u64().unwrap_or(0) as usize;
+        }
+        let items: Vec<Sel> = serde_json::from_value(found["items"].clone()).unwrap_or_default();
+        let Some(doc) = self.docs.get(self.active).map(|d| (d.kind, d.index)) else { return };
+        let here: Vec<u64> = items.iter().filter_map(|i| match (*i, doc) {
+            (Sel::Sheet { sheet, id }, (DocKind::Schematic, d)) if sheet == d => Some(id),
+            (Sel::Board { board, id }, (DocKind::Pcb, d)) if board == d => Some(id),
+            _ => None,
+        }).collect();
+        if doc.0 == DocKind::Schematic {
+            self.pn.sch_mask = mask.then(|| (doc.1, here.clone()));
+        }
+        if zoom {
+            let r = match doc {
+                (DocKind::Schematic, i) => self.session.project.sheets.get(i).and_then(|sh| sh.items.iter().filter(|x| here.contains(&x.id.0)).map(|i| view::sheet_item_box(i)).reduce(GRect::union)),
+                (DocKind::Pcb, i) => self.session.project.boards.get(i).and_then(|b| {
+                    here.iter().filter_map(|id| view::board_item_box(b, *id).or_else(|| b.components.iter().find(|c| c.id.0 == *id).map(|c| view::footprint_box(c)))).reduce(GRect::union)
+                }),
+            };
+            if let Some(r) = r {
+                self.pn_zoom_to(r);
+            }
+        }
+        if open_props && select {
+            self.show_panel("view.panel.properties");
+        }
+    }
+
+    /// Set `key` to `text` on every object the window matches.
+    fn pn_similar_apply(&mut self, key: &str, text: &str) {
+        let Some(item) = self.pn.similar.as_ref().map(|s| s.item) else { return };
+        let Some(p) = self.pn_similar_params(true) else { return };
+        let Some(found) = self.engine("edit.find_similar", p) else { return };
         let items = found["items"].clone();
         let value = match key {
             "width" | "diameter" | "hole" => match self.pn_parse(text) {
@@ -439,7 +534,8 @@ impl Shell {
             }
         }
         // Read the reference object's properties again so the window shows the new values.
-        if let Ok(v) = self.session.run("edit.find_similar", json!({"item": item, "same": same, "different": different, "select": false, "all_sheets": all}))
+        if let Some(p) = self.pn_similar_params(false)
+            && let Ok(v) = self.session.run("edit.find_similar", p)
             && let Some(s) = &mut self.pn.similar
         {
             s.props = v["props"].as_object().cloned().unwrap_or_default();
