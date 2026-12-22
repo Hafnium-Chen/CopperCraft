@@ -86,6 +86,7 @@ pub use check::NO_ERC_RULES;
 mod classes;
 mod schquery;
 mod editmenu;
+mod sheetfiles;
 mod comp_params;
 mod design;
 pub use design::{next_unit, schematic_part_params};
@@ -240,6 +241,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(select::all());
     v.extend(schquery::all());
     v.extend(editmenu::all());
+    v.extend(sheetfiles::all());
     v.extend(frames::all());
     v.extend(harness::all());
     v.extend(stackup::all());

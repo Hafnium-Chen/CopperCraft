@@ -15,6 +15,7 @@ mod array;
 mod nav;
 pub(super) mod paste;
 pub(super) mod sheet_sync;
+mod sheet_files;
 
 #[derive(Clone, PartialEq)]
 pub enum Tool {
@@ -38,6 +39,8 @@ pub enum Tool {
     Draw { kind: usize, points: Vec<Point> },
     SmartPaste,
     PasteArray,
+    /// Add Sheet From File or Device Sheet Symbol: the file is chosen, the click places its symbol.
+    SheetFrom { device: bool, path: String },
 }
 
 const ENTRY_MARGIN: Coord = 100 * MIL;
@@ -211,6 +214,8 @@ impl Tool {
             Tool::Draw { kind, .. } => DRAWS[*kind].1,
             Tool::SmartPaste => "Smart Paste",
             Tool::PasteArray => "Paste Array",
+            Tool::SheetFrom { device: false, .. } => "Add Sheet From File",
+            Tool::SheetFrom { device: true, .. } => "Device Sheet Symbol",
         }
     }
 }
@@ -254,6 +259,17 @@ impl Shell {
             "edit.break_wire" => Tool::BreakWire,
             c if sheet && AREAS.iter().any(|a| a.0 == c) => Tool::Area { kind: AREAS.iter().position(|a| a.0 == c).unwrap_or(0), first: None },
             "edit.smart_paste" => Tool::SmartPaste,
+            "sch.place.add_sheet_from_file" | "sch.place.device_sheet_symbol" if sheet => {
+                let device = command == "sch.place.device_sheet_symbol";
+                match self.sheet_file_pick(device) {
+                    Some(path) => Tool::SheetFrom { device, path },
+                    None => return true,
+                }
+            }
+            "sch.design.update_schematics_in_sheet" | "reports.port_cross_reference.add_to_sheet" | "reports.port_cross_reference.remove_from_sheet" if sheet => {
+                self.sheet_file_command(command);
+                return true;
+            }
             "edit.paste_array" if self.keys.clip.as_ref().is_some_and(|c| c["kind"] == "sheet") => Tool::PasteArray,
             "edit.paste_array" if sheet => {
                 self.messages.push("Paste Array: copy something on a sheet first (select it and press Ctrl+C)".into());
@@ -526,6 +542,18 @@ impl Shell {
                         self.engine(cmd, json!({"sheet": sheet, "a": [a.x, a.y], "b": [at.x, at.y]}));
                         self.st.tool = None;
                     }
+                }
+            }
+            Tool::SheetFrom { device, path } => {
+                let path = std::path::Path::new(&path);
+                let p = if device {
+                    json!({"sheet": sheet, "at": [at.x, at.y], "name": path.file_stem().map(|s| s.to_string_lossy()), "folder": path.parent()})
+                } else {
+                    json!({"sheet": sheet, "at": [at.x, at.y], "path": path})
+                };
+                let cmd = if device { "sch.place.device_sheet_symbol" } else { "sch.place.add_sheet_from_file" };
+                if self.engine(cmd, p).is_some() {
+                    self.st.tool = None;
                 }
             }
             Tool::BreakWire => {
@@ -854,6 +882,11 @@ impl Shell {
                     p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, format!("Limit: {PASTE_ARRAY_LIMIT} copies"), font, solidcraft_theme::Tokens::get().error);
                 }
             }
+            Tool::SheetFrom { path, .. } => {
+                cross();
+                let name = std::path::Path::new(path).file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
+                p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, name, font, navy);
+            }
             Tool::SmartPaste | Tool::PasteArray => {
                 cross();
                 let what = if matches!(tool, Tool::PasteArray) { format!("{} copies", self.st.count) } else if self.st.names.trim().is_empty() { "names from the last copy".into() } else { self.st.names.split(['\n', ',', '\t']).filter(|n| !n.trim().is_empty()).map(str::trim).collect::<Vec<_>>().join(", ") };
@@ -981,6 +1014,9 @@ impl Shell {
                 }
                 Tool::BreakWire => {
                     ui.weak("Click a wire to cut a 100 mil gap in it");
+                }
+                Tool::SheetFrom { path, .. } => {
+                    ui.weak(format!("Click where the top left corner of the sheet symbol for {path} goes"));
                 }
                 Tool::Draw { kind, .. } => {
                     let id = DRAWS[kind].0;
@@ -1178,6 +1214,36 @@ mod tests {
             shell.dispatch(command);
             assert_eq!(shell.sch_tool_name(), Some(name));
         }
+    }
+
+    #[test]
+    fn add_sheet_from_file_places_on_click_and_cross_references_ports() {
+        use super::*;
+        let dir = std::env::temp_dir().join(format!("coppercraft-app-sheetfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut other = coppercraft_engine::Session::default();
+        other.run("project.new", json!({"name": "P"})).unwrap();
+        other.run("sch.sheet.add", json!({"name": "Power"})).unwrap();
+        other.run("sch.place.port", json!({"sheet": 0, "at": ["1000mil", "3000mil"], "name": "VIN", "io": "input"})).unwrap();
+        let file = dir.join("Power.ccsch");
+        other.run("project.save", json!({"path": file})).unwrap();
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.st.tool = Some(Tool::SheetFrom { device: false, path: file.display().to_string() });
+        assert_eq!(shell.sch_tool_name(), Some("Add Sheet From File"));
+        assert!(shell.sch_tool_click(coppercraft_model::geom::pt(1000 * MIL, 2000 * MIL), Click::Left));
+        assert!(shell.st.tool.is_none(), "one click places it");
+        assert_eq!(shell.session.project.sheets.len(), 2);
+        assert!(shell.session.project.sheets[0].items.iter().any(|i| matches!(&i.kind, sch::Kind::SheetSymbol(s) if s.entries.len() == 1)));
+        // A port on the top sheet with the same name points at the one on Power.
+        shell.session.run("sch.place.port", json!({"sheet": 0, "at": ["5000mil", "3000mil"], "name": "VIN", "io": "output"})).unwrap();
+        shell.sheet_file_command("reports.port_cross_reference.add_to_sheet");
+        let xrefs = |shell: &Shell| shell.session.project.sheets[0].items.iter().filter(|i| matches!(&i.kind, sch::Kind::Text(t) if t.text.starts_with("[Power"))).count();
+        assert_eq!(xrefs(&shell), 1);
+        shell.sheet_file_command("reports.port_cross_reference.remove_from_sheet");
+        assert_eq!(xrefs(&shell), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
